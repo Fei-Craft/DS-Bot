@@ -940,7 +940,10 @@ export default {
         }, undefined, { requireJson: true })
       } catch (error) {
         if (error && typeof error === 'object') {
-          if (error.timeout === true || error.afterHeaders === true || error.overLimit === true) error.unknown = true
+          if (error.timeout === true || error.afterHeaders === true || error.overLimit === true
+            || (error.preHeaders === true && !stopping.signal.aborted && !isPreConnectError(error))) {
+            error.unknown = true
+          }
         }
         throw error
       }
@@ -1016,7 +1019,10 @@ export default {
             }, undefined, { requireJson: true })
           } catch (error) {
             if (error && typeof error === 'object') {
-              if (error.timeout === true || error.afterHeaders === true || error.overLimit === true) error.unknown = true
+              if (error.timeout === true || error.afterHeaders === true || error.overLimit === true
+                || (error.preHeaders === true && !stopping.signal.aborted && !isPreConnectError(error))) {
+                error.unknown = true
+              }
               if (parts.length > 0 && error.parts === undefined) error.parts = parts
             }
             throw error
@@ -1323,8 +1329,31 @@ async function request(env, baseUrl, token, endpoint, body, timeoutMs = POLL_TIM
     const timedOut = isAbortOrTimeout(error, undefined, signal)
     // fetch reports "fetch failed" and hides ENOTFOUND, ECONNRESET and the like in
     // cause; surface it in the message and keep the chain for diagnosis.
-    throw Object.assign(new Error(timedOut ? 'timeout' : networkErrorMessage(error), { cause: error }), { timeout: timedOut })
+    throw Object.assign(new Error(timedOut ? 'timeout' : networkErrorMessage(error), { cause: error }), { timeout: timedOut, preHeaders: true })
   }
+}
+
+const PRE_CONNECT_ERROR_CODES = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'EAI_FAIL', 'EAI_NODATA', 'EAI_ADDRFAMILY',
+  'ECONNREFUSED', 'EHOSTUNREACH', 'EHOSTDOWN', 'ENETUNREACH', 'ENETDOWN',
+  'EADDRNOTAVAIL', 'EACCES', 'EPERM',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'ERR_INVALID_URL', 'ERR_HTTP_INVALID_HEADER_VALUE',
+])
+
+function isPreConnectError(error, depth = 0) {
+  if (error === null || error === undefined || typeof error !== 'object' || depth > 5) return false
+  const code = typeof error.code === 'string' ? error.code.trim().toUpperCase() : ''
+  if (code !== '') return PRE_CONNECT_ERROR_CODES.has(code) || code.startsWith('ERR_SSL_')
+  if (Array.isArray(error.errors) && error.errors.length > 0) {
+    return error.errors.every(item => isPreConnectError(item, depth + 1))
+  }
+  if (error.cause !== undefined) return isPreConnectError(error.cause, depth + 1)
+  return false
 }
 
 // Inbound media: the CDN URL plus an optional AES-128 key (ECB, PKCS7), carried

@@ -1555,3 +1555,47 @@ test('WeChat same-second messages advance context_token, poll ready waits for ar
   assert.deepEqual(typingCalls.map(c => c.params.status), [1, 1, 2])
   assert.ok(typingCalls.every(c => c.params.typing_ticket === 'tk-typing-1'))
 })
+
+test('WeChat marks pre-headers TCP reset on sendmessage as unknown: true while preserving parts and keeping ECONNREFUSED retryable', async (t) => {
+  const fake = await fakeIlink()
+  const resetServer = createServer((req) => {
+    req.resume()
+    req.on('end', () => req.socket.destroy())
+  })
+  await new Promise(resolve => resetServer.listen(0, '127.0.0.1', resolve))
+  const resetUrl = `http://127.0.0.1:${resetServer.address().port}/reset`
+  t.after(() => { resetServer.close(); fake.close() })
+
+  const base = env(fake, { contextTokens: { u1: 'ct-1' } })
+  let sendCount = 0
+  let mode = 'chunk2-reset'
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/ilink/bot/sendmessage')) {
+      sendCount += 1
+      if (mode === 'chunk2-reset' && sendCount === 2) return globalThis.fetch(resetUrl, init)
+      if (mode === 'refused') {
+        throw Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' }),
+        })
+      }
+    }
+    return base.fetch(url, init)
+  }
+  const handle = weixin.connect(FIELDS, { ...base, fetch: fetchImpl }, { onMessage() {}, onAction() {}, onStatus() {} })
+  t.after(() => handle.stop())
+  await until(() => fake.calls.some(c => c.path === '/ilink/bot/getupdates'))
+
+  // Two-chunk reply: chunk 1 succeeds, chunk 2 resets TCP before headers -> unknown: true with chunk 1 preserved in parts.
+  const longText = `${'a'.repeat(3900)}\n${'b'.repeat(200)}`
+  await assert.rejects(
+    () => handle.send({ key: 'u1', kind: 'direct' }, { text: longText }),
+    error => error.unknown === true && error.cause !== undefined && Array.isArray(error.parts) && error.parts.length === 1,
+  )
+
+  // Pre-connect ECONNREFUSED stays retryable (unknown !== true).
+  mode = 'refused'
+  await assert.rejects(
+    () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'retryable' }),
+    error => error.unknown !== true && error.permanent !== true,
+  )
+})

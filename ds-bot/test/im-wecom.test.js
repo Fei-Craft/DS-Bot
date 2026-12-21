@@ -1675,3 +1675,104 @@ test('WeCom handles disconnected_event, parses inbound quotes, skips redundant r
   await until(() => statuses.some(s => s.state === 'error' && /replaced by another client/.test(s.error)))
   assert.ok(warns.some(w => /disconnected_event/.test(w)))
 })
+
+test('WeCom preserves previousMessageId when passive receipt omits msgid and scopes delivered ledger by chatKey', async (t) => {
+  const sentPackets = []
+  let activeCount = 0
+  let passiveCount = 0
+  const wss = await fakeWsServer({
+    checkUpgrade: () => undefined,
+    onSocket(ws) {
+      ws.on('message', (raw) => {
+        const packet = JSON.parse(raw)
+        sentPackets.push(packet)
+        if (packet.cmd === 'aibot_subscribe') {
+          ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 0, errmsg: 'ok' }))
+          return
+        }
+        if (packet.cmd === 'aibot_send_msg') {
+          activeCount += 1
+          ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 0, errmsg: 'ok', body: { msgid: `active-${activeCount}` } }))
+          return
+        }
+        if (packet.cmd === 'aibot_respond_msg') {
+          passiveCount += 1
+          // Omit msgid on the second passive chunk to ensure previousMessageId is preserved.
+          const body = passiveCount === 1 ? { msgid: 'passive-1' } : {}
+          ws.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 0, errmsg: 'ok', body }))
+        }
+      })
+    },
+  })
+  const messages = []
+  const handle = wecom.connect(
+    FIELDS,
+    {
+      fetch: globalThis.fetch,
+      config: { gateway: wss.url },
+      runtime: { get: () => ({}), set: () => {} },
+      log: { warn() {} },
+    },
+    { onMessage: msg => { messages.push(msg) }, onAction: () => {}, onStatus: () => {} },
+  )
+  t.after(() => { handle.stop(); wss.close() })
+  const ws = await until(() => wss.sockets[0])
+  await until(() => sentPackets.some(p => p.cmd === 'aibot_subscribe'))
+
+  ws.send(JSON.stringify({
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'req-u1' },
+    body: { msgid: 'm-1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' }, text: { content: 'hi' } },
+  }))
+  await until(() => messages.length === 1)
+
+  // Two-chunk passive reply: chunk 1 returns passive-1, chunk 2 omits msgid -> must return passive-1, not undefined.
+  const longMsg = { text: `${'x'.repeat(3900)}\n\n${'y'.repeat(400)}` }
+  const res = await handle.send({ key: 'u1', kind: 'direct' }, longMsg)
+  assert.equal(res.messageId, 'passive-1', 'passive receipt omitting msgid must preserve previousMessageId')
+  assert.equal(passiveCount, 2)
+
+  // Delivered ledger is keyed by chatKey too: partial failure on u1 does not skip chunk 1 when same message object goes to u2.
+  let failNextActive = true
+  const wss2 = await fakeWsServer({
+    checkUpgrade: () => undefined,
+    onSocket(ws2) {
+      ws2.on('message', (raw) => {
+        const packet = JSON.parse(raw)
+        if (packet.cmd === 'aibot_subscribe') {
+          ws2.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 0, errmsg: 'ok' }))
+          return
+        }
+        if (packet.cmd === 'aibot_send_msg') {
+          if (packet.body.chatid === 'u1' && packet.body.markdown.content.includes('y') && failNextActive) {
+            failNextActive = false
+            ws2.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 45009, errmsg: 'rate limit' }))
+            return
+          }
+          ws2.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 0, errmsg: 'ok', body: { msgid: `ok-${packet.body.chatid}` } }))
+        }
+      })
+    },
+  })
+  const sentToU2 = []
+  const origSend = wss2
+  t.after(() => origSend.close())
+  const handle2 = wecom.connect(
+    FIELDS,
+    { fetch: globalThis.fetch, config: { gateway: wss2.url }, runtime: { get: () => ({}), set: () => {} }, log: { warn() {} } },
+    { onMessage: () => {}, onAction: () => {}, onStatus: () => {} },
+  )
+  t.after(() => handle2.stop())
+  const ws2 = await until(() => wss2.sockets[0])
+  ws2.on('message', (raw) => {
+    const p = JSON.parse(raw)
+    if (p.cmd === 'aibot_send_msg' && p.body.chatid === 'u2') sentToU2.push(p.body.markdown.content)
+  })
+  await until(() => wss2.sockets.length === 1)
+  await new Promise(r => setTimeout(r, 30))
+
+  const sharedMsg = { text: `${'x'.repeat(3900)}\n\n${'y'.repeat(400)}` }
+  await assert.rejects(() => handle2.send({ key: 'u1', kind: 'direct' }, sharedMsg), err => /rate limit/.test(err.message))
+  await handle2.send({ key: 'u2', kind: 'direct' }, sharedMsg)
+  assert.equal(sentToU2.length, 2, 'reusing message object on another chat delivers all chunks instead of skipping chunk 0')
+})

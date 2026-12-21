@@ -675,7 +675,7 @@ export default {
           }
           try {
             const result = await request('aibot_respond_msg', body, reqId, { retireOnAmbiguous: true })
-            return { retry: false, messageId: result?.msgid !== undefined ? String(result.msgid) : undefined }
+            return { retry: false, messageId: result?.msgid !== undefined ? String(result.msgid) : previousMessageId }
           } catch (error) {
             if (error?.permanent === true) {
               retireReqId(reqId)
@@ -697,7 +697,8 @@ export default {
         const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT)
         // The core retries the same message object when a chunk fails, so the
         // chunks already out must not go again — the chat would read them twice.
-        const done = delivered.get(message)?.text === String(text ?? '') ? delivered.get(message) : undefined
+        const prev = typeof message === 'object' && message !== null ? delivered.get(message) : undefined
+        const done = prev?.text === String(text ?? '') && prev?.chatKey === chat.key ? prev : undefined
         let count = done?.count ?? 0
         let messageId = done?.messageId
         for (const [index, chunk] of chunks.entries()) {
@@ -725,9 +726,11 @@ export default {
           // inside the socket session that issued it, and never after a timeout.
           messageId = await sendChunk(chat.key, body, messageId)
           count += 1
-          delivered.set(message, { text: String(text ?? ''), count, messageId })
+          if (typeof message === 'object' && message !== null) {
+            delivered.set(message, { chatKey: chat.key, text: String(text ?? ''), count, messageId })
+          }
         }
-        delivered.delete(message)
+        if (typeof message === 'object' && message !== null) delivered.delete(message)
         return { messageId }
       },
       stop: () => {

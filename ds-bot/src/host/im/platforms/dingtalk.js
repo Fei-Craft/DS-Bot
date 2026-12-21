@@ -162,6 +162,7 @@ export default {
             // fetchWithDeadline keeps the timeout armed across headers and body
             // while still honoring stopping.signal immediately on stop().
             let webhookResult
+            let webhookHeadersReceived = false
             try {
               webhookResult = await fetchWithDeadline(env.fetch, hook.url, {
                 method: 'POST',
@@ -169,6 +170,7 @@ export default {
                 body: JSON.stringify({ msgtype: 'markdown', markdown: { title, text: chunk } }),
                 signal: stopping.signal,
               }, async (response, signal) => {
+                webhookHeadersReceived = true
                 if (response.status === 404 || response.status === 410) {
                   await discardBody(response)
                   return { response, parsed: { ok: false, value: {} } }
@@ -193,9 +195,13 @@ export default {
                 return { response, parsed }
               }, fetchTimeoutOf(env))
             } catch (error) {
-              if (error?.unknown !== true && error?.permanent !== true && !stopping.signal.aborted
-                && (error?.name === 'TimeoutError' || error?.name === 'AbortError')) {
-                throw Object.assign(new Error('DingTalk did not answer the send in time'), { unknown: true, cause: error })
+              if (error?.unknown !== true && error?.permanent !== true && !stopping.signal.aborted && !webhookHeadersReceived) {
+                if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+                  throw Object.assign(new Error('DingTalk did not answer the send in time'), { unknown: true, cause: error })
+                }
+                if (!isPreConnectError(error)) {
+                  throw Object.assign(new Error('DingTalk connection broke before answering the send'), { unknown: true, cause: error })
+                }
               }
               throw error
             }
@@ -699,12 +705,38 @@ async function appToken(fields, env, signal) {
       error.permanent = !(response.status >= 500 || response.status === 429)
       throw error
     }
-    return { accessToken: body.access_token, expiresAt: Date.now() + Math.max(60, Number(body.expires_in ?? 7200) - 300) * 1000 }
+    const rawTtl = Number(body.expires_in ?? 7200)
+    const ttl = Number.isFinite(rawTtl) ? rawTtl : 7200
+    return { accessToken: body.access_token, expiresAt: Date.now() + Math.max(60, ttl - 300) * 1000 }
   }, fetchTimeoutOf(env))
+}
+
+const PRE_CONNECT_ERROR_CODES = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'EAI_FAIL', 'EAI_NODATA', 'EAI_ADDRFAMILY',
+  'ECONNREFUSED', 'EHOSTUNREACH', 'EHOSTDOWN', 'ENETUNREACH', 'ENETDOWN',
+  'EADDRNOTAVAIL', 'EACCES', 'EPERM',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'ERR_INVALID_URL', 'ERR_HTTP_INVALID_HEADER_VALUE',
+])
+
+function isPreConnectError(error, depth = 0) {
+  if (error === null || error === undefined || typeof error !== 'object' || depth > 5) return false
+  const code = typeof error.code === 'string' ? error.code.trim().toUpperCase() : ''
+  if (code !== '') return PRE_CONNECT_ERROR_CODES.has(code) || code.startsWith('ERR_SSL_')
+  if (Array.isArray(error.errors) && error.errors.length > 0) {
+    return error.errors.every(item => isPreConnectError(item, depth + 1))
+  }
+  if (error.cause !== undefined) return isPreConnectError(error.cause, depth + 1)
+  return false
 }
 
 async function robot(env, token, clientId, path, body, { signal, delivery = false } = {}) {
   if (token === undefined) throw Object.assign(new Error('DingTalk has no access token yet'), { permanent: false })
+  let headersReceived = false
   try {
     return await fetchWithDeadline(env.fetch, `${gatewayBase(env)}${path}`, {
       method: 'POST',
@@ -712,6 +744,7 @@ async function robot(env, token, clientId, path, body, { signal, delivery = fals
       body: JSON.stringify(body),
       ...(signal !== undefined ? { signal } : {}),
     }, async (response, deadlineSignal) => {
+      headersReceived = true
       if (response.status === 204) {
         await discardBody(response)
         return {}
@@ -758,9 +791,13 @@ async function robot(env, token, clientId, path, body, { signal, delivery = fals
     }, fetchTimeoutOf(env))
   } catch (error) {
     if (delivery === true && error?.unknown !== true && error?.permanent !== true
-      && signal?.aborted !== true
-      && (error?.name === 'TimeoutError' || error?.name === 'AbortError')) {
-      throw Object.assign(new Error('DingTalk did not answer the send in time'), { unknown: true, cause: error })
+      && signal?.aborted !== true && !headersReceived) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw Object.assign(new Error('DingTalk did not answer the send in time'), { unknown: true, cause: error })
+      }
+      if (!isPreConnectError(error)) {
+        throw Object.assign(new Error('DingTalk connection broke before answering the send'), { unknown: true, cause: error })
+      }
     }
     throw error
   }

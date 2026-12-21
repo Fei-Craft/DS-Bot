@@ -784,10 +784,29 @@ export default {
         const prev = typeof message === 'object' && message !== null ? delivered.get(message) : undefined
         const done = prev?.text === text && prev?.chatKey === chat.key ? prev : undefined
         let usePlain = done?.plain === true || markdownUnsupported
-        let chunks = usePlain
-          ? chunkMarkdown(toPlain(text), TEXT_LIMIT)
-          : chunkMarkdown(toQqMarkdown(text), TEXT_LIMIT)
         let count = done?.count ?? 0
+        let chunks
+        if (done?.chunks !== undefined) {
+          chunks = [...done.chunks]
+          if (!done.plain && usePlain) {
+            if (count === 0) {
+              chunks = chunkMarkdown(toPlain(text), TEXT_LIMIT)
+            } else if (count < chunks.length) {
+              const tailPlain = chunkMarkdown(toPlain(chunks.slice(count).join('\n\n')), TEXT_LIMIT)
+              chunks = [...chunks.slice(0, count), ...(tailPlain.length > 0 ? tailPlain : [toPlain(chunks[count]) || chunks[count]])]
+            }
+            if (typeof message === 'object' && message !== null) {
+              delivered.set(message, {
+                chatKey: chat.key, text, plain: true, chunks: [...chunks], count, messageId: done.messageId,
+                ...(done.pending !== undefined ? { pending: done.pending } : {}),
+              })
+            }
+          }
+        } else {
+          chunks = usePlain
+            ? chunkMarkdown(toPlain(text), TEXT_LIMIT)
+            : chunkMarkdown(toQqMarkdown(text), TEXT_LIMIT)
+        }
         let messageId = done?.messageId
         let pendingReply = done?.pending
         const currentMsgId = passiveContext.get(chat.key)?.msgId
@@ -799,7 +818,7 @@ export default {
           if (reply.msg_id !== undefined) {
             pendingReply = { index, msgId: reply.msg_id, seq: reply.msg_seq }
             if (typeof message === 'object' && message !== null) {
-              delivered.set(message, { chatKey: chat.key, text, plain: usePlain, count, messageId, pending: pendingReply })
+              delivered.set(message, { chatKey: chat.key, text, plain: usePlain, chunks: [...chunks], count, messageId, pending: pendingReply })
             }
           }
           return reply
@@ -832,8 +851,11 @@ export default {
               if (index === 0) {
                 const plainChunks = chunkMarkdown(toPlain(text), TEXT_LIMIT)
                 chunks = plainChunks.length > 0 ? plainChunks : [toPlain(chunk) || chunk]
-                if (typeof message === 'object' && message !== null && pendingReply !== undefined) {
-                  delivered.set(message, { chatKey: chat.key, text, plain: true, count, messageId, pending: pendingReply })
+                if (typeof message === 'object' && message !== null) {
+                  delivered.set(message, {
+                    chatKey: chat.key, text, plain: true, chunks: [...chunks], count, messageId,
+                    ...(pendingReply !== undefined ? { pending: pendingReply } : {}),
+                  })
                 }
                 sent = await authedApi(base, {
                   method: 'POST',
@@ -843,8 +865,11 @@ export default {
               } else {
                 const tailPlain = chunkMarkdown(toPlain(chunks.slice(index).join('\n\n')), TEXT_LIMIT)
                 chunks = [...chunks.slice(0, index), ...(tailPlain.length > 0 ? tailPlain : [toPlain(chunk) || chunk])]
-                if (typeof message === 'object' && message !== null && pendingReply !== undefined) {
-                  delivered.set(message, { chatKey: chat.key, text, plain: true, count, messageId, pending: pendingReply })
+                if (typeof message === 'object' && message !== null) {
+                  delivered.set(message, {
+                    chatKey: chat.key, text, plain: true, chunks: [...chunks], count, messageId,
+                    ...(pendingReply !== undefined ? { pending: pendingReply } : {}),
+                  })
                 }
                 sent = await authedApi(base, {
                   method: 'POST',
@@ -858,7 +883,7 @@ export default {
           count += 1
           pendingReply = undefined
           if (typeof message === 'object' && message !== null) {
-            delivered.set(message, { chatKey: chat.key, text, plain: usePlain, count, messageId })
+            delivered.set(message, { chatKey: chat.key, text, plain: usePlain, chunks: [...chunks], count, messageId })
           }
         }
         if (typeof message === 'object' && message !== null) delivered.delete(message)
@@ -896,7 +921,31 @@ export default {
   },
 }
 
+const PRE_CONNECT_ERROR_CODES = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'EAI_FAIL', 'EAI_NODATA', 'EAI_ADDRFAMILY',
+  'ECONNREFUSED', 'EHOSTUNREACH', 'EHOSTDOWN', 'ENETUNREACH', 'ENETDOWN',
+  'EADDRNOTAVAIL', 'EACCES', 'EPERM',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'ERR_INVALID_URL', 'ERR_HTTP_INVALID_HEADER_VALUE',
+])
+
+function isPreConnectError(error, depth = 0) {
+  if (error === null || error === undefined || typeof error !== 'object' || depth > 5) return false
+  const code = typeof error.code === 'string' ? error.code.trim().toUpperCase() : ''
+  if (code !== '') return PRE_CONNECT_ERROR_CODES.has(code) || code.startsWith('ERR_SSL_')
+  if (Array.isArray(error.errors) && error.errors.length > 0) {
+    return error.errors.every(item => isPreConnectError(item, depth + 1))
+  }
+  if (error.cause !== undefined) return isPreConnectError(error.cause, depth + 1)
+  return false
+}
+
 async function api(env, token, path, { method = 'GET', body, signal, delivery = false } = {}) {
+  let headersReceived = false
   try {
     return await fetchWithDeadline(
       env.fetch,
@@ -908,6 +957,7 @@ async function api(env, token, path, { method = 'GET', body, signal, delivery = 
         ...(signal !== undefined ? { signal } : {}),
       },
       async (response, deadlineSignal) => {
+        headersReceived = true
         if (response.status === 204) {
           await discardBody(response)
           return {}
@@ -973,9 +1023,13 @@ async function api(env, token, path, { method = 'GET', body, signal, delivery = 
     )
   } catch (error) {
     if (delivery === true && error?.unknown !== true && error?.permanent !== true
-      && signal?.aborted !== true
-      && (error?.name === 'TimeoutError' || error?.name === 'AbortError')) {
-      throw Object.assign(new Error('QQ did not answer the send in time'), { unknown: true, cause: error })
+      && signal?.aborted !== true && !headersReceived) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw Object.assign(new Error('QQ did not answer the send in time'), { unknown: true, cause: error })
+      }
+      if (!isPreConnectError(error)) {
+        throw Object.assign(new Error('QQ connection broke before answering the send'), { unknown: true, cause: error })
+      }
     }
     throw error
   }

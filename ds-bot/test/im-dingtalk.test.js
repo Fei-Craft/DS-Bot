@@ -945,3 +945,75 @@ test('DingTalk sendFile, upload error classification, audio/video inbound, unmen
   assert.equal(skipped.images.length, 0)
   assert.equal(fake.calls.some(c => c.params?.downloadCode === 'skip1'), false, 'unmentioned group media is not downloaded')
 })
+
+test('DingTalk guards non-numeric expires_in and marks pre-headers TCP reset on webhook/OpenAPI sends as unknown: true while keeping ECONNREFUSED retryable', async (t) => {
+  const fake = await fakeDingtalk()
+  const resetServer = createServer((req) => {
+    req.resume()
+    req.on('end', () => req.socket.destroy())
+  })
+  await new Promise(resolve => resetServer.listen(0, '127.0.0.1', resolve))
+  const resetUrl = `http://127.0.0.1:${resetServer.address().port}/reset`
+  t.after(() => { resetServer.close(); fake.close() })
+
+  const base = env(fake)
+  let tokenCount = 0
+  let sendMode = 'reset'
+  const fetchImpl = async (url, init) => {
+    const s = String(url)
+    if (s.includes('/gettoken')) {
+      tokenCount += 1
+      return new Response(JSON.stringify({ errcode: 0, access_token: `tok-${tokenCount}`, expires_in: 'invalid' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (s.includes('/webhook/') || s.endsWith('/v1.0/robot/oToMessages/batchSend')) {
+      if (sendMode === 'reset') return globalThis.fetch(resetUrl, init)
+      if (sendMode === 'refused') {
+        throw Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' }),
+        })
+      }
+    }
+    return base.fetch(url, init)
+  }
+  const messages = []
+  const handle = dingtalk.connect(FIELDS, { ...base, fetch: fetchImpl }, {
+    onMessage: async msg => { messages.push(msg) },
+    onAction: () => {},
+    onStatus: () => {},
+  })
+  t.after(() => handle.stop())
+  const ws = await until(() => fake.sockets[0])
+
+  // OpenAPI batchSend pre-headers TCP reset -> unknown: true (does not double-deliver on retry).
+  await assert.rejects(
+    () => handle.send({ key: 'u-open', kind: 'direct' }, { text: 'via openapi' }),
+    error => error.unknown === true && error.cause !== undefined,
+  )
+  // Pre-connect ECONNREFUSED -> stays retryable (unknown !== true).
+  sendMode = 'refused'
+  await assert.rejects(
+    () => handle.send({ key: 'u-open', kind: 'direct' }, { text: 'via openapi' }),
+    error => error.unknown !== true && error.permanent !== true,
+  )
+
+  // Session webhook pre-headers TCP reset -> unknown: true, no OpenAPI fallback.
+  fake.push(ws, callback({ conversationType: '1', senderStaffId: 'u-hook', text: { content: 'hi' }, msgtype: 'text', msgId: 'm-hook', sessionWebhook: fake.webhook }, 'cb-hook'))
+  await until(() => messages.some(m => m.messageId === 'm-hook'))
+  sendMode = 'reset'
+  await assert.rejects(
+    () => handle.send({ key: 'u-hook', kind: 'direct' }, { text: 'via webhook' }),
+    error => error.unknown === true && error.cause !== undefined,
+  )
+  // Pre-connect ECONNREFUSED on webhook -> retryable (unknown !== true), still no OpenAPI fallback.
+  sendMode = 'refused'
+  await assert.rejects(
+    () => handle.send({ key: 'u-hook', kind: 'direct' }, { text: 'via webhook' }),
+    error => error.unknown !== true && error.permanent !== true,
+  )
+  assert.equal(fake.calls.some(c => c.path === '/v1.0/robot/oToMessages/batchSend'), false)
+  // Non-numeric expires_in fell back cleanly (token fetched once, no crash or NaN poisoning).
+  assert.equal(tokenCount, 1)
+})

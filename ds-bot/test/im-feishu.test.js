@@ -2016,3 +2016,41 @@ test('Feishu tracks group chatKind for card.action.trigger with dedup id and ski
   assert.equal(actions[0].chat.kind, 'group')
   assert.equal(actions[0].id, 'evt_card_1')
 })
+
+test('Feishu marks pre-headers TCP reset on delivery as unknown: true while keeping ECONNREFUSED retryable', async (t) => {
+  const fake = await fakeFeishu()
+  const resetServer = createServer((req) => {
+    req.resume()
+    req.on('end', () => req.socket.destroy())
+  })
+  await new Promise(resolve => resetServer.listen(0, '127.0.0.1', resolve))
+  const resetUrl = `http://127.0.0.1:${resetServer.address().port}/reset`
+  t.after(() => { resetServer.close(); fake.close() })
+
+  const base = env(fake)
+  let mode = 'reset'
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('/open-apis/im/v1/messages')) {
+      if (mode === 'reset') return globalThis.fetch(resetUrl, init)
+      if (mode === 'refused') {
+        throw Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' }),
+        })
+      }
+    }
+    return base.fetch(url, init)
+  }
+  const handle = feishu.connect(FIELDS, { ...base, fetch: fetchImpl }, { onMessage() {}, onAction() {}, onStatus() {} })
+  t.after(() => handle.stop())
+  await until(() => fake.sockets.length === 1)
+
+  await assert.rejects(
+    () => handle.send({ key: 'oc_1', kind: 'direct' }, { text: 'hello' }),
+    error => error.unknown === true && error.cause !== undefined,
+  )
+  mode = 'refused'
+  await assert.rejects(
+    () => handle.send({ key: 'oc_1', kind: 'direct' }, { text: 'hello' }),
+    error => error.unknown !== true && error.permanent !== true,
+  )
+})

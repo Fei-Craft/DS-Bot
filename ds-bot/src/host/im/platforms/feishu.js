@@ -1040,12 +1040,37 @@ async function tenantToken(fields, env, { signal } = {}) {
   )
 }
 
+const PRE_CONNECT_ERROR_CODES = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'EAI_FAIL', 'EAI_NODATA', 'EAI_ADDRFAMILY',
+  'ECONNREFUSED', 'EHOSTUNREACH', 'EHOSTDOWN', 'ENETUNREACH', 'ENETDOWN',
+  'EADDRNOTAVAIL', 'EACCES', 'EPERM',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'ERR_INVALID_URL', 'ERR_HTTP_INVALID_HEADER_VALUE',
+])
+
+function isPreConnectError(error, depth = 0) {
+  if (error === null || error === undefined || typeof error !== 'object' || depth > 5) return false
+  const code = typeof error.code === 'string' ? error.code.trim().toUpperCase() : ''
+  if (code !== '') return PRE_CONNECT_ERROR_CODES.has(code) || code.startsWith('ERR_SSL_')
+  if (Array.isArray(error.errors) && error.errors.length > 0) {
+    return error.errors.every(item => isPreConnectError(item, depth + 1))
+  }
+  if (error.cause !== undefined) return isPreConnectError(error.cause, depth + 1)
+  return false
+}
+
 // Every call is bounded end to end by fetchWithDeadline and answers to the
 // connection's stopping signal, so a stalled OpenAPI socket can neither pin a
 // send nor outlive stop(). `delivery` marks the POST that puts a message into
-// a chat: a timeout there — or an aborted or invalid body on an HTTP 2xx —
-// leaves the outcome unknown, because retrying would post the message twice.
+// a chat: a timeout or post-connect transport break there — or an aborted or
+// invalid body on an HTTP 2xx — leaves the outcome unknown, because retrying
+// would post the message twice.
 async function api(env, base, token, path, { method = 'GET', body, signal, delivery = false } = {}) {
+  let headersReceived = false
   try {
     return await fetchWithDeadline(
       env.fetch,
@@ -1057,6 +1082,7 @@ async function api(env, base, token, path, { method = 'GET', body, signal, deliv
         ...(signal !== undefined ? { signal } : {}),
       },
       async (response, deadlineSignal) => {
+        headersReceived = true
         const parsed = await readApiJson(response, deadlineSignal, {
           unknownOnOkError: delivery ? 'Feishu accepted the send but did not finish the response body' : undefined,
         })
@@ -1079,9 +1105,13 @@ async function api(env, base, token, path, { method = 'GET', body, signal, deliv
     )
   } catch (error) {
     if (delivery === true && error?.unknown !== true && error?.permanent !== true
-      && signal?.aborted !== true
-      && (error?.name === 'TimeoutError' || error?.name === 'AbortError')) {
-      throw Object.assign(new Error('Feishu did not answer the send in time'), { unknown: true, cause: error })
+      && signal?.aborted !== true && !headersReceived) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw Object.assign(new Error('Feishu did not answer the send in time'), { unknown: true, cause: error })
+      }
+      if (!isPreConnectError(error)) {
+        throw Object.assign(new Error('Feishu connection broke before answering the send'), { unknown: true, cause: error })
+      }
     }
     throw error
   }
