@@ -735,7 +735,7 @@ export function install(rt) {
         // model's rationale or internal error text.
         if (automatic) entry.review = { ...entry.review, status: 'manual', reason: copyFor(reasonCode), ...(typeof reasonCode === 'string' ? { reasonCode } : {}) }
         changed(entry)
-        // Group sessions, background tasks, and archived/switching segments (plus their
+        // Group sessions, Workers, background tasks, and archived/switching segments (plus their
         // subagents) run in hidden Sessions owned by DS Bot's cards (group member card,
         // task deck, inbox, or Bot tail), so they never race DSH's own card or close
         // with `unavailable` when a subagent has no downstream host answerer.
@@ -745,7 +745,7 @@ export function install(rt) {
           ? owner.ownerSessionId
           : rt.roomOf(owner.roomId)?.sessions?.[owner.botId] ?? owner.ownerSessionId
         rt.yieldRoomTurn?.(yieldSession)
-        if (directLocal || owner.roomId !== undefined || owner.taskId !== undefined || owner.archived === true) return
+        if (directLocal || owner.workerId !== undefined || owner.roomId !== undefined || owner.taskId !== undefined || owner.archived === true) return
         request.signal = linked.signal
         Promise.resolve().then(next).then(outcome => {
           if (outcome !== 'unavailable' || owner.ownerSessionId !== owner.sessionId) complete(outcome)
