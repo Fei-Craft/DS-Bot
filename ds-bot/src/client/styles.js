@@ -151,6 +151,10 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-rail-top>.bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account){border:0;background:transparent;color:var(--bt-ink-2)}
 .bt-rail-top>.bt-round:hover,.bt-leftcol-foot-rail>.bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-leftcol-foot-rail .bt-you{background:transparent;box-shadow:none}
+@media (max-height:360px){
+.bt-leftcol>.bt-side{overflow-y:auto;overscroll-behavior:contain}
+.bt-leftcol>.bt-side>.bt-list{flex:none;overflow:visible}
+}
 /* A drag that crosses the rail's snap line rides the spring to its target: the
    content is pinned at the target size so only the column's edge moves. */
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
