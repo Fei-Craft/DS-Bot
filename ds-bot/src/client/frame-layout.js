@@ -83,13 +83,13 @@ export function frameLayout({ viewport, sidebarWidth, pref, drawer = false, pane
  * a window with no panel never reaches past it.
  * @param {{viewport: number, sidebarWidth: number, pref: 'open'|'rail'|'hidden',
  *   drawer?: boolean, panel: null | {view: string, yielded: boolean},
- *   mode?: string, chatWidth?: number}} input
+ *   mode?: string, chatWidth?: number, fixedColumn?: number}} input
  * @returns {{left: 'open'|'rail'|'drawer'|'hidden', panel: 'none'|'shown'|'folded'|'overlay'|'drawer'|'workbench'|'fullscreen',
  *   column: number, room: number, chat?: number}}
  *   `chat` is the conversation's width in the workbench.
  */
 export function sideAppFrame(input) {
-  const { viewport, panel = null, mode = DEFAULT_SIDE_APP_MODE, chatWidth = WORKBENCH_CHAT.initial } = input
+  const { viewport, panel = null, mode = DEFAULT_SIDE_APP_MODE, chatWidth = WORKBENCH_CHAT.initial, fixedColumn } = input
   const drawn = drawnMode(mode)
   if (panel === null || drawn === 'sidebar') return frameLayout(input)
   const base = frameLayout({ ...input, panel: null })
@@ -99,6 +99,12 @@ export function sideAppFrame(input) {
   if (drawn === 'drawer') return { ...base, panel: !narrow && base.room >= need ? 'drawer' : 'overlay' }
   const chat = Math.max(WORKBENCH_CHAT.min, Math.min(WORKBENCH_CHAT.max, Math.round(chatWidth)))
   const fits = occupied => occupied + need + chat <= viewport
+  if (fixedColumn !== undefined) {
+    return {
+      left: fixedColumn > 0 ? 'open' : 'hidden', column: fixedColumn, room: Math.max(0, viewport - fixedColumn),
+      ...(!narrow && fits(fixedColumn) ? { panel: 'workbench', chat } : { panel: 'overlay' }),
+    }
+  }
   if (!narrow && fits(base.column)) return { ...base, panel: 'workbench', chat }
   // The workbench gives the left column's room to the panel before it covers the chat.
   if (!narrow && base.left === 'open' && fits(RAIL_WIDTH)) {

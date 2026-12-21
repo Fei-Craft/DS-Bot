@@ -798,9 +798,9 @@ export class BotViews {
    * view under `point` or currently focused so side buttons navigate that webpage instead
    * of switching DS Bot conversations. Returns `true` when a Bot browser view owns the event.
    */
-  navigateActiveView(direction, point = null) {
+  navigateActiveView(direction, point = null, host = 'main') {
     if (direction !== 'back' && direction !== 'forward') return false
-    const entry = this.#findVisibleViewAt(point) ?? this.#findFocusedView()
+    const entry = this.#findVisibleViewAt(point, host) ?? this.#findFocusedView(host)
     if (!entry) return false
     const contents = entry.view.webContents
     if (direction === 'back' && contents.canGoBack()) contents.goBack()
@@ -808,9 +808,9 @@ export class BotViews {
     return true
   }
 
-  #findFocusedView() {
+  #findFocusedView(host) {
     for (const entry of this.#views.values()) {
-      if (entry.visibleNow && !entry.view.webContents.isDestroyed() && entry.view.webContents.isFocused?.()) {
+      if (entry.owner === host && entry.visibleNow && !entry.view.webContents.isDestroyed() && entry.view.webContents.isFocused?.()) {
         return entry
       }
     }

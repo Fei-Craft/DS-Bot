@@ -27,6 +27,7 @@ function fakeWindow(options) {
     isFullScreen: () => false,
     getNormalBounds: () => ({ x: options.x, y: options.y, width: options.width, height: options.height }),
     getBounds: () => ({ x: options.x, y: options.y, width: options.width, height: options.height }),
+    getContentBounds: () => win.getBounds(),
     show: () => { win.visible = true; win.emit('show') },
     hide: () => { win.visible = false; win.emit('hide') },
     focus: () => { win.focused += 1 },
@@ -37,22 +38,45 @@ function fakeWindow(options) {
   return win
 }
 
-function setup(t, { displays = [PRIMARY], origin = ORIGIN, onBeforeClose } = {}) {
+function setup(t, { displays = [PRIMARY], origin = ORIGIN, onBeforeClose, onNavigate, getCursorScreenPoint } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-side-app-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const windows = []
   const closed = []
   const manager = createSideAppWindow({
     BrowserWindow: class { constructor(options) { const win = fakeWindow(options); windows.push(win); return win } },
-    screen: { getAllDisplays: () => displays, getPrimaryDisplay: () => displays[0] },
+    screen: { getAllDisplays: () => displays, getPrimaryDisplay: () => displays[0], getCursorScreenPoint },
     boundsFile: join(dir, 'side-app-window-bounds.json'),
     getOrigin: () => origin,
     preloadPath: '/app/src/side-app-preload.cjs',
     onBeforeClose,
+    onNavigate,
     onClosed: reason => closed.push(reason),
   })
   return { manager, windows, closed, dir }
 }
+
+test('Side App mouse navigation uses the side window coordinates and only consumes handled commands', (t) => {
+  const calls = []
+  let cursor
+  const { manager } = setup(t, {
+    onNavigate: (direction, point) => { calls.push([direction, point]); return direction === 'back' },
+    getCursorScreenPoint: () => cursor,
+  })
+  const { window } = manager.open()
+  const { x, y } = window.getContentBounds()
+  cursor = { x: x + 17, y: y + 51 }
+  let prevented = 0
+  const event = { preventDefault: () => { prevented += 1 } }
+  window.emit('app-command', event, 'browser-refresh')
+  window.emit('app-command', event, 'browser-backward')
+  cursor = undefined
+  window.emit('app-command', event, 'browser-forward')
+  manager.close()
+  window.emit('app-command', event, 'browser-backward')
+  assert.deepEqual(calls, [['back', { x: 17, y: 51 }], ['forward', null]])
+  assert.equal(prevented, 1)
+})
 
 test('the first open builds one window for the Side App page with the narrow bridge', (t) => {
   const { manager, windows } = setup(t)

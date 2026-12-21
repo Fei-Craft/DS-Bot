@@ -34,6 +34,7 @@ import { RIGHT_PANE_TAB_SLOT, SIDEBAR_SETTINGS_SLOT, ShellOverlayHost, slots, us
 export { ShellOverlayHost }
 import { createTeam } from './team.js'
 import { conversationTitleOf, useWindowTitle } from './window-title.js'
+import { useSideAppWindow } from './side-app-window-state.js'
 
 const LazyWorkspacePaneBody = createRetryableLazy(
   createChunkLoader(() => import('./right-panel.js'), /\/right-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i),
@@ -358,6 +359,7 @@ export function App({ initialTeam } = {}) {
     onSelectPanel: (id) => { setSidebarPanelId(id); closeDrawer({ restoreFocus: true }) },
   })
   const inClassicMode = surfaceMode === 'agent'
+  const sideAppWindow = useSideAppWindow()
   const classicHidden = inClassicMode && !isNarrow && sidebarPref === 'hidden'
   const sideWidthCss = isNarrow
     ? `min(${sidebarWidth}px, max(264px, 84vw))`
@@ -997,6 +999,7 @@ export function App({ initialTeam } = {}) {
             h(SidebarFooterActions, { wide: true, className: 'dsb-sidebar-footer-actions' }))))
     : h(TeamSidebar, {
       ...views,
+      sideAppWindow,
       useUi: useTeamUi,
       actions: teamSidebarActions,
       wide: effectivePref === 'open',
@@ -1061,7 +1064,7 @@ export function App({ initialTeam } = {}) {
         ? h('div', { className: 'dsb-classic-none' }, h(AgentEmptyHero, { actions, readOnly, noSession: true }))
         : (rosterReady ? h('div', { className: 'bt-empty' }, t('Setting up your Main Bot…')) : null)))),
   h(Contain, { onError: closeOverlays },
-    h(Overlays, { ...views, workspace, dshBridgeProps }),
+    h(Overlays, { ...views, workspace, dshBridgeProps, classic: inClassicMode }),
     h(DeepSeekSignIn, views),
     shortcutsOpen ? h(Suspense, { fallback: null }, h(LazyShortcutsDialog, {
       open: shortcutsOpen,

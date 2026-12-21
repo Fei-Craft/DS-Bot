@@ -7,8 +7,8 @@ import {
 } from '../src/client/side-app-mode.js'
 
 const details = (yielded = false) => ({ view: 'details', yielded })
-const at = (viewport, { sidebarWidth = 280, pref = 'open', drawer = false, panel = details(), mode, chatWidth } = {}) =>
-  sideAppFrame({ viewport, sidebarWidth, pref, drawer, panel, mode, chatWidth })
+const at = (viewport, { sidebarWidth = 280, pref = 'open', drawer = false, panel = details(), mode, chatWidth, fixedColumn } = {}) =>
+  sideAppFrame({ viewport, sidebarWidth, pref, drawer, panel, mode, chatWidth, fixedColumn })
 
 test('a stored layout names a mode only when it is one of the five', () => {
   assert.deepEqual(SIDE_APP_MODES, ['sidebar', 'drawer', 'workbench', 'fullscreen', 'window'])
@@ -65,6 +65,17 @@ test('the workbench keeps the conversation beside the panel', () => {
   // Narrower still: it covers.
   assert.equal(at(RAIL_WIDTH + need + WORKBENCH_CHAT.min - 1, { mode: 'workbench' }).panel, 'overlay')
   assert.equal(at(700, { mode: 'workbench' }).panel, 'overlay')
+})
+
+test('the Classic grid column stays fixed when laying out the workbench', () => {
+  const classic = { mode: 'workbench', fixedColumn: 280 }
+  const wide = at(1440, classic)
+  assert.equal(wide.panel, 'workbench')
+  assert.equal(wide.column, 280)
+  assert.equal(wide.room, 1160)
+  assert.equal(at(1000, classic).panel, 'overlay', 'the Classic column cannot shrink to the team avatar rail')
+  assert.equal(at(1000, { ...classic, fixedColumn: 0 }).panel, 'workbench', 'a hidden column leaves the whole window')
+  assert.equal(at(768, { ...classic, fixedColumn: 0 }).panel, 'overlay')
 })
 
 test('a full screen takes the window in every width', () => {

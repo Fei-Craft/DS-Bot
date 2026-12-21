@@ -1106,7 +1106,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
  * `id` is the Session id the panel follows and `side` the open chat's id. Without the
  * Desktop bridge the browser view never shows; side chats need no bridge.
  */
-export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sidebar', roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [] }) {
+export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sidebar', fixedColumn, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [] }) {
   useSyncExternalStore(subscribeSideApps, sideAppsVersion, sideAppsVersion)
   const bot = roster.byId[pane.id]
   const roomSubject = roster.roomsById?.[pane.id]
@@ -1234,11 +1234,15 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : null
     observer?.observe(node)
     return () => { observer?.disconnect(); chatRoom.setWorkbenchLeft(null) }
-  }, [placement, leaving, covers, pane.id])
+  }, [placement, leaving, covers, pane.id, fixedColumn])
+  const opener = useRef(null)
+  useLayoutEffect(() => {
+    opener.current = openerBeforeOpen({ panel: root.current, active: typeof document === 'undefined' ? null : document.activeElement })
+  }, [])
   // A covering panel leaves the conversation and the column under it unreachable.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!blocking || leaving || typeof document === 'undefined') return undefined
-    const held = [...document.querySelectorAll('.bt-leftcol, [data-bt-center]')]
+    const held = [...document.querySelectorAll('.bt-leftcol, .dsb-frame[data-surface="agent"] > .dsb-side, [data-bt-center]')]
     for (const element of held) acquireInert(element)
     return () => { for (const element of held) releaseInert(element) }
   }, [blocking, leaving, pane.id])
@@ -1260,10 +1264,6 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
   // Focus is not taken when the panel opens (the chat box keeps it). When the panel starts
   // to leave, focus that is inside it goes back to what had it before, else to the
   // conversation's own entry in the header; focus anywhere else stays put.
-  const opener = useRef(null)
-  useLayoutEffect(() => {
-    opener.current = openerBeforeOpen({ panel: root.current, active: typeof document === 'undefined' ? null : document.activeElement })
-  }, [])
   useLayoutEffect(() => {
     if (!leaving || typeof document === 'undefined') return
     const target = focusTargetOnClose({ panel: root.current, active: document.activeElement, opener: opener.current, find: selector => document.querySelector(selector) })
@@ -1511,7 +1511,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     'aria-label': viewLabel,
     'data-leaving': leaving || undefined, 'aria-hidden': leaving || covered || undefined, 'data-settling': settling || undefined,
     'data-instant': instant || undefined, 'data-dragging': dragging || undefined, 'data-overlay': covers || undefined, 'data-mode': placement,
-    style: { '--bt-panel-w': `${panelWidth}px`, '--bt-workbench-chat': `${chatWidth}px` },
+    style: { '--bt-panel-w': `${panelWidth}px`, '--bt-workbench-chat': `${chatWidth}px`, '--bt-left-inset': fixedColumn === undefined ? undefined : `${fixedColumn}px` },
     onAnimationEnd: (event) => { if (event.target === event.currentTarget) setLanded(true) },
   },
     leaving || covers || placement === 'fullscreen' ? null : h('div', {
@@ -1533,7 +1533,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, mode = 'sideba
     view === 'workspace'
       ? (!hasWs ? h('div', { key: 'workspace-empty', className: 'bt-panel-view bt-panel-workspace' }) : null)
       : view === 'browser' && browserOwner
-        ? h(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser })
+        ? h(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions: panelActions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser })
         : fileTab && typeof activeFileApp?.render === 'function'
           ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id })
           : customSideApp

@@ -4,7 +4,7 @@
 import { createElement as h, Fragment, Suspense, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { sideAppFrame, FALLBACK_SIDEBAR_WIDTH } from '../../../ds-bot/src/client/frame-layout.js'
-import { WORKBENCH_CHAT, WORKBENCH_CHAT_KEY, drawnMode, readGeometry, sideAppModeOf } from '../../../ds-bot/src/client/side-app-mode.js'
+import { PHONE_WIDTH, WORKBENCH_CHAT, WORKBENCH_CHAT_KEY, drawnMode, readGeometry, sideAppModeOf } from '../../../ds-bot/src/client/side-app-mode.js'
 import { reducedMotion, useLinger } from '../../../ds-bot/src/client/motion.js'
 import { openingModel } from '../../../ds-bot/src/client/opening-model.js'
 import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
@@ -110,7 +110,7 @@ const LazyOpeningCover = lazyOverlay(
   /\/opening(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 
-export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, dshBridgeProps, actions, workspace }) {
+export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, dshBridgeProps, actions, workspace, classic }) {
   const roster = useRoster(value => value)
   const ui = useUi(value => value)
   const groupActivity = ui.groupActivity
@@ -227,18 +227,21 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   // The Side App's placement follows the subject the panel is open for: its own
   // override, else the team's default (side-app-mode.js).
   const mode = sideAppModeOf(roster.prefs, open ? (roster.byId[open.id] ?? roster.roomsById[open.id]) : undefined)
+  const fixedColumn = classic
+    ? (frameSnap.viewport <= PHONE_WIDTH || pref === 'hidden' ? 0 : Math.min(frameSnap.sidebarWidth, Math.max(264, frameSnap.viewport - 420)))
+    : undefined
+  const sideAppWindow = useSideAppWindow()
   const layout = sideAppFrame({
     viewport: frameSnap.viewport, sidebarWidth: frameSnap.sidebarWidth,
     pref, drawer: ui.leftDrawer === true,
-    panel: open ? { view: open.view, yielded: ui.panelYield === true } : null,
-    mode, chatWidth: readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max]),
+    panel: open && !sideAppWindow ? { view: open.view, yielded: ui.panelYield === true } : null,
+    mode, fixedColumn, chatWidth: readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max]),
   })
   const shown = open !== null && layout.panel !== 'folded' ? open : null
   // While the panel stands in its own window this window draws none: the window's page
   // shows it, and a second copy here would take the Bot browser view back from it.
   // When that window goes, the coordinator says so and the panel is drawn here again,
   // as the sidebar. The user's saved layout is never touched by this.
-  const sideAppWindow = useSideAppWindow()
   const here = shown !== null && !sideAppWindow ? shown : null
   const [kept, setKept] = useState(here)
   useEffect(() => {
@@ -393,7 +396,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'panel', active: here !== null, notify: here !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${pane.fileTab ?? ''}:${workspace?.active ?? ''}`,
       onDismiss: () => actions.closePanel?.(), actions,
-    }, createPortal(wrap(h(LazyBotPanel, { pane, leaving: here === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === 'overlay', mode: drawnMode(mode), roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS })), document.body)) : null,
+    }, createPortal(wrap(h(LazyBotPanel, { pane, leaving: here === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === 'overlay', mode: drawnMode(mode), fixedColumn, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS })), document.body)) : null,
     ui.newChat ? h(OverlayBoundary, {
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,

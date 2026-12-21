@@ -25,10 +25,12 @@ async function withPanel(t) {
   `)
   const harness = makeStatefulReact()
   const mod = { exports: {} }
-  const names = ['window', 'document', 'localStorage', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame']
+  const names = ['window', 'document', 'localStorage', 'ResizeObserver', 'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame']
   const before = Object.fromEntries(names.map(name => [name, globalThis[name]]))
   const left = { inert: false }
+  const classic = { inert: false }
   const center = { inert: false }
+  const margin = new Map()
   const written = []
   globalThis.window = {
     innerWidth: 1440, innerHeight: 900,
@@ -40,17 +42,22 @@ async function withPanel(t) {
     documentElement: { style: { setProperty() {}, removeProperty() {} }, hasAttribute: () => false },
     activeElement: null,
     querySelector: () => null,
-    querySelectorAll: selector => (String(selector).includes('bt-leftcol') ? [left, center] : []),
+    querySelectorAll: selector => [
+      ...(selector.includes('bt-leftcol') ? [left] : []),
+      ...(selector.includes('.dsb-frame[data-surface="agent"] > .dsb-side') ? [classic] : []),
+      ...(selector.includes('[data-bt-center]') ? [center] : []),
+    ],
     addEventListener() {}, removeEventListener() {},
     head: { appendChild() {} },
     createElement: () => ({
       dataset: {}, style: {}, textContent: '',
-      sheet: { cssRules: [{ style: { setProperty() {}, removeProperty() {}, toString: () => '' } }] },
+      sheet: { cssRules: [{ style: { setProperty: (name, value) => margin.set(name, value), removeProperty: name => margin.delete(name), getPropertyValue: name => margin.get(name) ?? '', toString: () => '' } }] },
       remove() {},
     }),
   }
   globalThis.localStorage = { getItem: () => null, setItem: (key, value) => written.push([key, value]) }
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.MutationObserver = class { observe() {} disconnect() {} }
   globalThis.requestAnimationFrame = () => 0
   globalThis.cancelAnimationFrame = () => {}
   t.after(() => {
@@ -61,8 +68,7 @@ async function withPanel(t) {
     }
   })
   new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (id === 'react-dom' ? { createPortal: el => el } : harness.React))
-  // Plugin Side Apps stand in for the view: they are the only renderers that receive
-  // the panel's actions directly, which is what hands text to the conversation.
+  // Plugin Side Apps expose the panel's handoff without driving a built-in view.
   let handed = null
   const probe = { id: 'probe', label: 'Probe', width: { min: 280, initial: 320 } }
   const wide = { id: 'wide', label: 'Wide', width: { min: 400, initial: 400 } }
@@ -80,26 +86,69 @@ async function withPanel(t) {
   const calls = []
   const closed = []
   const actions = {
-    closeOverlay: () => closed.push('overlay'), closePanel: () => closed.push('closed'), setPanelView() {}, browserShow: () => Promise.resolve(),
+    closeOverlay: () => closed.push('overlay'), closePanel: () => closed.push('closed'), setPanelView() {},
+    browserEnsure: () => Promise.resolve(), browserShow: () => Promise.resolve(),
     draftInsert: (...args) => calls.push(args),
   }
-  const draw = (mode, overlay = false, attachRefs, { room = 1000, view = 'probe' } = {}) => harness.render(harness.React.createElement(mod.exports.BotPanel, {
+  const draw = (mode, overlay = false, attachRefs, { room = 1000, view = 'probe', fixedColumn, leaving = false } = {}) => harness.render(harness.React.createElement(mod.exports.BotPanel, {
     pane: { id: 'b1', view, renaming: false, tab: null, side: null },
-    leaving: false, room, overlay, mode, roster, actions,
+    leaving, room, overlay, mode, fixedColumn, roster: view === 'browser' ? { ...roster, browser: true } : roster, actions,
     useSessions: sel => sel({ ids: [], byId: {}, projectionsBySession: {} }),
     useSessionStatus: sel => sel(new Map()),
     useActivity: sel => sel({}),
     useWork: sel => sel({ bots: {}, rooms: {}, approvals: [], waiting: {} }),
-    useBrowserTabs: sel => sel({}),
-    useBrowserPages: sel => sel({}),
+    useBrowserTabs: sel => sel(view === 'browser' ? { b1: { active: 't1', ids: ['t1'] } } : {}),
+    useBrowserPages: sel => sel(view === 'browser' ? { t1: { url: 'http://localhost:3000', consoleErrors: [{ message: 'Preview error' }] } } : {}),
     useBrowserHolds: sel => sel({}),
     useComputer: sel => sel({}),
   }), attachRefs)
-  return { draw, left, center, written, calls, closed, handed: () => handed }
+  return { draw, left, classic, center, margin, written, calls, closed, handed: () => handed }
 }
 
 const panelOf = tree => findAll(tree, node => node.props?.className === 'bt-panel')[0]
 const gripOf = tree => findAll(tree, node => node.props?.className === 'bt-panel-grip')[0]
+
+test('the Classic workbench starts after its grid column and adds only the panel width', async (t) => {
+  const { draw, margin } = await withPanel(t)
+  const panel = { getBoundingClientRect: () => ({ width: 720 }) }
+  const attach = tree => { panelOf(tree).props.ref.current = panel }
+  const tree = draw('workbench', false, attach, { fixedColumn: 280 })
+  assert.equal(panelOf(tree).props.style['--bt-left-inset'], '280px')
+  assert.equal(margin.get('margin-left'), '720px', 'the grid already reserves the 280px sidebar')
+  draw('workbench', false, attach, { fixedColumn: 280, leaving: true })
+  assert.equal(margin.has('margin-left'), false)
+})
+
+test('dismissal releases the Classic sidebar and chat before focusing the opener', async (t) => {
+  const { draw, classic, center } = await withPanel(t)
+  const active = {}
+  let focused = false
+  const opener = { focus: () => { focused = !classic.inert && !center.inert } }
+  document.activeElement = opener
+  const panel = { contains: element => element === active }
+  const attach = tree => { panelOf(tree).props.ref.current = panel }
+  draw('fullscreen', false, attach)
+  assert.equal(classic.inert, true)
+  assert.equal(center.inert, true)
+  document.activeElement = active
+  draw('fullscreen', false, attach, { leaving: true })
+  assert.equal(focused, true)
+  assert.equal(classic.inert, false)
+})
+
+test('BrowserView Add to chat clears covering mode', async (t) => {
+  const { draw, calls, center } = await withPanel(t)
+  const render = () => draw('fullscreen', false, undefined, { view: 'browser' })
+  const tree = render()
+  assert.equal(center.inert, true)
+  findAll(tree, node => node.props?.className === 'bt-preview-err-btn')[0].props.onClick()
+  const add = findAll(render(), node => node.type === 'button' && node.children.includes('Add to chat'))[0]
+  add.props.onClick()
+  assert.equal(calls[0][0], 'b1')
+  assert.match(calls[0][1], /Preview error/)
+  assert.equal(panelOf(render()).props['data-mode'], 'sidebar')
+  assert.equal(center.inert, false)
+})
 
 test('a panel that covers the conversation makes it inert, and Add to chat hands it back', async (t) => {
   const { draw, left, center, written, calls, handed } = await withPanel(t)

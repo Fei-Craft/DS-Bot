@@ -4,6 +4,7 @@
 // navigate to, and when it leaves. What it shows comes from the main window through
 // the bridge in side-app-preload.cjs; nothing here reads or writes panel state.
 import { subframeNavigationAllowed } from './frame-navigation.mjs'
+import { appCommandHistoryDirection } from './shortcut-match.mjs'
 import { readWindowBounds, resolveRestoredBounds, watchWindowBounds } from './window-bounds.mjs'
 
 export const SIDE_APP_BOUNDS_FILE = 'side-app-window-bounds.json'
@@ -15,7 +16,7 @@ export const SIDE_APP_WINDOW_TITLE = 'Side App — DS Bot'
 /**
  * @param {{
  *   BrowserWindow: Function,
- *   screen: { getAllDisplays(): any[], getPrimaryDisplay(): any },
+ *   screen: { getAllDisplays(): any[], getPrimaryDisplay(): any, getCursorScreenPoint?(): {x: number, y: number} },
  *   boundsFile: string,
  *   getOrigin: () => string | undefined,
  *   preloadPath: string,
@@ -23,10 +24,11 @@ export const SIDE_APP_WINDOW_TITLE = 'Side App — DS Bot'
  *   onBeforeClose?: () => void,
  *   onClosed?: (reason: 'closed' | 'user-closed' | 'crash') => void,
  *   onAway?: (away: boolean) => void,
+ *   onNavigate?: (direction: 'back' | 'forward', point: {x: number, y: number} | null) => boolean | undefined,
  *   openExternal?: (url: string) => void,
  * }} deps
  */
-export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrigin, preloadPath, title = SIDE_APP_WINDOW_TITLE, onBeforeClose, onClosed, onAway, openExternal }) {
+export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrigin, preloadPath, title = SIDE_APP_WINDOW_TITLE, onBeforeClose, onClosed, onAway, onNavigate, openExternal }) {
   let win = null
   let bounds = null
   // Every window gets a number, so a late message from one that is gone can be refused.
@@ -142,6 +144,18 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     created.on('minimize', () => away(true))
     created.on('show', () => away(false))
     created.on('restore', () => away(false))
+    created.on('app-command', (event, command) => {
+      if (win !== created || created.isDestroyed() || !onNavigate) return
+      const direction = appCommandHistoryDirection(command)
+      if (!direction) return
+      let point = null
+      try {
+        const cursor = screen.getCursorScreenPoint?.()
+        const bounds = created.getContentBounds?.()
+        if (cursor && bounds) point = { x: cursor.x - bounds.x, y: cursor.y - bounds.y }
+      } catch { /* display metrics unavailable */ }
+      if (onNavigate(direction, point)) event.preventDefault?.()
+    })
     bounds = watchWindowBounds(created, { file: boundsFile, initial })
     created.loadURL(url)
     return { window: created, generation, reused: false }

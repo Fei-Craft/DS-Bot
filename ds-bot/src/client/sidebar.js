@@ -831,7 +831,7 @@ export function TeamSidebar(props) {
   const layout = sideAppFrame({
     viewport: frameSnap.viewport, sidebarWidth: frameSnap.sidebarWidth,
     pref, drawer: leftDrawer,
-    panel: details ? { view, yielded: panelYield } : null,
+    panel: details && !props.sideAppWindow ? { view, yielded: panelYield } : null,
     mode: sideAppModeOf(roster.prefs, details ? (roster.byId[details] ?? roster.roomsById?.[details]) : undefined),
     chatWidth: readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max]),
   })

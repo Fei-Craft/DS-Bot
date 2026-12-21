@@ -1010,6 +1010,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     'reload-recovery.js': 'export const ReloadConfirmHost = () => null',
     'overlay-hooks.js': 'export const ESCAPE_PRIORITY = { DRAWER: 10 }; export const useEscape = (fn, active) => { globalThis.__testEscape = active ? fn : null }; export const useCloseLayer = () => {}; export const closeTopCloseLayer = () => false; export const useInert = () => {}',
     'sidebar.js': 'export const BotReturn = () => null; export const YouAvatar = () => null; export const TeamSidebar = (props) => ({ type: "team-sidebar", props })',
+    'side-app-window-state.js': 'export const useSideAppWindow = () => false; export const sideAppWindowOpen = () => false; export const setSideAppWindowOpen = () => {}',
     'styles.js': 'export const installStyles = () => {}',
     'style-install.js': 'export const installStyles = () => {}',
     'text.js': 'export const MENTION_ORIGIN = "https://bot.mention.invalid/"; export const currentPart = x => x?.sessionId ?? x?.id ?? ""',

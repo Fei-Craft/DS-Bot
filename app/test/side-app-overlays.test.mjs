@@ -17,7 +17,7 @@ const appDir = fileURLToPath(new URL('..', import.meta.url))
 
 const STUBS = {
   'frame-layout.js': 'export const FALLBACK_SIDEBAR_WIDTH = 280; export const sideAppFrame = ({ panel }) => ({ left: "open", panel: panel ? "shown" : "none", column: 280, room: 1160 })',
-  'side-app-mode.js': 'export const WORKBENCH_CHAT = { min: 420, initial: 440, max: 640 }; export const WORKBENCH_CHAT_KEY = "ds-bot:workbench-chat"; export const drawnMode = mode => mode; export const readGeometry = (_key, fallback) => fallback; export const sideAppModeOf = prefs => prefs?.sideAppLayout ?? "sidebar"',
+  'side-app-mode.js': 'export const PHONE_WIDTH = 768; export const WORKBENCH_CHAT = { min: 420, initial: 440, max: 640 }; export const WORKBENCH_CHAT_KEY = "ds-bot:workbench-chat"; export const drawnMode = mode => mode; export const readGeometry = (_key, fallback) => fallback; export const sideAppModeOf = prefs => prefs?.sideAppLayout ?? "sidebar"',
   'motion.js': 'export const reducedMotion = () => true; export const useLinger = value => [value, false]',
   'opening-model.js': 'export const openingModel = () => null',
   'overlay-boundary.js': 'export const OverlayBoundary = ({ children }) => children',
@@ -35,7 +35,7 @@ const STUBS = {
       return View
     }`,
   // The panel itself, marked so a test can count what this window drew.
-  'browser-pane.js': 'export const BotPanel = () => React.createElement("div", { className: "bt-panel" })',
+  'browser-pane.js': 'export const BotPanel = ({ fixedColumn }) => React.createElement("div", { className: "bt-panel", "data-column": fixedColumn })',
   'notification-watcher.js': 'export const NotificationWatcher = () => null',
   'side-app-opens.js': 'export const SideAppOpens = () => null',
   'new-chat.js': 'export const NewChat = () => null',
@@ -145,5 +145,28 @@ test('the team window draws the panel only while it is not in its own window', a
   } finally {
     await React.act(async () => { root.unmount() })
     setSideAppWindowOpen(false)
+  }
+})
+
+test('the Classic overlay gets its inset from the docked grid column only', async () => {
+  const { Overlays } = await loadOverlays()
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const column = () => document.querySelector('.bt-panel').getAttribute('data-column')
+  const render = overrides => React.act(async () => { root.render(React.createElement(Overlays, { ...props(), ...overrides })) })
+  try {
+    await render({ classic: true })
+    assert.equal(column(), '280')
+    await render({ classic: true, useSidebarPref: select('hidden') })
+    assert.equal(column(), '0')
+    await render({ classic: true, useFrame: select({ viewport: 680, sidebarWidth: 280 }) })
+    assert.equal(column(), '0', 'the floating Classic drawer takes no grid space')
+    await render({ classic: false })
+    assert.equal(column(), null, 'Team Sidebar owns its own inset')
+  } finally {
+    await React.act(async () => { root.unmount() })
   }
 })

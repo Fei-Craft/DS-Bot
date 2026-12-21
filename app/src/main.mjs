@@ -3233,6 +3233,7 @@ function sideAppWindow() {
       deliverToMain(IPC.sideAppClosed, { reason, generation: sideApp.generation() })
     },
     onAway: (away) => { botViews?.setWindowHidden(away, 'side') },
+    onNavigate: (direction, point) => botViews?.navigateActiveView(direction, point, 'side'),
     openExternal: openOutside,
   })
   botViews?.setSideWindow(() => sideApp.window())

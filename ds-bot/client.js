@@ -31267,7 +31267,7 @@ function frameLayout({ viewport: viewport2, sidebarWidth, pref, drawer = false, 
   return { left, panel: panelState, column: occupied, room: Math.max(0, viewport2 - occupied) };
 }
 function sideAppFrame(input) {
-  const { viewport: viewport2, panel = null, mode = DEFAULT_SIDE_APP_MODE, chatWidth = WORKBENCH_CHAT.initial } = input;
+  const { viewport: viewport2, panel = null, mode = DEFAULT_SIDE_APP_MODE, chatWidth = WORKBENCH_CHAT.initial, fixedColumn } = input;
   const drawn = drawnMode(mode);
   if (panel === null || drawn === "sidebar") return frameLayout(input);
   const base = frameLayout({ ...input, panel: null });
@@ -31277,6 +31277,14 @@ function sideAppFrame(input) {
   if (drawn === "drawer") return { ...base, panel: !narrow && base.room >= need ? "drawer" : "overlay" };
   const chat = Math.max(WORKBENCH_CHAT.min, Math.min(WORKBENCH_CHAT.max, Math.round(chatWidth)));
   const fits = (occupied) => occupied + need + chat <= viewport2;
+  if (fixedColumn !== void 0) {
+    return {
+      left: fixedColumn > 0 ? "open" : "hidden",
+      column: fixedColumn,
+      room: Math.max(0, viewport2 - fixedColumn),
+      ...!narrow && fits(fixedColumn) ? { panel: "workbench", chat } : { panel: "overlay" }
+    };
+  }
   if (!narrow && fits(base.column)) return { ...base, panel: "workbench", chat };
   if (!narrow && base.left === "open" && fits(RAIL_WIDTH)) {
     return { ...base, left: "rail", column: RAIL_WIDTH, room: Math.max(0, viewport2 - RAIL_WIDTH), panel: "workbench", chat };
@@ -85397,7 +85405,7 @@ function TeamSidebar(props) {
     sidebarWidth: frameSnap.sidebarWidth,
     pref,
     drawer: leftDrawer,
-    panel: details ? { view, yielded: panelYield } : null,
+    panel: details && !props.sideAppWindow ? { view, yielded: panelYield } : null,
     mode: sideAppModeOf(roster.prefs, details ? roster.byId[details] ?? roster.roomsById?.[details] : void 0),
     chatWidth: readGeometry(WORKBENCH_CHAT_KEY, WORKBENCH_CHAT.initial, [WORKBENCH_CHAT.min, WORKBENCH_CHAT.max])
   });
@@ -125923,7 +125931,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
     )
   );
 }
-function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sidebar", roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [] }) {
+function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sidebar", fixedColumn, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [] }) {
   (0, import_react146.useSyncExternalStore)(subscribeSideApps, sideAppsVersion, sideAppsVersion);
   const bot = roster.byId[pane.id];
   const roomSubject = roster.roomsById?.[pane.id];
@@ -126024,10 +126032,14 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
       observer2?.disconnect();
       chatRoom.setWorkbenchLeft(null);
     };
-  }, [placement, leaving, covers, pane.id]);
-  (0, import_react146.useEffect)(() => {
+  }, [placement, leaving, covers, pane.id, fixedColumn]);
+  const opener2 = (0, import_react146.useRef)(null);
+  (0, import_react146.useLayoutEffect)(() => {
+    opener2.current = openerBeforeOpen({ panel: root.current, active: typeof document === "undefined" ? null : document.activeElement });
+  }, []);
+  (0, import_react146.useLayoutEffect)(() => {
     if (!blocking || leaving || typeof document === "undefined") return void 0;
-    const held = [...document.querySelectorAll(".bt-leftcol, [data-bt-center]")];
+    const held = [...document.querySelectorAll('.bt-leftcol, .dsb-frame[data-surface="agent"] > .dsb-side, [data-bt-center]')];
     for (const element of held) acquireInert(element);
     return () => {
       for (const element of held) releaseInert(element);
@@ -126046,10 +126058,6 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
   }, [placement, leaving, covers, actions]);
   const dragCleanup = (0, import_react146.useRef)(null);
   useEscape(() => actions.closeOverlay(), !leaving, { priority: ESCAPE_PRIORITY.PANEL });
-  const opener2 = (0, import_react146.useRef)(null);
-  (0, import_react146.useLayoutEffect)(() => {
-    opener2.current = openerBeforeOpen({ panel: root.current, active: typeof document === "undefined" ? null : document.activeElement });
-  }, []);
   (0, import_react146.useLayoutEffect)(() => {
     if (!leaving || typeof document === "undefined") return;
     const target = focusTargetOnClose({ panel: root.current, active: document.activeElement, opener: opener2.current, find: (selector) => document.querySelector(selector) });
@@ -126302,7 +126310,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
       "data-dragging": dragging || void 0,
       "data-overlay": covers || void 0,
       "data-mode": placement,
-      style: { "--bt-panel-w": `${panelWidth}px`, "--bt-workbench-chat": `${chatWidth}px` },
+      style: { "--bt-panel-w": `${panelWidth}px`, "--bt-workbench-chat": `${chatWidth}px`, "--bt-left-inset": fixedColumn === void 0 ? void 0 : `${fixedColumn}px` },
       onAnimationEnd: (event) => {
         if (event.target === event.currentTarget) setLanded(true);
       }
@@ -126346,7 +126354,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, mode = "sideba
       { key: "workspace", className: "bt-panel-view bt-panel-workspace", hidden: view !== "workspace" },
       workspace.render(workspace.active, view === "workspace")
     ) : null,
-    view === "workspace" ? !hasWs ? (0, import_react146.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react146.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser }) : fileTab && typeof activeFileApp?.render === "function" ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id }) : customSideApp ? (0, import_react146.createElement)("div", { key: `side-app:${customSideApp.id}`, className: "bt-panel-view" }, customSideApp.render({ subject: pane.id, roster, actions: panelActions, visible: !leaving, useSessions, useSessionStatus })) : view === "side" && sideChat ? (0, import_react146.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react146.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react146.createElement)(
+    view === "workspace" ? !hasWs ? (0, import_react146.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react146.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions: panelActions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser }) : fileTab && typeof activeFileApp?.render === "function" ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id }) : customSideApp ? (0, import_react146.createElement)("div", { key: `side-app:${customSideApp.id}`, className: "bt-panel-view" }, customSideApp.render({ subject: pane.id, roster, actions: panelActions, visible: !leaving, useSessions, useSessionStatus })) : view === "side" && sideChat ? (0, import_react146.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react146.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react146.createElement)(
       "div",
       { key: `details:${subjectId}:${pane.renaming ? "rename" : ""}:${pane.tab ?? ""}`, className: "bt-panel-view" },
       (0, import_react146.createElement)(DetailsDrawer, {
