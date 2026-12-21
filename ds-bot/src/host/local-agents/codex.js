@@ -844,10 +844,10 @@ export class CodexEngine {
     })
   }
 
-  async listModels() {
+  async listModels({ refresh = false } = {}) {
     // Reuse an existing live peer if one is already running; otherwise probe in a
     // temporary process with probeEnv so a concurrent live session never inherits MISE_OFFLINE=1.
-    if (this.peer !== undefined || this.starting !== undefined) {
+    if (!refresh && (this.peer !== undefined || this.starting !== undefined)) {
       return this.listModelsOnOwnPeer({ probe: false })
     }
     const temp = new CodexEngine(this.route, this.engine, { findExecutable: this.findExecutable })

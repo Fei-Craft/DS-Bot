@@ -70972,9 +70972,12 @@ function useAgentModels(actions) {
   const [readErrors, setReadErrors] = (0, import_react45.useState)({});
   const [revisions, setRevisions] = (0, import_react45.useState)({});
   const tokensRef = (0, import_react45.useRef)({});
+  const refreshingRef = (0, import_react45.useRef)(/* @__PURE__ */ new Set());
   const read = (route, options = {}) => {
     if (!route || actions?.agentModels === void 0) return Promise.resolve(void 0);
     const refresh = options?.refresh === true;
+    if (!refresh && refreshingRef.current.has(route)) return Promise.resolve(void 0);
+    if (refresh) refreshingRef.current.add(route);
     const token = (tokensRef.current[route] ?? 0) + 1;
     tokensRef.current[route] = token;
     invalidateRouteEfforts(route);
@@ -70995,6 +70998,7 @@ function useAgentModels(actions) {
       (value) => {
         if (tokensRef.current[route] !== token) return value;
         if (refresh) {
+          refreshingRef.current.delete(route);
           invalidateRouteEfforts(route);
           setRevisions((previous) => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }));
         }
@@ -71008,6 +71012,7 @@ function useAgentModels(actions) {
       },
       (error) => {
         if (tokensRef.current[route] !== token) return void 0;
+        if (refresh) refreshingRef.current.delete(route);
         setReadingRoutes((previous) => {
           if (previous[route] !== token) return previous;
           const next = { ...previous };

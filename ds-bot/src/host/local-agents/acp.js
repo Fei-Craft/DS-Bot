@@ -2972,7 +2972,7 @@ export class AcpEngine {
           const freshModels = this.modelsFromListing(probe, workspace)
           if (freshModels.length === 0) return []
           const fresher = stale ? fresherModels(probe.modelThoughtOptions) : []
-          const models = fresher.length > 0 ? fresher : freshModels
+          const models = unionById(fresher, freshModels, { stale })
           if (publishModels?.(models) !== false) {
             this.remember(probe, { epoch, replaceModels: true })
             if (!stale) this.caps.image = temp.caps.image

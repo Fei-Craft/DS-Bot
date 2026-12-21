@@ -227,6 +227,9 @@ test('useAgentModels keeps per-route reading state and ignores a late older answ
   probe.read('local-codex-cli', { refresh: true })
   const fresh = pending.filter(entry => entry.route === 'local-codex-cli').at(-1)
   assert.equal(fresh.options.refresh, true)
+  const requestCount = pending.length
+  await probe.read('local-codex-cli')
+  assert.equal(pending.length, requestCount, 'a passive read must not supersede a forced refresh')
   stale.resolve([])
   await settle()
   assert.ok(probe.readingRoutes['local-codex-cli'] !== undefined, 'old answer must not clear the newer request')
@@ -285,6 +288,12 @@ test('useAgentModels drops cached efforts for the refreshed route and ignores st
   latest.resolve({ efforts: [{ id: 'fresh', name: 'Fresh' }] })
   await settle()
   assert.deepEqual(Array.from(effortCache.get('local-codex-cli/gpt-5')?.efforts ?? [], effort => effort.id), ['fresh'])
+  assert.equal(nodes(view.tree, node => classOf(node) === 'bt-model-effort').length, 1)
+
+  const refreshedRoster = { ...roster, models: [LOCAL_MODELS[0], { ...LOCAL_MODELS[1], reasoning: { efforts: [] } }] }
+  view.rerender({ ...element.props, roster: refreshedRoster })
+  await settle()
+  assert.equal(nodes(view.tree, node => classOf(node) === 'bt-model-effort').length, 0)
   view.unmount()
 })
 

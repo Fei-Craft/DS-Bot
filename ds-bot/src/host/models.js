@@ -1044,13 +1044,15 @@ export function install(rt) {
       const rawProviderName = typeof provider.name === 'string' ? provider.name.trim() : ''
       const providerName = displayNameOf(provider.id, rawProviderName === '' ? provider.id : rawProviderName)
       for (const model of models) {
+        const ref = `${provider.id}/${model.id}`
         entries.push({
-          ref: `${provider.id}/${model.id}`,
+          ref,
           provider: provider.id,
           providerName,
           id: model.id,
           name: model.name ?? model.id,
           ...(model.inputModalities ? { input: [...model.inputModalities] } : {}),
+          ...(isLocal(ref) && model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
         })
       }
     }
@@ -2046,7 +2048,7 @@ export function install(rt) {
   // changed so the caller can publish a live feed.
   async function updateLocalAgentCatalog(route, models) {
     const service = llm()
-    if (service === undefined || closing || readOnly()) return false
+    if (service === undefined || closing) return false
     if (typeof route !== 'string' || route === '' || !Array.isArray(models)) return false
     if (rt.isLocalAgentRoute?.(route) !== true) return false
     const target = catalogCache.value.length > 0 ? catalogCache.value : catalogPreview
@@ -2057,7 +2059,6 @@ export function install(rt) {
     const rawProviderName = typeof provider?.name === 'string' ? provider.name.trim() : ''
     const providerName = displayNameOf(route, rawProviderName === '' ? route : rawProviderName)
     const previousById = new Map(previous.map(entry => [entry.id, entry]))
-    const used = new Set(Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel].filter(Boolean)))
     const next = []
     const seen = new Set()
     for (const model of models) {
@@ -2079,8 +2080,7 @@ export function install(rt) {
       // `reasoning` has had its levels revoked, so the old value must not be
       // carried over (that would also hide the change from the live feed).
       // Models absent from the fresh list leave the catalog altogether.
-      const reasoning = used.has(ref) ? model.reasoning : undefined
-      if (reasoning !== undefined) entry.reasoning = reasoning
+      if (model.reasoning !== undefined) entry.reasoning = model.reasoning
       next.push(entry)
     }
     const changed = JSON.stringify(previous) !== JSON.stringify(next)

@@ -276,7 +276,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.engineSpecs = new Map() // route -> the spec args/env handed to spawnEngine
     this.live = new Map()      // sessionId -> live session
     this.modelCache = new Map()
-    this.modelFreshness = new Map() // route -> { at, failedAt } for modelCache
+    this.modelFreshness = new Map() // route -> { at, failedAt, listed } for modelCache
     this.modelCatalogCwds = new Map()
     this.workspaceModelProbes = new Map()
     this.workspaceModelScope = new AsyncLocalStorage()
@@ -429,8 +429,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     return driver
   }
 
-  // What DS Bot knows of a route without starting its CLI: the CLI's default, what a
-  // probe found, and what a Bot runs on. DSH and the catalog ask this for every route.
+  // What DS Bot knows without starting the CLI: the default, discovered models, and
+  // saved refs only until a successful probe has established what the CLI serves.
   async listModels(route) {
     const spec = this.specOf(route)
     if (spec === undefined) return []
@@ -439,7 +439,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const scoped = this.workspaceModelScope.getStore()
     if (scoped?.route === route) return (await scoped.models).map(entry => ({ ...entry, provider: route, inputModalities }))
     const listed = [{ provider: route, id: 'default', name: 'CLI default' }, ...(this.modelCache.get(route) ?? [])]
-    const used = (this.deps.usedModels?.(route) ?? []).filter(id => !listed.some(model => model.id === id))
+    const used = this.modelFreshness.get(route)?.listed === true ? [] : (this.deps.usedModels?.(route) ?? []).filter(id => !listed.some(model => model.id === id))
     return [...listed, ...used.map(id => ({ provider: route, id, name: id }))]
       .map(entry => ({ ...entry, inputModalities }))
   }
@@ -458,13 +458,13 @@ export class LocalAgentAdapter extends LlmAdapter {
     return (this.deps.now ?? Date.now)()
   }
 
-  markModelFresh(route) {
-    this.modelFreshness.set(route, { at: this.nowMs() })
+  markModelFresh(route, listed = false) {
+    this.modelFreshness.set(route, { at: this.nowMs(), listed })
   }
 
   markModelFailure(route) {
     const prev = this.modelFreshness.get(route)
-    this.modelFreshness.set(route, { at: prev?.at ?? 0, failedAt: this.nowMs() })
+    this.modelFreshness.set(route, { ...prev, failedAt: this.nowMs() })
   }
 
   recordDiscoveredModels(route, models, { epoch, cwd, liveModel } = {}) {
@@ -585,7 +585,12 @@ export class LocalAgentAdapter extends LlmAdapter {
   // Marks a cached list stale without clearing it: the next menu read hands
   // back the last good list and re-probes that one CLI.
   expireModelCache(route) {
-    if ((this.modelCache.get(route)?.length ?? 0) > 0) this.modelFreshness.set(route, { at: 0 })
+    if (!this.modelCache.has(route) && ![...this.activeProbes].some(probe => probe.route === route)) return
+    this.bumpModelEpoch(route)
+    this.engines.get(route)?.invalidateListed?.()
+    this.invalidateWorkspaceModelProbes(route)
+    const { listed } = this.modelFreshness.get(route) ?? {}
+    this.modelFreshness.set(route, { listed })
   }
 
   // A refreshed catalog carries newer per-model thinking levels; cached
@@ -606,7 +611,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   expireModelCaches() {
-    for (const route of this.modelCache.keys()) this.expireModelCache(route)
+    for (const route of new Set([...this.modelCache.keys(), ...[...this.activeProbes].map(probe => probe.route)])) this.expireModelCache(route)
   }
 
   // What a model menu reads. A cold cache waits for its probe; a fresh warm
@@ -615,7 +620,10 @@ export class LocalAgentAdapter extends LlmAdapter {
   // for a fresh probe and surfaces a failure while keeping the old list.
   async readModels(route, { refresh = false } = {}) {
     const spec = this.specOf(route)
-    if (spec === undefined) return []
+    if (spec === undefined) {
+      if (refresh) throw new LlmError('Could not refresh the models of this local agent.', 'LOCAL_AGENT_MODELS_UNAVAILABLE')
+      return []
+    }
     const staticModels = spec.kind === 'claude'
     if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) {
       if (refresh && !staticModels) throw new LlmError('The local agent is not available right now; try again once it settles.', 'LOCAL_AGENT_BUSY')
@@ -708,7 +716,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         const real = (models ?? []).filter(model => model !== null && typeof model === 'object' && typeof model.id === 'string' && model.id !== '' && model.id !== 'default')
         if (real.length > 0) {
           succeeded = true
-          this.markModelFresh(route)
+          this.markModelFresh(route, true)
           this.invalidateWorkspaceModelProbes(route, workspace)
         } else if ((this.modelCache.get(route)?.length ?? 0) > 0) {
           this.markModelFailure(route)
@@ -739,7 +747,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     const models = await this.listModels(route).catch(() => undefined)
     if (models === undefined || this.modelEpochOf(route) !== epoch) return
     if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return
-    await this.deps.onModelsUpdated(route, models)
+    await this.deps.onModelsUpdated(route, models.map(model => model.id === 'default' || model.reasoning !== undefined
+      ? model
+      : { ...model, reasoning: { efforts: [] } }))
   }
 
   dropModelCache(route) {

@@ -310,9 +310,12 @@ export function useAgentModels(actions) {
   const [readErrors, setReadErrors] = useState({})
   const [revisions, setRevisions] = useState({})
   const tokensRef = useRef({})
+  const refreshingRef = useRef(new Set())
   const read = (route, options = {}) => {
     if (!route || actions?.agentModels === undefined) return Promise.resolve(undefined)
     const refresh = options?.refresh === true
+    if (!refresh && refreshingRef.current.has(route)) return Promise.resolve(undefined)
+    if (refresh) refreshingRef.current.add(route)
     const token = (tokensRef.current[route] ?? 0) + 1
     tokensRef.current[route] = token
     invalidateRouteEfforts(route)
@@ -333,6 +336,7 @@ export function useAgentModels(actions) {
       (value) => {
         if (tokensRef.current[route] !== token) return value
         if (refresh) {
+          refreshingRef.current.delete(route)
           // Models moved on while the request was out: drop effort data gathered during
           // the probe and let a mounted menu ask again with the new generation.
           invalidateRouteEfforts(route)
@@ -348,6 +352,7 @@ export function useAgentModels(actions) {
       },
       (error) => {
         if (tokensRef.current[route] !== token) return undefined
+        if (refresh) refreshingRef.current.delete(route)
         setReadingRoutes((previous) => {
           if (previous[route] !== token) return previous
           const next = { ...previous }

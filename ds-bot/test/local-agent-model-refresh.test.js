@@ -36,7 +36,7 @@ const until = async (check, what = 'the condition') => {
   }
 }
 
-function makeAdapter(t, { engines, onModelsUpdated } = {}) {
+function makeAdapter(t, { engines, onModelsUpdated, usedModels = () => [] } = {}) {
   const calls = []
   const updates = []
   const clock = { now: 1_000_000 }
@@ -62,7 +62,7 @@ function makeAdapter(t, { engines, onModelsUpdated } = {}) {
       }
       return engine
     },
-    usedModels: () => [],
+    usedModels,
     record: () => undefined,
     saveRecord: () => {},
     presetFor: () => 'workspace-write',
@@ -305,6 +305,39 @@ test('Local agents Refresh expires lists without clearing them or starting CLIs'
   assert.equal(calls.length, 2)
 })
 
+test('expiry rejects an in-flight old catalog without losing the last good list', async (t) => {
+  const oldProbe = deferred()
+  const { adapter, calls, updates } = makeAdapter(t, { engines: {
+    [ROUTE_A]: async (_options, attempt) => {
+      if (attempt === 2) return oldProbe.promise
+      return [{ id: attempt === 1 ? 'last-good' : 'new-version' }]
+    },
+  } })
+  await adapter.readModels(ROUTE_A)
+  const stale = adapter.readModels(ROUTE_A, { refresh: true })
+  await until(() => calls.length === 2)
+  adapter.expireModelCache(ROUTE_A)
+  oldProbe.resolve([{ id: 'old-version' }])
+  await assert.rejects(stale, { code: 'LOCAL_AGENT_BUSY' })
+  assert.equal(updates.length, 1)
+  assert.deepEqual((await adapter.readModels(ROUTE_A)).map(model => model.id), ['default', 'last-good'])
+  await until(() => updates.length === 2)
+  assert.deepEqual(updates.at(-1).models.map(model => model.id), ['default', 'new-version'])
+})
+
+test('a successful listing removes delisted saved models from the selectable catalog', async (t) => {
+  const { adapter, updates } = makeAdapter(t, {
+    usedModels: () => ['saved-model'],
+    engines: { [ROUTE_A]: async () => [{ id: 'listed-model' }] },
+  })
+  assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'saved-model'])
+  await adapter.readModels(ROUTE_A, { refresh: true })
+  for (const models of [await adapter.listModels(ROUTE_A), updates.at(-1).models]) {
+    assert.deepEqual(models.map(model => model.id), ['default', 'listed-model'])
+  }
+  assert.equal((await adapter.resolveModel(ROUTE_A, 'saved-model')).id, 'saved-model')
+})
+
 test('local-agent-models validates refresh strictly and reports manual failures', async (t) => {
   await refreshSearchDirs()
   const saved = { ...ENGINES }
@@ -337,6 +370,14 @@ test('local-agent-models validates refresh strictly and reports manual failures'
   assert.deepEqual(seen.at(-1), ['local-devin-cli', { refresh: false }])
   fail = true
   await assert.rejects(rt.localAgentsEndpoint('local-agent-models', { route: 'local-devin-cli', refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
+})
+
+test('an unavailable local route reports forced-refresh failures without changing passive reads', async (t) => {
+  const { adapter, calls } = makeAdapter(t)
+  const removed = 'local-acp-removed-agent'
+  assert.deepEqual(await adapter.readModels(removed), [])
+  await assert.rejects(adapter.readModels(removed, { refresh: true }), { code: 'LOCAL_AGENT_MODELS_UNAVAILABLE' })
+  assert.equal(calls.length, 0)
 })
 
 test('a successful refresh invalidates the target workspace probe cache while other workspaces stay isolated', async (t) => {
@@ -614,6 +655,29 @@ test('a model-scoped refresh with a concurrent live write and an empty probe ret
   assert.ok(engine.listed.configOptions.find(option => option.id === 'model')?.options.some(option => option.value === 'live-only'))
 })
 
+test('a model-scoped refresh publishes both newly probed and concurrent live models', async (t) => {
+  const reply = ids => ({
+    configOptions: [modeOption, modelOption(ids)],
+    models: { availableModels: rawModels(ids) },
+  })
+  const engine = new AcpEngine('local-acp-scoped-refresh', { name: 'Scoped ACP', modelScopedThoughtLevels: true }, {})
+  t.after(() => engine.close())
+  engine.remember(reply(['alpha']))
+  t.mock.method(AcpEngine.prototype, 'probeOnOwnPeer', async () => {
+    engine.remember(reply(['alpha', 'live-only']))
+    return reply(['alpha', 'fresh-only'])
+  })
+  const published = []
+  const refreshed = await engine.listModels({
+    cwd: tmpdir(),
+    workspace: tmpdir(),
+    refresh: true,
+    publishModels: models => published.push(models),
+  })
+  assert.deepEqual(refreshed.map(model => model.id).sort(), ['alpha', 'fresh-only', 'live-only'])
+  assert.deepEqual(published, [refreshed])
+})
+
 // ---------------------------------------------------------------------------
 // Narrow host catalog sync and modelsKey.
 
@@ -683,6 +747,7 @@ test('a successful narrow sync clears thinking levels the CLI no longer reports'
   const rt = {
     ctx,
     state: { bots: { b: { id: 'b', model: `${ROUTE_A}/m`, appliedModel: `${ROUTE_A}/m` } } },
+    readOnly: () => 'Another host owns this state',
     isLocalAgentRoute: route => route === ROUTE_A,
     isLocalAgentAvailable: () => true,
     isLocalAgentRef: ref => ref.startsWith(`${ROUTE_A}/`),
@@ -705,6 +770,10 @@ test('a successful narrow sync clears thinking levels the CLI no longer reports'
   const withNewReasoning = [withoutReasoning[0], { ...withoutReasoning[1], reasoning: { efforts: [{ id: 'low', name: 'low' }] } }]
   assert.equal(await rt.updateLocalAgentCatalog(ROUTE_A, withNewReasoning), true)
   assert.deepEqual(rt.cachedCatalog().find(entry => entry.ref === `${ROUTE_A}/m`)?.reasoning, { efforts: [{ id: 'low', name: 'low' }] })
+
+  const unused = { id: 'unused', reasoning: { efforts: [{ id: 'low', name: 'low' }] } }
+  assert.equal(await rt.updateLocalAgentCatalog(ROUTE_A, [...withNewReasoning, unused]), true)
+  assert.deepEqual(rt.cachedCatalog().find(entry => entry.id === 'unused')?.reasoning, unused.reasoning)
 })
 
 function stateWithModel(model) {
