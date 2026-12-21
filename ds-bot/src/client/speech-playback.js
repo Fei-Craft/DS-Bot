@@ -497,6 +497,8 @@ export function createStreamingSpeechQueue({
     enqueue(text) {
       const pieces = splitSpeech(String(text ?? ''), limit)
       if (pieces.length === 0) return
+      // Re-open the stream when reusing the same queue across turns or announcements.
+      ended = false
       for (const piece of pieces) queue.push({ text: piece, job: null, abort: null })
       ensureRunning()
       // If we are currently playing and prefetch slot is free, start prefetch immediately.

@@ -110,25 +110,36 @@ export function IslandPod({
 }) {
   const interactive = typeof onClick === 'function'
   const barClasses = ['bt-island-pod-bar', barClassName, className].filter(Boolean).join(' ')
-  const content = [
+  const lead = [
     dotTone ? h('span', { key: 'dot', className: 'bt-island-pod-dot', 'data-tone': dotTone, 'aria-hidden': true }) : null,
     icon ? h('span', { key: 'ico', className: 'bt-island-pod-ico', 'aria-hidden': true }, icon) : null,
     h('span', { key: 'lbl', className: 'bt-island-pod-label' }, label),
     meta ? h('span', { key: 'meta', className: 'bt-island-pod-meta' }, meta) : null,
     count !== null && count !== undefined ? h('span', { key: 'cnt', className: 'bt-island-pod-count' }, count) : null,
     faces,
-    action,
-    expandable && interactive ? h('span', { key: 'chev', className: 'bt-goal-chev', 'aria-hidden': true }, h(ChevronDownIcon)) : null,
   ]
-  const bar = interactive
-    ? h('button', {
+  const chevron = expandable && interactive ? h('span', { key: 'chev', className: 'bt-goal-chev', 'aria-hidden': true }, h(ChevronDownIcon)) : null
+  // When an interactive bar also carries sibling action buttons (e.g. LiveVoicePod),
+  // keep the outer container a <div> and wrap only the primary trigger area in a
+  // <button> so interactive controls never produce invalid nested <button> DOM.
+  const bar = interactive && action
+    ? h('div', { className: barClasses, ...barAttrs },
+      h('button', {
         type: 'button',
-        className: barClasses,
+        className: 'bt-island-pod-main',
         'aria-expanded': expandable ? open : undefined,
         onClick,
-        ...barAttrs,
-      }, ...content)
-    : h('div', { className: barClasses, ...barAttrs }, ...content)
+      }, ...lead, chevron),
+      action)
+    : interactive
+      ? h('button', {
+          type: 'button',
+          className: barClasses,
+          'aria-expanded': expandable ? open : undefined,
+          onClick,
+          ...barAttrs,
+        }, ...lead, action, chevron)
+      : h('div', { className: barClasses, ...barAttrs }, ...lead, action)
   const panelSlot = useIslandExit(open, panel)
   return h(Fragment, null, bar, panelSlot)
 }
@@ -275,7 +286,11 @@ export const ISLAND_CSS = `
 :where(.bt-island-pod-dot[data-tone=green]){background:var(--bt-green)}
 :where(.bt-island-pod-ico){flex:none;display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;color:var(--bt-ink-2)}
 :where(.bt-island-pod-ico svg){width:15px;height:15px}
-:where(.bt-island-pod-bar[aria-expanded=true] .bt-goal-chev svg){transform:rotate(180deg)}
+:where(.bt-island-pod-bar[aria-expanded=true] .bt-goal-chev svg,.bt-island-pod-main[aria-expanded=true] .bt-goal-chev svg){transform:rotate(180deg)}
+:where(.bt-island-pod-bar:has(>.bt-island-pod-main)){padding:2px 8px 2px 4px;gap:4px}
+:where(.bt-island-pod-main){flex:1 1 auto;min-width:0;min-height:32px;display:flex;align-items:center;gap:8px;padding:6px 8px 6px 10px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .14s ease}
+:where(.bt-island-pod-main:hover){background:color-mix(in srgb,var(--bt-ink) 5%,transparent)}
+:where(.bt-island-pod-main:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
 :where(.bt-island-pod-label){flex:1 1 auto;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.bt-island-pod-meta){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 :where(.bt-island-pod-count){flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums}
@@ -327,7 +342,7 @@ export const ISLAND_CSS = `
 :where(.bt-live-pod-bar[data-phase=listening] .bt-live-wave,:where(.bt-live-pod-bar[data-phase=hearing]) .bt-live-wave,:where(.bt-live-pod-bar[data-phase=speaking]) .bt-live-wave){color:var(--bt-accent)}
 :where(.bt-live-pod-bar[data-phase=muted] .bt-live-wave){color:var(--bt-ink-3);opacity:.55}
 :where(.bt-live-wave){display:inline-flex;align-items:center;justify-content:center;gap:2px;width:18px;height:14px;color:var(--bt-ink-2)}
-:where(.bt-live-wave i){display:block;width:2px;height:12px;border-radius:999px;background:currentColor;transform:scaleY(calc(.26 + var(--bt-level,.12) * var(--bt-bar-w,.7)));transition:transform .08s linear}
+:where(.bt-live-wave i){display:block;width:2px;height:12px;border-radius:999px;background:currentColor;transform:scaleY(calc(.26 + var(--bt-level,.12) * var(--live-bar-w,.7)));transition:transform .08s linear}
 :where(.bt-live-wave[data-phase=speaking] i){animation:bt-live-speak .85s ease-in-out infinite}
 :where(.bt-live-wave[data-phase=speaking] i:nth-child(2)){animation-delay:.12s}
 :where(.bt-live-wave[data-phase=speaking] i:nth-child(3)){animation-delay:.24s}

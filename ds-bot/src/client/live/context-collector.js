@@ -22,18 +22,29 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages } 
   const context = {}
   const rp = ui?.rightPanel
   if (rp && typeof rp === 'object') {
-    const activeTab = typeof rp.active === 'string' ? rp.active : ''
-    if (activeTab) context.tab = activeTab
-    if (activeTab === 'preview' && rp.previews && typeof rp.previews === 'object') {
-      const activePreviewId = rp.activePreview ?? Object.keys(rp.previews)[0]
-      const entry = activePreviewId ? rp.previews[activePreviewId] : null
-      if (typeof entry?.path === 'string' && entry.path.trim() !== '') {
-        context.filePath = entry.path.trim()
-        if (Number.isInteger(entry.line) && entry.line > 0) {
-          context.line = entry.line
-          if (Number.isInteger(entry.endLine) && entry.endLine >= entry.line) {
-            context.endLine = entry.endLine
-          }
+    const rawTab = typeof rp.tab === 'string' && rp.tab !== ''
+      ? rp.tab
+      : (typeof rp.active === 'string' ? rp.active : '')
+    const isPreviewTab = rawTab === 'preview' || rawTab.startsWith('preview:')
+    if (rawTab) context.tab = isPreviewTab ? 'preview' : rawTab
+
+    let entry = null
+    if (isPreviewTab) {
+      if (rp.previews && typeof rp.previews === 'object') {
+        entry = rp.previews[rawTab]
+          ?? (rp.activePreview ? rp.previews[rp.activePreview] : null)
+          ?? (rawTab === 'preview' ? rp.previews[Object.keys(rp.previews)[0]] : null)
+      }
+      if (!entry && typeof rp.file === 'string' && rp.file.trim() !== '') {
+        entry = { path: rp.file, line: rp.fileLine, endLine: rp.fileEndLine }
+      }
+    }
+    if (typeof entry?.path === 'string' && entry.path.trim() !== '') {
+      context.filePath = entry.path.trim()
+      if (Number.isInteger(entry.line) && entry.line > 0) {
+        context.line = entry.line
+        if (Number.isInteger(entry.endLine) && entry.endLine >= entry.line) {
+          context.endLine = entry.endLine
         }
       }
     }

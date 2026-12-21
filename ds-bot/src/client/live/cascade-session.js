@@ -30,6 +30,7 @@ export function createCascadeLiveSession({
   let phase = 'idle'
   let muted = false
   let turnGen = 0
+  let startGen = 0
   let capture = null
   let frame = 0
   let speech = null
@@ -41,6 +42,11 @@ export function createCascadeLiveSession({
   let spokenWindow = ''
   let pendingAnnounce = []
   let activeReplyTurn = false
+  let streamInFlight = false
+  let replySilenced = false
+  let activeAttemptId = null
+  let browserBargeIn = false
+  let sawRunning = false
   const vad = createAdaptiveVad()
   const splitter = createSentenceSplitter({ limit: 800, minChars: 4 })
 
@@ -50,19 +56,38 @@ export function createCascadeLiveSession({
     onState?.(next)
   }
 
-  const stopPlayback = () => {
+  const stopPlayback = ({ silenceCurrent = false } = {}) => {
     speechQueue?.stop()
     speechQueue = null
+    if (silenceCurrent && (activeReplyTurn || streamInFlight)) {
+      replySilenced = true
+    }
     activeReplyTurn = false
+  }
+
+  const teardownIO = () => {
+    cancelAnimationFrame(frame)
+    frame = 0
+    transcribeCtl?.abort()
+    transcribeCtl = null
+    streamOff?.()
+    streamOff = null
+    capture?.close()
+    capture = null
+    try { browserRec?.abort() } catch {}
+    browserRec = null
+    browserBargeIn = false
+    vad.reset()
   }
 
   const onExternalSpeechClaim = () => {
     // Another message read-aloud claimed audio; silence Live output without closing Live.
-    stopPlayback()
+    stopPlayback({ silenceCurrent: true })
     if (active && phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
   }
 
   const ensureQueue = () => {
+    if (muted) return null
     if (speechQueue) return speechQueue
     const prefs = getPrefs?.()
     const cloudVoice = typeof actions?.synthesizeSpeech === 'function' ? replyVoice(prefs) : null
@@ -88,7 +113,9 @@ export function createCascadeLiveSession({
   }
 
   const flushAnnouncement = () => {
-    if (!active || muted || phase !== 'listening' || pendingAnnounce.length === 0) return
+    // Allow verbal reminders while listening OR while waiting on a blocked/thinking turn
+    // (for example, a tool approval card waiting for confirmation on screen).
+    if (!active || muted || (phase !== 'listening' && phase !== 'thinking') || pendingAnnounce.length === 0) return
     const next = pendingAnnounce.shift()
     if (!next) return
     const q = ensureQueue()
@@ -99,7 +126,7 @@ export function createCascadeLiveSession({
     void q.finish().then((outcome) => {
       if (!active) return
       if (outcome === 'failed') onNote?.("Couldn't read the reply")
-      if (phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
+      if (phase === 'speaking') emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
       flushAnnouncement()
     })
   }
@@ -108,13 +135,18 @@ export function createCascadeLiveSession({
     const clean = String(text ?? '').trim()
     if (!clean || !active) return
     if (fromBargeIn && isLikelyEcho(clean, spokenWindow)) {
-      if (phase === 'transcribing') emitPhase(muted ? 'muted' : 'listening')
+      if (phase === 'transcribing' || phase === 'hearing') {
+        emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
+      }
       return
     }
     onCaption?.({ role: 'user', text: clean })
     splitter.reset()
     spokenWindow = ''
+    replySilenced = false
+    activeAttemptId = null
     activeReplyTurn = true
+    sawRunning = getRunning?.() === true
     emitPhase('thinking')
     const running = getRunning?.() === true
     const liveContext = buildLiveContextPayload({
@@ -137,9 +169,26 @@ export function createCascadeLiveSession({
   const handleStreamEvent = (event, data) => {
     if (!active || !data || data.sessionId !== sessionId) return
     if (event === 'stream') {
-      if (data.phase !== undefined || !data.text) return
+      if (data.phase === 'start') {
+        replySilenced = false
+        streamInFlight = true
+        activeAttemptId = data.attemptId ?? null
+        activeReplyTurn = false
+        splitter.reset()
+        return
+      }
+      if (data.phase !== undefined) return
+      if (data.attemptId !== undefined && activeAttemptId !== null && data.attemptId !== activeAttemptId) {
+        replySilenced = false
+        activeAttemptId = data.attemptId
+        activeReplyTurn = false
+        splitter.reset()
+      }
+      streamInFlight = true
+      if (replySilenced || muted || !data.text) return
       if (!activeReplyTurn) {
         activeReplyTurn = true
+        activeAttemptId = data.attemptId ?? activeAttemptId
         splitter.reset()
         spokenWindow = ''
       }
@@ -154,8 +203,29 @@ export function createCascadeLiveSession({
     }
     if (event === 'message' && data.item?.kind === 'bot') {
       const text = typeof data.item.text === 'string' ? data.item.text : ''
-      if (!text) return
+      streamInFlight = false
+      if (replySilenced) {
+        replySilenced = false
+        activeAttemptId = null
+        activeReplyTurn = false
+        splitter.reset()
+        if (phase === 'thinking' || phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
+        return
+      }
+      if (muted) {
+        activeAttemptId = null
+        activeReplyTurn = false
+        splitter.reset()
+        return
+      }
+      if (!text) {
+        activeAttemptId = null
+        activeReplyTurn = false
+        if (phase === 'thinking') emitPhase('listening')
+        return
+      }
       const remaining = activeReplyTurn ? splitter.flush(text) : splitter.flush(plainSpeakableText(text))
+      activeAttemptId = null
       activeReplyTurn = false
       if (remaining.length > 0) {
         const q = ensureQueue()
@@ -172,7 +242,7 @@ export function createCascadeLiveSession({
         void speechQueue.finish()
         return
       }
-      if (phase === 'thinking') emitPhase(muted ? 'muted' : 'listening')
+      if (phase === 'thinking') emitPhase('listening')
     }
   }
 
@@ -182,7 +252,7 @@ export function createCascadeLiveSession({
     const maxSec = Math.max(1, (catalog.maxDurationSeconds ?? 120) - 1)
     const wave = capture.finishUtterance(maxSec)
     if (!wave || !active || own !== turnGen) {
-      if (active && own === turnGen) emitPhase(muted ? 'muted' : 'listening')
+      if (active && own === turnGen) emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
       return
     }
     emitPhase('transcribing')
@@ -195,13 +265,13 @@ export function createCascadeLiveSession({
       if (text) {
         await submitSpoken(text, { fromBargeIn })
       } else {
-        emitPhase(muted ? 'muted' : 'listening')
+        emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
       }
     } catch (error) {
       if (!active || own !== turnGen || ctl.signal.aborted) return
       const kind = error?.kind
       onNote?.(kind === 'too-long' ? 'That was too long to recognize' : "Couldn't reach the speech service")
-      emitPhase(muted ? 'muted' : 'listening')
+      emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
     } finally {
       if (transcribeCtl === ctl) transcribeCtl = null
     }
@@ -220,17 +290,17 @@ export function createCascadeLiveSession({
       smooth = smooth * 0.78 + rawLevel * 0.22
       onLevel?.(Math.round(smooth * 100) / 100)
 
-      if (!muted && (phase === 'listening' || phase === 'hearing' || phase === 'speaking')) {
+      // Keep VAD active during 'thinking' as well so the user can voice-steer mid-work.
+      if (!muted && (phase === 'listening' || phase === 'hearing' || phase === 'speaking' || phase === 'thinking')) {
         const state = vad.step(rawLevel, now, { speaking: phase === 'speaking' })
         if (state === 'barge-in') {
-          // User spoke over the Bot: stop speech immediately and keep the pre-roll!
-          stopPlayback()
+          stopPlayback({ silenceCurrent: true })
           bargeActive = true
           utteranceStart = now
           capture.beginUtterance()
           emitPhase('hearing')
         } else if (state === 'speech') {
-          if (phase === 'listening') {
+          if (phase === 'listening' || phase === 'thinking') {
             bargeActive = false
             utteranceStart = now
             capture.beginUtterance()
@@ -252,6 +322,13 @@ export function createCascadeLiveSession({
     frame = requestAnimationFrame(tick)
   }
 
+  const bindStream = () => {
+    streamOff?.()
+    streamOff = typeof actions?.watchStream === 'function'
+      ? actions.watchStream(sessionId, handleStreamEvent)
+      : null
+  }
+
   const startBrowserFallback = () => {
     const Api = speechApi()
     if (!Api || isDesktopShell()) {
@@ -269,15 +346,19 @@ export function createCascadeLiveSession({
         const res = event.results[i]
         const text = res[0]?.transcript ?? ''
         if (res.isFinal) {
-          const wasSpeaking = phase === 'speaking'
-          if (wasSpeaking) stopPlayback()
-          void submitSpoken(text, { fromBargeIn: wasSpeaking })
+          const fromBargeIn = browserBargeIn || phase === 'speaking'
+          browserBargeIn = false
+          if (phase === 'speaking') stopPlayback({ silenceCurrent: true })
+          void submitSpoken(text, { fromBargeIn })
         } else {
           interim += text
         }
       }
       if (interim.trim()) {
-        if (phase === 'speaking') stopPlayback()
+        if (phase === 'speaking') {
+          browserBargeIn = true
+          stopPlayback({ silenceCurrent: true })
+        }
         onCaption?.({ role: 'user', text: interim.trim() })
         emitPhase('hearing')
       }
@@ -285,90 +366,131 @@ export function createCascadeLiveSession({
     rec.onerror = (event) => {
       if (!active) return
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed' || event.error === 'audio-capture') {
+        try { rec.abort() } catch {}
+        if (browserRec === rec) browserRec = null
+        browserBargeIn = false
+        muted = true
         onNote?.('Microphone access is blocked')
         emitPhase('muted')
       }
     }
     rec.onend = () => {
-      if (active && !muted) {
+      browserBargeIn = false
+      if (active && !muted && browserRec === rec) {
         try { rec.start() } catch {}
       }
     }
     browserRec = rec
     try {
       rec.start()
+      bindStream()
       emitPhase('listening')
     } catch {
+      browserRec = null
       emitPhase('unsupported')
     }
   }
 
-  return {
-    kind: 'cascade',
-    async start() {
-      active = true
-      turnGen += 1
-      emitPhase('connecting')
-      speechController.claimLive(onExternalSpeechClaim)
-      if (typeof actions?.watchStream === 'function') {
-        streamOff = actions.watchStream(sessionId, handleStreamEvent)
-      }
-      speech = typeof actions?.speech === 'function' ? actions.speech() : undefined
-      if (speech) {
-        try {
-          const allowDeepseekAsr = getPrefs?.()?.deepseekServices?.asr !== false
-          const res = await speechCatalog(speech, { allowDeepseekAsr })
-          if (!active) return
-          catalog = res.catalog
-          if (!res.usable) {
-            emitPhase('setup')
-            onSetupNeeded?.(res.catalog)
-            return
-          }
-          capture = await openLiveAudioCapture({ preRollMs: 300 })
-          if (!active) { capture.close(); capture = null; return }
-          emitPhase('listening')
-          startCaptureLoop()
-          return
-        } catch (error) {
-          if (!active) return
-          const kind = error?.kind
-          if (kind === 'blocked') {
-            onNote?.('Microphone access is blocked')
-            emitPhase('muted')
-            return
-          }
+  const start = async () => {
+    const ownStart = ++startGen
+    active = true
+    muted = false
+    turnGen += 1
+    replySilenced = false
+    streamInFlight = false
+    activeAttemptId = null
+    // Idempotent restart: always tear down any previous capture/stream before starting.
+    teardownIO()
+    stopPlayback()
+    emitPhase('connecting')
+    speechController.claimLive(onExternalSpeechClaim)
+    speech = typeof actions?.speech === 'function' ? actions.speech() : undefined
+    if (speech) {
+      try {
+        const allowDeepseekAsr = getPrefs?.()?.deepseekServices?.asr !== false
+        const res = await speechCatalog(speech, { allowDeepseekAsr })
+        if (!active || ownStart !== startGen) return
+        catalog = res.catalog
+        if (!res.usable) {
           emitPhase('setup')
-          onSetupNeeded?.(catalog)
+          onSetupNeeded?.(res.catalog)
           return
         }
+        const opened = await openLiveAudioCapture({ preRollMs: 300 })
+        if (!active || ownStart !== startGen) { opened.close(); return }
+        capture = opened
+        bindStream()
+        emitPhase('listening')
+        startCaptureLoop()
+        return
+      } catch (error) {
+        if (!active || ownStart !== startGen) return
+        const kind = error?.kind
+        if (kind === 'blocked') {
+          muted = true
+          onNote?.('Microphone access is blocked')
+          emitPhase('muted')
+          return
+        }
+        emitPhase('setup')
+        onSetupNeeded?.(catalog)
+        return
       }
-      startBrowserFallback()
+    }
+    startBrowserFallback()
+  }
+
+  return {
+    kind: 'cascade',
+    start,
+    syncRunning(isRunning) {
+      if (!active) return
+      if (isRunning) {
+        sawRunning = true
+        return
+      }
+      // Recover out of 'thinking' when a turn fails, is stopped, or ends with empty text.
+      if (sawRunning && phase === 'thinking' && !speechQueue?.isActive()) {
+        sawRunning = false
+        streamInFlight = false
+        activeReplyTurn = false
+        replySilenced = false
+        emitPhase(muted ? 'muted' : 'listening')
+        flushAnnouncement()
+      }
+      sawRunning = false
     },
     mute() {
       muted = true
       turnGen += 1
+      browserBargeIn = false
       transcribeCtl?.abort()
       capture?.setMuted(true)
       vad.reset()
       try { browserRec?.stop() } catch {}
-      stopPlayback()
+      stopPlayback({ silenceCurrent: true })
       emitPhase('muted')
       onLevel?.(0)
     },
     unmute() {
       if (!active) return
+      // If capture/recognizer never started or was torn down after an error, restart cleanly
+      // rather than falsely reporting 'listening' with no input channel.
+      if (!capture && !browserRec) {
+        void start()
+        return
+      }
       muted = false
       capture?.setMuted(false)
       vad.reset()
       if (browserRec) {
-        try { browserRec.start() } catch {}
+        try { browserRec.start() } catch { void start(); return }
       }
-      emitPhase('listening')
+      emitPhase(getRunning?.() === true ? 'thinking' : 'listening')
       flushAnnouncement()
     },
     interrupt() {
-      stopPlayback()
+      stopPlayback({ silenceCurrent: true })
       if (active && phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
     },
     notifyWorkEvent(summary) {
@@ -380,16 +502,9 @@ export function createCascadeLiveSession({
     },
     stop() {
       active = false
+      startGen += 1
       turnGen += 1
-      cancelAnimationFrame(frame)
-      transcribeCtl?.abort()
-      transcribeCtl = null
-      streamOff?.()
-      streamOff = null
-      capture?.close()
-      capture = null
-      try { browserRec?.abort() } catch {}
-      browserRec = null
+      teardownIO()
       stopPlayback()
       speechController.releaseLive(onExternalSpeechClaim)
       pendingAnnounce = []

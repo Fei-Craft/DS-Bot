@@ -165,6 +165,7 @@ function buildRealtimeInstructions(rt, sessionId) {
     `You are the live voice front-end for ${name}${role} inside DS Bot.`,
     'Keep spoken replies natural, concise, and conclusion-first. Never read code blocks, stack traces, or long file paths aloud.',
     'Whenever the user asks to edit files, run commands, search code, browse the web, or do multi-step work, call dispatch_work (or steer_current_work if already running) so the main Bot executes it with full tools and memory, then briefly confirm what you dispatched.',
+    'Only call read_workspace_context when the user asks about something open on screen; respect when workspace context sharing is disabled.',
     'Never claim you approved a permission or entered a secret on the user\'s behalf; remind them to confirm on screen.',
   ].join(' ')
 }
@@ -222,6 +223,36 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
           const token = json?.client_secret?.value
           if (typeof token !== 'string' || token === '') {
             throw refused('OpenAI Realtime returned no ephemeral session token')
+          }
+          // When the client supplies a WebRTC SDP offer, perform the SDP exchange on
+          // the host so strict desktop renderer CSP (`connect-src 'self' blob:`) is
+          // preserved and the ephemeral token never even needs to cross to the renderer.
+          const offerSdp = typeof body?.sdp === 'string' && body.sdp.trim() !== '' ? body.sdp : ''
+          if (offerSdp) {
+            const sdpRes = await fetchImpl(`${OPENAI_ORIGIN}/v1/realtime?model=${encodeURIComponent(model)}`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/sdp',
+              },
+              body: offerSdp,
+              signal: reqSignal,
+            })
+            if (!sdpRes.ok) {
+              throw refused(`OpenAI Realtime SDP exchange failed (HTTP ${sdpRes.status})`)
+            }
+            const answerSdp = await sdpRes.text()
+            if (!answerSdp) {
+              throw refused('OpenAI Realtime returned an empty SDP answer')
+            }
+            return {
+              provider: 'openai',
+              answerSdp,
+              expiresAt: json?.client_secret?.expires_at ?? null,
+              model,
+              voice,
+              instructions,
+            }
           }
           return {
             provider: 'openai',

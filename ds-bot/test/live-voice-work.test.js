@@ -17,6 +17,8 @@ import {
   isLikelyEcho,
 } from '../src/client/live/audio-engine.js'
 import { buildLiveContextPayload, collectWorkspaceContext } from '../src/client/live/context-collector.js'
+import { createCascadeLiveSession } from '../src/client/live/cascade-session.js'
+import { createRealtimeLiveSession } from '../src/client/live/realtime-session.js'
 import { stripHeader, stripLiveVoiceHeader } from '../src/client/text.js'
 import { formatLiveContextHeader, liveVoiceRoutes } from '../src/host/live-realtime.js'
 
@@ -285,4 +287,331 @@ test('liveVoiceRoutes enforces official-origin isolation and mints ephemeral tok
   assert.equal(gem.token, 'auth_tokens/eph-gem-456')
   assert.equal(gem.provider, 'gemini')
   assert.equal(calls[1].init.headers['x-goog-api-key'], 'gm-real-key')
+
+  // Host-proxied SDP exchange keeps renderer connect-src 'self' intact and hides ephemeral token.
+  const sdpCalls = []
+  const sdpRoutes = liveVoiceRoutes(makeRt({
+    creds: { OPENAI_API_KEY: 'sk-real-openai' },
+  }), {
+    fetchImpl: async (url, init) => {
+      sdpCalls.push({ url, init })
+      if (url.includes('/v1/realtime/sessions')) {
+        return { ok: true, status: 200, json: async () => ({ client_secret: { value: 'eph-oai-sdp', expires_at: 999999 } }) }
+      }
+      return { ok: true, status: 201, text: async () => 'v=0\r\nanswer-sdp' }
+    },
+  })
+  const sdpRes = await sdpRoutes['live-realtime-session'].handler({
+    body: { provider: 'openai', sessionId: 'b1', sdp: 'v=0\r\noffer-sdp' },
+  })
+  assert.equal(sdpRes.answerSdp, 'v=0\r\nanswer-sdp')
+  assert.equal(sdpRes.token, undefined)
+  assert.equal(sdpCalls.length, 2)
+  assert.equal(sdpCalls[1].init.headers.Authorization, 'Bearer eph-oai-sdp')
+  assert.equal(sdpCalls[1].init.headers['Content-Type'], 'application/sdp')
+  assert.equal(sdpCalls[1].init.body, 'v=0\r\noffer-sdp')
+})
+
+test('createStreamingSpeechQueue resets ended state cleanly across consecutive turns', async () => {
+  setupAudioEnv()
+  const synthCalls = []
+  const q = createStreamingSpeechQueue({
+    synthesize: async (text) => { synthCalls.push(text); return clip() },
+    voice: 'stella',
+    prefetch: 1,
+  })
+  q.enqueue('Turn one.')
+  await tick()
+  FakeAudio.all[0].end()
+  assert.equal(await q.finish(), 'done')
+
+  // Reusing the same queue on a subsequent turn must synthesize and play instead of exiting early.
+  q.enqueue('Turn two.')
+  await tick()
+  assert.deepEqual(synthCalls, ['Turn one.', 'Turn two.'])
+  FakeAudio.all[1].end()
+  assert.equal(await q.finish(), 'done')
+})
+
+test('collectWorkspaceContext resolves real desktop rightPanel.tab preview keys and live selection', () => {
+  const prevWin = globalThis.window
+  let selectedText = ''
+  globalThis.window = { getSelection: () => ({ toString: () => selectedText }) }
+  try {
+    const ui = {
+      rightPanel: {
+        tab: 'preview:/repo/src/second.js',
+        tabs: ['files', 'preview:/repo/src/first.js', 'preview:/repo/src/second.js'],
+        previews: {
+          'preview:/repo/src/first.js': { path: '/repo/src/first.js', line: 10 },
+          'preview:/repo/src/second.js': { path: '/repo/src/second.js', line: 42, endLine: 48 },
+        },
+      },
+    }
+    const ws1 = collectWorkspaceContext({ ui })
+    assert.equal(ws1.tab, 'preview')
+    assert.equal(ws1.filePath, '/repo/src/second.js')
+    assert.equal(ws1.line, 42)
+    assert.equal(ws1.endLine, 48)
+    assert.equal(ws1.label, 'second.js:42-48')
+    assert.equal(ws1.selection, undefined)
+
+    // Highlighting text afterwards is immediately picked up on the next collection.
+    selectedText = 'highlighted error message'
+    const ws2 = collectWorkspaceContext({ ui })
+    assert.equal(ws2.selection, 'highlighted error message')
+  } finally {
+    globalThis.window = prevWin
+  }
+})
+
+test('createCascadeLiveSession silences interrupted replies, rejects browser echo, steers mid-work, and recovers from failed turns', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const recognizers = []
+  class FakeRecognition {
+    constructor() { recognizers.push(this) }
+    start() { this.started = true }
+    stop() { this.stopped = true }
+    abort() { this.aborted = true }
+  }
+  globalThis.window = { SpeechRecognition: FakeRecognition }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const sent = []
+    const spoken = []
+    const phases = []
+    let running = false
+
+    const session = createCascadeLiveSession({
+      sessionId: 'b1',
+      actions: {
+        send: async (sid, text, opts) => { sent.push({ sid, text, opts }) },
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => {
+          streamListeners.add(fn)
+          return () => streamListeners.delete(fn)
+        },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => running,
+      getAttachWorkspace: () => false,
+      onState: p => phases.push(p),
+    })
+
+    const emit = (event, data) => { for (const fn of streamListeners) fn(event, data) }
+
+    await session.start()
+    // Repeated start() must stay idempotent and never stack duplicate stream listeners.
+    await session.start()
+    assert.equal(streamListeners.size, 1)
+
+    // Streamed reply interrupted mid-flight stays silent until next reply.
+    emit('stream', { sessionId: 'b1', attemptId: 'a1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'a1', text: 'First sentence. Second' })
+    await tick()
+    assert.deepEqual(spoken, ['First sentence.'])
+    session.interrupt()
+    emit('stream', { sessionId: 'b1', attemptId: 'a1', text: 'First sentence. Second sentence. Third' })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', text: 'First sentence. Second sentence.' } })
+    await tick()
+    assert.deepEqual(spoken, ['First sentence.'])
+
+    // Subsequent reply speaks normally, AND interrupting AFTER message settled does not silence the next non-streamed reply.
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', text: 'The tests passed cleanly.' } })
+    await tick()
+    assert.deepEqual(spoken, ['First sentence.', 'The tests passed cleanly.'])
+
+    // Browser recognition interim during playback stops playback AND preserves barge-in flag so echo is dropped on final.
+    const rec = recognizers.at(-1)
+    rec.onresult({
+      resultIndex: 0,
+      results: [{ isFinal: false, 0: { transcript: 'The tests passed' } }],
+    })
+    rec.onresult({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: 'The tests passed cleanly' } }],
+    })
+    await tick()
+    assert.equal(sent.length, 0)
+
+    // Distinct spoken correction while running sends mode: 'steer'.
+    running = true
+    rec.onresult({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: 'only run the unit tests' } }],
+    })
+    await tick()
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].text, 'only run the unit tests')
+    assert.equal(sent[0].opts.mode, 'steer')
+
+    // Syncing running true -> false recovers out of 'thinking' if the turn produced no bot message.
+    session.syncRunning(true)
+    session.syncRunning(false)
+    assert.equal(phases.at(-1), 'listening')
+
+    // Mute suppresses subsequent streaming TTS.
+    session.mute()
+    emit('stream', { sessionId: 'b1', attemptId: 'a2', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'a2', text: 'Should stay silent.' })
+    await tick()
+    assert.equal(spoken.length, 2)
+
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('createRealtimeLiveSession enforces workspace privacy consent, proxies OpenAI SDP via host, and blocks Gemini WS on desktop', async () => {
+  setupAudioEnv()
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevWin = globalThis.window
+  const prevAudioCtx = globalThis.AudioContext
+  const prevRtc = globalThis.RTCPeerConnection
+  const prevWs = globalThis.WebSocket
+  const prevFetch = globalThis.fetch
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      mediaDevices: {
+        getUserMedia: async () => ({
+          getTracks: () => [{ enabled: true, stop() {} }],
+        }),
+      },
+    },
+    configurable: true,
+  })
+  globalThis.AudioContext = class FakeAudioContext {
+    constructor() { this.sampleRate = 16000; this.currentTime = 0; this.destination = {} }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} } }
+    createScriptProcessor() { return { connect() {}, disconnect() {}, onaudioprocess: null } }
+    close() { return Promise.resolve() }
+  }
+  const directFetches = []
+  globalThis.fetch = async (url) => { directFetches.push(url); throw new Error('unexpected direct fetch') }
+
+  let lastChannel = null
+  globalThis.RTCPeerConnection = class FakeRtc {
+    constructor() { this.connectionState = 'connected' }
+    addTrack() {}
+    createDataChannel() {
+      lastChannel = {
+        readyState: 'open',
+        sent: [],
+        send(payload) { this.sent.push(JSON.parse(payload)) },
+        close() { this.readyState = 'closed' },
+      }
+      return lastChannel
+    }
+    async createOffer() { return { type: 'offer', sdp: 'v=0\r\nlocal-offer' } }
+    async setLocalDescription(desc) { this.localDescription = desc }
+    async setRemoteDescription(desc) { this.remoteDescription = desc }
+    close() { this.connectionState = 'closed' }
+  }
+
+  try {
+    // OpenAI Realtime works even inside desktop shell via host-proxied SDP with zero direct fetch.
+    globalThis.dsBotApp = { ready() {} }
+    globalThis.window = { dsBotApp: globalThis.dsBotApp }
+    let attach = false
+    const rpcCalls = []
+    const session = createRealtimeLiveSession({
+      provider: 'openai',
+      sessionId: 'b1',
+      actions: {
+        createRealtimeSession: async (payload) => {
+          rpcCalls.push(payload)
+          return { provider: 'openai', answerSdp: 'v=0\r\nhost-answer', instructions: 'Be concise' }
+        },
+        send: async () => {},
+      },
+      getAttachWorkspace: () => attach,
+      getWorkspaceContext: () => ({ filePath: '/secret/file.js', selection: 'private text' }),
+      getRunning: () => false,
+    })
+
+    await session.start()
+    assert.equal(directFetches.length, 0)
+    assert.equal(rpcCalls.length, 1)
+    assert.equal(rpcCalls[0].sdp, 'v=0\r\nlocal-offer')
+    lastChannel.onopen()
+
+    // Tool call read_workspace_context must refuse when attachWorkspace is false.
+    lastChannel.onmessage({
+      data: JSON.stringify({
+        type: 'response.function_call_arguments.done',
+        name: 'read_workspace_context',
+        call_id: 'call_1',
+        arguments: '{}',
+      }),
+    })
+    await tick()
+    const denied = lastChannel.sent.find(m => m.type === 'conversation.item.create' && m.item?.call_id === 'call_1')
+    assert.equal(JSON.parse(denied.item.output).ok, false)
+    assert.equal(JSON.parse(denied.item.output).workspace, null)
+
+    // Once user toggles attachWorkspace on, read_workspace_context returns workspace.
+    attach = true
+    lastChannel.onmessage({
+      data: JSON.stringify({
+        type: 'response.function_call_arguments.done',
+        name: 'read_workspace_context',
+        call_id: 'call_2',
+        arguments: '{}',
+      }),
+    })
+    await tick()
+    const allowed = lastChannel.sent.find(m => m.type === 'conversation.item.create' && m.item?.call_id === 'call_2')
+    assert.equal(JSON.parse(allowed.item.output).ok, true)
+    assert.equal(JSON.parse(allowed.item.output).workspace.filePath, '/secret/file.js')
+    session.stop()
+
+    // Gemini Live WebSocket cleanly refuses inside desktop shell (CSP connect-src 'self' blob:).
+    const gemNotes = []
+    const gemPhases = []
+    const gemDesktop = createRealtimeLiveSession({
+      provider: 'gemini',
+      sessionId: 'b1',
+      actions: { createRealtimeSession: async () => ({ token: 'tok' }) },
+      onNote: n => gemNotes.push(n),
+      onState: p => gemPhases.push(p),
+    })
+    await gemDesktop.start()
+    assert.equal(gemPhases.at(-1), 'muted')
+    assert.match(gemNotes[0], /connection policy/i)
+    gemDesktop.stop()
+  } finally {
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.window = prevWin
+    globalThis.AudioContext = prevAudioCtx
+    globalThis.RTCPeerConnection = prevRtc
+    globalThis.WebSocket = prevWs
+    globalThis.fetch = prevFetch
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevDsBotApp
+  }
 })

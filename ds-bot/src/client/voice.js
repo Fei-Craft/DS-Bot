@@ -66,6 +66,10 @@ const WAVE_BARS = [0.45, 0.9, 1, 0.78, 0.5]
 const useNullHook = () => null
 const useFalseHook = () => false
 const useZeroHook = () => 0
+const isDesktopShell = () => {
+  const scope = typeof window === 'undefined' ? globalThis : window
+  return Boolean(scope?.dsBotApp ?? scope?.dshDesktop ?? globalThis.dsBotApp ?? globalThis.dshDesktop)
+}
 
 function LiveWaveform({ levelRef, phase }) {
   return h('span', {
@@ -73,7 +77,7 @@ function LiveWaveform({ levelRef, phase }) {
     className: 'bt-live-wave',
     'data-phase': phase,
     'aria-hidden': true,
-  }, WAVE_BARS.map((weight, index) => h('i', { key: index, style: { '--bt-bar-w': weight } })))
+  }, WAVE_BARS.map((weight, index) => h('i', { key: index, style: { '--live-bar-w': weight } })))
 }
 
 export function LiveVoicePod({
@@ -113,12 +117,32 @@ export function LiveVoicePod({
   // Read live workspace context snapshot (right panel file / browser page / selection).
   const uiSnap = useReadUi(state => state)
   const browserPages = useReadPages(state => state)
+  const [selectionTick, setSelectionTick] = useState(0)
+  const uiSnapRef = useRef(uiSnap)
+  uiSnapRef.current = uiSnap
+  const rosterRef = useRef(roster)
+  rosterRef.current = roster
+  const browserPagesRef = useRef(browserPages)
+  browserPagesRef.current = browserPages
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
+    let timer = null
+    const onSelectionChange = () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => { timer = null; setSelectionTick(v => v + 1) }, 120)
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange)
+      if (timer) clearTimeout(timer)
+    }
+  }, [])
+
   const workspaceContext = useMemo(
     () => collectWorkspaceContext({ ui: uiSnap, roster, sessionId, browserPages }),
-    [uiSnap?.rightPanel, roster, sessionId, browserPages],
+    [uiSnap?.rightPanel, roster, sessionId, browserPages, selectionTick],
   )
-  const workspaceRef = useRef(workspaceContext)
-  workspaceRef.current = workspaceContext
 
   // Watch pending approvals on this Bot so Live can verbally remind the user
   // without ever auto-confirming permissions.
@@ -126,6 +150,8 @@ export function LiveVoicePod({
     if (!bot || !Array.isArray(work?.approvals)) return 0
     return work.approvals.filter(a => a.botId === bot.id && !a.roomId && a.answerable !== false).length
   }) ?? 0
+  const approvalCountRef = useRef(approvalCount)
+  approvalCountRef.current = approvalCount
   const prevApprovalsRef = useRef(approvalCount)
   useEffect(() => {
     if (approvalCount > prevApprovalsRef.current && sessionRef.current) {
@@ -133,6 +159,10 @@ export function LiveVoicePod({
     }
     prevApprovalsRef.current = approvalCount
   }, [approvalCount])
+
+  useEffect(() => {
+    sessionRef.current?.syncRunning?.(running)
+  }, [running])
 
   // Query host for optional Realtime provider availability (official keys only).
   useEffect(() => {
@@ -165,9 +195,14 @@ export function LiveVoicePod({
       actions,
       getPrefs: () => prefsRef.current,
       getRunning: () => runningRef.current,
-      getWorkspaceContext: () => workspaceRef.current,
+      getWorkspaceContext: () => collectWorkspaceContext({
+        ui: uiSnapRef.current,
+        roster: rosterRef.current,
+        sessionId,
+        browserPages: browserPagesRef.current,
+      }),
       getAttachWorkspace: () => attachRef.current,
-      getWorkSummary: () => (approvalCount > 0 ? 'Waiting for user approval' : runningRef.current ? 'Working' : 'Idle'),
+      getWorkSummary: () => (approvalCountRef.current > 0 ? 'Waiting for user approval' : runningRef.current ? 'Working' : 'Idle'),
       onState: (next) => { if (live) setPhase(next) },
       onCaption: (next) => { if (live) setCaption(next) },
       onLevel: (val) => { if (live) writeLevel(val) },
@@ -265,10 +300,11 @@ export function LiveVoicePod({
     ? h(Shimmer, null, t(LIVE_LABELS[phase]))
     : t(LIVE_LABELS[phase] ?? 'Live voice')
 
+  const desktopShell = isDesktopShell()
   const engineOptions = [
     ['cascade', t('Standard')],
     ...(realtimeProviders.openai ? [['openai', 'OpenAI Live']] : []),
-    ...(realtimeProviders.gemini ? [['gemini', 'Gemini Live']] : []),
+    ...(!desktopShell && realtimeProviders.gemini ? [['gemini', 'Gemini Live']] : []),
   ]
 
   const barActions = h('span', { className: 'bt-live-acts', onClick: event => event.stopPropagation() },

@@ -341,7 +341,14 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
   const cancelDictation = () => {
     cancelDictationRef.current?.()
   }
-  const liveActive = useUi(state => state.voice === sessionId)
+  const voiceTarget = useUi(state => state.voice)
+  const liveActive = useRoster((state) => {
+    if (!voiceTarget) return false
+    if (voiceTarget === sessionId) return true
+    const currentBotId = state?.byId?.[sessionId]?.id
+    if (!currentBotId) return false
+    return voiceTarget === currentBotId || state?.byId?.[voiceTarget]?.id === currentBotId
+  })
   const openVoiceChat = () => {
     if (liveActive) { actions.closeVoice?.(); return }
     if (dictation.listening) dictation.stop()

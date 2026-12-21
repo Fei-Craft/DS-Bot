@@ -1,4 +1,4 @@
-import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from '../shared/inks.js'
@@ -309,7 +309,11 @@ function useDismiss(open, close, refs) {
 const hasSpeakableText = text => typeof text === 'string' && text.replace(/```[\s\S]*?```/g, ' ').replace(/[*_`#>|~[\]()]/g, ' ').trim() !== ''
 
 export function ReadAloudButton({ readKey, text, roster, actions, className = 'bt-tool', hoverGroup = MSG_TOOLS_HOVER_GROUP, disabled = false }) {
-  const playback = useSyncExternalStore(speechController.subscribe, speechController.getSnapshot, speechController.getSnapshot)
+  const [playback, setPlayback] = useState(() => speechController.getSnapshot())
+  useEffect(() => {
+    setPlayback(speechController.getSnapshot())
+    return speechController.subscribe(() => setPlayback(speechController.getSnapshot()))
+  }, [])
   const speakable = useMemo(() => hasSpeakableText(text), [text])
   if (!speakable) return null
   const active = playback.activeKey === readKey && playback.status !== 'idle'

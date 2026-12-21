@@ -9,6 +9,10 @@ import { buildLiveContextPayload } from './context-collector.js'
 
 const GEMINI_LIVE_WS = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained'
 const OPENAI_REALTIME_URL = 'https://api.openai.com/v1/realtime'
+const isDesktopShell = () => {
+  const scope = typeof window === 'undefined' ? globalThis : window
+  return Boolean(scope?.dsBotApp ?? scope?.dshDesktop ?? globalThis.dsBotApp ?? globalThis.dshDesktop)
+}
 
 export const REALTIME_BRIDGE_TOOLS = Object.freeze([
   {
@@ -36,10 +40,18 @@ export const REALTIME_BRIDGE_TOOLS = Object.freeze([
   },
   {
     name: 'read_workspace_context',
-    description: 'Read the currently open file, browser URL, or highlighted text in the user workspace.',
+    description: 'Read the currently open file, browser URL, or highlighted text in the user workspace when workspace context sharing is enabled.',
     parameters: { type: 'object', properties: {} },
   },
 ])
+
+async function decodeWsPayload(data) {
+  if (typeof data === 'string') return data
+  if (typeof Blob !== 'undefined' && data instanceof Blob) return data.text()
+  if (data instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(data))
+  if (ArrayBuffer.isView(data)) return new TextDecoder().decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
+  return ''
+}
 
 export function createRealtimeLiveSession({
   provider, // 'openai' | 'gemini'
@@ -55,8 +67,10 @@ export function createRealtimeLiveSession({
   onNote,
 } = {}) {
   let active = false
+  let connected = false
   let phase = 'idle'
   let muted = false
+  let startGen = 0
   let pc = null
   let dc = null
   let remoteAudio = null
@@ -73,13 +87,45 @@ export function createRealtimeLiveSession({
     onState?.(next)
   }
 
+  const clearGeminiAudio = () => {
+    for (const src of activeSources) {
+      try { src.stop() } catch {}
+    }
+    activeSources.clear()
+    if (outAudioCtx) nextPlayTime = outAudioCtx.currentTime
+  }
+
+  const teardownTransport = () => {
+    connected = false
+    cancelAnimationFrame(levelFrame)
+    levelFrame = 0
+    clearGeminiAudio()
+    try { dc?.close() } catch {}
+    try { pc?.close() } catch {}
+    try { ws?.close() } catch {}
+    if (remoteAudio) {
+      remoteAudio.pause()
+      remoteAudio.srcObject = null
+      remoteAudio = null
+    }
+    void outAudioCtx?.close().catch(() => {})
+    outAudioCtx = null
+    capture?.close()
+    capture = null
+    dc = null
+    pc = null
+    ws = null
+    onLevel?.(0)
+  }
+
   const executeBridgeTool = async (name, rawArgs) => {
     const args = typeof rawArgs === 'string'
       ? (() => { try { return JSON.parse(rawArgs) } catch { return {} } })()
       : (rawArgs && typeof rawArgs === 'object' ? rawArgs : {})
+    const attached = getAttachWorkspace?.() === true
     const liveContext = buildLiveContextPayload({
-      attachWorkspace: getAttachWorkspace?.() === true,
-      workspace: getAttachWorkspace?.() === true ? getWorkspaceContext?.() : null,
+      attachWorkspace: attached,
+      workspace: attached ? getWorkspaceContext?.() : null,
     })
     if (name === 'dispatch_work') {
       const instruction = String(args.instruction ?? '').trim()
@@ -101,6 +147,10 @@ export function createRealtimeLiveSession({
       }
     }
     if (name === 'read_workspace_context') {
+      // Strictly respect user privacy consent when workspace attachment is toggled off.
+      if (!attached) {
+        return { ok: false, disabled: true, workspace: null, message: 'Workspace context sharing is turned off by the user.' }
+      }
       return {
         ok: true,
         workspace: getWorkspaceContext?.() ?? null,
@@ -109,16 +159,8 @@ export function createRealtimeLiveSession({
     return { ok: false, error: `Unknown tool: ${name}` }
   }
 
-  const clearGeminiAudio = () => {
-    for (const src of activeSources) {
-      try { src.stop() } catch {}
-    }
-    activeSources.clear()
-    if (outAudioCtx) nextPlayTime = outAudioCtx.currentTime
-  }
-
   const playGeminiPcm24k = (base64) => {
-    if (!active || !base64) return
+    if (!active || muted || !base64) return
     if (!outAudioCtx) outAudioCtx = new AudioContext({ sampleRate: 24000 })
     const float32 = decodePcm16ToFloat32(bytesOf(base64))
     if (float32.length === 0) return
@@ -151,26 +193,42 @@ export function createRealtimeLiveSession({
     levelFrame = requestAnimationFrame(tick)
   }
 
-  const startOpenAiWebRtc = async (tokenInfo) => {
-    capture = await openLiveAudioCapture({ preRollMs: 0 })
-    if (!active) { capture.close(); capture = null; return }
+  const startOpenAiWebRtc = async (ownStart) => {
+    const opened = await openLiveAudioCapture({ preRollMs: 0 })
+    if (!active || ownStart !== startGen) { opened.close(); return }
+    capture = opened
     startLevelMeter()
 
-    pc = new RTCPeerConnection()
-    remoteAudio = new Audio()
-    remoteAudio.autoplay = true
-    pc.ontrack = (event) => {
-      if (remoteAudio) remoteAudio.srcObject = event.streams[0]
+    let sessionInfo = null
+    const peer = new RTCPeerConnection()
+    pc = peer
+    const audioEl = new Audio()
+    audioEl.autoplay = true
+    audioEl.muted = muted
+    remoteAudio = audioEl
+    peer.ontrack = (event) => {
+      if (remoteAudio === audioEl) audioEl.srcObject = event.streams[0]
     }
-    for (const track of capture.stream.getTracks()) pc.addTrack(track, capture.stream)
+    peer.onconnectionstatechange = () => {
+      if (!active || ownStart !== startGen) return
+      if (peer.connectionState === 'failed' || peer.connectionState === 'closed' || peer.connectionState === 'disconnected') {
+        teardownTransport()
+        muted = true
+        onNote?.('Realtime session disconnected')
+        emitPhase('muted')
+      }
+    }
+    for (const track of capture.stream.getTracks()) peer.addTrack(track, capture.stream)
 
-    dc = pc.createDataChannel('oai-events')
-    dc.onopen = () => {
-      if (!active || !dc) return
-      dc.send(JSON.stringify({
+    const channel = peer.createDataChannel('oai-events')
+    dc = channel
+    channel.onopen = () => {
+      if (!active || ownStart !== startGen || dc !== channel) return
+      connected = true
+      channel.send(JSON.stringify({
         type: 'session.update',
         session: {
-          instructions: tokenInfo.instructions,
+          instructions: sessionInfo?.instructions,
           tools: REALTIME_BRIDGE_TOOLS.map(tool => ({ type: 'function', ...tool })),
           turn_detection: { type: 'server_vad', create_response: true, interrupt_response: true },
           input_audio_transcription: { model: 'gpt-4o-mini-transcribe' },
@@ -178,16 +236,16 @@ export function createRealtimeLiveSession({
       }))
       emitPhase(muted ? 'muted' : 'listening')
     }
-    dc.onmessage = (event) => {
-      if (!active) return
+    channel.onmessage = (event) => {
+      if (!active || ownStart !== startGen) return
       let msg
       try { msg = JSON.parse(event.data) } catch { return }
       if (msg.type === 'input_audio_buffer.speech_started') {
-        emitPhase('hearing')
+        if (!muted) emitPhase('hearing')
       } else if (msg.type === 'conversation.item.input_audio_transcription.completed' && msg.transcript) {
         onCaption?.({ role: 'user', text: String(msg.transcript).trim() })
       } else if (msg.type === 'response.audio_transcript.delta' && msg.delta) {
-        emitPhase('speaking')
+        if (!muted) emitPhase('speaking')
       } else if (msg.type === 'response.audio_transcript.done' && msg.transcript) {
         onCaption?.({ role: 'bot', text: String(msg.transcript).trim() })
       } else if (msg.type === 'response.done') {
@@ -195,7 +253,7 @@ export function createRealtimeLiveSession({
       } else if (msg.type === 'response.function_call_arguments.done') {
         emitPhase('thinking')
         void executeBridgeTool(msg.name, msg.arguments).then((result) => {
-          if (!active || !dc || dc.readyState !== 'open') return
+          if (!active || ownStart !== startGen || !dc || dc.readyState !== 'open') return
           dc.send(JSON.stringify({
             type: 'conversation.item.create',
             item: { type: 'function_call_output', call_id: msg.call_id, output: JSON.stringify(result) },
@@ -207,33 +265,124 @@ export function createRealtimeLiveSession({
       }
     }
 
-    const offer = await pc.createOffer()
-    await pc.setLocalDescription(offer)
-    const model = encodeURIComponent(tokenInfo.model || 'gpt-4o-realtime-preview')
-    const res = await fetch(`${OPENAI_REALTIME_URL}?model=${model}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${tokenInfo.token}`,
-        'Content-Type': 'application/sdp',
-      },
-      body: offer.sdp,
+    // Create the SDP offer first and exchange it through the same-origin host route
+    // so Desktop's strict `connect-src 'self' blob:` CSP stays intact and no ephemeral
+    // credential even needs to leave the host.
+    const offer = await peer.createOffer()
+    await peer.setLocalDescription(offer)
+    const tokenInfo = await actions.createRealtimeSession({
+      provider: 'openai',
+      sessionId,
+      sdp: offer.sdp,
     })
-    if (!res.ok) throw new Error(`OpenAI Realtime handshake failed (HTTP ${res.status})`)
-    const answerSdp = await res.text()
-    if (!active) return
-    await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp })
+    if (!active || ownStart !== startGen) return
+    sessionInfo = tokenInfo
+    let answerSdp = typeof tokenInfo?.answerSdp === 'string' ? tokenInfo.answerSdp : ''
+    if (!answerSdp) {
+      if (isDesktopShell()) {
+        throw new Error('OpenAI Realtime SDP exchange requires host signaling on desktop')
+      }
+      const model = encodeURIComponent(tokenInfo.model || 'gpt-4o-realtime-preview')
+      const res = await fetch(`${OPENAI_REALTIME_URL}?model=${model}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokenInfo.token}`,
+          'Content-Type': 'application/sdp',
+        },
+        body: offer.sdp,
+      })
+      if (!res.ok) throw new Error(`OpenAI Realtime handshake failed (HTTP ${res.status})`)
+      answerSdp = await res.text()
+    }
+    if (!active || ownStart !== startGen) return
+    await peer.setRemoteDescription({ type: 'answer', sdp: answerSdp })
   }
 
-  const startGeminiWebSocket = async (tokenInfo) => {
-    const url = `${tokenInfo.wsUrl || GEMINI_LIVE_WS}?access_token=${encodeURIComponent(tokenInfo.token)}`
-    ws = new WebSocket(url)
-    await new Promise((resolve, reject) => {
-      ws.onopen = resolve
-      ws.onerror = () => reject(new Error('Gemini Live connection failed'))
+  const startGeminiWebSocket = async (ownStart) => {
+    if (isDesktopShell()) {
+      throw new Error('Gemini Live WebSocket is blocked by the desktop renderer connection policy')
+    }
+    const tokenInfo = await actions.createRealtimeSession({ provider: 'gemini', sessionId })
+    if (!active || ownStart !== startGen) return
+    // Acquire mic capture BEFORE opening WebSocket so failed mic permission never
+    // leaks a live socket, and attach message handlers BEFORE sending setup so
+    // setupComplete can never be dropped.
+    let setupReady = false
+    const opened = await openLiveAudioCapture({
+      preRollMs: 0,
+      onPcm16: (pcmBytes) => {
+        if (!active || !setupReady || muted || !ws || ws.readyState !== WebSocket.OPEN) return
+        ws.send(JSON.stringify({
+          realtimeInput: {
+            mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: base64Of(pcmBytes) }],
+          },
+        }))
+      },
     })
-    if (!active) { ws.close(); ws = null; return }
+    if (!active || ownStart !== startGen) { opened.close(); return }
+    capture = opened
+    startLevelMeter()
 
-    ws.send(JSON.stringify({
+    const url = `${tokenInfo.wsUrl || GEMINI_LIVE_WS}?access_token=${encodeURIComponent(tokenInfo.token)}`
+    const socket = new WebSocket(url)
+    ws = socket
+
+    socket.onmessage = (event) => {
+      if (!active || ownStart !== startGen) return
+      void decodeWsPayload(event.data).then((raw) => {
+        if (!active || ownStart !== startGen || !raw) return
+        let msg
+        try { msg = JSON.parse(raw) } catch { return }
+        if (msg.setupComplete) {
+          setupReady = true
+          connected = true
+          emitPhase(muted ? 'muted' : 'listening')
+          return
+        }
+        if (msg.serverContent?.interrupted) {
+          clearGeminiAudio()
+          emitPhase(muted ? 'muted' : 'listening')
+          return
+        }
+        const parts = msg.serverContent?.modelTurn?.parts
+        if (Array.isArray(parts)) {
+          for (const part of parts) {
+            if (part.inlineData?.data) playGeminiPcm24k(part.inlineData.data)
+            if (typeof part.text === 'string' && part.text.trim()) {
+              onCaption?.({ role: 'bot', text: part.text.trim() })
+            }
+          }
+        }
+        const calls = msg.toolCall?.functionCalls
+        if (Array.isArray(calls) && calls.length > 0) {
+          emitPhase('thinking')
+          void Promise.all(calls.map(async (call) => ({
+            id: call.id,
+            name: call.name,
+            response: await executeBridgeTool(call.name, call.args).catch(err => ({ ok: false, error: err?.message ?? String(err) })),
+          }))).then((responses) => {
+            if (!active || ownStart !== startGen || ws !== socket || socket.readyState !== WebSocket.OPEN) return
+            socket.send(JSON.stringify({ toolResponse: { functionResponses: responses } }))
+          })
+        }
+      }).catch(() => {})
+    }
+
+    socket.onclose = () => {
+      if (!active || ownStart !== startGen || ws !== socket) return
+      teardownTransport()
+      muted = true
+      onNote?.('Realtime session disconnected')
+      emitPhase('muted')
+    }
+
+    await new Promise((resolve, reject) => {
+      socket.onopen = resolve
+      socket.onerror = () => reject(new Error('Gemini Live connection failed'))
+    })
+    if (!active || ownStart !== startGen) { teardownTransport(); return }
+
+    socket.send(JSON.stringify({
       setup: {
         model: tokenInfo.model || 'models/gemini-2.5-flash-native-audio-preview-12-2025',
         generationConfig: {
@@ -243,62 +392,6 @@ export function createRealtimeLiveSession({
         tools: [{ functionDeclarations: REALTIME_BRIDGE_TOOLS }],
       },
     }))
-
-    capture = await openLiveAudioCapture({
-      preRollMs: 0,
-      onPcm16: (pcmBytes) => {
-        if (!active || muted || !ws || ws.readyState !== WebSocket.OPEN) return
-        ws.send(JSON.stringify({
-          realtimeInput: {
-            mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: base64Of(pcmBytes) }],
-          },
-        }))
-      },
-    })
-    if (!active) { capture.close(); capture = null; return }
-    startLevelMeter()
-
-    ws.onmessage = (event) => {
-      if (!active) return
-      let msg
-      try { msg = JSON.parse(typeof event.data === 'string' ? event.data : '') } catch { return }
-      if (msg.setupComplete) {
-        emitPhase(muted ? 'muted' : 'listening')
-        return
-      }
-      if (msg.serverContent?.interrupted) {
-        clearGeminiAudio()
-        emitPhase(muted ? 'muted' : 'listening')
-        return
-      }
-      const parts = msg.serverContent?.modelTurn?.parts
-      if (Array.isArray(parts)) {
-        for (const part of parts) {
-          if (part.inlineData?.data) playGeminiPcm24k(part.inlineData.data)
-          if (typeof part.text === 'string' && part.text.trim()) {
-            onCaption?.({ role: 'bot', text: part.text.trim() })
-          }
-        }
-      }
-      const calls = msg.toolCall?.functionCalls
-      if (Array.isArray(calls) && calls.length > 0) {
-        emitPhase('thinking')
-        void Promise.all(calls.map(async (call) => ({
-          id: call.id,
-          name: call.name,
-          response: await executeBridgeTool(call.name, call.args).catch(err => ({ ok: false, error: err?.message ?? String(err) })),
-        }))).then((responses) => {
-          if (!active || !ws || ws.readyState !== WebSocket.OPEN) return
-          ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }))
-        })
-      }
-    }
-    ws.onclose = () => {
-      if (active) {
-        onNote?.('Realtime session disconnected')
-        emitPhase('muted')
-      }
-    }
   }
 
   const onExternalSpeechClaim = () => {
@@ -308,35 +401,49 @@ export function createRealtimeLiveSession({
     }
   }
 
+  const start = async () => {
+    const ownStart = ++startGen
+    active = true
+    muted = false
+    teardownTransport()
+    emitPhase('connecting')
+    speechController.claimLive(onExternalSpeechClaim)
+    try {
+      if (provider === 'openai') await startOpenAiWebRtc(ownStart)
+      else if (provider === 'gemini') await startGeminiWebSocket(ownStart)
+      else throw new Error(`Unsupported realtime provider: ${provider}`)
+    } catch (error) {
+      if (!active || ownStart !== startGen) return
+      teardownTransport()
+      muted = true
+      onNote?.(error?.message || "Couldn't start Realtime session")
+      emitPhase('muted')
+    }
+  }
+
   return {
     kind: provider,
-    async start() {
-      active = true
-      emitPhase('connecting')
-      speechController.claimLive(onExternalSpeechClaim)
-      try {
-        const tokenInfo = await actions.createRealtimeSession({ provider, sessionId })
-        if (!active) return
-        if (provider === 'openai') await startOpenAiWebRtc(tokenInfo)
-        else if (provider === 'gemini') await startGeminiWebSocket(tokenInfo)
-        else throw new Error(`Unsupported realtime provider: ${provider}`)
-      } catch (error) {
-        if (!active) return
-        onNote?.(error?.message || "Couldn't start Realtime session")
-        emitPhase('muted')
-      }
-    },
+    start,
     mute() {
       muted = true
       capture?.setMuted(true)
       clearGeminiAudio()
+      if (remoteAudio) remoteAudio.muted = true
+      if (dc?.readyState === 'open') {
+        try { dc.send(JSON.stringify({ type: 'response.cancel' })) } catch {}
+      }
       onLevel?.(0)
       emitPhase('muted')
     },
     unmute() {
       if (!active) return
+      if (!connected || !capture) {
+        void start()
+        return
+      }
       muted = false
-      capture?.setMuted(false)
+      capture.setMuted(false)
+      if (remoteAudio) remoteAudio.muted = false
       emitPhase('listening')
     },
     interrupt() {
@@ -347,7 +454,7 @@ export function createRealtimeLiveSession({
       if (active && phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
     },
     notifyWorkEvent(summary) {
-      if (!active || !summary) return
+      if (!active || muted || !connected || !summary) return
       if (dc?.readyState === 'open') {
         dc.send(JSON.stringify({
           type: 'conversation.item.create',
@@ -369,25 +476,9 @@ export function createRealtimeLiveSession({
     },
     stop() {
       active = false
-      cancelAnimationFrame(levelFrame)
-      clearGeminiAudio()
-      try { dc?.close() } catch {}
-      try { pc?.close() } catch {}
-      try { ws?.close() } catch {}
-      if (remoteAudio) {
-        remoteAudio.pause()
-        remoteAudio.srcObject = null
-        remoteAudio = null
-      }
-      void outAudioCtx?.close().catch(() => {})
-      outAudioCtx = null
-      capture?.close()
-      capture = null
-      dc = null
-      pc = null
-      ws = null
+      startGen += 1
+      teardownTransport()
       speechController.releaseLive(onExternalSpeechClaim)
-      onLevel?.(0)
       emitPhase('idle')
     },
   }

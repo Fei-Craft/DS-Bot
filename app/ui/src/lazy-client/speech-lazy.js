@@ -19,6 +19,7 @@ const loadSpeech = () => {
     (mod) => {
       loadedMod = mod
       inFlight = null
+      bindReal(mod)
       return mod
     },
     (err) => {
@@ -58,6 +59,7 @@ const bindReal = (mod) => {
 export const speechController = {
   getSnapshot: () => (loadedMod?.speechController ? loadedMod.speechController.getSnapshot() : IDLE_SPEECH),
   subscribe(listener) {
+    if (loadedMod?.speechController) bindReal(loadedMod)
     listeners.add(listener)
     return () => { listeners.delete(listener) }
   },
@@ -66,6 +68,7 @@ export const speechController = {
   },
   toggleMessage(options) {
     if (loadedMod?.speechController) {
+      bindReal(loadedMod)
       loadedMod.speechController.toggleMessage(options)
       return
     }

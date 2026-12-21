@@ -430,8 +430,17 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const memberWorkExpandable = memberWorkItems > 1
   const hasComputerLeases = useComputer?.(live => computerLeasesOf(live).total > 0) === true
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases
-  const liveVoiceSelected = useUi(state => state.voice === sessionId)
+  const voiceTarget = useUi(state => state.voice)
+  const liveVoiceSelected = Boolean(voiceTarget) && (
+    voiceTarget === sessionId
+    || (bot !== undefined && (voiceTarget === bot.id || roster.byId?.[voiceTarget]?.id === bot.id))
+  )
   const showLiveVoice = !away && room === undefined && liveVoiceSelected
+  // Clear ui.voice when navigating to a different conversation (or away/group view)
+  // so revisiting the previous chat later never silently re-activates the microphone.
+  useEffect(() => {
+    if (voiceTarget && !showLiveVoice) actions.closeVoice?.()
+  }, [voiceTarget, showLiveVoice, actions])
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null

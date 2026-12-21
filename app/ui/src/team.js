@@ -795,9 +795,41 @@ export function createTeam({ onPluginsChange } = {}) {
       watchTurns: (sessionId, listener) => sessionStore.watchTurns(sessionId, listener),
       watchStream: (sessionId, listener) => {
         if (!sessionId || typeof listener !== 'function') return () => {}
+        let currentAttempt = null
+        let accumulated = ''
         return chat.on((event, data) => {
-          if ((event === 'stream' || event === 'message') && data?.sessionId === sessionId) {
-            listener(event, data)
+          if (!data || data.sessionId !== sessionId) return
+          if (event === 'stream') {
+            if (data.phase === 'start') {
+              currentAttempt = data.attemptId ?? null
+              accumulated = ''
+              listener('stream', { sessionId, attemptId: data.attemptId, phase: 'start' })
+              return
+            }
+            if (data.phase === 'end') {
+              if (data.attemptId === undefined || data.attemptId === currentAttempt) {
+                currentAttempt = null
+                accumulated = ''
+              }
+              listener('stream', { sessionId, attemptId: data.attemptId, phase: 'end' })
+              return
+            }
+            if (typeof data.text === 'string' && data.text !== '') {
+              if (data.attemptId !== undefined && data.attemptId !== currentAttempt) {
+                currentAttempt = data.attemptId
+                accumulated = ''
+              }
+              accumulated += data.text
+              listener('stream', { ...data, text: accumulated, cumulative: true })
+            }
+            return
+          }
+          if (event === 'message') {
+            if (data.item?.kind === 'bot') {
+              currentAttempt = null
+              accumulated = ''
+            }
+            listener('message', data)
           }
         })
       },

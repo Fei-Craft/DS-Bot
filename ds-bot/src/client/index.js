@@ -926,6 +926,7 @@ export function apply(ctx) {
           if (binding === undefined || typeof listener !== 'function') return () => {}
           const conversation = ctx.uiConversation.binding(binding)
           let lastStreamText = ''
+          let lastOpenTurn = null
           let lastClosedTurn = -1
           const notify = () => {
             const snap = conversation.target('chat').getSnapshot()
@@ -933,6 +934,12 @@ export function apply(ctx) {
             const turns = snap?.timeline?.turns
             if (!turns) return
             if (Number.isInteger(openTurn)) {
+              const attemptId = `turn:${openTurn}`
+              if (openTurn !== lastOpenTurn) {
+                lastOpenTurn = openTurn
+                lastStreamText = ''
+                listener('stream', { sessionId, attemptId, phase: 'start' })
+              }
               const loc = turns.get(openTurn)
               const liveText = (loc?.data?.get('turn-tail')?.closing?.blocks ?? [])
                 .filter(b => b.kind === 'text' && typeof b.text === 'string')
@@ -940,7 +947,7 @@ export function apply(ctx) {
                 .join('\n\n')
               if (liveText && liveText !== lastStreamText) {
                 lastStreamText = liveText
-                listener('stream', { sessionId, text: liveText })
+                listener('stream', { sessionId, attemptId, text: liveText, cumulative: true })
               }
             } else {
               let maxTurn = -1
@@ -949,6 +956,7 @@ export function apply(ctx) {
                 const closed = closingReplyText(snap, maxTurn)
                 if (typeof closed === 'string' && closed !== '') {
                   lastClosedTurn = maxTurn
+                  lastOpenTurn = null
                   lastStreamText = ''
                   listener('message', { sessionId, item: { kind: 'bot', text: closed, turn: maxTurn } })
                 }
