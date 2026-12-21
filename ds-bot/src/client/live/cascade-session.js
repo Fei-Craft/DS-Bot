@@ -263,6 +263,7 @@ export function createCascadeLiveSession({
       silencedAttemptId = priorCover ? priorAttempt : null
       if (priorCover) retireAttempt(priorAttempt, priorCover)
       silencedCoverText = priorCover
+      pendingZeroTextSilence = false
       awaitingNewAttempt = false
       activeAttemptId = null
       activeReplyTurn = false
@@ -409,6 +410,7 @@ export function createCascadeLiveSession({
         replySilenced = false
         silencedAttemptId = null
         silencedCoverText = ''
+        pendingZeroTextSilence = false
         awaitingNewAttempt = false
         turnTtsFailed = false
         activeAttemptId = data.attemptId
@@ -497,7 +499,7 @@ export function createCascadeLiveSession({
           }
         }
       }
-      if (pendingZeroTextSilence && !belongsToCurrent) {
+      if (pendingZeroTextSilence && !belongsToCurrent && (itemAttemptId === null || itemAttemptId === silencedAttemptId)) {
         pendingZeroTextSilence = false
         replySilenced = false
         awaitingNewAttempt = false
@@ -514,6 +516,7 @@ export function createCascadeLiveSession({
         }
         return
       }
+      pendingZeroTextSilence = false
       streamInFlight = false
       lastStreamRaw = ''
       if (awaitingNewAttempt) {
@@ -880,6 +883,12 @@ export function createCascadeLiveSession({
         if (kind === 'blocked') {
           muted = true
           onNote?.('Microphone access is blocked')
+          emitPhase('muted')
+          return
+        }
+        if (kind === 'failed' || kind === 'unavailable') {
+          muted = true
+          onNote?.("Couldn't open the microphone")
           emitPhase('muted')
           return
         }

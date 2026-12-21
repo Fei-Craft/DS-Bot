@@ -992,14 +992,19 @@ export function apply(ctx) {
               if (maxTurn >= 0 && maxTurn !== lastClosedTurn) {
                 const closed = closingReplyText(snap, maxTurn)
                 if (typeof closed === 'string' && closed !== '') {
+                  const settledAttempt = activeAttempt
                   lastClosedTurn = maxTurn
                   lastOpenTurn = null
                   lastStreamText = ''
                   activeAttempt = null
                   emittedSettled = true
                   // Deliver settled reply BEFORE ending the attempt so Cascade reconciles
-                  // any extra closing tokens against the active splitter without re-reading.
-                  listener('message', { sessionId, item: { kind: 'bot', text: closed, turn: maxTurn } })
+                  // any extra closing tokens against the active splitter without re-reading,
+                  // and include the active attemptId so retired zero-text turns match directly.
+                  listener('message', {
+                    sessionId,
+                    item: { kind: 'bot', text: closed, turn: maxTurn, ...(settledAttempt ? { attemptId: settledAttempt } : {}) },
+                  })
                 }
               }
               if (!emittedSettled && activeAttempt !== null) {

@@ -90,9 +90,13 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     const envBase = envUrlNames
       .map(name => envGet(name))
       .find(val => typeof val === 'string' && val.trim() !== '')
-    const effectiveBase = typeof profile?.baseURL === 'string' && profile.baseURL.trim() !== ''
+    const profileBase = typeof profile?.baseURL === 'string' && profile.baseURL.trim() !== ''
       ? profile.baseURL.trim()
-      : (envBase !== undefined ? envBase.trim() : (typeof entry.defaultBaseURL === 'string' && entry.defaultBaseURL.trim() !== '' ? entry.defaultBaseURL.trim() : undefined))
+      : (typeof profile?.baseUrl === 'string' && profile.baseUrl.trim() !== '' ? profile.baseUrl.trim() : undefined)
+    const entryDefaultBase = typeof entry.defaultBaseURL === 'string' && entry.defaultBaseURL.trim() !== ''
+      ? entry.defaultBaseURL.trim()
+      : (typeof entry.defaultBaseUrl === 'string' && entry.defaultBaseUrl.trim() !== '' ? entry.defaultBaseUrl.trim() : undefined)
+    const effectiveBase = profileBase ?? (envBase !== undefined ? envBase.trim() : entryDefaultBase)
     const configuredOrigin = originOf(effectiveBase)
 
     if (configuredOrigin !== undefined && configuredOrigin !== officialOrigin) {
@@ -342,10 +346,8 @@ async function readBoundedJson(response, maxBytes = MAX_RESPONSE_BYTES) {
   try { return JSON.parse(text) } catch { return null }
 }
 
-export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
+export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch, signal: hostSignal = null } = {}) {
   const { ctx } = rt
-  const lifetime = new AbortController()
-  ctx?.effect?.(() => () => lifetime.abort(), 'ds-bot: live realtime')
 
   return {
     'live-realtime-status': {
@@ -376,7 +378,8 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
         }
         const instructions = buildRealtimeInstructions(rt, sessionId)
         const timeout = AbortSignal.timeout(TOKEN_TIMEOUT_MS)
-        const signals = [lifetime.signal, timeout]
+        const signals = [timeout]
+        if (hostSignal) signals.push(hostSignal)
         if (signal) signals.push(signal)
         const reqSignal = AbortSignal.any(signals)
 

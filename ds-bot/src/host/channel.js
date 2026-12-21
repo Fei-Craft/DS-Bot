@@ -820,7 +820,8 @@ export function install(rt) {
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
-  registerChannelRoutes('live-voice', liveVoiceRoutes(rt))
+  const liveVoiceLifetime = new AbortController()
+  registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -3631,6 +3632,7 @@ export function install(rt) {
     // next owner.
     return () => {
       disposed = true
+      liveVoiceLifetime.abort()
       for (const finish of Array.from(activeHandoffWaiters)) finish()
       stagedUploads.disposeSync()
       staged.clear()

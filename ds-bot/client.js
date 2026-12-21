@@ -116817,6 +116817,7 @@ function createCascadeLiveSession({
       silencedAttemptId = priorCover ? priorAttempt : null;
       if (priorCover) retireAttempt(priorAttempt, priorCover);
       silencedCoverText = priorCover;
+      pendingZeroTextSilence = false;
       awaitingNewAttempt = false;
       activeAttemptId = null;
       activeReplyTurn = false;
@@ -116940,6 +116941,7 @@ function createCascadeLiveSession({
         replySilenced = false;
         silencedAttemptId = null;
         silencedCoverText = "";
+        pendingZeroTextSilence = false;
         awaitingNewAttempt = false;
         turnTtsFailed = false;
         activeAttemptId = data.attemptId;
@@ -117018,7 +117020,7 @@ function createCascadeLiveSession({
           }
         }
       }
-      if (pendingZeroTextSilence && !belongsToCurrent) {
+      if (pendingZeroTextSilence && !belongsToCurrent && (itemAttemptId === null || itemAttemptId === silencedAttemptId)) {
         pendingZeroTextSilence = false;
         replySilenced = false;
         awaitingNewAttempt = false;
@@ -117035,6 +117037,7 @@ function createCascadeLiveSession({
         }
         return;
       }
+      pendingZeroTextSilence = false;
       streamInFlight = false;
       lastStreamRaw = "";
       if (awaitingNewAttempt) {
@@ -117369,6 +117372,12 @@ function createCascadeLiveSession({
         if (kind === "blocked") {
           muted = true;
           onNote?.("Microphone access is blocked");
+          emitPhase("muted");
+          return;
+        }
+        if (kind === "failed" || kind === "unavailable") {
+          muted = true;
+          onNote?.("Couldn't open the microphone");
           emitPhase("muted");
           return;
         }
@@ -118012,6 +118021,7 @@ function createRealtimeLiveSession({
     start,
     mute() {
       muted = true;
+      if (ws && geminiTurnInFlight) silencedGeminiTurn = true;
       capture?.setMuted(true);
       clearGeminiAudio();
       if (remoteAudio) remoteAudio.muted = true;
@@ -118027,7 +118037,7 @@ function createRealtimeLiveSession({
       }
       muted = false;
       suspendedByReadAloud = false;
-      silencedGeminiTurn = false;
+      if (!geminiTurnInFlight) silencedGeminiTurn = false;
       speechController.claimLive(liveAudioOwner);
       capture.setMuted(false);
       if (remoteAudio) remoteAudio.muted = false;
@@ -132361,12 +132371,16 @@ ${rules.join("\n")}` : rules.join("\n");
               if (maxTurn >= 0 && maxTurn !== lastClosedTurn) {
                 const closed = closingReplyText(snap, maxTurn);
                 if (typeof closed === "string" && closed !== "") {
+                  const settledAttempt = activeAttempt;
                   lastClosedTurn = maxTurn;
                   lastOpenTurn = null;
                   lastStreamText = "";
                   activeAttempt = null;
                   emittedSettled = true;
-                  listener("message", { sessionId, item: { kind: "bot", text: closed, turn: maxTurn } });
+                  listener("message", {
+                    sessionId,
+                    item: { kind: "bot", text: closed, turn: maxTurn, ...settledAttempt ? { attemptId: settledAttempt } : {} }
+                  });
                 }
               }
               if (!emittedSettled && activeAttempt !== null) {

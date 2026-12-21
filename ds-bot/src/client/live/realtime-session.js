@@ -535,6 +535,7 @@ export function createRealtimeLiveSession({
     start,
     mute() {
       muted = true
+      if (ws && geminiTurnInFlight) silencedGeminiTurn = true
       capture?.setMuted(true)
       clearGeminiAudio()
       if (remoteAudio) remoteAudio.muted = true
@@ -550,7 +551,7 @@ export function createRealtimeLiveSession({
       }
       muted = false
       suspendedByReadAloud = false
-      silencedGeminiTurn = false
+      if (!geminiTurnInFlight) silencedGeminiTurn = false
       speechController.claimLive(liveAudioOwner)
       capture.setMuted(false)
       if (remoteAudio) remoteAudio.muted = false
