@@ -20,28 +20,15 @@ import { ScriptRunManager } from '../src/host/code-mode/manager.js'
 import { adapters } from '../src/host/im/platforms/index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 
-// Timing knobs for the Code Mode foreground-timer pause tests. The dispatch
-// chain inside run_code — worker hand-off, nested tool dispatch, pipeline
-// prepare, approval plumbing — crosses several event-loop turns before a
-// script ever reaches its approval request, and that pre-approval latency
-// legitimately counts as active foreground time. On loaded Windows CI
-// runners a single loop turn can cost tens of milliseconds, so the 80ms
-// window that is generous on a fast machine is already exhausted before the
-// pause can engage. Congested non-Windows CI runners (observed on
-// ubuntu-latest Node 22, where cm-direct-1 still flaked with the same
-// signature at scale 1) sit between the two, so CI gets an 8x scale while
-// local development uses a smaller 4x scale to stay fast without flaking
-// on busy machines. The window, the holds,
-// and the settle margins scale together so every ratio the contracts
-// depend on stays identical.
-const CM_TIMING_SCALE = process.platform === 'win32' ? 15 : process.env.CI ? 8 : 4
-const cmTiming = {
-  foregroundWaitMs: 80 * CM_TIMING_SCALE,
-  slowToolMs: 180 * CM_TIMING_SCALE,
-  approvalHoldMs: 200 * CM_TIMING_SCALE,
-  settleMs: 140 * CM_TIMING_SCALE,
-  overlapFirstMs: 50 * CM_TIMING_SCALE,
-  overlapSecondMs: 230 * CM_TIMING_SCALE,
+// Advance only after the nested tools have started. Scheduling the workers
+// on a busy runner must not consume the foreground budget under test.
+const foregroundWaitMs = 80
+const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+async function exceedBudget(t) {
+  await nextTurn()
+  t.mock.timers.tick(foregroundWaitMs * 2)
+  // Let an unpaused waiter publish its result before the tool returns.
+  await nextTurn()
 }
 
 async function createRealPermissionStack(t, { defaultPreset = 'workspace-write', approvalPolicy = 'ask' } = {}) {
@@ -2186,23 +2173,13 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   await rt.load()
   assert.equal(rt.isFullAccessSession(agent), true)
 
-  // Advance the same foreground budget inside each tool, after dispatch. Time
-  // spent scheduling the nested call on a busy runner is outside this test.
-  const foregroundWaitMs = 80
-  const nextTurn = () => new Promise(resolve => setImmediate(resolve))
-  const exceedBudget = async () => {
-    await nextTurn()
-    t.mock.timers.tick(foregroundWaitMs * 2)
-    // Let an unpaused foreground waiter publish its result before the tool returns.
-    await nextTurn()
-  }
   const disposeSlow = ctx.tools.register(defineTool({
     name: 'slow_no_approval',
     description: 'Exceeds the foreground budget without approval',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute() {
-      await exceedBudget()
+      await exceedBudget(t)
       return 'slow-finished'
     },
   }))
@@ -2286,7 +2263,7 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   const pending = runCode('return await tools.direct_local_gate({ action: "install" })', 'cm-direct-1')
   const card = await Promise.race([opened.promise, pending.then(() => null)])
   assert.ok(card, 'directLocal approval card must open')
-  await exceedBudget()
+  await exceedBudget(t)
   rt.answerApproval(card.id, 'allow')
   const directText = textOf(await pending)
   assert.equal(dshWaterfallHits, 0, 'directLocal approval must not re-enter DSH approval/request waterfall')
@@ -2565,13 +2542,15 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   assert.equal(rt.isFullAccessSession(agent), true)
   assert.equal(rt.isFullAccessSession(subAgent), true)
 
+  let slow
   const disposeSlow = ctx.tools.register(defineTool({
     name: 'slow_no_approval',
-    description: 'Sleeps without approval',
+    description: 'Waits for the foreground deadline without approval',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute() {
-      await delay(cmTiming.slowToolMs)
+      slow.started.resolve()
+      await slow.release.promise
       return 'slow-finished'
     },
   }))
@@ -2613,7 +2592,7 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
         { agent: exec.agent, toolName: 'plugin_manager', callId: exec.callId, reason: 'Dangling gate' },
         { kind: 'plugin', persistent: true, action: 'install', target: 'dangling' },
       ).catch(() => {})
-      await delay(5)
+      await nextTurn()
       throw new Error('nested tool crashed mid-approval')
     },
   }))
@@ -2645,7 +2624,7 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
     dispose() {},
   }
 
-  const manager = new ScriptRunManager({ foregroundWaitMs: cmTiming.foregroundWaitMs })
+  const manager = new ScriptRunManager({ foregroundWaitMs })
   let agentScope
   let executor
   const cmFiber = ctx.plugin({
@@ -2685,93 +2664,103 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   })
   const textOf = res => res.results[0].result.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
 
-  // 1. Concurrent scripts in the SAME session: `cm-direct` waits 200ms on directLocal approval
-  //    while sibling `cm-sibling` runs `slow_no_approval` (180ms).
-  //    `cm-direct` MUST pause and finish inline; `cm-sibling` MUST NOT be paused and MUST hit 80ms timeout!
-  const off1 = rt.onApproval((kind, entry) => {
-    if (kind !== 'open') return
-    setTimeout(() => rt.answerApproval(entry.id, 'allow'), cmTiming.approvalHoldMs)
-  })
-  const [directConcurrentRes, siblingConcurrentRes] = await Promise.all([
-    runCode('return await tools.direct_local_gate({ label: "single" })', 'cm-direct-conc'),
-    runCode('return await tools.slow_no_approval({})', 'cm-sibling-conc'),
-  ])
-  off1()
-  assert.doesNotMatch(textOf(directConcurrentRes), /\[Script running/, 'initiating run_code must stay paused and finish inline')
-  assert.match(textOf(directConcurrentRes), /gate:single:allowed-once/)
-  assert.match(textOf(siblingConcurrentRes), /\[Script running \(cm-sibling-conc\)/, 'unrelated concurrent script in same session must NOT be paused')
-  await delay(cmTiming.settleMs)
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  function nextApproval() {
+    const opened = Promise.withResolvers()
+    const off = rt.onApproval((kind, entry) => {
+      if (kind !== 'open') return
+      off()
+      opened.resolve(entry)
+    })
+    t.after(off)
+    return opened.promise
+  }
+  function startSlow(id) {
+    const gate = { started: Promise.withResolvers(), release: Promise.withResolvers() }
+    slow = gate
+    const pending = runCode('return await tools.slow_no_approval({})', id)
+    return {
+      started: gate.started.promise,
+      async finish() {
+        await exceedBudget(t)
+        gate.release.resolve()
+        const result = await pending
+        await manager.runs.get(manager.runKey(agent.id, id))?.donePromise
+        assert.ok(textOf(result).includes(`[Script running (${id})`), `${id} must background independently`)
+      },
+    }
+  }
 
-  // 2. Top-level directLocal approval outside run_code in the same session must NOT pause an unrelated run_code.
-  let topLevelCard = null
-  const off2 = rt.onApproval((kind, entry) => {
-    if (kind !== 'open') return
-    topLevelCard = entry
-  })
+  // The initiating run and its subagent inherit the pause, a sibling in the
+  // same session does not. Keep the card open until the sibling has finished.
+  for (const [code, id, siblingId, expected] of [
+    ['return await tools.direct_local_gate({ label: "single" })', 'cm-direct-conc', 'cm-sibling-conc', /gate:single:allowed-once/],
+    ['return await tools.subagent_direct_gate({})', 'cm-sub-parent', 'cm-sub-sibling', /subagent-gate:allowed-once/],
+  ]) {
+    const opened = nextApproval()
+    const parent = runCode(code, id)
+    const sibling = startSlow(siblingId)
+    const [card] = await Promise.all([opened, sibling.started])
+    await sibling.finish()
+    rt.answerApproval(card.id, 'allow')
+    const result = textOf(await parent)
+    assert.doesNotMatch(result, /\[Script running/, id + ' must finish inline')
+    assert.match(result, expected)
+  }
+
+  // A top-level approval already open in this session does not pause a script.
+  const topOpened = nextApproval()
   const topLevelPending = rt.requestActionApproval(
     { agent, toolName: 'plugin_manager', callId: 'top-level-1', reason: 'Top-level plugin install' },
     { kind: 'plugin', persistent: true, action: 'install', target: 'top-level' },
   )
-  const unrelatedRes = await runCode('return await tools.slow_no_approval({})', 'cm-unrelated-top')
-  assert.ok(topLevelCard)
-  assert.match(textOf(unrelatedRes), /\[Script running \(cm-unrelated-top\)/, 'top-level approval outside run_code must not pause running script')
+  const topLevelCard = await topOpened
+  const unrelated = startSlow('cm-unrelated-top')
+  await unrelated.started
+  await unrelated.finish()
   rt.answerApproval(topLevelCard.id, 'reject')
   assert.equal(await topLevelPending, 'rejected')
-  off2()
-  await delay(cmTiming.settleMs)
 
-  // 2b. Top-level normal DSH `approval/request` arriving AFTER an unrelated `run_code` is already running
-  //     in the same session must NOT pause that running script's foreground timer.
-  let resolveTopDsh
-  const unrelatedDshPromise = runCode('return await tools.slow_no_approval({})', 'cm-unrelated-dsh')
-  await delay(20)
+  // DSH approval arrives after an unrelated script is already running.
+  const unrelatedDsh = startSlow('cm-unrelated-dsh')
+  await unrelatedDsh.started
+  const dshGate = Promise.withResolvers()
+  const dshOpened = Promise.withResolvers()
   const topDshPending = ctx.waterfall('approval/request', {
     agent,
     toolName: 'bash',
     callId: 'top-dsh-1',
     reason: 'Top-level DSH bash approval',
-  }, () => new Promise(resolve => { resolveTopDsh = resolve }))
-  const unrelatedDshRes = await unrelatedDshPromise
-  assert.match(textOf(unrelatedDshRes), /\[Script running \(cm-unrelated-dsh\)/, 'top-level DSH approval/request arriving while script runs must not pause unrelated running script')
-  resolveTopDsh?.('rejected')
-  await topDshPending
-  await delay(cmTiming.settleMs)
-
-  // 3. Subagent lineage: nested subagent directLocal approval pauses ONLY its parent run_code, NOT sibling run_code.
-  const off3 = rt.onApproval((kind, entry) => {
-    if (kind !== 'open') return
-    setTimeout(() => rt.answerApproval(entry.id, 'allow'), cmTiming.approvalHoldMs)
+  }, () => {
+    dshOpened.resolve()
+    return dshGate.promise
   })
-  const [subParentRes, subSiblingRes] = await Promise.all([
-    runCode('return await tools.subagent_direct_gate({})', 'cm-sub-parent'),
-    runCode('return await tools.slow_no_approval({})', 'cm-sub-sibling'),
-  ])
-  off3()
-  assert.doesNotMatch(textOf(subParentRes), /\[Script running/, 'parent run_code must pause for its subagent directLocal approval')
-  assert.match(textOf(subParentRes), /subagent-gate:allowed-once/)
-  assert.match(textOf(subSiblingRes), /\[Script running \(cm-sub-sibling\)/, 'sibling run_code must NOT be paused by another run subagent approval')
-  await delay(cmTiming.settleMs)
+  await dshOpened.promise
+  await unrelatedDsh.finish()
+  dshGate.resolve('rejected')
+  await topDshPending
 
-  // 4. Overlapping multi-card approvals inside one run_code: settling card 1 early must keep timer paused until card 2 settles.
+  // Settling the first of two cards cannot restart the timer.
+  const bothOpen = Promise.withResolvers()
   const openedCards = []
-  const off4 = rt.onApproval((kind, entry) => {
+  const off = rt.onApproval((kind, entry) => {
     if (kind !== 'open') return
     openedCards.push(entry)
-    if (openedCards.length === 1) {
-      setTimeout(() => rt.answerApproval(entry.id, 'allow'), cmTiming.overlapFirstMs)
-    } else if (openedCards.length === 2) {
-      // Settles well after card 1 — long past the foreground window measured from that first settle.
-      setTimeout(() => rt.answerApproval(entry.id, 'allow'), cmTiming.overlapSecondMs)
-    }
+    if (openedCards.length === 2) bothOpen.resolve()
   })
-  const overlapRes = await runCode('/* overlapping_gates */ return await tools.direct_local_gate({})', 'cm-overlap')
-  off4()
+  const overlap = runCode('/* overlapping_gates */ return await tools.direct_local_gate({})', 'cm-overlap')
+  await bothOpen.promise
+  off()
   assert.equal(openedCards.length, 2)
+  rt.answerApproval(openedCards[0].id, 'allow')
+  await exceedBudget(t)
+  rt.answerApproval(openedCards[1].id, 'allow')
+  const overlapRes = await overlap
   assert.doesNotMatch(textOf(overlapRes), /\[Script running/, 'timer must stay paused while any overlapping directLocal card remains open')
   assert.match(textOf(overlapRes), /gate:first:allowed-once\|gate:second:allowed-once/)
   assert.equal(executor.activeLocalApprovalWaits.size, 0)
 
-  // 5. Exception cleanup: if a nested tool crashes while a directLocal card is still open, hook/wait tracking cleans up.
+  // Exception cleanup: if a nested tool crashes while a directLocal card is still open, hook/wait tracking cleans up.
   let danglingCard = null
   const off5 = rt.onApproval((kind, entry) => {
     if (kind === 'open') danglingCard = entry
