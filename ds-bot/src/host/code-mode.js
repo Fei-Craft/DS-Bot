@@ -299,10 +299,15 @@ export class CodeModeRegistry extends NativeToolRegistry {
       .filter(Boolean)
   }
 
+  #allowsDirectTool(tool) {
+    return (this.config.mode === 'script' && !this.config.strictScriptDirectCalls)
+      || isDirectTool(tool, this.config.mode, { foldMcpInHybrid: this.config.foldMcpInHybrid })
+  }
+
   getAll(scope) {
+    // DSH admits model calls only for definitions captured from this list.
     const direct = this.config.mode === 'code-only' ? [] : this.visibleTools(this.registrations(scope)).filter(tool =>
-      tool.name !== 'run_code' && tool.name !== 'wait_for_script'
-        && isDirectTool(tool, this.config.mode, { foldMcpInHybrid: this.config.foldMcpInHybrid }))
+      tool.name !== 'run_code' && tool.name !== 'wait_for_script' && this.#allowsDirectTool(tool))
     return [...direct, this.runCodeTool, this.waitForScriptTool]
   }
 
@@ -311,8 +316,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
     if (name === 'wait_for_script') return this.waitForScriptTool
     const tool = super.get(name, scope)
     if (tool === undefined || this.config.mode === 'code-only' || this.visibleTools([tool]).length === 0) return undefined
-    if (this.config.mode === 'script' && !this.config.strictScriptDirectCalls) return tool
-    return isDirectTool(tool, this.config.mode, { foldMcpInHybrid: this.config.foldMcpInHybrid }) ? tool : undefined
+    return this.#allowsDirectTool(tool) ? tool : undefined
   }
 
   renderSdk({ toolStep, scope }) {

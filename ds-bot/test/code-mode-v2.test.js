@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
@@ -132,26 +133,28 @@ test('script mode keeps interactive/team tools top-level direct, softens stray d
   const { ctx, register, run, agent } = await bootV2(t, { mode: 'script' })
   register('ask_user', { execute: async () => 'asked' })
   register('message_bot', { execute: async () => 'sent' })
-  register('read', { execute: async () => 'data' })
+  let reads = 0
+  register('read', { execute: async () => { reads++; return 'data' } })
   register('mcp__linear__list', { execute: async () => '[]' })
 
-  const described = { schemas: ctx.tools.getAll(agent) }
-  const names = described.schemas.map(s => s.name)
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  const names = toolStep.declarations.map(s => s.name)
   assert.ok(names.includes('ask_user'))
   assert.ok(names.includes('message_bot'))
   assert.ok(names.includes('run_code'))
   assert.ok(names.includes('wait_for_script'))
-  assert.ok(!names.includes('read'))
-  assert.ok(!names.includes('mcp__linear__list'))
+  assert.ok(names.includes('read'))
+  assert.ok(names.includes('mcp__linear__list'))
 
   // Direct top-level call to ask_user succeeds with no nudge.
-  const directAsk = await run([call('ask_user', {}, 'ask-1')])
+  const directAsk = await run([call('ask_user', {}, 'ask-1')], { toolStep })
   assert.equal(directAsk.results[0].result.isError, false)
   assert.equal(directAsk.additionalContexts.length, 0)
 
   // Soft recovery: stray direct call to `read` executes once and injects a gentle nudge toward run_code.
-  const directRead = await run([call('read', {}, 'read-direct')])
+  const directRead = await run([call('read', {}, 'read-direct')], { toolStep })
   assert.equal(directRead.results[0].result.isError, false)
+  assert.equal(reads, 1)
   assert.equal(textOf(directRead), 'data')
   assert.equal(directRead.additionalContexts.length, 1)
   assert.match(directRead.additionalContexts[0].content[0].text, /tools\.read\(args\)/)
@@ -159,7 +162,10 @@ test('script mode keeps interactive/team tools top-level direct, softens stray d
   // Strict opt-in rejects direct calls to non-top-level tools.
   const strict = await bootV2(t, { mode: 'script', strictScriptDirectCalls: true })
   strict.register('read', { execute: async () => 'data' })
-  const rejected = await strict.run([call('read', {}, 'read-strict')])
+  strict.register('mcp__linear__list', { execute: async () => '[]' })
+  const strictStep = ToolStep.capture(strict.ctx.tools, strict.agent)
+  assert.ok(!strictStep.declarations.some(tool => tool.name === 'read' || tool.name === 'mcp__linear__list'))
+  const rejected = await strict.run([call('read', {}, 'read-strict')], { toolStep: strictStep })
   assert.equal(rejected.results[0].result.isError, true)
   assert.match(textOf(rejected), /run_code/)
 })
@@ -220,7 +226,7 @@ test('hybrid mode folds mcp__* out of direct JSON schemas into compact TS SDK wh
 test('Code Mode scoped discovery includes folded registrations without declaring them directly', async t => {
   for (const mode of ['code-only', 'script', 'hybrid']) {
     await t.test(mode, async t => {
-      const { ctx, agent, register } = await bootV2(t, { mode, foldMcpInHybrid: true }, {
+      const { ctx, agent, register } = await bootV2(t, { mode, foldMcpInHybrid: true, strictScriptDirectCalls: true }, {
         filterConnectorTools: tools => tools.filter(tool => tool.name !== 'mcp__test__disabled'),
       })
       register('mcp__test__folded', { description: 'Global schema' })
