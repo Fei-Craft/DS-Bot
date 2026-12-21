@@ -365,6 +365,7 @@ test('channel.js threads freshAttempt on send and maps SESSION_QUERY_ABORTED to 
     phoneServe: () => {},
     noteFailure: entry => failures.push(entry),
     ensureCapabilities: async () => {},
+    sendAdmissionKey: (sessionId, requestId) => JSON.stringify([sessionId, requestId]),
     findAdmittedForSend: async (args) => {
       calls.push(args)
       if (nextSendError) throw nextSendError

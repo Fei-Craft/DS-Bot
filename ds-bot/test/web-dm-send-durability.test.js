@@ -626,21 +626,32 @@ test('Issue #3035 / #3442: overlapping retries for a busy DM share one admission
     admissions.push(args.requestId)
     return sendUser(args)
   }
+  const conflicts = []
   const first = send(requestId, 'one delivery')
   let retry
   let unrelated
   try {
     await settle(() => entered === 1)
     // The Bot id and its current part are aliases of the same logical chat.
-    retry = host.postBot('send', { sessionId: chief.sessionId, requestId, text: 'one delivery', mode: 'queue' })
+    retry = host.postBot('send', { sessionId: chief.sessionId, requestId, text: 'one delivery', mode: 'queue', timeZone: 'Asia/Shanghai' })
+    for (const change of [{ text: 'changed' }, { files: ['not-staged'] }, { images: ['unknown'] },
+      { mode: 'steer' }, { fresh: true }, { timeZone: 'UTC' }]) {
+      conflicts.push(host.postBot('send', {
+        sessionId: chief.id, requestId, text: 'one delivery', mode: 'queue', timeZone: 'Asia/Shanghai', ...change,
+      }))
+    }
     unrelated = send(otherId, 'unrelated')
-    await settle(() => lookups === 2 && admissions.includes(otherId))
+    await settle(() => lookups === 2 + conflicts.length && admissions.includes(otherId))
   } finally {
     Object.assign(host.rt, { sendUser, sendAdmissionKey })
     release.resolve()
   }
   const results = await Promise.all([first, retry, unrelated])
   for (const result of results) assert.deepEqual(result.body, { ok: true, value: true })
+  for (const result of await Promise.all(conflicts)) {
+    assert.equal(result.body.ok, false)
+    assert.equal(result.body.error.code, 'bot/invalid')
+  }
   assert.deepEqual(admissions, [requestId, otherId])
   const disk = host.snapshotCrashDisk()
   const { agent } = await controller.resolveAgent(chief.sessionId)

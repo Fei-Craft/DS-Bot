@@ -1,5 +1,5 @@
 // Client channel: the team view the browser renders, and the POST /api/bot endpoints.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { PUBLISH_ISSUE } from './issue-report.js'
 import { install as installBtw } from './btw.js'
@@ -1747,6 +1747,12 @@ export function install(rt) {
           const pending = key === undefined ? undefined : pendingWebSends.get(key)
           // A retry joins before staging: the first request already owns its files.
           const ownerId = stagedUploads.resolveOwner(meta)
+          const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
+          // A reused ID must not confirm another payload or another uploader's files.
+          const fingerprint = key === undefined ? undefined : createHash('sha256')
+            .update(JSON.stringify([ownerId, meta?.ownerComposer === true, text, mode, freshAttempt, rawTimeZone, ids, fileIds]))
+            .digest('hex')
+          if (pending && pending.fingerprint !== fingerprint) return fail('This requestId is already in use for a different send.', 'bot/invalid')
           stagedUploads.sweep(Date.now())
           const images = pending ? [] : ids.map(id => {
             const entry = staged.get(id)
@@ -1826,7 +1832,6 @@ export function install(rt) {
               data: await stagedUploads.loadStagedImage(entry),
               ...(entry.name ? { name: entry.name } : {}),
             })))
-            const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
             return rt.sendUser({
               sessionId: body.sessionId,
               requestId,
@@ -1845,8 +1850,8 @@ export function install(rt) {
           let delivered
           try {
             // Publish the promise before waiting for disk-backed images.
-            const admission = pending ?? admit()
-            if (key !== undefined && !pending) pendingWebSends.set(key, admission)
+            const admission = pending?.admission ?? admit()
+            if (key !== undefined && !pending) pendingWebSends.set(key, { fingerprint, admission })
             delivered = await admission
           } catch (error) {
             restoreClaimed()
