@@ -2258,37 +2258,47 @@ export class LocalAgentAdapter extends LlmAdapter {
     const triedRoutes = options[FAILOVER_TRIED] ?? new Set()
     let effectiveRoute = options[FAILOVER_ROUTE] ?? requestedRoute
     let resolution
-    if (options[FAILOVER_ROUTE] === undefined && typeof this.deps.resolveQuotaRoute === 'function') {
+    if (options[FAILOVER_ROUTE] === undefined) {
       const existingLive = this.live.get(String(sessionId))
       const warmBusy = existingLive !== undefined
         && !existingLive.dead
         && existingLive.engineSession !== undefined
         && existingLive.state !== 'idle'
-      const warmRoute = existingLive !== undefined
-        && !existingLive.dead
-        && existingLive.engineSession !== undefined
-        && (existingLive.model === requestedModel || warmBusy)
-        ? existingLive.route
-        : undefined
-      resolution = this.deps.resolveQuotaRoute(requestedRoute, {
-        sessionId: String(sessionId),
-        model: requestedModel,
-        exclude: triedRoutes,
-        warmRoute,
-        warmBusy,
-      })
-      if (resolution?.route && resolution.route !== requestedRoute) {
-        effectiveRoute = resolution.route
-        if (resolution.switched === true && resolution.sticky !== true) {
-          this.deps.onQuotaFailover?.({
-            sessionId: String(sessionId),
-            requestedRoute,
-            model: requestedModel,
-            fromRoute: requestedRoute,
-            toRoute: effectiveRoute,
-            fromCooldown: resolution.fromCooldown,
-            proactive: true,
-          })
+        && !this.closingRoutes.has(existingLive.route)
+        && this.specOf(existingLive.route) !== undefined
+      if (warmBusy && existingLive.model !== requestedModel) {
+        // Keep the busy CLI's own route while an older model's turn is still running or
+        // suspended on a tool call so in-flight continuations are never killed or failed
+        // fast by the newly requested model's cooldown; ACP user interrupts and queued
+        // post-switch prompts recycle cleanly onto `requestedRoute`/`requestedModel`.
+        effectiveRoute = existingLive.route
+      } else if (typeof this.deps.resolveQuotaRoute === 'function') {
+        const warmRoute = existingLive !== undefined
+          && !existingLive.dead
+          && existingLive.engineSession !== undefined
+          && (existingLive.model === requestedModel || warmBusy)
+          ? existingLive.route
+          : undefined
+        resolution = this.deps.resolveQuotaRoute(requestedRoute, {
+          sessionId: String(sessionId),
+          model: requestedModel,
+          exclude: triedRoutes,
+          warmRoute,
+          warmBusy,
+        })
+        if (resolution?.route && resolution.route !== requestedRoute) {
+          effectiveRoute = resolution.route
+          if (resolution.switched === true && resolution.sticky !== true) {
+            this.deps.onQuotaFailover?.({
+              sessionId: String(sessionId),
+              requestedRoute,
+              model: requestedModel,
+              fromRoute: requestedRoute,
+              toRoute: effectiveRoute,
+              fromCooldown: resolution.fromCooldown,
+              proactive: true,
+            })
+          }
         }
       }
     }
@@ -2498,6 +2508,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       && (options[SECRETS_RETRIED] ?? 0) < 2
     )
     const hasMemoryDelta = messages.some(message => message.source?.kind === OWN_MEMORY_SOURCE || message.source?.kind === MEMORY_UPDATE_SOURCE || message.source?.kind === GROUP_MEMORY_SOURCE)
+    const streamOwner = Symbol('streamOwner')
     let flushedContext
     let handedFlushedContext = false
     let switchOnResumeLost = false
@@ -2594,39 +2605,64 @@ export class LocalAgentAdapter extends LlmAdapter {
         delete live.promptHashBefore
       }
       let sentFreshPrompt = false
-      // If a reused busy live transitioned to idle while this stream was preparing
-      // input (e.g. async image/delta rendering) and now targets a different model
-      // or route, recycle the now-idle CLI instead of starting a new turn on the old model.
+      let queuedFromSendInput
+      const last = messages.at(-1)
+      const needsSwitchNow = () => {
+        if (live.model !== requestedModel) return true
+        if (requestedRoute === live.route) return false
+        if (typeof this.deps.resolveQuotaRoute === 'function') {
+          const resolved = this.deps.resolveQuotaRoute(requestedRoute, {
+            sessionId: String(sessionId),
+            model: requestedModel,
+            warmRoute: live.route,
+            warmBusy: false,
+            preserveSessionBinding: true,
+          })
+          return resolved?.route !== live.route
+        }
+        return true
+      }
+      const hasUserSteer = remaining.some(message => message.role === 'user' && message.source?.kind === 'user')
+        && !settled.some(entry => entry.name === APPROVE_TOOL)
+      // Recycle a reused CLI before dispatch instead of starting a brand-new turn on the
+      // old model/route when either:
+      // 1. A reused busy live finished and became idle while preparing input, or
+      // 2. A human steer is about to cancel and replace a suspended/running ACP turn anyway.
+      const isIdleBeforeDispatch = (live.state === 'idle' || !canSteer) && live.pending.size === 0
+      const isReplacingAcpTurn = live.spec.kind === 'acp'
+        && live.state !== 'idle'
+        && canSteer
+        && promptBlocks.length > 0
+        && hasUserSteer
       if (
-        live.state === 'idle'
-        && live.pending.size === 0
+        (isIdleBeforeDispatch || isReplacingAcpTurn)
         && options[MODEL_MISMATCH_RETRIED] !== true
         && !options.signal?.aborted
+        && needsSwitchNow()
       ) {
-        let needsSwitchBeforeDispatch = live.model !== requestedModel
-        if (!needsSwitchBeforeDispatch && requestedRoute !== live.route) {
-          if (typeof this.deps.resolveQuotaRoute === 'function') {
-            const resolved = this.deps.resolveQuotaRoute(requestedRoute, {
-              sessionId: String(sessionId),
-              model: requestedModel,
-              warmRoute: live.route,
-              warmBusy: false,
-              preserveSessionBinding: true,
-            })
-            needsSwitchBeforeDispatch = resolved?.route !== live.route
-          } else {
-            needsSwitchBeforeDispatch = true
+        if (isReplacingAcpTurn) {
+          live.continuation = undefined
+          this.gateLoopbackCalls(live, 'interrupted by user')
+          if (live.sessionId !== undefined) this.approvalDecisions.delete(String(live.sessionId))
+          this.clearCancelledEvents(live)
+          live.engine.cancel?.(live.engineSession)
+          live.mcp?.failAll(new Error('interrupted by user'))
+          if (live.pending.size > 0) {
+            for (const pending of live.pending.values()) pending.resolve({ text: 'interrupted by user', isError: true })
+            live.pending.clear()
           }
+          settleDeferredInterruptPending('interrupted by user')
         }
-        if (needsSwitchBeforeDispatch) {
-          if (flushedContext !== undefined && flushedContext.length > 0) {
-            this.stashQueuedContext(sessionId, [{ flushedContext }], live)
-            handedFlushedContext = true
-          }
-          this.stashCarriedState(live)
-          await this.closeLive(live, { idle: true }).catch(() => {})
-          queuedRouteSwitchRetry = { nextIndex: options[STREAM_START_INDEX] ?? 0, usage: options[STREAM_PRIOR_USAGE] }
+        if (live.queue.length > 0) {
+          this.stashQueuedContext(sessionId, live.queue.splice(0), live)
         }
+        if (flushedContext !== undefined && flushedContext.length > 0) {
+          this.stashQueuedContext(sessionId, [{ flushedContext }], live)
+          handedFlushedContext = true
+        }
+        this.stashCarriedState(live)
+        await this.closeLive(live, { idle: true }).catch(() => {})
+        queuedRouteSwitchRetry = { nextIndex: options[STREAM_START_INDEX] ?? 0, usage: options[STREAM_PRIOR_USAGE] }
       }
       if (queuedRouteSwitchRetry === undefined) {
       if (settledText !== '' && (!canSteer || live.state === 'idle')) {
@@ -2655,15 +2691,21 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (live.spec.kind === 'acp' && live.events.length === 0) live.turnConfirmed = false
         }
       }
-      const hasUserSteer = remaining.some(message => message.role === 'user' && message.source?.kind === 'user')
-        && !settled.some(entry => entry.name === APPROVE_TOOL)
+      const queuedDelivery = last !== undefined
+        ? { id: last.id, promptHash: sentInstructions ? promptHash : undefined }
+        : undefined
       if (promptBlocks.length > 0) {
         handedFlushedContext = true
         const inputResult = await this.sendInput(live, promptBlocks, options.signal, options.reasoningEffort, settledText, flushedContext, {
           interruptAcp: hasUserSteer,
           onInterruptPending: deferredInterruptPending.length > 0 ? settleDeferredInterruptPending : undefined,
+          delivery: queuedDelivery,
+          targetModel: requestedModel,
+          requestedRoute,
+          ownerStream: streamOwner,
         })
         if (inputResult?.started === true) attemptDispatchedToCli = true
+        if (inputResult?.queued === true) queuedFromSendInput = inputResult.queuedEntry
         if (sentInstructions) nextPromptHash = promptHash
         // ACP only counts instructions once they reach the agent with a prompt.
         if (live.spec.kind === 'acp' && (startedFreshCli || sentInstructions)) nextPromptHash = promptHash
@@ -2673,30 +2715,57 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
       }
       if (live.spec.kind === 'acp' && startedFreshCli && !sentFreshPrompt && promptBlocks.length === 0 && instructions !== undefined) {
-        const instrResult = await this.sendInput(live, `Follow these instructions from the user's team for everything you do here. They sit on top of your own; when they conflict, these win.\n\n${instructions}`, options.signal, options.reasoningEffort)
+        const instrResult = await this.sendInput(live, `Follow these instructions from the user's team for everything you do here. They sit on top of your own; when they conflict, these win.\n\n${instructions}`, options.signal, options.reasoningEffort, undefined, undefined, {
+          delivery: queuedDelivery,
+          targetModel: requestedModel,
+          requestedRoute,
+          ownerStream: streamOwner,
+        })
         if (instrResult?.started === true) attemptDispatchedToCli = true
+        if (instrResult?.queued === true) queuedFromSendInput = instrResult.queuedEntry
         nextPromptHash = promptHash
       }
 
-      if (live.dead && !options.signal?.aborted) {
-        throw toLlmError(live.closeFailure?.error ?? new LlmError(`the ${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT'), live)
-      }
-
-      // A queued ACP/Claude input is not handed until drain sends its prompt.
-      const last = messages.at(-1)
-      const queued = live.queue.at(-1)
-      if (queued !== undefined) {
-        attemptQueuedEntry = queued
-        queued.targetModel = requestedModel
-        queued.requestedRoute = requestedRoute
-        if (last !== undefined) queued.delivery = { id: last.id, promptHash: sentInstructions ? nextPromptHash : undefined }
+      if (
+        queuedFromSendInput !== undefined
+        && queuedFromSendInput.dispatched !== true
+        && live.state === 'idle'
+        && live.pending.size === 0
+        && options[MODEL_MISMATCH_RETRIED] !== true
+        && !options.signal?.aborted
+        && needsSwitchNow()
+      ) {
+        // An overlapping drain finished the old turn during the sendInput() microtask
+        // and intentionally left our switched-model entry un-dispatched. Recycle the
+        // now-idle CLI directly on this stream's own options.
+        if (live.queue.length > 0) {
+          this.stashQueuedContext(sessionId, live.queue.splice(0), live)
+        }
+        this.stashCarriedState(live)
+        await this.closeLive(live, { idle: true }).catch(() => {})
+        queuedRouteSwitchRetry = { nextIndex: options[STREAM_START_INDEX] ?? 0, usage: options[STREAM_PRIOR_USAGE] }
       } else {
-        const prevPromptHash = live.promptHash
-        live.promptHash = nextPromptHash
-        const handedOnWire = hasWireAttempt(live) || live.turnConfirmed
-        if (last !== undefined && live.closeFailure === undefined && (!options.signal?.aborted || handedOnWire)) {
-          this.markHanded(live, last.id, nextPromptHash ?? promptHash, prevPromptHash)
-          markedHandedInAttempt = true
+        if (live.dead && !options.signal?.aborted) {
+          throw toLlmError(live.closeFailure?.error ?? new LlmError(`the ${live.spec.name} session closed before its prompt was sent`, 'LOCAL_AGENT_EXIT'), live)
+        }
+
+        // A queued ACP/Claude input is not handed until drain sends its prompt.
+        // Prefer the exact entry pushed by sendInput() so an overlapping drain that
+        // already shifted `live.queue` cannot mask the queue handoff.
+        const queued = queuedFromSendInput ?? live.queue.at(-1)
+        if (queued !== undefined) {
+          attemptQueuedEntry = queued
+          if (queued.targetModel === undefined) queued.targetModel = requestedModel
+          if (queued.requestedRoute === undefined) queued.requestedRoute = requestedRoute
+          if (queued.delivery === undefined && last !== undefined) queued.delivery = { id: last.id, promptHash: sentInstructions ? nextPromptHash : undefined }
+        } else {
+          const prevPromptHash = live.promptHash
+          live.promptHash = nextPromptHash
+          const handedOnWire = hasWireAttempt(live) || live.turnConfirmed
+          if (last !== undefined && live.closeFailure === undefined && (!options.signal?.aborted || handedOnWire)) {
+            this.markHanded(live, last.id, nextPromptHash ?? promptHash, prevPromptHash)
+            markedHandedInAttempt = true
+          }
         }
       }
       }
@@ -2740,6 +2809,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
         },
         onModelSwitchRetry: (handoff) => { queuedRouteSwitchRetry = handoff },
+        ownerStream: streamOwner,
       })) {
         yieldedFromDrain = true
         yield chunk
@@ -2981,10 +3051,23 @@ export class LocalAgentAdapter extends LlmAdapter {
   // started, or the prompt is away. The caller waits for it before reading the CLI,
   // so a steer that fails after the finished turn's `done` arrived still gets a turn
   // of its own instead of being read as this turn's end (#1513).
-  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, interruptAcp = false, onInterruptPending, fromDrain = false, delivery, queuedPromptHash, recoveryBlocks } = {}) {
+  sendInput(live, input, signal, effort, settled, flushedContext, { onDispatch, interruptAcp = false, onInterruptPending, fromDrain = false, delivery, queuedPromptHash, recoveryBlocks, targetModel, requestedRoute, ownerStream } = {}) {
     if (live.dead || signal?.aborted) return Promise.resolve({ started: false, queued: false })
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
     const steerInput = typeof input === 'string' ? input : blocks
+    const enqueue = (entryBlocks) => {
+      const entry = {
+        blocks: entryBlocks,
+        ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}),
+        ...(delivery !== undefined ? { delivery } : {}),
+        ...(queuedPromptHash !== undefined ? { promptHash: queuedPromptHash } : {}),
+        ...(targetModel !== undefined ? { targetModel } : {}),
+        ...(requestedRoute !== undefined ? { requestedRoute } : {}),
+        ...(ownerStream !== undefined ? { ownerStream } : {}),
+      }
+      live.queue.push(entry)
+      return Promise.resolve({ started: false, queued: true, queuedEntry: entry })
+    }
     live.mute = false
     // A settled answer rides with the input: if this input cannot land as a steer, the
     // turn that replaces it must still carry what the user decided (#1513).
@@ -3027,13 +3110,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (combinedContext.length > 0) live.flushedContext = combinedContext
           return this.startTurn(live, combinedBlocks, signal, effort, { onDispatch, fromDrain, delivery, recoveryBlocks })
         }
-        live.queue.push({
-          blocks,
-          ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}),
-          ...(delivery !== undefined ? { delivery } : {}),
-          ...(queuedPromptHash !== undefined ? { promptHash: queuedPromptHash } : {}),
-        })
-        return Promise.resolve({ started: false, queued: true })
+        return enqueue(blocks)
       }
       // A CLI blocked on a tool_result never reads stdin, so a steer written in
       // that window is silently lost (#1170). Queue the input instead; the drain
@@ -3041,13 +3118,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // the design's own fallback for a CLI that cannot take the steer.
       if (this.hasStaleSecrets(live) || live.engine.steerDropsInput?.(live.engineSession) === true) {
         if (this.hasStaleSecrets(live)) live.secretsStale = true
-        live.queue.push({
-          blocks,
-          ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}),
-          ...(delivery !== undefined ? { delivery } : {}),
-          ...(queuedPromptHash !== undefined ? { promptHash: queuedPromptHash } : {}),
-        })
-        return Promise.resolve({ started: false, queued: true })
+        return enqueue(blocks)
       }
       if (flushedContext !== undefined && flushedContext.length > 0) live.flushedContext = flushedContext
       // Steering lands on a turn that is still running. When the CLI finished the
@@ -3107,13 +3178,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           live.turnConfirmed = prevTurnConfirmed
           live.dispatched = prevDispatched
           live.flushedContext = undefined
-          live.queue.push({
-            blocks: recoveryBlocks ?? blocks,
-            ...(flushedContext !== undefined && flushedContext.length > 0 ? { flushedContext } : {}),
-            ...(delivery !== undefined ? { delivery } : {}),
-            ...(queuedPromptHash !== undefined ? { promptHash: queuedPromptHash } : {}),
-          })
-          return Promise.resolve({ started: false, queued: true })
+          return enqueue(recoveryBlocks ?? blocks)
         }
         if (live.dead || signal?.aborted || this.disposed || this.closingRoutes.has(live.route)) {
           return Promise.resolve({ started: false, queued: false })
@@ -3492,7 +3557,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   // Consume the CLI's events until the turn ends or a bridged call suspends it.
-  async *drain(live, options, { onReplaceLive, onModelSwitchRetry } = {}) {
+  async *drain(live, options, { onReplaceLive, onModelSwitchRetry, ownerStream } = {}) {
     let index = options[STREAM_START_INDEX] ?? 0
     let textBuf = ''
     let textIndex = -1
@@ -3928,6 +3993,12 @@ export class LocalAgentAdapter extends LlmAdapter {
               }
             }
             if (needsRouteSwitch) {
+              if (head.ownerStream !== undefined && head.ownerStream !== ownerStream) {
+                if (live.waiters.length > 0) live.waiters.shift()({ type: 'done' })
+                live.scheduleIdle?.()
+                yield { type: 'finish', reason: { kind: 'stop' } }
+                return
+              }
               const queuedItems = live.queue.splice(0)
               this.stashQueuedContext(live.sessionId, queuedItems, live)
               this.stashCarriedState(live)
@@ -3943,6 +4014,9 @@ export class LocalAgentAdapter extends LlmAdapter {
             this.sendInput(live, next.blocks, options.signal, options.reasoningEffort, undefined, next.flushedContext, {
               fromDrain: true,
               delivery: next.delivery,
+              targetModel: next.targetModel,
+              requestedRoute: next.requestedRoute,
+              ownerStream: next.ownerStream,
               onDispatch: next.delivery === undefined && nextPromptHash !== undefined
                 ? () => {
                     if (live.dead || live.secretsStale) return
@@ -4042,14 +4116,18 @@ export class LocalAgentAdapter extends LlmAdapter {
               }
             }
             if (needsRouteSwitch) {
-              yield* closeBlocks()
-              const queuedItems = live.queue.splice(0)
-              this.stashQueuedContext(live.sessionId, queuedItems, live)
-              this.rollbackUnread(live, live.sessionId)
-              this.stashCarriedState(live)
-              await this.closeLive(live, { idle: true }).catch(() => {})
-              onModelSwitchRetry({ nextIndex: index, usage })
-              return
+              if (head.ownerStream !== undefined && head.ownerStream !== ownerStream) {
+                if (live.waiters.length > 0) live.waiters.shift()({ type: 'done' })
+              } else {
+                yield* closeBlocks()
+                const queuedItems = live.queue.splice(0)
+                this.stashQueuedContext(live.sessionId, queuedItems, live)
+                this.rollbackUnread(live, live.sessionId)
+                this.stashCarriedState(live)
+                await this.closeLive(live, { idle: true }).catch(() => {})
+                onModelSwitchRetry({ nextIndex: index, usage })
+                return
+              }
             }
           }
           if (live.secretsStale) {

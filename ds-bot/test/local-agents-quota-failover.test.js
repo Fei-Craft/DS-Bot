@@ -2007,7 +2007,7 @@ test('non-steerable old model rejecting settled continuation turn/start with quo
       ],
     }))
     assert.equal(resumed.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ok-on-gpt-5.4')
-    assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.3-codex' }), true)
+    assert.equal(promptsByModel.filter(p => p.model === 'gpt-5.3-codex').length, 1, 'finished non-steerable old model must be recycled before starting a new turn on it')
     assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.4' }), false)
     const retryPrompt = promptsByModel.find(p => p.model === 'gpt-5.4')
     assert.ok(retryPrompt && /user confirmed/.test(retryPrompt.text))
@@ -2600,6 +2600,249 @@ test('queued explicit-to-default switch replays full history on fresh default CL
         'old model CLI must never receive a fresh turn once live became idle before dispatch',
       )
       assert.ok(promptsByModel.some(p => p.model === 'gpt-5.4' && /run on gpt-5\.4/.test(p.text)))
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // 7. Suspended ACP turn on a failover account interrupted by a human steer after
+  //    switching to a model healthy on the primary account: cancels the old turn,
+  //    routes the replacement prompt to the new model on the primary account, and
+  //    carries settled tool results + redirect message.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-acp-interrupt-model-switch-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const routes = ['local-antigravity', 'local-antigravity@backup']
+    const promptsByRoute = []
+    let cancelledRoutes = []
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [{ id: 'backup', name: 'Backup', baseRoute: 'local-antigravity' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          promptsByRoute.push({ route, model, text })
+          session.push({ type: 'text', text: `reply-from-${route}:${model}` })
+          session.push({ type: 'done' })
+        })
+        eng.cancel = () => { cancelledRoutes.push(route) }
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: routes,
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      // Primary is exhausted for gemini, so session starts on backup account.
+      pool.markExhausted('local-antigravity', { model: 'gemini-4-neon', error: { message: 'Resets in 2h' } })
+      await collectStream(adapter.stream({
+        sessionId: 'acp-interrupt-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'initial request' }] }],
+      }))
+      const live = adapter.live.get('acp-interrupt-sess')
+      assert.equal(live?.route, 'local-antigravity@backup')
+      assert.equal(live?.model, 'gemini-4-neon')
+
+      // Suspend the failover ACP live on a bridged tool call (e.g. message_bot).
+      let pendingResolved
+      live.state = 'suspended'
+      live.pending.set('call-1', {
+        name: 'message_bot',
+        resolve: (res) => { pendingResolved = res },
+      })
+
+      // User switches to claude (healthy on primary!) and sends a human redirect while
+      // the tool result arrives. Must cancel backup/gemini and run on primary/claude.
+      const t2 = await collectStream(adapter.stream({
+        sessionId: 'acp-interrupt-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'initial request' }] },
+          { id: 'a1', role: 'assistant', content: [{ type: 'tool-call', id: 'call-1', name: 'message_bot', arguments: {} }] },
+          { id: 'tr1', role: 'tool', toolCallId: 'call-1', content: [{ type: 'text', text: 'delivered to Chief' }], isError: false },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'redirect to claude' }], source: { kind: 'user' } },
+        ],
+      }))
+      assert.equal(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity:claude-opus-4-6-thinking')
+      assert.equal(cancelledRoutes.includes('local-antigravity@backup'), true, 'old suspended failover ACP turn must be cancelled')
+      assert.equal(pendingResolved?.isError, true, 'suspended tool call on old CLI must be failed after cancel')
+      assert.equal(adapter.live.get('acp-interrupt-sess')?.route, 'local-antigravity')
+      assert.equal(adapter.live.get('acp-interrupt-sess')?.model, 'claude-opus-4-6-thinking')
+      assert.equal(
+        promptsByRoute.some(p => p.route === 'local-antigravity@backup' && /redirect to claude/.test(p.text)),
+        false,
+        'old failover account/model must NOT receive the replacement redirect prompt',
+      )
+      const replacement = promptsByRoute.find(p => p.route === 'local-antigravity' && p.model === 'claude-opus-4-6-thinking')
+      assert.ok(replacement, 'primary healthy account must receive the replacement prompt on the new model')
+      assert.match(replacement.text, /redirect to claude/)
+      assert.match(replacement.text, /delivered to Chief/)
+
+      // 8. Contrast: tool-result-only continuation (NO human redirect) on a suspended ACP
+      //    turn after model switch must still finish on the suspended CLI instead of cancelling it.
+      const live2 = adapter.live.get('acp-interrupt-sess')
+      let contResolved
+      live2.state = 'suspended'
+      live2.pending.set('call-2', {
+        name: 'message_bot',
+        resolve: (res) => {
+          contResolved = res
+          live2.engineSession.push({ type: 'text', text: 'continued-old-turn' })
+          live2.engineSession.push({ type: 'done' })
+        },
+      })
+      cancelledRoutes = []
+      const t3 = await collectStream(adapter.stream({
+        sessionId: 'acp-interrupt-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'initial request' }] },
+          { id: 'a1', role: 'assistant', content: [{ type: 'tool-call', id: 'call-1', name: 'message_bot', arguments: {} }] },
+          { id: 'tr1', role: 'tool', toolCallId: 'call-1', content: [{ type: 'text', text: 'delivered to Chief' }], isError: false },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'redirect to claude' }], source: { kind: 'user' } },
+          { id: 'a2', role: 'assistant', content: [{ type: 'tool-call', id: 'call-2', name: 'message_bot', arguments: {} }] },
+          { id: 'tr2', role: 'tool', toolCallId: 'call-2', content: [{ type: 'text', text: 'tool finished' }], isError: false },
+        ],
+      }))
+      assert.equal(cancelledRoutes.length, 0, 'tool-result-only continuation must NOT cancel the suspended ACP turn')
+      assert.equal(contResolved?.text, 'tool finished')
+      assert.equal(t3.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'continued-old-turn')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // 9. Overlapping drain race: stream S1 is actively draining a busy ACP turn on model A
+  //    while stream S2 queues a post-switch prompt for model B and model A emits `done`
+  //    in the microtask right after queue insertion (before S2 resumes after `await sendInput`).
+  //    Queue metadata (`targetModel`, `requestedRoute`, `ownerStream`) must already be present
+  //    at insertion time so S1 does NOT dispatch S2's prompt on model A, and S2 recycles onto B.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-overlapping-drain-switch-race-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const promptsByModel = []
+    let firstTurnSession
+    const firstTurnStarted = Promise.withResolvers()
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          promptsByModel.push({ model, text })
+          if (model === 'gemini-4-neon' && firstTurnSession === undefined) {
+            firstTurnSession = session
+            session.push({ type: 'text', text: 'first-turn-reply' })
+            firstTurnStarted.resolve()
+            return
+          }
+          session.push({ type: 'text', text: `second-turn-on-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      // Start stream S1 on model A and wait until S1 is actively draining.
+      const s1Promise = collectStream(adapter.stream({
+        sessionId: 'overlap-race-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 on gemini' }] }],
+      }))
+      await firstTurnStarted.promise
+      // Let S1 drain the initial text event and park on nextEvent(live).
+      await new Promise(resolve => setImmediate(resolve))
+
+      // Intercept sendInput so the exact moment S2 inserts its entry into live.queue
+      // (before S2's `await this.sendInput(...)` continuation runs), model A emits `done`
+      // and wakes S1's waiting drain FIRST.
+      const origSendInput = adapter.sendInput.bind(adapter)
+      let triggeredDone = false
+      adapter.sendInput = (...args) => {
+        const result = origSendInput(...args)
+        if (!triggeredDone) {
+          triggeredDone = true
+          firstTurnSession.push({ type: 'done' })
+        }
+        return result
+      }
+
+      const s2Promise = collectStream(adapter.stream({
+        sessionId: 'overlap-race-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1 on gemini' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2 on claude' }] },
+        ],
+      }))
+
+      const [s1Chunks, s2Chunks] = await Promise.all([s1Promise, s2Promise])
+      assert.equal(s1Chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'first-turn-reply')
+      assert.equal(s2Chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'second-turn-on-claude-opus-4-6-thinking')
+      assert.equal(
+        promptsByModel.some(p => p.model === 'gemini-4-neon' && /turn 2 on claude/.test(p.text)),
+        false,
+        'overlapping S1 drain must NEVER dispatch S2 post-switch prompt onto the old model',
+      )
+      assert.ok(
+        promptsByModel.some(p => p.model === 'claude-opus-4-6-thinking' && /turn 2 on claude/.test(p.text)),
+        'S2 must recycle the now-idle CLI and run turn 2 on the newly selected model',
+      )
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
