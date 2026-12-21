@@ -291,7 +291,12 @@ export function SessionQueueDock(props) {
   const privateQueue = useRoster(roster => isPrivateQueue(roster, parent ?? sessionId))
   const canSendIdle = useRoster((roster) => {
     if (!roster.ready || !sessionId) return false
-    if (parent != null) return subagentContinuable && isPrivateQueue(roster, parent)
+    if (parent != null) {
+      return subagentContinuable && (
+        isPrivateQueue(roster, parent)
+        || Boolean(roster.rooms?.some(room => (room.sessionId ?? room.id) === parent))
+      )
+    }
     if (roster.agentOf?.[sessionId] !== undefined) return true
     if (roster.rooms?.some(room => (room.sessionId ?? room.id) === sessionId)) return true
     const bot = roster.byId?.[sessionId]

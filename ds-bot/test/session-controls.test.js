@@ -1820,16 +1820,17 @@ test('session-queue-update send-all preserves hidden-work reason/code, guards ma
   assert.equal(roomWakes.length, 0, 'deleting room must not wake')
   delete h.rt.ensureCapabilities
 
-  // 5. Subagents: live continuable subagent wakes cleanly; cold retained continuable subagent
-  //    refuses cleanly without calling `rt.resolveAgent`; read-only subagent is refused.
+  // 5. Subagents: live continuable subagent (real DSH projection shape: flat `mode`/`seq` + `session.header.parentSession`)
+  //    wakes cleanly; cold retained continuable subagent refuses cleanly without calling `rt.resolveAgent`;
+  //    read-only subagent is refused.
   const subagentMeta = new Map([
-    ['sub-live', { parentSessionId: 'm1', mode: 'continuable', seq: 1 }],
-    ['sub-cold', { parentSessionId: 'm1', mode: 'continuable', seq: 1 }],
-    ['sub-ro', { parentSessionId: 'm1', mode: 'one-shot', seq: 1 }],
+    ['sub-live', { mode: 'continuable', label: 'Worker', seq: 1 }],
+    ['sub-cold', { mode: 'continuable', label: 'Cold Worker', seq: 1 }],
+    ['sub-ro', { mode: 'one-shot', seq: 1 }],
   ])
   const retainedSubSessions = new Map([
-    ['sub-cold', { id: 'sub-cold', seq: 2, isOwnSeq: () => true }],
-    ['sub-ro', { id: 'sub-ro', seq: 2, isOwnSeq: () => true }],
+    ['sub-cold', { id: 'sub-cold', seq: 2, header: { origin: 'subagent', parentSession: 'm1' }, isOwnSeq: () => true }],
+    ['sub-ro', { id: 'sub-ro', seq: 2, header: { origin: 'subagent', parentSession: 'm1' }, isOwnSeq: () => true }],
   ])
   const origSessions = h.ctx.get('sessions')
   const origProjections = h.ctx.get('sessionProjections')
@@ -1869,7 +1870,7 @@ test('session-queue-update send-all preserves hidden-work reason/code, guards ma
   h.liveAgents.set('sub-live', {
     id: 'sub-live',
     status: 'idle',
-    session: { id: 'sub-live', seq: 2, isOwnSeq: () => true },
+    session: { id: 'sub-live', seq: 2, header: { origin: 'subagent', parentSession: 'm1' }, isOwnSeq: () => true },
     inbox: {
       nextTurn: [{ id: 'sl1', content: [{ type: 'text', text: 'wake live sub' }], source: { kind: 'user' } }],
       nextStep: [],

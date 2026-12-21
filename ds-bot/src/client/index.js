@@ -711,9 +711,25 @@ export function apply(ctx) {
         const isCurrentBot = Boolean(snap.byId?.[sessionId] && (snap.byId[sessionId].sessionId ?? snap.byId[sessionId].id) === sessionId)
         const isCurrentRoom = Boolean(snap.rooms?.some(room => (room.sessionId ?? room.id) === sessionId))
         const isClassic = snap.agentOf?.[sessionId] !== undefined
+        const isOwnedAncestor = (targetId) => {
+          if (!targetId) return false
+          const bot = snap.byId?.[targetId]
+          if (bot && (bot.sessionId ?? bot.id) === targetId) return true
+          if (snap.rooms?.some(room => (room.sessionId ?? room.id) === targetId)) return true
+          return snap.agentOf?.[targetId] !== undefined
+        }
         const subagent = session.getSnapshot?.()?.subagent
-        const isContinuableSubagent = subagent?.address?.mode === 'continuable'
-        if (isCurrentBot || isCurrentRoom || isClassic || isContinuableSubagent) {
+        let ownedContinuableSubagent = false
+        if (subagent?.address?.mode === 'continuable') {
+          const seen = new Set([sessionId])
+          let cursor = subagent.address.parentSessionId
+          for (let depth = 0; depth < 8 && typeof cursor === 'string' && cursor !== '' && !seen.has(cursor); depth += 1) {
+            seen.add(cursor)
+            if (isOwnedAncestor(cursor)) { ownedContinuableSubagent = true; break }
+            cursor = ctx.sessions.binding(cursor)?.session?.getSnapshot?.()?.subagent?.address?.parentSessionId
+          }
+        }
+        if (isCurrentBot || isCurrentRoom || isClassic || ownedContinuableSubagent) {
           const userIdsOf = rows => (Array.isArray(rows) ? rows : [])
             .filter(item => item?.source?.kind === 'user' && typeof item?.id === 'string')
             .map(item => item.id)
@@ -732,7 +748,11 @@ export function apply(ctx) {
                   : t('Couldn’t send the queued message. Try again.'))
               teamActions?.reportError?.(new Error(message), 'queue')
             }
-          } catch {
+          } catch (error) {
+            if (error?.code === 'bot/not-found' && session.getSnapshot?.()?.running === true) {
+              if (await steerQueued(session, undefined) === 'failed') reportSteerError()
+              return
+            }
             teamActions?.reportError?.(new Error(t('Couldn’t send the queued message. Try again.')), 'queue')
           }
           return

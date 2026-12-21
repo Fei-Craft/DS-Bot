@@ -744,14 +744,16 @@ export function createTeam({ onPluginsChange } = {}) {
           if (outcome === 'failed') { reportSteerError(); return }
           if (typeof actions.sendSessionQueue === 'function') {
             const res = await actions.sendSessionQueue(sessionId, ids)
-            if (res?.accepted === false && res?.code !== 'session/queue-item-not-found') {
-              if (res.reason === 'hidden-work') {
-                teamActions?.reportError?.(new Error(t('Finishing a background task first — your message will send next.')), 'queue')
-              } else {
-                reportSteerError()
+            if (res !== undefined) {
+              if (res?.accepted === false && res?.code !== 'session/queue-item-not-found') {
+                if (res.reason === 'hidden-work') {
+                  teamActions?.reportError?.(new Error(t('Finishing a background task first — your message will send next.')), 'queue')
+                } else {
+                  reportSteerError()
+                }
               }
+              return
             }
-            return
           }
           await actions.steerSessionQueue(sessionId, ids)
         } catch {

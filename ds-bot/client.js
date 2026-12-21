@@ -127972,7 +127972,9 @@ function SessionQueueDock(props) {
   const privateQueue = useRoster((roster) => isPrivateQueue(roster, parent ?? sessionId));
   const canSendIdle = useRoster((roster) => {
     if (!roster.ready || !sessionId) return false;
-    if (parent != null) return subagentContinuable && isPrivateQueue(roster, parent);
+    if (parent != null) {
+      return subagentContinuable && (isPrivateQueue(roster, parent) || Boolean(roster.rooms?.some((room2) => (room2.sessionId ?? room2.id) === parent)));
+    }
     if (roster.agentOf?.[sessionId] !== void 0) return true;
     if (roster.rooms?.some((room2) => (room2.sessionId ?? room2.id) === sessionId)) return true;
     const bot = roster.byId?.[sessionId];
@@ -129444,9 +129446,28 @@ ${rules.join("\n")}` : rules.join("\n");
         const isCurrentBot = Boolean(snap.byId?.[sessionId] && (snap.byId[sessionId].sessionId ?? snap.byId[sessionId].id) === sessionId);
         const isCurrentRoom = Boolean(snap.rooms?.some((room2) => (room2.sessionId ?? room2.id) === sessionId));
         const isClassic = snap.agentOf?.[sessionId] !== void 0;
+        const isOwnedAncestor = (targetId) => {
+          if (!targetId) return false;
+          const bot = snap.byId?.[targetId];
+          if (bot && (bot.sessionId ?? bot.id) === targetId) return true;
+          if (snap.rooms?.some((room2) => (room2.sessionId ?? room2.id) === targetId)) return true;
+          return snap.agentOf?.[targetId] !== void 0;
+        };
         const subagent = session.getSnapshot?.()?.subagent;
-        const isContinuableSubagent = subagent?.address?.mode === "continuable";
-        if (isCurrentBot || isCurrentRoom || isClassic || isContinuableSubagent) {
+        let ownedContinuableSubagent = false;
+        if (subagent?.address?.mode === "continuable") {
+          const seen = /* @__PURE__ */ new Set([sessionId]);
+          let cursor = subagent.address.parentSessionId;
+          for (let depth = 0; depth < 8 && typeof cursor === "string" && cursor !== "" && !seen.has(cursor); depth += 1) {
+            seen.add(cursor);
+            if (isOwnedAncestor(cursor)) {
+              ownedContinuableSubagent = true;
+              break;
+            }
+            cursor = ctx.sessions.binding(cursor)?.session?.getSnapshot?.()?.subagent?.address?.parentSessionId;
+          }
+        }
+        if (isCurrentBot || isCurrentRoom || isClassic || ownedContinuableSubagent) {
           const userIdsOf = (rows2) => (Array.isArray(rows2) ? rows2 : []).filter((item) => item?.source?.kind === "user" && typeof item?.id === "string").map((item) => item.id);
           const inboxIds = isCurrentRoom ? [] : userIdsOf(session.projections?.faceOf?.("inbox")?.getSnapshot?.()?.["next-turn"]);
           const ids = inboxIds.length > 0 ? inboxIds : userIdsOf(sessionQueues.getSnapshot()?.[sessionId]);
@@ -129457,7 +129478,11 @@ ${rules.join("\n")}` : rules.join("\n");
               const message = res.reason === "hidden-work" ? t("Finishing a background task first — your message will send next.") : session.getSnapshot?.()?.running === true ? t("Couldn’t steer the queued messages. Try again.") : t("Couldn’t send the queued message. Try again.");
               teamActions2?.reportError?.(new Error(message), "queue");
             }
-          } catch {
+          } catch (error) {
+            if (error?.code === "bot/not-found" && session.getSnapshot?.()?.running === true) {
+              if (await steerQueued(session, void 0) === "failed") reportSteerError();
+              return;
+            }
             teamActions2?.reportError?.(new Error(t("Couldn’t send the queued message. Try again.")), "queue");
           }
           return;

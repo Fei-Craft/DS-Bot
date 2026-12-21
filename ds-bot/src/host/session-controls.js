@@ -439,8 +439,12 @@ export function install(rt) {
     try {
       const identity = projections.snapshot(session, ['subagent']).values?.subagent
       if (!identity || typeof identity !== 'object') return undefined
+      const mode = identity.mode ?? identity.address?.mode
+      const parentSessionId = session.header?.parentSession
+        ?? identity.parentSessionId
+        ?? identity.address?.parentSessionId
       const inherited = typeof session.isOwnSeq === 'function' && identity.seq !== undefined && !session.isOwnSeq(identity.seq)
-      return { ...identity, inherited }
+      return { ...identity, mode, parentSessionId, inherited }
     } catch {
       return undefined
     }
