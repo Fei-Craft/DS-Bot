@@ -13,9 +13,11 @@ import {
   detectPromptInjection,
   effectiveAutonomy,
   evaluateAutonomyBoundary,
+  inspectShellRedlines,
   isWithinQuietHours,
   normalizeAutonomy,
 } from '../src/shared/autonomy.js'
+import { isClassifiedEndpoint, TEAM_ENDPOINTS } from '../src/shared/remote-endpoints.js'
 import { isPathInsideRoots } from '../src/host/autonomy-scanner.js'
 import { createPayload } from '../src/client/bot-draft.js'
 import { settingControls } from '../src/client/settings-intent-model.js'
@@ -881,4 +883,85 @@ test('dual-review hardening: dangling symlinks, overflow memory topics, rollover
   // Raising daily limit immediately clears pausedReason without waiting for next heartbeat!
   await call('autonomy-policy', { maxUnpromptedPerDay: 5 })
   assert.equal(rt.autonomyView('b2').pausedReason, null)
+})
+
+test('round-2 dual-review hardening: quoted push/rm tokenizer, real DSH tools, session-scoped turn FIFO, startup recovery, and endpoint classification', async (t) => {
+  // 1. Every autonomy route is classified in remote-endpoints.js
+  for (const ep of ['autonomy-status', 'autonomy-answer', 'autonomy-policy', 'autonomy-scan', 'autonomy-verify-receipt']) {
+    assert.equal(isClassifiedEndpoint(ep), true, `${ep} must be classified`)
+    assert.equal(TEAM_ENDPOINTS.has(ep), true, `${ep} must be in TEAM_ENDPOINTS`)
+  }
+
+  // 2. Fail-closed shell tokenizer blocks quoted branches, bare push, HEAD, chained rm, and /tmp/..
+  assert.equal(inspectShellRedlines('git push origin "main"')?.action, 'git_push')
+  assert.equal(inspectShellRedlines("git push origin 'master'")?.action, 'git_push')
+  assert.equal(inspectShellRedlines('git push origin HEAD:refs/heads/dev')?.action, 'git_push')
+  assert.equal(inspectShellRedlines('git push')?.action, 'git_push')
+  assert.equal(inspectShellRedlines('git push origin')?.action, 'git_push')
+  assert.equal(inspectShellRedlines('git push origin $BRANCH')?.action, 'git_push')
+  assert.equal(inspectShellRedlines('git push -u origin feat/safe-draft'), null)
+  assert.equal(inspectShellRedlines('rm -rf /Users/victim/data && rm -rf /tmp/ok')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('rm -rf /tmp/..')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines('rm -rf /tmp/safe_scratch'), null)
+  assert.equal(inspectShellRedlines('Remove-Item -Recurse -Force C:\\Users\\me')?.action, 'delete_user_data')
+
+  // 3. Real DSH tools, session-scoped turn isolation, single async dispatch per scan, and restart recovery
+  const sharedHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r2-'))
+  t.after(() => rmSync(sharedHome, { recursive: true, force: true, maxRetries: 5 }))
+
+  const host1 = startHost(t, {
+    home: sharedHome,
+    asyncDispatch: true,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        b2: { id: 'b2', sessionId: 'b2', name: 'Analyst', role: 'Analyst', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 },
+      },
+    }),
+  })
+  await host1.rt.load()
+  writeBotMemory(
+    sharedHome,
+    'b2',
+    '# Memory\n- TODO: First brief [id: r2_1; added: 2026-12-20]\n- TODO: Second brief [id: r2_2; added: 2026-12-20]\n',
+  )
+
+  // Only 1 async unprompted initiative starts per scan (never overwrites active turn slot!)
+  const scan1 = await host1.rt.autonomyScan('b2')
+  assert.equal(scan1.actions.length, 1)
+  assert.equal(scan1.actions[0].status, 'running')
+
+  // Unrelated session for same Bot emitting turn/end MUST NOT finalize b2's own-chat turn or strip L3!
+  for (const fn of host1.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b2-other-group-session' }, { type: 'turn/end', aborted: false })
+  }
+  const runPreExecute = async (exec) => {
+    const hooks = host1.ctx.listeners.get('tools/pre-execute') ?? []
+    let idx = 0
+    const next = async () => (idx >= hooks.length ? { kind: 'allow' } : hooks[idx++](exec, next))
+    return next()
+  }
+  const outsideFile = join(tmpdir(), 'r2-outside.txt')
+  // Real DSH tools MUST all be intercepted while the own-chat turn is still active!
+  assert.equal((await runPreExecute({ agent: { id: 'b2' }, name: 'write', arguments: { file_path: outsideFile } })).kind, 'deny')
+  assert.equal((await runPreExecute({ agent: { id: 'b2' }, name: 'edit', arguments: { file_path: outsideFile } })).kind, 'deny')
+  assert.equal((await runPreExecute({
+    agent: { id: 'b2' },
+    name: 'apply_patch',
+    arguments: { input: `*** Begin Patch\n*** Update File: ${outsideFile}\n@@\n*** End Patch` },
+  })).kind, 'deny')
+  assert.equal((await runPreExecute({ agent: { id: 'b2' }, name: 'pwsh', arguments: { command: 'Remove-Item -Recurse -Force ./important' } })).kind, 'deny')
+  assert.equal((await runPreExecute({ agent: { id: 'b2' }, name: 'terminal_send', arguments: { text: 'git push origin "main"\n' } })).kind, 'deny')
+  assert.equal((await runPreExecute({ agent: { id: 'b2' }, name: 'x_post_tweet', arguments: { text: 'hi' } })).kind, 'deny')
+
+  // Simulate abrupt host dispose/restart while opportunity is still `running` in SQLite!
+  await host1.ctx.dispose()
+  const host2 = startHost(t, {
+    home: sharedHome,
+    asyncDispatch: false,
+  })
+  await host2.rt.load()
+  // Startup reconciliation recovers orphaned `running` rows so the commitment is rediscovered cleanly!
+  const recoveredScan = await host2.rt.autonomyScan('b2')
+  assert.ok(recoveredScan.actions.length >= 1, 'interrupted running row must be recovered on restart instead of permanently wedged')
 })

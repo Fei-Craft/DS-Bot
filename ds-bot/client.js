@@ -72387,28 +72387,182 @@ function evaluateAutonomyBoundary(actionRequest, {
   }
   return { allowed: true, riskTier: req.riskTier ?? "L1", code: "ok", reason: null };
 }
+function splitShellSegments(command) {
+  const segments = [];
+  let current2 = "";
+  let quote2 = 0;
+  let escaped = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (escaped) {
+      current2 += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote2 !== 1) {
+      current2 += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote2 === 1) {
+      current2 += ch;
+      if (ch === "'") quote2 = 0;
+      continue;
+    }
+    if (quote2 === 2) {
+      current2 += ch;
+      if (ch === '"') quote2 = 0;
+      continue;
+    }
+    if (ch === "'") {
+      quote2 = 1;
+      current2 += ch;
+      continue;
+    }
+    if (ch === '"') {
+      quote2 = 2;
+      current2 += ch;
+      continue;
+    }
+    if (ch === ";" || ch === "\n" || ch === "\r" || ch === "|" || ch === "&") {
+      if (current2.trim() !== "") segments.push(current2.trim());
+      current2 = "";
+      continue;
+    }
+    current2 += ch;
+  }
+  if (current2.trim() !== "") segments.push(current2.trim());
+  return segments;
+}
+function tokenizeShellSegment(segment) {
+  const tokens = [];
+  let buf = "";
+  let inToken = false;
+  let quote2 = 0;
+  let escaped = false;
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (escaped) {
+      buf += ch;
+      inToken = true;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote2 !== 1) {
+      escaped = true;
+      inToken = true;
+      continue;
+    }
+    if (quote2 === 1) {
+      if (ch === "'") quote2 = 0;
+      else buf += ch;
+      inToken = true;
+      continue;
+    }
+    if (quote2 === 2) {
+      if (ch === '"') quote2 = 0;
+      else buf += ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === "'") {
+      quote2 = 1;
+      inToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      quote2 = 2;
+      inToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(buf);
+        buf = "";
+        inToken = false;
+      }
+      continue;
+    }
+    buf += ch;
+    inToken = true;
+  }
+  if (inToken) tokens.push(buf);
+  return { tokens, unclosedQuote: quote2 !== 0 };
+}
+var ANCHORED_SAFE_TMP_RM_RE = /^rm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)\s+\/tmp\/(?!\.\.?(?:$|\/))([a-zA-Z0-9._-]+)\s*$/;
 function inspectShellRedlines(command, { protectedBranches = PROTECTED_GIT_BRANCHES } = {}) {
   const cmd = String(command ?? "").trim();
   if (cmd === "") return null;
-  if (/\bgit\b[^;&|\n]*\bpush\b/i.test(cmd)) {
-    const blocked = protectedBranches.map((b2) => String(b2).trim()).filter(Boolean);
-    for (const branch of blocked) {
-      const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const branchRe = new RegExp(`(?:^|[\\s:]|refs/heads/)${escaped}(?=$|[\\s;&|])`, "i");
-      if (branchRe.test(cmd)) {
-        return { action: "git_push", targetBranch: branch };
+  const blocked = new Set(protectedBranches.map((b2) => String(b2).trim().toLowerCase()).filter(Boolean));
+  const defaultProtected = protectedBranches[0] ?? "main";
+  const segments = splitShellSegments(cmd);
+  for (const seg of segments) {
+    const { tokens, unclosedQuote } = tokenizeShellSegment(seg);
+    if (tokens.length === 0) continue;
+    const gitIdx = tokens.findIndex((tok) => /(?:^|[/\\])git(?:\.exe)?$/i.test(tok));
+    if (gitIdx !== -1) {
+      let i = gitIdx + 1;
+      let subcmd = null;
+      while (i < tokens.length) {
+        const tok = tokens[i];
+        if (tok === "-C" || tok === "-c" || tok === "--git-dir" || tok === "--work-tree") {
+          i += 2;
+          continue;
+        }
+        if (tok.startsWith("-")) {
+          i += 1;
+          continue;
+        }
+        subcmd = tok.toLowerCase();
+        i += 1;
+        break;
+      }
+      if (subcmd === "push") {
+        if (unclosedQuote || /[$`]/.test(seg)) {
+          return { action: "git_push", targetBranch: defaultProtected };
+        }
+        const positionals = [];
+        for (let j = i; j < tokens.length; j += 1) {
+          const tok = tokens[j];
+          if (tok === "--") {
+            positionals.push(...tokens.slice(j + 1));
+            break;
+          }
+          if (/^(?:-f|--force|--force-with-lease|--force-if-includes|--mirror|--all|--delete|-d|--prune)$/i.test(tok) || tok.startsWith("--force-with-lease=")) {
+            return { action: "git_push", targetBranch: defaultProtected };
+          }
+          if (tok === "-o" || tok === "--push-option" || tok === "--repo" || tok === "--receive-pack" || tok === "--exec") {
+            j += 1;
+            continue;
+          }
+          if (tok.startsWith("-")) continue;
+          positionals.push(tok);
+        }
+        const refspecs = positionals.slice(1);
+        if (refspecs.length === 0) {
+          return { action: "git_push", targetBranch: defaultProtected };
+        }
+        for (const spec of refspecs) {
+          if (spec.startsWith("+")) return { action: "git_push", targetBranch: defaultProtected };
+          const destRaw = spec.includes(":") ? spec.slice(spec.indexOf(":") + 1) : spec;
+          const dest = destRaw.replace(/^refs\/heads\//i, "").replace(/^refs\/remotes\/[^/]+\//i, "").trim();
+          const lower = dest.toLowerCase();
+          if (dest === "" || lower === "head" || blocked.has(lower) || /[*?[\]$`]/.test(dest)) {
+            return { action: "git_push", targetBranch: blocked.has(lower) ? lower : defaultProtected };
+          }
+        }
       }
     }
-    if (/--force\b|-f\b|--mirror\b|--all\b/i.test(cmd)) {
-      return { action: "git_push", targetBranch: protectedBranches[0] ?? "main" };
+    const ghIdx = tokens.findIndex((tok) => /(?:^|[/\\])gh(?:\.exe)?$/i.test(tok));
+    if (ghIdx !== -1 && tokens[ghIdx + 1]?.toLowerCase() === "pr" && tokens[ghIdx + 2]?.toLowerCase() === "merge") {
+      return { action: "merge_pr", targetBranch: "main" };
     }
-  }
-  if (/\bgh\s+pr\s+merge\b/i.test(cmd)) {
-    return { action: "merge_pr", targetBranch: "main" };
-  }
-  if (/\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\brmdir\s+\/s\b|\bRemove-Item\b[^;&|\n]*-Recurse\b/i.test(cmd)) {
-    if (!/\brm\s+-[a-z]+\s+\/tmp\/[a-zA-Z0-9._-]+\s*$/.test(cmd)) {
-      return { action: "delete_user_data" };
+    const isRmRecursive = /(?:^|[/\\])rm(?:\.exe)?$/i.test(tokens[0]) && tokens.some((t2) => /^-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*$/i.test(t2) || t2 === "--recursive") || /(?:^|[/\\])rmdir(?:\.exe)?$/i.test(tokens[0]) && tokens.some((t2) => /^\/s$/i.test(t2)) || /(?:^|[/\\])remove-item$/i.test(tokens[0]) && tokens.some((t2) => /^-recurse$/i.test(t2)) || /\brm\s+-[a-z]*(?:r[a-z]*f|f[a-z]*r)|\brmdir\s+\/s\b|\bRemove-Item\b[^;&|\n]*-Recurse\b/i.test(seg);
+    if (isRmRecursive) {
+      const isSingleSafeTmp = segments.length === 1 && !/[;&|\n\r$`]/.test(cmd) && ANCHORED_SAFE_TMP_RM_RE.test(cmd);
+      if (!isSingleSafeTmp) {
+        return { action: "delete_user_data" };
+      }
     }
   }
   return null;

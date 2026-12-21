@@ -3,10 +3,13 @@
 // Domain-agnostic by design: works for EVERY Bot (writing, research, analysis, ops,
 // design, or software/Git engineering) without requiring a Git repository or running
 // arbitrary untrusted shell scripts in the background.
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, parse, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 import {
   classifySignalRisk,
   detectPromptInjection,
@@ -125,9 +128,10 @@ function todayIso(nowMs) {
   return `${y}-${m}-${day}`
 }
 
-// Lightweight stat-only workspace snapshot + read-only Git dirty check when `.git` exists.
-// Never mutates the workspace and never executes arbitrary project scripts.
-export function inspectWorkspacePresence(workDir, { nowMs = Date.now(), recentEditWindowMs = 5 * 60_000 } = {}) {
+// Lightweight non-blocking workspace snapshot + read-only Git dirty check when `.git` exists.
+// Uses async `execFile` so background heartbeats never stall the Node host event loop,
+// and never executes arbitrary repo hooks or fsmonitor commands.
+export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), recentEditWindowMs = 5 * 60_000 } = {}) {
   if (typeof workDir !== 'string' || workDir.trim() === '' || !existsSync(workDir)) {
     return {
       configured: false,
@@ -149,21 +153,23 @@ export function inspectWorkspacePresence(workDir, { nowMs = Date.now(), recentEd
       cwd: root,
       encoding: 'utf8',
       timeout: 2_500,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 512 * 1024,
+      windowsHide: true,
       env: safeGitEnv(),
     }
     try {
-      headSha = execFileSync('git', [...SAFE_GIT_ARGS, 'rev-parse', 'HEAD'], gitOpts).trim() || null
+      const { stdout } = await execFileAsync('git', [...SAFE_GIT_ARGS, 'rev-parse', 'HEAD'], gitOpts)
+      headSha = String(stdout ?? '').trim() || null
     } catch {
       headSha = null
     }
     try {
-      const porcelain = execFileSync(
+      const { stdout } = await execFileAsync(
         'git',
         [...SAFE_GIT_ARGS, 'status', '--porcelain=v1', '--untracked-files=normal'],
         gitOpts,
       )
-      dirtyFiles = porcelain
+      dirtyFiles = String(stdout ?? '')
         .split(/\r?\n/)
         .filter(line => line.length >= 4)
         .map(line => line.slice(3).trim().replace(/^"|"$/g, ''))

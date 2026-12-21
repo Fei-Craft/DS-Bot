@@ -270,13 +270,63 @@ export function install(rt) {
   const externalSources = new Set()
   const runtimeBotState = new Map() // botId -> { pausedReason, lastScanAt, heartbeatMs, dirtyFiles }
   const lastUserActivityByBot = new Map() // botId -> timestampMs
-  const activeTurnByBot = new Map() // botId -> { oppId, botId, sessionId, fingerprint, title, category, tier, approvedByHuman, startedAt }
+  // FIFO queue of active/queued autonomy turns per Bot (strictly matched by sessionId so
+  // unrelated group/task/subagent turns never finalize or strip the L3 firewall of an own-chat turn).
+  const activeTurnsByBot = new Map() // botId -> Array<{ oppId, botId, sessionId, fingerprint, title, category, tier, approvedByHuman, startedAt }>
   const inFlightScanByBot = new Map() // botId -> Promise (serializes concurrent scans per Bot)
+  let reconciledStartup = false
 
-  const SHELL_TOOL_NAMES = new Set(['shell', 'bash', 'exec', 'run_command', 'run_shell', 'terminal_run', 'execute_command'])
-  const FILE_WRITE_TOOL_NAMES = new Set(['write_file', 'edit_file', 'create_file', 'delete_file', 'remove_file', 'apply_patch', 'patch_file', 'multi_edit', 'replace_file_content'])
-  const EXTERNAL_SEND_TOOL_NAMES = new Set(['send_mail', 'mail_send', 'send_email', 'im_send', 'send_im', 'post_tweet', 'x_post', 'publish_post'])
+  // Aligned with DSH's real built-in tool catalog (`privacy.js`) + DS Bot outbound tools.
+  const SHELL_TOOL_NAMES = new Set([
+    'bash', 'pwsh', 'terminal_open', 'terminal_send', 'run_code', 'cua_run_code', 'vault_shell',
+    'shell', 'exec', 'run_command', 'run_shell', 'terminal_run', 'execute_command',
+  ])
+  const FILE_WRITE_TOOL_NAMES = new Set([
+    'write', 'edit', 'str_replace_editor', 'apply_patch',
+    'write_file', 'edit_file', 'create_file', 'delete_file', 'remove_file', 'patch_file', 'multi_edit', 'replace_file_content',
+  ])
+  const EXTERNAL_SEND_TOOL_NAMES = new Set([
+    'mail_send', 'send_mail', 'send_email',
+    'im_send', 'send_im',
+    'x_post_tweet', 'x_delete_tweet', 'x_send_dm', 'x_repost', 'x_like_post',
+    'post_tweet', 'x_post', 'publish_post',
+  ])
   const BILLING_TOOL_RE = /(?:billing|payment|checkout|purchase|stripe|charge|buy_)/i
+
+  function queueOfBot(botId) {
+    return activeTurnsByBot.get(botId) ?? []
+  }
+
+  function frontTurnForSession(botId, sessionId) {
+    const q = queueOfBot(botId)
+    if (q.length === 0) return null
+    const head = q[0]
+    return head.sessionId === sessionId ? head : null
+  }
+
+  function enqueueActiveTurn(entry) {
+    const q = activeTurnsByBot.get(entry.botId)
+    if (q) q.push(entry)
+    else activeTurnsByBot.set(entry.botId, [entry])
+  }
+
+  function removeActiveTurn(botId, oppId) {
+    const q = activeTurnsByBot.get(botId)
+    if (!q) return
+    const idx = q.findIndex(e => e.oppId === oppId)
+    if (idx !== -1) q.splice(idx, 1)
+    if (q.length === 0) activeTurnsByBot.delete(botId)
+  }
+
+  function extractPatchPaths(patchText) {
+    if (typeof patchText !== 'string' || patchText.trim() === '') return []
+    const out = []
+    for (const line of patchText.split(/\r?\n/)) {
+      const m = /^\*\*\*\s+(?:Add File|Update File|Delete File|Move to):\s*(.+?)\s*$/.exec(line)
+      if (m && m[1].trim() !== '') out.push(m[1].trim())
+    }
+    return out
+  }
 
   function effectiveBotWorkDir(bot) {
     if (typeof bot?.workDir === 'string' && bot.workDir.trim() !== '') return bot.workDir
@@ -341,6 +391,24 @@ export function install(rt) {
       const cols = db.prepare('PRAGMA table_info(opportunities)').all()
       if (!cols.some(c => c.name === 'untrusted')) {
         db.exec('ALTER TABLE opportunities ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0;')
+      }
+      // Startup reconciliation: recover any persisted `running` / `approved_running` rows left
+      // orphaned by a prior crash/restart so they are never permanently stranded as `already_running`.
+      if (!reconciledStartup) {
+        reconciledStartup = true
+        const liveOppIds = new Set()
+        for (const q of activeTurnsByBot.values()) {
+          for (const item of q) liveOppIds.add(item.oppId)
+        }
+        const staleRows = db.prepare("SELECT id, delivery_type FROM opportunities WHERE status IN ('running', 'approved_running')").all()
+        const nowMs = now()
+        const restorePending = db.prepare("UPDATE opportunities SET status = 'pending', deferred_reason = 'host_restarted', updated_at = ? WHERE id = ?")
+        const markStopped = db.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = 'host_restarted', updated_at = ? WHERE id = ?")
+        for (const r of staleRows) {
+          if (liveOppIds.has(r.id)) continue
+          if (r.delivery_type === 'human_approved') restorePending.run(nowMs, r.id)
+          else markStopped.run(nowMs, r.id)
+        }
       }
     }
     return db
@@ -609,33 +677,44 @@ export function install(rt) {
     return evaluateAutonomyBoundary(req, { autonomy })
   }
 
-  function extractToolActionRequest(toolName, args) {
+  function extractToolActionRequests(toolName, args) {
     const name = String(toolName ?? '').trim().toLowerCase()
     const payload = args && typeof args === 'object' ? args : {}
     if (EXTERNAL_SEND_TOOL_NAMES.has(name)) {
-      return { action: 'external_send', tool: name }
+      return [{ action: 'external_send', tool: name }]
     }
     if (BILLING_TOOL_RE.test(name)) {
-      return { action: 'spend_money', tool: name }
+      return [{ action: 'spend_money', tool: name }]
+    }
+    if (name === 'apply_patch') {
+      const paths = extractPatchPaths(payload.input ?? payload.patch ?? '')
+      if (paths.length > 0) return paths.map(targetPath => ({ action: 'file_write', targetPath, tool: name }))
     }
     if (FILE_WRITE_TOOL_NAMES.has(name)) {
-      const targetPath = payload.path ?? payload.file_path ?? payload.filePath ?? payload.target ?? payload.filename ?? null
+      const targetPath = payload.file_path ?? payload.path ?? payload.filePath ?? payload.target ?? payload.filename ?? null
       if (typeof targetPath === 'string' && targetPath.trim() !== '') {
-        return { action: 'file_write', targetPath: targetPath.trim(), tool: name }
+        return [{ action: 'file_write', targetPath: targetPath.trim(), tool: name }]
       }
     }
     if (SHELL_TOOL_NAMES.has(name)) {
-      const cmd = payload.command ?? payload.cmd ?? payload.script ?? payload.CommandLine ?? ''
-      const redline = inspectShellRedlines(cmd)
-      if (redline) return { ...redline, tool: name }
+      const candidates = [
+        payload.command, payload.cmd, payload.script, payload.text,
+        payload.input, payload.code, payload.CommandLine,
+        Array.isArray(payload.args) ? payload.args.map(String).join(' ') : null,
+      ].filter(v => typeof v === 'string' && v.trim() !== '')
+      for (const cmd of candidates) {
+        const redline = inspectShellRedlines(cmd)
+        if (redline) return [{ ...redline, tool: name }]
+      }
     }
-    return null
+    return []
   }
 
-  function finalizeActiveTurn(botId, { status, error = null }) {
-    const active = activeTurnByBot.get(botId)
+  function finalizeActiveTurn(botId, sessionId, { status, error = null }) {
+    const active = frontTurnForSession(botId, sessionId)
     if (!active) return false
-    activeTurnByBot.delete(botId)
+    removeActiveTurn(botId, active.oppId)
+    if (disposed) return false
     try {
       const conn = ensureDb({ write: true })
       const finishedAt = now()
@@ -707,36 +786,27 @@ export function install(rt) {
     })
     const role = approvedByHuman ? 'autonomy-approved' : 'autonomy'
     const sessionId = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
+    const entry = {
+      oppId,
+      botId: bot.id,
+      sessionId,
+      fingerprint: signal.fingerprint,
+      title: signal.title,
+      category: signal.category,
+      tier,
+      approvedByHuman,
+      startedAt: now(),
+    }
     if (typeof rt.config?.autonomyDispatcher === 'function') {
       const res = await rt.config.autonomyDispatcher({ bot, signal, tier, approvedByHuman, prompt: promptText, receipt })
       if (res && res.async === true) {
-        activeTurnByBot.set(bot.id, {
-          oppId,
-          botId: bot.id,
-          sessionId,
-          fingerprint: signal.fingerprint,
-          title: signal.title,
-          category: signal.category,
-          tier,
-          approvedByHuman,
-          startedAt: now(),
-        })
+        enqueueActiveTurn(entry)
         return { settled: false }
       }
       return { settled: true }
     }
     if (typeof rt.deliver === 'function') {
-      activeTurnByBot.set(bot.id, {
-        oppId,
-        botId: bot.id,
-        sessionId,
-        fingerprint: signal.fingerprint,
-        title: signal.title,
-        category: signal.category,
-        tier,
-        approvedByHuman,
-        startedAt: now(),
-      })
+      enqueueActiveTurn(entry)
       try {
         await rt.deliver({
           toId: bot.id,
@@ -748,7 +818,7 @@ export function install(rt) {
         })
         return { settled: false }
       } catch (err) {
-        if (err?.enqueued !== true) activeTurnByBot.delete(bot.id)
+        if (err?.enqueued !== true) removeActiveTurn(bot.id, oppId)
         throw err
       }
     }
@@ -797,13 +867,18 @@ export function install(rt) {
       return { botId: bot.id, autonomy, pausedReason: 'quiet_hours', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
     }
 
-    // Boundary B3: Human active presence (active turn, recent user message, or pending user card)
-    const botBusy = Boolean(rt.workView?.()?.[bot.id]) || activeTurnByBot.has(bot.id)
+    // Boundary B3: Human active presence (active turn, queued own-chat messages, recent user message, or pending user card)
+    const activeSid = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
+    const ownChatUnread = (rt.unreadOf?.(activeSid) ?? []).length > 0
+    const botBusy = Boolean(rt.workView?.()?.[bot.id]) || queueOfBot(bot.id).length > 0 || ownChatUnread
     const pendingWait = hasPendingUserWaitForBot(bot)
     const lastUserAt = lastUserActivityByBot.get(bot.id) ?? 0
     const recentlyActive = lastUserAt > 0 && (nowMs - lastUserAt) < policy.humanIdleMs
     const workspaceDir = effectiveBotWorkDir(bot)
-    const workspace = inspectWorkspacePresence(workspaceDir, { nowMs, recentEditWindowMs: policy.humanIdleMs })
+    const workspace = await inspectWorkspacePresence(workspaceDir, { nowMs, recentEditWindowMs: policy.humanIdleMs })
+    if (disposed) {
+      return { botId: bot.id, autonomy, pausedReason: 'disposed', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
+    }
     meta.dirtyFiles = workspace.dirtyFiles
 
     if (botBusy || pendingWait || recentlyActive) {
@@ -1078,6 +1153,9 @@ export function install(rt) {
             receiptId: receipt.id,
             shortTag: receipt.shortTag,
           })
+          // Dispatch at most one async unprompted initiative per Bot per scan so active turns
+          // never stack or overwrite each other before turn completion.
+          break
         }
       } catch (err) {
         if (disposed || db !== conn) break
@@ -1092,6 +1170,7 @@ export function install(rt) {
             receiptId: receipt.id,
             shortTag: receipt.shortTag,
           })
+          break
         } else {
           const msg = String(err?.message ?? err).slice(0, 240)
           conn.prepare('UPDATE opportunities SET status = ?, deferred_reason = ?, updated_at = ? WHERE id = ?')
@@ -1580,40 +1659,44 @@ export function install(rt) {
     if (!callerSessionId) return decision
     const botId = rt.selfOf?.(callerSessionId)
     if (!botId) return decision
-    const active = activeTurnByBot.get(botId)
+    const active = frontTurnForSession(botId, callerSessionId)
     if (!active || active.approvedByHuman === true) return decision
-    const req = extractToolActionRequest(exec.name, exec.arguments)
-    if (!req) return decision
-    const verdict = evaluateBotBoundary(botId, { ...req, unprompted: true })
-    if (verdict.allowed) return decision
-    try {
-      const conn = ensureDb({ write: true })
-      incrementCounter(conn, botId, 'boundary_blocks', 1)
-      signAndStoreReceipt(conn, {
-        botId,
-        kind: 'l3_runtime_blocked',
-        fingerprint: active.fingerprint,
-        payload: { tool: exec.name, code: verdict.code, reason: verdict.reason },
-      })
-    } catch {}
-    return { kind: 'deny', reason: verdict.reason ?? 'Blocked by Bot autonomy safety boundary.' }
+    const reqs = extractToolActionRequests(exec.name, exec.arguments)
+    if (reqs.length === 0) return decision
+    for (const req of reqs) {
+      const verdict = evaluateBotBoundary(botId, { ...req, unprompted: true })
+      if (!verdict.allowed) {
+        try {
+          const conn = ensureDb({ write: true })
+          incrementCounter(conn, botId, 'boundary_blocks', 1)
+          signAndStoreReceipt(conn, {
+            botId,
+            kind: 'l3_runtime_blocked',
+            fingerprint: active.fingerprint,
+            payload: { tool: exec.name, code: verdict.code, reason: verdict.reason },
+          })
+        } catch {}
+        return { kind: 'deny', reason: verdict.reason ?? 'Blocked by Bot autonomy safety boundary.' }
+      }
+    }
+    return decision
   })
 
-  // Correlate queued/running autonomy initiatives with real session turn completion/failure.
+  // Correlate queued/running autonomy initiatives strictly by BOTH botId AND exact sessionId,
+  // so group, task, or subagent turns for the same Bot never falsely finalize an own-chat turn.
   ctx.on?.('session/event', (session, event) => {
     const sid = session?.id
     if (!sid || !event?.type) return
     const botId = rt.selfOf?.(sid)
     if (!botId) return
-    const active = activeTurnByBot.get(botId)
-    if (!active) return
+    if (!frontTurnForSession(botId, sid)) return
     if (event.type === 'turn/end') {
       const aborted = event.aborted === true || event.reason === 'aborted' || event.reason === 'cancelled'
-      finalizeActiveTurn(botId, { status: aborted ? 'stopped' : 'delivered' })
+      finalizeActiveTurn(botId, sid, { status: aborted ? 'stopped' : 'delivered' })
     } else if (event.type === 'turn/aborted' || event.type === 'turn/cancelled') {
-      finalizeActiveTurn(botId, { status: 'stopped' })
+      finalizeActiveTurn(botId, sid, { status: 'stopped' })
     } else if (event.type === 'turn/error') {
-      finalizeActiveTurn(botId, { status: 'failed', error: event.error ?? event.message ?? 'turn_error' })
+      finalizeActiveTurn(botId, sid, { status: 'failed', error: event.error ?? event.message ?? 'turn_error' })
     }
   })
 
@@ -1623,15 +1706,15 @@ export function install(rt) {
     const sid = agent?.id
     if (!sid) return
     const botId = rt.selfOf?.(sid)
-    if (!botId || !activeTurnByBot.has(botId)) return
-    finalizeActiveTurn(botId, { status: 'failed', error: err?.message ?? String(err ?? 'agent_error') })
+    if (!botId || !frontTurnForSession(botId, sid)) return
+    finalizeActiveTurn(botId, sid, { status: 'failed', error: err?.message ?? String(err ?? 'agent_error') })
   })
 
   ctx.effect(() => {
     scheduleHeartbeat()
     return () => {
       disposed = true
-      activeTurnByBot.clear()
+      activeTurnsByBot.clear()
       if (heartbeatTimer !== null) {
         clearTimeout(heartbeatTimer)
         heartbeatTimer = null

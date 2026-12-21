@@ -49,6 +49,7 @@ const react = {
   },
   Fragment: 'fragment',
   useCallback: fn => fn,
+  useId: () => `id-${idx++}`,
   useMemo: make => make(),
   useEffect() {}, useLayoutEffect() {},
   useState: (init) => {
@@ -127,12 +128,12 @@ test('Runs on switch sits below Working folder and right above Model / Local age
   render({ models: MODELS })
   const order = collect(n => (n.type === 'span' && n.props.className === 'bt-field-label') || (n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === 'Engine'))
     .map(n => (n.props.role === 'group' ? 'Engine' : flatten(n).join('')))
-  assert.deepEqual(order, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Model', 'Agent preset'])
+  assert.deepEqual(order, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Model', 'Agent preset', 'Autonomy'])
 
   button('Local agent').props.onClick()
   const localOrder = collect(n => (n.type === 'span' && n.props.className === 'bt-field-label') || (n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === 'Engine'))
     .map(n => (n.props.role === 'group' ? 'Engine' : flatten(n).join('')))
-  assert.deepEqual(localOrder, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Local agent'])
+  assert.deepEqual(localOrder, ['Name', 'Label', 'Instructions', 'Working folder', 'Engine', 'Local agent', 'Autonomy'])
 })
 
 test('a name another Bot has blocks Create on both sides', () => {

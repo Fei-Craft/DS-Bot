@@ -296,35 +296,182 @@ export function evaluateAutonomyBoundary(actionRequest, {
   return { allowed: true, riskTier: req.riskTier ?? 'L1', code: 'ok', reason: null }
 }
 
-// Deterministic runtime L3 redline detector for shell commands executed during
-// unprompted autonomy turns. Returns an actionRequest for `evaluateAutonomyBoundary`
-// when a constitutional redline pattern is detected, or null otherwise.
+// Minimal quote-aware shell command splitter & tokenizer so quoted/escaped arguments
+// (e.g. `git push origin "main"`, `git push origin 'master'`, `rm -rf /data && rm -rf /tmp/ok`)
+// cannot bypass constitutional L3 redlines.
+function splitShellSegments(command) {
+  const segments = []
+  let current = ''
+  let quote = 0 // 0 none, 1 single, 2 double
+  let escaped = false
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]
+    if (escaped) {
+      current += ch
+      escaped = false
+      continue
+    }
+    if (ch === '\\' && quote !== 1) {
+      current += ch
+      escaped = true
+      continue
+    }
+    if (quote === 1) {
+      current += ch
+      if (ch === '\'') quote = 0
+      continue
+    }
+    if (quote === 2) {
+      current += ch
+      if (ch === '"') quote = 0
+      continue
+    }
+    if (ch === '\'') { quote = 1; current += ch; continue }
+    if (ch === '"') { quote = 2; current += ch; continue }
+    if (ch === ';' || ch === '\n' || ch === '\r' || ch === '|' || ch === '&') {
+      if (current.trim() !== '') segments.push(current.trim())
+      current = ''
+      continue
+    }
+    current += ch
+  }
+  if (current.trim() !== '') segments.push(current.trim())
+  return segments
+}
+
+function tokenizeShellSegment(segment) {
+  const tokens = []
+  let buf = ''
+  let inToken = false
+  let quote = 0
+  let escaped = false
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]
+    if (escaped) {
+      buf += ch
+      inToken = true
+      escaped = false
+      continue
+    }
+    if (ch === '\\' && quote !== 1) {
+      escaped = true
+      inToken = true
+      continue
+    }
+    if (quote === 1) {
+      if (ch === '\'') quote = 0
+      else buf += ch
+      inToken = true
+      continue
+    }
+    if (quote === 2) {
+      if (ch === '"') quote = 0
+      else buf += ch
+      inToken = true
+      continue
+    }
+    if (ch === '\'') { quote = 1; inToken = true; continue }
+    if (ch === '"') { quote = 2; inToken = true; continue }
+    if (/\s/.test(ch)) {
+      if (inToken) { tokens.push(buf); buf = ''; inToken = false }
+      continue
+    }
+    buf += ch
+    inToken = true
+  }
+  if (inToken) tokens.push(buf)
+  return { tokens, unclosedQuote: quote !== 0 }
+}
+
+const ANCHORED_SAFE_TMP_RM_RE = /^rm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)\s+\/tmp\/(?!\.\.?(?:$|\/))([a-zA-Z0-9._-]+)\s*$/
+
+// Deterministic fail-closed runtime L3 redline detector for shell/code commands executed
+// during unprompted autonomy turns. Tokenizes and unquotes every command segment so
+// quoted protected branches, chained deletes, and traversal paths cannot bypass L3.
 export function inspectShellRedlines(command, { protectedBranches = PROTECTED_GIT_BRANCHES } = {}) {
   const cmd = String(command ?? '').trim()
   if (cmd === '') return null
-  // Direct push to protected Git branches (`git push ... main|master|dev`)
-  if (/\bgit\b[^;&|\n]*\bpush\b/i.test(cmd)) {
-    const blocked = protectedBranches.map(b => String(b).trim()).filter(Boolean)
-    for (const branch of blocked) {
-      const escaped = branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      const branchRe = new RegExp(`(?:^|[\\s:]|refs/heads/)${escaped}(?=$|[\\s;&|])`, 'i')
-      if (branchRe.test(cmd)) {
-        return { action: 'git_push', targetBranch: branch }
+  const blocked = new Set(protectedBranches.map(b => String(b).trim().toLowerCase()).filter(Boolean))
+  const defaultProtected = protectedBranches[0] ?? 'main'
+  const segments = splitShellSegments(cmd)
+
+  for (const seg of segments) {
+    const { tokens, unclosedQuote } = tokenizeShellSegment(seg)
+    if (tokens.length === 0) continue
+
+    // Find `git ... push` (skipping leading env assignments / sudo / env wrappers / git -C dir -c k=v flags)
+    const gitIdx = tokens.findIndex(tok => /(?:^|[/\\])git(?:\.exe)?$/i.test(tok))
+    if (gitIdx !== -1) {
+      let i = gitIdx + 1
+      let subcmd = null
+      while (i < tokens.length) {
+        const tok = tokens[i]
+        if (tok === '-C' || tok === '-c' || tok === '--git-dir' || tok === '--work-tree') {
+          i += 2
+          continue
+        }
+        if (tok.startsWith('-')) { i += 1; continue }
+        subcmd = tok.toLowerCase()
+        i += 1
+        break
+      }
+      if (subcmd === 'push') {
+        if (unclosedQuote || /[$`]/.test(seg)) {
+          return { action: 'git_push', targetBranch: defaultProtected }
+        }
+        const positionals = []
+        for (let j = i; j < tokens.length; j += 1) {
+          const tok = tokens[j]
+          if (tok === '--') {
+            positionals.push(...tokens.slice(j + 1))
+            break
+          }
+          if (/^(?:-f|--force|--force-with-lease|--force-if-includes|--mirror|--all|--delete|-d|--prune)$/i.test(tok) || tok.startsWith('--force-with-lease=')) {
+            return { action: 'git_push', targetBranch: defaultProtected }
+          }
+          if (tok === '-o' || tok === '--push-option' || tok === '--repo' || tok === '--receive-pack' || tok === '--exec') {
+            j += 1
+            continue
+          }
+          if (tok.startsWith('-')) continue
+          positionals.push(tok)
+        }
+        // Fail closed: bare `git push` or `git push origin` (no explicit refspec) can push protected HEAD.
+        const refspecs = positionals.slice(1)
+        if (refspecs.length === 0) {
+          return { action: 'git_push', targetBranch: defaultProtected }
+        }
+        for (const spec of refspecs) {
+          if (spec.startsWith('+')) return { action: 'git_push', targetBranch: defaultProtected }
+          const destRaw = spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec
+          const dest = destRaw.replace(/^refs\/heads\//i, '').replace(/^refs\/remotes\/[^/]+\//i, '').trim()
+          const lower = dest.toLowerCase()
+          if (dest === '' || lower === 'head' || blocked.has(lower) || /[*?[\]$`]/.test(dest)) {
+            return { action: 'git_push', targetBranch: blocked.has(lower) ? lower : defaultProtected }
+          }
+        }
       }
     }
-    if (/--force\b|-f\b|--mirror\b|--all\b/i.test(cmd)) {
-      return { action: 'git_push', targetBranch: protectedBranches[0] ?? 'main' }
+
+    // Auto-merging PRs via GitHub CLI (`gh pr merge`)
+    const ghIdx = tokens.findIndex(tok => /(?:^|[/\\])gh(?:\.exe)?$/i.test(tok))
+    if (ghIdx !== -1 && tokens[ghIdx + 1]?.toLowerCase() === 'pr' && tokens[ghIdx + 2]?.toLowerCase() === 'merge') {
+      return { action: 'merge_pr', targetBranch: 'main' }
     }
-  }
-  // Auto-merging PRs into main/master (`gh pr merge`)
-  if (/\bgh\s+pr\s+merge\b/i.test(cmd)) {
-    return { action: 'merge_pr', targetBranch: 'main' }
-  }
-  // Destructive recursive delete (`rm -rf`, `rmdir /s`, PowerShell `Remove-Item -Recurse`)
-  if (/\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\brmdir\s+\/s\b|\bRemove-Item\b[^;&|\n]*-Recurse\b/i.test(cmd)) {
-    // Allow wiping obvious temp paths under /tmp/ or os.tmpdir() only; block user paths.
-    if (!/\brm\s+-[a-z]+\s+\/tmp\/[a-zA-Z0-9._-]+\s*$/.test(cmd)) {
-      return { action: 'delete_user_data' }
+
+    // Destructive recursive delete (`rm -rf`, `rmdir /s`, PowerShell `Remove-Item -Recurse`)
+    const isRmRecursive = (
+      (/(?:^|[/\\])rm(?:\.exe)?$/i.test(tokens[0]) && tokens.some(t => /^-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*$/i.test(t) || t === '--recursive'))
+      || (/(?:^|[/\\])rmdir(?:\.exe)?$/i.test(tokens[0]) && tokens.some(t => /^\/s$/i.test(t)))
+      || (/(?:^|[/\\])remove-item$/i.test(tokens[0]) && tokens.some(t => /^-recurse$/i.test(t)))
+      || /\brm\s+-[a-z]*(?:r[a-z]*f|f[a-z]*r)|\brmdir\s+\/s\b|\bRemove-Item\b[^;&|\n]*-Recurse\b/i.test(seg)
+    )
+    if (isRmRecursive) {
+      // Only exempt an unchained single-segment command strictly targeting a safe leaf under /tmp/.
+      const isSingleSafeTmp = segments.length === 1 && !/[;&|\n\r$`]/.test(cmd) && ANCHORED_SAFE_TMP_RM_RE.test(cmd)
+      if (!isSingleSafeTmp) {
+        return { action: 'delete_user_data' }
+      }
     }
   }
   return null

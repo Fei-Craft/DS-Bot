@@ -9,7 +9,7 @@
 export const TEAM_ENDPOINTS = new Set([
   'abandon-work', 'add-agent', 'agent-adopt', 'agent-archive',
   'agent-chat', 'agent-rename', 'agent-session', 'answer-question',
-  'approval-answer', 'autonomy-answer', 'autonomy-policy', 'autonomy-scan', 'autonomy-status', 'avatar', 'avatar-delete', 'avatar-import',
+  'approval-answer', 'autonomy-answer', 'autonomy-policy', 'autonomy-scan', 'autonomy-status', 'autonomy-verify-receipt', 'avatar', 'avatar-delete', 'avatar-import',
   'avatar-library', 'background-add', 'background-picture', 'bot-capability',
   'bot-move-to-background', 'bot-steer-queue', 'bot-stop-task', 'bot-task-read',
   'bot-task-send', 'browser-frame', 'browser-give-back', 'browser-stop',
