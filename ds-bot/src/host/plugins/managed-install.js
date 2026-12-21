@@ -37,14 +37,14 @@ function componentsFor(preview, sourceId, records, occupied) {
   return preview.components.map(({ type, id, dependencies }) => {
     const key = JSON.stringify([sourceId, preview.name, type, id])
     const previous = known.get(key)
-    const owner = owners.get(id.toLowerCase())
+    const owner = type === 'preset' ? undefined : owners.get(id.toLowerCase())
     let conflict = owner && owner !== key ? owner : null
     let shortName = previous?.shortName
     if (shortName) {
       if (owners.get(shortName) !== key) conflict = owners.get(shortName)
     } else {
       try {
-        if (!conflict && validateCapabilityName(id) === id) shortName = id
+        if (type !== 'preset' && !conflict && validateCapabilityName(id) === id) shortName = id
       } catch {
       }
       if (!shortName) {
@@ -61,7 +61,7 @@ function componentsFor(preview, sourceId, records, occupied) {
 
 function validGrant(record, grant) {
   return grant?.revision === record.fingerprint && grant.generation === record.generation &&
-    record.components.some(c => !c.conflict && c.key === grant.component) &&
+    record.components.some(c => (c.type === 'skill' || c.type === 'mcp') && !c.conflict && c.key === grant.component) &&
     ['bot', 'app'].includes(grant.subject?.kind) &&
     [grant.subject.id, grant.operation, grant.target, grant.purpose].every(v => typeof v === 'string' && v.trim())
 }

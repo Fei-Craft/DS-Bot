@@ -575,7 +575,7 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
       field(t('Fingerprint'), preview.fingerprint)),
     ...preview.components.map(component => h(Section, {
       key: component.type + ':' + component.id,
-      title: component.type === 'skill' ? t('Skill') : t('MCP server'),
+      title: component.type === 'preset' ? t('Bot template') : component.type === 'skill' ? t('Skill') : t('MCP server'),
     },
     field(t('Name'), component.id),
     component.transport ? field(t('Transport'), component.transport) : null,
@@ -653,7 +653,7 @@ function ManagedPackage({ pkg, bots, Row, actions, readOnly, busy, update }) {
     !pkg.removed && !pkg.pendingCleanup && !review?.preview && pkg.components.map(component => h('div', { key: component.key ?? component.type + ':' + component.id },
       [component.type, component.id, component.shortName].filter(Boolean).join(' · '),
       [component.conflict, component.reason].filter(Boolean).map(reason => h(StatusAlert, { key: reason, error: pluginErrorText(reason) })),
-      component.key && bots.map(bot => h(ManagedAccess, {
+      component.key && (component.type === 'skill' || component.type === 'mcp') && bots.map(bot => h(ManagedAccess, {
         key: bot.id, bot, component, source, actions, busy: busy || review?.pending, update, readOnly, disabled: Boolean(component.reason || component.conflict),
       })))),
     review?.error && h(StatusAlert, { error: review.error }),

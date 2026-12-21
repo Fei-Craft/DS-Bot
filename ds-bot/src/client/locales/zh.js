@@ -418,6 +418,7 @@ export const ZH = {
   Type: '类型',
   Description: '说明',
   'MCP server': 'MCP 服务',
+  'Bot template': 'Bot 模板',
   Skill: '技能',
   Pack: '能力包',
   Connection: '连接方式',

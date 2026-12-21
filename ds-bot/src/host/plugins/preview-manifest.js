@@ -6,6 +6,8 @@ const string = value => typeof value === 'string'
 const strings = value => Array.isArray(value) && value.every(string)
 const fields = (value, allowed) => Object.keys(value).every(key => allowed.includes(key))
 const extensions = value => record(value) && Object.values(value).every(record)
+const presetExtension = 'com.github.fei-craft.ds-bot'
+export const presetPath = /^com\.github\.fei-craft\.ds-bot\/presets\/([a-z0-9][a-z0-9_-]{0,63})\.json$/u
 
 function decode(bytes) {
   try {
@@ -48,7 +50,7 @@ function manifest(bytes, diagnostics) {
     if (!validate) diagnostics.push('Ignored unknown plugin.json field' + label(key))
     else if (!validate(value)) throw new Error('Invalid plugin.json field ' + key)
   }
-  return { name, version, schemaVersion }
+  return { name, version, schemaVersion, presets: root.extensions?.[presetExtension]?.presets }
 }
 
 // Read only top-level skill fields. Indented metadata cannot supply a missing name.
@@ -147,10 +149,22 @@ function serverPreview(server, schemaVersion, files, directories) {
   return null
 }
 
-export function parsePluginPreview(files, directories, onMcp) {
+export function parsePluginPreview(files, directories, onMcp, onPreset) {
   const diagnostics = []
   const components = []
-  const root = manifest(files.get('plugin.json'), diagnostics)
+  const { presets, ...root } = manifest(files.get('plugin.json'), diagnostics)
+  if (presets !== undefined) {
+    if (!strings(presets)) diagnostics.push('Invalid plugin presets declaration')
+    else for (const path of [...new Set(presets)].sort()) {
+      const id = presetPath.exec(path)?.[1]
+      const definition = id && json(files.get(path))
+      if (!id || !record(definition)) diagnostics.push('Skipped invalid plugin preset' + label(id ?? ''))
+      else {
+        components.push({ type: 'preset', id, dependencies: [] })
+        onPreset?.(id, definition)
+      }
+    }
+  }
   if (files.has('skills')) diagnostics.push('Invalid skills directory')
   for (const [path, bytes] of files) {
     const id = /^skills\/([^/]+)\/SKILL\.md$/u.exec(path)?.[1]

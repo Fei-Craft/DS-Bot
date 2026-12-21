@@ -466,6 +466,7 @@ var init_zh = __esm({
       Type: "类型",
       Description: "说明",
       "MCP server": "MCP 服务",
+      "Bot template": "Bot 模板",
       Skill: "技能",
       Pack: "能力包",
       Connection: "连接方式",
@@ -97636,7 +97637,7 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
         Section2,
         {
           key: component.type + ":" + component.id,
-          title: component.type === "skill" ? t("Skill") : t("MCP server")
+          title: component.type === "preset" ? t("Bot template") : component.type === "skill" ? t("Skill") : t("MCP server")
         },
         field(t("Name"), component.id),
         component.transport ? field(t("Transport"), component.transport) : null,
@@ -97749,7 +97750,7 @@ function ManagedPackage({ pkg, bots, Row: Row4, actions, readOnly, busy, update 
       { key: component.key ?? component.type + ":" + component.id },
       [component.type, component.id, component.shortName].filter(Boolean).join(" · "),
       [component.conflict, component.reason].filter(Boolean).map((reason) => (0, import_react94.createElement)(StatusAlert, { key: reason, error: pluginErrorText(reason) })),
-      component.key && bots.map((bot) => (0, import_react94.createElement)(ManagedAccess, {
+      component.key && (component.type === "skill" || component.type === "mcp") && bots.map((bot) => (0, import_react94.createElement)(ManagedAccess, {
         key: bot.id,
         bot,
         component,

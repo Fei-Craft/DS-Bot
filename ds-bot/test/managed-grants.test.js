@@ -133,7 +133,7 @@ test('a revoke blocks during a grant write and retains the newly granted other B
 })
 
 test('failed persistence keeps the Bot blocked until the original denial is retried', async t => {
-  const record = { sourceId: 'source', generation: 1, components: [{ key: 'key' }],
+  const record = { sourceId: 'source', generation: 1, components: [{ key: 'key', type: 'skill' }],
     grants: [{ component: 'key', subject: { kind: 'bot', id: 'reader' } }] }
   let fail = true
   const store = { list: async () => [record], async setGrants({ grants }) {
@@ -211,7 +211,7 @@ for (const action of ['revoke-managed', 'disable-managed']) {
 for (const action of ['revoke-managed', 'disable-managed']) {
   test(action + ' holds the denial through repeated lease loss and concurrent retries', async t => {
     const key = 'notes'
-    const record = { sourceId: 'kit', generation: 2, fingerprint: 'v1', components: [{ key }],
+    const record = { sourceId: 'kit', generation: 2, fingerprint: 'v1', components: [{ key, type: 'skill' }],
       grants: ['reader', 'other'].map(id => ({ subject: { kind: 'bot', id }, component: key, generation: 2 })) }
     const rt = { ctx: { effect: setup => t.after(setup()) }, readOnly() {}, botOf: id => ({ id }),
       teamWriteLease: () => ({}), assertTeamWriteLease() {} }
@@ -251,7 +251,7 @@ for (const action of ['revoke-managed', 'disable-managed']) {
 }
 
 test('package disable supersedes a failed revoke without reopening either Bot or losing cleanup', async () => {
-  const record = { sourceId: 'kit', generation: 2, fingerprint: 'rev', components: [{ key: 'notes' }],
+  const record = { sourceId: 'kit', generation: 2, fingerprint: 'rev', components: [{ key: 'notes', type: 'skill' }],
     grants: ['reader', 'other'].map(id => ({ component: 'notes', subject: { kind: 'bot', id } })) }
   const rt = { readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {} }
   let attempts = 0

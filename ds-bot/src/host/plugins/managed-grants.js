@@ -268,7 +268,7 @@ export function createManagedGrants(rt, managedStore, kills) {
       refuse('Stale or pending managed plugin change')
     }
     const item = record.components.find(c => c.key === component)
-    if (!lifecycle && !disable && !item) refuse()
+    if (!lifecycle && !disable && item?.type !== 'skill' && item?.type !== 'mcp') refuse()
     const lease = rt.teamWriteLease()
     rt.assertTeamWriteLease(lease, 'managed plugin authorization')
     if (lifecycle) return change(action, body, record, lease, signal)

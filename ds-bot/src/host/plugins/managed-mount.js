@@ -7,7 +7,7 @@ const unavailable = () => new Error('Managed capability unavailable for this ses
 export function addManagedCapabilities(library, managed) {
   for (const record of managed?.records() ?? []) {
     for (const { key, shortName, type, id, conflict } of record.components) {
-      if (conflict || Object.hasOwn(library, shortName)) continue
+      if ((type !== 'skill' && type !== 'mcp') || conflict || Object.hasOwn(library, shortName)) continue
       library[shortName] = {
         kind: type, name: shortName, description: record.packageId + ' / ' + id,
         managed: { sourceId: record.sourceId, component: key, generation: record.generation },

@@ -207,6 +207,42 @@ test('replacing the source after update preview cannot install unreviewed conten
   assert.match((await alice.lookup(name('notes'))).content, /First edition/)
 })
 
+test('a template-only package restores its stable key and never grants execution', async t => {
+  const { rt } = await setup(t)
+  const path = join(rt.home, 'templates')
+  const preset = 'com.github.fei-craft.ds-bot/presets/reviewer.json'
+  await mkdir(join(path, 'com.github.fei-craft.ds-bot', 'presets'), { recursive: true })
+  await writeFile(join(path, preset), JSON.stringify({ role: 'Reviewer' }))
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json',
+    name: 'templates', extensions: { 'com.github.fei-craft.ds-bot': { presets: [preset] } },
+  }))
+  const { preview } = await rt.pluginEndpoint('preview', { path })
+  assert.deepEqual(preview.components, [{ type: 'preset', id: 'reviewer', dependencies: [] }])
+  let { managed } = await rt.pluginEndpoint('install-managed', { path, fingerprint: preview.fingerprint })
+  let record = managed.find(r => r.packageId === 'templates')
+  const [{ key, shortName }] = record.components
+  const scope = () => ({ sourceId: record.sourceId, expectedGeneration: record.generation })
+  const store = rt.plugins.managed.store
+  assert.equal((await store.resolveComponent(key)).component.key, key)
+  for (const action of ['grant-managed', 'describe-managed', 'revoke-managed']) {
+    await assert.rejects(rt.pluginEndpoint(action, { ...scope(), component: key, botId: 'alice' }), { code: 'bot/refused' })
+  }
+  await assert.rejects(rt.usePack('alice', shortName))
+  for (const action of ['uninstall-managed', 'restore-managed']) {
+    const { token } = await rt.pluginEndpoint('preview-change-managed', { ...scope(), change: action })
+    ;({ managed } = await rt.pluginEndpoint(action, { ...scope(), token }))
+    record = managed.find(r => r.packageId === 'templates')
+    if (action === 'uninstall-managed') {
+      assert.equal(await store.resolveComponent(key), null)
+      assert.equal(record.tombstones[0].key, key)
+    } else {
+      assert.equal((await store.resolveComponent(key)).component.key, key)
+      assert.deepEqual(record.components[0].grants, [])
+    }
+  }
+})
+
 test('revocation during a failed switch survives rollback while the other Bot keeps its own grant', async t => {
   const { rt, grant, review, edit, initial } = await setup(t)
   await grant('alice', 'notes')

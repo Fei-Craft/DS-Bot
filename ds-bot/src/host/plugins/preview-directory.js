@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import { parsePluginPreview } from './preview-manifest.js'
+import { parsePluginPreview, presetPath } from './preview-manifest.js'
 
 const MAX_ENTRIES = 2048
 const MAX_FILE = 8 * 1024 * 1024
@@ -30,7 +30,7 @@ async function readEntry(path, expected) {
   }
 }
 
-export async function previewPluginDirectory(path, signal, onMcp) {
+export async function previewPluginDirectory(path, signal, onMcp, onPreset) {
   if (typeof path !== 'string' || !isAbsolute(path) || /^[/\\]{2}/.test(path)
     || (process.platform === 'win32' && !/^[a-z]:[/\\]/i.test(path))) throw new Error('Choose a local plugin directory')
   const selected = resolve(path)
@@ -63,7 +63,7 @@ export async function previewPluginDirectory(path, signal, onMcp) {
       } else {
         if (!stat.isFile() || stat.nlink !== 1) throw new Error('Plugin links and special files are not supported')
         total += stat.size
-        const manifest = MANIFEST.test(key)
+        const manifest = MANIFEST.test(key) || presetPath.test(key)
         if (stat.size > (manifest ? 1024 * 1024 : MAX_FILE) || total > MAX_TOTAL) throw new Error('Plugin size limit exceeded')
         const bytes = await readEntry(full, stat)
         hash.update(JSON.stringify(['file', key, bytes.length])).update(bytes)
@@ -73,5 +73,5 @@ export async function previewPluginDirectory(path, signal, onMcp) {
   }
 
   await walk(root, '', 0)
-  return { sourceCandidate: root, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories, onMcp) }
+  return { sourceCandidate: root, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories, onMcp, onPreset) }
 }

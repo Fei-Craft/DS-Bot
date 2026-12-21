@@ -281,6 +281,7 @@ test('managed grants require review and bind exact operations to one Bot and tar
   const managed = [{ sourceId: 'local', packageId: 'Notes', generation: 1, components: [
     { type: 'mcp', id: 'notes', key: 'local.notes', grants: [{ botId: 'chief', operations: ['connect', 'tools/list'] }] },
     { type: 'skill', id: 'old', key: 'local.old', grants: [], reason: 'terminated' },
+    { type: 'preset', id: 'reviewer', key: 'local.reviewer', grants: [] },
   ] }]
   const { draw } = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, actions: {
     pluginsDescribeManaged: async body => { requests.push(['describe', body]); return { target: 'https://notes.example', purpose: 'lookup' } },
@@ -294,6 +295,8 @@ test('managed grants require review and bind exact operations to one Bot and tar
   await flush()
   button('1 installed').props.onClick()
   assert.match(textOf(draw()), /Chief.*tools\/list.*Writer.*terminated/)
+  assert.match(textOf(draw()), /preset · reviewer/)
+  assert.equal(findAll(draw(), n => n.type === 'button' && textOf(n) === 'Grant').length, 1)
   button('Grant').props.onClick()
   await button('Review access').props.onClick()
   assert.match(textOf(draw()), /notes\.example.*Allow connection and tool discovery.*connect, tools\/list/)
