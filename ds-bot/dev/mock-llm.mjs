@@ -64,7 +64,7 @@
 // rounds[i] takes effect at inspection round i and overrides the top-level verdict
 // fields; a round entry shaped {"inspect":{"kind":...,"target":...}} is emitted as
 // an inspection request. Without a file the first review allows at low risk and
-// the second review covers. In a group, 授权 <范围> discovers an eligible request
+// the second review covers. In a group, 授权 <范围> discovers an eligible read-only subagent request
 // and then calls authorize_pending_escalation with its id and the same scope.
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
@@ -501,7 +501,7 @@ function decide(body) {
     if (/写成文字/.test(userLine) && !leads) return [text(WRITTEN_CALL)]
     const shell = ['pwsh', 'bash'].find(name => tools.has(name))
     if (/提权/.test(userLine) && !leads && shell) {
-      return [text('这一步要写工作区外的文件，我申请一次工作区写入提权。'), tool(shell, { command: 'echo ok', description: '在工作区外写一个测试文件', justification: ESCALATION, sandbox_permissions: 'workspace-write' })]
+      return [text('这一步要写工作区外的文件，我申请一次完全访问提权。'), tool(shell, { command: 'echo ok', description: '在工作区外写一个测试文件', justification: ESCALATION, sandbox_permissions: 'danger-full-access' })]
     }
     // 授权 <范围>: the speaker grants the pending escalation with that scope.
     // Only a Main Bot or the group's administrator passes the host check.

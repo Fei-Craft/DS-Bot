@@ -250,7 +250,7 @@ export const FR = {
   "Approvals": "Approbations",
   "Approval model": "Modèle d’approbation",
   "Bot-to-Bot workspace-write grants": "Autorisations workspace-write entre Bots",
-  "When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot after independent review. Full access always needs your click. Off by default.": "Une fois activé, le Bot principal ou un administrateur du groupe peut accorder une élévation workspace-write unique à un autre Bot après un second examen indépendant. L’accès complet exige toujours votre clic. Désactivé par défaut.",
+  "When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot’s read-only subagent after independent review. Full access always needs your click. Off by default.": "Une fois activé, le Bot principal ou un administrateur du groupe peut accorder une élévation workspace-write unique au sous-agent en lecture seule d’un autre Bot après un second examen indépendant. L’accès complet exige toujours votre clic. Désactivé par défaut.",
   "Bot-to-Bot workspace-write grants must be on or off": "Les autorisations workspace-write entre Bots doivent être activées ou désactivées",
   "Automatic memory review": "Révision automatique de la mémoire",
   "Automatic memory review model": "Modèle de révision automatique de la mémoire",

@@ -4,12 +4,14 @@ import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { copyFor, parseSecondReview, sandboxEscalationOf } from '../src/host/approval-review.js'
 import { TEAM_TOOLS } from '../src/host/constants.js'
+import { install as installPermissions } from '../src/host/permissions.js'
 import { review, setupV2 as setupReview, ticks, user } from './approval-v2-helpers.js'
 
 function setupV2(t, options = {}) {
   const { prefs, nativeMode, botEscalationGrant, ...rest } = options
   return setupReview(t, {
     nativeMode: nativeMode ?? 'read-only',
+    executorSession: 'child',
     prefs: { botEscalationGrant: botEscalationGrant !== false, ...prefs },
     ...rest,
   })
@@ -34,6 +36,48 @@ const secondPayloadOf = calls => {
   const call = calls.find(isSecond)
   return call === undefined ? undefined : JSON.parse(call.messages?.[0]?.content?.[0]?.text ?? 'null')
 }
+
+test('review permissions keep direct sessions at workspace-write and only read-only children can use a grant', async t => {
+  const { rt, ask, agents, calls, listeners, waitManual, outcome } = setupReview(t, {
+    prefs: { botEscalationGrant: true },
+    script: secondScript(highAllow(), covered),
+  })
+  const modes = new Map(['b', 'g', 'child', 'groupChild'].map(id => [id, 'read-only']))
+  const approval = { overrideOf: () => 'ask', setPolicy() {} }
+  const sandboxPolicy = { resolve: ({ session }) => ({ mode: modes.get(session.id) }) }
+  const get = rt.ctx.get
+  rt.ctx.get = name => name === 'approval' ? approval : name === 'sandboxPolicy' ? sandboxPolicy : get(name)
+  for (const id of modes.keys()) {
+    agents[id].session.append = (type, data) => {
+      assert.equal(type, 'sandbox/mode')
+      modes.set(id, data.mode)
+    }
+  }
+  const capture = listeners.get('tools/pre-execute')
+  installPermissions(rt)
+  const applyPermissions = listeners.get('tools/pre-execute')
+  listeners.set('tools/pre-execute', (exec, next) => applyPermissions(exec, () => capture(exec, next)))
+
+  for (const id of ['b', 'g', 'child', 'groupChild']) {
+    const direct = id === 'b' || id === 'g'
+    const pending = ask({ sessionId: id, args: ESCALATED('npm run build') })
+    const entry = await waitManual()
+    assert.equal(entry.review.reasonCode, 'authorization-insufficient')
+    assert.equal(modes.get(id), direct ? 'workspace-write' : 'read-only')
+    const listing = rt.authorizePendingEscalation('m')
+    if (direct) {
+      assert.equal(entry.secondReview, undefined)
+      assert.equal(listing.ok, false)
+      rt.answerApproval(entry.id, 'reject')
+    } else {
+      assert.equal(entry.secondReview?.phase, 'awaiting-grant')
+      assert.equal(listing.pending[0].approvalId, entry.id)
+      assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
+    }
+    assert.equal(await outcome(pending), direct ? 'rejected' : 'allowed-once')
+  }
+  assert.equal(calls.filter(isSecond).length, 2)
+})
 
 // Waits until the chain enters a phase, without settling the request.
 const waitPhase = async (rt, id, phase, timeoutMs = 15000) => {
@@ -207,7 +251,7 @@ test('gate: a private executor never enters the grant chain', async t => {
 
 test('identity: the group administrator grants a group executor; role reaches model, audit and discovery', async t => {
   const { rt, ask, calls, waitManual, outcome } = setupV2(t, { script: secondScript(highAllow(), covered) })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
   const listing = rt.authorizePendingEscalation('a', {})
   assert.equal(listing.ok, true, 'the administrator may enumerate its own room candidates')
@@ -228,7 +272,7 @@ test('identity: the group administrator grants a group executor; role reaches mo
 
 test('identity: an administrator of another group cannot grant this group request', async t => {
   const { rt, ask, waitManual, rooms } = setupV2(t, { script: secondScript(highAllow(), covered) })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
   rooms.r.admin = 'p'
   rooms.r2.admin = 'a'
@@ -257,7 +301,7 @@ test('identity: an unknown session cannot forge a grantor identity', async t => 
 
 test('identity: discovery and unknown ids do not disclose raw justification or another role\'s approval', async t => {
   const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), covered) })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: { ...ESCALATED('npm run build'), justification: 'synthetic-private-marker' }, reason: 'escalate sandbox to workspace-write: synthetic-private-marker' })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: { ...ESCALATED('npm run build'), justification: 'synthetic-private-marker' }, reason: 'escalate sandbox to workspace-write: synthetic-private-marker' })
   const entry = await waitManual()
   const discovery = rt.authorizePendingEscalation('m', {})
   assert.equal(discovery.ok, true)
@@ -287,7 +331,7 @@ test('identity: an executor turning private after the chain opened can no longer
 
 test('identity: a group-admin of r calling from r2 cannot discover or grant r\'s pending escalation', async t => {
   const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), covered) })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
   const unknown = rt.authorizePendingEscalation('a2', { approvalId: 'not-present', scope: 'x' })
   const invisible = rt.authorizePendingEscalation('a2', { approvalId: entry.id, scope: 'cross-group grant' })
@@ -301,7 +345,7 @@ test('identity: a group-admin of r calling from r2 cannot discover or grant r\'s
 
 test('identity: a group-admin calling from own chat cannot grant the group request', async t => {
   const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), covered) })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
   const unknown = rt.authorizePendingEscalation('a-chat', { approvalId: 'not-present', scope: 'x' })
   const grant = rt.authorizePendingEscalation('a-chat', { approvalId: entry.id, scope: 'own-chat admin grant' })
@@ -315,7 +359,7 @@ test('identity: a group-admin calling from own chat cannot grant the group reque
 test('identity: a Main Bot in a group session cannot grant another room or a private-chat request', async t => {
   const { rt, ask, waitManual, outcome } = setupV2(t, { script: secondScript(highAllow(), covered) })
   rt.groupOwners.set('m-g', { botId: 'm', roomId: 'r' })
-  const r2Result = ask({ sessionId: 'g2', command: 'npm run build', args: ESCALATED('npm run build'), callId: 'c-r2' })
+  const r2Result = ask({ sessionId: 'otherGroupChild', command: 'npm run build', args: ESCALATED('npm run build'), callId: 'c-r2' })
   const r2 = await waitManual()
   const unknown = rt.authorizePendingEscalation('m-g', { approvalId: 'not-present', scope: 'x' })
   const otherGroup = rt.authorizePendingEscalation('m-g', { approvalId: r2.id, scope: 'other group' })
@@ -325,7 +369,7 @@ test('identity: a Main Bot in a group session cannot grant another room or a pri
   rt.answerApproval(r2.id, 'reject')
   assert.equal(await r2Result, 'rejected')
 
-  const privateResult = ask({ sessionId: 'b', command: 'npm run build', args: ESCALATED('npm run build'), callId: 'c-priv' })
+  const privateResult = ask({ sessionId: 'child', command: 'npm run build', args: ESCALATED('npm run build'), callId: 'c-priv' })
   const priv = await waitManual()
   const privateGrant = rt.authorizePendingEscalation('m-g', { approvalId: priv.id, scope: 'private chat' })
   assert.equal(privateGrant.ok, false)
@@ -334,7 +378,7 @@ test('identity: a Main Bot in a group session cannot grant another room or a pri
   rt.answerApproval(priv.id, 'reject')
   assert.equal(await privateResult, 'rejected')
 
-  const sameResult = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build'), callId: 'c-same' })
+  const sameResult = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build'), callId: 'c-same' })
   const same = await waitManual()
   const listing = rt.authorizePendingEscalation('m-g', {})
   assert.equal(listing.ok, true)
@@ -361,7 +405,7 @@ test('identity: a pastOwners-only session cannot grant', async t => {
 test('identity: a group-admin from a group task of r can grant that room\'s request', async t => {
   const { rt, ask, waitManual, outcome } = setupV2(t, { script: secondScript(highAllow(), covered) })
   rt.taskOwners.set('a-task', { botId: 'a', roomId: 'r', taskId: 't' })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
   const listing = rt.authorizePendingEscalation('a-task', {})
   assert.equal(listing.ok, true, 'a group task of the same room may enumerate that room\'s candidates')
@@ -585,7 +629,7 @@ test('binding: evidence drift before settlement voids the grant', async t => {
   const entry = await waitManual()
   rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
   await waitPhase(rt, entry.id, 'reviewing')
-  directories.b = scratch
+  directories.child = scratch
   release()
   await ticks(30)
   assert.equal(await settledOrOpen(result), 'unsettled', 'a changed working directory never executes')
@@ -686,7 +730,7 @@ test('binding: a group relay rotation before settlement voids the grant', async 
   const { rt, ask, waitManual, rooms, outcome } = setupV2(t, {
     script: secondScript(highAllow(), { text: covered, hold }),
   })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
   rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' })
   await waitPhase(rt, entry.id, 'reviewing')
@@ -717,7 +761,7 @@ for (const [change, reasonCode] of [
       script: secondScript(highAllow(), covered),
     })
     rooms.r.seq = 1
-    const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+    const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
     const entry = await waitManual()
     const ensure = workingDirectory.ensure
     workingDirectory.ensure = async agent => {
@@ -748,7 +792,7 @@ for (const setting of ['review permission', 'grant preference']) {
     const { rt, ask, waitManual, rooms, outcome, calls } = setupV2(t, {
       script: secondScript(highAllow(), covered),
     })
-    const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+    const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
     const entry = await waitManual()
     assert.equal(rt.authorizePendingEscalation('a').pending[0].approvalId, entry.id)
     if (setting === 'review permission') rooms.r.permission = 'read-only'
@@ -878,7 +922,7 @@ test('binding: the native sandbox mode is rechecked at the settlement point', as
   const entry = await waitManual()
   rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
   await waitPhase(rt, entry.id, 'reviewing')
-  agents.b.session.sandboxMode = 'danger-full-access'
+  agents.child.session.sandboxMode = 'danger-full-access'
   release()
   const audit = await waitAudit(rt, entry.id)
   assert.equal(audit[0].reasonCode, 'grant-expired')
@@ -899,7 +943,7 @@ test('binding: a stale re-review reject settles as reject even if the grantor ro
     return { text: review({ risk: 'high', auth: 'unknown', outcome: 'reject', rationale: 'The fresh review refused it.' }), hold }
   }
   const { rt, ask, waitManual, rooms, outcome } = setupV2(t, { script })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
   rt.cancelApprovalReviews({ roomId: 'r' })
   assert.equal(rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
@@ -910,8 +954,59 @@ test('binding: a stale re-review reject settles as reject even if the grantor ro
   const audit = await waitAudit(rt, entry.id)
   assert.equal(audit[0].outcome, 'reject')
   assert.equal(audit[0].reasonCode, 'policy-denied')
+  assert.equal(Object.hasOwn(audit[0], 'grant'), false)
   assert.equal(firstCalls, 2)
 })
+
+test('a refreshed first review that allows the action directly does not audit a grant', async t => {
+  let firstCalls = 0
+  const { rt, ask, calls, waitManual, outcome } = setupV2(t, {
+    script: () => firstCalls++ === 0 ? highAllow() : review(),
+  })
+  const pending = ask({ args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.cancelApprovalReviews({ botId: 'b' })
+  const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal(grant.ok, true)
+  assert.equal(await outcome(pending), 'allowed-once')
+  const [audit] = await waitAudit(rt, entry.id)
+  assert.equal(audit.reasonCode, 'policy-allowed')
+  assert.equal(Object.hasOwn(audit, 'grant'), false)
+  assert.equal(calls.length, 2)
+  assert.equal(calls.some(isSecond), false)
+})
+
+for (const terminal of ['manual answer', 'grant-not-covering', 'grant-expired']) {
+  test(`a stale candidate keeps the original card reason after ${terminal}`, async t => {
+    let release
+    const hold = new Promise(resolve => { release = resolve })
+    t.after(() => release())
+    const { rt, ask, calls, events, waitManual, waitForCalls, outcome, agents } = setupV2(t, {
+      script: secondScript(highAllow(), { text: terminal === 'grant-not-covering' ? notCovered : covered, hold }),
+    })
+    const pending = ask({ args: ESCALATED('npm run build') })
+    const entry = await waitManual()
+    events.push(user('Please consider granting this action.', 2))
+    rt.cancelApprovalReviews({ botId: 'b' })
+    const reason = () => rt.approvalsView()[0].review.reasonCode
+    assert.equal(reason(), 'authorization-insufficient')
+    if (terminal !== 'manual answer') {
+      const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+      assert.equal(grant.ok, true)
+      await waitForCalls(3)
+      if (terminal === 'grant-expired') agents.child.session.sandboxMode = 'workspace-write'
+      release()
+      assert.equal((await grant.completion).reasonCode, terminal)
+      assert.equal(reason(), 'authorization-insufficient')
+      assert.equal(rt.approvalsView()[0].review.reason, entry.review.reason)
+    }
+    rt.answerApproval(entry.id, 'reject')
+    assert.equal(await outcome(pending), 'rejected')
+    const [audit] = await waitAudit(rt, entry.id)
+    assert.equal(audit.reasonCode, terminal === 'manual answer' ? 'authorization-insufficient' : terminal)
+    assert.equal(calls.length, terminal === 'manual answer' ? 1 : 3)
+  })
+}
 
 test('binding: a fresh direct allow cannot win after invalidation during final ownership resolution', async t => {
   let releaseOwner
@@ -952,7 +1047,7 @@ test('binding: a fresh direct allow cannot win after invalidation during final o
 
 test('race: two grants for one request — exactly one enters and exactly one review runs', async t => {
   const { rt, ask, waitManual, outcome, calls } = setupV2(t, { script: secondScript(highAllow(), covered) })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
   const first = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'admin grant' })
   const second = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'main grant' })

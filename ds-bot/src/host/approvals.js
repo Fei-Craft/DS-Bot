@@ -610,7 +610,7 @@ export function install(rt) {
     const chain = entry.secondReview
     const riskLevel = decision.riskLevel ?? chain?.firstDecision?.riskLevel
     const authorization = decision.authorization ?? chain?.firstDecision?.authorization
-    const grant = decision.grant ?? chain?.grant
+    const grant = decision.grant ?? (['authorization-granted', 'grant-not-covering', 'grant-expired'].includes(decision.reasonCode) ? chain?.grant : undefined)
     const vaultShell = entry.roomId !== undefined && entry.tool === VAULT_SHELL_TOOL
     const item = {
       id: entry.id, botId: entry.botId, ...(entry.roomId ? { roomId: entry.roomId } : {}),
@@ -807,18 +807,20 @@ export function install(rt) {
       // mark the first verdict stale, and require a fresh first review if an
       // authorized grant arrives. Once a chain is running, the same input aborts
       // it and produces the single superseded terminal audit instead.
+      const readOnlyChild = () => owner.sessionId !== owner.ownerSessionId
+        && ctx.get?.('sandboxPolicy')?.resolve?.({ session: request.agent?.session })?.mode === 'read-only'
       entry.cancelReview = () => {
         if (!pending.has(id)) return
         if (entry.secondReview?.phase === 'awaiting-grant') {
           reviewer.abort()
           if (!entry.secondReview.canGrant()) {
             entry.secondReview.phase = 'manual'
+            entry.review = { ...entry.review, reason: copyFor('superseded'), reasonCode: 'superseded' }
             auditFinal({ decision: 'superseded', reasonCode: 'superseded' })
+            changed(entry)
           } else {
             entry.secondReview.stale = true
           }
-          entry.review = { ...entry.review, reason: copyFor('superseded'), reasonCode: 'superseded' }
-          changed(entry)
           return
         }
         if (entry.secondReview?.phase === 'reviewing') {
@@ -958,9 +960,7 @@ export function install(rt) {
           }
           if (rt.botOf(owner.botId)?.private === true) throw reviewError('grant-expired', 'A private Bot approval stays with the user')
           if (entry.escalation?.mode !== firstDecision.escalation?.mode) throw reviewError('grant-expired', 'The escalation no longer matches the grant')
-          const effectiveMode = ctx.get?.('sandboxPolicy')?.resolve?.({ session: request.agent?.session })?.mode
-          const widerModes = effectiveMode === 'read-only' ? ['workspace-write'] : []
-          if (!widerModes.includes(firstDecision.escalation?.mode)) {
+          if (!readOnlyChild() || firstDecision.escalation?.mode !== 'workspace-write') {
             throw reviewError('grant-expired', 'The native sandbox policy no longer permits this one-time escalation')
           }
           const outcome = firstDecision.decision === 'manual' ? 'allow' : firstDecision.decision
@@ -1062,9 +1062,9 @@ export function install(rt) {
           // open — the chain, a manual answer or an invalidation writes it once.
           if (decision.reasonCode === 'authorization-insufficient' && decision.escalation !== undefined
             && request.privacy !== true && rt.botOf(owner.botId)?.private !== true
-            && grantEscalationEnabled()) {
+            && grantEscalationEnabled() && readOnlyChild()) {
             entry.escalation = decision.escalation
-            entry.secondReview = { phase: 'awaiting-grant', firstDecision: decision, start: startSecondReview, canGrant: () => enabled(owner) && grantEscalationEnabled() }
+            entry.secondReview = { phase: 'awaiting-grant', firstDecision: decision, start: startSecondReview, canGrant: () => enabled(owner) && grantEscalationEnabled() && readOnlyChild() }
             manual(decision.reasonCode)
             return
           }

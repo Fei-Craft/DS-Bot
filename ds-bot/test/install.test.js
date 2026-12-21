@@ -325,6 +325,7 @@ test('the grant tool cancels its in-flight review without settling the original 
   t.after(() => release())
   const approval = setupV2(t, {
     nativeMode: 'read-only',
+    executorSession: 'child',
     prefs: { botEscalationGrant: true },
     script: ({ args }) => args.system.includes('second, independent review')
       ? { text: JSON.stringify({ outcome: 'covered', rationale: 'Matches the action.' }), hold: held }

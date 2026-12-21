@@ -81,6 +81,7 @@ export function setupV2(t, options = {}) {
   }
   for (const id of ['r', 'relay-current', 'relay-other', 'relay-new', 'g2']) agents[id] = { id, session: { id, header: {} } }
   agents.groupChild = { id: 'groupChild', session: { id: 'groupChild', header: { parentSession: 'g', origin: 'subagent' } } }
+  agents.otherGroupChild = { id: 'otherGroupChild', session: { id: 'otherGroupChild', header: { parentSession: 'g2', origin: 'subagent' } } }
 
   // Isolated real project on disk. The working directory of every owned
   // Session resolves here unless a test redirects it.
@@ -175,7 +176,7 @@ export function setupV2(t, options = {}) {
   install(rt)
   t.after(() => dispose.forEach(fn => fn?.()))
 
-  const ask = ({ sessionId = 'b', callId = 'c', command = 'npm test', signal, evidence, capture = true, toolName = 'bash', args = { command }, reason, privacy = false } = {}) => {
+  const ask = ({ sessionId = options.executorSession ?? 'b', callId = 'c', command = 'npm test', signal, evidence, capture = true, toolName = 'bash', args = { command }, reason, privacy = false } = {}) => {
     const agent = agents[sessionId]
     const start = async () => {
       if (capture) await listeners.get('tools/pre-execute')({ agent, callId, name: toolName, arguments: args, signal }, async () => ({ kind: 'allow' }))

@@ -140,7 +140,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
         prefs.approvalModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ approvalModel: null })) }, t('Follow team default')) : null),
       h(SetRow, {
         label: t('Bot-to-Bot workspace-write grants'),
-        hint: t('When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot after independent review. Full access always needs your click. Off by default.'),
+        hint: t('When on, a Main Bot or group admin may grant one workspace-write escalation for another Bot’s read-only subagent after independent review. Full access always needs your click. Off by default.'),
         settingId: 'bot-escalation-grant',
       },
         h(Switch, {

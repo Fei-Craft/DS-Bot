@@ -902,7 +902,7 @@ const highRisk = (overrides = {}) => review({ risk: 'high', auth: 'unknown', out
 const escalationArgs = command => ({ command, sandbox_permissions: 'workspace-write' })
 const setupGrant = (t, options = {}) => {
   const { prefs, nativeMode, ...rest } = options
-  return setupV2(t, { nativeMode: nativeMode ?? 'read-only', prefs: { botEscalationGrant: true, ...prefs }, ...rest })
+  return setupV2(t, { nativeMode: nativeMode ?? 'read-only', executorSession: 'child', prefs: { botEscalationGrant: true, ...prefs }, ...rest })
 }
 const covered = JSON.stringify({ outcome: 'covered', rationale: 'The grant names this exact action.' })
 const notCovered = JSON.stringify({ outcome: 'not-covered', rationale: 'The grant does not name this action.' })
@@ -966,7 +966,7 @@ test('second review: the second model sees the grant, the first grading and no r
 
 test('second review: self-approval, plain Bots and foreign admins cannot grant', async t => {
   const { rt, ask, waitManual } = setupGrant(t, { script: secondScript(highRisk(), covered) })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: escalationArgs('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: escalationArgs('npm run build') })
   const entry = await waitManual()
   const own = rt.authorizePendingEscalation('g', { approvalId: entry.id, scope: 'self grant' })
   assert.equal(own.ok, false, 'the executor can never authorize its own request')
@@ -1042,7 +1042,7 @@ test('second review: a manual answer before the grant wins the race exactly once
 
 test('second review: discovery lists only other executors waiting candidates', async t => {
   const { rt, ask, waitManual } = setupGrant(t, { script: secondScript(highRisk(), covered) })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: escalationArgs('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: escalationArgs('npm run build') })
   const entry = await waitManual()
   const own = rt.authorizePendingEscalation('g', {})
   assert.equal(own.ok, false, 'the executor never sees its own request in the grant list')
@@ -1078,7 +1078,7 @@ test('second review: a grantor losing the role before settlement fails closed', 
   const { rt, ask, waitManual, rooms, outcome } = setupGrant(t, {
     script: secondScript(highRisk(), { text: covered, hold }),
   })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: escalationArgs('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: escalationArgs('npm run build') })
   const entry = await waitManual()
   assert.equal(rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
   delete rooms.r.admin
@@ -1172,7 +1172,7 @@ test('second review: grant-message context drift refreshes the first review befo
   events.push(user('Main Bot, authorize this exact action once.', 1))
   rt.cancelApprovalReviews({ botId: 'b' })
   assert.equal(rt.approvalsView()[0]?.secondReview?.phase, 'awaiting-grant')
-  assert.equal(rt.approvalsView()[0]?.review?.reasonCode, 'superseded')
+  assert.equal(rt.approvalsView()[0]?.review?.reasonCode, 'authorization-insufficient')
   assert.equal(rt.approvalReviewsView().length, 0, 'waiting for a grant after new input is not a terminal audit')
   assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
   assert.equal(await outcome(result), 'allowed-once')
@@ -1191,7 +1191,7 @@ for (const change of ['main-to-admin', 'admin-to-main']) test(`second review: ${
     mainBotIds,
     script: secondScript(highRisk(), { text: covered, hold }),
   })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: escalationArgs('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: escalationArgs('npm run build') })
   const entry = await waitManual()
   const grantor = change === 'main-to-admin' ? 'm' : 'a'
   assert.equal(rt.authorizePendingEscalation(grantor, { approvalId: entry.id, scope: 'the exact build' }).ok, true)
@@ -1217,7 +1217,7 @@ test('second review: executor ownership drift invalidates the grant before settl
   const { rt, ask, waitManual, outcome } = setupGrant(t, {
     script: secondScript(highRisk(), { text: covered, hold }),
   })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: escalationArgs('npm run build') })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: escalationArgs('npm run build') })
   const entry = await waitManual()
   assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
   rt.groupOwners.set('g', { botId: 'p', roomId: 'r2' })
