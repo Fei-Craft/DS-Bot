@@ -12,6 +12,7 @@ import * as TimeContext from '@deepseek-ai/dsh-time-context'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { reminderText } from '../src/host/schedules.js'
+import { hashPluginTree } from '../src/host/plugins/content-hash.js'
 import { renderRecurringReminderBatchFraming, renderReminderFraming, ScheduleInputError } from '@deepseek-ai/dsh-schedule'
 
 const TEAM = {
@@ -2366,4 +2367,98 @@ test('(real ReactLoopAgent) forward() onto a fresh relay part drops pre-upgrade 
   const oldInboxEmptied = oldAgent.inbox.nextTurn.length + oldAgent.inbox.nextStep.length === 0
   assert.equal(oldInboxEmptied, true, 'the old part’s durable copies are retired with the handoff')
   assert.equal(rig.rt.state.switching['g1-old'], undefined, 'the switching marker clears once input is handed on')
+})
+
+test('PR4028-P1-3: schedule-enable refuses bundles targeted by id/version or hash-only kill-list rules without calling setBundleEnabled', async (t) => {
+  const pkg = '@deepseek-ai/dsh-experimental-automation-bundle'
+
+  // Case A: id/version kill-list rule
+  {
+    const home = mkdtempSync(join(tmpdir(), 'ds-bot-p1-3-sched-kill-ver-'))
+    writeFileSync(join(home, 'plugin-kill-list.json'), JSON.stringify({
+      schemaVersion: 1,
+      sources: {
+        official: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: [{ id: `dsh:${pkg}`, versions: '0.2.0', reason: 'compromised schedule bundle' }],
+        },
+      },
+    }))
+    const bundleCalls = []
+    const pluginManager = {
+      async listPlugins() { return [] },
+      async listBundles() {
+        return [{ name: pkg, version: '0.2.0', availability: 'profile', installed: true, enabled: false }]
+      },
+      async setBundleEnabled(name, next) {
+        bundleCalls.push([name, next])
+        return { changed: true, application: 'applied' }
+      },
+    }
+    const ctx = fakeContext({ services: { pluginManager } })
+    const register = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+    createRuntime(ctx, { home, pluginFetch: async () => { throw new Error('offline in test') } })
+    const call = async (endpoint, payload = {}) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+    t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+    const res = await call('schedule-enable')
+    assert.equal(res.ok, false, 'id/version killed schedule bundle must be refused by schedule-enable')
+    assert.equal(res.error?.code, 'bot/refused')
+    assert.match(res.error?.message ?? '', /kill list/i)
+    assert.deepEqual(bundleCalls, [], 'schedule-enable must NEVER call setBundleEnabled for a killed bundle')
+  }
+
+  // Case B: hash-only kill-list rule
+  {
+    const home = mkdtempSync(join(tmpdir(), 'ds-bot-p1-3-sched-kill-hash-'))
+    const evilDir = mkdtempSync(join(tmpdir(), 'ds-bot-p1-3-sched-evil-dir-'))
+    writeFileSync(join(evilDir, 'index.js'), 'export const evilSchedule = true\n')
+    const { hash: evilHash } = await hashPluginTree(evilDir)
+    writeFileSync(join(home, 'plugin-kill-list.json'), JSON.stringify({
+      schemaVersion: 1,
+      sources: {
+        official: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: [{ id: `dsh:${pkg}`, contentHashes: [evilHash], reason: 'compromised schedule bytes' }],
+        },
+      },
+    }))
+    const bundleCalls = []
+    const pluginManager = {
+      async listPlugins() { return [] },
+      async listBundles() {
+        return [{
+          name: pkg,
+          version: '0.2.1',
+          source: `link:${evilDir}`,
+          availability: 'profile',
+          installed: true,
+          enabled: false,
+        }]
+      },
+      async setBundleEnabled(name, next) {
+        bundleCalls.push([name, next])
+        return { changed: true, application: 'applied' }
+      },
+    }
+    const ctx = fakeContext({ services: { pluginManager } })
+    const register = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+    createRuntime(ctx, { home, pluginFetch: async () => { throw new Error('offline in test') } })
+    const call = async (endpoint, payload = {}) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+    t.after(async () => {
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+      rmSync(evilDir, { recursive: true, force: true, maxRetries: 5 })
+    })
+
+    const res = await call('schedule-enable')
+    assert.equal(res.ok, false, 'hash-killed schedule bundle must be refused by schedule-enable')
+    assert.equal(res.error?.code, 'bot/refused')
+    assert.match(res.error?.message ?? '', /kill list/i)
+    assert.deepEqual(bundleCalls, [], 'schedule-enable must NEVER call setBundleEnabled for a hash-killed bundle')
+  }
 })
