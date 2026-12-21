@@ -1112,6 +1112,16 @@ export function createRunCoordinator(rt, auth) {
     return work.kind === 'foreground' || (tracker.run.taskId && work.meta?.taskId === tracker.run.taskId)
   }
 
+  function runCardIds(tracker, sid, include = () => true) {
+    const ids = new Set()
+    for (const kind of ['question', 'view']) {
+      for (const card of pendingCards(state, kind, sid)) {
+        if (include(card) && belongsToRun(tracker, card)) ids.add(card.id)
+      }
+    }
+    return ids
+  }
+
   function detectPendingAction(tracker) {
     const { run } = tracker
     if (run.target.kind === 'group' && !tracksGroupWork(tracker)) return null
@@ -1475,10 +1485,16 @@ export function createRunCoordinator(rt, auth) {
   let sessionTurns = new WeakMap()
   let liveSessionTurns = new Map()
 
-  function bindChatTurn(tracker, sid, turn) {
+  function bindChatTurn(tracker, sid, turn, resumesHandoff = false) {
     // A different turn can open cards while queued or waiting for an answer.
     // Carry forward siblings from our last turn, not cards opened in between.
-    markDispatched(tracker, tracker.waitingReply?.cardIds)
+    // A handoff can start on either side of the old turn/end, without
+    // waitingReply. moveCards preserves the original tool session across
+    // consecutive switches. Never adopt cards opened on the destination.
+    const retained = resumesHandoff
+      ? runCardIds(tracker, sid, card => tracker.sessions.has(card.callSessionId))
+      : tracker.waitingReply?.cardIds
+    markDispatched(tracker, retained)
     tracker.chatTurn = turn
     tracker.composerAnswer = undefined
     tracker.resumeSession = undefined
@@ -1633,7 +1649,7 @@ export function createRunCoordinator(rt, auth) {
             tracker.resumeSession === sid || (tracker.chatTurn !== undefined && run.sessionId !== sid
               && rt.chatOf(run.target.id) === sid && rt.live.get(run.sessionId)?.switched === true)
           )
-          if (answersCard || resumesHandoff) bindChatTurn(tracker, sid, turn)
+          if (answersCard || resumesHandoff) bindChatTurn(tracker, sid, turn, resumesHandoff)
         }
       }
     }
@@ -1862,14 +1878,8 @@ export function createRunCoordinator(rt, auth) {
         const pending = detectPendingAction(tracker)
         if (pending !== null) {
           const card = actionCard(pending)
-          const cardIds = new Set()
-          for (const kind of ['question', 'view']) {
-            for (const sibling of pendingCards(state, kind, sid)) {
-              if (belongsToRun(tracker, sibling)) cardIds.add(sibling.id)
-            }
-          }
           tracker.waitingReply = {
-            cardIds,
+            cardIds: runCardIds(tracker, sid),
             sessionId: pending.sessionId,
             callId: card !== undefined || pending.kind === 'browser_hold' ? card?.callId ?? pending.actionId : undefined,
             secretKey: pending.kind === 'secret' ? `secret:${pending.actionId}` : undefined,

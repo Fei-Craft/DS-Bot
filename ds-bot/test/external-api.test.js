@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { moveCards } from '../src/host/pending-cards.js'
 import { createRuntime } from '../index.js'
 import { RelayTransport, RpcClient, SecureTransport, deviceIdFor, generateKeyPair, parsePairingUri, randomToken } from '../link.js'
 import { startRelayServer } from '../../link/server/server.ts'
@@ -976,6 +977,49 @@ test('a queued API chat claims only questions created after its own prompt enter
   assert.equal(waiting.pendingAction.actionId, 'second')
   assert.equal(h.rt.state.questions[sid].id, 'first')
 })
+
+for (const overlap of [false, true]) {
+  test(`an API chat can answer its moved question when handoff resumes ${overlap ? 'before' : 'after'} the old turn ends`, async t => {
+    const fresh = 'b1-part2'
+    const h = createHarness(undefined, {
+      async onPrompt({ sessionId, text, emitSessionEvent, rt, ensureSession, nextSeq }) {
+        const emit = (sid, type, data) => emitSessionEvent(sid, { type, seq: nextSeq(), time: Date.now(), data })
+        const end = sid => emit(sid, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+        if (text !== 'Ask then switch') return end(sessionId)
+        rt.state.questionBacklog ??= {}
+        rt.state.questionBacklog[sessionId] = [{ id: 'mine', callId: 'my-call', question: 'Proceed?', options: [{ label: 'Yes' }] }]
+        ensureSession(fresh)
+        rt.botOf('b1').sessionId = fresh
+        rt.chatOwners.set(fresh, 'b1')
+        rt.live.get(sessionId).switched = true
+        moveCards(rt.state, 'question', sessionId, fresh)
+        if (!overlap) end(sessionId)
+        rt.state.questionBacklog[fresh].unshift({ id: 'local', callId: 'local-call', question: 'Local question?' })
+        emit(fresh, 'turn/start', { turn: 1 })
+        emit(fresh, 'user/message', { content: [], source: { kind: 'user', handoff: true, resume: true } })
+        if (overlap) end(sessionId)
+        end(fresh)
+      },
+    })
+    t.after(h.stop)
+    await h.rt.load()
+    h.rt.state.questions[h.rt.chatOf('b1')] = { id: 'prior', callId: 'old-call', question: 'Keep pending?' }
+    const view = await h.rt.apiEndpoint('api-set', { enabled: true, port: 0 })
+    const { token } = await h.rt.apiEndpoint('api-token-create', { name: 'Caller', scopes: ['read', 'message'], targetScope: 'all_public' })
+    const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+    const post = (route, body) => fetch(`${view.baseUrl}/v1/${route}`, { method: 'POST', headers, body: JSON.stringify(body) })
+    const run = await post('bots/b1/messages', { text: 'Ask then switch', mode: 'chat', wait: 5 }).then(r => r.json())
+    assert.equal(run.status, 'waiting_human')
+    assert.equal(run.pendingAction.sessionId, fresh)
+    assert.equal(run.pendingAction.actionId, 'mine')
+    const answer = await post(`runs/${run.runId}/respond`, { actionId: 'mine', answer: 'Yes' })
+    assert.equal(answer.status, 200)
+    assert.equal(h.rt.state.questions[fresh].id, 'prior')
+    assert.deepEqual(h.rt.state.questionBacklog[fresh].map(card => card.id), ['local'])
+    const done = await fetch(`${view.baseUrl}/v1/runs/${run.runId}?wait=2`, { headers }).then(r => r.json())
+    assert.equal(done.status, 'completed')
+  })
+}
 
 test('an API run waiting for ask_user completes after a typed composer answer', async t => {
   const questionId = 'composer-question'
