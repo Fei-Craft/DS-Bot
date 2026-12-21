@@ -1636,8 +1636,9 @@ export function install(rt) {
     return job
   }
 
-  const teamWriteAccess = () => {
-    if (stopped || readOnly() !== undefined) return undefined
+  let lockReleased = false
+  const teamWriteAccess = ({ allowDisposing = false } = {}) => {
+    if (lockReleased || (!allowDisposing && stopped) || readOnly() !== undefined) return undefined
     if (lockBroken) return 'unlocked'
     return ownsLock() ? 'locked' : undefined
   }
@@ -1696,7 +1697,8 @@ export function install(rt) {
     loadHooks.clear()
     refreshHooks.clear()
     clearTimeout(waitingForSchedules)
-    return Promise.allSettled([writing, retiring, sweeping, rt.stopRetiringTasks?.(), ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
+    return Promise.allSettled([writing, retiring, sweeping, rt.stopRetiringTasks?.(), rt.stopIm?.(), ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
+      lockReleased = true
       lockOwned = false
       lock.release()
     })

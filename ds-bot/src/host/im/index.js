@@ -338,11 +338,8 @@ export function install(rt) {
   const runtimes = new Map() // id → { data: {runtime, cards, sent}, timer, epoch }
   const runtimeWriteChains = new Map() // id → Promise (serializes all writes per connection across epochs/migrations)
   let runtimeEpoch = 0
-  let disposeLease = false
   const hasWriteLease = () => rt.readOnly?.() === undefined
-    && (stopped
-      ? disposeLease
-      : !(rt.hasLoaded?.() === true && typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess() === undefined))
+    && !(rt.hasLoaded?.() === true && typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess({ allowDisposing: stopped }) === undefined)
   const resendCards = new WeakSet()
   const inFlightCards = new Set()
   const inFlightCardKey = (connId, cardKey, chatKey) => `${connId}\0${cardKey}\0${chatKey}`
@@ -371,16 +368,20 @@ export function install(rt) {
     if (held !== undefined) return Promise.resolve(held)
     const loading = runtimeLoads.get(id)
     if (loading !== undefined) return loading
-    const load = loadRuntime(id)
+    let load
+    const clear = () => { if (runtimeLoads.get(id) === load) runtimeLoads.delete(id) }
+    load = loadRuntime(id, clear)
     runtimeLoads.set(id, load)
-    const cleanup = () => { if (runtimeLoads.get(id) === load) runtimeLoads.delete(id) }
-    load.then(cleanup, cleanup)
+    load.then(clear, clear)
     return load
   }
-  const loadRuntime = async (id) => {
+  const loadRuntime = async (id, clear = () => {}) => {
     for (;;) {
       let held = runtimes.get(id)
-      if (held !== undefined) return held
+      if (held !== undefined) {
+        clear()
+        return held
+      }
       const epoch = runtimeEpoch
       let data
       try {
@@ -440,8 +441,15 @@ export function install(rt) {
         epoch,
       }
       if (runtimeEpoch !== epoch) {
-        if (stopped || !runtimeOwnsFile(id)) return held
+        if (stopped || !runtimeOwnsFile(id)) {
+          clear()
+          return held
+        }
         continue
+      }
+      if (stopped || !runtimeOwnsFile(id)) {
+        clear()
+        return held
       }
       if (!hasLegacyCutoff || !hasPrivacyScrub || scrubbedLegacyPrivacy) {
         // The migration write must land BEFORE the held entry is published:
@@ -456,10 +464,18 @@ export function install(rt) {
         }
       }
       if (runtimeEpoch !== epoch) {
-        if (stopped || !runtimeOwnsFile(id)) return held
+        if (stopped || !runtimeOwnsFile(id)) {
+          clear()
+          return held
+        }
         continue
       }
+      if (stopped || !runtimeOwnsFile(id)) {
+        clear()
+        return held
+      }
       runtimes.set(id, held)
+      clear()
       return held
     }
   }
@@ -3697,6 +3713,13 @@ export function install(rt) {
       await diffCards()
     } catch (error) {
       runner.stopped = true
+      if (runner.typing !== undefined) {
+        clearInterval(runner.typing)
+        runner.typing = undefined
+      }
+      const handle = runner.handle
+      runner.handle = undefined
+      if (handle !== undefined) void Promise.resolve(handle.stop?.()).catch(() => {})
       if (runners.get(conn.id) === runner) runners.delete(conn.id)
       setStatus(conn.id, { state: 'error', error: String(error?.message ?? error).slice(0, 300), at: Date.now() })
     } finally {
@@ -4483,16 +4506,22 @@ export function install(rt) {
         held.timer = undefined
       }
       runtimes.delete(id)
+    }
+    if (held !== undefined || runtimeWriteChains.has(id)) {
       // Test-only hook: the durability tests need to know the removal has
       // actually REACHED the write-drain wait — not merely started — before
       // releasing a parked in-flight write, or the overlap the test means to
       // prove is a fixed-delay race instead. Production never sets it.
       rt.imRemoveDrainProbe?.(id)
       for (;;) {
-        const pending = held.write
-        if (pending === undefined) break
-        await pending.catch(() => {})
-        if (held.write === pending) break
+        const pendingHeld = held?.write
+        const pendingChain = runtimeWriteChains.get(id)
+        const pending = pendingHeld === pendingChain
+          ? (pendingHeld === undefined ? [] : [pendingHeld])
+          : [pendingHeld, pendingChain].filter(Boolean)
+        if (pending.length === 0) break
+        await Promise.allSettled(pending)
+        if (held?.write === pendingHeld && runtimeWriteChains.get(id) === pendingChain) break
       }
     }
     await rm(join(imDir, `${id}.json`), { force: true }).catch(() => {})
@@ -5394,7 +5423,9 @@ export function install(rt) {
       if (held.write !== undefined) pendingWrites.push(held.write)
     }
     runtimes.clear()
-    runtimeLoads.clear()
+    // Keep `runtimeLoads` intact across epoch resets so in-flight loads stay
+    // single-flight (retrying under the new epoch) and `removeConnection` can
+    // still await them before unlinking the runtime file.
     return pendingWrites
   }
   const resetForLockChange = async () => {
@@ -5444,6 +5475,49 @@ export function install(rt) {
   }
 
   let interval
+  let disposePromise
+  const stopIm = () => {
+    if (disposePromise !== undefined) return disposePromise
+    stopped = true
+    offSessionEvent?.()
+    offRoomLine?.()
+    offApproval?.()
+    offSaved?.()
+    offAdopted?.()
+    offRefresh?.()
+    clearInterval(interval)
+    resumedOrigins.clear()
+    launchOrigins.clear()
+    taintedCoordWorks.clear()
+    withheldQuestions.clear()
+    sentQuestions.clear()
+    typingInFlight.clear()
+    disposePromise = Promise.all([...runners.keys()].map(stop)).then(async () => {
+      await drainOutboundBounded()
+      inFlightCards.clear()
+      inFlightEdits.clear()
+      runtimeWritesClosed = true
+      for (const held of runtimes.values()) {
+        if (held.timer !== undefined) {
+          clearTimeout(held.timer)
+          held.timer = undefined
+        }
+      }
+      if (hasWriteLease()) {
+        await Promise.allSettled([...runtimes.entries()].map(([id, held]) => queueRuntimeWrite(id, held, { force: true })))
+      }
+      for (;;) {
+        const snapshot = new Map([...runtimes.values()].map(held => [held, held.write]))
+        const chainSnapshot = new Map([...runtimeWriteChains.entries()])
+        const pending = [...snapshot.values(), ...chainSnapshot.values()].filter(Boolean)
+        if (pending.length === 0) break
+        await Promise.allSettled(pending)
+        if ([...runtimes.values()].every(held => held.write === snapshot.get(held))
+          && [...runtimeWriteChains.entries()].every(([id, write]) => write === chainSnapshot.get(id))) break
+      }
+    })
+    return disposePromise
+  }
   ctx.effect(() => {
     interval = setInterval(() => {
       if (Object.keys(connections()).length === 0 && runners.size === 0 && hasWriteLease()) return
@@ -5451,47 +5525,7 @@ export function install(rt) {
     }, RECONCILE_MS)
     interval.unref?.()
     void trackOutbound(rt.load().then(() => sync()).catch(() => {}))
-    return () => {
-      disposeLease = hasWriteLease()
-      stopped = true
-      offSessionEvent?.()
-      offRoomLine?.()
-      offApproval?.()
-      offSaved?.()
-      offAdopted?.()
-      offRefresh?.()
-      clearInterval(interval)
-      resumedOrigins.clear()
-      launchOrigins.clear()
-      taintedCoordWorks.clear()
-      withheldQuestions.clear()
-      sentQuestions.clear()
-      typingInFlight.clear()
-      return Promise.all([...runners.keys()].map(stop)).then(async () => {
-        await drainOutboundBounded()
-        inFlightCards.clear()
-        inFlightEdits.clear()
-        runtimeWritesClosed = true
-        for (const held of runtimes.values()) {
-          if (held.timer !== undefined) {
-            clearTimeout(held.timer)
-            held.timer = undefined
-          }
-        }
-        if (hasWriteLease()) {
-          await Promise.allSettled([...runtimes.entries()].map(([id, held]) => queueRuntimeWrite(id, held, { force: true })))
-        }
-        for (;;) {
-          const snapshot = new Map([...runtimes.values()].map(held => [held, held.write]))
-          const chainSnapshot = new Map([...runtimeWriteChains.entries()])
-          const pending = [...snapshot.values(), ...chainSnapshot.values()].filter(Boolean)
-          if (pending.length === 0) break
-          await Promise.allSettled(pending)
-          if ([...runtimes.values()].every(held => held.write === snapshot.get(held))
-            && [...runtimeWriteChains.entries()].every(([id, write]) => write === chainSnapshot.get(id))) break
-        }
-      })
-    }
+    return () => stopIm()
   }, 'ds-bot: im')
 
   const imView = () => ({ connections: Object.values(connections()).map(viewOf), platforms: IM_PLATFORMS.filter(platform => adaptersFor().includes(platform.id)).map(platform => platform.id) })
@@ -5500,7 +5534,7 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imWhenIdle, stopIm, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
     taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
   })
 }

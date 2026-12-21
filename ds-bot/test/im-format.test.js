@@ -184,11 +184,11 @@ test('an unclosed list-indented fence terminates at list exit so later headings 
   }])
 })
 
-test('a fence after a list marker keeps its contents literal', () => {
+test('a fence after a list marker keeps its contents literal and exits on list dedent', () => {
   const item = '- ```sh\n  # Literal comment\n  | A | B |\n  | --- | --- |\n  | x | y |'
   assert.deepEqual(chunkTelegram(item + '\n\n# Actual heading'), [{
-    html: item + '\n# Actual heading',
-    text: item + '\n# Actual heading',
+    html: item + '\n<b>Actual heading</b>',
+    text: item + '\nActual heading',
   }])
 })
 
@@ -863,4 +863,30 @@ test('chunkTelegram closes CRLF fenced code blocks cleanly so following prose fo
   assert.equal(chunks.length, 1)
   assert.match(chunks[0].html, /<pre><code class="language-js">const x = 1<\/code><\/pre>/)
   assert.match(chunks[0].html, /After <b>bold<\/b> text\./)
+})
+
+test('unclosed blockquote and list container fences close on container exit so later top-level code blocks format cleanly', () => {
+  const afterBlank = '> ```js\n> const a = 1\n\n```python\nprint(1)\n```'
+  assert.deepEqual(chunkTelegram(afterBlank), [{
+    html: '&gt; ```js\n&gt; const a = 1\n<pre><code class="language-python">print(1)</code></pre>',
+    text: '> ```js\n> const a = 1\nprint(1)',
+  }])
+
+  const withoutBlank = '> ```js\n> const a = 1\n```python\nprint(1)\n```'
+  assert.deepEqual(chunkTelegram(withoutBlank), [{
+    html: '&gt; ```js\n&gt; const a = 1\n<pre><code class="language-python">print(1)</code></pre>',
+    text: '> ```js\n> const a = 1\nprint(1)',
+  }])
+
+  const quoteWithBlankMarker = '> ```js\n> # inside\n>\n> # still inside\n> ```\n\n# Outside'
+  assert.deepEqual(chunkTelegram(quoteWithBlankMarker), [{
+    html: '&gt; ```js\n&gt; # inside\n&gt;\n&gt; # still inside\n&gt; ```\n<b>Outside</b>',
+    text: '> ```js\n> # inside\n>\n> # still inside\n> ```\nOutside',
+  }])
+
+  const listUnclosed = '- ```js\n  # inside list\n\n```python\nprint(2)\n```'
+  assert.deepEqual(chunkTelegram(listUnclosed), [{
+    html: '- ```js\n  # inside list\n<pre><code class="language-python">print(2)</code></pre>',
+    text: '- ```js\n  # inside list\nprint(2)',
+  }])
 })

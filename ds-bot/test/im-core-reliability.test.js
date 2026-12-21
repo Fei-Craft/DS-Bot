@@ -853,15 +853,125 @@ test('PR #4494 review regressions: lockless dispose, unique per-write temp/chain
     await s.dm('u1', 'open view')
     s.imTurn('a')
     const sentBefore = s.fake.sent.length
+    const realTeamWriteAccess = s.rt.teamWriteAccess
     s.rt.teamWriteAccess = () => undefined
-    s.rt.state.views.a = [{
+    s.rt.state.views.a = {
       id: 'v-locklost',
       title: 'Confirm',
-      body: { type: 'options', id: 'pick', options: [{ label: 'Go' }] },
+      view: { type: 'form', fields: [{ id: 'note', type: 'text', label: 'Note' }] },
       at: 1,
-    }]
+    }
     await s.rt.save()
     await delay(80)
     assert.equal(s.fake.sent.length, sentBefore, 'unpersisted token view card must not be sent when write lease is lost')
+    // Non-vacuous proof: restoring the write lease lets the exact same token view dispatch cleanly.
+    s.rt.teamWriteAccess = realTeamWriteAccess
+    await s.rt.save()
+    await waitFor(() => s.fake.sent.some(m => /Confirm/.test(m.text ?? '')), { label: 'token view sends once lease returns' })
+  }
+})
+
+test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post-clear write-chain remove drain, and start() cleanup on diffCards error', async (t) => {
+  // 1. Lock lost DURING ctx.dispose() drain must abort the final flush before rename,
+  //    while a host that still holds the lock flushes cleanly before releasing state.lock.
+  {
+    const s = await startHarness()
+    t.after(s.stop)
+    const conn = await s.addConn()
+    const file = join(s.home, 'im', `${conn.id}.json`)
+    await waitFor(() => existsSync(file), { label: 'initial runtime file' })
+    s.fake.env.runtime.set({ offset: 42 })
+    let releaseBarrier
+    const barrierEntered = new Promise((resolve) => {
+      s.rt.imRuntimeWriteBarrier = async () => {
+        resolve()
+        await new Promise((done) => { releaseBarrier = done })
+      }
+    })
+    const disposePromise = s.ctx.dispose()
+    await barrierEntered
+    // Simulate Host B taking over state.lock and updating im/<id>.json while Host A
+    // is mid-dispose flush (right before replaceFile).
+    const hostBState = { runtime: { offset: 777 }, cards: {}, sent: {}, legacyViewCodeCutoff: 0, privacyCardsScrubbed: true }
+    writeFileSync(file, JSON.stringify(hostBState))
+    writeFileSync(join(s.home, 'state.lock'), JSON.stringify({ pid: process.pid + 9999, host: 'other-host', token: 'foreign-token', at: Date.now() }))
+    releaseBarrier()
+    await disposePromise
+    const afterDisk = JSON.parse(readFileSync(file, 'utf8'))
+    assert.equal(afterDisk.runtime.offset, 777, 'lock loss during dispose drain must never clobber Host B runtime')
+  }
+  {
+    const s = await startHarness()
+    t.after(s.stop)
+    const conn = await s.addConn()
+    const file = join(s.home, 'im', `${conn.id}.json`)
+    await waitFor(() => existsSync(file), { label: 'initial runtime file for clean dispose' })
+    s.fake.env.runtime.set({ offset: 88 })
+    await s.ctx.dispose()
+    const afterDisk = JSON.parse(readFileSync(file, 'utf8'))
+    assert.equal(afterDisk.runtime.offset, 88, 'healthy dispose flushes dirty runtime before releasing state.lock')
+  }
+
+  // 2. removeConnection drains runtimeWriteChains even after an external adoption cleared runtimes.
+  {
+    const s = await startHarness()
+    t.after(s.stop)
+    const conn = await s.addConn()
+    const file = join(s.home, 'im', `${conn.id}.json`)
+    await waitFor(() => existsSync(file), { label: 'initial runtime file before remove race' })
+    let releaseBarrier
+    const barrierEntered = new Promise((resolve) => {
+      s.rt.imRuntimeWriteBarrier = async () => {
+        resolve()
+        await new Promise((done) => { releaseBarrier = done })
+      }
+    })
+    // Trigger an in-flight write via adapter runtime update + debounce wait.
+    s.fake.env.runtime.set({ offset: 55 })
+    await barrierEntered
+    // Force external state adoption to clear `runtimes` while the write stays in `runtimeWriteChains`.
+    const statePath = join(s.home, 'state.json')
+    const diskState = JSON.parse(readFileSync(statePath, 'utf8'))
+    diskState.updatedAt = (diskState.updatedAt ?? 0) + 1
+    writeFileSync(statePath, JSON.stringify(diskState))
+    await s.rt.refresh()
+    let drainReached = false
+    s.rt.imRemoveDrainProbe = () => { drainReached = true }
+    const removePromise = s.rt.imEndpoint('im-remove', { id: conn.id })
+    await waitFor(() => drainReached, { label: 'removeConnection entered write-chain drain after cache clear' })
+    releaseBarrier()
+    await removePromise
+    assert.equal(existsSync(file), false, 'removed connection runtime file must not resurrect after cache clear')
+  }
+
+  // 3. start() stops handle and clears typing interval if diffCards() rejects.
+  {
+    const s = await startHarness()
+    t.after(s.stop)
+    const first = await s.addConn()
+    const one = s.rt.state.im.connections[first.id]
+    one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+    await s.rt.save()
+    await s.dm('u1', 'open view before restart')
+    s.imTurn('a')
+    await s.rt.imEndpoint('im-update', { id: first.id, enabled: false })
+    // Queue a token-gated view form whose pre-registration writeRuntime({ required: true })
+    // rejects inside diffCards() right after adapter.connect() succeeds.
+    s.rt.state.views.a = {
+      id: 'v-start-fail',
+      title: 'Start Fail Form',
+      view: { type: 'form', fields: [{ id: 'note', type: 'text', label: 'Note' }] },
+      at: 1,
+    }
+    await s.rt.save()
+    const stoppedBefore = s.fake.stopped
+    const connectsBefore = s.fake.connects
+    s.rt.imRuntimeWriteBarrier = async () => {
+      throw Object.assign(new Error('disk full during diffCards'), { code: 'ENOSPC' })
+    }
+    await s.rt.imEndpoint('im-update', { id: first.id, enabled: true })
+    assert.ok(s.fake.connects > connectsBefore, 'start() connected adapter before diffCards() rejected')
+    assert.ok(s.fake.stopped > stoppedBefore, 'start() catch block stopped the live handle after diffCards() rejected')
+    assert.equal(s.rt.imStatusView()[first.id]?.state, 'error', 'start() surfaces error state when diffCards() rejects')
   }
 })
