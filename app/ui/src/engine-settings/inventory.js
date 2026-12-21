@@ -52,7 +52,7 @@ const BUILTIN_PRESET_COPY = {
   },
 }
 
-export const isBuiltInPreset = preset => !preset?.name && Object.prototype.hasOwnProperty.call(BUILTIN_PRESET_COPY, preset?.id)
+export const isBuiltInPreset = preset => !preset?.name && Object.hasOwn(BUILTIN_PRESET_COPY, preset?.id)
 
 export function presetDisplayCopy(preset) {
   if (isBuiltInPreset(preset)) {

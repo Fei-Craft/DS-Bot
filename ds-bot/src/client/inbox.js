@@ -24,7 +24,7 @@ import { ProposalCard } from './learning-card.js'
 import { sendsOnEnter } from './enter-key.js'
 import { currentPart, previewOf } from './text.js'
 import { t } from './i18n.js'
-import { INBOX_SECTIONS, inboxSummary, inboxTag } from './inbox-text.js'
+import { INBOX_SECTIONS, inboxSummary, inboxTag } from '../shared/inbox-text.js'
 import { InboxEntry, InboxIcon, inboxItems, isInboxOnlySecret, secretRequestOf, waitLineOf, waitsOf } from './inbox-summary.js'
 
 export { InboxEntry, InboxIcon, inboxItems, waitLineOf, waitsOf }

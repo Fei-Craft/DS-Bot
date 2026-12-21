@@ -277,7 +277,7 @@ test('zero new tools added to rt.teamTools; list_* bypasses danger-full-access p
   assert.equal(env.getNextCalls(), 1)
 })
 
-test('plugin_manager remove_bundle removes dsh-ego-browser, resets browser slot to builtin:readonly, and requires human approval', async (t) => {
+test('plugin_manager remove_bundle removes dsh-ego-browser, resets browser slot to builtin:bot-browser, and requires human approval', async (t) => {
   const env = startEnv({
     bundles: [
       { name: 'dsh-ego-browser', version: '0.5.1', enabled: true, removable: true },
@@ -309,14 +309,14 @@ test('plugin_manager remove_bundle removes dsh-ego-browser, resets browser slot 
   assert.equal(parsed.changed, true)
   assert.equal(parsed.application, 'applied')
   assert.equal(parsed.slot, 'browser')
-  assert.equal(parsed.slotActive, 'builtin:readonly')
-  assert.equal(env.rt.state.plugins.slots.browser, 'builtin:readonly')
+  assert.equal(parsed.slotActive, 'builtin:bot-browser')
+  assert.equal(env.rt.state.plugins.slots.browser, 'builtin:bot-browser')
   assert.equal(env.pm.calls.some(c => c.op === 'removeBundle' && c.name === 'dsh-ego-browser'), true)
   assert.equal(env.approvalRequests.length, 1)
   assert.equal(env.recordedEvidence[0].kind, 'plugin')
   assert.equal(env.recordedEvidence[0].persistent, true)
   assert.match(env.approvalRequests[0].displayReason.zh, /卸载插件/)
-  assert.match(env.approvalRequests[0].displayReason.zh, /恢复默认（builtin:readonly）/)
+  assert.match(env.approvalRequests[0].displayReason.zh, /恢复默认（builtin:bot-browser）/)
 })
 
 test('plugin_manager remove_bundle reports restart-required cleanly and blocks system/non-removable bundles before approval', async (t) => {
@@ -474,11 +474,21 @@ test('plugin_manager set_bundle toggles bundles with slot disclosure and blocks 
   t.after(env.stop)
   await env.rt.load()
 
-  // Disabling active browser slot bundle discloses reset to builtin:readonly.
+  // Disabling active browser slot bundle fails closed to builtin:readonly and discloses it.
   const dis = await env.invokePluginManager({ action: 'set_bundle', target: 'dsh-ego-browser', enabled: false })
   assert.equal(dis.parsed.application, 'applied')
   assert.equal(dis.parsed.slotActive, 'builtin:readonly')
-  assert.match(env.approvalRequests.at(-1).displayReason.en, /reset the team "browser" slot to its default \(builtin:readonly\)/)
+  assert.match(env.approvalRequests.at(-1).displayReason.en, /switch the team "browser" slot to read-only \(builtin:readonly\)/)
+
+  // Disabling builtin:readonly or an already-inactive browser bundle never prompts with a misleading slot-switch approval.
+  const approvalsBeforeReadonly = env.approvalRequests.length
+  const roDis = await env.invokePluginManager({ action: 'set_bundle', target: 'builtin:readonly', enabled: false })
+  assert.equal(roDis.parsed.application, 'failed')
+  assert.equal(roDis.parsed.error.code, 'unknown-plugin')
+  const secondDis = await env.invokePluginManager({ action: 'set_bundle', target: 'dsh-ego-browser', enabled: false })
+  assert.equal(secondDis.parsed.application, 'applied')
+  assert.equal(secondDis.parsed.changed, false)
+  assert.equal(env.approvalRequests.length, approvalsBeforeReadonly)
 
   // Background task is refused before approval.
   env.rt.taskOwners.set('task-sess', { botId: 'chief', taskId: 't1' })
@@ -498,7 +508,7 @@ test('plugin_manager set_bundle toggles bundles with slot disclosure and blocks 
 
   // Rejected approval fails closed.
   const rejEnv = startEnv({
-    bundles: [{ name: 'dsh-ego-browser', version: '0.5.1', enabled: true, removable: true }],
+    bundles: [{ name: 'dsh-ego-browser', version: '0.5.1', enabled: false, removable: true }],
     approvalOutcome: 'rejected',
   })
   t.after(rejEnv.stop)
@@ -510,7 +520,7 @@ test('plugin_manager set_bundle toggles bundles with slot disclosure and blocks 
 
   // Missing approval service fails closed.
   const noAppEnv = startEnv({
-    bundles: [{ name: 'dsh-ego-browser', version: '0.5.1', enabled: true, removable: true }],
+    bundles: [{ name: 'dsh-ego-browser', version: '0.5.1', enabled: false, removable: true }],
     withoutApproval: true,
   })
   t.after(noAppEnv.stop)
@@ -709,4 +719,356 @@ test('set_bundle/remove_bundle propagate overridden, skip no-op prompts, and set
   const unkRes = await env.invokePluginManager({ action: 'set_plugin', target: 'entry-unknown', enabled: true })
   assert.equal(unkRes.parsed.application, 'failed')
   assert.match(unkRes.parsed.error.diagnostic, /owning bundle/)
+})
+
+test('bridge returns truthful Computer use guidance for @deepseek-ai/dsh-cua-bundle and allows removing legacy custom records', async (t) => {
+  const env = startEnv({
+    bundles: [
+      {
+        name: '@deepseek-ai/dsh-cua-bundle',
+        version: '0.2.2-rc.5',
+        enabled: true,
+        installed: true,
+        removable: true,
+        optional: true,
+        rows: [{ rowId: 'cua-row', moduleName: '@deepseek-ai/dsh-cua-bundle', entryId: 'entry-cua' }],
+      },
+    ],
+    pmOverrides: {
+      plugins: [
+        { entryId: 'entry-cua', moduleName: '@deepseek-ai/dsh-cua-bundle', patchId: 'cua-row', enabled: true },
+      ],
+    },
+  })
+  t.after(env.stop)
+  await env.rt.load()
+
+  // install_bundle, set_bundle, set_plugin, and non-custom remove_bundle all return
+  // truthful Computer use guidance (not "host system bundle") without requesting approval.
+  const installRes = await env.invokePluginManager({ action: 'install_bundle', target: '@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5' })
+  assert.equal(installRes.parsed.application, 'failed')
+  assert.equal(installRes.parsed.error.code, 'management-required')
+  assert.match(installRes.parsed.error.diagnostic, /Settings → Tools → Computer use/)
+  assert.doesNotMatch(installRes.parsed.error.diagnostic, /host system bundle/)
+
+  // pnpm/npm alias targeting @deepseek-ai/dsh-cua-bundle OR using it as the dependency key
+  // are both blocked before approval.
+  for (const target of [
+    'cua-shadow@npm:@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5',
+    '@deepseek-ai/dsh-cua-bundle@npm:some-other-pkg@1.0.0',
+  ]) {
+    const aliasInstallRes = await env.invokePluginManager({
+      action: 'install_bundle',
+      target,
+    })
+    assert.equal(aliasInstallRes.parsed.application, 'failed')
+    assert.equal(aliasInstallRes.parsed.error.code, 'management-required')
+    assert.match(aliasInstallRes.parsed.error.diagnostic, /Settings → Tools → Computer use/)
+  }
+
+  const setBundleRes = await env.invokePluginManager({ action: 'set_bundle', target: '@deepseek-ai/dsh-cua-bundle', enabled: false })
+  assert.equal(setBundleRes.parsed.application, 'failed')
+  assert.equal(setBundleRes.parsed.error.code, 'management-required')
+  assert.match(setBundleRes.parsed.error.diagnostic, /Settings → Tools → Computer use/)
+
+  const setPluginRes = await env.invokePluginManager({ action: 'set_plugin', target: 'entry-cua', enabled: false })
+  assert.equal(setPluginRes.parsed.application, 'failed')
+  assert.equal(setPluginRes.parsed.error.code, 'management-required')
+  assert.match(setPluginRes.parsed.error.diagnostic, /Settings → Tools → Computer use/)
+
+  const removePlainRes = await env.invokePluginManager({ action: 'remove_bundle', target: '@deepseek-ai/dsh-cua-bundle' })
+  assert.equal(removePlainRes.parsed.application, 'failed')
+  assert.equal(removePlainRes.parsed.error.code, 'management-required')
+  assert.match(removePlainRes.parsed.error.diagnostic, /Settings → Tools → Computer use/)
+  assert.equal(env.approvalRequests.length, 0)
+
+  // A legacy Bot-side custom record for @deepseek-ai/dsh-cua-bundle CAN be removed via remove_bundle
+  // (deleting only the Bot record without uninstalling or disabling Engine's CUA bundle).
+  env.rt.state.plugins.custom['dsh:@deepseek-ai/dsh-cua-bundle'] = {
+    id: 'dsh:@deepseek-ai/dsh-cua-bundle',
+    name: 'Legacy CUA',
+    kind: 'dsh',
+    packageName: '@deepseek-ai/dsh-cua-bundle',
+    install: { spec: '@deepseek-ai/dsh-cua-bundle', packageName: '@deepseek-ai/dsh-cua-bundle' },
+  }
+  await env.rt.save()
+
+  const removeLegacyRes = await env.invokePluginManager({ action: 'remove_bundle', target: 'dsh:@deepseek-ai/dsh-cua-bundle' })
+  assert.equal(removeLegacyRes.parsed.application, 'applied')
+  assert.equal(removeLegacyRes.parsed.changed, true)
+  assert.equal(env.approvalRequests.length, 1)
+  assert.equal(env.rt.state.plugins.custom['dsh:@deepseek-ai/dsh-cua-bundle'], undefined, 'legacy Bot record removed')
+  assert.equal(env.pm.calls.some(c => c.op === 'removeBundle' && c.name === '@deepseek-ai/dsh-cua-bundle'), false, 'Engine CUA bundle is not uninstalled')
+  assert.equal(env.pm.calls.some(c => c.op === 'setBundleEnabled' && c.name === '@deepseek-ai/dsh-cua-bundle'), false, 'Engine CUA bundle is not disabled')
+})
+
+test('install_bundle checks alias dependency key rather than target package for already-installed', async (t) => {
+  const env = startEnv({
+    bundles: [
+      {
+        name: 'example-tools',
+        version: '1.0.0',
+        enabled: true,
+        installed: true,
+        removable: true,
+        rows: [],
+      },
+    ],
+  })
+  t.after(env.stop)
+  await env.rt.load()
+
+  // Fresh unused alias pointing at an already-installed target is NOT falsely rejected as already-installed.
+  const freshAlias = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'example-tools-test@npm:example-tools@1.0.0',
+  })
+  assert.equal(freshAlias.parsed.application, 'applied')
+  assert.equal(env.approvalRequests.length, 1)
+
+  // Re-installing the now-installed alias IS rejected as already-installed without requesting approval.
+  const dupAlias = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'example-tools-test@npm:example-tools@1.0.0',
+  })
+  assert.equal(dupAlias.parsed.application, 'failed')
+  assert.equal(dupAlias.parsed.error.code, 'already-installed')
+  assert.equal(env.approvalRequests.length, 1)
+})
+
+test('set_bundle and set_plugin reject enabling unsupported-platform bundles before prompting approval while still allowing disable', async (t) => {
+  const env = startEnv({
+    bundles: [
+      {
+        name: '@vendor/darwin-only-bundle',
+        version: '1.0.0',
+        enabled: false,
+        installed: true,
+        removable: true,
+        error: { code: 'unsupported-platform' },
+        rows: [{ rowId: 'darwin-row', moduleName: '@vendor/darwin-only-bundle/index', entryId: 'entry:darwin' }],
+      },
+      {
+        name: '@vendor/darwin-synced-enabled',
+        version: '1.0.0',
+        enabled: true,
+        installed: true,
+        removable: true,
+        error: { code: 'unsupported-platform' },
+        rows: [{ rowId: 'darwin-enabled-row', moduleName: '@vendor/darwin-synced-enabled/index', entryId: 'entry:darwin-on' }],
+      },
+    ],
+    pmOverrides: {
+      plugins: [
+        { entryId: 'entry:darwin', patchId: 'darwin-row', moduleName: '@vendor/darwin-only-bundle/index', enabled: false },
+        { entryId: 'entry:darwin-on', patchId: 'darwin-enabled-row', moduleName: '@vendor/darwin-synced-enabled/index', enabled: true },
+      ],
+    },
+  })
+  t.after(env.stop)
+  await env.rt.load()
+
+  const enableBundle = await env.invokePluginManager({
+    action: 'set_bundle',
+    target: '@vendor/darwin-only-bundle',
+    enabled: true,
+  })
+  assert.equal(enableBundle.parsed.application, 'failed')
+  assert.equal(enableBundle.parsed.error.code, 'unsupported-platform')
+  assert.equal(env.approvalRequests.length, 0, 'must refuse before prompting user approval')
+
+  const enableEntry = await env.invokePluginManager({
+    action: 'set_plugin',
+    target: 'entry:darwin',
+    enabled: true,
+  })
+  assert.equal(enableEntry.parsed.application, 'failed')
+  assert.equal(enableEntry.parsed.error.code, 'unsupported-platform')
+  assert.equal(env.approvalRequests.length, 0, 'set_plugin must refuse before prompting user approval')
+
+  // Disabling an already-enabled unsupported-platform bundle remains allowed (with approval).
+  const disableBundle = await env.invokePluginManager({
+    action: 'set_bundle',
+    target: '@vendor/darwin-synced-enabled',
+    enabled: false,
+  })
+  assert.equal(disableBundle.parsed.application, 'applied')
+  assert.equal(env.approvalRequests.length, 1)
+})
+
+test('set_version_exemption rejects @deepseek-ai/dsh-cua-bundle plus its component packages and install_bundle blocks opaque specs when Engine CUA is enabled before prompting approval', async (t) => {
+  const env = startEnv({
+    runtimeVersion: '0.2.2',
+    bundles: [
+      {
+        name: '@deepseek-ai/dsh-cua-bundle',
+        official: true,
+        availability: 'installation',
+        version: '0.2.2-rc.5',
+        enabled: true,
+        installed: false,
+        removable: false,
+        rows: [
+          { rowId: 'cua-provider-registry', moduleName: '@deepseek-ai/dsh-computer-use' },
+          { rowId: 'cua', moduleName: '@deepseek-ai/dsh-experimental-cua-macos' },
+          { rowId: 'cua-extra', moduleName: '@deepseek-ai/dsh-cua-future-component/entry' },
+        ],
+      },
+    ],
+  })
+  t.after(env.stop)
+  await env.rt.load()
+
+  for (const target of [
+    '@deepseek-ai/dsh-cua-bundle@0.2.2-rc.5',
+    '@deepseek-ai/dsh-experimental-cua-macos@0.2.2-rc.5',
+    '@deepseek-ai/dsh-computer-use@0.2.2-rc.5',
+    '@deepseek-ai/dsh-cua-future-component@0.2.3',
+  ]) {
+    for (const enabled of [true, false]) {
+      const res = await env.invokePluginManager({
+        action: 'set_version_exemption',
+        target,
+        runtimeVersion: '0.2.2',
+        enabled,
+        ...(enabled ? { acceptRisk: true } : {}),
+      })
+      assert.equal(res.parsed.application, 'failed', `${target} (enabled=${enabled}) must be rejected`)
+      assert.equal(res.parsed.error.code, 'management-required')
+      assert.match(res.parsed.error.diagnostic, /Settings → Tools → Computer use/)
+    }
+  }
+
+  const opaqueInstall = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'https://example.test/opaque-plugin.tgz',
+  })
+  assert.equal(opaqueInstall.parsed.application, 'failed')
+  assert.match(opaqueInstall.parsed.error.diagnostic, /@deepseek-ai\/dsh-cua-bundle/)
+  assert.equal(env.approvalRequests.length, 0, 'both set_version_exemption for CUA/components and opaque install while CUA is enabled fail before prompting approval')
+})
+
+test('set_plugin blocks unmatched CUA component entries and install_bundle reports unsupported-platform installs disabled with clear nextStep', async (t) => {
+  const env = startEnv({
+    pmOverrides: {
+      plugins: [
+        { entryId: 'entry:cua-orphan', moduleName: '@deepseek-ai/dsh-computer-use/index', enabled: false },
+      ],
+      installBundle(spec, opts, bundles) {
+        const pkgName = spec.replace(/@[^/]+$/, '')
+        bundles.push({
+          name: pkgName,
+          official: false,
+          availability: 'profile',
+          installed: true,
+          optional: false,
+          version: '1.0.0',
+          enabled: opts?.enabled === false ? false : true,
+          removable: true,
+          updatable: true,
+          error: { code: 'unsupported-platform' },
+          rows: [],
+          overrides: [],
+        })
+        return { changed: true, application: 'applied', stage: 'install', target: spec, bundle: pkgName }
+      },
+    },
+  })
+  t.after(env.stop)
+  await env.rt.load()
+
+  const setPluginRes = await env.invokePluginManager({
+    action: 'set_plugin',
+    target: 'entry:cua-orphan',
+    enabled: true,
+  })
+  assert.equal(setPluginRes.parsed.application, 'failed')
+  assert.equal(setPluginRes.parsed.error.code, 'management-required')
+  assert.equal(env.approvalRequests.length, 0, 'unmatched CUA component entry is blocked before prompting approval')
+
+  const installRes = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: '@vendor/mac-only-tool@1.0.0',
+  })
+  assert.equal(installRes.parsed.application, 'applied')
+  assert.match(installRes.parsed.nextStep ?? '', /not supported on this platform/i)
+  assert.equal(
+    env.pm.calls.some(c => c.op === 'setBundleEnabled' && c.name === '@vendor/mac-only-tool' && c.enabled === true),
+    false,
+    'bridge install_bundle must not enable an unsupported-platform bundle',
+  )
+})
+
+test('install_bundle manual fallback quotes &path: specs and suppresses CLI hint for custom registries or unsafe shell metacharacters', async (t) => {
+  const env = startEnv({
+    withoutPm: true,
+    catalog: [
+      {
+        id: 'dsh:ds-bot-plugin-pomodoro-timer',
+        name: 'Pomodoro Timer',
+        category: 'productivity',
+        kind: 'dsh',
+        featured: true,
+        install: {
+          spec: 'github:Fei-Craft/ds-bot-plugins#c4deb89268b8c04d33c09d6e4f2b82a596c4565a&path:plugins/pomodoro-timer',
+          packageName: 'ds-bot-plugin-pomodoro-timer',
+        },
+      },
+      {
+        id: 'dsh:dsbot-starboard',
+        name: 'DSBot Starboard',
+        category: 'tools',
+        kind: 'dsh',
+        install: {
+          spec: 'dsbot-starboard@0.2.4',
+          packageName: 'dsbot-starboard',
+        },
+      },
+    ],
+  })
+  t.after(env.stop)
+  await env.rt.load()
+
+  // 1. Pinned GitHub &path: plugin from catalog gets double-quoted CLI command.
+  const pathRes = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'ds-bot-plugin-pomodoro-timer',
+  })
+  assert.equal(pathRes.parsed.application, 'failed')
+  assert.match(
+    pathRes.parsed.error.diagnostic,
+    /dsh plugin --profile <profile> add "github:Fei-Craft\/ds-bot-plugins#[0-9a-f]{40}&path:plugins\/pomodoro-timer"/,
+  )
+
+  // 2. Plain safe npm spec emits unquoted CLI command.
+  const bareRes = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'dsbot-starboard@0.2.4',
+  })
+  assert.equal(bareRes.parsed.application, 'failed')
+  assert.match(bareRes.parsed.error.diagnostic, /dsh plugin --profile <profile> add dsbot-starboard@0\.2\.4$/)
+
+  // 3. Explicit custom registry suppresses the manual CLI hint to prevent dependency confusion against public npm.
+  const regRes = await env.invokePluginManager({
+    action: 'install_bundle',
+    target: 'private-pkg@1.0.0',
+    registry: 'https://npm.example.org/',
+  })
+  assert.equal(regRes.parsed.application, 'failed')
+  assert.doesNotMatch(regRes.parsed.error.diagnostic, /dsh plugin/)
+
+  // 4. Shell metacharacters, leading option flags, or path traversal in target suppress the manual CLI hint.
+  for (const unsafeTarget of [
+    'pkg;echo pwned',
+    'github:o/r#' + 'a'.repeat(40) + '&path:../escape',
+    'pkg&whoami',
+    '--registry=https://evil.example.org',
+  ]) {
+    const unsafeRes = await env.invokePluginManager({
+      action: 'install_bundle',
+      target: unsafeTarget,
+    })
+    assert.equal(unsafeRes.parsed.application, 'failed')
+    assert.doesNotMatch(unsafeRes.parsed.error.diagnostic, /dsh plugin/, `${unsafeTarget} must not emit a CLI command hint`)
+  }
 })
