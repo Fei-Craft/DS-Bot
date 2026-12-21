@@ -687,10 +687,10 @@ export default {
           }
           const pollCursor = runtime().cursor ?? ''
           // A poll answer whose msgs field is missing or not an array is a
-          // malformed transport frame: treating it as an empty batch would
-          // advance the cursor past messages the frame may actually carry but
-          // this client could not read. Only a well-shaped array — empty or
-          // not — may ever confirm a batch.
+          // malformed transport frame (unlike `check()`, which only uses
+          // `isUpdatesAnswer` to confirm iLink reachability): treating an omitted
+          // msgs field as an empty batch would advance the cursor past messages
+          // the frame may actually carry. Only an explicit array confirms a batch.
           if (!Array.isArray(answer.msgs)) {
             warnTransient('malformed-msgs', 'ds-bot im: weixin getupdates answered a malformed message list')
             if (isReady) emitStatus({ state: 'connecting' })
@@ -940,8 +940,8 @@ export default {
         }, undefined, { requireJson: true })
       } catch (error) {
         if (error && typeof error === 'object') {
-          if (error.timeout === true || error.afterHeaders === true || error.overLimit === true
-            || (error.preHeaders === true && !stopping.signal.aborted && !isPreConnectError(error))) {
+          if (!isPreConnectError(error) && (error.timeout === true || error.afterHeaders === true || error.overLimit === true
+            || (error.preHeaders === true && !stopping.signal.aborted))) {
             error.unknown = true
           }
         }
@@ -1019,8 +1019,8 @@ export default {
             }, undefined, { requireJson: true })
           } catch (error) {
             if (error && typeof error === 'object') {
-              if (error.timeout === true || error.afterHeaders === true || error.overLimit === true
-                || (error.preHeaders === true && !stopping.signal.aborted && !isPreConnectError(error))) {
+              if (!isPreConnectError(error) && (error.timeout === true || error.afterHeaders === true || error.overLimit === true
+                || (error.preHeaders === true && !stopping.signal.aborted))) {
                 error.unknown = true
               }
               if (parts.length > 0 && error.parts === undefined) error.parts = parts

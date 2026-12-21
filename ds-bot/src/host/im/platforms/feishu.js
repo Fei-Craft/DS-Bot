@@ -193,7 +193,9 @@ export default {
   async check(fields, env) {
     const { token } = await tenantToken(fields, env)
     const me = await api(env, apiBase(env, fields), token, '/open-apis/bot/v3/info', { method: 'GET' })
-    const bot = me?.bot ?? me
+    // Feishu /open-apis/bot/v3/info returns top-level `{ code: 0, msg: 'ok', bot: { open_id, app_name } }`;
+    // also tolerate `{ data: { bot: ... } }` if a proxy or future version wraps it in the v1 data envelope.
+    const bot = me?.bot ?? me?.data?.bot ?? me?.data ?? me
     return { account: { id: String(bot?.open_id ?? bot?.app_id ?? fields.appId), name: bot?.app_name ?? String(fields.appId) } }
   },
 
@@ -308,7 +310,7 @@ export default {
         const mentions = message.mentions ?? []
         if (!direct && botOpenId === '' && mentions.length > 0) {
           const me = await rest('/open-apis/bot/v3/info', { method: 'GET' }).catch(() => ({}))
-          botOpenId = String(me?.bot?.open_id ?? me?.open_id ?? '')
+          botOpenId = String(me?.bot?.open_id ?? me?.data?.bot?.open_id ?? me?.data?.open_id ?? me?.open_id ?? '')
         }
         const isBotMention = m => botOpenId !== '' && m.id?.open_id === botOpenId
         const mentioned = !direct && mentions.some(isBotMention)

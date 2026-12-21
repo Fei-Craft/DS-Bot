@@ -2106,3 +2106,44 @@ test('Feishu connect() preserves domain: lark for startup and refresh tenantToke
   assert.equal(tokenUrls.length, 2, 'startup + 401 refresh both hit tenant_access_token')
   assert.ok(tokenUrls.every(u => u.startsWith('https://open.larksuite.com/')), `all Lark token requests must hit open.larksuite.com (got ${JSON.stringify(tokenUrls)})`)
 })
+
+test('Feishu bot/v3/info parsing supports both official top-level bot and data.bot envelope for check() and group @ mention', async (t) => {
+  for (const [label, payload] of [
+    ['top-level bot', { code: 0, msg: 'ok', bot: { open_id: 'ou_top', app_name: 'TopBot' } }],
+    ['data.bot envelope', { code: 0, msg: 'ok', data: { bot: { open_id: 'ou_env', app_name: 'EnvBot' } } }],
+  ]) {
+    const fake = await fakeFeishu()
+    t.after(() => fake.close())
+    const base = env(fake)
+    const fetchImpl = async (url, init) => {
+      if (String(url).endsWith('/open-apis/bot/v3/info')) {
+        return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return base.fetch(url, init)
+    }
+    const checked = await feishu.check(FIELDS, { ...base, fetch: fetchImpl })
+    const expectedId = payload.bot?.open_id ?? payload.data.bot.open_id
+    const expectedName = payload.bot?.app_name ?? payload.data.bot.app_name
+    assert.deepEqual(checked.account, { id: expectedId, name: expectedName }, `${label}: check() parses account`)
+
+    const received = []
+    const handle = feishu.connect(FIELDS, { ...base, fetch: fetchImpl }, {
+      onMessage: msg => received.push(msg),
+      onAction() {},
+      onStatus() {},
+    })
+    t.after(() => handle.stop())
+    await until(() => fake.sockets.length === 1)
+    fake.push(fake.sockets[0], fake.dataFrame('event', message({
+      message_id: `om-${expectedId}`,
+      chat_id: 'oc_grp',
+      chat_type: 'group',
+      message_type: 'text',
+      content: JSON.stringify({ text: '@_user_1 hello' }),
+      mentions: [{ key: '@_user_1', id: { open_id: expectedId }, name: expectedName }],
+    }), { messageId: `ev-${expectedId}` }))
+    await until(() => received.length === 1)
+    assert.equal(received[0].mentioned, true, `${label}: group @ mention matches bot open_id`)
+    assert.equal(received[0].text, 'hello', `${label}: mention placeholder stripped cleanly`)
+  }
+})

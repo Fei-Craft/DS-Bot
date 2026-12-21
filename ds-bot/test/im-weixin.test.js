@@ -1598,4 +1598,22 @@ test('WeChat marks pre-headers TCP reset on sendmessage as unknown: true while p
     () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'retryable' }),
     error => error.unknown !== true && error.permanent !== true,
   )
+
+  // Pre-connect timeout whose message matches /timed out/i (e.g. UND_ERR_CONNECT_TIMEOUT) stays retryable.
+  mode = 'connect-timeout'
+  const origFetch = fetchImpl
+  const ctHandle = weixin.connect(FIELDS, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).includes('/ilink/bot/sendmessage')) {
+        throw Object.assign(new Error('Connect Timeout Error: timed out'), { code: 'UND_ERR_CONNECT_TIMEOUT' })
+      }
+      return origFetch(url, init)
+    },
+  }, { onMessage() {}, onAction() {}, onStatus() {} })
+  t.after(() => ctHandle.stop())
+  await assert.rejects(
+    () => ctHandle.send({ key: 'u1', kind: 'direct' }, { text: 'connect-timeout-retryable' }),
+    error => error.unknown !== true && error.permanent !== true,
+  )
 })
