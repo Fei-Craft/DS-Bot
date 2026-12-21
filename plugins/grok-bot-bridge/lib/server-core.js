@@ -255,7 +255,7 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
       for (const variant of [...tokenVariants].sort((a, b) => b.length - a.length)) {
         if (variant) out = out.split(variant).join('***')
       }
-      return redact(out, config)
+      return redact(out, config, { includeBareUrlFragments: true })
     }
     const outcome = await postWebhook({
       url: config.webhookUrl,

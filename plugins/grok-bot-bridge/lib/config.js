@@ -346,7 +346,7 @@ function addUrlFragmentVariants(secrets, value, minLength = MIN_URL_FRAGMENT_LEN
   }
 }
 
-function addStructuredUrlSecrets(secrets, rawOrUrl) {
+function addStructuredUrlSecrets(secrets, rawOrUrl, includeBareUrlFragments) {
   let url
   try {
     url = rawOrUrl instanceof URL ? rawOrUrl : new URL(String(rawOrUrl))
@@ -370,8 +370,10 @@ function addStructuredUrlSecrets(secrets, rawOrUrl) {
   }
   if (pathname && pathname !== '/') {
     addUrlFragmentVariants(secrets, pathname)
-    for (const segment of pathname.split('/')) {
-      addUrlFragmentVariants(secrets, segment)
+    if (includeBareUrlFragments) {
+      for (const segment of pathname.split('/')) {
+        addUrlFragmentVariants(secrets, segment)
+      }
     }
     const trimmedPath = pathname.replace(/\/+$/, '')
     if (trimmedPath && trimmedPath !== '/') {
@@ -384,13 +386,15 @@ function addStructuredUrlSecrets(secrets, rawOrUrl) {
     if (bareQuery.includes('=')) {
       addUrlFragmentVariants(secrets, bareQuery)
     }
-    for (const param of bareQuery.split('&')) {
-      const equals = param.indexOf('=')
-      if (equals !== -1) addUrlFragmentVariants(secrets, param.slice(equals + 1), 1)
+    if (includeBareUrlFragments) {
+      for (const param of bareQuery.split('&')) {
+        const equals = param.indexOf('=')
+        if (equals !== -1) addUrlFragmentVariants(secrets, param.slice(equals + 1), 1)
+      }
     }
     for (const [k, v] of url.searchParams.entries()) {
       if (v === '') continue
-      addUrlFragmentVariants(secrets, v, 1)
+      if (includeBareUrlFragments) addUrlFragmentVariants(secrets, v, 1)
       addUrlFragmentVariants(secrets, `${k}=${v}`)
       addUrlFragmentVariants(secrets, `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
     }
@@ -405,7 +409,7 @@ function addStructuredUrlSecrets(secrets, rawOrUrl) {
 // secrets regardless of length plus structured webhook URL fragments (non-
 // trivial pathname, query, and their encoded/decoded variants) so partial URL
 // reflections from remote endpoints cannot leak path or query credentials.
-export function redact(text, config) {
+export function redact(text, config, { includeBareUrlFragments = false } = {}) {
   let out = String(text ?? '')
   const secrets = new Set()
   if (typeof config?.webhookKey === 'string' && config.webhookKey.length > 0) {
@@ -416,12 +420,12 @@ export function redact(text, config) {
   }
   if (config?.webhookUrl) {
     secrets.add(String(config.webhookUrl))
-    addStructuredUrlSecrets(secrets, config.webhookUrl)
+    addStructuredUrlSecrets(secrets, config.webhookUrl, includeBareUrlFragments)
   }
   for (const value of config?.redactValues ?? []) {
     if (typeof value === 'string' && value.length > 0) {
       secrets.add(value)
-      addStructuredUrlSecrets(secrets, value)
+      addStructuredUrlSecrets(secrets, value, includeBareUrlFragments)
     }
   }
   // Replace longest secrets first so a shorter key or URL fragment cannot

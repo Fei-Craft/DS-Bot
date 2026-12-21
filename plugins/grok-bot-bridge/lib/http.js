@@ -65,7 +65,7 @@ export async function postWebhook({
   const request = fetchImpl ?? fetch
   const redactFn = typeof redact === 'function'
     ? redact
-    : (text) => redactWithConfig(text, { webhookUrl: url, webhookKey: key })
+    : (text) => redactWithConfig(text, { webhookUrl: url, webhookKey: key }, { includeBareUrlFragments: true })
   const timeoutSignal = AbortSignal.timeout(timeoutMs)
   const fetchSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal
   const bytes = Buffer.from(JSON.stringify(payload))

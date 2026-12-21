@@ -429,6 +429,33 @@ test("bare URL credential reflections are redacted before submission previews re
   }
 });
 
+test("a numeric webhook option is redacted in the reflected body but not in job diagnostics", async (t) => {
+  const dir = mkStateDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const cfg = loadConfig({
+    DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://example.com/hooks?sig=opaque-token&v=1",
+    DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-numeric-option-01",
+    GROKBOT_BRIDGE_STATE_DIR: dir,
+  });
+  const ledger = createLedger({ stateDir: dir, redact: (text) => redact(text, cfg) });
+  await ledger.ensureDirs();
+  const bridge = createBridge({
+    config: cfg,
+    ledger,
+    fetchImpl: async () => new Response("1", { status: 401 }),
+  });
+  const view = await bridge.callTool("delegate", {
+    requestId: "req-numeric-option",
+    target: "research",
+    prompt: "Compare 10 reports. Never publish prod-key-numeric-option-01.",
+  });
+  const status = await bridge.callTool("status", { jobId: view.jobId });
+  assert.equal(status.error, "submission rejected with HTTP 401");
+  assert.equal(status.promptPreview, "Compare 10 reports. Never publish ***.");
+  const job = JSON.parse(fs.readFileSync(path.join(dir, "jobs", `${view.jobId}.json`), "utf8"));
+  assert.equal(job.errorDetail, "***");
+});
+
 test("per-job replyToken is redacted from webhook 500/400 error previews persisted to jobs/<jobId>.json", async () => {
   const dir = mkStateDir();
   const cfg = loadConfig({
