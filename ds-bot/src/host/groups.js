@@ -126,6 +126,9 @@ const goalNotice = (line) => {
   }
 }
 
+const isRoomDeliveryFailure = code => ['SESSION', 'SESSION_RESET', 'COORDINATION', 'room/delivery-failed'].includes(code)
+const roomFailureSummary = code => isRoomDeliveryFailure(code) ? 'Group delivery failed' : 'Could not finish: its model call failed'
+
 const noticeText = (line) => {
   if (line.reason === 'missed') return `${(line.names ?? []).join(' and ')} did not answer within ${line.minutes} minutes, so this round moved on without it. If it is still working, it posts its result later as a late reply; if it is urgent, the user can write here or the admin can follow up.`
   if (line.reason === 'paused' && line.cause === 'no_progress') return `Paused: ${[line.from, ...(line.names ?? [])].filter(Boolean).join(' and ')} made no measurable progress across ${line.count ?? line.limit ?? 3} attempts. Waiting for the user to continue or adjust.`
@@ -135,6 +138,7 @@ const noticeText = (line) => {
   if (line.reason === 'admin-passed') return `${(line.names ?? []).join(' and ') || 'The admin'} did not answer or delegate to anyone. The user can address a member with @Name.`
   if (line.reason === 'folder') return `The group's folder ${line.path} is gone, so its members work in the team workspace; set the group's folder again in the group's settings.`
   if (line.reason === 'goal') return goalNotice(line)
+  if (line.reason === 'failed' && isRoomDeliveryFailure(line.code)) return `${(line.names ?? []).join(' and ')} could not take its turn because group delivery failed (${line.detail}).`
   if (line.reason === 'failed') return `${(line.names ?? []).join(' and ')} stopped: its model call failed (${line.detail}). What it was doing here is not finished; the user can switch its model in its settings or ask it to go on.`
   if (line.reason === 'helper-failed') return `${(line.names ?? []).join(' and ')}'s background helper did not finish: ${line.detail}. The work it was doing here is not finished; ask it to go on if it still matters.`
   return line.text ?? ''
@@ -5512,7 +5516,7 @@ export function install(rt) {
       || !room.members.includes(call.calleeBotId) || isPrivateBot(rt.botOf(call.calleeBotId)))) return undefined
     // Infrastructure failures and errorless unwinds count toward settlement,
     // but only model failures belong in the receipt.
-    const modelFailures = calls.filter(call => call.error && !['SESSION', 'SESSION_RESET', 'COORDINATION', 'room/delivery-failed'].includes(call.error.code))
+    const modelFailures = calls.filter(call => call.error && !isRoomDeliveryFailure(call.error.code))
     if (!modelFailures.length) return undefined
     // Never copy provider error bodies into a new relay.
     const failures = modelFailures.slice(0, ROOM_MAX_MEMBERS).map(call => ({
@@ -8620,9 +8624,9 @@ export function install(rt) {
         say(room, { who: 'DS Bot', kind: 'notice', reason: 'missed', names: [member.name], about: member.id, minutes: Math.round(ROOM_REPLY_TIMEOUT_MS / 60000) })
       }
     }
-    // A result the admin asked for reports its goal task; a failed model call puts it back.
+    // A result the admin asked for reports its goal task; a failed turn puts it back.
     if (slot.status === 'posted' && slot.by === room.admin && (final !== undefined || files.length > 0)) rt.goalTaskReported?.(room.id, member.id)
-    if (reply?.failure !== undefined) rt.goalTaskReset?.(room.id, member.id, 'Could not finish: its model call failed')
+    if (reply?.failure !== undefined) rt.goalTaskReset?.(room.id, member.id, roomFailureSummary(reply.failure.code))
     if (slot.externalInvites?.size && slot.status === 'posted') {
       const write = externalResultSeq === undefined ? undefined : lineWrites.get(lineWriteKey(room, externalResultSeq))
       if (write !== undefined) await write.catch(() => { externalResultSeq = undefined })
@@ -12539,9 +12543,10 @@ export function install(rt) {
         return
       }
       const { code, status, message } = failure
-      const failText = `Could not finish: its model call failed (${failureLine(failure)}).`
+      const summary = roomFailureSummary(code)
+      const failText = `${summary} (${failureLine(failure)}).`
       const failExtra = { late: true, failed: { code, ...(status ? { status } : {}), message } }
-      rt.goalTaskReset?.(room.id, member.id, 'Could not finish: its model call failed')
+      rt.goalTaskReset?.(room.id, member.id, summary)
       noteFailure(room, member, failure)
       if (workId !== undefined) {
         await settleRoomCallWork(room, workId, 'failed', {

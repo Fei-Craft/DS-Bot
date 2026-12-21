@@ -5583,6 +5583,7 @@ test('#3998: a failed delegate gives its group caller one result-only turn, not 
 
 test('#3998: late failures wait for all delegates, then wake only their caller once', async (t) => {
   const host = await start(t)
+  const delivered = t.mock.method(rt, 'markWorkDeliveredPairs')
   const room = rt.roomOf('r1')
   const opened = rt.openRoomCall(room, 'a', [rt.botOf('b'), rt.botOf('c')])
   const [writer, tester] = opened.children.map(child => child.work.workId)
@@ -5608,6 +5609,11 @@ test('#3998: late failures wait for all delegates, then wake only their caller o
   for (const workId of [writer, tester]) assert.ok(text(wake).includes(workId))
   host.finish('ga', '[PASS]')
   await waitRound(round)
+  const replay = host.round('replay', post)
+  await settle(() => replay() !== undefined || host.agentOf('ga').calls.length > 1)
+  assert.equal(host.agentOf('ga').calls.length, 1)
+  await waitRound(replay)
+  assert.deepEqual(delivered.mock.calls.map(call => call.arguments), [[opened.parentWork.workId, 2, 'ga']])
   assert.equal(host.agentOf('gb').calls.length, 0)
   assert.equal(host.agentOf('gc').calls.length, 0)
   assert.deepEqual(activeRoomWorks('r1'), [])
@@ -5694,10 +5700,35 @@ test('#3998: an archived stop is not proof of a previous batch', async (t) => {
   assert.deepEqual(activeRoomWorks('r1'), [])
 })
 
-for (const [code, other] of [
-  ['MODEL_ERR', 'room/delivery-failed'],
-  ['INPUT_CONTENT_BLOCKED', 'SESSION'],
-  ['SESSION_RESET', 'SESSION'],
+test('#3998: a failed coordination write stops delivery without blaming the model or waking the caller', async (t) => {
+  const host = await start(t)
+  const round = host.round('c1', host.say('@Chief check the draft'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  // If even the best-effort pause cannot be saved, the child settles as failed.
+  const failWrite = () => { throw new Error('Could not persist delivery') }
+  t.mock.method(rt.coordDb, 'recordDirectDeliveryAttempt', failWrite)
+  t.mock.method(rt.coordDb, 'pauseWork', failWrite)
+  await host.tool('delegate_work', { to: 'Writer', goal: 'Review the draft' }, 'ga')
+  host.finish('ga', '[PASS]')
+  await settle(() => round() !== undefined || host.agentOf('ga').calls.length > 1)
+  assert.equal(host.agentOf('ga').calls.length, 1)
+  assert.equal(host.agentOf('gb').calls.length, 0)
+  await waitRound(round)
+  const notice = rt.roomOf('r1').log.find(line => line.code === 'COORDINATION')
+  assert.ok(notice)
+  const read = await host.tool('read_group_chat', { group: 'Ops', seq: notice.seq }, 'ga')
+  assert.match(read, /Writer.*delivery failed.*COORDINATION/)
+  assert.doesNotMatch(read, /model/i)
+  assert.deepEqual(activeRoomWorks('r1'), [])
+})
+
+for (const [code, other, hasModelFailure] of [
+  ['MODEL_ERR', 'room/delivery-failed', true],
+  ['INPUT_CONTENT_BLOCKED', 'SESSION', true],
+  ['MODEL_ERR', 'COORDINATION', true],
+  ['COORDINATION', 'SESSION', false],
+  ['SESSION_RESET', 'SESSION', false],
 ]) test(`#3998: report only model failures in a batch with ${code} and ${other}`, async (t) => {
   const host = await start(t)
   const room = rt.roomOf('r1')
@@ -5706,7 +5737,6 @@ for (const [code, other] of [
   await rt.lateRoomFailure('gb', { roomId: 'r1', workId: writer }, { code, message: 'Unavailable' })
   assert.equal(host.agentOf('r1').calls.length, 0)
   await rt.lateRoomFailure('gc', { roomId: 'r1', workId: tester }, { code: other, message: 'Not delivered' })
-  const hasModelFailure = code !== 'SESSION_RESET'
   assert.equal(host.agentOf('r1').calls.length, hasModelFailure ? 1 : 0)
   if (hasModelFailure) {
     const post = host.takePost()
@@ -5715,6 +5745,24 @@ for (const [code, other] of [
     assert.deepEqual(rt.coordDb.listInbox(opened.parentWork.workId, { unreadOnly: true }), [])
   }
   assert.deepEqual(activeRoomWorks('r1'), [])
+})
+
+test('#3998: a report on the same work does not hide a failed delegation', async (t) => {
+  const host = await start(t)
+  const room = rt.roomOf('r1')
+  const { parentWork, children } = rt.openRoomCall(room, 'a', [rt.botOf('b'), rt.botOf('c')])
+  const [writer, tester] = children.map(child => child.work.workId)
+  const report = rt.openRoomReportCall(room, { botId: 'a', parentWorkId: parentWork.workId })
+  rt.coordDb.settleWork({ workId: report.workId, outcome: 'done', force: true })
+  const [row] = rt.coordDb.listInbox(parentWork.workId, { unreadOnly: true })
+  assert.equal(row.payload.callMeta.kind, 'room_report')
+  await rt.lateRoomFailure('gb', { roomId: room.id, workId: writer }, { code: 'COORDINATION' })
+  assert.equal(host.agentOf('r1').calls.length, 0)
+  await rt.lateRoomFailure('gc', { roomId: room.id, workId: tester }, { code: 'MODEL_ERR' })
+  assert.equal(host.agentOf('r1').calls.length, 1)
+  const post = host.takePost()
+  assert.deepEqual(post.source.wakeSnapshot.failures, [{ name: 'Tester', workId: tester, code: 'MODEL_ERR' }])
+  assert.equal(post.source.parentWorkId, parentWork.workId)
 })
 
 test('#3998: a nested delivery failure cannot turn into a model failure on unwind', async (t) => {
