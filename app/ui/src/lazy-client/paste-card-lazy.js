@@ -8,6 +8,6 @@ export const pastedName = text => `Pasted text (${text.length} characters).txt`
 export const PasteCard = createCompactLazy({
   name: 'paste-card',
   load: () => import('../../../../ds-bot/src/client/paste-card.js'),
-  chunkPattern: /\/paste-card(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  chunkPattern: 'paste-card',
   pick: m => m.PasteCard,
 })

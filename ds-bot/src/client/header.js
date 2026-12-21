@@ -4,7 +4,7 @@ import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js
 import { ComputerIslandPod, computerLeasesOf } from './computer.js'
 import { currentPart, latestMemoryChange } from './text.js'
 import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
-import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, BotAvatar, RoomAvatar } from './mark.js'
+import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { ActivityIndicator } from './activity-row.js'
 import { clockLabel, EarlierParts, newDividerIn, openingTurn, unseenSince } from './cells.js'
@@ -80,8 +80,8 @@ function findCleanHistoryAnchor(scope, ownHost) {
   }
   const scroller = scope.querySelector('[data-bt-scroll]')
   if (!scroller) return null
-  const column = scroller.querySelector('[data-bt-column]')
-  if (!column || hasForeignEarlier(column)) return null
+  const column = scroller.querySelector('[data-bt-column]') ?? scroller
+  if (hasForeignEarlier(column)) return null
   return { parent: column, before: column.firstChild }
 }
 
@@ -239,13 +239,14 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     }
   }, [opening, suppressOpeningSep])
   const running = useSessionStatus(map => map.get(sessionId)?.running === true)
+  const preparing = useBotPreparing(bot?.id, useWork)
   const owner = roster.byId[sessionId]?.id ?? sessionId
   const doing = useActivity(map => map[owner])
   const failed = lastTurnFailed(bot, useSessions(list => (bot ? latestTurnOf(list, currentPart(bot)) : undefined)))
   const { fgApproval, bgApproval } = useBotApprovals(bot?.id, useWork, useComputer)
   const handoff = useBotHandoff(bot?.id, useBrowserHolds, useComputer)
   const botMarkState = bot ? dmMarkState({
-    running,
+    running: running || preparing,
     doing,
     failed,
     background: false,
