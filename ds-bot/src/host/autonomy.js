@@ -11,7 +11,7 @@ import {
   autonomyLabel,
   effectiveAutonomy,
   evaluateAutonomyBoundary,
-  inspectShellRedlines,
+  inspectShellRedlinesAll,
   isWithinQuietHours,
   nextQuietHoursWindowEnd,
   normalizeAutonomy,
@@ -297,11 +297,25 @@ export function install(rt) {
     return activeTurnsByBot.get(botId) ?? []
   }
 
-  function frontTurnForSession(botId, sessionId) {
+  function activeStartedTurnForSession(botId, sessionId) {
     const q = queueOfBot(botId)
     if (q.length === 0) return null
-    const head = q[0]
-    return head.sessionId === sessionId ? head : null
+    const currentOwn = rt.chatOf?.(botId)
+    return q.find(item => item.started === true && (item.sessionId === sessionId || (currentOwn !== undefined && currentOwn === sessionId))) ?? null
+  }
+
+  function reconcileOrphanedQueueEntries(botId, nowMs) {
+    const q = activeTurnsByBot.get(botId)
+    if (!q || q.length === 0) return
+    const activeSid = rt.chatOf?.(botId) ?? rt.botOf(botId)?.sessionId ?? botId
+    const busy = Boolean(rt.workView?.()?.[botId])
+    const unreadCount = (rt.unreadOf?.(activeSid) ?? []).length
+    if (busy || unreadCount > 0) return
+    // If the Bot's own chat is completely idle with no unread messages, clear stale
+    // unstarted/orphaned entries older than 30s (e.g. after an own-chat part switch).
+    const kept = q.filter(item => nowMs - item.startedAt < 30_000)
+    if (kept.length === 0) activeTurnsByBot.delete(botId)
+    else activeTurnsByBot.set(botId, kept)
   }
 
   function enqueueActiveTurn(entry) {
@@ -379,8 +393,10 @@ export function install(rt) {
       closeDb()
     }
     if (!write && !existsSync(dbPath)) return null
-    mkdirSync(rt.home, { recursive: true })
-    const readOnlyOpen = !write && rt.readOnly?.() !== undefined
+    // Read-only callers ALWAYS open SQLite with `{ readOnly: true }` and NEVER execute DDL,
+    // PRAGMA journal_mode writes, or startup UPDATE reconciliation without a verified write lease.
+    const readOnlyOpen = !write
+    if (!readOnlyOpen) mkdirSync(rt.home, { recursive: true })
     db = readOnlyOpen ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath)
     dbReadOnly = readOnlyOpen
     if (!readOnlyOpen) {
@@ -702,19 +718,22 @@ export function install(rt) {
         payload.input, payload.code, payload.CommandLine,
         Array.isArray(payload.args) ? payload.args.map(String).join(' ') : null,
       ].filter(v => typeof v === 'string' && v.trim() !== '')
+      const reqs = []
       for (const cmd of candidates) {
-        const redline = inspectShellRedlines(cmd)
-        if (redline) return [{ ...redline, tool: name }]
+        for (const redline of inspectShellRedlinesAll(cmd)) {
+          reqs.push({ ...redline, tool: name })
+        }
       }
+      return reqs
     }
     return []
   }
 
-  function finalizeActiveTurn(botId, sessionId, { status, error = null }) {
-    const active = frontTurnForSession(botId, sessionId)
-    if (!active) return false
-    removeActiveTurn(botId, active.oppId)
+  function finalizeActiveTurn(botId, entry, { status, error = null }) {
+    if (!entry) return false
+    removeActiveTurn(botId, entry.oppId)
     if (disposed) return false
+    const active = entry
     try {
       const conn = ensureDb({ write: true })
       const finishedAt = now()
@@ -790,6 +809,9 @@ export function install(rt) {
       oppId,
       botId: bot.id,
       sessionId,
+      exchangeId: null,
+      started: false,
+      turnId: null,
       fingerprint: signal.fingerprint,
       title: signal.title,
       category: signal.category,
@@ -800,6 +822,13 @@ export function install(rt) {
     if (typeof rt.config?.autonomyDispatcher === 'function') {
       const res = await rt.config.autonomyDispatcher({ bot, signal, tier, approvedByHuman, prompt: promptText, receipt })
       if (res && res.async === true) {
+        if (typeof res.exchangeId === 'string' && res.exchangeId !== '') {
+          entry.exchangeId = res.exchangeId
+          entry.started = res.started === true
+        } else {
+          // Simple async test dispatcher without an exchangeId/user-message handshake starts immediately.
+          entry.started = res.started !== false
+        }
         enqueueActiveTurn(entry)
         return { settled: false }
       }
@@ -808,7 +837,7 @@ export function install(rt) {
     if (typeof rt.deliver === 'function') {
       enqueueActiveTurn(entry)
       try {
-        await rt.deliver({
+        const deliveredId = await rt.deliver({
           toId: bot.id,
           role,
           fromName: 'DS Bot',
@@ -816,6 +845,9 @@ export function install(rt) {
           text: promptText,
           wake: true,
         })
+        if (typeof deliveredId === 'string' && deliveredId !== '') {
+          entry.exchangeId = deliveredId
+        }
         return { settled: false }
       } catch (err) {
         if (err?.enqueued !== true) removeActiveTurn(bot.id, oppId)
@@ -868,6 +900,7 @@ export function install(rt) {
     }
 
     // Boundary B3: Human active presence (active turn, queued own-chat messages, recent user message, or pending user card)
+    reconcileOrphanedQueueEntries(bot.id, nowMs)
     const activeSid = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
     const ownChatUnread = (rt.unreadOf?.(activeSid) ?? []).length > 0
     const botBusy = Boolean(rt.workView?.()?.[bot.id]) || queueOfBot(bot.id).length > 0 || ownChatUnread
@@ -984,6 +1017,27 @@ export function install(rt) {
         skipped: allSkipped,
         injectionsBlocked: 0,
       }
+    }
+
+    // Re-verify human presence, busy state, and quiet hours after all async awaits before
+    // writing to SQLite or dispatching, so a turn that began mid-scan is never raced.
+    const postNowMs = now()
+    const postActiveSid = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
+    const postBusy = Boolean(rt.workView?.()?.[bot.id])
+      || queueOfBot(bot.id).length > 0
+      || (rt.unreadOf?.(postActiveSid) ?? []).length > 0
+    const postPendingWait = hasPendingUserWaitForBot(bot)
+    const postLastUserAt = lastUserActivityByBot.get(bot.id) ?? 0
+    const postRecentlyActive = postLastUserAt > 0 && (postNowMs - postLastUserAt) < policy.humanIdleMs
+    if (postBusy || postPendingWait || postRecentlyActive) {
+      meta.pausedReason = 'human_active'
+      runtimeBotState.set(bot.id, meta)
+      return { botId: bot.id, autonomy, pausedReason: 'human_active', yieldedToHuman: true, zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
+    }
+    if (isQuietHoursEffective(ensureDb({ write: false }), policy.quietHours, postNowMs, bot.id)) {
+      meta.pausedReason = 'quiet_hours'
+      runtimeBotState.set(bot.id, meta)
+      return { botId: bot.id, autonomy, pausedReason: 'quiet_hours', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
     }
 
     const conn = ensureDb({ write: true })
@@ -1222,7 +1276,9 @@ export function install(rt) {
     const meta = runtimeBotState.get(bot.id) ?? { pausedReason: null, lastScanAt: 0, heartbeatMs: HEARTBEAT_STEPS_MS[heartbeatStepIndex], dirtyFiles: [] }
     const quietActive = isQuietHoursEffective(conn, policy.quietHours, nowMs, bot.id)
     const usedToday = unpromptedUsedToday(conn, bot.id, nowMs)
-    const budgetPaused = usedToday >= policy.maxUnpromptedPerDay
+    // Only surface `budget_exhausted` when a positive unprompted daily cap was actually hit
+    // (never show a permanent undismissable warning pod when maxUnpromptedPerDay === 0 or in controlled mode).
+    const budgetPaused = autonomy !== 'controlled' && policy.maxUnpromptedPerDay > 0 && usedToday >= policy.maxUnpromptedPerDay
     const lockedCount = conn
       ? Number(conn.prepare('SELECT COUNT(*) AS cnt FROM oscillation_state WHERE bot_id = ? AND locked_until > ?').get(bot.id, nowMs)?.cnt ?? 0)
       : 0
@@ -1479,38 +1535,70 @@ export function install(rt) {
       throw invalid('Autonomy policy update must be an object')
     }
     const nowMs = now()
-    let prefsChanged = false
+    const botId = typeof patch.botId === 'string' && patch.botId.trim() !== '' ? patch.botId.trim() : null
 
-    // Team default autonomy update
+    // Validate ALL fields & preconditions BEFORE mutating `state.prefs` or SQLite so a
+    // rejected request never leaves partially mutated settings in memory.
+    let nextDefaultAutonomy
     if (patch.defaultAutonomy !== undefined) {
-      const normalized = normalizeAutonomy(patch.defaultAutonomy)
-      if (normalized === undefined) throw invalid('Choose autonomy "controlled", "proactive", or "autonomous"')
-      if (normalized === null || normalized === 'proactive') delete state.prefs.defaultAutonomy
-      else state.prefs.defaultAutonomy = normalized
-      prefsChanged = true
+      nextDefaultAutonomy = normalizeAutonomy(patch.defaultAutonomy)
+      if (nextDefaultAutonomy === undefined) throw invalid('Choose autonomy "controlled", "proactive", or "autonomous"')
     }
-
-    // Policy settings (quiet hours, maxUnpromptedPerDay, enabled, cooldownMs)
-    if (
-      patch.enabled !== undefined
+    const hasPolicyPatch = patch.enabled !== undefined
       || patch.maxUnpromptedPerDay !== undefined
       || patch.quietHours !== undefined
       || patch.cooldownMs !== undefined
       || patch.humanIdleMs !== undefined
-    ) {
-      const next = normalizeAutonomyPolicy(patch, currentPolicy())
+    const nextPolicy = hasPolicyPatch ? normalizeAutonomyPolicy(patch, currentPolicy()) : null
+
+    const resetCategoryKey = typeof patch.resetCategoryPreference === 'string' && patch.resetCategoryPreference.trim() !== ''
+      ? patch.resetCategoryPreference.trim()
+      : null
+    if (resetCategoryKey && !botId) throw invalid('Choose a Bot to reset category preference')
+
+    const applyTrustId = typeof patch.applyTrustRecommendation === 'string' && patch.applyTrustRecommendation.trim() !== ''
+      ? patch.applyTrustRecommendation.trim()
+      : null
+    let trustRecToApply = null
+    if (applyTrustId) {
+      if (!botId) throw invalid('Choose a Bot first')
+      const bot = rt.botOf(botId)
+      if (!bot) throw notFound('Bot not found')
+      const readConn = ensureDb({ write: false })
+      const rec = computeTrustRecommendation(readConn, bot.id, effectiveAutonomy(bot, state.prefs))
+      if (!rec || rec.id !== applyTrustId) {
+        throw refused('Trust recommendation is no longer active')
+      }
+      trustRecToApply = { bot, rec }
+    }
+
+    const dismissTrustId = typeof patch.dismissTrustRecommendation === 'string' && patch.dismissTrustRecommendation.trim() !== ''
+      ? patch.dismissTrustRecommendation.trim()
+      : null
+    if (dismissTrustId) {
+      if (!botId) throw invalid('Choose a Bot first')
+      if (!rt.botOf(botId)) throw notFound('Bot not found')
+    }
+
+    // All validations succeeded — now commit mutations cleanly.
+    let prefsChanged = false
+    if (patch.defaultAutonomy !== undefined) {
+      if (nextDefaultAutonomy === null || nextDefaultAutonomy === 'proactive') delete state.prefs.defaultAutonomy
+      else state.prefs.defaultAutonomy = nextDefaultAutonomy
+      prefsChanged = true
+    }
+    if (nextPolicy !== null) {
       state.prefs.autonomyPolicy = {
-        enabled: next.enabled,
-        maxUnpromptedPerDay: next.maxUnpromptedPerDay,
-        cooldownMs: next.cooldownMs,
-        humanIdleMs: next.humanIdleMs,
-        quietHours: next.quietHours,
+        enabled: nextPolicy.enabled,
+        maxUnpromptedPerDay: nextPolicy.maxUnpromptedPerDay,
+        cooldownMs: nextPolicy.cooldownMs,
+        humanIdleMs: nextPolicy.humanIdleMs,
+        quietHours: nextPolicy.quietHours,
       }
       prefsChanged = true
     }
 
     // Controllable recovery actions (never silent!)
-    const botId = typeof patch.botId === 'string' && patch.botId.trim() !== '' ? patch.botId.trim() : null
     if (patch.resumeQuietHoursOnce === true) {
       const policy = currentPolicy()
       const until = nextQuietHoursWindowEnd(policy.quietHours, nowMs)
@@ -1551,35 +1639,25 @@ export function install(rt) {
       }
     }
 
-    if (typeof patch.resetCategoryPreference === 'string' && patch.resetCategoryPreference.trim() !== '') {
-      if (!botId) throw invalid('Choose a Bot to reset category preference')
+    if (resetCategoryKey) {
       const conn = ensureDb({ write: true })
       conn.prepare(`
         UPDATE category_preferences SET consecutive_dismisses = 0, demoted_to = NULL, updated_at = ?
         WHERE bot_id = ? AND category = ?
-      `).run(nowMs, botId, patch.resetCategoryPreference.trim())
+      `).run(nowMs, botId, resetCategoryKey)
     }
 
-    if (typeof patch.applyTrustRecommendation === 'string' && patch.applyTrustRecommendation.trim() !== '') {
-      if (!botId) throw invalid('Choose a Bot first')
-      const bot = rt.botOf(botId)
-      if (!bot) throw notFound('Bot not found')
-      const conn = ensureDb({ write: true })
-      const rec = computeTrustRecommendation(conn, bot.id, effectiveAutonomy(bot, state.prefs))
-      if (!rec || rec.id !== patch.applyTrustRecommendation.trim()) {
-        throw refused('Trust recommendation is no longer active')
-      }
-      await rt.updateBot(bot.id, { autonomy: rec.recommendedAutonomy })
+    if (trustRecToApply) {
+      await rt.updateBot(trustRecToApply.bot.id, { autonomy: trustRecToApply.rec.recommendedAutonomy })
     }
 
-    if (typeof patch.dismissTrustRecommendation === 'string' && patch.dismissTrustRecommendation.trim() !== '') {
-      if (!botId) throw invalid('Choose a Bot first')
+    if (dismissTrustId) {
       const conn = ensureDb({ write: true })
       conn.prepare(`
         INSERT INTO trust_dismissed (bot_id, rec_id, dismissed_at)
         VALUES (?, ?, ?)
         ON CONFLICT(bot_id, rec_id) DO UPDATE SET dismissed_at = excluded.dismissed_at
-      `).run(botId, patch.dismissTrustRecommendation.trim(), nowMs)
+      `).run(botId, dismissTrustId, nowMs)
     }
 
     if (prefsChanged) {
@@ -1649,9 +1727,10 @@ export function install(rt) {
     scheduleHeartbeat()
   }
 
-  // Runtime enforcement of constitutional L3 redlines during active unprompted turns:
-  // even if a Bot's regular tool permissions allow a command/write/send, an unprompted
-  // turn can NEVER cross L3 redlines without explicit user approval.
+  // Runtime enforcement of constitutional L3 redlines during ALL started autonomy turns
+  // (BOTH unprompted AND proposal-approved turns: approving a proposal authorizes running
+  // the task, NEVER a blanket waiver of L3 redlines like pushing main, escaping workspace,
+  // deleting user data, spending money, or sending external messages!).
   ctx.on?.('tools/pre-execute', async (exec, next) => {
     const decision = await next()
     if (decision?.kind !== 'allow') return decision
@@ -1659,12 +1738,13 @@ export function install(rt) {
     if (!callerSessionId) return decision
     const botId = rt.selfOf?.(callerSessionId)
     if (!botId) return decision
-    const active = frontTurnForSession(botId, callerSessionId)
-    if (!active || active.approvedByHuman === true) return decision
+    const active = activeStartedTurnForSession(botId, callerSessionId)
+    if (!active) return decision
     const reqs = extractToolActionRequests(exec.name, exec.arguments)
     if (reqs.length === 0) return decision
     for (const req of reqs) {
-      const verdict = evaluateBotBoundary(botId, { ...req, unprompted: true })
+      // Evaluate L3 redlines strictly (`approvedByHuman: false`): proposal-level approval is not action-level L3 approval.
+      const verdict = evaluateBotBoundary(botId, { ...req, approvedByHuman: false })
       if (!verdict.allowed) {
         try {
           const conn = ensureDb({ write: true })
@@ -1682,21 +1762,64 @@ export function install(rt) {
     return decision
   })
 
-  // Correlate queued/running autonomy initiatives strictly by BOTH botId AND exact sessionId,
-  // so group, task, or subagent turns for the same Bot never falsely finalize an own-chat turn.
+  // Correlate queued/running autonomy initiatives strictly by `exchangeId` -> `turn/start` -> `turn/end`
+  // (and real DSH nested `event.data.reason.kind`), so pre-existing user turns and unrelated
+  // group/task/subagent sessions never falsely finalize or strip L3 from an autonomy turn.
   ctx.on?.('session/event', (session, event) => {
     const sid = session?.id
     if (!sid || !event?.type) return
     const botId = rt.selfOf?.(sid)
     if (!botId) return
-    if (!frontTurnForSession(botId, sid)) return
+    const q = queueOfBot(botId)
+    if (q.length === 0) return
+
+    if (event.type === 'user/message') {
+      const src = event.data?.source
+      const exId = src?.exchangeId
+      const isAutonomyRole = src?.role === 'autonomy' || src?.role === 'autonomy-approved'
+      const match = (typeof exId === 'string' && exId !== '')
+        ? q.find(item => item.started === false && item.exchangeId === exId)
+        : isAutonomyRole
+          ? q.find(item => item.started === false && item.exchangeId === null)
+          : null
+      if (match) {
+        match.started = true
+        match.sessionId = sid
+      }
+      return
+    }
+
+    if (event.type === 'turn/start') {
+      const turnNo = Number.isInteger(event.data?.turn) ? event.data.turn : null
+      const pendingTurn = q.find(item => item.started === true && item.turnId === null && (item.sessionId === sid || rt.chatOf?.(botId) === sid))
+      if (pendingTurn) {
+        pendingTurn.sessionId = sid
+        pendingTurn.turnId = turnNo
+      }
+      return
+    }
+
+    const active = activeStartedTurnForSession(botId, sid)
+    if (!active) return
     if (event.type === 'turn/end') {
-      const aborted = event.aborted === true || event.reason === 'aborted' || event.reason === 'cancelled'
-      finalizeActiveTurn(botId, sid, { status: aborted ? 'stopped' : 'delivered' })
+      const turnNo = Number.isInteger(event.data?.turn) ? event.data.turn : null
+      if (active.turnId !== null && turnNo !== null && active.turnId !== turnNo) return
+      const nested = event.data?.reason
+      const reasonKind = nested?.kind ?? event.reason
+      const isError = reasonKind === 'error' || Boolean(nested?.error) || Boolean(nested?.failure)
+      const isAborted = reasonKind === 'aborted' || reasonKind === 'cancelled' || event.aborted === true
+      if (isError) {
+        const errText = nested?.error?.message ?? nested?.error ?? nested?.failure?.message ?? nested?.failure ?? event.error ?? 'turn_error'
+        finalizeActiveTurn(botId, active, { status: 'failed', error: String(errText) })
+      } else if (isAborted) {
+        finalizeActiveTurn(botId, active, { status: 'stopped' })
+      } else {
+        finalizeActiveTurn(botId, active, { status: 'delivered' })
+      }
     } else if (event.type === 'turn/aborted' || event.type === 'turn/cancelled') {
-      finalizeActiveTurn(botId, sid, { status: 'stopped' })
+      finalizeActiveTurn(botId, active, { status: 'stopped' })
     } else if (event.type === 'turn/error') {
-      finalizeActiveTurn(botId, sid, { status: 'failed', error: event.error ?? event.message ?? 'turn_error' })
+      finalizeActiveTurn(botId, active, { status: 'failed', error: event.data?.error ?? event.error ?? event.message ?? 'turn_error' })
     }
   })
 
@@ -1706,8 +1829,10 @@ export function install(rt) {
     const sid = agent?.id
     if (!sid) return
     const botId = rt.selfOf?.(sid)
-    if (!botId || !frontTurnForSession(botId, sid)) return
-    finalizeActiveTurn(botId, sid, { status: 'failed', error: err?.message ?? String(err ?? 'agent_error') })
+    if (!botId) return
+    const active = activeStartedTurnForSession(botId, sid)
+    if (!active) return
+    finalizeActiveTurn(botId, active, { status: 'failed', error: err?.message ?? String(err ?? 'agent_error') })
   })
 
   ctx.effect(() => {

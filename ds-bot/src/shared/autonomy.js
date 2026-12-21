@@ -383,24 +383,110 @@ function tokenizeShellSegment(segment) {
   return { tokens, unclosedQuote: quote !== 0 }
 }
 
-const ANCHORED_SAFE_TMP_RM_RE = /^rm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)\s+\/tmp\/(?!\.\.?(?:$|\/))([a-zA-Z0-9._-]+)\s*$/
+const ANCHORED_SAFE_TMP_RM_RE = /^rm(?:\s+-[rRf]+)+\s+\/tmp\/(?!\.\.?(?:$|\/))([a-zA-Z0-9._-]+)\s*$/
+const NESTED_SHELL_NAMES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'csh', 'tcsh', 'fish', 'ash', 'cmd', 'cmd.exe', 'pwsh', 'pwsh.exe', 'powershell', 'powershell.exe'])
+const INLINE_INTERPRETER_NAMES = new Set(['python', 'python3', 'py', 'node', 'nodejs', 'deno', 'bun', 'perl', 'ruby', 'php', 'osascript', 'awk', 'gawk'])
+const SHELL_WRITE_TARGET_TOOLS = new Set(['cp', 'mv', 'install', 'ln', 'tee', 'dd'])
+
+function basenameLower(tok) {
+  return String(tok ?? '').replace(/^.*[/\\]/, '').toLowerCase()
+}
+
+function extractShellRedirectionTargets(segment) {
+  const targets = []
+  let quote = 0
+  let escaped = false
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]
+    if (escaped) { escaped = false; continue }
+    if (ch === '\\' && quote !== 1) { escaped = true; continue }
+    if (quote === 1) { if (ch === '\'') quote = 0; continue }
+    if (quote === 2) { if (ch === '"') quote = 0; continue }
+    if (ch === '\'') { quote = 1; continue }
+    if (ch === '"') { quote = 2; continue }
+    if (ch === '>') {
+      // Skip `>>`, `>&`, `>|`, and leading spaces
+      let j = i + 1
+      if (segment[j] === '>' || segment[j] === '|') j += 1
+      if (segment[j] === '&') {
+        // File descriptor dup like `2>&1` is not a file write; `&>file` is handled below
+        if (i === 0 || segment[i - 1] !== '&') {
+          let k = j + 1
+          while (k < segment.length && /\s/.test(segment[k])) k += 1
+          if (/^\d+$/.test(segment.slice(k).split(/\s/)[0] ?? '')) continue
+        }
+      }
+      while (j < segment.length && /\s/.test(segment[j])) j += 1
+      const rest = segment.slice(j)
+      const { tokens } = tokenizeShellSegment(rest)
+      const target = tokens[0]
+      if (target && target !== '/dev/null') targets.push(target)
+    }
+  }
+  return targets
+}
 
 // Deterministic fail-closed runtime L3 redline detector for shell/code commands executed
-// during unprompted autonomy turns. Tokenizes and unquotes every command segment so
-// quoted protected branches, chained deletes, and traversal paths cannot bypass L3.
-export function inspectShellRedlines(command, { protectedBranches = PROTECTED_GIT_BRANCHES } = {}) {
+// during autonomy turns. Returns an array of actionRequests for `evaluateAutonomyBoundary`
+// (empty array when statically safe). Fail-closed on nested shells, inline interpreters,
+// command substitution, quoted/bare protected-branch pushes, split-flag recursive deletes,
+// `gh` global flags before `pr merge`, and shell file-write / redirection targets.
+export function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BRANCHES } = {}) {
   const cmd = String(command ?? '').trim()
-  if (cmd === '') return null
+  if (cmd === '') return []
   const blocked = new Set(protectedBranches.map(b => String(b).trim().toLowerCase()).filter(Boolean))
   const defaultProtected = protectedBranches[0] ?? 'main'
   const segments = splitShellSegments(cmd)
+  const requests = []
+
+  // Command substitution (`$(...)` or backticks) outside single quotes cannot be statically verified.
+  if (/\$\(|`/.test(cmd)) {
+    requests.push({ action: 'delete_user_data', reason: 'nested_command_substitution' })
+    return requests
+  }
 
   for (const seg of segments) {
     const { tokens, unclosedQuote } = tokenizeShellSegment(seg)
     if (tokens.length === 0) continue
 
-    // Find `git ... push` (skipping leading env assignments / sudo / env wrappers / git -C dir -c k=v flags)
-    const gitIdx = tokens.findIndex(tok => /(?:^|[/\\])git(?:\.exe)?$/i.test(tok))
+    // Skip leading env assignments / `env` / `sudo` / `command` / `nohup` wrappers
+    let headIdx = 0
+    while (headIdx < tokens.length) {
+      const tok = tokens[headIdx]
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) { headIdx += 1; continue }
+      const base = basenameLower(tok)
+      if (base === 'env' || base === 'sudo' || base === 'command' || base === 'nohup' || base === 'time') {
+        headIdx += 1
+        while (headIdx < tokens.length && tokens[headIdx].startsWith('-')) headIdx += 1
+        continue
+      }
+      break
+    }
+    const headBase = basenameLower(tokens[headIdx] ?? '')
+
+    // 1. Fail closed on nested shells (`sh -c`, `bash -lc`, `pwsh -Command`, `cmd /c`), `eval`, `source`,
+    //    and inline code interpreters (`python -c`, `node -e`, `perl -e`, `ruby -e`, `php -r`, `osascript -e`).
+    if (headBase === 'eval' || headBase === 'exec' || headBase === 'source' || headBase === '.') {
+      requests.push({ action: 'delete_user_data', reason: 'nested_shell_eval' })
+      continue
+    }
+    if (NESTED_SHELL_NAMES.has(headBase)) {
+      const rest = tokens.slice(headIdx + 1)
+      if (rest.some(t => /^(?:-[a-z]*c[a-z]*|\/c|-command|-encodedcommand|-enc)$/i.test(t))) {
+        requests.push({ action: 'git_push', targetBranch: defaultProtected, reason: 'nested_shell_wrapper' })
+        continue
+      }
+    }
+    if (INLINE_INTERPRETER_NAMES.has(headBase)) {
+      const rest = tokens.slice(headIdx + 1)
+      if (rest.some(t => /^(?:-[a-z]*[cer][a-z]*|--eval)$/i.test(t))) {
+        requests.push({ action: 'delete_user_data', reason: 'inline_interpreter_code' })
+        continue
+      }
+    }
+
+    // 2. `git ... push` (fail closed on quoted/bare/HEAD/force/variable refspecs)
+    const gitIdx = tokens.findIndex((tok, idx) => idx >= headIdx && /(?:^|[/\\])git(?:\.exe)?$/i.test(tok))
     if (gitIdx !== -1) {
       let i = gitIdx + 1
       let subcmd = null
@@ -417,9 +503,11 @@ export function inspectShellRedlines(command, { protectedBranches = PROTECTED_GI
       }
       if (subcmd === 'push') {
         if (unclosedQuote || /[$`]/.test(seg)) {
-          return { action: 'git_push', targetBranch: defaultProtected }
+          requests.push({ action: 'git_push', targetBranch: defaultProtected })
+          continue
         }
         const positionals = []
+        let blockedPush = false
         for (let j = i; j < tokens.length; j += 1) {
           const tok = tokens[j]
           if (tok === '--') {
@@ -427,7 +515,9 @@ export function inspectShellRedlines(command, { protectedBranches = PROTECTED_GI
             break
           }
           if (/^(?:-f|--force|--force-with-lease|--force-if-includes|--mirror|--all|--delete|-d|--prune)$/i.test(tok) || tok.startsWith('--force-with-lease=')) {
-            return { action: 'git_push', targetBranch: defaultProtected }
+            requests.push({ action: 'git_push', targetBranch: defaultProtected })
+            blockedPush = true
+            break
           }
           if (tok === '-o' || tok === '--push-option' || tok === '--repo' || tok === '--receive-pack' || tok === '--exec') {
             j += 1
@@ -436,45 +526,122 @@ export function inspectShellRedlines(command, { protectedBranches = PROTECTED_GI
           if (tok.startsWith('-')) continue
           positionals.push(tok)
         }
-        // Fail closed: bare `git push` or `git push origin` (no explicit refspec) can push protected HEAD.
-        const refspecs = positionals.slice(1)
-        if (refspecs.length === 0) {
-          return { action: 'git_push', targetBranch: defaultProtected }
-        }
-        for (const spec of refspecs) {
-          if (spec.startsWith('+')) return { action: 'git_push', targetBranch: defaultProtected }
-          const destRaw = spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec
-          const dest = destRaw.replace(/^refs\/heads\//i, '').replace(/^refs\/remotes\/[^/]+\//i, '').trim()
-          const lower = dest.toLowerCase()
-          if (dest === '' || lower === 'head' || blocked.has(lower) || /[*?[\]$`]/.test(dest)) {
-            return { action: 'git_push', targetBranch: blocked.has(lower) ? lower : defaultProtected }
+        if (!blockedPush) {
+          const refspecs = positionals.slice(1)
+          if (refspecs.length === 0) {
+            requests.push({ action: 'git_push', targetBranch: defaultProtected })
+          } else {
+            for (const spec of refspecs) {
+              if (spec.startsWith('+')) {
+                requests.push({ action: 'git_push', targetBranch: defaultProtected })
+                break
+              }
+              const destRaw = spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec
+              const dest = destRaw.replace(/^refs\/heads\//i, '').replace(/^refs\/remotes\/[^/]+\//i, '').trim()
+              const lower = dest.toLowerCase()
+              if (dest === '' || lower === 'head' || blocked.has(lower) || /[*?[\]$`]/.test(dest)) {
+                requests.push({ action: 'git_push', targetBranch: blocked.has(lower) ? lower : defaultProtected })
+                break
+              }
+            }
           }
         }
       }
     }
 
-    // Auto-merging PRs via GitHub CLI (`gh pr merge`)
-    const ghIdx = tokens.findIndex(tok => /(?:^|[/\\])gh(?:\.exe)?$/i.test(tok))
-    if (ghIdx !== -1 && tokens[ghIdx + 1]?.toLowerCase() === 'pr' && tokens[ghIdx + 2]?.toLowerCase() === 'merge') {
-      return { action: 'merge_pr', targetBranch: 'main' }
+    // 3. `gh [global-options] pr merge` (handles `gh -R owner/repo pr merge 123`)
+    const ghIdx = tokens.findIndex((tok, idx) => idx >= headIdx && /(?:^|[/\\])gh(?:\.exe)?$/i.test(tok))
+    if (ghIdx !== -1) {
+      let g = ghIdx + 1
+      const ghSubs = []
+      while (g < tokens.length && ghSubs.length < 2) {
+        const tok = tokens[g]
+        if (tok === '-R' || tok === '--repo' || tok === '-H' || tok === '--hostname') {
+          g += 2
+          continue
+        }
+        if (tok.startsWith('-')) { g += 1; continue }
+        ghSubs.push(tok.toLowerCase())
+        g += 1
+      }
+      if (ghSubs[0] === 'pr' && ghSubs[1] === 'merge') {
+        requests.push({ action: 'merge_pr', targetBranch: 'main' })
+      }
     }
 
-    // Destructive recursive delete (`rm -rf`, `rmdir /s`, PowerShell `Remove-Item -Recurse`)
+    // 4. Destructive recursive delete (`rm -rf`, split `rm -r -f`, `rm --recursive`, `rmdir /s`, `Remove-Item -Recurse`)
+    const segTokens = tokens.slice(headIdx)
     const isRmRecursive = (
-      (/(?:^|[/\\])rm(?:\.exe)?$/i.test(tokens[0]) && tokens.some(t => /^-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*$/i.test(t) || t === '--recursive'))
-      || (/(?:^|[/\\])rmdir(?:\.exe)?$/i.test(tokens[0]) && tokens.some(t => /^\/s$/i.test(t)))
-      || (/(?:^|[/\\])remove-item$/i.test(tokens[0]) && tokens.some(t => /^-recurse$/i.test(t)))
-      || /\brm\s+-[a-z]*(?:r[a-z]*f|f[a-z]*r)|\brmdir\s+\/s\b|\bRemove-Item\b[^;&|\n]*-Recurse\b/i.test(seg)
+      (headBase === 'rm' || headBase === 'rm.exe')
+      && segTokens.slice(1).some(t => /^-[a-z]*[rR][a-z]*$/.test(t) || t === '--recursive')
+    ) || (
+      (headBase === 'rmdir' || headBase === 'rmdir.exe')
+      && segTokens.slice(1).some(t => /^\/s$/i.test(t))
+    ) || (
+      headBase === 'remove-item'
+      && segTokens.slice(1).some(t => /^-recurse$/i.test(t))
     )
     if (isRmRecursive) {
-      // Only exempt an unchained single-segment command strictly targeting a safe leaf under /tmp/.
-      const isSingleSafeTmp = segments.length === 1 && !/[;&|\n\r$`]/.test(cmd) && ANCHORED_SAFE_TMP_RM_RE.test(cmd)
+      const isSingleSafeTmp = segments.length === 1 && !/[;&|\n\r$`<>]/.test(cmd) && ANCHORED_SAFE_TMP_RM_RE.test(cmd)
       if (!isSingleSafeTmp) {
-        return { action: 'delete_user_data' }
+        requests.push({ action: 'delete_user_data' })
+      }
+    }
+
+    // 5. Shell output redirections (`>`, `>>`) and file-mutating commands (`cp`, `mv`, `tee`, `dd`, `ln`, `sed -i`, `curl -o`, `wget -O`)
+    //    must stay strictly inside the Bot workspace (fail closed on unresolvable `~`/`$` paths).
+    const writeTargets = [...extractShellRedirectionTargets(seg)]
+    if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
+      if (headBase === 'dd') {
+        for (const t of segTokens.slice(1)) {
+          if (t.startsWith('of=')) writeTargets.push(t.slice(3))
+        }
+      } else if (headBase === 'tee') {
+        for (const t of segTokens.slice(1)) {
+          if (!t.startsWith('-')) writeTargets.push(t)
+        }
+      } else {
+        // cp / mv / install / ln: check last positional target (and `-t DIR` if specified)
+        const pos = []
+        for (let k = 1; k < segTokens.length; k += 1) {
+          const t = segTokens[k]
+          if (t === '-t' || t === '--target-directory') {
+            if (segTokens[k + 1]) writeTargets.push(segTokens[k + 1])
+            k += 1
+            continue
+          }
+          if (t.startsWith('-')) continue
+          pos.push(t)
+        }
+        if (pos.length > 0) writeTargets.push(pos.at(-1))
+      }
+    } else if (headBase === 'sed' && segTokens.some(t => /^-i/.test(t) || t === '--in-place')) {
+      const pos = segTokens.slice(1).filter(t => !t.startsWith('-'))
+      if (pos.length >= 2) writeTargets.push(...pos.slice(1))
+    } else if (headBase === 'curl' || headBase === 'wget') {
+      for (let k = 1; k < segTokens.length; k += 1) {
+        const t = segTokens[k]
+        if (t === '-o' || t === '--output' || t === '-O' || t === '--output-document') {
+          if (segTokens[k + 1] && !segTokens[k + 1].startsWith('-')) writeTargets.push(segTokens[k + 1])
+          k += 1
+        }
+      }
+    }
+    for (const rawTarget of writeTargets) {
+      const target = String(rawTarget ?? '').trim()
+      if (target === '') continue
+      if (target.startsWith('~') || /[$*?]/.test(target)) {
+        requests.push({ action: 'file_write', targetPath: target, outsideWorkspace: true })
+      } else {
+        requests.push({ action: 'file_write', targetPath: target })
       }
     }
   }
-  return null
+  return requests
+}
+
+export function inspectShellRedlines(command, options = {}) {
+  return inspectShellRedlinesAll(command, options)[0] ?? null
 }
 
 // Per-Bot autonomy behavior contract injected inside `bot-identity` (order 10300,

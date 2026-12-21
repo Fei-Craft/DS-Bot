@@ -965,3 +965,90 @@ test('round-2 dual-review hardening: quoted push/rm tokenizer, real DSH tools, s
   const recoveredScan = await host2.rt.autonomyScan('b2')
   assert.ok(recoveredScan.actions.length >= 1, 'interrupted running row must be recovered on restart instead of permanently wedged')
 })
+
+test('round-3 dual-review hardening: no L3 blanket waiver on Approve, fail-closed shell wrappers/redirects, exchangeId turn binding, nested DSH turn/end reasons, read-only ensureDb, and atomic policy validation', async (t) => {
+  // 1. Fail-closed shell detector blocks nested shells, inline interpreters, split rm flags, gh global flags, and outside redirects/cp/mv
+  assert.ok(inspectShellRedlines("sh -c 'git push origin main'"))
+  assert.ok(inspectShellRedlines('bash -lc "gh pr merge 1"'))
+  assert.ok(inspectShellRedlines('python3 -c "import os; os.system(\'git push origin main\')"'))
+  assert.ok(inspectShellRedlines('node -e "require(\'fs\').writeFileSync(\'/tmp/x\', \'1\')"'))
+  assert.ok(inspectShellRedlines('eval "git push origin main"'))
+  assert.ok(inspectShellRedlines('echo $(git push origin main)'))
+  assert.ok(inspectShellRedlines('rm -r -f /var/data/important'))
+  assert.ok(inspectShellRedlines('gh -R Fei-Craft/DS-Bot pr merge 4492'))
+  assert.equal(inspectShellRedlines('printf pwned > ~/.dsb-pwn')?.outsideWorkspace, true)
+  assert.equal(inspectShellRedlines('cp draft.md /var/outside/leak.md')?.action, 'file_write')
+  assert.equal(inspectShellRedlines('mv draft.md ../escape.md')?.action, 'file_write')
+
+  // 2. Proposal-level Approve MUST NOT waive L3 redlines; exchangeId + nested DSH turn/end reason correlation works cleanly!
+  let nextExchange = 0
+  const { ctx, home, rt, call } = startHost(t, {
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 0 } },
+      bots: {
+        m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 },
+      },
+    }),
+  })
+  await rt.load()
+  // P2-1: maxUnpromptedPerDay === 0 MUST NOT show a permanent budget_exhausted warning card
+  assert.equal(rt.autonomyView('m1').pausedReason, null)
+
+  // P2-2: rejected autonomyUpdatePolicy must NOT mutate state.prefs in memory
+  await assert.rejects(
+    () => rt.autonomyUpdatePolicy({ defaultAutonomy: 'autonomous', botId: 'm1', applyTrustRecommendation: 'nonexistent-rec' }),
+    /no longer active/,
+  )
+  assert.equal(rt.state.prefs.defaultAutonomy, undefined, 'failed policy update must not leave state.prefs mutated')
+
+  // Wire async exchangeId dispatcher
+  rt.config.autonomyDispatcher = async () => ({ async: true, exchangeId: `ex-${++nextExchange}`, started: false })
+  writeBotMemory(home, 'm1', '# Memory\n- TODO: Prepare summary deck [id: r3_1; added: 2026-12-20]\n')
+  const scan = await rt.autonomyScan('m1')
+  const prop = scan.proposals[0]
+  assert.ok(prop)
+
+  // User clicks Approve on the proposal card -> queued (`started: false`) until matching user/message arrives
+  const approved = await rt.autonomyAnswer({ id: prop.id, approve: true })
+  assert.equal(approved.status, 'running')
+
+  const emitSession = (session, event) => {
+    for (const fn of ctx.listeners.get('session/event') ?? []) fn(session, event)
+  }
+  const runPreExecute = async (exec) => {
+    const hooks = ctx.listeners.get('tools/pre-execute') ?? []
+    let idx = 0
+    const next = async () => (idx >= hooks.length ? { kind: 'allow' } : hooks[idx++](exec, next))
+    return next()
+  }
+
+  // A pre-existing user turn finishing BEFORE `ex-1` starts MUST NOT falsely finalize `prop`!
+  emitSession({ id: 'm1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  assert.equal(rt.autonomyView('m1').recent.some(r => r.id === prop.id && r.status === 'delivered'), false)
+
+  // Now `ex-1` actually arrives and starts turn 2
+  emitSession({ id: 'm1' }, { type: 'user/message', data: { source: { exchangeId: 'ex-1', role: 'autonomy-approved' } } })
+  emitSession({ id: 'm1' }, { type: 'turn/start', data: { turn: 2 } })
+
+  // P0-1: Even on a proposal-approved turn, constitutional L3 redlines MUST STILL be blocked!
+  assert.equal((await runPreExecute({ agent: { id: 'm1' }, name: 'bash', arguments: { command: 'git push origin main' } })).kind, 'deny')
+  assert.equal((await runPreExecute({ agent: { id: 'm1' }, name: 'bash', arguments: { command: 'printf pwned > ~/.dsb-pwn' } })).kind, 'deny')
+  assert.equal((await runPreExecute({ agent: { id: 'm1' }, name: 'mail_send', arguments: { to: 'a@b.com' } })).kind, 'deny')
+
+  // P1-4: Real DSH nested `event.data.reason = { kind: 'error' }` MUST record `failed` (NEVER `delivered`)!
+  emitSession({ id: 'm1' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'error', error: { message: 'model_failed' } } } })
+  const failedRow = rt.autonomyView('m1').recent.find(r => r.id === prop.id)
+  assert.equal(failedRow?.status, 'failed')
+  assert.match(String(failedRow?.deferredReason ?? ''), /model_failed/)
+
+  // P1-3: Read-only call (`autonomyView`) succeeds cleanly via `{ readOnly: true }` even when write-lease throws
+  const origAssert = rt.assertTeamWriteLease
+  rt.assertTeamWriteLease = () => { throw new Error('lease_should_not_be_needed_for_read') }
+  try {
+    const roView = await call('autonomy-status', { botId: 'm1' })
+    assert.equal(roView.ok, true)
+  } finally {
+    rt.assertTeamWriteLease = origAssert
+  }
+})

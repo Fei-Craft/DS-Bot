@@ -72489,17 +72489,111 @@ function tokenizeShellSegment(segment) {
   if (inToken) tokens.push(buf);
   return { tokens, unclosedQuote: quote2 !== 0 };
 }
-var ANCHORED_SAFE_TMP_RM_RE = /^rm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)\s+\/tmp\/(?!\.\.?(?:$|\/))([a-zA-Z0-9._-]+)\s*$/;
-function inspectShellRedlines(command, { protectedBranches = PROTECTED_GIT_BRANCHES } = {}) {
+var ANCHORED_SAFE_TMP_RM_RE = /^rm(?:\s+-[rRf]+)+\s+\/tmp\/(?!\.\.?(?:$|\/))([a-zA-Z0-9._-]+)\s*$/;
+var NESTED_SHELL_NAMES = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ash", "cmd", "cmd.exe", "pwsh", "pwsh.exe", "powershell", "powershell.exe"]);
+var INLINE_INTERPRETER_NAMES = /* @__PURE__ */ new Set(["python", "python3", "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "osascript", "awk", "gawk"]);
+var SHELL_WRITE_TARGET_TOOLS = /* @__PURE__ */ new Set(["cp", "mv", "install", "ln", "tee", "dd"]);
+function basenameLower(tok) {
+  return String(tok ?? "").replace(/^.*[/\\]/, "").toLowerCase();
+}
+function extractShellRedirectionTargets(segment) {
+  const targets = [];
+  let quote2 = 0;
+  let escaped = false;
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote2 !== 1) {
+      escaped = true;
+      continue;
+    }
+    if (quote2 === 1) {
+      if (ch === "'") quote2 = 0;
+      continue;
+    }
+    if (quote2 === 2) {
+      if (ch === '"') quote2 = 0;
+      continue;
+    }
+    if (ch === "'") {
+      quote2 = 1;
+      continue;
+    }
+    if (ch === '"') {
+      quote2 = 2;
+      continue;
+    }
+    if (ch === ">") {
+      let j = i + 1;
+      if (segment[j] === ">" || segment[j] === "|") j += 1;
+      if (segment[j] === "&") {
+        if (i === 0 || segment[i - 1] !== "&") {
+          let k = j + 1;
+          while (k < segment.length && /\s/.test(segment[k])) k += 1;
+          if (/^\d+$/.test(segment.slice(k).split(/\s/)[0] ?? "")) continue;
+        }
+      }
+      while (j < segment.length && /\s/.test(segment[j])) j += 1;
+      const rest = segment.slice(j);
+      const { tokens } = tokenizeShellSegment(rest);
+      const target = tokens[0];
+      if (target && target !== "/dev/null") targets.push(target);
+    }
+  }
+  return targets;
+}
+function inspectShellRedlinesAll(command, { protectedBranches = PROTECTED_GIT_BRANCHES } = {}) {
   const cmd = String(command ?? "").trim();
-  if (cmd === "") return null;
+  if (cmd === "") return [];
   const blocked = new Set(protectedBranches.map((b2) => String(b2).trim().toLowerCase()).filter(Boolean));
   const defaultProtected = protectedBranches[0] ?? "main";
   const segments = splitShellSegments(cmd);
+  const requests = [];
+  if (/\$\(|`/.test(cmd)) {
+    requests.push({ action: "delete_user_data", reason: "nested_command_substitution" });
+    return requests;
+  }
   for (const seg of segments) {
     const { tokens, unclosedQuote } = tokenizeShellSegment(seg);
     if (tokens.length === 0) continue;
-    const gitIdx = tokens.findIndex((tok) => /(?:^|[/\\])git(?:\.exe)?$/i.test(tok));
+    let headIdx = 0;
+    while (headIdx < tokens.length) {
+      const tok = tokens[headIdx];
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+        headIdx += 1;
+        continue;
+      }
+      const base = basenameLower(tok);
+      if (base === "env" || base === "sudo" || base === "command" || base === "nohup" || base === "time") {
+        headIdx += 1;
+        while (headIdx < tokens.length && tokens[headIdx].startsWith("-")) headIdx += 1;
+        continue;
+      }
+      break;
+    }
+    const headBase = basenameLower(tokens[headIdx] ?? "");
+    if (headBase === "eval" || headBase === "exec" || headBase === "source" || headBase === ".") {
+      requests.push({ action: "delete_user_data", reason: "nested_shell_eval" });
+      continue;
+    }
+    if (NESTED_SHELL_NAMES.has(headBase)) {
+      const rest = tokens.slice(headIdx + 1);
+      if (rest.some((t2) => /^(?:-[a-z]*c[a-z]*|\/c|-command|-encodedcommand|-enc)$/i.test(t2))) {
+        requests.push({ action: "git_push", targetBranch: defaultProtected, reason: "nested_shell_wrapper" });
+        continue;
+      }
+    }
+    if (INLINE_INTERPRETER_NAMES.has(headBase)) {
+      const rest = tokens.slice(headIdx + 1);
+      if (rest.some((t2) => /^(?:-[a-z]*[cer][a-z]*|--eval)$/i.test(t2))) {
+        requests.push({ action: "delete_user_data", reason: "inline_interpreter_code" });
+        continue;
+      }
+    }
+    const gitIdx = tokens.findIndex((tok, idx) => idx >= headIdx && /(?:^|[/\\])git(?:\.exe)?$/i.test(tok));
     if (gitIdx !== -1) {
       let i = gitIdx + 1;
       let subcmd = null;
@@ -72519,9 +72613,11 @@ function inspectShellRedlines(command, { protectedBranches = PROTECTED_GIT_BRANC
       }
       if (subcmd === "push") {
         if (unclosedQuote || /[$`]/.test(seg)) {
-          return { action: "git_push", targetBranch: defaultProtected };
+          requests.push({ action: "git_push", targetBranch: defaultProtected });
+          continue;
         }
         const positionals = [];
+        let blockedPush = false;
         for (let j = i; j < tokens.length; j += 1) {
           const tok = tokens[j];
           if (tok === "--") {
@@ -72529,7 +72625,9 @@ function inspectShellRedlines(command, { protectedBranches = PROTECTED_GIT_BRANC
             break;
           }
           if (/^(?:-f|--force|--force-with-lease|--force-if-includes|--mirror|--all|--delete|-d|--prune)$/i.test(tok) || tok.startsWith("--force-with-lease=")) {
-            return { action: "git_push", targetBranch: defaultProtected };
+            requests.push({ action: "git_push", targetBranch: defaultProtected });
+            blockedPush = true;
+            break;
           }
           if (tok === "-o" || tok === "--push-option" || tok === "--repo" || tok === "--receive-pack" || tok === "--exec") {
             j += 1;
@@ -72538,34 +72636,107 @@ function inspectShellRedlines(command, { protectedBranches = PROTECTED_GIT_BRANC
           if (tok.startsWith("-")) continue;
           positionals.push(tok);
         }
-        const refspecs = positionals.slice(1);
-        if (refspecs.length === 0) {
-          return { action: "git_push", targetBranch: defaultProtected };
-        }
-        for (const spec of refspecs) {
-          if (spec.startsWith("+")) return { action: "git_push", targetBranch: defaultProtected };
-          const destRaw = spec.includes(":") ? spec.slice(spec.indexOf(":") + 1) : spec;
-          const dest = destRaw.replace(/^refs\/heads\//i, "").replace(/^refs\/remotes\/[^/]+\//i, "").trim();
-          const lower = dest.toLowerCase();
-          if (dest === "" || lower === "head" || blocked.has(lower) || /[*?[\]$`]/.test(dest)) {
-            return { action: "git_push", targetBranch: blocked.has(lower) ? lower : defaultProtected };
+        if (!blockedPush) {
+          const refspecs = positionals.slice(1);
+          if (refspecs.length === 0) {
+            requests.push({ action: "git_push", targetBranch: defaultProtected });
+          } else {
+            for (const spec of refspecs) {
+              if (spec.startsWith("+")) {
+                requests.push({ action: "git_push", targetBranch: defaultProtected });
+                break;
+              }
+              const destRaw = spec.includes(":") ? spec.slice(spec.indexOf(":") + 1) : spec;
+              const dest = destRaw.replace(/^refs\/heads\//i, "").replace(/^refs\/remotes\/[^/]+\//i, "").trim();
+              const lower = dest.toLowerCase();
+              if (dest === "" || lower === "head" || blocked.has(lower) || /[*?[\]$`]/.test(dest)) {
+                requests.push({ action: "git_push", targetBranch: blocked.has(lower) ? lower : defaultProtected });
+                break;
+              }
+            }
           }
         }
       }
     }
-    const ghIdx = tokens.findIndex((tok) => /(?:^|[/\\])gh(?:\.exe)?$/i.test(tok));
-    if (ghIdx !== -1 && tokens[ghIdx + 1]?.toLowerCase() === "pr" && tokens[ghIdx + 2]?.toLowerCase() === "merge") {
-      return { action: "merge_pr", targetBranch: "main" };
+    const ghIdx = tokens.findIndex((tok, idx) => idx >= headIdx && /(?:^|[/\\])gh(?:\.exe)?$/i.test(tok));
+    if (ghIdx !== -1) {
+      let g = ghIdx + 1;
+      const ghSubs = [];
+      while (g < tokens.length && ghSubs.length < 2) {
+        const tok = tokens[g];
+        if (tok === "-R" || tok === "--repo" || tok === "-H" || tok === "--hostname") {
+          g += 2;
+          continue;
+        }
+        if (tok.startsWith("-")) {
+          g += 1;
+          continue;
+        }
+        ghSubs.push(tok.toLowerCase());
+        g += 1;
+      }
+      if (ghSubs[0] === "pr" && ghSubs[1] === "merge") {
+        requests.push({ action: "merge_pr", targetBranch: "main" });
+      }
     }
-    const isRmRecursive = /(?:^|[/\\])rm(?:\.exe)?$/i.test(tokens[0]) && tokens.some((t2) => /^-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*$/i.test(t2) || t2 === "--recursive") || /(?:^|[/\\])rmdir(?:\.exe)?$/i.test(tokens[0]) && tokens.some((t2) => /^\/s$/i.test(t2)) || /(?:^|[/\\])remove-item$/i.test(tokens[0]) && tokens.some((t2) => /^-recurse$/i.test(t2)) || /\brm\s+-[a-z]*(?:r[a-z]*f|f[a-z]*r)|\brmdir\s+\/s\b|\bRemove-Item\b[^;&|\n]*-Recurse\b/i.test(seg);
+    const segTokens = tokens.slice(headIdx);
+    const isRmRecursive = (headBase === "rm" || headBase === "rm.exe") && segTokens.slice(1).some((t2) => /^-[a-z]*[rR][a-z]*$/.test(t2) || t2 === "--recursive") || (headBase === "rmdir" || headBase === "rmdir.exe") && segTokens.slice(1).some((t2) => /^\/s$/i.test(t2)) || headBase === "remove-item" && segTokens.slice(1).some((t2) => /^-recurse$/i.test(t2));
     if (isRmRecursive) {
-      const isSingleSafeTmp = segments.length === 1 && !/[;&|\n\r$`]/.test(cmd) && ANCHORED_SAFE_TMP_RM_RE.test(cmd);
+      const isSingleSafeTmp = segments.length === 1 && !/[;&|\n\r$`<>]/.test(cmd) && ANCHORED_SAFE_TMP_RM_RE.test(cmd);
       if (!isSingleSafeTmp) {
-        return { action: "delete_user_data" };
+        requests.push({ action: "delete_user_data" });
+      }
+    }
+    const writeTargets = [...extractShellRedirectionTargets(seg)];
+    if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
+      if (headBase === "dd") {
+        for (const t2 of segTokens.slice(1)) {
+          if (t2.startsWith("of=")) writeTargets.push(t2.slice(3));
+        }
+      } else if (headBase === "tee") {
+        for (const t2 of segTokens.slice(1)) {
+          if (!t2.startsWith("-")) writeTargets.push(t2);
+        }
+      } else {
+        const pos = [];
+        for (let k = 1; k < segTokens.length; k += 1) {
+          const t2 = segTokens[k];
+          if (t2 === "-t" || t2 === "--target-directory") {
+            if (segTokens[k + 1]) writeTargets.push(segTokens[k + 1]);
+            k += 1;
+            continue;
+          }
+          if (t2.startsWith("-")) continue;
+          pos.push(t2);
+        }
+        if (pos.length > 0) writeTargets.push(pos.at(-1));
+      }
+    } else if (headBase === "sed" && segTokens.some((t2) => /^-i/.test(t2) || t2 === "--in-place")) {
+      const pos = segTokens.slice(1).filter((t2) => !t2.startsWith("-"));
+      if (pos.length >= 2) writeTargets.push(...pos.slice(1));
+    } else if (headBase === "curl" || headBase === "wget") {
+      for (let k = 1; k < segTokens.length; k += 1) {
+        const t2 = segTokens[k];
+        if (t2 === "-o" || t2 === "--output" || t2 === "-O" || t2 === "--output-document") {
+          if (segTokens[k + 1] && !segTokens[k + 1].startsWith("-")) writeTargets.push(segTokens[k + 1]);
+          k += 1;
+        }
+      }
+    }
+    for (const rawTarget of writeTargets) {
+      const target = String(rawTarget ?? "").trim();
+      if (target === "") continue;
+      if (target.startsWith("~") || /[$*?]/.test(target)) {
+        requests.push({ action: "file_write", targetPath: target, outsideWorkspace: true });
+      } else {
+        requests.push({ action: "file_write", targetPath: target });
       }
     }
   }
-  return null;
+  return requests;
+}
+function inspectShellRedlines(command, options = {}) {
+  return inspectShellRedlinesAll(command, options)[0] ?? null;
 }
 function autonomyPromptContract(level) {
   const resolved = isAutonomyLevel(level) ? level : DEFAULT_AUTONOMY;
