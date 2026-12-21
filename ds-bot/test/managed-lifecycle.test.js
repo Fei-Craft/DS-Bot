@@ -229,8 +229,10 @@ test('a template-only package restores its stable key and never grants execution
     await assert.rejects(rt.pluginEndpoint(action, { ...scope(), component: key, botId: 'alice' }), { code: 'bot/refused' })
   }
   await assert.rejects(rt.usePack('alice', shortName))
+  rt.botOf('alice').botTemplate = { key }
   for (const action of ['uninstall-managed', 'restore-managed']) {
-    const { token } = await rt.pluginEndpoint('preview-change-managed', { ...scope(), change: action })
+    const { token, bots } = await rt.pluginEndpoint('preview-change-managed', { ...scope(), change: action })
+    assert.deepEqual(bots, ['alice'])
     ;({ managed } = await rt.pluginEndpoint(action, { ...scope(), token }))
     record = managed.find(r => r.packageId === 'templates')
     if (action === 'uninstall-managed') {

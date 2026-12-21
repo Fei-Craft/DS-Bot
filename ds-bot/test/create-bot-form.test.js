@@ -109,6 +109,19 @@ test('the form opens on Model API and can create at once', () => {
   assert.equal(button('Create').props.disabled, false)
 })
 
+test('a creation surface without template actions explicitly skips the configured default', async () => {
+  const roster = { models: MODELS, prefs: { defaultBotTemplate: 'reviewer' } }
+  let payload
+  render(roster, { actions: { createBot: async value => { payload = value } } })
+  assert.equal(button('Create').props.disabled, false)
+  button('Create').props.onClick()
+  assert.equal(payload.templateChoice, null)
+
+  render(roster, { actions: { botTemplates: async () => ({ items: [] }) } })
+  assert.equal(button('Create').props.disabled, true)
+  assert.ok(button('Continue without template'))
+})
+
 test('the full-column form owns all picker portals but the inline form leaves them to Settings', () => {
   render({ models: MODELS })
   assert.equal(concrete.props['aria-modal'], true)

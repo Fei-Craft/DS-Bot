@@ -22,8 +22,11 @@ function changedFields(before, after) {
 
 function affectedBots(state, record) {
   const ids = new Set(record.grants.map(g => g.subject.id))
-  const names = new Set([...record.components, ...record.tombstones].map(c => c.shortName))
+  const components = [...record.components, ...record.tombstones]
+  const names = new Set(components.map(c => c.shortName))
+  const templates = new Set(components.filter(c => c.type === 'preset').map(c => c.key))
   for (const bot of Object.values(state?.bots ?? {})) {
+    if (templates.has(bot.botTemplate?.key)) ids.add(bot.id)
     for (const name of [...(bot.capabilities ?? []), ...(bot.packs ?? [])]) {
       const pack = state.capabilities?.items?.[name]
       if (names.has(name) || (pack?.kind === 'pack' && pack.items.some(id => names.has(id)))) ids.add(bot.id)

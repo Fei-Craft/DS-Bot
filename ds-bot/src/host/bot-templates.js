@@ -61,17 +61,18 @@ async function readTemplate(rt, key, signal) {
   return { key, record, definition: resolveTemplate(definitions, entry.component.id) }
 }
 
-function capability(rt, record, item, bot) {
+function capability(rt, record, item, bot, library) {
   const component = item.type === undefined ? undefined
     : record.components.find(c => c.type === item.type && c.id === item.id && !c.conflict)
-  const loaded = rt.capabilityLibraryView().find(row => item.type === undefined
+  const loaded = library.find(row => item.type === undefined
     ? !row.managed && row.name === item.id : row.managed?.component === component?.key && !!row.managed)
   if (!loaded) return { id: item.id, ...(component && { key: component.key }), required: item.required === true, status: 'missing' }
-  const authorized = !loaded.managed || (!!bot?.id && !rt.isLocalAgentRef?.(bot.model) &&
+  const authorized = !loaded.managed || (bot?.id && !rt.isLocalAgentRef?.(bot.model) &&
     !(bot.private && loaded.kind === 'mcp') && canSelectManaged(rt.plugins.managed, loaded, bot.id))
-  const selected = !!bot?.id && [...(bot.capabilities ?? []), ...(bot.packs ?? [])].includes(loaded.name)
+  const selected = bot?.id && [...(bot.capabilities ?? []), ...(bot.packs ?? [])].some(name =>
+    name === loaded.name || library.some(row => row.kind === 'pack' && row.name === name && row.items?.includes(loaded.name)))
   return { id: item.id, name: loaded.name, ...(component && { key: component.key }), required: item.required === true,
-    status: !authorized ? 'not-authorized' : selected ? 'selected' : 'not-selected' }
+    status: !bot?.id ? 'available' : !authorized ? 'not-authorized' : selected ? 'selected' : 'not-selected' }
 }
 
 export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
@@ -102,9 +103,13 @@ export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
       problems.push('Required Agent preset is unavailable or incompatible: ' + preset)
     }
   }
-  const recommendations = (definition.capabilities ?? []).map(item => capability(rt, record, item, bot ? { ...bot, model: model ?? bot.model } : undefined))
+  const items = definition.capabilities ?? []
+  const library = items.length ? rt.capabilityLibraryView() : []
+  const recommendations = items.map(item => capability(rt, record, item, bot ? { ...bot, model: model ?? bot.model } : undefined, library))
   for (const item of recommendations) {
-    if (item.required && item.status !== 'selected') problems.push('Required capability is not enabled for this Bot: ' + item.id)
+    if (!item.required) continue
+    if (item.status === 'missing') problems.push('The required Bot template capability is unavailable: ' + item.id)
+    else if (bot && item.status !== 'selected') problems.push('Required capability is not enabled for this Bot: ' + item.id)
   }
   const managed = rt.plugins.managed
   if (!usable(managed, record) || !managed.records().includes(record)) throw invalid('The Bot template changed. Preview it again.')
@@ -124,7 +129,7 @@ export async function confirmBotTemplate(rt, input, context) {
   const patch = Object.fromEntries(view.diff.filter(row => !row.keep || input.replace?.includes(row.field))
     .map(row => [row.field, row.candidate]))
   const text = Object.fromEntries(view.diff.map(row => [row.field, row.candidate]))
-  return { ...patch, ...(view.model === undefined ? {} : { model: view.model, changeEngine: true, effort: null }),
+  return { ...patch, ...(view.model === undefined || view.model === view.modelBefore ? {} : { model: view.model, changeEngine: true, effort: null }),
     ...(view.preset === undefined ? {} : { agentPreset: view.preset }),
     botTemplate: { key: view.key, title: view.title, text, model: view.model, agentPreset: view.preset,
       requires: view.recommendations.filter(item => item.required).map(({ id, key, name }) => ({ id, key, name })) } }
@@ -139,9 +144,12 @@ export async function assertBotTemplate(rt, bot, signal) {
     if (model !== template.model) throw invalid('The required Bot template model is unavailable: ' + template.model)
   }
   if (template.agentPreset !== undefined && !rt.isLocalAgentRef?.(bot.model)) await rt.checkedPreset(template.agentPreset)
-  for (const need of template.requires ?? []) {
+  const requires = template.requires ?? []
+  const library = requires.length ? rt.capabilityLibraryView() : []
+  for (const need of requires) {
     const component = record.components.find(item => item.key === need.key)
-    if ((need.key && !component) || capability(rt, record, { id: need.id, type: component?.type }, bot).status !== 'selected') {
+    if ((need.key && !component) ||
+      capability(rt, record, { id: need.id, type: component?.type }, bot, library).status !== (bot.id ? 'selected' : 'available')) {
       throw invalid('The required Bot template capability is unavailable: ' + need.id)
     }
   }

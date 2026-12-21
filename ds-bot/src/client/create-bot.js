@@ -63,7 +63,8 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const finalName = name.trim() || fallbackName
   const clash = roster.bots.some(bot => bot.name.toLowerCase() === finalName.toLowerCase())
   const problem = nameProblem(finalName)
-  const needsTemplateReview = Boolean(roster.prefs?.defaultBotTemplate) && template === undefined
+  const defaultTemplate = roster.prefs?.defaultBotTemplate
+  const needsTemplateReview = Boolean(defaultTemplate && actions.botTemplates) && template === undefined
   const blocked = busy || clash || Boolean(problem) || (local && chosen === '') || needsTemplateReview
   const runFolder = task => Promise.resolve(task).catch((failure) => {
     setError(failure?.message ?? String(failure))
@@ -76,6 +77,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     try {
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId })
       if (template !== undefined) payload.templateChoice = template?.choice ?? template
+      else if (defaultTemplate && !actions.botTemplates) payload.templateChoice = null
       const bot = await actions.createBot(payload)
       onCreated(bot)
     } catch (failure) {
@@ -129,7 +131,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     // The library is a block of its own under the look, not a part of the button row.
     library ? h(AvatarLibraryPanel, { actions, onPick: entry => { setImage(entry.image); setLibrary(false) } }) : null,
     h('div', { className: 'bt-create-section' },
-      h(BotTemplatePicker, { actions, defaultKey: roster.prefs?.defaultBotTemplate, selected: template, disabled: busy,
+      h(BotTemplatePicker, { actions, defaultKey: defaultTemplate, selected: template, disabled: busy,
         form: { role, instructions, model: chosen, agentPreset: local ? undefined : pickedPreset, workDir: workDir || undefined },
         onConfirm: (choice, title) => setTemplate({ key: choice.key, title, choice }), onClear: () => setTemplate(null),
       }),

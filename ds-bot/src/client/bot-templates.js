@@ -7,8 +7,9 @@ export function TemplatePreview({ view, settings = false, busy, onCancel, onConf
   const row = (label, value, key = label) => h(SettingRow, { key, label, stack: true }, value)
   const text = value => h('span', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, value || '—')
   const status = item => item.status === 'selected' ? t('Enabled')
-    : item.status === 'not-authorized' ? t('Not authorized')
-      : item.status === 'not-selected' ? t('Not enabled') : t('Unavailable')
+    : item.status === 'available' ? t('Installed')
+      : item.status === 'not-authorized' ? t('Not authorized')
+        : item.status === 'not-selected' ? t('Not enabled') : t('Unavailable')
   return h(DeepView, { title: view.title, detail: view.source },
     ...view.diff.map(({ field, base, current, candidate, keep }) => h('div', { key: field },
       h('strong', null, field === 'role' ? t('Label') : t('Instructions')),

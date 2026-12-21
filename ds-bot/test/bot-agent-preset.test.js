@@ -188,6 +188,12 @@ const text = message => (message.content ?? []).map(block => block.text ?? '').j
 test('installed Bot template variants preview, preserve later edits and block runs after removal', async t => {
   const host = start()
   t.after(host.stop)
+  const model = 'test/model'
+  Object.assign(host.ctx.llm, {
+    listProviders: () => [{ id: 'test', name: 'Test' }],
+    listModels: async () => [{ id: 'model' }],
+    resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'low', name: 'Low' }] } }),
+  })
   const namespace = 'com.github.fei-craft.ds-bot'
   const root = join(host.home, 'variant-source')
   mkdirSync(join(root, namespace, 'presets'), { recursive: true })
@@ -195,6 +201,8 @@ test('installed Bot template variants preview, preserve later edits and block ru
     base: { role: 'Reviewer', instructions: 'Check changes.', agentPreset: 'research' },
     concise: { extends: 'base', instructions: 'Keep it short.', capabilities: [{ type: 'skill', id: 'notes' }] },
     detailed: { extends: 'base', instructions: 'Explain the findings.' },
+    required: { model, capabilities: [{ type: 'skill', id: 'notes', required: true }] },
+    missing_skill: { capabilities: [{ type: 'skill', id: 'gone', required: true }] },
     cycle: { extends: 'cycle' },
     missing: { extends: 'absent' },
     unsafe: { private: false, permission: 'full-access' },
@@ -224,7 +232,7 @@ test('installed Bot template variants preview, preserve later edits and block ru
   let record = initial
   const keyOf = id => initial.components.find(c => c.type === 'preset' && c.id === id).key
   const key = keyOf('concise')
-  const inspect = (id = 'concise', botId) => ok('preview-bot-template', { key: keyOf(id), botId })
+  const inspect = (id = 'concise', botId, form) => ok('preview-bot-template', { key: keyOf(id), botId, form })
   for (const [id, reason] of [['cycle', /cycle/], ['missing', /Missing Bot template base/], ['unsafe', /Invalid Bot template fields/]]) {
     assert.match(await failure('preview-bot-template', { key: keyOf(id) }), reason)
   }
@@ -284,6 +292,31 @@ test('installed Bot template variants preview, preserve later edits and block ru
   await ok('update-bot', { id: 'chief', templateChoice: null })
   assert.equal(chief.botTemplate, undefined)
   assert.equal(chief.instructions, 'New template instructions.')
+
+  assert.match((await inspect('missing_skill')).problems[0], /unavailable: gone/)
+  const required = await inspect('required')
+  assert.deepEqual(required.problems, [])
+  assert.equal(required.recommendations[0].status, 'available')
+  await ok('default-bot-template', { choice: choice(required) })
+  const reviewer = await ok('create-bot', {
+    name: 'Pack reviewer', model, effort: 'low', templateChoice: choice(await inspect('required', undefined, { model })),
+  })
+  assert.equal(reviewer.effort, 'low')
+  assert.equal((await inspect('required', reviewer.id)).recommendations[0].status, 'not-authorized')
+  await assert.rejects(host.step(host.chatOf(reviewer.id)), /required Bot template capability is unavailable: notes/)
+  const skillComponent = record.components.find(c => c.type === 'skill' && c.id === 'notes')
+  const scope = { sourceId: record.sourceId, expectedGeneration: record.generation, botId: reviewer.id, component: skillComponent.key }
+  const { target } = await ok('plugins-describe-managed', scope)
+  await ok('plugins-grant-managed', { ...scope, target })
+  const reviewerBot = host.rt.botOf(reviewer.id)
+  const items = host.rt.state.capabilities.items
+  items.research = { name: 'research', kind: 'pack', items: ['unavailable-other-skill', skillComponent.shortName] }
+  reviewerBot.packs = ['research']
+  const withPack = await inspect('required', reviewer.id)
+  assert.equal(withPack.recommendations[0].status, 'selected')
+  await ok('update-bot', { id: reviewer.id, templateChoice: choice(withPack) })
+  assert.equal(reviewerBot.effort, 'low')
+  await host.step(host.chatOf(reviewer.id))
 })
 
 const completedTurnEvents = () => [

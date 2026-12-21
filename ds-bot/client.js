@@ -76444,7 +76444,7 @@ function TemplatePreview({ view, settings = false, busy, onCancel, onConfirm }) 
   const [replace, setReplace] = (0, import_react57.useState)([]);
   const row = (label, value, key = label) => (0, import_react57.createElement)(SettingRow, { key, label, stack: true }, value);
   const text = (value) => (0, import_react57.createElement)("span", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, value || "—");
-  const status = (item) => item.status === "selected" ? t("Enabled") : item.status === "not-authorized" ? t("Not authorized") : item.status === "not-selected" ? t("Not enabled") : t("Unavailable");
+  const status = (item) => item.status === "selected" ? t("Enabled") : item.status === "available" ? t("Installed") : item.status === "not-authorized" ? t("Not authorized") : item.status === "not-selected" ? t("Not enabled") : t("Unavailable");
   return (0, import_react57.createElement)(
     DeepView,
     { title: view.title, detail: view.source },
@@ -92256,7 +92256,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const finalName = name.trim() || fallbackName;
   const clash = roster.bots.some((bot) => bot.name.toLowerCase() === finalName.toLowerCase());
   const problem2 = nameProblem(finalName);
-  const needsTemplateReview = Boolean(roster.prefs?.defaultBotTemplate) && template === void 0;
+  const defaultTemplate = roster.prefs?.defaultBotTemplate;
+  const needsTemplateReview = Boolean(defaultTemplate && actions.botTemplates) && template === void 0;
   const blocked = busy || clash || Boolean(problem2) || local && chosen === "" || needsTemplateReview;
   const runFolder = (task) => Promise.resolve(task).catch((failure) => {
     setError(failure?.message ?? String(failure));
@@ -92269,6 +92270,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     try {
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId });
       if (template !== void 0) payload.templateChoice = template?.choice ?? template;
+      else if (defaultTemplate && !actions.botTemplates) payload.templateChoice = null;
       const bot = await actions.createBot(payload);
       onCreated(bot);
     } catch (failure) {
@@ -92359,7 +92361,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       { className: "bt-create-section" },
       (0, import_react85.createElement)(BotTemplatePicker, {
         actions,
-        defaultKey: roster.prefs?.defaultBotTemplate,
+        defaultKey: defaultTemplate,
         selected: template,
         disabled: busy,
         form: { role, instructions, model: chosen, agentPreset: local ? void 0 : pickedPreset, workDir: workDir || void 0 },
