@@ -33632,16 +33632,17 @@ function createAvatarRefCache(call2) {
   const fetchRef = (ref, payload) => {
     let job = inflight.get(ref);
     if (job === void 0) {
+      const owner = payload.roomId !== void 0 ? `room:${payload.roomId}` : `bot:${payload.botId}`;
       job = Promise.resolve().then(() => call2("avatar", payload)).then((reply) => {
         if (typeof reply?.image === "string") {
           const actual = typeof reply?.ref === "string" && reply.ref !== "" ? reply.ref : ref;
           if (latestLiveRefs.has(actual) || latestLiveRefs.has(ref)) {
             cache2.set(actual, reply.image);
           }
-          return { status: "ok", ref: actual, image: reply.image };
+          return { status: "ok", ref: actual, image: reply.image, owner };
         }
         if (reply !== null && typeof reply === "object" && reply.image === null) {
-          return { status: "empty" };
+          return { status: "empty", owner };
         }
         return { status: "error" };
       }).catch(() => ({ status: "error" })).finally(() => {
@@ -33718,11 +33719,11 @@ function createAvatarRefCache(call2) {
         return { ...entry, avatar: stripRef(avatar, cached) };
       }
       const outcome = results.get(avatar.imageRef);
-      if (outcome?.status === "ok") {
+      if (outcome?.status === "ok" && (outcome.ref === avatar.imageRef || outcome.owner === ownerKey)) {
         if (isLatest) ownerImage.set(ownerKey, outcome.image);
         return { ...entry, avatar: stripRef(avatar, outcome.image) };
       }
-      if (outcome?.status === "empty") {
+      if (outcome?.status === "empty" && outcome.owner === ownerKey) {
         if (isLatest) ownerImage.delete(ownerKey);
         return { ...entry, avatar: stripRef(avatar, void 0) };
       }
