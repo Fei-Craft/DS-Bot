@@ -308,7 +308,11 @@ export async function openLiveAudioCapture({ preRollMs = 300, maxUtteranceSecond
     silentGain.connect(audio.destination)
 
     let workletMounted = false
-    if (audio.audioWorklet && typeof URL.createObjectURL === 'function' && typeof Blob === 'function') {
+    // Electron Desktop enforces `script-src 'self'` (which Chromium applies to AudioWorklet
+    // blob: modules), so skip the blob: addModule attempt inside the desktop shell to avoid
+    // a noisy CSP violation and attach ScriptProcessorNode directly.
+    const isDesktop = typeof globalThis !== 'undefined' && Boolean(globalThis.dsBotApp)
+    if (!isDesktop && audio.audioWorklet && typeof URL.createObjectURL === 'function' && typeof Blob === 'function') {
       try {
         workletUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }))
         await audio.audioWorklet.addModule(workletUrl)

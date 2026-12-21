@@ -116,6 +116,40 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     }
   }
 
+  // Cross-provider credential isolation: scan ALL configurable provider entries
+  // (not only `providerIds`) so a custom OpenAI/Gemini-compatible gateway provider
+  // (e.g. `openrouter` with `apiKeyEnv: 'OPENAI_API_KEY'`) also blocks that shared ref
+  // from ever being sent to official OpenAI/Google Realtime endpoints.
+  for (const entry of entries) {
+    if (!entry || providerIds.includes(entry.provider)) continue
+    const profile = sections && Array.isArray(entry.settingsPath)
+      ? entry.settingsPath.reduce((val, k) => val?.[k], sections.get(entry.settingsNs)?.value)
+      : undefined
+    const explicitKeyRef = isRef(profile?.apiKeyEnv) ? profile.apiKeyEnv : ''
+    const defaultKeyRef = isRef(entry.defaultApiKeyEnv) ? entry.defaultApiKeyEnv : ''
+    const entryRefs = [explicitKeyRef, defaultKeyRef].filter(Boolean)
+    if (entryRefs.length === 0) continue
+    const urlCandidates = [
+      profile?.baseURL,
+      profile?.baseUrl,
+      ...(Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv.map(envGet) : []),
+      entry.defaultBaseURL,
+      entry.defaultBaseUrl,
+    ]
+    const nonOfficial = urlCandidates.some((raw) => {
+      const origin = originOf(raw)
+      return origin !== undefined && origin !== officialOrigin
+    })
+    if (nonOfficial) {
+      for (const ref of entryRefs) {
+        blockedRefs.add(ref)
+        if (!blockReason && defaultRefs.includes(ref)) {
+          blockReason = `Provider "${entry.provider}" shares ${ref} with a custom gateway; official Realtime requires a dedicated official API key.`
+        }
+      }
+    }
+  }
+
   // Check launchEnvironment across EVERY env var name (baseUrlEnv + all matched
   // entries' entry.baseURLEnv): if ANY points at a non-official gateway, defaultRefs
   // in launchEnvironment belong to that gateway and must NEVER be read as official

@@ -1018,6 +1018,25 @@ test('liveVoiceRoutes blocks secondary GOOGLE_API_KEY on custom Gemini gateway w
   }))
   const st4 = await unsetExplicitFallback['live-realtime-status'].handler({})
   assert.equal(st4.providers.openai.configured, true)
+
+  // Cross-provider shared ref: an unrelated custom gateway provider (e.g. openrouter) pointing
+  // at a non-official baseURL with apiKeyEnv:'OPENAI_API_KEY' MUST block OPENAI_API_KEY from
+  // being sent to official OpenAI Realtime!
+  const crossProviderBlocked = liveVoiceRoutes(makeRt({
+    providers: [
+      { provider: 'openrouter', settingsNs: 'llm', settingsPath: ['openrouter'] },
+      { provider: 'openai', settingsNs: 'llm', settingsPath: ['openai'] },
+    ],
+    settings: [{
+      ns: 'llm',
+      value: {
+        openrouter: { baseURL: 'https://openrouter.ai/api/v1', apiKeyEnv: 'OPENAI_API_KEY' },
+        openai: {},
+      },
+    }],
+    creds: { OPENAI_API_KEY: 'sk-or-v1-secret' },
+  }))
+  assert.equal((await crossProviderBlocked['live-realtime-status'].handler({})).providers.openai.configured, false)
 })
 
 test('formatLiveContextHeader preserves literal brackets in paths while plainSpeakableText and stripLiveVoiceHeader still strip the header', () => {
@@ -1938,6 +1957,33 @@ test('Cascade isolates retired Turn A chunks interleaved after Turn B start and 
     emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 90, block: 1, text: 'Non-stream block one.' } })
     await tick()
     assert.equal(spoken.length, beforeNonStream + 1)
+
+    // 2b. Zero-text steer (start -> steer before any text -> end -> settled message) MUST suppress
+    //     the settled message of the interrupted Turn 1!
+    const beforeZeroSteer = spoken.length
+    running = true
+    emit('stream', { sessionId: 'b1', attemptId: 'zero-1', phase: 'start' })
+    recs[0].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Actually stop and run lint' } }] })
+    await tick()
+    emit('stream', { sessionId: 'b1', attemptId: 'zero-1', phase: 'end' })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 91, text: 'Old zero-stream reply.' } })
+    await tick()
+    assert.equal(spoken.length, beforeZeroSteer)
+
+    // 2c. Short 1-token aborted stream ('I') with NO settled message MUST NOT swallow a later
+    //     unrelated reply starting with 'I' ('I fixed the bug cleanly.').
+    running = false
+    emit('stream', { sessionId: 'b1', attemptId: 'short-1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'short-1', text: 'I' })
+    session.interrupt()
+    emit('stream', { sessionId: 'b1', attemptId: 'short-1', phase: 'end' })
+    emit('stream', { sessionId: 'b1', attemptId: 'short-2', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'short-2', phase: 'end' })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 92, text: 'I fixed the bug cleanly.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'I fixed the bug cleanly.')
+    FakeAudio.all.at(-1).end()
+    await tick()
 
     // 3. Aborted speechQueue's finish() callback MUST NOT clobber newer 'thinking' phase after submitSpoken!
     const phasesAfterAbort = []
