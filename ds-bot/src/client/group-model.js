@@ -1,12 +1,15 @@
 // The model picker of a group chat's member panel: one pick moves every member and the
 // group's own Session together, and the Thinking level of the picked model then applies
 // to all of them. `ModelMenu` draws the picker; this only decides what a pick writes.
-import { createElement as h, Fragment, useRef, useState } from 'react'
+import { createElement as h, Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { SwitchIcon } from './icons.js'
 import { ModelMenu } from './model-menu.js'
 import { resultLine, summaryLine } from './bot-model-batch.js'
 import { planGroupModelChange, runGroupModelChange } from './group-model-batch.js'
 import { t } from './i18n.js'
+
+const matchesWrite = (owner, patch) => owner.model === patch.model
+  && (patch.effort === undefined || (owner.effort ?? null) === patch.effort)
 
 // What a run left behind, in one line: the members' tally, every member that failed with
 // its reason, and the group's own Session, which is not a Bot and can fail on its own.
@@ -33,12 +36,21 @@ export function GroupModelPicker({ room, members, roster, actions }) {
   const latest = useRef({ room, members, roster, actions })
   latest.current = { room, members, roster, actions }
   const written = useRef({ room: null, bots: new Map() })
-  const drained = useRef(false)
-  // A render that follows the last run carries the host's answers, so the overlay can go.
-  if (drained.current && running.current === 0) {
-    drained.current = false
-    written.current = { room: null, bots: new Map() }
-  }
+  // A finished RPC can precede the React commit that carries its roster update.
+  useLayoutEffect(() => {
+    if (written.current.room !== null && matchesWrite(room, written.current.room)) written.current.room = null
+    const seen = new Set()
+    for (const bot of members) {
+      seen.add(bot.id)
+      const patch = written.current.bots.get(bot.id)
+      if (patch !== undefined && matchesWrite(bot, patch)) written.current.bots.delete(bot.id)
+    }
+    for (const id of written.current.bots.keys()) if (!seen.has(id)) written.current.bots.delete(id)
+  })
+  const withWrites = (room, members) => ({
+    own: written.current.room === null ? room : { ...room, ...written.current.room },
+    bots: members.map(bot => (written.current.bots.has(bot.id) ? { ...bot, ...written.current.bots.get(bot.id) } : bot)),
+  })
   const readOnly = Boolean(roster?.readOnly)
   const apply = (ref, effort) => {
     if (readOnly || !ref) return undefined
@@ -58,8 +70,7 @@ export function GroupModelPicker({ room, members, roster, actions }) {
     }
     const run = last.current.then(() => {
       const { room: current, members: people, roster: team } = latest.current
-      const own = written.current.room === null ? current : { ...current, ...written.current.room }
-      const bots = people.map(bot => (written.current.bots.has(bot.id) ? { ...bot, ...written.current.bots.get(bot.id) } : bot))
+      const { own, bots } = withWrites(current, people)
       return runGroupModelChange({ members: bots, room: own, ref, effort, models: team.models, updateBot, setRoomModel })
     })
     last.current = run.then(() => {}, () => {})
@@ -76,31 +87,28 @@ export function GroupModelPicker({ room, members, roster, actions }) {
       throw error
     }).finally(() => {
       running.current -= 1
-      if (running.current === 0) {
-        drained.current = true
-        setBusy(false)
-      }
+      if (running.current === 0) setBusy(false)
     })
   }
   const hasFailure = (results ?? []).some(entry => entry.status === 'failed')
-  const effort = room.effort ?? null
-  const reapplyEffort = room.model !== undefined && planGroupModelChange(
-    members.filter(bot => (bot.effort ?? null) !== effort), room.model, roster?.models, effort,
+  const { own, bots } = withWrites(room, members)
+  const reapplyEffort = own.model !== undefined && planGroupModelChange(
+    bots, own.model, roster?.models, own.effort ?? null,
   ).some(entry => entry.action === 'change')
   const leading = h(Fragment, null,
     busy
       ? h('span', { className: 'bt-model-spin bt-gm-spin', 'aria-hidden': true })
       : h('span', { className: 'bt-gm-ico', 'aria-hidden': true }, h(SwitchIcon)),
-    room.model ? h('span', { className: 'bt-gm-scope' }, t('All')) : null)
+    own.model ? h('span', { className: 'bt-gm-scope' }, t('All')) : null)
   return h('div', { className: 'bt-gm' },
     h(ModelMenu, {
-      bot: { id: room.id, name: room.name, model: room.model, effort: room.effort },
+      bot: { id: room.id, name: room.name, model: own.model, effort: own.effort },
       roster, actions,
       compact: true, disabled: readOnly || busy,
       label: t("Change every member's model"),
       leading,
       onPick: (ref) => { apply(ref)?.catch(() => {}) },
-      onPickEffort: effort => apply(room.model, effort === undefined ? null : effort),
+      onPickEffort: effort => apply(written.current.room?.model ?? latest.current.room.model, effort === undefined ? null : effort),
       reapplyEffort,
     }),
     results === null ? null : h('div', { className: 'bt-gm-status', role: 'status', 'data-tone': hasFailure ? 'danger' : undefined }, groupChangeLine(results)))

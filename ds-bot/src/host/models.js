@@ -1743,6 +1743,12 @@ export function install(rt) {
     const select = () => applyRoomSelection(sessionId, room, { force })
     return room === undefined ? select() : withRoomSelection(room.id, select)
   }
+  async function roomSelectionRoute(sessionId, room, ref, explicitEffort) {
+    const modelScope = await sessionModelScope(sessionId, { cwd: room?.workDir }, ref)
+    const effort = explicitEffort ?? await desiredEffort({ effort: room?.effort }, ref, modelScope)
+    const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
+    return { route, modelScope }
+  }
   async function applyRoomSelection(sessionId, room, { force = false, beforeSelect, explicitEffort, persist = true } = {}) {
     beforeSelect?.()
     if (readOnly()) return
@@ -1758,10 +1764,8 @@ export function install(rt) {
       const ref = await roomModel(sessionId, room)
       if (beforeSelect !== undefined && ref !== room.model) throw new Error(`Model ${room.model} is not available`)
       if (ref === undefined) return
-      const modelScope = await sessionModelScope(sessionId, { cwd: room?.workDir }, ref)
       // The level the user picked for the group, while the model it runs on serves it.
-      const effort = explicitEffort ?? await desiredEffort({ effort: room?.effort }, ref, modelScope)
-      const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
+      const { route, modelScope } = await roomSelectionRoute(sessionId, room, ref, explicitEffort)
       const applied = sessionSelections.get(sessionId)
       if (!forced && applied !== undefined && sameSelection(applied, route)) { roomRetry.delete(sessionId); return }
       const result = await selectSessionModel(sessionId, route, { force: forced, modelScope, beforeSelect, persist })
@@ -1868,10 +1872,12 @@ export function install(rt) {
       if (!committed) {
         roomRetry.set(sessionId, true)
         try {
-          live()
-          const route = previous ?? splitRef(await roomModel(sessionId, room))
-          if (route !== undefined) {
-            const modelScope = await sessionModelScope(sessionId, { cwd: room.workDir }, `${route.provider}/${route.model}`)
+          const restored = live()
+          const ref = previous === undefined ? await roomModel(sessionId, restored) : `${previous.provider}/${previous.model}`
+          if (ref !== undefined) {
+            const { route, modelScope } = previous === undefined
+              ? await roomSelectionRoute(sessionId, restored, ref)
+              : { route: previous, modelScope: await sessionModelScope(sessionId, { cwd: restored.workDir }, ref) }
             await selectSessionModel(sessionId, route, { force: true, modelScope, beforeSelect: live, persist: false })
             roomRetry.delete(sessionId)
           }

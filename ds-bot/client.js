@@ -121665,6 +121665,7 @@ async function runGroupModelChange({ members, room: room2, ref, effort, models: 
 // src/client/group-model.js
 var import_react140 = require("react");
 init_i18n();
+var matchesWrite = (owner, patch) => owner.model === patch.model && (patch.effort === void 0 || (owner.effort ?? null) === patch.effort);
 function groupChangeLine(results) {
   const members = results.filter((entry) => !entry.group);
   const parts = members.length > 0 ? [summaryLine(members)] : [];
@@ -121681,13 +121682,22 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
   const latest = (0, import_react140.useRef)({ room: room2, members, roster, actions });
   latest.current = { room: room2, members, roster, actions };
   const written = (0, import_react140.useRef)({ room: null, bots: /* @__PURE__ */ new Map() });
-  const drained = (0, import_react140.useRef)(false);
-  if (drained.current && running.current === 0) {
-    drained.current = false;
-    written.current = { room: null, bots: /* @__PURE__ */ new Map() };
-  }
+  (0, import_react140.useLayoutEffect)(() => {
+    if (written.current.room !== null && matchesWrite(room2, written.current.room)) written.current.room = null;
+    const seen = /* @__PURE__ */ new Set();
+    for (const bot of members) {
+      seen.add(bot.id);
+      const patch = written.current.bots.get(bot.id);
+      if (patch !== void 0 && matchesWrite(bot, patch)) written.current.bots.delete(bot.id);
+    }
+    for (const id of written.current.bots.keys()) if (!seen.has(id)) written.current.bots.delete(id);
+  });
+  const withWrites = (room3, members2) => ({
+    own: written.current.room === null ? room3 : { ...room3, ...written.current.room },
+    bots: members2.map((bot) => written.current.bots.has(bot.id) ? { ...bot, ...written.current.bots.get(bot.id) } : bot)
+  });
   const readOnly = Boolean(roster?.readOnly);
-  const apply2 = (ref, effort2) => {
+  const apply2 = (ref, effort) => {
     if (readOnly || !ref) return void 0;
     const setRoomModel = async (roomId, model, level) => {
       const reply = await latest.current.actions.sideCall("room-model", { roomId, ref: model, ...level === void 0 ? {} : { effort: level } });
@@ -121702,9 +121712,8 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
     };
     const run2 = last.current.then(() => {
       const { room: current2, members: people, roster: team } = latest.current;
-      const own = written.current.room === null ? current2 : { ...current2, ...written.current.room };
-      const bots = people.map((bot) => written.current.bots.has(bot.id) ? { ...bot, ...written.current.bots.get(bot.id) } : bot);
-      return runGroupModelChange({ members: bots, room: own, ref, effort: effort2, models: team.models, updateBot, setRoomModel });
+      const { own: own2, bots: bots2 } = withWrites(current2, people);
+      return runGroupModelChange({ members: bots2, room: own2, ref, effort, models: team.models, updateBot, setRoomModel });
     });
     last.current = run2.then(() => {
     }, () => {
@@ -121713,38 +121722,35 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
     setBusy(true);
     return run2.then((entries3) => {
       setResults(entries3);
-      const own = entries3.find((entry) => entry.group);
-      if (own?.status === "failed" || own?.status === "skipped") throw new Error(resultLine(own));
+      const own2 = entries3.find((entry) => entry.group);
+      if (own2?.status === "failed" || own2?.status === "skipped") throw new Error(resultLine(own2));
     }, (error) => {
       latest.current.actions.reportError?.(error, "group-model");
       throw error;
     }).finally(() => {
       running.current -= 1;
-      if (running.current === 0) {
-        drained.current = true;
-        setBusy(false);
-      }
+      if (running.current === 0) setBusy(false);
     });
   };
   const hasFailure = (results ?? []).some((entry) => entry.status === "failed");
-  const effort = room2.effort ?? null;
-  const reapplyEffort = room2.model !== void 0 && planGroupModelChange(
-    members.filter((bot) => (bot.effort ?? null) !== effort),
-    room2.model,
+  const { own, bots } = withWrites(room2, members);
+  const reapplyEffort = own.model !== void 0 && planGroupModelChange(
+    bots,
+    own.model,
     roster?.models,
-    effort
+    own.effort ?? null
   ).some((entry) => entry.action === "change");
   const leading = (0, import_react140.createElement)(
     import_react140.Fragment,
     null,
     busy ? (0, import_react140.createElement)("span", { className: "bt-model-spin bt-gm-spin", "aria-hidden": true }) : (0, import_react140.createElement)("span", { className: "bt-gm-ico", "aria-hidden": true }, (0, import_react140.createElement)(SwitchIcon)),
-    room2.model ? (0, import_react140.createElement)("span", { className: "bt-gm-scope" }, t("All")) : null
+    own.model ? (0, import_react140.createElement)("span", { className: "bt-gm-scope" }, t("All")) : null
   );
   return (0, import_react140.createElement)(
     "div",
     { className: "bt-gm" },
     (0, import_react140.createElement)(ModelMenu, {
-      bot: { id: room2.id, name: room2.name, model: room2.model, effort: room2.effort },
+      bot: { id: room2.id, name: room2.name, model: own.model, effort: own.effort },
       roster,
       actions,
       compact: true,
@@ -121755,7 +121761,7 @@ function GroupModelPicker({ room: room2, members, roster, actions }) {
         apply2(ref)?.catch(() => {
         });
       },
-      onPickEffort: (effort2) => apply2(room2.model, effort2 === void 0 ? null : effort2),
+      onPickEffort: (effort) => apply2(written.current.room?.model ?? latest.current.room.model, effort === void 0 ? null : effort),
       reapplyEffort
     }),
     results === null ? null : (0, import_react140.createElement)("div", { className: "bt-gm-status", role: "status", "data-tone": hasFailure ? "danger" : void 0 }, groupChangeLine(results))

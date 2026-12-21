@@ -277,6 +277,25 @@ test('saving a group model is atomic with its witness, and a failed save restore
   assert.deepEqual(selected, [`${room.id}:deepseek/v4-pro`, `${room.id}:${flash}:high`])
 })
 
+test('a failed group model save restores the prior effort with no cached selection for a live Session', async (t) => {
+  const { rt, ctx, selected, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'high' }] } })
+  const { id } = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal((await rt.channelCall('room-model', { roomId: id, ref: 'deepseek/v4-flash', effort: 'high' })).ok, true)
+  ctx.emit('agent/disposed', { agent: { id } })
+  ctx.sessions.get = sessionId => sessionId === id ? { id } : undefined
+  const save = rt.save
+  rt.save = async (options) => {
+    if (options?.required) throw new Error('disk write failed')
+    return save(options)
+  }
+  selected.length = 0
+  assert.equal((await rt.channelCall('room-model', { roomId: id, ref: 'deepseek/v4-pro', effort: null })).ok, false)
+  assert.deepEqual(selected, [`${id}:deepseek/v4-pro`, `${id}:deepseek/v4-flash:high`])
+})
+
 test('overlapping room picks inherit effort from the earlier committed pick', async (t) => {
   const { rt, ctx, selected, stop } = await start()
   t.after(stop)

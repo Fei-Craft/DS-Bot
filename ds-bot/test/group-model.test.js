@@ -17,6 +17,7 @@ const { outputFiles } = await build({
 })
 let hooks
 let slot
+let layoutEffects
 const stateSlot = (init) => {
   const index = slot++
   if (!(index in hooks)) hooks[index] = init()
@@ -27,7 +28,10 @@ const mount = Component => {
   return props => {
     hooks = slots
     slot = 0
-    return Component(props)
+    layoutEffects = []
+    const tree = Component(props)
+    for (const effect of layoutEffects) effect()
+    return tree
   }
 }
 const react = {
@@ -37,7 +41,7 @@ const react = {
     const slots = hooks
     return [slots[index], next => { slots[index] = typeof next === 'function' ? next(slots[index]) : next }]
   },
-  useEffect() {}, useLayoutEffect() {}, useMemo: make => make(), useCallback: fn => fn,
+  useEffect() {}, useLayoutEffect: effect => layoutEffects.push(effect), useMemo: make => make(), useCallback: fn => fn,
   useRef: current => hooks[stateSlot(() => ({ current }))], useId: () => 'id', Fragment: Symbol('Fragment'),
 }
 const module = { exports: {} }
@@ -192,18 +196,53 @@ test('a pick that returns to the starting stop while a run is out is written aga
     ['bot', 'writer', { model: 'official/flash', effort: null }],
   ])
   calls.length = 0
+  render(props)
   const current = render({ ...props, room: { ...props.room, effort: 'low' }, members: onPick.map(bot => ({ ...bot, effort: 'low' })) })
   await walk(current).find(node => typeof node.props?.onPickEffort === 'function').props.onPickEffort('low')
   assert.deepEqual(calls, [], 'after draining, the next render uses fresh props rather than the old overlay')
 })
 
+test('a completed batch still shows its writes and accepts a reversal before the roster catches up', async () => {
+  const calls = []
+  const model = MODELS[0].ref
+  const props = {
+    room: { ...room, model },
+    members: [{ ...members[0], model }],
+    roster: { models: MODELS },
+    actions: {
+      sideCall: async (name, body) => {
+        calls.push([name, body])
+        return { ref: body.ref, effort: body.effort }
+      },
+      updateBot: async (id, patch) => { calls.push(['bot', id, patch]) },
+    },
+  }
+  const render = mount(GroupModelPicker)
+  const menu = props => walk(render(props)).find(node => typeof node.props?.onPickEffort === 'function').props
+  await menu(props).onPickEffort('high')
+  calls.length = 0
+  const stale = menu(props)
+  assert.equal(stale.disabled, false)
+  assert.equal(stale.bot.effort, 'high')
+  const partial = menu({ ...props, members: props.members.map(bot => ({ ...bot, effort: 'high' })) })
+  await partial.onPickEffort(undefined)
+  assert.deepEqual(plain(calls), [
+    ['room-model', { roomId: 'r1', ref: model, effort: null }],
+    ['bot', 'chief', { model, effort: null }],
+  ])
+})
+
 test('a mixed group can commit its current Thinking level or reset to its current Default', async () => {
   const reasoning = { defaultEffort: 'low', efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] }
-  for (const effort of ['high', undefined]) {
+  for (const [effort, memberModel, memberEffort] of [
+    ['high', 'official/flash', 'low'],
+    [undefined, 'official/flash', 'low'],
+    ['high', 'official/pro', 'high'],
+  ]) {
     const { menu, calls } = picker({
       room: { ...room, model: 'official/flash', effort },
       members: [
-        { ...members[0], model: 'official/flash', effort: 'low' },
+        { ...members[0], model: memberModel, effort: memberEffort },
         { ...members[1], model: 'official/flash', effort },
       ],
     })
