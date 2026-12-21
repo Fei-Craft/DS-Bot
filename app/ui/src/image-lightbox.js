@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom'
 import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
-import { decodeBase64ToBytes, fileSizeText, previewImageCache, revokeBlobUrl } from './image-cache.js'
+import { decodeBase64ToBytes, fileSizeText, imageSizeCache, isInlineImageUrl, previewImageCache, reservedImageStyle, revokeBlobUrl } from './image-cache.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 import { LAYER } from '../../../ds-bot/src/client/ui/layers.js'
 
@@ -464,22 +464,37 @@ export function ToolImageThumb({
   label,
   compact = false,
   showMeta = true,
+  sessionId = '',
 }) {
   const attachmentId = attachment?.attachmentId
   const direct = typeof attachment?.previewUrl === 'string' && attachment.previewUrl !== '' ? attachment.previewUrl : null
-  const [src, setSrc] = useState(direct)
+  const [srcState, setSrcState] = useState(() => ({ id: attachmentId, url: direct }))
   const [state, setState] = useState(direct ? 'ready' : (attachmentId ? 'loading' : 'empty'))
+  const [decodedSrc, setDecodedSrc] = useState(null)
+  const [failedSrc, setFailedSrc] = useState(null)
   const [zoomed, setZoomed] = useState(false)
   const [ctxMenu, setCtxMenu] = useState(null)
+  const imgRef = useRef(null)
+  const dimKey = attachmentId ? `tool-img:${sessionId || ''}:${attachmentId}` : null
+  const src = direct ?? (srcState.id === attachmentId ? srcState.url : null)
+
+  useEffect(() => {
+    const img = imgRef.current
+    if (!src || !img) return
+    if (img.complete && img.naturalWidth > 0) {
+      if (dimKey) imageSizeCache.set(dimKey, img.naturalWidth, img.naturalHeight)
+      setDecodedSrc(src)
+    }
+  }, [src, dimKey])
 
   useEffect(() => {
     if (direct) {
-      setSrc(direct)
+      setSrcState(prev => (prev.id === attachmentId && prev.url === direct ? prev : { id: attachmentId, url: direct }))
       setState('ready')
       return undefined
     }
     if (!attachmentId) {
-      setSrc(null)
+      setSrcState(prev => (prev.id === attachmentId && prev.url === null ? prev : { id: attachmentId, url: null }))
       setState('empty')
       return undefined
     }
@@ -503,10 +518,10 @@ export function ToolImageThumb({
       if (!alive) return
       if (resolved) {
         releasePreview = previewImageCache.acquireUrl(resolved)
-        setSrc(resolved)
+        setSrcState({ id: attachmentId, url: resolved })
         setState('ready')
       } else {
-        setSrc(null)
+        setSrcState({ id: attachmentId, url: null })
         setState('error')
       }
     }
@@ -529,6 +544,7 @@ export function ToolImageThumb({
       className: compact ? 'dsb-timg-placeholder is-compact' : 'dsb-timg-placeholder',
       role: 'status',
       'aria-label': t('Loading image…'),
+      'data-bt-img-pending': '',
     },
     h('span', { className: 'dsb-timg-ph-ico', 'aria-hidden': true }, h(ImageIcon)),
     h('span', { className: 'dsb-timg-ph-text' }, t('Loading image…')))
@@ -541,8 +557,13 @@ export function ToolImageThumb({
       showMeta && meta ? h('span', { className: 'dsb-timg-ph-meta' }, meta) : null)
   }
 
+  const savedDims = !compact && dimKey ? imageSizeCache.peek(dimKey) : null
+  const imgPending = !compact && !savedDims && decodedSrc !== src && failedSrc !== src
   return h(Fragment, null,
-    h('div', { className: compact ? 'dsb-timg-wrap is-compact' : 'dsb-timg-wrap' },
+    h('div', {
+      className: compact ? 'dsb-timg-wrap is-compact' : 'dsb-timg-wrap',
+      'data-bt-img-pending': imgPending ? '' : undefined,
+    },
       h('button', {
         type: 'button',
         className: 'dsb-timg-btn',
@@ -555,7 +576,24 @@ export function ToolImageThumb({
           setCtxMenu({ x: event.clientX, y: event.clientY })
         },
       },
-      h('img', { className: 'dsb-timg', src, alt: title, loading: 'lazy' }),
+      h('img', {
+        ref: imgRef,
+        className: 'dsb-timg',
+        src,
+        alt: title,
+        loading: isInlineImageUrl(src) ? undefined : 'lazy',
+        width: savedDims?.width,
+        height: savedDims?.height,
+        style: reservedImageStyle(savedDims, '220px', '360px'),
+        onLoad: (event) => {
+          if (dimKey) imageSizeCache.set(dimKey, event?.currentTarget?.naturalWidth, event?.currentTarget?.naturalHeight)
+          setDecodedSrc(src)
+        },
+        onError: () => {
+          if (dimKey) imageSizeCache.delete(dimKey)
+          setFailedSrc(src)
+        },
+      }),
       label ? h('span', { className: 'dsb-timg-label' }, label) : null),
       showMeta && meta && !compact ? h('div', { className: 'dsb-timg-meta' }, meta) : null),
     h(ImageContextMenu, {
