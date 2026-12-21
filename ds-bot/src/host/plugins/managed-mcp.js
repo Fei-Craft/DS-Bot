@@ -6,25 +6,10 @@ import { createGateway } from '../connectors/gateway.js'
 import { decidePluginAuthorization } from '../feature-plugin-authorization.js'
 import { createMcpClientLoader } from '../mcp-client-loader.js'
 import { assertBindingField, resolveManagedMcp } from './managed-mcp-config.js'
+import { createManagedMcpStdio } from './managed-mcp-stdio.js'
 
 const denied = () => new Error('Managed MCP unavailable or authorization expired')
 const text = value => typeof value === 'string' && value.trim() !== ''
-
-// The SDK inherits stderr. Keep server diagnostics out of host logs and forward EOF on disposal.
-const launch = `
-  const names = JSON.parse(process.argv[1])
-  const env = Object.fromEntries(names.map(key => [key, process.env[key]]))
-  const child = require('node:child_process').spawn(process.argv[2], process.argv.slice(3), {
-    env,
-    stdio: ['pipe', 'inherit', 'ignore'], shell: false,
-  })
-  child.on('error', () => process.exit(1))
-  child.on('exit', () => process.exit())
-  child.stdin.on('error', () => {})
-  process.on('SIGTERM', () => child.kill('SIGKILL'))
-  process.stdin.pipe(child.stdin)
-  process.stdin.on('end', () => child.kill('SIGKILL'))
-`
 
 async function targetOf(config) {
   if (config.transport === 'streamable-http') return config.url
@@ -69,14 +54,14 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
     const controller = new AbortController()
     const registry = privateRegistry()
     signal.throwIfAborted()
-    let gateway, fiber, closing, value, boundFields
+    let gateway, stdio, fiber, closing, value, boundFields
     function release() {
       if (!closing) {
         signal.removeEventListener('abort', release)
         controller.abort()
         if (boundFields) delete boundFields[binding.field]
         value = undefined
-        closing = Promise.allSettled([gateway?.close(), fiber?.dispose()]).then(results => {
+        closing = Promise.allSettled([gateway?.close(), stdio?.close(), fiber?.dispose()]).then(results => {
           if (results.some(result => result.status === 'rejected')) throw denied()
         })
         closing.catch(() => {})
@@ -141,6 +126,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       if (initial.transport === 'streamable-http') {
         gateway = createGateway({ credential: id => id === serverName && !controller.signal.aborted ? initial : undefined,
           readOnly: () => facts().session.readOnly,
+          onUnauthorized: () => false,
           beforeForward: async (url, path) => {
             if (path !== '/' || url !== initial.url) throw denied()
             await check('connect')
@@ -156,7 +142,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         value = await credential(structuredClone(binding), structuredClone(request), controller.signal)
         if (!text(value) || value.includes('\0')) throw denied()
       }
-      const config = await check('connect')
+      let config = await check('connect')
       if (binding) assertBindingField(config, binding.field)
       if (gateway) {
         if (binding) {
@@ -171,10 +157,9 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
           boundFields = config.env
           boundFields[binding.field] = value
         }
-        const names = Object.keys(config.env).filter(key => config.env[key] !== '' || config.declared.includes(key))
-        delete config.declared
-        config.args = ['-e', launch, '--', JSON.stringify(names), config.command, ...config.args]
-        config.command = process.execPath
+        stdio = createManagedMcpStdio(config, binding?.field)
+        config = await stdio.launcher()
+        controller.signal.throwIfAborted()
       }
       const options = client.Config({ ...config, serverName, expandTemplates: false, reconnect: { enabled: false },
         failOnStartupError: true, startupTimeoutMs: 15000 })

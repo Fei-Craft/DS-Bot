@@ -19,7 +19,7 @@ async function fixture(t, server) {
   await writeFile(join(directory, 'demo.exe'), '', { mode: 0o700 })
   const { fingerprint: revision } = await previewPluginDirectory(directory)
   const resolved = { component: { type: 'mcp', id: 'demo' }, directory, revision }
-  return { directory, data, resolve: () => resolveManagedMcp(resolved, data) }
+  return { home, directory, data, resolve: (dataDirectory = data) => resolveManagedMcp(resolved, dataDirectory) }
 }
 
 test('managed stdio keeps argv separate, expands once and shadows ambient authority', async t => {
@@ -56,6 +56,41 @@ test('bare command resolves on host PATH and data cwd cannot follow a junction',
   await rm(work, { recursive: true })
   await symlink(directory, work, 'junction')
   await assert.rejects(resolve())
+})
+
+test('managed data directories accept aliases above the data leaf without following links inside it', async t => {
+  const { home, data, resolve } = await fixture(t, {
+    type: 'stdio', command: 'node', cwd: '${PLUGIN_DATA}/work/inner',
+  })
+  const alias = join(home, 'home-link')
+  const work = join(data, 'work')
+  await symlink(home, alias, 'junction')
+  const aliasedData = join(alias, 'data')
+  await mkdir(join(work, 'inner'), { recursive: true })
+  const config = await resolve(aliasedData)
+  assert.equal(config.cwd, join(work, 'inner'))
+  assert.equal(config.env.PLUGIN_DATA, data)
+  await symlink(data, join(home, 'data-link'), 'junction')
+  await assert.rejects(resolve(join(home, 'data-link')), /Unsafe MCP path/)
+  await rm(work, { recursive: true })
+  const other = join(home, 'other')
+  await mkdir(join(other, 'inner'), { recursive: true })
+  await symlink(other, work, 'junction')
+  await assert.rejects(resolve(aliasedData), /Unsafe MCP path/)
+})
+
+test('binding ignores masked ambient names but not empty manifest declarations', async t => {
+  const key = 'mcp_fixture_' + process.pid
+  process.env[key] = 'ambient'
+  t.after(() => { delete process.env[key] })
+  const { resolve } = await fixture(t, {
+    type: 'stdio', command: './demo.exe', env: { OUTPUT: '' },
+  })
+  const config = await resolve()
+  assert.equal(config.env[key], '')
+  assertBindingField(config, key.toUpperCase())
+  assert.throws(() => assertBindingField(config, 'OUTPUT'), /Conflicting MCP binding/)
+  assert.throws(() => assertBindingField(config, 'output'), /Conflicting MCP binding/)
 })
 
 test('unsafe declarations and unsupported transports never yield launch configs', async t => {

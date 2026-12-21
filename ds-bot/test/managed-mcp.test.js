@@ -70,7 +70,7 @@ async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']
   return { open, regrant, input, reads, key, policy, signal, revoke, root, directory: join(root, record.snapshot) }
 }
 
-async function endpoint(t, redirect) {
+async function endpoint(t, redirect, respond) {
   const requests = []
   const service = createServer(async (req, res) => {
     if (req.method !== 'POST') return res.writeHead(405).end()
@@ -79,6 +79,7 @@ async function endpoint(t, redirect) {
     const rpc = JSON.parse(body)
     requests.push({ method: rpc.method, auth: req.headers.authorization, literal: req.headers['x-test'], url: req.url })
     if (redirect) return res.writeHead(307, { location: redirect }).end()
+    if (respond) return respond(rpc, res)
     if (rpc.id === undefined) return res.writeHead(202).end()
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply(rpc, 'remote')))
   })
@@ -89,12 +90,24 @@ async function endpoint(t, redirect) {
 }
 
 test('real DSH stdio handles separate arguments, private environment, resources and release', async t => {
+  const ambient = { ELECTRON_RUN_AS_NODE: '1', my_token: 'ambient' }
+  for (const [key, value] of Object.entries(ambient)) {
+    const previous = process.env[key]
+    process.env[key] = value
+    t.after(() => {
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    })
+  }
   const script = `
     const reply = ${reply.toString()}
+    process.on('SIGTERM', () => {})
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
       const rpc = JSON.parse(line)
       if (rpc.id !== undefined) console.log(JSON.stringify(reply(rpc, JSON.stringify([
         process.cwd(), process.argv[1], !!process.env.MY_TOKEN, process.env.PLUGIN_DATA, process.pid,
+        !!process.env.ELECTRON_RUN_AS_NODE, Object.keys(process.env).includes('my_token'),
+        !!process.env.DS_BOT_MCP_RELAY_NONCE,
       ]))))
     })
   `
@@ -104,13 +117,52 @@ test('real DSH stdio handles separate arguments, private environment, resources 
   assert.deepEqual((await handle.listTools()).map(tool => tool.name), ['echo'])
   assert.equal((await handle.listResources()).resources[0].uri, 'file:///ok')
   const result = await handle.call('echo', {})
-  const [cwd, arg, bound, data, pid] = JSON.parse(result.content[0].text)
+  const [cwd, arg, bound, data, pid, electronMode, ambientAlias, relayNonce] = JSON.parse(result.content[0].text)
   assert.deepEqual([cwd, arg, bound, data], [f.directory, 'arg with spaces &', true, f.input.dataDirectory])
+  assert.equal(electronMode, false)
+  assert.equal(ambientAlias, false)
+  assert.equal(relayNonce, false)
   assert.equal((await handle.read('file:///ok')).contents[0].text, 'read')
   f.signal.abort()
   await handle.release()
   await assert.rejects(handle.call('echo', {}))
   assert.throws(() => process.kill(pid, 0))
+})
+
+test('managed HTTP does not refresh on first request or session rebuild when upstream returns 401', async t => {
+  let initializes = 0
+  const { server, requests } = await endpoint(t, null, (rpc, res) => {
+    if (rpc.method !== 'initialize') return res.writeHead(404).end()
+    if (++initializes !== 2) return res.writeHead(401).end('unauthorized')
+    res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'fixture-session' })
+      .end(JSON.stringify(reply(rpc)))
+  })
+  const f = await fixture(t, server)
+  let gateway
+  await f.open({ load: async () => ({
+    name: 'managed-mcp-http-probe', Config: client.Config, apply(_, config) { gateway = config },
+  }) })
+  const send = (method, params, session) => fetch(gateway.url, {
+    method: 'POST',
+    headers: { ...gateway.headers, 'content-type': 'application/json', ...(session && { 'mcp-session-id': session }) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  })
+  const initialize = { protocolVersion: '2025-03-26' }
+  const unauthorized = await send('initialize', initialize)
+  assert.equal(unauthorized.status, 200)
+  assert.equal((await unauthorized.json()).error.code, -32001)
+  const connected = await send('initialize', initialize)
+  await connected.json()
+  const session = connected.headers.get('mcp-session-id')
+  assert.equal(session, 'fixture-session')
+  const expired = await send('tools/list', {}, session)
+  assert.equal(expired.status, 404)
+  await expired.text()
+  const failedRebuild = await send('tools/list', {}, session)
+  assert.equal(failedRebuild.status, 404)
+  assert.deepEqual(await failedRebuild.json(), { error: 'connector session expired' })
+  assert.deepEqual(requests.map(({ method }) => method), ['initialize', 'initialize', 'tools/list', 'initialize'])
+  assert.deepEqual(f.reads, ['selected'])
 })
 
 test('Streamable HTTP injects only selected account, leaves templates literal, denies ungranted resource', async t => {

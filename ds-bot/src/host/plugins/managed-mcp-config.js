@@ -1,11 +1,11 @@
 import { constants } from 'node:fs'
-import { access, realpath, stat } from 'node:fs/promises'
+import { access, lstat, realpath, stat } from 'node:fs/promises'
 import { validateHeaderName } from 'node:http'
-import { delimiter, extname, isAbsolute, join, relative } from 'node:path'
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { SENSITIVE_ENV_PATTERN } from './env.js'
 import { previewPluginDirectory } from './preview-directory.js'
 
-const inherited = /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL|LC_CTYPE|ELECTRON_RUN_AS_NODE)$/i
+const inherited = /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL|LC_CTYPE)$/i
 const reserved = /^(?:PLUGIN_ROOT$|PLUGIN_DATA$|DSH(?:_|$)|DS_BOT(?:_|$)|NODE_|LD_|DYLD_|ELECTRON_|PYTHON|NPM_|BASH_ENV$|ENV$|COMSPEC$|SHELL$|HOME$|USERPROFILE$|SSH_|KUBECONFIG$|DOCKER_|GPG_|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i
 const controlled = /^(?:host|connection|keep-alive|content-length|transfer-encoding|upgrade|te|trailer|expect|origin|referer|accept|content-type|mcp-session-id|mcp-protocol-version|last-event-id|forwarded|via|proxy-.*|sec-.*|x-forwarded-.*)$/i
 
@@ -21,8 +21,8 @@ function checkField(transport, field) {
 
 export function assertBindingField(config, field) {
   checkField(config.transport, field)
-  const fields = config.transport === 'stdio' ? config.env : config.headers
-  if (Object.keys(fields).some(key => key.toLowerCase() === field.toLowerCase() && (key !== field || fields[key] !== ''))) {
+  const names = config.transport === 'stdio' ? config.declared : Object.keys(config.headers)
+  if (names.some(key => key.toLowerCase() === field.toLowerCase())) {
     throw new Error('Conflicting MCP binding')
   }
 }
@@ -32,6 +32,14 @@ async function checkedPath(path, directory) {
   const info = await stat(actual)
   if (relative(path, actual) || !(directory ? info.isDirectory() : info.isFile())) throw new Error('Unsafe MCP path')
   return actual
+}
+
+async function checkedDataDirectory(path) {
+  path = resolve(path)
+  const parent = await realpath(dirname(path))
+  const leaf = join(parent, basename(path))
+  if (!(await lstat(leaf)).isDirectory()) throw new Error('Unsafe MCP path')
+  return checkedPath(leaf, true)
 }
 
 async function executable(root, command) {
@@ -72,7 +80,7 @@ export async function resolveManagedMcp({ component, directory, revision }, data
   }
   if (!isAbsolute(dataDirectory)) throw new Error('Expected absolute MCP data directory')
   const root = preview.sourceCandidate
-  const data = await checkedPath(dataDirectory, true)
+  const data = await checkedDataDirectory(dataDirectory)
   const expand = value => {
     if (value.includes('\0')) throw new Error('Invalid MCP value')
     return value.replace(/\$\{PLUGIN_(ROOT|DATA)\}/gu, (_, name) => name === 'ROOT' ? root : data)
