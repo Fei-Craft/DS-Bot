@@ -683,39 +683,49 @@ export function UsagePage({ roster, actions, focusId }) {
     setColorRev(n => n + 1)
     flushModelColors()
   }
+  const [retrying, setRetrying] = useState(false)
   const retryRef = useRef(null)
   useEffect(() => {
     let stopped = false
     let timer
-    let inFlight = false
+    let inFlight = null
+    let hasError = false
     const schedule = (ms) => {
       clearTimeout(timer)
       if (stopped || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
       timer = setTimeout(() => void load(), ms)
     }
-    const load = async () => {
-      if (inFlight || stopped) return
-      inFlight = true
+    const load = () => {
+      if (stopped) return undefined
+      if (inFlight) return inFlight
       clearTimeout(timer)
-      try {
-        const value = await actions.usage()
-        if (stopped) return
-        // A large render: as a transition it yields to the browser while it runs.
-        startTransition(() => setView(value))
-        setError('')
-        // While older chats are still being read, totals catch up quickly.
-        schedule(value.scanning ? 3000 : 20000)
-      } catch (failure) {
-        if (stopped) return
-        setError(failure?.message ?? String(failure))
-        schedule(10000)
-      } finally {
-        inFlight = false
-      }
+      if (hasError) setRetrying(true)
+      const promise = (async () => {
+        try {
+          const value = await actions.usage()
+          if (stopped) return
+          hasError = false
+          // A large render: as a transition it yields to the browser while it runs.
+          startTransition(() => setView(value))
+          setError('')
+          // While older chats are still being read, totals catch up quickly.
+          schedule(value.scanning ? 3000 : 20000)
+        } catch (failure) {
+          if (stopped) return
+          hasError = true
+          setError(failure?.message ?? String(failure))
+          schedule(10000)
+        } finally {
+          inFlight = null
+          if (!stopped) setRetrying(false)
+        }
+      })()
+      inFlight = promise
+      return promise
     }
     retryRef.current = () => {
-      if (inFlight || stopped) return undefined
-      return load()
+      if (stopped) return undefined
+      return inFlight ?? load()
     }
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') clearTimeout(timer)
@@ -824,6 +834,7 @@ export function UsagePage({ roster, actions, focusId }) {
           title: t('Could not load usage'),
           message: hostText(error),
           hint: t('Retrying automatically every 10 seconds.'),
+          retrying,
           onRetry: () => retryRef.current?.(),
         })
       : h('div', { className: 'bt-us', 'aria-busy': true }, h(Skeleton))

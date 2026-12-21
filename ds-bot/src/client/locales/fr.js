@@ -803,7 +803,6 @@ export const FR = {
   "Top up ↗": "Recharger ↗",
   "Retry": "Réessayer",
   "Reload window": "Recharger la fenêtre",
-  "Reload page": "Recharger la page",
   "Could not load model providers": "Impossible de charger les fournisseurs de modèles",
   "Could not load provider": "Impossible de charger le fournisseur",
   "Could not load usage": "Impossible de charger l'utilisation",

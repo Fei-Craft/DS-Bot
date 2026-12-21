@@ -810,7 +810,6 @@ export const DE = {
   'Top up ↗': 'Aufladen ↗',
   Retry: 'Erneut versuchen',
   'Reload window': 'Fenster neu laden',
-  'Reload page': 'Seite neu laden',
   'Could not load model providers': 'Modellanbieter konnten nicht geladen werden',
   'Could not load provider': 'Anbieter konnte nicht geladen werden',
   'Could not load usage': 'Nutzung konnte nicht geladen werden',

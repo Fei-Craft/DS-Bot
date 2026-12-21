@@ -220,6 +220,7 @@ async function loadModules(react) {
   const uiPrimitivesStub = new Proxy({}, {
     get: (_target, prop) => () => react.createElement('span', { 'data-dsh-icon': String(prop) }),
   })
+  const docListeners = new Map()
   runInNewContext(result.outputFiles[0].text, {
     module: mod,
     exports: mod.exports,
@@ -243,12 +244,22 @@ async function loadModules(react) {
     },
     document: {
       visibilityState: 'visible',
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set())
+        docListeners.get(type).add(fn)
+      },
+      removeEventListener(type, fn) {
+        docListeners.get(type)?.delete(fn)
+      },
     },
     DSH: dshStub,
   })
-  return mod.exports
+  return {
+    ...mod.exports,
+    dispatchDocumentEvent(type) {
+      for (const fn of docListeners.get(type) ?? []) fn()
+    },
+  }
 }
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 10))
@@ -268,7 +279,7 @@ test('RecoverableError renders alert card, hint, secondary action, and deduplica
     message: 'Host timeout',
     hint: 'Retrying automatically every 10 seconds.',
     onRetry,
-    secondaryLabel: 'Reload page',
+    secondaryLabel: 'Reload window',
     onSecondary: () => { secondaryCalls += 1 },
   })
 
@@ -296,7 +307,7 @@ test('RecoverableError renders alert card, hint, secondary action, and deduplica
   tree = rt.render(el())
   assert.equal(findButtons(tree, 'Retry')[0].props.disabled, false)
 
-  findButtons(tree, 'Reload page')[0].props.onClick()
+  findButtons(tree, 'Reload window')[0].props.onClick()
   assert.equal(secondaryCalls, 1)
   rt.cleanup()
 })
@@ -318,7 +329,7 @@ test('PageBoundary catches render errors, remounts child on Retry, and resets on
   assert.ok(collectText(tree).includes('This page could not be shown.'))
   const retryBtn = findButtons(tree, 'Retry')[0]
   assert.ok(retryBtn)
-  assert.ok(findButtons(tree, 'Reload page')[0])
+  assert.ok(findButtons(tree, 'Reload window')[0])
 
   // Clicking Retry increments retryCount and remounts FlakyPage in place.
   shouldThrow = false
@@ -486,15 +497,16 @@ test('ProvidersPage, AddChooser, and ProviderEditor recover from fetch failures 
 
 test('History, MemoryDialog, and UsagePage render RecoverableError with working Retry', async () => {
   const rt = createRuntime()
-  const { History, MemoryDialog, UsagePage } = await loadModules(rt.react)
+  const { History, MemoryDialog, UsagePage, dispatchDocumentEvent } = await loadModules(rt.react)
 
-  // 1. History
+  // 1. History (keeps RecoverableError mounted with Retrying… while reload is in flight)
   let histCalls = 0
+  let resolveSecondHist
   const histActions = {
-    memoryHistory: async () => {
+    memoryHistory: () => {
       histCalls += 1
-      if (histCalls === 1) throw new Error('History read failed')
-      return { rows: [], more: null }
+      if (histCalls === 1) return Promise.reject(new Error('History read failed'))
+      return new Promise(resolve => { resolveSecondHist = resolve })
     },
   }
   const elHist = () => rt.react.createElement(History, { owner: { id: 'b1', name: 'Bot' }, actions: histActions, undo: async () => true, now: Date.now() })
@@ -504,6 +516,11 @@ test('History, MemoryDialog, and UsagePage render RecoverableError with working 
   assert.equal(findAlerts(tree).length, 1)
   assert.ok(collectText(tree).includes('History read failed'))
   findButtons(tree, 'Retry')[0].props.onClick()
+  tree = rt.render(elHist())
+  const histRetryingBtn = findButtons(tree, 'Retrying…')[0]
+  assert.ok(histRetryingBtn, 'History should keep RecoverableError mounted showing Retrying…')
+  assert.equal(histRetryingBtn.props.disabled, true)
+  resolveSecondHist({ rows: [], more: null })
   await tick()
   tree = rt.render(elHist())
   assert.equal(findAlerts(tree).length, 0)
@@ -531,13 +548,21 @@ test('History, MemoryDialog, and UsagePage render RecoverableError with working 
   assert.equal(findAlerts(tree).length, 0)
   assert.equal(memCalls, 2)
 
-  // 3. UsagePage
+  // 3. UsagePage (reflects automatic retry in Retrying… state and shares in-flight promise)
   let usageCalls = 0
+  let resolveAutoRetry
+  let rejectAutoRetry
   const usageActions = {
-    usage: async () => {
+    usage: () => {
       usageCalls += 1
-      if (usageCalls === 1) throw new Error('Ledger unavailable')
-      return { now: '2026-12-19T10:00:00Z', rows: [], owners: [], models: [], scanning: false }
+      if (usageCalls === 1) return Promise.reject(new Error('Ledger unavailable'))
+      if (usageCalls === 2) {
+        return new Promise((resolve, reject) => {
+          resolveAutoRetry = resolve
+          rejectAutoRetry = reject
+        })
+      }
+      return Promise.resolve({ now: '2026-12-19T10:00:00Z', rows: [], owners: [], models: [], scanning: false })
     },
     openSettings() {},
   }
@@ -548,10 +573,34 @@ test('History, MemoryDialog, and UsagePage render RecoverableError with working 
   assert.equal(findAlerts(tree).length, 1)
   assert.ok(collectText(tree).includes('Ledger unavailable'))
   assert.ok(collectText(tree).includes('Retrying automatically every 10 seconds.'))
-  findButtons(tree, 'Retry')[0].props.onClick()
+  const usageRetryBefore = findButtons(tree, 'Retry')[0]
+  assert.ok(usageRetryBefore)
+
+  // Trigger a background automatic retry via visibilitychange while the error card is mounted.
+  dispatchDocumentEvent('visibilitychange')
+  assert.equal(usageCalls, 2)
+  // Clicking the stale Retry handler before re-render attaches to the in-flight promise without duplicating the request.
+  usageRetryBefore.props.onClick()
+  assert.equal(usageCalls, 2)
+  tree = rt.render(elUsage())
+  const usageBusyBtn = findButtons(tree, 'Retrying…')[0]
+  assert.ok(usageBusyBtn, 'UsagePage should show Retrying… while automatic retry is in flight')
+  assert.equal(usageBusyBtn.props.disabled, true)
+
+  // When the automatic retry fails, the button returns to enabled Retry.
+  void resolveAutoRetry
+  rejectAutoRetry(new Error('Ledger still unavailable'))
+  await tick()
+  tree = rt.render(elUsage())
+  const usageRetryAfter = findButtons(tree, 'Retry')[0]
+  assert.ok(usageRetryAfter)
+  assert.equal(usageRetryAfter.props.disabled, false)
+
+  // Manual Retry then succeeds and clears the alert.
+  usageRetryAfter.props.onClick()
   await tick()
   tree = rt.render(elUsage())
   assert.equal(findAlerts(tree).length, 0)
-  assert.equal(usageCalls, 2)
+  assert.equal(usageCalls, 3)
   rt.cleanup()
 })

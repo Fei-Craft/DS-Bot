@@ -719,7 +719,6 @@ var init_zh = __esm({
       "Top up ↗": "去充值 ↗",
       Retry: "重试",
       "Reload window": "重新加载窗口",
-      "Reload page": "重新加载页面",
       "Could not load model providers": "无法加载模型提供商",
       "Could not load provider": "无法加载提供商",
       "Could not load usage": "无法加载用量数据",
@@ -5143,7 +5142,6 @@ var init_ja = __esm({
       "Top up ↗": "チャージする ↗",
       "Retry": "再試行",
       "Reload window": "ウィンドウを再読み込み",
-      "Reload page": "ページを再読み込み",
       "Could not load model providers": "モデルプロバイダーを読み込めませんでした",
       "Could not load provider": "プロバイダーを読み込めませんでした",
       "Could not load usage": "使用量を読み込めませんでした",
@@ -9840,7 +9838,6 @@ var init_ko = __esm({
       "Top up ↗": "충전하기 ↗",
       Retry: "재시도",
       "Reload window": "창 새로고침",
-      "Reload page": "페이지 새로고침",
       "Could not load model providers": "모델 제공자를 불러올 수 없습니다",
       "Could not load provider": "제공자를 불러올 수 없습니다",
       "Could not load usage": "사용량을 불러올 수 없습니다",
@@ -14576,7 +14573,6 @@ var init_es = __esm({
       "Top up ↗": "Recargar ↗",
       Retry: "Reintentar",
       "Reload window": "Recargar ventana",
-      "Reload page": "Recargar página",
       "Could not load model providers": "No se pudieron cargar los proveedores de modelos",
       "Could not load provider": "No se pudo cargar el proveedor",
       "Could not load usage": "No se pudo cargar el uso",
@@ -19306,7 +19302,6 @@ var init_fr = __esm({
       "Top up ↗": "Recharger ↗",
       "Retry": "Réessayer",
       "Reload window": "Recharger la fenêtre",
-      "Reload page": "Recharger la page",
       "Could not load model providers": "Impossible de charger les fournisseurs de modèles",
       "Could not load provider": "Impossible de charger le fournisseur",
       "Could not load usage": "Impossible de charger l'utilisation",
@@ -24003,7 +23998,6 @@ var init_de = __esm({
       "Top up ↗": "Aufladen ↗",
       Retry: "Erneut versuchen",
       "Reload window": "Fenster neu laden",
-      "Reload page": "Seite neu laden",
       "Could not load model providers": "Modellanbieter konnten nicht geladen werden",
       "Could not load provider": "Anbieter konnte nicht geladen werden",
       "Could not load usage": "Nutzung konnte nicht geladen werden",
@@ -74595,9 +74589,6 @@ function History({ owner, actions, undo, now: now3 }) {
     reloading.current = true;
     latest.current += 1;
     setPaging(false);
-    setLoadError("");
-    setRows(null);
-    setMore(null);
     try {
       await load();
     } finally {
@@ -106422,37 +106413,47 @@ function UsagePage({ roster, actions, focusId }) {
     setColorRev((n) => n + 1);
     flushModelColors();
   };
+  const [retrying, setRetrying] = (0, import_react105.useState)(false);
   const retryRef = (0, import_react105.useRef)(null);
   (0, import_react105.useEffect)(() => {
     let stopped = false;
     let timer3;
-    let inFlight = false;
+    let inFlight = null;
+    let hasError = false;
     const schedule = (ms) => {
       clearTimeout(timer3);
       if (stopped || typeof document !== "undefined" && document.visibilityState === "hidden") return;
       timer3 = setTimeout(() => void load(), ms);
     };
-    const load = async () => {
-      if (inFlight || stopped) return;
-      inFlight = true;
+    const load = () => {
+      if (stopped) return void 0;
+      if (inFlight) return inFlight;
       clearTimeout(timer3);
-      try {
-        const value = await actions.usage();
-        if (stopped) return;
-        (0, import_react105.startTransition)(() => setView(value));
-        setError("");
-        schedule(value.scanning ? 3e3 : 2e4);
-      } catch (failure) {
-        if (stopped) return;
-        setError(failure?.message ?? String(failure));
-        schedule(1e4);
-      } finally {
-        inFlight = false;
-      }
+      if (hasError) setRetrying(true);
+      const promise = (async () => {
+        try {
+          const value = await actions.usage();
+          if (stopped) return;
+          hasError = false;
+          (0, import_react105.startTransition)(() => setView(value));
+          setError("");
+          schedule(value.scanning ? 3e3 : 2e4);
+        } catch (failure) {
+          if (stopped) return;
+          hasError = true;
+          setError(failure?.message ?? String(failure));
+          schedule(1e4);
+        } finally {
+          inFlight = null;
+          if (!stopped) setRetrying(false);
+        }
+      })();
+      inFlight = promise;
+      return promise;
     };
     retryRef.current = () => {
-      if (inFlight || stopped) return void 0;
-      return load();
+      if (stopped) return void 0;
+      return inFlight ?? load();
     };
     const onVisibility2 = () => {
       if (document.visibilityState === "hidden") clearTimeout(timer3);
@@ -106546,6 +106547,7 @@ function UsagePage({ roster, actions, focusId }) {
       title: t("Could not load usage"),
       message: hostText(error),
       hint: t("Retrying automatically every 10 seconds."),
+      retrying,
       onRetry: () => retryRef.current?.()
     }) : (0, import_react105.createElement)("div", { className: "bt-us", "aria-busy": true }, (0, import_react105.createElement)(Skeleton3));
   }
@@ -107748,7 +107750,7 @@ var PageBoundary = class extends import_react107.Component {
       return (0, import_react107.createElement)(RecoverableError, {
         title: t("This page could not be shown."),
         onRetry: this.retry,
-        secondaryLabel: t("Reload page"),
+        secondaryLabel: t("Reload window"),
         onSecondary: () => requestWindowReload()
       });
     }

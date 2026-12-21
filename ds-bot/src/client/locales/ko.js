@@ -810,7 +810,6 @@ export const KO = {
   'Top up ↗': '충전하기 ↗',
   Retry: '재시도',
   'Reload window': '창 새로고침',
-  'Reload page': '페이지 새로고침',
   'Could not load model providers': '모델 제공자를 불러올 수 없습니다',
   'Could not load provider': '제공자를 불러올 수 없습니다',
   'Could not load usage': '사용량을 불러올 수 없습니다',

@@ -803,7 +803,6 @@ export const JA = {
   "Top up ↗": "チャージする ↗",
   "Retry": "再試行",
   "Reload window": "ウィンドウを再読み込み",
-  "Reload page": "ページを再読み込み",
   "Could not load model providers": "モデルプロバイダーを読み込めませんでした",
   "Could not load provider": "プロバイダーを読み込めませんでした",
   "Could not load usage": "使用量を読み込めませんでした",

@@ -283,9 +283,6 @@ export function History({ owner, actions, undo, now }) {
     reloading.current = true
     latest.current += 1
     setPaging(false)
-    setLoadError('')
-    setRows(null)
-    setMore(null)
     try {
       await load()
     } finally {

@@ -671,7 +671,6 @@ export const ZH = {
   'Top up ↗': '去充值 ↗',
   Retry: '重试',
   'Reload window': '重新加载窗口',
-  'Reload page': '重新加载页面',
   'Could not load model providers': '无法加载模型提供商',
   'Could not load provider': '无法加载提供商',
   'Could not load usage': '无法加载用量数据',

@@ -810,7 +810,6 @@ export const ES = {
   'Top up ↗': 'Recargar ↗',
   Retry: 'Reintentar',
   'Reload window': 'Recargar ventana',
-  'Reload page': 'Recargar página',
   'Could not load model providers': 'No se pudieron cargar los proveedores de modelos',
   'Could not load provider': 'No se pudo cargar el proveedor',
   'Could not load usage': 'No se pudo cargar el uso',

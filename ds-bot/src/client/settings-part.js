@@ -461,7 +461,7 @@ export class PageBoundary extends Component {
       return h(RecoverableError, {
         title: t('This page could not be shown.'),
         onRetry: this.retry,
-        secondaryLabel: t('Reload page'),
+        secondaryLabel: t('Reload window'),
         onSecondary: () => requestWindowReload(),
       })
     }
