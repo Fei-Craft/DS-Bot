@@ -22,7 +22,7 @@ Agent: <Agent> (<Model>)
 
 | Before / 改前 | After / 改后 |
 | --- | --- |
-| <!-- ![before](<url>) --> | <!-- ![after](<url>) --> |
+| <!-- attach before screenshot --> | <!-- attach after screenshot --> |
 
 ## Changelog
 
