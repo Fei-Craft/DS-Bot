@@ -39,7 +39,7 @@ test('Devin CLI 3000.12.43, as recorded: context, prompt usage, commands, and it
   session.acpSessionId = id
   const { queue } = drained(session)
   for (const message of messages) if (message.method !== undefined) engine.onNotice(message.method, message.params)
-  const contexts = queue.filter(event => event.type === 'context').map(({ acpModel, acpPrompt, ...context }) => context)
+  const contexts = queue.filter(event => event.type === 'context').map(({ acpModel, acpPrompt, acpBeforePrompt, ...context }) => context)
   // One per answer: the copy marked as a subagent's is not the session's.
   assert.deepEqual(contexts, [{ type: 'context', used: 14493, size: 262000 }, { type: 'context', used: 14542, size: 262000 }, { type: 'context', used: 14833, size: 262000 }])
   assert.deepEqual(queue.filter(event => event.type === 'compaction').map(event => event.status), ['started', 'completed'])
@@ -208,6 +208,41 @@ test('an explicit completion in a later ACP prompt is not a duplicate of a silen
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(records.s1.compactions, 2)
   assert.equal(records.s1.promptHash, undefined)
+})
+
+test('replayed ACP usage on session/load updates context without counting old compactions', async t => {
+  const records = {}
+  const first = makeAdapter({ records })
+  t.after(() => first.dispose())
+  const history = [user('m1', 'hello')]
+  await turn(first, 's1', history)
+  const sessionId = records.s1.cliSessionId
+  assert.ok(sessionId)
+  await first.dispose()
+  records.s1.compactions = 1
+
+  const notices = []
+  const resumed = makeAdapter({ records, args: ['--load-usage-replay'], onCompaction: (_, info) => notices.push(info) })
+  t.after(() => resumed.dispose())
+  const occupancy = []
+  const observe = resumed.observe.bind(resumed)
+  resumed.observe = (live, event) => {
+    observe(live, event)
+    if (event.type === 'context') occupancy.push(live.context.used)
+  }
+  await turn(resumed, 's1', [...history, user('m2', 'next')])
+  assert.equal(records.s1.cliSessionId, sessionId)
+  assert.deepEqual(occupancy, [220_000, 220_000, 30_000, 30_050])
+  assert.deepEqual(resumed.contextOf('s1'), { used: 30_050, size: 262_000, compactions: 1 })
+  assert.deepEqual(notices, [])
+
+  const live = resumed.live.get('s1')
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 2)
+  assert.equal(notices.length, 1)
 })
 
 test('ACP usage skips cold samples, small drops and model or window changes, and honors explicit compaction', () => {
@@ -891,7 +926,7 @@ test('Antigravity 1.5.9, as recorded: models with per-model thinking levels, con
 
   for (const message of fixture.messages) engine.onNotice(message.method, message.params)
   assert.ok(engine.commands.get(id).includes('compact'))
-  assert.deepEqual(queue.filter(event => event.type === 'context').map(({ acpModel, acpPrompt, ...context }) => context), [
+  assert.deepEqual(queue.filter(event => event.type === 'context').map(({ acpModel, acpPrompt, acpBeforePrompt, ...context }) => context), [
     { type: 'context', used: 0, size: 1048576 },
     { type: 'context', used: 12701, size: 1048576 },
     { type: 'context', used: 12984, size: 1048576 },

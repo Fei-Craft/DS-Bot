@@ -850,6 +850,7 @@ process.stdin.on('data', (chunk) => {
             configOptions: [{ id: 'thought_level', category: 'thought_level', name: 'Thinking Level', currentValue: session.thoughtLevel, options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }],
           } : {}),
         }
+        if (process.argv.includes('--load-usage-replay')) session.replayUsage = true
         if (delayLoadMs > 0) setTimeout(() => reply(id, loadResult), delayLoadMs)
         else reply(id, loadResult)
         break
@@ -898,6 +899,13 @@ process.stdin.on('data', (chunk) => {
           }
           if (params.configId === 'mode') {
             const session = sessions.get(params.sessionId)
+            if (session.replayUsage) {
+              delete session.replayUsage
+              for (const used of [220_000, 220_000, 30_000]) {
+                update(params.sessionId, { sessionUpdate: 'usage_update', used, size: WINDOW })
+              }
+              session.used = 30_000
+            }
             if (staleNoticeOnSwitch) {
               // The old mode is announced while the switch is under way; the reply confirms the new one.
               update(params.sessionId, { sessionUpdate: 'config_option_update', configOptions: [modeOption(MODES.at(-1))] })

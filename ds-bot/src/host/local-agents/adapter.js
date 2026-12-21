@@ -256,7 +256,7 @@ const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(val
 
 function acpUsageBaseline(live, size, acpModel) {
   const session = live.engineSession
-  if (live.spec.kind !== 'acp' || session === undefined || session.dead === true || live.openingSession !== undefined) return
+  if (live.spec.kind !== 'acp' || session === undefined || session.dead === true) return
   const selected = session.configOptions?.find(option => (option?.category ?? option?.id) === 'model')?.currentValue
   return { session, model: live.model, size, ...(acpModel ?? { generation: session.modelChangeGeneration, selected }) }
 }
@@ -267,10 +267,10 @@ function sameAcpUsageBaseline(sample, baseline) {
     && sample.selected === baseline.selected && sample.size === baseline.size
 }
 
-function trackAcpUsage(live, used, size, { acpModel, acpPrompt }) {
+function trackAcpUsage(live, used, size, { acpModel, acpPrompt, acpBeforePrompt }) {
   const baseline = acpUsageBaseline(live, size, acpModel)
   const previous = live.acpUsage
-  const comparable = sameAcpUsageBaseline(previous, baseline) && live.context?.stale !== true
+  const comparable = !acpBeforePrompt && sameAcpUsageBaseline(previous, baseline) && live.context?.stale !== true
     && previous.acpPrompt?.cancelled !== true
   if (!comparable) live.acpUsage = undefined
   if (baseline === undefined || live.compacting !== undefined || !(used > 0)) return false
