@@ -481,13 +481,18 @@ export default {
         .filter(name => byLower.get(name.toLowerCase()) !== null)
         .sort((a, b) => b.length - a.length)
       if (uniqueNames.length === 0) return text
-      const mentionRe = new RegExp(`(?<![\\w.@])@(${uniqueNames.map(escapeRegex).join('|')})(?![\\w-])`, 'gi')
+      const mentionRe = new RegExp(`(?<![\\w.@/])@(${uniqueNames.map(escapeRegex).join('|')})(?![\\w-])`, 'gi')
+      const urlOrLinkDestRe = /(\]\((?:[^()\n\s]+|\([^()\n\s]*\))+\)|https?:\/\/[^\s<>()]+)/g
       return splitCodeSegments(text).map((seg) => (
         seg.kind === 'prose'
-          ? seg.text.replace(mentionRe, (full, matched) => {
-            const uid = byLower.get(matched.toLowerCase())
-            return uid ? `<@${uid}>` : full
-          })
+          ? seg.text.split(urlOrLinkDestRe).map((part, idx) => (
+            idx % 2 === 1
+              ? part
+              : part.replace(mentionRe, (full, matched) => {
+                const uid = byLower.get(matched.toLowerCase())
+                return uid ? `<@${uid}>` : full
+              })
+          )).join('')
           : seg.text
       )).join('')
     }

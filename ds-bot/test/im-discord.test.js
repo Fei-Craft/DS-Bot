@@ -544,3 +544,43 @@ test('Discord marks pre-headers TCP reset on send as unknown: true while keeping
     error => error.unknown !== true && error.permanent !== true,
   )
 })
+
+test('Discord send() and edit() enforce stop() at entry and between multi-chunk posts', async (t) => {
+  const fake = await fakeDiscord()
+  t.after(() => fake.close())
+  const base = env(fake)
+  let postCalls = 0
+  let patchCalls = 0
+  let handle
+  handle = discord.connect({ token: 'tok' }, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).includes('/channels/ch1/messages')) {
+        if (init?.method === 'PATCH') {
+          patchCalls += 1
+        } else {
+          postCalls += 1
+          if (postCalls === 1) {
+            handle.stop()
+            return new Response(JSON.stringify({ id: 'm-chunk-1' }), { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+        }
+      }
+      return base.fetch(url, init)
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  await until(() => fake.sockets.length === 1)
+
+  const longMessage = { text: `${'a'.repeat(1800)}\n${'b'.repeat(600)}` }
+  await assert.rejects(
+    () => handle.send({ key: 'ch1', kind: 'group' }, longMessage),
+    err => err.stopped !== true && err.unknown !== true && Array.isArray(err.parts) && err.parts.length === 1,
+  )
+  assert.equal(postCalls, 1, 'stopped Discord adapter must not post chunk 1')
+
+  // Subsequent calls after stop() reject with stopped: true without touching Discord REST.
+  await assert.rejects(() => handle.send({ key: 'ch1', kind: 'group' }, { text: 'after stop' }), err => err.stopped === true)
+  await assert.rejects(() => handle.edit({ key: 'ch1', kind: 'group' }, 'm-chunk-1', { text: 'after stop' }), err => err.stopped === true)
+  assert.equal(postCalls, 1)
+  assert.equal(patchCalls, 0)
+})

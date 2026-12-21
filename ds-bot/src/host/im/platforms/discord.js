@@ -847,6 +847,7 @@ export default {
 
     return {
       send: async (chat, message) => {
+        if (stopped || stopping.signal.aborted) throw stoppedError()
         const { text, buttons } = message
         const rawText = String(text ?? '')
         const chunks = chunkMarkdown(rawText, TEXT_LIMIT, { unit: 'utf16' })
@@ -858,6 +859,7 @@ export default {
         try {
           for (const [index, chunk] of chunks.entries()) {
             if (index < count) continue
+            if (stopped || stopping.signal.aborted) throw interruptedByStopError()
             const components = index === chunks.length - 1 ? componentsFor(buttons) : []
             let sent
             try {
@@ -895,6 +897,7 @@ export default {
         label: 'file',
       }),
       edit: async (chat, messageId, { text, buttons, sentLength }) => {
+        if (stopped || stopping.signal.aborted) throw stoppedError()
         const components = componentsFor(buttons)
         // Discord renders Markdown in `content`, so an edit that goes through `toPlain`
         // silently drops every emphasis, code fence and link the message had: a streamed

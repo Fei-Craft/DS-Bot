@@ -111,7 +111,9 @@ export default {
     const interruptedByStopError = () => new Error('Telegram connection stopped before delivery')
 
     const call = async (method, params, { download = false, timeout = defaultTimeoutMs, limit = FILE_LIMIT } = {}) => {
-      if (stopped || stopping.signal.aborted) throw stoppedError()
+      if (stopped || stopping.signal.aborted) {
+        throw DELIVERY_METHODS.has(method) ? interruptedByStopError() : stoppedError()
+      }
       const abort = new AbortController()
       inFlight.add(abort)
       if (stopped) abort.abort(stoppedError())
@@ -480,6 +482,7 @@ export default {
     void poll()
 
     const send = async (chat, message) => {
+      if (stopped || stopping.signal.aborted) throw stoppedError()
       const { text, buttons } = message
       const rawText = String(text ?? '')
       const { chatId, threadId } = parseChatKey(chat.key)
@@ -493,6 +496,7 @@ export default {
       try {
         for (const [index, chunk] of chunks.entries()) {
           if (index < count) continue
+          if (stopped || stopping.signal.aborted) throw interruptedByStopError()
           const markup = index === chunks.length - 1 && buttons?.length > 0
             ? { reply_markup: { inline_keyboard: buttons.map(button => [{ text: button.label, callback_data: button.data }]) } }
             : {}
@@ -502,6 +506,7 @@ export default {
             } catch (error) {
               // Telegram rejects entities it cannot parse; the same text goes plain.
               if (body !== chunk.text && /can't parse entities|parse entities/i.test(String(error?.message ?? ''))) {
+                if (stopped || stopping.signal.aborted) throw interruptedByStopError()
                 return await call('sendMessage', { chat_id: chatId, ...threadParam, text: chunk.text, ...markup })
               }
               throw error
@@ -527,7 +532,7 @@ export default {
     }
 
     const uploadMultipart = async (chat, method, field, { data, name, mediaType, fallbackName }) => {
-      if (stopped || stopping.signal.aborted) throw stoppedError()
+      if (stopped || stopping.signal.aborted) throw interruptedByStopError()
       const { chatId, threadId } = parseChatKey(chat.key)
       const form = new FormData()
       form.append('chat_id', chatId)
@@ -571,6 +576,7 @@ export default {
     }
 
     const sendImage = async (chat, image) => {
+      if (stopped || stopping.signal.aborted) throw stoppedError()
       const bytes = Buffer.isBuffer(image?.data) ? image.data : Buffer.from(image?.data ?? [])
       if (bytes.byteLength === 0) throw Object.assign(new Error('Empty image'), { permanent: true })
       if (bytes.byteLength > TELEGRAM_IMAGE_MAX_BYTES) throw Object.assign(new Error('Image too large for Telegram'), { permanent: true })
@@ -582,6 +588,7 @@ export default {
         // Tall screenshots or WebP files can exceed sendPhoto's dimension/format limits;
         // fall back to sendDocument so the user still gets the original image intact.
         if (/PHOTO_INVALID_DIMENSIONS|IMAGE_PROCESS_FAILED|PHOTO_SAVE_FILE_INVALID/i.test(String(error?.message ?? ''))) {
+          if (stopped || stopping.signal.aborted) throw interruptedByStopError()
           return uploadMultipart(chat, 'sendDocument', 'document', payload)
         }
         throw error
@@ -589,6 +596,7 @@ export default {
     }
 
     const sendFile = async (chat, file) => {
+      if (stopped || stopping.signal.aborted) throw stoppedError()
       const bytes = Buffer.isBuffer(file?.data) ? file.data : Buffer.from(file?.data ?? [])
       if (bytes.byteLength === 0) throw Object.assign(new Error('Empty file'), { permanent: true })
       if (bytes.byteLength > TELEGRAM_FILE_MAX_BYTES) throw Object.assign(new Error('File too large for Telegram'), { permanent: true })
@@ -605,6 +613,7 @@ export default {
       sendImage,
       sendFile,
       edit: async (chat, messageId, { text, buttons, sentLength }) => {
+        if (stopped || stopping.signal.aborted) throw stoppedError()
         const { chatId } = parseChatKey(chat.key)
         const markup = { reply_markup: { inline_keyboard: (buttons ?? []).map(button => [{ text: button.label, callback_data: button.data }]) } }
         const pair = editedPair(text, sentLength)
@@ -613,6 +622,7 @@ export default {
         } catch (error) {
           if (isNotModified(error)) return
           if (/can't parse entities|parse entities/i.test(String(error?.message ?? ''))) {
+            if (stopped || stopping.signal.aborted) throw interruptedByStopError()
             try {
               await call('editMessageText', { chat_id: chatId, message_id: messageId, text: pair.text, ...markup })
             } catch (plainError) {

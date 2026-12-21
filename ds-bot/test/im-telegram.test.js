@@ -1527,4 +1527,62 @@ test('Telegram stop() interrupting an in-flight delivery rejects retryably witho
   await inFlightReady2
   handle2.stop()
   await assert.rejects(sending2, err => err.status === 403 && err.permanent === true && err.stopped !== true && err.unknown !== true)
+
+  // Case 3: stop() between chunk 0 and chunk 1 rejects retryably (stopped !== true) with parts preserved,
+  // and stop() between sendPhoto rejection and sendDocument fallback also rejects retryably.
+  let chunkCalls = 0
+  let handle3
+  handle3 = telegram.connect({ token: 'TOKEN' }, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/sendMessage')) {
+        chunkCalls += 1
+        if (chunkCalls === 1) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            bodyUsed: false,
+            text: async () => JSON.stringify({ ok: true, result: { message_id: 701 } }),
+            body: { cancel: () => { handle3.stop() } },
+          }
+        }
+      }
+      return base.fetch(url, init)
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  const longMsg = { text: `${'a'.repeat(3900)}\n\n${'b'.repeat(600)}` }
+  await assert.rejects(
+    () => handle3.send({ key: '5', kind: 'direct' }, longMsg),
+    err => err.stopped !== true && err.unknown !== true && Array.isArray(err.parts) && err.parts.length === 1,
+  )
+  assert.equal(chunkCalls, 1, 'stopped Telegram adapter must not post chunk 1')
+  await assert.rejects(() => handle3.edit({ key: '5', kind: 'direct' }, 701, { text: 'edited' }), err => err.stopped === true)
+  await assert.rejects(() => handle3.sendImage({ key: '5', kind: 'direct' }, { name: 'a.png', data: Buffer.from('x') }), err => err.stopped === true)
+  await assert.rejects(() => handle3.sendFile({ key: '5', kind: 'direct' }, { name: 'a.txt', data: Buffer.from('x') }), err => err.stopped === true)
+
+  let fallbackCalls = 0
+  let handle4
+  handle4 = telegram.connect({ token: 'TOKEN' }, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/sendPhoto')) {
+        return {
+          ok: false,
+          status: 400,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          bodyUsed: false,
+          text: async () => JSON.stringify({ ok: false, description: 'Bad Request: PHOTO_INVALID_DIMENSIONS' }),
+          body: { cancel: () => { handle4.stop() } },
+        }
+      }
+      if (String(url).endsWith('/sendDocument')) fallbackCalls += 1
+      return base.fetch(url, init)
+    },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  await assert.rejects(
+    () => handle4.sendImage({ key: '5', kind: 'direct' }, { name: 'tall.png', data: Buffer.from('pngbytes'), mediaType: 'image/png' }),
+    err => err.stopped !== true && err.permanent !== true && /stopped before delivery/i.test(err.message),
+  )
+  assert.equal(fallbackCalls, 0, 'stopped adapter aborts before issuing sendDocument fallback')
 })

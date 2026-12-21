@@ -1532,14 +1532,14 @@ test('Slack resolves member names and mentions bidirectionally (#3927), skips am
   assert.equal(messages[0].sender.name, 'Alice')
   assert.equal(messages[0].text, 'ask @Alice and @Alex and @Alex and @Bob and <@U99>')
 
-  // Outbound maps unambiguous @Alice -> <@U2> and @Bob -> <@U5>, skips ambiguous @Alex, restores nested mentions inside Markdown links cleanly, and preserves code spans/fences.
+  // Outbound maps unambiguous @Alice -> <@U2> and @Bob -> <@U5>, skips ambiguous @Alex, restores nested mentions inside Markdown links cleanly, preserves URLs/paths containing /@Alice, and preserves code spans/fences.
   // Explicit threadTs is honored while plain channel sends are never hijacked by an earlier threaded mention.
   await handle.send({ key: 'C1', kind: 'group', threadTs: '1.0' }, {
-    text: 'Hi @Alice, [@Alice](https://example.com) and @Bob and @Alex, keep `@Alice` and\n```js\n@Alice\n```',
+    text: 'Hi @Alice, [@Alice](https://example.com), [post](https://medium.com/@Alice/post), https://youtube.com/@Alice and @Bob and @Alex, keep `@Alice` and\n```js\n@Alice\n```',
   })
   const post = calls.find(c => c.method === 'chat.postMessage')
   assert.equal(post.params.thread_ts, '1.0', 'explicit threadTs is passed to chat.postMessage')
-  assert.equal(post.params.blocks[0].text.text, 'Hi <@U2>, <https://example.com|<@U2>> and <@U5> and @Alex, keep `@Alice` and\n```\n@Alice\n```')
+  assert.equal(post.params.blocks[0].text.text, 'Hi <@U2>, <https://example.com|<@U2>>, <https://medium.com/@Alice/post|post>, https://youtube.com/@Alice and <@U5> and @Alex, keep `@Alice` and\n```\n@Alice\n```')
   assert.doesNotMatch(post.params.blocks[0].text.text, /\uE000/, 'nested sentinels inside links are fully restored')
   assert.equal(post.params.text, post.params.blocks[0].text.text, 'fallback text uses rendered mrkdwn')
 
