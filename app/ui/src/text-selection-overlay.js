@@ -14,6 +14,14 @@ function isMacPlatform() {
   return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
 }
 
+function isContextClick(event) {
+  return Boolean(event && (event.button === 2 || (event.button === 0 && event.ctrlKey && isMacPlatform())))
+}
+
+function isContextMenuKey(event) {
+  return Boolean(event && (event.key === 'ContextMenu' || event.key === 'F10' || event.key === 'Control'))
+}
+
 async function copySelectedText(text) {
   if (!text) return false
   try {
@@ -86,9 +94,12 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
 
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return undefined
+    let contextMenuOpen = false
     const isInHost = (node) => Boolean(hostRef.current && node && hostRef.current.contains(node))
     const capture = (event) => {
-      if (event?.type === 'mouseup' && (event.button === 2 || (event.button === 0 && event.ctrlKey && isMacPlatform()))) return
+      if (event?.type === 'mouseup' && isContextClick(event)) return
+      if (event?.type === 'keyup' && (isContextMenuKey(event) || (event.key === 'Shift' && contextMenuOpen))) return
+      contextMenuOpen = false
       if (isInHost(event?.target) || isInHost(document.activeElement) || interactingRef.current) return
       const found = readContainerSelection(containerRef.current, window.getSelection?.())
       if (!found) {
@@ -114,12 +125,17 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
     // the floating pill bar so it does not overlap the native menu.
     const onContextMenu = (event) => {
       if (isInHost(event?.target) || isInHost(document.activeElement) || interactingRef.current) return
+      contextMenuOpen = true
       setSelection(prev => (prev ? null : prev))
       setBox(prev => (prev ? null : prev))
+    }
+    const onMouseDown = (event) => {
+      if (!isContextClick(event)) contextMenuOpen = false
     }
     document.addEventListener('mouseup', capture)
     document.addEventListener('keyup', capture)
     document.addEventListener('contextmenu', onContextMenu)
+    document.addEventListener('mousedown', onMouseDown)
     onMount?.()
     const skipMountCapture = Boolean(skipMountCaptureRef?.current)
     if (skipMountCaptureRef) skipMountCaptureRef.current = false
@@ -130,6 +146,7 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
       document.removeEventListener('mouseup', capture)
       document.removeEventListener('keyup', capture)
       document.removeEventListener('contextmenu', onContextMenu)
+      document.removeEventListener('mousedown', onMouseDown)
     }
   }, [containerRef, dismiss, onMount, skipMountCaptureRef])
 

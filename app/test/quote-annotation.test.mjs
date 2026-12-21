@@ -853,13 +853,36 @@ test('TextSelectionOverlay skips mount capture after right-click/contextmenu and
     // A subsequent normal left mouseup still shows the floating pill.
     await React.act(async () => { document.dispatchEvent(makeEvent('mouseup', { button: 0 })) })
     assert.ok(document.body.querySelector('.bt-selection-action'), 'left mouseup after skipped mount capture still opens pill')
+    // Keyboard contextmenu (ContextMenu key or Shift+F10) hides the pill and its keyup must not redraw it.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('contextmenu'))
+      document.dispatchEvent(makeEvent('keyup', { key: 'ContextMenu' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'ContextMenu keyup must not redraw pill over native menu')
+    await React.act(async () => { document.dispatchEvent(makeEvent('mouseup', { button: 0 })) })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mouseup reopens pill before Shift+F10 check')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('contextmenu'))
+      document.dispatchEvent(makeEvent('keyup', { key: 'F10', shiftKey: true }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Shift' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Shift+F10 keyup must not redraw pill over native menu')
+    await React.act(async () => { document.dispatchEvent(makeEvent('mouseup', { button: 0 })) })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mouseup reopens pill before Control keyup check')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('contextmenu'))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Control keyup after contextmenu must not redraw pill over native menu')
   } finally {
     directView.unmount()
   }
 
-  // 2. Lazy wrapper ignores right-click mouseup and suppresses mount capture if contextmenu fired before idle preload.
+  // 2. Lazy wrapper ignores right-click mouseup and Control/ContextMenu/F10 keyup, and suppresses mount capture if contextmenu fired before idle preload.
   const origRIC = window.requestIdleCallback
   const origCIC = window.cancelIdleCallback
+  const origPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+  Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
   let scheduledIdle = null
   window.requestIdleCallback = cb => { scheduledIdle = cb; return 42 }
   window.cancelIdleCallback = () => { scheduledIdle = null }
@@ -872,6 +895,23 @@ test('TextSelectionOverlay skips mount capture after right-click/contextmenu and
     useRoster: select => select({ byId: { 's-rc-2': { id: 'bot-1' } }, roomsById: {} }),
   }))
   try {
+    // Mac Ctrl+click followed by releasing Control before idle mount must not arm or clear skipMountCaptureRef.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0, ctrlKey: true }))
+      document.dispatchEvent(makeEvent('contextmenu', { button: 0, ctrlKey: true }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: true }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Mac Ctrl+click + Control keyup must not open pill')
+    // Shift+F10 and ContextMenu keyup must also keep the wrapper unarmed and skip mount capture.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('contextmenu'))
+      document.dispatchEvent(makeEvent('keyup', { key: 'F10', shiftKey: true }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Shift' }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'ContextMenu' }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Shift+F10 and ContextMenu keyup must not open pill')
+    // Standard right-click mouseup path.
     await React.act(async () => {
       document.dispatchEvent(makeEvent('mousedown', { button: 2 }))
       document.dispatchEvent(makeEvent('contextmenu', { button: 2 }))
@@ -887,6 +927,8 @@ test('TextSelectionOverlay skips mount capture after right-click/contextmenu and
     assert.equal(document.body.querySelector('.bt-selection-action'), null, 'idle mount after contextmenu must not draw pill over native menu')
   } finally {
     lazyView.unmount()
+    if (origPlatform) Object.defineProperty(navigator, 'platform', origPlatform)
+    else delete navigator.platform
     window.requestIdleCallback = origRIC
     window.cancelIdleCallback = origCIC
     window.getSelection = previousSelection

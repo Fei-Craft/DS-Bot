@@ -20,6 +20,10 @@ function isContextClick(event) {
   return Boolean(event && (event.button === 2 || (event.button === 0 && event.ctrlKey && isMacPlatform())))
 }
 
+function isContextMenuKey(event) {
+  return Boolean(event && (event.key === 'ContextMenu' || event.key === 'F10' || event.key === 'Control'))
+}
+
 export function TextSelectionOverlay(props) {
   const [armed, setArmed] = useState(false)
   const skipMountCaptureRef = useRef(false)
@@ -66,7 +70,10 @@ export function TextSelectionOverlay(props) {
         skipMountCaptureRef.current = true
         return
       }
-      if (event?.type === 'keyup' && event.key === 'ContextMenu') return
+      if (event?.type === 'keyup' && (isContextMenuKey(event) || (event.key === 'Shift' && skipMountCaptureRef.current))) {
+        skipMountCaptureRef.current = true
+        return
+      }
       const sel = window.getSelection?.()
       if (sel && !sel.isCollapsed && sel.toString().trim() !== '') {
         skipMountCaptureRef.current = false
