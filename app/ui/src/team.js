@@ -728,7 +728,7 @@ export function createTeam({ onPluginsChange } = {}) {
       afterToggleDetails: clearClosedRightPanel,
       ...(typeof onPluginsChange === 'function' ? { afterPluginsChange: onPluginsChange } : {}),
       openChanges: changes => openWorkspaceTab('changes', prev => ({ ...prev, changes }), changes.sessionId),
-      steerQueued: async (sessionId, { tryBotBatch, reportSteerError }) => {
+      steerQueued: async (sessionId, { tryBotBatch, reportSteerError, actions: teamActions }) => {
         const rows = sessionQueues.getSnapshot()[sessionId] ?? []
         const ids = rows
           .filter(row => typeof row?.id === 'string' && row.id !== '' && row?.source?.kind === 'user')
@@ -737,7 +737,22 @@ export function createTeam({ onPluginsChange } = {}) {
         try {
           const outcome = await tryBotBatch(ids)
           if (outcome === 'done') return
+          if (outcome === 'hidden-work') {
+            teamActions?.reportError?.(new Error(t('Finishing a background task first — your message will send next.')), 'queue')
+            return
+          }
           if (outcome === 'failed') { reportSteerError(); return }
+          if (typeof actions.sendSessionQueue === 'function') {
+            const res = await actions.sendSessionQueue(sessionId, ids)
+            if (res?.accepted === false && res?.code !== 'session/queue-item-not-found') {
+              if (res.reason === 'hidden-work') {
+                teamActions?.reportError?.(new Error(t('Finishing a background task first — your message will send next.')), 'queue')
+              } else {
+                reportSteerError()
+              }
+            }
+            return
+          }
           await actions.steerSessionQueue(sessionId, ids)
         } catch {
           reportSteerError()

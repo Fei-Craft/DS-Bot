@@ -707,22 +707,35 @@ export function apply(ctx) {
       steerQueued: async (sessionId, { tryBotBatch, reportSteerError, actions: teamActions }) => {
         const session = ctx.sessions.binding(sessionId)?.session
         if (session === undefined) return
-        if (session.getSnapshot?.()?.running !== true) {
-          if (roster.getSnapshot().roomsById?.[sessionId] !== undefined) return
-          const queued = session.projections?.faceOf?.('inbox')?.getSnapshot?.()?.['next-turn'] ?? []
+        const snap = roster.getSnapshot()
+        const isCurrentBot = Boolean(snap.byId?.[sessionId] && (snap.byId[sessionId].sessionId ?? snap.byId[sessionId].id) === sessionId)
+        const isCurrentRoom = Boolean(snap.rooms?.some(room => (room.sessionId ?? room.id) === sessionId))
+        const isClassic = snap.agentOf?.[sessionId] !== undefined
+        const subagent = session.getSnapshot?.()?.subagent
+        const isContinuableSubagent = subagent?.address?.mode === 'continuable'
+        if (isCurrentBot || isCurrentRoom || isClassic || isContinuableSubagent) {
+          const queued = session.projections?.faceOf?.('inbox')?.getSnapshot?.()?.['next-turn']
+            ?? sessionQueues.getSnapshot()?.[sessionId]
+            ?? []
           const ids = queued.filter(item => item?.source?.kind === 'user' && typeof item?.id === 'string').map(item => item.id)
           if (ids.length === 0) return
           try {
             const res = await call('session-queue-update', { sessionId, itemIds: ids, action: { kind: 'send-all' } })
             if (res?.accepted === false && res?.code !== 'session/queue-item-not-found') {
-              teamActions?.reportError?.(new Error(t('Couldn’t send the queued message. Try again.')), 'queue')
+              const message = res.reason === 'hidden-work'
+                ? t('Finishing a background task first — your message will send next.')
+                : (session.getSnapshot?.()?.running === true
+                  ? t('Couldn’t steer the queued messages. Try again.')
+                  : t('Couldn’t send the queued message. Try again.'))
+              teamActions?.reportError?.(new Error(message), 'queue')
             }
           } catch {
             teamActions?.reportError?.(new Error(t('Couldn’t send the queued message. Try again.')), 'queue')
           }
           return
         }
-        const steerBatch = roster.getSnapshot().byId?.[sessionId] !== undefined ? tryBotBatch : undefined
+        if (session.getSnapshot?.()?.running !== true) return
+        const steerBatch = snap.byId?.[sessionId] !== undefined ? tryBotBatch : undefined
         if (await steerQueued(session, steerBatch) === 'failed') reportSteerError()
       },
       isAgentSession: id => isAgentSessionId(id),
@@ -1010,7 +1023,15 @@ export function apply(ctx) {
       if (action?.kind === 'send') {
         try {
           const res = await call('session-queue-update', { sessionId, itemId, action })
-          if (res?.accepted === false) return { ok: false, error: { code: res.code ?? 'session/queue-item-not-found' } }
+          if (res?.accepted === false) {
+            return {
+              ok: false,
+              error: {
+                code: res.code ?? 'session/queue-item-not-found',
+                ...(typeof res.reason === 'string' ? { reason: res.reason } : {}),
+              },
+            }
+          }
           return { ok: true, accepted: res?.accepted !== false }
         } catch (error) {
           return { ok: false, error }

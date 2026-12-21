@@ -924,6 +924,8 @@ export interface HostRuntime {
   isRoomIdentityCancelled: any
   /** @owner src/host/groups.js */
   isRoomMemberActive: any
+  /** @owner src/host/groups.js */
+  isRoomStopGuarded: any
   /** @owner src/host/parts.js */
   isSamePartStalledSwitch: any
   /** @owner src/host/session-pool.js */

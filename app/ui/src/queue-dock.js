@@ -45,7 +45,13 @@ export function DesktopQueueDock({
       : action
     const res = await actions.updateSessionQueue(sessionId, itemId, wireAction)
     if (res?.accepted === false) {
-      return { ok: false, error: { code: res.code ?? 'session/queue-item-not-found' } }
+      return {
+        ok: false,
+        error: {
+          code: res.code ?? 'session/queue-item-not-found',
+          ...(typeof res.reason === 'string' ? { reason: res.reason } : {}),
+        },
+      }
     }
     return { ok: true, accepted: res?.accepted !== false }
   }, [actions, sessionId])

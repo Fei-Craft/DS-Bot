@@ -851,6 +851,7 @@ export const ES = {
   'Couldn’t delete the queued message — it may have started already.': 'No se pudo eliminar el mensaje en cola; puede que ya haya comenzado.',
   'Couldn’t steer the queued message. Try again.': 'No se pudo adelantar el mensaje en cola. Inténtalo de nuevo.',
   'Couldn’t send the queued message. Try again.': 'No se pudo enviar el mensaje en cola. Inténtalo de nuevo.',
+  'Finishing a background task first — your message will send next.': 'Terminando primero una tarea en segundo plano: tu mensaje se enviará a continuación.',
   'View conversation details': 'Ver detalles de la conversación',
   '1 new message': '1 mensaje nuevo',
   '{count} new messages': '{count} mensajes nuevos',

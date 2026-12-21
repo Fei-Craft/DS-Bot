@@ -159,9 +159,9 @@ test('idle queued row enables the send button and dispatches kind=send instead o
   assert.equal(runningSteerBtn.props.disabled, false)
   runningSteerBtn.props.onClick()
   await Promise.resolve()
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), { itemId: 'u2', action: { kind: 'steer' } })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), { itemId: 'u2', action: { kind: 'send' } }, 'when idle-send is permitted, running click uses kind: send so host chooses steer vs idle wake authoritatively')
 
-  // Idle send returning session/steer-unavailable surfaces the failure notice instead of swallowing it.
+  // Explicit send/steer returning session/steer-unavailable surfaces a visible failure notice instead of swallowing it.
   const reported = []
   const blockedTree = QueueDock({
     useSession: selector => selector({ running: false, pendingSubmissions: [], subagent: null }),
@@ -174,9 +174,23 @@ test('idle queued row enables the send button and dispatches kind=send instead o
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(reported.length, 1, 'idle send steer-unavailable must report an error notice')
 
-  // Group room dock keeps arrow-up disabled while idle (`canSendIdle: false`).
+  // Hidden peer work rejection surfaces a clear background-task notice rather than silently failing.
+  const hiddenReported = []
+  const hiddenTree = QueueDock({
+    useSession: selector => selector({ running: true, pendingSubmissions: [], subagent: null }),
+    useProjection: () => ({ 'next-turn': [row('u4', 'user', 'blocked by hidden work')] }),
+    updateQueue: async () => ({ ok: false, error: { code: 'session/steer-unavailable', reason: 'hidden-work' } }),
+    loadImage: async () => 'about:blank',
+    actions: { reportError: err => hiddenReported.push(err.message) },
+  })
+  findButtons(hiddenTree).find(btn => btn.props['aria-label'] === 'Steer queued message').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(hiddenReported.length, 1)
+  assert.match(hiddenReported[0], /background task/i)
+
+  // Active current group room enables sending queued messages while idle; retired past room parts stay disabled.
   const SessionQueueDock = module.exports.SessionQueueDock
-  const roomRoster = { ready: true, rooms: [{ id: 'room', sessionId: 'relay', ownParts: [], parts: [] }], byId: {}, agentOf: {} }
+  const roomRoster = { ready: true, rooms: [{ id: 'room', sessionId: 'relay', ownParts: ['old-relay'], parts: ['member'] }], byId: {}, agentOf: {} }
   const roomTree = SessionQueueDock({
     sessionId: 'relay',
     useProjection: () => ({ 'next-turn': [] }),
@@ -186,8 +200,21 @@ test('idle queued row enables the send button and dispatches kind=send instead o
     updateQueue: async () => ({ ok: true }),
     actions: { reportError: () => {} },
   })
-  const roomBtn = findButtons(roomTree).find(btn => btn.props['aria-label'] === 'Steer queued message')
-  assert.ok(roomBtn, 'group room keeps Steer queued message label while idle')
-  assert.equal(roomBtn.props.disabled, true, 'group room keeps steer button disabled while idle')
-  assert.equal(roomBtn.props.title, 'Only while a turn is running')
+  const roomBtn = findButtons(roomTree).find(btn => btn.props['aria-label'] === 'Send queued message')
+  assert.ok(roomBtn, 'active group room renders Send queued message while idle')
+  assert.equal(roomBtn.props.disabled, false, 'active group room send button must be enabled while idle')
+
+  const retiredRoomTree = SessionQueueDock({
+    sessionId: 'old-relay',
+    useProjection: () => ({ 'next-turn': [] }),
+    useSession: selector => selector({ running: false, pendingSubmissions: [], subagent: null }),
+    useRoster: selector => selector(roomRoster),
+    useSessionQueues: selector => selector({ 'old-relay': [row('r2', 'user', 'retired part')] }),
+    updateQueue: async () => ({ ok: true }),
+    actions: { reportError: () => {} },
+  })
+  const retiredRoomBtn = findButtons(retiredRoomTree).find(btn => btn.props['aria-label'] === 'Steer queued message')
+  assert.ok(retiredRoomBtn, 'retired group room part keeps Steer queued message label while idle')
+  assert.equal(retiredRoomBtn.props.disabled, true, 'retired group room part keeps button disabled while idle')
+  assert.equal(retiredRoomBtn.props.title, 'Only while a turn is running')
 })

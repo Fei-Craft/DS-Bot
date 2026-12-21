@@ -851,6 +851,7 @@ export const KO = {
   'Couldn’t delete the queued message — it may have started already.': '삭제 실패: 메시지가 이미 전송되기 시작했을 수 있습니다.',
   'Couldn’t steer the queued message. Try again.': '즉시 전송에 실패했습니다. 다시 시도하세요.',
   'Couldn’t send the queued message. Try again.': '전송에 실패했습니다. 다시 시도하세요.',
+  'Finishing a background task first — your message will send next.': '백그라운드 작업을 먼저 마무리한 뒤 메시지가 자동으로 전송됩니다.',
   'View conversation details': '대화 상세 정보 보기',
   '1 new message': '새 메시지 1개',
   '{count} new messages': '새 메시지 {count}개',

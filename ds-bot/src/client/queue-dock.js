@@ -144,14 +144,16 @@ export function QueueDockPresenter({
     try {
       const result = await updateQueue(itemId, action)
       // A row the Agent already claimed converges by itself — it left the queue,
-      // or goes with the next turn either way. For explicit idle sends (`kind: 'send'`),
-      // surface `steer-unavailable` (e.g., blocked by a part switch or hidden work) so
-      // the click never silently does nothing.
+      // or goes with the next turn either way. Any explicit send/steer rejection
+      // (e.g., hidden work turn, part switch, or stop guard) must surface so the
+      // click never silently does nothing.
       if (result && result.ok === false) {
         const silent = result.error?.code === 'session/queue-item-not-found'
-          || (action?.kind !== 'send' && result.error?.code === 'session/steer-unavailable')
         if (!silent) {
-          actions?.reportError?.(new Error(failure), 'queue')
+          const message = result.error?.reason === 'hidden-work'
+            ? t('Finishing a background task first — your message will send next.')
+            : failure
+          actions?.reportError?.(new Error(message), 'queue')
         }
         return { settled: silent, accepted: false }
       }
@@ -210,9 +212,12 @@ export function QueueDockPresenter({
                     title: running || canSendIdle ? undefined : t('Only while a turn is running'),
                     disabled: busy !== null || (!running && !canSendIdle),
                     onClick: () => {
+                      // When idle-send is permitted, always send `kind: 'send'` so the host
+                      // chooses live steer vs idle wake from authoritative `agent.status`
+                      // instead of failing silently on a stale client `running` flag.
                       void applyAction(
                         row.id,
-                        { kind: running ? 'steer' : 'send' },
+                        { kind: canSendIdle ? 'send' : 'steer' },
                         running ? t('Couldn’t steer the queued message. Try again.') : t('Couldn’t send the queued message. Try again.'),
                       )
                     },
@@ -256,7 +261,7 @@ export function QueueDock({ useSession, useProjection, updateQueue, loadImage, r
     queue,
     pendingQueue,
     running,
-    canSendIdle: canSendIdle ?? !isSubagent,
+    canSendIdle: canSendIdle ?? (!isSubagent || queueMutable),
     queueMutable,
     updateQueue,
     loadImage,
@@ -282,10 +287,13 @@ function isPrivateQueue(roster, sessionId) {
 export function SessionQueueDock(props) {
   const { sessionId, useRoster, useSessionQueues, useSession, updateQueue, loadImage, renderFactorySlot, actions } = props
   const parent = useSession(s => s.subagent?.address?.parentSessionId)
+  const subagentContinuable = useSession(s => s.subagent?.address?.mode === 'continuable') === true
   const privateQueue = useRoster(roster => isPrivateQueue(roster, parent ?? sessionId))
   const canSendIdle = useRoster((roster) => {
-    if (parent != null || !roster.ready || !sessionId) return false
+    if (!roster.ready || !sessionId) return false
+    if (parent != null) return subagentContinuable && isPrivateQueue(roster, parent)
     if (roster.agentOf?.[sessionId] !== undefined) return true
+    if (roster.rooms?.some(room => (room.sessionId ?? room.id) === sessionId)) return true
     const bot = roster.byId?.[sessionId]
     if (bot === undefined || isTaskSession(bot, sessionId)) return false
     return (bot.sessionId ?? bot.id) === sessionId
@@ -295,7 +303,7 @@ export function SessionQueueDock(props) {
   const queueMutable = useSession(s => s.subagent == null || s.subagent.address?.mode === 'continuable')
   if (privateQueue) return h(QueueDock, { ...props, canSendIdle })
   if (queue.length === 0) return null
-  return h(QueueDockPresenter, { queue, running, canSendIdle: false, queueMutable, updateQueue, loadImage, renderFactorySlot, actions })
+  return h(QueueDockPresenter, { queue, running, canSendIdle, queueMutable, updateQueue, loadImage, renderFactorySlot, actions })
 }
 
 export const QUEUE_CSS = `

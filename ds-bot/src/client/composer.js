@@ -489,16 +489,17 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useSession, us
     window.addEventListener('keydown', onKey, true)
     return () => { window.removeEventListener('mousedown', onDown, true); window.removeEventListener('keydown', onKey, true) }
   }, [open])
+  const isCurrentRoom = Boolean(roster.rooms?.some(room => (room.sessionId ?? room.id) === sessionId))
   useEffect(() => {
     syncHostAncestors(button.current)
     const card = button.current?.closest('[data-bt-composer]')
-    if (!ready || (!running && isRoom) || card === null || card === undefined) return undefined
+    if (!ready || (!running && isRoom && !isCurrentRoom) || card === null || card === undefined) return undefined
     const next = JSON.stringify(running ? t('Press Enter to steer queued messages') : t('Press Enter to send queued messages'))
     if (card.style.getPropertyValue('--bt-placeholder') !== next) card.style.setProperty('--bt-placeholder', next)
     return () => {
       if (card.style.getPropertyValue('--bt-placeholder') === next) card.style.removeProperty('--bt-placeholder')
     }
-  }, [ready, running, isRoom, sessionId, target])
+  }, [ready, running, isRoom, isCurrentRoom, sessionId, target])
   useEffect(() => {
     let steering = false
     const onKey = (event) => {

@@ -12416,6 +12416,7 @@ export function install(rt) {
 
   Object.assign(rt, {
     workingInRoom: workingIn,
+    isRoomStopGuarded: roomId => isStoppingRoom(roomId) || (activeStopGuards.get(roomId)?.size ?? 0) > 0,
     roomBatchPending: roomId => hasActiveRoomCalls(roomId),
     openRoomCall,
     checkRoomProgressStagnation: checkProgressStagnation,

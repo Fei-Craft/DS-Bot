@@ -712,6 +712,7 @@ export const ZH = {
   'Couldn’t delete the queued message — it may have started already.': '删除失败：这条消息可能已经开始发送。',
   'Couldn’t steer the queued message. Try again.': '插话发送失败，请重试。',
   'Couldn’t send the queued message. Try again.': '发送失败，请重试。',
+  'Finishing a background task first — your message will send next.': '正在处理后台协作任务，当前轮完成后会自动发送。',
   'View conversation details': '查看对话详情',
   '1 new message': '1 条新消息',
   '{count} new messages': '{count} 条新消息',

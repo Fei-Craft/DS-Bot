@@ -2927,22 +2927,54 @@ export const Composer = memo(function Composer({
       : EMPTY_LIST),
     [sessionQueue, hiddenQueueIds],
   )
+  const canDispatchQueued = typeof actions?.sendSessionQueue === 'function'
+    || typeof actions?.updateSessionQueue === 'function'
+    || (running && typeof actions?.steerSessionQueue === 'function')
   const canSteerQueuedEmpty = !disabled
     && text === ''
     && quotes.length === 0
     && attachments.length === 0
     && running
     && userQueuedIds.length > 0
-    && typeof actions?.steerSessionQueue === 'function'
+    && canDispatchQueued
   const canSendQueuedEmpty = !disabled
-    && !isRoomChat
-    && !isSubagent
     && text === ''
     && quotes.length === 0
     && attachments.length === 0
     && !running
     && userQueuedIds.length > 0
     && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function')
+  const canTriggerQueuedSend = !disabled
+    && !attachmentSendBlocked
+    && text.trim() === ''
+    && quotes.length === 0
+    && attachments.length === 0
+    && userQueuedIds.length > 0
+    && canDispatchQueued
+  const triggerQueuedSend = () => {
+    if (steeringRef.current || Date.now() - lastSubmitAtRef.current < SUBMIT_STEER_GUARD_MS) return
+    steeringRef.current = true
+    const req = typeof actions?.sendSessionQueue === 'function'
+      ? actions.sendSessionQueue(sessionId, userQueuedIds)
+      : (running && typeof actions?.steerSessionQueue === 'function'
+        ? actions.steerSessionQueue(sessionId, userQueuedIds)
+        : (async () => {
+          let lastRes
+          for (const id of userQueuedIds) lastRes = await actions.updateSessionQueue(sessionId, id, { kind: 'send' })
+          return lastRes
+        })())
+    void Promise.resolve(req)
+      .then((res) => {
+        if (res?.accepted === false && res?.code !== 'session/queue-item-not-found') {
+          const message = res.reason === 'hidden-work'
+            ? t('Finishing a background task first — your message will send next.')
+            : (running ? t('Couldn’t steer the queued messages. Try again.') : t('Couldn’t send the queued message. Try again.'))
+          actions?.reportError?.(new Error(message), 'queue')
+        }
+      })
+      .catch(err => actions?.reportError?.(err, 'queue'))
+      .finally(() => { steeringRef.current = false })
+  }
   const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
   const effectivePlaceholder = canSteerQueuedEmpty
     ? (enterToSend
@@ -3040,24 +3072,12 @@ export const Composer = memo(function Composer({
         const modEnter = event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
         const submitMode = submitModeForKey({ running, enterToSend, runningEnter, plainEnter, modEnter })
         if (submitMode !== null && !isComposing(event)) {
-          // On an empty composer with queued user messages, Enter steers (while running) or sends (while idle, non-room/non-subagent).
-          const canTriggerQueued = running
-            ? typeof actions?.steerSessionQueue === 'function'
-            : (!isRoomChat && !isSubagent && (typeof actions?.sendSessionQueue === 'function' || typeof actions?.updateSessionQueue === 'function'))
-          if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && attachments.length === 0 && userQueuedIds.length > 0 && canTriggerQueued) {
+          // On an empty composer with queued user messages, Enter sends/steers them immediately
+          // via the host's authoritative `send-all` path (which steers if running or wakes if idle).
+          if (text.trim() === '' && (quotesRef.current?.length ?? 0) === 0 && attachments.length === 0 && userQueuedIds.length > 0 && canDispatchQueued) {
             event.preventDefault()
-            if (event.repeat || steeringRef.current || Date.now() - lastSubmitAtRef.current < SUBMIT_STEER_GUARD_MS) return
-            steeringRef.current = true
-            const req = running
-              ? actions.steerSessionQueue(sessionId, userQueuedIds)
-              : (typeof actions?.sendSessionQueue === 'function'
-                ? actions.sendSessionQueue(sessionId, userQueuedIds)
-                : (async () => {
-                  for (const id of userQueuedIds) await actions.updateSessionQueue(sessionId, id, { kind: 'send' })
-                })())
-            void Promise.resolve(req)
-              .catch(err => actions?.reportError?.(err, 'queue'))
-              .finally(() => { steeringRef.current = false })
+            if (event.repeat) return
+            triggerQueuedSend()
             return
           }
           event.preventDefault()
@@ -3071,8 +3091,8 @@ export const Composer = memo(function Composer({
     : hasErrorAttachment
       ? t('Remove or retry failed attachments')
       : running
-        ? (runningEnter === 'steer' ? t('Send now') : t('Queue for next turn'))
-        : t('Send message')
+        ? (runningEnter === 'steer' ? t('Send now') : (canTriggerQueuedSend ? t('Steer queued message') : t('Queue for next turn')))
+        : (canTriggerQueuedSend ? t('Send queued message') : t('Send message'))
 
   const showContinueButton = !running
     && !disabled
@@ -3130,11 +3150,17 @@ export const Composer = memo(function Composer({
     h('button', {
       type: 'button',
       className: 'dsb-send',
-      disabled: !canSend,
+      disabled: !canSend && !canTriggerQueuedSend,
       'data-blocked': sendBlocked ? '' : undefined,
       'aria-label': sendLabel,
       title: sendLabel,
-      onClick: () => { void submit({ mode: running ? runningEnter : undefined }) },
+      onClick: () => {
+        if (canTriggerQueuedSend) {
+          triggerQueuedSend()
+          return
+        }
+        void submit({ mode: running ? runningEnter : undefined })
+      },
     }, h(ArrowUpIcon)))
 
   return h('div', { className: 'dsb-composer-wrap' },
@@ -3318,7 +3344,7 @@ export const ComposerArea = memo(function ComposerArea({
     !subagentReadOnly ? dock('queue', h(MemoDesktopQueueDock, {
       sessionId: composerSessionId,
       running,
-      canSendIdle: !isRoom && !viewingSubagent,
+      canSendIdle: !subagentReadOnly,
       readOnly,
       useSessionQueues,
       pendingQueue,

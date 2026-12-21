@@ -851,6 +851,7 @@ export const DE = {
   'Couldn’t delete the queued message — it may have started already.': 'Löschen fehlgeschlagen – die Nachricht wird möglicherweise bereits verarbeitet.',
   'Couldn’t steer the queued message. Try again.': 'Nachricht konnte nicht eingeschoben werden. Bitte erneut versuchen.',
   'Couldn’t send the queued message. Try again.': 'Eingereihte Nachricht konnte nicht gesendet werden. Bitte erneut versuchen.',
+  'Finishing a background task first — your message will send next.': 'Eine Hintergrundaufgabe wird zuerst abgeschlossen — deine Nachricht wird danach gesendet.',
   'View conversation details': 'Chat-Details anzeigen',
   '1 new message': '1 neue Nachricht',
   '{count} new messages': '{count} neue Nachrichten',

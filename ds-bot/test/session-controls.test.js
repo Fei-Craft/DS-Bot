@@ -1602,13 +1602,53 @@ test('session-queue-update send and send-all wake idle sessions, preserve FIFO/u
   assert.equal(allowedRunning.body.ok, true)
   assert.equal(allowedRunning.body.value.accepted, true, 'non-hidden running turn allows send to fall through to steer')
 
-  // 4. Non-foreground/group room sessions refuse idle send without mutating raw room inbox.
+  // 4. Current group room sessions wake cleanly when not stop-guarded (pruning committed ledger rows first),
+  //    while stop-guarded rooms and room member sessions refuse idle send without mutating raw room inbox.
   botAgent.status = 'idle'
   h.rt.state.rooms.r1 = { id: 'r1', name: 'Room', sessionId: 'r1', members: ['m1'], sessions: { m1: 'r1-m1' } }
   h.rt.roomOf = id => (id === 'r1' ? h.rt.state.rooms.r1 : undefined)
-  const roomSend = await h.call('session-queue-update', { sessionId: 'r1', itemId: 'rq1', action: { kind: 'send' } })
-  assert.equal(roomSend.body.ok, true)
-  assert.deepEqual(roomSend.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+  const roomWakes = []
+  let prunedRoomId = null
+  const roomInbox = {
+    nextTurn: [{ id: 'rq1', content: [{ type: 'text', text: 'room queued' }], source: { kind: 'user' } }],
+    nextStep: [],
+    remove(id) {
+      const idx = this.nextTurn.findIndex(m => m.id === id)
+      if (idx === -1) return false
+      this.nextTurn.splice(idx, 1)
+      return true
+    },
+    prepend(lane, msg) { (lane === 'next-step' ? this.nextStep : this.nextTurn).unshift(msg) },
+    append(lane, msg) { (lane === 'next-step' ? this.nextStep : this.nextTurn).push(msg) },
+  }
+  const roomAgent = {
+    id: 'r1',
+    session: { id: 'r1' },
+    status: 'idle',
+    inbox: roomInbox,
+    send: (msg, target, wakeup) => { roomWakes.push({ id: msg.id, target, wakeup }) },
+  }
+  h.liveAgents.set('r1', roomAgent)
+  h.rt.pruneCommittedRoomInbox = (roomId) => { prunedRoomId = roomId; return 0 }
+  h.rt.isRoomStopGuarded = roomId => roomId === 'r1'
+  const guardedRoomSend = await h.call('session-queue-update', { sessionId: 'r1', itemId: 'rq1', action: { kind: 'send' } })
+  assert.equal(guardedRoomSend.body.ok, true)
+  assert.deepEqual(guardedRoomSend.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+  assert.equal(roomWakes.length, 0, 'stop-guarded room must not wake')
+
+  h.rt.isRoomStopGuarded = () => false
+  const openRoomSend = await h.call('session-queue-update', { sessionId: 'r1', itemId: 'rq1', action: { kind: 'send' } })
+  assert.equal(openRoomSend.body.ok, true)
+  assert.deepEqual(openRoomSend.body.value, { accepted: true, sent: 1 })
+  assert.equal(prunedRoomId, 'r1', 'room idle send must prune committed ledger rows first')
+  assert.deepEqual(roomWakes, [{ id: 'rq1', target: 'next-turn', wakeup: true }])
+
+  // Room member session (not current room relay) must still refuse idle send.
+  h.rt.groupOwners.set('r1-m1', { roomId: 'r1', botId: 'm1' })
+  h.rt.chatOwners.set('r1-m1', 'm1')
+  const memberSend = await h.call('session-queue-update', { sessionId: 'r1-m1', itemId: 'mq1', action: { kind: 'send' } })
+  assert.equal(memberSend.body.ok, true)
+  assert.deepEqual(memberSend.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
 
   // 5. Switching / handing-off sessions refuse idle send cleanly.
   botAgent.inbox.nextTurn.push({ id: 'u5', content: [{ type: 'text', text: 'fifth queued' }], source: { kind: 'user' } })
@@ -1626,4 +1666,28 @@ test('session-queue-update send and send-all wake idle sessions, preserve FIFO/u
   assert.equal(failed.body.ok, false)
   assert.deepEqual(botAgent.inbox.nextTurn.map(m => m.id), ['b1', 'u5', 'u6'], 'throw during wake restores all unclaimed rows in FIFO order')
   botAgent.send = origSend
+
+  // 7. Maintenance phase: sendQueuedIdle waits for agent.whenIdle() before waking so the driver starts immediately.
+  let waitedIdle = false
+  botAgent.phase = { kind: 'maintenance' }
+  botAgent.whenIdle = async () => {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    waitedIdle = true
+    botAgent.phase = { kind: 'idle' }
+  }
+  const afterMaint = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u5', action: { kind: 'send' } })
+  assert.equal(afterMaint.body.ok, true)
+  assert.deepEqual(afterMaint.body.value, { accepted: true, sent: 1 })
+  assert.equal(waitedIdle, true, 'sendQueuedIdle must await maintenance exit via whenIdle() before waking')
+  delete botAgent.phase
+  delete botAgent.whenIdle
+
+  // 8. Disposed/aborted live agent must not falsely report accepted: true.
+  const abortedController = new AbortController()
+  abortedController.abort()
+  botAgent.lifetimeSignal = abortedController.signal
+  const staleAgentSend = await h.call('session-queue-update', { sessionId: 'm1', itemId: 'u6', action: { kind: 'send' } })
+  assert.equal(staleAgentSend.body.ok, true)
+  assert.deepEqual(staleAgentSend.body.value, { accepted: false, sent: 0, code: 'session/steer-unavailable' })
+  delete botAgent.lifetimeSignal
 })

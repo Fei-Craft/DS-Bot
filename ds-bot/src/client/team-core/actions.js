@@ -1623,7 +1623,9 @@ export function assembleTeamActions({
         if (roster.getSnapshot().byId?.[sessionId] === undefined) return 'fallback'
         try {
           const result = await actions.steerQueueBatch(sessionId, ids)
-          return result?.fallback === true ? 'fallback' : 'done'
+          if (result?.reason === 'hidden-work') return 'hidden-work'
+          if (result?.fallback === true || result?.steered === 0) return 'fallback'
+          return 'done'
         } catch (error) {
           return error?.code === 'bot/not-found' ? 'fallback' : 'failed'
         }

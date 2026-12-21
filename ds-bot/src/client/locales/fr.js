@@ -842,6 +842,7 @@ export const FR = {
   "Couldn’t delete the queued message — it may have started already.": "Impossible de supprimer ce message — son envoi a peut-être déjà commencé.",
   "Couldn’t steer the queued message. Try again.": "Impossible d’envoyer ce message immédiatement. Réessayez.",
   "Couldn’t send the queued message. Try again.": "Impossible d’envoyer ce message. Réessayez.",
+  "Finishing a background task first — your message will send next.": "Une tâche en arrière-plan se termine d’abord — votre message sera envoyé ensuite.",
   "View conversation details": "Voir les détails de la discussion",
   "1 new message": "1 nouveau message",
   "{count} new messages": "{count} nouveaux messages",

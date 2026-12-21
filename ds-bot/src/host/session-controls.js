@@ -417,15 +417,49 @@ export function install(rt) {
       && !rt.taskOwners?.has?.(sessionId)
       && !rt.pastOwners?.has?.(sessionId)
   }
-  // Only Classic Agent sessions and active foreground Bot chats render `ClassicQuestionDock`
-  // / `ClassicPlanReviewDock` in `app/ui/src/chat.js`. Group rooms, group member sessions,
-  // background tasks, and retired past segments have no dock and must pass through to `next()`.
-  const isDrawableQuestionSession = sessionId => isOwnedClassic(sessionId) || isForegroundBotSession(sessionId)
-  const isOwnedSession = sessionId => isOwnedClassic(sessionId)
+  const currentRoomOf = (sessionId) => {
+    const room = rt.roomOf?.(sessionId)
+    if (room === undefined || rt.deletingRooms?.has?.(room.id) === true) return undefined
+    const currentId = typeof rt.sessionOfRoom === 'function' ? rt.sessionOfRoom(room) : (room.sessionId ?? room.id)
+    return currentId === sessionId ? room : undefined
+  }
+  const isDirectOwnedSession = sessionId => isOwnedClassic(sessionId)
     || rt.selfOf?.(sessionId) !== undefined
     || rt.chatOwners?.has?.(sessionId) === true
     || rt.roomOf?.(sessionId) !== undefined
     || rt.botOf?.(sessionId) !== undefined
+  const subagentIdentityOf = (sessionId, agentOverride) => {
+    const projections = serviceOf(ctx, 'sessionProjections')
+    if (typeof projections?.snapshot !== 'function') return undefined
+    const session = agentOverride?.session
+      ?? serviceOf(ctx, 'agents')?.get?.(sessionId)?.session
+      ?? serviceOf(ctx, 'sessions')?.get?.(sessionId)
+      ?? serviceOf(ctx, 'sessions')?.list?.()?.find?.(item => item?.id === sessionId)
+    if (!session) return undefined
+    try {
+      const identity = projections.snapshot(session, ['subagent']).values?.subagent
+      if (!identity || typeof identity !== 'object') return undefined
+      const inherited = typeof session.isOwnSeq === 'function' && identity.seq !== undefined && !session.isOwnSeq(identity.seq)
+      return { ...identity, inherited }
+    } catch {
+      return undefined
+    }
+  }
+  const isOwnedSubagentSession = (sessionId, agentOverride) => {
+    const seen = new Set([sessionId])
+    let cursor = subagentIdentityOf(sessionId, agentOverride)?.parentSessionId
+    for (let depth = 0; depth < 16 && typeof cursor === 'string' && cursor !== '' && !seen.has(cursor); depth += 1) {
+      seen.add(cursor)
+      if (isDirectOwnedSession(cursor)) return true
+      cursor = subagentIdentityOf(cursor)?.parentSessionId
+    }
+    return false
+  }
+  // Only Classic Agent sessions and active foreground Bot chats render `ClassicQuestionDock`
+  // / `ClassicPlanReviewDock` in `app/ui/src/chat.js`. Group rooms, group member sessions,
+  // background tasks, and retired past segments have no dock and must pass through to `next()`.
+  const isDrawableQuestionSession = sessionId => isOwnedClassic(sessionId) || isForegroundBotSession(sessionId)
+  const isOwnedSession = sessionId => isDirectOwnedSession(sessionId) || isOwnedSubagentSession(sessionId)
 
   const isDesktopApp = () => rt.config?.ownWindow === true || process.env.DS_BOT_APP === '1'
   const ownWindowActive = () => isDesktopApp() && rt.hasLocalFeedClient?.() === true
@@ -1355,6 +1389,7 @@ export function install(rt) {
             accepted: false,
             steered: 0,
             code: stillQueued ? 'session/steer-unavailable' : 'session/queue-item-not-found',
+            ...(stillQueued && typeof outcome?.reason === 'string' ? { reason: outcome.reason } : {}),
           }
         }
       }
@@ -1371,62 +1406,111 @@ export function install(rt) {
       }
     }
 
+    const waitForMaintenanceExit = async (targetAgent) => {
+      if (typeof targetAgent?.whenIdle !== 'function') return
+      let timer
+      try {
+        await Promise.race([
+          Promise.resolve(targetAgent.whenIdle()).catch(() => {}),
+          new Promise((resolveWait) => {
+            timer = setTimeout(resolveWait, 1500)
+            timer.unref?.()
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
     // Wake an idle (or cold/maintenance) session to run queued `next-turn` item(s) immediately,
     // preserving FIFO order and leaving unselected rows untouched in `next-turn`.
-    // Restricted to foreground Bot DMs and owned Classic sessions so group rooms, room members,
-    // background tasks, and retired past parts never bypass room stop-guards or ledger drains.
+    // Allowed for foreground Bot DMs, owned Classic sessions, active group rooms (guarded by
+    // stop-guards and room ledger pruning), and owned continuable subagents. Room members,
+    // background tasks, and retired past parts stay blocked.
     const sendQueuedIdle = async (ids, kinds) => {
       if (Array.isArray(ids) && ids.length === 0) return { accepted: false, sent: 0 }
-      if (!isOwnedClassic(sessionId) && !isForegroundBotSession(sessionId)) {
+      const currentRoom = currentRoomOf(sessionId)
+      const directAllowed = isOwnedClassic(sessionId) || isForegroundBotSession(sessionId) || currentRoom !== undefined
+      if (!directAllowed && !isOwnedSubagentSession(sessionId)) {
         return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
       }
-      let agent = serviceOf(ctx, 'agents')?.get?.(sessionId)
-      if (agent === undefined && typeof rt.resolveAgent === 'function') {
-        try {
-          agent = await rt.resolveAgent(sessionId)
-        } catch (error) {
-          if (error?.code === 'session/not-found' || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
-            notify()
-            return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
-          }
-          throw windowError(error)
-        }
+      if (currentRoom !== undefined && rt.isRoomStopGuarded?.(currentRoom.id) === true) {
+        notify()
+        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
       }
-      if (agent === undefined) {
+      const resolveLiveOrCold = async () => {
+        const live = serviceOf(ctx, 'agents')?.get?.(sessionId)
+        if (live !== undefined && live.lifetimeSignal?.aborted !== true) return live
+        if (typeof rt.resolveAgent === 'function') {
+          try {
+            return await rt.resolveAgent(sessionId)
+          } catch (error) {
+            if (error?.code === 'session/not-found' || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+              return null
+            }
+            throw windowError(error)
+          }
+        }
+        return live
+      }
+      let agent = await resolveLiveOrCold()
+      if (agent === null || agent === undefined) {
         notify()
         return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
       }
-      const projections = serviceOf(ctx, 'sessionProjections')
-      if (agent.session && typeof projections?.snapshot === 'function') {
-        try {
-          const subagentIdentity = projections.snapshot(agent.session, ['subagent']).values?.subagent
-          if (subagentIdentity && (subagentIdentity.mode !== 'continuable'
-            || (typeof agent.session.isOwnSeq === 'function' && !agent.session.isOwnSeq(subagentIdentity.seq)))) {
-            throw refused('This subagent session is read-only')
-          }
-        } catch (error) {
-          if (error?.code === 'bot/refused') throw error
-        }
-      }
-      if (agent.status === 'running') return null
-      if (rt.isSwitchingPart?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) {
+      if (agent.lifetimeSignal?.aborted === true) {
         notify()
         return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
       }
-      rt.cancelIdleCompaction?.(sessionId)
+      const subagentIdentity = subagentIdentityOf(sessionId, agent)
+      if (subagentIdentity && (subagentIdentity.mode !== 'continuable' || subagentIdentity.inherited)) {
+        throw refused('This subagent session is read-only')
+      }
+      if (!directAllowed && !subagentIdentity) {
+        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      }
+      if (agent.status === 'running') return null
+      if (rt.isSwitchingPart?.(sessionId) === true
+        || rt.isHandingOff?.(sessionId) === true
+        || (currentRoom !== undefined && rt.isRoomStopGuarded?.(currentRoom.id) === true)) {
+        notify()
+        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      }
+      if (currentRoom !== undefined) {
+        rt.pruneCommittedRoomInbox?.(currentRoom.id, agent)
+      }
+      const cancelledCompaction = rt.cancelIdleCompaction?.(sessionId) === true
       const wanted = Array.isArray(ids) ? new Set(ids) : undefined
       const initialNextTurn = agent.inbox?.nextTurn ?? []
       if (!initialNextTurn.some(message => message && kinds.has(message.source?.kind) && (wanted === undefined || wanted.has(message.id)))) {
         notify()
         return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
       }
+      if (cancelledCompaction || agent.phase?.kind === 'maintenance') {
+        await waitForMaintenanceExit(agent)
+      }
       if (typeof rt.ensureCapabilities === 'function') {
         await rt.ensureCapabilities(sessionId, { visible: true }).catch(() => {})
       }
-      if (agent.status === 'running') return null
-      if (rt.isSwitchingPart?.(sessionId) === true || rt.isHandingOff?.(sessionId) === true) {
+      const refreshed = await resolveLiveOrCold()
+      if (refreshed === null || refreshed === undefined) {
+        notify()
+        return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
+      }
+      agent = refreshed
+      if (agent.lifetimeSignal?.aborted === true) {
         notify()
         return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      }
+      if (agent.status === 'running') return null
+      if (rt.isSwitchingPart?.(sessionId) === true
+        || rt.isHandingOff?.(sessionId) === true
+        || (currentRoom !== undefined && rt.isRoomStopGuarded?.(currentRoom.id) === true)) {
+        notify()
+        return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+      }
+      if (currentRoom !== undefined) {
+        rt.pruneCommittedRoomInbox?.(currentRoom.id, agent)
       }
       const liveNextTurn = [...(agent.inbox?.nextTurn ?? [])]
       const removedAll = []
@@ -1434,6 +1518,17 @@ export function install(rt) {
       const removedRest = []
       const claimedIds = new Set()
       let offClaimed
+      const restoreUnclaimed = () => {
+        for (const message of removedSelected) {
+          if (!claimedIds.has(message.id) && (agent.inbox?.nextStep ?? []).some(item => item?.id === message.id)) {
+            removeForMove(agent, message)
+          }
+        }
+        const alreadyInNextTurn = new Set((agent.inbox?.nextTurn ?? []).map(item => item?.id))
+        const toRestore = removedAll.filter(message => !claimedIds.has(message.id) && !alreadyInNextTurn.has(message.id))
+        appendToLane(agent, 'next-turn', toRestore)
+        removedRest.length = 0
+      }
       try {
         for (const message of liveNextTurn) {
           if (!message?.id) continue
@@ -1462,17 +1557,14 @@ export function install(rt) {
         if (typeof agent.send === 'function') agent.send(tail, 'next-turn', true)
         else if (typeof agent.followup === 'function') agent.followup(tail)
         else agent.inbox.prepend('next-turn', tail)
+        if (agent.lifetimeSignal?.aborted === true) {
+          try { restoreUnclaimed() } catch { /* best-effort rollback */ }
+          notify()
+          return { accepted: false, sent: 0, code: 'session/steer-unavailable' }
+        }
       } catch (error) {
         try {
-          for (const message of removedSelected) {
-            if (!claimedIds.has(message.id) && (agent.inbox?.nextStep ?? []).some(item => item?.id === message.id)) {
-              removeForMove(agent, message)
-            }
-          }
-          const alreadyInNextTurn = new Set((agent.inbox?.nextTurn ?? []).map(item => item?.id))
-          const toRestore = removedAll.filter(message => !claimedIds.has(message.id) && !alreadyInNextTurn.has(message.id))
-          appendToLane(agent, 'next-turn', toRestore)
-          removedRest.length = 0
+          restoreUnclaimed()
         } catch { /* best-effort rollback */ }
         throw windowError(error)
       } finally {

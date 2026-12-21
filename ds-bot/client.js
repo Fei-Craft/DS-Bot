@@ -759,6 +759,7 @@ var init_zh = __esm({
       "Couldn’t delete the queued message — it may have started already.": "删除失败：这条消息可能已经开始发送。",
       "Couldn’t steer the queued message. Try again.": "插话发送失败，请重试。",
       "Couldn’t send the queued message. Try again.": "发送失败，请重试。",
+      "Finishing a background task first — your message will send next.": "正在处理后台协作任务，当前轮完成后会自动发送。",
       "View conversation details": "查看对话详情",
       "1 new message": "1 条新消息",
       "{count} new messages": "{count} 条新消息",
@@ -5177,6 +5178,7 @@ var init_ja = __esm({
       "Couldn’t delete the queued message — it may have started already.": "待機中のメッセージを削除できませんでした — すでに送信が開始されている可能性があります。",
       "Couldn’t steer the queued message. Try again.": "待機中のメッセージを割り込み送信できませんでした。再試行してください。",
       "Couldn’t send the queued message. Try again.": "待機中のメッセージを送信できませんでした。再試行してください。",
+      "Finishing a background task first — your message will send next.": "バックグラウンド作業の完了後にメッセージが自動で送信されます。",
       "View conversation details": "会話の詳細を表示",
       "1 new message": "新着メッセージ 1 件",
       "{count} new messages": "新着メッセージ {count} 件",
@@ -9870,6 +9872,7 @@ var init_ko = __esm({
       "Couldn’t delete the queued message — it may have started already.": "삭제 실패: 메시지가 이미 전송되기 시작했을 수 있습니다.",
       "Couldn’t steer the queued message. Try again.": "즉시 전송에 실패했습니다. 다시 시도하세요.",
       "Couldn’t send the queued message. Try again.": "전송에 실패했습니다. 다시 시도하세요.",
+      "Finishing a background task first — your message will send next.": "백그라운드 작업을 먼저 마무리한 뒤 메시지가 자동으로 전송됩니다.",
       "View conversation details": "대화 상세 정보 보기",
       "1 new message": "새 메시지 1개",
       "{count} new messages": "새 메시지 {count}개",
@@ -14601,6 +14604,7 @@ var init_es = __esm({
       "Couldn’t delete the queued message — it may have started already.": "No se pudo eliminar el mensaje en cola; puede que ya haya comenzado.",
       "Couldn’t steer the queued message. Try again.": "No se pudo adelantar el mensaje en cola. Inténtalo de nuevo.",
       "Couldn’t send the queued message. Try again.": "No se pudo enviar el mensaje en cola. Inténtalo de nuevo.",
+      "Finishing a background task first — your message will send next.": "Terminando primero una tarea en segundo plano: tu mensaje se enviará a continuación.",
       "View conversation details": "Ver detalles de la conversación",
       "1 new message": "1 mensaje nuevo",
       "{count} new messages": "{count} mensajes nuevos",
@@ -19325,6 +19329,7 @@ var init_fr = __esm({
       "Couldn’t delete the queued message — it may have started already.": "Impossible de supprimer ce message — son envoi a peut-être déjà commencé.",
       "Couldn’t steer the queued message. Try again.": "Impossible d’envoyer ce message immédiatement. Réessayez.",
       "Couldn’t send the queued message. Try again.": "Impossible d’envoyer ce message. Réessayez.",
+      "Finishing a background task first — your message will send next.": "Une tâche en arrière-plan se termine d’abord — votre message sera envoyé ensuite.",
       "View conversation details": "Voir les détails de la discussion",
       "1 new message": "1 nouveau message",
       "{count} new messages": "{count} nouveaux messages",
@@ -24018,6 +24023,7 @@ var init_de = __esm({
       "Couldn’t delete the queued message — it may have started already.": "Löschen fehlgeschlagen – die Nachricht wird möglicherweise bereits verarbeitet.",
       "Couldn’t steer the queued message. Try again.": "Nachricht konnte nicht eingeschoben werden. Bitte erneut versuchen.",
       "Couldn’t send the queued message. Try again.": "Eingereihte Nachricht konnte nicht gesendet werden. Bitte erneut versuchen.",
+      "Finishing a background task first — your message will send next.": "Eine Hintergrundaufgabe wird zuerst abgeschlossen — deine Nachricht wird danach gesendet.",
       "View conversation details": "Chat-Details anzeigen",
       "1 new message": "1 neue Nachricht",
       "{count} new messages": "{count} neue Nachrichten",
@@ -42182,7 +42188,9 @@ function assembleTeamActions({
         if (roster.getSnapshot().byId?.[sessionId] === void 0) return "fallback";
         try {
           const result = await actions.steerQueueBatch(sessionId, ids);
-          return result?.fallback === true ? "fallback" : "done";
+          if (result?.reason === "hidden-work") return "hidden-work";
+          if (result?.fallback === true || result?.steered === 0) return "fallback";
+          return "done";
         } catch (error) {
           return error?.code === "bot/not-found" ? "fallback" : "failed";
         }
@@ -116489,16 +116497,17 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
       window.removeEventListener("keydown", onKey, true);
     };
   }, [open]);
+  const isCurrentRoom = Boolean(roster.rooms?.some((room3) => (room3.sessionId ?? room3.id) === sessionId));
   (0, import_react124.useEffect)(() => {
     syncHostAncestors(button.current);
     const card = button.current?.closest("[data-bt-composer]");
-    if (!ready || !running && isRoom || card === null || card === void 0) return void 0;
+    if (!ready || !running && isRoom && !isCurrentRoom || card === null || card === void 0) return void 0;
     const next = JSON.stringify(running ? t("Press Enter to steer queued messages") : t("Press Enter to send queued messages"));
     if (card.style.getPropertyValue("--bt-placeholder") !== next) card.style.setProperty("--bt-placeholder", next);
     return () => {
       if (card.style.getPropertyValue("--bt-placeholder") === next) card.style.removeProperty("--bt-placeholder");
     };
-  }, [ready, running, isRoom, sessionId, target]);
+  }, [ready, running, isRoom, isCurrentRoom, sessionId, target]);
   (0, import_react124.useEffect)(() => {
     let steering = false;
     const onKey = (event) => {
@@ -127797,9 +127806,10 @@ function QueueDockPresenter({
     try {
       const result = await updateQueue(itemId, action);
       if (result && result.ok === false) {
-        const silent = result.error?.code === "session/queue-item-not-found" || action?.kind !== "send" && result.error?.code === "session/steer-unavailable";
+        const silent = result.error?.code === "session/queue-item-not-found";
         if (!silent) {
-          actions?.reportError?.(new Error(failure), "queue");
+          const message = result.error?.reason === "hidden-work" ? t("Finishing a background task first — your message will send next.") : failure;
+          actions?.reportError?.(new Error(message), "queue");
         }
         return { settled: silent, accepted: false };
       }
@@ -127884,7 +127894,7 @@ function QueueDockPresenter({
                   onClick: () => {
                     void applyAction(
                       row.id,
-                      { kind: running ? "steer" : "send" },
+                      { kind: canSendIdle ? "send" : "steer" },
                       running ? t("Couldn’t steer the queued message. Try again.") : t("Couldn’t send the queued message. Try again.")
                     );
                   }
@@ -127937,7 +127947,7 @@ function QueueDock({ useSession, useProjection, updateQueue, loadImage: loadImag
     queue: queue2,
     pendingQueue,
     running,
-    canSendIdle: canSendIdle ?? !isSubagent,
+    canSendIdle: canSendIdle ?? (!isSubagent || queueMutable),
     queueMutable,
     updateQueue,
     loadImage: loadImage2,
@@ -127958,10 +127968,13 @@ function isPrivateQueue(roster, sessionId) {
 function SessionQueueDock(props) {
   const { sessionId, useRoster, useSessionQueues, useSession, updateQueue, loadImage: loadImage2, renderFactorySlot, actions } = props;
   const parent = useSession((s) => s.subagent?.address?.parentSessionId);
+  const subagentContinuable = useSession((s) => s.subagent?.address?.mode === "continuable") === true;
   const privateQueue = useRoster((roster) => isPrivateQueue(roster, parent ?? sessionId));
   const canSendIdle = useRoster((roster) => {
-    if (parent != null || !roster.ready || !sessionId) return false;
+    if (!roster.ready || !sessionId) return false;
+    if (parent != null) return subagentContinuable && isPrivateQueue(roster, parent);
     if (roster.agentOf?.[sessionId] !== void 0) return true;
+    if (roster.rooms?.some((room2) => (room2.sessionId ?? room2.id) === sessionId)) return true;
     const bot = roster.byId?.[sessionId];
     if (bot === void 0 || isTaskSession(bot, sessionId)) return false;
     return (bot.sessionId ?? bot.id) === sessionId;
@@ -127971,7 +127984,7 @@ function SessionQueueDock(props) {
   const queueMutable = useSession((s) => s.subagent == null || s.subagent.address?.mode === "continuable");
   if (privateQueue) return (0, import_react150.createElement)(QueueDock, { ...props, canSendIdle });
   if (queue2.length === 0) return null;
-  return (0, import_react150.createElement)(QueueDockPresenter, { queue: queue2, running, canSendIdle: false, queueMutable, updateQueue, loadImage: loadImage2, renderFactorySlot, actions });
+  return (0, import_react150.createElement)(QueueDockPresenter, { queue: queue2, running, canSendIdle, queueMutable, updateQueue, loadImage: loadImage2, renderFactorySlot, actions });
 }
 var QUEUE_CSS = `
 .bt-queue-dock{box-sizing:border-box;width:calc(100% - var(--bt-composer-side,0px) - var(--bt-composer-side,0px) - var(--bt-composer-dock-inset,0px) - var(--bt-composer-dock-inset,0px));max-width:calc(var(--bt-composer-max-w,748px) - var(--bt-composer-dock-inset,0px) - var(--bt-composer-dock-inset,0px));margin:0 auto calc(0px - var(--bt-composer-gap,8px) - 3px);padding:0 var(--bt-composer-dock-inset,0px);flex:none}
@@ -129427,22 +129440,29 @@ ${rules.join("\n")}` : rules.join("\n");
       steerQueued: async (sessionId, { tryBotBatch, reportSteerError, actions: teamActions2 }) => {
         const session = ctx.sessions.binding(sessionId)?.session;
         if (session === void 0) return;
-        if (session.getSnapshot?.()?.running !== true) {
-          if (roster.getSnapshot().roomsById?.[sessionId] !== void 0) return;
-          const queued = session.projections?.faceOf?.("inbox")?.getSnapshot?.()?.["next-turn"] ?? [];
+        const snap = roster.getSnapshot();
+        const isCurrentBot = Boolean(snap.byId?.[sessionId] && (snap.byId[sessionId].sessionId ?? snap.byId[sessionId].id) === sessionId);
+        const isCurrentRoom = Boolean(snap.rooms?.some((room2) => (room2.sessionId ?? room2.id) === sessionId));
+        const isClassic = snap.agentOf?.[sessionId] !== void 0;
+        const subagent = session.getSnapshot?.()?.subagent;
+        const isContinuableSubagent = subagent?.address?.mode === "continuable";
+        if (isCurrentBot || isCurrentRoom || isClassic || isContinuableSubagent) {
+          const queued = session.projections?.faceOf?.("inbox")?.getSnapshot?.()?.["next-turn"] ?? sessionQueues.getSnapshot()?.[sessionId] ?? [];
           const ids = queued.filter((item) => item?.source?.kind === "user" && typeof item?.id === "string").map((item) => item.id);
           if (ids.length === 0) return;
           try {
             const res = await call("session-queue-update", { sessionId, itemIds: ids, action: { kind: "send-all" } });
             if (res?.accepted === false && res?.code !== "session/queue-item-not-found") {
-              teamActions2?.reportError?.(new Error(t("Couldn’t send the queued message. Try again.")), "queue");
+              const message = res.reason === "hidden-work" ? t("Finishing a background task first — your message will send next.") : session.getSnapshot?.()?.running === true ? t("Couldn’t steer the queued messages. Try again.") : t("Couldn’t send the queued message. Try again.");
+              teamActions2?.reportError?.(new Error(message), "queue");
             }
           } catch {
             teamActions2?.reportError?.(new Error(t("Couldn’t send the queued message. Try again.")), "queue");
           }
           return;
         }
-        const steerBatch = roster.getSnapshot().byId?.[sessionId] !== void 0 ? tryBotBatch : void 0;
+        if (session.getSnapshot?.()?.running !== true) return;
+        const steerBatch = snap.byId?.[sessionId] !== void 0 ? tryBotBatch : void 0;
         if (await steerQueued(session, steerBatch) === "failed") reportSteerError();
       },
       isAgentSession: (id) => isAgentSessionId(id),
@@ -129715,7 +129735,15 @@ ${rules.join("\n")}` : rules.join("\n");
       if (action?.kind === "send") {
         try {
           const res = await call("session-queue-update", { sessionId, itemId, action });
-          if (res?.accepted === false) return { ok: false, error: { code: res.code ?? "session/queue-item-not-found" } };
+          if (res?.accepted === false) {
+            return {
+              ok: false,
+              error: {
+                code: res.code ?? "session/queue-item-not-found",
+                ...typeof res.reason === "string" ? { reason: res.reason } : {}
+              }
+            };
+          }
           return { ok: true, accepted: res?.accepted !== false };
         } catch (error) {
           return { ok: false, error };

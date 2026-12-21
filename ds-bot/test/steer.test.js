@@ -2097,3 +2097,56 @@ test('shell shadow: tools/change, hideBotUnusedTools, and syncScopedTools keep l
   assert.equal((listeners.get('tools/execute') ?? []).length, 0, 'agent disposal must remove Classic shell shadow')
   await stop()
 })
+
+test('steerQueued handles active cutAnchor re-click, idle status reset without turn/end, schedule steer-cut, and hidden-work reason', async () => {
+  const { ctx, rt, agent, emit, stop } = await start()
+  try {
+    agent.status = 'running'
+    rt.live.set(agent.id, { turn: 1, calls: new Map() })
+    await emit(agent.id, 'turn/start', { turn: 1 })
+    await emit(agent.id, 'step/start', { turn: 1, step: 1 })
+    for (const fn of ctx.listeners.get('agent/assistant-stream') ?? []) {
+      fn({ agent, frame: { type: 'start', turn: 1, step: 1 } })
+    }
+
+    // 1. Steering a queued schedule item triggers STEER_CUT during model phase (not only kind === 'user').
+    const sched = { id: 'sched-cut-1', content: [{ type: 'text', text: 'scheduled prompt' }], source: { kind: 'schedule' } }
+    agent.inbox.nextTurn.push(sched)
+    const cancelled = []
+    agent.cancel = (cause, opts) => { cancelled.push({ cause, opts }) }
+    agent.steer = (msg) => {
+      agent.inbox.nextStep.push(msg)
+      void emit(agent.id, 'agent/inbox/spliced', { target: 'next-step', inserted: [msg] })
+    }
+    const r1 = rt.steerQueued(agent.id, ['sched-cut-1'], { kinds: new Set(['user', 'schedule', 'user-question-reply']) })
+    assert.equal(r1.steered, 1)
+    await new Promise(r => setImmediate(r))
+    assert.equal(cancelled.length, 1, 'steering a queued schedule item must trigger STEER_CUT during model streaming')
+    assert.equal(cancelled[0].cause.reason, STEER_CUT)
+
+    // 2. Clicking send again on the active cutAnchorId while STEER_CUT is winding down returns alreadyCutting (not steered: 0).
+    const r2 = rt.steerQueued(agent.id, ['sched-cut-1'], { kinds: new Set(['user', 'schedule', 'user-question-reply']) })
+    assert.equal(r2.steered, 1)
+    assert.equal(r2.alreadyCutting, true)
+
+    // 3. agent/status returning to idle without turn/end resets track.cutting so subsequent turns start clean.
+    agent.status = 'idle'
+    for (const fn of ctx.listeners.get('agent/status') ?? []) fn({ agent, status: 'idle' })
+    agent.status = 'running'
+    const u2 = { id: 'u-after-idle', content: [{ type: 'text', text: 'fresh steer' }], source: { kind: 'user' } }
+    agent.inbox.nextTurn.push(u2)
+    const r3 = rt.steerQueued(agent.id, ['u-after-idle'])
+    assert.equal(r3.steered, 1)
+    assert.equal(r3.alreadyCutting, undefined, 'idle status transition must have cleared stale cutting state')
+
+    // 4. Hidden peer work turn returns explicit reason: 'hidden-work'.
+    const uHidden = { id: 'u-hidden', content: [{ type: 'text', text: 'wait for hidden' }], source: { kind: 'user' } }
+    agent.inbox.nextTurn.push(uHidden)
+    rt.isHiddenBotWorkTurn = () => true
+    const rHidden = rt.steerQueued(agent.id, ['u-hidden'])
+    assert.equal(rHidden.steered, 0)
+    assert.equal(rHidden.reason, 'hidden-work')
+  } finally {
+    await stop()
+  }
+})

@@ -842,6 +842,7 @@ export const JA = {
   "Couldn’t delete the queued message — it may have started already.": "待機中のメッセージを削除できませんでした — すでに送信が開始されている可能性があります。",
   "Couldn’t steer the queued message. Try again.": "待機中のメッセージを割り込み送信できませんでした。再試行してください。",
   "Couldn’t send the queued message. Try again.": "待機中のメッセージを送信できませんでした。再試行してください。",
+  "Finishing a background task first — your message will send next.": "バックグラウンド作業の完了後にメッセージが自動で送信されます。",
   "View conversation details": "会話の詳細を表示",
   "1 new message": "新着メッセージ 1 件",
   "{count} new messages": "新着メッセージ {count} 件",

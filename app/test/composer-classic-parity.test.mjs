@@ -1081,11 +1081,11 @@ test('DesktopQueueDock uses shared presenter defaults, supports cross-chat Withd
     await tick()
     assert.deepEqual(plain(queueCalls[1]), { sid: 'b1', itemId: 'q2', action: { kind: 'edit', text: 'queued second edited' } })
 
-    // Unified steer button label (`Steer queued message`).
+    // Unified steer button label (`Steer queued message`), dispatching `kind: 'send'` so host chooses live steer vs idle wake authoritatively.
     tree = inst.render()
     all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Steer queued message')[1].props.onClick()
     await tick()
-    assert.deepEqual(plain(queueCalls[2]), { sid: 'b1', itemId: 'q2', action: { kind: 'steer' } })
+    assert.deepEqual(plain(queueCalls[2]), { sid: 'b1', itemId: 'q2', action: { kind: 'send' } })
 
     // Sending while running places optimistic row inside DesktopQueueDock (`Sending…`) rather than PendingUserRows!
     ta().props.onChange({ target: { value: 'third queued in flight', selectionStart: 22 } })
@@ -1428,12 +1428,70 @@ test('DesktopQueueDock and Composer let users send queued messages when idle via
 
     const ta = all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0]
     assert.equal(ta.props.placeholder, 'Press Enter to send queued messages')
+
+    // Empty composer with queued messages also enables the main send button (`dsb-send`).
+    const mainSendBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
+    assert.ok(mainSendBtn, 'main send button renders')
+    assert.equal(mainSendBtn.props.disabled, false, 'main send button must be enabled when queued messages can be sent')
+    assert.equal(mainSendBtn.props['aria-label'], 'Send queued message')
+
     ta.props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
     ta.props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
     assert.equal(sendAllCalls.length, 1, 'rapid double-Enter while idle does not double-fire sendSessionQueue')
     resolveSendAll()
     await tick()
     assert.deepEqual(plain(sendAllCalls), [{ sid: 'b1', ids: ['q1'] }])
+
+    // Clicking the main send button on an empty composer dispatches sendSessionQueue too.
+    mainSendBtn.props.onClick()
+    assert.equal(sendAllCalls.length, 2, 'clicking main send button dispatches queued messages')
+    resolveSendAll()
+    await tick()
+  } finally {
+    inst.unmount()
+  }
+})
+
+test('DesktopQueueDock and Composer use kind: send / sendSessionQueue even while running so stale running flags never drop queued sends', async () => {
+  storageMap.clear()
+  mod.forgetKeptFiles()
+  mod.clearFailedSends()
+
+  const queueCalls = []
+  const sendAllCalls = []
+  const team = makeTeam({
+    running: true,
+    queues: {
+      b1: [
+        { id: 'q-run', content: [{ type: 'text', text: 'queued while busy' }], source: { kind: 'user' } },
+      ],
+    },
+    actions: {
+      updateSessionQueue: async (sid, itemId, action) => {
+        queueCalls.push({ sid, itemId, action })
+        return { accepted: true, sent: 1 }
+      },
+      sendSessionQueue: async (sid, ids) => {
+        sendAllCalls.push({ sid, ids })
+        return { accepted: true, sent: ids.length }
+      },
+    },
+  })
+
+  const inst = mount(mod.Chat, { sessionId: 'b1', team })
+  try {
+    const tree = inst.render()
+    const rowBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Steer queued message')[0]
+    assert.ok(rowBtn, 'running queued row keeps Steer queued message label')
+    rowBtn.props.onClick()
+    await tick()
+    assert.deepEqual(plain(queueCalls), [{ sid: 'b1', itemId: 'q-run', action: { kind: 'send' } }], 'queue row click sends kind: send so host resolves running vs idle authoritatively')
+
+    const mainSendBtn = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
+    assert.equal(mainSendBtn.props.disabled, false, 'main send button stays enabled for queued messages while running')
+    mainSendBtn.props.onClick()
+    await tick()
+    assert.deepEqual(plain(sendAllCalls), [{ sid: 'b1', ids: ['q-run'] }])
   } finally {
     inst.unmount()
   }
