@@ -837,8 +837,12 @@ test('enforceBundleGateAlignment reapplies in-memory tool masks even when rt.sav
   await h.rt.load()
   await h.rt.reconcilePlugins()
 
-  const reapply = spyReapply(h.rt)
-  const reapplyBefore = reapply.calls
+  let sawBlockedDuringReapply = false
+  const origReapply = h.rt.reapplyToolMasks
+  h.rt.reapplyToolMasks = (...args) => {
+    if (h.rt.isPluginToolBlockedForBot('bot-1', 'savefail_op')) sawBlockedDuringReapply = true
+    return origReapply?.(...args)
+  }
   const origSave = h.rt.save
   h.rt.save = async () => { throw new Error('transient disk lock') }
   try {
@@ -846,8 +850,9 @@ test('enforceBundleGateAlignment reapplies in-memory tool masks even when rt.sav
     await h.rt.reconcilePlugins()
   } finally {
     h.rt.save = origSave
+    h.rt.reapplyToolMasks = origReapply
   }
-  assert.ok(reapply.calls > reapplyBefore, 'reapplyToolMasks must run before rt.save() so transient save errors cannot skip masking')
+  assert.equal(sawBlockedDuringReapply, true, 'reapplyToolMasks must run after setting in-memory denial state and before rt.save() so transient save errors cannot skip masking')
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'savefail_op'), true)
 })
 
