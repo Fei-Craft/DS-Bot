@@ -40190,7 +40190,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     if (error.errno === -3 || error.code === "ERR_ABORTED") return true;
     return typeof error.message === "string" && error.message.includes("ERR_ABORTED");
   };
-  async function navigate(tabId, input, downloadFallback) {
+  async function navigate(tabId, input, downloadFallback, onAccepted) {
     const url = browserAddress(input);
     if (url === null || blockedAddress(url)) {
       publish2(tabId, { error: url === null ? "Only http and https addresses open here." : BLOCKED });
@@ -40225,6 +40225,18 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       });
       let timer3;
       try {
+        if (downloadFallback) {
+          const outcome = await Promise.race([
+            nav.then((result) => ({ settled: true, result })),
+            new Promise((resolve2) => {
+              timer3 = setTimeout(() => resolve2({ settled: false }), NAV_SETTLE_MS);
+              timer3.unref?.();
+            })
+          ]);
+          if (outcome.settled) return outcome.result;
+          if (isCurrent()) onAccepted?.();
+          return await nav;
+        }
         return await Promise.race([
           nav,
           new Promise((resolve2) => {
@@ -41824,10 +41836,25 @@ function createBrowserController({
     const prevActive = browsers.tabs.getSnapshot()[target.ownerId]?.active ?? null;
     const tabId = browsers.openTab(target.ownerId);
     if (!tabId) return { ok: false, error: "Could not open a browser tab." };
+    let panelShown = false;
+    const showPanel = () => {
+      if (panelShown || !targetHolds() || !panelIntentHolds()) return;
+      panelShown = true;
+      clearPendingOpen();
+      ui.set((state) => ({
+        ...state,
+        inbox: false,
+        details: target.detailsId,
+        view: "browser",
+        renaming: false,
+        tab: null,
+        panelYield: yieldBrowser(state)
+      }));
+    };
     let opened;
     let navError;
     try {
-      opened = await browsers.navigate(tabId, resolved, downloadFallback);
+      opened = await browsers.navigate(tabId, resolved, downloadFallback, downloadFallback ? showPanel : void 0);
       if (opened === "navigation-canceled") return { ok: true };
       if (opened !== true) navError = browsers.pages.getSnapshot()[tabId]?.error;
     } catch (error) {
@@ -41839,21 +41866,13 @@ function createBrowserController({
       if (prevActive && browsers.tabs.getSnapshot()[target.ownerId]?.ids.includes(prevActive)) {
         browsers.activate(target.ownerId, prevActive);
       }
+      if (!browsers.tabs.getSnapshot()[target.ownerId]?.ids?.length) onTabsEmptied?.(target.ownerId);
       if (downloadFallback && opened === "download-canceled") return { ok: false, fallback: true };
       return { ok: false, error: navError || "Could not open that page." };
     }
     if (!targetHolds()) return { ok: false, error: "This Bot has no browser panel here." };
     if (!panelIntentHolds()) return { ok: true };
-    clearPendingOpen();
-    ui.set((state) => ({
-      ...state,
-      inbox: false,
-      details: target.detailsId,
-      view: "browser",
-      renaming: false,
-      tab: null,
-      panelYield: yieldBrowser(state)
-    }));
+    showPanel();
     return { ok: true };
   }
   const start = () => {

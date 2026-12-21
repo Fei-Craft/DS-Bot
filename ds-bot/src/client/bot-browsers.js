@@ -587,7 +587,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     return typeof error.message === 'string' && error.message.includes('ERR_ABORTED')
   }
 
-  async function navigate(tabId, input, downloadFallback) {
+  async function navigate(tabId, input, downloadFallback, onAccepted) {
     const url = browserAddress(input)
     if (url === null || blockedAddress(url)) {
       publish(tabId, { error: url === null ? 'Only http and https addresses open here.' : BLOCKED })
@@ -630,6 +630,18 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
         })
       let timer
       try {
+        if (downloadFallback) {
+          const outcome = await Promise.race([
+            nav.then(result => ({ settled: true, result })),
+            new Promise((resolve) => {
+              timer = setTimeout(() => resolve({ settled: false }), NAV_SETTLE_MS)
+              timer.unref?.()
+            }),
+          ])
+          if (outcome.settled) return outcome.result
+          if (isCurrent()) onAccepted?.()
+          return await nav
+        }
         return await Promise.race([
           nav,
           new Promise((resolve) => {

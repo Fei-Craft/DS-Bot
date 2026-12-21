@@ -702,12 +702,64 @@ test('a stalled download-fallback open settles at the navigation bound so the pa
     await tick()
     assert.equal(ctl.browsers.pages.getSnapshot()[tabId].loading, true)
     assert.equal(ui.getSnapshot().view, 'details')
+    let opened = false
+    void opening.then(() => { opened = true })
     t.mock.timers.tick(8_000)
-    assert.deepEqual(await opening, { ok: true })
+    await tick()
     assert.equal(ui.getSnapshot().view, 'browser', 'the panel opens once the navigation bound expires')
     assert.equal(ctl.browsers.pages.getSnapshot()[tabId].loading, true)
+    assert.equal(opened, false, 'the slow navigation stays observed until it settles')
     ctl.actions.browserCommand(tabId, 'stop')
     assert.equal(stopped, true)
+    assert.deepEqual(await opening, { ok: true })
+  } finally {
+    stop()
+  }
+})
+
+test('a download canceled after the navigation bound still opens the panel then falls back once', async (t) => {
+  let tabId
+  let release
+  let closed = 0
+  let emptied = 0
+  const bridge = {
+    views: {
+      subscribe() { return () => {} },
+      async sync() { return [{ tabId, url: 'about:blank', live: true, loading: true }] },
+      async create(_botId, id) { tabId = id; return id },
+      async place() {},
+      navigate() { return new Promise(resolve => { release = resolve }) },
+      async command() {},
+      async focus() {},
+      async read() {},
+      async close() { closed += 1 },
+    },
+  }
+  const bot = { id: 'a' }
+  const roster = createSource({ ready: true, browser: true, bots: [bot], byId: { a: bot } })
+  const ui = createSource({ details: 'a', view: 'details' })
+  const ctl = createBrowserController({
+    bridge,
+    store: { roster, ui },
+    resolveOwner: id => ({ ownerId: id, detailsId: id, isClassic: false }),
+    call: (_endpoint, _payload, signal) => new Promise(resolve => signal?.addEventListener('abort', resolve)),
+    onTabsEmptied: () => { emptied += 1 },
+  })
+  const stop = ctl.start()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const opening = ctl.actions.browserOpenUrlResult('a', 'https://example.com/export.zip', true)
+    await tick()
+    t.mock.timers.tick(8_000)
+    await tick()
+    assert.equal(ui.getSnapshot().view, 'browser')
+    assert.equal(ctl.browsers.pages.getSnapshot()[tabId].loading, true)
+    release('download-canceled')
+    await tick(); await tick()
+    assert.deepEqual(await opening, { ok: false, fallback: true })
+    assert.equal(closed, 1)
+    assert.equal(emptied, 1)
+    assert.equal(ctl.browsers.tabs.getSnapshot().a, undefined)
   } finally {
     stop()
   }
