@@ -3660,14 +3660,16 @@ export function install(rt) {
     if (setRecord === undefined && stepRecord === undefined) {
       if (lazySlot !== undefined && lazySlot.snapshot === undefined) {
         rt.discardLazyMcpSlot?.(context, lazySlot)
+        return
       }
-      return
+      return lazySlot?.token
     }
     const entry = { set: setRecord, step: stepRecord, lazySlot }
     if (setRecord !== undefined) context.toolSet = setRecord.filtered
     if (stepRecord !== undefined) context.toolStep = stepRecord.filtered
     assemblyOverrides.set(context, entry)
     queueMicrotask(() => restoreAssemblyTools(context, entry))
+    return lazySlot?.token
   })
 
   const filterAssembled = (agent, id, assembled) => {
@@ -3702,11 +3704,13 @@ export function install(rt) {
     }
   }
 
-  ctx.on('system-prompt/assemble', async function scopeTeamTools(_assembly, context, next) {
+  ctx.on('system-prompt/assemble', async function scopeTeamTools(assembly, context, next) {
     // Claim any lazy-MCP snapshot enqueued during DSH's synchronous variable /
-    // tool-provider pass BEFORE the first await so concurrent assemblies sharing
-    // one `context` object never cross-talk or drop each other's snapshot.
-    const lazySnapshot = rt.claimLazyMcpSnapshot?.(context)
+    // tool-provider pass BEFORE the first await using the per-assembly token
+    // carried on `assembly.variables.ds_bot_connector_scope`, so concurrent
+    // assemblies sharing one `context` object (even with async `{ prepend: true }`
+    // hooks) never cross-claim or drop each other's snapshot.
+    const lazySnapshot = rt.claimLazyMcpSnapshot?.(context, assembly?.variables?.ds_bot_connector_scope)
     flushPendingToolMasks()
     const agent = context?.agent
     if (agent === undefined) return next()

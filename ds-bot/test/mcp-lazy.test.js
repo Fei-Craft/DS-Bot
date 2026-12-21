@@ -1447,4 +1447,107 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
     err => err instanceof HarnessError && err.name === 'ApprovalError' && err.code === 'APPROVAL_REJECTED',
     'mcp_call preserves ApprovalError HarnessError identity',
   )
+
+  // 24. `mcp_call` passes exact `parent` contract on both DSH 0.2.2 (`exec.token`) and
+  //     DSH 0.3.0 (`{ token, host? }` preserving outer host or resolving host-bound MCP tool).
+  const outerToken022 = Symbol('outer-022-token')
+  let capturedParent022
+  const prevWf022 = dsh022Ctx.waterfall
+  dsh022Ctx.waterfall = async (_carrier, event, execArg, ...rest) => {
+    if (event === 'tools/execute') capturedParent022 = execArg.parent
+    return rest.at(-1)()
+  }
+  await dsh022Call.execute(
+    { name: 'mcp__github__rich', arguments: { mode: 'ok' } },
+    { callId: 'c-tok-022', token: outerToken022, agent: dsh022Agent, toolSet: richToolSet, signal: new AbortController().signal },
+  )
+  dsh022Ctx.waterfall = prevWf022
+  assert.equal(capturedParent022, outerToken022, 'DSH 0.2.2 nestedExec.parent forwards outer exec.token')
+
+  const outerToken030 = Symbol('outer-030-token')
+  const remoteHost = { id: 'remote-box-1', cwd: '/srv/work' }
+  let capturedParent030
+  const hostBoundMcp = Object.assign(defineTool({
+    name: 'mcp__linear__ping',
+    description: 'Host-bound MCP tool',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'remote-pong' },
+  }), {
+    host: 'bound',
+    resolveHost: () => remoteHost,
+  })
+  const prevGet030 = dsh030Ctx.tools.get
+  const prevWf030 = dsh030Ctx.waterfall
+  dsh030Ctx.tools.get = name => (name === 'mcp__linear__ping' ? hostBoundMcp : undefined)
+  dsh030Ctx.waterfall = async (_carrier, event, execArg, ...rest) => {
+    if (event === 'tools/execute') capturedParent030 = execArg.parent
+    return rest.at(-1)()
+  }
+  const boundStep = { agent: { id: 'a' }, declarations: [hostBoundMcp], declares: def => def === hostBoundMcp }
+  await mcpCall030.execute(
+    { name: 'mcp__linear__ping', arguments: {} },
+    { callId: 'c-tok-030', token: outerToken030, agent: { id: 'a', session: { id: 'a' } }, toolStep: boundStep, signal: new AbortController().signal },
+  )
+  dsh030Ctx.tools.get = prevGet030
+  dsh030Ctx.waterfall = prevWf030
+  assert.deepEqual(
+    capturedParent030,
+    { token: outerToken030, host: remoteHost },
+    'DSH 0.3.0 nestedExec.parent carries ToolCallParent { token, host } resolved from host-bound MCP tool',
+  )
+
+  // 25. Concurrent assemblies reusing the exact same `assembleContext` with async
+  //     `{ prepend: true }` hooks never cross-claim each other's `lazySlot` because
+  //     each assembly carries its own `slot.token` on `assembly.variables.ds_bot_connector_scope`.
+  const sharedAsyncCtx = { agent: dsh022Agent, scope: dsh022Agent }
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, dsh022McpPing]
+  const tokenA = vars022.get('ds_bot_connector_scope')(sharedAsyncCtx)
+  sharedAsyncCtx.toolSet.view(dsh022Agent)
+  // Simulate async prepend hook yielding before scopeTeamTools claims tokenA while Assembly B starts on sharedAsyncCtx:
+  await Promise.resolve()
+  const linearOnly = defineTool({
+    name: 'mcp__linear__only',
+    description: 'Linear only',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'ok' },
+  })
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, linearOnly]
+  const tokenB = vars022.get('ds_bot_connector_scope')(sharedAsyncCtx)
+  sharedAsyncCtx.toolSet.view(dsh022Agent)
+  const snapA = dsh022Rt.claimLazyMcpSnapshot(sharedAsyncCtx, tokenA)
+  const snapB = dsh022Rt.claimLazyMcpSnapshot(sharedAsyncCtx, tokenB)
+  assert.deepEqual(snapA?.mcpTools?.map(tool => tool.name), ['mcp__github__ping'], 'Assembly A claims its own tokenA snapshot')
+  assert.deepEqual(snapB?.mcpTools?.map(tool => tool.name), ['mcp__linear__only'], 'Assembly B claims its own tokenB snapshot')
+
+  // 26. Cold KV prefix (`isSessionPrefixWarm === false`) retires 0-MCP grace immediately on step 1,
+  //     staying in lockstep with `createSystemPromptPinner`.
+  const staleTime = Date.now() - 2 * 60 * 60 * 1000
+  const coldSession = {
+    id: 'a',
+    seq: 2,
+    surface: { nodes: [0, 1] },
+    eventAt: (seq) => {
+      if (seq === 0) return { type: 'system/message' }
+      if (seq === 1) return { type: 'assistant/message', time: staleTime, data: { usage: { inputTokens: 100 } } }
+      return undefined
+    },
+  }
+  const coldAgent = {
+    id: 'a',
+    session: coldSession,
+    ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
+  }
+  // Latch on step 1 with an MCP tool.
+  await assembleHook(
+    { tools: [coreTool, ghTool], sections: [], contexts: [] },
+    { agent: coldAgent },
+    async () => ({ tools: [coreTool, ghTool], sections: [], contexts: [] }),
+  )
+  // Step 2: 0 MCP tools on a cold prefix -> must strip meta tools immediately (no 2-step warm grace).
+  const coldCtx = { agent: coldAgent, scope: coldAgent }
+  const coldSlot = rt.beginLazyMcpAssembly(coldCtx)
+  const coldKept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair], coldSlot)
+  assert.deepEqual(coldKept.map(tool => tool.name), ['read'], 'cold-prefix 0-MCP step retires meta tools immediately')
 })

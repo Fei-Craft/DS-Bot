@@ -20,8 +20,9 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { isSessionPrefixWarm, lastSessionUsage } from './cache-prefix.js'
 import { LAZY_MCP_TOOLS } from './constants.js'
-import { lookupExecutableTool, sameToolDefinition } from './dsh-tools-compat.js'
+import { isModernToolRegistry, lookupExecutableTool, sameToolDefinition } from './dsh-tools-compat.js'
 import { inlineToolSchemaRefs } from './tool-schema.js'
 import { output, projectToolSchemaEntry, toolSchemasOf } from './tools.js'
 
@@ -413,9 +414,19 @@ export function install(rt) {
     entry.zeroSteps = Math.min(entry.zeroSteps + 1, MAX_TRANSIENT_ZERO_STEPS)
   }
 
-  const noteZeroMcpStep = (sessionId) => {
+  const isSessionWarmForGrace = (session) => {
+    if (!session || typeof session !== 'object') return true
+    if (lastSessionUsage(session) === undefined) return true
+    return isSessionPrefixWarm(session)
+  }
+
+  const noteZeroMcpStep = (sessionId, session) => {
     const entry = getLatch(sessionId)
     if (entry === undefined) return false
+    if (!isSessionWarmForGrace(session)) {
+      latchedEpochs.delete(sessionId)
+      return false
+    }
     entry.zeroSteps += 1
     if (entry.zeroSteps > MAX_TRANSIENT_ZERO_STEPS) {
       latchedEpochs.delete(sessionId)
@@ -424,9 +435,11 @@ export function install(rt) {
     return true
   }
 
-  const isWithinZeroGrace = (sessionId) => {
+  const isWithinZeroGrace = (sessionId, session) => {
     const entry = getLatch(sessionId)
-    return entry !== undefined && entry.zeroSteps < MAX_TRANSIENT_ZERO_STEPS
+    if (entry === undefined) return false
+    if (!isSessionWarmForGrace(session)) return false
+    return entry.zeroSteps < MAX_TRANSIENT_ZERO_STEPS
   }
 
   const forgetSession = (sessionId) => {
@@ -662,10 +675,43 @@ export function install(rt) {
       // the folded view, while `activeCallAdmission` keeps `exec.toolSet` strict
       // for `pipeline.get`.
       const nestedToolSet = foldedSetEntry !== undefined ? foldedSetEntry.originalToolSet : exec.toolSet
+      const nestedCallId = `${exec.callId ?? 'call'}:mcp`
+      const nestedRootCallId = exec.rootCallId ?? exec.callId
+      const modernPipeline = exec.toolStep !== undefined
+        || Object.hasOwn(exec, 'definition')
+        || isModernToolRegistry(ctx.tools)
+      let nestedParent
+      if (modernPipeline) {
+        // DSH 0.3.0 `ToolCallParent` is `{ token, host? }`: inherit `exec.host`
+        // when the outer call is host-bound, or let a host-bound MCP tool
+        // resolve its target host when `mcp_call` itself ran locally.
+        const inheritedHost = exec.host !== undefined
+          ? exec.host
+          : (targetDef.host !== 'explicit'
+              && targetDef.host !== 'independent'
+              && typeof targetDef.resolveHost === 'function'
+              ? targetDef.resolveHost(callArgs, {
+                  callId: nestedCallId,
+                  rootCallId: nestedRootCallId,
+                  name: targetName,
+                  arguments: callArgs,
+                  ...(exec.agent === undefined ? {} : { agent: exec.agent }),
+                  ...(exec.toolStep === undefined ? {} : { toolStep: exec.toolStep }),
+                  signal: exec.signal,
+                })
+              : undefined)
+        nestedParent = {
+          token: exec.token ?? exec.callId,
+          ...(inheritedHost === undefined ? {} : { host: inheritedHost }),
+        }
+      } else {
+        // DSH 0.2.2 `parent` is the opaque `ToolExecutionToken` of the outer call.
+        nestedParent = exec.token ?? exec.callId
+      }
       const nestedExec = {
-        callId: `${exec.callId ?? 'call'}:mcp`,
-        parent: exec.callId,
-        rootCallId: exec.rootCallId ?? exec.callId,
+        callId: nestedCallId,
+        parent: nestedParent,
+        rootCallId: nestedRootCallId,
         name: targetName,
         arguments: callArgs,
         ...(exec.agent === undefined ? {} : { agent: exec.agent }),
@@ -727,15 +773,14 @@ export function install(rt) {
 
   rt.teamTools.push(mcpSearchTool, mcpCallTool)
 
-  // Per-`assembleContext` latest unclaimed slot created by
-  // `beginLazyMcpAssembly(context)` inside `ds_bot_connector_scope`. Multiple
-  // `view()` / `getAll()` reads within one assembly update the SAME slot
-  // idempotently, and `scopeTeamTools` claims and clears it synchronously
-  // before its first `await`. Replacing any prior unclaimed slot on a new
-  // `beginLazyMcpAssembly(context)` prevents stale FIFO skew if a reused
-  // context had a standalone variable evaluation or an aborted earlier hook,
-  // while keeping the slot alive across `restoreAssemblyTools`'s microtask for
-  // async `{ prepend: true }` hooks (with a `.unref()` fallback sweep timer).
+  // Per-assembly slot table keyed both by unique per-assembly `slot.token`
+  // (returned from `ds_bot_connector_scope` so DSH carries it verbatim on
+  // `assembly.variables.ds_bot_connector_scope`, eliminating any cross-claim
+  // even when concurrent assemblies reuse one `assembleContext` with async
+  // `{ prepend: true }` hooks) and by `assembleContext` as a fallback for
+  // direct callers/tests that do not pass `assembly.variables`.
+  let nextSlotId = 0
+  const slotsByToken = new Map()
   const assemblySlots = new WeakMap()
 
   const clearSlotTimer = (slot) => {
@@ -746,26 +791,46 @@ export function install(rt) {
   }
 
   const beginLazyMcpAssembly = (assembleContext) => {
-    const slot = { snapshot: undefined, claimed: false, timer: undefined }
+    nextSlotId += 1
+    const token = `lazy:${nextSlotId}`
+    const session = assembleContext && typeof assembleContext === 'object'
+      ? (assembleContext.agent?.session ?? assembleContext.scope?.session)
+      : undefined
+    const slot = { token, session, snapshot: undefined, claimed: false, timer: undefined }
+    slotsByToken.set(token, slot)
     if (assembleContext && typeof assembleContext === 'object') {
       const prior = assemblySlots.get(assembleContext)
-      if (prior !== undefined) clearSlotTimer(prior)
+      if (prior !== undefined && prior.claimed) clearSlotTimer(prior)
       assemblySlots.set(assembleContext, slot)
-      slot.timer = setTimeout(() => {
-        if (!slot.claimed && assemblySlots.get(assembleContext) === slot) {
+    }
+    slot.timer = setTimeout(() => {
+      if (!slot.claimed) {
+        slotsByToken.delete(token)
+        if (assembleContext && typeof assembleContext === 'object' && assemblySlots.get(assembleContext) === slot) {
           assemblySlots.delete(assembleContext)
         }
-      }, UNCLAIMED_SLOT_SWEEP_MS)
-      slot.timer.unref?.()
-    }
+      }
+    }, UNCLAIMED_SLOT_SWEEP_MS)
+    slot.timer.unref?.()
     return slot
   }
 
-  const claimLazyMcpSnapshot = (assembleContext) => {
-    if (!assembleContext || typeof assembleContext !== 'object') return undefined
-    const slot = assemblySlots.get(assembleContext)
+  const claimLazyMcpSnapshot = (assembleContext, slotToken) => {
+    let slot
+    if (typeof slotToken === 'string' && slotsByToken.has(slotToken)) {
+      slot = slotsByToken.get(slotToken)
+      slotsByToken.delete(slotToken)
+      if (assembleContext && typeof assembleContext === 'object' && assemblySlots.get(assembleContext) === slot) {
+        assemblySlots.delete(assembleContext)
+      }
+    } else if (assembleContext && typeof assembleContext === 'object') {
+      slot = assemblySlots.get(assembleContext)
+      if (slot !== undefined) {
+        assemblySlots.delete(assembleContext)
+        slotsByToken.delete(slot.token)
+      }
+    }
     if (slot === undefined) return undefined
-    assemblySlots.delete(assembleContext)
     slot.claimed = true
     clearSlotTimer(slot)
     return slot.snapshot
@@ -774,6 +839,7 @@ export function install(rt) {
   const discardLazyMcpSlot = (assembleContext, slot) => {
     if (!slot || slot.claimed) return
     clearSlotTimer(slot)
+    slotsByToken.delete(slot.token)
     if (assembleContext && typeof assembleContext === 'object' && assemblySlots.get(assembleContext) === slot) {
       assemblySlots.delete(assembleContext)
     }
@@ -862,7 +928,10 @@ export function install(rt) {
       return [...nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)), ...mcpTools]
     }
 
-    if (mcpTools.length === 0 && !isWithinZeroGrace(sessionId)) {
+    const session = slotOrContext && typeof slotOrContext === 'object'
+      ? (slotOrContext.session ?? slotOrContext.agent?.session ?? slotOrContext.scope?.session)
+      : undefined
+    if (mcpTools.length === 0 && !isWithinZeroGrace(sessionId, session)) {
       recordSlotSnapshot(slotOrContext, { active: false, mcpTools: [] })
       return nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name))
     }
@@ -977,7 +1046,7 @@ export function install(rt) {
     }
 
     if (mcpTools.length === 0) {
-      const stillInGrace = wasLatched && noteZeroMcpStep(sessionId)
+      const stillInGrace = wasLatched && noteZeroMcpStep(sessionId, agent?.session)
       if (!stillInGrace) {
         const hasMeta = nonMcpTools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
         const droppedDenied = nonMcpTools.length < assembled.tools.length
@@ -1035,7 +1104,11 @@ export function install(rt) {
     forgetSession(agent?.id)
   })
   rt.onSessionReleased?.((id) => forgetSession(id))
-  ctx.effect(() => () => { latchedEpochs.clear() }, 'ds-bot: lazy mcp tools')
+  ctx.effect(() => () => {
+    latchedEpochs.clear()
+    for (const slot of slotsByToken.values()) clearSlotTimer(slot)
+    slotsByToken.clear()
+  }, 'ds-bot: lazy mcp tools')
 
   Object.assign(rt, {
     isLazyMcpEnabled: isLazyEnabledFor,
