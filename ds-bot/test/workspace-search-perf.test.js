@@ -177,3 +177,61 @@ test('BFS queue head compaction scans >300 directories cleanly across batches wi
   assert.equal(new Set(paths).size, 31, 'no duplicate entries across queue compaction and batches')
   searcher.dispose()
 })
+
+test('mixed-case .GitIgnore still probes literal .gitignore for case-insensitive filesystems and coexisting dirs', async (t) => {
+  const root = makeWorkspace(t)
+  const sub = join(root, 'case-insensitive-sim')
+  mkdirSync(sub)
+  const mixedFile = join(sub, '.GitIgnore')
+  writeFileSync(mixedFile, '*.log\n')
+  writeFileSync(join(sub, 'noise.log'), 'x')
+  writeFileSync(join(sub, 'keep.txt'), 'x')
+
+  // Simulate a case-insensitive filesystem where literal `.gitignore` resolves to `.GitIgnore`.
+  const literalTarget = join(sub, '.gitignore')
+  const probed = []
+  const origRealpath = fsp.realpath
+  fsp.realpath = async (target, options) => {
+    const s = String(target)
+    if (s === literalTarget) {
+      probed.push(s)
+      return origRealpath.call(fsp, mixedFile, options)
+    }
+    return origRealpath.call(fsp, target, options)
+  }
+  syncBuiltinESMExports()
+  t.after(() => {
+    fsp.realpath = origRealpath
+    syncBuiltinESMExports()
+  })
+
+  const searcher = createWorkspaceSearcher({
+    withinRoot,
+    isProtectedData: async () => false,
+  })
+  const { entries } = await searchAll(searcher, { realRoot: root, query: 'case-insensitive-sim', batchMs: 500 })
+  const paths = entries.map(e => e.path)
+  assert.deepEqual(probed, [literalTarget], 'must probe literal .gitignore when .GitIgnore is present')
+  assert.ok(paths.includes('case-insensitive-sim/keep.txt'))
+  assert.ok(!paths.includes('case-insensitive-sim/noise.log'), 'rules from .GitIgnore must apply when FS resolves .gitignore')
+
+  // On case-sensitive filesystems, a `.GITIGNORE/` directory must not shadow a sibling `.gitignore` file.
+  const coexist = join(root, 'coexist')
+  mkdirSync(coexist)
+  let caseSensitive = true
+  try {
+    mkdirSync(join(coexist, '.GITIGNORE'))
+    writeFileSync(join(coexist, '.gitignore'), 'drop.txt\n')
+  } catch {
+    caseSensitive = false
+  }
+  if (caseSensitive) {
+    writeFileSync(join(coexist, 'drop.txt'), 'x')
+    writeFileSync(join(coexist, 'stay.txt'), 'x')
+    const res = await searchAll(searcher, { realRoot: root, query: 'coexist', batchMs: 500 })
+    const coexistPaths = res.entries.map(e => e.path)
+    assert.ok(coexistPaths.includes('coexist/stay.txt'))
+    assert.ok(!coexistPaths.includes('coexist/drop.txt'))
+  }
+  searcher.dispose()
+})

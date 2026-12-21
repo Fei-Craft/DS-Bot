@@ -357,6 +357,8 @@ async function readIgnoreFile(filePath, realRoot, withinRoot, isProtectedData) {
   }
 }
 
+// Callers must guarantee `session.tokens.length > 0`; empty `pendingPlainTokens` +
+// empty `slashTokens` then means every query token already matched `lowerRelDir`.
 function matchesEntryQuery(name, lowerRelDir, pendingPlainTokens, slashTokens) {
   if (pendingPlainTokens.length === 0 && slashTokens.length === 0) return true
   const lowerName = name.toLowerCase()
@@ -541,12 +543,15 @@ export function createWorkspaceSearcher({ withinRoot, isProtectedData }) {
           }
         }
 
-        // Only probe `.gitignore` when `readdir` shows one in this directory so we avoid
-        // issuing a wasted `realpath` syscall per directory across the workspace.
+        // Only probe `.gitignore` when `readdir` shows a case-insensitive non-directory candidate
+        // so case-insensitive filesystems with `.GitIgnore` still resolve literal `.gitignore`,
+        // while directories with no ignore file avoid a wasted `realpath` syscall.
         let rules = current.rules
         if (session.respectGitignore) {
-          const ignoreEntry = rawEntries.find(entry => entry.name === '.gitignore')
-          if (ignoreEntry !== undefined && (ignoreEntry.unknownType === true || !ignoreEntry.isDirectory())) {
+          const hasIgnoreCandidate = rawEntries.some(
+            entry => entry.name.toLowerCase() === '.gitignore' && (entry.unknownType === true || !entry.isDirectory()),
+          )
+          if (hasIgnoreCandidate) {
             const localIgnore = await readIgnoreFile(join(current.dirAbs, '.gitignore'), realRoot, withinRoot, isProtectedData)
             if (localIgnore) {
               const parsed = parseGitignore(localIgnore, current.relDir)
