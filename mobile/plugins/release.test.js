@@ -168,4 +168,8 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   assert.ok(KOTLIN_FILES.includes('DsBotVendorInfo.kt'))
   assert.ok(KOTLIN_FILES.includes('DsBotXiaomiFocus.kt'))
   assert.ok(REQUIRED_PERMISSIONS.includes('android.permission.POST_PROMOTED_NOTIFICATIONS'))
+
+  // An <application> without any attributes still gets the RTL opt-out.
+  const bare = patchManifest({ manifest: { application: [{}] } })
+  assert.equal(bare.manifest.application[0].$['android:supportsRtl'], 'false')
 })
