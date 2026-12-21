@@ -17,6 +17,7 @@
 //     flattened parameter schemas on demand) and `mcp_call` (invoke any visible
 //     `mcp__*` tool through DSH's native `ToolExecutionPipeline`).
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { LAZY_MCP_TOOLS } from './constants.js'
@@ -614,6 +615,7 @@ export function install(rt) {
         if (value && Array.isArray(value.content) && value.content.length > 0) return value.content
         return [{ type: 'text', text: typeof value?.text === 'string' ? value.text : JSON.stringify(value ?? '') }]
       },
+      presentationMeta: (_args, value) => (value?.meta === undefined ? null : value.meta),
     },
     async execute(args, exec) {
       await rt.load()
@@ -697,16 +699,24 @@ export function install(rt) {
 
       if (result.isError) {
         const message = extractResultText(result)
-        if (looksLikeArgsError(result, message) && targetDef.parameters) {
-          const resolved = inlineToolSchemaRefs(targetDef.parameters)
-          throw new Error(`${message}\n\nExpected parameters for ${targetName}: ${JSON.stringify(resolved)}`)
+        const text = looksLikeArgsError(result, message) && targetDef.parameters
+          ? `${message}\n\nExpected parameters for ${targetName}: ${JSON.stringify(inlineToolSchemaRefs(targetDef.parameters))}`
+          : message
+        const info = result.error?.info
+        if (info && typeof info.code === 'string' && info.code !== '') {
+          const forwarded = new HarnessError(text, info.code)
+          if (typeof info.name === 'string' && info.name !== '') forwarded.name = info.name
+          throw forwarded
         }
-        throw new Error(message)
+        throw new Error(text)
       }
       const content = Array.isArray(result.content) && result.content.length > 0
         ? result.content
         : [{ type: 'text', text: '' }]
-      return { content }
+      return {
+        content,
+        ...(result.meta === undefined ? {} : { meta: result.meta }),
+      }
     },
   })
 

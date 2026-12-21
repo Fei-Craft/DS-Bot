@@ -3658,7 +3658,9 @@ export function install(rt) {
       }
     }
     if (setRecord === undefined && stepRecord === undefined) {
-      if (lazySlot !== undefined) rt.discardLazyMcpSlot?.(context, lazySlot)
+      if (lazySlot !== undefined && lazySlot.snapshot === undefined) {
+        rt.discardLazyMcpSlot?.(context, lazySlot)
+      }
       return
     }
     const entry = { set: setRecord, step: stepRecord, lazySlot }

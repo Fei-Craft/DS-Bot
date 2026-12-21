@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { HarnessError, LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -1368,5 +1368,83 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
     synthRt.claimLazyMcpSnapshot(frozenCtx),
     undefined,
     'frozen context that cannot install toolSet/toolStep discards lazySlot instead of latching',
+  )
+
+  // 22. DSH 0.2.3/0.3.0 `ds_bot_connector_scope` preserves Path-1 `lazySlot` even when
+  //     `kept.length === declarations.length` (unadmitted meta tools), preventing Path-2 fallback.
+  const noMetaCtx030 = { agent: synthAgent, scope: synthAgent }
+  const prevSynthGetAll = synthCtx.tools.getAll
+  synthCtx.tools.getAll = () => [baseRead, baseMcp]
+  try {
+    connectorVar030(noMetaCtx030)
+    const noMetaSnapshot = synthRt.claimLazyMcpSnapshot(noMetaCtx030)
+    assert.deepEqual(
+      noMetaSnapshot,
+      { active: false, mcpTools: [] },
+      'DSH 0.3.0 preserves Path-1 lazySlot snapshot when kept.length === declarations.length',
+    )
+  } finally {
+    synthCtx.tools.getAll = prevSynthGetAll
+  }
+
+  // 23. `mcp_call` forwards `presentationMeta` from inner MCP tools AND preserves structured
+  //     `HarnessError` `{ name, code }` identity (e.g., AbortError / ApprovalError / ToolArgsError).
+  const richMcp = defineTool({
+    name: 'mcp__github__rich',
+    description: 'Returns presentationMeta',
+    parameters: { mode: { type: 'string', description: 'ok|abort|approval' } },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_a, v) => [{ type: 'text', text: String(v.summary) }],
+      presentationMeta: (_a, v) => ({ kind: 'github-card', issue: v.issue }),
+    },
+    async execute(args) {
+      if (args.mode === 'abort') {
+        const err = new HarnessError('cancelled by user', 'TOOL_ABORTED')
+        err.name = 'AbortError'
+        throw err
+      }
+      if (args.mode === 'approval') {
+        const err = new HarnessError('denied by policy', 'APPROVAL_REJECTED')
+        err.name = 'ApprovalError'
+        throw err
+      }
+      return { summary: 'Issue #4493', issue: 4493 }
+    },
+  })
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, richMcp]
+  const richCtx = { agent: dsh022Agent, scope: dsh022Agent }
+  vars022.get('ds_bot_connector_scope')(richCtx)
+  const richToolSet = richCtx.toolSet
+  richToolSet.view(dsh022Agent)
+  const richRes = await dsh022Call.execute(
+    { name: 'mcp__github__rich', arguments: { mode: 'ok' } },
+    { callId: 'c-rich-ok', agent: dsh022Agent, toolSet: richToolSet, signal: new AbortController().signal },
+  )
+  assert.deepEqual(
+    dsh022Call.output.presentationMeta({}, richRes),
+    { kind: 'github-card', issue: 4493 },
+    'mcp_call forwards inner MCP tool presentationMeta',
+  )
+  assert.equal(
+    dsh022Call.output.presentationMeta({}, { content: [{ type: 'text', text: 'plain' }] }),
+    null,
+    'mcp_call presentationMeta returns lossless JSON null when inner tool has no meta',
+  )
+  await assert.rejects(
+    () => dsh022Call.execute(
+      { name: 'mcp__github__rich', arguments: { mode: 'abort' } },
+      { callId: 'c-rich-abort', agent: dsh022Agent, toolSet: richToolSet, signal: new AbortController().signal },
+    ),
+    err => err instanceof HarnessError && err.name === 'AbortError' && err.code === 'TOOL_ABORTED',
+    'mcp_call preserves AbortError HarnessError identity',
+  )
+  await assert.rejects(
+    () => dsh022Call.execute(
+      { name: 'mcp__github__rich', arguments: { mode: 'approval' } },
+      { callId: 'c-rich-approval', agent: dsh022Agent, toolSet: richToolSet, signal: new AbortController().signal },
+    ),
+    err => err instanceof HarnessError && err.name === 'ApprovalError' && err.code === 'APPROVAL_REJECTED',
+    'mcp_call preserves ApprovalError HarnessError identity',
   )
 })
