@@ -168,7 +168,8 @@ export function createManagedGrants(rt, managedStore, kills) {
       // Keep blocking while waiting for a new lease. Only one caller can claim
       // the failed write, and it must still match the original disk generation.
       denial.retry = input
-      if (!stopped && pending.get(sourceId) === denial && error.code !== 'ELOCKLOST') {
+      const transient = ['EAGAIN', 'EBUSY', 'EINTR', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'ETIMEDOUT'].includes(error.code)
+      if (!stopped && pending.get(sourceId) === denial && transient) {
         denial.timer = setTimeout(() => {
           if (stopped || pending.get(sourceId) !== denial || denial.retry !== input) return
           denial.retry = undefined
@@ -201,13 +202,13 @@ export function createManagedGrants(rt, managedStore, kills) {
     return { managed: view() }
   }
 
-  async function change(action, body, record, lease, signal) {
+  async function change(action, body, record, lease, signal, failed) {
     const { sourceId, generation, sourcePath } = record
-    if (granting.has(sourceId) || pending.has(sourceId)) refuse()
+    if (granting.has(sourceId)) refuse()
     if (action === 'preview-change-managed') {
       if (record.pendingCleanup || record.transition) refuse()
       const result = await reviewManagedChange(rt, record, body.change, terminated, signal)
-      if (stopped || granting.has(sourceId) || pending.has(sourceId)) refuse()
+      if (stopped || granting.has(sourceId) || pending.get(sourceId) !== failed || (failed && !failed.retry)) refuse()
       reviews.set(sourceId, { action: body.change, generation, token: result.token, fingerprint: result.after?.fingerprint })
       return result
     }
@@ -215,6 +216,7 @@ export function createManagedGrants(rt, managedStore, kills) {
     if (action === 'retry-cleanup-managed' ? !(record.pendingCleanup || record.transition) :
       !review || review.action !== action || review.generation !== generation || review.token !== body.token) refuse()
     reviews.delete(sourceId)
+    if (failed) clearTimeout(failed.timer)
     // Reuse the grant writer barrier so a concurrent denial takes the final disk generation.
     const writing = Promise.withResolvers()
     granting.set(sourceId, writing)
@@ -229,7 +231,7 @@ export function createManagedGrants(rt, managedStore, kills) {
           return stopped || !!denial?.blocks(grant?.component, grant?.subject.id)
         },
         async stop() {
-          const error = await cleanup
+          const error = (await failed?.cleanup) ?? await cleanup
           if (error) throw error
         } }, signal)
     } catch (error) {
@@ -240,6 +242,7 @@ export function createManagedGrants(rt, managedStore, kills) {
       if (!next) next = await store.list().then(rows => rows.find(r => r.sourceId === sourceId), () => undefined)
       epoch++
       records = records.map(r => r.sourceId === sourceId ? next ?? { ...r, grants: [], pendingCleanup: true } : r)
+      if (failed && (next?.removed || next?.pendingCleanup || next?.transition)) pending.delete(sourceId)
       changing.delete(sourceId)
       granting.delete(sourceId)
       writing.resolve(next ?? record)
@@ -264,14 +267,16 @@ export function createManagedGrants(rt, managedStore, kills) {
     const failed = pending.get(sourceId)
     const retryable = failed?.retry && failed.retry.expectedGeneration === expectedGeneration &&
       failed.revision === record?.fingerprint && (disable || (revoke && !failed.disable && failed.blocks(component, botId)))
-    if (stopped || !record || record.generation !== expectedGeneration || (failed && !retryable)) {
+    const uninstall = action === 'uninstall-managed' || (action === 'preview-change-managed' && body.change === 'uninstall-managed')
+    const recovering = uninstall && failed?.retry && !changing.has(sourceId)
+    if (stopped || !record || record.generation !== expectedGeneration || (failed && !recovering && (!retryable || changing.has(sourceId)))) {
       refuse('Stale or pending managed plugin change')
     }
     const item = record.components.find(c => c.key === component)
     if (!lifecycle && !disable && item?.type !== 'skill' && item?.type !== 'mcp') refuse()
     const lease = rt.teamWriteLease()
     rt.assertTeamWriteLease(lease, 'managed plugin authorization')
-    if (lifecycle) return change(action, body, record, lease, signal)
+    if (lifecycle) return change(action, body, record, lease, signal, failed)
     if (!disable && !revoke && (changing.has(sourceId) || record.pendingCleanup || record.transition || record.removed)) refuse()
     const generation = nextPluginGeneration(record.generation)
     const retained = current => disable ? [] : current.grants.filter(g => !matches(g, component, botId))

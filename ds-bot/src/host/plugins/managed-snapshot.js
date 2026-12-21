@@ -14,6 +14,7 @@ export async function stagePlugin(source, destination, signal, { data = false } 
       const path = join(dir, name)
       if (relative(source, path).length > 1024 || /[\\:\p{Cc}\ufffd]/u.test(name)) throw new Error('Invalid plugin path')
       const stat = await lstat(path)
+      if (data && !stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1)) continue
       const out = join(target, name)
       if (stat.isDirectory()) {
         await mkdir(out, { mode: 0o700 })

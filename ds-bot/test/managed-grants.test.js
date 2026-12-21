@@ -137,7 +137,7 @@ test('failed persistence keeps the Bot blocked until the original denial is retr
     grants: [{ component: 'key', subject: { kind: 'bot', id: 'reader' } }] }
   let fail = true
   const store = { list: async () => [record], async setGrants({ grants }) {
-    if (fail) throw new Error('disk full')
+    if (fail) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
     return { ...record, generation: 2, grants }
   } }
   const rt = { ctx: { effect: setup => t.after(setup()) }, readOnly() {}, botOf: id => ({ id }),

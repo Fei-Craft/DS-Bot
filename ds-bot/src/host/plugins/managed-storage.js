@@ -156,7 +156,7 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
         await discardFiles(record.pendingCleanup)
         delete record.pendingCleanup
       }
-      if (stopped && !prior.removed && !transaction.backupFailed) {
+      if (stopped && !prior.removed) {
         await verify(prior)
         if (!input.terminated(prior) && !input.denied()) {
           record.grants = prior.grants.filter(g => !input.denied(g)).map(g => ({ ...g, generation: record.generation }))
@@ -204,9 +204,7 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
           const preview = await previewPluginDirectory(input.path, signal)
           if (relative(prior.sourcePath, preview.sourceCandidate) || preview.name !== prior.packageId ||
             preview.fingerprint !== input.fingerprint || !preview.components.length) throw new Error('Invalid managed plugin candidate')
-          transaction.backupFailed = true
           await backup(prior, next.transition.candidate, signal)
-          transaction.backupFailed = false
           record = await stage({ ...next, fingerprint: input.fingerprint }, dir, records, prior, signal)
           record.pendingCleanup = { discard: prior.removed ? null : prior.snapshot, backup: true }
         }

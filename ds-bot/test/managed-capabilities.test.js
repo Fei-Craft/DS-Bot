@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { SkillRegistry } from '@deepseek-ai/dsh-skill'
+import { install as installPermissions } from '../src/host/permissions.js'
 import { createRuntime } from '../index.js'
 import { install } from '../src/host/capabilities.js'
 import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
@@ -45,6 +46,10 @@ async function setup(t, hooks = {}) {
   const path = join(home, 'source')
   const dir = join(path, 'skills', 'notes')
   await mkdir(dir, { recursive: true })
+  if (hooks.scripts) {
+    await mkdir(join(dir, 'scripts'))
+    await writeFile(join(dir, 'scripts', 'run.js'), 'throw Error()')
+  }
   const schema = 'https://agent-plugins.org/schemas/1.1.0/'
   await writeFile(join(path, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit' }))
   await writeFile(join(dir, 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nScoped instructions')
@@ -118,6 +123,27 @@ async function setup(t, hooks = {}) {
   return { rt, ...agents, bots, calls, closed, revoke, data: id => dataDirectory(record, id),
     notes: skill.shortName, demo: server.shortName, echo: 'mcp__' + server.shortName + '__echo' }
 }
+
+test('script Skills mount before a turn and recheck live Full access on reads', async t => {
+  const { rt, alice, bots, notes } = await setup(t, { scripts: true })
+  const services = { agents: {}, permissionPresets: {
+    current: () => bots.alice.permission, resolve: sandbox => ({ sandbox, approval: 'never' }),
+  } }
+  const get = rt.ctx.get.bind(rt.ctx)
+  rt.ctx.get = key => services[key] ?? get(key)
+  let turn
+  services.agents.turnBoundaryOf = () => ({ openTurnStartSeq: turn })
+  rt.chatOwners = new Map([['alice', 'alice']])
+  bots.alice.permission = 'danger-full-access'
+  installPermissions(rt)
+  assert.equal(rt.isFullAccessSession(alice), false)
+  await rt.usePack('alice', notes)
+  assert.ok(!(await alice.lookup())?.content)
+  turn = 1
+  assert.match((await alice.lookup()).content, /Scoped instructions/)
+  bots.alice.permission = 'read-only'
+  assert.ok(!(await alice.lookup())?.content)
+})
 
 test('use_pack scopes managed skills and deduplicates inherited MCP tools across packs', async t => {
   const { rt, alice, bob, bots, notes, demo, echo, calls, data, closed } = await setup(t)

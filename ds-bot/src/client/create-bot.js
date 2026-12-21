@@ -76,8 +76,11 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setBusy(true)
     try {
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId })
-      if (template !== undefined) payload.templateChoice = template?.choice ?? template
-      else if (defaultTemplate && !actions.botTemplates) payload.templateChoice = null
+      if (template) {
+        const { role, instructions, model, agentPreset, workDir } = payload
+        const { review } = await actions.previewBotTemplate({ key: template.key, form: { role, instructions, model, agentPreset, workDir } })
+        payload.templateChoice = { ...template.choice, review }
+      } else if (template === null || (defaultTemplate && !actions.botTemplates)) payload.templateChoice = null
       const bot = await actions.createBot(payload)
       onCreated(bot)
     } catch (failure) {

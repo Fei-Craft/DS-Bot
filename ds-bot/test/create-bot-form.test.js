@@ -36,12 +36,14 @@ const rerender = () => { idx = 0; concrete = expand(module.exports[component](pr
 // over the render that made them, so a test must use the props of the latest render
 // — in local mode without a picked CLI the menu does not render at all, and stale
 // props would act on the wrong mode.
+let templatePickerProps = null
 let modelMenuProps = null
 let presetMenuProps = null
 let folderMenuProps = null
 let cliListProps = null
 const react = {
   createElement: (type, p, ...children) => {
+    if (typeof type === 'function' && type.name === 'BotTemplatePicker') templatePickerProps = p
     if (typeof type === 'function' && type.name === 'ModelMenu') modelMenuProps = p
     if (typeof type === 'function' && type.name === 'AgentPresetMenu') presetMenuProps = p
     if (typeof type === 'function' && type.name === 'FolderMenu') folderMenuProps = p
@@ -122,6 +124,22 @@ test('a creation surface without template actions explicitly skips the configure
   render(roster, { actions: { botTemplates: async () => ({ items: [] }) } })
   assert.equal(button('Create').props.disabled, true)
   assert.ok(button('Continue without template'))
+})
+
+test('Create refreshes the template review after edits and preserves replacement choices', async () => {
+  let payload
+  render({ models: MODELS }, { actions: {
+    botTemplates: async () => ({ items: [] }),
+    previewBotTemplate: async ({ key, form }) => ({ review: `${key}/${form.model}/${form.role}` }),
+    createBot: async value => { payload = value },
+  } })
+  templatePickerProps.onConfirm({ key: 'reviewer', review: 'old', replace: ['instructions'] }, 'Reviewer')
+  collect(n => n.type === 'input' && n.props['aria-label'] === 'Label')[0].props.onChange({ target: { value: ' Lead ' } })
+  button('Create').props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(payload.templateChoice.key, 'reviewer')
+  assert.equal(payload.templateChoice.review, 'reviewer/ds/flash/Lead')
+  assert.deepEqual(payload.templateChoice.replace, ['instructions'])
 })
 
 test('the template picker does not let Cancel unlock an in-flight clear', async () => {

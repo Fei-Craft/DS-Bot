@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -219,7 +220,10 @@ function storeAt({ root, assertWritable, occupied, botIds }) {
     const record = records.find(item => item.sourceId === sourceId)
     checkGeneration(record, expectedGeneration)
     if (record.transition || record.pendingCleanup || record.removed) throw new Error('Managed plugin unavailable')
-    if (grants.length) await verify(record, signal)
+    // Revoking access must remain possible even when the installed snapshot is broken.
+    const reduction = grants.length < record.grants.length && grants.every(grant =>
+      record.grants.some(old => isDeepStrictEqual(grant, { ...old, generation: record.generation + 1 })))
+    if (grants.length && !reduction) await verify(record, signal)
     record.dataBots = [...new Set([...record.dataBots, ...grants.filter(g => g?.subject?.kind === 'bot' && g.operation === 'connect').map(g => g.subject.id)])]
     record.grants = grants
     record.generation++

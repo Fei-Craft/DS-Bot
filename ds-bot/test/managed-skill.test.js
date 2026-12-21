@@ -8,7 +8,16 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import { SkillRegistry } from '@deepseek-ai/dsh-skill'
 import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
 import { mountManagedSkill } from '../src/host/plugins/managed-skill.js'
+import { parsePluginSkill } from '../src/host/plugins/preview-manifest.js'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
+
+test('quoted Skill descriptions preserve hashes and strip only trailing comments', () => {
+  const parse = value => parsePluginSkill('notes', Buffer.from(`---\nname: notes\ndescription: ${value}\n---\nBody`))
+  assert.equal(parse('"issue #123" # comment').description, 'issue #123')
+  assert.equal(parse("'it''s #123' # comment").description, "it's #123")
+  assert.equal(parse('issue#123 # comment').description, 'issue#123')
+  assert.equal(parse('"issue #123'), false)
+})
 
 async function setup(t, scripts = false, aliasStore = false) {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-skill-'))

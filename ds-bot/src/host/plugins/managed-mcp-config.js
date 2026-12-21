@@ -5,6 +5,7 @@ import { delimiter, extname, isAbsolute, join, resolve } from 'node:path'
 import { SENSITIVE_ENV_PATTERN } from './env.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { isManagedPath } from './managed-path.js'
+import { childPathEntry, transportPathEnv } from './user-path.js'
 
 const inherited = /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL|LC_CTYPE|ELECTRON_RUN_AS_NODE)$/i
 const reserved = /^(?:PLUGIN_ROOT$|PLUGIN_DATA$|DSH(?:_|$)|DS_BOT(?:_|$)|NODE_|LD_|DYLD_|ELECTRON_|PYTHON|NPM_|BASH_ENV$|ENV$|COMSPEC$|SHELL$|HOME$|USERPROFILE$|SSH_|KUBECONFIG$|DOCKER_|GPG_|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i
@@ -34,22 +35,38 @@ async function checkedPath(path, directory) {
   return path
 }
 
-async function executable(root, command) {
+const windowsExecutable = /^\.(exe|com|cmd|bat)$/i
+
+function batchLaunch(path, args) {
+  // cmd expands percent variables even inside quotes. Keep each argument quoted through the shim.
+  const line = [path, ...args].map(value => {
+    if (/["%!\r\n]/u.test(value)) throw new Error('Unsafe MCP batch argument')
+    return `"${value}"`
+  }).join(' ')
+  const command = process.env.ComSpec || join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')
+  if (!isAbsolute(command)) throw new Error('Invalid MCP command interpreter')
+  return { command, args: ['/d', '/v:off', '/s', '/c', `"${line}"`] }
+}
+
+async function executable(root, command, searchPath) {
   // Preview admits only safe ./ paths present in the snapshot or a bare name.
   const windows = process.platform === 'win32'
   if (command.startsWith('./')) {
     const path = await checkedPath(join(root, command), false)
-    if (windows && !/\.(exe|com)$/i.test(path)) throw new Error('MCP requires a native executable')
+    if (windows && !windowsExecutable.test(extname(path))) throw new Error('Unsupported MCP executable')
     await access(path, constants.X_OK)
     return path
   }
-  const suffixes = windows && !extname(command) ? ['.exe', '.com'] : ['']
-  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+  const suffixes = windows && !windowsExecutable.test(extname(command))
+    ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').map(ext => ext.trim()).filter(ext => windowsExecutable.test(ext))
+    : ['']
+  for (const entry of searchPath.split(delimiter)) {
+    const dir = windows ? entry.replace(/^"|"$/g, '') : entry
     if (!isAbsolute(dir)) continue
     for (const suffix of suffixes) {
       try {
         const path = await realpath(join(dir, command + suffix))
-        if (windows && !/\.(exe|com)$/i.test(path)) continue
+        if (windows && !windowsExecutable.test(extname(path))) continue
         await access(path, constants.X_OK)
         if ((await stat(path)).isFile()) return path
       } catch { /* Continue searching PATH. */ }
@@ -79,7 +96,9 @@ export async function resolveManagedMcp({ component, directory, revision }, data
   }
   const cwd = server.cwd ?? './'
   const working = await checkedPath(cwd.startsWith('./') ? join(root, cwd) : expand(cwd), true)
-  const command = await executable(root, server.command)
+  const { value: searchPath } = childPathEntry()
+  const command = await executable(root, server.command, searchPath)
+  const args = (server.args ?? []).map(expand)
   // DSH merges its parent environment first. Shadow every other ambient name, including unknown ones.
   const env = Object.fromEntries(Object.entries(process.env).map(([key, value]) => [key, inherited.test(key) ? value : '']))
   const names = new Set()
@@ -91,5 +110,9 @@ export async function resolveManagedMcp({ component, directory, revision }, data
   }
   env.PLUGIN_ROOT = root
   env.PLUGIN_DATA = data
-  return { transport, command, declared: Object.keys(server.env ?? {}), args: (server.args ?? []).map(expand), cwd: working, env }
+  Object.assign(env, transportPathEnv({ PATH: searchPath }))
+  const config = { transport, command, declared: Object.keys(server.env ?? {}), args, cwd: working, env }
+  // Keep the actual script as the authorization fingerprint target.
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)) config.batch = batchLaunch(command, args)
+  return config
 }

@@ -47,6 +47,11 @@ function usable(managed, record) {
     !managed.pending(record.sourceId) && !managed.terminated(record)
 }
 
+function stillUsable(managed, record) {
+  const live = managed.records().find(item => item.sourceId === record.sourceId)
+  return usable(managed, live) && live.generation === record.generation && live.fingerprint === record.fingerprint
+}
+
 async function readTemplate(rt, key, signal) {
   const managed = rt.plugins?.managed
   await managed?.ready()
@@ -57,8 +62,7 @@ async function readTemplate(rt, key, signal) {
   if (entry?.component.type !== 'preset' || entry.generation !== record.generation) throw unavailable()
   const definitions = new Map()
   const preview = await previewPluginDirectory(entry.directory, signal, undefined, (id, definition) => definitions.set(id, definition))
-  if (preview.fingerprint !== entry.revision || !usable(managed, record) ||
-    !managed.records().some(live => live === record)) throw unavailable()
+  if (preview.fingerprint !== entry.revision || !stillUsable(managed, record)) throw unavailable()
   return { key, record, definition: resolveTemplate(definitions, entry.component.id) }
 }
 
@@ -103,7 +107,7 @@ export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
   const model = definition.model
   const effectiveModel = model ?? (bot ? effectiveModelOf(bot) : form?.model)
   const local = rt.isLocalAgentRef?.(effectiveModel) === true
-  const preset = local ? undefined : definition.agentPreset
+  const preset = definition.agentPreset
   const problems = []
   if (model !== undefined) {
     try {
@@ -112,7 +116,7 @@ export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
       problems.push('Required model is unavailable: ' + model)
     }
   }
-  if (preset !== undefined) {
+  if (!local && preset !== undefined) {
     try {
       await rt.checkedPreset(preset)
     } catch {
@@ -128,7 +132,7 @@ export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
     else if (bot && item.status !== 'selected') problems.push('Required capability is not enabled for this Bot: ' + item.id)
   }
   const managed = rt.plugins.managed
-  if (!usable(managed, record) || !managed.records().includes(record)) throw invalid('The Bot template changed. Preview it again.')
+  if (!stillUsable(managed, record)) throw invalid('The Bot template changed. Preview it again.')
   const view = { key, title: definition.title, source: record.packageId, revision: record.fingerprint, generation: record.generation,
     diff, model, modelBefore: current.model || undefined, preset, presetBefore: current.agentPreset || undefined, recommendations, problems }
   return { ...view, review: digest(view) }
@@ -142,11 +146,12 @@ export async function confirmBotTemplate(rt, input, context) {
   const view = await previewBotTemplate(rt, { ...context, key: input.key })
   if (view.review !== input.review) throw invalid('The Bot or template changed. Preview it again before applying.')
   if (view.problems.length) throw invalid(view.problems.join('\n'))
+  const local = rt.isLocalAgentRef?.(view.model ?? effectiveModelOf(context.bot ?? context.form ?? {}))
   const patch = Object.fromEntries(view.diff.filter(row => !row.keep || input.replace?.includes(row.field))
     .map(row => [row.field, row.candidate]))
   const text = Object.fromEntries(view.diff.map(row => [row.field, row.candidate]))
   return { ...patch, ...(view.model === undefined || view.model === view.modelBefore ? {} : { model: view.model, changeEngine: true, effort: null }),
-    ...(view.preset === undefined ? {} : { agentPreset: view.preset }),
+    ...(local || view.preset === undefined ? {} : { agentPreset: view.preset }),
     botTemplate: { key: view.key, title: view.title, text, model: view.model, agentPreset: view.preset,
       requires: view.recommendations.filter(item => item.required).map(({ id, key, name }) => ({ id, key, name })) } }
 }

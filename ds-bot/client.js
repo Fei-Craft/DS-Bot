@@ -4348,6 +4348,7 @@ var init_zh_tw = __esm({
     DICT_OVERRIDES = {
       // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
       Revoke: "撤銷",
+      "Permissions to revoke": "將撤銷的授權",
       "Preview after": "預覽門檻",
       "View quota": "查看額度",
       "Hide quota": "收合額度",
@@ -92270,8 +92271,11 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     setBusy(true);
     try {
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId });
-      if (template !== void 0) payload.templateChoice = template?.choice ?? template;
-      else if (defaultTemplate && !actions.botTemplates) payload.templateChoice = null;
+      if (template) {
+        const { role: role2, instructions: instructions2, model: model2, agentPreset: agentPreset2, workDir: workDir2 } = payload;
+        const { review } = await actions.previewBotTemplate({ key: template.key, form: { role: role2, instructions: instructions2, model: model2, agentPreset: agentPreset2, workDir: workDir2 } });
+        payload.templateChoice = { ...template.choice, review };
+      } else if (template === null || defaultTemplate && !actions.botTemplates) payload.templateChoice = null;
       const bot = await actions.createBot(payload);
       onCreated(bot);
     } catch (failure) {

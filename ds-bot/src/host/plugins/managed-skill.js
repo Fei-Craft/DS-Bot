@@ -41,7 +41,7 @@ async function readFileChecked(path, signal) {
   }
 }
 
-export async function mountManagedSkill({ store, ctx, cwd, request, facts, signal, restricted = false, scriptExecutionAllowed = false }) {
+export async function mountManagedSkill({ store, ctx, cwd, request, facts, signal, restricted = false, scriptExecutionAllowed = () => false }) {
   const scope = scopeOf(ctx)
   if (!scope || request?.subject?.kind !== 'bot' || request.operation !== 'skill.read' || request.target !== request.component) unavailable()
   const skills = ctx.skills
@@ -56,11 +56,12 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     signal?.removeEventListener('abort', dispose)
     try { removeProvider?.() } finally { unregister?.() }
   }
+  let mounting = true
   function authorize() {
     active.throwIfAborted()
     const { current, grant, session } = facts(request)
     if (session?.intent !== 'execute' || decidePluginAuthorization({ request, current, grant, session }).decision !== 'continue' ||
-      (hasScripts && (restricted || session.readOnly) && scriptExecutionAllowed !== true)) unavailable()
+      (hasScripts && (session.readOnly || (restricted && scriptExecutionAllowed(mounting) !== true)))) unavailable()
   }
   async function resolve() {
     authorize()
@@ -145,6 +146,7 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     if (winner?.provider !== provider) unavailable()
     authorize()
     await checkWorkspace()
+    mounting = false
     ctx.effect(() => dispose)
     return { name, read, readResource, dispose }
   } catch (error) {

@@ -69,11 +69,12 @@ export function parsePluginSkill(id, bytes) {
     const match = /^([\w-]+):(?:\s+(.*))?$/u.exec(line)
     if (!match || values.has(match[1])) return false
     const [, key, raw = ''] = match
-    block = /^[|>][-+]?$/u.test(raw) ? key : null
-    let value = raw.replace(/\s+#.*$/u, '').trim()
+    const quoted = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(?:\s+#.*)?\s*$/u.exec(raw)
+    let value = quoted ? raw : raw.replace(/\s+#.*$/u, '').trim()
+    block = /^[|>][-+]?$/u.test(value) ? key : null
     if (/^['"]/u.test(value)) {
-      if (value.length < 2 || value.at(-1) !== value[0]) return false
-      value = value.slice(1, -1)
+      if (!quoted) return false
+      value = quoted[1] ?? quoted[2].replaceAll("''", "'")
     } else if (['user-invocable', 'disable-model-invocation'].includes(key)) {
       if (!['true', 'false'].includes(value)) return false
     } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false

@@ -14,8 +14,8 @@ const text = value => typeof value === 'string' && value.trim() !== ''
 const launch = `
   const names = JSON.parse(process.argv[1])
   const env = Object.fromEntries(names.map(key => [key, process.env[key]]))
-  const child = require('node:child_process').spawn(process.argv[2], process.argv.slice(3), {
-    env,
+  const child = require('node:child_process').spawn(process.argv[3], process.argv.slice(4), {
+    env, windowsVerbatimArguments: process.argv[2] === 'batch',
     stdio: ['pipe', 'inherit', 'ignore'], shell: false,
   })
   child.on('error', () => process.exit(1))
@@ -193,7 +193,9 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         }
         const names = Object.keys(config.env).filter(key => config.env[key] !== '' || config.declared.includes(key))
         delete config.declared
-        config.args = ['-e', launch, '--', JSON.stringify(names), config.command, ...config.args]
+        const { command, args } = config.batch ?? config
+        config.args = ['-e', launch, '--', JSON.stringify(names), config.batch ? 'batch' : 'native', command, ...args]
+        delete config.batch
         config.command = process.execPath
         if (process.versions.electron) config.env.ELECTRON_RUN_AS_NODE = '1'
       }

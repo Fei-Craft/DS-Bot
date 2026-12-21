@@ -198,6 +198,7 @@ test('installed Bot template variants preview, preserve later edits and block ru
   const root = join(host.home, 'variant-source')
   mkdirSync(join(root, namespace, 'presets'), { recursive: true })
   const definitions = {
+    preset_only: { agentPreset: 'research' },
     base: { role: 'Reviewer', instructions: 'Check changes.', agentPreset: 'research' },
     concise: { extends: 'base', instructions: 'Keep it short.', capabilities: [{ type: 'skill', id: 'notes' }] },
     detailed: { extends: 'base', instructions: 'Explain the findings.' },
@@ -237,6 +238,13 @@ test('installed Bot template variants preview, preserve later edits and block ru
   for (const [id, reason] of [['cycle', /cycle/], ['missing', /Missing Bot template base/], ['unsafe', /Invalid Bot template fields/]]) {
     assert.match(await failure('preview-bot-template', { key: keyOf(id) }), reason)
   }
+  await t.test('refreshing unchanged source records preserves the review', async t => {
+    const before = await inspect('detailed')
+    const managed = host.rt.plugins.managed
+    const records = managed.records
+    t.mock.method(managed, 'records', () => records().map(record => ({ ...record })))
+    assert.equal((await inspect('detailed')).review, before.review)
+  })
   const first = await inspect('concise', 'chief')
   assert.equal(first.recommendations[0].status, 'not-authorized')
   assert.equal((await inspect('detailed', 'chief')).diff[1].candidate, 'Explain the findings.')
@@ -275,6 +283,15 @@ test('installed Bot template variants preview, preserve later edits and block ru
   assert.equal(writer.instructions, 'Explain the findings.')
   const plain = await ok('create-bot', { name: 'Plain', templateChoice: null })
   assert.equal(plain.botTemplate, undefined)
+  await t.test('a local agent keeps a preset-only template without setting its own preset', async () => {
+    const bot = host.rt.botOf(plain.id)
+    bot.model = 'local-codex-cli/default'
+    const view = await inspect('preset_only', plain.id)
+    assert.equal(view.preset, 'research')
+    await ok('update-bot', { id: plain.id, templateChoice: choice(view) })
+    assert.equal(bot.botTemplate.agentPreset, 'research')
+    assert.equal(bot.agentPreset, undefined)
+  })
   const copied = await ok('duplicate-bot', { id: 'chief' })
   assert.equal(copied.instructions, 'My later instructions.')
   assert.equal(copied.botTemplate.key, key)

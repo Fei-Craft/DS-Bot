@@ -67,13 +67,13 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount) {
   const { signal } = controller
   const removers = new Set()
   let handle, binding
-  const executorAllowed = () => rt.isFullAccessSession?.(agent) === true && !rt.isLocalAgentSession?.(agent.session.id)
-  const scripts = skill && executorAllowed()
+  const executorAllowed = mountingSkill => rt.isFullAccessSession?.(agent, { mountingSkill }) === true &&
+    !rt.isLocalAgentSession?.(agent.session.id)
   function facts() {
     signal.throwIfAborted()
     const live = recordOf()
     const session = managedSession(rt, agent, botId, item.kind)
-    const enabled = !!live && (!scripts || executorAllowed()) && currentMount() && live.generation === generation &&
+    const enabled = !!live && currentMount() && live.generation === generation &&
       managed.enabled(live, component, botId) && (!binding || rt.canUseSecret(binding.id, botId))
     const terminated = !live || managed.terminated(live)
     const subject = { kind: 'bot', id: botId }
@@ -108,7 +108,7 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount) {
       const cwd = await rt.ctx.get?.('workingDirectory')?.ensure?.(agent, signal) ?? agent.session.cwd
       if (!cwd) throw unavailable()
       handle = await mountManagedSkill({ store, ctx: agent.ctx, cwd, request, facts, signal,
-        restricted: true, scriptExecutionAllowed: scripts })
+        restricted: true, scriptExecutionAllowed: executorAllowed })
       return
     }
     if (request.purpose !== 'anonymous') {
