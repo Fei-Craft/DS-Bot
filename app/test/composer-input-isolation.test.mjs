@@ -735,11 +735,12 @@ test('JS textarea resize fallback recalculates height when composer width change
   globalThis.CSS = { supports: () => false }
   const origRO = globalThis.ResizeObserver
   let roCallback = null
-  let roDisconnected = false
+  let roCreated = 0
+  let roDisconnects = 0
   globalThis.ResizeObserver = class MockResizeObserver {
-    constructor(cb) { roCallback = cb }
+    constructor(cb) { roCreated += 1; roCallback = cb }
     observe() {}
-    disconnect() { roDisconnected = true }
+    disconnect() { roDisconnects += 1; roCallback = null }
   }
   const mounted = mountComposer({ sessionId: 'bot-1', chatId: 'bot-1', chatKey: 'bot:bot-1' }, { agent: false })
   try {
@@ -757,9 +758,15 @@ test('JS textarea resize fallback recalculates height when composer width change
     Object.defineProperty(ta, 'clientHeight', { configurable: true, get() { return 24 } })
     Object.defineProperty(ta, 'scrollHeight', { configurable: true, get() { return simulatedScrollHeight } })
 
-    // Initial seed width measurement should not write height for empty draft.
-    act(() => { roCallback?.([{ contentRect: { width: 600 } }]) })
+    // Empty composer must not allocate an idle ResizeObserver.
+    assert.equal(roCreated, 0, 'empty composer should not create ResizeObserver')
+    assert.equal(roCallback, null)
+
+    // Typing attaches ResizeObserver and initial same-width callback does not force auto-shrink.
     act(() => { setReactInputValue(ta, 'a long sentence that wraps when narrowed', 40) })
+    assert.equal(roCreated, 1, 'non-empty draft should attach ResizeObserver')
+    assert.equal(typeof roCallback, 'function')
+    act(() => { roCallback?.([{ contentRect: { width: 600 } }]) })
     assert.equal(writes.filter(w => w === 'auto').length, 0)
 
     // Narrowing composer causes soft-wrap (24 -> 48) and triggers recalculation.
@@ -777,11 +784,37 @@ test('JS textarea resize fallback recalculates height when composer width change
     act(() => { roCallback?.([{ contentRect: { width: 600 } }]) })
     assert.ok(writes.includes('auto'), 'widening composer must reset height to auto to shrink')
     assert.equal(ta.style.height, '24px', 'widened composer must shrink back to single-line height')
+
+    // Clearing the draft disconnects the ResizeObserver immediately.
+    act(() => { setReactInputValue(ta, '', 0) })
+    assert.equal(roDisconnects, 1, 'clearing composer draft must disconnect ResizeObserver')
+    assert.equal(roCallback, null)
+
+    // Hidden -> visible (0 -> 600) after draft arrives while hidden must measure height on reveal.
+    simulatedWidth = 0
+    simulatedScrollHeight = 0
+    act(() => { setReactInputValue(ta, 'line one\nline two\nline three', 28) })
+    assert.equal(roCreated, 2)
+    assert.equal(ta.style.height, '', 'hidden textarea (scrollHeight=0) starts unmeasured')
+    simulatedWidth = 600
+    simulatedScrollHeight = 72
+    act(() => { roCallback?.([{ contentRect: { width: 600 } }]) })
+    assert.equal(ta.style.height, '72px', 'revealing hidden textarea with draft must measure height')
+
+    // Visible -> hidden -> draft grows while hidden -> revealed at same width (600) must re-measure.
+    simulatedWidth = 0
+    simulatedScrollHeight = 0
+    act(() => { roCallback?.([{ contentRect: { width: 0 } }]) })
+    act(() => { setReactInputValue(ta, 'line one\nline two\nline three\nline four', 38) })
+    simulatedWidth = 600
+    simulatedScrollHeight = 96
+    act(() => { roCallback?.([{ contentRect: { width: 600 } }]) })
+    assert.equal(ta.style.height, '96px', 're-revealing at same width after hidden draft edit must re-measure')
   } finally {
     mounted.unmount()
     globalThis.ResizeObserver = origRO
   }
-  assert.equal(roDisconnected, true, 'ResizeObserver must disconnect on unmount')
+  assert.equal(roDisconnects, 2, 'ResizeObserver must disconnect on unmount')
 })
 
 test('stale @file mention results from previous query are cleared while next query is in flight', async () => {

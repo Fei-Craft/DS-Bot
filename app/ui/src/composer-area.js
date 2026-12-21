@@ -490,7 +490,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     }
   }, [onDraftFlagsChange])
 
-  const applyText = useCallback((nextText, { caret: nextCaret = nextText.length, resetTrigger = false, focus = false, preventScroll = false } = {}) => {
+  const applyText = useCallback((nextText, { caret: nextCaret = nextText.length, resetTrigger = false, focus = false } = {}) => {
     textRef.current = nextText
     textOwnerChatKeyRef.current = chatKeyRef.current
     caretRef.current = nextCaret
@@ -506,8 +506,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
       const restore = () => {
         const node = field.current
         if (!node) return
-        if (preventScroll) node.focus?.({ preventScroll: true })
-        else node.focus?.()
+        node.focus?.({ preventScroll: true })
         node.setSelectionRange?.(nextCaret, nextCaret)
       }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
@@ -634,19 +633,31 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   }, [text, measureTextareaHeight])
 
   // In the JS resize fallback (!supportsFieldSizing), recalculate textarea height whenever
-  // the composer width changes (window resize, sidebar/panel toggle) so wrapped lines grow
-  // or unwrap cleanly without waiting for another keystroke.
+  // the composer width changes while a draft is present so wrapped lines grow or unwrap
+  // cleanly without allocating idle ResizeObservers on empty composers.
+  const hasInputText = text.length > 0
   useEffect(() => {
     const node = field.current
-    if (!node || supportsFieldSizing()) return undefined
+    if (!hasInputText || !node || supportsFieldSizing()) return undefined
     let lastWidth = node.clientWidth || 0
+    let sawZeroWidth = false
     const checkWidth = (observedWidth) => {
-      const nextWidth = typeof observedWidth === 'number' && observedWidth > 0
+      const nextWidth = typeof observedWidth === 'number' && Number.isFinite(observedWidth)
         ? Math.round(observedWidth)
         : (node.clientWidth || 0)
-      if (nextWidth <= 0) return
+      if (nextWidth <= 0) {
+        lastWidth = 0
+        sawZeroWidth = true
+        return
+      }
       if (lastWidth <= 0) {
         lastWidth = nextWidth
+        const wasHidden = sawZeroWidth
+        sawZeroWidth = false
+        const currentText = textRef.current ?? ''
+        if (currentText && (wasHidden || resizeStateRef.current.height === null)) {
+          measureTextareaHeight(node, currentText, true)
+        }
         return
       }
       if (nextWidth === lastWidth) return
@@ -668,7 +679,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
       return () => { window.removeEventListener('resize', onWinResize) }
     }
     return undefined
-  }, [measureTextareaHeight, textRef])
+  }, [hasInputText, measureTextareaHeight, textRef])
 
   const mountedFocusRef = useRef(false)
   useEffect(() => {
@@ -833,7 +844,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
         ? (via === 'enter' ? (item.enterInsertText ?? item.insertText) : (item.drillText ?? item.insertText))
         : item.insertText
       const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, replacement)
-      applyText(nextText, { caret: nextCaret, focus: true, preventScroll: true })
+      applyText(nextText, { caret: nextCaret, focus: true })
       return
     }
     const { text: nextText, caret: nextCaret } = applyTriggerText(text, trigger, '')
@@ -1398,7 +1409,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     const focusComposer = () => {
       const bridge = inputBridgeRef.current
       if (!bridge) return
-      bridge.focus?.()
+      bridge.focus?.({ preventScroll: true })
       const pos = (textRef.current ?? '').length
       bridge.setSelectionRange?.(pos, pos)
     }
@@ -2010,7 +2021,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     if (incoming === '') return
     noteTextEdit()
     const merged = mergeRescuedDraft(textRef.current ?? '', incoming)
-    setComposerText(merged, { caret: merged.length, focus: true, preventScroll: true })
+    setComposerText(merged, { caret: merged.length, focus: true })
   }, [noteTextEdit, setComposerText])
 
   const withdrawFnRef = useRef(withdrawIntoComposer)
@@ -2426,7 +2437,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
       return
     }
     const triggerBtn = inputBridgeRef.current?.getFieldNode?.()?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact')
-    triggerBtn?.focus?.()
+    triggerBtn?.focus?.({ preventScroll: true })
     triggerBtn?.click?.()
   }, [disabled])
 
@@ -2437,7 +2448,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
       return
     }
     const triggerBtn = inputBridgeRef.current?.getFieldNode?.()?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn')
-    triggerBtn?.focus?.()
+    triggerBtn?.focus?.({ preventScroll: true })
     triggerBtn?.click?.()
   }, [disabled])
 
