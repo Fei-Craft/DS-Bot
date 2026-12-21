@@ -295,8 +295,13 @@ async function runPrompt(session, prompt, requestId) {
     reply(requestId, { stopReason: 'end_turn' })
     setTimeout(() => {
       send({ jsonrpc: '2.0', method: '_cognition.ai/compaction', params: { status: 'started', sessionId } })
-      session.used = 15_000
+      const failed = process.argv.includes('--fail-compact')
+      if (!failed) session.used = 15_000
       setTimeout(() => {
+        if (failed) {
+          send({ jsonrpc: '2.0', method: '_cognition.ai/compaction', params: { status: 'failed', sessionId } })
+          return
+        }
         send({ jsonrpc: '2.0', method: '_cognition.ai/compaction', params: { status: 'completed', summary: '<summary>(trimmed)</summary>', sessionId } })
         update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Context compacted' } })
       }, 30)

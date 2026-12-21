@@ -271,6 +271,7 @@ function trackAcpUsage(live, used, size, { acpModel, acpPrompt }) {
   const baseline = acpUsageBaseline(live, size, acpModel)
   const previous = live.acpUsage
   const comparable = sameAcpUsageBaseline(previous, baseline) && live.context?.stale !== true
+    && previous.acpPrompt?.cancelled !== true
   if (!comparable) live.acpUsage = undefined
   if (baseline === undefined || live.compacting !== undefined || !(used > 0)) return false
   const drop = comparable ? previous.used - used : 0
@@ -1021,7 +1022,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       arm(deadlineMs)
     }
     live.push = (event) => {
-      if (live.dead || event?.acpPrompt?.cancelled === true) return
+      if (live.dead) return
+      if (event?.acpPrompt?.cancelled === true) {
+        // The CLI can finish changing its context after the request stops.
+        if (event.type === 'compaction' && event.status === 'completed') this.observe(live, event)
+        return
+      }
       const canConfirm = hasWireAttempt(live)
       if (canConfirm && TURN_CONFIRMING_EVENTS.has(event?.type)) {
         live.preDispatchAbort = undefined
@@ -1615,7 +1621,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (live.context?.stale === true) live.context = live.compacting.before
         live.compacting = undefined
         live.acpUsage = undefined
-      } else if (live.acpUsage?.acpPrompt === live.engineSession?.promptTurn) {
+      } else if (live.acpUsage?.acpPrompt === live.engineSession?.promptTurn && !live.acpUsage?.awaitingCompletion) {
         live.acpUsage = undefined
       }
     }

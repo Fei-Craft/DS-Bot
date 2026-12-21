@@ -897,15 +897,20 @@ export class AcpEngine {
     const session = [...this.sessions.values()].find(entry => entry.acpSessionId === params?.sessionId && (peer === undefined || entry._peer === undefined || entry._peer === peer))
     if (session === undefined) return
     this.noteMode(session, method, params?.update)
-    if (session.promptTurn?.cancelled) return
-    // Devin CLI 3000.12 reports its compaction this way, not as compaction_update.
-    if (method === '_cognition.ai/compaction') {
-      if (session.running) session.promptTurn?.onProgress?.()
-      session.push({ type: 'compaction', status: compactionStatus(params?.status), ...contextEventScope(session) })
+    const update = params?.update ?? {}
+    const nativeCompaction = method === '_cognition.ai/compaction'
+    if (nativeCompaction || (method === 'session/update' && update.sessionUpdate === 'compaction_update')) {
+      const status = compactionStatus(nativeCompaction ? params.status : update.status)
+      if (session.promptTurn?.cancelled) {
+        if (status !== 'completed') return
+      } else if (session.running) {
+        session.promptTurn?.onProgress?.()
+      }
+      session.push({ type: 'compaction', status, ...contextEventScope(session) })
       return
     }
+    if (session.promptTurn?.cancelled) return
     if (method !== 'session/update') return
-    const update = params?.update ?? {}
     if (session.running && typeof update.sessionUpdate === 'string') session.promptTurn?.onProgress?.()
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
@@ -1096,7 +1101,6 @@ export class AcpEngine {
         }
         break
       }
-      case 'compaction_update': session.push({ type: 'compaction', status: compactionStatus(update.status), ...contextEventScope(session) }); break
       default: break
     }
   }

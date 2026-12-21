@@ -249,12 +249,12 @@ test('ACP usage skips cold samples, small drops and model or window changes, and
 })
 
 test('cancelling an ACP compaction after its prompt ended still cancels native work and re-arms detection', async t => {
-  const adapter = makeAdapter()
+  const adapter = makeAdapter({ args: ['--fail-compact'] })
   t.after(() => adapter.dispose())
   await turn(adapter, 's1', [user('m1', 'hello')])
   const live = adapter.live.get('s1')
   const controller = new AbortController()
-  const completed = Promise.withResolvers()
+  const failed = Promise.withResolvers()
   const notice = live.engine.onNotice.bind(live.engine)
   const cancel = live.engine.cancel.bind(live.engine)
   const session = live.engineSession
@@ -268,14 +268,14 @@ test('cancelling an ACP compaction after its prompt ended still cancels native w
       started = live.compacting !== undefined
       controller.abort(new Error('stopped during compaction'))
     })
-    if (params.status === 'completed') completed.resolve()
+    if (params.status === 'failed') failed.resolve()
   }
   live.engine.cancel = session => { cancellations += 1; return cancel(session) }
   await assert.rejects(adapter.compact('s1', controller.signal), /stopped during compaction/)
   assert.equal(cancellations, 1)
   assert.equal(live.state, 'idle')
   assert.equal(live.waiters.length, 0)
-  await completed.promise
+  await failed.promise
   assert.equal(started, true)
   assert.deepEqual(adapter.contextOf('s1'), before)
   await turn(adapter, 's1', [user('m1', 'hello'), user('m2', 'next')])
@@ -285,6 +285,61 @@ test('cancelling an ACP compaction after its prompt ended still cancels native w
   })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(adapter.contextOf('s1').compactions, 1)
+})
+
+for (const method of ['_cognition.ai/compaction', 'session/update']) {
+  test(`a completed ACP compaction still refreshes context after cancellation (${method})`, async t => {
+    const records = {}
+    const adapter = makeAdapter({ records })
+    t.after(() => adapter.dispose())
+    const history = [system('sys', 'team rules'), user('m1', 'hello grow:210000')]
+    await turn(adapter, 's1', history)
+    const live = adapter.live.get('s1')
+    const session = live.engineSession
+    const controller = new AbortController()
+    const completed = Promise.withResolvers()
+    const notice = live.engine.onNotice.bind(live.engine)
+    let cancelledAtCompletion
+    live.engine.onNotice = (incoming, params) => {
+      if (incoming !== '_cognition.ai/compaction') return notice(incoming, params)
+      notice(method, method === incoming ? params : {
+        sessionId: params.sessionId, update: { sessionUpdate: 'compaction_update', status: params.status },
+      })
+      if (params.status === 'started') setImmediate(() => controller.abort(new Error('stopped during compaction')))
+      if (params.status === 'completed') {
+        cancelledAtCompletion = session.promptTurn.cancelled
+        completed.resolve()
+      }
+    }
+    await assert.rejects(adapter.compact('s1', controller.signal), /stopped during compaction/)
+    await completed.promise
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(cancelledAtCompletion, true)
+    assert.equal(records.s1.compactions, 1)
+    assert.equal(records.s1.promptHash, undefined)
+    assert.deepEqual(live.events, [])
+    history.push(user('m2', 'and now'))
+    assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+    assert.equal(live.engineSession, session)
+    assert.equal(records.s1.compactions, 1)
+  })
+}
+
+test('an explicit completion after cancellation does not double-count a previously inferred compaction', async t => {
+  const adapter = makeAdapter()
+  t.after(() => adapter.dispose())
+  await turn(adapter, 's1', [user('m1', 'hello grow:210000')])
+  const live = adapter.live.get('s1')
+  const sessionId = live.engineSession.acpSessionId
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 30_000, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.compactions, 1)
+  adapter.stopTurn(live, 'stopped')
+  live.engine.onNotice('_cognition.ai/compaction', { sessionId, status: 'completed' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.compactions, 1)
 })
 
 test('stopping an ACP reply before it reports usage preserves the previous prompt baseline', async t => {
