@@ -103,6 +103,7 @@ const stubModules = {
         h('div', { className: 'stub-overlays' }))
     }
   `,
+  'overlays-shell.js': 'export const useOverlaysChunkFailed = () => false\n',
   'chat.js': `
     import { createElement as h, memo, Profiler, useSyncExternalStore } from 'react'
     const NO_SUB = () => () => {}
@@ -194,7 +195,7 @@ const { outputFiles } = await build({
       bundler.onResolve({ filter: /^react-dom\/client$/ }, () => ({ path: reactDomClientEntry }))
       bundler.onResolve({ filter: /\.css$/ }, () => ({ path: 'empty.css', namespace: 'css-stub' }))
       bundler.onLoad({ filter: /.*/, namespace: 'css-stub' }, () => ({ contents: '', loader: 'js' }))
-      bundler.onResolve({ filter: /\/(header|sidebar|classic-sidebar|overlays|chat|todo-island|classic-goal-island|island|feedback|learning-card|model-menu|reload-recovery|reload-action|api|dsh-primitives|team|right-panel|shortcuts-dialog)\.js$/ }, (args) => {
+      bundler.onResolve({ filter: /\/(header|sidebar|classic-sidebar|overlays|overlays-shell|chat|todo-island|classic-goal-island|island|feedback|learning-card|model-menu|reload-recovery|reload-action|api|dsh-primitives|team|right-panel|shortcuts-dialog)\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         if (!Object.prototype.hasOwnProperty.call(stubModules, name)) return null
         if (name === 'chat.js' && !args.importer.replace(/\\/g, '/').endsWith('/app/ui/src/app.js')) return null
