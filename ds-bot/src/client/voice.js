@@ -5,7 +5,7 @@ import { BotMark, RoomAvatar } from './mark.js'
 import { speechApi, useDictation } from './composer.js'
 import { Shimmer } from './cells.js'
 import { useCloseLayer, useEscape } from './overlay-hooks.js'
-import { reducedMotion, watchReducedMotion } from './motion.js'
+import { reducedMotion } from './motion.js'
 import { Dialog } from './ui/dialog.js'
 import { hostText, t } from './i18n.js'
 import { openCapture, preparationStep, selectedSpeechProvider, speechCatalog, transcribeWave, turnDetector } from './speech.js'
@@ -66,6 +66,22 @@ export function watchReply(read, watch, consume) {
   off = watch(attempt)
   attempt()
   return () => { consumed = true; off() }
+}
+
+function watchReducedMotion(listener) {
+  const query = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-reduced-motion: reduce)') : null
+  query?.addEventListener?.('change', listener)
+  let observer = null
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    observer = new MutationObserver(listener)
+    const opts = { attributes: true, attributeFilter: ['data-bt-effects'] }
+    if (document.body) observer.observe(document.body, opts)
+    if (document.documentElement) observer.observe(document.documentElement, opts)
+  }
+  return () => {
+    query?.removeEventListener?.('change', listener)
+    observer?.disconnect()
+  }
 }
 
 export function useMicLevel(enabled, targetRef) {

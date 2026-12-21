@@ -1,8 +1,8 @@
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { effectsTier, PAGE_LOADING, reducedEffects, reducedMotion, watchReducedMotion } from './effects.js'
+import { effectsTier, PAGE_LOADING, reducedEffects, reducedMotion } from './effects.js'
 import { SPRINGS } from '../shared/motion-springs.js'
 
-export { effectsTier, PAGE_LOADING, reducedEffects, reducedMotion, watchReducedMotion }
+export { effectsTier, PAGE_LOADING, reducedEffects, reducedMotion }
 
 // Touch devices never hover: controls revealed on hover need a tap path instead.
 export const noHover = () => window.matchMedia?.('(hover: none)').matches === true

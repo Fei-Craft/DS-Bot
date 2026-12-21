@@ -36673,21 +36673,6 @@ var effectsTier = () => {
 var systemReducedMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 var reducedMotion = () => effectsTier() === "off" || systemReducedMotion();
 var reducedEffects = () => effectsTier() !== "full" || systemReducedMotion();
-function watchReducedMotion(listener) {
-  const query = typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
-  query?.addEventListener?.("change", listener);
-  let observer2 = null;
-  if (typeof MutationObserver !== "undefined" && typeof document !== "undefined") {
-    observer2 = new MutationObserver(listener);
-    const opts = { attributes: true, attributeFilter: ["data-bt-effects"] };
-    if (document.body) observer2.observe(document.body, opts);
-    if (document.documentElement) observer2.observe(document.documentElement, opts);
-  }
-  return () => {
-    query?.removeEventListener?.("change", listener);
-    observer2?.disconnect();
-  };
-}
 var PAGE_LOADING = "data-page-loading";
 
 // src/shared/motion-rest.js
@@ -50816,50 +50801,39 @@ function HoverTip({
   (0, import_react15.useEffect)(() => {
     if (place === null || typeof window === "undefined") return void 0;
     const hide = () => hover.closeNow("dismiss", { cool: false });
-    const inRect = (x, y, rect) => Boolean(rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom);
-    const inTipOrBridge = (x, y) => {
-      const pRect = tipRef.current?.getBoundingClientRect?.();
-      if (!pRect) return false;
-      if (inRect(x, y, pRect)) return true;
-      const tRect = wrap3.current?.getBoundingClientRect?.();
-      if (!tRect) return false;
-      const left = Math.min(pRect.left, tRect.left);
-      const right = Math.max(pRect.right, tRect.right);
-      if (x < left || x > right) return false;
-      if (place.side === "top") return pRect.bottom <= tRect.top && y >= pRect.bottom && y <= tRect.top;
-      return tRect.bottom <= pRect.top && y >= tRect.bottom && y <= pRect.top;
-    };
+    const inRect = (x, y, r) => r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
     const onMove = (event) => {
       const x = event?.clientX;
       const y = event?.clientY;
       if (typeof x !== "number" || typeof y !== "number") return;
-      if (inTipOrBridge(x, y)) {
+      const pRect = tipRef.current?.getBoundingClientRect?.();
+      const tRect = wrap3.current?.getBoundingClientRect?.();
+      const over2 = inRect(x, y, pRect) || Boolean(
+        pRect && tRect && x >= Math.min(pRect.left, tRect.left) && x <= Math.max(pRect.right, tRect.right) && (place.side === "top" ? y >= pRect.bottom && y <= tRect.top : y >= tRect.bottom && y <= pRect.top)
+      );
+      if (over2) {
         pointerOverTip.current = true;
         hover.cancelClose();
-        return;
-      }
-      if (pointerOverTip.current) {
+      } else if (pointerOverTip.current) {
         pointerOverTip.current = false;
-        const tRect = wrap3.current?.getBoundingClientRect?.();
-        if (!inRect(x, y, tRect) && openReasonRef.current !== "focus") hover.scheduleClose();
+        if (!inRect(x, y, tRect)) scheduleHoverClose();
       }
     };
-    const onViewportLeave = () => {
+    const onLeave = () => {
       if (!pointerOverTip.current) return;
       pointerOverTip.current = false;
-      if (openReasonRef.current !== "focus") hover.scheduleClose();
+      scheduleHoverClose();
     };
-    window.addEventListener("scroll", hide, true);
-    window.addEventListener("pointerdown", hide, true);
-    window.addEventListener("pointermove", onMove, { passive: true });
-    window.addEventListener("blur", onViewportLeave);
-    document.documentElement?.addEventListener?.("mouseleave", onViewportLeave);
+    const listeners6 = [
+      [window, "scroll", hide, true],
+      [window, "pointerdown", hide, true],
+      [window, "pointermove", onMove, { passive: true }],
+      [window, "blur", onLeave],
+      [document.documentElement, "mouseleave", onLeave]
+    ];
+    for (const [target, type, fn2, opts] of listeners6) target?.addEventListener?.(type, fn2, opts);
     return () => {
-      window.removeEventListener("scroll", hide, true);
-      window.removeEventListener("pointerdown", hide, true);
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("blur", onViewportLeave);
-      document.documentElement?.removeEventListener?.("mouseleave", onViewportLeave);
+      for (const [target, type, fn2, opts] of listeners6) target?.removeEventListener?.(type, fn2, opts === true);
     };
   }, [place, hover]);
   const open = place !== null && active;
@@ -120340,6 +120314,21 @@ function watchReply(read, watch2, consume) {
   return () => {
     consumed = true;
     off();
+  };
+}
+function watchReducedMotion(listener) {
+  const query = typeof window !== "undefined" ? window.matchMedia?.("(prefers-reduced-motion: reduce)") : null;
+  query?.addEventListener?.("change", listener);
+  let observer2 = null;
+  if (typeof MutationObserver !== "undefined" && typeof document !== "undefined") {
+    observer2 = new MutationObserver(listener);
+    const opts = { attributes: true, attributeFilter: ["data-bt-effects"] };
+    if (document.body) observer2.observe(document.body, opts);
+    if (document.documentElement) observer2.observe(document.documentElement, opts);
+  }
+  return () => {
+    query?.removeEventListener?.("change", listener);
+    observer2?.disconnect();
   };
 }
 function useMicLevel(enabled, targetRef) {

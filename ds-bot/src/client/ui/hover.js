@@ -268,50 +268,41 @@ export function HoverTip({
   useEffect(() => {
     if (place === null || typeof window === 'undefined') return undefined
     const hide = () => hover.closeNow('dismiss', { cool: false })
-    const inRect = (x, y, rect) => Boolean(rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom)
-    const inTipOrBridge = (x, y) => {
-      const pRect = tipRef.current?.getBoundingClientRect?.()
-      if (!pRect) return false
-      if (inRect(x, y, pRect)) return true
-      const tRect = wrap.current?.getBoundingClientRect?.()
-      if (!tRect) return false
-      const left = Math.min(pRect.left, tRect.left)
-      const right = Math.max(pRect.right, tRect.right)
-      if (x < left || x > right) return false
-      if (place.side === 'top') return pRect.bottom <= tRect.top && y >= pRect.bottom && y <= tRect.top
-      return tRect.bottom <= pRect.top && y >= tRect.bottom && y <= pRect.top
-    }
+    const inRect = (x, y, r) => r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
     const onMove = (event) => {
       const x = event?.clientX
       const y = event?.clientY
       if (typeof x !== 'number' || typeof y !== 'number') return
-      if (inTipOrBridge(x, y)) {
+      const pRect = tipRef.current?.getBoundingClientRect?.()
+      const tRect = wrap.current?.getBoundingClientRect?.()
+      const over = inRect(x, y, pRect) || Boolean(
+        pRect && tRect
+        && x >= Math.min(pRect.left, tRect.left) && x <= Math.max(pRect.right, tRect.right)
+        && (place.side === 'top' ? y >= pRect.bottom && y <= tRect.top : y >= tRect.bottom && y <= pRect.top),
+      )
+      if (over) {
         pointerOverTip.current = true
         hover.cancelClose()
-        return
-      }
-      if (pointerOverTip.current) {
+      } else if (pointerOverTip.current) {
         pointerOverTip.current = false
-        const tRect = wrap.current?.getBoundingClientRect?.()
-        if (!inRect(x, y, tRect) && openReasonRef.current !== 'focus') hover.scheduleClose()
+        if (!inRect(x, y, tRect)) scheduleHoverClose()
       }
     }
-    const onViewportLeave = () => {
+    const onLeave = () => {
       if (!pointerOverTip.current) return
       pointerOverTip.current = false
-      if (openReasonRef.current !== 'focus') hover.scheduleClose()
+      scheduleHoverClose()
     }
-    window.addEventListener('scroll', hide, true)
-    window.addEventListener('pointerdown', hide, true)
-    window.addEventListener('pointermove', onMove, { passive: true })
-    window.addEventListener('blur', onViewportLeave)
-    document.documentElement?.addEventListener?.('mouseleave', onViewportLeave)
+    const listeners = [
+      [window, 'scroll', hide, true],
+      [window, 'pointerdown', hide, true],
+      [window, 'pointermove', onMove, { passive: true }],
+      [window, 'blur', onLeave],
+      [document.documentElement, 'mouseleave', onLeave],
+    ]
+    for (const [target, type, fn, opts] of listeners) target?.addEventListener?.(type, fn, opts)
     return () => {
-      window.removeEventListener('scroll', hide, true)
-      window.removeEventListener('pointerdown', hide, true)
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('blur', onViewportLeave)
-      document.documentElement?.removeEventListener?.('mouseleave', onViewportLeave)
+      for (const [target, type, fn, opts] of listeners) target?.removeEventListener?.(type, fn, opts === true)
     }
   }, [place, hover])
 
