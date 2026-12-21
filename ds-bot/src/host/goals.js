@@ -861,12 +861,13 @@ export function install(rt) {
     if (goal === undefined || goal.status !== 'active' || goal.idle === true || admin === undefined || !room.members.includes(admin.id)) return
     // A round nobody spoke in — e.g. a stop notice or a stale check — never nudges.
     if (round.stoppedOnly === true || round.slots.length === 0) return
-    // A failed admin turn gets no check now, and the settlement that follows the same
-    // turn must not add one either: the goal waits out the pause instead. A user message
-    // or another member's real work in the same round is progress the room made while
-    // the admin failed: that progress ends the pause and resets the idle budget, and the
-    // failure earns no new pause (only a failed round without progress counts). No check
-    // is queued this turn either, so the admin is not woken into the same error.
+    // A failed admin turn with no progress gets no check now, and the settlement that
+    // follows the same turn must not add one either: the goal waits out the pause instead.
+    // A user message or another member's real work in the same round is progress the room
+    // made while the admin failed: that progress ends the pause and resets the idle budget,
+    // and the failure earns no new pause (only a failed round without progress counts).
+    // That round then takes the normal path below and still queues its check, so an active
+    // goal is never left with neither a pause timer nor a check to wake it.
     const failedSlot = adminFailedSlot(admin, round)
     if (failedSlot !== undefined) {
       const progressed = round.userMessage === true
@@ -876,8 +877,8 @@ export function install(rt) {
         goal.nudges = 0
       } else {
         noteGoalTurnFailure(room.id, { by: admin.id, failureId: failedSlot.exchangeId })
+        return
       }
-      return
     }
     if (round.settle !== true && roundClearsFailure(admin, round)) clearGoalTurnFailures(room.id)
     if (goalFailureHeld(room)) return

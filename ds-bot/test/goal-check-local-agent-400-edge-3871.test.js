@@ -704,10 +704,10 @@ test('#3871 member progress beside an admin failure clears the pause and resets 
       { id: 'writer', name: 'Writer', status: 'posted', worked: true },
     ],
   })
-  assert.equal(host.room.goal.nudges, 0, 'the round progress resets the idle check budget')
-  assert.deepEqual(checksOnly(host.checks), [], 'no check is queued on the failing round')
-  await host.rt.goalSettled(host.room)
-  assert.equal(checksOnly(host.checks).length, 1, 'the progress ended the pause')
+  // The progress resets the budget and this round still gets its check: clearing the
+  // pause must not leave the active goal with no timer and no check to wake it.
+  assert.equal(host.room.goal.nudges, 1, 'the round progress resets the budget and queues one check')
+  assert.equal(checksOnly(host.checks).length, 1, 'the progress ends the pause and the check is queued now')
 
   // The failure did not count: the next failed round starts at a fresh 60s pause.
   await host.rt.goalDrive(host.room, host.failedRound())
