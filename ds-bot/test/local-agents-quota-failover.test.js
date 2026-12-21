@@ -1851,3 +1851,168 @@ test('busy steerable live that already accepted a steer on old model does not re
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('side-chat ask() after primary quota recovery preserves the main chat warm failover binding, while explicit profile switch still takes effect', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-side-ask-failover-'))
+  let clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const profiles = [{ id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' }]
+  const routes = ['local-antigravity', 'local-antigravity@agy2']
+  const records = new Map()
+  let primaryQuotaExhausted = true
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => profiles,
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => fakeEngine(route, async (session) => {
+      if (route === 'local-antigravity' && primaryQuotaExhausted) {
+        session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+        return
+      }
+      session.push({ type: 'text', text: `reply-from-${route}` })
+      session.push({ type: 'done' })
+    }),
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: routes,
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: (info) => {
+      pool.recordSessionFailover(info.sessionId, {
+        requestedRoute: info.requestedRoute,
+        activeRoute: info.toRoute,
+        fromRoute: info.fromRoute,
+        model: info.model,
+        cooldownUntil: info.fromCooldown?.cooldownUntil ?? null,
+      })
+    },
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    // Turn 1: primary hits quota and fails over to agy2.
+    const t1 = await collectStream(adapter.stream({
+      sessionId: 'side-preserve-sess',
+      provider: 'local-antigravity',
+      model: 'gemini-4-neon',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
+    }))
+    assert.equal(t1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity@agy2')
+    assert.equal(adapter.live.get('side-preserve-sess')?.route, 'local-antigravity@agy2')
+
+    // Primary cooldown expires, then a one-off side-chat ask() runs with the same sessionId.
+    primaryQuotaExhausted = false
+    clock += 25 * 60_000
+    const aside = await adapter.ask('side-preserve-sess', {
+      route: 'local-antigravity',
+      model: 'gemini-4-neon',
+      prompt: 'quick side question',
+    })
+    assert.equal(aside, 'reply-from-local-antigravity')
+
+    // Main chat Turn 2 must still stay on its warm agy2 failover thread (no context churn).
+    const t2 = await collectStream(adapter.stream({
+      sessionId: 'side-preserve-sess',
+      provider: 'local-antigravity',
+      model: 'gemini-4-neon',
+      messages: [
+        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2' }] },
+      ],
+    }))
+    assert.equal(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity@agy2')
+    assert.equal(adapter.live.get('side-preserve-sess')?.route, 'local-antigravity@agy2')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('non-steerable old model rejecting settled continuation turn/start with quota still retries on the newly requested model', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-codex-start-reject-quota-'))
+  const clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const records = new Map()
+  const promptsByModel = []
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => [],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/codex',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session, blocks) => {
+        const model = eng.opens.at(-1)?.opts?.model
+        const text = Array.isArray(blocks)
+          ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+          : String(blocks ?? '')
+        promptsByModel.push({ model, text })
+        if (model === 'gpt-5.3-codex' && promptsByModel.length >= 2) {
+          throw new Error('⚠ Individual quota reached. Resets in 20m.')
+        }
+        session.push({ type: 'text', text: `ok-on-${model}` })
+        session.push({ type: 'done' })
+      })
+      eng.canSteer = () => false
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: ['local-codex-cli'],
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: () => {},
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    await collectStream(adapter.stream({
+      sessionId: 'codex-reject-sess',
+      provider: 'local-codex-cli',
+      model: 'gpt-5.3-codex',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'start' }] }],
+    }))
+    const suspendedLive = adapter.live.get('codex-reject-sess')
+    suspendedLive.state = 'suspended'
+    suspendedLive.turnConfirmed = true
+    suspendedLive.pending.set('call-start-reject', { name: 'ask_user', resolve: () => {} })
+
+    const resumed = await collectStream(adapter.stream({
+      sessionId: 'codex-reject-sess',
+      provider: 'local-codex-cli',
+      model: 'gpt-5.4',
+      messages: [
+        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'start' }] },
+        { id: 'm2', role: 'tool', toolCallId: 'call-start-reject', content: [{ type: 'text', text: 'user confirmed' }] },
+      ],
+    }))
+    assert.equal(resumed.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ok-on-gpt-5.4')
+    assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.3-codex' }), true)
+    assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.4' }), false)
+    const retryPrompt = promptsByModel.find(p => p.model === 'gpt-5.4')
+    assert.ok(retryPrompt && /user confirmed/.test(retryPrompt.text))
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

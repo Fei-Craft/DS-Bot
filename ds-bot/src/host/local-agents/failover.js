@@ -401,6 +401,7 @@ export class QuotaFailoverPool {
     exclude,
     warmRoute,
     warmBusy = false,
+    preserveSessionBinding = false,
     hasRouteGate = () => false,
     signInState = () => null,
     peekQuota = () => null,
@@ -505,7 +506,7 @@ export class QuotaFailoverPool {
           }
         }
       }
-      if (typeof sessionId === 'string' && sessionId !== '') this.sessionRoutes.delete(sessionId)
+      if (!preserveSessionBinding && typeof sessionId === 'string' && sessionId !== '') this.sessionRoutes.delete(sessionId)
       return {
         route: requestedRoute,
         switched: false,

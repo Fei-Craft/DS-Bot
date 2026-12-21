@@ -1508,7 +1508,7 @@ export function install(rt) {
         throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: 'session/model-unavailable', provider: route.provider, model: route.model })
       }
       if (llm() === undefined || readOnly()) return { selected: { ...selected } }
-      const beforeSelect = agent.model.current?.()
+      const beforeSelect = agent.model.current?.() ?? sessionSelections.get(sessionId) ?? stepSelections.get(sessionId)
       bumpWriteGeneration(sessionId, onWriteGeneration)
       withActiveWriteListener(sessionId, onWriteGeneration, () => {
         agent.model.select(selected)

@@ -2603,8 +2603,8 @@ export class LocalAgentAdapter extends LlmAdapter {
           live.flushedContext = flushedContext
           handedFlushedContext = true
         }
-        await this.startTurn(live, blocks, options.signal, options.reasoningEffort, { preserveReadOnlyRetry: live.readOnlyContinued === true })
-        attemptDispatchedToCli = true
+        const startResult = await this.startTurn(live, blocks, options.signal, options.reasoningEffort, { preserveReadOnlyRetry: live.readOnlyContinued === true })
+        if (startResult?.started !== false) attemptDispatchedToCli = true
         sentFreshPrompt = true
       } else if (settledText !== '') {
         // The turn still looks alive; keep any staged context in `live.pendingContext`
@@ -4980,7 +4980,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     let route = pinnedRoute ?? requestedRoute
     let resolution
     if (pinnedRoute === undefined && route !== undefined && typeof this.deps.resolveQuotaRoute === 'function') {
-      resolution = this.deps.resolveQuotaRoute(requestedRoute, { sessionId: String(sessionId), model: requestedModel, exclude: tried })
+      resolution = this.deps.resolveQuotaRoute(requestedRoute, {
+        sessionId: String(sessionId),
+        model: requestedModel,
+        exclude: tried,
+        preserveSessionBinding: true,
+      })
       if (resolution?.route) route = resolution.route
     }
     if (resolution?.route == null && resolution?.allExhausted === true) {
