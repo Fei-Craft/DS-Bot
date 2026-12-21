@@ -230,9 +230,14 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     queryList.addEventListener?.('change', sync)
     return () => queryList.removeEventListener?.('change', sync)
   }, [])
-  const run = promise => Promise.resolve(promise)
-    .then(() => { setError(''); return true })
-    .catch(failure => { setError(failure?.message ?? String(failure)); return false })
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const run = useCallback(promise => Promise.resolve(promise)
+    .then(() => { if (mounted.current) setError(''); return true })
+    .catch(failure => { if (mounted.current) setError(failure?.message ?? String(failure)); return false }), [])
 
   const hasProviders = actions.providers !== undefined
   const hasServices = actions.deepseekServices !== undefined

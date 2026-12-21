@@ -107429,28 +107429,15 @@ function LiveSettings({ hits, env }) {
     setLate(false);
     let observer2 = null;
     let giveUpTimer = 0;
-    let upgradeTimer = 0;
     const clearGiveUp = () => {
       if (!giveUpTimer) return;
       clearTimeout(giveUpTimer);
       giveUpTimer = 0;
     };
-    const clearUpgrade = () => {
-      if (!upgradeTimer) return;
-      clearTimeout(upgradeTimer);
-      upgradeTimer = 0;
-    };
     const disconnect = () => {
       if (!observer2) return;
       observer2.disconnect();
       observer2 = null;
-    };
-    const armUpgrade = () => {
-      if (upgradeTimer) return;
-      upgradeTimer = setTimeout(() => {
-        upgradeTimer = 0;
-        disconnect();
-      }, GIVE_UP_MS);
     };
     const look = () => {
       const matches = ids.map((id) => settingSelectorMatch(box.current, id));
@@ -107458,24 +107445,15 @@ function LiveSettings({ hits, env }) {
       const allDirect2 = ids.length > 0 && matches.every((match) => match?.direct === true);
       setFound(nextFound2);
       if (nextFound2 !== "") clearGiveUp();
-      if (allDirect2) {
-        clearUpgrade();
-        disconnect();
-      } else if (nextFound2 !== "") {
-        armUpgrade();
-      }
+      if (allDirect2) disconnect();
       return { nextFound: nextFound2, allDirect: allDirect2 };
     };
     const { nextFound, allDirect } = look();
-    if (allDirect) return () => {
-      clearGiveUp();
-      clearUpgrade();
-    };
+    if (allDirect) return void 0;
     if (nextFound === "") {
       giveUpTimer = setTimeout(() => {
         giveUpTimer = 0;
         setLate(true);
-        disconnect();
       }, GIVE_UP_MS);
     }
     if (typeof MutationObserver === "function" && box.current) {
@@ -107485,7 +107463,6 @@ function LiveSettings({ hits, env }) {
     return () => {
       disconnect();
       clearGiveUp();
-      clearUpgrade();
     };
   }, [idsKey]);
   const alone = !live2.moved && found !== "";
@@ -107784,13 +107761,20 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     queryList.addEventListener?.("change", sync2);
     return () => queryList.removeEventListener?.("change", sync2);
   }, []);
-  const run2 = (promise) => Promise.resolve(promise).then(() => {
-    setError("");
+  const mounted2 = (0, import_react109.useRef)(true);
+  (0, import_react109.useEffect)(() => {
+    mounted2.current = true;
+    return () => {
+      mounted2.current = false;
+    };
+  }, []);
+  const run2 = (0, import_react109.useCallback)((promise) => Promise.resolve(promise).then(() => {
+    if (mounted2.current) setError("");
     return true;
   }).catch((failure) => {
-    setError(failure?.message ?? String(failure));
+    if (mounted2.current) setError(failure?.message ?? String(failure));
     return false;
-  });
+  }), []);
   const hasProviders = actions.providers !== void 0;
   const hasServices = actions.deepseekServices !== void 0;
   const hasAnyAccount = hasSection(dsh, "account") || typeof actions.cloudAuthStatus === "function";
@@ -109915,13 +109899,12 @@ function readChromeOffsets() {
   };
 }
 function useChromeOffsets() {
-  const [offsets, setOffsets] = (0, import_react111.useState)(ZERO_CHROME);
+  const [offsets, setOffsets] = (0, import_react111.useState)(readChromeOffsets);
   (0, import_react111.useEffect)(() => {
     const sync2 = () => {
       const next = readChromeOffsets();
       setOffsets((prev) => prev.chromeTop === next.chromeTop && prev.overlayTop === next.overlayTop ? prev : next);
     };
-    sync2();
     window.addEventListener("resize", sync2);
     return () => window.removeEventListener("resize", sync2);
   }, []);

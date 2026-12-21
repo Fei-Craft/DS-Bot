@@ -43,9 +43,27 @@ globalThis.matchMedia = window.matchMedia
 window.HTMLElement.prototype.scrollIntoView = () => {}
 after(() => window.close())
 
+let onStateUpdate = null
+const wrappedSetters = new WeakMap()
+const trackedReact = {
+  ...React,
+  useState(initial) {
+    const [value, setValue] = React.useState(initial)
+    let wrapped = wrappedSetters.get(setValue)
+    if (!wrapped) {
+      wrapped = (...args) => {
+        onStateUpdate?.()
+        return setValue(...args)
+      }
+      wrappedSetters.set(setValue, wrapped)
+    }
+    return [value, wrapped]
+  },
+}
+
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', outputFiles[0].text)(loaded, loaded.exports, id => (
-  id === 'react' ? React : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
+  id === 'react' ? trackedReact : id === 'react-dom' ? ReactDOM : id === '@deepseek-ai/dsh-client-ui-primitives' ? { IconSettingsOutlineMedium: () => null } : req(id)))
 const { LiveSettings, SettingsDialog, TOUR_SEEN_KEY, drawRimMap, intentCatalog, intentSpecs, isFrontPage, liveBlocks, mergeParts, planRows, previewRows, proposedChanges, saveChanges, settingControls, settingSelector } = loaded.exports
 window.localStorage.setItem(TOUR_SEEN_KEY, '1')
 const { createRoot } = await import('react-dom/client')
@@ -774,12 +792,14 @@ test('LiveSettings resets late across same-page queries after timeout and discon
   assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false)
   assert.equal(created.length, 0, 'no MutationObserver attached when all requested IDs match directly')
 
-  // 2. STAND_INS match keeps observer active until direct row arrives, then disconnects.
+  // 2. STAND_INS match keeps observer active even past GIVE_UP_MS until direct row arrives, then disconnects.
   created.length = 0
   await renderLive([{ page: 'general', settingId: 'enter-while-running', title: 'Enter while running' }])
   assert.equal(settingSelector(host.querySelector('.bt-live-page'), 'enter-while-running'), '[data-item="composer-enter"]')
   assert.equal(created.length, 1, 'STAND_INS fallback keeps observer active for direct upgrade')
   assert.equal(created[0].disconnected, false)
+  await wait(2_600)
+  assert.equal(created[0].disconnected, false, 'observer stays active past GIVE_UP_MS while still on STAND_INS')
   await act(async () => {
     const directRow = window.document.createElement('div')
     directRow.setAttribute('data-setting', 'enter-while-running')
@@ -787,15 +807,25 @@ test('LiveSettings resets late across same-page queries after timeout and discon
     await new Promise(done => setTimeout(done, 10))
   })
   assert.equal(created[0].disconnected, true, 'observer disconnects once direct selector resolves')
+  assert.match(host.querySelector('.bt-live > style')?.textContent ?? '', /data-setting="enter-while-running"/, 'aloneStyle upgrades from stand-in to direct selector')
 
-  // 3. After GIVE_UP_MS (2500 ms), switching to another setting on the same page resets late to false.
+  // 3. After GIVE_UP_MS (2500 ms), late becomes true without disconnecting observer so late-arriving rows still isolate,
+  //    and switching to another setting on the same page resets late to false.
   created.length = 0
   await renderLive([{ page: 'general', settingId: 'missing-first', title: 'Missing first' }])
   assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true)
   assert.equal(created.length, 1)
   await wait(2_600)
   assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false, 'gives up after 2500 ms')
-  assert.equal(created[0].disconnected, true, 'disconnects observer on timeout')
+  assert.equal(created[0].disconnected, false, 'keeps observer active after give-up so late rows can still isolate')
+  await act(async () => {
+    const lateRow = window.document.createElement('div')
+    lateRow.setAttribute('data-setting', 'missing-first')
+    host.querySelector('.bt-live-page').append(lateRow)
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(host.querySelector('.bt-live-page').hasAttribute('data-alone'), true, 'late-arriving row is isolated after GIVE_UP_MS')
+  assert.equal(created[0].disconnected, true, 'disconnects observer once late-arriving direct row resolves')
 
   await renderLive([{ page: 'general', settingId: 'missing-second', title: 'Missing second' }])
   assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true, 'late resets to false on same-page query change')
@@ -815,13 +845,18 @@ test('LiveSettings resets late across same-page queries after timeout and discon
 
 test('unmounting Settings while async saves or fetches are in flight causes no post-unmount updates', async (t) => {
   let resolveProxySet
+  let proxySetCalls = 0
   let resolveFolders
-  let resolvePrefs
+  let resolveDataLocation
+  const prefResolvers = []
   globalThis.dsBotApp = {
-    dataLocation: () => new Promise(() => {}),
+    dataLocation: () => new Promise((done) => { resolveDataLocation = () => done({ path: '/data', fixed: false }) }),
     proxy: {
       get: async () => ({ mode: 'system', url: '', bypass: '' }),
-      set: next => new Promise((done) => { resolveProxySet = () => done(next) }),
+      set: next => new Promise((done) => {
+        proxySetCalls += 1
+        resolveProxySet = () => done(next)
+      }),
     },
   }
   t.after(() => { delete globalThis.dsBotApp })
@@ -830,27 +865,51 @@ test('unmounting Settings while async saves or fetches are in flight causes no p
   const origError = console.error
   console.error = (...args) => { consoleErrors.push(args.join(' ')) }
   t.after(() => { console.error = origError })
+  t.after(() => { onStateUpdate = null })
 
   const ui = await open({
     page: 'general',
     plan: () => ({ items: [{ id: 'color-mode', value: 'dark' }, { id: 'network-proxy-address', value: 'http://new.test:7890' }], note: '' }),
     more: {
       folders: () => new Promise((done) => { resolveFolders = () => done({ team: '/work', data: '/data' }) }),
-      setPrefs: () => new Promise((done) => { resolvePrefs = done }),
+      setPrefs: () => new Promise((done) => { prefResolvers.push(done) }),
     },
   })
+  // Trigger a paged SettingsPages.run() async call as well.
+  await act(async () => {
+    ui.$('[data-setting="enter-send"] [role="switch"]').click()
+  })
+  assert.equal(prefResolvers.length, 1, 'paged page switch triggers SettingsPages.run')
+
+  // Trigger a multi-batch SettingsIntent save (prefs batch followed serially by proxy batch).
   await ui.type('dark and proxy')
   await ui.enter()
   await ui.wait(400)
   await ui.enter()
   assert.equal(ui.phase(), 'saving')
+  assert.equal(prefResolvers.length, 2, 'first saveChanges batch starts setPrefs')
+  assert.equal(proxySetCalls, 0, 'second saveChanges batch waits for first batch to settle')
+
   await ui.close()
 
+  let postUnmountSetStates = 0
+  onStateUpdate = () => { postUnmountSetStates += 1 }
+
+  // Step 1: Resolve folders, dataLocation, and both setPrefs calls so saveChanges advances to proxy.set.
   await act(async () => {
-    resolveFolders?.()
-    resolveProxySet?.()
-    resolvePrefs?.()
+    resolveFolders()
+    resolveDataLocation()
+    while (prefResolvers.length > 0) prefResolvers.shift()()
     await new Promise(done => setTimeout(done, 20))
   })
+  assert.equal(proxySetCalls, 1, 'second saveChanges batch (proxy.set) actually runs after prefs batch settles')
+  assert.equal(typeof resolveProxySet, 'function')
+
+  // Step 2: Resolve proxy.set so useDevice.proxy.save and SettingsIntent.commit finish after unmount.
+  await act(async () => {
+    resolveProxySet()
+    await new Promise(done => setTimeout(done, 20))
+  })
+  assert.equal(postUnmountSetStates, 0, 'no React state setters are called after unmount')
   assert.deepEqual(consoleErrors, [])
 })

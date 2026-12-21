@@ -135,30 +135,15 @@ export function LiveSettings({ hits, env }) {
     setLate(false)
     let observer = null
     let giveUpTimer = 0
-    let upgradeTimer = 0
     const clearGiveUp = () => {
       if (!giveUpTimer) return
       clearTimeout(giveUpTimer)
       giveUpTimer = 0
     }
-    const clearUpgrade = () => {
-      if (!upgradeTimer) return
-      clearTimeout(upgradeTimer)
-      upgradeTimer = 0
-    }
     const disconnect = () => {
       if (!observer) return
       observer.disconnect()
       observer = null
-    }
-    const armUpgrade = () => {
-      if (upgradeTimer) return
-      // A stand-in row stays visible while waiting for the direct row to mount; stop observing
-      // if it never upgrades so unrelated page mutations do not keep re-querying.
-      upgradeTimer = setTimeout(() => {
-        upgradeTimer = 0
-        disconnect()
-      }, GIVE_UP_MS)
     }
     const look = () => {
       const matches = ids.map(id => settingSelectorMatch(box.current, id))
@@ -166,28 +151,22 @@ export function LiveSettings({ hits, env }) {
       const allDirect = ids.length > 0 && matches.every(match => match?.direct === true)
       setFound(nextFound)
       if (nextFound !== '') clearGiveUp()
-      if (allDirect) {
-        clearUpgrade()
-        disconnect()
-      } else if (nextFound !== '') {
-        armUpgrade()
-      }
+      if (allDirect) disconnect()
       return { nextFound, allDirect }
     }
     const { nextFound, allDirect } = look()
-    if (allDirect) return () => { clearGiveUp(); clearUpgrade() }
+    if (allDirect) return undefined
     if (nextFound === '') {
       giveUpTimer = setTimeout(() => {
         giveUpTimer = 0
         setLate(true)
-        disconnect()
       }, GIVE_UP_MS)
     }
     if (typeof MutationObserver === 'function' && box.current) {
       observer = new MutationObserver(look)
       observer.observe(box.current, { childList: true, subtree: true })
     }
-    return () => { disconnect(); clearGiveUp(); clearUpgrade() }
+    return () => { disconnect(); clearGiveUp() }
   }, [idsKey])
   const alone = !live.moved && found !== ''
   return h('div', { className: 'bt-live', 'data-live': scope, 'data-wait': !live.moved && found === '' && !late ? '' : undefined, 'aria-busy': found === '' && !late ? true : undefined },

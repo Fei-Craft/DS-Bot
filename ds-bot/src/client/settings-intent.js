@@ -69,13 +69,12 @@ function readChromeOffsets() {
   }
 }
 function useChromeOffsets() {
-  const [offsets, setOffsets] = useState(ZERO_CHROME)
+  const [offsets, setOffsets] = useState(readChromeOffsets)
   useEffect(() => {
     const sync = () => {
       const next = readChromeOffsets()
       setOffsets(prev => (prev.chromeTop === next.chromeTop && prev.overlayTop === next.overlayTop ? prev : next))
     }
-    sync()
     window.addEventListener('resize', sync)
     return () => window.removeEventListener('resize', sync)
   }, [])
