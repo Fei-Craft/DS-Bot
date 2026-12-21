@@ -147,7 +147,7 @@ const entry = `
       byId: bot ? { [id]: bot } : { b1: { id: 'b1', sessionId: 'b1', name: 'Bot', parts: [] } },
       rooms: room ? [room] : [],
       roomsById: room ? { [id]: room } : {},
-      prefs: {},
+      prefs: { thinking: opts.thinking === true },
       exchangeTurns: {},
     }
     const actions = {
@@ -174,6 +174,7 @@ const entry = `
       actions,
     }
     window.jumpTo = messageId => { jump = { sessionId: id, messageId, role: 'prompt' }; renderCurrent() }
+    window.setThinking = value => { roster = { ...roster, prefs: { ...roster.prefs, thinking: Boolean(value) } }; renderCurrent() }
     renderCurrent()
   }
 `
@@ -230,6 +231,7 @@ async function fixture(t) {
     await page.close()
     assert.deepEqual(errors, [])
   })
+  page.__chunkGate = { match: null, mode: 'allow', held: [], requests: 0, fulfilled: 0 }
   await page.route('**/*', route => {
     const { origin, pathname } = new URL(route.request().url())
     if (origin !== 'http://transcript.test') return route.abort()
@@ -237,6 +239,13 @@ async function fixture(t) {
       contentType: 'text/html',
       body: '<!doctype html><link rel="stylesheet" href="/assets/style.css"><div id="root"></div><script type="module" src="/entry.js"></script>',
     })
+    const gate = page.__chunkGate
+    if (gate?.match?.test(pathname)) {
+      gate.requests += 1
+      if (gate.mode === 'abort') return route.abort()
+      if (gate.mode === 'hold') { gate.held.push(route); return }
+      gate.fulfilled += 1
+    }
     const body = files.get(pathname)
     if (!body) return route.abort()
     return route.fulfill({ body, contentType: pathname.endsWith('.css') ? 'text/css' : 'text/javascript' })
@@ -310,6 +319,18 @@ async function position(page, messageId) {
     }
     throw new Error('Transcript did not settle')
   }, messageId)
+}
+
+async function visibleRowId(page) {
+  return page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const box = node.getBoundingClientRect()
+    const rows = [...node.querySelectorAll('[data-bt-message-id]')].filter((el) => {
+      const rect = el.getBoundingClientRect()
+      return rect.height > 0 && rect.bottom > box.top + 60 && rect.top < box.bottom - 60
+    })
+    return rows[0]?.dataset.btMessageId ?? null
+  })
 }
 
 async function leaveChat(page, records, top, messageId, id = 'A', { sweep = false, extra = {} } = {}) {
@@ -532,9 +553,9 @@ test('PR #3859 R1: long code session exceeding 250 events restores exact scrollT
   await deliver(page, longCode)
   await page.waitForSelector('[data-bt-virtual]')
   const restored = await position(page, saved.messageId)
-  assert.ok(!restored.following && Math.abs(restored.top - saved.targetTop) <= 2
+  assert.ok(!restored.following && Math.abs(restored.top - saved.top) <= 2
     && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
-    `expected long code restore top ${saved.targetTop} y ${saved.y}, got ${JSON.stringify(restored)}`)
+    `expected long code restore top ${saved.top} y ${saved.y}, got ${JSON.stringify(restored)}`)
 })
 
 test('PR #3859 R1: leaving during active streaming (log.writing) and returning with incremental new events restores exact anchor', async t => {
@@ -568,9 +589,9 @@ test('PR #3859 R1: leaving during active streaming (log.writing) and returning w
   await deliver(page, grownCode)
   await page.waitForSelector('[data-bt-virtual]')
   const restored = await position(page, saved.messageId)
-  assert.ok(!restored.following && Math.abs(restored.top - saved.targetTop) <= 2
+  assert.ok(!restored.following && Math.abs(restored.top - saved.top) <= 2
     && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
-    `expected streaming+incremental restore top ${saved.targetTop} y ${saved.y}, got ${JSON.stringify(restored)}`)
+    `expected streaming+incremental restore top ${saved.top} y ${saved.y}, got ${JSON.stringify(restored)}`)
 })
 
 test('PR #3859 R1: cold load (cold=true) of long code session reuses per-session row height LRU without clamp drift', async t => {
@@ -584,9 +605,9 @@ test('PR #3859 R1: cold load (cold=true) of long code session reuses per-session
   await deliver(page, longCode)
   await page.waitForSelector('[data-bt-virtual]')
   const restored = await position(page, saved.messageId)
-  assert.ok(!restored.following && Math.abs(restored.top - saved.targetTop) <= 2
+  assert.ok(!restored.following && Math.abs(restored.top - saved.top) <= 2
     && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
-    `expected cold restore top ${saved.targetTop} y ${saved.y}, got ${JSON.stringify(restored)}`)
+    `expected cold restore top ${saved.top} y ${saved.y}, got ${JSON.stringify(restored)}`)
 })
 
 test('PR #3859 R1: container width resize updates row height cache width without polluting or mismatching on return', async t => {
@@ -641,9 +662,9 @@ test('PR #3859 R1: hidden zero-height mount transitioning to visible restores sa
   await page.evaluate(() => window.setHidden(false))
   await page.waitForSelector('[data-bt-virtual]')
   const restored = await position(page, saved.messageId)
-  assert.ok(!restored.following && Math.abs(restored.top - saved.targetTop) <= 2
+  assert.ok(!restored.following && Math.abs(restored.top - saved.top) <= 2
     && restored.y !== null && Math.abs(restored.y - saved.y) <= 2,
-    `expected 0->600px restore top ${saved.targetTop} y ${saved.y}, got ${JSON.stringify(restored)}`)
+    `expected 0->600px restore top ${saved.top} y ${saved.y}, got ${JSON.stringify(restored)}`)
 
   // Also verify a tail-following chat mounted at 0px height lands pinned at the bottom once visible.
   await leaveChat(page, chat, undefined, undefined, 'A2')
@@ -1483,4 +1504,175 @@ test('PR #3859 R13: preparing guards prevent premature EarlierParts latch and hi
   await page2.waitForTimeout(250)
   assert.equal(await page2.evaluate(() => window.pageCalls.length), 0, 'reveal during preparing must not trigger spurious auto-fill loadEarlier')
   await page2.close()
+})
+
+test('PR #3859 R11b: Classic rows stay visible while the rare-rows chunk is pending, fails, and retries', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const records = historyOf(8, 'text')
+  page.__chunkGate.match = /session-rare-rows/
+  page.__chunkGate.mode = 'hold'
+  await openChat(page, 'C1', false, { isClassic: true })
+  await page.evaluate(([data, opts]) => window.deliver(data, opts), [records, {}])
+  const classicRows = () => page.evaluate(() => document.querySelectorAll('.dsb-flow .dsb-dsh-asst, .dsb-flow .dsb-dsh-user').length)
+  await page.waitForSelector('.dsb-flow .dsb-dsh-asst, .dsb-flow .dsb-dsh-user', { timeout: 5000 })
+  const pendingRows = await classicRows()
+  assert.ok(pendingRows > 0, `Classic rows must render while the chunk is pending, got ${pendingRows}`)
+
+  // The chunk fails: the eager fallback must keep the conversation on screen.
+  for (const route of page.__chunkGate.held.splice(0)) await route.abort()
+  await page.waitForTimeout(250)
+  const failedRows = await classicRows()
+  assert.ok(failedRows > 0, `Classic rows must stay after a chunk failure, got ${failedRows}`)
+
+  // A transient failure retries (attempt 1) and the grouping chunk then loads.
+  page.__chunkGate.mode = 'allow'
+  for (const route of page.__chunkGate.held.splice(0)) await route.abort()
+  const deadline = Date.now() + 5000
+  while (!page.__chunkGate.fulfilled && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50))
+  assert.ok(page.__chunkGate.fulfilled > 0, 'Classic grouping chunk should retry after a transient failure')
+  await page.waitForTimeout(250)
+  assert.ok(await classicRows() > 0)
+})
+
+test('PR #3859 R11b: toggling showThinking keeps measured heights for unaffected rows', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const records = historyOf(30, 'tall-code')
+  await openChat(page, 'A', false, { thinking: false })
+  await deliver(page, records)
+  await page.waitForSelector('[data-bt-virtual]', { timeout: 10000 })
+  const initial = await position(page)
+  for (let s = 0; s <= 10; s += 1) {
+    await page.locator('.dsb-scroll').evaluate((node, pos) => { node.scrollTop = pos }, Math.round((initial.end * s) / 10))
+    await position(page)
+  }
+  await page.locator('.dsb-scroll').evaluate(node => { node.scrollTop = Math.round(node.scrollHeight * 0.5) })
+  await position(page)
+  const rowId = await visibleRowId(page)
+  assert.ok(rowId)
+  const before = await position(page, rowId)
+  await page.evaluate(() => window.setThinking(true))
+  await page.waitForTimeout(300)
+  const after = await position(page, rowId)
+  assert.ok(Math.abs(after.top - before.top) <= 2 && after.y !== null && Math.abs(after.y - before.y) <= 2,
+    `showThinking toggle must not bounce the window: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
+})
+
+test('PR #3859 R11b: a synchronous programmatic scroll event does not cancel the pending restore', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const installSyncScroll = () => page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    if (!node || node.__syncScroll) return
+    const desc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')
+    Object.defineProperty(node, 'scrollTop', {
+      configurable: true,
+      get() { return desc.get.call(node) },
+      set(value) { desc.set.call(node, value); node.dispatchEvent(new Event('scroll')) },
+    })
+    node.__syncScroll = true
+  })
+  const records = historyOf(120, 'text')
+  await openChat(page, 'A')
+  await page.waitForSelector('.dsb-scroll')
+  await installSyncScroll()
+  await deliver(page, records)
+  await page.waitForSelector('[data-bt-virtual]', { timeout: 10000 })
+  const initial = await position(page)
+  for (let s = 0; s <= 10; s += 1) {
+    await page.locator('.dsb-scroll').evaluate((node, pos) => { node.scrollTop = pos }, Math.round((initial.end * s) / 10))
+    await position(page)
+  }
+  await page.locator('.dsb-scroll').evaluate(node => { node.scrollTop = Math.round(node.scrollHeight * 0.5) })
+  await position(page)
+  const cachedBefore = await page.evaluate(() => window.cached('A'))
+  assert.ok(cachedBefore?.anchor, `expected a saved anchor: ${JSON.stringify(cachedBefore)}`)
+  const anchor = cachedBefore.anchor
+  await openChat(page, 'B')
+  await deliver(page, historyOf(4))
+  await page.setViewportSize({ width: 520, height: 600 })
+  await page.evaluate(() => { window.__oldScroller = document.querySelector('.dsb-scroll') })
+  await openChat(page, 'A', true)
+  await page.waitForFunction(() => {
+    const node = document.querySelector('.dsb-scroll')
+    return node && node !== window.__oldScroller
+  })
+  await installSyncScroll()
+  await page.evaluate(([data]) => window.deliver(data), [records])
+  await page.waitForSelector('[data-bt-virtual]', { timeout: 10000 })
+  await page.waitForTimeout(350)
+  const after = await page.evaluate((saved) => {
+    const node = document.querySelector('.dsb-scroll')
+    const attr = saved.kind === 'vrow' ? 'data-bt-vrow' : 'data-bt-message-id'
+    const el = node.querySelector(`[${attr}="${saved.key}"]`)
+    return {
+      y: el ? el.getBoundingClientRect().top - node.getBoundingClientRect().top : null,
+      following: node.dataset.btFollowingTail === 'true',
+      cached: window.cached('A'),
+    }
+  }, anchor)
+  assert.ok(!after.following && after.y !== null && Math.abs(after.y - anchor.offset) <= 4,
+    `a sync programmatic scroll must keep the pending restore: before=${JSON.stringify(anchor)} after=${JSON.stringify(after)}`)
+  assert.equal(after.cached?.anchor?.key, anchor.key, `programmatic restore must preserve the saved anchor: ${JSON.stringify(after.cached)}`)
+})
+
+test('PR #3859 R11b: a cross-part anchor catches up more than 20 pages of the current segment', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const small = historyOf(8, 'text')
+  const earlierPage = {
+    items: Array.from({ length: 12 }, (_, idx) => ({
+      kind: 'user',
+      sessionId: 'part-0',
+      seq: idx + 1,
+      turn: idx + 1,
+      time: 1699990000000 + idx * 1000,
+      text: `Earlier part message ${idx + 1}: ` + 'Long context paragraph spanning several lines. '.repeat(8),
+    })),
+    btw: [],
+    cursor: null,
+    startedAt: 1699990000000,
+  }
+  await page.evaluate((payload) => {
+    window.__earlierPayload = payload
+    window.openChat('A', false, { parts: ['part-0'], earlier: payload })
+  }, earlierPage)
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, small)
+  await page.waitForSelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:5"]', { timeout: 10000 })
+  await position(page)
+  const before = await page.evaluate(async () => {
+    const node = document.querySelector('.dsb-scroll')
+    const el = node.querySelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:5"]')
+    node.scrollTop = Math.max(0, node.scrollTop + (el.getBoundingClientRect().top - node.getBoundingClientRect().top) + 12)
+    node.dispatchEvent(new Event('scroll'))
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    return {
+      y: el.getBoundingClientRect().top - node.getBoundingClientRect().top,
+      cached: window.cached('A'),
+    }
+  })
+  assert.equal(before.cached?.anchor?.session, 'part-0', JSON.stringify(before))
+  assert.equal(before.cached?.anchor?.key, 'event:5', JSON.stringify(before))
+
+  await openChat(page, 'B')
+  await page.waitForTimeout(80)
+  const big = historyOf(260, 'text')
+  await page.evaluate(() => window.openChat('A', true, { parts: ['part-0'], earlier: window.__earlierPayload }))
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await page.evaluate(([data, opts]) => window.deliverPaged(data, opts), [big, { pageSize: 40, tail: 40 }])
+  await page.waitForSelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:5"]', { timeout: 15000 })
+  await page.waitForTimeout(250)
+  const after = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const el = node.querySelector('.bt-earlier [data-bt-message-session="part-0"][data-bt-message-id="event:5"]')
+    return {
+      y: el.getBoundingClientRect().top - node.getBoundingClientRect().top,
+      pages: window.pageCalls.length,
+    }
+  })
+  assert.ok(after.pages > 20, `cross-part catch-up must page past the 20-page restore budget, got ${after.pages}`)
+  assert.ok(after.y !== null && Math.abs(after.y - before.y) <= 4,
+    `cross-part anchor must restore the exact row offset: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
 })

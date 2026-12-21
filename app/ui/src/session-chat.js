@@ -107,24 +107,27 @@ const feedSessionLogCaches = new WeakMap()
 const MAX_ROW_HEIGHT_SESSIONS = 100
 const MAX_ROW_HEIGHT_ENTRIES = 500
 const sessionRowHeights = new Map()
+const rowHeightsKey = (sessionId, modeKey = '') => `${sessionId}\u0000${modeKey}`
 
 function readCachedRowHeights(sessionId, width, modeKey = '') {
   if (!sessionId || !(width > 0)) return null
-  const entry = sessionRowHeights.get(sessionId)
+  const key = rowHeightsKey(sessionId, modeKey)
+  const entry = sessionRowHeights.get(key)
   if (!entry || Math.abs(entry.width - width) > 1 || entry.modeKey !== modeKey) return null
-  sessionRowHeights.delete(sessionId)
-  sessionRowHeights.set(sessionId, entry)
+  sessionRowHeights.delete(key)
+  sessionRowHeights.set(key, entry)
   return new Map(entry.map)
 }
 
 function writeCachedRowHeights(sessionId, width, measuredMap, modeKey = '') {
   if (!sessionId || !(width > 0) || !measuredMap) return
-  let entry = sessionRowHeights.get(sessionId)
+  const sessionKey = rowHeightsKey(sessionId, modeKey)
+  let entry = sessionRowHeights.get(sessionKey)
   if (!entry || Math.abs(entry.width - width) > 1 || entry.modeKey !== modeKey) {
     entry = { width, modeKey, map: new Map() }
   } else {
     entry.width = width
-    sessionRowHeights.delete(sessionId)
+    sessionRowHeights.delete(sessionKey)
   }
   for (const [key, height] of measuredMap) {
     if (entry.map.has(key)) entry.map.delete(key)
@@ -135,7 +138,7 @@ function writeCachedRowHeights(sessionId, width, measuredMap, modeKey = '') {
     if (oldest === undefined) break
     entry.map.delete(oldest)
   }
-  sessionRowHeights.set(sessionId, entry)
+  sessionRowHeights.set(sessionKey, entry)
   while (sessionRowHeights.size > MAX_ROW_HEIGHT_SESSIONS) {
     const oldest = sessionRowHeights.keys().next().value
     if (oldest === undefined) break
@@ -2207,7 +2210,13 @@ export function SessionTranscript({
     mountedSessionRef.current = null
     sessionVisitRef.current += 1
   } else if (measuredHeightsRef.current.modeKey !== rowModeKey) {
-    measuredHeightsRef.current = { sessionId, width: measuredHeightsRef.current.width, modeKey: rowModeKey, map: new Map(), needsHydrate: true }
+    // Only assistant rows change height with `showThinking`; keep every other measured
+    // row so toggling it does not bounce the whole virtual window.
+    const keep = measuredHeightsRef.current.map
+    for (const row of [...rowParts.committed, ...rowParts.live]) {
+      if (row.kind === 'assistant' && (row.reasoning !== '' || (row.activity?.length ?? 0) > 0)) keep.delete(row.key)
+    }
+    measuredHeightsRef.current.modeKey = rowModeKey
     pendingShrinkKeysRef.current = new Set()
     heightsDirtyRef.current = true
   }
@@ -2717,7 +2726,7 @@ export function SessionTranscript({
       if (oldest === undefined) break
       map.delete(oldest)
     }
-    if (width > 0 && (changed || widthChanged || !sessionRowHeights.has(sessionId))) {
+    if (width > 0 && (changed || widthChanged || !sessionRowHeights.has(rowHeightsKey(sessionId, rowModeKey)))) {
       writeCachedRowHeights(sessionId, width, map, rowModeKey)
     }
     if (changed) {
@@ -3198,6 +3207,8 @@ export function SessionTranscript({
   const liveElements = classic
     ? [h(ClassicGroupedRows, {
       key: '__classic_rows',
+      // Classic rows render eagerly until turn grouping arrives (or after it fails).
+      fallback: () => renderTranscriptRows({ ...baseRowProps, rows: [...visibleCommitted, ...rowParts.live] }),
       visibleCommitted,
       live: rowParts.live,
       baseRowProps,

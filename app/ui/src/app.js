@@ -51,6 +51,24 @@ const loadRightPanelTabs = createChunkLoader(
   /\/right-panel-tabs(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 const EMPTY_LIST = Object.freeze([])
+
+// Minimal workspace tabs while the right-panel-tabs chunk loads (or failed): an open
+// workspace tab must never read as an empty panel (which flips to Details / closes).
+const PENDING_TAB_LABELS = { files: 'Files', terminal: 'Terminal', changes: 'Changes' }
+function pendingWorkspaceTabs(panel, entries, t) {
+  const ids = Array.isArray(panel?.tabs) ? panel.tabs : (panel?.tab ? [panel.tab] : [])
+  return ids.filter(id => typeof id === 'string' && id !== '').map((id) => {
+    const key = PENDING_TAB_LABELS[id]
+    let label
+    if (key) label = t(key)
+    else if (id?.startsWith?.('preview')) label = String(panel?.previews?.[id]?.path ?? panel?.file ?? '').split(/[\\/]/).pop() || t('Preview')
+    else {
+      const raw = entries.find(entry => entry && `plugin:${entry.id}` === id)?.meta?.label
+      label = (typeof raw === 'function' ? raw() : raw) ?? id
+    }
+    return { id, label }
+  })
+}
 const preloadWorkspacePaneBody = () => LazyWorkspacePaneBody.preload?.()
 const LazyShortcutsDialog = createRetryableLazy(
   createChunkLoader(() => import('./shortcuts-dialog.js'), /\/shortcuts-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i),
@@ -993,17 +1011,23 @@ export function App({ initialTeam } = {}) {
   }, [rightPluginEntries])
   const needsRightPanelTabs = Boolean(rightPanel?.tab || (Array.isArray(rightPanel?.tabs) && rightPanel.tabs.length > 0) || rightPluginEntries.length > 0)
   const [rightPanelTabsMod, setRightPanelTabsMod] = useState(null)
+  const [rightPanelTabsAttempt, setRightPanelTabsAttempt] = useState(0)
   useEffect(() => {
     if (!needsRightPanelTabs || rightPanelTabsMod !== null) return undefined
     let active = true
-    void loadRightPanelTabs(0).then((mod) => {
+    void loadRightPanelTabs(rightPanelTabsAttempt).then((mod) => {
       if (active) setRightPanelTabsMod(mod)
-    }).catch(() => {})
+    }).catch(() => {
+      // A failed chunk must not read as an empty tab strip: retry a bounded number of times.
+      if (active && rightPanelTabsAttempt < 2) setRightPanelTabsAttempt(attempt => attempt + 1)
+    })
     return () => { active = false }
-  }, [needsRightPanelTabs, rightPanelTabsMod])
+  }, [needsRightPanelTabs, rightPanelTabsMod, rightPanelTabsAttempt])
   const workspaceTabs = useMemo(
-    () => (rightPanelTabsMod ? rightPanelTabsMod.buildWorkspaceTabs(rightPanel, rightPluginEntries, { hasSubjectDetails: Boolean(chat) }) : EMPTY_LIST),
-    [rightPanelTabsMod, rightPanel, rightPluginEntries, localeVersion, chat],
+    () => (rightPanelTabsMod
+      ? rightPanelTabsMod.buildWorkspaceTabs(rightPanel, rightPluginEntries, { hasSubjectDetails: Boolean(chat) })
+      : (needsRightPanelTabs ? pendingWorkspaceTabs(rightPanel, rightPluginEntries, t) : EMPTY_LIST)),
+    [rightPanelTabsMod, needsRightPanelTabs, rightPanel, rightPluginEntries, localeVersion, chat],
   )
   const workspacePluginMenuItems = useMemo(
     () => (rightPanelTabsMod ? rightPanelTabsMod.buildWorkspacePluginMenuItems(rightPluginEntries, tabId => actions.setRightPanelTab(tabId), { hasSubjectDetails: Boolean(chat) }) : EMPTY_LIST),

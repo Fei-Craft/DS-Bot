@@ -1795,4 +1795,3 @@ export function buildSessionRows(log, { roster, sessionId, classic = false } = {
   if (live.length === 0) return [...committed, ...pendingInbox]
   return [...committed, ...live, ...pendingInbox]
 }
-

@@ -40,6 +40,9 @@ const INTERACTIVE_FLOW_SELECTOR = `${DISCLOSURE_TARGET_SELECTOR},button,a,input,
 const MAX_JUMP_PAGES = 20
 export const MAX_AUTO_FILL_PAGES = 8
 const MAX_RESTORE_PAGES = 20
+// Cross-part anchors may need to catch up a current segment's paged tail before
+// EarlierParts mounts; bound that catch-up separately from the restore budget.
+const MAX_CROSS_PART_CATCHUP_PAGES = 80
 const MAX_ANCHOR_POSITION_ATTEMPTS = 20
 const MAX_SCROLL_CACHE = 100
 const scrollPositionCache = new Map()
@@ -923,13 +926,29 @@ export const Transcript = memo(function Transcript({
   const stopJumpCentering = useRef()
   const messageJumpRef = useRef(messageJump)
   messageJumpRef.current = messageJump
+  const programmaticScrollRef = useRef(false)
+
+  // Programmatic positioning must never read back as user scrolling: sync the tracked
+  // offsets first, and ignore any scroll event a synchronous setter fires before the
+  // write's matching ref update.
+  const writeScrollTop = (node, top) => {
+    lastScrollTopRef.current = top
+    lastScrollEndRef.current = scrollEnd(node)
+    programmaticScrollRef.current = true
+    try {
+      node.scrollTop = top
+      noteScrollTop(node)
+    } finally {
+      programmaticScrollRef.current = false
+    }
+    lastScrollTopRef.current = node.scrollTop ?? top
+  }
 
   const pinTail = useCallback((node, end = scrollEnd(node)) => {
     lastScrollEndRef.current = end
     if (Math.abs(end - node.scrollTop) > 1) {
       smoothScrollRef.current = null
-      node.scrollTop = end
-      noteScrollTop(node)
+      writeScrollTop(node, end)
     }
     lastScrollTopRef.current = node.scrollTop
   }, [])
@@ -1252,12 +1271,9 @@ export const Transcript = memo(function Transcript({
         if (Number.isFinite(nextTop)) {
           const clamped = Math.max(0, Math.min(nextTop, end))
           if (Math.abs(clamped - (node.scrollTop ?? 0)) > 0.5) {
-            node.scrollTop = clamped
-            noteScrollTop(node)
+            writeScrollTop(node, clamped)
           }
           keep.current = null
-          lastScrollEndRef.current = end
-          lastScrollTopRef.current = node.scrollTop
           if (found.el) {
             finishPending(target.anchor)
           } else {
@@ -1273,22 +1289,16 @@ export const Transcript = memo(function Transcript({
       if (target.exhausted) {
         const fallback = Math.max(0, Math.min(target.scrollTop, end))
         if (Math.abs(fallback - (node.scrollTop ?? 0)) > 0.5) {
-          node.scrollTop = fallback
-          noteScrollTop(node)
+          writeScrollTop(node, fallback)
         }
         keep.current = null
-        lastScrollEndRef.current = end
-        lastScrollTopRef.current = node.scrollTop
         finishPending()
         return true
       }
       return true
     }
     if (!contentLoading || end >= target.scrollTop) {
-      node.scrollTop = Math.max(0, Math.min(target.scrollTop, end))
-      noteScrollTop(node)
-      lastScrollEndRef.current = end
-      lastScrollTopRef.current = node.scrollTop
+      writeScrollTop(node, Math.max(0, Math.min(target.scrollTop, end)))
       finishPending()
     }
     return true
@@ -1320,10 +1330,7 @@ export const Transcript = memo(function Transcript({
     if (!isRoom && dmVisibleRef.current.preparing) return
     if (restorePosition(node)) return
     if (keep.current !== null) {
-      node.scrollTop = node.scrollHeight - keep.current
-      noteScrollTop(node)
-      lastScrollEndRef.current = scrollEnd(node)
-      lastScrollTopRef.current = node.scrollTop
+      writeScrollTop(node, node.scrollHeight - keep.current)
       keep.current = null
     } else if (follow.current && !suppressColumnPinRef.current && Date.now() >= localInteractUntilRef.current) {
       pinTail(node)
@@ -1462,6 +1469,7 @@ export const Transcript = memo(function Transcript({
       wasHiddenRef.current = true
       return
     }
+    if (programmaticScrollRef.current) return
     const top = node.scrollTop ?? 0
     if (wasHiddenRef.current && top <= 1 && !follow.current && lastVisibleSnapshotRef.current?.sessionId === activeSessionId && lastVisibleSnapshotRef.current.atBottom === false && lastVisibleSnapshotRef.current.scrollTop > 0) {
       return
@@ -1869,12 +1877,15 @@ export const Transcript = memo(function Transcript({
       }
     }
     clearEarlierObserver()
-    if (!canAutoLoadEarlier || target.attempts >= MAX_RESTORE_PAGES) {
+    const catchUp = crossPart && dmChat.hasMore
+    const used = catchUp ? (target.catchUpAttempts ?? 0) : (target.attempts ?? 0)
+    if (!canAutoLoadEarlier || used >= (catchUp ? MAX_CROSS_PART_CATCHUP_PAGES : MAX_RESTORE_PAGES)) {
       target.exhausted = true
       restorePositionRef.current?.(scrollerRef.current)
       return
     }
-    target.attempts = (target.attempts ?? 0) + 1
+    if (catchUp) target.catchUpAttempts = used + 1
+    else target.attempts = used + 1
     loadEarlierRef.current(false)
   }, [activeSessionId, isRoom, dmDisplaySessionId, dmChat.hasMore, dmChat.pageFailed, contentLoading, contentMatches, messageJump, canAutoLoadEarlier, busy, locateAnchorInLoaded, scrollerRef])
   const maybeAdvanceAnchorRestoreRef = useRef(maybeAdvanceAnchorRestore)
@@ -1897,11 +1908,8 @@ export const Transcript = memo(function Transcript({
     if (!deferHeadRef.current && restorePosition(node)) return true
     if (keep.current !== null) {
       if (!alreadyAnchored) {
-        node.scrollTop = node.scrollHeight - keep.current
-        noteScrollTop(node)
+        writeScrollTop(node, node.scrollHeight - keep.current)
       }
-      lastScrollEndRef.current = scrollEnd(node)
-      lastScrollTopRef.current = node.scrollTop
       keep.current = null
       // When virtualized (`alreadyAnchored === true`), let `SessionTranscript` run `applyScrollDrift`
       // so the anchored bubble compensates for the prepended slice instead of both sides skipping.
@@ -1911,11 +1919,11 @@ export const Transcript = memo(function Transcript({
         const end = scrollEnd(node)
         const delta = end - lastScrollEndRef.current
         if (delta > 0) {
-          node.scrollTop = Math.max(0, Math.min(end, (node.scrollTop ?? 0) + delta))
-          noteScrollTop(node)
+          writeScrollTop(node, Math.max(0, Math.min(end, (node.scrollTop ?? 0) + delta)))
+        } else {
+          lastScrollEndRef.current = end
+          lastScrollTopRef.current = node.scrollTop ?? 0
         }
-        lastScrollEndRef.current = end
-        lastScrollTopRef.current = node.scrollTop ?? 0
       } else {
         pinTail(node)
       }
