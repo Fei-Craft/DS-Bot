@@ -422,11 +422,25 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
     }
   }
 
+  const hasObserver = observer !== null
+  // Without MutationObserver there is no sync() push path, so keep polling getters
+  // consistent lazily without invoking subscriber callbacks during a getter read.
+  // Reactive subscribe / theme/change notifications still require MutationObserver.
+  const modeService = hasObserver
+    ? mode
+    : {
+        getSnapshot: () => {
+          if (!disposed) refresh()
+          return currentMode
+        },
+        subscribe: mode.subscribe,
+      }
+
   return {
     service: {
-      mode,
-      getSnapshot: mode.getSnapshot,
-      subscribe: mode.subscribe,
+      mode: modeService,
+      getSnapshot: modeService.getSnapshot,
+      subscribe: modeService.subscribe,
       getTheme,
     },
     dispose() {

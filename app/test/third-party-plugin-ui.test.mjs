@@ -1079,12 +1079,14 @@ test('dsh-client-bridge exposes stable ctx.theme.getTheme() snapshot and emits t
   mod.resetExternalUiPluginsForTest()
 })
 
-test('ctx.theme.getTheme() stays accurate and referentially stable when MutationObserver is unavailable', async () => {
+test('ctx.theme getters stay consistent and referentially stable without MutationObserver', async () => {
   const { mod, sandbox, fakeDoc } = loadBundleModule({ withMutationObserver: false })
   const slots = mod.createSlotRegistry()
   const runtime = mod.createPluginRuntime({ slots })
 
-  let capturedTheme = null
+  let capturedCtx = null
+  const modeEvents = []
+  const themeEvents = []
   const dshLoader = mod.createDshClientLoader({
     targetGlobal: sandbox,
     scriptLoader: async () => {
@@ -1092,7 +1094,10 @@ test('ctx.theme.getTheme() stays accurate and referentially stable when Mutation
         id: 'dsh-theme-probe',
         factory: () => ({
           apply(ctx) {
-            capturedTheme = ctx.theme
+            capturedCtx = ctx
+            ctx.theme.subscribe(() => modeEvents.push(ctx.theme.getSnapshot()))
+            ctx.theme.mode.subscribe(() => modeEvents.push(ctx.theme.mode.getSnapshot()))
+            ctx.on('theme/change', snap => themeEvents.push(snap))
           },
         }),
       })
@@ -1119,19 +1124,49 @@ test('ctx.theme.getTheme() stays accurate and referentially stable when Mutation
   })
   await new Promise(resolve => setTimeout(resolve, 25))
 
+  const capturedTheme = capturedCtx.theme
   const snap0 = capturedTheme.getTheme()
   assert.equal(snap0.active.colorScheme, 'light')
   assert.equal(snap0.preference, 'light')
+  assert.equal(capturedTheme.getSnapshot(), 'light')
+  assert.equal(capturedTheme.mode.getSnapshot(), 'light')
   assert.equal(Object.is(snap0, capturedTheme.getTheme()), true)
 
-  // Invalid data-ds-theme-source falls back to the active DOM colorScheme.
+  // Reading getSnapshot()/mode.getSnapshot() before getTheme() reflects the DOM update
+  // without invoking push listeners, and invalid data-ds-theme-source falls back to colorScheme.
   fakeDoc.documentElement.setAttribute('data-ds-theme-source', 'bogus')
   fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+  assert.equal(capturedTheme.getSnapshot(), 'dark')
+  assert.equal(capturedTheme.mode.getSnapshot(), 'dark')
   const snap1 = capturedTheme.getTheme()
   assert.equal(snap1.active.colorScheme, 'dark')
   assert.equal(snap1.preference, 'dark')
   assert.equal(snap1.revision, 1)
   assert.equal(Object.is(snap1, capturedTheme.getTheme()), true)
+  assert.deepEqual(modeEvents, [], 'subscribe callbacks require MutationObserver and do not fire during getters')
+  assert.deepEqual(themeEvents, [], 'theme/change requires MutationObserver and does not fire during getters')
+
+  // Reading getTheme() before mode getters keeps all polling getters in sync.
+  fakeDoc.body.removeAttribute('data-ds-dark-theme')
+  fakeDoc.documentElement.setAttribute('data-ds-theme-source', 'system')
+  const snap2 = capturedTheme.getTheme()
+  assert.equal(snap2.active.colorScheme, 'light')
+  assert.equal(snap2.preference, 'system')
+  assert.equal(snap2.revision, 2)
+  assert.equal(capturedTheme.getSnapshot(), 'light')
+  assert.equal(capturedTheme.mode.getSnapshot(), 'light')
+  assert.deepEqual(modeEvents, [])
+  assert.deepEqual(themeEvents, [])
+
+  // Disposal freezes getTheme(), getSnapshot(), and mode.getSnapshot() together.
+  runtime.dispose()
+  fakeDoc.body.setAttribute('data-ds-dark-theme', '')
+  fakeDoc.documentElement.setAttribute('data-ds-theme-source', 'dark')
+  assert.equal(Object.is(capturedTheme.getTheme(), snap2), true)
+  assert.equal(capturedTheme.getSnapshot(), 'light')
+  assert.equal(capturedTheme.mode.getSnapshot(), 'light')
+  assert.deepEqual(modeEvents, [])
+  assert.deepEqual(themeEvents, [])
 
   mod.resetExternalUiPluginsForTest()
 })
