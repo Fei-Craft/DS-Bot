@@ -341,6 +341,7 @@ export function createEventRouter(rt, eventLedger, {
   const activeInFlightContextClaims = new Set()
   const pendingCircuitBreakFlushes = new Map()
   const CIRCUIT_BREAK_DLQ_REASONS = new Set(['rate_limit', 'context_queue_full'])
+  const REPLAY_SUCCESS_OUTCOMES = new Set(['delivered', 'context_queued', 'notified'])
   const pauseOutcomeFor = (pauseReason) => (
     pauseReason === 'context_queue_full' ? 'paused_context_queue_full' : 'paused_rate_limit'
   )
@@ -2434,6 +2435,7 @@ export function createEventRouter(rt, eventLedger, {
     targetAccepted,
     skipIdempotencyCheck = false,
     skipRateLimit = false,
+    skipDlqOnError = false,
     keepPendingKeys,
     nowMs = Date.now(),
     coalescedCount = 0,
@@ -2790,25 +2792,27 @@ export function createEventRouter(rt, eventLedger, {
           return { outcome: 'aborted_lease_lost', skipped: true, targetKey: tKey, privateTarget: targetPrivate }
         }
         const reason = String(rt.redactSecrets?.(error?.message ?? String(error)) ?? error?.message ?? error).slice(0, 300)
-        const dlqEntry = {
-          id: newDlqId(),
-          deliveryKey: dKey,
-          eventId: event.id,
-          watchId: liveWatch.id,
-          watchKind: liveWatch.kind,
-          createdBy: liveWatch.createdBy ?? 'user',
-          subId: liveWatch.id,
-          subName: liveWatch.name || '',
-          watchName: liveWatch.name || '',
-          target: liveWatch.target,
-          mode: liveWatch.mode,
-          privateBotId: decisionPrivateBotId ?? null,
-          eventPrivateBotId: event?.privateBotId ?? null,
-          summary: event.summary,
-          reason,
-          time: nowMs,
+        if (!skipDlqOnError) {
+          const dlqEntry = {
+            id: newDlqId(),
+            deliveryKey: dKey,
+            eventId: event.id,
+            watchId: liveWatch.id,
+            watchKind: liveWatch.kind,
+            createdBy: liveWatch.createdBy ?? 'user',
+            subId: liveWatch.id,
+            subName: liveWatch.name || '',
+            watchName: liveWatch.name || '',
+            target: liveWatch.target,
+            mode: liveWatch.mode,
+            privateBotId: decisionPrivateBotId ?? null,
+            eventPrivateBotId: event?.privateBotId ?? null,
+            summary: event.summary,
+            reason,
+            time: nowMs,
+          }
+          persistDeadLetters([dlqEntry], activeToken, { nowMs })
         }
-        persistDeadLetters([dlqEntry], activeToken, { nowMs })
         await eventLedger.recordDecision({
           eventId: event.id,
           deliveryKey: dKey,
@@ -4354,18 +4358,70 @@ export function createEventRouter(rt, eventLedger, {
           mandate: { scope: '', createdBy: liveWatch?.createdBy ?? entry.createdBy ?? 'user' },
         },
       }
+      const replayKey = `replay:${entry.id}`
+      const decisionPrivateBotId = entry.privateBotId ?? undefined
+      const priorSuccess = eventLedger.findDecisionByDeliveryKey?.(replayKey, {
+        outcomes: REPLAY_SUCCESS_OUTCOMES,
+        privateBotId: decisionPrivateBotId,
+        nowMs,
+      })
+      if (priorSuccess) {
+        removeDeadLetterById(entry.id, activeToken, { nowMs })
+        return {
+          ok: true,
+          outcome: priorSuccess.outcome,
+          deduplicated: true,
+          ...(priorSuccess.sessionId ? { sessionId: priorSuccess.sessionId } : {}),
+        }
+      }
+      let alreadyAccepted = null
+      try {
+        alreadyAccepted = await checkTargetAlreadyAccepted(replayWatch, replayKey)
+      } catch (queryErr) {
+        if (queryErr?.code === 'ELOCKLOST' || queryErr?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
+          return { outcome: 'aborted_lease_lost', skipped: true }
+        }
+        return { outcome: 'deferred_status_unknown', skipped: true }
+      }
+      if (!isTokenValid(activeToken)) {
+        return { outcome: 'aborted_lease_lost', skipped: true }
+      }
+      if (alreadyAccepted?.uncertain === true) {
+        return { outcome: 'deferred_status_unknown', skipped: true }
+      }
+      if (alreadyAccepted) {
+        await eventLedger.recordDecision({
+          eventId: event.id,
+          deliveryKey: replayKey,
+          watchId: replayWatch.id,
+          subId: replayWatch.id,
+          outcome: alreadyAccepted.outcome,
+          deduplicated: true,
+          target: replayWatch.target,
+          ...(alreadyAccepted.sessionId ? { sessionId: alreadyAccepted.sessionId } : {}),
+        }, { privateBotId: decisionPrivateBotId, nowMs })
+        removeDeadLetterById(entry.id, activeToken, { nowMs })
+        return {
+          ok: true,
+          outcome: alreadyAccepted.outcome,
+          deduplicated: true,
+          ...(alreadyAccepted.sessionId ? { sessionId: alreadyAccepted.sessionId } : {}),
+        }
+      }
       const res = await deliverNow(event, replayWatch, {
-        privateBotId: entry.privateBotId ?? undefined,
+        privateBotId: decisionPrivateBotId,
         isVirtual: true,
-        deliveryKey: `replay:${entry.id}:${Date.now()}:${randomBytes(2).toString('hex')}`,
+        deliveryKey: replayKey,
         skipIdempotencyCheck: true,
         skipRateLimit: true,
+        skipDlqOnError: true,
+        nowMs,
         token: activeToken,
       })
       if (!isTokenValid(activeToken)) {
         return { outcome: 'aborted_lease_lost', skipped: true }
       }
-      if (res.outcome === 'delivered' || res.outcome === 'context_queued' || res.outcome === 'notified') {
+      if (REPLAY_SUCCESS_OUTCOMES.has(res.outcome)) {
         removeDeadLetterById(entry.id, activeToken, { nowMs })
       }
       return res

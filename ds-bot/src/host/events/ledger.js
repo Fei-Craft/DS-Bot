@@ -313,6 +313,27 @@ export function createEventLedger(rt) {
     return false
   }
 
+  function findDecisionByDeliveryKey(deliveryKey, { outcomes, privateBotId, nowMs = Date.now() } = {}) {
+    if (typeof deliveryKey !== 'string' || deliveryKey === '') return undefined
+    const books = []
+    if (privateBotId) books.push(...booksToScan({ privateBotId, nowMs }))
+    books.push(...booksToScan({ nowMs }))
+    const seenBooks = new Set()
+    for (const book of books) {
+      if (seenBooks.has(book)) continue
+      seenBooks.add(book)
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) continue
+      const records = rt.ledger.records(book)
+      for (let i = records.length - 1; i >= 0; i -= 1) {
+        const rec = records[i]
+        if (rec?.recordKind !== 'decision' || rec.deliveryKey !== deliveryKey) continue
+        if (outcomes && !outcomes.has(rec.outcome)) continue
+        return rec
+      }
+    }
+    return undefined
+  }
+
   function hasAnyTerminalDecision(eventId, { privateBotId, nowMs = Date.now() } = {}) {
     if (typeof eventId !== 'string' || eventId === '') return false
     const books = []
@@ -592,6 +613,7 @@ export function createEventLedger(rt) {
     recordEvent,
     recordDecision,
     hasTerminalDecision,
+    findDecisionByDeliveryKey,
     hasAnyTerminalDecision,
     eventHasAnyDecision,
     findOrphanedEvents,

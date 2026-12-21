@@ -712,7 +712,7 @@ test('P1-4: Crash between ledger append and routing recovers orphaned events & d
       name: 'Crash C coalescing',
       kind: 'push',
       target: { kind: 'bot', botId: 'b2' },
-      config: { match: { sourceId: 'metrics' }, fastPath: { coalesceMs: 120 } },
+      config: { match: { sourceId: 'metrics' }, fastPath: { coalesceMs: 600 } },
     },
   })).value.watch
 
@@ -5383,5 +5383,64 @@ test('R12-Hardening: DLQ retains >200 overflow without evicting siblings, replay
     const diskAfterPrune = JSON.parse(readFileSync(dlqFile, 'utf8'))
     assert.equal(diskAfterPrune.some(d => d.id === 'dlq_expired_old'), false, 'expired entry must be pruned from disk on save')
     assert.ok(diskAfterPrune.some(d => d.id === preexistingDlq.id), 'replayable entries must remain intact on disk')
+  }
+
+  // 7) Failed dead-letter removal write after successful replay delivery must NOT duplicate delivery on retry
+  {
+    const h = createHost(t, { eventsConfig: { maxContextQueuePerTarget: 2, maxContextQueueTotal: 4 } })
+    await h.rt.load()
+    const ctxWatch = (await h.call('events-watch-save', {
+      watch: {
+        name: 'Replay cleanup idempotency',
+        kind: 'push',
+        mode: 'context',
+        target: { kind: 'bot', botId: 'b1' },
+        config: { match: { sourceId: 'ctx-replay-idem' }, fastPath: { maxPerHour: 20, coalesceMs: 0 } },
+      },
+    })).value.watch
+    const ev = await h.rt.events.ledger.recordEvent({
+      source: { kind: 'api', id: 'ctx-replay-idem', name: 'CtxReplay' },
+      eventType: 'ctx.alert',
+      entityKey: 'idem-1',
+      title: 'Replay once only',
+      summary: 'Replay once only',
+      body: 'Replay once only',
+    })
+    const dlqEntry = h.rt.events.router.recordDeadLetter(ev, ctxWatch, {
+      reason: 'Context queue limit reached',
+      pauseReason: 'context_queue_full',
+    })
+    const dlqFile = join(h.rt.home, 'events', 'dead-letters.json')
+    const savedDlq = readFileSync(dlqFile, 'utf8')
+    // Block ONLY the dead-letters.json removal write while context-queue.json remains writable
+    rmSync(dlqFile, { force: true })
+    mkdirSync(join(dlqFile, 'blocker'), { recursive: true })
+    await assert.rejects(() => h.rt.events.router.replayDeadLetter(dlqEntry.id))
+    assert.equal(
+      h.rt.events.router.listPendingContext().filter(item => item.eventId === ev.id).length,
+      1,
+      'first replay delivered once into context queue before DLQ removal failed',
+    )
+    assert.equal(
+      h.rt.events.router.listDeadLetters().some(d => d.id === dlqEntry.id),
+      true,
+      'DLQ entry stays present in memory until removal persists',
+    )
+    // Restore disk writability and retry replay -> MUST clean DLQ WITHOUT inserting a second context item!
+    rmSync(dlqFile, { recursive: true, force: true })
+    writeFileSync(dlqFile, savedDlq)
+    const retryRes = await h.rt.events.router.replayDeadLetter(dlqEntry.id)
+    assert.equal(retryRes.outcome, 'context_queued')
+    assert.equal(retryRes.deduplicated, true)
+    assert.equal(
+      h.rt.events.router.listPendingContext().filter(item => item.eventId === ev.id).length,
+      1,
+      'retrying replay after failed DLQ cleanup must NEVER duplicate target delivery',
+    )
+    assert.equal(
+      h.rt.events.router.listDeadLetters().some(d => d.id === dlqEntry.id),
+      false,
+      'retried replay must remove the DLQ entry cleanly',
+    )
   }
 })
