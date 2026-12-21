@@ -1005,6 +1005,66 @@ test('Settings nav icons are unique and KeyIcon uses valid circle geometry', asy
   }
 })
 
+// #3627 review: the drag band has to be a real child. An app-region on a ::before is not collected,
+// and one on the pane itself loses to the host's body > :not(#root) no-drag rule (an ID in :not()
+// outweighs any class selector) - which is why the first attempt never worked on a real page.
+test('a full-window pane carries its caption drag as a real child (#3627)', async () => {
+  const code = await loadClientBundle("export { SHELL_CSS } from './src/client/styles.js'")
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, () => ({}))
+  const { SHELL_CSS } = mod.exports
+  const css = SHELL_CSS.replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules = [...css.matchAll(/([^{}@]+)\{([^{}]*)\}/g)].map(match => ({ selector: match[1].trim(), body: match[2] }))
+
+  const strip = rules.find(rule => rule.selector.endsWith('.bt-caption-drag'))
+  assert.ok(strip, 'the pane carries a .bt-caption-drag child')
+  assert.match(strip.body, /app-region:drag/, 'the child is the drag area')
+  assert.match(strip.body, /height:var\(--bt-caption-band\)/, 'it is exactly the caption band')
+  assert.match(strip.body, /position:absolute/)
+
+  // The pane itself must not carry the drag: that form loses to the host rule and is invisible,
+  // and an app-region on its ::before is not collected either. Pane rules spell the element as
+  // `:is(.bt-pane,.bt-panel)`, so they end with `)` (or `::before`), not with `.bt-pane`: look at
+  // the subject of each selector (its last compound) instead of the string's ending. Only a
+  // child such as `.bt-caption-drag` may declare the drag.
+  const splitSelectors = (selector) => {
+    const out = []
+    let depth = 0
+    let start = 0
+    for (let i = 0; i < selector.length; i += 1) {
+      if (selector[i] === '(') depth += 1
+      else if (selector[i] === ')') depth = Math.max(0, depth - 1)
+      else if (selector[i] === ',' && depth === 0) { out.push(selector.slice(start, i).trim()); start = i + 1 }
+    }
+    out.push(selector.slice(start).trim())
+    return out
+  }
+  const paneSubject = /(?:^|[^-\w])\.bt-(?:pane|panel)(?![\w-])\)?\s*(?:::?[\w-]+(?:\([^)]*\))?)*$/
+  const paneRules = rules.filter(rule => splitSelectors(rule.selector).some(part => paneSubject.test(part)))
+  assert.ok(paneRules.length > 0, 'the pane has rules to check')
+  assert.ok(
+    !paneRules.some(rule => /(?:-webkit-)?app-region\s*:\s*drag/.test(rule.body)),
+    'the pane itself stays free of app-region:drag',
+  )
+  const paneBefore = paneRules.find(rule => splitSelectors(rule.selector).some(part => part.endsWith('::before')))
+  assert.ok(paneBefore, 'the caption band ::before rule exists')
+  assert.doesNotMatch(paneBefore.body, /(?:-webkit-)?app-region\s*:\s*drag/, 'the ::before is not a drag area')
+  // Leaving releases the band so it cannot swallow clicks on what is underneath.
+  assert.ok(
+    rules.some(rule => rule.selector.includes('[data-leaving]') && rule.selector.endsWith('.bt-caption-drag')
+      && /display:none/.test(rule.body)),
+    'the band is dropped while the pane leaves',
+  )
+
+  // Every pane render site has to mount it: the CSS alone cannot make a strip that is never
+  // rendered, and one missed site stays a dead band exactly where the report pointed.
+  for (const file of ['exchange.js', 'inbox.js', 'new-chat.js', 'voice.js', 'browser-pane.js']) {
+    const source = readFileSync(join(clientDir, file), 'utf8')
+    const mounted = source.match(/h\(CaptionDrag\)/g) ?? []
+    assert.equal(mounted.length, file === 'new-chat.js' ? 2 : 1, `${file} mounts the caption drag`)
+  }
+})
+
 test('styles.js places .bt-set-card divider rule after .bt-set-row and preserves .bt-phone-server override', async () => {
   const code = await loadClientBundle("export { SHELL_CSS } from './src/client/styles.js'")
   const mod = { exports: {} }
