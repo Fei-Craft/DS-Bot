@@ -114,7 +114,9 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         }
       }
       active.throwIfAborted()
-      return options ? resolveManagedMcp(resolved, dataDirectory, options) : config
+      if (options) config = await resolveManagedMcp(resolved, dataDirectory, options)
+      active.throwIfAborted()
+      return config
     }
     async function authorize(operation, payload, active = controller.signal) {
       await check(operation, active)
@@ -199,6 +201,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       }
       const options = client.Config({ ...config, serverName, expandTemplates: false, reconnect: { enabled: false },
         failOnStartupError: true, startupTimeoutMs: 15000 })
+      controller.signal.throwIfAborted()
       fiber = registry.context.plugin(client, options)
       await fiber.await()
       await check('connect')

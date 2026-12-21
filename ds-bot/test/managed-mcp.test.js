@@ -130,6 +130,17 @@ test('stdio creates a missing data working directory only after approval and rej
   assert.ok((await stat(launched)).isDirectory())
 })
 
+test('cancellation during final configuration prevents client startup', async t => {
+  const f = await fixture(t, { type: 'stdio', command: 'node' })
+  let started = false
+  const Config = Object.assign(config => {
+    f.signal.abort()
+    return config
+  }, { '~standard': { validate: value => ({ value }) } })
+  await assert.rejects(f.open({ load: async () => ({ Config, apply() { started = true } }) }))
+  assert.equal(started, false)
+})
+
 test('Streamable HTTP injects only selected account, leaves templates literal, denies ungranted resource', async t => {
   const { server, requests } = await endpoint(t)
   const f = await fixture(t, server)
