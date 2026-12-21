@@ -819,6 +819,20 @@ export function install(rt) {
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  registerChannelRoutes('im', {
+    'im-clear-failed': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return rt.imEndpoint('im-clear-failed', body)
+      },
+    },
+    'im-login-cancel': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return rt.imEndpoint('im-login-cancel', body)
+      },
+    },
+  })
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 

@@ -406,6 +406,25 @@ var init_zh = __esm({
       Accounts: "账号",
       Group: "群",
       "Direct message": "私聊",
+      Credentials: "凭据",
+      Unchanged: "保持不变",
+      "Re-enter all credentials to reconnect.": "请重新填写所有凭据以恢复连接。",
+      "Needs update": "需要更新",
+      "Scan QR again": "重新扫码",
+      "QR login": "扫码登录",
+      "Retrying: {error}": "正在重试：{error}",
+      "Secrets locked": "密钥已锁定",
+      "Active in another window": "正在另一个窗口中运行",
+      "Delivery failed": "发送失败",
+      "Failed deliveries": "发送失败的消息",
+      "1 message": "1 条消息",
+      "{count} messages": "{count} 条消息",
+      "Bot removed": "Bot 已移除",
+      "Target removed": "目标已移除",
+      "Create a Bot first": "请先创建一个 Bot",
+      "1 IM pairing request": "1 个 IM 配对请求",
+      "{count} IM pairing requests": "{count} 个 IM 配对请求",
+      Review: "查看",
       Enabled: "启用",
       "Send the IM bot a message to connect your account": "给 IM 机器人发一条消息，即可连接你的账号",
       "Remove IM bot": "移除 IM 机器人",
@@ -1801,7 +1820,7 @@ var init_zh = __esm({
       "Every conversation": "每次都带",
       "ended {day}": "已于 {day} 结束",
       "Click again to remove": "再点一次删除",
-      Remove: "删除",
+      Remove: "移除",
       "Ask or update": "询问或更新",
       "Ask about or update {name}'s memory": "询问或更新 {name} 的记忆",
       Send: "发送",
@@ -3599,6 +3618,8 @@ var init_zh = __esm({
       [/^The goal of "(.+)" is ([^;]+); ([^ ]+) needs it to be (.+)\.$/, "「$1」的目标当前处于 $2 状态；$3 需要先处于 $4 状态。"],
       [/^WeChat answered (.+)$/, "微信返回了错误（$1）"],
       [/^WeChat refused the reply \((.+)\)$/, "微信拒绝了这条回复（$1）"],
+      [/^Send failed after (\d+) attempts: (.+)$/, "重试 $1 次后仍发送失败：$2"],
+      [/^Discord closed the gateway \((.+)\)$/, "Discord 关闭了网关连接（$1）"],
       [/^(Feishu|Slack|QQ|DingTalk|Discord|WeCom) could not open a socket: (.+)$/, "$1 无法建立连接：$2"],
       [/^WeCom socket failed: (.+)$/, "企业微信连接失败：$1"],
       [/^The password for (.+) is not saved$/, "还没有保存 $1 的密码"],
@@ -3798,6 +3819,17 @@ var init_zh = __esm({
       "WeChat answered an unreadable response": "微信返回了无法解析的响应",
       "WeChat rate limited the request": "微信限制了请求频率",
       "WeChat refused the token": "微信拒绝了这个令牌",
+      "WeChat session expired; scan the QR code again": "微信会话已过期，请重新扫码登录",
+      "Stopped before delivery": "发送完成前连接已停止",
+      "WeChat did not return a code": "微信没有返回二维码",
+      "WeChat returned an untrusted server address": "微信返回了不受信任的服务器地址",
+      "The connection failed": "连接失败",
+      "This IM platform cannot send images": "这个 IM 平台不支持发送图片",
+      "This IM platform cannot send files": "这个 IM 平台不支持发送文件",
+      "Slack socket hello timed out": "Slack 连接握手超时",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter all credentials in Settings → IM": "上次切换账号意外中断，凭据状态无法验证；请在 设置 → IM 中重新填写全部凭据",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter the credentials in Settings → IM": "上次切换账号意外中断，凭据状态无法验证；请在 设置 → IM 中重新填写凭据",
+      "WeChat needs a message from this chat before it can send a file (missing context token)": "微信需要先收到来自该聊天的消息，才能发送文件（缺少上下文令牌）",
       "Use a capability name with lowercase letters, digits, and single hyphens; connector names are reserved.": "能力名称只能用小写字母、数字和单个连字符，不能使用连接器保留名称。",
       "Arguments must be a list of text values.": "参数必须是文本列表。",
       "Choose an MCP server, skill, or pack.": "请选择 MCP 服务、技能或套件。",
@@ -6832,6 +6864,36 @@ var init_ja = __esm({
       "WeChat answered an unreadable response": "WeChat から解析できない応答が返されました",
       "WeChat rate limited the request": "WeChat のレート制限に達しました",
       "WeChat refused the token": "WeChat がトークンを拒否しました",
+      "Credentials": "認証情報",
+      "Unchanged": "変更なし",
+      "Re-enter all credentials to reconnect.": "再接続するにはすべての認証情報を入力し直してください。",
+      "Needs update": "更新が必要",
+      "Scan QR again": "QR コードを再スキャン",
+      "QR login": "QR ログイン",
+      "Retrying: {error}": "再試行中：{error}",
+      "Secrets locked": "シークレットがロックされています",
+      "Active in another window": "別のウィンドウで稼働中",
+      "Delivery failed": "送信に失敗しました",
+      "Failed deliveries": "送信失敗のメッセージ",
+      "1 message": "1 件のメッセージ",
+      "{count} messages": "{count} 件のメッセージ",
+      "Bot removed": "Bot は削除済み",
+      "Target removed": "宛先は削除済み",
+      "Create a Bot first": "先に Bot を作成してください",
+      "1 IM pairing request": "IM ペアリングリクエスト 1 件",
+      "{count} IM pairing requests": "IM ペアリングリクエスト {count} 件",
+      "Review": "確認",
+      "WeChat session expired; scan the QR code again": "WeChat のセッションが期限切れになりました。QR コードをもう一度スキャンしてください",
+      "Stopped before delivery": "送信完了前に停止しました",
+      "WeChat did not return a code": "WeChat から QR コードが返されませんでした",
+      "WeChat returned an untrusted server address": "WeChat から信頼できないサーバーアドレスが返されました",
+      "The connection failed": "接続に失敗しました",
+      "This IM platform cannot send images": "この IM プラットフォームでは画像を送信できません",
+      "This IM platform cannot send files": "この IM プラットフォームではファイルを送信できません",
+      "Slack socket hello timed out": "Slack の接続ハンドシェイクがタイムアウトしました",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter all credentials in Settings → IM": "アカウント切り替えが中断されたため認証情報を検証できません。設定 → IM ですべての認証情報を入力し直してください",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter the credentials in Settings → IM": "アカウント切り替えが中断されたため認証情報を検証できません。設定 → IM で認証情報を入力し直してください",
+      "WeChat needs a message from this chat before it can send a file (missing context token)": "ファイルを送信する前に、このチャットから WeChat メッセージを受信する必要があります（コンテキストトークン不足）",
       "Use a capability name with lowercase letters, digits, and single hyphens; connector names are reserved.": "機能名には英小文字・数字・単一のハイフンのみ使用できます（コネクタ名は予約されています）。",
       "Arguments must be a list of text values.": "引数はテキストのリストである必要があります。",
       "Choose an MCP server, skill, or pack.": "MCP サーバー、スキル、またはパックを選択してください。",
@@ -8350,6 +8412,8 @@ var init_ja = __esm({
       [/^The goal of "(.+)" is ([^;]+); ([^ ]+) needs it to be (.+)\.$/, "「$1」の目標は現在 $2 状態です。$3 を実行するには $4 である必要があります。"],
       [/^WeChat answered (.+)$/, "WeChat がエラーを返しました（$1）"],
       [/^WeChat refused the reply \((.+)\)$/, "WeChat が返信を拒否しました（$1）"],
+      [/^Send failed after (\d+) attempts: (.+)$/, "$1 回試行しても送信できませんでした：$2"],
+      [/^Discord closed the gateway \((.+)\)$/, "Discord がゲートウェイ接続を閉じました（$1）"],
       [/^(Feishu|Slack|QQ|DingTalk|Discord|WeCom) could not open a socket: (.+)$/, "$1 に接続できませんでした: $2"],
       [/^WeCom socket failed: (.+)$/, "WeCom 接続に失敗しました: $1"],
       [/^The password for (.+) is not saved$/, "$1 のパスワードがまだ保存されていません"],
@@ -11561,6 +11625,36 @@ var init_ko = __esm({
       "WeChat answered an unreadable response": "WeChat이 해석할 수 없는 응답을 반환했습니다",
       "WeChat rate limited the request": "WeChat 요청 속도 제한에 도달했습니다",
       "WeChat refused the token": "WeChat이 토큰을 거부했습니다",
+      Credentials: "인증 정보",
+      Unchanged: "변경 없음",
+      "Re-enter all credentials to reconnect.": "다시 연결하려면 모든 인증 정보를 다시 입력하세요.",
+      "Needs update": "업데이트 필요",
+      "Scan QR again": "QR 코드 다시 스캔",
+      "QR login": "QR 로그인",
+      "Retrying: {error}": "재시도 중: {error}",
+      "Secrets locked": "시크릿이 잠겨 있음",
+      "Active in another window": "다른 창에서 실행 중",
+      "Delivery failed": "전송 실패",
+      "Failed deliveries": "전송 실패한 메시지",
+      "1 message": "메시지 1개",
+      "{count} messages": "메시지 {count}개",
+      "Bot removed": "Bot이 제거됨",
+      "Target removed": "대상이 제거됨",
+      "Create a Bot first": "먼저 Bot을 만드세요",
+      "1 IM pairing request": "IM 페어링 요청 1건",
+      "{count} IM pairing requests": "IM 페어링 요청 {count}건",
+      Review: "확인",
+      "WeChat session expired; scan the QR code again": "WeChat 세션이 만료되었습니다. QR 코드를 다시 스캔하세요",
+      "Stopped before delivery": "전송되기 전에 중지되었습니다",
+      "WeChat did not return a code": "WeChat이 QR 코드를 반환하지 않았습니다",
+      "WeChat returned an untrusted server address": "WeChat이 신뢰할 수 없는 서버 주소를 반환했습니다",
+      "The connection failed": "연결에 실패했습니다",
+      "This IM platform cannot send images": "이 IM 플랫폼에서는 이미지를 보낼 수 없습니다",
+      "This IM platform cannot send files": "이 IM 플랫폼에서는 파일을 보낼 수 없습니다",
+      "Slack socket hello timed out": "Slack 소켓 연결 시간이 초과되었습니다",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter all credentials in Settings → IM": "계정 전환이 중단되어 인증 정보를 확인할 수 없습니다. 설정 → IM에서 모든 인증 정보를 다시 입력하세요",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter the credentials in Settings → IM": "계정 전환이 중단되어 인증 정보를 확인할 수 없습니다. 설정 → IM에서 인증 정보를 다시 입력하세요",
+      "WeChat needs a message from this chat before it can send a file (missing context token)": "파일을 보내려면 먼저 이 채팅에서 WeChat 메시지를 받아야 합니다(컨텍스트 토큰 없음)",
       "Use a capability name with lowercase letters, digits, and single hyphens; connector names are reserved.": "기능 이름에는 영문 소문자, 숫자, 단일 하이픈만 사용할 수 있으며 커넥터 이름은 예약되어 있습니다.",
       "Arguments must be a list of text values.": "인수는 텍스트 값의 목록이어야 합니다.",
       "Choose an MCP server, skill, or pack.": "MCP 서버, 스킬 또는 팩을 선택하세요.",
@@ -13081,6 +13175,8 @@ var init_ko = __esm({
       [/^The goal of "(.+)" is ([^;]+); ([^ ]+) needs it to be (.+)\.$/, '"$1"의 목표가 현재 $2 상태입니다. $3 작업을 하려면 $4 상태여야 합니다.'],
       [/^WeChat answered (.+)$/, "WeChat이 오류를 반환했습니다($1)"],
       [/^WeChat refused the reply \((.+)\)$/, "WeChat이 답장을 거부했습니다($1)"],
+      [/^Send failed after (\d+) attempts: (.+)$/, "$1회 시도 후 전송 실패: $2"],
+      [/^Discord closed the gateway \((.+)\)$/, "Discord가 게이트웨이 연결을 닫았습니다($1)"],
       [/^(Feishu|Slack|QQ|DingTalk|Discord|WeCom) could not open a socket: (.+)$/, "$1 연결을 열 수 없습니다: $2"],
       [/^WeCom socket failed: (.+)$/, "WeCom 소켓 연결 실패: $1"],
       [/^The password for (.+) is not saved$/, "$1의 비밀번호가 저장되어 있지 않습니다"],
@@ -16292,6 +16388,36 @@ var init_es = __esm({
       "WeChat answered an unreadable response": "WeChat devolvió una respuesta ilegible",
       "WeChat rate limited the request": "WeChat limitó la frecuencia de solicitudes",
       "WeChat refused the token": "WeChat rechazó el token",
+      Credentials: "Credenciales",
+      Unchanged: "Sin cambios",
+      "Re-enter all credentials to reconnect.": "Vuelve a introducir todas las credenciales para reconectar.",
+      "Needs update": "Necesita actualización",
+      "Scan QR again": "Volver a escanear QR",
+      "QR login": "Inicio con QR",
+      "Retrying: {error}": "Reintentando: {error}",
+      "Secrets locked": "Claves bloqueadas",
+      "Active in another window": "Activo en otra ventana",
+      "Delivery failed": "Error de entrega",
+      "Failed deliveries": "Entregas fallidas",
+      "1 message": "1 mensaje",
+      "{count} messages": "{count} mensajes",
+      "Bot removed": "Bot eliminado",
+      "Target removed": "Destino eliminado",
+      "Create a Bot first": "Crea un Bot primero",
+      "1 IM pairing request": "1 solicitud de vinculación de IM",
+      "{count} IM pairing requests": "{count} solicitudes de vinculación de IM",
+      Review: "Revisar",
+      "WeChat session expired; scan the QR code again": "La sesión de WeChat expiró; escanea el código QR de nuevo",
+      "Stopped before delivery": "Detenido antes de la entrega",
+      "WeChat did not return a code": "WeChat no devolvió ningún código QR",
+      "WeChat returned an untrusted server address": "WeChat devolvió una dirección de servidor no confiable",
+      "The connection failed": "Error de conexión",
+      "This IM platform cannot send images": "Esta plataforma de IM no puede enviar imágenes",
+      "This IM platform cannot send files": "Esta plataforma de IM no puede enviar archivos",
+      "Slack socket hello timed out": "Se agotó el tiempo de espera del saludo de Slack",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter all credentials in Settings → IM": "un cambio de cuenta interrumpido dejó las credenciales en un estado no verificable; vuelve a introducir todas las credenciales en Ajustes → IM",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter the credentials in Settings → IM": "un cambio de cuenta interrumpido dejó las credenciales en un estado no verificable; vuelve a introducir las credenciales en Ajustes → IM",
+      "WeChat needs a message from this chat before it can send a file (missing context token)": "WeChat necesita un mensaje de este chat antes de poder enviar un archivo (falta el token de contexto)",
       "Use a capability name with lowercase letters, digits, and single hyphens; connector names are reserved.": "Usa un nombre de capacidad con letras minúsculas, dígitos y guiones simples; los nombres de conectores están reservados.",
       "Arguments must be a list of text values.": "Los argumentos deben ser una lista de valores de texto.",
       "Choose an MCP server, skill, or pack.": "Elige un servidor MCP, una habilidad o un paquete.",
@@ -17812,6 +17938,8 @@ var init_es = __esm({
       [/^The goal of "(.+)" is ([^;]+); ([^ ]+) needs it to be (.+)\.$/, "El objetivo de “$1” está en estado $2; $3 requiere que esté en $4."],
       [/^WeChat answered (.+)$/, "WeChat devolvió $1"],
       [/^WeChat refused the reply \((.+)\)$/, "WeChat rechazó la respuesta ($1)"],
+      [/^Send failed after (\d+) attempts: (.+)$/, "Error de envío tras $1 intentos: $2"],
+      [/^Discord closed the gateway \((.+)\)$/, "Discord cerró la pasarela ($1)"],
       [/^(Feishu|Slack|QQ|DingTalk|Discord|WeCom) could not open a socket: (.+)$/, "$1 no pudo abrir una conexión: $2"],
       [/^WeCom socket failed: (.+)$/, "Error de conexión de WeCom: $1"],
       [/^The password for (.+) is not saved$/, "No se ha guardado la contraseña de $1"],
@@ -20980,6 +21108,36 @@ var init_fr = __esm({
       "WeChat answered an unreadable response": "WeChat a renvoyé une réponse illisible",
       "WeChat rate limited the request": "WeChat a limité la fréquence des requêtes",
       "WeChat refused the token": "WeChat a refusé le jeton",
+      "Credentials": "Identifiants",
+      "Unchanged": "Inchangé",
+      "Re-enter all credentials to reconnect.": "Saisissez de nouveau tous les identifiants pour reconnecter.",
+      "Needs update": "Mise à jour requise",
+      "Scan QR again": "Scanner le QR à nouveau",
+      "QR login": "Connexion par QR",
+      "Retrying: {error}": "Nouvelle tentative : {error}",
+      "Secrets locked": "Secrets verrouillés",
+      "Active in another window": "Actif dans une autre fenêtre",
+      "Delivery failed": "Échec de l’envoi",
+      "Failed deliveries": "Envois échoués",
+      "1 message": "1 message",
+      "{count} messages": "{count} messages",
+      "Bot removed": "Bot supprimé",
+      "Target removed": "Cible supprimée",
+      "Create a Bot first": "Créez d’abord un Bot",
+      "1 IM pairing request": "1 demande d’association IM",
+      "{count} IM pairing requests": "{count} demandes d’association IM",
+      "Review": "Examiner",
+      "WeChat session expired; scan the QR code again": "La session WeChat a expiré ; scannez de nouveau le code QR",
+      "Stopped before delivery": "Arrêté avant l’envoi",
+      "WeChat did not return a code": "WeChat n’a renvoyé aucun code QR",
+      "WeChat returned an untrusted server address": "WeChat a renvoyé une adresse de serveur non fiable",
+      "The connection failed": "La connexion a échoué",
+      "This IM platform cannot send images": "Cette plateforme IM ne peut pas envoyer d’images",
+      "This IM platform cannot send files": "Cette plateforme IM ne peut pas envoyer de fichiers",
+      "Slack socket hello timed out": "Délai d’attente dépassé pour la connexion Slack",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter all credentials in Settings → IM": "un changement de compte interrompu a laissé les identifiants invérifiables ; ressaisissez tous les identifiants dans Paramètres → IM",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter the credentials in Settings → IM": "un changement de compte interrompu a laissé les identifiants invérifiables ; ressaisissez les identifiants dans Paramètres → IM",
+      "WeChat needs a message from this chat before it can send a file (missing context token)": "WeChat a besoin d’un message de cette discussion avant de pouvoir envoyer un fichier (jeton de contexte manquant)",
       "Use a capability name with lowercase letters, digits, and single hyphens; connector names are reserved.": "Utilisez un nom de capacité composé de lettres minuscules, de chiffres et de traits d’union simples ; les noms de connecteurs sont réservés.",
       "Arguments must be a list of text values.": "Les arguments doivent être une liste de textes.",
       "Choose an MCP server, skill, or pack.": "Choisissez un serveur MCP, une compétence ou un pack.",
@@ -22498,6 +22656,8 @@ var init_fr = __esm({
       [/^The goal of "(.+)" is ([^;]+); ([^ ]+) needs it to be (.+)\.$/, "L’objectif de « $1 » est actuellement à l’état $2 ; $3 exige qu’il soit $4."],
       [/^WeChat answered (.+)$/, "WeChat a renvoyé $1"],
       [/^WeChat refused the reply \((.+)\)$/, "WeChat a refusé la réponse ($1)"],
+      [/^Send failed after (\d+) attempts: (.+)$/, "Échec de l’envoi après $1 tentatives : $2"],
+      [/^Discord closed the gateway \((.+)\)$/, "Discord a fermé la passerelle ($1)"],
       [/^(Feishu|Slack|QQ|DingTalk|Discord|WeCom) could not open a socket: (.+)$/, "$1 n’a pas pu ouvrir de connexion : $2"],
       [/^WeCom socket failed: (.+)$/, "Échec de la connexion WeCom : $1"],
       [/^The password for (.+) is not saved$/, "Le mot de passe de $1 n’est pas enregistré"],
@@ -25709,6 +25869,36 @@ var init_de = __esm({
       "WeChat answered an unreadable response": "WeChat hat eine unlesbare Antwort zurückgegeben",
       "WeChat rate limited the request": "WeChat hat die Anfrage wegen des Ratenlimits blockiert",
       "WeChat refused the token": "WeChat hat das Token abgelehnt",
+      Credentials: "Zugangsdaten",
+      Unchanged: "Unverändert",
+      "Re-enter all credentials to reconnect.": "Gib alle Zugangsdaten erneut ein, um die Verbindung wiederherzustellen.",
+      "Needs update": "Aktualisierung erforderlich",
+      "Scan QR again": "QR-Code erneut scannen",
+      "QR login": "QR-Anmeldung",
+      "Retrying: {error}": "Erneuter Versuch: {error}",
+      "Secrets locked": "Geheimnisse gesperrt",
+      "Active in another window": "In einem anderen Fenster aktiv",
+      "Delivery failed": "Zustellung fehlgeschlagen",
+      "Failed deliveries": "Fehlgeschlagene Zustellungen",
+      "1 message": "1 Nachricht",
+      "{count} messages": "{count} Nachrichten",
+      "Bot removed": "Bot entfernt",
+      "Target removed": "Ziel entfernt",
+      "Create a Bot first": "Erstelle zuerst einen Bot",
+      "1 IM pairing request": "1 IM-Kopplungsanfrage",
+      "{count} IM pairing requests": "{count} IM-Kopplungsanfragen",
+      Review: "Prüfen",
+      "WeChat session expired; scan the QR code again": "WeChat-Sitzung abgelaufen; scanne den QR-Code erneut",
+      "Stopped before delivery": "Vor der Zustellung gestoppt",
+      "WeChat did not return a code": "WeChat hat keinen QR-Code zurückgegeben",
+      "WeChat returned an untrusted server address": "WeChat hat eine nicht vertrauenswürdige Serveradresse zurückgegeben",
+      "The connection failed": "Verbindung fehlgeschlagen",
+      "This IM platform cannot send images": "Diese IM-Plattform kann keine Bilder senden",
+      "This IM platform cannot send files": "Diese IM-Plattform kann keine Dateien senden",
+      "Slack socket hello timed out": "Zeitüberschreitung beim Slack-Verbindungsaufbau",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter all credentials in Settings → IM": "Ein unterbrochener Kontowechsel hat die Zugangsdaten in einem nicht überprüfbaren Zustand hinterlassen; gib alle Zugangsdaten unter Einstellungen → IM erneut ein",
+      "an interrupted account swap left the credentials in an unverifiable state; re-enter the credentials in Settings → IM": "Ein unterbrochener Kontowechsel hat die Zugangsdaten in einem nicht überprüfbaren Zustand hinterlassen; gib die Zugangsdaten unter Einstellungen → IM erneut ein",
+      "WeChat needs a message from this chat before it can send a file (missing context token)": "WeChat benötigt zuerst eine Nachricht aus diesem Chat, bevor eine Datei gesendet werden kann (Kontext-Token fehlt)",
       "Use a capability name with lowercase letters, digits, and single hyphens; connector names are reserved.": "Verwende für den Fähigkeitsnamen nur Kleinbuchstaben, Ziffern und einzelne Bindestriche; Connector-Namen sind reserviert.",
       "Arguments must be a list of text values.": "Argumente müssen eine Liste von Textwerten sein.",
       "Choose an MCP server, skill, or pack.": "Wähle einen MCP-Server, eine Fähigkeit oder ein Paket aus.",
@@ -27229,6 +27419,8 @@ var init_de = __esm({
       [/^The goal of "(.+)" is ([^;]+); ([^ ]+) needs it to be (.+)\.$/, "Das Ziel von „$1“ befindet sich im Zustand $2; $3 erfordert den Zustand $4."],
       [/^WeChat answered (.+)$/, "WeChat hat $1 geantwortet"],
       [/^WeChat refused the reply \((.+)\)$/, "WeChat hat die Antwort abgelehnt ($1)"],
+      [/^Send failed after (\d+) attempts: (.+)$/, "Senden nach $1 Versuchen fehlgeschlagen: $2"],
+      [/^Discord closed the gateway \((.+)\)$/, "Discord hat das Gateway geschlossen ($1)"],
       [/^(Feishu|Slack|QQ|DingTalk|Discord|WeCom) could not open a socket: (.+)$/, "$1 konnte keine Verbindung herstellen: $2"],
       [/^WeCom socket failed: (.+)$/, "WeCom-Verbindung fehlgeschlagen: $1"],
       [/^The password for (.+) is not saved$/, "Das Passwort für $1 ist nicht gespeichert"],
@@ -41151,8 +41343,10 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     imUnpair: (id, senderId) => after(call2("im-unpair", { id, senderId })),
     imChat: (id, body) => after(call2("im-chat", { id, ...body })),
     imRetry: (id) => after(call2("im-retry", { id })),
+    imClearFailed: (id, chatKey) => after(call2("im-clear-failed", { id, ...chatKey !== void 0 ? { chatKey } : {} })),
     imLoginStart: (payload) => call2("im-login-start", payload),
-    imLoginWait: (payload) => call2("im-login-wait", payload),
+    imLoginCancel: (payload) => call2("im-login-cancel", payload),
+    imLoginWait: (payload) => call2("im-login-wait", payload).then((answer) => answer?.status === "done" ? after(Promise.resolve(answer)) : answer),
     saveCapability: (capability) => after(call2("capability-save", capability)),
     deleteCapability: (name) => after(call2("capability-delete", { name })),
     approveCapability: (name) => after(call2("capability-approve", { name })),
@@ -45225,6 +45419,7 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 .bt-settings-fill{flex:1 0 12px}
 .bt-settings-heading{flex:none;padding:14px 10px 4px;font-size:11px;line-height:16px;color:var(--bt-ink-3)}
 .bt-settings-count{flex:none;font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-settings-count[data-tone=warn]{min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:999px;background:color-mix(in srgb,var(--bt-warn) 16%,transparent);color:var(--bt-warn);line-height:18px;font-weight:600;text-align:center}
 .bt-settings-chip{flex:none;font-size:11px;line-height:18px;padding:0 7px;border-radius:999px;background:var(--bt-accent-soft);color:var(--bt-ink)}
 /* Scroll-spy anchors under the title for multi-part domains. Outer wrap holds the hairline divider so inner scroll masks never fade it. */
 .bt-settings-anchors-wrap{flex:none;border-bottom:.5px solid var(--bt-line)}
@@ -45264,6 +45459,7 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-ov-alert{display:flex;align-items:center;gap:14px;padding:10px 10px 10px 14px;border-radius:12px;border:.5px solid color-mix(in srgb,var(--bt-warn) 30%,transparent);background:color-mix(in srgb,var(--bt-warn) 8%,var(--bt-card))}
 .bt-ov-alert-icon{flex:none;width:32px;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:var(--bt-card);color:var(--bt-warn);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--bt-warn) 30%,transparent)}
 .bt-ov-alert-icon svg{width:16px;height:16px}
+.bt-ov-alert-icon .bt-im-icon{background:none;box-shadow:none;border-radius:0;display:inline-flex;align-items:center;justify-content:center}
 .bt-ov-alert-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-ov-alert-title{font-size:13px;line-height:18px;font-weight:600}
 .bt-ov-alert-meta{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-warn);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -45416,7 +45612,8 @@ body[data-bt-effects=off] .bt-search-spot{animation:none;transition:none}
 .bt-set-row{display:flex;align-items:center;gap:16px;min-height:48px;padding:12px 16px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;width:100%;box-sizing:border-box;border-radius:0;transition:background-color .14s ease}
 button.bt-set-row{cursor:pointer}
 button.bt-set-row:hover{background:var(--bt-hover)}
-button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink-2)}
+button.bt-set-row:hover .bt-chevron:not(.bt-collapse-chevron){transform:translateX(2px);color:var(--bt-ink-2)}
+button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-set-card>*+*{border-top:.5px solid var(--bt-line)}
 .bt-set-card>.bt-set-row:first-child,.bt-set-card>:first-child>.bt-set-row:first-child{border-top-left-radius:12px;border-top-right-radius:12px}
 .bt-set-card>.bt-set-row:last-child,.bt-set-card>:last-child>.bt-set-row:last-child{border-bottom-left-radius:12px;border-bottom-right-radius:12px}
@@ -46077,7 +46274,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-tabs{flex-wrap:wrap}
 .bt-soft:disabled{opacity:.4;cursor:default}
 .bt-group-role{margin-left:6px;font-size:11px;line-height:14px;padding:1px 5px;border-radius:4px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);vertical-align:1px}
-.bt-mini{flex:none;border:0;background:none;border-radius:6px;padding:2px 6px;font:inherit;font-size:12px;line-height:18px;color:var(--bt-ink-2);cursor:pointer;white-space:nowrap}
+.bt-mini{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:28px;min-height:28px;border:0;background:none;border-radius:6px;padding:2px 8px;box-sizing:border-box;font:inherit;font-size:12px;line-height:18px;color:var(--bt-ink-2);cursor:pointer;white-space:nowrap}
 .bt-mini:hover{background:var(--bt-active);color:var(--bt-ink)}
 .bt-seg{position:relative;display:inline-flex;gap:2px;padding:2px;min-width:0;max-width:100%;border-radius:10px;background:var(--bt-seg-track);box-shadow:inset 0 0 0 .5px var(--bt-line);box-sizing:border-box}
 .bt-motion-seg,.bt-look-seg{width:auto;min-width:216px;max-width:100%}
@@ -46335,7 +46532,7 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .b
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) :is(.bt-pill-mem-in,.bt-pill-go,.bt-pill-swap>*,.bt-typing-bg,.bt-toast[data-leaving]){filter:none!important}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-shimmer{animation:none!important;background:none;color:var(--bt-ink-2);will-change:auto}
 body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-typing .bt-mark-live{will-change:auto}
-body:is([data-bt-effects=reduced],[data-bt-effects=off]) :is(.bt-mem-skel-block span,.bt-us-skel,.bt-im-qr-blank){animation:none!important;background:var(--bt-hover)}
+body:is([data-bt-effects=reduced],[data-bt-effects=off]) :is(.bt-mem-skel-block span,.bt-us-skel,.bt-im-qr-blank),body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-im-qr-blank::after{animation:none!important;background:var(--bt-hover)}
 body[data-bt-effects=reduced] :is(.bt-badge-alert,.bt-voice-ring,.bt-us-note::before,.bt-im-dot[data-state=connecting],.bt-agent-ava.bt-run,.bt-mic[aria-pressed=true]){animation:none!important}
 body[data-bt-effects=off] [data-bt-center]{transition:none!important}
 body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]):not(.bt-spin):not(.bt-model-spin):not(.bt-mem-spin):not(.bt-loading-spin),body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]) *:not(.bt-spin):not(.bt-model-spin):not(.bt-mem-spin):not(.bt-loading-spin),body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"])::before,body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"])::after,body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]) *::before,body[data-bt-effects=off] :is([class^="bt-"],[class*=" bt-"]) *::after{animation:none!important;transition:none!important}
@@ -46405,9 +46602,9 @@ body[data-bt-effects=off] :is(.bt-spin,.bt-model-spin,.bt-mem-spin,.bt-loading-s
 .bt-la-q-pop::before{content:"";position:absolute;left:0;right:0;top:-7px;height:7px}
 .bt-la-q-pop[data-side=top]::before{top:auto;bottom:-7px}
 /* Scroll-edge fade masks for overflowed inner scroll layers. */
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
-:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body)[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-model-scroll)[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-model-scroll)[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
+:is(.bt-menu-scroll,.bt-sel-list,.bt-la-q-body,.bt-model-scroll)[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
 .bt-settings-anchors[data-fade-x=start]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px);mask-image:linear-gradient(to right,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=end]{-webkit-mask-image:linear-gradient(to left,transparent,#000 22px);mask-image:linear-gradient(to left,transparent,#000 22px)}
 .bt-settings-anchors[data-fade-x=both]{-webkit-mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(to right,transparent,#000 22px,#000 calc(100% - 22px),transparent)}
@@ -81835,7 +82032,7 @@ body:not([data-bt-layout=flat]) .bt-group-msg>.bt-pfiles{margin-left:30px}
 .bt-pfile-ico{display:inline-flex;align-items:center;justify-content:center;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2)}
 .bt-pfile-ico svg{width:15px;height:15px}
 .bt-urefs{font-size:13px;line-height:18px;color:var(--bt-ink-3)}
-.bt-uvia{display:inline-block;margin-right:6px;padding:0 6px;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-3);font-size:11px;line-height:16px;vertical-align:1px}
+.bt-uvia{display:inline-block;margin-right:6px;padding:0 6px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:16px;vertical-align:1px}
 .bt-utools{display:flex;flex:none;gap:2px;opacity:0;visibility:hidden;transition:opacity .12s ease,visibility .12s}
 .bt-umsg:hover .bt-utools,.bt-umsg:focus-within .bt-utools{opacity:1;visibility:visible}
 .dsb-secret{display:inline;border-radius:4px;padding:1px 4px;background:color-mix(in srgb,currentColor 10%,transparent);box-decoration-break:clone;-webkit-box-decoration-break:clone}
@@ -82646,7 +82843,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
       "div",
       { className: "bt-utime", title: Number.isFinite(row.time) ? clockLabel(row.time) : void 0 },
       row.via !== void 0 ? (0, import_react67.createElement)(ViaTag, { via: row.via }) : null,
-      Number.isFinite(row.time) ? messageClock(row.time) : null
+      showTime && Number.isFinite(row.time) ? messageClock(row.time) : null
     ) : null
   );
 }
@@ -91613,7 +91810,8 @@ var CONNECTORS_PAGE_CSS = `
 @container (max-width:520px){.bt-app-grid{grid-template-columns:minmax(0,1fr)}}
 .bt-app{position:relative;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);box-sizing:border-box;transition:border-color .14s ease,background-color .14s ease}
 .bt-app:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 45%,var(--bt-card))}
-.bt-app-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bt-app-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bt-app-main:focus-visible,.bt-app-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-app-icon{--bt-mark-ink:var(--bt-ink);flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-app-icon svg{width:22px;height:22px}
 .bt-app-text{min-width:0;display:flex;flex-direction:column;gap:1px}
@@ -94122,9 +94320,6 @@ var GUIDES = {
     link: ["https://t.me/BotFather", "BotFather"],
     steps: ["In Telegram, open @BotFather and send /newbot.", "Give the bot a name and a username.", "Paste the token that BotFather sends."]
   },
-  weixin: {
-    steps: ["Choose the Bot that answers.", "Scan the code with WeChat on your phone and confirm."]
-  },
   feishu: {
     link: ["https://open.feishu.cn/app", "open.feishu.cn"],
     lark: ["https://open.larksuite.com/app", "open.larksuite.com"],
@@ -94161,7 +94356,13 @@ var GUIDES = {
     ]
   }
 };
+var CONFIRM_EXPIRE_MS = 4e3;
 var platformOf = (id) => IM_PLATFORMS.find((entry) => entry.id === id) ?? { id, name: id, fields: [] };
+function connTitle(conn, shown = platformOf(conn?.platform)) {
+  const raw = typeof conn?.account?.name === "string" ? conn.account.name.trim() : "";
+  if (raw === "" || raw === shown.name) return t(shown.name);
+  return raw;
+}
 function ImMark({ id, size = 36 }) {
   const Brand = MARKS[BRAND[id]];
   return (0, import_react87.createElement)(
@@ -94170,37 +94371,89 @@ function ImMark({ id, size = 36 }) {
     Brand ? (0, import_react87.createElement)(Brand) : (0, import_react87.createElement)("span", { className: "bt-im-mono", style: { background: `var(--bt-im-${id}, var(--bt-ink-2))` }, "aria-hidden": true }, MONO[id] ?? id.slice(0, 1).toUpperCase())
   );
 }
-function stateOf(conn, status) {
-  if (!conn.enabled) return "off";
-  return status?.state === "ready" || status?.state === "error" || status?.state === "retrying" || status?.state === "connecting" ? status.state : "connecting";
+function failedSendsOf(status) {
+  return Array.isArray(status?.failedSends) ? status.failedSends.filter((item) => item && item.count > 0) : [];
 }
-function stateText(conn, status) {
+function stateOf(conn, status) {
+  if (!conn?.enabled) return "off";
+  const connStatus = status?.connection ?? status;
+  if (connStatus?.state === "off" && status?.offReason) return "off";
+  return connStatus?.state === "ready" || connStatus?.state === "error" || connStatus?.state === "retrying" || connStatus?.state === "connecting" ? connStatus.state : "connecting";
+}
+function stateText(conn, status, { includeFailed = false } = {}) {
   const state = stateOf(conn, status);
-  if (state === "off") return t("Disabled");
-  if (state === "ready") return t("Connected");
-  if (state === "retrying") return t("Retrying…");
-  if (state === "error") return t("Could not connect: {error}", { error: hostText(status.error ?? "") });
+  const connStatus = status?.connection ?? status;
+  if (state === "off") {
+    if (!conn?.enabled) return t("Disabled");
+    if (status?.offReason === "missing-secrets") return t("Secrets locked");
+    if (status?.offReason === "read-only") return t("Active in another window");
+    return t("Disabled");
+  }
+  if (state === "ready") {
+    if (includeFailed && failedSendsOf(status).length > 0) return t("Delivery failed");
+    return t("Connected");
+  }
+  if (state === "retrying") {
+    return connStatus?.error ? t("Retrying: {error}", { error: hostText(connStatus.error) }) : t("Retrying…");
+  }
+  if (state === "error") return t("Could not connect: {error}", { error: hostText(connStatus?.error ?? "") });
   return t("Connecting…");
+}
+function chatDisplay(conn, key, chat) {
+  if (chat?.kind === "group") {
+    const title2 = typeof chat.title === "string" ? chat.title.trim() : "";
+    const named = title2 !== "" && title2 !== key;
+    return { name: named ? title2 : t("Group chat"), id: named ? null : key };
+  }
+  const title = typeof chat?.title === "string" ? chat.title.trim() : "";
+  const pairedName = (conn?.paired ?? []).find((entry) => entry.id === key)?.name ?? "";
+  const resolved = title || pairedName;
+  return { name: resolved || t("Direct message"), id: resolved ? null : key };
+}
+var chatRank = (chat) => chat?.kind === "group" ? chat.target ? 1 : 0 : 2;
+function sortChats(chats) {
+  return Object.entries(chats ?? {}).sort(([keyA, a], [keyB, b2]) => {
+    const diff = chatRank(a) - chatRank(b2);
+    if (diff !== 0) return diff;
+    return (b2?.at ?? 0) - (a?.at ?? 0) || keyA.localeCompare(keyB);
+  });
 }
 var Dot = ({ state }) => (0, import_react87.createElement)("span", { className: "bt-im-dot", "data-state": state, "aria-hidden": true });
 var Tick2 = ({ on: on2 }) => (0, import_react87.createElement)("span", { className: "bt-model-tick", "aria-hidden": true }, on2 ? (0, import_react87.createElement)(CheckIcon) : null);
+var sameTarget = (a, b2) => (a?.botId ?? null) === (b2?.botId ?? null) && (a?.roomId ?? null) === (b2?.roomId ?? null);
+function RoomIcon({ room: room2, roster }) {
+  if (Array.isArray(room2?.members) && room2.members.length > 0) {
+    return (0, import_react87.createElement)("span", { className: "bt-im-room-ava", "aria-hidden": true }, (0, import_react87.createElement)(RoomAvatar, { room: room2, roster, size: 20 }));
+  }
+  return (0, import_react87.createElement)("span", { className: "bt-im-room", "aria-hidden": true }, (0, import_react87.createElement)(ChatsIcon));
+}
 function TargetMenu({ value, roster, rooms = false, label, onPick, disabled = false }) {
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu();
   const [query, setQuery] = (0, import_react87.useState)("");
   const search = (0, import_react87.useRef)(null);
   const list = (0, import_react87.useRef)(null);
-  const bot = value?.botId !== void 0 ? roster.bots.find((entry) => entry.id === value.botId) : void 0;
-  const room2 = value?.roomId !== void 0 ? roster.rooms.find((entry) => entry.id === value.roomId) : void 0;
-  const groupChats = rooms ? roster.rooms : [];
-  const searchable = roster.bots.length + groupChats.length > 1;
+  const bots = roster.bots ?? [];
+  const allRooms = roster.rooms ?? [];
+  const roomRoster = (0, import_react87.useMemo)(
+    () => roster.byId ? roster : { ...roster, byId: Object.fromEntries(bots.map((entry) => [entry.id, entry])) },
+    [roster, bots]
+  );
+  const hasBotRef = value?.botId !== void 0 && value.botId !== null && value.botId !== "";
+  const hasRoomRef = value?.roomId !== void 0 && value.roomId !== null && value.roomId !== "";
+  const bot = hasBotRef ? bots.find((entry) => entry.id === value.botId) : void 0;
+  const room2 = hasRoomRef ? allRooms.find((entry) => entry.id === value.roomId) : void 0;
+  const missing = hasBotRef && !bot || hasRoomRef && !room2;
+  const groupChats = rooms ? allRooms : [];
+  const searchable = bots.length + groupChats.length > 1;
   (0, import_react87.useLayoutEffect)(() => {
     if (isOpen && searchable) search.current?.focus({ preventScroll: true });
   }, [isOpen, searchable]);
   const needle = query.trim().toLowerCase();
   const matches = (entry) => entry.name.toLowerCase().includes(needle);
-  const visibleBots = needle === "" ? roster.bots : roster.bots.filter(matches);
+  const visibleBots = needle === "" ? bots : bots.filter(matches);
   const visibleRooms = needle === "" ? groupChats : groupChats.filter(matches);
   const canUnbind = rooms && needle === "";
+  useScrollFade(list, { axis: "y", active: isOpen, syncKey: `${query}:${visibleBots.length}:${visibleRooms.length}` });
   const toggle = () => {
     if (isOpen) {
       close();
@@ -94213,17 +94466,28 @@ function TargetMenu({ value, roster, rooms = false, label, onPick, disabled = fa
   const pick2 = (next) => {
     close();
     button.current?.focus();
-    onPick(next);
+    if (!sameTarget(value, next)) onPick(next);
   };
-  const shown = bot ? (0, import_react87.createElement)(BotAvatar, { bot, size: 20, badge: false, live: false }) : room2 ? (0, import_react87.createElement)("span", { className: "bt-im-room" }, (0, import_react87.createElement)(ChatsIcon)) : null;
+  const shown = bot ? (0, import_react87.createElement)(BotAvatar, { bot, size: 20, badge: false, live: false }) : room2 ? (0, import_react87.createElement)(RoomIcon, { room: room2, roster: roomRoster }) : null;
+  const triggerText = bot?.name ?? room2?.name ?? (missing ? hasBotRef ? t("Bot removed") : t("Target removed") : t("Not bound"));
   return (0, import_react87.createElement)(
     import_react87.Fragment,
     null,
     (0, import_react87.createElement)(
       "button",
-      { ref: button, type: "button", className: "bt-model-trigger bt-im-target", "aria-haspopup": "menu", "aria-expanded": isOpen, "aria-label": label, disabled, onClick: toggle },
+      {
+        ref: button,
+        type: "button",
+        className: "bt-model-trigger bt-im-target",
+        "aria-haspopup": "menu",
+        "aria-expanded": isOpen,
+        "aria-label": label,
+        "data-missing": missing || void 0,
+        disabled,
+        onClick: toggle
+      },
       shown,
-      (0, import_react87.createElement)("span", { className: "bt-model-name" }, bot?.name ?? room2?.name ?? t("Not bound")),
+      (0, import_react87.createElement)("span", { className: "bt-model-name" }, triggerText),
       (0, import_react87.createElement)(Caret)
     ),
     shownPlace ? (0, import_react_dom18.createPortal)((0, import_react87.createElement)(
@@ -94243,14 +94507,14 @@ function TargetMenu({ value, roster, rooms = false, label, onPick, disabled = fa
           if (list.current) list.current.scrollTop = 0;
         },
         onKeyDown: (event) => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (isImeComposing(event)) return;
           if (event.key === "ArrowDown" || event.key === "ArrowUp") stepMenuFocus(menu.current, event, event.currentTarget);
         }
       })) : null,
       (0, import_react87.createElement)(
         "div",
         { ref: list, className: "bt-model-scroll" },
-        canUnbind ? (0, import_react87.createElement)("button", { type: "button", role: "menuitemradio", "aria-checked": !bot && !room2, onClick: () => pick2(null) }, (0, import_react87.createElement)("span", { className: "bt-menu-label" }, t("Not bound")), (0, import_react87.createElement)(Tick2, { on: !bot && !room2 })) : null,
+        canUnbind ? (0, import_react87.createElement)("button", { type: "button", role: "menuitemradio", "aria-checked": !bot && !room2 && !missing, onClick: () => pick2(null) }, (0, import_react87.createElement)("span", { className: "bt-menu-label" }, t("Not bound")), (0, import_react87.createElement)(Tick2, { on: !bot && !room2 && !missing })) : null,
         rooms && visibleBots.length > 0 ? (0, import_react87.createElement)("div", { className: "bt-model-group", role: "presentation" }, t("Bots")) : null,
         visibleBots.map((entry) => (0, import_react87.createElement)(
           "button",
@@ -94263,7 +94527,7 @@ function TargetMenu({ value, roster, rooms = false, label, onPick, disabled = fa
         visibleRooms.map((entry) => (0, import_react87.createElement)(
           "button",
           { key: entry.id, type: "button", role: "menuitemradio", "aria-checked": entry.id === room2?.id, onClick: () => pick2({ roomId: entry.id }) },
-          (0, import_react87.createElement)("span", { className: "bt-im-room" }, (0, import_react87.createElement)(ChatsIcon)),
+          (0, import_react87.createElement)(RoomIcon, { room: entry, roster: roomRoster }),
           (0, import_react87.createElement)("span", { className: "bt-menu-label" }, entry.name),
           (0, import_react87.createElement)(Tick2, { on: entry.id === room2?.id })
         )),
@@ -94281,9 +94545,14 @@ function Row2({ label, children, className }) {
   );
 }
 function Subview2({ title, onBack, children }) {
+  const ref = (0, import_react87.useRef)(null);
+  (0, import_react87.useEffect)(() => {
+    const scroller = ref.current?.closest?.(".bt-settings-scroll");
+    if (scroller && scroller.scrollTop > 0) scroller.scrollTop = 0;
+  }, []);
   return (0, import_react87.createElement)(
     "div",
-    { className: "bt-app-sub bt-im-sub" },
+    { ref, className: "bt-app-sub bt-im-sub" },
     (0, import_react87.createElement)(
       "div",
       { className: "bt-app-sub-head" },
@@ -94322,30 +94591,57 @@ function QrCode({ text }) {
     (0, import_react87.createElement)("path", { className: "bt-im-qr-ink", d: path2 })
   );
 }
-function QrLogin({ actions, platform, botId, onDone }) {
+function QrLogin({ actions, platform, botId = "", connId = null, onDone }) {
   const [round2, setRound] = (0, import_react87.useState)(0);
   const [login, setLogin] = (0, import_react87.useState)(null);
   const [status, setStatus] = (0, import_react87.useState)("waiting");
   const [error, setError] = (0, import_react87.useState)(null);
+  const botIdRef = (0, import_react87.useRef)(botId);
+  botIdRef.current = botId;
+  const onDoneRef = (0, import_react87.useRef)(onDone);
+  onDoneRef.current = onDone;
+  const actionsRef = (0, import_react87.useRef)(actions);
+  actionsRef.current = actions;
   (0, import_react87.useEffect)(() => {
+    if (!connId && !botIdRef.current) return void 0;
     let live2 = true;
+    let activeLoginId = null;
+    let finished = false;
     setLogin(null);
     setStatus("waiting");
     setError(null);
     void (async () => {
       try {
-        const started = await actions.imLoginStart({ platform, botId });
-        if (!live2) return;
+        const startPayload = connId ? { platform, connId } : { platform, botId: botIdRef.current };
+        const started = await actionsRef.current.imLoginStart(startPayload);
+        if (!live2) {
+          if (started?.loginId) void Promise.resolve(actionsRef.current.imLoginCancel?.({ platform, loginId: started.loginId })).catch(() => {
+          });
+          return;
+        }
+        activeLoginId = started.loginId;
         setLogin(started);
         for (; ; ) {
-          const answer = await actions.imLoginWait({ platform, botId, loginId: started.loginId });
+          const sentBotId = connId ? void 0 : botIdRef.current;
+          const waitPayload = connId ? { platform, connId, loginId: started.loginId } : { platform, botId: sentBotId, loginId: started.loginId };
+          const answer = await actionsRef.current.imLoginWait(waitPayload);
           if (!live2) return;
           if (answer.status === "done") {
-            onDone();
+            finished = true;
+            activeLoginId = null;
+            if (!connId && answer.id && botIdRef.current && botIdRef.current !== sentBotId) {
+              await Promise.resolve(actionsRef.current.imUpdate?.(answer.id, { botId: botIdRef.current })).catch(() => {
+              });
+            }
+            if (live2) onDoneRef.current?.();
             return;
           }
           setStatus(answer.status);
-          if (answer.status === "expired") return;
+          if (answer.status === "expired") {
+            finished = true;
+            activeLoginId = null;
+            return;
+          }
         }
       } catch (failure) {
         if (live2) setError(failure?.message ?? String(failure));
@@ -94353,8 +94649,14 @@ function QrLogin({ actions, platform, botId, onDone }) {
     })();
     return () => {
       live2 = false;
+      if (!finished && activeLoginId !== null) {
+        const id = activeLoginId;
+        activeLoginId = null;
+        void Promise.resolve(actionsRef.current.imLoginCancel?.({ platform, loginId: id })).catch(() => {
+        });
+      }
     };
-  }, [botId, round2]);
+  }, [platform, connId, round2]);
   const expired2 = status === "expired" || error !== null;
   const caption = error ? hostText(error) : status === "scanned" ? t("Scanned — confirm on the phone") : status === "expired" ? t("Code expired") : login ? t("Scan with WeChat") : t("Getting a code…");
   return (0, import_react87.createElement)(
@@ -94370,64 +94672,124 @@ function QrLogin({ actions, platform, botId, onDone }) {
     expired2 ? (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => setRound((value) => value + 1) }, t("Get a new code")) : null
   );
 }
+function FieldInputRow({ field, value, onChange, onEnter, disabled, secretPlaceholder = null }) {
+  if (field.options) {
+    const picked = value ?? field.options[0][0];
+    return (0, import_react87.createElement)(
+      Row2,
+      { label: t(field.label) },
+      (0, import_react87.createElement)(
+        Segmented,
+        { label: t(field.label), value: picked },
+        field.options.map(([id, optionLabel]) => (0, import_react87.createElement)("button", {
+          key: id,
+          type: "button",
+          disabled,
+          "aria-pressed": picked === id,
+          onClick: () => {
+            if (!disabled) onChange(id);
+          }
+        }, t(optionLabel)))
+      )
+    );
+  }
+  const label = t(field.label);
+  const placeholder = field.secret ? secretPlaceholder ?? (field.hint ? `${field.hint}…` : label) : label;
+  return (0, import_react87.createElement)(
+    Row2,
+    { label, className: "bt-im-field" },
+    field.secret ? (0, import_react87.createElement)(
+      "label",
+      { className: "bt-q-field bt-secret-field bt-im-secret" },
+      (0, import_react87.createElement)(MaskedInput, { value: value ?? "", onChange, onEnter, label, placeholder, disabled })
+    ) : (0, import_react87.createElement)("input", {
+      className: "bt-input",
+      disabled,
+      "aria-label": label,
+      placeholder,
+      spellCheck: false,
+      autoComplete: "off",
+      value: value ?? "",
+      onChange: (event) => onChange(event.target.value),
+      onKeyDown: (event) => {
+        if (event.key === "Enter" && !isImeComposing(event)) onEnter?.();
+      }
+    })
+  );
+}
 function AddView({ platform, roster, actions, onBack }) {
   const shown = platformOf(platform);
   const [fields, setFields] = (0, import_react87.useState)({});
-  const [botId, setBotId] = (0, import_react87.useState)(roster.bots[0]?.id ?? "");
+  const [botId, setBotId] = (0, import_react87.useState)(roster.bots?.[0]?.id ?? "");
   const [busy, setBusy] = (0, import_react87.useState)(false);
   const [error, setError] = (0, import_react87.useState)(null);
+  const mounted2 = (0, import_react87.useRef)(true);
+  (0, import_react87.useEffect)(() => () => {
+    mounted2.current = false;
+  }, []);
+  useEscape(onBack, true, { priority: ESCAPE_PRIORITY.DIALOG + 1 });
+  const connectStable = useStableBusyWidth(busy);
+  const bots = roster.bots ?? [];
+  const activeBotId = bots.some((entry) => entry.id === botId) ? botId : bots[0]?.id ?? "";
   const set = (key, value) => setFields((current2) => ({ ...current2, [key]: value }));
   const missing = shown.fields.some((field) => !field.options && String(fields[field.key] ?? "").trim() === "");
   const add = () => {
-    if (busy || botId === "" || missing) return;
+    if (busy || activeBotId === "" || missing) return;
+    connectStable.capture();
     setBusy(true);
     setError(null);
-    void Promise.resolve(actions.imAdd({ platform, botId, fields })).then(() => onBack()).catch((failure) => setError(failure?.message ?? String(failure))).finally(() => setBusy(false));
+    void Promise.resolve(actions.imAdd({ platform, botId: activeBotId, fields })).then(() => {
+      if (mounted2.current) onBack();
+    }).catch((failure) => {
+      if (mounted2.current) setError(failure?.message ?? String(failure));
+    }).finally(() => {
+      if (mounted2.current) setBusy(false);
+    });
   };
-  const fieldRow = (field) => {
-    if (field.options) {
-      const value = fields[field.key] ?? field.options[0][0];
-      return (0, import_react87.createElement)(
-        Row2,
-        { key: field.key, label: t(field.label) },
-        (0, import_react87.createElement)(
-          Segmented,
-          { label: t(field.label), value },
-          field.options.map(([id, label2]) => (0, import_react87.createElement)("button", { key: id, type: "button", "aria-pressed": value === id, onClick: () => set(field.key, id) }, t(label2)))
-        )
-      );
-    }
-    const label = t(field.label);
-    return (0, import_react87.createElement)(
-      Row2,
-      { key: field.key, label, className: "bt-im-field" },
-      field.secret ? (0, import_react87.createElement)("span", { className: "bt-q-field bt-secret-field bt-im-secret" }, (0, import_react87.createElement)(MaskedInput, { value: fields[field.key] ?? "", onChange: (value) => set(field.key, value), onEnter: add, label: field.hint ? `${field.hint}…` : label })) : (0, import_react87.createElement)("input", { className: "bt-input", "aria-label": label, placeholder: label, spellCheck: false, autoComplete: "off", value: fields[field.key] ?? "", onChange: (event) => set(field.key, event.target.value), onKeyDown: (event) => {
-        if (event.key === "Enter" && !event.nativeEvent.isComposing) add();
-      } })
-    );
-  };
+  const hasGuide = GUIDES[platform] !== void 0;
   return (0, import_react87.createElement)(
     Subview2,
     { title: t(shown.name), onBack },
-    (0, import_react87.createElement)("div", { className: "bt-im-hero" }, (0, import_react87.createElement)(ImMark, { id: platform, size: 44 }), (0, import_react87.createElement)(Guide, { platform, domain: fields.domain })),
+    hasGuide ? (0, import_react87.createElement)("div", { className: "bt-im-hero" }, (0, import_react87.createElement)(ImMark, { id: platform, size: 44 }), (0, import_react87.createElement)(Guide, { platform, domain: fields.domain })) : null,
     (0, import_react87.createElement)(
       "div",
       { className: "bt-set-card bt-im-form" },
-      (0, import_react87.createElement)(Row2, { label: t("Talks to") }, (0, import_react87.createElement)(TargetMenu, { value: botId ? { botId } : null, roster, label: t("Talks to"), onPick: (next) => next?.botId && setBotId(next.botId) })),
-      shown.login === "qr" ? null : shown.fields.map(fieldRow),
-      shown.login === "qr" ? (0, import_react87.createElement)("div", { className: "bt-im-qr-row" }, (0, import_react87.createElement)(QrLogin, { actions, platform, botId, onDone: onBack })) : null,
+      (0, import_react87.createElement)(Row2, { label: t("Talks to") }, (0, import_react87.createElement)(TargetMenu, { value: activeBotId ? { botId: activeBotId } : null, roster, label: t("Talks to"), disabled: busy, onPick: (next) => next?.botId && setBotId(next.botId) })),
+      shown.login === "qr" ? null : shown.fields.map((field) => (0, import_react87.createElement)(FieldInputRow, {
+        key: field.key,
+        field,
+        value: fields[field.key],
+        disabled: busy,
+        onChange: (value) => set(field.key, value),
+        onEnter: add
+      })),
+      shown.login === "qr" ? (0, import_react87.createElement)(
+        "div",
+        { className: "bt-im-qr-row" },
+        bots.length === 0 ? (0, import_react87.createElement)(
+          "div",
+          { className: "bt-im-qr-empty" },
+          (0, import_react87.createElement)("p", { className: "bt-im-qr-caption" }, t("Create a Bot first")),
+          typeof actions.openSettings === "function" ? (0, import_react87.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", onClick: () => actions.openSettings("bots", "new") }, t("New Bot")) : null
+        ) : (0, import_react87.createElement)(QrLogin, { actions, platform, botId: activeBotId, onDone: () => {
+          if (mounted2.current) onBack();
+        } })
+      ) : null,
       shown.login === "qr" ? null : (0, import_react87.createElement)(
         "div",
         { className: "bt-im-foot" },
         error ? (0, import_react87.createElement)("span", { className: "bt-im-error", role: "alert" }, hostText(error)) : (0, import_react87.createElement)("span"),
-        (0, import_react87.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || botId === "" || missing, onClick: add }, busy ? t("Connecting…") : t("Connect"))
+        (0, import_react87.createElement)("button", {
+          ref: connectStable.ref,
+          style: connectStable.style,
+          type: "button",
+          className: "bt-send bt-soft-sm",
+          disabled: busy || activeBotId === "" || missing,
+          onClick: add
+        }, busy ? t("Connecting…") : t("Connect"))
       )
     )
   );
-}
-function chatName(conn, key, chat) {
-  if (chat.title) return chat.title;
-  return conn.paired.find((entry) => entry.id === key)?.name ?? t("Direct message");
 }
 function Initial({ name }) {
   return (0, import_react87.createElement)("span", { className: "bt-im-initial", "aria-hidden": true }, String(name || "?").replace(/^@/, "").slice(0, 1).toUpperCase());
@@ -94441,7 +94803,7 @@ function Requests({ conn, run: run2, busy, actions, withSource = false, readOnly
       "span",
       { className: "bt-set-copy" },
       (0, import_react87.createElement)("span", { className: "bt-im-name" }, request2.name),
-      withSource ? (0, import_react87.createElement)("span", { className: "bt-set-hint" }, t("Wants to talk through {bot}", { bot: t(conn.account?.name ?? platformOf(conn.platform).name) })) : null
+      withSource ? (0, import_react87.createElement)("span", { className: "bt-set-hint" }, t("Wants to talk through {bot}", { bot: connTitle(conn) })) : null
     ),
     (0, import_react87.createElement)(
       "span",
@@ -94456,21 +94818,177 @@ function Requests({ conn, run: run2, busy, actions, withSource = false, readOnly
   ));
 }
 function useRun() {
-  const [busy, setBusy] = (0, import_react87.useState)(false);
+  const [inflight, setInflight] = (0, import_react87.useState)(0);
   const [error, setError] = (0, import_react87.useState)(null);
-  const run2 = (task) => {
-    setBusy(true);
+  const mounted2 = (0, import_react87.useRef)(true);
+  (0, import_react87.useEffect)(() => () => {
+    mounted2.current = false;
+  }, []);
+  const run2 = (task, onSuccess) => {
+    setInflight((count) => count + 1);
     setError(null);
-    return Promise.resolve(task).catch((failure) => setError(failure?.message ?? String(failure))).finally(() => setBusy(false));
+    return Promise.resolve(task).then((value) => {
+      if (mounted2.current) onSuccess?.(value);
+      return true;
+    }).catch((failure) => {
+      if (mounted2.current) setError(failure?.message ?? String(failure));
+      return false;
+    }).finally(() => {
+      if (mounted2.current) setInflight((count) => Math.max(0, count - 1));
+    });
   };
-  return { busy, error, run: run2 };
+  return { busy: inflight > 0, error, run: run2 };
+}
+function initialDraft(shown, conn) {
+  const next = {};
+  for (const field of shown.fields) {
+    if (field.options) next[field.key] = conn.settings?.[field.key] ?? field.options[0][0];
+    else if (!field.secret) next[field.key] = conn.settings?.[field.key] ?? "";
+    else next[field.key] = "";
+  }
+  return next;
+}
+function CredentialsSection({ conn, shown, actions, disabled, open, onToggle }) {
+  const [draft, setDraft] = (0, import_react87.useState)(() => initialDraft(shown, conn));
+  const [saving, setSaving] = (0, import_react87.useState)(false);
+  const [error, setError] = (0, import_react87.useState)(null);
+  const mounted2 = (0, import_react87.useRef)(true);
+  (0, import_react87.useEffect)(() => () => {
+    mounted2.current = false;
+  }, []);
+  const settingsKey = JSON.stringify(conn.settings ?? {});
+  (0, import_react87.useEffect)(() => {
+    setDraft(initialDraft(shown, conn));
+    setError(null);
+  }, [conn.id, settingsKey, open]);
+  const saveStable = useStableBusyWidth(saving);
+  const set = (key, value) => {
+    setDraft((current2) => ({ ...current2, [key]: value }));
+    if (error) setError(null);
+  };
+  const needsAll = Boolean(conn.needsCredentials);
+  const missingNonSecret = shown.fields.some((field) => !field.options && !field.secret && String(draft[field.key] ?? "").trim() === "");
+  const missingRequiredSecret = needsAll && shown.fields.some((field) => field.secret && String(draft[field.key] ?? "").trim() === "");
+  const changed = shown.fields.some((field) => {
+    if (field.secret) return String(draft[field.key] ?? "").trim() !== "";
+    if (field.options) return (draft[field.key] ?? field.options[0][0]) !== (conn.settings?.[field.key] ?? field.options[0][0]);
+    return String(draft[field.key] ?? "").trim() !== String(conn.settings?.[field.key] ?? "").trim();
+  });
+  const canSave = !disabled && !saving && !missingNonSecret && !missingRequiredSecret && (needsAll || changed);
+  const save = () => {
+    if (!canSave) return;
+    const payload = {};
+    for (const field of shown.fields) {
+      if (field.secret) {
+        const trimmed2 = String(draft[field.key] ?? "").trim();
+        if (trimmed2 !== "") payload[field.key] = trimmed2;
+      } else {
+        payload[field.key] = draft[field.key];
+      }
+    }
+    saveStable.capture();
+    setSaving(true);
+    setError(null);
+    void Promise.resolve(actions.imUpdate(conn.id, { fields: payload })).then(() => {
+      if (!mounted2.current) return;
+      setDraft(initialDraft(shown, conn));
+      onToggle(false);
+    }).catch((failure) => {
+      if (mounted2.current) setError(failure?.message ?? String(failure));
+    }).finally(() => {
+      if (mounted2.current) setSaving(false);
+    });
+  };
+  const summaryField = shown.fields.find((field) => !field.secret && !field.options && conn.settings?.[field.key]);
+  const summaryValue = summaryField ? String(conn.settings[summaryField.key]) : "";
+  return (0, import_react87.createElement)(
+    import_react87.Fragment,
+    null,
+    (0, import_react87.createElement)(
+      "button",
+      {
+        type: "button",
+        className: "bt-set-row bt-set-collapse bt-im-cred-toggle",
+        "aria-expanded": open,
+        onClick: () => onToggle(!open)
+      },
+      (0, import_react87.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react87.createElement)(
+          "span",
+          { className: "bt-im-cred-head" },
+          (0, import_react87.createElement)("span", null, t("Credentials")),
+          needsAll ? (0, import_react87.createElement)("span", { className: "bt-tag", "data-tone": "warn" }, t("Needs update")) : null
+        ),
+        !open && summaryValue ? (0, import_react87.createElement)("span", { className: "bt-set-hint bt-im-cred-summary" }, (0, import_react87.createElement)(MiddleEllipsis, { text: summaryValue, kind: "id" })) : null
+      ),
+      (0, import_react87.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": open || void 0 }, (0, import_react87.createElement)(ChevronDownIcon))
+    ),
+    open ? (0, import_react87.createElement)(
+      "div",
+      { className: "bt-im-cred-form bt-im-form" },
+      shown.fields.map((field) => (0, import_react87.createElement)(FieldInputRow, {
+        key: field.key,
+        field,
+        value: draft[field.key],
+        disabled: disabled || saving,
+        secretPlaceholder: needsAll ? field.hint ? `${field.hint}…` : t(field.label) : t("Unchanged"),
+        onChange: (value) => set(field.key, value),
+        onEnter: save
+      })),
+      (0, import_react87.createElement)(
+        "div",
+        { className: "bt-im-foot" },
+        error ? (0, import_react87.createElement)("span", { className: "bt-im-error", role: "alert" }, hostText(error)) : (0, import_react87.createElement)("span"),
+        (0, import_react87.createElement)(
+          "span",
+          { className: "bt-im-foot-actions" },
+          (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: saving, onClick: () => onToggle(false) }, t("Cancel")),
+          (0, import_react87.createElement)("button", {
+            ref: saveStable.ref,
+            style: saveStable.style,
+            type: "button",
+            className: "bt-send bt-soft-sm",
+            disabled: !canSave,
+            onClick: save
+          }, saving ? t("Saving…") : t("Save"))
+        )
+      )
+    ) : null
+  );
 }
 function DetailView({ conn, status, roster, actions, onBack }) {
   const readOnly = Boolean(roster?.readOnly);
   const shown = platformOf(conn.platform);
   const { busy, error, run: run2 } = useRun();
   const [confirm, setConfirm] = (0, import_react87.useState)(null);
+  const [credsOpen, setCredsOpen] = (0, import_react87.useState)(() => Boolean(conn.needsCredentials));
+  const [reauth, setReauth] = (0, import_react87.useState)(false);
+  const [removeOpen, setRemoveOpen] = (0, import_react87.useState)(false);
+  const [removeShown, removeLeaving] = useLinger(removeOpen, 160);
+  const cancelRemoveRef = (0, import_react87.useRef)(null);
   const state = stateOf(conn, status);
+  const failed = failedSendsOf(status);
+  const isQr = shown.login === "qr";
+  const headerReauth = isQr && (state === "error" || conn.needsCredentials);
+  (0, import_react87.useEffect)(() => {
+    setCredsOpen(Boolean(conn.needsCredentials));
+    setReauth(false);
+    setConfirm(null);
+    setRemoveOpen(false);
+  }, [conn.id]);
+  (0, import_react87.useEffect)(() => {
+    if (conn.needsCredentials && !isQr) setCredsOpen(true);
+  }, [conn.needsCredentials, isQr]);
+  (0, import_react87.useEffect)(() => {
+    if (confirm === null) return void 0;
+    const timer3 = setTimeout(() => setConfirm(null), CONFIRM_EXPIRE_MS);
+    return () => clearTimeout(timer3);
+  }, [confirm]);
+  useEscape(() => setConfirm(null), confirm !== null, { priority: ESCAPE_PRIORITY.INLINE_ACTION });
+  useEscape(() => setReauth(false), reauth, { priority: ESCAPE_PRIORITY.DIALOG + 2 });
+  useEscape(onBack, true, { priority: ESCAPE_PRIORITY.DIALOG + 1 });
   const ask = (key, task) => {
     if (readOnly) return;
     if (confirm !== key) {
@@ -94480,11 +94998,23 @@ function DetailView({ conn, status, roster, actions, onBack }) {
     setConfirm(null);
     void run2(task());
   };
-  const chats = Object.entries(conn.chats ?? {});
+  const chats = sortChats(conn.chats);
+  const title = connTitle(conn, shown);
+  const closeRemove = () => {
+    if (!busy) setRemoveOpen(false);
+  };
+  const confirmRemove = () => {
+    if (readOnly || busy) return;
+    void run2(actions.imRemove(conn.id), () => {
+      setRemoveOpen(false);
+      onBack();
+    });
+  };
   return (0, import_react87.createElement)(
     Subview2,
-    { title: t(conn.account?.name ?? shown.name), onBack },
+    { title, onBack },
     error ? (0, import_react87.createElement)("div", { className: "bt-im-banner", role: "alert" }, hostText(error)) : null,
+    conn.needsCredentials ? (0, import_react87.createElement)("div", { className: "bt-im-banner bt-im-banner-warn", role: "alert" }, t("Re-enter all credentials to reconnect.")) : null,
     (0, import_react87.createElement)(
       "div",
       { className: "bt-set-card" },
@@ -94495,18 +95025,62 @@ function DetailView({ conn, status, roster, actions, onBack }) {
         (0, import_react87.createElement)(
           "span",
           { className: "bt-set-copy" },
-          (0, import_react87.createElement)("span", { className: "bt-im-title" }, t(conn.account?.name ?? shown.name)),
-          (0, import_react87.createElement)("span", { className: "bt-im-status" }, (0, import_react87.createElement)(Dot, { state }), `${t(shown.name)} · ${stateText(conn, status)}`)
+          (0, import_react87.createElement)("span", { className: "bt-im-title" }, title),
+          (0, import_react87.createElement)("span", { className: "bt-im-status" }, (0, import_react87.createElement)(Dot, { state }), (0, import_react87.createElement)("span", { className: "bt-im-status-text" }, `${t(shown.name)} · ${stateText(conn, status)}`))
         ),
         (0, import_react87.createElement)(
           "span",
           { className: "bt-set-control" },
-          state === "error" ? (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => run2(actions.imRetry(conn.id)) }, t("Try again")) : null,
+          headerReauth ? (0, import_react87.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: busy || readOnly, onClick: () => setReauth((open) => !open) }, reauth ? t("Cancel") : t("Scan QR again")) : state === "error" || state === "retrying" ? (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => run2(actions.imRetry(conn.id)) }, t("Try again")) : null,
           (0, import_react87.createElement)(Switch, { on: conn.enabled, label: t("Enabled"), disabled: busy || readOnly, onChange: (on2) => run2(actions.imUpdate(conn.id, { enabled: on2 })) })
         )
       ),
-      (0, import_react87.createElement)(Row2, { label: t("Talks to") }, (0, import_react87.createElement)(TargetMenu, { value: conn.botId ? { botId: conn.botId } : null, roster, label: t("Talks to"), disabled: busy || readOnly, onPick: (next) => next?.botId && run2(actions.imUpdate(conn.id, { botId: next.botId })) }))
+      (0, import_react87.createElement)(Row2, { label: t("Talks to") }, (0, import_react87.createElement)(TargetMenu, { value: conn.botId ? { botId: conn.botId } : null, roster, label: t("Talks to"), disabled: busy || readOnly, onPick: (next) => next?.botId && run2(actions.imUpdate(conn.id, { botId: next.botId })) })),
+      isQr ? (0, import_react87.createElement)(
+        import_react87.Fragment,
+        null,
+        !headerReauth ? (0, import_react87.createElement)(
+          Row2,
+          { label: t("QR login") },
+          (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => setReauth((open) => !open) }, reauth ? t("Cancel") : t("Scan QR again"))
+        ) : null,
+        reauth && !readOnly ? (0, import_react87.createElement)("div", { className: "bt-im-qr-row" }, (0, import_react87.createElement)(QrLogin, { actions, platform: conn.platform, connId: conn.id, onDone: () => setReauth(false) })) : null
+      ) : shown.fields.length > 0 ? (0, import_react87.createElement)(CredentialsSection, { conn, shown, actions, disabled: busy || readOnly, open: credsOpen, onToggle: setCredsOpen }) : null
     ),
+    failed.length > 0 ? (0, import_react87.createElement)(
+      "section",
+      { className: "bt-set-section" },
+      (0, import_react87.createElement)("h3", null, t("Failed deliveries")),
+      (0, import_react87.createElement)(
+        "div",
+        { className: "bt-set-card bt-im-failed-card" },
+        failed.map((item) => {
+          const info = chatDisplay(conn, item.chatKey, conn.chats?.[item.chatKey]);
+          return (0, import_react87.createElement)(
+            "div",
+            { key: item.chatKey, className: "bt-set-row bt-im-failed-row" },
+            (0, import_react87.createElement)(
+              "span",
+              { className: "bt-set-copy" },
+              (0, import_react87.createElement)(
+                "span",
+                { className: "bt-im-failed-head" },
+                (0, import_react87.createElement)("span", { className: "bt-im-name" }, info.name),
+                info.id ? (0, import_react87.createElement)("code", { className: "bt-im-chat-id" }, (0, import_react87.createElement)(MiddleEllipsis, { text: info.id, kind: "id" })) : null,
+                (0, import_react87.createElement)("span", { className: "bt-tag", "data-tone": "error" }, item.count === 1 ? t("1 message") : t("{count} messages", { count: item.count }))
+              ),
+              item.error ? (0, import_react87.createElement)("span", { className: "bt-im-failed-reason" }, hostText(item.error)) : null
+            ),
+            (0, import_react87.createElement)(
+              "span",
+              { className: "bt-set-control" },
+              (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => run2(actions.imRetry(conn.id)) }, t("Retry")),
+              (0, import_react87.createElement)("button", { type: "button", className: "bt-mini bt-im-danger", disabled: busy || readOnly, onClick: () => run2(actions.imClearFailed(conn.id, item.chatKey)) }, t("Dismiss"))
+            )
+          );
+        })
+      )
+    ) : null,
     conn.requests.length > 0 ? (0, import_react87.createElement)(
       "section",
       { className: "bt-set-section" },
@@ -94522,7 +95096,7 @@ function DetailView({ conn, status, roster, actions, onBack }) {
         { className: "bt-set-card" },
         conn.paired.length === 0 ? (0, import_react87.createElement)("div", { className: "bt-set-row" }, (0, import_react87.createElement)("span", { className: "bt-set-hint" }, t("Send the IM bot a message to connect your account"))) : conn.paired.map((entry) => (0, import_react87.createElement)(
           "div",
-          { key: entry.id, className: "bt-set-row" },
+          { key: entry.id, className: "bt-set-row bt-im-account" },
           (0, import_react87.createElement)(Initial, { name: entry.name }),
           (0, import_react87.createElement)("span", { className: "bt-set-copy" }, (0, import_react87.createElement)("span", { className: "bt-im-name" }, entry.name)),
           (0, import_react87.createElement)("button", { type: "button", className: "bt-mini bt-im-danger", "data-confirm": confirm === `p:${entry.id}` || void 0, disabled: busy || readOnly, onClick: () => ask(`p:${entry.id}`, () => actions.imUnpair(conn.id, entry.id)) }, confirm === `p:${entry.id}` ? t("Remove?") : t("Remove"))
@@ -94536,22 +95110,30 @@ function DetailView({ conn, status, roster, actions, onBack }) {
       (0, import_react87.createElement)(
         "div",
         { className: "bt-set-card" },
-        chats.map(([key, chat]) => (0, import_react87.createElement)(
-          "div",
-          { key, className: "bt-set-row bt-im-chat" },
-          (0, import_react87.createElement)(
-            "span",
-            { className: "bt-set-copy bt-im-chat-name" },
-            (0, import_react87.createElement)("span", { className: "bt-im-name" }, chatName(conn, key, chat)),
-            (0, import_react87.createElement)("span", { className: "bt-tag" }, chat.kind === "group" ? t("Group") : t("Direct"))
-          ),
-          (0, import_react87.createElement)(
-            "span",
-            { className: "bt-set-control" },
-            chat.kind === "group" ? (0, import_react87.createElement)(TargetMenu, { value: chat.target ?? null, roster, rooms: true, label: t("Bound to"), disabled: busy || readOnly, onPick: (target) => run2(actions.imChat(conn.id, { chatKey: key, target })) }) : null,
-            (0, import_react87.createElement)("button", { type: "button", className: "bt-mini bt-im-danger", "data-confirm": confirm === `c:${key}` || void 0, disabled: busy || readOnly, onClick: () => ask(`c:${key}`, () => actions.imChat(conn.id, { chatKey: key, remove: true })) }, confirm === `c:${key}` ? t("Remove?") : t("Remove"))
-          )
-        ))
+        chats.map(([key, chat]) => {
+          const info = chatDisplay(conn, key, chat);
+          return (0, import_react87.createElement)(
+            "div",
+            { key, className: "bt-set-row bt-im-chat" },
+            (0, import_react87.createElement)(
+              "span",
+              { className: "bt-set-copy bt-im-chat-copy" },
+              (0, import_react87.createElement)(
+                "span",
+                { className: "bt-im-chat-head" },
+                (0, import_react87.createElement)("span", { className: "bt-im-name" }, info.name),
+                (0, import_react87.createElement)("span", { className: "bt-tag" }, chat.kind === "group" ? t("Group") : t("Direct"))
+              ),
+              info.id ? (0, import_react87.createElement)("code", { className: "bt-im-chat-id" }, (0, import_react87.createElement)(MiddleEllipsis, { text: info.id, kind: "id" })) : null
+            ),
+            (0, import_react87.createElement)(
+              "span",
+              { className: "bt-set-control" },
+              chat.kind === "group" ? (0, import_react87.createElement)(TargetMenu, { value: chat.target ?? null, roster, rooms: true, label: t("Bound to"), disabled: busy || readOnly, onPick: (target) => run2(actions.imChat(conn.id, { chatKey: key, target })) }) : null,
+              (0, import_react87.createElement)("button", { type: "button", className: "bt-mini bt-im-danger", "data-confirm": confirm === `c:${key}` || void 0, disabled: busy || readOnly, onClick: () => ask(`c:${key}`, () => actions.imChat(conn.id, { chatKey: key, remove: true })) }, confirm === `c:${key}` ? t("Remove?") : t("Remove"))
+            )
+          );
+        })
       )
     ) : null,
     (0, import_react87.createElement)(
@@ -94559,38 +95141,91 @@ function DetailView({ conn, status, roster, actions, onBack }) {
       { className: "bt-set-card" },
       (0, import_react87.createElement)(
         "button",
-        { type: "button", className: "bt-set-row bt-im-remove", "data-confirm": confirm === "conn" || void 0, disabled: busy || readOnly, onClick: () => ask("conn", () => Promise.resolve(actions.imRemove(conn.id)).then(onBack)) },
-        confirm === "conn" ? t("Remove this IM bot? Its accounts and chats are removed too.") : t("Remove IM bot")
+        { type: "button", className: "bt-set-row bt-im-remove", disabled: busy || readOnly, onClick: () => {
+          if (!readOnly) setRemoveOpen(true);
+        } },
+        t("Remove IM bot")
       )
-    )
+    ),
+    removeShown ? (0, import_react87.createElement)(
+      Dialog,
+      {
+        open: removeOpen,
+        leaving: removeLeaving,
+        variant: "confirm",
+        portal: true,
+        title: t("Remove IM bot"),
+        initialFocusRef: cancelRemoveRef,
+        busy,
+        onClose: closeRemove,
+        footer: (0, import_react87.createElement)(
+          import_react87.Fragment,
+          null,
+          (0, import_react87.createElement)("button", { ref: cancelRemoveRef, type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: closeRemove }, t("Cancel")),
+          (0, import_react87.createElement)("button", { type: "button", className: "bt-send bt-soft-sm bt-im-danger-btn", disabled: busy || readOnly, onClick: confirmRemove }, t("Remove"))
+        )
+      },
+      (0, import_react87.createElement)("p", { className: "bt-im-dialog-body" }, t("Remove this IM bot? Its accounts and chats are removed too."))
+    ) : null
   );
 }
 function BotRow3({ conn, status, roster, onOpen }) {
   const shown = platformOf(conn.platform);
   const state = stateOf(conn, status);
-  const bot = roster.bots.find((entry) => entry.id === conn.botId);
+  const failed = failedSendsOf(status);
+  const hasDeliveryFailed = state === "ready" && failed.length > 0;
+  const bot = (roster.bots ?? []).find((entry) => entry.id === conn.botId);
+  const botMissing = Boolean(conn.botId) && !bot;
   const waiting = conn.requests.length;
+  const statusLine = [
+    t(shown.name),
+    stateText(conn, status, { includeFailed: true }),
+    bot ? t("Talks to {bot}", { bot: bot.name }) : null
+  ].filter(Boolean).join(" · ");
   return (0, import_react87.createElement)(
     "button",
-    { type: "button", className: "bt-set-row bt-im-bot", "data-state": state, onClick: onOpen },
+    {
+      type: "button",
+      className: "bt-set-row bt-im-bot",
+      "data-state": state,
+      "data-delivery-failed": hasDeliveryFailed || void 0,
+      "data-missing": botMissing || void 0,
+      onClick: onOpen
+    },
     (0, import_react87.createElement)(ImMark, { id: conn.platform, size: 36 }),
     (0, import_react87.createElement)(
       "span",
       { className: "bt-set-copy" },
-      (0, import_react87.createElement)("span", { className: "bt-im-title" }, t(conn.account?.name ?? shown.name)),
-      (0, import_react87.createElement)("span", { className: "bt-im-status" }, (0, import_react87.createElement)(Dot, { state }), [t(shown.name), stateText(conn, status), bot ? t("Talks to {bot}", { bot: bot.name }) : null].filter(Boolean).join(" · "))
+      (0, import_react87.createElement)(
+        "span",
+        { className: "bt-im-title-row" },
+        (0, import_react87.createElement)("span", { className: "bt-im-title" }, connTitle(conn, shown)),
+        botMissing ? (0, import_react87.createElement)("span", { className: "bt-tag", "data-tone": "warn", "data-missing": "" }, t("Bot removed")) : null
+      ),
+      (0, import_react87.createElement)(
+        "span",
+        { className: "bt-im-status" },
+        (0, import_react87.createElement)(Dot, { state: hasDeliveryFailed ? "warn" : state }),
+        (0, import_react87.createElement)("span", { className: "bt-im-status-text" }, statusLine)
+      )
     ),
     waiting > 0 ? (0, import_react87.createElement)("span", { className: "bt-im-count", "aria-label": t("{count} waiting for approval", { count: waiting }) }, waiting) : null,
     (0, import_react87.createElement)("span", { className: "bt-chevron" }, (0, import_react87.createElement)(ChevronRightIcon))
   );
 }
-function PlatformTile({ platform, count, onOpen, disabled = false, hint = null }) {
+function PlatformTile({ platform, count, tileState, onOpen, disabled = false, hint = null }) {
   return (0, import_react87.createElement)(
-    "div",
-    { className: "bt-app", "data-state": count > 0 ? "ready" : "off" },
+    "button",
+    {
+      type: "button",
+      className: "bt-app bt-im-tile",
+      "data-state": tileState,
+      disabled,
+      onClick: onOpen
+    },
     (0, import_react87.createElement)(
-      "button",
-      { type: "button", className: "bt-app-main", disabled, onClick: onOpen },
+      "span",
+      { className: "bt-app-main bt-im-tile-main" },
       (0, import_react87.createElement)(ImMark, { id: platform.id }),
       (0, import_react87.createElement)(
         "span",
@@ -94599,7 +95234,7 @@ function PlatformTile({ platform, count, onOpen, disabled = false, hint = null }
         count > 0 ? (0, import_react87.createElement)("span", { className: "bt-app-status" }, t("{count} added", { count })) : hint ? (0, import_react87.createElement)("span", { className: "bt-app-status" }, hint) : null
       )
     ),
-    (0, import_react87.createElement)("button", { type: "button", className: "bt-app-btn", disabled, onClick: onOpen }, t("Connect"))
+    (0, import_react87.createElement)("span", { className: "bt-app-btn", "aria-hidden": true }, count > 0 ? t("Add") : t("Connect"))
   );
 }
 function ImPage({ roster, actions, only = null }) {
@@ -94635,49 +95270,68 @@ function ImPage({ roster, actions, only = null }) {
       "section",
       { className: "bt-app-section", "data-tour": "im-platforms" },
       only !== null ? null : (0, import_react87.createElement)("div", { className: "bt-app-section-head" }, (0, import_react87.createElement)("h3", null, list.length > 0 ? t("Add an IM bot") : t("Choose a platform"))),
-      (0, import_react87.createElement)("div", { className: "bt-app-grid" }, platforms.map((platform) => (0, import_react87.createElement)(PlatformTile, {
-        key: platform.id,
-        platform,
-        count: list.filter((conn) => conn.platform === platform.id).length,
-        disabled: readOnly,
-        hint: only !== null ? t("IM") : null,
-        onOpen: () => {
-          if (!readOnly) setView({ add: platform.id });
-        }
-      })))
+      (0, import_react87.createElement)("div", { className: "bt-app-grid" }, platforms.map((platform) => {
+        const own = list.filter((conn) => conn.platform === platform.id);
+        const hasReady = own.some((conn) => stateOf(conn, statuses[conn.id]) === "ready");
+        const hasError = own.some((conn) => conn.enabled && stateOf(conn, statuses[conn.id]) === "error");
+        const tileState = hasReady ? "ready" : hasError ? "error" : "off";
+        return (0, import_react87.createElement)(PlatformTile, {
+          key: platform.id,
+          platform,
+          count: own.length,
+          tileState,
+          disabled: readOnly,
+          hint: only !== null ? t("IM") : null,
+          onOpen: () => {
+            if (!readOnly) setView({ add: platform.id });
+          }
+        });
+      }))
     )
   );
 }
 var IM_CSS = `
 .bt-im-page{gap:20px}
 .bt-im-page .bt-app-section{margin-top:0;gap:6px}
-.bt-im-page .bt-app-section-head h3{font-size:13px;line-height:18px;padding:0 4px}
 .bt-im-icon{overflow:hidden}
 .bt-im-icon svg{width:22px;height:22px}
 .bt-im-icon[data-small] svg{width:16px;height:16px}
-.bt-im-mono{display:inline-flex;align-items:center;justify-content:center;width:62%;height:62%;border-radius:6px;color:var(--bt-im-mark-ink);font-size:13px;line-height:1;font-weight:600}
+.bt-im-mono{display:inline-flex;align-items:center;justify-content:center;width:62%;height:62%;border-radius:6px;color:var(--bt-im-mark-ink);font-size:13px;line-height:1;font-weight:600;transition:filter .6s ease,opacity .6s ease}
 .bt-im-icon[data-small] .bt-im-mono{font-size:10px;border-radius:4px}
-.bt-im-mono{transition:filter .6s ease,opacity .6s ease}
 .bt-app:not([data-state=ready]) .bt-im-mono{filter:grayscale(1);opacity:.5}
-.bt-im-title{font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-im-tile{width:100%;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.bt-im-tile:disabled{opacity:.6;cursor:default}
+.bt-im-tile:hover:not(:disabled) .bt-app-btn{background:var(--bt-active)}
+.bt-im-tile:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+.bt-im-tile-main{cursor:inherit}
+.bt-im-title-row{display:flex;align-items:center;gap:6px;min-width:0}
+.bt-im-title{font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .bt-im-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.bt-im-status{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-[data-state=error]>.bt-set-copy>.bt-im-status{color:var(--bt-danger);white-space:normal}
-.bt-im-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
+.bt-im-status{display:flex;align-items:flex-start;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
+.bt-im-status-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+[data-state=error]>.bt-set-copy>.bt-im-status{color:var(--bt-danger)}
+[data-state=error]>.bt-set-copy>.bt-im-status .bt-im-status-text,[data-state=retrying]>.bt-set-copy>.bt-im-status .bt-im-status-text{white-space:normal;overflow-wrap:anywhere}
+[data-delivery-failed]>.bt-set-copy>.bt-im-status{color:var(--bt-warn)}
+.bt-im-dot{flex:none;width:7px;height:7px;margin-top:4.5px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-im-dot[data-state=ready]{background:var(--bt-green)}
 .bt-im-dot[data-state=error]{background:var(--bt-danger)}
 .bt-im-dot[data-state=retrying]{background:var(--bt-star)}
+.bt-im-dot[data-state=warn]{background:var(--bt-warn)}
 .bt-im-dot[data-state=off]{background:none;box-shadow:inset 0 0 0 1.5px var(--bt-ink-3)}
 .bt-im-dot[data-state=connecting]{animation:bt-im-breathe 1.4s ease-in-out infinite}
 @keyframes bt-im-breathe{50%{opacity:.35}}
-.bt-im-bot{gap:12px;padding:12px}
+.bt-im-bot{gap:12px;padding:12px 16px}
 .bt-im-bot .bt-chevron svg{width:14px;height:14px}
 .bt-im-count{flex:none;min-width:20px;height:20px;padding:0 6px;box-sizing:border-box;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:11px;line-height:20px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums}
-.bt-im-attn{border-color:color-mix(in srgb,var(--bt-accent) 35%,var(--bt-line));background:color-mix(in srgb,var(--bt-accent) 4%,var(--bt-card))}
-.bt-im-request{gap:12px}
+.bt-im-attn,.bt-intent .bt-set-card.bt-im-attn{border:.5px solid color-mix(in srgb,var(--bt-accent) 35%,var(--bt-line));border-radius:12px;background:color-mix(in srgb,var(--bt-accent) 5%,var(--bt-card));margin-inline:0;overflow:clip}
+.bt-im-failed-card,.bt-intent .bt-set-card.bt-im-failed-card{border:.5px solid color-mix(in srgb,var(--bt-danger) 30%,var(--bt-line));border-radius:12px;background:color-mix(in srgb,var(--bt-danger) 4%,var(--bt-card));margin-inline:0;overflow:clip}
+.bt-im-failed-row{gap:12px}
+.bt-im-failed-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.bt-im-failed-reason{font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
+.bt-im-request,.bt-im-account{gap:12px}
 .bt-im-initial{flex:none;width:28px;height:28px;border-radius:50%;corner-shape:round;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-hover);color:var(--bt-ink-2);font-size:12px;font-weight:600}
 .bt-im-sub{gap:16px}
-.bt-im-hero{display:flex;align-items:flex-start;gap:14px;padding:0 4px}
+.bt-im-hero{display:flex;align-items:flex-start;gap:14px;padding:0}
 .bt-im-hero .bt-app-icon{flex:none}
 .bt-im-guide{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
 .bt-im-guide ol{margin:0;padding:0;list-style:none;counter-reset:bt-im-step;display:flex;flex-direction:column;gap:6px}
@@ -94687,16 +95341,28 @@ var IM_CSS = `
 .bt-im-form .bt-set-row{min-height:56px}
 .bt-im-control{flex:0 1 60%;min-width:0;justify-content:flex-end}
 .bt-im-field .bt-im-control>.bt-input,.bt-im-field .bt-im-control>.bt-im-secret{flex:1;min-width:0;max-width:360px}
-.bt-im-secret{margin:0}
+.bt-im-secret{margin:0;height:36px;min-height:36px;padding:0 11px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-card);box-sizing:border-box;transition:border-color .14s ease,box-shadow .14s ease,background-color .14s ease}
+.bt-im-secret:hover:not(:has(:disabled)):not(:focus-within){border-color:color-mix(in srgb,var(--bt-ink) 24%,transparent)}
+.bt-im-secret:focus-within{border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+.bt-im-secret .bt-secret-input{font-size:13px;line-height:18px}
+.bt-im-cred-head{display:inline-flex;align-items:center;gap:6px}
+.bt-im-cred-summary{font-family:var(--bt-mono);font-size:11px;max-width:260px}
+.bt-im-cred-form{display:flex;flex-direction:column;border-radius:10px;background:color-mix(in srgb,var(--bt-hover) 35%,transparent)}
+.bt-im-cred-form>.bt-set-row+.bt-set-row,.bt-im-cred-form>.bt-im-foot{border-top:.5px solid var(--bt-line)}
+.bt-im-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px}
+.bt-im-foot-actions{flex:none;display:inline-flex;align-items:center;gap:8px}
 .bt-im-target{max-width:240px}
 .bt-im-target .bt-model-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-im-target[data-missing]{color:var(--bt-warn);border-color:color-mix(in srgb,var(--bt-warn) 45%,var(--bt-line-2));background:color-mix(in srgb,var(--bt-warn) 8%,var(--bt-card))}
 .bt-im-room{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;corner-shape:round;background:var(--bt-hover);color:var(--bt-ink-2)}
 .bt-im-room svg{width:12px;height:12px}
+.bt-im-room-ava{flex:none;display:inline-flex;align-items:center}
 .bt-im-menu button{gap:8px}
-.bt-im-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px}
 .bt-im-error{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-im-banner{padding:10px 12px;border-radius:12px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:12px;line-height:16px}
-.bt-im-qr-row{display:flex;justify-content:center;padding:20px 12px 24px}
+.bt-im-banner-warn{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
+.bt-im-qr-row{display:flex;justify-content:center;padding:20px 16px 24px}
+.bt-im-qr-empty{display:flex;flex-direction:column;align-items:center;gap:10px;padding:8px 0}
 .bt-im-qr-box{display:flex;flex-direction:column;align-items:center;gap:12px}
 .bt-im-qr-frame{position:relative;width:184px;height:184px;padding:8px;box-sizing:border-box;border-radius:12px;background:var(--bt-qr-paper);box-shadow:inset 0 0 0 1px var(--bt-line)}
 .bt-im-qr-paper{fill:var(--bt-qr-paper)}
@@ -94704,20 +95370,24 @@ var IM_CSS = `
 .bt-im-qr{display:block;width:100%;height:100%;animation:bt-veil-in .22s ease-out}
 .bt-im-qr-blank{position:relative;overflow:hidden;display:block;width:100%;height:100%;border-radius:6px;background:var(--bt-hover)}
 .bt-im-qr-blank::after{content:'';position:absolute;inset:0;background:linear-gradient(100deg,transparent 20%,var(--bt-active) 50%,transparent 80%);transform:translateX(-100%);animation:bt-im-sheen 1.4s linear infinite}
-.bt-im-qr-box[data-state=expired] .bt-im-qr-blank::after,.bt-im-qr-box[data-state=error] .bt-im-qr-blank::after{animation:none;display:none}
+.bt-im-qr-box[data-state=expired] .bt-im-qr-blank::after,.bt-im-qr-box[data-state=error] .bt-im-qr-blank::after,body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-im-qr-blank::after{animation:none;display:none}
 @keyframes bt-im-sheen{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}
 .bt-im-qr-done{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;border-radius:12px;background:color-mix(in srgb,var(--bt-qr-paper) 82%,transparent);color:var(--bt-green)}
 .bt-im-qr-done svg{width:40px;height:40px}
 .bt-im-qr-caption{margin:0;font-size:13px;line-height:18px;color:var(--bt-ink-2);text-align:center}
 .bt-im-qr-box[data-state=error] .bt-im-qr-caption{color:var(--bt-danger);max-width:320px}
-.bt-im-chat-name{flex-direction:row;align-items:center;gap:8px}
+.bt-im-chat-copy{gap:3px}
+.bt-im-chat-head{display:flex;align-items:center;gap:8px;min-width:0}
+.bt-im-chat-id{display:inline-flex;max-width:100%;min-width:0;font-family:var(--bt-mono);font-size:11px;line-height:16px;color:var(--bt-ink-3)}
 .bt-im-chat .bt-set-control{gap:8px}
 .bt-im-danger:hover{color:var(--bt-danger)}
 .bt-im-danger[data-confirm]{color:var(--bt-danger);background:var(--bt-danger-soft)}
 .bt-im-remove{justify-content:center;color:var(--bt-danger)}
-.bt-im-remove[data-confirm]{background:var(--bt-danger-soft)}
-@container (max-width:440px){.bt-im-control{flex:none;width:100%;justify-content:flex-start}.bt-im-field .bt-im-control>.bt-input,.bt-im-field .bt-im-control>.bt-im-secret,.bt-im-target{max-width:100%}}
-@media (max-width:768px){.bt-im-control{flex:none;width:100%;justify-content:flex-start}.bt-im-field .bt-im-control>.bt-input,.bt-im-field .bt-im-control>.bt-im-secret,.bt-im-target{max-width:100%}}
+.bt-im-dialog-body{margin:0;padding:12px 16px 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
+.bt-im-danger-btn{background:var(--bt-danger);color:var(--bt-danger-ink)}
+.bt-im-danger-btn:hover:not(:disabled){background:color-mix(in srgb,var(--bt-danger) 88%,var(--bt-ink))}
+@container (max-width:440px){.bt-im-control{flex:none;width:100%;justify-content:flex-start}.bt-im-field .bt-im-control>.bt-input,.bt-im-field .bt-im-control>.bt-im-secret,.bt-im-target{max-width:100%}.bt-im-head,.bt-im-request,.bt-im-failed-row{flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px 12px}.bt-im-head>.bt-set-copy,.bt-im-request>.bt-set-copy,.bt-im-failed-row>.bt-set-copy{width:auto;flex:1 1 150px;min-width:0}.bt-im-head>.bt-set-control,.bt-im-request>.bt-set-control,.bt-im-failed-row>.bt-set-control{margin-left:auto;justify-content:flex-end}.bt-im-account{flex-direction:row;align-items:center}.bt-im-account>.bt-set-copy{width:auto;flex:1 1 0%;min-width:0}}
+@media (max-width:768px){.bt-im-control{flex:none;width:100%;justify-content:flex-start}.bt-im-field .bt-im-control>.bt-input,.bt-im-field .bt-im-control>.bt-im-secret,.bt-im-target{max-width:100%}.bt-im-head,.bt-im-request,.bt-im-failed-row{flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px 12px}.bt-im-head>.bt-set-copy,.bt-im-request>.bt-set-copy,.bt-im-failed-row>.bt-set-copy{width:auto;flex:1 1 150px;min-width:0}.bt-im-head>.bt-set-control,.bt-im-request>.bt-set-control,.bt-im-failed-row>.bt-set-control{margin-left:auto;justify-content:flex-end}.bt-im-account{flex-direction:row;align-items:center}.bt-im-account>.bt-set-copy{width:auto;flex:1 1 0%;min-width:0}}
 @media (prefers-reduced-motion:reduce){.bt-im-dot,.bt-im-qr-blank::after,.bt-im-qr{animation:none}}
 `;
 
@@ -102797,7 +103467,7 @@ function AddChooser({ actions }) {
 }
 var drafts = /* @__PURE__ */ new Map();
 var MAX_PROVIDER_DRAFTS = 64;
-function initialDraft(detail, kind) {
+function initialDraft2(detail, kind) {
   return {
     id: "",
     key: "",
@@ -102876,7 +103546,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     return () => clearTimeout(timer3);
   }, [notice]);
   const adopt2 = (next, keepDraft2) => {
-    const start = initialDraft(next, kind);
+    const start = initialDraft2(next, kind);
     const remembered = lruGet(drafts, memoryKey);
     setDetail(next);
     setBase(start);
@@ -104111,8 +104781,13 @@ function Attention({ roster, actions, run: run2, view, setView, loaded, needsMod
   const blind = keyMissing && loaded && missing.length === 0;
   const keyed = new Set(missing.flatMap((entry) => entry.users).map((bot) => bot.id));
   const stuck = (roster.bots ?? []).filter((bot) => bot.blocked !== void 0 && !keyed.has(bot.id) && (loaded || !needsKey(bot, roster)));
+  const imConns = roster.im?.connections ?? [];
+  const imStatuses = roster.imStatus ?? {};
+  const imWaiting = imConns.filter((conn) => (conn.requests?.length ?? 0) > 0);
+  const imRequestCount = imWaiting.reduce((sum, conn) => sum + conn.requests.length, 0);
+  const imErrored = imConns.filter((conn) => conn.enabled && stateOf(conn, imStatuses[conn.id]) === "error");
   const canOpen = typeof actions.openSession === "function";
-  if (missing.length === 0 && !needsModel && !blind && stuck.length === 0) return null;
+  if (missing.length === 0 && !needsModel && !blind && stuck.length === 0 && imRequestCount === 0 && imErrored.length === 0) return null;
   return (0, import_react103.createElement)(
     "section",
     { className: "bt-ov-attention", "aria-label": t("Needs your attention") },
@@ -104127,6 +104802,30 @@ function Attention({ roster, actions, run: run2, view, setView, loaded, needsMod
         (0, import_react103.createElement)("span", { className: "bt-ov-alert-meta" }, (0, import_react103.createElement)(UsedBy, { bots: users, size: 16, max: 3 }), t("Used by {names}", { names: users.map((bot) => bot.name).join(t(", ")) }))
       ),
       provider.key.writable && !readOnly ? (0, import_react103.createElement)(KeyEditor, { provider, apply: apply2, actions, compact: true }) : (0, import_react103.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => navigate("models") }, t("Open"))
+    )),
+    imRequestCount > 0 ? (0, import_react103.createElement)(
+      "div",
+      { key: "im:requests", className: "bt-ov-alert" },
+      (0, import_react103.createElement)("span", { className: "bt-ov-alert-icon", "aria-hidden": true }, (0, import_react103.createElement)(SendIcon)),
+      (0, import_react103.createElement)(
+        "span",
+        { className: "bt-ov-alert-copy" },
+        (0, import_react103.createElement)("span", { className: "bt-ov-alert-title" }, imRequestCount === 1 ? t("1 IM pairing request") : t("{count} IM pairing requests", { count: imRequestCount })),
+        (0, import_react103.createElement)("span", { className: "bt-ov-alert-meta" }, uniq(imWaiting.map((conn) => connTitle(conn))).join(t(", ")))
+      ),
+      (0, import_react103.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => navigate("im") }, t("Review"))
+    ) : null,
+    imErrored.map((conn) => (0, import_react103.createElement)(
+      "div",
+      { key: `im:err:${conn.id}`, className: "bt-ov-alert" },
+      (0, import_react103.createElement)("span", { className: "bt-ov-alert-icon", "aria-hidden": true }, (0, import_react103.createElement)(ImMark, { id: conn.platform, size: 18 })),
+      (0, import_react103.createElement)(
+        "span",
+        { className: "bt-ov-alert-copy" },
+        (0, import_react103.createElement)("span", { className: "bt-ov-alert-title" }, connTitle(conn)),
+        (0, import_react103.createElement)("span", { className: "bt-ov-alert-meta" }, stateText(conn, imStatuses[conn.id]))
+      ),
+      (0, import_react103.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => navigate("im") }, t("Open"))
     )),
     // Close Settings before opening the conversation that reported the failure.
     stuck.map((bot) => (0, import_react103.createElement)(
@@ -104245,9 +104944,17 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
   const mail = connectors.mail?.accounts ?? [];
   const apps = (connectors.connectors ?? []).filter((app) => app.id !== "mail" && app.state !== "off");
   const im = roster.im?.connections ?? [];
+  const imStatuses = roster.imStatus ?? {};
+  const imReady = im.filter((conn) => stateOf(conn, imStatuses[conn.id]) === "ready");
+  const imPlatforms = uniq(im.map((conn) => conn.platform)).map((platformId) => {
+    const own = im.filter((conn) => conn.platform === platformId);
+    const warn = own.some((conn) => (conn.requests?.length ?? 0) > 0 || conn.enabled && (stateOf(conn, imStatuses[conn.id]) === "error" || failedSendsOf(imStatuses[conn.id]).length > 0));
+    const ok = !warn && own.some((conn) => stateOf(conn, imStatuses[conn.id]) === "ready");
+    return { id: platformId, name: t(platformOf(platformId).name), tone: warn ? "warn" : ok ? "ok" : null };
+  });
   const phone = roster.phone ?? {};
   const phoneOnline = Boolean(phone.on && phone.status === "online" && (phone.phones ?? []).some((entry) => entry.connected));
-  const connected = im.length + (phoneOnline ? 1 : 0);
+  const connected = imReady.length + (phoneOnline ? 1 : 0);
   const plugins = roster.plugins?.installedCount ?? 0;
   const capabilities = roster.capabilities ?? [];
   const secrets = roster.secrets ?? [];
@@ -104277,7 +104984,7 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
       Tile,
       { icon: icons.connectors, title: t("Connect"), onOpen: () => navigate("im"), value: connected, unit: t("connected") },
       phone.on ? (0, import_react103.createElement)(Chip, { tone: phoneOnline ? "ok" : null }, t("Phone")) : null,
-      uniq(im.map((conn) => t(platformOf(conn.platform).name))).slice(0, 2).map((name) => (0, import_react103.createElement)(Chip, { key: `im:${name}` }, name))
+      imPlatforms.slice(0, 2).map((item) => (0, import_react103.createElement)(Chip, { key: `im:${item.id}`, tone: item.tone }, item.name))
     ),
     (0, import_react103.createElement)(
       Tile,
@@ -108106,6 +108813,10 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const needsModel = hasProviders && usableModels.length === 0;
   const keyMissing = (roster.models ?? []).some((entry) => entry.needsKey === true && (roster.bots ?? []).some((one) => (one.model ?? one.appliedModel) === entry.ref));
   const phoneConnected = Boolean(roster.phone?.on && roster.phone?.status === "online" && (roster.phone?.phones ?? []).some((entry) => entry.connected));
+  const imConnections = roster.im?.connections ?? [];
+  const imStatuses = roster.imStatus ?? {};
+  const imPendingCount = imConnections.reduce((sum, conn) => sum + (conn.requests?.length ?? 0), 0);
+  const imHasError = imConnections.some((conn) => conn.enabled && (stateOf(conn, imStatuses[conn.id]) === "error" || failedSendsOf(imStatuses[conn.id]).length > 0));
   const pickHit = (hit) => {
     if (!hit) return;
     if (tourRef.current) dismissTour();
@@ -108548,7 +109259,12 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   ) : null;
   const groupStatus = (groupId) => {
     if (groupId === "models" && (needsModel || keyMissing)) return (0, import_react109.createElement)("span", { className: "bt-settings-dot", "data-tone": "warn", role: "img", "aria-label": t("Needs your attention") });
-    if (groupId === "connect" && phoneConnected) return (0, import_react109.createElement)("span", { className: "bt-settings-dot", "data-tone": "ok", role: "img", "aria-label": t("Phone online") });
+    if (groupId === "connect") {
+      if (imPendingCount > 0) return (0, import_react109.createElement)("span", { className: "bt-settings-count", "data-tone": "warn", "aria-label": t("{count} waiting for approval", { count: imPendingCount }) }, imPendingCount);
+      if (imHasError) return (0, import_react109.createElement)("span", { className: "bt-settings-dot", "data-tone": "warn", role: "img", "aria-label": t("Needs your attention") });
+      if (phoneConnected) return (0, import_react109.createElement)("span", { className: "bt-settings-dot", "data-tone": "ok", role: "img", "aria-label": t("Phone online") });
+      return null;
+    }
     if (groupId === "team" && (roster.bots?.length ?? 0) > 0) return (0, import_react109.createElement)("span", { className: "bt-settings-count" }, roster.bots.length);
     if (groupId === "plugins" && roster.plugins?.pendingRestart) return (0, import_react109.createElement)("span", { className: "bt-settings-dot", "data-tone": "warn", role: "img", "aria-label": t("Restart required") });
     if (groupId === "about" && update.available) return (0, import_react109.createElement)("span", { className: "bt-settings-chip" }, t("Update"));
@@ -109802,6 +110518,16 @@ function settingEntries({ roster, extra = [], dsh = null, pageAvailable = () => 
   const shortcutEntries = pageAvailable("shortcuts") ? shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) : [];
   return [...baseSettings, ...dshExtraEntries, ...dshGeneralEntries, ...engineEntries, ...shortcutEntries];
 }
+var IM_PLATFORM_KEYWORDS = {
+  weixin: "wechat weixin wx 微信",
+  feishu: "feishu lark 飞书",
+  wecom: "wecom 企微 企业微信",
+  dingtalk: "dingtalk 钉钉",
+  telegram: "telegram tg 电报",
+  qq: "qq 企鹅",
+  discord: "discord",
+  slack: "slack"
+};
 function entityEntries({ roster, dsh, device, pageAvailable = () => true }) {
   const entry = (kind, id, title, group, page, rest) => {
     const { words = "", ...more } = rest;
@@ -109810,6 +110536,27 @@ function entityEntries({ roster, dsh, device, pageAvailable = () => true }) {
   const apps = (roster.connectors?.connectors ?? []).filter((app) => app.id !== "mail");
   const providers = new Map((roster.models ?? []).filter((model) => model.provider && !isLocalRoute(model.ref)).map((model) => [model.provider, model.providerName ?? model.provider]));
   const mail = roster.connectors ? [entry("app", "mail", t("Mailbox"), "Connectors", "connectors", { only: "mail", words: "mailbox mail email imap gmail qq 163 126 icloud 邮箱 邮件" })] : [];
+  const imAvailable = pageAvailable("im");
+  const imConns = imAvailable ? roster.im?.connections ?? [] : [];
+  const imPlatforms = imAvailable ? (roster.im?.platforms ?? []).flatMap((id) => {
+    const platform = IM_PLATFORMS.find((one) => one.id === id);
+    if (!platform) return [];
+    const aliases = IM_PLATFORM_KEYWORDS[id] ?? "";
+    const accountNames = imConns.filter((conn) => conn.platform === id).map((conn) => conn.account?.name).filter(Boolean).join(" ");
+    return [entry("im", id, t(platform.name), "IM", "im", { only: id, words: `${platform.name} ${id} ${aliases} ${accountNames}` })];
+  }) : [];
+  const imBotEntries = imConns.flatMap((conn) => {
+    const name = typeof conn.account?.name === "string" ? conn.account.name.trim() : "";
+    if (name === "") return [];
+    const platform = IM_PLATFORMS.find((one) => one.id === conn.platform);
+    const platformLabel = platform ? t(platform.name) : conn.platform;
+    if (normalize(name) === normalize(platform?.name ?? "") || normalize(name) === normalize(platformLabel)) return [];
+    const aliases = IM_PLATFORM_KEYWORDS[conn.platform] ?? "";
+    return [entry("im", `conn:${conn.id}`, name, platform?.name ?? "IM", "im", {
+      only: conn.platform,
+      words: `${name} ${platform?.name ?? ""} ${platformLabel} ${conn.platform} ${aliases}`
+    })];
+  });
   return [
     ...mail,
     ...apps.map((app) => entry("app", app.id, app.name, "Connectors", "connectors", { only: app.id, words: app.id })),
@@ -109825,10 +110572,8 @@ function entityEntries({ roster, dsh, device, pageAvailable = () => true }) {
         ...Array.isArray(plugin.tags) ? plugin.tags : []
       ].filter(Boolean).join(" ")
     })),
-    ...(roster.im?.platforms ?? []).flatMap((id) => {
-      const platform = IM_PLATFORMS.find((one) => one.id === id);
-      return platform ? [entry("im", id, t(platform.name), "IM", "im", { only: id, words: `${platform.name} ${id}` })] : [];
-    }),
+    ...imPlatforms,
+    ...imBotEntries,
     ...pageAvailable("models") ? [...providers].map(([id, name]) => entry("provider", id, name, "Providers", "models", { target: `provider:${id}`, words: `${id} api key` })) : []
   ];
 }

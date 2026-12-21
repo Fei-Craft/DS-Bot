@@ -1398,3 +1398,44 @@ test('oversized HTTP 200 acknowledgement on sendmessage marks unknown:true to pr
   assert.equal(caught.afterHeaders, true)
   assert.equal(caught.unknown, true, 'oversized HTTP 200 sendmessage ack must be marked unknown to prevent duplicate send retries')
 })
+
+test('loginCancel removes loginId and aborts an in-flight loginWait poll cleanly', async (t) => {
+  let reqAborted = false
+  let releasePending
+  const server = createServer((req, res) => {
+    if (req.url.startsWith('/ilink/bot/get_bot_qrcode')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ qrcode: 'qr-cancel-1', qrcode_img_content: 'weixin://qr/cancel' }))
+      return
+    }
+    if (req.url.startsWith('/ilink/bot/get_qrcode_status')) {
+      res.on('close', () => {
+        if (!res.writableEnded) reqAborted = true
+        releasePending?.()
+      })
+      // Hold open until client aborts.
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}/`
+  t.after(() => {
+    server.closeAllConnections?.()
+    server.close()
+  })
+
+  const e = { fetch: globalThis.fetch, config: { qr: base, api: base, fetchTimeoutMs: 10_000 }, log: { warn: () => {} } }
+  const { loginId } = await weixin.loginStart(e)
+  const abortedSignal = new Promise(resolve => { releasePending = resolve })
+  const waitPromise = weixin.loginWait(loginId, e)
+  // Give the HTTP request a tick to land, then cancel.
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(weixin.loginCancel(loginId), true)
+  assert.equal(weixin.loginCancel(loginId), false, 'second cancel is a clean no-op')
+  const result = await waitPromise
+  assert.deepEqual(result, { status: 'expired' })
+  await abortedSignal
+  assert.equal(reqAborted, true, 'in-flight get_qrcode_status request was aborted')
+})

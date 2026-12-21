@@ -169,15 +169,36 @@ export default {
     if (body.qrcode === undefined) throw fail(body.errmsg ?? 'WeChat did not return a code', { permanent: false })
     const loginId = `wx_${randomBytes(8).toString('hex')}`
     const expiresAt = Date.now() + 5 * 60_000
-    logins.set(loginId, { qrcode: String(body.qrcode), expiresAt })
-    for (const [id, held] of logins) if (held.expiresAt < Date.now()) logins.delete(id)
+    logins.set(loginId, { qrcode: String(body.qrcode), expiresAt, controllers: new Set() })
+    for (const [id, held] of logins) {
+      if (held.expiresAt < Date.now()) {
+        logins.delete(id)
+        for (const ctrl of held.controllers ?? []) ctrl.abort(new DOMException('Login expired', 'AbortError'))
+        held.controllers?.clear()
+      }
+    }
     return { loginId, qr: String(body.qrcode_img_content ?? body.qrcode), expiresAt }
   },
 
+  loginCancel(loginId) {
+    const key = String(loginId ?? '')
+    const held = logins.get(key)
+    if (held === undefined) return false
+    logins.delete(key)
+    for (const ctrl of held.controllers ?? []) {
+      ctrl.abort(new DOMException('Login cancelled', 'AbortError'))
+    }
+    held.controllers?.clear()
+    return true
+  },
+
   async loginWait(loginId, env) {
-    const held = logins.get(String(loginId))
+    const key = String(loginId)
+    const held = logins.get(key)
     if (held === undefined) return { status: 'expired' }
-    if (held.expiresAt < Date.now()) { logins.delete(String(loginId)); return { status: 'expired' } }
+    if (held.expiresAt < Date.now()) { logins.delete(key); return { status: 'expired' } }
+    const waitAbort = new AbortController()
+    held.controllers?.add(waitAbort)
     let headersReceived = false
     let body
     try {
@@ -187,6 +208,7 @@ export default {
         {
           headers: clientHeaders(),
           redirect: 'error',
+          signal: waitAbort.signal,
         },
         async (response, deadlineSignal) => {
           headersReceived = true
@@ -198,21 +220,24 @@ export default {
         fetchTimeoutOf(env, POLL_TIMEOUT_MS),
       )
     } catch (error) {
+      if (logins.get(key) !== held && isAbortOrTimeout(error)) return { status: 'expired' }
       // Only a pre-header timeout means an idle QR long poll while waiting for
       // the user to scan. Mid-body stalls, oversized bodies, redirects, and
       // transport errors must fail cleanly instead of looping silently.
       if (!headersReceived && isAbortOrTimeout(error)) {
-        if (logins.get(String(loginId)) !== held || held.expiresAt < Date.now()) {
-          if (logins.get(String(loginId)) === held) logins.delete(String(loginId))
+        if (logins.get(key) !== held || held.expiresAt < Date.now()) {
+          if (logins.get(key) === held) logins.delete(key)
           return { status: 'expired' }
         }
         return { status: 'waiting' }
       }
       throw error
+    } finally {
+      held.controllers?.delete(waitAbort)
     }
     // Re-check that this loginId was not invalidated or consumed by another
     // concurrent poll while our status request was in flight.
-    if (logins.get(String(loginId)) !== held) return { status: 'expired' }
+    if (logins.get(key) !== held) return { status: 'expired' }
     const status = String(body.status ?? 'wait')
     if (status === 'expired' || status === 'invalid') { logins.delete(String(loginId)); return { status: 'expired' } }
     if (status === 'scaned' || status === 'scaned_but_redirect' || status === 'binded_redirect') return { status: 'scanned' }
