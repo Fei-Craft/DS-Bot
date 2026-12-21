@@ -893,4 +893,149 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   const textOfAssembly = a => JSON.stringify([a.sections, a.contexts])
   assert.match(textOfAssembly(resultA), /mcp__github__list/, 'Assembly A receives its own GitHub snapshot')
   assert.match(textOfAssembly(resultB), /mcp__linear__list/, 'Assembly B receives its own Linear snapshot')
+
+  // 9. Async `{ prepend: true }` system-prompt/assemble hook draining microtasks before
+  //    `scopeTeamTools` must NOT lose `lazySlot` (real DSH `SystemPrompt` + `tools.js` flow).
+  const rootAsync = new Context()
+  await mountAgentLoopTestDependencies(rootAsync)
+  rootAsync.on('system-prompt/assemble', async (assembly, _ctx, next) => {
+    // Yield across a microtask boundary BEFORE `scopeTeamTools` claims its lazySlot.
+    await Promise.resolve()
+    await Promise.resolve()
+    return next()
+  }, { prepend: true })
+  const asyncState = makeSeed()
+  const asyncRt = {
+    ctx: rootAsync,
+    config: { diagnosticsFile: false, browserPlugin: false, github: false },
+    state: asyncState,
+    teamTools: [],
+    installed: true,
+    chatOwners: new Map([['a', 'a']]),
+    groupOwners: new Map(),
+    pastOwners: new Map(),
+    taskOwners: new Map(),
+    readOnly: () => undefined,
+    load: async () => {},
+    save: async () => {},
+    botOf: id => asyncState.bots[id],
+    roomOf: id => asyncState.rooms[id],
+    isMain: id => asyncState.mainBotIds.includes(id),
+    selfOf: id => id,
+    isBotSession: id => Object.hasOwn(asyncState.bots, id),
+    hiddenBuiltinTools: () => [],
+    warn() {},
+  }
+  installTools(asyncRt)
+  installMcpLazy(asyncRt)
+  rootAsync.tools.register(defineTool({
+    name: 'mcp__github__ping',
+    description: 'Ping GitHub',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'ok' },
+  }))
+  class AsyncPrependAdapter extends LlmAdapter {
+    async *stream() {
+      yield { type: 'text-delta', index: 0, text: 'ok' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'ok' } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  rootAsync.llm.registerAdapter(['async-prepend-test'], new AsyncPrependAdapter())
+  await mountAgentLoopTestHarness(rootAsync)
+  const asyncAgent = await rootAsync.agentLoop.create(SessionId('a'), { provider: 'async-prepend-test', model: 'mock' })
+  assert.ok(asyncAgent, 'async prepend test agent must be created')
+  const assembledAsync = await rootAsync.systemPrompt.assemble({ agent: asyncAgent, scope: asyncAgent })
+  assert.equal(assembledAsync.tools.some(tool => tool.name === 'mcp__github__ping'), false, 'MCP tool folded out')
+  assert.ok(assembledAsync.tools.some(tool => tool.name === 'mcp_search') && assembledAsync.tools.some(tool => tool.name === 'mcp_call'))
+  assert.match(
+    assembledAsync.sections.find(s => s.name === LAZY_MCP_CATALOG_SECTION)?.text ?? '',
+    /mcp__github__ping/,
+    'lazySlot survives async prepend hook microtask drain and delivers MCP catalog',
+  )
+  await rootAsync.fiber.dispose()
+
+  // 10. Production synthesized DSH 0.3.0 `ToolStep.declares` in `ds_bot_connector_scope`
+  //     matches `.origin`-wrapped ToolDefinitions via `sameToolDefinition`.
+  const vars030 = new Map()
+  const synthCtx = fakeContext({
+    services: {
+      systemPrompt: {
+        variable: (name, fn) => { vars030.set(name, fn); return () => vars030.delete(name) },
+        section: () => () => {},
+        context: () => () => {},
+      },
+    },
+  })
+  const baseRead = { name: 'read', description: 'Read', parameters: { type: 'object', properties: {} } }
+  const wrappedRead = { ...baseRead, origin: baseRead }
+  const baseSearch = { name: 'mcp_search', description: 'Search', parameters: { type: 'object', properties: {} } }
+  const baseCall = { name: 'mcp_call', description: 'Call', parameters: { type: 'object', properties: {} } }
+  const baseMcp = { name: 'mcp__github__list', description: 'List', parameters: { type: 'object', properties: {} } }
+  delete synthCtx.tools.definitions
+  synthCtx.tools.getAll = () => [baseRead, baseSearch, baseCall, baseMcp]
+  const synthHome = mkdtempSync(join(tmpdir(), 'ds-bot-mcp-lazy-030-'))
+  writeFileSync(join(synthHome, 'state.json'), JSON.stringify(makeSeed()))
+  const synthRt = createRuntime(synthCtx, { home: synthHome, diagnosticsFile: false, browserPlugin: false, github: false })
+  t.after(async () => {
+    await synthCtx.dispose()
+    rmSync(synthHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+  await synthRt.load()
+  const connectorVar030 = vars030.get('ds_bot_connector_scope')
+  const synthAgent = { id: 'a', session: { id: 'a' } }
+  const synthAssembleCtx = { agent: synthAgent, scope: synthAgent }
+  connectorVar030(synthAssembleCtx)
+  assert.equal(synthAssembleCtx.toolStep?.declares(wrappedRead), true, 'production filtered ToolStep.declares accepts .origin wrapper')
+  assert.equal(synthAssembleCtx.toolStep?.declares(baseMcp), false, 'folded MCP tool is omitted from filtered ToolStep.declarations')
+
+  // 11. Path 2 checks meta-tool admission (scopedDenied) before folding mcp__* tools.
+  const prevPluginDenied = rt.pluginDeniedRules
+  rt.pluginDeniedRules = botId => (botId === 'b'
+    ? { prefixes: [], exact: [], scopedDenied: new Set(['mcp_call']), protectedTools: new Set() }
+    : { prefixes: [], exact: [], scopedDenied: new Set(), protectedTools: new Set() })
+  try {
+    const deniedMetaRes = await assembleHook(
+      { tools: [coreTool, ghTool], sections: [] },
+      { agent: botB },
+      async () => ({ tools: [coreTool, ghTool], sections: [] }),
+    )
+    assert.deepEqual(
+      deniedMetaRes.tools.map(tool => tool.name),
+      ['read', 'mcp__github__list'],
+      'Path 2 keeps direct mcp__* tools when mcp_call is blocked by plugin scopedDenied',
+    )
+  } finally {
+    rt.pluginDeniedRules = prevPluginDenied
+  }
+
+  // 12. Permanent MCP disconnect retires latch & meta tools after the 2-step grace window.
+  const permAgent = {
+    id: 'a',
+    session: { id: 'a' },
+    ctx: { tools: { register: () => () => {}, restrict: () => () => {} }, effect: () => {}, on: () => () => {} },
+  }
+  const permStep1 = await assembleHook(
+    { tools: [coreTool, ghTool], sections: [], contexts: [] },
+    { agent: permAgent },
+    async () => ({ tools: [coreTool, ghTool], sections: [], contexts: [] }),
+  )
+  assert.ok(permStep1.tools.some(t => t.name === 'mcp_search'))
+  // Steps 2 & 3 (zeroSteps = 1, 2): within transient grace window, keep meta tools.
+  for (let grace = 1; grace <= 2; grace += 1) {
+    const step = await assembleHook(
+      { tools: [coreTool], sections: [], contexts: [] },
+      { agent: permAgent },
+      async () => ({ tools: [coreTool], sections: [], contexts: [] }),
+    )
+    assert.ok(step.tools.some(t => t.name === 'mcp_search'), `grace step ${grace} keeps meta tools`)
+  }
+  // Step 4 (zeroSteps = 3 > 2): permanent disconnect confirmed -> retire latch & meta tools!
+  const permStep4 = await assembleHook(
+    { tools: [coreTool], sections: [], contexts: [] },
+    { agent: permAgent },
+    async () => ({ tools: [coreTool], sections: [], contexts: [] }),
+  )
+  assert.deepEqual(permStep4.tools.map(t => t.name), ['read'], 'permanent disconnect retires stale mcp_search/mcp_call after grace window')
 })

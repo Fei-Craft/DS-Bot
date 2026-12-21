@@ -36,6 +36,13 @@ const INLINE_SCHEMA_MAX_COUNT = 8
 const INLINE_SCHEMA_MAX_BYTES = 16_000
 const SUMMARY_DESC_MAX_CHARS = 140
 const ARGS_ERROR_RE = /invalid arguments|tool_args_invalid|toolargserror|required property|must be (?:a|an) |additional properties|unknown property/i
+// Align transient 0-MCP reconnect grace window with `DEFAULT_TRANSIENT_ABSENCE_STEPS`
+// in `cache-prefix.js` so brief reconnects preserve prefix cache while permanent
+// disconnects retire `mcp_search`/`mcp_call` cleanly.
+const MAX_TRANSIENT_ZERO_STEPS = 2
+// Fallback sweep TTL for standalone `ds_bot_connector_scope` evaluations that
+// never enter `scopeTeamTools` (well past any real async prompt assembly).
+const UNCLAIMED_SLOT_SWEEP_MS = 30_000
 
 const LAZY_MCP_TOOL_SET = new Set(LAZY_MCP_TOOLS)
 
@@ -378,27 +385,47 @@ function insertSectionInOrder(sections, section) {
 
 export function install(rt) {
   const { ctx } = rt
-  // Per-session epoch latch: once a Bot session folds MCP tools in a context
-  // epoch, keep `mcp_search` and `mcp_call` in `assembled.tools` through brief
-  // reconnect windows so the tool header never flickers and busts prefix cache.
+  // Per-session epoch latch with bounded transient-absence grace: once a Bot
+  // session folds MCP tools in a context epoch, keep `mcp_search` and `mcp_call`
+  // through brief reconnect windows (`<= MAX_TRANSIENT_ZERO_STEPS`) so the tool
+  // header never flickers and busts prefix cache, then retire them automatically
+  // if MCP tools remain permanently absent.
   const latchedEpochs = new Map()
 
   const currentEpoch = sessionId => rt.contextRuntime?.epochOf?.(sessionId) ?? 0
 
-  const isLatched = (sessionId) => {
-    const latched = latchedEpochs.get(sessionId)
-    if (latched === undefined) return false
-    if (latched !== currentEpoch(sessionId)) {
+  const getLatch = (sessionId) => {
+    const entry = latchedEpochs.get(sessionId)
+    if (entry === undefined) return undefined
+    if (entry.epoch !== currentEpoch(sessionId)) {
+      latchedEpochs.delete(sessionId)
+      return undefined
+    }
+    return entry
+  }
+
+  const isLatched = (sessionId) => getLatch(sessionId) !== undefined
+
+  const latchSession = (sessionId) => {
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      latchedEpochs.set(sessionId, { epoch: currentEpoch(sessionId), zeroSteps: 0 })
+    }
+  }
+
+  const noteZeroMcpStep = (sessionId) => {
+    const entry = getLatch(sessionId)
+    if (entry === undefined) return false
+    entry.zeroSteps += 1
+    if (entry.zeroSteps > MAX_TRANSIENT_ZERO_STEPS) {
       latchedEpochs.delete(sessionId)
       return false
     }
     return true
   }
 
-  const latchSession = (sessionId) => {
-    if (typeof sessionId === 'string' && sessionId !== '') {
-      latchedEpochs.set(sessionId, currentEpoch(sessionId))
-    }
+  const isWithinZeroGrace = (sessionId) => {
+    const entry = getLatch(sessionId)
+    return entry !== undefined && entry.zeroSteps < MAX_TRANSIENT_ZERO_STEPS
   }
 
   const forgetSession = (sessionId) => {
@@ -645,14 +672,23 @@ export function install(rt) {
   // Per-`assembleContext` FIFO queue of one-slot-per-assembly tokens created by
   // `beginLazyMcpAssembly(context)` inside `ds_bot_connector_scope`. Multiple
   // `view()` / `getAll()` reads within one assembly update the SAME slot
-  // idempotently, `scopeTeamTools` claims its slot synchronously before its
-  // first `await`, and `restoreAssemblyTools` discards any unclaimed slot from
-  // standalone variable calls so concurrent assemblies reusing one `context`
-  // never drift, leak, or cross-talk.
+  // idempotently. Slots intentionally survive `restoreAssemblyTools`'s microtask
+  // so async `{ prepend: true }` `system-prompt/assemble` hooks never lose the
+  // snapshot before `scopeTeamTools` claims it; a long `.unref()` timer sweeps
+  // any orphaned slot from standalone variable calls that never run the waterfall.
   const assemblySlots = new WeakMap()
 
+  const removeSlot = (assembleContext, slot) => {
+    if (!assembleContext || typeof assembleContext !== 'object' || !slot) return
+    const queue = assemblySlots.get(assembleContext)
+    if (!Array.isArray(queue)) return
+    const idx = queue.indexOf(slot)
+    if (idx !== -1) queue.splice(idx, 1)
+    if (queue.length === 0) assemblySlots.delete(assembleContext)
+  }
+
   const beginLazyMcpAssembly = (assembleContext) => {
-    const slot = { snapshot: undefined, claimed: false }
+    const slot = { snapshot: undefined, claimed: false, timer: undefined }
     if (assembleContext && typeof assembleContext === 'object') {
       let queue = assemblySlots.get(assembleContext)
       if (queue === undefined) {
@@ -660,17 +696,12 @@ export function install(rt) {
         assemblySlots.set(assembleContext, queue)
       }
       queue.push(slot)
+      slot.timer = setTimeout(() => {
+        if (!slot.claimed) removeSlot(assembleContext, slot)
+      }, UNCLAIMED_SLOT_SWEEP_MS)
+      slot.timer.unref?.()
     }
     return slot
-  }
-
-  const discardLazyMcpSnapshot = (assembleContext, slot) => {
-    if (!assembleContext || typeof assembleContext !== 'object' || !slot || slot.claimed) return
-    const queue = assemblySlots.get(assembleContext)
-    if (!Array.isArray(queue)) return
-    const idx = queue.indexOf(slot)
-    if (idx !== -1) queue.splice(idx, 1)
-    if (queue.length === 0) assemblySlots.delete(assembleContext)
   }
 
   const claimLazyMcpSnapshot = (assembleContext) => {
@@ -681,6 +712,10 @@ export function install(rt) {
     if (queue.length === 0) assemblySlots.delete(assembleContext)
     if (!slot) return undefined
     slot.claimed = true
+    if (slot.timer !== undefined) {
+      clearTimeout(slot.timer)
+      slot.timer = undefined
+    }
     return slot.snapshot
   }
 
@@ -709,6 +744,31 @@ export function install(rt) {
       text: '',
     }),
   })
+
+  const areMetaToolsAdmittedForPath2 = (agent, sessionId, nonMcpTools) => {
+    const botId = rt.selfOf?.(sessionId)
+    const scopedDenied = botId ? rt.pluginDeniedRules?.(botId)?.scopedDenied : undefined
+    if (scopedDenied?.has('mcp_search') || scopedDenied?.has('mcp_call')) return false
+    const present = new Set(nonMcpTools.map(tool => tool?.name))
+    if (present.has('mcp_search') && present.has('mcp_call')) return true
+    if (typeof ctx.tools?.executable === 'function') {
+      try {
+        return ctx.tools.executable('mcp_search', agent) !== undefined
+          && ctx.tools.executable('mcp_call', agent) !== undefined
+      } catch {
+        return false
+      }
+    }
+    if (typeof ctx.tools?.get === 'function') {
+      try {
+        return ctx.tools.get('mcp_search', agent) !== undefined
+          && ctx.tools.get('mcp_call', agent) !== undefined
+      } catch {
+        return false
+      }
+    }
+    return true
+  }
 
   const filterLazyMcpDefinitions = (sessionId, definitions, slotOrContext) => {
     if (!Array.isArray(definitions)) return definitions
@@ -741,12 +801,13 @@ export function install(rt) {
       return [...nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)), ...mcpTools]
     }
 
-    if (mcpTools.length === 0 && !isLatched(sessionId)) {
+    if (mcpTools.length === 0 && !isWithinZeroGrace(sessionId)) {
       recordSlotSnapshot(slotOrContext, { active: false, mcpTools: [] })
       return nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name))
     }
 
-    if (mcpTools.length > 0) latchSession(sessionId)
+    // Defer mutating `latchedEpochs` until `foldLazyMcpAssembly` commits, so
+    // multiple `view()` / `getAll()` reads in one step stay purely idempotent.
     recordSlotSnapshot(slotOrContext, { active: true, mcpTools })
     return nonMcpTools
   }
@@ -786,7 +847,7 @@ export function install(rt) {
           ? { ...assembled, tools: assembled.tools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) }
           : assembled
         if (wasLatched) {
-          // Falling back to eager tools (e.g. meta tools absent in step declarations)
+          // Falling back to eager tools or retiring after permanent disconnect
           // must explicitly clear any previously pinned node-0 catalog immediately.
           forgetSession(sessionId)
           return clearPinnedCatalogSection(next)
@@ -802,6 +863,7 @@ export function install(rt) {
       const nextTools = hasRawMcp ? assembled.tools.filter(tool => !isMcpToolName(tool?.name)) : assembled.tools
       let nextSections = assembled.sections
       if (snapshot.mcpTools.length > 0) {
+        latchSession(sessionId)
         const catalogText = renderLazyMcpCatalog(snapshot.mcpTools)
         if (catalogText !== '') {
           nextSections = insertSectionInOrder(assembled.sections, {
@@ -811,8 +873,18 @@ export function install(rt) {
             text: catalogText,
           })
         }
-      } else if (Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)) {
-        nextSections = assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION)
+      } else {
+        const stillInGrace = noteZeroMcpStep(sessionId)
+        if (!stillInGrace) {
+          // Grace window exhausted: retire meta tools and clear pinned catalog.
+          const stripped = Array.isArray(nextTools)
+            ? nextTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name))
+            : nextTools
+          return clearPinnedCatalogSection({ ...assembled, tools: stripped })
+        }
+        if (Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)) {
+          nextSections = assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION)
+        }
       }
       if (!hasRawMcp && nextSections === assembled.sections) return assembled
       return {
@@ -848,19 +920,38 @@ export function install(rt) {
       }
     }
 
-    if (mcpTools.length === 0 && !isLatched(sessionId)) {
-      const hasMeta = nonMcpTools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
-      const droppedDenied = nonMcpTools.length < assembled.tools.length
-      const hasCatalog = Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)
-      if (!hasMeta && !droppedDenied && !hasCatalog) return assembled
-      return {
-        ...assembled,
-        ...(hasMeta || droppedDenied ? { tools: nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : {}),
-        ...(hasCatalog ? { sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) } : {}),
+    if (mcpTools.length > 0 && !areMetaToolsAdmittedForPath2(agent, sessionId, nonMcpTools)) {
+      const kept = [...nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)), ...mcpTools]
+      let next = { ...assembled, tools: kept }
+      if (wasLatched) {
+        forgetSession(sessionId)
+        next = clearPinnedCatalogSection(next)
       }
+      return next
     }
 
-    if (mcpTools.length > 0) latchSession(sessionId)
+    if (mcpTools.length === 0) {
+      const stillInGrace = wasLatched && noteZeroMcpStep(sessionId)
+      if (!stillInGrace) {
+        const hasMeta = nonMcpTools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
+        const droppedDenied = nonMcpTools.length < assembled.tools.length
+        const hasCatalog = Array.isArray(assembled.sections) && assembled.sections.some(s => s?.name === LAZY_MCP_CATALOG_SECTION)
+        if (wasLatched) {
+          return clearPinnedCatalogSection({
+            ...assembled,
+            tools: nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)),
+          })
+        }
+        if (!hasMeta && !droppedDenied && !hasCatalog) return assembled
+        return {
+          ...assembled,
+          ...(hasMeta || droppedDenied ? { tools: nonMcpTools.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name)) } : {}),
+          ...(hasCatalog ? { sections: assembled.sections.filter(s => s?.name !== LAZY_MCP_CATALOG_SECTION) } : {}),
+        }
+      }
+    } else {
+      latchSession(sessionId)
+    }
 
     const nextTools = [...nonMcpTools]
     const present = new Set(nextTools.map(tool => tool?.name))
@@ -903,7 +994,6 @@ export function install(rt) {
   Object.assign(rt, {
     isLazyMcpEnabled: isLazyEnabledFor,
     beginLazyMcpAssembly,
-    discardLazyMcpSnapshot,
     filterLazyMcpDefinitions,
     attachFoldedMcpToToolStep,
     claimLazyMcpSnapshot,

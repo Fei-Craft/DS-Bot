@@ -496,8 +496,6 @@ export interface HostRuntime {
   diagnostics: any
   /** @owner src/host/schedules.js */
   discardGroupSchedule: any
-  /** @owner src/host/mcp-lazy.js */
-  discardLazyMcpSnapshot: any
   /** @owner src/host/handoffs.js */
   discardStagedResultFile: any
   /** @owner src/host/providers.js */

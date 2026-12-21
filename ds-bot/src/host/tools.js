@@ -6,6 +6,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
+import { sameToolDefinition } from './dsh-tools-compat.js'
 import {
   CATALOG_PACK_TOOLS,
   COLORS,
@@ -3551,7 +3552,6 @@ export function install(rt) {
       ? previous.step.original
       : context.toolStep
     if (previous !== undefined) {
-      if (previous.lazySlot !== undefined) rt.discardLazyMcpSnapshot?.(context, previous.lazySlot)
       if (previous.set !== undefined && previous.set.filtered === context.toolSet) {
         if (previous.set.hadOwn) context.toolSet = toolSet
         else delete context.toolSet
@@ -3628,7 +3628,7 @@ export function install(rt) {
           const filtered = {
             agent: scope,
             declarations: kept,
-            declares: definition => definition !== undefined && keptByName.get(definition.name) === definition,
+            declares: definition => definition !== undefined && sameToolDefinition(definition, keptByName.get(definition.name)),
           }
           if (lazyMcp) rt.attachFoldedMcpToToolStep?.(filtered, lazySlot)
           stepRecord = { original: toolStep, filtered, hadOwn }
