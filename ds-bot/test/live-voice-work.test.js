@@ -236,12 +236,21 @@ test('live workspace context formats a prefix-cache-safe header stripped cleanly
   assert.equal(stripLiveVoiceHeader(rawPrompt), '帮我把第 42 行的报错修一下')
 })
 
-test('liveVoiceRoutes enforces official-origin isolation and mints ephemeral tokens without leaking keys', async () => {
+test('liveVoiceRoutes uses DSH credentials.describe/resolve, enforces official-origin isolation, and sets redirect:error', async () => {
+  const resolveCalls = []
   const makeRt = ({ providers = [], settings = [], creds = {}, env = {} } = {}) => ({
     ctx: {
       llm: { listConfigurableProviders: () => providers },
       get: (name) => {
-        if (name === 'credentials') return { get: async k => creds[k] }
+        if (name === 'credentials') {
+          return {
+            describe: async k => ({ configured: Boolean(creds[k]) }),
+            resolve: async (k) => {
+              resolveCalls.push(k)
+              return creds[k] ? { value: creds[k] } : undefined
+            },
+          }
+        }
         if (name === 'settings') return { describe: () => settings }
         if (name === 'launchEnvironment') return { get: k => (k in env ? { value: env[k] } : undefined) }
         return undefined
@@ -261,10 +270,12 @@ test('liveVoiceRoutes enforces official-origin isolation and mints ephemeral tok
   assert.equal(status.providers.openai.configured, false)
   assert.match(status.providers.openai.reason, /custom gateway/i)
   assert.equal(status.providers.gemini.configured, true)
+  // live-realtime-status must use credentials.describe() and never read raw secret values.
+  assert.equal(resolveCalls.length, 0)
   assert.equal(JSON.stringify(status).includes('gem-official-secret'), false)
   assert.equal(JSON.stringify(status).includes('sk-proxy-secret'), false)
 
-  // Official keys mint ephemeral tokens cleanly via host fetch.
+  // Official keys mint ephemeral tokens cleanly via host fetch with redirect:'error'.
   const calls = []
   const officialRoutes = liveVoiceRoutes(makeRt({
     creds: { OPENAI_API_KEY: 'sk-real-openai', GEMINI_API_KEY: 'gm-real-key' },
@@ -282,13 +293,15 @@ test('liveVoiceRoutes enforces official-origin isolation and mints ephemeral tok
   assert.equal(oai.token, 'eph-oai-123')
   assert.equal(oai.provider, 'openai')
   assert.equal(calls[0].init.headers.Authorization, 'Bearer sk-real-openai')
+  assert.equal(calls[0].init.redirect, 'error')
 
   const gem = await officialRoutes['live-realtime-session'].handler({ body: { provider: 'gemini', sessionId: 'b1' } })
   assert.equal(gem.token, 'auth_tokens/eph-gem-456')
   assert.equal(gem.provider, 'gemini')
   assert.equal(calls[1].init.headers['x-goog-api-key'], 'gm-real-key')
+  assert.equal(calls[1].init.redirect, 'error')
 
-  // Host-proxied SDP exchange keeps renderer connect-src 'self' intact and hides ephemeral token.
+  // Host-proxied SDP exchange keeps renderer connect-src 'self' intact, sets redirect:'error', and hides ephemeral token.
   const sdpCalls = []
   const sdpRoutes = liveVoiceRoutes(makeRt({
     creds: { OPENAI_API_KEY: 'sk-real-openai' },
@@ -307,6 +320,8 @@ test('liveVoiceRoutes enforces official-origin isolation and mints ephemeral tok
   assert.equal(sdpRes.answerSdp, 'v=0\r\nanswer-sdp')
   assert.equal(sdpRes.token, undefined)
   assert.equal(sdpCalls.length, 2)
+  assert.equal(sdpCalls[0].init.redirect, 'error')
+  assert.equal(sdpCalls[1].init.redirect, 'error')
   assert.equal(sdpCalls[1].init.headers.Authorization, 'Bearer eph-oai-sdp')
   assert.equal(sdpCalls[1].init.headers['Content-Type'], 'application/sdp')
   assert.equal(sdpCalls[1].init.body, 'v=0\r\noffer-sdp')
@@ -586,7 +601,39 @@ test('createRealtimeLiveSession enforces workspace privacy consent, proxies Open
     const allowed = lastChannel.sent.find(m => m.type === 'conversation.item.create' && m.item?.call_id === 'call_2')
     assert.equal(JSON.parse(allowed.item.output).ok, true)
     assert.equal(JSON.parse(allowed.item.output).workspace.filePath, '/secret/file.js')
+
+    // Rejected executeBridgeTool (e.g. dispatch_work failing) must still send function_call_output + response.create.
     session.stop()
+    const failNotes = []
+    const failSession = createRealtimeLiveSession({
+      provider: 'openai',
+      sessionId: 'b1',
+      actions: {
+        createRealtimeSession: async () => ({ provider: 'openai', answerSdp: 'v=0\r\nhost-answer', instructions: 'Be concise' }),
+        send: async () => { throw new Error('host unreachable') },
+      },
+      getAttachWorkspace: () => false,
+      getRunning: () => false,
+      onNote: n => failNotes.push(n),
+    })
+    await failSession.start()
+    lastChannel.onopen()
+    lastChannel.onmessage({
+      data: JSON.stringify({
+        type: 'response.function_call_arguments.done',
+        name: 'dispatch_work',
+        call_id: 'call_fail',
+        arguments: JSON.stringify({ instruction: 'run tests' }),
+      }),
+    })
+    await tick()
+    const errReply = lastChannel.sent.find(m => m.type === 'conversation.item.create' && m.item?.call_id === 'call_fail')
+    assert.ok(errReply, 'OpenAI Realtime must send function_call_output even when dispatch_work rejects')
+    assert.equal(JSON.parse(errReply.item.output).ok, false)
+    assert.match(JSON.parse(errReply.item.output).error, /host unreachable/)
+    assert.ok(lastChannel.sent.some(m => m.type === 'response.create'))
+    assert.ok(failNotes.some(n => /host unreachable/.test(n)))
+    failSession.stop()
 
     // Gemini Live WebSocket cleanly refuses inside desktop shell (CSP connect-src 'self' blob:).
     const gemNotes = []
@@ -614,4 +661,72 @@ test('createRealtimeLiveSession enforces workspace privacy consent, proxies Open
     if (prevDsBotApp === undefined) delete globalThis.dsBotApp
     else globalThis.dsBotApp = prevDsBotApp
   }
+})
+
+test('createSentenceSplitter never drops trailing text across over-limit unpunctuated streams', () => {
+  const splitter = createSentenceSplitter({ limit: 800, minChars: 4 })
+  const full = 'A'.repeat(1610)
+  const emitted = []
+  emitted.push(...splitter.push(full.slice(0, 810)))
+  // Only the complete first 800-char chunk should emit; the 10-char unfinished tail stays buffered.
+  assert.deepEqual(emitted.map(s => s.length), [800])
+  emitted.push(...splitter.push(full.slice(0, 820)))
+  assert.deepEqual(emitted.map(s => s.length), [800])
+  emitted.push(...splitter.push(full.slice(0, 1610)))
+  assert.deepEqual(emitted.map(s => s.length), [800, 800])
+  emitted.push(...splitter.flush(full))
+  assert.deepEqual(emitted.map(s => s.length), [800, 800, 10])
+  assert.equal(emitted.join(''), full)
+})
+
+test('createStreamingSpeechQueue emits idle and clears isBusy between streamed sentences', async () => {
+  setupAudioEnv()
+  const states = []
+  const q = createStreamingSpeechQueue({
+    synthesize: async () => clip(),
+    voice: 'stella',
+    prefetch: 1,
+    onState: s => states.push(s),
+  })
+  q.enqueue('Let me run that command.')
+  await tick()
+  assert.equal(q.isBusy(), true)
+  FakeAudio.all[0].end()
+  await tick()
+  // Even before finish(), draining to an empty queue must emit idle and drop isBusy().
+  assert.equal(q.isBusy(), false)
+  assert.equal(states.at(-1), 'idle')
+  q.stop()
+})
+
+test('collectWorkspaceContext respects panelVisible=false (folded workspace) and reads DSH plugin fileTabs', () => {
+  const folded = collectWorkspaceContext({
+    ui: {
+      details: 'b1',
+      view: 'workspace',
+      rightPanel: {
+        tab: 'preview:/repo/secret.js',
+        previews: { 'preview:/repo/secret.js': { path: '/repo/secret.js', line: 12 } },
+      },
+    },
+    panelVisible: false,
+  })
+  assert.equal(folded, null)
+
+  const pluginWs = collectWorkspaceContext({
+    sessionId: 'b1',
+    roster: { byId: { b1: { id: 'bot-1', name: 'Dev' } } },
+    ui: {
+      details: 'b1',
+      view: 'office',
+      fileTab: 'office\u0000ws\u0000notes/plan.md',
+      fileTabs: {
+        'bot-1': [{ key: 'office\u0000ws\u0000notes/plan.md', app: 'office', displayPath: 'notes/plan.md' }],
+      },
+    },
+    panelVisible: true,
+  })
+  assert.equal(pluginWs.tab, 'office')
+  assert.equal(pluginWs.filePath, 'notes/plan.md')
+  assert.equal(pluginWs.label, 'plan.md')
 })

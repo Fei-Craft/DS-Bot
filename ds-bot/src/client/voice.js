@@ -8,6 +8,7 @@ import { hostText, t } from './i18n.js'
 import { Segmented } from './ui/controls.js'
 import { HoverTip } from './ui/hover.js'
 import { IslandPanel, IslandPod } from './ui/island.js'
+import { frameLayout } from './frame-layout.js'
 import { preparationStep, selectedSpeechProvider, speechCatalog, transcribeWave } from './speech.js'
 import { createCascadeLiveSession } from './live/cascade-session.js'
 import { createRealtimeLiveSession } from './live/realtime-session.js'
@@ -90,12 +91,16 @@ export function LiveVoicePod({
   useSessionStatus,
   useWork,
   useBrowserPages,
+  useFrame,
+  useSidebarPref,
 }) {
   const bot = roster?.byId?.[sessionId]
   const useReadStatus = useSessionStatus ?? useFalseHook
   const useReadUi = useUi ?? useNullHook
   const useReadPages = useBrowserPages ?? useNullHook
   const useReadWork = useWork ?? useZeroHook
+  const useReadFrame = useFrame ?? useNullHook
+  const useReadSidebarPref = useSidebarPref ?? useNullHook
   const running = useReadStatus(map => map?.get?.(sessionId)?.running === true) === true
   const runningRef = useRef(running)
   runningRef.current = running
@@ -117,6 +122,20 @@ export function LiveVoicePod({
   // Read live workspace context snapshot (right panel file / browser page / selection).
   const uiSnap = useReadUi(state => state)
   const browserPages = useReadPages(state => state)
+  const frameSnap = useReadFrame(state => state)
+  const sidebarPref = useReadSidebarPref(value => value)
+  const panelVisible = (() => {
+    if (!uiSnap?.details) return false
+    if (!frameSnap) return true
+    const layout = frameLayout({
+      viewport: frameSnap.viewport,
+      sidebarWidth: frameSnap.sidebarWidth,
+      pref: sidebarPref ?? 'open',
+      drawer: uiSnap.leftDrawer === true,
+      panel: { view: uiSnap.view ?? 'details', yielded: uiSnap.panelYield === true },
+    })
+    return layout.panel !== 'folded'
+  })()
   const [selectionTick, setSelectionTick] = useState(0)
   const uiSnapRef = useRef(uiSnap)
   uiSnapRef.current = uiSnap
@@ -124,6 +143,8 @@ export function LiveVoicePod({
   rosterRef.current = roster
   const browserPagesRef = useRef(browserPages)
   browserPagesRef.current = browserPages
+  const panelVisibleRef = useRef(panelVisible)
+  panelVisibleRef.current = panelVisible
 
   useEffect(() => {
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
@@ -140,8 +161,20 @@ export function LiveVoicePod({
   }, [])
 
   const workspaceContext = useMemo(
-    () => collectWorkspaceContext({ ui: uiSnap, roster, sessionId, browserPages }),
-    [uiSnap?.rightPanel, roster, sessionId, browserPages, selectionTick],
+    () => collectWorkspaceContext({ ui: uiSnap, roster, sessionId, browserPages, panelVisible }),
+    [
+      uiSnap?.details,
+      uiSnap?.view,
+      uiSnap?.tab,
+      uiSnap?.fileTab,
+      uiSnap?.fileTabs,
+      uiSnap?.rightPanel,
+      panelVisible,
+      roster,
+      sessionId,
+      browserPages,
+      selectionTick,
+    ],
   )
 
   // Watch pending approvals on this Bot so Live can verbally remind the user
@@ -200,6 +233,7 @@ export function LiveVoicePod({
         roster: rosterRef.current,
         sessionId,
         browserPages: browserPagesRef.current,
+        panelVisible: panelVisibleRef.current,
       }),
       getAttachWorkspace: () => attachRef.current,
       getWorkSummary: () => (approvalCountRef.current > 0 ? 'Waiting for user approval' : runningRef.current ? 'Working' : 'Idle'),
@@ -385,6 +419,7 @@ export function LiveVoicePod({
     label: labelNode,
     meta: attachWorkspace && workspaceContext?.label && !open ? workspaceContext.label : null,
     action: barActions,
+    splitAction: true,
     open: hasPanelContent && open,
     expandable: hasPanelContent,
     onClick: hasPanelContent ? onToggle : null,

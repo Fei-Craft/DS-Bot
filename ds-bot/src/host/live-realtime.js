@@ -105,16 +105,42 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
   return { blocked: false, refs: defaultRefs }
 }
 
-async function readCredential(ctx, refs) {
+async function describeCredential(ctx, refs) {
   const credentials = ctx.get?.('credentials')
   for (const ref of refs) {
     if (!isRef(ref)) continue
     try {
-      const value = typeof credentials?.get === 'function'
-        ? await credentials.get(ref)
-        : undefined
-      if (typeof value === 'string' && value.trim() !== '') {
-        return { ref, value: value.trim() }
+      if (typeof credentials?.describe === 'function') {
+        const info = await credentials.describe(ref)
+        if (info?.configured === true) return { ref, configured: true }
+      } else if (typeof credentials?.get === 'function') {
+        const value = await credentials.get(ref)
+        if (typeof value === 'string' && value.trim() !== '') return { ref, configured: true }
+      }
+    } catch {}
+    const envVal = ctx.get?.('launchEnvironment')?.get?.(ref)?.value
+    if (typeof envVal === 'string' && envVal.trim() !== '') {
+      return { ref, configured: true }
+    }
+  }
+  return null
+}
+
+async function resolveCredential(ctx, refs) {
+  const credentials = ctx.get?.('credentials')
+  for (const ref of refs) {
+    if (!isRef(ref)) continue
+    try {
+      if (typeof credentials?.resolve === 'function') {
+        const resolved = await credentials.resolve(ref)
+        if (typeof resolved?.value === 'string' && resolved.value.trim() !== '') {
+          return { ref, value: resolved.value.trim() }
+        }
+      } else if (typeof credentials?.get === 'function') {
+        const value = await credentials.get(ref)
+        if (typeof value === 'string' && value.trim() !== '') {
+          return { ref, value: value.trim() }
+        }
       }
     } catch {}
     const envVal = ctx.get?.('launchEnvironment')?.get?.(ref)?.value
@@ -125,7 +151,7 @@ async function readCredential(ctx, refs) {
   return null
 }
 
-async function describeRealtimeProvider(ctx, kind) {
+async function describeRealtimeProvider(ctx, kind, { resolveSecret = false } = {}) {
   const spec = kind === 'openai'
     ? resolveProviderKeySpec(ctx, {
         providerIds: ['openai', 'openai-official'],
@@ -144,7 +170,19 @@ async function describeRealtimeProvider(ctx, kind) {
   if (spec.blocked) {
     return { configured: false, model, reason: spec.reason, ref: spec.ref }
   }
-  const found = await readCredential(ctx, spec.refs)
+  if (!resolveSecret) {
+    const info = await describeCredential(ctx, spec.refs)
+    if (!info) {
+      return {
+        configured: false,
+        model,
+        ref: spec.refs[0],
+        reason: `API key (${spec.refs[0]}) is not configured under Settings → Models`,
+      }
+    }
+    return { configured: true, model, ref: info.ref }
+  }
+  const found = await resolveCredential(ctx, spec.refs)
   if (!found) {
     return {
       configured: false,
@@ -196,7 +234,7 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
         const provider = body?.provider === 'openai' || body?.provider === 'gemini' ? body.provider : ''
         if (!provider) throw invalid('Realtime provider must be "openai" or "gemini"')
         const sessionId = typeof body?.sessionId === 'string' && body.sessionId.trim() !== '' ? body.sessionId.trim() : ''
-        const described = await describeRealtimeProvider(ctx, provider)
+        const described = await describeRealtimeProvider(ctx, provider, { resolveSecret: true })
         if (!described.configured || !described._secret) {
           throw unavailable(described.reason || `${provider} Realtime API key is not configured`)
         }
@@ -215,6 +253,7 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
             },
             body: JSON.stringify({ model, voice, instructions }),
             signal: reqSignal,
+            redirect: 'error',
           })
           if (!response.ok) {
             throw refused(`OpenAI Realtime session creation failed (HTTP ${response.status})`)
@@ -237,6 +276,7 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
               },
               body: offerSdp,
               signal: reqSignal,
+              redirect: 'error',
             })
             if (!sdpRes.ok) {
               throw refused(`OpenAI Realtime SDP exchange failed (HTTP ${sdpRes.status})`)
@@ -275,6 +315,7 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch } = {}) {
           },
           body: JSON.stringify({ uses: 1, expireTime }),
           signal: reqSignal,
+          redirect: 'error',
         })
         if (!response.ok) {
           throw refused(`Gemini Live token creation failed (HTTP ${response.status})`)

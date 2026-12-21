@@ -50034,6 +50034,7 @@ function IslandPod({
   count = null,
   faces = null,
   action = null,
+  splitAction = false,
   open = false,
   expandable = true,
   onClick = null,
@@ -50053,7 +50054,7 @@ function IslandPod({
     faces
   ];
   const chevron = expandable && interactive ? (0, import_react12.createElement)("span", { key: "chev", className: "bt-goal-chev", "aria-hidden": true }, (0, import_react12.createElement)(ChevronDownIcon)) : null;
-  const bar = interactive && action ? (0, import_react12.createElement)(
+  const bar = interactive && splitAction && action ? (0, import_react12.createElement)(
     "div",
     { className: barClasses, ...barAttrs },
     (0, import_react12.createElement)("button", {
@@ -52204,7 +52205,9 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         if (isLastPiece && !endsSentence && !overLimit) continue;
         if (isLastPiece && endsSentence && piece.length < minChars && !overLimit) continue;
         if (isLastPiece && /\.$/.test(piece) && !/\.\.$/.test(piece) && !/\s$/.test(sentences[s])) continue;
-        for (const chunk of splitSpeech(piece, limit)) {
+        const chunks = splitSpeech(piece, limit);
+        const emitChunks = isLastPiece && !endsSentence && overLimit ? chunks.slice(0, -1) : chunks;
+        for (const chunk of emitChunks) {
           if (chunk) ready.push(chunk);
         }
       }
@@ -52426,6 +52429,7 @@ function createStreamingSpeechQueue({
   let queue2 = [];
   let ended = false;
   let running = false;
+  let busy = false;
   let wake = null;
   let donePromise = Promise.resolve("done");
   let resolveDone = null;
@@ -52463,6 +52467,10 @@ function createStreamingSpeechQueue({
       while (own === generation) {
         if (queue2.length === 0) {
           if (ended) break;
+          if (busy) {
+            busy = false;
+            onState?.("idle", "");
+          }
           await new Promise((resolve2) => {
             wake = resolve2;
           });
@@ -52473,6 +52481,7 @@ function createStreamingSpeechQueue({
           outcome = "aborted";
           break;
         }
+        busy = true;
         if (useCloud) {
           startSynth(item);
           onState?.("loading", item.text);
@@ -52518,6 +52527,7 @@ function createStreamingSpeechQueue({
     } finally {
       if (own === generation) {
         running = false;
+        busy = false;
         if (outcome === "failed") abortAll();
         onState?.("idle", "");
         resolveDone?.(outcome);
@@ -52561,6 +52571,7 @@ function createStreamingSpeechQueue({
       queue2 = [];
       ended = true;
       running = false;
+      busy = false;
       abortAll();
       const r = resolveDone;
       resolveDone = null;
@@ -52572,6 +52583,9 @@ function createStreamingSpeechQueue({
       this.stop();
       ended = false;
       donePromise = Promise.resolve("done");
+    },
+    isBusy() {
+      return busy || queue2.length > 0;
     },
     isActive() {
       return running || queue2.length > 0;
@@ -116381,30 +116395,44 @@ var baseName = (filePath) => {
   const sep = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
   return sep >= 0 ? clean.slice(sep + 1) : clean;
 };
-function collectWorkspaceContext({ ui, roster, sessionId, browserPages } = {}) {
+function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVisible } = {}) {
   const context = {};
-  const rp = ui?.rightPanel;
-  if (rp && typeof rp === "object") {
-    const rawTab = typeof rp.tab === "string" && rp.tab !== "" ? rp.tab : typeof rp.active === "string" ? rp.active : "";
-    const isPreviewTab = rawTab === "preview" || rawTab.startsWith("preview:");
-    if (rawTab) context.tab = isPreviewTab ? "preview" : rawTab;
-    let entry = null;
-    if (isPreviewTab) {
-      if (rp.previews && typeof rp.previews === "object") {
-        entry = rp.previews[rawTab] ?? (rp.activePreview ? rp.previews[rp.activePreview] : null) ?? (rawTab === "preview" ? rp.previews[Object.keys(rp.previews)[0]] : null);
-      }
-      if (!entry && typeof rp.file === "string" && rp.file.trim() !== "") {
-        entry = { path: rp.file, line: rp.fileLine, endLine: rp.fileEndLine };
-      }
-    }
-    if (typeof entry?.path === "string" && entry.path.trim() !== "") {
-      context.filePath = entry.path.trim();
-      if (Number.isInteger(entry.line) && entry.line > 0) {
-        context.line = entry.line;
-        if (Number.isInteger(entry.endLine) && entry.endLine >= entry.line) {
-          context.endLine = entry.endLine;
+  const effectivePanelVisible = panelVisible !== void 0 ? Boolean(panelVisible) : ui?.details !== void 0 ? Boolean(ui.details) : true;
+  if (effectivePanelVisible && ui && typeof ui === "object") {
+    const rp = ui.rightPanel;
+    const isDesktopWorkspace = ui.view === void 0 || ui.view === "workspace";
+    if (isDesktopWorkspace && rp && typeof rp === "object") {
+      const rawTab = typeof rp.tab === "string" && rp.tab !== "" ? rp.tab : typeof rp.active === "string" ? rp.active : "";
+      const isPreviewTab = rawTab === "preview" || rawTab.startsWith("preview:");
+      if (rawTab) context.tab = isPreviewTab ? "preview" : rawTab;
+      let entry = null;
+      if (isPreviewTab) {
+        if (rp.previews && typeof rp.previews === "object") {
+          entry = rp.previews[rawTab] ?? (rp.activePreview ? rp.previews[rp.activePreview] : null) ?? (rawTab === "preview" ? rp.previews[Object.keys(rp.previews)[0]] : null);
+        }
+        if (!entry && typeof rp.file === "string" && rp.file.trim() !== "") {
+          entry = { path: rp.file, line: rp.fileLine, endLine: rp.fileEndLine };
         }
       }
+      if (typeof entry?.path === "string" && entry.path.trim() !== "") {
+        context.filePath = entry.path.trim();
+        if (Number.isInteger(entry.line) && entry.line > 0) {
+          context.line = entry.line;
+          if (Number.isInteger(entry.endLine) && entry.endLine >= entry.line) {
+            context.endLine = entry.endLine;
+          }
+        }
+      }
+    } else if (ui.fileTab && ui.fileTabs && typeof ui.fileTabs === "object") {
+      const ownerId = ui.details ? roster?.byId?.[ui.details]?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details : sessionId ? roster?.byId?.[sessionId]?.id ?? sessionId : null;
+      const list = ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : [];
+      const activeFile = list.find((item) => item?.key === ui.fileTab);
+      const filePath = typeof activeFile?.displayPath === "string" && activeFile.displayPath.trim() !== "" ? activeFile.displayPath.trim() : typeof activeFile?.path === "string" ? activeFile.path.trim() : "";
+      if (filePath) context.filePath = filePath;
+      if (typeof activeFile?.app === "string" && activeFile.app) context.tab = activeFile.app;
+      else if (typeof ui.view === "string" && ui.view) context.tab = ui.view;
+    } else if (typeof ui.view === "string" && ui.view) {
+      context.tab = ui.view === "details" && typeof ui.tab === "string" && ui.tab ? ui.tab : ui.view;
     }
   }
   const bot = sessionId ? roster?.byId?.[sessionId] : null;
@@ -116494,6 +116522,7 @@ function createCascadeLiveSession({
   let replySilenced = false;
   let activeAttemptId = null;
   let browserBargeIn = false;
+  let recordingUtterance = false;
   let sawRunning = false;
   const vad = createAdaptiveVad();
   const splitter = createSentenceSplitter({ limit: 800, minChars: 4 });
@@ -116525,6 +116554,7 @@ function createCascadeLiveSession({
     }
     browserRec = null;
     browserBargeIn = false;
+    recordingUtterance = false;
     vad.reset();
   };
   const onExternalSpeechClaim = () => {
@@ -116547,9 +116577,11 @@ function createCascadeLiveSession({
         if (status === "speaking") {
           spokenWindow = `${spokenWindow} ${text}`.slice(-260);
           onCaption?.({ role: "bot", text });
-          if (!muted) emitPhase("speaking");
+          if (!muted && !recordingUtterance) emitPhase("speaking");
         } else if (status === "idle") {
-          if (phase === "speaking") emitPhase(muted ? "muted" : "listening");
+          if (phase === "speaking" && !recordingUtterance) {
+            emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+          }
           flushAnnouncement();
         }
       }
@@ -116615,6 +116647,16 @@ function createCascadeLiveSession({
         activeAttemptId = data.attemptId ?? null;
         activeReplyTurn = false;
         splitter.reset();
+        return;
+      }
+      if (data.phase === "end") {
+        if (!replySilenced && !muted && activeReplyTurn) {
+          const tail = splitter.flush();
+          if (tail.length > 0) {
+            const q2 = ensureQueue();
+            if (q2) for (const sentence of tail) q2.enqueue(sentence);
+          }
+        }
         return;
       }
       if (data.phase !== void 0) return;
@@ -116726,29 +116768,33 @@ function createCascadeLiveSession({
       const rawLevel = capture.level();
       smooth = smooth * 0.78 + rawLevel * 0.22;
       onLevel?.(Math.round(smooth * 100) / 100);
-      if (!muted && (phase === "listening" || phase === "hearing" || phase === "speaking" || phase === "thinking")) {
-        const state = vad.step(rawLevel, now3, { speaking: phase === "speaking" });
+      if (!muted && (recordingUtterance || phase === "listening" || phase === "hearing" || phase === "speaking" || phase === "thinking")) {
+        const state = vad.step(rawLevel, now3, { speaking: phase === "speaking" && !recordingUtterance });
         if (state === "barge-in") {
           stopPlayback({ silenceCurrent: true });
           bargeActive = true;
+          recordingUtterance = true;
           utteranceStart = now3;
           capture.beginUtterance();
           emitPhase("hearing");
         } else if (state === "speech") {
-          if (phase === "listening" || phase === "thinking") {
+          if (!recordingUtterance && (phase === "listening" || phase === "thinking")) {
             bargeActive = false;
+            recordingUtterance = true;
             utteranceStart = now3;
             capture.beginUtterance();
             emitPhase("hearing");
-          } else if (phase === "hearing" && now3 - utteranceStart >= limitMs) {
+          } else if (recordingUtterance && now3 - utteranceStart >= limitMs) {
             const wasBarge = bargeActive;
             bargeActive = false;
+            recordingUtterance = false;
             vad.reset();
             void finishRecordedUtterance({ fromBargeIn: wasBarge });
           }
-        } else if (state === "done" && phase === "hearing") {
+        } else if (state === "done" && recordingUtterance) {
           const wasBarge = bargeActive;
           bargeActive = false;
+          recordingUtterance = false;
           void finishRecordedUtterance({ fromBargeIn: wasBarge });
         }
       }
@@ -116886,7 +116932,12 @@ function createCascadeLiveSession({
         sawRunning = true;
         return;
       }
-      if (sawRunning && phase === "thinking" && !speechQueue?.isActive()) {
+      const queueBusy = speechQueue?.isBusy?.() === true;
+      if (speechQueue && !queueBusy) {
+        speechQueue.stop();
+        speechQueue = null;
+      }
+      if (sawRunning && !recordingUtterance && !queueBusy && (phase === "thinking" || phase === "speaking")) {
         sawRunning = false;
         streamInFlight = false;
         activeReplyTurn = false;
@@ -116900,6 +116951,7 @@ function createCascadeLiveSession({
       muted = true;
       turnGen += 1;
       browserBargeIn = false;
+      recordingUtterance = false;
       transcribeCtl?.abort();
       capture?.setMuted(true);
       vad.reset();
@@ -117068,6 +117120,7 @@ function createRealtimeLiveSession({
     void outAudioCtx?.close().catch(() => {
     });
     outAudioCtx = null;
+    nextPlayTime = 0;
     capture?.close();
     capture = null;
     dc = null;
@@ -117214,14 +117267,21 @@ function createRealtimeLiveSession({
         if (phase === "speaking" || phase === "thinking") emitPhase(muted ? "muted" : "listening");
       } else if (msg.type === "response.function_call_arguments.done") {
         emitPhase("thinking");
-        void executeBridgeTool(msg.name, msg.arguments).then((result) => {
-          if (!active || ownStart !== startGen || !dc || dc.readyState !== "open") return;
-          dc.send(JSON.stringify({
-            type: "conversation.item.create",
-            item: { type: "function_call_output", call_id: msg.call_id, output: JSON.stringify(result) }
-          }));
-          dc.send(JSON.stringify({ type: "response.create" }));
-        }).catch(() => {
+        void executeBridgeTool(msg.name, msg.arguments).catch((err) => {
+          const message = err?.message ?? String(err);
+          onNote?.(message);
+          return { ok: false, error: message };
+        }).then((result) => {
+          if (!active || ownStart !== startGen) return;
+          if (dc && dc.readyState === "open") {
+            dc.send(JSON.stringify({
+              type: "conversation.item.create",
+              item: { type: "function_call_output", call_id: msg.call_id, output: JSON.stringify(result) }
+            }));
+            dc.send(JSON.stringify({ type: "response.create" }));
+          } else if (phase === "thinking") {
+            emitPhase(muted ? "muted" : "listening");
+          }
         });
       } else if (msg.type === "error") {
         onNote?.(msg.error?.message || "Realtime connection error");
@@ -117530,13 +117590,17 @@ function LiveVoicePod({
   useUi,
   useSessionStatus,
   useWork,
-  useBrowserPages
+  useBrowserPages,
+  useFrame,
+  useSidebarPref
 }) {
   const bot = roster?.byId?.[sessionId];
   const useReadStatus = useSessionStatus ?? useFalseHook;
   const useReadUi = useUi ?? useNullHook;
   const useReadPages = useBrowserPages ?? useNullHook;
   const useReadWork = useWork ?? useZeroHook;
+  const useReadFrame = useFrame ?? useNullHook;
+  const useReadSidebarPref = useSidebarPref ?? useNullHook;
   const running = useReadStatus((map) => map?.get?.(sessionId)?.running === true) === true;
   const runningRef = (0, import_react123.useRef)(running);
   runningRef.current = running;
@@ -117555,6 +117619,20 @@ function LiveVoicePod({
   attachRef.current = attachWorkspace;
   const uiSnap = useReadUi((state) => state);
   const browserPages = useReadPages((state) => state);
+  const frameSnap = useReadFrame((state) => state);
+  const sidebarPref = useReadSidebarPref((value) => value);
+  const panelVisible = (() => {
+    if (!uiSnap?.details) return false;
+    if (!frameSnap) return true;
+    const layout = frameLayout({
+      viewport: frameSnap.viewport,
+      sidebarWidth: frameSnap.sidebarWidth,
+      pref: sidebarPref ?? "open",
+      drawer: uiSnap.leftDrawer === true,
+      panel: { view: uiSnap.view ?? "details", yielded: uiSnap.panelYield === true }
+    });
+    return layout.panel !== "folded";
+  })();
   const [selectionTick, setSelectionTick] = (0, import_react123.useState)(0);
   const uiSnapRef = (0, import_react123.useRef)(uiSnap);
   uiSnapRef.current = uiSnap;
@@ -117562,6 +117640,8 @@ function LiveVoicePod({
   rosterRef.current = roster;
   const browserPagesRef = (0, import_react123.useRef)(browserPages);
   browserPagesRef.current = browserPages;
+  const panelVisibleRef = (0, import_react123.useRef)(panelVisible);
+  panelVisibleRef.current = panelVisible;
   (0, import_react123.useEffect)(() => {
     if (typeof document === "undefined" || typeof document.addEventListener !== "function") return void 0;
     let timer3 = null;
@@ -117579,8 +117659,20 @@ function LiveVoicePod({
     };
   }, []);
   const workspaceContext = (0, import_react123.useMemo)(
-    () => collectWorkspaceContext({ ui: uiSnap, roster, sessionId, browserPages }),
-    [uiSnap?.rightPanel, roster, sessionId, browserPages, selectionTick]
+    () => collectWorkspaceContext({ ui: uiSnap, roster, sessionId, browserPages, panelVisible }),
+    [
+      uiSnap?.details,
+      uiSnap?.view,
+      uiSnap?.tab,
+      uiSnap?.fileTab,
+      uiSnap?.fileTabs,
+      uiSnap?.rightPanel,
+      panelVisible,
+      roster,
+      sessionId,
+      browserPages,
+      selectionTick
+    ]
   );
   const approvalCount = useReadWork((work) => {
     if (!bot || !Array.isArray(work?.approvals)) return 0;
@@ -117632,7 +117724,8 @@ function LiveVoicePod({
         ui: uiSnapRef.current,
         roster: rosterRef.current,
         sessionId,
-        browserPages: browserPagesRef.current
+        browserPages: browserPagesRef.current,
+        panelVisible: panelVisibleRef.current
       }),
       getAttachWorkspace: () => attachRef.current,
       getWorkSummary: () => approvalCountRef.current > 0 ? "Waiting for user approval" : runningRef.current ? "Working" : "Idle",
@@ -117845,6 +117938,7 @@ function LiveVoicePod({
     label: labelNode,
     meta: attachWorkspace && workspaceContext?.label && !open ? workspaceContext.label : null,
     action: barActions,
+    splitAction: true,
     open: hasPanelContent && open,
     expandable: hasPanelContent,
     onClick: hasPanelContent ? onToggle : null,
@@ -118014,7 +118108,7 @@ function followsCleanPart(owner, parts, sessionId) {
   const index = sessionId === owner.sessionId ? parts.length : parts.indexOf(sessionId);
   return index > 0 && owner.cleanParts.includes(parts[index - 1]);
 }
-function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive3, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning: PendingLearning2, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
+function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive3, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning: PendingLearning2, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
   const roster = useRoster((value) => value);
   const selectedView = useStore?.((state) => state.view);
   const away = useConversationViews?.((views) => views.some((view2) => view2.id === selectedView && view2.id !== "chat")) === true && typeof selectView === "function";
@@ -118227,9 +118321,16 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const voiceTarget = useUi((state) => state.voice);
   const liveVoiceSelected = Boolean(voiceTarget) && (voiceTarget === sessionId || bot !== void 0 && (voiceTarget === bot.id || roster.byId?.[voiceTarget]?.id === bot.id));
   const showLiveVoice = !away && room2 === void 0 && liveVoiceSelected;
+  const showLiveVoiceRef = (0, import_react124.useRef)(showLiveVoice);
+  showLiveVoiceRef.current = showLiveVoice;
+  const closeVoiceRef = (0, import_react124.useRef)(actions.closeVoice);
+  closeVoiceRef.current = actions.closeVoice;
   (0, import_react124.useEffect)(() => {
     if (voiceTarget && !showLiveVoice) actions.closeVoice?.();
   }, [voiceTarget, showLiveVoice, actions]);
+  (0, import_react124.useEffect)(() => () => {
+    if (showLiveVoiceRef.current) closeVoiceRef.current?.();
+  }, []);
   const [openExtraPod, setOpenExtraPod] = (0, import_react124.useState)(null);
   const externalPodOpen = goalOpen || goalCompose || approvalOpen;
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
@@ -118274,7 +118375,9 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         useUi,
         useSessionStatus,
         useWork,
-        useBrowserPages
+        useBrowserPages,
+        useFrame,
+        useSidebarPref
       }),
       open: liveVoiceOpen
     } : null,
@@ -130937,7 +131040,7 @@ function apply(ctx) {
   };
   let expected2 = null;
   const setPlain = (plain2) => surface.set((state) => state.plain === plain2 ? state : { ...state, plain: plain2 });
-  const dropPanels = () => ui.set((state) => state.details || state.renaming ? { ...state, details: null, view: "details", renaming: false, tab: null } : state);
+  const dropPanels = () => ui.set((state) => state.details || state.renaming || state.voice ? { ...state, details: null, view: "details", renaming: false, tab: null, voice: null } : state);
   ctx.effect(() => store.attachWindowListeners(window), "ds-bot: follow other windows and visits");
   const refreshed = /* @__PURE__ */ new Set();
   const foldWrites = sectionFoldWrites();
@@ -131459,7 +131562,7 @@ ${rules.join("\n")}` : rules.join("\n");
         cancelMessageJump = null;
         clearEarlierJump();
         const fromInbox = ui.getSnapshot().inbox === true;
-        ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null }));
+        ui.set((state) => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: "details", renaming: false, tab: null, task: null, taskDeck: null, voice: null }));
         setPlain(true);
         show2(sessionId);
       },

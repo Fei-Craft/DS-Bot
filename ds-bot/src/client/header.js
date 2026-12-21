@@ -196,7 +196,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -437,10 +437,18 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   )
   const showLiveVoice = !away && room === undefined && liveVoiceSelected
   // Clear ui.voice when navigating to a different conversation (or away/group view)
-  // so revisiting the previous chat later never silently re-activates the microphone.
+  // OR when HeaderPill unmounts (e.g. switching to Agent mode / plain session), so
+  // revisiting the previous chat later never silently re-activates the microphone.
+  const showLiveVoiceRef = useRef(showLiveVoice)
+  showLiveVoiceRef.current = showLiveVoice
+  const closeVoiceRef = useRef(actions.closeVoice)
+  closeVoiceRef.current = actions.closeVoice
   useEffect(() => {
     if (voiceTarget && !showLiveVoice) actions.closeVoice?.()
   }, [voiceTarget, showLiveVoice, actions])
+  useEffect(() => () => {
+    if (showLiveVoiceRef.current) closeVoiceRef.current?.()
+  }, [])
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
@@ -486,6 +494,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         useSessionStatus,
         useWork,
         useBrowserPages,
+        useFrame,
+        useSidebarPref,
       }),
       open: liveVoiceOpen,
     } : null,

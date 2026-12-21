@@ -194,9 +194,9 @@ export function apply(ctx) {
   // A navigation this plugin started: the surface effect trusts the id it lands on.
   let expected = null
   const setPlain = (plain) => surface.set(state => (state.plain === plain ? state : { ...state, plain }))
-  // A DSH Agent Session shows the plain conversation: the Bot details and browser
-  // panels would follow it and report it is not on the team, so they close.
-  const dropPanels = () => ui.set(state => (state.details || state.renaming ? { ...state, details: null, view: 'details', renaming: false, tab: null } : state))
+  // A DSH Agent Session shows the plain conversation: the Bot details, browser
+  // panels, and any active Live voice session close so nothing reopens on return.
+  const dropPanels = () => ui.set(state => (state.details || state.renaming || state.voice ? { ...state, details: null, view: 'details', renaming: false, tab: null, voice: null } : state))
   // Unread marks, reactions, visits and rescued drafts stay synced across windows and pagehide.
   ctx.effect(() => store.attachWindowListeners(window), 'ds-bot: follow other windows and visits')
   const refreshed = new Set()
@@ -757,7 +757,7 @@ export function apply(ctx) {
         cancelMessageJump = null
         clearEarlierJump()
         const fromInbox = ui.getSnapshot().inbox === true
-        ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null }))
+        ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null, voice: null }))
         setPlain(true)
         show(sessionId)
       },

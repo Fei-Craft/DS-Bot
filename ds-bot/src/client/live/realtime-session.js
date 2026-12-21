@@ -110,6 +110,7 @@ export function createRealtimeLiveSession({
     }
     void outAudioCtx?.close().catch(() => {})
     outAudioCtx = null
+    nextPlayTime = 0
     capture?.close()
     capture = null
     dc = null
@@ -252,14 +253,24 @@ export function createRealtimeLiveSession({
         if (phase === 'speaking' || phase === 'thinking') emitPhase(muted ? 'muted' : 'listening')
       } else if (msg.type === 'response.function_call_arguments.done') {
         emitPhase('thinking')
-        void executeBridgeTool(msg.name, msg.arguments).then((result) => {
-          if (!active || ownStart !== startGen || !dc || dc.readyState !== 'open') return
-          dc.send(JSON.stringify({
-            type: 'conversation.item.create',
-            item: { type: 'function_call_output', call_id: msg.call_id, output: JSON.stringify(result) },
-          }))
-          dc.send(JSON.stringify({ type: 'response.create' }))
-        }).catch(() => {})
+        void executeBridgeTool(msg.name, msg.arguments)
+          .catch((err) => {
+            const message = err?.message ?? String(err)
+            onNote?.(message)
+            return { ok: false, error: message }
+          })
+          .then((result) => {
+            if (!active || ownStart !== startGen) return
+            if (dc && dc.readyState === 'open') {
+              dc.send(JSON.stringify({
+                type: 'conversation.item.create',
+                item: { type: 'function_call_output', call_id: msg.call_id, output: JSON.stringify(result) },
+              }))
+              dc.send(JSON.stringify({ type: 'response.create' }))
+            } else if (phase === 'thinking') {
+              emitPhase(muted ? 'muted' : 'listening')
+            }
+          })
       } else if (msg.type === 'error') {
         onNote?.(msg.error?.message || 'Realtime connection error')
       }

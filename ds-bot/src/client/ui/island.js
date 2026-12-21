@@ -100,6 +100,7 @@ export function IslandPod({
   count = null,
   faces = null,
   action = null,
+  splitAction = false,
   open = false,
   expandable = true,
   onClick = null,
@@ -119,10 +120,10 @@ export function IslandPod({
     faces,
   ]
   const chevron = expandable && interactive ? h('span', { key: 'chev', className: 'bt-goal-chev', 'aria-hidden': true }, h(ChevronDownIcon)) : null
-  // When an interactive bar also carries sibling action buttons (e.g. LiveVoicePod),
-  // keep the outer container a <div> and wrap only the primary trigger area in a
-  // <button> so interactive controls never produce invalid nested <button> DOM.
-  const bar = interactive && action
+  // When an interactive bar also carries sibling interactive buttons (`splitAction`,
+  // e.g. LiveVoicePod), keep the outer container a <div> and wrap only the primary
+  // trigger area in a <button> so controls never produce invalid nested <button> DOM.
+  const bar = interactive && splitAction && action
     ? h('div', { className: barClasses, ...barAttrs },
       h('button', {
         type: 'button',

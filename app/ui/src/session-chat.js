@@ -1266,7 +1266,7 @@ const AssistantRow = memo(function AssistantRow({
       !inProcess && hasTexts ? h(ReplyGuide, { box: classicBodyRef, active: !row.streaming }) : null,
       !inProcess && !row.streaming ? h('div', { className: 'dsb-dsh-asst-actions' },
         hasTexts ? h(CopyTextButton, { text: combinedText, className: 'dsb-dsh-act-btn' }) : null,
-        hasTexts ? h(ReadAloudButton, { readKey: `classic:${sessionId}:${row.turn ?? row.seq ?? row.attemptId ?? 'row'}`, text: combinedText, roster, actions, className: 'dsb-dsh-act-btn' }) : null,
+        hasTexts ? h(ReadAloudButton, { readKey: `classic:${sessionId}:${row.messageId ?? row.seq ?? row.attemptId ?? row.turn ?? 'row'}:${row.step ?? ''}`, text: combinedText, roster, actions, className: 'dsb-dsh-act-btn' }) : null,
         showFeedback ? h(ClassicFeedbackActions, {
           messageId: row.messageId,
           item: feedbackItem,

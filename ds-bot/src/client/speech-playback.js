@@ -162,7 +162,14 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         // Also hold a single trailing '.' when the stream might still be typing a
         // decimal or version (e.g. "v0." before "4") unless followed by whitespace.
         if (isLastPiece && /\.$/.test(piece) && !/\.\.$/.test(piece) && !/\s$/.test(sentences[s])) continue
-        for (const chunk of splitSpeech(piece, limit)) {
+        const chunks = splitSpeech(piece, limit)
+        // When an unpunctuated tail crosses `limit`, emit only the already-full
+        // leading chunk(s) and keep the unfinished trailing chunk buffered so
+        // subsequent tokens appended to it are never skipped by emittedCount.
+        const emitChunks = isLastPiece && !endsSentence && overLimit
+          ? chunks.slice(0, -1)
+          : chunks
+        for (const chunk of emitChunks) {
           if (chunk) ready.push(chunk)
         }
       }
@@ -397,6 +404,7 @@ export function createStreamingSpeechQueue({
   let queue = []
   let ended = false
   let running = false
+  let busy = false
   let wake = null
   let donePromise = Promise.resolve('done')
   let resolveDone = null
@@ -438,11 +446,16 @@ export function createStreamingSpeechQueue({
       while (own === generation) {
         if (queue.length === 0) {
           if (ended) break
+          if (busy) {
+            busy = false
+            onState?.('idle', '')
+          }
           await new Promise((resolve) => { wake = resolve })
           continue
         }
         const item = queue.shift()
         if (own !== generation) { outcome = 'aborted'; break }
+        busy = true
         if (useCloud) {
           startSynth(item)
           onState?.('loading', item.text)
@@ -477,6 +490,7 @@ export function createStreamingSpeechQueue({
     } finally {
       if (own === generation) {
         running = false
+        busy = false
         if (outcome === 'failed') abortAll()
         onState?.('idle', '')
         resolveDone?.(outcome)
@@ -522,6 +536,7 @@ export function createStreamingSpeechQueue({
       queue = []
       ended = true
       running = false
+      busy = false
       abortAll()
       const r = resolveDone
       resolveDone = null
@@ -534,6 +549,7 @@ export function createStreamingSpeechQueue({
       ended = false
       donePromise = Promise.resolve('done')
     },
+    isBusy() { return busy || queue.length > 0 },
     isActive() { return running || queue.length > 0 },
     wait() { return donePromise },
   }

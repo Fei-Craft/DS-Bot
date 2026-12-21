@@ -18,35 +18,59 @@ const baseName = (filePath) => {
 }
 
 // Read visible workspace context from UI state & browser pages store.
-export function collectWorkspaceContext({ ui, roster, sessionId, browserPages } = {}) {
+// Respects `panelVisible`: when the desktop/plugin side panel is closed or folded
+// on narrow viewports, saved previews/file tabs are NOT reported as visible context.
+export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVisible } = {}) {
   const context = {}
-  const rp = ui?.rightPanel
-  if (rp && typeof rp === 'object') {
-    const rawTab = typeof rp.tab === 'string' && rp.tab !== ''
-      ? rp.tab
-      : (typeof rp.active === 'string' ? rp.active : '')
-    const isPreviewTab = rawTab === 'preview' || rawTab.startsWith('preview:')
-    if (rawTab) context.tab = isPreviewTab ? 'preview' : rawTab
+  const effectivePanelVisible = panelVisible !== undefined
+    ? Boolean(panelVisible)
+    : (ui?.details !== undefined ? Boolean(ui.details) : true)
 
-    let entry = null
-    if (isPreviewTab) {
-      if (rp.previews && typeof rp.previews === 'object') {
-        entry = rp.previews[rawTab]
-          ?? (rp.activePreview ? rp.previews[rp.activePreview] : null)
-          ?? (rawTab === 'preview' ? rp.previews[Object.keys(rp.previews)[0]] : null)
-      }
-      if (!entry && typeof rp.file === 'string' && rp.file.trim() !== '') {
-        entry = { path: rp.file, line: rp.fileLine, endLine: rp.fileEndLine }
-      }
-    }
-    if (typeof entry?.path === 'string' && entry.path.trim() !== '') {
-      context.filePath = entry.path.trim()
-      if (Number.isInteger(entry.line) && entry.line > 0) {
-        context.line = entry.line
-        if (Number.isInteger(entry.endLine) && entry.endLine >= entry.line) {
-          context.endLine = entry.endLine
+  if (effectivePanelVisible && ui && typeof ui === 'object') {
+    const rp = ui.rightPanel
+    const isDesktopWorkspace = ui.view === undefined || ui.view === 'workspace'
+    if (isDesktopWorkspace && rp && typeof rp === 'object') {
+      const rawTab = typeof rp.tab === 'string' && rp.tab !== ''
+        ? rp.tab
+        : (typeof rp.active === 'string' ? rp.active : '')
+      const isPreviewTab = rawTab === 'preview' || rawTab.startsWith('preview:')
+      if (rawTab) context.tab = isPreviewTab ? 'preview' : rawTab
+
+      let entry = null
+      if (isPreviewTab) {
+        if (rp.previews && typeof rp.previews === 'object') {
+          entry = rp.previews[rawTab]
+            ?? (rp.activePreview ? rp.previews[rp.activePreview] : null)
+            ?? (rawTab === 'preview' ? rp.previews[Object.keys(rp.previews)[0]] : null)
+        }
+        if (!entry && typeof rp.file === 'string' && rp.file.trim() !== '') {
+          entry = { path: rp.file, line: rp.fileLine, endLine: rp.fileEndLine }
         }
       }
+      if (typeof entry?.path === 'string' && entry.path.trim() !== '') {
+        context.filePath = entry.path.trim()
+        if (Number.isInteger(entry.line) && entry.line > 0) {
+          context.line = entry.line
+          if (Number.isInteger(entry.endLine) && entry.endLine >= entry.line) {
+            context.endLine = entry.endLine
+          }
+        }
+      }
+    } else if (ui.fileTab && ui.fileTabs && typeof ui.fileTabs === 'object') {
+      // DSH Web plugin side-app file tabs (stored on ui.fileTabs[subject]).
+      const ownerId = ui.details
+        ? (roster?.byId?.[ui.details]?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details)
+        : (sessionId ? (roster?.byId?.[sessionId]?.id ?? sessionId) : null)
+      const list = ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : []
+      const activeFile = list.find(item => item?.key === ui.fileTab)
+      const filePath = typeof activeFile?.displayPath === 'string' && activeFile.displayPath.trim() !== ''
+        ? activeFile.displayPath.trim()
+        : (typeof activeFile?.path === 'string' ? activeFile.path.trim() : '')
+      if (filePath) context.filePath = filePath
+      if (typeof activeFile?.app === 'string' && activeFile.app) context.tab = activeFile.app
+      else if (typeof ui.view === 'string' && ui.view) context.tab = ui.view
+    } else if (typeof ui.view === 'string' && ui.view) {
+      context.tab = ui.view === 'details' && typeof ui.tab === 'string' && ui.tab ? ui.tab : ui.view
     }
   }
 
