@@ -262,6 +262,7 @@ test('a pending MCP call warns after two minutes and an interruption leaves its 
     assert.match(draw(interrupted), /outcome is unknown/)
     assert.equal(timers.size, 0)
     assert.match(draw({ ...interrupted, error: { code: 'ABORTED' } }), /outcome is unknown/)
+    assert.match(draw({ ...interrupted, error: { code: 'TOOL_OUTCOME_UNKNOWN' } }), /outcome is unknown/)
     assert.doesNotMatch(draw({ ...interrupted, error: { code: 'ABORTED_BEFORE_DISPATCH' } }), /outcome is unknown/)
     assert.doesNotMatch(draw({ ...interrupted, error: undefined }), /Check the external service/)
     assert.doesNotMatch(draw({ ...pending, name: 'bash' }), /Check the external service/)
@@ -317,6 +318,11 @@ test('a pending MCP call is not timed while its approval waits, and the clock re
   try {
     assert.match(h.textOf(settled.render()), /outcome is unknown/)
   } finally { settled.unmount() }
+
+  const unknown = h.mount(McpToolWait, { block: { ...call, kind: 'tool-result', phase: 'result', error: { code: 'TOOL_OUTCOME_UNKNOWN' } }, sessionId: 's1', useWork })
+  try {
+    assert.match(h.textOf(unknown.render()), /outcome is unknown/)
+  } finally { unknown.unmount() }
 })
 
 test('Classic tool cards hold the MCP wait notice while the call, or a PTC sub-call, waits for approval (#2407)', () => {
