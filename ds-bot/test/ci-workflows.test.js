@@ -221,10 +221,32 @@ describe('CI workflow separation and path classification', () => {
     assert.match(String(pkgWf.concurrency?.group || ''), /inputs\.force_full/, 'package.yml must isolate forced full-package concurrency lane')
     assert.match(String(pkgWf.concurrency?.group || ''), /package-nightly-dev/, 'package.yml must isolate schedule nightly concurrency lane from push:main')
     assert.match(String(pkgWf.concurrency?.group || ''), /package-dispatch-/, 'package.yml must isolate workflow_dispatch concurrency lane from push:main')
-    assert.match(String(triageWf.jobs['sync-labels'].if || ''), /changes\.base/, 'pr-triage-labels.yml must run on PR base retargeting')
-    assert.match(String(triageWf.concurrency?.group || ''), /pr-triage-retarget-/, 'pr-triage-labels.yml must isolate base-retarget concurrency lane')
+    assert.equal(triageWf.on.pull_request_review, undefined, 'pr-triage-labels.yml must omit pull_request_review to avoid fork action_required stalls')
+    assert.deepEqual(triageWf.on.pull_request_target.types, ['opened', 'edited', 'synchronize'])
+    assert.deepEqual(triageWf.on.issue_comment.types, ['created'])
+    assert.ok(Array.isArray(triageWf.on.schedule) && triageWf.on.schedule.length > 0, 'pr-triage-labels.yml must define a schedule trigger')
+    assert.ok(Object.prototype.hasOwnProperty.call(triageWf.on, 'workflow_dispatch'), 'pr-triage-labels.yml must define workflow_dispatch')
+    const triageIf = String(triageWf.jobs['sync-labels'].if || '')
+    assert.doesNotMatch(triageIf, /pull_request_review/, 'pr-triage-labels.yml sync-labels.if must omit pull_request_review')
+    assert.match(triageIf, /github\.event_name == 'schedule' && github\.repository == 'Fei-Craft\/DS-Bot'/, 'pr-triage-labels.yml must gate schedule runs to Fei-Craft/DS-Bot')
+    assert.match(triageIf, /github\.event_name == 'workflow_dispatch'/, 'pr-triage-labels.yml must allow workflow_dispatch runs')
+    assert.match(triageIf, /changes\.base/, 'pr-triage-labels.yml must run on PR base retargeting')
+    const triageConcurrencyGroup = String(triageWf.concurrency?.group || '')
+    assert.match(triageConcurrencyGroup, /pr-triage-reconcile/, 'pr-triage-labels.yml must isolate schedule/workflow_dispatch reconcile concurrency lane')
+    assert.match(triageConcurrencyGroup, /pr-triage-retarget-/, 'pr-triage-labels.yml must isolate base-retarget concurrency lane')
+    assert.match(triageConcurrencyGroup, /pr-triage-labels-/, 'pr-triage-labels.yml must preserve per-PR concurrency lane')
+    assert.equal(triageWf.concurrency?.['cancel-in-progress'], false)
+    const triageCheckout = triageWf.jobs['sync-labels'].steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'))
+    assert.equal(
+      triageCheckout?.if,
+      "github.event_name == 'pull_request_target' && github.event.action == 'synchronize'",
+      'pr-triage-labels.yml must restrict checkout strictly to pull_request_target: synchronize',
+    )
+    assert.equal(triageCheckout?.with?.ref, '${{ github.sha }}')
+    assert.equal(triageCheckout?.with?.['persist-credentials'], false)
     const triageScript = triageWf.jobs['sync-labels'].steps.find((s) => s.with?.script)?.with?.script || ''
     assert.match(triageScript, /base_ref_changed/, 'pr-triage-labels.yml must durably reject approvals predating base_ref_changed')
+    assert.doesNotMatch(triageScript, /isForkReview/, 'pr-triage-labels.yml must remove dead isForkReview branch')
     assert.equal(triageWf.jobs['pr-merge-guard'], undefined, 'pr-merge-guard must live in its own workflow file')
 
     // Isolated pr-merge-guard.yml: no issue_comment/pull_request_review triggers, handles all milestone lifecycle events (including deleted), distinct job vs status context names.
@@ -1718,5 +1740,207 @@ describe('CI workflow separation and path classification', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
+  })
+
+  it('reconciles formal fork reviews on schedule/workflow_dispatch, enforces base_ref_changed/SHA/idempotency guards, and preserves issue_comment sync', async () => {
+    const triageWf = loadWorkflow('pr-triage-labels.yml')
+    const triageScript = triageWf.jobs['sync-labels'].steps.find((s) => s.with?.script)?.with?.script || ''
+    assert.ok(triageScript.length > 0)
+
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+    const runTriageScript = (github, context, core) => {
+      const fn = new AsyncFunction('github', 'context', 'core', 'require', triageScript)
+      return fn(github, context, core, harnessRequire)
+    }
+
+    const nowMs = Date.now()
+    const recentIso = new Date(nowMs - 10 * 60 * 1000).toISOString()
+    const staleIso = new Date(nowMs - 48 * 60 * 60 * 1000).toISOString()
+    const head1 = '1111111111111111111111111111111111111111'
+    const head2 = '2222222222222222222222222222222222222222'
+    const head3 = '3333333333333333333333333333333333333333'
+    const head4 = '4444444444444444444444444444444444444444'
+    const head5 = '5555555555555555555555555555555555555555'
+    const head6 = '6666666666666666666666666666666666666666'
+
+    const createFixture = () => {
+      const labelsByPr = new Map([
+        [101, new Set(['review/re-review'])],
+        [102, new Set(['review/re-review'])],
+        [103, new Set(['review/approved', 'reviewed-by/codex'])],
+        [104, new Set(['review/approved', 'reviewed-by/codex'])],
+        [105, new Set()],
+        [106, new Set()],
+      ])
+      const prs = [
+        { number: 101, state: 'open', updated_at: recentIso, head: { sha: head1 }, labels: [{ name: 'review/re-review' }] },
+        { number: 102, state: 'open', updated_at: recentIso, head: { sha: head2 }, labels: [{ name: 'review/re-review' }] },
+        { number: 103, state: 'open', updated_at: recentIso, head: { sha: head3 }, labels: [{ name: 'review/approved' }, { name: 'reviewed-by/codex' }] },
+        { number: 104, state: 'open', updated_at: recentIso, head: { sha: head4 }, labels: [{ name: 'review/approved' }, { name: 'reviewed-by/codex' }] },
+        { number: 105, state: 'open', updated_at: recentIso, head: { sha: head5 }, labels: [] },
+        { number: 106, state: 'open', updated_at: staleIso, head: { sha: head6 }, labels: [] },
+      ]
+      const reviewsByPr = new Map([
+        // PR #101: fork formal review by trusted collaborator matching head1 -> should apply review/approved + reviewed-by/codex
+        [101, [{
+          id: 1,
+          state: 'APPROVED',
+          submitted_at: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+          commit_id: head1,
+          author_association: 'COLLABORATOR',
+          user: { login: 'maintainer', type: 'User' },
+          body: `Review: approved\nReviewer: codex @ ${head1.slice(0, 7)}`,
+        }]],
+        // PR #102: approval predates base_ref_changed -> must be ignored
+        [102, [{
+          id: 2,
+          state: 'APPROVED',
+          submitted_at: new Date(nowMs - 20 * 60 * 1000).toISOString(),
+          commit_id: head2,
+          author_association: 'OWNER',
+          user: { login: 'owner', type: 'User' },
+          body: `Review: approved\nReviewer: claude-code @ ${head2.slice(0, 7)}`,
+        }]],
+        // PR #103: stale review SHA (e.g. after pure base sync) -> must NOT clobber existing review/approved
+        [103, [{
+          id: 3,
+          state: 'APPROVED',
+          submitted_at: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+          commit_id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          author_association: 'MEMBER',
+          user: { login: 'member', type: 'User' },
+          body: 'Review: approved\nReviewer: codex @ aaaaaaa',
+        }]],
+        // PR #104: already synced with review/approved + reviewed-by/codex -> must skip write API calls (idempotent)
+        [104, [{
+          id: 4,
+          state: 'APPROVED',
+          submitted_at: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+          commit_id: head4,
+          author_association: 'OWNER',
+          user: { login: 'owner', type: 'User' },
+          body: `Review: approved\nReviewer: codex @ ${head4.slice(0, 7)}`,
+        }]],
+        // PR #105: bot and untrusted reviews only -> must be ignored
+        [105, [
+          {
+            id: 5,
+            state: 'APPROVED',
+            submitted_at: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+            commit_id: head5,
+            author_association: 'COLLABORATOR',
+            user: { login: 'some-bot[bot]', type: 'Bot' },
+            body: `Review: approved\nReviewer: devin @ ${head5.slice(0, 7)}`,
+          },
+          {
+            id: 6,
+            state: 'APPROVED',
+            submitted_at: new Date(nowMs - 4 * 60 * 1000).toISOString(),
+            commit_id: head5,
+            author_association: 'CONTRIBUTOR',
+            user: { login: 'external', type: 'User' },
+            body: `Review: approved\nReviewer: codex @ ${head5.slice(0, 7)}`,
+          },
+        ]],
+        // PR #106: older than 24h lookback -> skipped on schedule, reconciled on workflow_dispatch
+        [106, [{
+          id: 7,
+          state: 'CHANGES_REQUESTED',
+          submitted_at: new Date(nowMs - 48 * 60 * 60 * 1000).toISOString(),
+          commit_id: head6,
+          author_association: 'OWNER',
+          user: { login: 'owner', type: 'User' },
+          body: `Review: changes-requested\nReviewer: claude-code @ ${head6.slice(0, 7)}`,
+        }]],
+      ])
+      const timelineByPr = new Map([
+        [102, [{ event: 'base_ref_changed', created_at: new Date(nowMs - 10 * 60 * 1000).toISOString() }]],
+      ])
+
+      const writeCalls = []
+      const github = {
+        paginate: async (fn, params) => {
+          const res = await fn(params)
+          return res.data
+        },
+        rest: {
+          pulls: {
+            list: async ({ page = 1 }) => ({ data: page === 1 ? prs : [] }),
+            get: async ({ pull_number }) => {
+              const pr = prs.find((p) => p.number === pull_number)
+              return { data: pr }
+            },
+            listReviews: async ({ pull_number }) => ({ data: reviewsByPr.get(pull_number) || [] }),
+          },
+          issues: {
+            listComments: async () => ({ data: [] }),
+            listEventsForTimeline: async ({ issue_number }) => ({ data: timelineByPr.get(issue_number) || [] }),
+            listLabelsOnIssue: async ({ issue_number }) => ({
+              data: [...(labelsByPr.get(issue_number) || [])].map((name) => ({ name })),
+            }),
+            addLabels: async ({ issue_number, labels }) => {
+              writeCalls.push({ op: 'add', issue_number, labels })
+              const set = labelsByPr.get(issue_number) || new Set()
+              for (const l of labels) set.add(l)
+              labelsByPr.set(issue_number, set)
+            },
+            removeLabel: async ({ issue_number, name }) => {
+              writeCalls.push({ op: 'remove', issue_number, name })
+              labelsByPr.get(issue_number)?.delete(name)
+            },
+          },
+        },
+      }
+      const logs = { info: [], warning: [] }
+      const core = {
+        info: (msg) => logs.info.push(msg),
+        warning: (msg) => logs.warning.push(msg),
+      }
+      return { github, core, labelsByPr, writeCalls, logs }
+    }
+
+    // 1. Scheduled sweep: reconciles #101, ignores #102/#103/#104/#105, and stops before stale #106.
+    const sched = createFixture()
+    await runTriageScript(sched.github, { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} }, sched.core)
+    assert.deepEqual([...sched.labelsByPr.get(101)].sort(), ['review/approved', 'reviewed-by/codex'])
+    assert.deepEqual([...sched.labelsByPr.get(102)].sort(), ['review/re-review'])
+    assert.deepEqual([...sched.labelsByPr.get(103)].sort(), ['review/approved', 'reviewed-by/codex'])
+    assert.deepEqual([...sched.labelsByPr.get(104)].sort(), ['review/approved', 'reviewed-by/codex'])
+    assert.deepEqual([...sched.labelsByPr.get(105)].sort(), [])
+    assert.deepEqual([...sched.labelsByPr.get(106)].sort(), [])
+    assert.ok(
+      sched.writeCalls.every((c) => c.issue_number === 101),
+      `expected label writes only on PR #101, got: ${JSON.stringify(sched.writeCalls)}`,
+    )
+
+    // 2. Manual workflow_dispatch sweep: reconciles both #101 and older open PR #106.
+    const dispatch = createFixture()
+    await runTriageScript(dispatch.github, { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'workflow_dispatch', payload: {} }, dispatch.core)
+    assert.deepEqual([...dispatch.labelsByPr.get(101)].sort(), ['review/approved', 'reviewed-by/codex'])
+    assert.deepEqual([...dispatch.labelsByPr.get(106)].sort(), ['review/changes-requested', 'reviewed-by/claude-code'])
+    assert.ok(
+      dispatch.writeCalls.every((c) => c.issue_number === 101 || c.issue_number === 106),
+      `expected label writes only on PR #101 and #106, got: ${JSON.stringify(dispatch.writeCalls)}`,
+    )
+
+    // 3. Immediate issue_comment sync still works for structured review comments.
+    const commentRun = createFixture()
+    await runTriageScript(
+      commentRun.github,
+      {
+        repo: { owner: 'Fei-Craft', repo: 'DS-Bot' },
+        eventName: 'issue_comment',
+        payload: {
+          issue: { number: 105, state: 'open', pull_request: {} },
+          comment: {
+            author_association: 'OWNER',
+            user: { login: 'owner', type: 'User' },
+            body: `Review: approved\nReviewer: codex @ ${head5.slice(0, 7)}`,
+          },
+        },
+      },
+      commentRun.core,
+    )
+    assert.deepEqual([...commentRun.labelsByPr.get(105)].sort(), ['review/approved', 'reviewed-by/codex'])
   })
 })

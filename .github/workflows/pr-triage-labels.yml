@@ -5,25 +5,30 @@ on:
     types: [opened, edited, synchronize]
   issue_comment:
     types: [created]
-  pull_request_review:
-    types: [submitted]
+  schedule:
+    # Reconcile formal PR reviews (including fork PRs) in trusted base-repo context.
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Base-retarget events use a dedicated concurrency lane so comments, body edits, or
-# synchronize pushes can never evict a pending base-retarget invalidation run.
+# Base-retarget events and scheduled/manual reconciliation use dedicated concurrency
+# lanes so comments, body edits, synchronize pushes, or background sweeps never collide.
 concurrency:
   group: >-
-    ${{ github.event_name == 'pull_request_target' && github.event.action == 'edited' && github.event.changes.base != null
-        && format('pr-triage-retarget-{0}', github.event.pull_request.number)
-        || format('pr-triage-labels-{0}', github.event.pull_request.number || github.event.issue.number) }}
+    ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        && 'pr-triage-reconcile'
+        || (github.event_name == 'pull_request_target' && github.event.action == 'edited' && github.event.changes.base != null
+            && format('pr-triage-retarget-{0}', github.event.pull_request.number)
+            || format('pr-triage-labels-{0}', github.event.pull_request.number || github.event.issue.number)) }}
   cancel-in-progress: false
 
 jobs:
   sync-labels:
     name: Sync agent and review labels
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       issues: write
@@ -31,7 +36,8 @@ jobs:
     if: >-
       (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null)) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open') ||
-      (github.event_name == 'pull_request_review' && github.event.pull_request.state == 'open')
+      (github.event_name == 'schedule' && github.repository == 'Fei-Craft/DS-Bot') ||
+      github.event_name == 'workflow_dispatch'
     steps:
       - name: Checkout pure-sync verifier from trusted base
         if: github.event_name == 'pull_request_target' && github.event.action == 'synchronize'
@@ -259,6 +265,105 @@ jobs:
               }
             }
 
+            async function collectTrustedReviewMarkers(owner, repo, issueNumber, { fetchTimelineIfEmpty = true } = {}) {
+              const [comments, reviews] = await Promise.all([
+                github.paginate(github.rest.issues.listComments, {
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  per_page: 100,
+                }),
+                github.paginate(github.rest.pulls.listReviews, {
+                  owner,
+                  repo,
+                  pull_number: issueNumber,
+                  per_page: 100,
+                }),
+              ]);
+
+              const trustedMarkers = [];
+              for (const comment of comments) {
+                if (comment?.user?.type === 'Bot') continue;
+                if (!TRUSTED_ASSOCIATIONS.has(comment?.author_association)) continue;
+                const ts = Date.parse(comment.created_at || '');
+                if (Number.isNaN(ts)) continue;
+                const parsed = parseReviewComment(comment.body);
+                if (!parsed) continue;
+                if (parsed.status !== 'review/re-review' && !parsed.reviewedSha) continue;
+                trustedMarkers.push({
+                  ts,
+                  id: Number(comment.id) || 0,
+                  source: 'comment',
+                  status: parsed.status,
+                  reviewedBy: parsed.reviewedBy,
+                  sha: parsed.reviewedSha || null,
+                  commitId: null,
+                  reviewedSha: parsed.reviewedSha || null,
+                });
+              }
+              for (const review of reviews) {
+                if (review?.user?.type === 'Bot') continue;
+                if (!TRUSTED_ASSOCIATIONS.has(review?.author_association)) continue;
+                if (review?.state === 'PENDING' || !review?.submitted_at) continue;
+                const ts = Date.parse(review.submitted_at);
+                if (Number.isNaN(ts)) continue;
+                const parsed = parseReviewComment(review.body);
+                if (!parsed) continue;
+                const commitId = review.commit_id
+                  ? String(review.commit_id).trim().toLowerCase()
+                  : null;
+                let sha = commitId || parsed.reviewedSha || null;
+                if (commitId && parsed.reviewedSha && !commitId.startsWith(parsed.reviewedSha)) {
+                  sha = null;
+                }
+                if (parsed.status !== 'review/re-review' && !sha) continue;
+                trustedMarkers.push({
+                  ts,
+                  id: Number(review.id) || 0,
+                  source: 'review',
+                  status: parsed.status,
+                  reviewedBy: parsed.reviewedBy,
+                  sha,
+                  commitId,
+                  reviewedSha: parsed.reviewedSha || null,
+                });
+              }
+
+              trustedMarkers.sort((a, b) => {
+                if (a.ts !== b.ts) return a.ts - b.ts;
+                // Fail-closed on same-second cross-source ties: non-approval verdicts sort later.
+                const rankA = a.status === 'review/approved' ? 0 : 1;
+                const rankB = b.status === 'review/approved' ? 0 : 1;
+                if (rankA !== rankB) return rankA - rankB;
+                return a.id - b.id;
+              });
+
+              let latestRetargetTs = -1;
+              if (trustedMarkers.length > 0 || fetchTimelineIfEmpty) {
+                const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  per_page: 100,
+                });
+                latestRetargetTs = timeline.reduce((maxTs, ev) => {
+                  if (ev?.event !== 'base_ref_changed') return maxTs;
+                  const ts = Date.parse(ev.created_at || '');
+                  return Number.isNaN(ts) ? maxTs : Math.max(maxTs, ts);
+                }, -1);
+              }
+
+              return { trustedMarkers, latestRetargetTs };
+            }
+
+            function markerMatchesHeadSha(marker, liveHeadSha) {
+              if (!liveHeadSha) return false;
+              if (marker.commitId && marker.commitId !== liveHeadSha) return false;
+              if (marker.reviewedSha && !liveHeadSha.startsWith(marker.reviewedSha)) return false;
+              if (!marker.reviewedSha && (marker.source === 'comment' || !marker.commitId)) return false;
+              return true;
+            }
+
             const { owner, repo } = context.repo;
             const eventName = context.eventName;
 
@@ -340,81 +445,11 @@ jobs:
                         !liveBaseRef.startsWith('-') &&
                         !/[\s\x00-\x1f\x7f~^:?*[\\]|\.\./.test(liveBaseRef);
 
-                      const [comments, reviews, timeline] = await Promise.all([
-                        github.paginate(github.rest.issues.listComments, {
-                          owner,
-                          repo,
-                          issue_number: issueNumber,
-                          per_page: 100,
-                        }),
-                        github.paginate(github.rest.pulls.listReviews, {
-                          owner,
-                          repo,
-                          pull_number: issueNumber,
-                          per_page: 100,
-                        }),
-                        github.paginate(github.rest.issues.listEventsForTimeline, {
-                          owner,
-                          repo,
-                          issue_number: issueNumber,
-                          per_page: 100,
-                        }),
-                      ]);
-
-                      const trustedMarkers = [];
-                      for (const comment of comments) {
-                        if (comment?.user?.type === 'Bot') continue;
-                        if (!TRUSTED_ASSOCIATIONS.has(comment?.author_association)) continue;
-                        const ts = Date.parse(comment.created_at || '');
-                        if (Number.isNaN(ts)) continue;
-                        const parsed = parseReviewComment(comment.body);
-                        if (!parsed) continue;
-                        if (parsed.status !== 'review/re-review' && !parsed.reviewedSha) continue;
-                        trustedMarkers.push({
-                          ts,
-                          id: Number(comment.id) || 0,
-                          status: parsed.status,
-                          sha: parsed.reviewedSha || null,
-                        });
-                      }
-                      for (const review of reviews) {
-                        if (review?.user?.type === 'Bot') continue;
-                        if (!TRUSTED_ASSOCIATIONS.has(review?.author_association)) continue;
-                        if (review?.state === 'PENDING' || !review?.submitted_at) continue;
-                        const ts = Date.parse(review.submitted_at);
-                        if (Number.isNaN(ts)) continue;
-                        const parsed = parseReviewComment(review.body);
-                        if (!parsed) continue;
-                        const commitId = review.commit_id
-                          ? String(review.commit_id).trim().toLowerCase()
-                          : null;
-                        let sha = commitId || parsed.reviewedSha || null;
-                        if (commitId && parsed.reviewedSha && !commitId.startsWith(parsed.reviewedSha)) {
-                          sha = null;
-                        }
-                        if (parsed.status !== 'review/re-review' && !sha) continue;
-                        trustedMarkers.push({
-                          ts,
-                          id: Number(review.id) || 0,
-                          status: parsed.status,
-                          sha,
-                        });
-                      }
-
-                      trustedMarkers.sort((a, b) => {
-                        if (a.ts !== b.ts) return a.ts - b.ts;
-                        // Fail-closed on same-second cross-source ties: non-approval verdicts sort later.
-                        const rankA = a.status === 'review/approved' ? 0 : 1;
-                        const rankB = b.status === 'review/approved' ? 0 : 1;
-                        if (rankA !== rankB) return rankA - rankB;
-                        return a.id - b.id;
-                      });
-
-                      const latestRetargetTs = timeline.reduce((maxTs, ev) => {
-                        if (ev?.event !== 'base_ref_changed') return maxTs;
-                        const ts = Date.parse(ev.created_at || '');
-                        return Number.isNaN(ts) ? maxTs : Math.max(maxTs, ts);
-                      }, -1);
+                      const { trustedMarkers, latestRetargetTs } = await collectTrustedReviewMarkers(
+                        owner,
+                        repo,
+                        issueNumber,
+                      );
 
                       if (
                         livePr?.state === 'open' &&
@@ -569,29 +604,14 @@ jobs:
               return;
             }
 
-            if (eventName === 'issue_comment' || eventName === 'pull_request_review') {
-              const isComment = eventName === 'issue_comment';
-              let isForkReview = false;
-              if (isComment) {
-                if (!context.payload.issue?.pull_request || context.payload.issue.state !== 'open') return;
-              } else {
-                const pr = context.payload.pull_request;
-                if (!pr || pr.state !== 'open') return;
-                isForkReview = Boolean(
-                  pr.head?.repo?.full_name &&
-                  pr.base?.repo?.full_name &&
-                  pr.head.repo.full_name !== pr.base.repo.full_name,
-                );
-              }
-
-              const source = isComment ? context.payload.comment : context.payload.review;
-              const issueNumber = isComment
-                ? context.payload.issue.number
-                : context.payload.pull_request?.number;
+            if (eventName === 'issue_comment') {
+              if (!context.payload.issue?.pull_request || context.payload.issue.state !== 'open') return;
+              const source = context.payload.comment;
+              const issueNumber = context.payload.issue.number;
               if (!source || !issueNumber) return;
 
               if (source.user?.type === 'Bot') {
-                core.info(`PR #${issueNumber}: ignoring bot comment/review from ${source.user.login}.`);
+                core.info(`PR #${issueNumber}: ignoring bot comment from ${source.user.login}.`);
                 return;
               }
               if (!TRUSTED_ASSOCIATIONS.has(source.author_association)) {
@@ -601,11 +621,6 @@ jobs:
 
               const parsed = parseReviewComment(source.body);
               if (!parsed) return;
-
-              if (isForkReview) {
-                core.warning(`PR #${issueNumber}: fork pull_request_review has a read-only token; post a regular PR comment or update labels manually.`);
-                return;
-              }
 
               const { data: livePr } = await github.rest.pulls.get({
                 owner,
@@ -619,18 +634,8 @@ jobs:
               const liveHeadSha = String(livePr.head?.sha || '').toLowerCase();
 
               if (parsed.status !== 'review/re-review') {
-                const reviewCommitId = !isComment && source.commit_id
-                  ? String(source.commit_id).toLowerCase()
-                  : null;
-
                 if (!liveHeadSha) {
                   core.warning(`PR #${issueNumber}: missing live head SHA; skipping verdict.`);
-                  return;
-                }
-                if (reviewCommitId && reviewCommitId !== liveHeadSha) {
-                  core.info(
-                    `PR #${issueNumber}: ignoring stale review for ${reviewCommitId.slice(0, 8)} (current head is ${liveHeadSha.slice(0, 8)}).`,
-                  );
                   return;
                 }
                 if (parsed.reviewedSha) {
@@ -640,7 +645,7 @@ jobs:
                     );
                     return;
                   }
-                } else if (isComment || !reviewCommitId) {
+                } else {
                   core.info(
                     `PR #${issueNumber}: ignoring ${parsed.status} without a reviewed commit SHA matching head ${liveHeadSha.slice(0, 8)}.`,
                   );
@@ -660,4 +665,134 @@ jobs:
               core.info(
                 `PR #${issueNumber}: synced ${parsed.status}${parsed.reviewedBy ? ` + ${parsed.reviewedBy}` : ''}.`,
               );
+              return;
+            }
+
+            if (eventName === 'schedule' || eventName === 'workflow_dispatch') {
+              const isSchedule = eventName === 'schedule';
+              const lookbackMs = 24 * 60 * 60 * 1000;
+              const cutoffMs = Date.now() - lookbackMs;
+              const maxPrs = isSchedule ? 50 : 200;
+
+              const openPrs = [];
+              for (let page = 1; openPrs.length < maxPrs; page += 1) {
+                const { data: batch } = await github.rest.pulls.list({
+                  owner,
+                  repo,
+                  state: 'open',
+                  sort: 'updated',
+                  direction: 'desc',
+                  per_page: 100,
+                  page,
+                });
+                if (!Array.isArray(batch) || batch.length === 0) break;
+                let hitCutoff = false;
+                for (const pr of batch) {
+                  if (openPrs.length >= maxPrs) break;
+                  if (isSchedule) {
+                    const updatedTs = Date.parse(pr.updated_at || '');
+                    if (!Number.isNaN(updatedTs) && updatedTs < cutoffMs) {
+                      hitCutoff = true;
+                      break;
+                    }
+                  }
+                  openPrs.push(pr);
+                }
+                if (hitCutoff || batch.length < 100) break;
+              }
+
+              core.info(
+                `Reconciling review labels across ${openPrs.length} open PR(s) (${eventName}).`,
+              );
+
+              let updatedCount = 0;
+              for (const pr of openPrs) {
+                const issueNumber = pr.number;
+                const liveHeadSha = String(pr.head?.sha || '').trim().toLowerCase();
+                if (!issueNumber || !liveHeadSha) continue;
+
+                try {
+                  const { trustedMarkers, latestRetargetTs } = await collectTrustedReviewMarkers(
+                    owner,
+                    repo,
+                    issueNumber,
+                    { fetchTimelineIfEmpty: false },
+                  );
+                  const postRetargetMarkers = trustedMarkers.filter(
+                    (m) => latestRetargetTs < 0 || m.ts > latestRetargetTs,
+                  );
+                  if (postRetargetMarkers.length === 0) continue;
+
+                  const latest = postRetargetMarkers[postRetargetMarkers.length - 1];
+                  if (latest.status !== 'review/re-review' && !markerMatchesHeadSha(latest, liveHeadSha)) {
+                    continue;
+                  }
+
+                  const targetStatus = latest.status;
+                  const targetReviewedBy = new Set();
+                  if (targetStatus !== 'review/re-review') {
+                    // Collect all trusted reviewers for the current head since the last re-review reset.
+                    let startIdx = 0;
+                    for (let i = postRetargetMarkers.length - 1; i >= 0; i -= 1) {
+                      if (postRetargetMarkers[i].status === 'review/re-review') {
+                        startIdx = i + 1;
+                        break;
+                      }
+                    }
+                    for (let i = startIdx; i < postRetargetMarkers.length; i += 1) {
+                      const m = postRetargetMarkers[i];
+                      if (m.reviewedBy && markerMatchesHeadSha(m, liveHeadSha)) {
+                        targetReviewedBy.add(m.reviewedBy);
+                      }
+                    }
+                  }
+
+                  const snapshotLabels = new Set((pr.labels || []).map((l) => l.name));
+                  const plannedRemove = REVIEW_STATUS_LABELS.filter(
+                    (l) => l !== targetStatus && snapshotLabels.has(l),
+                  );
+                  if (targetStatus === 'review/re-review') {
+                    for (const l of REVIEWED_BY_LABELS) {
+                      if (snapshotLabels.has(l)) plannedRemove.push(l);
+                    }
+                  }
+                  const plannedAdd = [targetStatus, ...targetReviewedBy].filter(
+                    (l) => !snapshotLabels.has(l),
+                  );
+                  if (plannedRemove.length === 0 && plannedAdd.length === 0) continue;
+
+                  // Re-verify live PR state and head SHA before writing to avoid stale writes mid-sweep.
+                  const { data: livePr } = await github.rest.pulls.get({
+                    owner,
+                    repo,
+                    pull_number: issueNumber,
+                  });
+                  if (!livePr || livePr.state !== 'open') continue;
+                  const refreshedHeadSha = String(livePr.head?.sha || '').trim().toLowerCase();
+                  if (refreshedHeadSha !== liveHeadSha) {
+                    core.info(
+                      `PR #${issueNumber}: head moved during reconcile (${liveHeadSha.slice(0, 8)} -> ${refreshedHeadSha.slice(0, 8)}); skipping.`,
+                    );
+                    continue;
+                  }
+
+                  const current = await getCurrentLabels(owner, repo, issueNumber);
+                  const toRemove = REVIEW_STATUS_LABELS.filter((l) => l !== targetStatus);
+                  const toAdd = [targetStatus, ...targetReviewedBy];
+                  if (targetStatus === 'review/re-review') {
+                    toRemove.push(...REVIEWED_BY_LABELS);
+                  }
+                  await applyLabelDiff(owner, repo, issueNumber, current, toRemove, toAdd);
+                  updatedCount += 1;
+                  core.info(
+                    `PR #${issueNumber}: reconciled ${targetStatus}${targetReviewedBy.size > 0 ? ` + ${[...targetReviewedBy].join(', ')}` : ''}.`,
+                  );
+                } catch (err) {
+                  core.warning(
+                    `PR #${issueNumber}: review label reconciliation failed (${err?.message || err}); continuing.`,
+                  );
+                }
+              }
+
+              core.info(`Review label reconciliation finished (${updatedCount} PR(s) updated).`);
             }
