@@ -537,9 +537,13 @@ test('folded user messages, URL credentials, group chats, and earlier parts neve
 
 test('desktop messages keep API routes literal alongside real and explicit file references', () => {
   const prose = 'GET /api/v1/users，/api/v1.0，/v1/models/gpt-4.1，/v1beta/models/list，/v1alpha/models，/apis/apps/v1/deployments，/login/callback?file=a.json，/tmp/users.md and /v2/teams/42?file=a.json'
-  for (const path of ['/api/users.js', '/api/tools/README', '/api/tools/build:7', '/api/v1.0', '/v1/models/gpt-4.1', '/v1beta/models/list', '/v1alpha/models', '/apis/apps/v1/deployments', '/login/callback?file=a.json', '/usr/local/bin/node', './api/v1/users']) {
+  for (const path of ['/api/users.js', '/api/tools/README', '/api/tools/build:7', '/usr/local/bin/node', './api/v1/users']) {
     assert.equal(isInlineCodeFilePath(path)?.display, path)
     assert.deepEqual(plain(extractProseFileRefs(path).map(ref => ref.target.display)), [path])
+  }
+  for (const path of ['/api/v1.0', '/v1/models/gpt-4.1', '/v1beta/models/list', '/v1alpha/models', '/apis/apps/v1/deployments', '/login/callback?file=a.json']) {
+    assert.equal(isInlineCodeFilePath(path), null)
+    assert.deepEqual(plain(extractProseFileRefs(path)), [])
   }
   for (const [Component, suffix] of [
     [MarkdownText, '`/api/posts/` [local](file:///api/tools/build)'],
