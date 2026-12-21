@@ -22,6 +22,7 @@ import {
   mkStateDir,
   startServer,
   callOk,
+  callErr,
   delegateAndCapture,
   runAnswerCli,
   archiveFiles,
@@ -29,6 +30,7 @@ import {
   SERVER_ENTRY,
 } from "./harness/bridge-env.mjs";
 import { runCli } from "./harness/helpers.mjs";
+import { StdioMcpClient } from "./harness/mcp-stdio-client.mjs";
 import { loadConfig, redact, validateProductionWebhookUrl } from "../lib/config.js";
 import { renderSetupTemplate } from "../lib/template.js";
 import { createLedger, sha256hex, withDirLock } from "../lib/ledger.js";
@@ -1355,6 +1357,42 @@ test("MCP tools require a state directory explicitly assigned to the Bot", async
   for (const name of ["delegate", "status", "wait", "result"]) {
     await assert.rejects(bridge.callTool(name, {}), { code: "config_invalid", message: /GROKBOT_BRIDGE_STATE_DIR/ });
   }
+});
+
+test("MCP initializes without a state directory when HOME cannot contain the default directory", async (t) => {
+  const dir = mkStateDir();
+  const unusableHome = path.join(dir, "not-a-directory");
+  fs.writeFileSync(unusableHome, "");
+  const env = buildServerEnv({ extra: { HOME: unusableHome, USERPROFILE: unusableHome } });
+  const client = new StdioMcpClient(process.execPath, [SERVER_ENTRY], { env });
+  t.after(async () => {
+    await client.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  await client.initialize();
+  assert.equal((await client.listTools()).tools.length, 4);
+  const result = await callErr(client, "status", {});
+  assert.equal(result.code, "config_invalid");
+  assert.match(result.error, /GROKBOT_BRIDGE_STATE_DIR/);
+});
+
+test("MCP reports an unusable configured state directory as a tool error", async (t) => {
+  const dir = mkStateDir();
+  const stateDir = path.join(dir, "not-a-directory");
+  fs.writeFileSync(stateDir, "");
+  const env = buildServerEnv({ stateDir });
+  const client = new StdioMcpClient(process.execPath, [SERVER_ENTRY], { env });
+  t.after(async () => {
+    await client.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  await client.initialize();
+  const result = await callErr(client, "status", {});
+  assert.equal(result.code, "state_dir_unavailable");
+  assert.match(result.error, /cannot initialize the state directory/);
+  assert.deepEqual(await client.request("ping"), {});
 });
 
 test("relative state paths give the answer CLI an absolute path across working directories", async () => {

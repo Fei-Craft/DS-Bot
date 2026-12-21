@@ -26,7 +26,16 @@ function log(message) {
 
 async function main() {
   const ledger = createLedger({ stateDir: config.stateDir, redact: (text) => redact(text, config) })
-  await ledger.ensureDirs({ verifyPublication: true })
+  let stateDirError
+  if (config.stateDirConfigured) {
+    try {
+      await ledger.ensureDirs({ verifyPublication: true })
+    } catch (error) {
+      stateDirError = Object.assign(new Error(`cannot initialize the state directory: ${error.message}`), {
+        code: 'state_dir_unavailable',
+      })
+    }
+  }
 
   if (config.testModeConflict) {
     log('REFUSING WORK: test mode coexists with production secrets — delegate will fail closed')
@@ -80,6 +89,7 @@ async function main() {
         ? (signal ? AbortSignal.any([signal, eofSignal]) : eofSignal)
         : signal
       try {
+        if (stateDirError && bridge.tools.some((tool) => tool.name === name)) throw stateDirError
         const out = await bridge.callTool(name, args, { signal: toolSignal })
         return {
           content: [{ type: 'text', text: JSON.stringify(out, null, 2) }],

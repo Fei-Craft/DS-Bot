@@ -57,6 +57,9 @@ function parseArgs(argv) {
       out.positional.push(arg)
     }
   }
+  if (out.stateDir !== null && out.stateDir.trim() === '') {
+    throw new Error('--state-dir must not be blank')
+  }
   return out
 }
 

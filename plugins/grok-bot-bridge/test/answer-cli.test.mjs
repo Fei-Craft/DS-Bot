@@ -145,6 +145,18 @@ test("unknown job id: exit 5, archived as orphan, no job created", async () => {
   assert.ok(archiveFiles(stateDir, ghostId, "orphan").length >= 1);
 });
 
+test("blank --state-dir values are rejected without writing in the working directory", async (t) => {
+  const cwd = mkStateDir();
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const input = "job_00000000000000000000000000000000\nfake-token\nanswer";
+  for (const args of [["--state-dir", ""], ["--state-dir", "  "], ["--state-dir="], ["--state-dir=  "]]) {
+    const result = await runCli(process.execPath, [ANSWER_CLI, ...args], { cwd, env, input });
+    assert.equal(result.code, 2, result.stderr);
+    assert.match(result.stderr, /--state-dir must not be blank/);
+    assert.deepEqual(fs.readdirSync(cwd), []);
+  }
+});
+
 test("late answer after terminal completed: exit 5, archived, state unchanged", async () => {
   const { jobId, token } = await freshJob();
   await runAnswerCli({ jobId, token, body: "on time", stateDir });
