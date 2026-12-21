@@ -61,6 +61,19 @@ export function createAppearanceHost(doc = typeof document !== 'undefined' ? doc
     getBaseline: baseline,
     getEffective: effective,
     hasOverrides: () => overrides.size > 0,
+    // A mount-time sync of the user's current mode must not clear a plugin override
+    // when the mode is already the same (e.g. an App remount after an error). Only a
+    // real mode change is an explicit appearance choice that clears overrides.
+    syncMode(next) {
+      const wanted = asScheme(next)
+      if (wanted === mode) return false
+      const hadOverrides = overrides.size > 0
+      mode = wanted
+      overrides.clear()
+      paint()
+      notify('mode')
+      return hadOverrides
+    },
     setMode(next) {
       const wanted = asScheme(next)
       if (wanted === mode && overrides.size === 0) return false
@@ -116,5 +129,5 @@ export function appearanceHostFor(doc = null) {
 
 /** @param {'light' | 'dark' | undefined} mode - undefined follows the system */
 export function paintMode(mode) {
-  appearanceHostFor(typeof document === 'undefined' ? null : document).setMode(mode)
+  appearanceHostFor(typeof document === 'undefined' ? null : document).syncMode(mode)
 }

@@ -55,6 +55,7 @@ const entryCode = `
   export { createAppearanceHost, appearanceHostFor, paintMode } from './ui/src/mode.js'
   export { createDshSessionServices } from './ui/src/dsh-session-services.js'
   export { createSource } from '../ds-bot/src/client/sources.js'
+  export { clearClientErrors, clientErrors } from '../ds-bot/src/client/diagnostics.js'
   export {
     reloadExternalUiPlugins,
     resetExternalUiPluginsForTest,
@@ -1839,4 +1840,216 @@ test('a sibling subpackage can require the dshInject modules declared by its mai
   assert.equal(typeof captured.engine.getTheme, 'function')
   assert.equal(captured.engine.getTheme().active.id, 'light')
   loader.dispose()
+})
+
+test('a sibling subpackage resolves its own client chunk and invalidates it with the owner', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let captured = null
+  let chunkRuns = 0
+  let engineRuns = 0
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'dsh-wallpaper-engine',
+        chunk: 'client.render.js',
+        factory: () => {
+          chunkRuns += 1
+          return { render: () => 'rendered' }
+        },
+      })
+      sandbox.__ModuleLoader__.load({
+        id: 'dsh-wallpaper-engine',
+        factory: (require) => {
+          engineRuns += 1
+          const renderer = require('./client.render.js')
+          return { apply() { captured = renderer } }
+        },
+      })
+      sandbox.__ModuleLoader__.load({
+        id: 'wallpaper',
+        factory: (require) => {
+          const engine = require('dsh-wallpaper-engine')
+          return { apply() { engine.apply() } }
+        },
+      })
+    },
+  })
+  const descriptor = { id: 'dsh:wallpaper', packageName: 'wallpaper', url: '/api/w/client.js', kind: 'dsh-client' }
+  const install = await loader.loadDshClientPlugin(descriptor, {})
+  install(makeFakeCtx('wallpaper'))
+  assert.equal(captured.render(), 'rendered')
+  assert.equal(chunkRuns, 1)
+  assert.equal(engineRuns, 1)
+
+  loader.invalidate('wallpaper')
+  const installAgain = await loader.loadDshClientPlugin(descriptor, {})
+  installAgain(makeFakeCtx('wallpaper'))
+  assert.equal(captured.render(), 'rendered')
+  assert.equal(chunkRuns, 2, 'invalidate evicts the sibling chunk factory too')
+  assert.equal(engineRuns, 2)
+  loader.dispose()
+})
+
+test('syncExternalUiPlugins reloads a dsh-client plugin when its manifest dshInject changes', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  let factoryRuns = 0
+  let injected = null
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: 'inject-late',
+        factory: (require) => {
+          factoryRuns += 1
+          return {
+            apply() {
+              try { injected = require('@deepseek-ai/dsh-client-ui-theme') } catch { injected = null }
+            },
+          }
+        },
+      })
+    },
+  })
+  let dshInject
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      uiPluginsDir: '/tmp/ui-plugins',
+      plugins: [{
+        id: 'dsh-inject-late',
+        name: 'Inject Late',
+        source: 'dsh-bundle',
+        kind: 'dsh-client',
+        packageName: 'inject-late',
+        url: '/api/ui-plugins/files/inject-late/client.js',
+        pages: [],
+        inject: [],
+        ...(dshInject === undefined ? {} : { dshInject }),
+      }],
+    }),
+  })
+  const settle = async (check) => {
+    for (let i = 0; i < 100 && !check(); i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.ok(check(), 'the plugin did not reach the expected state')
+  }
+
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  await settle(() => factoryRuns === 1 && runtime.getSnapshot().find(p => p.id === 'dsh-inject-late')?.status === 'active')
+  assert.equal(injected, null, 'without a dshInject declaration the theme module is not available')
+
+  dshInject = ['@deepseek-ai/dsh-client-ui-theme']
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  await settle(() => factoryRuns === 2 && typeof injected?.useTheme === 'function')
+  assert.equal(factoryRuns, 2, 'the changed dshInject re-materializes the plugin')
+  assert.equal(typeof injected?.useTheme, 'function')
+
+  mod.resetExternalUiPluginsForTest()
+  dshLoader.dispose()
+})
+
+test('setFontSize rejects inherited prototype keys as unknown font roles without changing state', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  for (const [role, px] of [['constructor', -5], ['toString', 16], ['__proto__', 16]]) {
+    assert.throws(() => bridge.service.setFontSize(role, px), /unknown font role/)
+  }
+  const fontSizes = bridge.service.getTheme().fontSizes
+  assert.equal(fontSizes.text, 14)
+  assert.equal(fontSizes.code, 11)
+  assert.equal(fontSizes.terminal, 13)
+  assert.deepEqual(Object.keys(fontSizes).sort(), ['code', 'terminal', 'text'])
+  bridge.dispose()
+})
+
+test('register rejects non-string, empty and control-character theme token values before changing state', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  const scope = bridge.scope('token-value')
+  const before = bridge.service.getTheme().themes.map(theme => theme.id)
+  const cases = [
+    [{}, 'must be a string'],
+    [undefined, 'must be a string'],
+    [1n, 'must be a string'],
+    ['', 'must not be empty'],
+    ['   ', 'must not be empty'],
+    ['x\u0000y', 'must not contain control characters'],
+  ]
+  for (const [value, message] of cases) {
+    assert.throws(
+      () => scope.register({ id: 'bad-value', colorScheme: 'light', tokens: { '--dsw-bad-value': value } }),
+      (error) => error?.name === 'TypeError' && error.message.includes(message),
+    )
+  }
+  assert.deepEqual(bridge.service.getTheme().themes.map(theme => theme.id), before)
+  const dispose = scope.register({ id: 'good-value', colorScheme: 'light', tokens: { '--dsw-good-value': '#fff' } })
+  assert.ok(bridge.service.getTheme().themes.some(theme => theme.id === 'good-value'))
+  dispose()
+  bridge.dispose()
+})
+
+test('createDshBotCall classifies HTTP, invalid JSON, malformed envelope and gateway failures by delivery phase', async () => {
+  const { mod } = loadBundleModule()
+  const expectReject = async (response, check) => {
+    const call = mod.createDshBotCall(async () => response)
+    await assert.rejects(() => call.call('probe', {}), (error) => { check(error); return true })
+  }
+
+  mod.clearClientErrors()
+  await expectReject({ ok: false, status: 503 }, (error) => {
+    assert.equal(error.code, 'HTTP_503')
+    assert.equal(error.status, 503)
+    assert.equal(error.transport, true)
+    assert.equal(error.phase, 'delivered-unknown')
+  })
+  assert.ok(mod.clientErrors().some(entry => entry.code === 'HTTP_503'))
+
+  mod.clearClientErrors()
+  await expectReject({ ok: false, status: 404 }, (error) => {
+    assert.equal(error.code, 'HTTP_404')
+    assert.equal(error.status, 404)
+    assert.equal(error.transport, false)
+    assert.equal(error.phase, 'not-delivered')
+  })
+
+  mod.clearClientErrors()
+  await expectReject({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad json') } }, (error) => {
+    assert.equal(error.code, 'NETWORK')
+    assert.equal(error.transport, true)
+    assert.equal(error.phase, 'delivered-unknown')
+    assert.match(error.message, /invalid JSON/)
+  })
+  assert.ok(mod.clientErrors().some(entry => entry.code === 'NETWORK'))
+
+  for (const payload of [null, { ok: false }, { ok: false, error: {} }, { ok: false, error: 'nope' }, { ok: false, error: { code: '' } }]) {
+    mod.clearClientErrors()
+    await expectReject({ ok: true, status: 200, json: async () => payload }, (error) => {
+      assert.equal(error.code, 'NETWORK')
+      assert.equal(error.transport, true)
+      assert.equal(error.phase, 'delivered-unknown')
+      assert.match(error.message, /invalid response/)
+    })
+    assert.equal(mod.clientErrors().length, 1)
+  }
+
+  mod.clearClientErrors()
+  await expectReject({ ok: true, status: 200, json: async () => ({ ok: false, error: { code: 'bot/refused', message: 'no thanks' } }) }, (error) => {
+    assert.equal(error.code, 'bot/refused')
+    assert.equal(error.message, 'no thanks')
+    assert.equal(error.phase, 'not-delivered')
+    assert.equal(error.transport, undefined)
+  })
+  assert.equal(mod.clientErrors().length, 0, 'a structured refusal is not noted as a client error')
+
+  mod.clearClientErrors()
+  await expectReject({ ok: true, status: 200, json: async () => ({ ok: false, error: { code: 'gateway/timeout', message: 'gateway timed out' } }) }, (error) => {
+    assert.equal(error.code, 'gateway/timeout')
+    assert.equal(error.transport, true)
+    assert.equal(error.phase, 'delivered-unknown')
+  })
+  assert.equal(mod.clientErrors().length, 1)
 })

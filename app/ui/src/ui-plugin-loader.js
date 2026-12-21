@@ -63,7 +63,7 @@ function descriptorSignature(desc, epoch) {
   })
 }
 
-function registerDescriptor(runtime, desc, epoch, importer, dshLoader) {
+function registerDescriptor(runtime, desc, epoch, importer, dshLoader, descriptorChanged = false) {
   const base = {
     id: desc.id,
     name: desc.name || desc.id,
@@ -95,7 +95,7 @@ function registerDescriptor(runtime, desc, epoch, importer, dshLoader) {
       kind: 'dsh-client',
       load: async ({ bust, attempt }) => {
         const bridge = dshLoader ?? await loadDshBridge()
-        if (epoch > 0 || attempt > 0) {
+        if (epoch > 0 || attempt > 0 || descriptorChanged) {
           bridge.invalidateDshClientPlugin?.(desc.packageName || desc.id)
           bridge.invalidate?.(desc.packageName || desc.id)
         }
@@ -214,7 +214,7 @@ export function syncExternalUiPlugins(runtime = defaultRuntime, {
           try { prev.dispose() } catch { /* ignore */ }
           mounted.delete(desc.id)
         }
-        const dispose = registerDescriptor(runtime, desc, epoch, importer, dshLoader)
+        const dispose = registerDescriptor(runtime, desc, epoch, importer, dshLoader, Boolean(prev))
         mounted.set(desc.id, { sig, dispose })
       }
       for (const [id, entry] of Array.from(mounted.entries())) {

@@ -8,6 +8,7 @@ import * as ReactDomClient from 'react-dom/client'
 import * as Cordis from '@deepseek-ai/cordis'
 import * as DshClientStore from './dsh-client-store-compat.js'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
+import { DELIVERY_PHASE } from '../../../ds-bot/src/client/rpc-error.js'
 import { getAppLocale } from './locale.js'
 import { appearanceHostFor } from './mode.js'
 import * as OwnPrimitives from './primitives.js'
@@ -15,6 +16,10 @@ import * as OwnPrimitives from './primitives.js'
 const CLIENT_CHUNK_RE = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/
 const CHANNEL_RE = /^\/[A-Za-z0-9._~-]+$/
 const ENDPOINT_SEGMENT_RE = /^[A-Za-z0-9_$.-]+$/
+const DSH_BOT_REFUSALS = new Set([
+  'bot/refused', 'bot/invalid', 'bot/read-only', 'bot/not-found', 'bot/stale', 'bot/browser-off', 'bot/forbidden',
+])
+const DSH_BOT_GATEWAY_TRANSPORT_CODES = new Set(['gateway/internal', 'gateway/timeout', 'gateway/unavailable'])
 
 const DSH_TOKEN_BRIDGE_CSS = `
 html body {
@@ -258,15 +263,57 @@ export function createDshBotCall(fetchImpl = globalThis.fetch) {
         body: JSON.stringify({ endpoint, payload: payload ?? null }),
         ...(signal === undefined ? {} : { signal }),
       })
-      if (!response.ok) throw new Error(`dsh-bridge: host request "${endpoint}" failed: HTTP ${response.status}`)
+      if (!response.ok) {
+        const status = response.status
+        const transport = status >= 500 || status === 408
+        const phase = transport ? DELIVERY_PHASE.DELIVERED_UNKNOWN : DELIVERY_PHASE.NOT_DELIVERED
+        const error = Object.assign(new Error(`dsh-bridge: host request "${endpoint}" failed: HTTP ${status}`), {
+          code: `HTTP_${status}`, status, transport, phase,
+        })
+        noteClientError(endpoint, error)
+        throw error
+      }
       let result
-      try { result = await response.json() } catch { throw new Error(`dsh-bridge: host request "${endpoint}" returned invalid JSON`) }
-      if (!result || typeof result.ok !== 'boolean') throw new Error(`dsh-bridge: host request "${endpoint}" returned an invalid response`)
+      try {
+        result = await response.json()
+      } catch {
+        const error = Object.assign(new Error(`dsh-bridge: host request "${endpoint}" returned invalid JSON`), {
+          code: 'NETWORK', transport: true, phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
+        })
+        noteClientError(endpoint, error)
+        throw error
+      }
+      const hasStructuredError = result?.error !== null
+        && typeof result?.error === 'object'
+        && !Array.isArray(result.error)
+        && typeof result.error.code === 'string'
+        && result.error.code !== ''
+      if (
+        result === null
+        || typeof result !== 'object'
+        || Array.isArray(result)
+        || typeof result.ok !== 'boolean'
+        || (result.ok === false && !hasStructuredError)
+      ) {
+        const error = Object.assign(new Error(`dsh-bridge: host request "${endpoint}" returned an invalid response`), {
+          code: 'NETWORK', transport: true, phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
+        })
+        noteClientError(endpoint, error)
+        throw error
+      }
       if (result.ok) return result.value
-      const message = (result.error && typeof result.error.message === 'string' && result.error.message) || 'host request failed'
+      const code = result.error.code
+      const message = (typeof result.error.message === 'string' && result.error.message !== '')
+        ? result.error.message
+        : 'host request failed'
+      const transport = DSH_BOT_GATEWAY_TRANSPORT_CODES.has(code)
+      const phase = DSH_BOT_REFUSALS.has(code) ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN
       const error = new Error(message)
-      error.code = (result.error && result.error.code) || 'bot/error'
-      if (result.error && result.error.details !== undefined) error.details = result.error.details
+      error.code = code
+      if (transport) error.transport = true
+      error.phase = phase
+      if (result.error.details !== undefined) error.details = result.error.details
+      if (!DSH_BOT_REFUSALS.has(code)) noteClientError(endpoint, error)
       throw error
     },
   }
@@ -447,6 +494,13 @@ function validateThemeTokenName(name, context) {
     throw new TypeError(`${context}: token "${name}" is not a valid CSS custom property name`)
   }
   return name
+}
+
+function validateThemeTokenValue(name, value, context) {
+  if (typeof value !== 'string') throw new TypeError(`${context}: token "${name}" value must be a string`)
+  if (value.trim() === '') throw new TypeError(`${context}: token "${name}" value must not be empty`)
+  if (/[\u0000-\u001f\u007f]/.test(value)) throw new TypeError(`${context}: token "${name}" value must not contain control characters`)
+  return value
 }
 
 function validateOverrideTokens(sourceId, tokens) {
@@ -646,8 +700,8 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
   })
 
   const setFontSizeWithOwner = (owner, role, px) => {
+    if (!Object.prototype.hasOwnProperty.call(DSH_FONT_SIZE_SPECS, role)) throw new Error(`unknown font role "${role}"`)
     const spec = DSH_FONT_SIZE_SPECS[role]
-    if (!spec) throw new Error(`unknown font role "${role}"`)
     if (!Number.isInteger(px) || px < spec.min || px > spec.max) throw new Error(`${role} font size ${px} is outside ${spec.min}..${spec.max}`)
     const at = fontEntries.findIndex((entry) => entry.owner === owner && entry.kind === 'size' && entry.role === role)
     if (at >= 0) fontEntries.splice(at, 1)
@@ -670,7 +724,10 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
     if (typeof definition.id !== 'string' || !definition.id) throw new Error('theme definition needs a string id')
     if (hasTheme(definition.id)) throw new Error(`theme "${definition.id}" is already registered`)
     const icons = validateThemeIcons(definition.id, definition.icons, iconSymbols)
-    for (const name of Object.keys(definition.tokens || {})) validateThemeTokenName(name, `theme "${definition.id}"`)
+    for (const [name, value] of Object.entries(definition.tokens || {})) {
+      validateThemeTokenName(name, `theme "${definition.id}"`)
+      validateThemeTokenValue(name, value, `theme "${definition.id}"`)
+    }
     const theme = Object.freeze({
       ...definition,
       colorScheme: definition.colorScheme === 'dark' ? 'dark' : 'light',
@@ -1241,7 +1298,7 @@ export function createDshClientLoader({
     return pending
   }
 
-  const materialize = (key, ownerId, seeds, inject = null, sibling = false) => {
+  const materialize = (key, ownerId, seeds, inject = null, sibling = false, moduleId = ownerId) => {
     const cache = sibling ? siblingCacheFor(ownerId) : loadCache
     const cached = cache.get(key)
     if (cached !== undefined) {
@@ -1265,10 +1322,10 @@ export function createDshClientLoader({
           if (!CLIENT_CHUNK_RE.test(fileName)) {
             throw new Error(`dsh-bridge: invalid chunk request ${JSON.stringify(spec)}`)
           }
-          const chunkKey = `${ownerId}/${fileName}`
-          const chunkHit = loadCache.get(chunkKey)
+          const chunkKey = `${moduleId}/${fileName}`
+          const chunkHit = cache.get(chunkKey)
           if (chunkHit !== undefined) return chunkHit
-          if (factories.has(chunkKey)) return materialize(chunkKey, ownerId, seeds)
+          if (factories.has(chunkKey)) return materialize(chunkKey, ownerId, seeds, inject, sibling, moduleId)
           throw new Error(`dsh-bridge: chunk "${chunkKey}" is not registered`)
         }
         if (seeds.has(spec)) return seeds.get(spec)
@@ -1288,23 +1345,23 @@ export function createDshClientLoader({
           // dsh.client.inject declaration, so it shares the owner's resolved
           // inject map (siblingCaches are per owner).
           rememberSibling(ownerId, normalized)
-          return materialize(normalized, ownerId, seeds, inject, true)
+          return materialize(normalized, ownerId, seeds, inject, true, normalized)
         }
         if (inject?.declared?.has(spec) || inject?.declared?.has(normalized)) {
           throw new Error(`dsh-bridge: plugin "${ownerId}" declared inject "${spec}" but DS Bot has no provider for it`)
         }
         throw new Error(`dsh-bridge: require("${spec}") is not available in DS Bot desktop`)
       }
-      requireFn.asset = (ref) => resolvePluginAssetUrl(descriptors.get(ownerId), ref)
+      requireFn.asset = (ref) => resolvePluginAssetUrl(descriptors.get(moduleId) ?? descriptors.get(ownerId), ref)
       const ensureChunkWithDeps = async (chunkFile, extraDeps = [], seen = new Set()) => {
         if (!CLIENT_CHUNK_RE.test(chunkFile)) {
           throw new Error(`dsh-bridge: invalid chunk request ${JSON.stringify(`./${chunkFile}`)}`)
         }
-        const chunkKey = `${ownerId}/${chunkFile}`
+        const chunkKey = `${moduleId}/${chunkFile}`
         if (seen.has(chunkKey)) return chunkKey
         seen.add(chunkKey)
-        const desc = descriptors.get(ownerId)
-        if (!factories.has(chunkKey) && !loadCache.has(chunkKey)) {
+        const desc = descriptors.get(moduleId) ?? descriptors.get(ownerId)
+        if (!factories.has(chunkKey) && !cache.has(chunkKey)) {
           const chunkUrl = resolveChunkUrl(desc, chunkFile)
           await loadScriptOnce(chunkUrl)
           if (!factories.has(chunkKey)) {
@@ -1336,8 +1393,8 @@ export function createDshClientLoader({
             ? options
             : (Array.isArray(options?.deps) ? options.deps : [])
           const chunkKey = await ensureChunkWithDeps(fileName, extraDeps)
-          if (loadCache.has(chunkKey)) return loadCache.get(chunkKey)
-          return materialize(chunkKey, ownerId, seeds, inject)
+          if (cache.has(chunkKey)) return cache.get(chunkKey)
+          return materialize(chunkKey, ownerId, seeds, inject, sibling, moduleId)
         }
         return requireFn(spec)
       }
@@ -1368,7 +1425,15 @@ export function createDshClientLoader({
     }
     const siblings = ownerSiblings.get(normalized)
     if (siblings) {
-      for (const id of siblings) factories.delete(id)
+      for (const id of siblings) {
+        factories.delete(id)
+        for (const key of Array.from(factories.keys())) {
+          if (key.startsWith(`${id}/client.`)) factories.delete(key)
+        }
+        for (const key of Array.from(materializedMeta.keys())) {
+          if (key === id || key.startsWith(`${id}/client.`)) materializedMeta.delete(key)
+        }
+      }
       ownerSiblings.delete(normalized)
     }
     siblingCaches.delete(normalized)

@@ -175,3 +175,46 @@ test('the injected theme useTheme takes a selector and the bare call returns the
   host.remove()
   loader.dispose()
 })
+
+test('an App remount with the same appearance mode keeps a plugin theme override and its tokens', () => {
+  const appearance = appearanceHostFor(document)
+  appearance.setMode('light')
+  appearance.clearOverride('plugin')
+  assert.equal(appearance.hasOverrides(), false)
+
+  const loader = createDshClientLoader({ targetGlobal: globalThis, scriptLoader: async () => {} })
+  const scope = loader.themeBridge.scope('remount-theme')
+  scope.register({ id: 'remount-theme', colorScheme: 'dark', tokens: { '--dsw-remount-token': '#123456' } })
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  let root = createRoot(host)
+  act(() => root.render(h(Probe, { prefs: { appearance: { mode: 'light' } } })))
+  assert.equal(appearance.getMode(), 'light')
+
+  scope.setTheme('remount-theme')
+  appearance.setOverride('plugin', 'dark')
+  assert.equal(appearance.hasOverrides(), true)
+  assert.equal(appearance.getEffective(), 'dark')
+  assert.equal(document.body.style.getPropertyValue('--dsw-remount-token'), '#123456')
+
+  // Simulate an App remount after an error: the mount effect runs paintMode(mode)
+  // again with the same mode, which must not clear the plugin override.
+  act(() => root.unmount())
+  root = createRoot(host)
+  act(() => root.render(h(Probe, { prefs: { appearance: { mode: 'light' } } })))
+  assert.equal(appearance.hasOverrides(), true, 'same-mode App remount keeps the plugin override')
+  assert.equal(appearance.getEffective(), 'dark')
+  assert.equal(document.body.style.getPropertyValue('--dsw-remount-token'), '#123456', 'the plugin theme token stays painted after remount')
+
+  // A real mode change is still an explicit appearance choice and clears the override.
+  act(() => root.render(h(Probe, { prefs: { appearance: { mode: 'dark' } } })))
+  assert.equal(appearance.hasOverrides(), false)
+  assert.equal(appearance.getMode(), 'dark')
+  assert.equal(document.body.style.getPropertyValue('--dsw-remount-token'), '')
+
+  act(() => root.unmount())
+  host.remove()
+  appearance.clearOverride('plugin')
+  loader.dispose()
+})
