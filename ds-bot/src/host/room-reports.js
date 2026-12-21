@@ -656,12 +656,14 @@ export function createRoomReports(rt, deps) {
         ? `Work in "${room.name}" was stopped before your post started.`
         : `Your post in "${room.name}" did not start before DS Bot restarted.`
     } else {
+      const book = bookOf(room.id)
+      if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
       ensureRoomLog(room)
       const from = report.fromSeq ?? (room.seq + 1)
       // Read the room book directly instead of groupRows: late member replies are logged
       // with `session: true` (so the group chat does not draw them twice), and must still
       // be included in the report to the poster, while user lines and other opening posts stay out.
-      const allRows = rt.ledger.range(bookOf(room.id), from, room.seq)
+      const allRows = rt.ledger.range(book, from, room.seq)
         .filter(record => record.openingPost !== true && !(record.session === true && record.botId === undefined))
         .map(rowOf)
         .filter(Boolean)
@@ -719,7 +721,11 @@ export function createRoomReports(rt, deps) {
     }
 
     // Legacy sub-work compatibility if caller tracked `report.sub` through handoffs.js.
-    const work = report.sub === undefined ? undefined : rt.closeWork?.(report.sub, `Group "${room.name}"`, text, report.worked === true ? { worked: true } : undefined)
+    const work = report.sub === undefined
+      ? undefined
+      : typeof rt.closeWorkAsync === 'function'
+        ? await rt.closeWorkAsync(report.sub, `Group "${room.name}"`, text, report.worked === true ? { worked: true } : undefined)
+        : rt.closeWork?.(report.sub, `Group "${room.name}"`, text, report.worked === true ? { worked: true } : undefined)
     const late = work === undefined && report.sub !== undefined ? rt.abandonedWork?.(report.sub) : undefined
     const rawBody = late === undefined ? text : LATE_ANSWER + text
     const long = rawBody.length > MESSAGE_INLINE_MAX ? await rt.attachLong?.(rawBody, `Group report from ${room.name}.txt`) : undefined
@@ -757,6 +763,14 @@ export function createRoomReports(rt, deps) {
           ...(work ? { work } : {}),
         },
       }
+      // #3975-R2: the roster check at the top of this delivery happened BEFORE the async
+      // long-report attachment (`await rt.attachLong`), so it is stale authorization. A caller
+      // deleted while the attachment upload is in flight must never be re-anchored: re-verify
+      // the roster synchronously now, after the last await and before entering settlement.
+      // When the caller is gone we still settle the tracker normally (honest archived history
+      // on the terminal parent), but without the reparenting proof — no foreground row is
+      // created, no copy is delivered, and no wake is scheduled for a deleted Bot.
+      const revalidatedBot = rt.botOf(report.botId)
       const settled = handle.settleWork({
         workId: report.workId,
         outcome,
@@ -764,6 +778,27 @@ export function createRoomReports(rt, deps) {
         summary: body,
         resultRef: long?.files?.[0]?.attachmentId,
         resultMeta,
+        // #3965/#3975-R1: deliverRoomReport re-validated the caller Bot immediately before this
+        // settlement, so a truthy flag carries CURRENT roster validity into the transaction:
+        // only now may a terminally-orphaned report result re-anchor onto the caller's live
+        // foreground chat instead of rotting in the archived inbox.
+        reparentReportToForeground: revalidatedBot !== undefined,
+        // If reparenting must CREATE `fg:<botId>`, carry the re-validated caller's real
+        // session/workspace/privacy/execution-kind context so the new foreground row never
+        // strips them (a private bot keeps its isolation, a local CLI bot never downgrades
+        // to `execution_kind='dsh'`).
+        // #3975-R3/P2: creation metadata mirrors `handoffs.js`'s `ensureForegroundWorkForBot`
+        // fallback chain exactly — the chat session falls back to the bot id (never a stale
+        // roster field), the workspace falls back to the team folder, and the execution-kind
+        // probe consults the cached default model too, so a default local-CLI bot never
+        // downgrades to `execution_kind='dsh'`.
+        reparentForegroundMeta: revalidatedBot === undefined ? undefined : {
+          sessionId: rt.chatOf?.(report.botId) ?? report.botId,
+          workspaceDir: revalidatedBot.workDir ?? rt.teamFolder?.(),
+          executionKind: rt.localAgentCapability?.(report.botId)?.executionKind
+            ?? ((rt.localAgentBadge?.(revalidatedBot.model ?? revalidatedBot.appliedModel ?? rt.cachedDefault?.()) !== undefined || rt.isLocalAgentRef?.(revalidatedBot.model ?? revalidatedBot.appliedModel ?? rt.cachedDefault?.()) === true) ? 'local_cli' : 'dsh'),
+          privacyScoped: isPrivateBot(revalidatedBot),
+        },
       })
       if (settled.alreadyTerminal) return
       const kickIds = new Set(settled.wokenParents ?? [])
