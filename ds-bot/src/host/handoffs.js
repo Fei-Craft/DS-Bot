@@ -1981,12 +1981,14 @@ export function install(rt) {
       stagedRef = staged?.ref
       stagedGen = staged?.gen
     }
+    let effectiveRef = stagedRef
+    let effectiveGen = stagedGen
     const releaseOrDiscardStaged = () => {
-      if (stagedRef === undefined) return
-      if (stagedGen !== undefined && (publishedFileGen.get(stagedRef) ?? 0) !== stagedGen) {
-        releaseStagedResult(stagedRef)
+      if (effectiveRef === undefined) return
+      if (effectiveGen !== undefined && (publishedFileGen.get(effectiveRef) ?? 0) !== effectiveGen) {
+        releaseStagedResult(effectiveRef)
       } else {
-        void discardStagedResultFile(work.workId, stagedRef)
+        void discardStagedResultFile(work.workId, effectiveRef)
       }
     }
     if (disposed || !writableCoordDb()) {
@@ -1998,8 +2000,6 @@ export function install(rt) {
       releaseOrDiscardStaged()
       return undefined
     }
-    let effectiveRef = stagedRef
-    let effectiveGen = stagedGen
     if (stagedRef !== undefined) {
       const ensured = ensureStagedResultFile(work.workId, stagedRef, body, { expectedGen: stagedGen })
       effectiveRef = ensured?.ref

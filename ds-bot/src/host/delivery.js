@@ -593,7 +593,10 @@ export function install(rt) {
       || (bookPeer !== undefined && rt.botOf?.(bookPeer) === undefined)
     )
     const checkDeliveryLive = () => {
-      if (disposed || rt.ledger?.isDisposed?.() === true || isSenderDeleted()) return false
+      if (disposed || rt.ledger?.isDisposed?.() === true) return false
+      if (isSenderDeleted()) {
+        throw Object.assign(new Error(`Sender Bot ${fromId ?? bookPeer} was deleted`), { code: 'bot/sender-deleted', delivered: false })
+      }
       if (rt.botOf?.(toId) === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
       return true
     }

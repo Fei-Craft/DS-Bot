@@ -1323,6 +1323,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
 
       if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
       if (disposed) throw httpError(503, 'api/shutting-down', 'API server is shutting down')
+      if (rt.ledger?.isDisposed?.() === true) throw httpError(503, 'ledger/disposed', 'Host ledger is disposed')
       if (!writes()) throw httpError(503, 'bot/read-only', 'Host is read-only')
       assertPrincipalCurrent(principal)
       if (privateBotId !== undefined) {

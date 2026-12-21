@@ -1031,9 +1031,12 @@ test('post-openAsync write guards prevent dropped pair/group books from resurrec
     await rt.ledger.flush(book)
     assert.equal(existsSync(file), false)
     gateDeliver.resolve()
-    const deliverResult = await deliverPromise
+    await assert.rejects(
+      deliverPromise,
+      err => err?.code === 'bot/sender-deleted' && err?.delivered === false,
+      'deliver() must reject with bot/sender-deleted and delivered=false when sender bot is deleted during openAsync',
+    )
     await rt.ledger.flush(book)
-    assert.equal(deliverResult, undefined, 'deliver() must abort cleanly when sender bot is deleted during openAsync')
     assert.deepEqual(injected, [], 'deliver() must NOT inject into agent when sender bot is deleted during openAsync')
     assert.equal(existsSync(file), false, 'deliver() must not resurrect dropped pair book after sender bot deletion')
 
@@ -1611,8 +1614,11 @@ test('deliver() aborts without injecting when recipient or sender Bot is deleted
     await entered.promise
     delete state.bots.a
     gate.resolve()
-    const result = await p
-    assert.equal(result, undefined, 'deliver() must return undefined when sender Bot is deleted during ensureCapabilities')
+    await assert.rejects(
+      p,
+      err => err?.code === 'bot/sender-deleted' && err?.delivered === false,
+      'deliver() must reject with bot/sender-deleted and delivered=false when sender Bot is deleted during ensureCapabilities',
+    )
     assert.deepEqual(injected, [], 'deliver() must never inject when sender Bot is deleted inside session lease')
     assert.deepEqual(pendingDeliveries, [], 'deliver() must never register pending delivery when sender Bot is deleted')
   }

@@ -4129,6 +4129,7 @@ export function install(rt) {
             ...(item.info.senderRoomId ? { fromRoomId: item.info.senderRoomId } : {}),
             ...(item.info.senderPart ? { fromPart: item.info.senderPart } : {}),
             ...coordDeliveryFields(item.info),
+            ...(item.info.role === 'reply' || item.info.role === 'result' ? { allowDeletedSender: true } : {}),
             ...(isCoordLater ? { shouldEnqueue: () => isCoordDeliveryActive(item.info) } : {}),
             deferred: true,
           })).catch((error) => {
