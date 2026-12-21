@@ -57,7 +57,7 @@ export function PreferenceSelect({ label, value, options, disabled, pick }) {
       onKeyDown: (event) => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); menu.open() }
       },
-    }, selected?.label ?? (options.length === 0 ? t('Loading…') : value ?? '')),
+    }, h('span', { className: 'bt-select-label' }, selected?.label ?? (options.length === 0 ? t('Loading…') : value ?? ''))),
     menu.shownPlace ? createPortal(h('div', {
       ref: menu.menu, role: 'menu', 'aria-label': label, className: 'bt-menu',
       'data-leaving': menu.leaving ? '' : undefined, style: { ...menu.shownPlace, overflowY: 'auto', zIndex: LAYER.SELECT },

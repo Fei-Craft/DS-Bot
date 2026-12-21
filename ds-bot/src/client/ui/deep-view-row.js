@@ -142,7 +142,7 @@ export function DeepViewFileRows({
               title: file.path || name,
               'aria-label': t('Open {name}', { name }),
               onClick: () => onOpen(file, index),
-            }, name)
+            }, h('span', { className: 'dsb-deliverable-link-text' }, name))
           : h('span', { className: 'dsb-deliverable-name', title: file.path || name }, name),
         file.description ? h('span', { className: 'dsb-deliverable-desc' }, file.description) : null),
       rowActions.length > 0

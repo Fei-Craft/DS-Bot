@@ -337,7 +337,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-motion=quiet]) 
 .dsb-modal-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 18px 14px;border-top:.5px solid var(--bt-line);flex:none}
 
 /* Session reference & /skill chips in user bubbles & queue previews. */
-.dsb-sref-chip,.dsb-skill-chip{display:inline-flex;align-items:center;vertical-align:baseline;max-width:100%;padding:0 6px;border:0;border-radius:6px;font:inherit;font-size:.92em;line-height:1.45;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsb-sref-chip,.dsb-skill-chip{display:inline-flex;align-items:center;vertical-align:baseline;min-width:0;max-width:100%;box-sizing:border-box;padding:0 6px;border:0;border-radius:6px;font:inherit;font-size:.92em;line-height:1.45;font-weight:500;white-space:nowrap}
+.dsb-chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsb-sref-chip{background:color-mix(in srgb,var(--bt-accent) 16%,transparent);color:inherit;cursor:pointer}
 .dsb-sref-chip:hover:not(.is-static){text-decoration:underline;text-underline-offset:2px}
 .dsb-sref-chip.is-static{cursor:inherit}
@@ -553,7 +554,7 @@ a.dsb-web-link:focus-visible,.dsb-web-url:focus-visible{outline:2px solid var(--
 .dsb-sub-back:hover{background:var(--bt-active)}
 .dsb-sub-back:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .dsb-sub-crumbs{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:4px;overflow:hidden}
-.dsb-sub-crumb{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:180px;padding:2px 6px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12.5px;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.dsb-sub-crumb{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:180px;padding:2px 6px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12.5px;line-height:18px;white-space:nowrap;cursor:pointer}
 button.dsb-sub-crumb:hover{background:var(--bt-hover);color:var(--bt-ink)}
 button.dsb-sub-crumb:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .dsb-sub-crumb.is-current{color:var(--bt-ink);font-weight:600;cursor:default;max-width:260px}
@@ -1465,8 +1466,9 @@ button.dsb-plug-row:hover .dsb-plug-chev{color:var(--bt-ink-2)}
 .dsb-preset-desc{margin:0;font-size:12.5px;line-height:19px;color:var(--bt-ink-2)}
 .dsb-preset-err{margin:2px 0 0;font-size:12px;line-height:16px;color:var(--bt-danger)}
 .dsb-preset-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px 8px 16px;border-top:.5px solid var(--bt-line);min-height:38px;box-sizing:border-box}
-.dsb-preset-state{display:inline-flex;align-items:center;gap:5px;font-size:12px;line-height:16px;color:var(--bt-ink-3);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsb-preset-state-btn{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0 8px;margin-left:-8px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;text-align:left;cursor:pointer;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;touch-action:manipulation;transition:background-color .12s ease,color .12s ease}
+.dsb-preset-state{display:inline-flex;align-items:center;gap:5px;font-size:12px;line-height:16px;color:var(--bt-ink-3);min-width:0;white-space:nowrap}
+.dsb-preset-state-btn{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0 8px;margin-left:-8px;border:0;border-radius:6px;background:none;color:var(--bt-ink-2);font:inherit;font-size:12px;line-height:16px;text-align:left;cursor:pointer;min-width:0;white-space:nowrap;touch-action:manipulation;transition:background-color .12s ease,color .12s ease}
+.dsb-preset-state-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsb-preset-state-btn:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
 .dsb-preset-state-btn:disabled{cursor:default}
 .dsb-preset-state-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}

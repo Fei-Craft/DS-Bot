@@ -55,7 +55,7 @@ export function SubagentLineageBar({ stack, rootLabel, running = false, onBack, 
         type: 'button',
         className: 'dsb-sub-crumb',
         onClick: () => onSelectDepth?.(0),
-      }, rootLabel || t('Parent session')),
+      }, h('span', { className: 'dsb-sub-crumb-text' }, rootLabel || t('Parent session'))),
       stack.map((entry, index) => {
         const isCurrent = index === stack.length - 1
         const text = entry.label || entry.name || entry.sessionId
@@ -70,7 +70,7 @@ export function SubagentLineageBar({ stack, rootLabel, running = false, onBack, 
                 className: 'dsb-sub-crumb',
                 title: text,
                 onClick: () => onSelectDepth?.(index + 1),
-              }, text))
+              }, h('span', { className: 'dsb-sub-crumb-text' }, text)))
       })),
     h('div', { className: 'dsb-sub-badges' },
       running ? h('span', { className: 'dsb-tool-pill', 'data-tone': 'ok' }, t('Running')) : null,

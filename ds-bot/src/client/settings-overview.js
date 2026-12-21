@@ -83,7 +83,7 @@ function Attention({ roster, actions, run, view, setView, loaded, needsModel, ke
       h('span', { className: 'bt-ov-alert-icon', 'aria-hidden': true }, h(KeyIcon)),
       h('span', { className: 'bt-ov-alert-copy' },
         h('span', { className: 'bt-ov-alert-title' }, t('{provider} needs an API key', { provider: provider.name })),
-        h('span', { className: 'bt-ov-alert-meta' }, h(UsedBy, { bots: users, size: 16, max: 3 }), t('Used by {names}', { names: users.map(bot => bot.name).join(t(', ')) }))),
+        h('span', { className: 'bt-ov-alert-meta' }, h(UsedBy, { bots: users, size: 16, max: 3 }), h('span', { className: 'bt-ov-alert-meta-text' }, t('Used by {names}', { names: users.map(bot => bot.name).join(t(', ')) })))),
       provider.key.writable && !readOnly
         ? h(KeyEditor, { provider, apply, actions, compact: true })
         : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => navigate('models') }, t('Open')))),
@@ -92,9 +92,9 @@ function Attention({ roster, actions, run, view, setView, loaded, needsModel, ke
       h(BotAvatar, { bot, size: 32, main: (roster.mainBotIds ?? []).includes(bot.id), live: false }),
       h('span', { className: 'bt-ov-alert-copy' },
         h('span', { className: 'bt-ov-alert-title' }, bot.name),
-        h('span', { className: 'bt-ov-alert-meta' }, bot.blocked.status !== undefined
+        h('span', { className: 'bt-ov-alert-meta' }, h('span', { className: 'bt-ov-alert-meta-text' }, bot.blocked.status !== undefined
           ? t('The model failed ({code} {status})', { code: bot.blocked.code, status: bot.blocked.status })
-          : t('The model failed ({code})', { code: bot.blocked.code }))),
+          : t('The model failed ({code})', { code: bot.blocked.code })))),
       canOpen ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => { actions.closeSettings?.(); actions.openSession(bot.blocked.roomId ?? bot.id) } }, t('Open chat')) : null)),
     missing.length === 0 && needsModel ? h('div', { className: 'bt-ov-alert' },
       h('span', { className: 'bt-ov-alert-icon', 'aria-hidden': true }, h(KeyIcon)),
@@ -134,7 +134,7 @@ function Team({ roster, actions, onNavigate }) {
 }
 
 function Chip({ tone, children }) {
-  return h('span', { className: 'bt-ov-chip', 'data-tone': tone || undefined }, tone === 'ok' ? h('span', { className: 'bt-ov-chip-dot', 'aria-hidden': true }) : null, children)
+  return h('span', { className: 'bt-ov-chip', 'data-tone': tone || undefined }, tone === 'ok' ? h('span', { className: 'bt-ov-chip-dot', 'aria-hidden': true }) : null, h('span', { className: 'bt-ov-chip-text' }, children))
 }
 
 function Tile({ icon: Icon, title, onOpen, value, unit, children, extra = null, wide = false }) {

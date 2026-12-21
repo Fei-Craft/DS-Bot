@@ -45266,7 +45266,8 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-ov-alert-icon svg{width:16px;height:16px}
 .bt-ov-alert-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .bt-ov-alert-title{font-size:13px;line-height:18px;font-weight:600}
-.bt-ov-alert-meta{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-warn);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-alert-meta{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-warn);white-space:nowrap}
+.bt-ov-alert-meta-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-key-compact{flex:none;display:flex;align-items:center;gap:8px}
 .bt-key-compact .bt-secret-field{width:220px}
 .bt-key-compact .bt-send{height:32px}
@@ -45299,10 +45300,11 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-ov-value{min-width:0;font-size:22px;line-height:28px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ov-unit{margin-left:6px;font-size:13px;font-weight:400;color:var(--bt-ink-2)}
 .bt-ov-tile-foot{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:18px;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
-.bt-ov-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;font-size:11px;line-height:18px;padding:0 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-chip{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;box-sizing:border-box;font-size:11px;line-height:18px;padding:0 7px;border-radius:999px;background:var(--bt-tag-bg);color:var(--bt-tag-ink);white-space:nowrap}
+.bt-ov-chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-ov-chip[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-ov-chip[data-tone=ok]{color:var(--bt-ink)}
-.bt-ov-chip-dot{width:6px;height:6px;border-radius:50%;background:var(--bt-green)}
+.bt-ov-chip-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--bt-green)}
 .bt-ov-meta{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ov-bars{flex:none;display:flex;align-items:flex-end;gap:3px;height:28px}
 .bt-ov-bar{width:6px;border-radius:4px;background:color-mix(in srgb,var(--bt-accent) 42%,transparent)}
@@ -45377,7 +45379,7 @@ body[data-bt-effects=off] .bt-search-spot{animation:none;transition:none}
 .bt-theme-card:hover .bt-theme-preview{border-color:color-mix(in srgb,var(--bt-ink) 28%,transparent)}
 .bt-theme-card[aria-pressed=true] .bt-theme-preview{border-color:var(--bt-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--bt-accent) 24%,transparent)}
 .bt-theme-preview-side{width:30%;padding:8px 6px;display:flex;flex-direction:column;gap:5px;box-sizing:border-box}
-.bt-theme-preview-dot{width:8px;height:8px;border-radius:50%;corner-shape:round}
+.bt-theme-preview-dot{flex:none;width:8px;height:8px;border-radius:50%;corner-shape:round}
 .bt-theme-preview-bar{height:4px;border-radius:999px;opacity:.22;width:100%}
 .bt-theme-preview-bar-sm{width:68%}
 .bt-theme-preview-main{flex:1;padding:10px 8px;display:flex;flex-direction:column;justify-content:space-between;gap:6px;box-sizing:border-box}
@@ -45522,7 +45524,7 @@ button.bt-set-row:hover .bt-chevron{transform:translateX(2px);color:var(--bt-ink
 .bt-plg-stage[data-tone=ready] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-green) 12%,transparent);color:var(--bt-ink-2)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-plg-stage[data-tone=error] .bt-plg-stage-status{background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
-.bt-plg-stage-dot{width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
+.bt-plg-stage-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-green)}
 .bt-plg-stage[data-tone=warn] .bt-plg-stage-dot{background:var(--bt-warn)}
 .bt-plg-stage[data-tone=error] .bt-plg-stage-dot{background:var(--bt-danger)}
 .bt-plg-stage[data-tone=off] .bt-plg-stage-dot{background:var(--bt-ink-3)}
@@ -46052,7 +46054,8 @@ body[data-ds-dark-theme] .bt-menu.bt-sel-menu{background:color-mix(in srgb,var(-
 .bt-sel-tick{flex:none;width:15px;height:15px;display:inline-flex;align-items:center;justify-content:center;color:var(--bt-accent)}
 .bt-sel-tick svg{width:14px;height:14px;margin:0;animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing} backwards}
 .bt-select{-webkit-appearance:none;appearance:none;width:auto;min-width:148px;max-width:100%;height:34px;box-sizing:border-box;border-radius:8px;border:.5px solid var(--bt-line-2);background-color:var(--bt-hover);background-image:var(--bt-select-arrow);background-repeat:no-repeat;background-position:right 10px center;color:var(--bt-ink);padding:0 30px 0 12px;font:inherit;font-size:13px;line-height:32px;font-weight:450;text-align:left;cursor:pointer;outline:none;transition:background-color .14s ease,border-color .14s ease,box-shadow .14s ease}
-button.bt-select{display:inline-flex;align-items:center;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+button.bt-select{display:inline-flex;align-items:center;line-height:18px;white-space:nowrap}
+.bt-select-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-set-control>.bt-model-trigger:not([data-wide]){min-width:148px;min-height:34px;padding:5px 10px 5px 12px;justify-content:space-between;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-hover);box-shadow:none;font-size:13px}
 .bt-set-control>.bt-model-trigger:not([data-wide]):hover,.bt-set-control>.bt-model-trigger:not([data-wide])[aria-expanded=true]{background:var(--bt-active)}
 /* In Settings a menu looks like a menu, whichever one it is. */
@@ -47109,7 +47112,7 @@ function DeepViewFileRows({
             title: file.path || name,
             "aria-label": t("Open {name}", { name }),
             onClick: () => onOpen(file, index)
-          }, name) : (0, import_react4.createElement)("span", { className: "dsb-deliverable-name", title: file.path || name }, name),
+          }, (0, import_react4.createElement)("span", { className: "dsb-deliverable-link-text" }, name)) : (0, import_react4.createElement)("span", { className: "dsb-deliverable-name", title: file.path || name }, name),
           file.description ? (0, import_react4.createElement)("span", { className: "dsb-deliverable-desc" }, file.description) : null
         ),
         rowActions.length > 0 ? (0, import_react4.createElement)("div", { className: "dsb-deliverable-actions" }, rowActions.map((act, actIdx) => typeof act.render === "function" ? (0, import_react4.createElement)(import_react4.Fragment, { key: act.key ?? actIdx }, act.render()) : (0, import_react4.createElement)("button", {
@@ -49541,7 +49544,8 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
 .dsb-deliverable-icon svg{width:15px;height:15px}
 .dsb-deliverable-text{display:flex;flex-direction:column;min-width:0;flex:1 1 auto;gap:1px}
 .dsb-deliverable-name{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dsb-deliverable-link{display:inline-flex;align-items:center;min-height:28px;padding:0;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;font-weight:500;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.dsb-deliverable-link{display:inline-flex;align-items:center;min-width:0;min-height:28px;padding:0;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;font-weight:500;text-align:left;cursor:pointer;white-space:nowrap;max-width:100%}
+.dsb-deliverable-link-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsb-deliverable-link:hover{color:var(--bt-accent);text-decoration:underline}
 .dsb-deliverable-link:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:6px}
 .dsb-deliverable-desc{font-size:12px;line-height:16px;color:var(--bt-ink-2);overflow-wrap:anywhere}
@@ -50135,7 +50139,7 @@ var ISLAND_CSS = `
 :where(.bt-island-page-btn:active){scale:.92}
 :where(.bt-island-page-btn:focus-visible){outline:2px solid var(--bt-accent);outline-offset:1px}
 :where(.bt-island-page-dots){display:inline-flex;align-items:center;gap:4px;padding:0 2px}
-:where(.bt-island-page-dot){width:6px;height:6px;padding:0;border:0;border-radius:50%;corner-shape:round;background:var(--bt-line-2);cursor:pointer;transition:background-color .12s ease,${spring(SPRING_SHAPE, "width")}}
+:where(.bt-island-page-dot){flex:none;width:6px;height:6px;padding:0;border:0;border-radius:50%;corner-shape:round;background:var(--bt-line-2);cursor:pointer;transition:background-color .12s ease,${spring(SPRING_SHAPE, "width")}}
 :where(.bt-island-page-dot[data-active]){width:14px;border-radius:999px;background:var(--bt-accent)}
 :where(.bt-island-page-num){font-size:11px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums;padding:0 2px}
 :where(.bt-island-conn-btn){flex:none;margin-left:auto}
@@ -86636,7 +86640,7 @@ var SIDEBAR_CSS = `
 .bt-menu-hint{margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);flex:none}
 .bt-menu-check{margin-left:auto;color:var(--bt-accent);display:inline-flex;flex:none}
 .bt-menu-colors{display:flex;align-items:center;gap:6px;padding:4px 8px 6px}
-.bt-menu-color-dot{width:16px;height:16px;border-radius:50%;corner-shape:round;border:0;padding:0;cursor:pointer;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
+.bt-menu-color-dot{flex:none;width:16px;height:16px;border-radius:50%;corner-shape:round;border:0;padding:0;cursor:pointer;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
 .bt-menu-color-dot[aria-pressed=true]{outline:2px solid var(--bt-ink);outline-offset:1.5px}
 .bt-menu-color-dot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-sec-add-menu{max-width:260px}
@@ -91233,7 +91237,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
       (0, import_react83.createElement)(
         "span",
         { className: "bt-app-text" },
-        (0, import_react83.createElement)("span", { className: "bt-app-name" }, app.name, app.custom ? (0, import_react83.createElement)("span", { className: "bt-tag" }, t("Added")) : null),
+        (0, import_react83.createElement)("span", { className: "bt-app-name" }, (0, import_react83.createElement)("span", { className: "bt-app-name-text" }, app.name), app.custom ? (0, import_react83.createElement)("span", { className: "bt-tag" }, t("Added")) : null),
         status ? (0, import_react83.createElement)("span", { className: "bt-app-status" }, status) : null
       )
     ),
@@ -91617,7 +91621,8 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app-icon{--bt-mark-ink:var(--bt-ink);flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-app-icon svg{width:22px;height:22px}
 .bt-app-text{min-width:0;display:flex;flex-direction:column;gap:1px}
-.bt-app-name{display:inline-flex;align-items:center;gap:6px;font-size:14px;line-height:20px;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-app-name{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;font-size:14px;line-height:20px;color:var(--bt-ink);white-space:nowrap}
+.bt-app-name-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-app-status{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-app[data-state=error] .bt-app-status,.bt-app[data-error] .bt-app-status{color:var(--bt-danger)}
 .bt-app-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:72px;height:28px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
@@ -94496,7 +94501,7 @@ function DetailView({ conn, status, roster, actions, onBack }) {
           "span",
           { className: "bt-set-copy" },
           (0, import_react87.createElement)("span", { className: "bt-im-title" }, t(conn.account?.name ?? shown.name)),
-          (0, import_react87.createElement)("span", { className: "bt-im-status" }, (0, import_react87.createElement)(Dot, { state }), `${t(shown.name)} · ${stateText(conn, status)}`)
+          (0, import_react87.createElement)("span", { className: "bt-im-status" }, (0, import_react87.createElement)(Dot, { state }), (0, import_react87.createElement)("span", { className: "bt-im-status-text" }, `${t(shown.name)} · ${stateText(conn, status)}`))
         ),
         (0, import_react87.createElement)(
           "span",
@@ -94578,7 +94583,7 @@ function BotRow3({ conn, status, roster, onOpen }) {
       "span",
       { className: "bt-set-copy" },
       (0, import_react87.createElement)("span", { className: "bt-im-title" }, t(conn.account?.name ?? shown.name)),
-      (0, import_react87.createElement)("span", { className: "bt-im-status" }, (0, import_react87.createElement)(Dot, { state }), [t(shown.name), stateText(conn, status), bot ? t("Talks to {bot}", { bot: bot.name }) : null].filter(Boolean).join(" · "))
+      (0, import_react87.createElement)("span", { className: "bt-im-status" }, (0, import_react87.createElement)(Dot, { state }), (0, import_react87.createElement)("span", { className: "bt-im-status-text" }, [t(shown.name), stateText(conn, status), bot ? t("Talks to {bot}", { bot: bot.name }) : null].filter(Boolean).join(" · ")))
     ),
     waiting > 0 ? (0, import_react87.createElement)("span", { className: "bt-im-count", "aria-label": t("{count} waiting for approval", { count: waiting }) }, waiting) : null,
     (0, import_react87.createElement)("span", { className: "bt-chevron" }, (0, import_react87.createElement)(ChevronRightIcon))
@@ -94595,7 +94600,7 @@ function PlatformTile({ platform, count, onOpen, disabled = false, hint = null }
       (0, import_react87.createElement)(
         "span",
         { className: "bt-app-text" },
-        (0, import_react87.createElement)("span", { className: "bt-app-name" }, t(platform.name)),
+        (0, import_react87.createElement)("span", { className: "bt-app-name" }, (0, import_react87.createElement)("span", { className: "bt-app-name-text" }, t(platform.name))),
         count > 0 ? (0, import_react87.createElement)("span", { className: "bt-app-status" }, t("{count} added", { count })) : hint ? (0, import_react87.createElement)("span", { className: "bt-app-status" }, hint) : null
       )
     ),
@@ -94661,7 +94666,8 @@ var IM_CSS = `
 .bt-app:not([data-state=ready]) .bt-im-mono{filter:grayscale(1);opacity:.5}
 .bt-im-title{font-size:14px;line-height:20px;font-weight:500;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-im-name{font-size:13px;line-height:18px;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.bt-im-status{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-im-status{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
+.bt-im-status-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:inherit}
 [data-state=error]>.bt-set-copy>.bt-im-status{color:var(--bt-danger);white-space:normal}
 .bt-im-dot{flex:none;width:7px;height:7px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3)}
 .bt-im-dot[data-state=ready]{background:var(--bt-green)}
@@ -104124,7 +104130,7 @@ function Attention({ roster, actions, run: run2, view, setView, loaded, needsMod
         "span",
         { className: "bt-ov-alert-copy" },
         (0, import_react103.createElement)("span", { className: "bt-ov-alert-title" }, t("{provider} needs an API key", { provider: provider.name })),
-        (0, import_react103.createElement)("span", { className: "bt-ov-alert-meta" }, (0, import_react103.createElement)(UsedBy, { bots: users, size: 16, max: 3 }), t("Used by {names}", { names: users.map((bot) => bot.name).join(t(", ")) }))
+        (0, import_react103.createElement)("span", { className: "bt-ov-alert-meta" }, (0, import_react103.createElement)(UsedBy, { bots: users, size: 16, max: 3 }), (0, import_react103.createElement)("span", { className: "bt-ov-alert-meta-text" }, t("Used by {names}", { names: users.map((bot) => bot.name).join(t(", ")) })))
       ),
       provider.key.writable && !readOnly ? (0, import_react103.createElement)(KeyEditor, { provider, apply: apply2, actions, compact: true }) : (0, import_react103.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => navigate("models") }, t("Open"))
     )),
@@ -104137,7 +104143,7 @@ function Attention({ roster, actions, run: run2, view, setView, loaded, needsMod
         "span",
         { className: "bt-ov-alert-copy" },
         (0, import_react103.createElement)("span", { className: "bt-ov-alert-title" }, bot.name),
-        (0, import_react103.createElement)("span", { className: "bt-ov-alert-meta" }, bot.blocked.status !== void 0 ? t("The model failed ({code} {status})", { code: bot.blocked.code, status: bot.blocked.status }) : t("The model failed ({code})", { code: bot.blocked.code }))
+        (0, import_react103.createElement)("span", { className: "bt-ov-alert-meta" }, (0, import_react103.createElement)("span", { className: "bt-ov-alert-meta-text" }, bot.blocked.status !== void 0 ? t("The model failed ({code} {status})", { code: bot.blocked.code, status: bot.blocked.status }) : t("The model failed ({code})", { code: bot.blocked.code })))
       ),
       canOpen ? (0, import_react103.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
         actions.closeSettings?.();
@@ -104214,7 +104220,7 @@ function Team({ roster, actions, onNavigate }) {
   );
 }
 function Chip({ tone, children }) {
-  return (0, import_react103.createElement)("span", { className: "bt-ov-chip", "data-tone": tone || void 0 }, tone === "ok" ? (0, import_react103.createElement)("span", { className: "bt-ov-chip-dot", "aria-hidden": true }) : null, children);
+  return (0, import_react103.createElement)("span", { className: "bt-ov-chip", "data-tone": tone || void 0 }, tone === "ok" ? (0, import_react103.createElement)("span", { className: "bt-ov-chip-dot", "aria-hidden": true }) : null, (0, import_react103.createElement)("span", { className: "bt-ov-chip-text" }, children));
 }
 function Tile({ icon: Icon, title, onOpen, value, unit, children, extra = null, wide = false }) {
   return (0, import_react103.createElement)(
@@ -106738,7 +106744,7 @@ function PreferenceSelect({ label, value, options, disabled, pick: pick2 }) {
           menu.open();
         }
       }
-    }, selected?.label ?? (options.length === 0 ? t("Loading…") : value ?? "")),
+    }, (0, import_react106.createElement)("span", { className: "bt-select-label" }, selected?.label ?? (options.length === 0 ? t("Loading…") : value ?? ""))),
     menu.shownPlace ? (0, import_react_dom19.createPortal)((0, import_react106.createElement)("div", {
       ref: menu.menu,
       role: "menu",
@@ -113490,7 +113496,7 @@ var SETTINGS_SHELL_CSS = `
 .bt-dsh-update{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border:1px solid var(--bt-accent);border-radius:8px;background:none;color:var(--bt-accent);font:inherit;font-size:12px;font-weight:500;line-height:18px;white-space:nowrap;cursor:pointer}
 .bt-dsh-update[aria-disabled=true]{cursor:default}
 .bt-dsh-update-icon{display:inline-flex;width:14px;justify-content:center}
-.bt-dsh-update-dot,.bt-dsh-update-badge{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--bt-accent)}
+.bt-dsh-update-dot,.bt-dsh-update-badge{flex:none;display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--bt-accent)}
 .bt-spin{animation:bt-spin 1s linear infinite}
 @keyframes bt-spin{to{transform:rotate(360deg)}}
 .bt-doc-action{display:flex;align-items:center;gap:8px;min-width:0}
@@ -117335,7 +117341,7 @@ var SIDE_APP_CSS = `
 .bt-sapp-device[aria-pressed=true]{background:var(--bt-active);color:var(--bt-ink)}
 .bt-sapp-live{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 6px;border:.5px solid var(--bt-line-2);border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:11px;cursor:pointer;flex:none}
 .bt-sapp-live:hover{background:var(--bt-hover)}
-.bt-sapp-live-dot{width:6px;height:6px;border-radius:999px;background:var(--bt-ink-3)}
+.bt-sapp-live-dot{flex:none;width:6px;height:6px;border-radius:999px;background:var(--bt-ink-3)}
 .bt-sapp-live[aria-pressed=true] .bt-sapp-live-dot{background:var(--bt-green)}
 .bt-sapp-bar>.bt-sapp-seg:first-child{margin-left:0}
 .bt-sapp-status{display:flex;align-items:center;gap:8px;flex:none;height:24px;padding:0 12px;font-size:11px;line-height:16px;color:var(--bt-ink-3);min-width:0;border-bottom:.5px solid var(--bt-line)}

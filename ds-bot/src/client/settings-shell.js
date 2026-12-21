@@ -775,7 +775,7 @@ export const SETTINGS_SHELL_CSS = `
 .bt-dsh-update{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border:1px solid var(--bt-accent);border-radius:8px;background:none;color:var(--bt-accent);font:inherit;font-size:12px;font-weight:500;line-height:18px;white-space:nowrap;cursor:pointer}
 .bt-dsh-update[aria-disabled=true]{cursor:default}
 .bt-dsh-update-icon{display:inline-flex;width:14px;justify-content:center}
-.bt-dsh-update-dot,.bt-dsh-update-badge{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--bt-accent)}
+.bt-dsh-update-dot,.bt-dsh-update-badge{flex:none;display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--bt-accent)}
 .bt-spin{animation:bt-spin 1s linear infinite}
 @keyframes bt-spin{to{transform:rotate(360deg)}}
 .bt-doc-action{display:flex;align-items:center;gap:8px;min-width:0}

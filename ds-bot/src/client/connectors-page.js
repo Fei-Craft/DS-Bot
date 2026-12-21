@@ -135,7 +135,7 @@ function AppTile({ app, actions, onOpen, showsSignIn, onSignIn, readOnly = false
     h('button', { type: 'button', className: 'bt-app-main', onClick: () => onOpen() },
       h(AppIcon, { app }),
       h('span', { className: 'bt-app-text' },
-        h('span', { className: 'bt-app-name' }, app.name, app.custom ? h('span', { className: 'bt-tag' }, t('Added')) : null),
+        h('span', { className: 'bt-app-name' }, h('span', { className: 'bt-app-name-text' }, app.name), app.custom ? h('span', { className: 'bt-tag' }, t('Added')) : null),
         status ? h('span', { className: 'bt-app-status' }, status) : null)),
     signIn ? null : h('button', { type: 'button', className: ready ? 'bt-app-btn bt-app-btn-done' : 'bt-app-btn', disabled: actionDisabled, onClick: press },
       ready ? h(CheckIcon) : null, label),
@@ -450,7 +450,8 @@ export const CONNECTORS_PAGE_CSS = `
 .bt-app-icon{--bt-mark-ink:var(--bt-ink);flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-app-icon svg{width:22px;height:22px}
 .bt-app-text{min-width:0;display:flex;flex-direction:column;gap:1px}
-.bt-app-name{display:inline-flex;align-items:center;gap:6px;font-size:14px;line-height:20px;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bt-app-name{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;font-size:14px;line-height:20px;color:var(--bt-ink);white-space:nowrap}
+.bt-app-name-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-app-status{font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-app[data-state=error] .bt-app-status,.bt-app[data-error] .bt-app-status{color:var(--bt-danger)}
 .bt-app-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:72px;height:28px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:13px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
