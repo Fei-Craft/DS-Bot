@@ -116580,7 +116580,8 @@ function createCascadeLiveSession({
   let frame3 = 0;
   let speech = null;
   let catalog = null;
-  let transcribeCtl = null;
+  const activeTranscribes = /* @__PURE__ */ new Set();
+  let submitChain = Promise.resolve();
   let browserRec = null;
   let streamOff = null;
   let speechQueue = null;
@@ -116623,8 +116624,8 @@ function createCascadeLiveSession({
   const teardownIO = () => {
     cancelAnimationFrame(frame3);
     frame3 = 0;
-    transcribeCtl?.abort();
-    transcribeCtl = null;
+    for (const ctl of activeTranscribes) ctl.abort();
+    activeTranscribes.clear();
     streamOff?.();
     streamOff = null;
     capture?.close();
@@ -116999,29 +117000,37 @@ function createCascadeLiveSession({
     const maxSec = Math.max(1, (catalog.maxDurationSeconds ?? 120) - 1);
     const wave2 = capture.finishUtterance(maxSec);
     if (!wave2 || !active || own !== turnGen) {
-      if (active && own === turnGen) emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+      if (active && own === turnGen && !recordingUtterance) emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
       return;
     }
-    emitPhase("transcribing");
+    if (!recordingUtterance) emitPhase("transcribing");
     const ctl = new AbortController();
-    transcribeCtl = ctl;
-    try {
-      const allowDeepseekAsr = getPrefs?.()?.deepseekServices?.asr !== false;
-      const text = await transcribeWave(speech, catalog, wave2, ctl.signal, { allowDeepseekAsr });
-      if (!active || own !== turnGen || ctl.signal.aborted) return;
-      if (text) {
-        await submitSpoken(text, { fromBargeIn });
-      } else {
-        emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+    activeTranscribes.add(ctl);
+    const allowDeepseekAsr = getPrefs?.()?.deepseekServices?.asr !== false;
+    const transcribePromise = transcribeWave(speech, catalog, wave2, ctl.signal, { allowDeepseekAsr });
+    transcribePromise.catch(() => {
+    });
+    submitChain = submitChain.then(async () => {
+      try {
+        const text = await transcribePromise;
+        if (!active || own !== turnGen || ctl.signal.aborted) return;
+        if (text) {
+          await submitSpoken(text, { fromBargeIn });
+        } else if (!recordingUtterance && activeTranscribes.size <= 1) {
+          emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+        }
+      } catch (error) {
+        if (!active || own !== turnGen || ctl.signal.aborted) return;
+        const kind = error?.kind;
+        onNote?.(kind === "too-long" ? "That was too long to recognize" : "Couldn't reach the speech service");
+        if (!recordingUtterance && activeTranscribes.size <= 1) {
+          emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+        }
+      } finally {
+        activeTranscribes.delete(ctl);
       }
-    } catch (error) {
-      if (!active || own !== turnGen || ctl.signal.aborted) return;
-      const kind = error?.kind;
-      onNote?.(kind === "too-long" ? "That was too long to recognize" : "Couldn't reach the speech service");
-      emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
-    } finally {
-      if (transcribeCtl === ctl) transcribeCtl = null;
-    }
+    });
+    await submitChain;
   };
   const startCaptureLoop = () => {
     let smooth = 0;
@@ -117034,7 +117043,7 @@ function createCascadeLiveSession({
       const rawLevel = capture.level();
       smooth = smooth * 0.78 + rawLevel * 0.22;
       onLevel?.(Math.round(smooth * 100) / 100);
-      if (!muted && !suspendedByReadAloud && (recordingUtterance || phase === "listening" || phase === "hearing" || phase === "speaking" || phase === "thinking")) {
+      if (!muted && !suspendedByReadAloud && (recordingUtterance || phase === "listening" || phase === "hearing" || phase === "speaking" || phase === "thinking" || phase === "transcribing")) {
         const state = vad.step(rawLevel, now3, { speaking: phase === "speaking" && !recordingUtterance });
         if (state === "barge-in") {
           bargeActive = true;
@@ -117044,7 +117053,7 @@ function createCascadeLiveSession({
           capture.beginUtterance();
           emitPhase("hearing");
         } else if (state === "speech") {
-          if (!recordingUtterance && (phase === "listening" || phase === "thinking")) {
+          if (!recordingUtterance && (phase === "listening" || phase === "thinking" || phase === "transcribing")) {
             bargeActive = false;
             recordingUtterance = true;
             utteranceStart = now3;
@@ -117132,12 +117141,8 @@ function createCascadeLiveSession({
     };
     browserRec = rec;
     try {
-      rec.start();
-      if (muted || suspendedByReadAloud) {
-        try {
-          rec.stop();
-        } catch {
-        }
+      if (!muted && !suspendedByReadAloud) {
+        rec.start();
       }
       bindStream();
       emitPhase(muted ? "muted" : "listening");
@@ -117243,7 +117248,8 @@ function createCascadeLiveSession({
       turnGen += 1;
       browserBargeIn = false;
       recordingUtterance = false;
-      transcribeCtl?.abort();
+      for (const ctl of activeTranscribes) ctl.abort();
+      activeTranscribes.clear();
       capture?.setMuted(true);
       vad.reset();
       try {
@@ -117378,6 +117384,7 @@ function createRealtimeLiveSession({
   let levelFrame = 0;
   let decodeChain = Promise.resolve();
   let sessionCtl = null;
+  let cancelHandshake = null;
   const emitPhase = (next) => {
     if (phase === next) return;
     phase = next;
@@ -117397,6 +117404,9 @@ function createRealtimeLiveSession({
     connected = false;
     sessionCtl?.abort();
     sessionCtl = null;
+    const rejectHandshake = cancelHandshake;
+    cancelHandshake = null;
+    rejectHandshake?.(new Error("Realtime session closed"));
     cancelAnimationFrame(levelFrame);
     levelFrame = 0;
     clearGeminiAudio();
@@ -117726,8 +117736,24 @@ function createRealtimeLiveSession({
       emitPhase("muted");
     };
     await new Promise((resolve2, reject) => {
-      socket.onopen = resolve2;
-      socket.onerror = () => reject(new Error("Gemini Live connection failed"));
+      let settled = false;
+      const done = (fn2, arg) => {
+        if (settled) return;
+        settled = true;
+        if (cancelHandshake === abortHandshake) cancelHandshake = null;
+        socket.onopen = null;
+        socket.onerror = null;
+        fn2(arg);
+      };
+      const abortHandshake = (err) => done(reject, err);
+      cancelHandshake = abortHandshake;
+      socket.onopen = () => done(resolve2);
+      socket.onerror = () => done(reject, new Error("Gemini Live connection failed"));
+      const onDisconnect = socket.onclose;
+      socket.onclose = (ev) => {
+        if (!settled) done(reject, new Error("Gemini Live connection closed during handshake"));
+        else onDisconnect?.(ev);
+      };
     });
     if (!active || ownStart !== startGen) {
       teardownTransport();

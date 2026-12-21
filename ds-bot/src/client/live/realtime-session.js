@@ -84,6 +84,7 @@ export function createRealtimeLiveSession({
   let levelFrame = 0
   let decodeChain = Promise.resolve()
   let sessionCtl = null
+  let cancelHandshake = null
 
   const emitPhase = (next) => {
     if (phase === next) return
@@ -103,6 +104,9 @@ export function createRealtimeLiveSession({
     connected = false
     sessionCtl?.abort()
     sessionCtl = null
+    const rejectHandshake = cancelHandshake
+    cancelHandshake = null
+    rejectHandshake?.(new Error('Realtime session closed'))
     cancelAnimationFrame(levelFrame)
     levelFrame = 0
     clearGeminiAudio()
@@ -425,8 +429,24 @@ export function createRealtimeLiveSession({
     }
 
     await new Promise((resolve, reject) => {
-      socket.onopen = resolve
-      socket.onerror = () => reject(new Error('Gemini Live connection failed'))
+      let settled = false
+      const done = (fn, arg) => {
+        if (settled) return
+        settled = true
+        if (cancelHandshake === abortHandshake) cancelHandshake = null
+        socket.onopen = null
+        socket.onerror = null
+        fn(arg)
+      }
+      const abortHandshake = err => done(reject, err)
+      cancelHandshake = abortHandshake
+      socket.onopen = () => done(resolve)
+      socket.onerror = () => done(reject, new Error('Gemini Live connection failed'))
+      const onDisconnect = socket.onclose
+      socket.onclose = (ev) => {
+        if (!settled) done(reject, new Error('Gemini Live connection closed during handshake'))
+        else onDisconnect?.(ev)
+      }
     })
     if (!active || ownStart !== startGen) { teardownTransport(); return }
 

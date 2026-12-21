@@ -38,7 +38,8 @@ export function createCascadeLiveSession({
   let frame = 0
   let speech = null
   let catalog = null
-  let transcribeCtl = null
+  const activeTranscribes = new Set()
+  let submitChain = Promise.resolve()
   let browserRec = null
   let streamOff = null
   let speechQueue = null
@@ -86,8 +87,8 @@ export function createCascadeLiveSession({
   const teardownIO = () => {
     cancelAnimationFrame(frame)
     frame = 0
-    transcribeCtl?.abort()
-    transcribeCtl = null
+    for (const ctl of activeTranscribes) ctl.abort()
+    activeTranscribes.clear()
     streamOff?.()
     streamOff = null
     capture?.close()
@@ -510,29 +511,40 @@ export function createCascadeLiveSession({
     const maxSec = Math.max(1, (catalog.maxDurationSeconds ?? 120) - 1)
     const wave = capture.finishUtterance(maxSec)
     if (!wave || !active || own !== turnGen) {
-      if (active && own === turnGen) emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
+      if (active && own === turnGen && !recordingUtterance) emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
       return
     }
-    emitPhase('transcribing')
+    if (!recordingUtterance) emitPhase('transcribing')
     const ctl = new AbortController()
-    transcribeCtl = ctl
-    try {
-      const allowDeepseekAsr = getPrefs?.()?.deepseekServices?.asr !== false
-      const text = await transcribeWave(speech, catalog, wave, ctl.signal, { allowDeepseekAsr })
-      if (!active || own !== turnGen || ctl.signal.aborted) return
-      if (text) {
-        await submitSpoken(text, { fromBargeIn })
-      } else {
-        emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
+    activeTranscribes.add(ctl)
+    const allowDeepseekAsr = getPrefs?.()?.deepseekServices?.asr !== false
+    const transcribePromise = transcribeWave(speech, catalog, wave, ctl.signal, { allowDeepseekAsr })
+    // Attach no-op catch handler immediately so a rejected transcribePromise never triggers
+    // an unhandledRejection before submitChain awaits it.
+    transcribePromise.catch(() => {})
+    // Serialize submission strictly in utterance order even when the user starts speaking
+    // the next utterance while the previous one is still transcribing.
+    submitChain = submitChain.then(async () => {
+      try {
+        const text = await transcribePromise
+        if (!active || own !== turnGen || ctl.signal.aborted) return
+        if (text) {
+          await submitSpoken(text, { fromBargeIn })
+        } else if (!recordingUtterance && activeTranscribes.size <= 1) {
+          emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
+        }
+      } catch (error) {
+        if (!active || own !== turnGen || ctl.signal.aborted) return
+        const kind = error?.kind
+        onNote?.(kind === 'too-long' ? 'That was too long to recognize' : "Couldn't reach the speech service")
+        if (!recordingUtterance && activeTranscribes.size <= 1) {
+          emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
+        }
+      } finally {
+        activeTranscribes.delete(ctl)
       }
-    } catch (error) {
-      if (!active || own !== turnGen || ctl.signal.aborted) return
-      const kind = error?.kind
-      onNote?.(kind === 'too-long' ? 'That was too long to recognize' : "Couldn't reach the speech service")
-      emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
-    } finally {
-      if (transcribeCtl === ctl) transcribeCtl = null
-    }
+    })
+    await submitChain
   }
 
   const startCaptureLoop = () => {
@@ -548,9 +560,10 @@ export function createCascadeLiveSession({
       smooth = smooth * 0.78 + rawLevel * 0.22
       onLevel?.(Math.round(smooth * 100) / 100)
 
-      // Keep VAD active during 'thinking' as well so the user can voice-steer mid-work.
+      // Keep VAD active during 'thinking' and 'transcribing' as well so the user can
+      // voice-steer mid-work or speak back-to-back sentences without clipping the opening words.
       // Pause VAD while an external Read Aloud holds audio output so speakers never loop back.
-      if (!muted && !suspendedByReadAloud && (recordingUtterance || phase === 'listening' || phase === 'hearing' || phase === 'speaking' || phase === 'thinking')) {
+      if (!muted && !suspendedByReadAloud && (recordingUtterance || phase === 'listening' || phase === 'hearing' || phase === 'speaking' || phase === 'thinking' || phase === 'transcribing')) {
         const state = vad.step(rawLevel, now, { speaking: phase === 'speaking' && !recordingUtterance })
         if (state === 'barge-in') {
           bargeActive = true
@@ -560,7 +573,7 @@ export function createCascadeLiveSession({
           capture.beginUtterance()
           emitPhase('hearing')
         } else if (state === 'speech') {
-          if (!recordingUtterance && (phase === 'listening' || phase === 'thinking')) {
+          if (!recordingUtterance && (phase === 'listening' || phase === 'thinking' || phase === 'transcribing')) {
             // Stop any active or queued TTS immediately so mid-work steering audio
             // never gets contaminated by speaker playback.
             bargeActive = false
@@ -648,9 +661,8 @@ export function createCascadeLiveSession({
     }
     browserRec = rec
     try {
-      rec.start()
-      if (muted || suspendedByReadAloud) {
-        try { rec.stop() } catch {}
+      if (!muted && !suspendedByReadAloud) {
+        rec.start()
       }
       bindStream()
       emitPhase(muted ? 'muted' : 'listening')
@@ -761,7 +773,8 @@ export function createCascadeLiveSession({
       turnGen += 1
       browserBargeIn = false
       recordingUtterance = false
-      transcribeCtl?.abort()
+      for (const ctl of activeTranscribes) ctl.abort()
+      activeTranscribes.clear()
       capture?.setMuted(true)
       vad.reset()
       try { browserRec?.stop() } catch {}

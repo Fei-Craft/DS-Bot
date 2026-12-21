@@ -1665,7 +1665,7 @@ test('Cascade SSE reconnect replay of same attemptId never re-speaks or unsilenc
     })
     await mutedSession.start()
     assert.equal(mutedPhases.at(-1), 'muted')
-    assert.equal(recs.at(-1).stopped, true)
+    assert.equal(recs.at(-1).started, undefined)
     mutedSession.stop()
 
     // 2. SSE reconnect replay of an active attempt must NOT replay already-spoken sentences,
@@ -1770,6 +1770,68 @@ test('Cascade SSE reconnect replay of same attemptId never re-speaks or unsilenc
   } finally {
     globalThis.window = prevWin
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('Gemini Live WebSocket handshake settles cleanly when closed during CONNECTING', async () => {
+  setupAudioEnv()
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevAudioCtx = globalThis.AudioContext
+  const prevWs = globalThis.WebSocket
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const track = { enabled: true, stop() {} }
+  const fakeStream = { getTracks: () => [track], getAudioTracks: () => [track] }
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { language: 'en-US', mediaDevices: { getUserMedia: async () => fakeStream } },
+    configurable: true,
+  })
+  globalThis.AudioContext = class FakeAudioContext {
+    constructor() { this.sampleRate = 16000; this.destination = {} }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+    createScriptProcessor() { return { connect() {}, disconnect() {} } }
+    close() { return Promise.resolve() }
+  }
+  const sockets = []
+  globalThis.WebSocket = class FakeWs {
+    constructor() { this.readyState = 0; sockets.push(this) }
+    send() {}
+    close() { this.readyState = 3; this.onclose?.({ code: 1006 }) }
+  }
+  globalThis.WebSocket.OPEN = 1
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const phases = []
+    const session = createRealtimeLiveSession({
+      provider: 'gemini',
+      sessionId: 'b1',
+      actions: {
+        createRealtimeSession: async () => ({ token: 'tok', wsUrl: 'wss://example.test/ws', instructions: 'hi' }),
+        send: async () => {},
+      },
+      onState: p => phases.push(p),
+    })
+    const pending = session.start()
+    await tick()
+    assert.equal(sockets.length, 1)
+    // Server closes during CONNECTING without emitting onerror — start() must settle cleanly to muted.
+    sockets[0].close()
+    await pending
+    assert.equal(phases.at(-1), 'muted')
+    session.stop()
+  } finally {
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.AudioContext = prevAudioCtx
+    globalThis.WebSocket = prevWs
     globalThis.requestAnimationFrame = prevRaf
     globalThis.cancelAnimationFrame = prevCaf
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
