@@ -2320,7 +2320,7 @@ export function install(rt) {
       return [
         'Saved keys (values are never shown):',
         ...visible.map(secret => `- ${secret.name}${secret.kind === 'external' ? ` (${providerRegistry.get(secret.providerId)?.label ?? secret.providerId})` : ''}${secret.purpose ? ` — ${secret.purpose}` : ''} — for ${scopeText(secret.scope)} — ${accessText(secret)}`),
-        ...(envStatus === 'available' ? [`${referenceRule(variableOf('<NAME>'))}.`] : []),
+        ...(envStatus === 'available' ? [`Replace <NAME> below with one of the saved key names listed above. ${referenceRule(variableOf('<NAME>'))}.`] : []),
       ].join('\n')
     },
   }))
