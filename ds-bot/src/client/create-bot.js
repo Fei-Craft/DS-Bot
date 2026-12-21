@@ -63,7 +63,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const finalName = name.trim() || fallbackName
   const clash = roster.bots.some(bot => bot.name.toLowerCase() === finalName.toLowerCase())
   const problem = nameProblem(finalName)
-  const needsTemplateReview = roster.prefs?.defaultBotTemplate && template === undefined
+  const needsTemplateReview = Boolean(roster.prefs?.defaultBotTemplate) && template === undefined
   const blocked = busy || clash || Boolean(problem) || (local && chosen === '') || needsTemplateReview
   const runFolder = task => Promise.resolve(task).catch((failure) => {
     setError(failure?.message ?? String(failure))
@@ -75,7 +75,8 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setBusy(true)
     try {
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId })
-      const bot = await actions.createBot({ ...payload, templateChoice: template?.choice ?? template })
+      if (template !== undefined) payload.templateChoice = template?.choice ?? template
+      const bot = await actions.createBot(payload)
       onCreated(bot)
     } catch (failure) {
       setError(failure?.message ?? String(failure))

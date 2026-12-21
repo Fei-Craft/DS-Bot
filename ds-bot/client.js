@@ -92256,7 +92256,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const finalName = name.trim() || fallbackName;
   const clash = roster.bots.some((bot) => bot.name.toLowerCase() === finalName.toLowerCase());
   const problem2 = nameProblem(finalName);
-  const needsTemplateReview = roster.prefs?.defaultBotTemplate && template === void 0;
+  const needsTemplateReview = Boolean(roster.prefs?.defaultBotTemplate) && template === void 0;
   const blocked = busy || clash || Boolean(problem2) || local && chosen === "" || needsTemplateReview;
   const runFolder = (task) => Promise.resolve(task).catch((failure) => {
     setError(failure?.message ?? String(failure));
@@ -92268,7 +92268,8 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     setBusy(true);
     try {
       const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId });
-      const bot = await actions.createBot({ ...payload, templateChoice: template?.choice ?? template });
+      if (template !== void 0) payload.templateChoice = template?.choice ?? template;
+      const bot = await actions.createBot(payload);
       onCreated(bot);
     } catch (failure) {
       setError(failure?.message ?? String(failure));
