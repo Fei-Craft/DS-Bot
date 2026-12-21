@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useState } from 'react'
 import { BotMark, RoomAvatar, colorOf, toolState } from './mark.js'
-import { inkText } from './inks.js'
+import { inkText } from '../shared/inks.js'
 import { ChevronDownIcon, ChevronRightIcon } from './icons.js'
 import { Elapsed, Shimmer, workPhrase } from './cells.js'
 import { SPRING_TAP, spring } from './motion.js'
