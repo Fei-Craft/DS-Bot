@@ -2278,7 +2278,11 @@ export class LocalAgentAdapter extends LlmAdapter {
     // multi-account pool (custom/ACP/unknown) never reaches this branch: its
     // resolution is not `route: null` but its own name or nothing at all.
     if (resolution?.route == null && resolution?.allExhausted === true) {
-      throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes), 'LOCAL_AGENT_QUOTA')
+      const quotaError = new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes), 'LOCAL_AGENT_QUOTA')
+      // The caller still sees a failed local-agent turn: name the route and session in the
+      // log even though no CLI was started for it.
+      this.noteFailedTurn(undefined, quotaError, effectiveRoute, sessionId, options)
+      throw quotaError
     }
     const effectiveOptions = effectiveRoute === options.provider ? options : { ...options, provider: effectiveRoute }
     // The cooldown generation of the route this attempt runs on, noted before any CLI
@@ -2772,6 +2776,10 @@ export class LocalAgentAdapter extends LlmAdapter {
             })
             if (typeof enriched === 'string' && enriched !== '') {
               const quotaError = new LlmError(enriched, 'LOCAL_AGENT_QUOTA', llmError.status === undefined ? {} : { status: llmError.status })
+              // A failover chain re-wraps the quota error at each layer: carry the reported
+              // and logged marks so an outer layer neither calls the hook nor logs again.
+              if (llmError[QUOTA_REPORTED] === true) quotaError[QUOTA_REPORTED] = true
+              if (llmError[FAILURE_LOGGED] === true) quotaError[FAILURE_LOGGED] = true
               this.noteFailedTurn(live, quotaError, effectiveRoute, sessionId, options)
               throw quotaError
             }

@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { redactSecretsForLog } from '../shared/secret-mask.js'
+import { isLocalAgentRoute } from './local-agents/engines.js'
 
 export const KEEP = 200
 const LOG_MAX_BYTES = 1 << 20
@@ -709,9 +710,16 @@ const KNOWN_MODEL_PROVIDERS = new Set([
   'azure', 'bedrock', 'vertex', 'claude-code', 'codex', 'gemini', 'antigravity',
   'opencode', 'cursor', 'devin', 'qoder',
 ])
+// Local agent routes (`local-<cli>`, a profile `local-<cli>@<id>`, or a custom
+// `local-acp-<id>`) are product route names, not private model providers: a failure line
+// naming one must stay readable in main.log. Everything else stays a custom provider.
+const localAgentProvider = (provider) => {
+  const base = String(provider ?? '').trim().toLowerCase().split('@')[0]
+  return base !== '' && isLocalAgentRoute(base)
+}
 const diagnosticModel = (ref) => {
   const provider = String(ref ?? '').split('/')[0].trim().toLowerCase()
-  return KNOWN_MODEL_PROVIDERS.has(provider) ? ref : 'custom/[hidden]'
+  return KNOWN_MODEL_PROVIDERS.has(provider) || localAgentProvider(provider) ? ref : 'custom/[hidden]'
 }
 
 export function install(rt) {
@@ -832,7 +840,7 @@ export function install(rt) {
     const addProvider = (provider) => {
       if (typeof provider !== 'string' || provider.trim() === '') return
       const key = provider.trim().toLowerCase()
-      if (!KNOWN_MODEL_PROVIDERS.has(key)) providers.add(provider.trim())
+      if (!KNOWN_MODEL_PROVIDERS.has(key) && !localAgentProvider(key)) providers.add(provider.trim())
     }
     const addRef = (ref) => {
       if (typeof ref !== 'string' || ref.trim() === '' || diagnosticModel(ref) !== 'custom/[hidden]') return
@@ -1014,7 +1022,7 @@ export function install(rt) {
     let providerIsCustom = false
     if (typeof out.provider === 'string') {
       const provider = cleanTechnical(out.provider)
-      out.provider = KNOWN_MODEL_PROVIDERS.has(provider.trim().toLowerCase()) ? provider : 'custom/[hidden]'
+      out.provider = KNOWN_MODEL_PROVIDERS.has(provider.trim().toLowerCase()) || localAgentProvider(provider) ? provider : 'custom/[hidden]'
       providerIsCustom = out.provider === 'custom/[hidden]'
     }
     for (const key of ['model', 'appliedModel', 'modelRef']) {

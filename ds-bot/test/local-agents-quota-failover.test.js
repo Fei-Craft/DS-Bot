@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { test } from 'node:test'
+import { format } from 'node:util'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { engineOf, profileRoute } from '../src/host/local-agents/engines.js'
 import {
@@ -721,12 +723,13 @@ test('a late healthy auxiliary ask does not erase a fresher cooldown written by 
 // needs. The error names the earliest known recovery moment.
 function allCoolingHarness(home) {
   const records = new Map()
+  const warnings = []
   const pool = new QuotaFailoverPool({ now: () => Date.parse('2026-12-10T06:00:00.000Z') })
   const routes = ['local-antigravity', 'local-antigravity@agy2']
   const engines = new Map()
   const adapter = new LocalAgentAdapter({
     home,
-    rt: { warn() {}, noteLocalAgentEvent() {} },
+    rt: { warn: (pattern, ...args) => { warnings.push(format(pattern, ...args)) }, noteLocalAgentEvent() {} },
     profiles: () => [{ id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' }],
     customAgents: () => [],
     findExecutable: () => '/usr/bin/agy',
@@ -771,12 +774,12 @@ function allCoolingHarness(home) {
     opens: [...engines.values()].reduce((n, e) => n + e.opens.length, 0),
     prompts: [...engines.values()].reduce((n, e) => n + e.prompts.length, 0),
   })
-  return { adapter, pool, engines, spawnCounts }
+  return { adapter, pool, engines, spawnCounts, warnings }
 }
 
 test('a fully cooling pool fails a stream fast without spawning any CLI, naming the recovery window', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-failfast-stream-'))
-  const { adapter, pool, engines, spawnCounts } = allCoolingHarness(home)
+  const { adapter, pool, engines, spawnCounts, warnings } = allCoolingHarness(home)
   try {
     // Both pool members have just proven rate-limited.
     pool.markExhausted('local-antigravity', { error: { message: 'Resets in 20m' } })
@@ -801,6 +804,11 @@ test('a fully cooling pool fails a stream fast without spawning any CLI, naming 
     const counts = spawnCounts()
     assert.equal(counts.opens, 0, `no CLI may start while the whole pool cools, got ${counts.opens} opens`)
     assert.equal(counts.prompts, 0, `no prompt may go out while the whole pool cools, got ${counts.prompts} prompts`)
+    const failed = warnings.filter(line => line.includes('turn failed'))
+    assert.equal(failed.length, 1, `the fast-fail still logs one failure line: ${JSON.stringify(warnings)}`)
+    assert.match(failed[0], /local-antigravity/)
+    assert.match(failed[0], /sess-fast/)
+    assert.match(failed[0], /LOCAL_AGENT_QUOTA/)
     void engines
   } finally {
     await adapter.dispose()
@@ -918,6 +926,88 @@ test('a lone signed-in account in cooldown fails fast consistently, while a heal
     )
     assert.equal(counts().opens, before.opens, 'no extra CLI spawn for the cooling single account')
     assert.equal(counts().prompts, before.prompts, 'no extra prompt for the cooling single account')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a nested exit-reconnect that exhausts quota after failover logs and reports the failure once', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-failover-exit-'))
+  const records = new Map()
+  const pool = new QuotaFailoverPool({ now: () => Date.now() })
+  const routes = ['local-antigravity', 'local-antigravity@agy2']
+  const warnings = []
+  const exhausted = []
+  const prompts = { 'local-antigravity': 0, 'local-antigravity@agy2': 0 }
+  const engines = new Map()
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn: (pattern, ...args) => { warnings.push(format(pattern, ...args)) }, noteLocalAgentEvent() {} },
+    profiles: () => [{ id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' }],
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session) => {
+        prompts[route] += 1
+        const quota = () => session.push({ type: 'error', error: new LlmError('Individual quota reached. Resets in 20m.', 'LOCAL_AGENT_QUOTA') })
+        if (route === 'local-antigravity') {
+          quota()
+          return
+        }
+        if (prompts[route] === 1) {
+          session.push({ type: 'text', text: 'warm' })
+          session.push({ type: 'done' })
+          return
+        }
+        if (prompts[route] === 2) {
+          session.push({ type: 'error', error: new LlmError('the session closed before its prompt was confirmed', 'LOCAL_AGENT_EXIT') })
+          return
+        }
+        quota()
+      })
+      engines.set(route, eng)
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: routes,
+      signInState: () => true,
+    }),
+    onQuotaExhausted: (route, { error } = {}) => { exhausted.push(route); pool.markExhausted(route, { error }) },
+    onQuotaHealthy: (route, { generation } = {}) => pool.markHealthy(route, { generation }),
+    onQuotaFailover: () => {},
+    formatQuotaExhausted: (requestedRoute, { triedRoutes } = {}) => `all accounts exhausted: ${[...(triedRoutes ?? [])].join(', ')}`,
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+  try {
+    // Turn 1 on the profile account leaves its live session warm for this conversation.
+    await collectStream(adapter.stream({
+      sessionId: 'sess-exit',
+      provider: 'local-antigravity@agy2',
+      model: 'gemini-4-neon',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'warm up' }] }],
+    }))
+    assert.equal(prompts['local-antigravity@agy2'], 1)
+
+    // Turn 2 asks for the primary account; the pool keeps the warm profile account, whose
+    // prompt exits, reconnects once, and the reconnect exhausts quota after a failover.
+    await assert.rejects(() => collectStream(adapter.stream({
+      sessionId: 'sess-exit',
+      provider: 'local-antigravity',
+      model: 'gemini-4-neon',
+      messages: [{ id: 'm2', role: 'user', content: [{ type: 'text', text: 'second turn' }] }],
+    })), /all accounts exhausted/)
+    const failed = warnings.filter(line => line.includes('turn failed'))
+    assert.equal(failed.length, 1, `one failure line for the whole nested chain: ${JSON.stringify(warnings)}`)
+    assert.match(failed[0], /sess-exit/)
+    assert.deepEqual(exhausted, ['local-antigravity@agy2', 'local-antigravity'], 'each exhausted route is reported once')
+    void engines
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })

@@ -3716,6 +3716,17 @@ export function install(rt) {
         const premature = cutOff && prematureCutOff(usage, route)
         rt.noteCutOffTurn?.(id, { withoutText: wroteNothing, premature })
         if (cutOff) noteCutOffTurn(id, { session, wroteNothing, ...(premature ? { outputTokens } : {}) })
+        // Real output: tool calls or text a working admin produced, not a bare [PASS] or
+        // an empty reply. A resumed turn continues work it was already given, so it proves
+        // nothing either. Shared by completed/yielded turns and non-aborted max-tokens cuts.
+        const realOutputWith = (rawReply) => info?.resumed !== true && (
+          workToolCount > 0
+          || uiToolCount > 0
+          || shown === true
+          || state.questions?.[id] !== undefined
+          || state.views?.[id] !== undefined
+          || (rawReply !== '' && !PASS_REPLY.test(rawReply))
+        )
         if (!suppressed && failure !== undefined) {
           if (claimedUser.length > 0) rememberLostUserPrompt(id, claimedUser)
           const endedGuard = runawayGuards.get(id)
@@ -3737,18 +3748,17 @@ export function install(rt) {
           const explicitPassOnly = workToolCount === 0 && rawReply !== '' && PASS_REPLY.test(rawReply)
           // A resumed turn continues work it was already given; a bare [PASS] or an empty
           // reply is the admin waiting, not the admin working again.
-          goalTurnRealOutput = info?.resumed !== true && (
-            workToolCount > 0
-            || uiToolCount > 0
-            || shown === true
-            || state.questions?.[id] !== undefined
-            || state.views?.[id] !== undefined
-            || (rawReply !== '' && !PASS_REPLY.test(rawReply))
-          )
+          goalTurnRealOutput = realOutputWith(rawReply)
           if (groupOwner !== undefined && info?.resumed === true) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'restarted' }, since)
           else if (groupOwner !== undefined && !explicitPassOnly) rt.unblockTasks?.(groupOwner.roomId, groupOwner.botId)
           if (owner !== undefined && !rt.taskOwners?.has(id) && (info === undefined || info.role === 'continue' || userInput)) rt.userAnswered(owner)
         } else {
+          // A turn cut off at max-tokens is not a failure: with real work or text behind
+          // it the admin is working again, exactly as an in-round truncated reply recorded
+          // as `posted` would end the pause.
+          if (!suppressed && failure === undefined && reason?.kind === 'max-tokens') {
+            goalTurnRealOutput = realOutputWith(stripReasoning(texts.join('\n\n').trim()))
+          }
           const guard = runawayGuards.get(id)
           if (guard !== undefined) {
             guard.pendingArgs.clear()
@@ -4284,7 +4294,7 @@ export function install(rt) {
           // module still checks the admin and the admin's part this turn belongs to.
           if (goalRoom !== undefined && goalOwner.botId === goalRoom.admin
             && !retry && !suppressed && !roomTurnStopped && reason?.kind !== 'aborted') {
-            if (failure !== undefined) rt.noteGoalTurnFailure?.(goalRoom.id, { by: goalOwner.botId, sessionId: id })
+            if (failure !== undefined) rt.noteGoalTurnFailure?.(goalRoom.id, { by: goalOwner.botId, sessionId: id, failureId: info?.exchangeId ?? (turn === undefined ? undefined : `turn:${id}:${turn}`) })
             else if (goalTurnRealOutput) rt.clearGoalTurnFailures?.(goalRoom.id, { by: goalOwner.botId, sessionId: id })
           }
           void rt.goalSettled?.(goalRoom).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', id, error))

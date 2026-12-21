@@ -626,3 +626,137 @@ test('#3871 a dead pause entry dies with its timer', async t => {
   await flush()
   assert.equal(checksOnly(host.checks).length, 1, 'the pause is a fresh one')
 })
+
+// ---------------------------------------------------------------------------
+// R3: the admin failure pause is keyed by the failed turn, not by names or time.
+// ---------------------------------------------------------------------------
+
+test('#3871 a stale failure notice posted during a new round does not hold the goal', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 110_000_000 })
+  const host = goalRoom()
+  await host.rt.goalDrive(host.room, host.failedRound())
+  await host.rt.goalSettled(host.room)
+  assert.deepEqual(checksOnly(host.checks), [], 'the failed turn paused the goal')
+
+  // R2: the admin answered for real; a late failure notice from R1 was posted while R2
+  // ran, so round.failed names the admin even though its slot in R2 is not failed.
+  await host.rt.goalDrive(host.room, {
+    stoppedOnly: false,
+    userMessage: false,
+    goalNudge: false,
+    failed: ['Chief'],
+    slots: [{ id: 'chief', name: 'Chief', status: 'posted', worked: false }],
+  })
+  assert.equal(checksOnly(host.checks).length, 1, 'the stale notice must not re-hold the goal')
+})
+
+test('#3871 one failed turn counts once however late its round closes', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 120_000_000 })
+  const host = goalRoom()
+  // The turn's own end reports the failure with its exchange id.
+  host.rt.noteGoalTurnFailure('r1', { by: 'chief', sessionId: 'gc', failureId: 'ex-1' })
+  t.mock.timers.tick(20_000) // the round closes well past the old 5s window
+  await host.rt.goalDrive(host.room, {
+    stoppedOnly: false,
+    userMessage: false,
+    goalNudge: false,
+    failed: ['Chief'],
+    slots: [{ id: 'chief', name: 'Chief', status: 'failed', worked: false, exchangeId: 'ex-1' }],
+  })
+  t.mock.timers.tick(59_000)
+  await flush()
+  assert.deepEqual(checksOnly(host.checks), [], 'still paused just before the first 60s ends')
+  t.mock.timers.tick(2_000)
+  await flush()
+  assert.equal(checksOnly(host.checks).length, 1, 'the same turn is one 60s pause, not 120s')
+})
+
+test('#3871 two distinct failed turns still back off to 120s', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 130_000_000 })
+  const host = goalRoom()
+  host.rt.noteGoalTurnFailure('r1', { by: 'chief', sessionId: 'gc', failureId: 'ex-a' })
+  t.mock.timers.tick(10_000)
+  host.rt.noteGoalTurnFailure('r1', { by: 'chief', sessionId: 'gc', failureId: 'ex-b' })
+  t.mock.timers.tick(119_000)
+  await flush()
+  assert.deepEqual(checksOnly(host.checks), [], 'the second failure doubles the pause')
+  t.mock.timers.tick(2_000)
+  await flush()
+  assert.equal(checksOnly(host.checks).length, 1)
+})
+
+test('#3871 member progress beside an admin failure clears the pause and resets the idle budget', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 140_000_000 })
+  const host = goalRoom()
+  await host.rt.goalDrive(host.room, host.failedRound())
+  await host.rt.goalSettled(host.room)
+  assert.deepEqual(checksOnly(host.checks), [])
+  host.room.goal.nudges = 3
+
+  // The admin's slot failed, but Writer did real work in the same round.
+  await host.rt.goalDrive(host.room, {
+    stoppedOnly: false,
+    userMessage: false,
+    goalNudge: false,
+    failed: ['Chief'],
+    slots: [
+      { id: 'chief', name: 'Chief', status: 'failed', worked: false },
+      { id: 'writer', name: 'Writer', status: 'posted', worked: true },
+    ],
+  })
+  assert.equal(host.room.goal.nudges, 0, 'the round progress resets the idle check budget')
+  assert.deepEqual(checksOnly(host.checks), [], 'no check is queued on the failing round')
+  await host.rt.goalSettled(host.room)
+  assert.equal(checksOnly(host.checks).length, 1, 'the progress ended the pause')
+
+  // The failure did not count: the next failed round starts at a fresh 60s pause.
+  await host.rt.goalDrive(host.room, host.failedRound())
+  t.mock.timers.tick(59_000)
+  await flush()
+  assert.equal(checksOnly(host.checks).length, 1, 'no second check before a fresh 60s pause ends')
+  t.mock.timers.tick(2_000)
+  await flush()
+  assert.equal(checksOnly(host.checks).length, 2, 'a fresh failure is 60s, not a doubled one')
+})
+
+test('#3871 a Main Bot goal action from its own chat clears the admin pause', async t => {
+  const cases = [
+    ['pass', { action: 'pass', evidence: 'the stage is done' }],
+    ['revise', { action: 'revise', reason: 'the user corrected the goal' }],
+    ['rework', { action: 'rework', reason: 'the stage falls short' }],
+  ]
+  for (const [label, args] of cases) {
+    const host = await startHost(t)
+    await startRuntimeGoal(host)
+    turnOf(host, 'ga', 1, undefined, { kind: 'error', error: new Error(TRANSPORT_400) })
+    await drainTurns()
+    await host.rt.goalSettled(host.rt.roomOf('r1'))
+    await drainTurns()
+    assert.deepEqual(host.goalChecks(), [], `${label}: the failed turn paused the goal`)
+
+    const result = await host.tool('group_goal', { group: 'Ops', ...args }, 'a')
+    assert.equal(typeof result, 'string', `${label}: the tool answers`)
+    assert.ok(!String(result).includes('Only'), `${label}: the action is allowed for the Main Bot`)
+    assert.ok(!String(result).includes('is required'), `${label}: the action args are accepted: ${String(result).slice(0, 120)}`)
+    await host.rt.goalSettled(host.rt.roomOf('r1'))
+    await drainTurns()
+    await settle(() => host.goalChecks().length >= 1, 3_000)
+    assert.equal(host.rt.roomOf('r1').goal.nudges, 1, `${label}: the hold ended and the check ran`)
+  }
+})
+
+test('#3871 a late max-tokens truncation with real output clears the admin pause', async t => {
+  const host = await startHost(t)
+  await startRuntimeGoal(host)
+  turnOf(host, 'ga', 1, undefined, { kind: 'error', error: new Error(TRANSPORT_400) })
+  await drainTurns()
+  await host.rt.goalSettled(host.rt.roomOf('r1'))
+  await drainTurns()
+  assert.deepEqual(host.goalChecks(), [], 'the failed turn paused the goal')
+
+  // The admin's next turn is cut off at max-tokens after producing real text: that is
+  // the same proof of work as an in-round truncated reply, so it ends the pause.
+  turnOf(host, 'ga', 2, 'Truncated but real work output.', { kind: 'max-tokens' })
+  await settle(() => host.goalChecks().length >= 1, 3_000)
+  assert.equal(host.rt.roomOf('r1').goal.nudges, 1)
+})

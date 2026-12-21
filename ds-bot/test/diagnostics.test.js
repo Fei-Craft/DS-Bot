@@ -1318,3 +1318,37 @@ test('entryLine suppresses persisted auth-like turn provider text while keeping 
   const policy403 = entryLine({ ...base, code: 'CONTENT_POLICY', status: 403, text: 'content_policy_violation: blocked' })
   assert.match(policy403, /content_policy_violation/)
 })
+
+test('a local agent route stays readable in main.log while a custom provider stays hidden', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-local-agent-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const lines = []
+  const rt = host(home, {
+    ctx: { logger: { warn: (...args) => lines.push(args[0] === '%s' ? args[1] : args.join(' ')) }, effect: () => {} },
+    state: {
+      bots: {
+        a: { id: 'a', name: 'Chief', model: 'local-antigravity@agy2/default' },
+        b: { id: 'b', name: 'Writer', model: 'local-codex-cli/default' },
+        c: { id: 'c', name: 'Guest', model: 'local-acp-fake/default' },
+        d: { id: 'd', name: 'Corp', model: 'corp-gateway/internal-model' },
+      },
+      mainBotIds: ['a'],
+      rooms: {},
+    },
+  })
+  rt.warn('local-agents: turn failed on %s (%s): status %s, code %s, session %s', 'local-antigravity@agy2', 'acp', 400, 'LOCAL_AGENT_ERROR', 's-400')
+  rt.warn('local-agents: turn failed on %s (%s): status %s, code %s, session %s', 'local-codex-cli', 'acp', 400, 'LOCAL_AGENT_ERROR', 's-401')
+  rt.warn('local-agents: turn failed on %s (%s): status %s, code %s, session %s', 'local-acp-fake', 'acp', 400, 'LOCAL_AGENT_ERROR', 's-402')
+  rt.warn('model failure on %s (%s)', 'corp-gateway', 'internal-model')
+  const entries = await rt.diagnostics.entries()
+  assert.match(entries[0].text, /turn failed on local-antigravity@agy2 \(acp\)/, 'the profile route stays readable')
+  assert.equal(entries[0].text.includes('custom/[hidden]'), false)
+  assert.match(entries[1].text, /turn failed on local-codex-cli \(acp\)/, 'the built-in route stays readable')
+  assert.match(entries[2].text, /turn failed on local-acp-fake \(acp\)/, 'the custom local agent route stays readable')
+  assert.equal(entries[3].text.includes('corp-gateway'), false, 'a custom non-local provider is still hidden')
+  assert.equal(entries[3].text.includes('internal-model'), false, 'its model is still hidden')
+  assert.match(entries[3].text, /custom\/\[hidden\]/)
+  assert.ok(lines.every(line => line !== undefined))
+  await rt.stop()
+})

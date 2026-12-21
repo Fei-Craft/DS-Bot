@@ -723,7 +723,7 @@ export function install(rt) {
   // Failed turns of the admin, per room: the goal, the admin and the admin's session they
   // belong to, how many arrived in a row, when the last one landed, and the timer that
   // ends the pause. Kept in memory: a restart only loses the pause, never the goal.
-  /** @type {Map<string, {goalId:string, adminId:string, sessionId:string|undefined, count:number, at:number, timer?:any}>} */
+  /** @type {Map<string, {goalId:string, adminId:string, sessionId:string|undefined, count:number, at:number, failureId?:string, timer?:any}>} */
   const goalFailures = new Map()
   let goalsDisposed = false
 
@@ -768,8 +768,11 @@ export function install(rt) {
     entry.timer = timer
   }
 
-  const adminFailedRound = (room, admin, round) => round.slots.some(slot => slot.id === admin.id && slot.status === 'failed')
-    || (Array.isArray(round.failed) && round.failed.includes(admin.name))
+  // Only the admin's own slot failing in this round is the admin's failure. `round.failed`
+  // is the round's report list and may also name a member whose earlier turn failed late
+  // (a `lateRoomFailure` notice posted while this round ran), so it cannot decide a goal
+  // pause.
+  const adminFailedSlot = (admin, round) => round.slots.find(slot => slot.id === admin.id && slot.status === 'failed')
 
   // A round ends the pause only when it is real evidence the admin works again: its own
   // posted/passed/working/waiting reply, a user message, or a member's actual work. A
@@ -781,7 +784,10 @@ export function install(rt) {
 
   // Only the admin's own failure holds the check: a member that failed cannot answer
   // the admin's goal check either way, and a member's failure must not silence the room.
-  const noteGoalTurnFailure = (roomId, { by, sessionId } = {}) => {
+  // `failureId` names the failed turn when the caller knows it (the room exchange, or a
+  // session turn number for a turn outside a round): the same turn reported by `turn/end`
+  // and by the round it closes counts once however far apart they land.
+  const noteGoalTurnFailure = (roomId, { by, sessionId, failureId } = {}) => {
     const room = rt.roomOf(roomId)
     const goal = room?.goal
     if (room === undefined || goal === undefined || goal.status !== 'active') return
@@ -795,13 +801,17 @@ export function install(rt) {
     const prev = goalFailures.get(roomId)
     const same = prev !== undefined && prev.goalId === goal.id
       && prev.adminId === adminId && prev.sessionId === adminSession
-    // Two signals report one failed turn (the turn's own end and the round it closes),
-    // seconds apart: they must count once. Separate failures land further apart.
+    // Two signals report one failed turn (the turn's own end and the round it closes).
+    // With an identity they match however far apart they land; the 5s window is only the
+    // fallback for callers that carry no identity. Separate turns still count.
+    const sameTurn = same && failureId !== undefined && prev.failureId === failureId
+    const sameWindow = same && failureId === undefined && prev.failureId === undefined
+      && now - prev.at < GOAL_FAILURE_MERGE_MS
     const count = same
-      ? (now - prev.at < GOAL_FAILURE_MERGE_MS ? prev.count : Math.min(prev.count + 1, 8))
+      ? (sameTurn || sameWindow ? prev.count : Math.min(prev.count + 1, 8))
       : 1
     if (prev !== undefined) stopFailureTimer(prev)
-    const entry = { goalId: goal.id, adminId, sessionId: adminSession, count, at: now }
+    const entry = { goalId: goal.id, adminId, sessionId: adminSession, count, at: now, ...(failureId === undefined ? {} : { failureId }) }
     goalFailures.set(roomId, entry)
     armGoalFailureTimer(room, entry)
   }
@@ -852,9 +862,21 @@ export function install(rt) {
     // A round nobody spoke in — e.g. a stop notice or a stale check — never nudges.
     if (round.stoppedOnly === true || round.slots.length === 0) return
     // A failed admin turn gets no check now, and the settlement that follows the same
-    // turn must not add one either: the goal waits out the pause instead.
-    if (adminFailedRound(room, admin, round)) {
-      noteGoalTurnFailure(room.id, { by: admin.id })
+    // turn must not add one either: the goal waits out the pause instead. A user message
+    // or another member's real work in the same round is progress the room made while
+    // the admin failed: that progress ends the pause and resets the idle budget, and the
+    // failure earns no new pause (only a failed round without progress counts). No check
+    // is queued this turn either, so the admin is not woken into the same error.
+    const failedSlot = adminFailedSlot(admin, round)
+    if (failedSlot !== undefined) {
+      const progressed = round.userMessage === true
+        || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)
+      if (progressed) {
+        clearGoalTurnFailures(room.id)
+        goal.nudges = 0
+      } else {
+        noteGoalTurnFailure(room.id, { by: admin.id, failureId: failedSlot.exchangeId })
+      }
       return
     }
     if (round.settle !== true && roundClearsFailure(admin, round)) clearGoalTurnFailures(room.id)
@@ -1174,7 +1196,7 @@ export function install(rt) {
       }
       if (result.error !== undefined) return result.error
       if (['start', 'revise', 'pass', 'resume'].includes(action) || (action === 'rework' && !result.autoPaused)) rt.clearRoomIdleStreak?.(room.id)
-      if (['start', 'pause', 'resume', 'stop', 'complete'].includes(action) || (action === 'rework' && result.autoPaused)) clearGoalTurnFailures(room.id)
+      if (['start', 'pause', 'resume', 'stop', 'complete', 'pass', 'revise', 'rework'].includes(action)) clearGoalTurnFailures(room.id)
       const mainBotId = rt.state?.mainBotIds?.[0]
       const mainWaiting = mainBotId !== undefined && rt.hasRoomReportFor?.(room.id, mainBotId) === true
       const fromOwnChat = !rt.groupOwners.has(exec.agent?.id) && !rt.taskOwners?.has(exec.agent?.id)
