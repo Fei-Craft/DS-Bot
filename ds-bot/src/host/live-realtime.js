@@ -20,7 +20,9 @@ const refused = message => Object.assign(new Error(message), { code: 'bot/refuse
 
 const isRef = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
 const clipLine = (value, max = MAX_FIELD) => {
-  const s = typeof value === 'string' ? value.replace(/[\r\n]+/g, ' ').trim() : ''
+  const s = typeof value === 'string'
+    ? value.replace(/[\r\n]+/g, ' ').replace(/\[/g, '(').replace(/\]/g, ')').trim()
+    : ''
   if (!s) return ''
   return s.length > max ? `${s.slice(0, max - 1)}…` : s
 }
@@ -76,8 +78,7 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
 
   const matched = entries.filter(item => item && providerIds.includes(item.provider))
   const blockedRefs = new Set()
-  const officialRefs = []
-  let sawExplicitOfficialRef = false
+  const explicitOfficialRefs = []
   let blockReason = ''
 
   for (const entry of matched) {
@@ -85,7 +86,6 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
       ? entry.settingsPath.reduce((val, k) => val?.[k], sections.get(entry.settingsNs)?.value)
       : undefined
     const explicitKeyRef = isRef(profile?.apiKeyEnv) ? profile.apiKeyEnv : null
-    const keyRef = explicitKeyRef ?? defaultRefs[0]
 
     const envUrlNames = [...(Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv : []), ...(baseUrlEnv ? [baseUrlEnv] : [])]
     const envBase = envUrlNames
@@ -97,35 +97,43 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     const configuredOrigin = originOf(effectiveBase)
 
     if (configuredOrigin !== undefined && configuredOrigin !== officialOrigin) {
-      blockedRefs.add(keyRef)
+      if (explicitKeyRef) {
+        blockedRefs.add(explicitKeyRef)
+      } else {
+        // Without an explicit apiKeyEnv on a non-official route, block EVERY
+        // default ref (e.g. both GEMINI_API_KEY and GOOGLE_API_KEY) so a
+        // secondary gateway credential can never leak to the official origin.
+        for (const ref of defaultRefs) blockedRefs.add(ref)
+      }
       if (!blockReason) {
         blockReason = `The configured ${entry.provider} endpoint points to a custom gateway; official Realtime requires an official API key.`
       }
       continue
     }
-    if (explicitKeyRef) {
-      sawExplicitOfficialRef = true
-      if (!officialRefs.includes(explicitKeyRef)) officialRefs.push(explicitKeyRef)
-    } else {
-      for (const ref of defaultRefs) {
-        if (!officialRefs.includes(ref)) officialRefs.push(ref)
+    if (explicitKeyRef && !explicitOfficialRefs.includes(explicitKeyRef)) {
+      explicitOfficialRefs.push(explicitKeyRef)
+    }
+  }
+
+  // Only apply the standalone launchEnvironment baseUrlEnv guard when no matching
+  // provider entry resolved its own effective endpoint (e.g. profile.baseURL).
+  if (matched.length === 0) {
+    const envBase = baseUrlEnv ? envGet(baseUrlEnv) : undefined
+    const envOrigin = originOf(envBase)
+    if (envOrigin !== undefined && envOrigin !== officialOrigin) {
+      for (const ref of defaultRefs) blockedRefs.add(ref)
+      if (!blockReason) {
+        blockReason = `${baseUrlEnv} points to a custom gateway; official Realtime requires an official API key.`
       }
     }
   }
 
-  const envBase = baseUrlEnv ? envGet(baseUrlEnv) : undefined
-  const envOrigin = originOf(envBase)
-  if (envOrigin !== undefined && envOrigin !== officialOrigin) {
-    for (const ref of defaultRefs) blockedRefs.add(ref)
-    if (!blockReason) {
-      blockReason = `${baseUrlEnv} points to a custom gateway; official Realtime requires an official API key.`
-    }
-  }
-
-  const candidates = sawExplicitOfficialRef
-    ? officialRefs
-    : (officialRefs.length > 0 ? officialRefs : defaultRefs)
-  const allowedRefs = candidates.filter(ref => !blockedRefs.has(ref))
+  // Try explicit official refs first, then fall back to unblocked default refs.
+  const orderedCandidates = [
+    ...explicitOfficialRefs,
+    ...defaultRefs.filter(ref => !explicitOfficialRefs.includes(ref)),
+  ]
+  const allowedRefs = orderedCandidates.filter(ref => !blockedRefs.has(ref))
   if (allowedRefs.length === 0) {
     return {
       blocked: true,

@@ -163,6 +163,9 @@ export function createRealtimeLiveSession({
   const playGeminiPcm24k = (base64) => {
     if (!active || muted || !base64) return
     if (!outAudioCtx) outAudioCtx = new AudioContext({ sampleRate: 24000 })
+    if (outAudioCtx.state === 'suspended' && typeof outAudioCtx.resume === 'function') {
+      void outAudioCtx.resume().catch(() => {})
+    }
     const float32 = decodePcm16ToFloat32(bytesOf(base64))
     if (float32.length === 0) return
     const buffer = outAudioCtx.createBuffer(1, float32.length, 24000)
@@ -363,6 +366,9 @@ export function createRealtimeLiveSession({
               onCaption?.({ role: 'bot', text: part.text.trim() })
             }
           }
+        }
+        if (msg.serverContent?.turnComplete && activeSources.size === 0 && (phase === 'thinking' || phase === 'speaking')) {
+          emitPhase(muted ? 'muted' : 'listening')
         }
         const calls = msg.toolCall?.functionCalls
         if (Array.isArray(calls) && calls.length > 0) {

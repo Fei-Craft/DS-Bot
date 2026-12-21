@@ -881,6 +881,140 @@ test('createCascadeLiveSession filters standalone [PASS] silent marker on stream
     emit('stream', { sessionId: 'b1', attemptId: 'p2', phase: 'end' })
     await tick()
     assert.deepEqual(spoken, ['pass'])
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // Multi-block non-streamed fallback: both blocks must speak without dropping block 2.
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 20, block: 0, text: '第一步完成。' } })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 20, block: 1, text: '第二步完成。' } })
+    await tick()
+    assert.deepEqual(spoken, ['pass', '第一步完成。', '第二步完成。'])
+
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('liveVoiceRoutes blocks secondary GOOGLE_API_KEY on custom Gemini gateway while preserving official overrides and unblocked fallbacks', async () => {
+  const makeRt = ({ providers = [], settings = [], creds = {}, env = {} } = {}) => ({
+    ctx: {
+      llm: { listConfigurableProviders: () => providers },
+      get: (name) => {
+        if (name === 'credentials') {
+          return {
+            describe: async k => ({ configured: Boolean(creds[k]) }),
+            resolve: async k => (creds[k] ? { value: creds[k] } : undefined),
+          }
+        }
+        if (name === 'settings') return { describe: () => settings }
+        if (name === 'launchEnvironment') return { get: k => (k in env ? { value: env[k] } : undefined) }
+        return undefined
+      },
+    },
+    botOf: () => ({ id: 'b1', name: 'Coder' }),
+    selfOf: id => id,
+    load: async () => {},
+  })
+
+  // Custom Gemini proxy without apiKeyEnv must block BOTH GEMINI_API_KEY and GOOGLE_API_KEY.
+  const proxyGemini = liveVoiceRoutes(makeRt({
+    providers: [{ provider: 'google', settingsNs: 'llm', settingsPath: ['google'] }],
+    settings: [{ ns: 'llm', value: { google: { baseURL: 'https://gateway.corp.example/v1' } } }],
+    creds: { GOOGLE_API_KEY: 'gm-gateway-secret' },
+  }))
+  const st1 = await proxyGemini['live-realtime-status'].handler({})
+  assert.equal(st1.providers.gemini.configured, false)
+
+  // Official OpenAI profile overriding OPENAI_BASE_URL env + unset explicit apiKeyEnv falls back to unblocked OPENAI_API_KEY.
+  const officialOverride = liveVoiceRoutes(makeRt({
+    providers: [{ provider: 'openai', settingsNs: 'llm', settingsPath: ['openai'] }],
+    settings: [{ ns: 'llm', value: { openai: { baseURL: 'https://api.openai.com/v1', apiKeyEnv: 'UNSET_CUSTOM_KEY' } } }],
+    creds: { OPENAI_API_KEY: 'sk-official-valid' },
+    env: { OPENAI_BASE_URL: 'https://stale-gateway.example/v1' },
+  }))
+  const st2 = await officialOverride['live-realtime-status'].handler({})
+  assert.equal(st2.providers.openai.configured, true)
+})
+
+test('formatLiveContextHeader sanitizes brackets so plainSpeakableText always strips the live header', () => {
+  const header = formatLiveContextHeader({
+    active: true,
+    workspace: {
+      filePath: 'app/users/[id]/page.tsx',
+      browserTitle: '[WIP] PR #4450',
+      selection: 'const x = arr[0]',
+    },
+  })
+  assert.equal(plainSpeakableText(`${header}Fix this bug.`), 'Fix this bug.')
+  assert.equal(stripLiveVoiceHeader(`${header}Fix this bug.`), 'Fix this bug.')
+})
+
+test('createCascadeLiveSession keeps interrupted attempt silenced across mid-work steer until new attempt starts', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const recognizers = []
+  class FakeRecognition {
+    constructor() { recognizers.push(this) }
+    start() {} stop() {} abort() {}
+  }
+  globalThis.window = { SpeechRecognition: FakeRecognition }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const spoken = []
+    let running = true
+    const session = createCascadeLiveSession({
+      sessionId: 'b1',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => running,
+    })
+    const emit = (event, data) => { for (const fn of streamListeners) fn(event, data) }
+    await session.start()
+
+    // Turn 1 starts streaming att-1.
+    emit('stream', { sessionId: 'b1', attemptId: 'att-1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'att-1', text: 'Old first sentence. Old second' })
+    await tick()
+    assert.deepEqual(spoken, ['Old first sentence.'])
+
+    // User barges in and steers mid-work.
+    recognizers[0].onresult({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: 'Switch to unit tests only' } }],
+    })
+    await tick()
+
+    // Late cumulative chunk and settled message from att-1 MUST NOT replay Old first sentence!
+    emit('stream', { sessionId: 'b1', attemptId: 'att-1', text: 'Old first sentence. Old second sentence. Old third' })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', text: 'Old first sentence. Old second sentence.' } })
+    await tick()
+    assert.deepEqual(spoken, ['Old first sentence.'])
+
+    // Fresh steered Turn 2 (att-2) speaks cleanly.
+    emit('stream', { sessionId: 'b1', attemptId: 'att-2', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'att-2', text: 'Running unit tests only. ' })
+    emit('stream', { sessionId: 'b1', attemptId: 'att-2', phase: 'end' })
+    await tick()
+    assert.deepEqual(spoken, ['Old first sentence.', 'Running unit tests only.'])
 
     session.stop()
   } finally {

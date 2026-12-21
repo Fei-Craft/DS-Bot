@@ -45,8 +45,11 @@ export function createCascadeLiveSession({
   let activeReplyTurn = false
   let streamInFlight = false
   let replySilenced = false
+  let awaitingNewAttempt = false
   let activeAttemptId = null
+  let silencedAttemptId = null
   let lastStreamRaw = ''
+  let streamedCoverText = ''
   let browserBargeIn = false
   let recordingUtterance = false
   let sawRunning = false
@@ -64,6 +67,7 @@ export function createCascadeLiveSession({
     speechQueue = null
     if (silenceCurrent && (activeReplyTurn || streamInFlight)) {
       replySilenced = true
+      if (activeAttemptId !== null) silencedAttemptId = activeAttemptId
     }
     activeReplyTurn = false
   }
@@ -148,15 +152,28 @@ export function createCascadeLiveSession({
       return
     }
     // Always silence any queued pre-steer TTS before submitting the new spoken turn
-    // so old sentences never interleave with the steered reply.
+    // so old sentences never interleave with the steered reply. If an earlier turn
+    // is still streaming, keep it silenced until a genuinely new attempt starts.
+    const priorInFlight = streamInFlight || activeReplyTurn || getRunning?.() === true
+    const priorAttempt = activeAttemptId ?? silencedAttemptId
     stopPlayback({ silenceCurrent: true })
     onCaption?.({ role: 'user', text: clean })
     splitter.reset()
     spokenWindow = ''
     lastStreamRaw = ''
-    replySilenced = false
-    activeAttemptId = null
-    activeReplyTurn = true
+    streamedCoverText = ''
+    if (priorInFlight) {
+      replySilenced = true
+      silencedAttemptId = priorAttempt
+      awaitingNewAttempt = true
+      activeReplyTurn = false
+    } else {
+      replySilenced = false
+      silencedAttemptId = null
+      awaitingNewAttempt = false
+      activeAttemptId = null
+      activeReplyTurn = false
+    }
     sawRunning = getRunning?.() === true
     emitPhase('thinking')
     const running = getRunning?.() === true
@@ -171,6 +188,7 @@ export function createCascadeLiveSession({
       })
     } catch (error) {
       activeReplyTurn = false
+      awaitingNewAttempt = false
       if (!active) return
       onNote?.(error?.message || 'Message could not be sent')
       emitPhase(muted ? 'muted' : 'listening')
@@ -182,33 +200,53 @@ export function createCascadeLiveSession({
     if (event === 'stream') {
       if (data.phase === 'start') {
         replySilenced = false
+        silencedAttemptId = null
+        awaitingNewAttempt = false
         streamInFlight = true
         activeAttemptId = data.attemptId ?? null
         activeReplyTurn = false
         lastStreamRaw = ''
+        streamedCoverText = ''
         splitter.reset()
         return
       }
       if (data.phase === 'end') {
         // Flush any buffered tail on stream end so aborted/partial streams do not leave
         // the last sentence unpronounced or wedge the queue open — while skipping the
-        // Bot's silent `[PASS]` sentinel marker.
-        if (!replySilenced && !muted && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
+        // Bot's silent `[PASS]` sentinel marker and any silenced/interrupted attempt.
+        if (silencedAttemptId !== null && data.attemptId === silencedAttemptId) {
+          streamInFlight = false
+          return
+        }
+        if (!replySilenced && !awaitingNewAttempt && !muted && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
           const tail = splitter.flush()
+          streamedCoverText = plainSpeakableText(lastStreamRaw)
+          activeReplyTurn = false
+          splitter.reset()
           if (tail.length > 0) {
             const q = ensureQueue()
             if (q) for (const sentence of tail) q.enqueue(sentence)
           }
         }
+        streamInFlight = false
         return
       }
       if (data.phase !== undefined) return
-      if (data.attemptId !== undefined && activeAttemptId !== null && data.attemptId !== activeAttemptId) {
+      // Drop late cumulative chunks belonging to an already-silenced attempt.
+      if (silencedAttemptId !== null && data.attemptId === silencedAttemptId) return
+      // A distinct new attemptId unblocks a previously silenced / steered turn.
+      if (data.attemptId !== undefined && data.attemptId !== silencedAttemptId && (awaitingNewAttempt || (activeAttemptId !== null && data.attemptId !== activeAttemptId))) {
         replySilenced = false
+        silencedAttemptId = null
+        awaitingNewAttempt = false
         activeAttemptId = data.attemptId
         activeReplyTurn = false
         lastStreamRaw = ''
+        streamedCoverText = ''
         splitter.reset()
+      } else if (awaitingNewAttempt) {
+        // Ignore stale chunks without a fresh attemptId while waiting for the steered turn.
+        return
       }
       streamInFlight = true
       if (replySilenced || muted || recordingUtterance || !data.text) return
@@ -233,10 +271,24 @@ export function createCascadeLiveSession({
       const text = typeof data.item.text === 'string' ? data.item.text : ''
       streamInFlight = false
       lastStreamRaw = ''
-      if (replySilenced) {
+      if (awaitingNewAttempt) {
+        // Consume the settled message of the interrupted Turn 1 silently without
+        // prematurely dropping phase out of 'thinking', keeping silencedAttemptId
+        // intact so any late chunks from that attempt stay blocked.
+        awaitingNewAttempt = false
         replySilenced = false
         activeAttemptId = null
         activeReplyTurn = false
+        streamedCoverText = ''
+        splitter.reset()
+        return
+      }
+      if (replySilenced) {
+        replySilenced = false
+        silencedAttemptId = null
+        activeAttemptId = null
+        activeReplyTurn = false
+        streamedCoverText = ''
         splitter.reset()
         if (!recordingUtterance && (phase === 'thinking' || phase === 'speaking')) emitPhase(muted ? 'muted' : 'listening')
         return
@@ -254,9 +306,24 @@ export function createCascadeLiveSession({
         if (phase === 'thinking') emitPhase('listening')
         return
       }
-      const remaining = activeReplyTurn ? splitter.flush(text) : splitter.flush(plainSpeakableText(text))
-      activeAttemptId = null
-      activeReplyTurn = false
+      const cleanBlock = plainSpeakableText(text)
+      let remaining = []
+      if (activeReplyTurn) {
+        remaining = splitter.flush(text)
+        streamedCoverText = cleanBlock
+        activeReplyTurn = false
+        activeAttemptId = null
+        splitter.reset()
+      } else if (cleanBlock && streamedCoverText && streamedCoverText.includes(cleanBlock)) {
+        // Already spoken in full by the streaming path (including multi-block streamed replies).
+        remaining = []
+      } else if (cleanBlock) {
+        // Non-streamed / missed-stream fallback: each bot message block is independent,
+        // so reset splitter per block so block 2+ in a multi-block turn are never dropped.
+        splitter.reset()
+        remaining = splitter.flush(cleanBlock)
+        splitter.reset()
+      }
       const settleQueue = (q) => {
         void q.finish().then((outcome) => {
           if (!active) return
@@ -441,8 +508,12 @@ export function createCascadeLiveSession({
     muted = false
     turnGen += 1
     replySilenced = false
+    awaitingNewAttempt = false
     streamInFlight = false
     activeAttemptId = null
+    silencedAttemptId = null
+    lastStreamRaw = ''
+    streamedCoverText = ''
     // Idempotent restart: always tear down any previous capture/stream before starting.
     teardownIO()
     stopPlayback()
@@ -505,6 +576,8 @@ export function createCascadeLiveSession({
         streamInFlight = false
         activeReplyTurn = false
         replySilenced = false
+        awaitingNewAttempt = false
+        silencedAttemptId = null
         emitPhase(muted ? 'muted' : 'listening')
         flushAnnouncement()
       }

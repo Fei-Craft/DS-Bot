@@ -52094,7 +52094,7 @@ var CLOSER = /^['"”’」』）)\]]/;
 var ABBREV = /(?:^|[\s(["'“‘])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)$/i;
 var LIST_NUM = /(?:^|\s)\d{1,3}$/;
 var SOFT = /[\s,，、：:—–-][^,，、：:—–-\s]*$/;
-var LIVE_HEADER_RE = /^\[Live(?:\s+voice)?[^\]]*\]\s*(?:\n+|$)/i;
+var LIVE_HEADER_RE = /^\[Live(?:\s+voice)?[^\r\n]*\]\s*(?:\r?\n+|$)/i;
 function plainSpeakableText(text) {
   if (typeof text !== "string" || text === "") return "";
   let s = stripHeader(text).replace(LIVE_HEADER_RE, "");
@@ -116267,6 +116267,10 @@ async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } = {}) {
   };
   try {
     audio = new AudioContext();
+    if (audio.state === "suspended" && typeof audio.resume === "function") {
+      void audio.resume().catch(() => {
+      });
+    }
     source = audio.createMediaStreamSource(stream);
     silentGain = audio.createGain();
     silentGain.gain.value = 0;
@@ -116528,8 +116532,11 @@ function createCascadeLiveSession({
   let activeReplyTurn = false;
   let streamInFlight = false;
   let replySilenced = false;
+  let awaitingNewAttempt = false;
   let activeAttemptId = null;
+  let silencedAttemptId = null;
   let lastStreamRaw = "";
+  let streamedCoverText = "";
   let browserBargeIn = false;
   let recordingUtterance = false;
   let sawRunning = false;
@@ -116545,6 +116552,7 @@ function createCascadeLiveSession({
     speechQueue = null;
     if (silenceCurrent && (activeReplyTurn || streamInFlight)) {
       replySilenced = true;
+      if (activeAttemptId !== null) silencedAttemptId = activeAttemptId;
     }
     activeReplyTurn = false;
   };
@@ -116622,14 +116630,26 @@ function createCascadeLiveSession({
       }
       return;
     }
+    const priorInFlight = streamInFlight || activeReplyTurn || getRunning?.() === true;
+    const priorAttempt = activeAttemptId ?? silencedAttemptId;
     stopPlayback({ silenceCurrent: true });
     onCaption?.({ role: "user", text: clean });
     splitter.reset();
     spokenWindow = "";
     lastStreamRaw = "";
-    replySilenced = false;
-    activeAttemptId = null;
-    activeReplyTurn = true;
+    streamedCoverText = "";
+    if (priorInFlight) {
+      replySilenced = true;
+      silencedAttemptId = priorAttempt;
+      awaitingNewAttempt = true;
+      activeReplyTurn = false;
+    } else {
+      replySilenced = false;
+      silencedAttemptId = null;
+      awaitingNewAttempt = false;
+      activeAttemptId = null;
+      activeReplyTurn = false;
+    }
     sawRunning = getRunning?.() === true;
     emitPhase("thinking");
     const running = getRunning?.() === true;
@@ -116644,6 +116664,7 @@ function createCascadeLiveSession({
       });
     } catch (error) {
       activeReplyTurn = false;
+      awaitingNewAttempt = false;
       if (!active) return;
       onNote?.(error?.message || "Message could not be sent");
       emitPhase(muted ? "muted" : "listening");
@@ -116654,30 +116675,47 @@ function createCascadeLiveSession({
     if (event === "stream") {
       if (data.phase === "start") {
         replySilenced = false;
+        silencedAttemptId = null;
+        awaitingNewAttempt = false;
         streamInFlight = true;
         activeAttemptId = data.attemptId ?? null;
         activeReplyTurn = false;
         lastStreamRaw = "";
+        streamedCoverText = "";
         splitter.reset();
         return;
       }
       if (data.phase === "end") {
-        if (!replySilenced && !muted && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
+        if (silencedAttemptId !== null && data.attemptId === silencedAttemptId) {
+          streamInFlight = false;
+          return;
+        }
+        if (!replySilenced && !awaitingNewAttempt && !muted && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
           const tail = splitter.flush();
+          streamedCoverText = plainSpeakableText(lastStreamRaw);
+          activeReplyTurn = false;
+          splitter.reset();
           if (tail.length > 0) {
             const q2 = ensureQueue();
             if (q2) for (const sentence of tail) q2.enqueue(sentence);
           }
         }
+        streamInFlight = false;
         return;
       }
       if (data.phase !== void 0) return;
-      if (data.attemptId !== void 0 && activeAttemptId !== null && data.attemptId !== activeAttemptId) {
+      if (silencedAttemptId !== null && data.attemptId === silencedAttemptId) return;
+      if (data.attemptId !== void 0 && data.attemptId !== silencedAttemptId && (awaitingNewAttempt || activeAttemptId !== null && data.attemptId !== activeAttemptId)) {
         replySilenced = false;
+        silencedAttemptId = null;
+        awaitingNewAttempt = false;
         activeAttemptId = data.attemptId;
         activeReplyTurn = false;
         lastStreamRaw = "";
+        streamedCoverText = "";
         splitter.reset();
+      } else if (awaitingNewAttempt) {
+        return;
       }
       streamInFlight = true;
       if (replySilenced || muted || recordingUtterance || !data.text) return;
@@ -116702,10 +116740,21 @@ function createCascadeLiveSession({
       const text = typeof data.item.text === "string" ? data.item.text : "";
       streamInFlight = false;
       lastStreamRaw = "";
-      if (replySilenced) {
+      if (awaitingNewAttempt) {
+        awaitingNewAttempt = false;
         replySilenced = false;
         activeAttemptId = null;
         activeReplyTurn = false;
+        streamedCoverText = "";
+        splitter.reset();
+        return;
+      }
+      if (replySilenced) {
+        replySilenced = false;
+        silencedAttemptId = null;
+        activeAttemptId = null;
+        activeReplyTurn = false;
+        streamedCoverText = "";
         splitter.reset();
         if (!recordingUtterance && (phase === "thinking" || phase === "speaking")) emitPhase(muted ? "muted" : "listening");
         return;
@@ -116723,9 +116772,21 @@ function createCascadeLiveSession({
         if (phase === "thinking") emitPhase("listening");
         return;
       }
-      const remaining = activeReplyTurn ? splitter.flush(text) : splitter.flush(plainSpeakableText(text));
-      activeAttemptId = null;
-      activeReplyTurn = false;
+      const cleanBlock = plainSpeakableText(text);
+      let remaining = [];
+      if (activeReplyTurn) {
+        remaining = splitter.flush(text);
+        streamedCoverText = cleanBlock;
+        activeReplyTurn = false;
+        activeAttemptId = null;
+        splitter.reset();
+      } else if (cleanBlock && streamedCoverText && streamedCoverText.includes(cleanBlock)) {
+        remaining = [];
+      } else if (cleanBlock) {
+        splitter.reset();
+        remaining = splitter.flush(cleanBlock);
+        splitter.reset();
+      }
       const settleQueue = (q2) => {
         void q2.finish().then((outcome) => {
           if (!active) return;
@@ -116902,8 +116963,12 @@ function createCascadeLiveSession({
     muted = false;
     turnGen += 1;
     replySilenced = false;
+    awaitingNewAttempt = false;
     streamInFlight = false;
     activeAttemptId = null;
+    silencedAttemptId = null;
+    lastStreamRaw = "";
+    streamedCoverText = "";
     teardownIO();
     stopPlayback();
     emitPhase("connecting");
@@ -116965,6 +117030,8 @@ function createCascadeLiveSession({
         streamInFlight = false;
         activeReplyTurn = false;
         replySilenced = false;
+        awaitingNewAttempt = false;
+        silencedAttemptId = null;
         emitPhase(muted ? "muted" : "listening");
         flushAnnouncement();
       }
@@ -117197,6 +117264,10 @@ function createRealtimeLiveSession({
   const playGeminiPcm24k = (base64) => {
     if (!active || muted || !base64) return;
     if (!outAudioCtx) outAudioCtx = new AudioContext({ sampleRate: 24e3 });
+    if (outAudioCtx.state === "suspended" && typeof outAudioCtx.resume === "function") {
+      void outAudioCtx.resume().catch(() => {
+      });
+    }
     const float32 = decodePcm16ToFloat32(bytesOf(base64));
     if (float32.length === 0) return;
     const buffer = outAudioCtx.createBuffer(1, float32.length, 24e3);
@@ -117395,6 +117466,9 @@ function createRealtimeLiveSession({
               onCaption?.({ role: "bot", text: part.text.trim() });
             }
           }
+        }
+        if (msg.serverContent?.turnComplete && activeSources.size === 0 && (phase === "thinking" || phase === "speaking")) {
+          emitPhase(muted ? "muted" : "listening");
         }
         const calls = msg.toolCall?.functionCalls;
         if (Array.isArray(calls) && calls.length > 0) {

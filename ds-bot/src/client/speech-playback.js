@@ -17,7 +17,7 @@ const LIST_NUM = /(?:^|\s)\d{1,3}$/
 // A cut inside a long run steps back to the last pause in its tail when one is
 // near the end, so chunks break at clause bounds instead of mid-word.
 const SOFT = /[\s,，、：:—–-][^,，、：:—–-\s]*$/
-const LIVE_HEADER_RE = /^\[Live(?:\s+voice)?[^\]]*\]\s*(?:\n+|$)/i
+const LIVE_HEADER_RE = /^\[Live(?:\s+voice)?[^\r\n]*\]\s*(?:\r?\n+|$)/i
 
 // Clean Markdown/code/tables/URLs into natural spoken text. Unclosed fenced
 // blocks (mid-stream) are stripped from their opening fence onward so code is

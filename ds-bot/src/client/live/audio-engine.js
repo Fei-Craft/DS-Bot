@@ -259,6 +259,9 @@ export async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } =
 
   try {
     audio = new AudioContext()
+    if (audio.state === 'suspended' && typeof audio.resume === 'function') {
+      void audio.resume().catch(() => {})
+    }
     source = audio.createMediaStreamSource(stream)
     // Mute graph sink so mic audio is never echoed locally.
     silentGain = audio.createGain()
