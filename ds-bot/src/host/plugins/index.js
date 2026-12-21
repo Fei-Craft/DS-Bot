@@ -2549,6 +2549,26 @@ function oversizedConsentMessage(hashError) {
     return fingerprint(items)
   }
 
+  // Tool-surface knowledge persisted while a revoke/disable waits for a host restart:
+  // the bundle's catalog/custom/snapshot tool prefixes plus its runtime-captured exact
+  // tool names. Mirrors what disableDshSlotBundle/togglePluginInternal record.
+  function knownToolSurfaceForBundle(bundleName, catalogEntries, store) {
+    const entries = [
+      ...catalogEntries,
+      ...Object.values(store.custom),
+      ...Object.values(store.snapshots),
+    ].filter(entry => entry?.kind === 'dsh' && bundleMatchesCatalog(bundleName, entry))
+    const prefixes = cleanPrefixes([
+      ...entries.flatMap(entry => Array.isArray(entry.toolPrefixes) ? entry.toolPrefixes : []),
+      ...(findRetiredSlotBundle(bundleName)?.toolPrefixes ?? []),
+      ...nativeIdsForPackage(bundleName).flatMap(id => nativePlugins.get(id)?.toolPrefixes ?? []),
+    ])
+    const tools = Array.isArray(store.bundleTools[bundleName])
+      ? [...new Set(store.bundleTools[bundleName].filter(name => typeof name === 'string' && name.trim()))]
+      : []
+    return { prefixes, tools }
+  }
+
   // Persistently enforce the gates on the DSH profile itself: a bundle whose bytes are
   // killed or whose consent no longer covers them is DISABLED in the profile, so the
   // next startup does not execute it before this host's gates even evaluate. This is
@@ -2691,12 +2711,26 @@ function oversizedConsentMessage(hashError) {
             )
             if (stopped) return
             const current = (await refreshBundles()).get(bundle.name)
-            if (stopped) return
+            if (stopped || isReadOnly()) return
             if ((res?.application !== 'applied' && res?.application !== 'restart-required') || current?.enabled) {
               rt.warn?.('ds-bot: could not disable plugin bundle %s: %s', bundle.name, res?.error?.diagnostic ?? res?.error?.code
                 ?? (current?.enabled ? 'still enabled in the profile' : res?.application ?? 'unknown error'))
             } else {
               enforcementDisabled.add(bundle.name)
+              if (res.application === 'restart-required') {
+                // DSH accepted the disable but cannot unload the bundle before a host
+                // restart. Record the pending disable and persist the bundle's known
+                // tool surface so its tools are masked for every Bot immediately,
+                // instead of staying callable until the restart completes.
+                pendingRestartPackages.set(bundle.name, { action: 'disable', reason: res.restartReason ?? 'no-hmr' })
+                const { prefixes, tools } = knownToolSurfaceForBundle(bundle.name, catalogEntries, store)
+                if (prefixes.length > 0) store.knownPrefixes[bundle.name] = prefixes
+                if (tools.length > 0) store.knownTools[bundle.name] = tools
+                lastSyncSignature = fingerprint(store)
+                if (!stopped && !isReadOnly()) await rt.save()
+                if (stopped) return
+                rt.reapplyToolMasks?.()
+              }
               if (!enforcementWarned.has(bundle.name)) {
                 enforcementWarned.add(bundle.name)
                 const why = status === 'consent-required' && oversizedUnconsented
@@ -2762,12 +2796,34 @@ function oversizedConsentMessage(hashError) {
               { healOnError: false },
             )
             if (stopped) return
+            let maskStateChanged = false
             if (res?.application === 'applied' || res?.application === 'restart-required' || res?.application === 'overridden') {
               enforcementDisabled.delete(bundle.name)
               clearBlockedStatusForKeys(keysToClear)
+              if (res.application === 'restart-required') {
+                // Still waiting on a host restart to load the re-enabled bundle: keep
+                // the current masked state until then instead of unmasking early.
+                pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+              } else {
+                if (pendingRestartPackages.delete(bundle.name)) maskStateChanged = true
+                if (store.knownPrefixes[bundle.name]) {
+                  delete store.knownPrefixes[bundle.name]
+                  maskStateChanged = true
+                }
+                if (store.knownTools[bundle.name]) {
+                  delete store.knownTools[bundle.name]
+                  maskStateChanged = true
+                }
+              }
             }
             await refreshBundles()
             if (stopped) return
+            if (maskStateChanged) {
+              lastSyncSignature = fingerprint(store)
+              if (!isReadOnly()) await rt.save()
+              if (stopped) return
+              rt.reapplyToolMasks?.()
+            }
           } catch (error) {
             if (stopped) return
             rt.warn?.('ds-bot: could not re-enable approved plugin bundle %s: %s', bundle.name, error?.message ?? error)
