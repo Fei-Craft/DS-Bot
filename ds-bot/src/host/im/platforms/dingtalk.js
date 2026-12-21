@@ -224,7 +224,15 @@ export default {
                 throw Object.assign(new Error(`DingTalk returned an invalid JSON response (HTTP ${response.status})`), { unknown: true })
               }
               const body = parsed.value
-              const errcode = body.errcode !== undefined ? Number(body.errcode) : 0
+              const rawCode = body.errcode
+              const errcode = rawCode === undefined
+                ? 0
+                : (typeof rawCode === 'number' || (typeof rawCode === 'string' && rawCode.trim() !== ''))
+                  ? Number(rawCode)
+                  : Number.NaN
+              if (!Number.isFinite(errcode)) {
+                throw Object.assign(new Error(`DingTalk returned an unreadable session webhook errcode (${String(rawCode)})`), { unknown: true })
+              }
               if (errcode !== 0) {
                 // Only a definitive dead-session verdict evicts the webhook and
                 // falls through to OpenAPI: DingTalk answered 200 and refused, so

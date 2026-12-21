@@ -855,8 +855,7 @@ export default {
               markdownUnsupported = true
               usePlain = true
               if (index === 0) {
-                const plainChunks = chunkMarkdown(toPlain(text), TEXT_LIMIT)
-                chunks = plainChunks.length > 0 ? plainChunks : [toPlain(chunk) || chunk]
+                chunks = toPlainChunks(text, chunk)
                 if (typeof message === 'object' && message !== null) {
                   delivered.set(message, {
                     chatKey: chat.key, text, plain: true, chunks: [...chunks], count, messageId,
@@ -869,8 +868,8 @@ export default {
                   delivery: true,
                 })
               } else {
-                const tailPlain = chunkMarkdown(toPlain(chunks.slice(index).join('\n\n')), TEXT_LIMIT)
-                chunks = [...chunks.slice(0, index), ...(tailPlain.length > 0 ? tailPlain : [toPlain(chunk) || chunk])]
+                const tailPlain = toPlainChunks(chunks.slice(index).join('\n\n'), chunk)
+                chunks = [...chunks.slice(0, index), ...tailPlain]
                 if (typeof message === 'object' && message !== null) {
                   delivered.set(message, {
                     chatKey: chat.key, text, plain: true, chunks: [...chunks], count, messageId,

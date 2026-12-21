@@ -939,8 +939,8 @@ export default {
         }, undefined, { requireJson: true })
       } catch (error) {
         if (error && typeof error === 'object') {
-          if (!isPreConnectError(error) && (error.timeout === true || error.afterHeaders === true || error.overLimit === true
-            || (error.preHeaders === true && !stopping.signal.aborted))) {
+          if (error.afterHeaders === true || error.overLimit === true
+            || (!isPreConnectError(error) && (error.timeout === true || (error.preHeaders === true && !stopping.signal.aborted)))) {
             error.unknown = true
           }
         }
@@ -1018,8 +1018,8 @@ export default {
             }, undefined, { requireJson: true })
           } catch (error) {
             if (error && typeof error === 'object') {
-              if (!isPreConnectError(error) && (error.timeout === true || error.afterHeaders === true || error.overLimit === true
-                || (error.preHeaders === true && !stopping.signal.aborted))) {
+              if (error.afterHeaders === true || error.overLimit === true
+                || (!isPreConnectError(error) && (error.timeout === true || (error.preHeaders === true && !stopping.signal.aborted)))) {
                 error.unknown = true
               }
               if (parts.length > 0 && error.parts === undefined) error.parts = parts
