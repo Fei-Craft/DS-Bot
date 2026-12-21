@@ -2029,7 +2029,7 @@ test('non-steerable old model rejecting settled continuation turn/start with quo
       ],
     }))
     assert.equal(resumed.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ok-on-gpt-5.4')
-    assert.equal(promptsByModel.filter(p => p.model === 'gpt-5.3-codex').length, 1, 'finished non-steerable old model must be recycled before starting a new turn on it')
+    assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.3-codex' }), true)
     assert.equal(pool.isCoolingDown('local-codex-cli', { model: 'gpt-5.4' }), false)
     const retryPrompt = promptsByModel.find(p => p.model === 'gpt-5.4')
     assert.ok(retryPrompt && /user confirmed/.test(retryPrompt.text))
@@ -2988,7 +2988,8 @@ test('queued explicit-to-default switch replays full history on fresh default CL
       )
 
       // Part C: Settled tool-card continuation in drain() case 'done' (index === 0) after
-      // model switch must recycle onto the new model instead of calling startTurn on the old model.
+      // model switch — EVEN when the old CLI emits a usage chunk before done — must carry
+      // EXIT_ORPHANED and recycle onto the new model instead of dropping the settled result.
       await collectStream(adapter.stream({
         sessionId: 'cont-switch-sess',
         provider: 'local-codex-cli',
@@ -3001,7 +3002,8 @@ test('queued explicit-to-default switch replays full history on fresh default CL
       contLive.pending.set('call-cont', {
         name: 'ask_user',
         resolve: () => {
-          // Old CLI turn silently ended without outputting anything after the card answer.
+          // Old CLI emits usage then ends without outputting text after the card answer.
+          contLive.engineSession.push({ type: 'usage', usage: { inputTokens: 12, outputTokens: 0 } })
           contLive.engineSession.push({ type: 'done' })
         },
       })
@@ -3016,6 +3018,79 @@ test('queued explicit-to-default switch replays full history on fresh default CL
       }))
       assert.equal(contRes.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ok:local-codex-cli:gpt-5.4')
       assert.equal(adapter.live.get('cont-switch-sess')?.model, 'gpt-5.4')
+
+      // Part D: Running non-steerable (canSteer() === false) old-model live must NOT be
+      // killed mid-turn on model switch; post-switch input queues and recycles after done.
+      let nonSteerFirstSession
+      const nonSteerPrompts = []
+      const nonSteerHome = mkdtempSync(join(tmpdir(), 'dsb-non-steer-busy-'))
+      const nonSteerRecords = new Map()
+      const nonSteerAdapter = new LocalAgentAdapter({
+        home: nonSteerHome,
+        rt: { warn() {} },
+        profiles: () => [],
+        customAgents: () => [],
+        findExecutable: () => '/usr/bin/codex',
+        spawnEngine: (_kind, route) => {
+          const eng = fakeEngine(route, async (session, blocks) => {
+            const model = eng.opens.at(-1)?.opts?.model
+            const text = Array.isArray(blocks)
+              ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+              : String(blocks ?? '')
+            nonSteerPrompts.push({ model, text })
+            if (model === 'gpt-5.3-codex') {
+              nonSteerFirstSession = session
+              session.push({ type: 'text', text: 'old-turn-finished' })
+              session.push({ type: 'done' })
+              return
+            }
+            session.push({ type: 'text', text: `switched:${model}` })
+            session.push({ type: 'done' })
+          })
+          eng.canSteer = () => false
+          return eng
+        },
+        resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, { ...opts, candidates: ['local-codex-cli'], signInState: () => true }),
+        quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+        onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+        onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+        onQuotaFailover: () => {},
+        record: sid => nonSteerRecords.get(sid),
+        saveRecord: (sid, rec) => nonSteerRecords.set(sid, rec),
+        presetFor: () => 'workspace-write',
+        cwdFor: async () => nonSteerHome,
+        probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+        toolsFor: () => [],
+      })
+      try {
+        await collectStream(nonSteerAdapter.stream({
+          sessionId: 'non-steer-busy-sess',
+          provider: 'local-codex-cli',
+          model: 'gpt-5.3-codex',
+          messages: [{ id: 'ns1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
+        }))
+        const runningLive = nonSteerAdapter.live.get('non-steer-busy-sess')
+        runningLive.state = 'running'
+        // Queue in-flight tail output + done from the running old-model turn.
+        nonSteerFirstSession.push({ type: 'text', text: 'in-flight-tail' })
+        nonSteerFirstSession.push({ type: 'done' })
+        const ns2 = await collectStream(nonSteerAdapter.stream({
+          sessionId: 'non-steer-busy-sess',
+          provider: 'local-codex-cli',
+          model: 'gpt-5.4',
+          messages: [
+            { id: 'ns1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+            { id: 'ns2', role: 'user', content: [{ type: 'text', text: 'turn 2 on 5.4' }] },
+          ],
+        }))
+        const combinedText = ns2.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+        assert.match(combinedText, /in-flight-tail/, 'running non-steerable old-model turn must NOT be killed before finishing')
+        assert.match(combinedText, /switched:gpt-5\.4/, 'post-switch prompt must run on gpt-5.4 after old turn finishes')
+        assert.equal(nonSteerPrompts.some(p => p.model === 'gpt-5.3-codex' && /turn 2 on 5\.4/.test(p.text)), false)
+      } finally {
+        await nonSteerAdapter.dispose()
+        rmSync(nonSteerHome, { recursive: true, force: true })
+      }
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })

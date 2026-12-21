@@ -2655,7 +2655,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       // old model/route when either:
       // 1. A reused busy live finished and became idle while preparing input, or
       // 2. A human steer is about to cancel and replace a suspended/running ACP turn anyway.
-      const isIdleBeforeDispatch = (live.state === 'idle' || !canSteer) && live.pending.size === 0
+      const isIdleBeforeDispatch = live.state === 'idle' && live.pending.size === 0
       const isReplacingAcpTurn = live.spec.kind === 'acp'
         && live.state !== 'idle'
         && canSteer
@@ -3066,7 +3066,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         [MODEL_MISMATCH_RETRIED]: true,
         [STREAM_START_INDEX]: queuedRouteSwitchRetry.nextIndex,
         ...(queuedRouteSwitchRetry.usage === undefined ? {} : { [STREAM_PRIOR_USAGE]: queuedRouteSwitchRetry.usage }),
-        ...(!yieldedFromDrain && consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
+        ...((queuedRouteSwitchRetry.carryPending === true || !yieldedFromDrain) && consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
       })
     }
   }
@@ -3933,7 +3933,7 @@ export class LocalAgentAdapter extends LlmAdapter {
                 onRewindHanded?.()
                 this.stashCarriedState(live)
                 await this.closeLive(live, { idle: true }).catch(() => {})
-                onModelSwitchRetry({ nextIndex: index, usage })
+                onModelSwitchRetry({ nextIndex: index, usage, carryPending: true })
                 return
               }
             }
