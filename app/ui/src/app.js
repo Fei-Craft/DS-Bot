@@ -28,6 +28,7 @@ import { Chat } from './chat.js'
 import { ClassicGoalIslandPod } from './classic-goal-island.js'
 import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar.js'
 import { ChatErrorBoundary } from './error-boundary.js'
+import { useOverlaysChunkFailed } from './overlays-shell.js'
 import { attachLazyMouseNavigation } from './lazy-client/mouse-navigation-lazy.js'
 import { getAppLocale } from './locale.js'
 import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
@@ -379,7 +380,8 @@ export function App({ initialTeam } = {}) {
   const settingsOpen = hooks.useUi(state => Boolean(state.settings))
   const paletteOpen = hooks.useUi(state => Boolean(state.palette))
   const panelOpen = hooks.useUi(state => Boolean(state.details))
-  const conversationCovered = hooks.useUi(coversConversation)
+  const overlaysChunkFailed = useOverlaysChunkFailed()
+  const conversationCovered = hooks.useUi(coversConversation) && !overlaysChunkFailed
   const mainRef = useRef(null)
   useInert(mainRef, conversationCovered)
   const rightPanel = hooks.useUi(state => state.rightPanel)
