@@ -373,7 +373,7 @@ export function createGateway({ credential, readOnly, beforeForward, onUnauthori
     try { target = new URL(String(entry.url)) } catch { target = null }
     if (target === null || !allowedUrl(target)) throw new ConnectorUrlError()
     const { request } = await loadUndici()
-    if (beforeForward) await beforeForward(entry.url, path)
+    if (beforeForward) await beforeForward(entry.url, path, method, body)
     const suffix = new URL(path, 'http://x')
     if (suffix.pathname !== '/') {
       target.pathname = `${target.pathname.replace(/\/$/, '')}/${suffix.pathname.replace(/^\//, '')}`

@@ -181,6 +181,7 @@ test('Streamable HTTP injects only selected account, leaves templates literal, d
   const handle = await f.open()
   assert.equal((await handle.call('echo', {})).content[0].text, 'remote')
   await assert.rejects(handle.read('file:///private'))
+  assert.equal((await handle.call('echo', {})).content[0].text, 'remote')
   assert.equal(requests.some(r => r.method === 'resources/read'), false)
   assert.ok(requests.every(r => r.auth === f.key && r.literal === '${credential:untrusted}' && r.url === '/rpc'))
   assert.deepEqual(f.reads, ['selected'])
@@ -220,8 +221,75 @@ test('late approval cannot run a tool after the managed generation changes', asy
     return true
   } })
   await assert.rejects(handle.call('echo', {}))
+  await assert.rejects(handle.listTools())
   assert.equal(requests.some(r => r.method === 'tools/call'), false)
 })
+
+test('managed HTTP keeps the handle after a declined approval or an upstream operation error', async t => {
+  let calls = 0
+  const { server } = await endpoint(t, null, (rpc, res) => {
+    if (rpc.id === undefined) return res.writeHead(202).end()
+    const result = rpc.method === 'tools/call' && ++calls === 1
+      ? { jsonrpc: '2.0', id: rpc.id, error: { code: -32603, message: 'fixture error' } }
+      : reply(rpc, 'remote')
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result))
+  })
+  const f = await fixture(t, server)
+  let allowCall = false
+  let disconnect, connectionSignal
+  const handle = await f.open({
+    approve(scope, _, signal) {
+      connectionSignal = signal
+      return scope.operation !== 'tools/call:echo' || allowCall
+    },
+    load: async () => ({
+      ...client,
+      connectionStatusOf: () => ({
+        current: () => ({ state: 'connected' }),
+        onChange(listener) {
+          disconnect = () => listener({ state: 'disconnected' })
+          return () => { disconnect = undefined }
+        },
+      }),
+    }),
+  })
+  await assert.rejects(handle.call('echo', {}))
+  assert.equal(calls, 0)
+  allowCall = true
+  await assert.rejects(handle.call('echo', {}), { message: 'Managed MCP unavailable or authorization expired' })
+  assert.equal((await handle.call('echo', {})).content[0].text, 'remote')
+  disconnect()
+  assert.equal(connectionSignal.aborted, true)
+  await handle.release()
+  assert.equal(disconnect, undefined)
+})
+
+for (const transport of ['stdio', 'streamable-http']) {
+  test(transport + ' hides and denies tool calls in read-only sessions without closing the handle', async t => {
+    const remote = await endpoint(t)
+    const local = { type: 'stdio', command: 'node', args: ['-e', `
+      const reply = ${reply.toString()}
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const rpc = JSON.parse(line)
+        if (rpc.id !== undefined) console.log(JSON.stringify(reply(rpc, 'local')))
+      })
+    `] }
+    const f = await fixture(t, transport === 'stdio' ? local : remote.server)
+    const approvals = []
+    f.policy.session.readOnly = true
+    const handle = await f.open({ approve(scope) {
+      approvals.push(scope.operation)
+      return true
+    } })
+    assert.deepEqual(await handle.listTools(), [])
+    await assert.rejects(handle.call('echo', {}))
+    assert.ok(!approvals.includes('tools/call:echo'))
+    assert.ok(!remote.requests.some(request => request.method === 'tools/call'))
+    f.policy.session.readOnly = false
+    assert.deepEqual((await handle.listTools()).map(tool => tool.name), ['echo'])
+    assert.equal((await handle.call('echo', {})).content[0].text, transport === 'stdio' ? 'local' : 'remote')
+  })
+}
 
 test('a substituted executable target or modified package cannot start a process', async t => {
   const f = await fixture(t, { type: 'stdio', command: 'node', args: ['-e', 'process.exit(1)'] })
