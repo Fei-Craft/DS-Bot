@@ -29482,6 +29482,22 @@ var init_text = __esm({
   }
 });
 
+// src/client/managed-plugin-actions.js
+var managed_plugin_actions_exports = {};
+__export(managed_plugin_actions_exports, {
+  runManagedPluginAction: () => runManagedPluginAction
+});
+function runManagedPluginAction(call2, after, operation, body) {
+  const request2 = call2(`plugins-${operation}`, body);
+  return readOperations.has(operation) ? request2 : after(request2);
+}
+var readOperations;
+var init_managed_plugin_actions = __esm({
+  "src/client/managed-plugin-actions.js"() {
+    readOperations = /* @__PURE__ */ new Set(["preview", "describe-managed", "preview-change-managed"]);
+  }
+});
+
 // src/client/read-page.js
 var read_page_exports = {};
 __export(read_page_exports, {
@@ -40796,6 +40812,9 @@ function sectionFoldWrites() {
   };
 }
 function teamActions({ call: call2, after, partFor, roster, ui, live: live2, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
+  const managePlugin = (operation, body) => Promise.resolve().then(() => (init_managed_plugin_actions(), managed_plugin_actions_exports)).then(
+    ({ runManagedPluginAction: runManagedPluginAction2 }) => runManagedPluginAction2(call2, after, operation, body)
+  );
   const memoryOf = (id) => roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id };
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
   let pastes = 0;
@@ -41423,17 +41442,17 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     setBotCapability: (botId, name, attached, mode = "always") => after(call2("bot-capability", { botId, name, attached, mode })),
     pluginsList: (refresh = false) => call2("plugins-list", { refresh }),
     pluginsCatalogRefresh: () => call2("plugins-catalog-refresh", {}),
-    pluginsPreview: (path2) => call2("plugins-preview", { path: path2 }),
-    pluginsInstallManaged: (body) => after(call2("plugins-install-managed", body)),
-    pluginsDescribeManaged: (body) => call2("plugins-describe-managed", body),
-    pluginsGrantManaged: (body) => after(call2("plugins-grant-managed", body)),
-    pluginsRevokeManaged: (body) => after(call2("plugins-revoke-managed", body)),
-    pluginsDisableManaged: (body) => after(call2("plugins-disable-managed", body)),
-    pluginsPreviewChangeManaged: (body) => call2("plugins-preview-change-managed", body),
-    pluginsUpdateManaged: (body) => after(call2("plugins-update-managed", body)),
-    pluginsUninstallManaged: (body) => after(call2("plugins-uninstall-managed", body)),
-    pluginsRestoreManaged: (body) => after(call2("plugins-restore-managed", body)),
-    pluginsRetryCleanupManaged: (body) => after(call2("plugins-retry-cleanup-managed", body)),
+    pluginsPreview: (path2) => managePlugin("preview", { path: path2 }),
+    pluginsInstallManaged: (body) => managePlugin("install-managed", body),
+    pluginsDescribeManaged: (body) => managePlugin("describe-managed", body),
+    pluginsGrantManaged: (body) => managePlugin("grant-managed", body),
+    pluginsRevokeManaged: (body) => managePlugin("revoke-managed", body),
+    pluginsDisableManaged: (body) => managePlugin("disable-managed", body),
+    pluginsPreviewChangeManaged: (body) => managePlugin("preview-change-managed", body),
+    pluginsUpdateManaged: (body) => managePlugin("update-managed", body),
+    pluginsUninstallManaged: (body) => managePlugin("uninstall-managed", body),
+    pluginsRestoreManaged: (body) => managePlugin("restore-managed", body),
+    pluginsRetryCleanupManaged: (body) => managePlugin("retry-cleanup-managed", body),
     pluginsInstall: (body) => after(call2("plugins-install", body)),
     pluginsToggle: (id, enabled) => after(call2("plugins-toggle", { id, enabled })),
     pluginsRemove: (id) => after(call2("plugins-remove", { id })),

@@ -14,6 +14,27 @@ function bench() {
   return { actions, sent, ui, pulls: () => pulls }
 }
 
+test('managed plugin actions preserve preview payloads and refresh only after successful mutations', async () => {
+  const { actions, sent, pulls } = bench()
+  assert.deepEqual(sent, [])
+  assert.deepEqual(await actions.pluginsPreview('/packages/example'), { ok: 'plugins-preview' })
+  const change = { sourceId: 'source', generation: 2, change: 'update-managed' }
+  await actions.pluginsPreviewChangeManaged(change)
+  assert.equal(pulls(), 0)
+  const update = { ...change, token: 'review' }
+  await actions.pluginsUpdateManaged(update)
+  assert.equal(pulls(), 1)
+  assert.deepEqual(sent, [['plugins-preview', { path: '/packages/example' }],
+    ['plugins-preview-change-managed', change], ['plugins-update-managed', update]])
+
+  const error = new Error('Stale review')
+  const rejected = teamActions({
+    call: async () => { throw error },
+    after: promise => promise.then(() => assert.fail('failed mutation refreshed the team')),
+  })
+  await assert.rejects(rejected.pluginsUpdateManaged(update), error)
+})
+
 test('rapid section folds save in order, keeping the latest intent visible until it settles', async () => {
   const roster = createSource({ sections: [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }], revision: 1 })
   const ui = createSource({})

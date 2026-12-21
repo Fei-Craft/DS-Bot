@@ -34,6 +34,9 @@ export function sectionFoldWrites() {
 // views adds navigation and its own panels. `after` reads the team again once a request
 // is done; `partFor` maps a Bot id, or any part of its chat, to its current part.
 export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
+  const managePlugin = (operation, body) => import('../managed-plugin-actions.js').then(
+    ({ runManagedPluginAction }) => runManagedPluginAction(call, after, operation, body),
+  )
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
@@ -634,17 +637,17 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setBotCapability: (botId, name, attached, mode = 'always') => after(call('bot-capability', { botId, name, attached, mode })),
     pluginsList: (refresh = false) => call('plugins-list', { refresh }),
     pluginsCatalogRefresh: () => call('plugins-catalog-refresh', {}),
-    pluginsPreview: path => call('plugins-preview', { path }),
-    pluginsInstallManaged: body => after(call('plugins-install-managed', body)),
-    pluginsDescribeManaged: body => call('plugins-describe-managed', body),
-    pluginsGrantManaged: body => after(call('plugins-grant-managed', body)),
-    pluginsRevokeManaged: body => after(call('plugins-revoke-managed', body)),
-    pluginsDisableManaged: body => after(call('plugins-disable-managed', body)),
-    pluginsPreviewChangeManaged: body => call('plugins-preview-change-managed', body),
-    pluginsUpdateManaged: body => after(call('plugins-update-managed', body)),
-    pluginsUninstallManaged: body => after(call('plugins-uninstall-managed', body)),
-    pluginsRestoreManaged: body => after(call('plugins-restore-managed', body)),
-    pluginsRetryCleanupManaged: body => after(call('plugins-retry-cleanup-managed', body)),
+    pluginsPreview: path => managePlugin('preview', { path }),
+    pluginsInstallManaged: body => managePlugin('install-managed', body),
+    pluginsDescribeManaged: body => managePlugin('describe-managed', body),
+    pluginsGrantManaged: body => managePlugin('grant-managed', body),
+    pluginsRevokeManaged: body => managePlugin('revoke-managed', body),
+    pluginsDisableManaged: body => managePlugin('disable-managed', body),
+    pluginsPreviewChangeManaged: body => managePlugin('preview-change-managed', body),
+    pluginsUpdateManaged: body => managePlugin('update-managed', body),
+    pluginsUninstallManaged: body => managePlugin('uninstall-managed', body),
+    pluginsRestoreManaged: body => managePlugin('restore-managed', body),
+    pluginsRetryCleanupManaged: body => managePlugin('retry-cleanup-managed', body),
     pluginsInstall: body => after(call('plugins-install', body)),
     pluginsToggle: (id, enabled) => after(call('plugins-toggle', { id, enabled })),
     pluginsRemove: id => after(call('plugins-remove', { id })),
