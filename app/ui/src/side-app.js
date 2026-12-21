@@ -8,7 +8,7 @@ import { ensureLocale, installLocale } from '../../../ds-bot/src/client/i18n.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from './locale.js'
 import { buildWorkspaceTabs } from './right-panel-tabs.js'
-import { receivePanel, remoteActions } from './side-app-protocol.js'
+import { createRemoteBrowserShow, receivePanel, remoteActions } from './side-app-protocol.js'
 import { useMentions, useTheme } from './window-appearance.js'
 import './app.css'
 import './composer-classic.css'
@@ -35,9 +35,11 @@ const EMPTY_TABS = []
 function SideApp({ state }) {
   const { pane, roster, sources, panel, fileTabs } = state
   const [toast, setToast] = useState(null)
+  const notify = (text, tone) => setToast({ text, tone, token: Date.now() })
+  const [browserShow] = useState(() => createRemoteBrowserShow(bridge, notify))
   const actionKey = JSON.stringify([state.names, state.capabilities])
   const actions = useMemo(() => ({
-    ...remoteActions(bridge, state.names, state.capabilities, (text, tone) => setToast({ text, tone, token: Date.now() })),
+    ...remoteActions(bridge, state.names, state.capabilities, notify, browserShow),
     dismissToast: token => setToast(current => (current?.token === token ? null : current)),
   }), [actionKey])
   const subject = roster.byId?.[pane.id] ?? roster.roomsById?.[pane.id]

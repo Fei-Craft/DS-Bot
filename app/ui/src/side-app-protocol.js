@@ -99,7 +99,7 @@ export function runPanelAction(actions, request, generation) {
  * @param {{files: boolean, terminal: boolean}} capabilities
  * @param {(text: string, tone: string) => void} notify shows a toast in this window
  */
-export function remoteActions(bridge, names, capabilities, notify) {
+export function remoteActions(bridge, names, capabilities, notify, browserShow = createRemoteBrowserShow(bridge, notify)) {
   const actions = {}
   for (const name of names) {
     if (!forwarded.has(name)) continue
@@ -119,6 +119,12 @@ export function remoteActions(bridge, names, capabilities, notify) {
   // This window has no conversation and no dialog of its own, so closing "the overlay"
   // here closes the panel, whatever the team window has open beside it.
   actions.closeOverlay = () => bridge.act('closePanel', [])
+  actions.browserShow = browserShow
+  return actions
+}
+
+export function createRemoteBrowserShow(bridge, notify) {
+  const reportError = error => notify(error?.message ?? String(error), 'error')
   // `opened` is the tab the team window has opened. A resize of that tab only moves
   // the view. A resize after a failed open tries the open again, or the page stays
   // blank. `pending` is the open still in flight, so a resize does not start a
@@ -129,17 +135,17 @@ export function remoteActions(bridge, names, capabilities, notify) {
   let opened = null
   let pending = 0
   let epoch = 0
-  const place = (tabId, rect) => bridge.placeView(tabId, rect, Boolean(rect)).catch(actions.reportError)
-  actions.browserShow = (tabId, rect) => {
+  const place = (tabId, rect) => bridge.placeView(tabId, rect, Boolean(rect)).catch(reportError)
+  return (tabId, rect) => {
     const target = typeof tabId === 'string' && tabId !== '' ? tabId : null
     const previous = shown
     shown = target
     box = target === null ? null : (rect ?? null)
-    if (previous && previous !== target) void bridge.placeView(previous, null, false).catch(actions.reportError)
+    if (previous && previous !== target) void place(previous, null)
     if (target === null) {
       pending = 0
       opened = null
-      return bridge.act('browserShow', [null, null]).catch(actions.reportError)
+      return bridge.act('browserShow', [null, null]).catch(reportError)
     }
     if (previous === target && (opened === target || pending !== 0)) return place(target, box)
     const requested = target
@@ -152,10 +158,9 @@ export function remoteActions(bridge, names, capabilities, notify) {
       return bridge.placeView(requested, box, Boolean(box))
     }).catch(error => {
       if (pending === token) pending = 0
-      actions.reportError(error)
+      reportError(error)
     })
   }
-  return actions
 }
 
 /**

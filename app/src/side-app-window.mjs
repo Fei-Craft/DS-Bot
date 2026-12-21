@@ -3,7 +3,7 @@
 // life alone — creation and reuse, where it sits and how big it is, what it may
 // navigate to, and when it leaves. What it shows comes from the main window through
 // the bridge in side-app-preload.cjs; nothing here reads or writes panel state.
-import { subframeNavigationAllowed } from './frame-navigation.mjs'
+import { createSubframeNavigationGuard } from './frame-navigation.mjs'
 import { appCommandHistoryDirection } from './shortcut-match.mjs'
 import { readWindowBounds, resolveRestoredBounds, watchWindowBounds } from './window-bounds.mjs'
 
@@ -103,6 +103,7 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     })
     win = created
     const contents = created.webContents
+    const subframeGuard = createSubframeNavigationGuard(getOrigin())
     // The window shows one page of the app's own origin and nothing else: no other top
     // level page, no second window from the page. A link the page opens goes to the
     // system browser, as in the team window. will-navigate only sees that top frame, so a
@@ -110,7 +111,7 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     // same guard as the main window, and a main-frame redirect stays on this page.
     contents.on('will-navigate', (event, next) => { if (!pageOnly(next)) event.preventDefault() })
     contents.on('will-frame-navigate', (details) => {
-      if (details.isMainFrame || subframeNavigationAllowed(details.url, getOrigin(), details.frame, details)) return
+      if (details.isMainFrame || subframeGuard.allowNavigate(details.url, details.frame, details)) return
       details.preventDefault()
     })
     contents.on('will-redirect', (details, legacyUrl) => {
@@ -121,7 +122,7 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
         if (!pageOnly(url)) details.preventDefault()
         return
       }
-      if (subframeNavigationAllowed(url, getOrigin(), details.frame ?? null, details)) return
+      if (subframeGuard.allowRedirect(url, details.frame ?? null, details)) return
       details.preventDefault()
     })
     contents.setWindowOpenHandler((details) => {

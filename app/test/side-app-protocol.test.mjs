@@ -13,7 +13,7 @@ import { createRoot } from 'react-dom/client'
 import { installMiniDom } from './mini-dom.mjs'
 
 const repoDir = fileURLToPath(new URL('../..', import.meta.url))
-const { MAX_ACTION_ARGS, isPanelAction, isLocalPanelAction, panelActionNames, serializable, runPanelAction, remoteActions, receivePanel } = await import('../ui/src/side-app-protocol.js')
+const { MAX_ACTION_ARGS, isPanelAction, isLocalPanelAction, panelActionNames, serializable, runPanelAction, createRemoteBrowserShow, remoteActions, receivePanel } = await import('../ui/src/side-app-protocol.js')
 const state = await import('../ui/src/side-app-window-state.js')
 const { sideAppSnapshot, SideAppCoordinator } = await import('../ui/src/side-app-coordinator.js')
 
@@ -192,6 +192,21 @@ test('the Bot browser view is opened by the team window, then placed here, and o
   await actions.browserShow(null)
   assert.deepEqual(bridge.placed.at(-1), ['T2', null, false])
   assert.deepEqual(bridge.acted.at(-1), ['browserShow', [null, null]])
+})
+
+test('updated action capabilities and names do not drop the shown browser tab', async () => {
+  const bridge = fakeBridge()
+  const notify = () => {}
+  const browserShow = createRemoteBrowserShow(bridge, notify)
+  const first = remoteActions(bridge, ['draftInsert'], { files: false, terminal: false }, notify, browserShow)
+  const box = { left: 0, top: 52, width: 400, height: 300 }
+  await first.browserShow('T1', box)
+  const updated = remoteActions(bridge, ['closePanel'], { files: true, terminal: false }, notify, browserShow)
+  assert.equal(updated.canOpenFiles(), true)
+  assert.equal(updated.draftInsert, undefined)
+  await updated.browserShow('T2', box)
+  await updated.browserShow(null)
+  assert.deepEqual(bridge.placed, [['T1', box, true], ['T1', null, false], ['T2', box, true], ['T2', null, false]])
 })
 
 test('a browser tab is placed at the newest box after the team window opens it, and a left tab is not placed', async () => {

@@ -207,6 +207,25 @@ test('a subframe cannot navigate or redirect onto a privileged app path', (t) =>
   assert.doesNotThrow(() => contents.emit('will-redirect', { url: `${ORIGIN}/`, isMainFrame: true }))
 })
 
+test('a Side App preview redirect stays on the approved origin before commit', (t) => {
+  const { manager } = setup(t)
+  const main = { origin: ORIGIN, url: `${ORIGIN}/${SIDE_APP_PAGE}`, parent: null }
+  const frame = { origin: 'null', url: 'about:blank', parent: main, frameTreeNodeId: 1 }
+  const preview = 'http://127.0.0.1:5173'
+  const prevented = (win, event, url) => {
+    let blocked = false
+    win.webContents.emit(event, { url, isMainFrame: false, frame: { ...frame }, initiator: main, preventDefault: () => { blocked = true } })
+    return blocked
+  }
+  const { window } = manager.open()
+  assert.equal(prevented(window, 'will-frame-navigate', `${preview}/start`), false)
+  assert.equal(prevented(window, 'will-redirect', `${preview}/next`), false)
+  assert.equal(prevented(window, 'will-redirect', 'http://127.0.0.1:5174/next'), true)
+  manager.close()
+  const { window: reopened } = manager.open()
+  assert.equal(prevented(reopened, 'will-redirect', `${preview}/next`), true, 'approval belongs to the old window')
+})
+
 test('a link the page opens goes to the system browser, and only an http(s) one', (t) => {
   const outside = []
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-side-app-'))
