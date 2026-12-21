@@ -37,6 +37,10 @@ import { createMcpClientLoader } from '../mcp-client-loader.js'
 
 const CUSTOM_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 const SLOT_RE = /^[a-z][a-z0-9-]{0,31}$/
+const PINNED_GITHUB_SPEC_RE = /^github:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9a-f]{40}(?:&path:[A-Za-z0-9._/-]+)?$/i
+const PINNED_GIT_HTTPS_SPEC_RE = /^git\+https:\/\/[^#\s]+#[0-9a-f]{40}(?:&path:[A-Za-z0-9._/-]+)?$/i
+const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+const NPM_PKG_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
 
 // DS Bot manages Computer use under Settings → Tools → Computer use, while DSH's own
 // PTC-only bundle is managed in Engine plugins. Reject Bot-side registration so users
@@ -483,7 +487,7 @@ export function install(rt) {
   // The probe is deferred to the first stdio MCP config resolution, which awaits it.
   const pluginStore = () => {
     if (!state.plugins || typeof state.plugins !== 'object' || Array.isArray(state.plugins)) {
-      state.plugins = { slots: {}, slotPackages: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {}, managedBundles: {}, customRegistries: {} }
+      state.plugins = { slots: {}, slotPackages: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, knownTools: {}, bundleTools: {}, consent: {}, managedBundles: {}, customRegistries: {} }
     }
     state.plugins.slots ??= {}
     state.plugins.slotPackages ??= {}
@@ -493,6 +497,8 @@ export function install(rt) {
     state.plugins.snapshots ??= {}
     if (!Array.isArray(state.plugins.sources)) state.plugins.sources = []
     state.plugins.knownPrefixes ??= {}
+    state.plugins.knownTools ??= {}
+    state.plugins.bundleTools ??= {}
     state.plugins.consent ??= {}
     if (!state.plugins.managedBundles || typeof state.plugins.managedBundles !== 'object' || Array.isArray(state.plugins.managedBundles)) {
       state.plugins.managedBundles = {}
@@ -617,6 +623,56 @@ export function install(rt) {
     return new Set(rt.teamTools.map(tool => tool?.name).filter(name => name && !pluginOwned.has(name)))
   }
 
+  function snapshotHostToolNames() {
+    let tools = null
+    try {
+      tools = typeof ctx.get === 'function' ? ctx.get('tools') : null
+    } catch {
+      return null
+    }
+    if (!tools) return null
+    let entries
+    try {
+      if (typeof tools.definitions === 'function' && typeof tools.getAll !== 'function') {
+        entries = tools.definitions()
+      } else if (typeof tools.getAll === 'function') {
+        entries = tools.getAll()
+      } else if (typeof tools.schemas === 'function') {
+        entries = tools.schemas()
+      } else if (typeof tools.definitions === 'function') {
+        entries = tools.definitions()
+      } else {
+        return null
+      }
+    } catch {
+      return null
+    }
+    if (!Array.isArray(entries)) return null
+    if (entries.length === 1 && entries[0] && typeof entries[0] === 'object' && entries[0].name === 'run_code') return null
+    const names = new Set()
+    for (const item of entries) {
+      if (item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim()) {
+        names.add(item.name.trim())
+      }
+    }
+    return names
+  }
+
+  function recordDiscoveredBundleTools(pkgName, beforeTools) {
+    if (!pkgName || !beforeTools) return false
+    const afterTools = snapshotHostToolNames()
+    if (!afterTools) return false
+    const protectedCore = coreToolsSnapshot()
+    const added = [...afterTools].filter(name => !beforeTools.has(name) && !protectedCore.has(name))
+    if (added.length === 0) return false
+    const store = pluginStore()
+    const prev = Array.isArray(store.bundleTools[pkgName]) ? store.bundleTools[pkgName] : []
+    const merged = [...new Set([...prev, ...added])]
+    if (merged.length === prev.length && merged.every((v, i) => v === prev[i])) return false
+    store.bundleTools[pkgName] = merged
+    return true
+  }
+
   async function refreshBundles() {
     const pm = pluginManager()
     if (!pm || typeof pm.listBundles !== 'function') {
@@ -630,13 +686,27 @@ export function install(rt) {
         if (bundle?.name) next.set(bundle.name, bundle)
       }
       cachedBundles = next
-      // Prune knownPrefixes for packages that are gone after restart OR are now cleanly re-enabled.
+      // Prune knownPrefixes/knownTools for packages that are gone after restart OR are now cleanly re-enabled.
       const store = pluginStore()
       let pruned = false
       for (const pkg of Object.keys(store.knownPrefixes)) {
         const bundle = next.get(pkg)
         if ((!bundle || bundle.enabled === true) && !pendingRestartPackages.has(pkg)) {
           delete store.knownPrefixes[pkg]
+          pruned = true
+        }
+      }
+      for (const pkg of Object.keys(store.knownTools)) {
+        const bundle = next.get(pkg)
+        if ((!bundle || bundle.enabled === true) && !pendingRestartPackages.has(pkg)) {
+          delete store.knownTools[pkg]
+          pruned = true
+        }
+      }
+      for (const pkg of Object.keys(store.bundleTools)) {
+        const bundle = next.get(pkg)
+        if (!bundle && !pendingRestartPackages.has(pkg)) {
+          delete store.bundleTools[pkg]
           pruned = true
         }
       }
@@ -1787,7 +1857,23 @@ export function install(rt) {
     }
   }
 
-  async function assertSpecAllowedAgainstReservedCua(installSpec, { existingEntry = null, refresh = true } = {}) {
+  function expectedPackageForInstall(existingEntry, installSpec) {
+    if (!existingEntry || existingEntry.kind !== 'dsh' || existingEntry.custom) return null
+    const spec = String(installSpec ?? '').trim()
+    const entrySpec = String(existingEntry.install?.spec ?? existingEntry.packageName ?? '').trim()
+    if (!spec || spec !== entrySpec) return null
+    if ((!PINNED_GITHUB_SPEC_RE.test(spec) && !PINNED_GIT_HTTPS_SPEC_RE.test(spec)) || spec.includes('..')) {
+      return null
+    }
+    const name = String(existingEntry.install?.packageName ?? existingEntry.packageName ?? '').trim()
+    const version = String(existingEntry.version ?? '').trim()
+    if (!name || name.length > 214 || !NPM_PKG_NAME_RE.test(name) || name.includes('..')) return null
+    if (isReservedCuaSpec(name) || RESERVED_CUA_COMPONENT_PACKAGES.has(name)) return null
+    if (!EXACT_VERSION_RE.test(version)) return null
+    return { name, version }
+  }
+
+  async function assertSpecAllowedAgainstReservedCua(installSpec, { existingEntry = null, refresh = true, hasExpectedPackage = false } = {}) {
     const directRegistryPkg = registrySpecPackageName(installSpec)
     const specName = directRegistryPkg ?? existingEntry?.install?.packageName ?? existingEntry?.packageName ?? null
     const localSpecPkg = await readLocalPackageName(localSpecPathOf(installSpec))
@@ -1800,8 +1886,11 @@ export function install(rt) {
     }
     // An opaque Git/tarball spec cannot be checked by package name before pnpm runs.
     // If Engine CUA is already enabled or installed in the profile, pnpm could overwrite
-    // or hot-reload it before DS Bot regains control, so fail closed pre-install.
-    const isOpaqueSpec = !directRegistryPkg && !localSpecPkg
+    // or hot-reload it before DS Bot regains control, so fail closed pre-install — unless
+    // installPlugin passes a catalog-verified `expected: { name, version }` contract to
+    // DSH's pluginManager, which atomically undoes any run that touches another package
+    // before any bundle loads.
+    const isOpaqueSpec = !directRegistryPkg && !localSpecPkg && !hasExpectedPackage
     if (isOpaqueSpec) {
       if (refresh) await refreshBundles()
       const cuaBefore = cachedBundles.get(RESERVED_CUA_BUNDLE)
@@ -3587,6 +3676,16 @@ function oversizedConsentMessage(hashError) {
             mutatedStore = true
           }
         }
+        const capturedTools = Array.isArray(store.bundleTools[pkgName])
+          ? [...new Set(store.bundleTools[pkgName].filter(name => typeof name === 'string' && name.trim()))]
+          : []
+        if (capturedTools.length > 0) {
+          const prevTools = store.knownTools[pkgName]
+          if (JSON.stringify(prevTools ?? null) !== JSON.stringify(capturedTools)) {
+            store.knownTools[pkgName] = capturedTools
+            mutatedStore = true
+          }
+        }
       } else if (res?.application === 'applied' || res?.application === 'overridden') {
         pendingRestartPackages.delete(pkgName)
       }
@@ -3820,17 +3919,10 @@ function oversizedConsentMessage(hashError) {
       }
     }
 
-    // 3. Mask knownPrefixes of removed or disabled DSH bundles waiting for restart.
-    for (const [pkg, list] of Object.entries(store.knownPrefixes)) {
-      if (!activeSlotPackages.has(pkg)) {
-        for (const p of cleanPrefixes(list)) {
-          if (!activeDshPrefixes.has(p)) prefixes.add(p)
-        }
-      }
-    }
-
-    // 4. Per-Bot off switches (`state.plugins.offFor[pluginId]`) for non-slot plugins.
+    // 3. Mask knownPrefixes and exact knownTools of removed or disabled DSH bundles waiting for restart.
+    const protectedCore = coreToolsSnapshot()
     const disabledPluginIds = new Set()
+    const activeOwnedTools = new Set()
     if (botId) {
       for (const [pluginId, offBots] of Object.entries(store.offFor)) {
         if (!Array.isArray(offBots) || !offBots.includes(botId)) continue
@@ -3839,6 +3931,35 @@ function oversizedConsentMessage(hashError) {
           ?? resolveBoundNativeDescriptor(pluginId)
         if (entry?.slot || (!entry && (pluginId.startsWith('dsh:') || pluginId.startsWith('dsh-pkg:')) && findRetiredSlotBundle(pluginId.replace(/^dsh(?:-pkg)?:/, ''))?.slot)) continue
         disabledPluginIds.add(pluginId)
+      }
+    }
+    for (const [mountKey, mount] of activeMounts.entries()) {
+      if (mountKey.startsWith('plugin:') && disabledPluginIds.has(mountKey.slice('plugin:'.length))) continue
+      for (const toolName of mount.ownedTools) activeOwnedTools.add(toolName)
+    }
+
+    for (const [pkg, list] of Object.entries(store.knownPrefixes)) {
+      if (!activeSlotPackages.has(pkg)) {
+        for (const p of cleanPrefixes(list)) {
+          if (!activeDshPrefixes.has(p)) prefixes.add(p)
+        }
+      }
+    }
+    for (const [pkg, list] of Object.entries(store.knownTools)) {
+      if (!activeSlotPackages.has(pkg) && Array.isArray(list)) {
+        for (const toolName of list) {
+          const clean = typeof toolName === 'string' ? toolName.trim() : ''
+          if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean)) exact.add(clean)
+        }
+      }
+    }
+
+    // 4. Per-Bot off switches (`state.plugins.offFor[pluginId]`) for non-slot plugins.
+    if (botId) {
+      for (const pluginId of disabledPluginIds) {
+        const entry = resolveIsolatedNativeDescriptor(pluginId)
+          ?? findKnownEntry(pluginId, catalogEntries)
+          ?? resolveBoundNativeDescriptor(pluginId)
         // For native plugins whose tools are registered in Agent scope, record exact owned tool names.
         const nativeMount = activeMounts.get(`plugin:${pluginId}`)
         if (nativeMount) {
@@ -3848,16 +3969,15 @@ function oversizedConsentMessage(hashError) {
           ? defaultPrefixesForMcp(pluginId, entry.toolPrefixes)
           : cleanPrefixes(entry?.toolPrefixes)
         for (const p of list) prefixes.add(p)
+        const pkgForEntry = entry?.kind === 'dsh'
+          ? (entry.installedPackageName ?? entry.install?.packageName ?? entry.packageName ?? (pluginId.startsWith('dsh:') || pluginId.startsWith('dsh-pkg:') ? pluginId.replace(/^dsh(?:-pkg)?:/, '') : null))
+          : (pluginId.startsWith('dsh:') || pluginId.startsWith('dsh-pkg:') ? pluginId.replace(/^dsh(?:-pkg)?:/, '') : null)
+        const discovered = pkgForEntry && Array.isArray(store.bundleTools[pkgForEntry]) ? store.bundleTools[pkgForEntry] : []
+        for (const toolName of discovered) {
+          const clean = typeof toolName === 'string' ? toolName.trim() : ''
+          if (clean && !protectedCore.has(clean) && !activeOwnedTools.has(clean)) exact.add(clean)
+        }
       }
-    }
-
-    // Tools registered by currently active, non-disabled plugins (e.g. built-in `browser_open`
-    // when an installed external DSH browser plugin is inactive) must never be blocked by
-    // an inactive bundle's overlapping tool prefix.
-    const activeOwnedTools = new Set()
-    for (const [mountKey, mount] of activeMounts.entries()) {
-      if (mountKey.startsWith('plugin:') && disabledPluginIds.has(mountKey.slice('plugin:'.length))) continue
-      for (const toolName of mount.ownedTools) activeOwnedTools.add(toolName)
     }
 
     return {
@@ -3865,7 +3985,7 @@ function oversizedConsentMessage(hashError) {
       exact: [...exact],
       scopedDenied,
       activeOwnedTools,
-      protectedTools: coreToolsSnapshot(),
+      protectedTools: protectedCore,
     }
   }
 
@@ -4108,8 +4228,8 @@ function oversizedConsentMessage(hashError) {
           builtin: false,
           custom: Boolean(entry.custom),
           official: false,
-          verified: entry.verified === true,
-          featured: entry.featured === true,
+          verified: !entry.custom && (entry.sourceId === 'official' || entry.sourceId === 'bundled') && entry.verified === true,
+          featured: !entry.custom && (entry.sourceId === 'official' || entry.sourceId === 'bundled') && entry.featured === true,
           removable: Boolean(entry.custom) || (!slot && own(store.enabled, entry.id) !== undefined),
           updatable: false,
           supportsPerBot: slot === null,
@@ -4172,17 +4292,21 @@ function oversizedConsentMessage(hashError) {
         builtin: false,
         custom: Boolean(entry.custom),
         official: Boolean(bundle?.official),
-        verified: entry.verified === true,
-        featured: entry.featured === true,
+        verified: !entry.custom && (entry.sourceId === 'official' || entry.sourceId === 'bundled') && entry.verified === true,
+        featured: !entry.custom && (entry.sourceId === 'official' || entry.sourceId === 'bundled') && entry.featured === true,
         removable: Boolean(bundle?.removable || entry.custom),
         updatable: pkgName === RESERVED_CUA_BUNDLE ? false : Boolean(bundle?.updatable),
-        supportsPerBot: slot === null && cleanPrefixes(entry.toolPrefixes).length > 0,
+        supportsPerBot: slot === null && (
+          cleanPrefixes(entry.toolPrefixes).length > 0
+          || (Array.isArray(store.bundleTools[pkgName]) && store.bundleTools[pkgName].length > 0)
+        ),
         supportsGrants: Boolean(nativeBacking?.supportsGrants),
         ...(slot === 'browser' ? browserSurfaceFor(entry.id, Boolean(nativeBacking?.controlsPane)) : {}),
         offFor: slot === null ? [...(own(store.offFor, entry.id) ?? [])] : [],
         toolPrefixes: cleanPrefixes(entry.toolPrefixes),
         packageName: pkgName,
         installSpec: entry.install?.spec ?? pkgName,
+        installRegistry: entry.install?.registry ?? null,
         mcp: null,
         homepage: entry.homepage ?? null,
         repository: entry.repository ?? null,
@@ -4548,6 +4672,7 @@ function oversizedConsentMessage(hashError) {
           } else if (res?.application === 'applied' || res?.application === 'overridden') {
             pendingRestartPackages.delete(bundle.name)
             delete store.knownPrefixes[bundle.name]
+            delete store.knownTools[bundle.name]
           }
           // First-time activation consent baselines here too (idempotent with the
           // reconcile-path recording) so a crash between enable and reconcile never
@@ -4937,12 +5062,29 @@ function oversizedConsentMessage(hashError) {
 
     const installSpec = String(spec ?? existingEntry?.install?.spec ?? existingEntry?.packageName ?? '').trim()
     if (!installSpec) throw Object.assign(new Error('Enter a package name, GitHub repository, or local path to install.'), { code: 'bot/invalid' })
+    const catalogRegistry = existingEntry?.install?.registry && (!spec || installSpec === existingEntry.install.spec)
+      ? existingEntry.install.registry
+      : null
+    let effectiveRegistry = catalogRegistry
+    if (typeof registry === 'string' && registry.trim()) {
+      try {
+        effectiveRegistry = validateRegistryUrl(registry.trim(), { allowHttp: rt.config.allowHttpPluginRegistry === true })
+      } catch (err) {
+        throw Object.assign(new Error(err?.message || 'Invalid plugin registry URL.'), { code: 'bot/invalid' })
+      }
+    }
     if (customMeta?.slot != null && customMeta.slot !== '' && !SLOT_RE.test(String(customMeta.slot).trim().toLowerCase())) {
       throw Object.assign(new Error('Invalid plugin slot.'), { code: 'bot/invalid' })
     }
     if (!pm || typeof pm.installBundle !== 'function') {
+      const safeBare = !effectiveRegistry && !installSpec.startsWith('-') && /^[A-Za-z0-9@._/:#+-]+$/.test(installSpec)
+      const safePath = !effectiveRegistry && !installSpec.startsWith('-') && /^[A-Za-z0-9@._/:#+-]+&path:[A-Za-z0-9._/-]+$/.test(installSpec)
+        && installSpec.slice(installSpec.indexOf('&path:') + 6).split('/').every(seg => seg && seg !== '.' && seg !== '..')
+      const hint = safeBare
+        ? ` Install manually via: dsh plugin add ${installSpec}`
+        : (safePath ? ` Install manually via: dsh plugin add "${installSpec}"` : '')
       throw Object.assign(
-        new Error(`Plugin installation is unavailable in this environment. Install manually via: dsh plugin add ${installSpec}`),
+        new Error(`Plugin installation is unavailable in this environment.${hint}`),
         { code: 'bot/refused' },
       )
     }
@@ -4953,7 +5095,12 @@ function oversizedConsentMessage(hashError) {
     // path/git/tarball installs are evaluated by the post-install reconcile, which
     // gates the actual activation with full content hashing.
     await refreshBundles()
-    const { specName } = await assertSpecAllowedAgainstReservedCua(installSpec, { existingEntry, refresh: false })
+    const expected = expectedPackageForInstall(existingEntry, installSpec)
+    const { specName } = await assertSpecAllowedAgainstReservedCua(installSpec, {
+      existingEntry,
+      refresh: false,
+      hasExpectedPackage: Boolean(expected),
+    })
     const specPin = analyzePackageSpecPin(installSpec)
     await assertNotKilled({
       ids: [
@@ -4961,7 +5108,7 @@ function oversizedConsentMessage(hashError) {
         ...(id && !existingEntry ? [id] : []),
       ],
       packageName: specName ?? null,
-      version: specPin.pinned,
+      version: specPin.pinned ?? expected?.version ?? null,
     })
 
     // Installed DISABLED: `enabled: true` would activate the bundle inside the package
@@ -4975,8 +5122,9 @@ function oversizedConsentMessage(hashError) {
     )
     let result = await pm.installBundle(installSpec, {
       enabled: false,
+      ...(expected ? { expected } : {}),
       ...(Array.isArray(approvedBuilds) && approvedBuilds.length > 0 ? { approvedBuilds } : {}),
-      ...(registry ? { registry } : {}),
+      ...(effectiveRegistry ? { registry: effectiveRegistry } : {}),
     })
     if (result?.application === 'failed' || result?.application === 'cancelled') {
       const detail = formatBundleError(result.error) || result.packageResult?.output?.trim() || 'Installation failed.'
@@ -5047,6 +5195,7 @@ function oversizedConsentMessage(hashError) {
     } else if (result?.application === 'applied') {
       pendingRestartPackages.delete(actualPkg)
       delete store.knownPrefixes[actualPkg]
+      delete store.knownTools[actualPkg]
     }
 
     const catalogInstallMatch = existingEntry ? null : findCatalogDshByPackage(actualPkg, catalogEntries)
@@ -5154,7 +5303,10 @@ function oversizedConsentMessage(hashError) {
         saveStore: false,
         forceManaged: true,
       })
-      if (!pendingRestartPackages.has(remappedOldPkg)) delete store.knownPrefixes[remappedOldPkg]
+      if (!pendingRestartPackages.has(remappedOldPkg)) {
+        delete store.knownPrefixes[remappedOldPkg]
+        delete store.knownTools[remappedOldPkg]
+      }
     }
     const installedBundleNow = cachedBundles.get(actualPkg)
     const installedUnsupportedMsg = unsupportedPlatformError(installedBundleNow)
@@ -5239,10 +5391,18 @@ function oversizedConsentMessage(hashError) {
             if (lateInstallBlock) {
               runtimeStatus.set(`plugin:${gateTargetId}`, { status: lateInstallBlock.status, error: lateInstallBlock.error })
             } else {
+              const beforeTools = snapshotHostToolNames()
               const enableRes = await pm.setBundleEnabled(actualPkg, true)
               if (enableRes?.application === 'applied' || enableRes?.application === 'overridden') {
                 if (gate) recordConsentBaseline(gateTargetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? actualPkg)
                 clearBlockedStatusForKeys([gateTargetId, ...consentKeysForBundle(actualPkg, peekCatalog().entries)])
+                const discoveredChanged = recordDiscoveredBundleTools(actualPkg, beforeTools)
+                const clearedKnownTools = Boolean(store.knownTools[actualPkg])
+                if (clearedKnownTools) delete store.knownTools[actualPkg]
+                if (discoveredChanged || clearedKnownTools) {
+                  lastSyncSignature = fingerprint(store)
+                  await rt.save()
+                }
                 if (enableRes.application === 'overridden' && result?.application === 'applied') {
                   result = { ...result, application: 'overridden' }
                 }
@@ -5385,6 +5545,7 @@ function oversizedConsentMessage(hashError) {
           throw Object.assign(new Error(lateToggleBlock.error), { code: 'bot/refused' })
         }
       }
+      const beforeTools = enabled ? snapshotHostToolNames() : null
       const res = await pm.setBundleEnabled(pkgName, Boolean(enabled))
       if (res?.application === 'failed' || res?.application === 'cancelled') {
         throw Object.assign(new Error(formatBundleError(res.error) || 'Could not update plugin state.'), { code: 'bot/refused' })
@@ -5402,15 +5563,27 @@ function oversizedConsentMessage(hashError) {
       }
       if (res?.application === 'restart-required') {
         pendingRestartPackages.set(pkgName, { action: enabled ? 'enable' : 'disable', reason: res.restartReason ?? 'no-hmr' })
-        if (!enabled && entry?.toolPrefixes?.length) {
-          store.knownPrefixes[pkgName] = cleanPrefixes(entry.toolPrefixes)
+        const capturedTools = Array.isArray(store.bundleTools[pkgName])
+          ? store.bundleTools[pkgName].filter(name => typeof name === 'string' && name.trim())
+          : []
+        if (!enabled && (entry?.toolPrefixes?.length || capturedTools.length > 0)) {
+          if (entry?.toolPrefixes?.length) store.knownPrefixes[pkgName] = cleanPrefixes(entry.toolPrefixes)
+          if (capturedTools.length > 0) store.knownTools[pkgName] = [...new Set(capturedTools)]
           lastSyncSignature = fingerprint(store)
           await rt.save()
         }
       } else if ((res?.application === 'applied' || res?.application === 'overridden') && enabled) {
         pendingRestartPackages.delete(pkgName)
+        let storeMutated = recordDiscoveredBundleTools(pkgName, beforeTools)
         if (store.knownPrefixes[pkgName]) {
           delete store.knownPrefixes[pkgName]
+          storeMutated = true
+        }
+        if (store.knownTools[pkgName]) {
+          delete store.knownTools[pkgName]
+          storeMutated = true
+        }
+        if (storeMutated) {
           lastSyncSignature = fingerprint(store)
           await rt.save()
         }
@@ -5521,8 +5694,15 @@ function oversizedConsentMessage(hashError) {
         promoteIsolatedNativeKey(store, targetId)
       }
 
-      if (removedPkg && removedPkg !== RESERVED_CUA_BUNDLE && prefixes.length > 0 && (removalResult?.application === 'restart-required' || (!removalResult && cachedBundles.has(removedPkg)))) {
-        store.knownPrefixes[removedPkg] = prefixes
+      const capturedTools = removedPkg && Array.isArray(store.bundleTools[removedPkg])
+        ? store.bundleTools[removedPkg].filter(name => typeof name === 'string' && name.trim())
+        : []
+      if (removedPkg && removedPkg !== RESERVED_CUA_BUNDLE && (removalResult?.application === 'restart-required' || (!removalResult && cachedBundles.has(removedPkg)))) {
+        if (prefixes.length > 0) store.knownPrefixes[removedPkg] = prefixes
+        if (capturedTools.length > 0) store.knownTools[removedPkg] = [...new Set(capturedTools)]
+      } else if (removedPkg) {
+        delete store.bundleTools[removedPkg]
+        delete store.knownTools[removedPkg]
       }
 
       lastSyncSignature = fingerprint(store)
@@ -6488,6 +6668,13 @@ function oversizedConsentMessage(hashError) {
       return RESERVED_CUA_COMPONENT_PACKAGES.has(String(pkgSpec ?? '').replace(/^dsh:/, '').trim())
     },
     reservedCuaError: RESERVED_CUA_ERROR,
+    hasToolMaskFor: (pkg) => {
+      const clean = String(pkg ?? '').trim()
+      if (!clean) return false
+      const store = pluginStore()
+      return (Array.isArray(store.knownPrefixes[clean]) && store.knownPrefixes[clean].length > 0)
+        || (Array.isArray(store.knownTools[clean]) && store.knownTools[clean].length > 0)
+    },
     resolveCatalogIdForPackage: pkg => findCatalogDshByPackage(String(pkg ?? '').trim(), peekCatalog().entries)?.id ?? null,
     packageNameForSpec: spec => registrySpecPackageName(String(spec ?? '').trim()) ?? null,
     inferredSlotForSpec: (spec) => {
@@ -6503,7 +6690,12 @@ function oversizedConsentMessage(hashError) {
       await loadCatalogFresh({ signal })
       const existingEntry = id ? findKnownEntry(id, peekCatalog().entries) : null
       const installSpec = String(spec ?? existingEntry?.install?.spec ?? existingEntry?.packageName ?? '').trim()
-      const { specName } = await assertSpecAllowedAgainstReservedCua(installSpec, { existingEntry, refresh: true })
+      const expected = expectedPackageForInstall(existingEntry, installSpec)
+      const { specName } = await assertSpecAllowedAgainstReservedCua(installSpec, {
+        existingEntry,
+        refresh: true,
+        hasExpectedPackage: Boolean(expected),
+      })
       const specPin = analyzePackageSpecPin(installSpec)
       await assertNotKilled({
         ids: [
@@ -6511,7 +6703,7 @@ function oversizedConsentMessage(hashError) {
           ...(id && !existingEntry ? [id] : []),
         ],
         packageName: specName ?? null,
-        version: specPin.pinned,
+        version: specPin.pinned ?? expected?.version ?? null,
       })
     },
   })
