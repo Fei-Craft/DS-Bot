@@ -72,7 +72,11 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secret-refs-')) } = {
     assert.equal(result.ok, true, JSON.stringify(result.error))
     return result.value
   }
-  const env = (agentId, command = '') => contributors.filter(entry => entry.live).at(-1)?.resolve({ agent: { id: agentId, session: { header: { id: agentId } } }, arguments: { command } }) ?? {}
+  const env = (agentId, command) => {
+    const entry = contributors.filter(item => item.live).at(-1)
+    const referenced = command ?? Object.keys(entry?.variables ?? {}).map(key => `$${key}`).join(' ')
+    return entry?.resolve({ agent: { id: agentId, session: { header: { id: agentId } } }, arguments: { command: referenced } }) ?? {}
+  }
   const stop = async () => {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
@@ -418,7 +422,11 @@ test('save_capability secret-ref uses host-only scope [], validates before consu
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   })
-  const envOf = (agentId) => contributors.filter(e => e.live).at(-1)?.resolve({ agent: { id: agentId, session: { header: { id: agentId } } }, arguments: {} }) ?? {}
+  const envOf = (agentId) => {
+    const entry = contributors.filter(e => e.live).at(-1)
+    const command = Object.keys(entry?.variables ?? {}).map(key => `$${key}`).join(' ')
+    return entry?.resolve({ agent: { id: agentId, session: { header: { id: agentId } } }, arguments: { command } }) ?? {}
+  }
 
   // 1. Validation failure BEFORE consuming preserves the one-time ref unconsumed & creates 0 orphan secrets.
   const secret1 = fresh()
@@ -718,7 +726,7 @@ test('host restart restores unexpired delivery=file redactions and sweep removes
 
   // Unexpired sf-*.secret is restored into redactor (both direct redactSecrets and tools/execute).
   assert.equal(run2.rt.redactSecrets(`leak=${activeSecret}`), 'leak=[secret:DEPLOY_KEY]')
-  const execute = run2.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack').at(-1)
+  const execute = run2.listeners['tools/execute'].filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack' && listener.name !== 'bridgeBotPluginManager').at(-1)
   const toolRes = await execute({ name: 'bash', agent: { id: 'b2', session: { header: { id: 'b2' } } } }, async () => ({
     isError: false,
     value: { stdout: `out=${activeSecret}` },

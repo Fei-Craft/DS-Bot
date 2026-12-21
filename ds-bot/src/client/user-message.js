@@ -1,5 +1,4 @@
 import { createElement as h, Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import * as ui from './dsh-primitives.js'
 import { fileChunks } from '../shared/file-chunks.js'
 import { presentedFileName } from '../shared/group-replies.js'
@@ -10,13 +9,16 @@ import { detectSecrets, maskSecrets, projectSecretsToSlice } from '../shared/sec
 import { call } from './api.js'
 import { BotMark } from './mark.js'
 import { CheckIcon, CloseIcon, CopyIcon, EyeIcon, FileIcon, HideIcon, ImageIcon } from './icons.js'
-import { dateLocale, t } from './i18n.js'
+import { DeepViewFileRows } from './ui/deep-view-row.js'
+import { t } from './i18n.js'
 import { lruGet, lruSet } from './memo.js'
 import { noHover } from './motion.js'
-import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
-import { clockLabel, messageClock } from './text.js'
-import { messageAnchor } from './message-jump.js'
+import { Dialog } from './ui/dialog.js'
+import { messagePopupRoot } from './popup-ownership.js'
+import { clockLabel, clockTime, messageClock } from './text.js'
+import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { useFold } from './fold.js'
+import { HoverTip } from './ui/hover.js'
 
 const EMPTY_REVEALED_SECRETS = new Set()
 
@@ -203,9 +205,11 @@ function loadEarlierImage(sessionId, attachmentId, preview = true) {
   return promise
 }
 
-function EarlierImageLightbox({ open, previewSrc, sessionId, attachmentId, alt, onClose }) {
+function EarlierImageLightbox({ popupRoot, previewSrc, sessionId, attachmentId, alt, onClose }) {
   const [fullSrc, setFullSrc] = useState(null)
-  useEscape(onClose, open, { priority: ESCAPE_PRIORITY.LIGHTBOX })
+  const open = popupRoot !== null
+  const dialog = useRef(null)
+  const closeButton = useRef(null)
   useEffect(() => {
     if (!open || !sessionId || !attachmentId) {
       setFullSrc(null)
@@ -217,16 +221,20 @@ function EarlierImageLightbox({ open, previewSrc, sessionId, attachmentId, alt, 
     })
     return () => { alive = false }
   }, [open, sessionId, attachmentId])
-  if (!open || typeof document === 'undefined' || !document.body) return null
+  if (!open || !popupRoot) return null
   const shown = fullSrc || previewSrc
-  return createPortal(h('div', {
+  return h(Dialog, {
+    variant: 'lightbox',
+    portalTarget: popupRoot,
+    dialogRef: dialog,
+    label: alt,
+    onClose,
+    focusTrap: popupRoot !== popupRoot.ownerDocument.body,
+    initialFocusRef: closeButton,
     className: 'bt-lightbox',
-    role: 'dialog',
-    'aria-modal': true,
-    'aria-label': alt,
-    onClick: (event) => { if (event.target === event.currentTarget) onClose() },
   },
   h('button', {
+    ref: closeButton,
     type: 'button',
     className: 'bt-lightbox-close',
     'aria-label': t('Close'),
@@ -235,7 +243,7 @@ function EarlierImageLightbox({ open, previewSrc, sessionId, attachmentId, alt, 
   }, h(CloseIcon)),
   h('figure', { className: 'bt-lightbox-fig' },
     h('img', { className: 'bt-lightbox-img', src: shown, alt }),
-    alt ? h('figcaption', { className: 'bt-lightbox-cap' }, alt) : null)), document.body)
+    alt ? h('figcaption', { className: 'bt-lightbox-cap' }, alt) : null))
 }
 
 function EarlierUserImage({ sessionId, attachment }) {
@@ -243,7 +251,7 @@ function EarlierUserImage({ sessionId, attachment }) {
   const attachmentId = attachment?.attachmentId
   const cacheKey = sessionId && attachmentId ? `${sessionId}:${attachmentId}:p` : undefined
   const [src, setSrc] = useState(() => (cacheKey ? lruGet(earlierImageCache, cacheKey) ?? null : null))
-  const [zoomed, setZoomed] = useState(false)
+  const [popupRoot, setPopupRoot] = useState(null)
 
   useEffect(() => {
     if (!sessionId || !attachmentId) return undefined
@@ -267,9 +275,9 @@ function EarlierUserImage({ sessionId, attachment }) {
       className: 'bt-uimg-btn',
       title: name,
       'aria-label': name,
-      onClick: () => setZoomed(true),
+      onClick: event => setPopupRoot(messagePopupRoot(event.currentTarget)),
     }, h('img', { className: 'bt-uimg', src, alt: name, loading: 'lazy' })),
-    h(EarlierImageLightbox, { open: zoomed, previewSrc: src, sessionId, attachmentId, alt: name, onClose: () => setZoomed(false) }))
+    h(EarlierImageLightbox, { popupRoot, previewSrc: src, sessionId, attachmentId, alt: name, onClose: () => setPopupRoot(null) }))
 }
 
 // Rich attachment cards for earlier-part user messages in plugin mode, matching
@@ -324,43 +332,51 @@ async function savePresentedFile(target) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
-// The files a Bot presented in a group, as cards like the files the user sends (#975).
-// A card opens its file in the side panel when an opener is available; on web or when
-// opening fails and a presented locator exists, it falls back to downloading the bytes.
+// The files a Bot presented in a group, rendered via the unified DeepViewFileRows
+// block so DM and group deliverables share layout, collapse, open, and save behavior (#975).
 export function PresentedFiles({ files, openFile, actions }) {
   if (!files?.length) return null
-  return h('div', { className: 'bt-pfiles' }, files.map((file) => {
+  const canOpen = typeof openFile === 'function' || typeof actions?.openFile === 'function'
+  const items = files.map((file, index) => {
     const name = file.name || presentedFileName(file.path)
     const meta = file.description ?? ui.fileExtension?.(name)?.toUpperCase().slice(0, 8)
     const icon = ui.FileTypeIcon
-      ? h(ui.FileTypeIcon, { key: 'icon', path: name, className: 'bt-ufile-icon' })
-      : h('span', { key: 'icon', className: 'bt-ufile-icon bt-pfile-ico', 'aria-hidden': true }, h(FileIcon))
-    const body = [
-      icon,
-      h('span', { key: 'text', className: 'bt-ufile-text' },
-        h('span', { className: 'bt-ufile-name' }, name),
-        meta ? h('span', { className: 'bt-ufile-meta' }, meta) : null),
-    ]
+      ? h(ui.FileTypeIcon, { path: name, className: 'dsb-deliverable-icon' })
+      : null
     const target = typeof file.sessionId === 'string' && file.sessionId !== '' && Number.isInteger(file.seq) && Number.isInteger(file.index)
       ? { sessionId: file.sessionId, seq: file.seq, index: file.index }
       : null
-    const canOpen = typeof openFile === 'function' || typeof actions?.openFile === 'function'
-    if (!canOpen && target === null) return h('span', { key: file.path, className: 'bt-ufile', title: file.path }, body)
-    const open = () => {
-      const fallback = target !== null ? () => savePresentedFile(target) : undefined
-      const attempt = typeof openFile === 'function'
-        ? Promise.resolve().then(() => openFile(file.path))
-        : typeof actions?.openFile === 'function'
-          ? Promise.resolve().then(() => actions.openFile(file.sessionId
-            ? { path: file.path, sessionId: file.sessionId, ...(fallback ? { onUnavailable: fallback } : {}) }
-            : (fallback ? { path: file.path, onUnavailable: fallback } : file.path)))
-          : savePresentedFile(target)
-      void attempt
-        .catch(() => (canOpen && target !== null ? savePresentedFile(target) : Promise.reject(new Error())))
-        .catch(() => { actions?.notice?.(t('Could not save this file')) })
+    return {
+      key: `${file.path}:${index}`,
+      name,
+      path: file.path,
+      description: meta || '',
+      icon,
+      canOpen: canOpen || target !== null,
+      raw: file,
+      target,
     }
-    return h('button', { key: file.path, type: 'button', className: 'bt-ufile bt-pfile', title: file.path, 'aria-label': t('Open {name}', { name }), onClick: open }, body)
-  }))
+  })
+  const open = (item) => {
+    const { raw: file, target } = item
+    const fallback = target !== null ? () => savePresentedFile(target) : undefined
+    const attempt = typeof openFile === 'function'
+      ? Promise.resolve().then(() => openFile(file.path))
+      : typeof actions?.openFile === 'function'
+        ? Promise.resolve().then(() => actions.openFile(file.sessionId
+          ? { path: file.path, sessionId: file.sessionId, ...(fallback ? { onUnavailable: fallback } : {}) }
+          : (fallback ? { path: file.path, onUnavailable: fallback } : file.path)))
+        : savePresentedFile(target)
+    void attempt
+      .catch(() => (canOpen && target !== null ? savePresentedFile(target) : Promise.reject(new Error())))
+      .catch(() => { actions?.notice?.(t('Could not save this file')) })
+  }
+  return h(DeepViewFileRows, {
+    className: 'bt-pfiles',
+    files: items,
+    collapseAt: 0,
+    onOpen: open,
+  })
 }
 
 function CopyButton({ text }) {
@@ -368,10 +384,12 @@ function CopyButton({ text }) {
   const copy = () => {
     void navigator.clipboard?.writeText(text)?.then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) })
   }
-  return h('button', { type: 'button', className: 'bt-tool', 'aria-label': copied ? t('Copied') : t('Copy'), title: copied ? t('Copied') : t('Copy'), onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon))
+  const label = copied ? t('Copied') : t('Copy')
+  return h(HoverTip, { label },
+    h('button', { type: 'button', className: 'bt-tool', 'aria-label': label, onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon)))
 }
 
-const clock = time => (typeof time === 'number' ? new Date(time).toLocaleTimeString(dateLocale(), { hour: 'numeric', minute: '2-digit' }) : undefined)
+const clock = time => (typeof time === 'number' ? clockTime(time) : undefined)
 
 // A message that came in over IM or the local API names its source: "via Telegram" or "via API · <Token>".
 export const viaOf = (source, roster) => {
@@ -500,7 +518,7 @@ export function UserMessageCell({ node, sessionId, useRoster, actions, renderMes
     setToolsOpen(value => !value)
   }
   const fold = { data, text, shown, folded, control, onClick: tapTools }
-  return h('div', { ref: row, className: 'bt-umsg', 'data-steering': steering || undefined, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, 'prompt') },
+  return h('div', { ref: row, className: 'bt-umsg', 'data-steering': steering || undefined, ...messageAnchor(sessionId, node.location?.turn?.turn ?? data.turn, 'prompt', sessionEventMessageId(data.seq)) },
     h('div', { className: 'bt-ustack' },
       prepared === undefined
         ? h(ProjectedContent, { ...fold, fullSecrets, revealedSecrets, onToggleSecret: toggleSecret, roster, sessionId, actions, renderMessageImages, openFile, openSkill, mentionRefs: shownMentionRefs })
@@ -525,15 +543,15 @@ export const USER_MESSAGE_CSS = `
 .bt-umention[data-static]:hover{text-decoration:none}
 .bt-umention>:first-child{flex:none}
 .bt-uattach{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;max-width:100%}
-.bt-ufile{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:240px;min-height:64px;padding:8px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card)}
+.bt-ufile{display:inline-flex;align-items:center;gap:10px;box-sizing:border-box;width:240px;max-width:100%;min-height:64px;padding:8px 12px;border-radius:12px;border:.5px solid var(--bt-line-2);background:var(--bt-card)}
 .bt-ufile-icon{flex:none;width:28px;height:28px}
 .bt-ufile-text{display:flex;flex-direction:column;min-width:0}
 .bt-ufile-name{font-size:14px;line-height:22px;font-weight:500;color:var(--bt-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bt-ufile-meta{font-size:12px;line-height:15px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-uimg-btn{padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:240px;max-height:220px;line-height:0}
+.bt-uimg-btn{box-sizing:border-box;padding:0;border:.5px solid var(--bt-line-2);border-radius:12px;overflow:hidden;background:var(--bt-card);cursor:zoom-in;display:block;max-width:min(240px,100%);max-height:220px;line-height:0}
 .bt-uimg-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-uimg{display:block;max-width:240px;max-height:220px;width:auto;height:auto;object-fit:cover}
-.bt-lightbox{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:24px;background:rgba(0,0,0,.72)}
+.bt-uimg{display:block;max-width:min(240px,100%);max-height:220px;width:auto;height:auto;object-fit:cover}
+.bt-lightbox{display:grid;place-items:center}
 .bt-lightbox-close{position:fixed;top:16px;right:16px;width:36px;height:36px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;background:var(--bt-card);color:var(--bt-ink);cursor:pointer;box-shadow:var(--bt-glass-shadow)}
 .bt-lightbox-close:hover{background:var(--bt-hover)}
 .bt-lightbox-close:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}

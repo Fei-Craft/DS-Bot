@@ -78,9 +78,18 @@ jobs:
             echo "::error::The release tag is $TAG, but ds-bot/package.json has version $version. Tag v$version or change the version."
             exit 1
           fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::$TAG points at a commit that is not on main. Release from main."
-            exit 1
+          if [[ "$version" == *-* ]]; then
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+              && ! git merge-base --is-ancestor "$GITHUB_SHA" origin/dev \
+              && ! { git rev-parse --verify "${GITHUB_SHA}^" >/dev/null 2>&1 && git merge-base --is-ancestor "${GITHUB_SHA}^" origin/dev; }; then
+              echo "::error::$TAG points at a commit that is neither on main nor on dev."
+              exit 1
+            fi
+          else
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::$TAG points at a commit that is not on main. Release from main."
+              exit 1
+            fi
           fi
       - name: Check the app version
         run: |
@@ -95,19 +104,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
           RELEASE_BODY: ${{ github.event.release.body }}
         run: |
           set -euo pipefail
           version="$(node -p "require('./package.json').version")"
-          prev_tag="$(git describe --tags --abbrev=0 --match 'v*' --exclude='*-*' HEAD^ 2>/dev/null || true)"
-          # Only inspect commits introduced by this release (HEAD itself, and for merge commits the
-          # second-parent range HEAD^1..HEAD), never older main history on HEAD^1 so a regular
-          # release after a hotfix cannot inherit the previous hotfix's trailer.
-          if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
-            release_commits_msg="$(git log --format=%B HEAD^1..HEAD 2>/dev/null || true)"
-          else
-            release_commits_msg="$(git log -1 --format=%B HEAD 2>/dev/null || true)"
+          if [ "${IS_PRERELEASE:-false}" = "true" ] || [[ "$version" == *-* ]]; then
+            echo "Skipping stable Milestone gate for pre-release v$version."
+            exit 0
           fi
+          prev_tag="$(git describe --tags --abbrev=0 --match 'v*' --exclude='*-*' HEAD^ 2>/dev/null || true)"
+          # Only inspect release commits introduced by this release (HEAD^..HEAD for squash/FF, or
+          # HEAD^1..HEAD for merge commits), matching strictly on the commit subject (`release: v<version>`)
+          # for commits touching release metadata (pathspec :(top) works from working-directory: ds-bot)
+          # so ordinary dev commits or commit bodies cannot smuggle trailers.
+          merge_commit_msg=""
+          if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+            merge_commit_msg="$(git log -1 --format=%B HEAD 2>/dev/null || true)"
+            release_range=(HEAD^1..HEAD)
+          elif git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            release_range=(HEAD^..HEAD)
+          else
+            release_range=(-1 HEAD)
+          fi
+          release_commits_msg="$(git log --no-merges -z --format='%s%x1f%B' "${release_range[@]}" -- ':(top)ds-bot/package.json' ':(top)CHANGELOG.md' ':(top)ds-bot/src/shared/release-notes-generated.js' 2>/dev/null | MSYS_NO_PATHCONV=1 TARGET_TAG="v$version" node -e 'const fs=require("fs"),t="release: "+process.env.TARGET_TAG.trim();for(const r of fs.readFileSync(0,"utf8").split("\0")){const i=r.indexOf("\x1f");if(i<0)continue;const s=r.slice(0,i).replaceAll("\r","");if(s===t||(s.startsWith(t)&&" \t".includes(s[t.length])))process.stdout.write(r.slice(i+1).replaceAll("\r","")+"\n")}' || true)"
           args=(--version "v$version" --repo "$GITHUB_REPOSITORY" --head-ref HEAD)
           if [ -n "$prev_tag" ]; then
             args+=(--base-ref "$prev_tag")
@@ -115,8 +135,12 @@ jobs:
           if [ "$EVENT" = "workflow_dispatch" ] && [ "$DRY_RUN" = "true" ]; then
             args+=(--allow-open)
           elif grep -Fq '<!-- hotfix -->' <<< "$RELEASE_BODY" \
-            || grep -qE '(^Hotfix-Release:\s*true$|Merge pull request #[0-9]+ from [^/]+/(hotfix/|fix/hot-))' <<< "$release_commits_msg"; then
+            || grep -qE '^Hotfix-Release:\s*true$' <<< "$release_commits_msg" \
+            || grep -qE 'Merge pull request #[0-9]+ from [^/]+/(hotfix/|fix/hot-)' <<< "$merge_commit_msg"; then
             args+=(--hotfix)
+          elif grep -Fq '<!-- daily-train -->' <<< "$RELEASE_BODY" \
+            || grep -qE '^Daily-Release-Train:\s*true$' <<< "$release_commits_msg"; then
+            args+=(--daily-train)
           fi
           node ../scripts/check-release-milestone.mjs "${args[@]}"
       - name: Decide Android APK build scope
@@ -137,7 +161,7 @@ jobs:
 
             # Filter release metadata via --jq and stream via stdin to node (never via argv, which
             # overflows Linux MAX_ARG_STRLEN at 128 KiB on rich release notes).
-            if candidates="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" \
+            if candidates="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
               --jq '[.[] | {tag_name, draft, prerelease, assets: [.assets[]? | {name, size}]}]' \
               | CURRENT_TAG="$current_tag" node -e '
                 const fs = require("node:fs");
@@ -156,6 +180,25 @@ jobs:
                   }
                 }
               ')"; then
+              if [ -z "$candidates" ]; then
+                candidates="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+                  --jq '{tag_name, draft, prerelease, assets: [.assets[]? | {name, size}]}' 2>/dev/null \
+                  | CURRENT_TAG="$current_tag" node -e '
+                    const fs = require("node:fs");
+                    const raw = fs.readFileSync(0, "utf8").trim();
+                    if (!raw) process.exit(0);
+                    const rel = JSON.parse(raw);
+                    const currentTag = process.env.CURRENT_TAG || "";
+                    if (!rel || rel.draft || rel.prerelease) process.exit(0);
+                    const tag = String(rel.tag_name || "");
+                    if (!tag || tag === currentTag || !/^v\d+\.\d+\.\d+$/u.test(tag)) process.exit(0);
+                    const ver = tag.slice(1);
+                    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+                    const apk = assets.find(a => a?.name === `DS-Bot-${ver}-android.apk` && Number(a.size) > 0);
+                    const sums = assets.find(a => a?.name === "SHA256SUMS.txt");
+                    if (apk && sums) console.log(`${tag}\t${ver}\t${apk.size}`);
+                  ' || true)"
+              fi
               while IFS=$'\t' read -r apk_tag apk_ver apk_size; do
                 [ -z "$apk_tag" ] && continue
                 if ! git rev-parse --verify "refs/tags/$apk_tag^{commit}" >/dev/null 2>&1; then
@@ -167,7 +210,7 @@ jobs:
                 # Exclude generated release-notes metadata that changes on every release bump so
                 # desktop-only releases can reuse the previous signed Android APK.
                 changed="$(git -c core.quotepath=false diff --name-only "$apk_tag..HEAD" | grep -Ev '^ds-bot/src/shared/release-notes(-generated\.js|\.json)$' || true)"
-                if ! grep -qE '^(mobile/|link/|\.github/gradle/|ds-bot/src/shared/|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)' <<< "$changed"; then
+                if ! grep -qE '^(mobile/|link/|\.github/gradle/|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)' <<< "$changed"; then
                   build_android=false
                   fallback_version="$apk_ver"
                   fallback_size="$apk_size"
@@ -186,14 +229,11 @@ jobs:
             echo "android_fallback_size=$fallback_size"
           } | tee -a "$GITHUB_OUTPUT"
 
-  publish:
-    name: Check and publish
+  pack-plugin:
+    name: Check and pack plugin
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: write
-      id-token: write
     defaults:
       run:
         shell: bash
@@ -203,13 +243,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
           cache: npm
           cache-dependency-path: |
             ds-bot/package-lock.json
             link/package-lock.json
-      # Trusted Publishing needs npm 11.5.1 or later.
-      - run: npm install -g npm@11.6.2 --no-fund --no-audit
 
       # The tests rebuild link.js from ../link and run its Relay Server, which have their own packages.
       - name: Install the phone link's packages
@@ -232,27 +269,61 @@ jobs:
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
       - run: npm test
       - run: npm run lint
+      - name: Pack plugin tarball
+        run: npm pack
+      - name: Upload plugin tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ds-bot-plugin
+          path: ds-bot/ds-bot-*.tgz
+          retention-days: 7
+          if-no-files-found: error
 
-      - name: Pack (dry run)
-        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
-        run: npm pack --dry-run
-
+  publish:
+    name: Publish ds-bot to npm
+    needs: [validate, pack-plugin]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # Trusted Publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@11.6.2 --no-fund --no-audit
+      - name: Download plugin tarball artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ds-bot-plugin
+          path: ${{ runner.temp }}/plugin
+      - name: Verify plugin tarball artifact
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./ds-bot/package.json').version")"
+          tgz="$RUNNER_TEMP/plugin/ds-bot-${version}.tgz"
+          if [ ! -f "$tgz" ]; then
+            echo "::error::Expected plugin tarball $tgz not found."
+            exit 1
+          fi
+          ls -lh "$tgz"
       - name: Publish
         if: github.event_name == 'release' || (!inputs.dry_run && github.ref == 'refs/heads/main')
         run: |
-          tag="$(node -p "require('./package.json').version.includes('-') ? 'next' : 'latest'")"
-          echo "Publishing $(node -p "require('./package.json').version") with the npm tag $tag"
-          npm publish --provenance --access public --tag "$tag"
-
-      # The release keeps the package file for installs without npm.
-      - name: Attach the package to the release
-        if: github.event_name == 'release'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          npm pack
-          gh release upload "$TAG" "ds-bot-$(node -p "require('./package.json').version").tgz" --clobber
+          set -euo pipefail
+          version="$(node -p "require('./ds-bot/package.json').version")"
+          tgz="$RUNNER_TEMP/plugin/ds-bot-${version}.tgz"
+          tag="$(node -p "const v = require('./ds-bot/package.json').version; /-alpha(?:\.|$)/i.test(v) ? 'alpha' : v.includes('-') ? 'next' : 'latest'")"
+          echo "Publishing $version with the npm tag $tag"
+          npm publish "$tgz" --provenance --access public --tag "$tag"
 
   app-windows:
     name: Desktop app installer (Windows)
@@ -316,6 +387,11 @@ jobs:
           key: ${{ steps.downloads.outputs.cache-primary-key }}
       - name: Check the packaged app
         run: node scripts/check-packed.mjs
+      - name: Check Windows update metadata
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          channel="$(node -p "const m = /-([a-z][0-9a-z-]*)(?:\.|$)/i.exec(require('./package.json').version); m && ['alpha', 'beta'].includes(m[1].toLowerCase()) ? m[1].toLowerCase() : 'latest'")"
+          ls -l "dist-pack/DS-Bot-$version-win-x64.exe" "dist-pack/DS-Bot-$version-win-x64.exe.blockmap" "dist-pack/${channel}.yml"
       # Upload as a workflow artifact so nothing lands on the public GitHub Release until
       # publish and every primary platform build have succeeded (downloads attaches them at once).
       - name: Upload installer artifact
@@ -325,7 +401,7 @@ jobs:
           path: |
             app/dist-pack/DS-Bot-*-win-x64.exe
             app/dist-pack/DS-Bot-*-win-x64.exe.blockmap
-            app/dist-pack/latest.yml
+            app/dist-pack/*.yml
           retention-days: 7
           if-no-files-found: error
           compression-level: 0
@@ -558,7 +634,8 @@ jobs:
         # Verify every Linux release asset exists before uploading the artifact.
         run: |
           version="$(node -p "require('./package.json').version")"
-          ls -l "dist-pack/DS-Bot-$version-linux-x86_64.AppImage" "dist-pack/DS-Bot-$version-linux-amd64.deb" dist-pack/latest-linux.yml
+          channel="$(node -p "const m = /-([a-z][0-9a-z-]*)(?:\.|$)/i.exec(require('./package.json').version); m && ['alpha', 'beta'].includes(m[1].toLowerCase()) ? m[1].toLowerCase() : 'latest'")"
+          ls -l "dist-pack/DS-Bot-$version-linux-x86_64.AppImage" "dist-pack/DS-Bot-$version-linux-amd64.deb" "dist-pack/${channel}-linux.yml"
       - name: Upload Linux packages artifact
         uses: actions/upload-artifact@v4
         with:
@@ -566,7 +643,7 @@ jobs:
           path: |
             app/dist-pack/DS-Bot-*-linux-x86_64.AppImage
             app/dist-pack/DS-Bot-*-linux-amd64.deb
-            app/dist-pack/latest-linux.yml
+            app/dist-pack/*-linux.yml
           retention-days: 7
           if-no-files-found: error
           compression-level: 0
@@ -697,10 +774,11 @@ jobs:
 
   downloads:
     name: Download table, checksums and Latest
-    needs: [validate, publish, app-windows, app-macos-arm64, app-linux, app-android]
+    needs: [validate, pack-plugin, publish, app-windows, app-macos-arm64, app-linux, app-android]
     if: >-
       ${{ !cancelled() &&
           needs.validate.result == 'success' &&
+          needs.pack-plugin.result == 'success' &&
           needs.publish.result == 'success' &&
           needs.app-windows.result == 'success' &&
           needs.app-macos-arm64.result == 'success' &&
@@ -725,6 +803,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Download plugin tarball artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ds-bot-plugin
+          path: ${{ runner.temp }}/plugin
       - name: Download Windows package artifact
         uses: actions/download-artifact@v4
         with:
@@ -779,6 +862,18 @@ jobs:
             "$RUNNER_TEMP/packages/DS-Bot-$version-mac-arm64.zip" \
             "$RUNNER_TEMP/packages/DS-Bot-$version-linux-amd64.deb"
           node scripts/release-upload.mjs "$TAG" "$RUNNER_TEMP"/packages/* "$RUNNER_TEMP"/attach/*
+      # The release keeps the package file for installs without npm.
+      - name: Attach plugin tarball to the release
+        if: github.event_name == 'release'
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('../ds-bot/package.json').version")"
+          tgz="$RUNNER_TEMP/plugin/ds-bot-${version}.tgz"
+          if [ ! -f "$tgz" ]; then
+            echo "::error::Expected plugin tarball $tgz not found."
+            exit 1
+          fi
+          gh release upload "$TAG" "$tgz" --clobber
       - name: Put the download table on top of the notes
         if: github.event_name == 'release'
         run: gh release edit "$TAG" --notes-file "$RUNNER_TEMP/body.md"
