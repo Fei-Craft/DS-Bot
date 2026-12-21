@@ -71,15 +71,23 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
     const registry = privateRegistry()
     signal.throwIfAborted()
     let gateway, fiber, closing, value, boundFields
+    let boundKey = binding?.field
     const invalidated = denied()
     function release() {
       if (!closing) {
         signal.removeEventListener('abort', release)
         controller.abort()
-        if (boundFields) delete boundFields[binding.field]
+        if (boundFields) delete boundFields[boundKey]
         value = undefined
-        closing = Promise.allSettled([gateway?.close(), fiber?.dispose()]).then(results => {
-          if (results.some(result => result.status === 'rejected')) throw denied()
+        closing = Promise.allSettled([
+          Promise.resolve().then(() => gateway?.close()),
+          Promise.resolve().then(() => fiber?.dispose()),
+        ]).then(([http, client]) => {
+          if (client.status === 'fulfilled') fiber = undefined
+          if (http.status === 'rejected' || client.status === 'rejected') {
+            closing = undefined
+            throw denied()
+          }
         })
         closing.catch(() => {})
       }
@@ -187,7 +195,11 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       } else {
         if (binding) {
           boundFields = config.env
-          boundFields[binding.field] = value
+          // Windows spawn keeps the first spelling when the SDK merges the parent environment.
+          if (process.platform === 'win32') {
+            boundKey = Object.keys(boundFields).sort().find(key => key.toUpperCase() === binding.field.toUpperCase()) ?? binding.field
+          }
+          boundFields[boundKey] = value
         }
         const names = Object.keys(config.env).filter(key => config.env[key] !== '' || config.declared.includes(key))
         delete config.declared

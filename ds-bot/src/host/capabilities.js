@@ -1088,15 +1088,23 @@ export function install(rt) {
   // DSH ends the whole host process on an unhandled rejection, so one throwing
   // unregister must neither escape nor keep the fiber disposal from running.
   const failedCleanup = new Set()
+  const closingManaged = new Map()
+  const sharesData = (a, b) => a.botId === b.botId && a.managed.sourceId === b.managed.sourceId
   const disposeMount = async mount => {
     if (mount?.managed) {
       mount.active = false
+      if (closingManaged.has(mount)) return closingManaged.get(mount)
+      const closing = Promise.withResolvers()
+      closingManaged.set(mount, closing.promise)
       try {
         await mount.fiber?.dispose()
         failedCleanup.delete(mount)
       } catch {
         failedCleanup.add(mount)
         rt.warn('ds-bot: managed capability cleanup pending')
+      } finally {
+        closingManaged.delete(mount)
+        closing.resolve()
       }
       return
     }
@@ -1266,6 +1274,25 @@ export function install(rt) {
           if (activeItem.managed) {
             mounted.managed = activeItem.managed
             mounted.botId = bot.id
+            if (activeItem.kind === 'mcp') {
+              // The approved PLUGIN_DATA path belongs to this Bot and install.
+              // Drain retired sessions before handing it to the replacement.
+              for (const [other, entries] of mounts) {
+                if (other === agent || rt.isBotSession(other.session.id)) continue
+                for (const [key, prior] of entries) {
+                  if (!prior.managed || !sharesData(prior, mounted)) continue
+                  entries.delete(key)
+                  void disposeMount(prior)
+                }
+              }
+              for (const prior of failedCleanup) if (sharesData(prior, mounted)) void disposeMount(prior)
+              for (const [prior, closing] of closingManaged) if (sharesData(prior, mounted)) await closing
+              if ([...failedCleanup].some(prior => sharesData(prior, mounted))) throw new Error('Managed cleanup pending')
+              if (!mounted.active || isStale() || agentMounts.get(name) !== mounted || !desiredStillIncludes()) {
+                await drop(mounted)
+                return
+              }
+            }
             mounted.fiber = startManagedMount(rt, agent, bot.id, activeItem, loadMcpPlugin,
               () => mounted.active && !isStale() && agentMounts.get(name) === mounted && desiredStillIncludes(),
               async () => {
@@ -1519,6 +1546,9 @@ export function install(rt) {
     if (!managed || unsubscribeManaged) return
     unsubscribeManaged = managed.subscribe(async sourceId => {
       const pending = []
+      for (const [mount, closing] of closingManaged) {
+        if (mount.managed.sourceId === sourceId) pending.push(closing)
+      }
       for (const mount of failedCleanup) {
         if (mount.managed.sourceId === sourceId) pending.push(disposeMount(mount))
       }
@@ -2635,7 +2665,7 @@ export function install(rt) {
       pendingDrops.clear()
       frozenCatalogs.clear()
       statusesCache = undefined
-      await Promise.all([...retiring, ...live.flatMap(agentMounts => [...agentMounts.values()].map(disposeMount))])
+      await Promise.all([...closingManaged.values(), ...retiring, ...live.flatMap(agentMounts => [...agentMounts.values()].map(disposeMount))])
     }
   }, 'ds-bot: capabilities')
   const loadedPackStatusesOf = (sessionId) => {

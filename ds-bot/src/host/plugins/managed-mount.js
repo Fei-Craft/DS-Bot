@@ -46,7 +46,8 @@ export function canSelectManaged(managed, item, botId) {
 function managedSession(rt, agent, botId, kind) {
   const id = agent.session.id
   const owner = rt.groupOwners?.get(id) ?? rt.taskOwners?.get(id)
-  const room = owner?.roomId ? rt.roomOf(owner.roomId) : undefined
+  const roomId = typeof owner === 'string' ? owner : owner?.roomId
+  const room = roomId ? rt.roomOf(roomId) : undefined
   const bot = rt.botOf(botId)
   const recipient = owner?.botId ?? rt.selfOf(id)
   const permission = room?.permission ?? bot?.permission
@@ -56,7 +57,7 @@ function managedSession(rt, agent, botId, kind) {
   const readOnly = permission === 'read-only' || preset?.sandbox === 'read-only' || sandbox?.mode === 'read-only'
   const isolated = !!scopeOf(agent.ctx) && scopeOf(agent.ctx) !== scopeOf(rt.ctx)
   const live = isolated && !!bot && rt.isBotSession(id) && rt.selfOf(id) === botId &&
-    recipient === botId && (!owner?.roomId || !!room) && !rt.pastOwners?.has(id) &&
+    recipient === botId && (roomId === undefined || !!room) && !rt.pastOwners?.has(id) &&
     rt.readOnly() === undefined && !rt.inScheduledCheck?.()
   const privateBot = bot?.private === true
   return {
@@ -104,10 +105,12 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
       return typeof value === 'string' ? redact(value) : value
     }
     const detail = payload === undefined ? undefined : JSON.stringify(redactArguments(payload), null, 2)
-    if (detail?.length > 8000) return false
+    const preview = detail?.length > 8000
+      ? detail.slice(0, 3900) + '\n… [' + (detail.length - 7800) + ' characters omitted] …\n' + detail.slice(-3900)
+      : detail
     const result = await rt.requestActionApproval({ agent, toolName: 'plugin_manager', signal: abort, callId,
       reason: 'Allow ' + item.name + ' / ' + operation + ' for ' + botId + '?' },
-    { kind: 'plugin', action: operation, target: request.target, ...(detail !== undefined && { managedArguments: detail }) })
+    { kind: 'plugin', action: operation, target: request.target, ...(detail !== undefined && { managedArguments: preview }) })
     return !abort.aborted && result === 'allowed-once'
   }
   function register(name, description, parameters, run) {
@@ -135,7 +138,11 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
         restricted: true, scriptExecutionAllowed: scripts, resourceTool })
       register(resourceTool, 'Read a bundled resource for the ' + item.name + ' skill.',
         { type: 'object', required: ['path'], properties: { path: { type: 'string' } } },
-        async ({ path }) => ({ text: (await handle.readResource(path)).toString('utf8') }))
+        async ({ path }) => {
+          const bytes = await handle.readResource(path)
+          const text = bytes.toString('utf8')
+          return !text.includes('\0') && Buffer.from(text).equals(bytes) ? { text } : { base64: bytes.toString('base64') }
+        })
       return
     }
     const registerMcp = (name, ...args) => register('mcp__' + item.name + '__' + name, ...args)

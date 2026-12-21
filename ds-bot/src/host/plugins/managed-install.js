@@ -1,13 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CONNECTOR_IDS, validateCapabilityName } from '../capabilities.js'
 import { previewPluginDirectory, realPluginDirectory } from './preview-directory.js'
 import { stagePlugin } from './managed-snapshot.js'
 
 const writers = new Map()
-function serialize(root, operation) {
-  const key = process.platform === 'win32' ? root.toLowerCase() : root
+async function serialize(root, operation) {
+  // The store may not exist yet. Resolve its ancestors so aliases share one writer.
+  const parent = await realpath(dirname(root)).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return dirname(root)
+  })
+  const path = join(parent, basename(root))
+  const key = process.platform === 'win32' ? path.toLowerCase() : path
   const previous = writers.get(key) ?? Promise.resolve()
   const next = previous.then(operation, operation)
   writers.set(key, next)
@@ -150,7 +156,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     if (prior && samePath && prior.fingerprint === fingerprint) {
       try {
         await verify(prior, signal)
-        return prior
+        return { record: prior, records }
       } catch (error) {
         signal?.throwIfAborted()
         if (!sourceId || expectedGeneration === undefined) throw error
@@ -181,7 +187,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       if (prior) records[records.indexOf(prior)] = record
       else records.push(record)
       await commit(records, signal)
-      return record
+      return { record, records, prior, realRoot }
     } catch (error) {
       await rm(dir, { recursive: true, force: true })
       throw error
@@ -248,7 +254,23 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
   return {
     list,
     sourceFor: async path => findSource(await list(), await realPluginDirectory(path)),
-    install: (input, signal) => serialize(root, () => install(input, signal)),
+    async install(input, signal, publish) {
+      // Publish inside the writer queue, but let cleanup re-enter it to resolve components.
+      const { record, prior, realRoot, cleanup } = await serialize(root, async () => {
+        const result = await install(input, signal)
+        return { ...result, cleanup: publish?.(result.records, result.prior) }
+      })
+      await cleanup
+      if (prior) await serialize(root, async () => {
+        if (relative(realRoot, await realPluginDirectory(root))) return
+        const live = await list()
+        if (!live.some(r => r.sourceId === record.sourceId) ||
+          live.some(r => r.snapshot.toLowerCase() === prior.snapshot.toLowerCase())) return
+        assertWritable()
+        await rm(join(realRoot, prior.snapshot), { recursive: true, force: true })
+      })
+      return record
+    },
     setGrants: (input, signal) => serialize(root, () => setGrants(input, signal)),
     resolveComponent: (key, signal) => serialize(root, () => resolveComponent(key, signal)),
     recover: signal => serialize(root, () => recover(signal)),

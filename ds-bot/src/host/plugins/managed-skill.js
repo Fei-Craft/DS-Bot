@@ -48,12 +48,12 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   const lifetime = new AbortController()
   const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
   let hasScripts = false
-  let unregister, removeProvider
+  let removeProvider
   function dispose() {
     if (lifetime.signal.aborted) return
     lifetime.abort()
     signal?.removeEventListener('abort', dispose)
-    try { removeProvider?.() } finally { unregister?.() }
+    removeProvider?.()
   }
   function authorize() {
     active.throwIfAborted()
@@ -111,6 +111,7 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   async function readResource(path) {
     if (typeof path !== 'string' || /[\\:\p{Cc}]/u.test(path) || /^scripts(?:\/|$)/iu.test(path) ||
       path.split('/').some(part => !part || /[. ]$/u.test(part))) unavailable()
+    if (!invocation.modelInvocable && /^skill\.md$/iu.test(path)) unavailable()
     const bytes = await load(path)
     authorize()
     return bytes
@@ -120,15 +121,10 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   if (!catalog.complete || catalog.skills.some(skill => skill.name === name)) unavailable()
   authorize()
   try {
-    // DSH copies runtime definitions. Keep only a reference there and load the
-    // body through a higher-priority scoped provider, even for direct get().
-    unregister = skills.register({ ...summary, content: '' })
-    const registered = (await skills.list(view)).find(skill => skill.name === name)
-    if (registered?.provider !== provider) unavailable()
-    authorize()
+    // Descendants inherit runtime entries, so publish only through the scope-aware provider.
     removeProvider = skills.registerProvider(() => ({
       name: provider,
-      list: async () => [{ ...summary, rank: 249, locator: provider }],
+      list: async options => options.scope === scope ? [{ ...summary, rank: 249, locator: provider }] : [],
       async get(_candidate, options) {
         if (options.scope !== scope) return undefined
         try {

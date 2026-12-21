@@ -77,7 +77,8 @@ async function dataWorkingDirectory(data, cwd, create) {
 export async function resolveManagedMcp({ component, directory, revision }, dataDirectory, { createDataCwd = false } = {}) {
   if (component.type !== 'mcp') throw new Error('Expected MCP component')
   let server
-  const preview = await previewPluginDirectory(directory, undefined, (id, entry) => {
+  const root = await realPluginDirectory(directory)
+  const preview = await previewPluginDirectory(root, undefined, (id, entry) => {
     if (id === component.id) server = entry
   })
   if (preview.fingerprint !== revision || !server) throw new Error('MCP component changed or unavailable')
@@ -87,7 +88,6 @@ export async function resolveManagedMcp({ component, directory, revision }, data
     return { transport, url: server.url, headers }
   }
   if (!isAbsolute(dataDirectory)) throw new Error('Expected absolute MCP data directory')
-  const root = preview.sourceCandidate
   const data = await realPluginDirectory(dataDirectory)
   const expand = value => {
     if (value.includes('\0')) throw new Error('Invalid MCP value')

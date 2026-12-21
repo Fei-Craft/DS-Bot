@@ -19,7 +19,7 @@ async function fixture(t, server) {
   await writeFile(join(directory, 'demo.exe'), '', { mode: 0o700 })
   const { fingerprint: revision } = await previewPluginDirectory(directory)
   const resolved = { component: { type: 'mcp', id: 'demo' }, directory, revision }
-  return { directory, data, resolve: () => resolveManagedMcp(resolved, data) }
+  return { directory, data, resolved, resolve: () => resolveManagedMcp(resolved, data) }
 }
 
 test('managed stdio keeps argv separate, expands once and shadows ambient authority', async t => {
@@ -44,6 +44,17 @@ test('managed stdio keeps argv separate, expands once and shadows ambient author
   }
   await writeFile(join(directory, 'demo.exe'), 'changed')
   await assert.rejects(resolve())
+})
+
+test('stdio canonicalizes ancestor aliases for both plugin and data directories', async t => {
+  const { directory, data, resolved } = await fixture(t, { type: 'stdio', command: './demo.exe' })
+  const alias = join(data, 'alias')
+  await symlink(join(data, '..'), alias, 'junction')
+  const config = await resolveManagedMcp({ ...resolved, directory: join(alias, 'kit-${PLUGIN_DATA}') }, join(alias, 'data'))
+  assert.equal(config.cwd, directory)
+  assert.equal(config.command, join(directory, 'demo.exe'))
+  assert.equal(config.env.PLUGIN_ROOT, directory)
+  assert.equal(config.env.PLUGIN_DATA, data)
 })
 
 test('bare command resolves on host PATH and data cwd cannot follow a junction', async t => {

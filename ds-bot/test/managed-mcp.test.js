@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -23,7 +23,7 @@ function reply({ id, method, params }, detail) {
   return { jsonrpc: '2.0', id, result: results[method] }
 }
 
-async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']) {
+async function fixture(t, server, operations = ['tools/list', 'tools/call:echo'], stdioField = 'MY_TOKEN') {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-mcp-'))
   const dataDirectory = join(home, 'data')
   const path = join(home, 'source')
@@ -42,7 +42,7 @@ async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']
   const record = await store.install({ path, fingerprint: (await previewPluginDirectory(path)).fingerprint })
   const subject = { kind: 'bot', id: 'reader' }
   const binding = { kind: 'secret', id: 'selected', purpose: 'lookup',
-    field: server.type === 'stdio' ? 'MY_TOKEN' : 'Authorization' }
+    field: server.type === 'stdio' ? stdioField : 'Authorization' }
   const summary = await describeManagedMcp(store, record.components[0].key, dataDirectory, binding)
   const request = { ...summary, subject, generation: record.generation + 1, operation: 'connect' }
   const current = await store.setGrants({ sourceId: record.sourceId, expectedGeneration: record.generation,
@@ -171,6 +171,22 @@ test('an ambient environment name does not conflict with a stdio secret binding'
   await assert.rejects(fixture(t, { type: 'stdio', command: 'node', env: { my_token: '' } }), /Unsafe MCP environment|Conflicting MCP binding/)
 })
 
+test('Windows delivers a secret even when an ambient uppercase alias sorts first', { skip: process.platform !== 'win32' }, async t => {
+  const name = 'MCP_ALIAS_' + process.pid
+  process.env[name] = 'ambient'
+  t.after(() => { delete process.env[name] })
+  const script = `const reply = ${reply.toString()};
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const rpc = JSON.parse(line)
+      const token = process.env.${name}
+      const bound = !!token && token !== 'ambient'
+      if (rpc.id !== undefined) console.log(JSON.stringify(reply(rpc, String(bound))))
+    })`
+  const f = await fixture(t, { type: 'stdio', command: 'node', args: ['-e', script] }, undefined, name.toLowerCase())
+  const handle = await f.open()
+  assert.equal((await handle.call('echo', {})).content[0].text, 'true')
+})
+
 test('stdio uses the desktop Node wrapper only in a known run-as-Node host', async t => {
   const script = `const reply = ${reply.toString()};
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
@@ -274,6 +290,21 @@ for (const transport of ['stdio', 'streamable-http']) {
     }
   })
 }
+
+test('a failed release can be retried while the handle remains revoked', async t => {
+  const { server } = await endpoint(t)
+  const f = await fixture(t, server)
+  const handle = await f.open()
+  const close = Server.prototype.close
+  t.mock.method(Server.prototype, 'close', function (...args) {
+    close.apply(this, args)
+    throw new Error('close failed')
+  }, { times: 1 })
+  await assert.rejects(handle.release(), /Managed MCP unavailable/)
+  await assert.rejects(handle.call('echo', {}))
+  await handle.release()
+  await handle.release()
+})
 
 test('fresh grants reconnect while old requests and live handles remain stale', async t => {
   const { server, requests } = await endpoint(t)

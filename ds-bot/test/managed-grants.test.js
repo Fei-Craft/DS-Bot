@@ -33,6 +33,8 @@ test('only a local review of the exact managed target grants operations to a sin
     const result = await rt.channelCall('plugins-' + action + '-managed', body, undefined, true)
     assert.equal(result.error.code, 'bot/refused')
   }
+  const binding = { kind: 'connector', id: 'mail', field: 'Authorization', purpose: 'read' }
+  await assert.rejects(rt.pluginEndpoint('describe-managed', { ...body, binding }), { code: 'bot/refused' })
   const summary = await rt.pluginEndpoint('describe-managed', body)
   assert.deepEqual(summary, { target: url, purpose: 'anonymous' })
   await assert.rejects(rt.pluginEndpoint('grant-managed', { ...body, target: 'other' }))
@@ -58,6 +60,69 @@ test('only a local review of the exact managed target grants operations to a sin
   await rt.pluginEndpoint('disable-managed', { sourceId: record.sourceId, expectedGeneration: remaining.generation })
   assert.ok((await stat(join(otherDir, 'keep'))).isFile())
   assert.deepEqual((await managed.store.list())[0].grants, [])
+})
+
+test('install replaces live MCP grants before cleanup even when an older refresh finishes late', { timeout: 15000 }, async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-replace-'))
+  const ctx = fakeContext()
+  t.after(async () => {
+    await ctx.dispose()
+    await rm(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt = createRuntime(ctx, { home, github: false, pluginFetch: async () => { throw new Error('offline') } })
+  await rt.load()
+  rt.state.bots.reader = { id: 'reader' }
+  const path = join(home, 'source')
+  await mkdir(path)
+  const schema = 'https://agent-plugins.org/schemas/1.1.0/'
+  const url = 'https://example.org/rpc'
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit' }))
+  await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
+    mcpServers: { demo: { type: 'streamable-http', url } } }))
+  const install = async () => {
+    const { preview, update } = await rt.pluginEndpoint('preview', { path })
+    return rt.pluginEndpoint('install-managed', { ...update, path, fingerprint: preview.fingerprint })
+  }
+  const { managed: [first] } = await install()
+  const component = first.components[0].key
+  await rt.pluginEndpoint('grant-managed', { sourceId: first.sourceId, expectedGeneration: first.generation,
+    component, botId: 'reader', target: url })
+  const managed = rt.plugins.managed
+  const [old] = await managed.store.list()
+  assert.equal(managed.enabled(old, component, 'reader'), true)
+  const snapshot = join(home, 'managed-plugins', old.snapshot)
+  const stale = Promise.withResolvers()
+  const list = managed.store.list
+  managed.store.list = () => stale.promise
+  const refresh = managed.refresh()
+  managed.store.list = list
+  const entered = Promise.withResolvers()
+  const cleanup = Promise.withResolvers()
+  const unsubscribe = managed.subscribe(id => {
+    entered.resolve(id)
+    return cleanup.promise
+  })
+  await writeFile(join(path, 'extra'), 'new revision')
+  let finished = false
+  const replacing = install().finally(() => { finished = true })
+  try {
+    assert.equal(await Promise.race([entered.promise, replacing]), old.sourceId)
+    assert.equal(managed.enabled(old, component, 'reader'), false)
+    stale.resolve([old])
+    await refresh
+    assert.equal(managed.records()[0].generation, old.generation + 1)
+    assert.deepEqual(managed.records()[0].grants, [])
+    assert.ok((await stat(snapshot)).isDirectory())
+    assert.equal(finished, false)
+  } finally {
+    stale.resolve([old])
+    cleanup.resolve()
+    unsubscribe()
+  }
+  const { managed: [next] } = await replacing
+  assert.equal(next.generation, old.generation + 1)
+  await assert.rejects(stat(snapshot), { code: 'ENOENT' })
+  assert.equal((await managed.store.recover())[0].fingerprint, next.fingerprint)
 })
 
 test('a revoke blocks during a grant write and retains the newly granted other Bot', async t => {

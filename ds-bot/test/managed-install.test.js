@@ -88,8 +88,10 @@ test('symlinked ancestors work for preview and recovery but linked roots and des
   await symlink(join(home, 'real'), join(home, 'alias'), 'junction')
   const source = await candidate('alias/source')
   const store = open({ root: join(home, 'alias', 'managed') })
-  const record = await store.install(source)
-  assert.equal((await store.install(await preview(join(home, 'real', 'source')))).sourceId, record.sourceId)
+  const canonical = open({ root: join(home, 'real', 'managed') })
+  const direct = await preview(join(home, 'real', 'source'))
+  const [record, same] = await Promise.all([store.install(source), canonical.install(direct)])
+  assert.deepEqual(same, record)
   assert.deepEqual(await store.recover(), [record])
   await symlink(join(home, 'real', 'managed'), root, 'junction')
   await assert.rejects(open().recover(), /directory without links/)
@@ -114,6 +116,17 @@ test('commit failure after staging removes the candidate and preserves the previ
   await assert.rejects(broken.install(input), /lost lease/)
   assert.deepEqual(await readdir(root), files)
   assert.deepEqual(await open().recover(), [approved])
+})
+
+test('failed replacement cleanup preserves both snapshots and leaves the new selection committed', async t => {
+  const { root, store, candidate } = await fixture(t)
+  const old = await store.install(await candidate('a'))
+  const input = { ...await candidate('a', ['next'], '2'), ...current(old) }
+  const failure = new Error('cleanup pending')
+  await assert.rejects(store.install(input, undefined, async () => { throw failure }), failure)
+  const [next] = await store.recover()
+  assert.equal(next.fingerprint, input.fingerprint)
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', old.snapshot, next.snapshot].sort())
 })
 
 test('distinct sources, reserved names, case collisions and reordered manifests preserve ownership', async t => {
@@ -177,9 +190,10 @@ test('grants bind a live component and revision and concurrent decisions cannot 
     await assert.rejects(store.setGrants({ ...current(first), grants: [{ ...scope, ...change }] }), /Invalid/)
   }
   const request = { ...current(first), grants: [scope] }
-  const [won, lost] = await Promise.allSettled([store.setGrants(request), open().setGrants(request)])
-  assert.equal(won.status, 'fulfilled')
-  assert.match(lost.reason.message, /Stale/)
+  const results = await Promise.allSettled([store.setGrants(request), open().setGrants(request)])
+  assert.deepEqual(results.map(result => result.status).sort(), ['fulfilled', 'rejected'])
+  const won = results.find(result => result.status === 'fulfilled')
+  assert.equal(results.find(result => result.status === 'rejected').reason.code, 'ESTALE')
   const revoked = await store.setGrants({ ...current(won.value), grants: [] })
   assert.deepEqual(await open().recover(), [revoked])
   assert.deepEqual((await store.install(await candidate('a'))).grants, [])

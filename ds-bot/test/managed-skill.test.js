@@ -5,12 +5,12 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { SkillRegistry } from '@deepseek-ai/dsh-skill'
+import { SkillRegistry, isModelInvocable, isUserInvocable } from '@deepseek-ai/dsh-skill'
 import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
 import { mountManagedSkill } from '../src/host/plugins/managed-skill.js'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
 
-async function setup(t, scripts = false) {
+async function setup(t, { scripts = false, userOnly = false, secondBot = false } = {}) {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-skill-'))
   t.after(() => rm(home, { recursive: true, force: true }))
   const path = join(home, 'source')
@@ -20,7 +20,9 @@ async function setup(t, scripts = false) {
   await writeFile(join(path, 'plugin.json'), JSON.stringify({
     $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'kit', version: '1',
   }))
-  await writeFile(join(dir, 'SKILL.md'), '---\nname: notes\ndescription: Notes\nuser-invocable: false\nallowed-tools: Bash\n---\nRead references/guide.md')
+  const policy = userOnly ? 'disable-model-invocation: true' : 'user-invocable: false'
+  await writeFile(join(dir, 'SKILL.md'), `---\nname: notes\ndescription: Notes\n${policy}\nallowed-tools: Bash\n---\nRead references/guide.md`)
+  if (userOnly) await writeFile(join(dir, 'references', 'data.bin'), Buffer.from([0, 255, 128]))
   await writeFile(join(dir, 'references', 'guide.md'), 'original')
   if (scripts) {
     await mkdir(join(dir, 'scripts'))
@@ -33,23 +35,25 @@ async function setup(t, scripts = false) {
     subject: { kind: 'bot', id: 'reader' }, component: key, revision: record.fingerprint,
     operation: 'skill.read', target: key, purpose: 'review', generation: record.generation + 1,
   }
-  const installed = await store.setGrants({ sourceId: record.sourceId, expectedGeneration: record.generation, grants: [request] })
+  const grants = [request]
+  if (secondBot) grants.push({ ...request, subject: { kind: 'bot', id: 'writer' } })
+  const installed = await store.setGrants({ sourceId: record.sourceId, expectedGeneration: record.generation, grants })
   const session = { intent: 'execute', channel: 'local', privacy: 'allowed', group: 'inherit', memberAllowed: true,
     hardAllowed: true, readOnly: false, recipient: null }
   const facts = { session, current: { ...structuredClone(request), enabled: true, terminated: false }, grant: installed.grants[0] }
   const host = new Context()
   await host.plugin(SkillRegistry).await()
   const scope = {}, other = {}, child = {}
-  let agent
+  let agent, childAgent
   await host.inject({ skills: null }, ctx => {
     agent = createScope(ctx, scope)
     createScope(ctx, other)
-    createScope(ctx, child, { parent: scope })
+    childAgent = createScope(ctx, child, { parent: scope })
   }).await()
   t.after(() => host.fiber.dispose())
   const mount = overrides => mountManagedSkill({ store, ctx: agent.ctx, cwd: home, request, facts: () => facts, ...overrides })
   const lookup = key => host.skills.get(shortName, { scope: key, cwd: home })
-  return { mount, lookup, scope, other, child, session, facts, request, store, installed, host, shortName, dir: join(root, record.snapshot, 'skills', 'notes'), home }
+  return { mount, lookup, scope, other, child, childAgent, session, facts, request, store, installed, host, shortName, dir: join(root, record.snapshot, 'skills', 'notes'), home }
 }
 
 test('managed Skill belongs to one agent, preserves invocation and resolves only bundled resources', async t => {
@@ -73,6 +77,37 @@ test('managed Skill belongs to one agent, preserves invocation and resolves only
   assert.equal(await lookup(scope), undefined)
   await assert.rejects(handle.read())
   await assert.rejects(handle.readResource('references/guide.md'))
+})
+
+test('two authorized bots mount the same Skill independently in parent and child scopes', async t => {
+  const { mount, lookup, scope, child, childAgent, installed, facts, host, home, shortName } = await setup(t, { secondBot: true })
+  const first = await mount()
+  const listed = async key => (await host.skills.list({ scope: key, cwd: home })).find(skill => skill.name === shortName)
+  assert.equal(await listed(child), undefined)
+  const grant = installed.grants[1]
+  const second = await mount({ ctx: childAgent.ctx, request: grant,
+    facts: () => ({ ...facts, grant, current: { ...facts.current, ...grant } }) })
+  assert.notEqual((await listed(scope)).provider, (await listed(child)).provider)
+  assert.match((await lookup(scope)).content, /guide/)
+  assert.match((await lookup(child)).content, /guide/)
+  second.dispose()
+  assert.equal(await listed(child), undefined)
+  assert.match((await lookup(scope)).content, /guide/)
+  first.dispose()
+})
+
+test('user-only Skill keeps explicit invocation and exposes only supporting resources', async t => {
+  const { mount, lookup, scope } = await setup(t, { userOnly: true })
+  const handle = await mount()
+  const skill = await lookup(scope)
+  assert.equal(isModelInvocable(skill), false)
+  assert.equal(isUserInvocable(skill), true)
+  assert.equal(skill.content.trim(), 'Read references/guide.md')
+  for (const path of ['SKILL.md', 'skill.MD', './SKILL.md', 'references/../SKILL.md', 'SKILL.md.', 'SKILL.md ', '.\\SKILL.md']) {
+    await assert.rejects(handle.readResource(path))
+  }
+  assert.deepEqual(await handle.readResource('references/data.bin'), Buffer.from([0, 255, 128]))
+  handle.dispose()
 })
 
 test('group and delegated execution stay within the original recipient and grant', async t => {
@@ -113,7 +148,7 @@ test('existing workspace winner survives a conflicting mount', async t => {
 })
 
 test('allowed-tools cannot enable scripts when a restricted executor has no guarantees', async t => {
-  const { mount, session } = await setup(t, true)
+  const { mount, session } = await setup(t, { scripts: true })
   await assert.rejects(mount({ restricted: true }))
   session.readOnly = true
   await assert.rejects(mount())

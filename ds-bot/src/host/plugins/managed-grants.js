@@ -88,6 +88,21 @@ export function createManagedGrants(rt, managedStore, kills) {
     return Promise.all([...listeners].map(async fn => fn(sourceId)))
   }
 
+  async function installed(next, prior) {
+    epoch++
+    records = next
+    initialized = true
+    if (!prior) return
+    const denial = pending.get(prior.sourceId)
+    if (denial?.retry) {
+      clearTimeout(denial.timer)
+      pending.delete(prior.sourceId)
+    }
+    await notify(prior.sourceId)
+    const error = await denial?.cleanup
+    if (error) throw error
+  }
+
   function view() {
     return records.map(record => {
       const { sourceId, packageId, version, fingerprint, generation } = record
@@ -273,5 +288,5 @@ export function createManagedGrants(rt, managedStore, kills) {
     ready: () => initialized ? undefined : refresh().catch(() => {}),
     pending: sourceId => pending.has(sourceId),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
-  return { managed, endpoint, view, notify, dispose }
+  return { managed, endpoint, installed, view, notify, dispose }
 }

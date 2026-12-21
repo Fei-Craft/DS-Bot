@@ -37,6 +37,7 @@ async function setup(t, hooks = {}) {
       }
       ctx.effect(() => async () => {
         await new Promise(resolve => setImmediate(resolve))
+        await hooks.close?.()
         closed.push(data)
       })
     },
@@ -56,6 +57,7 @@ async function setup(t, hooks = {}) {
   await writeFile(join(dir, 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nScoped instructions')
   await mkdir(join(dir, 'references'))
   await writeFile(join(dir, 'references', 'guide.md'), 'Bundled guide')
+  await writeFile(join(dir, 'references', 'raw.bin'), Buffer.from([255, 0, 128, 65]))
   await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
     mcpServers: { demo: { type: 'stdio', command: 'node', args: [] } } }))
   const store = createManagedInstallStore({ root: join(home, 'store'), assertWritable() {} })
@@ -163,6 +165,8 @@ test('revoke during action approval blocks forwarding and invalidates retained t
   assert.match((await alice.lookup()).resourceBase.description, new RegExp(resourceName))
   const args = { path: 'references/guide.md' }
   assert.deepEqual(await resource.execute(args, { agent: alice }), { text: 'Bundled guide' })
+  const binary = await resource.execute({ path: 'references/raw.bin' }, { agent: alice })
+  assert.deepEqual(Buffer.from(binary.base64, 'base64'), Buffer.from([255, 0, 128, 65]))
   await assert.rejects(resource.execute(args, { agent: bob }))
   const old = alice.tools.get(echo)
   const previous = bob.tools.get(echo)
@@ -410,4 +414,56 @@ test('live policy rejects private sharing, termination and missing Agent scope b
   group.ctx = rt.ctx
   await rt.usePack('group', notes)
   assert.equal(await group.lookup(), undefined)
+})
+
+test('large managed calls display a bounded redacted preview and still need approval', async t => {
+  const { rt, alice, demo, echo, calls } = await setup(t)
+  await rt.usePack('alice', demo)
+  const cards = []
+  rt.requestActionApproval = async (_, evidence) => {
+    cards.push(evidence.managedArguments)
+    return cards.length === 1 ? 'denied' : 'allowed-once'
+  }
+  const tool = alice.tools.get(echo)
+  const args = { token: 'fixture-hidden', message: 'begin' + 'x'.repeat(12000) + 'end' }
+  await assert.rejects(tool.execute(args, { agent: alice }))
+  assert.equal(calls.length, 0)
+  assert.equal(cards.length, 1)
+  assert.ok(cards[0].length <= 8000)
+  assert.match(cards[0], /begin.*omitted.*end/s)
+  assert.doesNotMatch(cards[0], /fixture-hidden/)
+  await tool.execute(args, { agent: alice })
+  assert.equal(calls[0][1].message, args.message)
+})
+
+test('string group ownership enforces room read-only and private skill restrictions', async t => {
+  const { rt, bots, group, demo, notes } = await setup(t)
+  rt.groupOwners.set('group', 'room')
+  await rt.usePack('group', demo)
+  assert.equal(group.tools.size, 0)
+  bots.alice.private = true
+  await rt.usePack('group', notes)
+  assert.equal(await group.lookup(), undefined)
+})
+
+test('a new part waits for the previous MCP process to release Bot data', async t => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers()
+  let launches = 0
+  const { rt, alice, group, demo, echo } = await setup(t, {
+    connected() { launches++ },
+    close() { started.resolve(); return finish.promise },
+  })
+  await rt.usePack('alice', demo)
+  const old = alice.tools.get(echo)
+  rt.groupOwners.delete('group')
+  rt.isBotSession = id => id !== 'alice'
+  const replacement = rt.usePack('group', demo)
+  try {
+    await Promise.race([started.promise, replacement.then(() => assert.fail('started before release'))])
+    assert.equal(launches, 1)
+    await assert.rejects(old.execute({}, { agent: alice }))
+  } finally { finish.resolve() }
+  await replacement
+  assert.equal(launches, 2)
+  assert.ok(group.tools.has(echo))
 })
