@@ -615,7 +615,7 @@ export const SECRET_CSS = `
 .bt-secret-field-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
 .bt-secret-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-secret-field{align-items:center;min-height:36px}
-.bt-secret-field-multi{padding:7px 11px}
+.bt-secret-field-multi{padding:7px 11px;align-items:stretch}
 .bt-secret .bt-secret-field,.bt-secret .bt-secret-ref-input{min-height:38px;padding:8px 12px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);box-sizing:border-box;transition:border-color .12s ease,box-shadow .12s ease,background-color .12s ease}
 .bt-secret .bt-secret-field:focus-within,.bt-secret .bt-secret-ref-input:focus{border-color:var(--bt-accent);background:var(--bt-card);box-shadow:0 0 0 2px var(--bt-accent-soft);outline:none}
 .bt-secret-body>.bt-secret-field,.bt-secret-input-group>.bt-secret-field,.bt-secret-add>.bt-secret-field{flex:none}

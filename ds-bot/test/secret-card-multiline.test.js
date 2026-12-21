@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { test } from 'node:test'
@@ -276,4 +278,11 @@ test('SecretCard defaults Replace value to 1Password for external secrets and en
   submitBtn().props.onClick()
   await tick()
   assert.deepEqual(plain(saved), [{ requestId: 'req-ext', reference: exactMax, scope: 'all' }])
+})
+
+test('DeepViewFields column rows do not collapse multiline secret field height via flex-basis:0', () => {
+  const blocksCss = readFileSync(join(PLUGIN, 'src/client/ui/deep-view-blocks.js'), 'utf8')
+  const secretCss = readFileSync(join(PLUGIN, 'src/client/secret-card.js'), 'utf8')
+  assert.match(blocksCss, /\.bt-q-field-row>\.bt-q-field\{[^}]*flex:\s*none/)
+  assert.match(secretCss, /\.bt-secret-field-multi\{[^}]*align-items:\s*stretch/)
 })
