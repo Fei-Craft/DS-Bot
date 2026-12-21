@@ -2112,3 +2112,98 @@ test('adopted idle room re-settles waiting room report once after in-flight deli
   assert.equal(db2.getWork(opened.workId)?.status, 'done', 'adopted idle room must settle waiting report as done (not stranded or stopped)')
   assert.equal(kickCalls.length, 1, 'adopted idle room must wake caller exactly once')
 })
+
+test('R3 P1 #1: deliverRoomReport bails out when rt.ledger disposes mid-openAsync instead of settling an empty report', async (t) => {
+  const home = makeTempHome(t, 'dsb-report-ledger-dispose-')
+  const db = openCoordinationDb({ home })
+  t.after(() => { try { db.close() } catch {} })
+
+  // Separate context so rt.ledger disposes while groups' isDisposed() is still false (teardown ordering race).
+  const ledgerCtx = fakeContext()
+  t.after(() => ledgerCtx.dispose?.())
+
+  const room = { id: 'r-ledger-dispose', name: 'Ops', members: ['a', 'b'], seq: 1, log: [], seen: {} }
+  writeBookFile(home, 'group-r-ledger-dispose', [
+    { seq: 1, who: 'Beta', botId: 'b', text: 'Critical reply that must not be replaced by Nobody replied', time: Date.now() },
+  ])
+
+  const state = {
+    bots: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'sess-a', main: true },
+      b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
+    },
+    rooms: { 'r-ledger-dispose': room },
+    exchanges: [],
+    works: {},
+  }
+  const kickCalls = []
+  const rt = {
+    ctx: ledgerCtx,
+    home,
+    coordDb: db,
+    existingCoordDb: () => (db.isClosed?.() ? null : db),
+    state,
+    roomInbox: new Map(),
+    live: new Map(),
+    deletingRooms: new Set(),
+    botOf: id => state.bots[id],
+    roomOf: id => state.rooms[id],
+    chatOf: id => state.bots[id]?.sessionId,
+    readOnly: () => undefined,
+    warn: () => {},
+    kickScheduler: async (args) => { kickCalls.push(args) },
+  }
+  installLedger(rt)
+
+  const origOpenAsync = rt.ledger.openAsync
+  const entered = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  rt.ledger.openAsync = async (book) => {
+    entered.resolve()
+    await gate.promise
+    return origOpenAsync(book)
+  }
+
+  const reports = createRoomReports(rt, {
+    hasActiveRoomCalls: () => false,
+    exitMemberRoomCalls: () => {},
+    activeInRoom: () => false,
+    runningRound: () => undefined,
+    isFinalizing: () => false,
+    isDisposed: () => false,
+    laterPostsOf: () => [],
+    bookOf: id => `group-${id}`,
+    ensureRoomLog: () => {},
+    rowOf: rec => ({ name: rec.who, botId: rec.botId, text: rec.text }),
+    saveSoon: () => {},
+    nextRoomSeq: () => 1,
+  })
+
+  const opened = reports.openRoomReportCall(room, { id: 'rep-ledger-dispose', botId: 'a', name: 'Alpha', fromSeq: 1 })
+  assert.ok(opened)
+  assert.equal(db.getWork(opened.workId)?.status, 'waiting')
+
+  const deliverPromise = reports.deliverRoomReport(room, opened)
+  await entered.promise
+
+  // Dispose only rt.ledger while deliverRoomReport is suspended inside openAsync(book).
+  await ledgerCtx.dispose()
+  assert.equal(rt.ledger.isDisposed?.(), true, 'rt.ledger.isDisposed() must report true after ledger disposal')
+
+  gate.resolve()
+  await deliverPromise
+
+  const workAfter = db.getWork(opened.workId)
+  assert.equal(
+    workAfter?.status,
+    'waiting',
+    `deliverRoomReport must bail out without settling empty report when ledger disposes mid-openAsync (got status=${workAfter?.status}, summary=${workAfter?.resultSummary})`,
+  )
+  assert.deepEqual(kickCalls, [], 'deliverRoomReport must not kickScheduler when bailing out on disposed ledger')
+
+  // Subsequent entry while rt.ledger is already disposed must also bail immediately via captureWriteLease().
+  rt.ledger.openAsync = origOpenAsync
+  await reports.deliverRoomReport(room, opened)
+  assert.equal(db.getWork(opened.workId)?.status, 'waiting')
+  assert.deepEqual(kickCalls, [])
+})

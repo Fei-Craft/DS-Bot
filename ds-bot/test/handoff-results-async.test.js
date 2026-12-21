@@ -907,3 +907,116 @@ test('closeWorkAsync and closeWork do not terminally settle SQLite work without 
   assert.equal(rt.closeWork(workId, 'Worker', LONG_BODY), undefined)
   assert.equal(db.getWork(workId).status, 'idle')
 })
+
+test('R3 P1 #2: keepResultAsync(stage:true) and closeWorkAsync cannot overwrite disk or poison resultText cache when sync keepResult/closeWork wins mid-flight', async (t) => {
+  const home = makeTempHome('staged-sync-gen-fence')
+  const db = openCoordinationDb({ home })
+  const ctx = fakeContext()
+  const rt = {
+    ctx,
+    home,
+    coordDb: db,
+    state: {
+      bots: {
+        main: { id: 'main', name: 'Chief', sessionId: 'sess-main' },
+        worker: { id: 'worker', name: 'Worker', sessionId: 'sess-worker' },
+      },
+      rooms: {},
+      exchanges: [],
+    },
+    botOf: id => rt.state.bots[id],
+    chatOf: id => rt.state.bots[id]?.sessionId,
+    readOnly: () => undefined,
+    warn: () => {},
+    load: async () => {},
+    save: async () => {},
+  }
+  installHandoffs(rt)
+  t.after(async () => {
+    await rt.waitForResultPrunes?.()
+    await ctx.dispose?.()
+    try { db.close() } catch {}
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  const stalePreview = `STALE-PREVIEW-${'P'.repeat(2500)}-END`
+  const fullSyncBody = `FULL-SYNC-BODY-${'F'.repeat(3000)}-END`
+
+  // Case 1: closeWorkAsync yields right after writeFileFlushed (immediately before replaceFile rename)
+  // while a synchronous closeWork -> keepResult writes fullSyncBody and settles SQLite.
+  rt.openWork('parent-sync-race', { from: 'main', to: 'worker' })
+  rt.openWork('child-sync-race', { from: 'worker', to: 'worker', parent: 'parent-sync-race' })
+
+  const writeEntered = Promise.withResolvers()
+  const writeGate = Promise.withResolvers()
+  const origWriteFile = fs.promises.writeFile
+  const patchWrite = t.mock.method(fs.promises, 'writeFile', async (...args) => {
+    const res = await origWriteFile(...args)
+    if (String(args[0]).includes('child-sync-race.txt.')) {
+      writeEntered.resolve()
+      await writeGate.promise
+    }
+    return res
+  })
+  syncBuiltinESMExports()
+  try {
+    const asyncClosePromise = rt.closeWorkAsync('child-sync-race', 'Worker', stalePreview)
+    await writeEntered.promise
+
+    // Synchronous closeWork -> keepResult runs while keepResultAsync(stage:true) is paused right before replaceFile.
+    rt.closeWork('child-sync-race', 'Worker', fullSyncBody)
+
+    writeGate.resolve()
+    await asyncClosePromise
+  } finally {
+    patchWrite.mock.restore()
+    syncBuiltinESMExports()
+  }
+
+  const canonicalPath1 = join(home, 'handoff-results', 'child-sync-race.txt')
+  assert.equal(readFileSync(canonicalPath1, 'utf8'), fullSyncBody, 'stale staged replaceFile must NOT overwrite canonical file written by sync closeWork/keepResult')
+  const answerWithDisk1 = rt.answerText('parent-sync-race', 'done', 'Chief', { consume: false })
+  assert.ok(answerWithDisk1.includes(fullSyncBody), 'answerText must return newer synchronous fullSyncBody')
+  assert.ok(!answerWithDisk1.includes(stalePreview), 'answerText must NOT contain stale preview text')
+  // Remove the file on disk to prove the in-memory `whole` cache (read by resultText()) also holds fullSyncBody.
+  rmSync(canonicalPath1)
+  const answerFromCache1 = rt.answerText('parent-sync-race', 'done', 'Chief', { consume: false })
+  assert.ok(answerFromCache1.includes(fullSyncBody), 'in-memory whole cache must keep fullSyncBody (not poisoned by commitStagedResultFile)')
+  assert.ok(!answerFromCache1.includes(stalePreview), 'in-memory whole cache must NOT contain stale preview text')
+
+  // Case 2: keepResultAsync(stage:true) yields before temp write (during mkdir) while sync closeWork/keepResult writes fullSyncBody.
+  rt.openWork('parent-pretemp-race', { from: 'main', to: 'worker' })
+  rt.openWork('child-pretemp-race', { from: 'worker', to: 'worker', parent: 'parent-pretemp-race' })
+  const mkdirEntered = Promise.withResolvers()
+  const mkdirGate = Promise.withResolvers()
+  const origMkdir = fs.promises.mkdir
+  const patchMkdir = t.mock.method(fs.promises, 'mkdir', async (...args) => {
+    const res = await origMkdir(...args)
+    if (String(args[0]).endsWith('handoff-results')) {
+      mkdirEntered.resolve()
+      await mkdirGate.promise
+    }
+    return res
+  })
+  syncBuiltinESMExports()
+  let stagedRef2
+  try {
+    const stagedPromise = rt.keepResultAsync('child-pretemp-race', stalePreview, { stage: true })
+    await mkdirEntered.promise
+
+    rt.closeWork('child-pretemp-race', 'Worker', fullSyncBody)
+
+    mkdirGate.resolve()
+    stagedRef2 = await stagedPromise
+  } finally {
+    patchMkdir.mock.restore()
+    syncBuiltinESMExports()
+  }
+
+  assert.equal(stagedRef2, undefined, 'superseded keepResultAsync(stage:true) must abort and return undefined')
+  const canonicalPath2 = join(home, 'handoff-results', 'child-pretemp-race.txt')
+  assert.equal(readFileSync(canonicalPath2, 'utf8'), fullSyncBody, 'superseded keepResultAsync(stage:true) must NOT overwrite disk after sync keepResult')
+  const answer2 = rt.answerText('parent-pretemp-race', 'done', 'Chief', { consume: false })
+  assert.ok(answer2.includes(fullSyncBody), 'answerText must keep fullSyncBody after superseded pre-temp keepResultAsync')
+  assert.ok(!answer2.includes(stalePreview), 'answerText must NOT contain stale preview text')
+})

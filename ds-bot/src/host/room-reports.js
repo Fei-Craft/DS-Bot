@@ -38,8 +38,9 @@ export function createRoomReports(rt, deps) {
   const db = () => rt.coordDb ?? null
   const existingDb = () => (typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : db())
   const hasCoordDbConfigured = () => db() !== null || typeof rt.existingCoordDb === 'function'
+  const isLedgerDisposed = () => rt.ledger?.isDisposed?.() === true
   const writableDb = () => {
-    if (isDisposed() || rt.readOnly?.() !== undefined) return null
+    if (isDisposed() || isLedgerDisposed() || rt.readOnly?.() !== undefined) return null
     const handle = db()
     if (handle === null || handle.isClosed?.() || handle.readonly) return null
     return handle
@@ -51,7 +52,7 @@ export function createRoomReports(rt, deps) {
     && left?.access === right?.access
   )
   const captureWriteLease = () => {
-    if (isDisposed() || rt.readOnly?.() !== undefined) return null
+    if (isDisposed() || isLedgerDisposed() || rt.readOnly?.() !== undefined) return null
     const expectCoordDb = hasCoordDbConfigured()
     const handle = writableDb()
     if (expectCoordDb && handle === null) return null
@@ -63,7 +64,7 @@ export function createRoomReports(rt, deps) {
       expectCoordDb,
       handle,
       isStillValid() {
-        if (isDisposed() || rt.readOnly?.() !== undefined) return false
+        if (isDisposed() || isLedgerDisposed() || rt.readOnly?.() !== undefined) return false
         if (hasLeaseFence) {
           if (typeof rt.assertTeamWriteLease === 'function') {
             try {
@@ -702,8 +703,9 @@ export function createRoomReports(rt, deps) {
         : `Your post in "${room.name}" did not start before DS Bot restarted.`
     } else {
       const book = bookOf(room.id)
+      if (isLedgerDisposed()) return
       if (typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(book)
-      if (!writeLease.isStillValid()) return
+      if (isLedgerDisposed() || !writeLease.isStillValid()) return
       const liveRoom = typeof rt.roomOf === 'function' ? rt.roomOf(room.id) : room
       // State adoption replaces the `room` object instance in `state.rooms` while the group
       // still exists; bail out without settling so the adopted state delivers in a fresh pass.
@@ -1104,28 +1106,22 @@ export function createRoomReports(rt, deps) {
     void settleRoomReports(source.roomId).catch(error => rt.warn('ds-bot: settling reports after discarded relay failed: %s', error))
   }
 
-  // Re-run settlement once after writable state adoption / lock takeover so any idle room
-  // report whose prior delivery bailed on room replacement or lease change is not stranded.
+  // Re-run settlement once after writable state adoption so any idle room report whose
+  // prior delivery bailed on room replacement or lease change is not stranded.
   let adoptSettleScheduled = false
   const scheduleAdoptedReportSettle = () => {
-    if (adoptSettleScheduled || isDisposed() || rt.readOnly?.() !== undefined) return
+    if (adoptSettleScheduled || isDisposed() || isLedgerDisposed() || rt.readOnly?.() !== undefined) return
     if (typeof rt.hasLoaded === 'function' && !rt.hasLoaded()) return
     adoptSettleScheduled = true
     queueMicrotask(() => {
       adoptSettleScheduled = false
-      if (isDisposed() || rt.readOnly?.() !== undefined || writableDb() === null) return
+      if (isDisposed() || isLedgerDisposed() || rt.readOnly?.() !== undefined || writableDb() === null) return
       void settleRoomReports().catch(error => rt.warn?.('ds-bot: settling reports after state adoption failed: %s', error))
     })
   }
   const offAdopted = rt.onAdopted?.(scheduleAdoptedReportSettle)
-  const offRefresh = rt.onRefresh?.(({ tookOver } = {}) => {
-    if (tookOver) scheduleAdoptedReportSettle()
-  })
-  if (typeof offAdopted === 'function' || typeof offRefresh === 'function') {
-    rt.ctx?.effect?.(() => () => {
-      offAdopted?.()
-      offRefresh?.()
-    }, 'ds-bot: room-reports-adopted')
+  const dispose = () => {
+    offAdopted?.()
   }
 
   Object.assign(rt, {
@@ -1175,5 +1171,6 @@ export function createRoomReports(rt, deps) {
     forgetBotRoomReports,
     stopRoomReports,
     deliverRoomReport,
+    dispose,
   }
 }

@@ -9151,6 +9151,7 @@ export function install(rt) {
   // Rounds stop with the plugin.
   ctx.effect(() => () => {
     disposed = true
+    roomReports.dispose?.()
     creatingGroupSessions.clear()
     presented.clear()
     explicitCallsByExchange.clear()
@@ -12904,7 +12905,7 @@ export function install(rt) {
     const bookForInitial = bookOf(room.id)
     const hasInitialBook = await hasBookAsync(bookForInitial)
     if (hasInitialBook && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookForInitial)
-    if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
       clearPendingRoomLedgerRetry(room.id)
       return 0
     }
@@ -13088,7 +13089,7 @@ export function install(rt) {
     }
     const hasBookAfterPrune = await hasBookAsync(bookForInitial)
     if (hasBookAfterPrune && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookForInitial)
-    if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+    if (disposed || rt.ledger?.isDisposed?.() === true || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
       clearPendingRoomLedgerRetry(room.id)
       return 0
     }

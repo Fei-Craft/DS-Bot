@@ -357,8 +357,11 @@ export function install(rt) {
   // Ref-counted filenames currently staged or being written asynchronously before SQLite commit.
   const stagedResultFiles = new Map()
   // Monotonic per-name generation counter and serialization chain so a losing async discard
-  // can never unlink a file republished or committed by a concurrent winner for the same name.
+  // can never unlink a file republished or committed by a concurrent winner for the same name,
+  // and a yielded async stage can never overwrite or poison a newer synchronous `keepResult`.
   const resultFileGen = new Map()
+  const syncResultFileGen = new Map()
+  const publishedFileGen = new Map()
   const resultFileOps = new Map()
   const retainStagedResult = (name) => {
     stagedResultFiles.set(name, (stagedResultFiles.get(name) ?? 0) + 1)
@@ -375,6 +378,16 @@ export function install(rt) {
   const bumpResultFileGen = (name) => {
     const next = (resultFileGen.get(name) ?? 0) + 1
     resultFileGen.set(name, next)
+    return next
+  }
+  const bumpSyncResultFileGen = (name) => {
+    const next = (syncResultFileGen.get(name) ?? 0) + 1
+    syncResultFileGen.set(name, next)
+    return next
+  }
+  const bumpPublishedFileGen = (name) => {
+    const next = (publishedFileGen.get(name) ?? 0) + 1
+    publishedFileGen.set(name, next)
     return next
   }
   const enqueueResultFileOp = (name, fn) => {
@@ -399,11 +412,12 @@ export function install(rt) {
 
   const RESULT_WRITE_ABORT = Symbol('keepResultAsync-abort')
 
-  function commitStagedResultFile(id, refOrName, text) {
+  function commitStagedResultFile(id, refOrName, text, { expectedGen } = {}) {
     const name = keptName(refOrName)
     if (name !== undefined) {
       releaseStagedResult(name)
       uncommittedStartupResults.delete(name)
+      if (expectedGen !== undefined && (publishedFileGen.get(name) ?? 0) !== expectedGen) return
       if (!disposed && id !== undefined && text !== undefined) setWhole(id, String(text))
     } else if (!disposed && id !== undefined && text !== undefined) {
       setUnbackedWhole(id, String(text))
@@ -437,16 +451,21 @@ export function install(rt) {
     })
   }
 
-  function keepResultAsync(id, text, { stage = false } = {}) {
+  function keepResultAsyncInternal(id, text, { stage = false } = {}) {
     if (typeof rt.keepResultFile === 'function' && rt.keepResultFile !== keepResult) {
-      return Promise.resolve(rt.keepResultFile(id, text))
+      const ref = rt.keepResultFile(id, text)
+      return Promise.resolve(ref === undefined ? undefined : { ref, gen: undefined })
     }
     const body = String(text ?? '')
     if (body.length <= TEXT_KEPT || disposed || !writes()) return Promise.resolve(undefined)
     const name = resultName(id)
     const myGen = bumpResultFileGen(name)
+    const mySyncGen = syncResultFileGen.get(name) ?? 0
+    const isStaleWrite = () => (stage
+      ? (syncResultFileGen.get(name) ?? 0) !== mySyncGen
+      : (resultFileGen.get(name) ?? 0) !== myGen)
     const run = enqueueResultFileOp(name, async () => {
-      if (disposed || !writes()) return undefined
+      if (disposed || !writes() || isStaleWrite()) return undefined
       const path = resultPath(name)
       const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
       let deepestExisting = resultsDir
@@ -460,7 +479,7 @@ export function install(rt) {
           deepestExisting = parent
         }
       }
-      if (disposed || !writes()) return undefined
+      if (disposed || !writes() || isStaleWrite()) return undefined
       if (deepestExisting !== resultsDir) {
         for (let dir = homeDir; ;) {
           syncedDirs.delete(dir)
@@ -515,15 +534,17 @@ export function install(rt) {
           rt.warn?.('ds-bot: the handoff-results directory chain could not be flushed at %s, so a power loss may lose it: %s', dir, error)
         }
       }
-      if (disposed || !writes()) return undefined
-      if ((resultFileGen.get(name) ?? 0) !== myGen && !stage) return undefined
+      if (disposed || !writes() || isStaleWrite()) return undefined
       // Protect the target filename before publishing so concurrent orphan pruning
       // cannot delete it between replaceFile and the subsequent SQLite commit.
       retainStagedResult(name)
+      let publishedGen
       try {
         await writeFileFlushed(temp, body, { encoding: 'utf8', mode: 0o600 })
         await replaceFile(temp, path, () => {
-          if (disposed || !writes()) throw RESULT_WRITE_ABORT
+          if (disposed || !writes() || isStaleWrite()) throw RESULT_WRITE_ABORT
+        }, {
+          onReplaced: () => { publishedGen = bumpPublishedFileGen(name) },
         })
       } catch (error) {
         releaseStagedResult(name)
@@ -541,7 +562,7 @@ export function install(rt) {
       } catch (error) {
         rt.warn?.('ds-bot: result of work %s is kept but its directory could not be flushed, so a power loss before the next write may lose the file: %s', id, error)
       }
-      if (disposed || !writes()) {
+      if (disposed || !writes() || isStaleWrite() || (publishedFileGen.get(name) ?? 0) !== publishedGen) {
         releaseStagedResult(name)
         return undefined
       }
@@ -550,9 +571,13 @@ export function install(rt) {
         setWhole(id, body)
         releaseStagedResult(name)
       }
-      return name
+      return { ref: name, gen: publishedGen }
     })
     return run
+  }
+
+  function keepResultAsync(id, text, opts) {
+    return keepResultAsyncInternal(id, text, opts).then(res => res?.ref)
   }
 
   function keepResult(id, text) {
@@ -652,6 +677,8 @@ export function install(rt) {
       // 0o600 — result bodies are user content and never world-readable.
       writeFileFlushedSync(temp, body, { encoding: 'utf8', mode: 0o600 })
       bumpResultFileGen(name)
+      bumpSyncResultFileGen(name)
+      bumpPublishedFileGen(name)
       replaceFileSync(temp, path)
     } catch (error) {
       rt.warn?.('ds-bot: result of work %s not kept whole: %s', id, error)
@@ -1898,12 +1925,32 @@ export function install(rt) {
     const body = String(text ?? '')
     const attemptedAsyncWrite = body.length > TEXT_KEPT && (typeof extra?.resultRef !== 'string' || extra.resultRef === '')
     let stagedRef
+    let stagedGen
     if (attemptedAsyncWrite) {
-      stagedRef = await keepResultAsync(work.workId, body, { stage: true })
+      const staged = await keepResultAsyncInternal(work.workId, body, { stage: true })
+      stagedRef = staged?.ref
+      stagedGen = staged?.gen
+    }
+    const releaseOrDiscardStaged = () => {
+      if (stagedRef === undefined) return
+      if (stagedGen !== undefined && (publishedFileGen.get(stagedRef) ?? 0) !== stagedGen) {
+        releaseStagedResult(stagedRef)
+      } else {
+        void discardStagedResultFile(work.workId, stagedRef)
+      }
     }
     if (disposed || !writableCoordDb()) {
-      if (stagedRef !== undefined) void discardStagedResultFile(work.workId, stagedRef)
+      releaseOrDiscardStaged()
       return undefined
+    }
+    const latestBeforeClose = findDbWork(work.workId)
+    if (latestBeforeClose === undefined || TERMINAL_STATUSES.has(latestBeforeClose.status)) {
+      releaseOrDiscardStaged()
+      return undefined
+    }
+    if (stagedRef !== undefined && stagedGen !== undefined && (publishedFileGen.get(stagedRef) ?? 0) !== stagedGen) {
+      releaseStagedResult(stagedRef)
+      stagedRef = undefined
     }
     try {
       const parentWorkId = closeWork(work.workId, name, body, {
@@ -1915,14 +1962,14 @@ export function install(rt) {
       if (stagedRef !== undefined) {
         const latest = hasCoordDb() ? rt.coordDb.getWork(work.workId) : undefined
         if (latest !== undefined && TERMINAL_STATUSES.has(latest.status) && keptName(latest.resultRef) === stagedRef) {
-          commitStagedResultFile(work.workId, stagedRef, body)
+          commitStagedResultFile(work.workId, stagedRef, body, { expectedGen: stagedGen })
         } else {
-          void discardStagedResultFile(work.workId, stagedRef)
+          releaseOrDiscardStaged()
         }
       }
       return parentWorkId
     } catch (error) {
-      if (stagedRef !== undefined) void discardStagedResultFile(work.workId, stagedRef)
+      releaseOrDiscardStaged()
       throw error
     }
   }
@@ -2740,6 +2787,8 @@ export function install(rt) {
       await waitForResultPrunes()
       stagedResultFiles.clear()
       resultFileGen.clear()
+      syncResultFileGen.clear()
+      publishedFileGen.clear()
       resultFileOps.clear()
       whole.clear()
     unbackedWhole.clear()
