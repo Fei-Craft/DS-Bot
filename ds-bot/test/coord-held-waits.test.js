@@ -203,6 +203,18 @@ test('statusOf preserves plain text for live waits while surfacing ref, stalled 
   assert.match(stuckStatus, /1 unread result held behind 1 stalled wait; use cancel_work/)
 })
 
+test('#4001: pauseWork records the verification pause timestamp', async (t) => {
+  const { rt } = await startHost(t)
+  const db = rt.coordDb
+  const child = db.createWork({ botId: 'b', workRef: 'W1' }).work
+  const before = Date.now()
+  db.pauseWork(child.workId, { status: 'needs_verification', reason: 'session_log_corrupt' })
+  const paused = db.getWork(child.workId)
+  assert.equal(paused.status, 'needs_verification')
+  assert.ok(Number.isFinite(paused.pauseDetail?.at))
+  assert.ok(paused.pauseDetail.at >= before && paused.pauseDetail.at <= Date.now())
+})
+
 test('#3999: list_bots separates verification holds from idle, queued and live activity', async (t) => {
   const { rt, agentOf } = await startHost(t)
   const db = rt.coordDb
