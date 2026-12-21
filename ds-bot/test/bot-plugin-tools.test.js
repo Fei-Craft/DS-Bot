@@ -1072,3 +1072,252 @@ test('install_bundle manual fallback quotes &path: specs and suppresses CLI hint
     assert.doesNotMatch(unsafeRes.parsed.error.diagnostic, /dsh plugin/, `${unsafeTarget} must not emit a CLI command hint`)
   }
 })
+
+test('pluginDeniedRules cache invalidates immediately on offFor, slot, pendingRestartPackages, cachedBundles, catalog, onPluginsStoreSync, and teamTools mutations', async (t) => {
+  let catalogVersion = 1
+  const catalogFetch = async () => {
+    const plugins = catalogVersion === 1
+      ? [
+          {
+            id: 'dsh:slot-alpha',
+            name: 'Slot Alpha',
+            category: 'browser',
+            slot: 'browser',
+            kind: 'dsh',
+            toolPrefixes: ['alpha_'],
+            install: { spec: 'slot-alpha@1.0.0', packageName: 'slot-alpha' },
+          },
+          {
+            id: 'dsh:tool-beta',
+            name: 'Tool Beta',
+            category: 'tools',
+            kind: 'dsh',
+            toolPrefixes: ['beta_'],
+            install: { spec: 'tool-beta@1.0.0', packageName: 'tool-beta' },
+          },
+        ]
+      : [
+          {
+            id: 'dsh:slot-alpha',
+            name: 'Slot Alpha',
+            category: 'browser',
+            slot: 'browser',
+            kind: 'dsh',
+            toolPrefixes: ['alpha_'],
+            install: { spec: 'slot-alpha@1.0.0', packageName: 'slot-alpha' },
+          },
+          {
+            id: 'dsh:tool-beta',
+            name: 'Tool Beta',
+            category: 'tools',
+            kind: 'dsh',
+            toolPrefixes: ['beta_', 'v2beta_'],
+            install: { spec: 'tool-beta@2.0.0', packageName: 'tool-beta' },
+          },
+        ]
+    return new Response(JSON.stringify({ schemaVersion: 1, updatedAt: new Date().toISOString(), plugins }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-plugin-cache-inval-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 },
+      agy1: { id: 'agy1', name: 'agy1', sessionId: 'sess-agy1', createdAt: 2 },
+    },
+    rooms: {},
+    plugins: { slots: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+  }))
+
+  let restartNextDisable = false
+  const pm = makeFakePluginManager([], {
+    setBundleEnabled(name, enabled, bundles) {
+      const b = bundles.find(item => item.name === name)
+      if (!b) return { changed: false, application: 'failed', error: { code: 'unknown-plugin' } }
+      if (!enabled && restartNextDisable) {
+        return { changed: true, application: 'restart-required', restartReason: 'no-hmr', stage: 'enable', target: name }
+      }
+      b.enabled = Boolean(enabled)
+      return { changed: true, application: 'applied', stage: 'enable', target: name }
+    },
+  })
+  const ctx = fakeContext({ services: { pluginManager: pm } })
+  const rt = createRuntime(ctx, { home, pluginFetch: catalogFetch })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  await rt.load()
+  await rt.plugins.buildPluginsView({ refreshCatalog: true })
+
+  // Warm cache: beta_run is allowed initially.
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_run'), false)
+  assert.equal(rt.isPluginToolBlockedForBot('agy1', 'beta_run'), false)
+
+  // Defensive isolation: mutating returned arrays/Sets must never corrupt internal cache.
+  const leaked = rt.pluginDeniedRules('chief')
+  leaked.prefixes.push('leaked_')
+  leaked.exact.push('leaked_exact')
+  leaked.scopedDenied.add('leaked_scoped')
+  leaked.protectedTools.add('beta_run')
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'leaked_tool'), false)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'leaked_exact'), false)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'leaked_scoped'), false)
+
+  // 1. offFor mutation via pluginEndpoint immediately invalidates cache.
+  await rt.pluginEndpoint('bot-toggle', { id: 'dsh:tool-beta', botId: 'chief', enabled: false })
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_run'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('agy1', 'beta_run'), false)
+
+  // 2. Catalog update immediately invalidates cache and picks up new toolPrefixes.
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'v2beta_run'), false)
+  catalogVersion = 2
+  await rt.plugins.buildPluginsView({ refreshCatalog: true })
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'v2beta_run'), true)
+
+  // 3. addTeamTool / removeTeamTool immediately refresh protectedCore in cached rules.
+  const coreTool = { name: 'beta_core_guard', description: 'core', parameters: { type: 'object', properties: {} }, execute: async () => 'ok' }
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_core_guard'), true)
+  rt.addTeamTool(coreTool)
+  assert.equal(rt.pluginDeniedRules('chief').protectedTools.has('beta_core_guard'), true)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_core_guard'), false)
+  rt.removeTeamTool('beta_core_guard')
+  assert.equal(rt.pluginDeniedRules('chief').protectedTools.has('beta_core_guard'), false)
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_core_guard'), true)
+
+  // 4. cachedBundles refresh immediately invalidates cache (installed inactive slot bundle masks alpha_).
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'alpha_open'), false)
+  pm.bundles.push({
+    name: 'slot-alpha',
+    official: false,
+    availability: 'profile',
+    installed: true,
+    optional: false,
+    version: '1.0.0',
+    enabled: false,
+    removable: true,
+    updatable: true,
+    rows: [],
+    overrides: [],
+  })
+  await rt.reconcilePlugins()
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'alpha_open'), true)
+
+  // 5. Slot switch + pendingRestartPackages update immediately invalidate cache.
+  await rt.plugins.setSlot('browser', 'dsh:slot-alpha')
+  // Activate slot-alpha (bundle is now enabled and active slot target).
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'alpha_open'), false)
+  // Switching back with restart-required puts slot-alpha in pendingRestartPackages and masks alpha_ immediately.
+  restartNextDisable = true
+  await rt.plugins.setSlot('browser', 'builtin:readonly')
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'alpha_open'), true)
+
+  // 6. onPluginsStoreSync immediately invalidates cache after external state.plugins mutation.
+  rt.state.plugins.offFor['dsh:tool-beta'] = ['agy1']
+  await rt.onPluginsStoreSync()
+  assert.equal(rt.isPluginToolBlockedForBot('chief', 'beta_run'), false)
+  assert.equal(rt.isPluginToolBlockedForBot('agy1', 'beta_run'), true)
+})
+
+test('isPluginToolBlockedForBot uses cached indexed lookup without linearly scanning catalogEntries on repeated calls', async (t) => {
+  const catalogCount = 5000
+  const disabledCount = 50
+  const catalog = Array.from({ length: catalogCount }, (_, i) => ({
+    id: `dsh:scale-plugin-${i}`,
+    name: `Scale Plugin ${i}`,
+    category: 'tools',
+    kind: 'dsh',
+    toolPrefixes: [`scale${i}_`],
+    install: { spec: `scale-plugin-${i}@1.0.0`, packageName: `scale-plugin-${i}` },
+  }))
+  const offFor = {}
+  for (let i = 0; i < disabledCount; i += 1) {
+    offFor[`dsh:scale-plugin-${catalogCount - 1 - i}`] = ['chief']
+  }
+
+  const env = startEnv({
+    catalog,
+    state: {
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: { chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 } },
+      rooms: {},
+      plugins: { slots: {}, enabled: {}, offFor, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, consent: {} },
+    },
+  })
+  t.after(env.stop)
+  await env.rt.load()
+  await env.rt.plugins.buildPluginsView({ refreshCatalog: true })
+
+  // Prime the cache once, then spy on Array.prototype.find over large catalog arrays.
+  const blockedTool = `scale${catalogCount - 1}_exec`
+  assert.equal(env.rt.isPluginToolBlockedForBot('chief', blockedTool), true)
+  assert.equal(env.rt.isPluginToolBlockedForBot('chief', 'regular_tool'), false)
+
+  let largeArrayFinds = 0
+  const origFind = Array.prototype.find
+  // eslint-disable-next-line no-extend-native
+  Array.prototype.find = function findSpy(...args) {
+    if (this.length >= catalogCount) largeArrayFinds += 1
+    return origFind.apply(this, args)
+  }
+  try {
+    for (let i = 0; i < 1000; i += 1) {
+      assert.equal(env.rt.isPluginToolBlockedForBot('chief', blockedTool), true)
+      assert.equal(env.rt.isPluginToolBlockedForBot('chief', 'regular_tool'), false)
+    }
+  } finally {
+    // eslint-disable-next-line no-extend-native
+    Array.prototype.find = origFind
+  }
+  assert.equal(largeArrayFinds, 0, 'steady-state isPluginToolBlockedForBot must not linearly scan catalogEntries')
+})
+
+test('addTeamTool looks up pluginDeniedRules at most once per unique botId across multiple held sessions', async (t) => {
+  const env = startEnv()
+  t.after(env.stop)
+  await env.rt.load()
+
+  const origRules = env.rt.pluginDeniedRules
+  const callsByBot = new Map()
+  env.rt.pluginDeniedRules = (botId) => {
+    callsByBot.set(botId, (callsByBot.get(botId) ?? 0) + 1)
+    return origRules(botId)
+  }
+
+  // Attach two held sessions for the same Bot (`chief`) and one for `agy1`.
+  const makeAgent = (id) => ({
+    id,
+    session: { id },
+    ctx: {
+      tools: {
+        register: () => () => {},
+        restrict: () => () => {},
+        definitions: () => [],
+      },
+    },
+  })
+  const origSelfOf = env.rt.selfOf
+  env.rt.selfOf = (sid) => (sid === 'sess-chief-2' ? 'chief' : origSelfOf(sid))
+
+  env.rt.hideBotUnusedTools(makeAgent('sess-chief'))
+  env.rt.hideBotUnusedTools(makeAgent('sess-chief-2'))
+  env.rt.hideBotUnusedTools(makeAgent('sess-agy1'))
+  callsByBot.clear()
+
+  env.rt.addTeamTool({
+    name: 'dynamic_team_tool_test',
+    description: 'test tool',
+    parameters: { type: 'object', properties: {} },
+    execute: async () => 'ok',
+  })
+
+  assert.equal(callsByBot.get('chief'), 1, 'addTeamTool should query pluginDeniedRules once per unique botId')
+  assert.equal(callsByBot.get('agy1'), 1, 'addTeamTool should query pluginDeniedRules once for agy1')
+})
+

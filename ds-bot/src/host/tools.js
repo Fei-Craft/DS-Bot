@@ -2839,7 +2839,9 @@ export function install(rt) {
   const addTeamTool = (def) => {
     if (rt.teamTools.some(tool => tool.name === def.name)) return
     rt.teamTools.push(def)
+    rt.plugins?.invalidateDeniedRules?.()
     withToolMutation(undefined, () => {
+      const scopedDeniedByBot = new Map()
       for (const [id, held] of Array.from(scoped.entries())) {
         if (held.agent === undefined) continue
         if (isAgentInactive(held.agent)) {
@@ -2849,7 +2851,13 @@ export function install(rt) {
         if (held.relay || held.tools !== true || held.added?.has(def.name) || typeof held.agent?.ctx?.tools?.register !== 'function') continue
         if (hiddenTeamToolsFor(id).has(def.name)) continue
         const botId = rt.selfOf(id)
-        const deniedByPlugin = Boolean(botId && rt.pluginDeniedRules?.(botId)?.scopedDenied?.has(def.name))
+        let deniedByPlugin = false
+        if (botId) {
+          if (!scopedDeniedByBot.has(botId)) {
+            scopedDeniedByBot.set(botId, rt.pluginDeniedRules?.(botId)?.scopedDenied ?? new Set())
+          }
+          deniedByPlugin = scopedDeniedByBot.get(botId).has(def.name)
+        }
         const deniedByConnector = Boolean(botId && isConnectorDeniedTool(botId, def.name))
         if (deniedByPlugin) (held.pluginHiddenScoped ??= new Set()).add(def.name)
         if (deniedByConnector) (held.connectorHiddenScoped ??= new Set()).add(def.name)
@@ -2868,7 +2876,10 @@ export function install(rt) {
   }
   const removeTeamTool = (name) => {
     const at = rt.teamTools.findIndex(tool => tool.name === name)
-    if (at !== -1) rt.teamTools.splice(at, 1)
+    if (at !== -1) {
+      rt.teamTools.splice(at, 1)
+      rt.plugins?.invalidateDeniedRules?.()
+    }
     withToolMutation(undefined, () => {
       for (const [id, held] of Array.from(scoped.entries())) {
         if (held.agent !== undefined && isAgentInactive(held.agent)) {

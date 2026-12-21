@@ -1261,8 +1261,32 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
   const isWritable = typeof writable === 'function' ? writable : () => writable !== false
   const bundledIds = new Set(bundledCatalog.map(entry => entry.id))
   let memoryCache = null
+  let fallbackBundledSnapshot = null
   const inFlightLoads = new Map()
   const inFlightForcedLoads = new Map()
+
+  // Attach non-enumerable lookup indexes so hot-path denial rule checks avoid
+  // linear catalog scans without polluting disk cache JSON serialization.
+  function attachSnapshotIndexes(snapshot, reuseFrom = null) {
+    if (!snapshot || typeof snapshot !== 'object') return snapshot
+    const entries = Array.isArray(snapshot.entries) ? snapshot.entries : []
+    let byId = reuseFrom?.entries === entries && reuseFrom.byId instanceof Map ? reuseFrom.byId : null
+    let dshSlotEntries = reuseFrom?.entries === entries && Array.isArray(reuseFrom.dshSlotEntries) ? reuseFrom.dshSlotEntries : null
+    if (!byId || !dshSlotEntries) {
+      byId = new Map()
+      dshSlotEntries = []
+      for (const entry of entries) {
+        if (!entry) continue
+        if (entry.id && !byId.has(entry.id)) byId.set(entry.id, entry)
+        if (entry.slot && entry.kind === 'dsh') dshSlotEntries.push(entry)
+      }
+    }
+    Object.defineProperties(snapshot, {
+      byId: { value: byId, enumerable: false, configurable: true },
+      dshSlotEntries: { value: dshSlotEntries, enumerable: false, configurable: true },
+    })
+    return snapshot
+  }
 
   // Upgrades that retire bundled presets must not resurrect them from a pre-upgrade
   // disk catalog cache (including offline restarts). User-installed plugins remain
@@ -1291,7 +1315,7 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     try {
       const text = await readFile(cachePath, 'utf8')
       const parsed = JSON.parse(text)
-      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.entries)) return pruneRetiredBundled(parsed)
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.entries)) return attachSnapshotIndexes(pruneRetiredBundled(parsed))
     } catch { /* missing or corrupt cache falls back */ }
     return null
   }
@@ -1372,6 +1396,9 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
   }
 
   function signatureFor(sources = []) {
+    if (!Array.isArray(sources) || sources.length === 0) {
+      return `official:${defaultRegistryUrl(env)}`
+    }
     return signatureOf(activeSourcesFor(sources))
   }
 
@@ -1454,14 +1481,14 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
       const entries = officialReached
         ? mergeEntries([officialList, ...customLists])
         : mergeEntries([bundledEntries(), ...customLists])
-      let snapshot = {
+      let snapshot = attachSnapshotIndexes({
         fetchedAt: now(),
         signature: sourceSignature,
         entries,
         errors,
         offline: reachedSources === 0,
         killLists,
-      }
+      })
       if (snapshot.offline) {
         const diskFallback = completeSnapshotFor(sourceSignature, await readDiskOnce())
         const fallback = completeSnapshotFor(sourceSignature, memoryCache)
@@ -1469,12 +1496,12 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
           ?? diskFallback
         if (fallback) {
           rememberCompleteSnapshot(sourceSignature, fallback)
-          snapshot = {
+          snapshot = attachSnapshotIndexes({
             ...fallback,
             errors,
             offline: true,
             killLists: fallback.killLists ?? [],
-          }
+          }, fallback)
         }
       } else {
         rememberCompleteSnapshot(sourceSignature, snapshot)
@@ -1502,17 +1529,24 @@ export function createCatalogManager({ cachePath, fetchImpl = globalThis.fetch, 
     return peek({ sources })
   }
 
+  function getFallbackBundledSnapshot() {
+    if (!fallbackBundledSnapshot) {
+      fallbackBundledSnapshot = attachSnapshotIndexes({
+        fetchedAt: 0,
+        signature: '',
+        entries: bundledEntries(),
+        errors: [],
+        offline: true,
+        killLists: [],
+      })
+    }
+    return fallbackBundledSnapshot
+  }
+
   function peek({ sources = [] } = {}) {
     const sourceSignature = signatureFor(sources)
     if (memoryCache && memoryCache.signature === sourceSignature) return memoryCache
-    return {
-      fetchedAt: 0,
-      signature: '',
-      entries: bundledEntries(),
-      errors: [],
-      offline: true,
-      killLists: [],
-    }
+    return getFallbackBundledSnapshot()
   }
 
   return { load, peek, hydrate }

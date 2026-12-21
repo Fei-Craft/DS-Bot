@@ -699,12 +699,18 @@ export function install(rt) {
     const have = rt.teamTools.some(tool => tool.name === 'read_document')
     if (want && !have) {
       if (typeof rt.addTeamTool === 'function') rt.addTeamTool(readDocument)
-      else rt.teamTools.push(readDocument)
+      else {
+        rt.teamTools.push(readDocument)
+        rt.plugins?.invalidateDeniedRules?.()
+      }
     } else if (!want && have) {
       if (typeof rt.removeTeamTool === 'function') rt.removeTeamTool('read_document')
       else {
         const at = rt.teamTools.findIndex(tool => tool.name === 'read_document')
-        if (at !== -1) rt.teamTools.splice(at, 1)
+        if (at !== -1) {
+          rt.teamTools.splice(at, 1)
+          rt.plugins?.invalidateDeniedRules?.()
+        }
       }
     }
   }
