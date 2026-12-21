@@ -564,7 +564,16 @@ export function install(rt) {
   // re-archive pass below finishes the job once restoreCurrent() can no longer fire.
   const deletingRooms = new Set()
   const botDeleteHooks = []
+  const botAfterDeleteHooks = []
+  const botUpdateHooks = []
   const roomDeleteHooks = []
+  const notifyBotUpdate = async (bot, prev) => {
+    await Promise.allSettled([...botUpdateHooks].map(entry => (
+      Promise.resolve()
+        .then(() => entry.hook({ bot, prev }))
+        .catch(error => rt.warn('ds-bot: onBotUpdate hook failed for %s: %s', bot?.name ?? bot?.id, error?.message ?? error))
+    )))
+  }
   const liveBot = id => (deleting.has(id) ? undefined : rt.botOf(id))
   const isHeld = (kind, name) => held[kind].has(normalize(name))
   async function holdName(kind, name, work) {
@@ -1032,12 +1041,14 @@ export function install(rt) {
     } finally {
       permission?.dispose()
     }
+    const nameBefore = bot.name
+    const workDirBefore = bot.workDir
+    const roleBefore = bot.role
+    const instructionsBefore = bot.instructions
     if (nextName !== undefined) {
       if (nextName !== bot.name) bot.mentionNames = [...(bot.mentionNames ?? []), { name: bot.name, until: Date.now() }]
       bot.name = nextName
     }
-    const roleBefore = bot.role
-    const instructionsBefore = bot.instructions
     if (patch.role !== undefined) bot.role = String(patch.role).trim().slice(0, ROLE_MAX)
     if (patch.instructions !== undefined) bot.instructions = String(patch.instructions).trim()
     const modelBefore = bot.model
@@ -1114,6 +1125,9 @@ export function install(rt) {
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     await rt.save()
     if (permissionRestarts !== undefined) await permissionRestarts
+    if (bot.name !== nameBefore || bot.role !== roleBefore || bot.instructions !== instructionsBefore || bot.workDir !== workDirBefore) {
+      await notifyBotUpdate(bot, { name: nameBefore, role: roleBefore, instructions: instructionsBefore, workDir: workDirBefore, hidden: bot.hidden === true })
+    }
     for (const room of renamedRooms) await retitleRoom(room)
     // The system prompt reads the live profile every turn, but a Session with
     // several rounds behind it follows the old kickoff's pull until a message
@@ -1171,6 +1185,21 @@ export function install(rt) {
     ...Object.values(state.agents),
   ]
 
+  // Sections stay occupied by every stored entry that still references them, whether or
+  // not the sidebar shows it: hidden and private entries count, and a room record counts
+  // until deletion finishes because the archive can still fail and leave it live.
+  const sectionEntryCounts = () => {
+    const counts = new Map()
+    const add = (entry) => {
+      if (entry?.sectionId === undefined || entry.id === state.mainBotIds[0]) return
+      counts.set(entry.sectionId, (counts.get(entry.sectionId) ?? 0) + 1)
+    }
+    for (const entry of Object.values(state.bots)) add(entry)
+    for (const entry of Object.values(state.rooms)) add(entry)
+    for (const entry of Object.values(state.agents)) add(entry)
+    return counts
+  }
+
   function placePinnedInSection(entry, targetSec, { at = 'top' } = {}) {
     if (entry.pinned !== true || entry.id === state.mainBotIds[0]) {
       delete entry.pinOrder
@@ -1196,6 +1225,7 @@ export function install(rt) {
       else if (typeof sectionId === 'string' && (state.sections ?? []).some(sec => sec.id === sectionId)) nextSec = sectionId
       else throw new Error('Unknown section')
     }
+    const wasHidden = entry.hidden === true
     const wasPinned = entry.pinned === true
     const prevSec = entry.sectionId ?? null
     if (typeof pinned === 'boolean') entry.pinned = pinned
@@ -1211,6 +1241,9 @@ export function install(rt) {
       placePinnedInSection(entry, currentSec)
     }
     await rt.save()
+    if (typeof hidden === 'boolean' && entry === rt.botOf(id) && wasHidden !== (entry.hidden === true)) {
+      notifyBotUpdate(entry, { name: entry.name, role: entry.role, instructions: entry.instructions, workDir: entry.workDir, hidden: wasHidden })
+    }
     return entry
   })
 
@@ -1455,6 +1488,91 @@ export function install(rt) {
       merged.forEach((entry, index) => { entry.pinOrder = index })
     }
     await rt.save()
+  })
+
+  const deleteEmptySection = (id, options = {}) => withSidebarLock(async () => {
+    // An explicitly passed actorId, even undefined from an unmapped session, must be
+    // authorized. Only omitting the key marks an internal host caller.
+    const assertAuthorized = () => {
+      if (Object.hasOwn(options, 'actorId') && !rt.isMain(options.actorId)) {
+        const error = new Error('Only a Main Bot can delete sidebar sections.')
+        error.code = 'SECTION_FORBIDDEN'
+        throw error
+      }
+    }
+    assertAuthorized()
+    const initial = (state.sections ?? []).find(sec => sec.id === id)
+    if (initial === undefined) {
+      const error = new Error('Unknown section id. Call list_bots again for the current sidebar sections.')
+      error.code = 'SECTION_UNKNOWN'
+      throw error
+    }
+    const notEmpty = () => {
+      const count = sectionEntryCounts().get(id) ?? 0
+      const error = new Error('Section is not empty')
+      error.code = 'SECTION_NOT_EMPTY'
+      error.count = count
+      return error
+    }
+    if ((sectionEntryCounts().get(id) ?? 0) !== 0) throw notEmpty()
+    const targetName = initial.name
+    // Authorization is re-checked at every transaction step: Main Bot status can be
+    // revoked while the write waits in the save queue, and a stale grant must not
+    // carry the delete through. It also stays ahead of the state checks so an
+    // unauthorized caller never learns whether an id exists or how full it is.
+    const ensureStillEmpty = () => {
+      assertAuthorized()
+      const current = (state.sections ?? []).find(sec => sec.id === id)
+      if (current === undefined) {
+        const error = new Error('Unknown section id. Call list_bots again for the current sidebar sections.')
+        error.code = 'SECTION_UNKNOWN'
+        throw error
+      }
+      if ((sectionEntryCounts().get(id) ?? 0) !== 0) throw notEmpty()
+    }
+    let applied = false
+    let committed = false
+    let undo
+    const revert = () => {
+      if (!applied) return
+      applied = false
+      const rollback = undo
+      undo = undefined
+      rollback?.()
+    }
+    const applyNow = () => {
+      if (applied) return
+      applied = true
+      const prev = state.sections ?? []
+      state.sections = prev.filter(sec => sec.id !== id)
+      undo = () => { state.sections = prev }
+    }
+    const stage = () => {
+      ensureStillEmpty()
+      applyNow()
+      return revert
+    }
+    const commit = () => {
+      committed = true
+      applyNow()
+    }
+    try {
+      await rt.save({
+        required: true,
+        syncRename: true,
+        stage,
+        beforeCommit: ensureStillEmpty,
+        commit,
+      })
+    } catch (error) {
+      if (!committed) revert()
+      throw error
+    }
+    if (!committed) {
+      revert()
+      throw Object.assign(new Error('The sidebar section save did not run its transaction commit'), { code: 'SECTION_NO_COMMIT' })
+    }
+    return { id, name: targetName }
   })
 
   // ---------------------------------------------------------------------------
@@ -2230,6 +2348,7 @@ export function install(rt) {
           rt.releaseSession?.(part, { reason: 'bot-deleted' })
         }
         if (failed !== undefined) throw failed
+        for (const entry of [...botAfterDeleteHooks]) await entry.hook(id)
       } finally {
         for (const release of releaseRetains) release?.()
       }
@@ -2273,15 +2392,29 @@ export function install(rt) {
     agentPresetCatalog,
     checkedPreset,
     // Reverse install order (side before BTW) matches the old delete wrappers.
-    onBotDelete: (hook) => {
+    onBotDelete: (hook, { after = false } = {}) => {
+      if (typeof hook !== 'function') return () => {}
+      const list = after ? botAfterDeleteHooks : botDeleteHooks
       const entry = { hook }
-      botDeleteHooks.unshift(entry)
+      if (after) list.push(entry)
+      else list.unshift(entry)
       let active = true
       return () => {
         if (!active) return
         active = false
-        const idx = botDeleteHooks.indexOf(entry)
-        if (idx >= 0) botDeleteHooks.splice(idx, 1)
+        const idx = list.indexOf(entry)
+        if (idx >= 0) list.splice(idx, 1)
+      }
+    },
+    onBotUpdate: (hook) => {
+      const entry = { hook }
+      botUpdateHooks.push(entry)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        const idx = botUpdateHooks.indexOf(entry)
+        if (idx >= 0) botUpdateHooks.splice(idx, 1)
       }
     },
     onRoomDelete: (hook) => {
@@ -2297,7 +2430,7 @@ export function install(rt) {
     },
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
-    saveSection, reorderSections, reorderPinned, deleteSection,
+    saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
     roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, deletingRooms,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,

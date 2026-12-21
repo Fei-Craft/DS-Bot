@@ -74,6 +74,10 @@ export function rejected(error: unknown): boolean {
   return code === 'NOT_PAIRED' || code === 'PAIRING_REJECTED'
 }
 
+export function nonRetryableConfigError(error: unknown): boolean {
+  return (error as { code?: unknown })?.code === 'ANDROID_RELAY_TLS_REQUIRED'
+}
+
 export function reconnectDelayMs(hadLink: boolean, failStreak: number, authError = false): number {
   if (authError) return AUTH_RETRY_MS
   return hadLink && failStreak === 0 ? 0 : RETRY_MS
@@ -348,6 +352,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
 
   useEffect(() => {
     let stopped = false
+    let configBlocked = false
     let connecting = false
     let connectAttempt = 0
     let dialAbort: AbortController | undefined
@@ -713,6 +718,13 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           reconnectAfterConnect = false
           clearTimeout(timer)
           setTeam(null)
+        } else if (nonRetryableConfigError(failure)) {
+          // Deterministic config errors (e.g. nonlocal ws:// on Android) cannot succeed until
+          // the user re-pairs; stop retrying without wiping saved team state.
+          configBlocked = true
+          pendingReconnect = false
+          reconnectAfterConnect = false
+          clearTimeout(timer)
         } else if (!closedAlready && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
           connecting = false
           pendingReconnect = false
@@ -762,7 +774,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
     }
     const offCloudAuth = hooksRef.current?.subscribeCloudAuth?.(() => {
-      if (stopped) return
+      if (stopped || configBlocked) return
       setAuthError(null)
       failStreak = 0
       clearTimeout(timer)
@@ -805,6 +817,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         clearTimeout(bgTimer)
         bgTimer = undefined
       }
+      if (configBlocked) return
       failStreak = 0
       const client = clientRef.current
       if (client === undefined) {
@@ -887,6 +900,7 @@ export function errorText(error: unknown): string {
   if (code === 'ACCOUNT_AUTH_EXPIRED') return t('Your DS Bot session expired. Sign in again.')
   if (code === 'ACCOUNT_AUTH_INVALID') return t('Your DS Bot session is no longer valid. Sign in again.')
   if (code === 'HOST_OFFLINE') return t('The computer is not connected to the Server. Check that DS Bot is open and phone access is on.')
+  if (code === 'ANDROID_RELAY_TLS_REQUIRED') return t('Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.')
   if (code === 'SERVER_UNREACHABLE') return t('Could not reach the Server. Check the network. If the computer\'s Server address changed, pair again under Computers.')
   return t(error instanceof Error ? error.message : String(error))
 }
