@@ -51,6 +51,8 @@ export function createCascadeLiveSession({
   let awaitingNewAttempt = false
   let activeAttemptId = null
   let silencedAttemptId = null
+  const retiredAttemptIds = new Set()
+  let activeMessageSeq = null
   let silencedMessageSeq = null
   let silencedCoverText = ''
   let turnTtsFailed = false
@@ -59,9 +61,20 @@ export function createCascadeLiveSession({
   let streamedCoverSeq = null
   let browserBargeIn = false
   let recordingUtterance = false
+  let utteranceStart = 0
+  let bargeActive = false
   let sawRunning = false
   const vad = createAdaptiveVad()
   const splitter = createSentenceSplitter({ limit: 800, minChars: 4 })
+
+  const retireAttempt = (id) => {
+    if (id === null || id === undefined) return
+    retiredAttemptIds.add(id)
+    if (retiredAttemptIds.size > 32) {
+      const oldest = retiredAttemptIds.values().next().value
+      if (oldest !== undefined) retiredAttemptIds.delete(oldest)
+    }
+  }
 
   const emitPhase = (next) => {
     if (phase === next) return
@@ -77,10 +90,17 @@ export function createCascadeLiveSession({
     prev?.stop()
     if (silenceCurrent && (activeReplyTurn || streamInFlight)) {
       replySilenced = true
-      if (activeAttemptId !== null) silencedAttemptId = activeAttemptId
+      if (activeAttemptId !== null) {
+        silencedAttemptId = activeAttemptId
+        retireAttempt(activeAttemptId)
+      }
       const covered = plainSpeakableText(lastStreamRaw)
       if (covered) silencedCoverText = covered
     }
+    if (silenceCurrent && activeMessageSeq !== null) {
+      silencedMessageSeq = activeMessageSeq
+    }
+    activeMessageSeq = null
     activeReplyTurn = false
   }
 
@@ -159,6 +179,7 @@ export function createCascadeLiveSession({
             emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
           }
         } else if (status === 'idle') {
+          activeMessageSeq = null
           if (phase === 'speaking' && !recordingUtterance) {
             emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
           }
@@ -219,12 +240,14 @@ export function createCascadeLiveSession({
     if (priorInFlight) {
       replySilenced = true
       silencedAttemptId = priorAttempt
+      retireAttempt(priorAttempt)
       silencedCoverText = priorCover
       awaitingNewAttempt = true
       activeReplyTurn = false
     } else {
       replySilenced = false
       silencedAttemptId = priorCover ? priorAttempt : null
+      if (priorCover) retireAttempt(priorAttempt)
       silencedCoverText = priorCover
       awaitingNewAttempt = false
       activeAttemptId = null
@@ -254,8 +277,26 @@ export function createCascadeLiveSession({
   const handleStreamEvent = (event, data) => {
     if (!active || !data || data.sessionId !== sessionId) return
     if (event === 'stream') {
+      const incomingId = data.attemptId ?? null
+      // Any late event (chunk, replay start, or end) belonging to a previously retired/silenced
+      // attempt is dropped immediately so interleaved steer chunks from Turn A can never reset
+      // or corrupt Turn B's active splitter and stream state.
+      if (incomingId !== null && retiredAttemptIds.has(incomingId)) {
+        if (data.phase === undefined && data.text) {
+          const covered = plainSpeakableText(String(data.text))
+          if (covered) silencedCoverText = covered
+        } else if (data.phase === 'end') {
+          if (activeAttemptId === incomingId) streamInFlight = false
+          const covered = plainSpeakableText(lastStreamRaw)
+          if (covered) silencedCoverText = covered
+          if (awaitingNewAttempt && silencedAttemptId === incomingId) {
+            awaitingNewAttempt = false
+            replySilenced = false
+          }
+        }
+        return
+      }
       if (data.phase === 'start') {
-        const incomingId = data.attemptId ?? null
         // SSE reconnect replay of an already-silenced attempt must stay suppressed.
         if (incomingId !== null && incomingId === silencedAttemptId && (replySilenced || awaitingNewAttempt)) {
           streamInFlight = true
@@ -493,11 +534,13 @@ export function createCascadeLiveSession({
       if (remaining.length > 0) {
         const q = ensureQueue()
         if (q) {
+          if (msgSeq !== null) activeMessageSeq = msgSeq
           for (const sentence of remaining) q.enqueue(sentence)
           settleQueue(q)
           return
         }
       } else if (speechQueue?.isActive()) {
+        if (msgSeq !== null) activeMessageSeq = msgSeq
         settleQueue(speechQueue)
         return
       }
@@ -547,55 +590,52 @@ export function createCascadeLiveSession({
     await submitChain
   }
 
-  const startCaptureLoop = () => {
-    let smooth = 0
-    let utteranceStart = 0
-    let bargeActive = false
+  const stepVad = (rawLevel, now) => {
+    if (!active || !capture) return
     const limitMs = Math.max(2000, ((catalog?.maxDurationSeconds ?? 120) - 1) * 1000)
-
-    const tick = () => {
-      if (!active || !capture) return
-      const now = performance.now()
-      const rawLevel = capture.level()
-      smooth = smooth * 0.78 + rawLevel * 0.22
-      onLevel?.(Math.round(smooth * 100) / 100)
-
-      // Keep VAD active during 'thinking' and 'transcribing' as well so the user can
-      // voice-steer mid-work or speak back-to-back sentences without clipping the opening words.
-      // Pause VAD while an external Read Aloud holds audio output so speakers never loop back.
-      if (!muted && !suspendedByReadAloud && (recordingUtterance || phase === 'listening' || phase === 'hearing' || phase === 'speaking' || phase === 'thinking' || phase === 'transcribing')) {
-        const state = vad.step(rawLevel, now, { speaking: phase === 'speaking' && !recordingUtterance })
-        if (state === 'barge-in') {
-          bargeActive = true
+    // Drive VAD & max-duration enforcement directly from audio frames (never rAF) so
+    // hands-free voice stays live and utterance buffers never grow unbounded when backgrounded.
+    if (!muted && !suspendedByReadAloud && (recordingUtterance || phase === 'listening' || phase === 'hearing' || phase === 'speaking' || phase === 'thinking' || phase === 'transcribing')) {
+      const state = vad.step(rawLevel, now, { speaking: phase === 'speaking' && !recordingUtterance })
+      if (state === 'barge-in') {
+        bargeActive = true
+        recordingUtterance = true
+        utteranceStart = now
+        stopPlayback({ silenceCurrent: true })
+        capture.beginUtterance()
+        emitPhase('hearing')
+      } else if (state === 'speech') {
+        if (!recordingUtterance && (phase === 'listening' || phase === 'thinking' || phase === 'transcribing')) {
+          // Stop any active or queued TTS immediately so mid-work steering audio
+          // never gets contaminated by speaker playback.
+          bargeActive = false
           recordingUtterance = true
           utteranceStart = now
           stopPlayback({ silenceCurrent: true })
           capture.beginUtterance()
           emitPhase('hearing')
-        } else if (state === 'speech') {
-          if (!recordingUtterance && (phase === 'listening' || phase === 'thinking' || phase === 'transcribing')) {
-            // Stop any active or queued TTS immediately so mid-work steering audio
-            // never gets contaminated by speaker playback.
-            bargeActive = false
-            recordingUtterance = true
-            utteranceStart = now
-            stopPlayback({ silenceCurrent: true })
-            capture.beginUtterance()
-            emitPhase('hearing')
-          } else if (recordingUtterance && now - utteranceStart >= limitMs) {
-            const wasBarge = bargeActive
-            bargeActive = false
-            recordingUtterance = false
-            vad.reset()
-            void finishRecordedUtterance({ fromBargeIn: wasBarge })
-          }
-        } else if (state === 'done' && recordingUtterance) {
+        } else if (recordingUtterance && now - utteranceStart >= limitMs) {
           const wasBarge = bargeActive
           bargeActive = false
           recordingUtterance = false
+          vad.reset()
           void finishRecordedUtterance({ fromBargeIn: wasBarge })
         }
+      } else if (state === 'done' && recordingUtterance) {
+        const wasBarge = bargeActive
+        bargeActive = false
+        recordingUtterance = false
+        void finishRecordedUtterance({ fromBargeIn: wasBarge })
       }
+    }
+  }
+
+  const startLevelMeter = () => {
+    let smooth = 0
+    const tick = () => {
+      if (!active || !capture) return
+      smooth = smooth * 0.78 + capture.level() * 0.22
+      onLevel?.(Math.round(smooth * 100) / 100)
       frame = requestAnimationFrame(tick)
     }
     frame = requestAnimationFrame(tick)
@@ -683,8 +723,12 @@ export function createCascadeLiveSession({
     streamInFlight = false
     activeAttemptId = null
     silencedAttemptId = null
+    retiredAttemptIds.clear()
+    activeMessageSeq = null
     silencedMessageSeq = null
     silencedCoverText = ''
+    utteranceStart = 0
+    bargeActive = false
     turnTtsFailed = false
     lastStreamRaw = ''
     streamedCoverText = ''
@@ -706,13 +750,18 @@ export function createCascadeLiveSession({
           onSetupNeeded?.(res.catalog)
           return
         }
-        const opened = await openLiveAudioCapture({ preRollMs: 300 })
+        const maxUtteranceSeconds = Math.max(2, (catalog?.maxDurationSeconds ?? 120) - 1)
+        const opened = await openLiveAudioCapture({
+          preRollMs: 300,
+          maxUtteranceSeconds,
+          onLevel: (rawLevel, now) => stepVad(rawLevel, now),
+        })
         if (!active || ownStart !== startGen) { opened.close(); return }
         capture = opened
         if (muted || suspendedByReadAloud) capture.setMuted(true)
         bindStream()
         emitPhase(muted ? 'muted' : 'listening')
-        startCaptureLoop()
+        startLevelMeter()
         return
       } catch (error) {
         if (!active || ownStart !== startGen) return

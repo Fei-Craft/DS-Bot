@@ -208,7 +208,7 @@ const captureError = (kind, cause) => Object.assign(new Error(kind), { kind, cau
 // Persistent full-duplex microphone capture. Opens one MediaStream with hardware
 // AEC/NS/AGC, keeps a 300ms 16kHz pre-roll buffer, and slices utterances into
 // 16kHz PCM16 WAV without reopening the mic between turns.
-export async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } = {}) {
+export async function openLiveAudioCapture({ preRollMs = 300, maxUtteranceSeconds = 120, onPcm16 = null, onLevel = null } = {}) {
   const devices = navigator.mediaDevices
   if (!devices?.getUserMedia) throw captureError('unavailable')
   let stream
@@ -232,11 +232,13 @@ export async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } =
   let capturing = false
   let utteranceChunks = []
   let utteranceSamples = 0
+  const maxUtteranceSamples = Math.max(TARGET_RATE, Math.round(maxUtteranceSeconds * TARGET_RATE))
   // Coalesce 16kHz PCM into ~60ms frames (960 samples) so Realtime WebSockets send
   // ~17 frames/sec instead of spamming 128-sample AudioWorklet quanta (~375 frames/sec).
   const PCM_CHUNK_SAMPLES = 960
   let pcmPending = []
   let pcmPendingSamples = 0
+  let lastLevelAt = 0
   const preRoll = createPcmRingBuffer(Math.round((TARGET_RATE * preRollMs) / 1000))
 
   const flushPcmPending = () => {
@@ -274,10 +276,23 @@ export async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } =
       if (pcmPendingSamples >= PCM_CHUNK_SAMPLES) flushPcmPending()
     }
     if (capturing) {
-      utteranceChunks.push(pcm16k)
-      utteranceSamples += pcm16k.length
+      // Enforce a hard ceiling on buffered utterance samples so backgrounded tabs
+      // can never accumulate PCM memory unboundedly.
+      const remaining = maxUtteranceSamples - utteranceSamples
+      if (remaining > 0) {
+        const slice = pcm16k.length <= remaining ? pcm16k : pcm16k.subarray(0, remaining)
+        utteranceChunks.push(slice)
+        utteranceSamples += slice.length
+      }
     } else {
       preRoll.push(pcm16k)
+    }
+    if (typeof onLevel === 'function') {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      if (now - lastLevelAt >= 20) {
+        lastLevelAt = now
+        onLevel(currentLevel, now)
+      }
     }
   }
 

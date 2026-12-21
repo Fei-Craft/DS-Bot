@@ -1837,3 +1837,167 @@ test('Gemini Live WebSocket handshake settles cleanly when closed during CONNECT
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
   }
 })
+
+test('Cascade isolates retired Turn A chunks interleaved after Turn B start and suppresses trailing non-streamed blocks on interrupt', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const recs = []
+  class FakeRec {
+    constructor() { recs.push(this) }
+    start() {} stop() {} abort() {}
+  }
+  globalThis.window = { SpeechRecognition: FakeRec }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const streamListeners = new Set()
+    const spoken = []
+    let running = true
+    const session = createCascadeLiveSession({
+      sessionId: 'b1',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => running,
+    })
+    const emit = (event, data) => { for (const fn of streamListeners) fn(event, data) }
+    await session.start()
+
+    // 1. Interleaved A-start -> steer (retires A) -> B-start -> B-chunk -> late-A-chunk -> B-chunk2 -> A-end -> B-end.
+    emit('stream', { sessionId: 'b1', attemptId: 'att-A', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'att-A', text: 'Old alpha. Old beta' })
+    await tick()
+    assert.deepEqual(spoken, ['Old alpha.'])
+
+    recs[0].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'Switch to plan B' } }] })
+    await tick()
+
+    emit('stream', { sessionId: 'b1', attemptId: 'att-B', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'att-B', text: 'Plan B step one. ' })
+    await tick()
+    // Late chunk and end from retired Turn A must NOT reset Turn B or re-speak Turn A!
+    emit('stream', { sessionId: 'b1', attemptId: 'att-A', text: 'Old alpha. Old beta done. Old gamma.' })
+    emit('stream', { sessionId: 'b1', attemptId: 'att-A', phase: 'end' })
+    emit('stream', { sessionId: 'b1', attemptId: 'att-B', text: 'Plan B step one. Plan B step two.' })
+    emit('stream', { sessionId: 'b1', attemptId: 'att-B', phase: 'end' })
+    await tick()
+    assert.deepEqual(spoken, ['Old alpha.', 'Plan B step one.', 'Plan B step two.'])
+    FakeAudio.all.at(-2).end()
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // 2. Non-streamed multi-block reply: clicking interrupt() on block 0 must suppress block 1 of the same seq.
+    running = false
+    const beforeNonStream = spoken.length
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 90, block: 0, text: 'Non-stream block zero.' } })
+    await tick()
+    assert.equal(spoken.length, beforeNonStream + 1)
+    session.interrupt()
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 90, block: 1, text: 'Non-stream block one.' } })
+    await tick()
+    assert.equal(spoken.length, beforeNonStream + 1)
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('Gemini Live interrupt() silences remaining audio frames of the in-flight turn until turnComplete', async () => {
+  setupAudioEnv()
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevAudioCtx = globalThis.AudioContext
+  const prevWs = globalThis.WebSocket
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const track = { enabled: true, stop() {} }
+  const fakeStream = { getTracks: () => [track], getAudioTracks: () => [track] }
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { language: 'en-US', mediaDevices: { getUserMedia: async () => fakeStream } },
+    configurable: true,
+  })
+  let startedSources = 0
+  globalThis.AudioContext = class FakeAudioContext {
+    constructor() { this.sampleRate = 24000; this.currentTime = 0; this.destination = {} }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+    createScriptProcessor() { return { connect() {}, disconnect() {} } }
+    createBuffer(_ch, len) { return { duration: len / 24000, copyToChannel() {} } }
+    createBufferSource() { return { connect() {}, start() { startedSources += 1 }, stop() {} } }
+    close() { return Promise.resolve() }
+  }
+  const sockets = []
+  globalThis.WebSocket = class FakeWs {
+    constructor() { this.readyState = 1; sockets.push(this) }
+    send() {}
+    close() { this.readyState = 3 }
+  }
+  globalThis.WebSocket.OPEN = 1
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    const phases = []
+    const session = createRealtimeLiveSession({
+      provider: 'gemini',
+      sessionId: 'b1',
+      actions: {
+        createRealtimeSession: async () => ({ token: 'tok', wsUrl: 'wss://example.test/ws', instructions: 'hi' }),
+        send: async () => {},
+      },
+      onState: p => phases.push(p),
+    })
+    const pending = session.start()
+    await tick()
+    sockets[0].onopen?.()
+    await pending
+    sockets[0].onmessage?.({ data: JSON.stringify({ setupComplete: {} }) })
+    await tick()
+
+    // First audio chunk plays normally.
+    const pcmChunk = Buffer.from(new Int16Array([1000, -1000, 1000, -1000]).buffer).toString('base64')
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 1)
+
+    // User clicks Stop speaking -> subsequent chunks of the SAME turn MUST stay silent!
+    session.interrupt()
+    assert.equal(phases.at(-1), 'listening')
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 1)
+
+    // Turn completes -> next turn plays normally again.
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { turnComplete: true } }) })
+    await tick()
+    sockets[0].onmessage?.({ data: JSON.stringify({ serverContent: { modelTurn: { parts: [{ inlineData: { data: pcmChunk } }] } } }) })
+    await tick()
+    assert.equal(startedSources, 2)
+    session.stop()
+  } finally {
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.AudioContext = prevAudioCtx
+    globalThis.WebSocket = prevWs
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})

@@ -85,6 +85,7 @@ export function createRealtimeLiveSession({
   let decodeChain = Promise.resolve()
   let sessionCtl = null
   let cancelHandshake = null
+  let silencedGeminiTurn = false
 
   const emitPhase = (next) => {
     if (phase === next) return
@@ -102,6 +103,7 @@ export function createRealtimeLiveSession({
 
   const teardownTransport = () => {
     connected = false
+    silencedGeminiTurn = false
     sessionCtl?.abort()
     sessionCtl = null
     const rejectHandshake = cancelHandshake
@@ -389,12 +391,13 @@ export function createRealtimeLiveSession({
           return
         }
         if (msg.serverContent?.interrupted) {
+          silencedGeminiTurn = false
           clearGeminiAudio()
           emitPhase(muted ? 'muted' : 'listening')
           return
         }
         const parts = msg.serverContent?.modelTurn?.parts
-        if (Array.isArray(parts)) {
+        if (Array.isArray(parts) && !silencedGeminiTurn) {
           for (const part of parts) {
             if (part.inlineData?.data) playGeminiPcm24k(part.inlineData.data)
             if (typeof part.text === 'string' && part.text.trim()) {
@@ -402,11 +405,15 @@ export function createRealtimeLiveSession({
             }
           }
         }
-        if (msg.serverContent?.turnComplete && activeSources.size === 0 && (phase === 'thinking' || phase === 'speaking')) {
-          emitPhase(muted ? 'muted' : 'listening')
+        if (msg.serverContent?.turnComplete) {
+          silencedGeminiTurn = false
+          if (activeSources.size === 0 && (phase === 'thinking' || phase === 'speaking')) {
+            emitPhase(muted ? 'muted' : 'listening')
+          }
         }
         const calls = msg.toolCall?.functionCalls
         if (Array.isArray(calls) && calls.length > 0) {
+          silencedGeminiTurn = false
           emitPhase('thinking')
           void Promise.all(calls.map(async (call) => ({
             id: call.id,
@@ -471,6 +478,7 @@ export function createRealtimeLiveSession({
   const liveAudioOwner = {
     onSuspend() {
       suspendedByReadAloud = true
+      silencedGeminiTurn = true
       capture?.setMuted(true)
       clearGeminiAudio()
       if (remoteAudio) remoteAudio.muted = true
@@ -530,12 +538,14 @@ export function createRealtimeLiveSession({
       }
       muted = false
       suspendedByReadAloud = false
+      silencedGeminiTurn = false
       speechController.claimLive(liveAudioOwner)
       capture.setMuted(false)
       if (remoteAudio) remoteAudio.muted = false
       emitPhase('listening')
     },
     interrupt() {
+      if (ws) silencedGeminiTurn = true
       clearGeminiAudio()
       cancelOpenAiOutput()
       if (active && phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
@@ -553,6 +563,7 @@ export function createRealtimeLiveSession({
         }))
         dc.send(JSON.stringify({ type: 'response.create' }))
       } else if (ws?.readyState === 'open') {
+        silencedGeminiTurn = false
         ws.send(JSON.stringify({
           clientContent: {
             turns: [{ role: 'user', parts: [{ text: `[Background work update] ${summary}. Briefly report this to the user aloud.` }] }],
