@@ -122,29 +122,30 @@ export function ReleaseNotesModal({
             ) : (
               <Text style={[type.small, { color: p.ink2 }]}>{t('No release notes for this version yet.')}</Text>
             )}
-            {entry && sponsor ? (
-              <View style={[styles.sponsor, { backgroundColor: p.sidebar, borderColor: p.line2 }]}>
-                <View style={styles.sponsorHead}>
-                  <Text style={[styles.sponsorTitle, { color: p.ink }]}>{sponsor.title}</Text>
-                  <View style={[styles.sponsorTag, { backgroundColor: p.tagBg }]}>
-                    <Text style={[styles.sponsorTagText, { color: p.tagInk }]}>{t('Sponsored')}</Text>
-                  </View>
-                </View>
-                <Text style={[styles.sponsorBody, { color: p.ink2 }]}>{sponsor.body}</Text>
-                {sponsorHref ? (
-                  <Pressable
-                    accessibilityRole="link"
-                    hitSlop={8}
-                    onPress={() => openExternal(sponsorHref)}
-                    style={({ pressed }) => [styles.sponsorLink, pressed && { opacity: 0.7 }]}
-                  >
-                    <Text style={[styles.sponsorLinkText, { color: p.accent }]}>{`${sponsorLinkLabel} ↗`}</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            ) : null}
             {linkError ? <Text style={[type.caption, { color: p.danger }]}>{linkError}</Text> : null}
           </ScrollView>
+
+          {entry && sponsor ? (
+            <View style={[styles.sponsor, { backgroundColor: p.sidebar, borderColor: p.line2, marginHorizontal: 18, marginBottom: 12 }]}>
+              <View style={styles.sponsorHead}>
+                <Text style={[styles.sponsorTitle, { color: p.ink }]}>{sponsor.title}</Text>
+                <View style={[styles.sponsorTag, { backgroundColor: p.tagBg }]}>
+                  <Text style={[styles.sponsorTagText, { color: p.tagInk }]}>{t('Sponsored')}</Text>
+                </View>
+              </View>
+              <Text style={[styles.sponsorBody, { color: p.ink2 }]}>{sponsor.body}</Text>
+              {sponsorHref ? (
+                <Pressable
+                  accessibilityRole="link"
+                  hitSlop={8}
+                  onPress={() => openExternal(sponsorHref)}
+                  style={({ pressed }) => [styles.sponsorLink, pressed && { opacity: 0.7 }]}
+                >
+                  <Text style={[styles.sponsorLinkText, { color: p.accent }]}>{`${sponsorLinkLabel} ↗`}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
 
           <View style={[styles.footer, { borderTopColor: p.line }]}>
             <Pressable accessibilityRole="link" onPress={() => openExternal(RELEASES_URL)} style={styles.linkBtn}>
