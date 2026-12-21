@@ -10,6 +10,10 @@ import { t } from './i18n.js'
 
 const matchesWrite = (owner, patch) => owner.model === patch.model
   && (patch.effort === undefined || (owner.effort ?? null) === patch.effort)
+// A snapshot at or after the acknowledged write can already contain a superseding edit.
+const pendingWrite = (owner, write, revision) => write != null && (
+  Number.isSafeInteger(write.revision) ? !(revision >= write.revision) : !matchesWrite(owner, write.patch)
+)
 
 // What a run left behind, in one line: the members' tally, every member that failed with
 // its reason, and the group's own Session, which is not a Bot and can fail on its own.
@@ -34,22 +38,23 @@ export function GroupModelPicker({ room, members, roster, actions }) {
   // therefore reads the newest props here, plus what this picker already wrote to the host:
   // a pick that returns to a stop an earlier run moved away from is a change again.
   const latest = useRef({ room, members, roster, actions })
-  latest.current = { room, members, roster, actions }
   const written = useRef({ room: null, bots: new Map() })
   // A finished RPC can precede the React commit that carries its roster update.
   useLayoutEffect(() => {
-    if (written.current.room !== null && matchesWrite(room, written.current.room)) written.current.room = null
+    latest.current = { room, members, roster, actions }
+    if (!pendingWrite(room, written.current.room, roster?.revision)) written.current.room = null
     const seen = new Set()
     for (const bot of members) {
       seen.add(bot.id)
-      const patch = written.current.bots.get(bot.id)
-      if (patch !== undefined && matchesWrite(bot, patch)) written.current.bots.delete(bot.id)
+      const write = written.current.bots.get(bot.id)
+      if (!pendingWrite(bot, write, roster?.revision)) written.current.bots.delete(bot.id)
     }
     for (const id of written.current.bots.keys()) if (!seen.has(id)) written.current.bots.delete(id)
   })
-  const withWrites = (room, members) => ({
-    own: written.current.room === null ? room : { ...room, ...written.current.room },
-    bots: members.map(bot => (written.current.bots.has(bot.id) ? { ...bot, ...written.current.bots.get(bot.id) } : bot)),
+  const overlay = (owner, write, revision) => pendingWrite(owner, write, revision) ? { ...owner, ...write.patch } : owner
+  const withWrites = (room, members, revision) => ({
+    own: overlay(room, written.current.room, revision),
+    bots: members.map(bot => overlay(bot, written.current.bots.get(bot.id), revision)),
   })
   const readOnly = Boolean(roster?.readOnly)
   const apply = (ref, effort) => {
@@ -60,17 +65,17 @@ export function GroupModelPicker({ room, members, roster, actions }) {
     const setRoomModel = async (roomId, model, level) => {
       const reply = await latest.current.actions.sideCall('room-model', { roomId, ref: model, ...(level === undefined ? {} : { effort: level }) })
       const applied = reply !== null && typeof reply === 'object' ? { model: typeof reply.ref === 'string' ? reply.ref : model, effort: reply.effort ?? null } : { model, effort: level }
-      written.current.room = applied
+      written.current.room = { patch: applied, revision: reply?.revision }
       return reply
     }
     const updateBot = async (id, patch) => {
-      const reply = await latest.current.actions.updateBot(id, patch)
-      written.current.bots.set(id, { ...(written.current.bots.get(id) ?? {}), ...patch })
+      const reply = await latest.current.actions.updateBot(id, patch, { withRevision: true })
+      written.current.bots.set(id, { patch: { ...written.current.bots.get(id)?.patch, ...patch }, revision: reply?.revision })
       return reply
     }
     const run = last.current.then(() => {
       const { room: current, members: people, roster: team } = latest.current
-      const { own, bots } = withWrites(current, people)
+      const { own, bots } = withWrites(current, people, team.revision)
       return runGroupModelChange({ members: bots, room: own, ref, effort, models: team.models, updateBot, setRoomModel })
     })
     last.current = run.then(() => {}, () => {})
@@ -91,7 +96,7 @@ export function GroupModelPicker({ room, members, roster, actions }) {
     })
   }
   const hasFailure = (results ?? []).some(entry => entry.status === 'failed')
-  const { own, bots } = withWrites(room, members)
+  const { own, bots } = withWrites(room, members, roster?.revision)
   const reapplyEffort = own.model !== undefined && planGroupModelChange(
     bots, own.model, roster?.models, own.effort ?? null,
   ).some(entry => entry.action === 'change')
@@ -108,7 +113,10 @@ export function GroupModelPicker({ room, members, roster, actions }) {
       label: t("Change every member's model"),
       leading,
       onPick: (ref) => { apply(ref)?.catch(() => {}) },
-      onPickEffort: effort => apply(written.current.room?.model ?? latest.current.room.model, effort === undefined ? null : effort),
+      onPickEffort: (effort) => {
+        const { room, roster } = latest.current
+        return apply(overlay(room, written.current.room, roster?.revision).model, effort === undefined ? null : effort)
+      },
       reapplyEffort,
     }),
     results === null ? null : h('div', { className: 'bt-gm-status', role: 'status', 'data-tone': hasFailure ? 'danger' : undefined }, groupChangeLine(results)))

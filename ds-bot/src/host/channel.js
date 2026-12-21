@@ -824,7 +824,8 @@ export function install(rt) {
     'room-model': {
       handler: async ({ body }) => {
         await rt.load()
-        return rt.setRoomModel(String(body.roomId ?? ''), body.ref, body.effort)
+        const pick = await rt.setRoomModel(String(body.roomId ?? ''), body.ref, body.effort)
+        return { ...pick, revision: state.revision }
       },
     },
   })
@@ -1311,9 +1312,11 @@ export function install(rt) {
           const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
           return ok(bot)
         }
-        case 'update-bot':
+        case 'update-bot': {
           await rt.load()
-          return ok(await rt.updateBot(body.id, body))
+          const bot = await rt.updateBot(body.id, body)
+          return ok(body.withRevision === true ? { ...bot, revision: state.revision } : bot)
+        }
         // Give up one wait for a hand-off that will not come back: only that sub-work
         // closes, with an explicit result for the work above it.
         case 'abandon-work':

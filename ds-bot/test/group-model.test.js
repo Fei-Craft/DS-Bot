@@ -208,13 +208,13 @@ test('a completed batch still shows its writes and accepts a reversal before the
   const props = {
     room: { ...room, model },
     members: [{ ...members[0], model }],
-    roster: { models: MODELS },
+    roster: { models: MODELS, revision: 10 },
     actions: {
       sideCall: async (name, body) => {
         calls.push([name, body])
-        return { ref: body.ref, effort: body.effort }
+        return { ref: body.ref, effort: body.effort, revision: 12 }
       },
-      updateBot: async (id, patch) => { calls.push(['bot', id, patch]) },
+      updateBot: async (id, patch) => { calls.push(['bot', id, patch]); return { revision: 13 } },
     },
   }
   const render = mount(GroupModelPicker)
@@ -224,12 +224,68 @@ test('a completed batch still shows its writes and accepts a reversal before the
   const stale = menu(props)
   assert.equal(stale.disabled, false)
   assert.equal(stale.bot.effort, 'high')
-  const partial = menu({ ...props, members: props.members.map(bot => ({ ...bot, effort: 'high' })) })
+  const partial = menu({
+    ...props,
+    roster: { ...props.roster, revision: 11 },
+    members: props.members.map(bot => ({ ...bot, effort: 'high' })),
+  })
   await partial.onPickEffort(undefined)
   assert.deepEqual(plain(calls), [
     ['room-model', { roomId: 'r1', ref: model, effort: null }],
     ['bot', 'chief', { model, effort: null }],
   ])
+})
+
+test('a newer roster supersedes successful writes that were never displayed in a roster snapshot', async () => {
+  const calls = []
+  const model = MODELS[0].ref
+  const other = 'official/pro'
+  const render = mount(GroupModelPicker)
+  const menu = props => walk(render(props)).find(node => typeof node.props?.onPickEffort === 'function').props
+  let superseded = false
+  let requestedRevision
+  const props = {
+    room: { ...room, model: other },
+    members: [{ ...members[0], model: other }],
+    roster: { models: [...MODELS, { ...MODELS[0], ref: other }], revision: 10 },
+    actions: {
+      sideCall: async (name, body) => {
+        calls.push([name, body])
+        return { ref: body.ref, effort: body.effort, revision: 11 }
+      },
+      updateBot: async (id, patch, options) => {
+        requestedRevision = options?.withRevision
+        calls.push(['bot', id, patch])
+        if (!superseded) {
+          superseded = true
+          menu(newerProps)
+        }
+        return { revision: 12 }
+      },
+    },
+  }
+  const newerProps = {
+    ...props,
+    roster: { ...props.roster, revision: 13 },
+    room: { ...props.room, effort: 'low' },
+    members: props.members.map(bot => ({ ...bot, effort: 'low' })),
+  }
+  menu(props).onPick(model)
+  await settle()
+  assert.deepEqual(plain(calls), [
+    ['room-model', { roomId: 'r1', ref: model }],
+    ['bot', 'chief', { model }],
+  ])
+  const newer = menu(newerProps)
+  assert.equal(newer.bot.model, other)
+  calls.length = 0
+  newer.onPick(model)
+  await settle()
+  assert.deepEqual(plain(calls), [
+    ['room-model', { roomId: 'r1', ref: model }],
+    ['bot', 'chief', { model }],
+  ])
+  assert.equal(requestedRevision, true)
 })
 
 test('a mixed group can commit its current Thinking level or reset to its current Default', async () => {

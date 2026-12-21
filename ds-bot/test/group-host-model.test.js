@@ -77,8 +77,9 @@ test("a group chat's own model is saved on the group and survives a later sync",
   t.after(stop)
   const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
   selected.length = 0
-  assert.deepEqual(await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' }), {
-    ok: true, value: { ref: 'deepseek/v4-flash', effort: null },
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash' })
+  assert.deepEqual(reply, {
+    ok: true, value: { ref: 'deepseek/v4-flash', effort: null, revision: rt.state.revision },
   })
   assert.equal(rt.roomOf(room.id).model, 'deepseek/v4-flash')
   assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash`])
@@ -120,8 +121,9 @@ test('a thinking level picked for the group is saved and applied to its own Sess
   ctx.llm.resolveModelInfo = async () => ({ reasoning: { efforts: [{ id: 'high', name: 'High' }] } })
   const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
   selected.length = 0
-  assert.deepEqual(await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: 'High' }), {
-    ok: true, value: { ref: 'deepseek/v4-flash', effort: 'high' },
+  const reply = await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: 'High' })
+  assert.deepEqual(reply, {
+    ok: true, value: { ref: 'deepseek/v4-flash', effort: 'high', revision: rt.state.revision },
   })
   assert.equal(rt.roomOf(room.id).effort, 'high')
   assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash:high`])
@@ -130,6 +132,18 @@ test('a thinking level picked for the group is saved and applied to its own Sess
   await rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-flash', effort: null })
   assert.equal(rt.roomOf(room.id).effort, undefined)
   assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash`])
+})
+
+test('a member model write can return the roster revision needed to acknowledge it', async (t) => {
+  const { rt, ctx, stop } = await start()
+  t.after(stop)
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  const before = rt.state.revision
+  const reply = await rt.channelCall('update-bot', { id: 'a', model: 'deepseek/v4-pro', withRevision: true })
+  assert.equal(reply.ok, true)
+  assert.equal(reply.value.model, 'deepseek/v4-pro')
+  assert.ok(reply.value.revision > before)
+  assert.equal(reply.value.revision, rt.state.revision)
 })
 
 test('an explicit off pick supersedes the group route’s old off refusal', async (t) => {
@@ -314,8 +328,11 @@ test('overlapping room picks inherit effort from the earlier committed pick', as
   await saving
   const second = rt.channelCall('room-model', { roomId: room.id, ref: 'deepseek/v4-pro' })
   release()
-  assert.equal((await first).ok, true)
-  assert.deepEqual(await second, { ok: true, value: { ref: 'deepseek/v4-pro', effort: 'high' } })
+  const firstReply = await first
+  assert.equal(firstReply.ok, true)
+  const secondReply = await second
+  assert.deepEqual(secondReply, { ok: true, value: { ref: 'deepseek/v4-pro', effort: 'high', revision: rt.state.revision } })
+  assert.ok(firstReply.value.revision < secondReply.value.revision)
   assert.deepEqual(selected, [`${room.id}:deepseek/v4-flash:high`, `${room.id}:deepseek/v4-pro:high`])
 })
 
