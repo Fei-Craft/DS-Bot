@@ -6,6 +6,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { classify as classifyComputerCall } from './computer/catalog.js'
 import { cliPath as officeCliPath } from './office-skills.js'
 import {
   DEFAULT_AUTONOMY_POLICY,
@@ -22,6 +23,8 @@ import { fenceQuotedText } from '../shared/quoted-text-fence.js'
 import {
   filterExternalSignals,
   inspectWorkspacePresence,
+  isGitMetadataPath,
+  isGitRepoConfigSafe,
   isPathInsideRoots,
   scanBotHandoffThreads,
   scanBotMemoryCommitments,
@@ -930,10 +933,23 @@ export function install(rt) {
       const baseDir = typeof req.cwd === 'string' && req.cwd.trim() !== ''
         ? req.cwd.trim()
         : effectiveBotWorkDir(bot)
-      // Fail closed when a Bot has NO configured workspace root (e.g. Private Bot without workDir/extraDirs)
-      // or when targetPath (resolved against live session cwd) escapes workspace roots / symlinks.
-      if (roots.length === 0 || !isPathInsideRoots(req.targetPath, roots, { baseDir })) {
+      // Fail closed when a Bot has NO configured workspace root (e.g. Private Bot without workDir/extraDirs),
+      // when targetPath (resolved against live session cwd) escapes workspace roots / symlinks,
+      // or when an autonomous write attempts to modify `.git/` metadata / `.gitattributes` / `.gitmodules`.
+      if (
+        roots.length === 0
+        || !isPathInsideRoots(req.targetPath, roots, { baseDir })
+        || (req.reason !== 'working_directory_check' && req.reason !== 'shell_cwd_check' && req.reason !== 'shell_cd_target' && req.reason !== 'git_workdir_check' && isGitMetadataPath(req.targetPath, { baseDir }))
+      ) {
         req.outsideWorkspace = true
+      } else if (req.reason === 'git_workdir_check') {
+        const resolvedGitTarget = resolveAgainstCwd(req.targetPath, baseDir)
+        if (resolvedGitTarget && !isGitRepoConfigSafe(resolvedGitTarget)) {
+          return evaluateAutonomyBoundary(
+            { action: 'delete_user_data', tool: req.tool, reason: 'git_unsafe_repo_config' },
+            { autonomy, approvedByHuman: false },
+          )
+        }
       }
     }
     const approvedByHuman = options?.approvedByHuman === true || req.approvedByHuman === true
@@ -941,20 +957,44 @@ export function install(rt) {
   }
 
   function extractToolActionRequests(toolName, args, { sessionCwd = null } = {}) {
-    const name = String(toolName ?? '').trim().toLowerCase()
+    const rawName = String(toolName ?? '').trim()
+    const name = rawName.toLowerCase()
     const payload = args && typeof args === 'object' ? args : {}
     if (BILLING_TOOL_RE.test(name)) {
       return [{ action: 'spend_money', tool: name }]
-    }
-    if (isExternalMutatingTool(name)) {
-      return [{ action: 'external_send', tool: name, reason: 'external_or_mcp_mutation' }]
     }
     if (CODE_EXEC_TOOL_NAMES.has(name)) {
       // Arbitrary Python/JS/CUA code and raw interactive terminal_send REPL input cannot be statically verified.
       return [{ action: 'delete_user_data', tool: name, reason: 'unverified_code_execution' }]
     }
+    // Canonical computer-use classification (`cua` + `cua_driver_native__*` via `computer/catalog.js`):
+    // normalize stringified `cua.params` identically to `computer/index.js:normalizeCuaExecutionArguments`
+    // before classifying so `{"method":"screenshot","params":"{\"useSystemInput\":true}"}` cannot bypass
+    // L3 ahead of `computerGate`; allow ONLY pure read-only `observe` calls and deny ALL GUI mutations.
+    let cuaPayload = payload
+    if (name === 'cua' && typeof payload.params === 'string') {
+      const trimmed = payload.params.trim()
+      if (trimmed !== '') {
+        const parsedParams = parseJsonSafe(trimmed, null)
+        if (!parsedParams || typeof parsedParams !== 'object' || Array.isArray(parsedParams)) {
+          return [{ action: 'external_send', tool: name, reason: 'cua_gui_mutation' }]
+        }
+        cuaPayload = { ...payload, params: parsedParams }
+      }
+    }
+    const computerCall = classifyComputerCall(name, cuaPayload)
+    if (computerCall !== undefined) {
+      if (computerCall.kind !== 'observe') {
+        return [{ action: 'external_send', tool: name, reason: 'cua_gui_mutation' }]
+      }
+      return []
+    }
+    if (name === 'computer' || isExternalMutatingTool(name)) {
+      return [{ action: 'external_send', tool: name, reason: 'external_or_mcp_mutation' }]
+    }
     if (WORKING_DIR_TOOL_NAMES.has(name)) {
-      const targetDir = payload.path ?? payload.directory ?? payload.cwd ?? payload.dir ?? payload.working_directory ?? null
+      // Canonical DS Bot `working_directory` contract uses `{ cd: "subdir" }` (see `tools.js:1595`).
+      const targetDir = payload.cd ?? payload.path ?? payload.directory ?? payload.cwd ?? payload.dir ?? payload.working_directory ?? null
       if (typeof targetDir === 'string' && targetDir.trim() !== '') {
         const cleanDir = targetDir.trim()
         const badPattern = cleanDir.startsWith('~') || /[$*?]/.test(cleanDir)
@@ -967,6 +1007,8 @@ export function install(rt) {
           reason: 'working_directory_check',
         }]
       }
+      // Empty `{}` call is a read-only current-directory query; non-empty unparsed payloads fail closed.
+      if (Object.keys(payload).length === 0) return []
       return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'working_directory_unparsed' }]
     }
     if (FILE_DELETE_TOOL_NAMES.has(name)) {
@@ -999,6 +1041,7 @@ export function install(rt) {
         ? resolveAgainstCwd(explicitCwd, sessionCwd)
         : sessionCwd
       const allowedNodeScripts = [officeCliPath()].filter(Boolean)
+      const powerShell = name === 'pwsh' || name === 'powershell'
       const candidates = [
         payload.command, payload.cmd, payload.script, payload.text,
         payload.input, payload.code, payload.CommandLine,
@@ -1013,8 +1056,13 @@ export function install(rt) {
         }
       }
       for (const cmd of candidates) {
-        for (const redline of inspectShellRedlinesAll(cmd, { cwd: effectiveShellCwd, allowedNodeScripts })) {
+        for (const redline of inspectShellRedlinesAll(cmd, { cwd: effectiveShellCwd, allowedNodeScripts, powerShell })) {
           reqs.push({ ...redline, ...(effectiveShellCwd ? { cwd: effectiveShellCwd } : {}), tool: name })
+        }
+        // Defense-in-depth for read-only `git` commands: fail closed if the target repo's `.git/config`
+        // configures executable monitors, hooksPath, external diff, textconv, filters, or includes.
+        if (/(?:^|[\s;|&])git(?:\.exe)?(?:\s|$)/i.test(cmd) && effectiveShellCwd && !isGitRepoConfigSafe(effectiveShellCwd)) {
+          reqs.push({ action: 'delete_user_data', tool: name, reason: 'git_unsafe_repo_config' })
         }
       }
       return reqs
@@ -1183,7 +1231,7 @@ export function install(rt) {
     }
   }
 
-  async function scanSingleBotInner(bot, { force = false, externalSignalsOverride = null } = {}) {
+  async function scanSingleBotInner(bot, { force = false, externalSignalsOverride = null, workspaceCache = null } = {}) {
     if (isBotGone(bot.id)) {
       return { botId: bot.id, autonomy: effectiveAutonomy(bot, state.prefs), pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
     }
@@ -1223,7 +1271,15 @@ export function install(rt) {
     const lastUserAt = lastUserActivityByBot.get(bot.id) ?? 0
     const recentlyActive = lastUserAt > 0 && (nowMs - lastUserAt) < policy.humanIdleMs
     const workspaceDir = effectiveBotWorkDir(bot)
-    const workspace = await inspectWorkspacePresence(workspaceDir, { nowMs, recentEditWindowMs: policy.humanIdleMs })
+    const wsCacheKey = workspaceCache && workspaceDir ? `${workspaceDir}\0${policy.humanIdleMs}` : null
+    let workspace
+    if (wsCacheKey && workspaceCache.has(wsCacheKey)) {
+      workspace = await workspaceCache.get(wsCacheKey)
+    } else {
+      const wsPromise = inspectWorkspacePresence(workspaceDir, { nowMs, recentEditWindowMs: policy.humanIdleMs })
+      if (wsCacheKey) workspaceCache.set(wsCacheKey, wsPromise)
+      workspace = await wsPromise
+    }
     if (isBotGone(bot.id)) {
       return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
     }
@@ -1811,11 +1867,14 @@ export function install(rt) {
       ? (rt.botOf(botId) ? [botId] : [])
       : Object.keys(state.bots ?? {})
     if (botId && targetIds.length === 0) throw notFound('Bot not found')
+    // Deduplicate async workspace scans across Bots sharing the same workspace within one sweep.
+    const workspaceCache = targetIds.length > 1 ? new Map() : null
+    const scanOpts = workspaceCache ? { ...options, workspaceCache } : options
     const results = []
     for (const id of targetIds) {
       const liveBot = rt.botOf(id)
       if (!liveBot) continue
-      results.push(await scanSingleBot(liveBot, options))
+      results.push(await scanSingleBot(liveBot, scanOpts))
     }
     return botId ? results[0] : { scanned: results.length, results }
   }
@@ -2372,7 +2431,7 @@ export function install(rt) {
   // Evaluates L3 redlines BEFORE `await next()` so constitutionally forbidden tool calls
   // fail fast without triggering downstream user approval prompts or reviewer LLM calls;
   // `sessionCwdBySession` updates only AFTER `await next()` returns `{ kind: 'allow' }`.
-  ctx.on?.('tools/pre-execute', async (exec, next) => {
+  ctx.on?.('tools/pre-execute', async function autonomyGate(exec, next) {
     const callerSessionId = exec?.agent?.id
     if (!callerSessionId) return next()
     // Resolve active autonomy context either directly on this session OR via any parentSession chain
@@ -2400,7 +2459,7 @@ export function install(rt) {
       // subsequent autonomy turn on the same persistent session resolves relative paths accurately.
       const nonAutoName = String(exec.name ?? '').trim().toLowerCase()
       if (botId && WORKING_DIR_TOOL_NAMES.has(nonAutoName)) {
-        const rawDir = exec.arguments?.path ?? exec.arguments?.directory ?? exec.arguments?.cwd ?? exec.arguments?.dir ?? exec.arguments?.working_directory ?? null
+        const rawDir = exec.arguments?.cd ?? exec.arguments?.path ?? exec.arguments?.directory ?? exec.arguments?.cwd ?? exec.arguments?.dir ?? exec.arguments?.working_directory ?? null
         if (typeof rawDir === 'string' && rawDir.trim() !== '' && !rawDir.trim().startsWith('~')) {
           const base = resolveLiveSessionCwd(exec, rt.botOf(botId))
           const resolvedDir = resolveAgainstCwd(rawDir.trim(), base)

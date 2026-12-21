@@ -6,6 +6,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { lstat as lstatAsync, readdir as readdirAsync } from 'node:fs/promises'
 import { dirname, join, parse, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -132,6 +133,79 @@ export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {
   return validRoots.some(root => realTarget === root || realTarget.startsWith(root + sep))
 }
 
+// Blocks autonomous file writes to `.git/` metadata, `.gitattributes`, and `.gitmodules`
+// (including through symlinks resolving into `.git/`), so an autonomy turn can never plant
+// Git hooks, clean/smudge filters, or `.git/config` overrides.
+export function isGitMetadataPath(targetPath, { baseDir = null } = {}) {
+  if (typeof targetPath !== 'string' || targetPath.trim() === '') return false
+  const resolved = baseDir ? resolve(baseDir, targetPath.trim()) : targetPath.trim()
+  const candidates = [resolved]
+  try {
+    const real = safeRealpath(resolved)
+    if (real && real !== resolved) candidates.push(real)
+  } catch {}
+  for (const candidate of candidates) {
+    const parts = candidate.replace(/\\/g, '/').split('/').filter(Boolean).map(p => p.toLowerCase())
+    if (parts.includes('.git')) return true
+    const baseName = parts.at(-1) ?? ''
+    if (baseName === '.gitattributes' || baseName === '.gitmodules') return true
+  }
+  return false
+}
+
+const UNSAFE_GIT_CONFIG_RE = /\b(?:fsmonitor|hookspath|textconv|sshcommand|askpass|pager|editor|gitproxy)\s*=|^\s*\[(?:filter|include|includeIf|alias|difftool|mergetool|pager)\b|^\s*(?:external|cmd|command|clean|smudge|process)\s*=/im
+
+function inspectGitDirConfigsSafe(gitDir) {
+  const configPaths = [join(gitDir, 'config'), join(gitDir, 'config.worktree')]
+  const commonDirFile = join(gitDir, 'commondir')
+  if (existsSync(commonDirFile)) {
+    const commonRel = readFileSync(commonDirFile, 'utf8').trim()
+    if (commonRel !== '') configPaths.push(join(resolve(gitDir, commonRel), 'config'))
+  }
+  for (const cfgPath of configPaths) {
+    if (!existsSync(cfgPath)) continue
+    const cfg = readFileSync(cfgPath, 'utf8')
+    if (UNSAFE_GIT_CONFIG_RE.test(cfg)) return false
+  }
+  return true
+}
+
+// Checks whether the enclosing Git repository's `.git/config` (or linked worktree
+// `config.worktree` / `commondir/config`, or an explicit `--git-dir`) defines repo-controlled
+// executable monitors, external diffs, textconv/clean/smudge filters, custom hooksPath, or includes.
+export function isGitRepoConfigSafe(dir) {
+  if (typeof dir !== 'string' || dir.trim() === '') return true
+  let cur = safeRealpath(dir.trim())
+  // Handle an explicit `--git-dir` pointing directly at a Git directory containing `config` / `HEAD`.
+  try {
+    if (existsSync(join(cur, 'config')) && existsSync(join(cur, 'HEAD'))) {
+      if (!inspectGitDirConfigsSafe(cur)) return false
+    }
+  } catch {
+    return false
+  }
+  for (let depth = 0; depth < 8; depth += 1) {
+    const dotGit = join(cur, '.git')
+    if (existsSync(dotGit)) {
+      let gitDir = dotGit
+      try {
+        const st = lstatSync(dotGit)
+        if (st.isFile()) {
+          const m = /^gitdir:\s*(.+)$/im.exec(readFileSync(dotGit, 'utf8'))
+          if (m && m[1].trim() !== '') gitDir = resolve(cur, m[1].trim())
+        }
+        return inspectGitDirConfigsSafe(gitDir)
+      } catch {
+        return false
+      }
+    }
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return true
+}
+
 function todayIso(nowMs) {
   const d = new Date(nowMs)
   const y = d.getFullYear()
@@ -195,8 +269,9 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
     }
   }
 
-  // Bounded recursive stat scan (depth/entry/time capped, skipping dependency/VCS dirs and symlinks)
-  // catches recent human edits even in nested subdirectories of non-Git workspaces (e.g. `docs/report.md`).
+  // Bounded non-blocking async recursive stat scan (depth/entry/time capped, skipping
+  // dependency/VCS dirs and symlinks) catches recent human edits even in nested subdirectories
+  // of non-Git workspaces without blocking the Node host event loop.
   const recentFiles = []
   const statTokens = []
   let visitedEntries = 0
@@ -212,7 +287,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
     const { dir, relPrefix, depth } = queue.shift()
     let entries
     try {
-      entries = readdirSync(dir, { withFileTypes: true })
+      entries = await readdirAsync(dir, { withFileTypes: true })
     } catch {
       continue
     }
@@ -227,7 +302,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
       const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
       let st
       try {
-        st = lstatSync(full)
+        st = await lstatAsync(full)
       } catch {
         continue
       }
