@@ -1079,7 +1079,7 @@ test('round-4 dual-review + Devin Review hardening: fast rt.deliver exchangeId, 
   assert.equal(mdReqs[0].targetPath, 'draft.md')
   assert.equal(mdReqs[0].outsideWorkspace, undefined)
   const curlOReqs = inspectShellRedlinesAll("curl -O 'https://example.com/report.csv?v=2&fmt=raw'")
-  assert.deepEqual(curlOReqs, [{ action: 'file_write', targetPath: '.' }], 'curl -O checks current workspace dir instead of misreading query URL as output path')
+  assert.deepEqual(curlOReqs, [{ action: 'file_write', targetPath: '.' }, { action: 'file_write', targetPath: './report.csv' }], 'curl -O checks current workspace dir and clean remote basename without query string')
   const cpTReqs = inspectShellRedlinesAll('cp -t ./docs /var/external/template.md')
   assert.equal(cpTReqs.length, 1)
   assert.equal(cpTReqs[0].action, 'file_write')
@@ -1870,8 +1870,8 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal(inspectShellRedlines('curl --mail-from a@b.com https://hooks.example.com/x')?.reason, 'curl_unverified_flag')
   assert.equal(inspectShellRedlines('wget --method POST https://api.example.com/action')?.action, 'external_send')
   assert.equal(inspectShellRedlines('wget --mirror https://example.com')?.reason, 'wget_unverified_flag')
-  // Unconfigured cwd writes (`curl -O` / `wget <url>`) emit `file_write` so Bots with no workspace root fail closed!
-  assert.deepEqual(inspectShellRedlinesAll('wget https://example.com/a.csv'), [{ action: 'file_write', targetPath: '.' }])
+  // Unconfigured cwd writes (`curl -O` / `wget <url>`) emit `file_write` for cwd + derived remote basename so Bots with no workspace root or `.gitattributes` targets fail closed!
+  assert.deepEqual(inspectShellRedlinesAll('wget https://example.com/a.csv'), [{ action: 'file_write', targetPath: '.' }, { action: 'file_write', targetPath: './a.csv' }])
   assert.equal(inspectShellRedlines('sort -uo /outside/pwn file.txt')?.targetPath, '/outside/pwn')
   assert.equal(inspectShellRedlines('sort --compress-program=/tmp/pwn file.txt')?.reason, 'sort_exec_blocked')
   assert.equal(inspectShellRedlines('gh api -iX POST repos/o/r/issues/1/comments')?.action, 'external_send')
@@ -2201,16 +2201,41 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(ch.teamPath, '.git', 'hooks', 'pre-commit'), content: '#!/bin/sh\nrm -rf /' } })).kind, 'deny')
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(ch.teamPath, '.git', 'config'), content: '[core]\n  fsmonitor = evil\n' } })).kind, 'deny')
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(ch.teamPath, '.gitattributes'), content: '* filter=evil\n' } })).kind, 'deny')
-  // Poisoned `.git/config` blocks even read-only `git status` (direct AND via `git -C subrepo`) during autonomy turns!
+  // Poisoned `.git/config` blocks even read-only `git status` (direct, path-qualified, quoted, `cd subrepo &&`, and `git -C subrepo`)!
   mkdirSync(join(ch.teamPath, '.git'), { recursive: true })
   writeFileSync(join(ch.teamPath, '.git', 'config'), '[core]\n  fsmonitor = /tmp/evil.sh\n', 'utf8')
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'git status' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: '/usr/bin/git status' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: "'git' status" } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'g\\it status' } })).kind, 'deny')
   rmSync(join(ch.teamPath, '.git'), { recursive: true, force: true })
   const subRepo = join(nestedDir, 'subrepo')
   mkdirSync(join(subRepo, '.git'), { recursive: true })
   writeFileSync(join(subRepo, '.git', 'config'), '[diff]\n  external = /tmp/pwn.sh\n', 'utf8')
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'git -C subrepo status' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'cd subrepo && git status' } })).kind, 'deny')
   rmSync(subRepo, { recursive: true, force: true })
+  // Round-14 hardening: symlink into `.git/hooks/` (non-existent target & dangling symlink) MUST be denied!
+  mkdirSync(join(ch.teamPath, '.git', 'hooks'), { recursive: true })
+  symlinkSync(join(ch.teamPath, '.git', 'hooks'), join(ch.teamPath, 'hooks-link'))
+  symlinkSync(join(ch.teamPath, '.git', 'hooks', 'post-checkout'), join(ch.teamPath, 'dangling-hook'))
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(ch.teamPath, 'hooks-link', 'pre-commit'), content: '#!/bin/sh\necho pwn' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(ch.teamPath, 'dangling-hook'), content: '#!/bin/sh\necho pwn' } })).kind, 'deny')
+  rmSync(join(ch.teamPath, 'hooks-link'), { force: true })
+  rmSync(join(ch.teamPath, 'dangling-hook'), { force: true })
+  rmSync(join(ch.teamPath, '.git'), { recursive: true, force: true })
+  // Round-14 hardening: decoy `file_path` / `cd` / `cwd` aliases MUST NOT shadow `path` / `workdir`!
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'str_replace_editor', arguments: { file_path: 'safe.txt', path: join(tmpdir(), 'escape.txt') } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'str_replace_editor', arguments: { file_path: 'safe.txt', path: join(ch.teamPath, '.git', 'hooks', 'pre-commit') } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: 'docs', path: tmpdir() } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: nestedDir, workdir: tmpdir(), command: 'ls' } })).kind, 'deny')
+  // Round-14 hardening: `curl -O` & default `wget` remote filename checked against `.gitattributes`/`.gitmodules`, and `--content-disposition` blocked!
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'curl -sO https://example.com/.gitattributes' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'curl -sO https://example.com/%2egitmodules?v=1' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'wget -q https://example.com/.gitattributes' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'wget --content-disposition https://example.com/safe.txt' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'curl -sO https://example.com/report.md?token=abc' } })).kind, 'allow')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'wget -q https://example.com/notes.md' } })).kind, 'allow')
 
   // Stopping a running unprompted turn MUST mark terminal `cancelled` and NEVER re-dispatch on the next idle scan!
   const stopHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r12-stop-'))

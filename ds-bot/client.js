@@ -72965,10 +72965,34 @@ var WGET_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "--inet4-only",
   "-6",
   "--inet6-only",
-  "--no-check-certificate",
-  "--content-disposition",
-  "--trust-server-names"
+  "--no-check-certificate"
 ]);
+function extractRemoteDownloadFilename(rawUrl) {
+  if (typeof rawUrl !== "string" || rawUrl.trim() === "") return null;
+  const s = rawUrl.trim();
+  if (/[{}[\]]/.test(s)) return null;
+  let pathname = "";
+  try {
+    const parsed = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(s) ? new URL(s) : new URL(`https://${s}`);
+    pathname = parsed.pathname || "";
+  } catch {
+    return null;
+  }
+  const segs = pathname.split("/").filter(Boolean);
+  const rawLast = segs.at(-1) ?? "";
+  if (rawLast === "") return "index.html";
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawLast);
+  } catch {
+    return null;
+  }
+  const clean = decoded.trim();
+  if (clean === "" || clean === "." || clean === ".." || clean.includes("/") || clean.includes("\\") || clean.includes("\0")) {
+    return null;
+  }
+  return clean;
+}
 var WGET_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "-T",
   "--timeout",
@@ -73017,7 +73041,8 @@ function inspectShellRedlinesAll(command, {
   protectedBranches = PROTECTED_GIT_BRANCHES,
   cwd = null,
   allowedNodeScripts = [],
-  powerShell = false
+  powerShell = false,
+  includeGitWorkdirCheck = false
 } = {}) {
   const cmd = String(command ?? "").trim();
   if (cmd === "") return [];
@@ -73240,6 +73265,9 @@ function inspectShellRedlinesAll(command, {
       continue;
     }
     if (headBase === "git" || headBase === "git.exe") {
+      if (includeGitWorkdirCheck) {
+        pushWriteTarget(currentCwd || ".", "git_workdir_check");
+      }
       const gitArgs = expandPosixShortFlags(segTokens.slice(1), {
         valueFlags: GIT_GLOBAL_VALUE_SHORT_FLAGS,
         stopAtPositional: true
@@ -73587,9 +73615,26 @@ function inspectShellRedlinesAll(command, {
       let method = null;
       let hasMutationPayload = false;
       let writesToCwd = false;
+      let outputDir = null;
+      let segmentUrls = [];
       let blockedCurl = false;
       const flushCurlSegment = () => {
-        if (writesToCwd) writeTargets.push(currentCwd || ".");
+        if (writesToCwd) {
+          const destBase = outputDir ? resolveWithCwd(outputDir, currentCwd) : currentCwd || ".";
+          writeTargets.push(destBase);
+          if (segmentUrls.length === 0) {
+            requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "curl_remote_output_unparsed" });
+          } else {
+            for (const u of segmentUrls) {
+              const fname = extractRemoteDownloadFilename(u);
+              if (!fname) {
+                requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "curl_remote_output_unparsed" });
+              } else {
+                writeTargets.push(resolveWithCwd(fname, destBase));
+              }
+            }
+          }
+        }
         const effMethod = method || (hasMutationPayload ? "POST" : "GET");
         if (hasMutationPayload || effMethod !== "GET" && effMethod !== "HEAD") {
           requests.push({ action: "external_send", reason: "http_mutation" });
@@ -73597,10 +73642,15 @@ function inspectShellRedlinesAll(command, {
         method = null;
         hasMutationPayload = false;
         writesToCwd = false;
+        outputDir = null;
+        segmentUrls = [];
       };
       for (let k = 0; k < curlArgs.length; k += 1) {
         const t2 = curlArgs[k];
-        if (t2 === "--") break;
+        if (t2 === "--") {
+          segmentUrls.push(...curlArgs.slice(k + 1));
+          break;
+        }
         if (t2 === "-K" || t2 === "--config" || t2.startsWith("--config=") || t2 === "--netrc-file" || t2.startsWith("--netrc-file=")) {
           requests.push({ action: "external_send", reason: "curl_config_blocked" });
           blockedCurl = true;
@@ -73610,12 +73660,28 @@ function inspectShellRedlinesAll(command, {
           flushCurlSegment();
           continue;
         }
-        if (t2 === "-o" || t2 === "--output" || t2 === "--output-dir" || t2 === "-D" || t2 === "--dump-header" || t2 === "-c" || t2 === "--cookie-jar" || t2 === "--trace" || t2 === "--trace-ascii" || t2 === "--stderr" || t2 === "--etag-save" || t2 === "--hsts" || t2 === "--alt-svc") {
+        if (t2 === "--output-dir") {
+          if (curlArgs[k + 1] && curlArgs[k + 1] !== "-") {
+            outputDir = curlArgs[k + 1];
+            writeTargets.push(curlArgs[k + 1]);
+          }
+          k += 1;
+          continue;
+        }
+        if (t2.startsWith("--output-dir=")) {
+          const val = t2.slice("--output-dir=".length);
+          if (val && val !== "-") {
+            outputDir = val;
+            writeTargets.push(val);
+          }
+          continue;
+        }
+        if (t2 === "-o" || t2 === "--output" || t2 === "-D" || t2 === "--dump-header" || t2 === "-c" || t2 === "--cookie-jar" || t2 === "--trace" || t2 === "--trace-ascii" || t2 === "--stderr" || t2 === "--etag-save" || t2 === "--hsts" || t2 === "--alt-svc") {
           if (curlArgs[k + 1] && curlArgs[k + 1] !== "-") writeTargets.push(curlArgs[k + 1]);
           k += 1;
           continue;
         }
-        if (/^--(?:output|output-dir|dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t2)) {
+        if (/^--(?:output|dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t2)) {
           const val = t2.slice(t2.indexOf("=") + 1);
           if (val && val !== "-") writeTargets.push(val);
           continue;
@@ -73650,6 +73716,7 @@ function inspectShellRedlinesAll(command, {
           blockedCurl = true;
           break;
         }
+        segmentUrls.push(t2);
       }
       if (!blockedCurl) flushCurlSegment();
     } else if (headBase === "wget") {
@@ -73659,10 +73726,15 @@ function inspectShellRedlinesAll(command, {
       let stdoutOnly = false;
       let hasExplicitOut = false;
       let isSpider = false;
+      let dirPrefix = null;
+      const wgetUrls = [];
       let blockedWget = false;
       for (let k = 0; k < wgetArgs.length; k += 1) {
         const t2 = wgetArgs[k];
-        if (t2 === "--") break;
+        if (t2 === "--") {
+          wgetUrls.push(...wgetArgs.slice(k + 1));
+          break;
+        }
         if (t2 === "--config" || t2.startsWith("--config=") || t2 === "-i" || t2 === "--input-file" || t2.startsWith("--input-file=") || t2 === "-e" || t2 === "--execute" || t2.startsWith("--execute=")) {
           requests.push({ action: "external_send", reason: "wget_config_blocked" });
           blockedWget = true;
@@ -73674,6 +73746,9 @@ function inspectShellRedlinesAll(command, {
             hasExplicitOut = true;
             if (val === "-") stdoutOnly = true;
           }
+          if ((t2 === "-P" || t2 === "--directory-prefix") && val && val !== "-" && !val.startsWith("-")) {
+            dirPrefix = val;
+          }
           if (val && val !== "-" && !val.startsWith("-")) writeTargets.push(val);
           k += 1;
           continue;
@@ -73683,6 +73758,9 @@ function inspectShellRedlinesAll(command, {
           if (t2.startsWith("--output-document=")) {
             hasExplicitOut = true;
             if (val === "-") stdoutOnly = true;
+          }
+          if (t2.startsWith("--directory-prefix=") && val && val !== "-") {
+            dirPrefix = val;
           }
           if (val && val !== "-") writeTargets.push(val);
           continue;
@@ -73717,9 +73795,25 @@ function inspectShellRedlinesAll(command, {
           blockedWget = true;
           break;
         }
+        wgetUrls.push(t2);
       }
       if (!blockedWget) {
-        if (!hasExplicitOut && !stdoutOnly && !isSpider) writeTargets.push(currentCwd || ".");
+        if (!hasExplicitOut && !stdoutOnly && !isSpider) {
+          const destBase = dirPrefix ? resolveWithCwd(dirPrefix, currentCwd) : currentCwd || ".";
+          writeTargets.push(destBase);
+          if (wgetUrls.length === 0) {
+            requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "wget_remote_output_unparsed" });
+          } else {
+            for (const u of wgetUrls) {
+              const fname = extractRemoteDownloadFilename(u);
+              if (!fname) {
+                requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "wget_remote_output_unparsed" });
+              } else {
+                writeTargets.push(resolveWithCwd(fname, destBase));
+              }
+            }
+          }
+        }
         const effMethod = method || (hasMutationPayload ? "POST" : "GET");
         if (hasMutationPayload || effMethod !== "GET" && effMethod !== "HEAD") {
           requests.push({ action: "external_send", reason: "http_mutation" });

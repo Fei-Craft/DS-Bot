@@ -993,53 +993,101 @@ export function install(rt) {
       return [{ action: 'external_send', tool: name, reason: 'external_or_mcp_mutation' }]
     }
     if (WORKING_DIR_TOOL_NAMES.has(name)) {
-      // Canonical DS Bot `working_directory` contract uses `{ cd: "subdir" }` (see `tools.js:1595`).
-      const targetDir = payload.cd ?? payload.path ?? payload.directory ?? payload.cwd ?? payload.dir ?? payload.working_directory ?? null
-      if (typeof targetDir === 'string' && targetDir.trim() !== '') {
-        const cleanDir = targetDir.trim()
+      // Validate EVERY present alias key (canonical `cd` plus fallbacks) instead of short-circuiting
+      // with `??`, so a decoy safe alias can never hide an out-of-workspace path parameter.
+      const dirKeys = ['cd', 'path', 'directory', 'cwd', 'dir', 'working_directory']
+        .filter(k => Object.hasOwn(payload, k) && payload[k] !== undefined)
+      if (dirKeys.length === 0) {
+        // Empty `{}` call is a read-only current-directory query; non-empty unparsed payloads fail closed.
+        if (Object.keys(payload).length === 0) return []
+        return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'working_directory_unparsed' }]
+      }
+      const reqs = []
+      for (const key of dirKeys) {
+        const rawDir = payload[key]
+        if (typeof rawDir !== 'string' || rawDir.trim() === '') {
+          reqs.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'working_directory_unparsed' })
+          continue
+        }
+        const cleanDir = rawDir.trim()
         const badPattern = cleanDir.startsWith('~') || /[$*?]/.test(cleanDir)
-        return [{
+        reqs.push({
           action: 'file_write',
           targetPath: badPattern ? cleanDir : resolveAgainstCwd(cleanDir, sessionCwd),
           ...(sessionCwd ? { cwd: sessionCwd } : {}),
           ...(badPattern ? { outsideWorkspace: true } : {}),
           tool: name,
           reason: 'working_directory_check',
-        }]
+        })
       }
-      // Empty `{}` call is a read-only current-directory query; non-empty unparsed payloads fail closed.
-      if (Object.keys(payload).length === 0) return []
-      return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'working_directory_unparsed' }]
+      return reqs
     }
     if (FILE_DELETE_TOOL_NAMES.has(name)) {
       return [{ action: 'delete_user_data', tool: name }]
     }
     if (name === 'apply_patch') {
-      const ops = extractPatchOperations(payload.input ?? payload.patch ?? '')
-      if (ops.length > 0) {
-        return ops.map(({ op, targetPath }) => (
-          op === 'Delete File'
-            ? { action: 'delete_user_data', targetPath, tool: name, reason: 'apply_patch_delete' }
-            : { action: 'file_write', targetPath, ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name }
-        ))
+      const patchKeys = ['input', 'patch'].filter(k => Object.hasOwn(payload, k) && payload[k] !== undefined)
+      if (patchKeys.length === 0) {
+        return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_patch_payload' }]
       }
-      // Fail closed if `apply_patch` arrives with an unrecognized payload key/header.
-      return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_patch_payload' }]
+      const reqs = []
+      for (const key of patchKeys) {
+        const ops = extractPatchOperations(payload[key])
+        if (ops.length === 0) {
+          reqs.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_patch_payload' })
+        } else {
+          for (const { op, targetPath } of ops) {
+            reqs.push(
+              op === 'Delete File'
+                ? { action: 'delete_user_data', targetPath, tool: name, reason: 'apply_patch_delete' }
+                : { action: 'file_write', targetPath, ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name },
+            )
+          }
+        }
+      }
+      return reqs
     }
     if (FILE_WRITE_TOOL_NAMES.has(name)) {
-      const targetPath = payload.file_path ?? payload.path ?? payload.filePath ?? payload.target ?? payload.filename ?? null
-      if (typeof targetPath === 'string' && targetPath.trim() !== '') {
-        return [{ action: 'file_write', targetPath: targetPath.trim(), ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name }]
+      // Validate EVERY present path alias key (`file_path`, `path`, `filePath`, `target`, `filename`)
+      // so a decoy `file_path: 'safe.txt'` can never shadow `str_replace_editor`'s `path` parameter!
+      const pathKeys = ['file_path', 'path', 'filePath', 'target', 'filename']
+        .filter(k => Object.hasOwn(payload, k) && payload[k] !== undefined)
+      if (pathKeys.length === 0) {
+        return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_write_target' }]
       }
-      // Fail closed if a file-write tool arrives without a recognizable path argument.
-      return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_write_target' }]
+      const reqs = []
+      for (const key of pathKeys) {
+        const targetPath = payload[key]
+        if (typeof targetPath !== 'string' || targetPath.trim() === '') {
+          reqs.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_write_target' })
+        } else {
+          reqs.push({ action: 'file_write', targetPath: targetPath.trim(), ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name })
+        }
+      }
+      return reqs
     }
     if (SHELL_TOOL_NAMES.has(name)) {
-      const rawCwd = payload.cwd ?? payload.workdir ?? payload.working_directory ?? null
-      const explicitCwd = typeof rawCwd === 'string' && rawCwd.trim() !== '' ? rawCwd.trim() : null
-      const effectiveShellCwd = explicitCwd
-        ? resolveAgainstCwd(explicitCwd, sessionCwd)
-        : sessionCwd
+      // Validate EVERY present cwd alias key (`cwd`, `workdir`, `working_directory`) without `??` shadowing.
+      const cwdKeys = ['cwd', 'workdir', 'working_directory']
+        .filter(k => Object.hasOwn(payload, k) && payload[k] !== undefined)
+      const explicitCwds = []
+      const reqs = []
+      for (const key of cwdKeys) {
+        const rawCwd = payload[key]
+        if (typeof rawCwd !== 'string' || rawCwd.trim() === '') {
+          reqs.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'shell_cwd_check' })
+          continue
+        }
+        const cleanCwd = rawCwd.trim()
+        if (cleanCwd.startsWith('~') || /[$*?]/.test(cleanCwd)) {
+          reqs.push({ action: 'file_write', targetPath: cleanCwd, outsideWorkspace: true, tool: name, reason: 'shell_cwd_check' })
+        } else {
+          const resolvedCwd = resolveAgainstCwd(cleanCwd, sessionCwd)
+          reqs.push({ action: 'file_write', targetPath: resolvedCwd, ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name, reason: 'shell_cwd_check' })
+          if (!explicitCwds.includes(resolvedCwd)) explicitCwds.push(resolvedCwd)
+        }
+      }
+      const effectiveShellCwds = explicitCwds.length > 0 ? explicitCwds : [sessionCwd]
       const allowedNodeScripts = [officeCliPath()].filter(Boolean)
       const powerShell = name === 'pwsh' || name === 'powershell'
       const candidates = [
@@ -1047,22 +1095,16 @@ export function install(rt) {
         payload.input, payload.code, payload.CommandLine,
         Array.isArray(payload.args) ? payload.args.map(String).join(' ') : null,
       ].filter(v => typeof v === 'string' && v.trim() !== '')
-      const reqs = []
-      if (explicitCwd) {
-        if (explicitCwd.startsWith('~') || /[$*?]/.test(explicitCwd)) {
-          reqs.push({ action: 'file_write', targetPath: explicitCwd, outsideWorkspace: true, tool: name, reason: 'shell_cwd_check' })
-        } else {
-          reqs.push({ action: 'file_write', targetPath: effectiveShellCwd, ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name, reason: 'shell_cwd_check' })
-        }
-      }
-      for (const cmd of candidates) {
-        for (const redline of inspectShellRedlinesAll(cmd, { cwd: effectiveShellCwd, allowedNodeScripts, powerShell })) {
-          reqs.push({ ...redline, ...(effectiveShellCwd ? { cwd: effectiveShellCwd } : {}), tool: name })
-        }
-        // Defense-in-depth for read-only `git` commands: fail closed if the target repo's `.git/config`
-        // configures executable monitors, hooksPath, external diff, textconv, filters, or includes.
-        if (/(?:^|[\s;|&])git(?:\.exe)?(?:\s|$)/i.test(cmd) && effectiveShellCwd && !isGitRepoConfigSafe(effectiveShellCwd)) {
-          reqs.push({ action: 'delete_user_data', tool: name, reason: 'git_unsafe_repo_config' })
+      for (const effectiveShellCwd of effectiveShellCwds) {
+        for (const cmd of candidates) {
+          for (const redline of inspectShellRedlinesAll(cmd, {
+            cwd: effectiveShellCwd,
+            allowedNodeScripts,
+            powerShell,
+            includeGitWorkdirCheck: true,
+          })) {
+            reqs.push({ ...redline, ...(effectiveShellCwd ? { cwd: effectiveShellCwd } : {}), tool: name })
+          }
         }
       }
       return reqs

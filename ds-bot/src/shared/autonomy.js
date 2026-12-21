@@ -652,8 +652,37 @@ const WGET_VALUE_SHORT_FLAGS = new Set(['O', 'o', 'a', 'P', 'i', 'B', 'e', 't', 
 const WGET_SAFE_BOOL_FLAGS = new Set([
   '-q', '--quiet', '--no-verbose', '-v', '--verbose', '-S', '--server-response',
   '--spider', '-c', '--continue', '-4', '--inet4-only', '-6', '--inet6-only',
-  '--no-check-certificate', '--content-disposition', '--trust-server-names',
+  '--no-check-certificate',
 ])
+
+// Derives the local output basename that `curl -O` or default `wget` writes for a URL token.
+// Returns `null` (fail closed) on URL globbing, malformed percent-encoding, or unsafe traversal names.
+function extractRemoteDownloadFilename(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl.trim() === '') return null
+  const s = rawUrl.trim()
+  if (/[{}[\]]/.test(s)) return null
+  let pathname = ''
+  try {
+    const parsed = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(s) ? new URL(s) : new URL(`https://${s}`)
+    pathname = parsed.pathname || ''
+  } catch {
+    return null
+  }
+  const segs = pathname.split('/').filter(Boolean)
+  const rawLast = segs.at(-1) ?? ''
+  if (rawLast === '') return 'index.html'
+  let decoded
+  try {
+    decoded = decodeURIComponent(rawLast)
+  } catch {
+    return null
+  }
+  const clean = decoded.trim()
+  if (clean === '' || clean === '.' || clean === '..' || clean.includes('/') || clean.includes('\\') || clean.includes('\0')) {
+    return null
+  }
+  return clean
+}
 const WGET_SAFE_VALUE_FLAGS = new Set([
   '-T', '--timeout', '-t', '--tries', '-U', '--user-agent', '--header', '--max-redirect', '--wait',
 ])
@@ -686,6 +715,7 @@ export function inspectShellRedlinesAll(command, {
   cwd = null,
   allowedNodeScripts = [],
   powerShell = false,
+  includeGitWorkdirCheck = false,
 } = {}) {
   const cmd = String(command ?? '').trim()
   if (cmd === '') return []
@@ -938,6 +968,11 @@ export function inspectShellRedlinesAll(command, {
     // 4. `git`: strict global-flag + subcommand allowlist, workdir checks, protected-branch push,
     //    and destructive subcommand blocks (no config/alias/clone/submodule/worktree/archive escapes).
     if (headBase === 'git' || headBase === 'git.exe') {
+      if (includeGitWorkdirCheck) {
+        // Emit the tokenized effective working directory (after any preceding `cd`) so the
+        // host runs `isGitRepoConfigSafe` for path-qualified/quoted `git` and `cd subrepo && git ...`.
+        pushWriteTarget(currentCwd || '.', 'git_workdir_check')
+      }
       const gitArgs = expandPosixShortFlags(segTokens.slice(1), {
         valueFlags: GIT_GLOBAL_VALUE_SHORT_FLAGS,
         stopAtPositional: true,
@@ -1301,9 +1336,26 @@ export function inspectShellRedlinesAll(command, {
       let method = null
       let hasMutationPayload = false
       let writesToCwd = false
+      let outputDir = null
+      let segmentUrls = []
       let blockedCurl = false
       const flushCurlSegment = () => {
-        if (writesToCwd) writeTargets.push(currentCwd || '.')
+        if (writesToCwd) {
+          const destBase = outputDir ? resolveWithCwd(outputDir, currentCwd) : (currentCwd || '.')
+          writeTargets.push(destBase)
+          if (segmentUrls.length === 0) {
+            requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'curl_remote_output_unparsed' })
+          } else {
+            for (const u of segmentUrls) {
+              const fname = extractRemoteDownloadFilename(u)
+              if (!fname) {
+                requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'curl_remote_output_unparsed' })
+              } else {
+                writeTargets.push(resolveWithCwd(fname, destBase))
+              }
+            }
+          }
+        }
         const effMethod = method || (hasMutationPayload ? 'POST' : 'GET')
         if (hasMutationPayload || (effMethod !== 'GET' && effMethod !== 'HEAD')) {
           requests.push({ action: 'external_send', reason: 'http_mutation' })
@@ -1311,10 +1363,15 @@ export function inspectShellRedlinesAll(command, {
         method = null
         hasMutationPayload = false
         writesToCwd = false
+        outputDir = null
+        segmentUrls = []
       }
       for (let k = 0; k < curlArgs.length; k += 1) {
         const t = curlArgs[k]
-        if (t === '--') break
+        if (t === '--') {
+          segmentUrls.push(...curlArgs.slice(k + 1))
+          break
+        }
         if (t === '-K' || t === '--config' || t.startsWith('--config=') || t === '--netrc-file' || t.startsWith('--netrc-file=')) {
           requests.push({ action: 'external_send', reason: 'curl_config_blocked' })
           blockedCurl = true
@@ -1325,14 +1382,30 @@ export function inspectShellRedlinesAll(command, {
           flushCurlSegment()
           continue
         }
-        if (t === '-o' || t === '--output' || t === '--output-dir' || t === '-D' || t === '--dump-header'
+        if (t === '--output-dir') {
+          if (curlArgs[k + 1] && curlArgs[k + 1] !== '-') {
+            outputDir = curlArgs[k + 1]
+            writeTargets.push(curlArgs[k + 1])
+          }
+          k += 1
+          continue
+        }
+        if (t.startsWith('--output-dir=')) {
+          const val = t.slice('--output-dir='.length)
+          if (val && val !== '-') {
+            outputDir = val
+            writeTargets.push(val)
+          }
+          continue
+        }
+        if (t === '-o' || t === '--output' || t === '-D' || t === '--dump-header'
           || t === '-c' || t === '--cookie-jar' || t === '--trace' || t === '--trace-ascii'
           || t === '--stderr' || t === '--etag-save' || t === '--hsts' || t === '--alt-svc') {
           if (curlArgs[k + 1] && curlArgs[k + 1] !== '-') writeTargets.push(curlArgs[k + 1])
           k += 1
           continue
         }
-        if (/^--(?:output|output-dir|dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t)) {
+        if (/^--(?:output|dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t)) {
           const val = t.slice(t.indexOf('=') + 1)
           if (val && val !== '-') writeTargets.push(val)
           continue
@@ -1368,6 +1441,7 @@ export function inspectShellRedlinesAll(command, {
           blockedCurl = true
           break
         }
+        segmentUrls.push(t)
       }
       if (!blockedCurl) flushCurlSegment()
     } else if (headBase === 'wget') {
@@ -1377,10 +1451,15 @@ export function inspectShellRedlinesAll(command, {
       let stdoutOnly = false
       let hasExplicitOut = false
       let isSpider = false
+      let dirPrefix = null
+      const wgetUrls = []
       let blockedWget = false
       for (let k = 0; k < wgetArgs.length; k += 1) {
         const t = wgetArgs[k]
-        if (t === '--') break
+        if (t === '--') {
+          wgetUrls.push(...wgetArgs.slice(k + 1))
+          break
+        }
         if (t === '--config' || t.startsWith('--config=') || t === '-i' || t === '--input-file' || t.startsWith('--input-file=')
           || t === '-e' || t === '--execute' || t.startsWith('--execute=')) {
           requests.push({ action: 'external_send', reason: 'wget_config_blocked' })
@@ -1393,6 +1472,9 @@ export function inspectShellRedlinesAll(command, {
             hasExplicitOut = true
             if (val === '-') stdoutOnly = true
           }
+          if ((t === '-P' || t === '--directory-prefix') && val && val !== '-' && !val.startsWith('-')) {
+            dirPrefix = val
+          }
           if (val && val !== '-' && !val.startsWith('-')) writeTargets.push(val)
           k += 1
           continue
@@ -1402,6 +1484,9 @@ export function inspectShellRedlinesAll(command, {
           if (t.startsWith('--output-document=')) {
             hasExplicitOut = true
             if (val === '-') stdoutOnly = true
+          }
+          if (t.startsWith('--directory-prefix=') && val && val !== '-') {
+            dirPrefix = val
           }
           if (val && val !== '-') writeTargets.push(val)
           continue
@@ -1427,14 +1512,30 @@ export function inspectShellRedlinesAll(command, {
           if (WGET_SAFE_VALUE_FLAGS.has(t)) { k += 1; continue }
           const eqIdx = t.indexOf('=')
           if (eqIdx > 2 && WGET_SAFE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
-          // Strict fail-closed on any unverified wget flag (e.g. `--mirror`, `--recursive`).
+          // Strict fail-closed on any unverified wget flag (e.g. `--mirror`, `--recursive`, `--content-disposition`).
           requests.push({ action: 'external_send', reason: 'wget_unverified_flag' })
           blockedWget = true
           break
         }
+        wgetUrls.push(t)
       }
       if (!blockedWget) {
-        if (!hasExplicitOut && !stdoutOnly && !isSpider) writeTargets.push(currentCwd || '.')
+        if (!hasExplicitOut && !stdoutOnly && !isSpider) {
+          const destBase = dirPrefix ? resolveWithCwd(dirPrefix, currentCwd) : (currentCwd || '.')
+          writeTargets.push(destBase)
+          if (wgetUrls.length === 0) {
+            requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'wget_remote_output_unparsed' })
+          } else {
+            for (const u of wgetUrls) {
+              const fname = extractRemoteDownloadFilename(u)
+              if (!fname) {
+                requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'wget_remote_output_unparsed' })
+              } else {
+                writeTargets.push(resolveWithCwd(fname, destBase))
+              }
+            }
+          }
+        }
         const effMethod = method || (hasMutationPayload ? 'POST' : 'GET')
         if (hasMutationPayload || (effMethod !== 'GET' && effMethod !== 'HEAD')) {
           requests.push({ action: 'external_send', reason: 'http_mutation' })

@@ -134,15 +134,19 @@ export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {
 }
 
 // Blocks autonomous file writes to `.git/` metadata, `.gitattributes`, and `.gitmodules`
-// (including through symlinks resolving into `.git/`), so an autonomy turn can never plant
-// Git hooks, clean/smudge filters, or `.git/config` overrides.
+// (including through symlinks pointing to non-existent or dangling targets inside `.git/`),
+// so an autonomy turn can never plant Git hooks, clean/smudge filters, or `.git/config` overrides.
 export function isGitMetadataPath(targetPath, { baseDir = null } = {}) {
   if (typeof targetPath !== 'string' || targetPath.trim() === '') return false
-  const resolved = baseDir ? resolve(baseDir, targetPath.trim()) : targetPath.trim()
-  const candidates = [resolved]
+  const trimmed = targetPath.trim()
+  const resolved = baseDir ? resolve(baseDir, trimmed) : resolve(trimmed)
+  const throughSymlinks = resolvePathThroughSymlinks(resolved)
+  // Fail closed when symlink expansion hits a loop or unreadable link (matches `isPathInsideRoots`).
+  if (throughSymlinks === null) return true
+  const candidates = [resolved, throughSymlinks]
   try {
     const real = safeRealpath(resolved)
-    if (real && real !== resolved) candidates.push(real)
+    if (real && !candidates.includes(real)) candidates.push(real)
   } catch {}
   for (const candidate of candidates) {
     const parts = candidate.replace(/\\/g, '/').split('/').filter(Boolean).map(p => p.toLowerCase())
