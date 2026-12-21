@@ -102,7 +102,6 @@
 | [云账号登录与官方 Relay 鉴权](2026-11-30-cloud-auth.md) | 开源 Cloudflare Worker + D1 账号服务（Google / GitHub / 知乎 OAuth + Ed25519 JWT）、Relay 三态验签（自建默认关）与三端 PKCE 登录 |
 | [iOS 出包与 TestFlight](2026-11-13-ios-release.md) | Apple 账号准备、签名归档与 TestFlight 上传指引 |
 | [IM](2026-11-04-im.md) | 微信、飞书、钉钉、企业微信、QQ、Telegram、Discord、Slack 双向桥接与配对边界 |
-| [无界面宿主与 Bot 机器树](2026-12-07-headless-host-and-tree.md) | `ds-bot serve` 无窗口宿主与 Docker 合并、能力声明；唯一根管理员的机器树：连接方向与权限分离（任一端可监听/中继）、根签名入网与指令、中间节点只转发密文 |
 | [对外统一 API](2026-11-21-external-api.md) | 持锁宿主自建本机网关（默认关闭、`127.0.0.1:17830`）：独立可撤销 Bearer Token、Scope × 目标白名单与隐私隔离、统一 `Run` 状态机、`/v1/*` REST+SSE、`/mcp` Streamable HTTP、薄层 `ds-bot` CLI 与可选 OpenAI 兼容层 |
 
 ### 7. 界面与交互
@@ -121,6 +120,12 @@
 | [消息布局和宽度](2026-10-22-message-layout.md) | 气泡 / 平铺两种消息布局与百分比宽度滑块 |
 | [头像库](2026-10-23-avatar-library.md) | 按内容哈希去重的可复用自定义头像库与批量导入 |
 | [头像动效](2026-11-24-avatar-motion.md) | 同一 3D 模型运行时转身、14 种表情、多轨片段与状态动作袋、三档与省电时钟 |
+
+## 待确认提案
+
+以下提案仍待维护者确认，不属于已定设计。
+
+- [无界面宿主与 Bot 机器树](2026-12-07-headless-host-and-tree.md)：`ds-bot serve`、Docker 迁移与独立的跨机器管理链路。
 
 ## 新文档模板
 
