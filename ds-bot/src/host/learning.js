@@ -1033,12 +1033,21 @@ export function install(rt) {
   }
 
   async function removeLearned(name) {
-    const learned = data().learned
+    const { learned, proposals } = data()
     const deleted = String(name ?? '')
     for (const [botId, names] of Object.entries(learned)) {
       learned[botId] = (Array.isArray(names) ? names : []).filter(entry => entry !== deleted)
     }
+    // A deleted target cannot regain edit access. Retire only its updates,
+    // without treating deletion as a user decision about the suggestion.
+    let retired = false
+    for (const [id, proposal] of Object.entries(proposals)) {
+      if (proposal?.kind !== 'skill' || proposal.action !== 'update' || proposal.name !== deleted) continue
+      delete proposals[id]
+      retired = true
+    }
     await persist()
+    if (retired) rt.inboxChanged?.()
   }
 
   async function dropBot(botId) {
