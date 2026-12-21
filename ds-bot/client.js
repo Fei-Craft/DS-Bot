@@ -129447,8 +129447,9 @@ ${rules.join("\n")}` : rules.join("\n");
         const subagent = session.getSnapshot?.()?.subagent;
         const isContinuableSubagent = subagent?.address?.mode === "continuable";
         if (isCurrentBot || isCurrentRoom || isClassic || isContinuableSubagent) {
-          const queued = session.projections?.faceOf?.("inbox")?.getSnapshot?.()?.["next-turn"] ?? sessionQueues.getSnapshot()?.[sessionId] ?? [];
-          const ids = queued.filter((item) => item?.source?.kind === "user" && typeof item?.id === "string").map((item) => item.id);
+          const userIdsOf = (rows2) => (Array.isArray(rows2) ? rows2 : []).filter((item) => item?.source?.kind === "user" && typeof item?.id === "string").map((item) => item.id);
+          const inboxIds = isCurrentRoom ? [] : userIdsOf(session.projections?.faceOf?.("inbox")?.getSnapshot?.()?.["next-turn"]);
+          const ids = inboxIds.length > 0 ? inboxIds : userIdsOf(sessionQueues.getSnapshot()?.[sessionId]);
           if (ids.length === 0) return;
           try {
             const res = await call("session-queue-update", { sessionId, itemIds: ids, action: { kind: "send-all" } });

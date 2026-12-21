@@ -143,6 +143,14 @@ export function install(rt) {
     && (event.data.inserted ?? []).some(message => isOwnSteerKind(message?.source?.kind))
   const wake = (set, value) => { const waiters = [...set]; set.clear(); for (const fn of waiters) fn(value) }
 
+  const resetCutting = (track) => {
+    if (track === undefined) return
+    track.phase = 'boundary'
+    track.cutting = false
+    track.cutAnchorId = undefined
+    track.cutTurn = undefined
+  }
+
   // A user steer into a private chat must cut a running model call, but never
   // before the step's claimed messages are committed to session history (which
   // happens right before `agent/assistant-stream` `start`). The check runs off
@@ -159,8 +167,12 @@ export function install(rt) {
     }
     if (rt.waitsForApproval?.(id)) return
     const track = stateOf(id)
+    if (agent.status !== 'running') {
+      resetCutting(track)
+      return
+    }
     if (track.phase !== 'model' || track.cutting || track.folding) return
-    if (entry.turn === undefined || (entry.calls?.size ?? 0) > 0 || agent.status !== 'running') return
+    if (entry.turn === undefined || (entry.calls?.size ?? 0) > 0) return
     const nextStep = agent.inbox?.nextStep ?? []
     const last = [...nextStep].reverse().find(message => isOwnSteerKind(message?.source?.kind))
     if (last === undefined) return
@@ -169,6 +181,7 @@ export function install(rt) {
       if (!agent.inbox.remove(last.id)) return
       track.cutting = true
       track.cutAnchorId = last.id
+      track.cutTurn = entry.turn
       rt.markSteerCut(id)
       agent.cancel({ kind: 'hook', reason: STEER_CUT }, { keepInbox: true })
       agent.send(last, 'next-turn', true)
@@ -189,6 +202,10 @@ export function install(rt) {
     const track = state.get(id)
     const agent = liveAgent(id)
     if (track === undefined || !track.cutting || track.cutAnchorId === undefined || track.folding || agent === undefined) return
+    if (agent.status !== 'running') {
+      resetCutting(track)
+      return
+    }
     if (!isActiveForeground(id, agent)) return
     const botId = rt.chatOwners.get(id)
     if (botId !== undefined) {
@@ -238,6 +255,7 @@ export function install(rt) {
   // behind other queued items, and never cascade-cuts turns.
   const steerQueued = (id, ids, { kinds = DEFAULT_STEER_KINDS } = {}) => {
     const agent = liveAgent(id)
+    if (agent !== undefined && agent.status !== 'running') resetCutting(state.get(id))
     if (agent === undefined || !isActiveForeground(id, agent) || agent.status !== 'running') return { steered: 0 }
     const botId = rt.chatOwners.get(id)
     if (Array.isArray(ids) && ids.length === 0) return { steered: 0 }
@@ -256,6 +274,11 @@ export function install(rt) {
     }
     const track = stateOf(id)
     if (track.folding) return { steered: 0 }
+    if (track.cutting && track.cutAnchorId !== undefined && !nextTurn.some(message => message?.id === track.cutAnchorId)) {
+      track.cutting = false
+      track.cutAnchorId = undefined
+      track.cutTurn = undefined
+    }
     if (track.cutting && track.cutAnchorId !== undefined) {
       const anchor = nextTurn[0]?.id === track.cutAnchorId ? nextTurn[0] : undefined
       const additions = selected.filter(message => message.id !== track.cutAnchorId)
@@ -764,7 +787,10 @@ export function install(rt) {
       const id = request?.sessionId
       const isTrackableSteer = request?.action?.kind === 'steer' && trackable(id)
       if (isTrackableSteer && isHiddenPeerTurn(id)) {
-        throw Object.assign(new Error('Cannot steer during a hidden delegation turn'), { code: 'session/steer-unavailable' })
+        throw Object.assign(new Error('Cannot steer during a hidden delegation turn'), {
+          code: 'session/steer-unavailable',
+          reason: 'hidden-work',
+        })
       }
       const itemId = isTrackableSteer && typeof request?.itemId === 'string' && request.itemId !== '' ? request.itemId : undefined
       const track = itemId === undefined ? undefined : stateOf(id)
@@ -794,12 +820,16 @@ export function install(rt) {
   ctx.on('agent/inbox/inserted', ({ agent, message } = {}) => {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined || !isActiveForeground(id, agent) || !isOwnSteerKind(message?.source?.kind)) return
+    const track = state.get(id)
+    if (agent.status !== 'running') {
+      resetCutting(track)
+      return
+    }
     const botId = rt.chatOwners.get(id)
     if (botId !== undefined) {
       if (isHiddenPeerTurnFor(rt, id)) return
       if (rt.isHandingOff?.(id) || rt.mustIsolateHiddenWork?.(rt.botOf(botId), id)) return
     }
-    const track = state.get(id)
     if (track === undefined || !track.cutting || track.cutAnchorId === undefined || track.folding) return
     if (message.id === track.cutAnchorId && agent.inbox?.nextTurn?.[0]?.id === message.id) return
     const matched = (track.pendingSteerIds.get(message.id) ?? 0) > 0
@@ -808,18 +838,6 @@ export function install(rt) {
     if ((agent.inbox?.nextTurn ?? []).some(item => item?.id === message.id)) {
       foldIntoCutBatch(id, message.id)
     }
-  })
-
-  ctx.on('agent/status', ({ agent, status } = {}) => {
-    if (status !== 'idle') return
-    const id = agent?.id ?? agent?.session?.id
-    if (id === undefined) return
-    if (liveAgent(id) !== undefined && liveAgent(id) !== agent) return
-    const track = state.get(id)
-    if (track === undefined) return
-    track.phase = 'boundary'
-    track.cutting = false
-    track.cutAnchorId = undefined
   })
 
   ctx.on('agent/disposed', ({ agent } = {}) => {
@@ -837,6 +855,11 @@ export function install(rt) {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined || !cuttableOf(id) || liveAgent(id) !== agent) return
     const track = stateOf(id)
+    if (track.cutting && track.cutTurn !== undefined && frame.turn !== undefined && frame.turn !== track.cutTurn) {
+      track.cutting = false
+      track.cutAnchorId = undefined
+      track.cutTurn = undefined
+    }
     track.phase = 'model'
     if ((agent?.inbox?.nextStep ?? []).some(message => isOwnSteerKind(message?.source?.kind))) scheduleCut(id)
   })
@@ -857,9 +880,7 @@ export function install(rt) {
         break
       case 'turn/start':
       case 'turn/end':
-        track.phase = 'boundary'
-        track.cutting = false
-        track.cutAnchorId = undefined
+        resetCutting(track)
         break
       case 'job/registered': {
         const callId = event.data?.toolCall?.callId

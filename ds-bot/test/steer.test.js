@@ -114,7 +114,7 @@ const start = async ({ services = {}, def = shellDef() } = {}) => {
   Object.assign(ctx, {
     llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
     workspaceRegistry: { get: () => ({ id: 'w1', path: '/team' }), list: () => [{ id: 'w1', path: '/team' }], resolveByPath: async () => undefined, create: async p => ({ id: 'w1', path: p }), archiveSession: async () => {} },
-    sessionController: { create: async () => ({ sessionId: 'dm-a' }), resolveAgent: async () => ({ agent: agentById }), selectModel: async () => {}, page: async () => ({ records: [], hasMore: false }) },
+    sessionController: { create: async () => ({ sessionId: 'dm-a' }), resolveAgent: async () => ({ agent: agentById }), selectModel: async () => {}, page: async () => ({ records: [], hasMore: false }), updateQueue: async () => ({ accepted: true }) },
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => {} },
   })
@@ -2129,23 +2129,27 @@ test('steerQueued handles active cutAnchor re-click, idle status reset without t
     assert.equal(r2.steered, 1)
     assert.equal(r2.alreadyCutting, true)
 
-    // 3. agent/status returning to idle without turn/end resets track.cutting so subsequent turns start clean.
+    // 3. Returning to idle without turn/end (or losing the anchor from nextTurn) resets stale cutting state.
     agent.status = 'idle'
-    for (const fn of ctx.listeners.get('agent/status') ?? []) fn({ agent, status: 'idle' })
+    assert.deepEqual(rt.steerQueued(agent.id, ['sched-cut-1']), { steered: 0 })
     agent.status = 'running'
     const u2 = { id: 'u-after-idle', content: [{ type: 'text', text: 'fresh steer' }], source: { kind: 'user' } }
     agent.inbox.nextTurn.push(u2)
     const r3 = rt.steerQueued(agent.id, ['u-after-idle'])
     assert.equal(r3.steered, 1)
-    assert.equal(r3.alreadyCutting, undefined, 'idle status transition must have cleared stale cutting state')
+    assert.equal(r3.alreadyCutting, undefined, 'idle transition must have cleared stale cutting state')
 
-    // 4. Hidden peer work turn returns explicit reason: 'hidden-work'.
+    // 4. Hidden peer work turn returns explicit reason: 'hidden-work' on both steerQueued and updateQueue wrapper.
     const uHidden = { id: 'u-hidden', content: [{ type: 'text', text: 'wait for hidden' }], source: { kind: 'user' } }
     agent.inbox.nextTurn.push(uHidden)
     rt.isHiddenBotWorkTurn = () => true
     const rHidden = rt.steerQueued(agent.id, ['u-hidden'])
     assert.equal(rHidden.steered, 0)
     assert.equal(rHidden.reason, 'hidden-work')
+    await assert.rejects(
+      () => ctx.sessionController.updateQueue({ sessionId: agent.id, itemId: 'u-hidden', action: { kind: 'steer' } }),
+      err => err?.code === 'session/steer-unavailable' && err?.reason === 'hidden-work',
+    )
   } finally {
     await stop()
   }

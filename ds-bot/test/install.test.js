@@ -92,7 +92,6 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/result',
     'on agent/disposed',
     'on agent/inbox/inserted',
-    'on agent/status',
     'on agent/disposed',
     'on agent/assistant-stream',
     'on session/event',

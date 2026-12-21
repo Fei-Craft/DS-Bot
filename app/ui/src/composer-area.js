@@ -2956,13 +2956,13 @@ export const Composer = memo(function Composer({
     steeringRef.current = true
     const req = typeof actions?.sendSessionQueue === 'function'
       ? actions.sendSessionQueue(sessionId, userQueuedIds)
-      : (running && typeof actions?.steerSessionQueue === 'function'
-        ? actions.steerSessionQueue(sessionId, userQueuedIds)
-        : (async () => {
+      : (typeof actions?.updateSessionQueue === 'function'
+        ? (async () => {
           let lastRes
           for (const id of userQueuedIds) lastRes = await actions.updateSessionQueue(sessionId, id, { kind: 'send' })
           return lastRes
-        })())
+        })()
+        : actions.steerSessionQueue(sessionId, userQueuedIds))
     void Promise.resolve(req)
       .then((res) => {
         if (res?.accepted === false && res?.code !== 'session/queue-item-not-found') {

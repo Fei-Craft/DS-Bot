@@ -1910,4 +1910,55 @@ test('session-queue-update send-all preserves hidden-work reason/code, guards ma
   })
   assert.equal(roSubSend.body.ok, false)
   assert.equal(roSubSend.body.error.code, 'bot/refused')
+
+  // 6. Stale/duplicate idle send for an already-claimed item must NOT cancel active idle compaction.
+  let cancelledCompactionOnMiss = false
+  h.rt.cancelIdleCompaction = () => { cancelledCompactionOnMiss = true; return true }
+  const missIdleSend = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    itemId: 'does-not-exist',
+    action: { kind: 'send' },
+  })
+  assert.equal(missIdleSend.body.ok, true)
+  assert.deepEqual(missIdleSend.body.value, { accepted: false, sent: 0, code: 'session/queue-item-not-found' })
+  assert.equal(cancelledCompactionOnMiss, false, 'stale idle send must not prematurely abort idle compaction')
+  delete h.rt.cancelIdleCompaction
+
+  // 7. Fallback controller.updateQueue rejection preserves `reason: 'hidden-work'` on both send and send-all.
+  botAgent.status = 'running'
+  h.rt.steerQueued = () => ({ steered: 0, fallback: true })
+  const origController = h.ctx.sessionController
+  const origUpdateQueue = origController.updateQueue
+  origController.updateQueue = async () => {
+    throw Object.assign(new Error('Cannot steer during a hidden delegation turn'), {
+      code: 'session/steer-unavailable',
+      reason: 'hidden-work',
+    })
+  }
+  const fallbackOne = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    itemId: 'u1',
+    action: { kind: 'send' },
+  })
+  assert.equal(fallbackOne.body.ok, true)
+  assert.deepEqual(fallbackOne.body.value, {
+    accepted: false,
+    code: 'session/steer-unavailable',
+    reason: 'hidden-work',
+  })
+  const fallbackAll = await h.call('session-queue-update', {
+    sessionId: 'm1',
+    itemIds: ['u1', 'u2'],
+    action: { kind: 'send-all' },
+  })
+  assert.equal(fallbackAll.body.ok, true)
+  assert.deepEqual(fallbackAll.body.value, {
+    accepted: false,
+    steered: 0,
+    code: 'session/steer-unavailable',
+    reason: 'hidden-work',
+  })
+  origController.updateQueue = origUpdateQueue
+  delete h.rt.steerQueued
+  botAgent.status = 'idle'
 })

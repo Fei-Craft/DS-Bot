@@ -1024,7 +1024,7 @@ test('DesktopQueueDock uses shared presenter defaults, supports cross-chat Withd
         if (slowRemoveMode) return await new Promise((resolve) => { resolveSlowRemove = resolve })
         return { accepted: true }
       },
-      steerSessionQueue: async (sid, ids) => {
+      sendSessionQueue: async (sid, ids) => {
         steerAllCalls.push({ sid, ids })
         return await new Promise((resolve) => { resolveSteer = () => resolve({ accepted: true, steered: ids.length }) })
       },
@@ -1319,7 +1319,7 @@ test('remounted composer re-keys direct-restored failed attachments and guards e
         sentBatches.push({ text, images: opts?.images ?? [] })
         return true
       },
-      steerSessionQueue: async (sid, ids) => {
+      sendSessionQueue: async (sid, ids) => {
         steerCalls.push({ sid, ids })
         return { accepted: true, steered: ids.length }
       },
@@ -1494,5 +1494,39 @@ test('DesktopQueueDock and Composer use kind: send / sendSessionQueue even while
     assert.deepEqual(plain(sendAllCalls), [{ sid: 'b1', ids: ['q-run'] }])
   } finally {
     inst.unmount()
+  }
+
+  // Without sendSessionQueue, Composer still prefers updateSessionQueue(kind: 'send') over steerSessionQueue even while running.
+  const fallbackUpdateCalls = []
+  const fallbackSteerCalls = []
+  const teamNoSendAll = makeTeam({
+    running: true,
+    queues: {
+      b1: [
+        { id: 'q-run-2', content: [{ type: 'text', text: 'queued no send-all' }], source: { kind: 'user' } },
+      ],
+    },
+    actions: {
+      sendSessionQueue: undefined,
+      updateSessionQueue: async (sid, itemId, action) => {
+        fallbackUpdateCalls.push({ sid, itemId, action })
+        return { accepted: true, sent: 1 }
+      },
+      steerSessionQueue: async (sid, ids) => {
+        fallbackSteerCalls.push({ sid, ids })
+        return { accepted: true, steered: ids.length }
+      },
+    },
+  })
+  const inst2 = mount(mod.Chat, { sessionId: 'b1', team: teamNoSendAll })
+  try {
+    const tree2 = inst2.render()
+    const mainBtn2 = all(tree2, n => n.type === 'button' && n.props?.className === 'dsb-send')[0]
+    mainBtn2.props.onClick()
+    await tick()
+    assert.deepEqual(plain(fallbackUpdateCalls), [{ sid: 'b1', itemId: 'q-run-2', action: { kind: 'send' } }])
+    assert.deepEqual(fallbackSteerCalls, [], 'must not bypass kind: send with steerSessionQueue when updateSessionQueue exists')
+  } finally {
+    inst2.unmount()
   }
 })

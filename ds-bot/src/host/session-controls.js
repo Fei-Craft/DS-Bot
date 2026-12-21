@@ -1375,6 +1375,7 @@ export function install(rt) {
       const wanted = ids ? userRows.filter(row => ids.includes(row.id)) : userRows
       let steered = 0
       let lastErrorCode
+      let lastErrorReason
       for (const row of wanted) {
         try {
           await controller.updateQueue({ sessionId, itemId: row.id, action: { kind: 'steer' } })
@@ -1382,6 +1383,7 @@ export function install(rt) {
         } catch (error) {
           if (error?.code === 'session/queue-item-not-found' || error?.code === 'session/steer-unavailable') {
             lastErrorCode = error.code
+            if (typeof error?.reason === 'string') lastErrorReason = error.reason
             if (error.code === 'session/steer-unavailable') break
             continue
           }
@@ -1390,7 +1392,12 @@ export function install(rt) {
       }
       notify()
       if (steered > 0) return { accepted: true, steered }
-      return { accepted: false, steered: 0, code: lastErrorCode ?? 'session/queue-item-not-found' }
+      return {
+        accepted: false,
+        steered: 0,
+        code: lastErrorCode ?? 'session/queue-item-not-found',
+        ...(lastErrorCode === 'session/steer-unavailable' && lastErrorReason ? { reason: lastErrorReason } : {}),
+      }
     }
 
     const steerOne = async (itemId) => {
@@ -1416,7 +1423,11 @@ export function install(rt) {
       } catch (error) {
         if (error?.code === 'session/queue-item-not-found' || error?.code === 'session/steer-unavailable') {
           notify()
-          return { accepted: false, code: error.code }
+          return {
+            accepted: false,
+            code: error.code,
+            ...(typeof error?.reason === 'string' ? { reason: error.reason } : {}),
+          }
         }
         throw windowError(error)
       }
@@ -1515,13 +1526,13 @@ export function install(rt) {
       if (target.currentRoom !== undefined) {
         rt.pruneCommittedRoomInbox?.(target.currentRoom.id, agent)
       }
-      const cancelledCompaction = rt.cancelIdleCompaction?.(sessionId) === true
       const wanted = Array.isArray(ids) ? new Set(ids) : undefined
       const initialNextTurn = agent.inbox?.nextTurn ?? []
       if (!initialNextTurn.some(message => message && kinds.has(message.source?.kind) && (wanted === undefined || wanted.has(message.id)))) {
         notify()
         return { accepted: false, sent: 0, code: 'session/queue-item-not-found' }
       }
+      const cancelledCompaction = rt.cancelIdleCompaction?.(sessionId) === true
       if (cancelledCompaction || agent.phase?.kind === 'maintenance') {
         await waitForMaintenanceExit(agent)
       }
