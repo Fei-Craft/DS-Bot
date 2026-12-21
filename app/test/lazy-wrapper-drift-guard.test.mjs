@@ -51,13 +51,20 @@ function collectDeclarationNames(decl, out) {
   }
 }
 
+function addReexport(reexports, exportedName, entry) {
+  if (!reexports.has(exportedName)) reexports.set(exportedName, [])
+  reexports.get(exportedName).push(entry)
+}
+
 function analyzeSource(code, repoRelPath) {
   const ast = parseSource(code)
   const localDecls = new Set()
   const imports = new Map() // resolvedSource -> Set<importedName>
   const localImportBindings = new Map() // localName -> { source, imported }
-  const reexports = new Map() // exportedName -> resolvedSource
+  const reexports = new Map() // exportedName -> Array<{ source, imported }>
   const exportAll = new Set() // resolvedSource from `export * from '...'`
+  const explicitExports = new Set() // exportedName explicitly exported by this module
+  const directExports = new Set() // exportedName backed by a local declaration
 
   for (const node of ast.body) {
     if (node.type === 'ImportDeclaration') {
@@ -82,27 +89,43 @@ function analyzeSource(code, repoRelPath) {
     ) {
       collectDeclarationNames(node, localDecls)
     } else if (node.type === 'ExportAllDeclaration') {
-      exportAll.add(resolveImportPath(repoRelPath, node.source.value))
+      const target = resolveImportPath(repoRelPath, node.source.value)
+      if (node.exported) {
+        explicitExports.add(node.exported.name)
+        addReexport(reexports, node.exported.name, { source: target, imported: '*' })
+      } else {
+        exportAll.add(target)
+      }
     } else if (node.type === 'ExportNamedDeclaration') {
       if (node.source) {
         const target = resolveImportPath(repoRelPath, node.source.value)
         for (const spec of node.specifiers) {
-          reexports.set(spec.exported.name, target)
+          explicitExports.add(spec.exported.name)
+          addReexport(reexports, spec.exported.name, { source: target, imported: spec.local.name })
         }
       } else if (node.declaration) {
-        collectDeclarationNames(node.declaration, localDecls)
+        const names = new Set()
+        collectDeclarationNames(node.declaration, names)
+        for (const name of names) {
+          localDecls.add(name)
+          explicitExports.add(name)
+          directExports.add(name)
+        }
       } else {
         for (const spec of node.specifiers) {
+          explicitExports.add(spec.exported.name)
           const binding = localImportBindings.get(spec.local.name)
           if (binding && !localDecls.has(spec.local.name)) {
-            reexports.set(spec.exported.name, binding.source)
+            addReexport(reexports, spec.exported.name, { source: binding.source, imported: binding.imported })
+          } else {
+            directExports.add(spec.exported.name)
           }
         }
       }
     }
   }
 
-  return { ast, localDecls, imports, reexports, exportAll }
+  return { ast, localDecls, imports, reexports, exportAll, explicitExports, directExports }
 }
 
 function analyzeModule(repoRelPath) {
@@ -110,8 +133,42 @@ function analyzeModule(repoRelPath) {
   return analyzeSource(readFileSync(absPath, 'utf8'), repoRelPath)
 }
 
-function reexportsFrom(info, symbol, targetModel) {
-  if (info.reexports.get(symbol) === targetModel) return true
+function getModuleExports(repoRelPath, stack = new Set(), cache = new Map()) {
+  if (cache.has(repoRelPath)) return cache.get(repoRelPath)
+  if (stack.has(repoRelPath)) return new Set()
+  stack.add(repoRelPath)
+  const info = analyzeModule(repoRelPath)
+  const exported = new Set(info.directExports)
+  for (const [exportedName, entries] of info.reexports) {
+    if (entries.length !== 1) continue
+    const { source, imported } = entries[0]
+    if (imported === '*') {
+      exported.add(exportedName)
+      continue
+    }
+    const sourceExports = getModuleExports(source, stack, cache)
+    if (sourceExports.has(imported)) exported.add(exportedName)
+  }
+  for (const target of info.exportAll) {
+    const targetExports = getModuleExports(target, stack, cache)
+    for (const name of targetExports) {
+      if (name !== 'default' && !info.explicitExports.has(name)) exported.add(name)
+    }
+  }
+  stack.delete(repoRelPath)
+  cache.set(repoRelPath, exported)
+  return exported
+}
+
+function reexportsFrom(info, symbol, targetModel, modelExports) {
+  if (modelExports && !modelExports.has(symbol)) return false
+  const entries = info.reexports.get(symbol)
+  if (entries) {
+    return entries.length === 1
+      && entries[0].source === targetModel
+      && entries[0].imported === symbol
+  }
+  if (info.explicitExports.has(symbol)) return false
   if (info.exportAll.has(targetModel) && !info.localDecls.has(symbol)) return true
   return false
 }
@@ -161,12 +218,17 @@ const EXTRACTED_WRAPPERS = [
 
 test('five non-classic lazy wrappers and backing modules re-export shared helpers without local copies', () => {
   for (const spec of EXTRACTED_WRAPPERS) {
+    const modelExports = getModuleExports(spec.model)
     const wrapperInfo = analyzeModule(spec.wrapper)
     const backingInfo = analyzeModule(spec.backing)
 
     for (const symbol of spec.reexported) {
       assert.ok(
-        reexportsFrom(wrapperInfo, symbol, spec.model),
+        modelExports.has(symbol),
+        `${spec.model} must export ${symbol}`,
+      )
+      assert.ok(
+        reexportsFrom(wrapperInfo, symbol, spec.model, modelExports),
         `${spec.wrapper} must re-export ${symbol} from ${spec.model}`,
       )
       assert.equal(
@@ -175,7 +237,7 @@ test('five non-classic lazy wrappers and backing modules re-export shared helper
         `${spec.wrapper} must not redefine local helper ${symbol}`,
       )
       assert.ok(
-        reexportsFrom(backingInfo, symbol, spec.model),
+        reexportsFrom(backingInfo, symbol, spec.model, modelExports),
         `${spec.backing} must re-export ${symbol} from ${spec.model}`,
       )
       assert.equal(
@@ -190,11 +252,16 @@ test('five non-classic lazy wrappers and backing modules re-export shared helper
 test('classic-lazy.js and its backing modules share classic-model.js and classic-feedback-hook.js without local duplicates', () => {
   const lazyInfo = analyzeModule('app/ui/src/lazy-client/classic-lazy.js')
   const classicModel = 'app/ui/src/classic-model.js'
+  const classicModelExports = getModuleExports(classicModel)
   const feedbackHook = 'app/ui/src/classic-feedback-hook.js'
 
   for (const symbol of ['isComputerToolName', 'resolveSubagentCatalog', 'useClassicTab']) {
     assert.ok(
-      reexportsFrom(lazyInfo, symbol, classicModel),
+      classicModelExports.has(symbol),
+      `${classicModel} must export ${symbol}`,
+    )
+    assert.ok(
+      reexportsFrom(lazyInfo, symbol, classicModel, classicModelExports),
       `classic-lazy.js must re-export ${symbol} from ${classicModel}`,
     )
     assert.equal(
@@ -223,18 +290,18 @@ test('classic-lazy.js and its backing modules share classic-model.js and classic
 
   // Verify each Classic backing module delegates to classic-model.js / classic-feedback-hook.js.
   const computerViews = analyzeModule('app/ui/src/browser-computer-tool-views.js')
-  assert.ok(reexportsFrom(computerViews, 'isComputerToolName', classicModel))
+  assert.ok(reexportsFrom(computerViews, 'isComputerToolName', classicModel, classicModelExports))
   assert.equal(computerViews.localDecls.has('isComputerToolName'), false)
 
   const subagentViews = analyzeModule('app/ui/src/subagent-job-tool-views.js')
-  assert.ok(reexportsFrom(subagentViews, 'resolveSubagentCatalog', classicModel))
+  assert.ok(reexportsFrom(subagentViews, 'resolveSubagentCatalog', classicModel, classicModelExports))
   assert.equal(subagentViews.localDecls.has('resolveSubagentCatalog'), false)
 
   const classicControls = analyzeModule('app/ui/src/classic-controls.js')
   assert.ok(classicControls.imports.get(classicModel)?.has('computeContextMeterState'))
 
   const classicSessionUi = analyzeModule('app/ui/src/classic-session-ui.js')
-  assert.ok(reexportsFrom(classicSessionUi, 'useClassicTab', classicModel))
+  assert.ok(reexportsFrom(classicSessionUi, 'useClassicTab', classicModel, classicModelExports))
   assert.equal(classicSessionUi.localDecls.has('useClassicTab'), false)
 
   const feedbackState = analyzeModule('app/ui/src/classic-feedback-state.js')
@@ -268,10 +335,26 @@ test('extracted model and hook modules stay zero-UI (no icons, stylesheets, or r
   }
 })
 
-test('turn-error-text.js has zero top-level side effects (validating vite moduleSideEffects: false)', () => {
-  const { ast } = analyzeModule('ds-bot/src/client/turn-error-text.js')
+test('turn-error-text.js has zero top-level side effects and only imports eager-safe helpers (validating vite moduleSideEffects: false)', () => {
+  const relPath = 'ds-bot/src/client/turn-error-text.js'
+  const allowedImports = new Set([
+    'ds-bot/src/client/diagnostics.js',
+    'ds-bot/src/client/i18n.js',
+  ])
+  const { ast } = analyzeModule(relPath)
   for (const node of ast.body) {
-    if (node.type === 'ImportDeclaration') continue
+    if (node.type === 'ImportDeclaration') {
+      const target = resolveImportPath(relPath, node.source.value)
+      assert.ok(
+        node.specifiers.length > 0,
+        `turn-error-text.js must not contain bare side-effect import ${target}`,
+      )
+      assert.ok(
+        allowedImports.has(target),
+        `turn-error-text.js imported unexpected dependency ${target}; re-verify moduleSideEffects: false safety`,
+      )
+      continue
+    }
     assert.equal(
       node.type,
       'ExportNamedDeclaration',
@@ -285,24 +368,52 @@ test('turn-error-text.js has zero top-level side effects (validating vite module
   }
 })
 
-test('drift guard AST analyzer recognizes export *, import-then-export, missing exports, classes, and destructuring', () => {
+test('drift guard AST analyzer recognizes export *, import-then-export, mismatched aliases, shadowing, missing model exports, classes, and destructuring', () => {
   const rel = 'app/ui/src/lazy-client/sample-lazy.js'
   const model = 'ds-bot/src/client/sample-model.js'
+  const modelExports = new Set(['helper', 'other'])
 
   const star = analyzeSource("export * from '../../../../ds-bot/src/client/sample-model.js'\n", rel)
-  assert.equal(reexportsFrom(star, 'helper', model), true)
+  assert.equal(reexportsFrom(star, 'helper', model, modelExports), true)
+  assert.equal(reexportsFrom(star, 'missingSymbol', model, modelExports), false)
 
   const importThenExport = analyzeSource(
     "import { helper as h } from '../../../../ds-bot/src/client/sample-model.js'\nexport { h as helper }\n",
     rel,
   )
-  assert.equal(reexportsFrom(importThenExport, 'helper', model), true)
+  assert.equal(reexportsFrom(importThenExport, 'helper', model, modelExports), true)
+
+  // Mismatched alias (exporting a different symbol under the expected name) must be rejected.
+  const wrongDirectAlias = analyzeSource(
+    "export { other as helper } from '../../../../ds-bot/src/client/sample-model.js'\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(wrongDirectAlias, 'helper', model, modelExports), false)
+
+  const wrongIndirectAlias = analyzeSource(
+    "import { other as h } from '../../../../ds-bot/src/client/sample-model.js'\nexport { h as helper }\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(wrongIndirectAlias, 'helper', model, modelExports), false)
+
+  // Explicit re-export from another module or local alias must shadow `export * from model`.
+  const starShadowedByOther = analyzeSource(
+    "export * from '../../../../ds-bot/src/client/sample-model.js'\nexport { helper } from '../../../../ds-bot/src/client/other-model.js'\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(starShadowedByOther, 'helper', model, modelExports), false)
+
+  const starShadowedByLocalAlias = analyzeSource(
+    "export * from '../../../../ds-bot/src/client/sample-model.js'\nconst localFn = () => {}\nexport { localFn as helper }\n",
+    rel,
+  )
+  assert.equal(reexportsFrom(starShadowedByLocalAlias, 'helper', model, modelExports), false)
 
   const importOnly = analyzeSource(
     "import { helper } from '../../../../ds-bot/src/client/sample-model.js'\nexport const other = () => helper()\n",
     rel,
   )
-  assert.equal(reexportsFrom(importOnly, 'helper', model), false)
+  assert.equal(reexportsFrom(importOnly, 'helper', model, modelExports), false)
 
   const localShadow = analyzeSource(
     "export class MyClass {}\nexport const { a, b: renamed, ...rest } = obj\nconst [first, second = 1] = arr\n",
@@ -380,16 +491,28 @@ test('lazy wrappers export identical helper references and full turn-error failu
     classicLazy,
   } = mod.exports
 
-  assert.equal(botBrowsersLazy.blockedAddress, botBrowsersModel.blockedAddress)
-  assert.equal(botBrowsersLazy.browserAddress, botBrowsersModel.browserAddress)
-  assert.equal(botBrowsersLazy.METADATA_HOST, botBrowsersModel.METADATA_HOST)
-  assert.equal(botBrowsersLazy.SEARCH_URL, botBrowsersModel.SEARCH_URL)
+  function assertSameDefinedExport(lazyMod, modelMod, name, label) {
+    assert.notEqual(modelMod[name], undefined, `${label}.${name} must be defined on model`)
+    assert.equal(lazyMod[name], modelMod[name], `${label}.${name} must match model export`)
+  }
 
-  assert.equal(turnErrorLazy.failureText, turnErrorModel.failureText)
-  assert.equal(turnErrorLazy.failureFacts, turnErrorModel.failureFacts)
-  assert.equal(turnErrorLazy.retryShown, turnErrorModel.retryShown)
-  assert.equal(turnErrorLazy.blockedForFailure, turnErrorModel.blockedForFailure)
-  assert.equal(turnErrorLazy.retryShownForFailure, turnErrorModel.retryShownForFailure)
+  for (const name of ['blockedAddress', 'browserAddress', 'METADATA_HOST', 'SEARCH_URL']) {
+    assertSameDefinedExport(botBrowsersLazy, botBrowsersModel, name, 'botBrowsers')
+  }
+
+  for (const name of [
+    'SIGNED_OUT',
+    'KEY_CODES',
+    'CREDENTIAL_CODES',
+    'INPUT_CONTENT_BLOCKED',
+    'failureText',
+    'failureFacts',
+    'retryShown',
+    'blockedForFailure',
+    'retryShownForFailure',
+  ]) {
+    assertSameDefinedExport(turnErrorLazy, turnErrorModel, name, 'turnError')
+  }
 
   // Verify full context & failure-code branches work through turn-error-lazy.js.
   assert.equal(
@@ -409,21 +532,21 @@ test('lazy wrappers export identical helper references and full turn-error failu
     'This turn failed.',
   )
 
-  assert.equal(textAnnotationLazy.quoteMarkdown, textAnnotationModel.quoteMarkdown)
-  assert.equal(textAnnotationLazy.annotatedMessage, textAnnotationModel.annotatedMessage)
-  assert.equal(textAnnotationLazy.composeQuotedMessage, textAnnotationModel.composeQuotedMessage)
-  assert.equal(textAnnotationLazy.quotePreviewText, textAnnotationModel.quotePreviewText)
+  for (const name of ['quoteMarkdown', 'annotatedMessage', 'composeQuotedMessage', 'quotePreviewText']) {
+    assertSameDefinedExport(textAnnotationLazy, textAnnotationModel, name, 'textAnnotation')
+  }
 
-  assert.equal(todoIslandLazy.normalizeTodoItems, todoIslandModel.normalizeTodoItems)
-  assert.equal(todoIslandLazy.hasActiveTodos, todoIslandModel.hasActiveTodos)
+  for (const name of ['normalizeTodoItems', 'hasActiveTodos']) {
+    assertSameDefinedExport(todoIslandLazy, todoIslandModel, name, 'todoIsland')
+  }
 
-  assert.equal(imageLightboxLazy.defaultImageFilename, imageLightboxModel.defaultImageFilename)
-  assert.equal(imageLightboxLazy.IMAGE_NAME_RE, imageLightboxModel.IMAGE_NAME_RE)
-  assert.equal(imageLightboxLazy.MIME_TO_EXT, imageLightboxModel.MIME_TO_EXT)
+  for (const name of ['defaultImageFilename', 'IMAGE_NAME_RE', 'MIME_TO_EXT']) {
+    assertSameDefinedExport(imageLightboxLazy, imageLightboxModel, name, 'imageLightbox')
+  }
 
-  assert.equal(classicLazy.isComputerToolName, classicModel.isComputerToolName)
-  assert.equal(classicLazy.resolveSubagentCatalog, classicModel.resolveSubagentCatalog)
-  assert.equal(classicLazy.useClassicTab, classicModel.useClassicTab)
+  for (const name of ['isComputerToolName', 'resolveSubagentCatalog', 'useClassicTab']) {
+    assertSameDefinedExport(classicLazy, classicModel, name, 'classic')
+  }
 
   // Verify ContextMeter subtle threshold helper matches 70% boundary.
   assert.equal(classicModel.shouldShowContextMeter({ contextWindow: 1000, projectedTokens: 690 }, null, true), false)
