@@ -16,7 +16,7 @@ import {
   encodePcm16,
   isLikelyEcho,
 } from '../src/client/live/audio-engine.js'
-import { buildLiveContextPayload, collectWorkspaceContext } from '../src/client/live/context-collector.js'
+import { buildLiveContextPayload, collectWorkspaceContext, isSameLiveTarget, resolveRosterBot } from '../src/client/live/context-collector.js'
 import { createCascadeLiveSession } from '../src/client/live/cascade-session.js'
 import { createRealtimeLiveSession } from '../src/client/live/realtime-session.js'
 import { stripHeader, stripLiveVoiceHeader } from '../src/client/text.js'
@@ -2166,6 +2166,174 @@ test('Gemini Live interrupt() silences remaining audio frames of the in-flight t
     if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
     globalThis.AudioContext = prevAudioCtx
     globalThis.WebSocket = prevWs
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})
+
+test('createSentenceSplitter preserves sentences after streaming abbreviations and list numbers', () => {
+  const s1 = createSentenceSplitter()
+  assert.deepEqual(s1.push('Hello Dr. '), [])
+  assert.deepEqual(s1.push('Hello Dr. Smith is here. '), ['Hello Dr. Smith is here.'])
+  assert.deepEqual(s1.flush(), [])
+
+  const s2 = createSentenceSplitter()
+  assert.deepEqual(s2.push('Use e.g. '), [])
+  assert.deepEqual(s2.push('Use e.g. the fast path.'), [])
+  assert.deepEqual(s2.flush(), ['Use e.g. the fast path.'])
+
+  const s3 = createSentenceSplitter()
+  assert.deepEqual(s3.push('100. '), [])
+  assert.deepEqual(s3.push('100. First item. '), ['100. First item.'])
+  assert.deepEqual(s3.flush(), [])
+
+  const s4 = createSentenceSplitter()
+  assert.deepEqual(s4.push('Step 1. '), [])
+  assert.deepEqual(s4.push('Step 1. Verify tests. '), ['Step 1. Verify tests.'])
+  assert.deepEqual(s4.flush(), [])
+
+  // Standalone abbreviation at end of reply still flushes cleanly.
+  const s5 = createSentenceSplitter()
+  assert.deepEqual(s5.push('Hello Dr. '), [])
+  assert.deepEqual(s5.flush(), ['Hello Dr.'])
+})
+
+test('isSameLiveTarget matches Bots when sessionId differs from bot.id or parts rolled over', () => {
+  const bot = { id: 'bot-alpha', sessionId: 'sess-part-2', parts: ['bot-alpha', 'sess-part-2'] }
+  // Unindexed roster where byId only contains bot.id (not sessionId/parts).
+  const unindexed = { byId: { 'bot-alpha': bot }, bots: [bot] }
+  assert.equal(resolveRosterBot(unindexed, 'sess-part-2')?.id, 'bot-alpha')
+  assert.equal(isSameLiveTarget(unindexed, 'sess-part-2', 'bot-alpha'), true)
+  assert.equal(isSameLiveTarget(unindexed, 'bot-alpha', 'sess-part-2'), true)
+  assert.equal(isSameLiveTarget(unindexed, 'sess-part-2', 'sess-part-2'), true)
+  assert.equal(isSameLiveTarget(unindexed, 'sess-part-2', 'bot-other'), false)
+  assert.equal(isSameLiveTarget(unindexed, 'sess-part-2', null), false)
+
+  // Part rollover: voice opened on part-1, composer now on part-3 of same Bot.
+  const rolled = { bots: [{ id: 'bot-alpha', sessionId: 'part-3', parts: ['bot-alpha', 'part-1', 'part-3'] }], byId: {} }
+  assert.equal(isSameLiveTarget(rolled, 'part-3', 'part-1'), true)
+})
+
+test('Cascade Live clears zero-text silence after user message commit and does not silence reply on empty ambient noise', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevAudioCtx = globalThis.AudioContext
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const spoken = []
+  const listeners = new Set()
+  const emit = (ev, data) => { for (const fn of listeners) fn(ev, data) }
+  let audioCallback = null
+  const track = { enabled: true, stop() {} }
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { language: 'en-US', mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } },
+    configurable: true,
+  })
+  globalThis.AudioContext = class FakeAudioCtx {
+    constructor() { this.sampleRate = 16000; this.destination = {} }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+    createScriptProcessor() {
+      const node = { connect() {}, disconnect() {} }
+      Object.defineProperty(node, 'onaudioprocess', {
+        set(fn) { audioCallback = fn },
+        get() { return audioCallback },
+      })
+      return node
+    }
+    close() { return Promise.resolve() }
+  }
+  globalThis.window = { AudioContext: globalThis.AudioContext }
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  let nextTranscript = ''
+  let running = true
+  const session = createCascadeLiveSession({
+    sessionId: 'b-noise',
+    actions: {
+      speech: () => ({
+        catalog: async () => ({
+          ok: true,
+          value: {
+            selection: { mode: 'auto', providerId: 'local' },
+            providers: [{ id: 'local', preparation: { phase: 'ready' } }],
+            maxDurationSeconds: 60,
+          },
+        }),
+        transcribe: async () => ({ ok: true, value: { text: nextTranscript } }),
+      }),
+      send: async () => {},
+      synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+      watchStream: (_sid, fn) => { listeners.add(fn); return () => listeners.delete(fn) },
+    },
+    getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella', asr: false } }),
+    getRunning: () => running,
+  })
+
+  try {
+    await session.start()
+    await tick()
+    assert.ok(audioCallback, 'audio capture callback registered')
+
+    // 1. Brief ambient noise while thinking + streaming (ASR returns empty "") MUST NOT
+    //    permanently silence the in-flight streamed reply.
+    emit('stream', { sessionId: 'b-noise', attemptId: 'att-noise', phase: 'start' })
+    const pushFrame = (amp) => {
+      const buf = new Float32Array(1024).fill(amp)
+      audioCallback({ inputBuffer: { getChannelData: () => buf } })
+    }
+    const prevPerfNow = performance.now
+    let fakeNow = 10_000
+    performance.now = () => fakeNow
+    try {
+      for (let i = 0; i < 6; i += 1) { fakeNow += 60; pushFrame(0.25) }
+      for (let i = 0; i < 25; i += 1) { fakeNow += 80; pushFrame(0.001) }
+    } finally {
+      performance.now = prevPerfNow
+    }
+    await tick()
+    await tick()
+    emit('stream', { sessionId: 'b-noise', attemptId: 'att-noise', text: 'Still speaking clearly.' })
+    emit('stream', { sessionId: 'b-noise', attemptId: 'att-noise', phase: 'end' })
+    await tick()
+    assert.equal(spoken.at(-1), 'Still speaking clearly.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    // 2. Zero-text steered attempt that never emits a settled bot message MUST expire
+    //    pendingZeroTextSilence once the steered user message commits, so the next
+    //    non-streamed bot reply speaks cleanly.
+    emit('stream', { sessionId: 'b-noise', attemptId: 'att-zero', phase: 'start' })
+    nextTranscript = 'Check status now'
+    performance.now = () => fakeNow
+    try {
+      for (let i = 0; i < 6; i += 1) { fakeNow += 60; pushFrame(0.25) }
+      for (let i = 0; i < 25; i += 1) { fakeNow += 80; pushFrame(0.001) }
+    } finally {
+      performance.now = prevPerfNow
+    }
+    await tick()
+    await tick()
+    emit('stream', { sessionId: 'b-noise', attemptId: 'att-zero', phase: 'end' })
+    emit('message', { sessionId: 'b-noise', item: { kind: 'user', seq: 100, text: 'Check status now' } })
+    running = false
+    emit('message', { sessionId: 'b-noise', item: { kind: 'bot', seq: 101, text: 'Status is green.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Status is green.')
+    FakeAudio.all.at(-1).end()
+    await tick()
+
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.AudioContext = prevAudioCtx
     globalThis.requestAnimationFrame = prevRaf
     globalThis.cancelAnimationFrame = prevCaf
     if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp

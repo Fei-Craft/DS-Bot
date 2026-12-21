@@ -52186,8 +52186,16 @@ var splitSpeech = (text, limit = 800) => {
   }
   return chunks;
 };
+function endsWithNonTerminalDot(piece) {
+  let end = piece.length;
+  while (end > 0 && CLOSER.test(piece[end - 1])) end -= 1;
+  if (end === 0 || piece[end - 1] !== ".") return false;
+  if (end >= 2 && piece[end - 2] === ".") return false;
+  const before = piece.slice(0, end - 1);
+  return ABBREV.test(before) || LIST_NUM.test(before);
+}
 function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
-  let emittedCount = 0;
+  let emittedChunks = [];
   let rawBuffer = "";
   let lastClean = "";
   let emittedText = "";
@@ -52201,7 +52209,7 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         const piece = sentences[s].replace(EDGE, "");
         if (!piece) continue;
         const isLastPiece = isLastParagraph && s === sentences.length - 1;
-        const endsSentence = /[!?。！？…；;.]['"”’」』）)\]]*$/.test(piece);
+        const endsSentence = /[!?。！？…；;.]['"”’」』）)\]]*$/.test(piece) && !endsWithNonTerminalDot(piece);
         const overLimit = billedLength(piece) >= limit;
         if (isLastPiece && !endsSentence && !overLimit) continue;
         if (isLastPiece && endsSentence && piece.length < minChars && !overLimit) continue;
@@ -52222,9 +52230,9 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       lastClean = clean;
       if (!clean) return [];
       const all = extractComplete(clean, { hasTrailingSpace: /\s$/.test(rawBuffer) });
-      if (all.length <= emittedCount) return [];
-      const fresh = all.slice(emittedCount);
-      emittedCount = all.length;
+      if (all.length <= emittedChunks.length) return [];
+      const fresh = all.slice(emittedChunks.length);
+      emittedChunks = all;
       emittedText = all.join(" ");
       return fresh;
     },
@@ -52234,17 +52242,29 @@ function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       lastClean = clean;
       if (!clean) return [];
       const all = splitSpeech(clean, limit);
-      if (all.length <= emittedCount) return [];
-      const fresh = all.slice(emittedCount);
-      emittedCount = all.length;
-      emittedText = all.join(" ");
-      return fresh;
+      if (all.length > emittedChunks.length) {
+        const fresh = all.slice(emittedChunks.length);
+        emittedChunks = all;
+        emittedText = all.join(" ");
+        return fresh;
+      }
+      if (emittedChunks.length > 0 && all.length === emittedChunks.length) {
+        const prevLast = emittedChunks[emittedChunks.length - 1];
+        const nextLast = all[all.length - 1];
+        if (nextLast.length > prevLast.length && nextLast.startsWith(prevLast)) {
+          const tail = nextLast.slice(prevLast.length).trim();
+          emittedChunks = all;
+          emittedText = all.join(" ");
+          return tail ? splitSpeech(tail, limit) : [];
+        }
+      }
+      return [];
     },
     spokenSoFar() {
       return emittedText;
     },
     reset() {
-      emittedCount = 0;
+      emittedChunks = [];
       rawBuffer = "";
       lastClean = "";
       emittedText = "";
@@ -116478,15 +116498,24 @@ var resolveRosterBot = (roster, id) => {
   if (!roster || !id) return null;
   if (roster.byId?.[id]) return roster.byId[id];
   if (Array.isArray(roster.bots)) {
-    const found = roster.bots.find((bot) => bot?.id === id || bot?.sessionId === id);
+    const found = roster.bots.find((bot) => bot?.id === id || bot?.sessionId === id || Array.isArray(bot?.parts) && bot.parts.includes(id));
     if (found) return found;
   }
   if (roster.byId && typeof roster.byId === "object") {
     for (const bot of Object.values(roster.byId)) {
-      if (bot?.id === id || bot?.sessionId === id) return bot;
+      if (bot?.id === id || bot?.sessionId === id || Array.isArray(bot?.parts) && bot.parts.includes(id)) return bot;
     }
   }
   return null;
+};
+var isSameLiveTarget = (roster, sessionId, voiceTarget) => {
+  if (!voiceTarget || !sessionId) return false;
+  if (voiceTarget === sessionId) return true;
+  const currentBot = resolveRosterBot(roster, sessionId);
+  if (!currentBot?.id) return false;
+  if (voiceTarget === currentBot.id || currentBot.sessionId && voiceTarget === currentBot.sessionId) return true;
+  const targetBot = resolveRosterBot(roster, voiceTarget);
+  return Boolean(targetBot?.id && targetBot.id === currentBot.id);
 };
 function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVisible } = {}) {
   const context = {};
@@ -116975,6 +117004,10 @@ function createCascadeLiveSession({
       }
       return;
     }
+    if (event === "message" && data.item?.kind === "user") {
+      pendingZeroTextSilence = false;
+      return;
+    }
     if (event === "message" && data.item?.kind === "bot") {
       const text = typeof data.item.text === "string" ? data.item.text : "";
       const msgSeq = Number.isInteger(data.item.seq) ? data.item.seq : null;
@@ -117224,7 +117257,7 @@ function createCascadeLiveSession({
           bargeActive = false;
           recordingUtterance = true;
           utteranceStart = now3;
-          stopPlayback({ silenceCurrent: true });
+          stopPlayback({ silenceCurrent: false });
           capture.beginUtterance();
           emitPhase("hearing");
         } else if (recordingUtterance && now3 - utteranceStart >= limitMs) {
@@ -118710,7 +118743,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   });
   const hiddenTurns = roster.exchangeTurns?.[sessionId];
   const visit = useUi((state) => state.visits?.[sessionId]);
-  const bot = roster.byId[sessionId];
+  const bot = resolveRosterBot(roster, sessionId) ?? void 0;
   const room2 = roster.roomsById[sessionId];
   const cleanHistory = inlineCleanHistory && !away && typeof actions.earlier === "function" && (followsCleanPart(bot, bot?.parts, sessionId) || followsCleanPart(room2, room2?.ownParts, sessionId));
   const [cleanHistoryMounted, setCleanHistoryMounted] = (0, import_react124.useState)(false);
@@ -118910,8 +118943,9 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const hasComputerLeases = useComputer?.((live2) => computerLeasesOf(live2).total > 0) === true;
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases;
   const voiceTarget = useUi((state) => state.voice);
-  const liveVoiceSelected = Boolean(voiceTarget) && (voiceTarget === sessionId || bot !== void 0 && (voiceTarget === bot.id || roster.byId?.[voiceTarget]?.id === bot.id));
+  const liveVoiceSelected = isSameLiveTarget(roster, sessionId, voiceTarget);
   const showLiveVoice = !away && room2 === void 0 && liveVoiceSelected;
+  const liveSessionId = bot ? currentPart(bot) : sessionId;
   const showLiveVoiceRef = (0, import_react124.useRef)(showLiveVoice);
   showLiveVoiceRef.current = showLiveVoice;
   const closeVoiceRef = (0, import_react124.useRef)(actions.closeVoice);
@@ -118957,8 +118991,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     showLiveVoice ? {
       id: "live-voice",
       node: (0, import_react124.createElement)(LiveVoicePod, {
-        key: `live:${sessionId}`,
-        sessionId,
+        key: `live:${bot?.id ?? liveSessionId}`,
+        sessionId: liveSessionId,
         open: liveVoiceOpen,
         onToggle: () => toggleExtraPod("live-voice"),
         roster,
@@ -119623,13 +119657,9 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
     cancelDictationRef.current?.();
   };
   const voiceTarget = useUi((state) => state.voice);
-  const liveActive = useRoster((state) => {
-    if (!voiceTarget) return false;
-    if (voiceTarget === sessionId) return true;
-    const currentBotId = state?.byId?.[sessionId]?.id;
-    if (!currentBotId) return false;
-    return voiceTarget === currentBotId || state?.byId?.[voiceTarget]?.id === currentBotId;
-  });
+  const rosterById = useRoster((state) => state?.byId);
+  const rosterBots = useRoster((state) => state?.bots);
+  const liveActive = isSameLiveTarget({ byId: rosterById, bots: rosterBots }, sessionId, voiceTarget);
   const openVoiceChat = () => {
     if (liveActive) {
       actions.closeVoice?.();

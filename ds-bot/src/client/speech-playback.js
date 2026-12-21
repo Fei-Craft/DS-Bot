@@ -135,11 +135,25 @@ export const splitSpeech = (text, limit = 800) => {
   return chunks
 }
 
+// True when `piece` ends with a single `.` that `splitSentences` will NOT split
+// once more text follows (common abbreviations like `Dr.` / `e.g.`, or numbered
+// list prefixes like `1.` / `100.` / `Step 1.`). Holding these back in streaming
+// mode prevents premature emission from causing `emittedChunks` to drop the rest
+// of the sentence when later tokens arrive.
+function endsWithNonTerminalDot(piece) {
+  let end = piece.length
+  while (end > 0 && CLOSER.test(piece[end - 1])) end -= 1
+  if (end === 0 || piece[end - 1] !== '.') return false
+  if (end >= 2 && piece[end - 2] === '.') return false
+  const before = piece.slice(0, end - 1)
+  return ABBREV.test(before) || LIST_NUM.test(before)
+}
+
 // Incremental sentence splitter for streaming replies. Feeds cumulative raw
 // markdown snapshots (or deltas) and emits each completed spoken sentence as
 // soon as a stable boundary lands, holding back unfinished tails & open fences.
 export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
-  let emittedCount = 0
+  let emittedChunks = []
   let rawBuffer = ''
   let lastClean = ''
   let emittedText = ''
@@ -155,8 +169,9 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         if (!piece) continue
         const isLastPiece = isLastParagraph && s === sentences.length - 1
         // Hold back the very last piece until it ends with sentence punctuation,
-        // another paragraph starts, or exceeds the chunk limit.
-        const endsSentence = /[!?。！？…；;.]['"”’」』）)\]]*$/.test(piece)
+        // another paragraph starts, or exceeds the chunk limit. Never treat a
+        // non-terminal abbreviation or list-number dot (`Dr.`, `100.`) as complete.
+        const endsSentence = /[!?。！？…；;.]['"”’」』）)\]]*$/.test(piece) && !endsWithNonTerminalDot(piece)
         const overLimit = billedLength(piece) >= limit
         if (isLastPiece && !endsSentence && !overLimit) continue
         if (isLastPiece && endsSentence && piece.length < minChars && !overLimit) continue
@@ -166,7 +181,7 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
         const chunks = splitSpeech(piece, limit)
         // When an unpunctuated tail crosses `limit`, emit only the already-full
         // leading chunk(s) and keep the unfinished trailing chunk buffered so
-        // subsequent tokens appended to it are never skipped by emittedCount.
+        // subsequent tokens appended to it are never skipped by emittedChunks.
         const emitChunks = isLastPiece && !endsSentence && overLimit
           ? chunks.slice(0, -1)
           : chunks
@@ -185,9 +200,9 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       lastClean = clean
       if (!clean) return []
       const all = extractComplete(clean, { hasTrailingSpace: /\s$/.test(rawBuffer) })
-      if (all.length <= emittedCount) return []
-      const fresh = all.slice(emittedCount)
-      emittedCount = all.length
+      if (all.length <= emittedChunks.length) return []
+      const fresh = all.slice(emittedChunks.length)
+      emittedChunks = all
       emittedText = all.join(' ')
       return fresh
     },
@@ -197,15 +212,30 @@ export function createSentenceSplitter({ limit = 800, minChars = 4 } = {}) {
       lastClean = clean
       if (!clean) return []
       const all = splitSpeech(clean, limit)
-      if (all.length <= emittedCount) return []
-      const fresh = all.slice(emittedCount)
-      emittedCount = all.length
-      emittedText = all.join(' ')
-      return fresh
+      if (all.length > emittedChunks.length) {
+        const fresh = all.slice(emittedChunks.length)
+        emittedChunks = all
+        emittedText = all.join(' ')
+        return fresh
+      }
+      // Safety net: if a previously emitted tail chunk merged with newly arrived text
+      // under markdown/abbreviation re-tokenization, emit the unspoken suffix so no
+      // trailing content is silently dropped.
+      if (emittedChunks.length > 0 && all.length === emittedChunks.length) {
+        const prevLast = emittedChunks[emittedChunks.length - 1]
+        const nextLast = all[all.length - 1]
+        if (nextLast.length > prevLast.length && nextLast.startsWith(prevLast)) {
+          const tail = nextLast.slice(prevLast.length).trim()
+          emittedChunks = all
+          emittedText = all.join(' ')
+          return tail ? splitSpeech(tail, limit) : []
+        }
+      }
+      return []
     },
     spokenSoFar() { return emittedText },
     reset() {
-      emittedCount = 0
+      emittedChunks = []
       rawBuffer = ''
       lastClean = ''
       emittedText = ''

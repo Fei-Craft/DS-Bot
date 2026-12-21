@@ -442,6 +442,13 @@ export function createCascadeLiveSession({
       }
       return
     }
+    if (event === 'message' && data.item?.kind === 'user') {
+      // A new user message committed to the transcript expires any stale one-shot
+      // zero-text silence debt from an earlier aborted attempt so a subsequent
+      // non-streamed reply is never swallowed.
+      pendingZeroTextSilence = false
+      return
+    }
     if (event === 'message' && data.item?.kind === 'bot') {
       const text = typeof data.item.text === 'string' ? data.item.text : ''
       const msgSeq = Number.isInteger(data.item.seq) ? data.item.seq : null
@@ -729,12 +736,13 @@ export function createCascadeLiveSession({
         emitPhase('hearing')
       } else if (state === 'speech') {
         if (!recordingUtterance && (phase === 'listening' || phase === 'thinking' || phase === 'transcribing')) {
-          // Stop any active or queued TTS immediately so mid-work steering audio
-          // never gets contaminated by speaker playback.
+          // Stop any active or queued local TTS immediately so mid-work audio is clean,
+          // without permanently retiring/silencing an in-flight stream until ASR produces
+          // real speech (submitSpoken handles silencing on non-empty user speech).
           bargeActive = false
           recordingUtterance = true
           utteranceStart = now
-          stopPlayback({ silenceCurrent: true })
+          stopPlayback({ silenceCurrent: false })
           capture.beginUtterance()
           emitPhase('hearing')
         } else if (recordingUtterance && now - utteranceStart >= limitMs) {

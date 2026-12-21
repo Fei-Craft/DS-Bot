@@ -384,7 +384,8 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch, signal: host
         const reqSignal = AbortSignal.any(signals)
 
         if (provider === 'openai') {
-          const model = typeof body?.model === 'string' && body.model.trim() !== '' ? body.model.trim() : DEFAULT_OPENAI_MODEL
+          const rawModel = typeof body?.model === 'string' ? body.model.trim() : ''
+          const model = rawModel && /^[a-z0-9][a-z0-9._-]{1,95}$/i.test(rawModel) ? rawModel : DEFAULT_OPENAI_MODEL
           const voice = typeof body?.voice === 'string' && /^[a-z0-9_-]{2,24}$/i.test(body.voice) ? body.voice : 'verse'
           const response = await fetchImpl(`${OPENAI_ORIGIN}/v1/realtime/sessions`, {
             method: 'POST',
@@ -450,7 +451,8 @@ export function liveVoiceRoutes(rt, { fetchImpl = globalThis.fetch, signal: host
         // Gemini Live ephemeral auth token (v1alpha/auth_tokens).
         // Note: `@google/genai`'s `createAuthTokenConfigToMldev` hoists `uses`/`expireTime`
         // to top-level REST JSON fields and deletes `body.config` before POSTing.
-        const model = typeof body?.model === 'string' && body.model.trim() !== '' ? body.model.trim() : DEFAULT_GEMINI_MODEL
+        const rawModel = typeof body?.model === 'string' ? body.model.trim() : ''
+        const model = rawModel && /^[a-z0-9][a-z0-9._-]{1,95}$/i.test(rawModel) ? rawModel : DEFAULT_GEMINI_MODEL
         const expireTime = new Date(Date.now() + 10 * 60_000).toISOString()
         const response = await fetchImpl(`${GEMINI_ORIGIN}/v1alpha/auth_tokens`, {
           method: 'POST',

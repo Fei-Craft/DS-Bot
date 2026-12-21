@@ -14,6 +14,7 @@ import { LearningIslandPod, usePendingLearning } from './learning-card.js'
 import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
 import { LiveVoicePod } from './voice.js'
+import { isSameLiveTarget, resolveRosterBot } from './live/context-collector.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
 import { viewBottom } from './motion.js'
@@ -208,7 +209,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   })
   const hiddenTurns = roster.exchangeTurns?.[sessionId]
   const visit = useUi(state => state.visits?.[sessionId])
-  const bot = roster.byId[sessionId]
+  const bot = resolveRosterBot(roster, sessionId) ?? undefined
   const room = roster.roomsById[sessionId]
   const cleanHistory = inlineCleanHistory && !away && typeof actions.earlier === 'function'
     && (followsCleanPart(bot, bot?.parts, sessionId) || followsCleanPart(room, room?.ownParts, sessionId))
@@ -431,11 +432,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const hasComputerLeases = useComputer?.(live => computerLeasesOf(live).total > 0) === true
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases
   const voiceTarget = useUi(state => state.voice)
-  const liveVoiceSelected = Boolean(voiceTarget) && (
-    voiceTarget === sessionId
-    || (bot !== undefined && (voiceTarget === bot.id || roster.byId?.[voiceTarget]?.id === bot.id))
-  )
+  const liveVoiceSelected = isSameLiveTarget(roster, sessionId, voiceTarget)
   const showLiveVoice = !away && room === undefined && liveVoiceSelected
+  const liveSessionId = bot ? currentPart(bot) : sessionId
   // Clear ui.voice when navigating to a different conversation (or away/group view)
   // OR when HeaderPill unmounts (e.g. switching to Agent mode / plain session), so
   // revisiting the previous chat later never silently re-activates the microphone.
@@ -484,8 +483,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     showLiveVoice ? {
       id: 'live-voice',
       node: h(LiveVoicePod, {
-        key: `live:${sessionId}`,
-        sessionId,
+        key: `live:${bot?.id ?? liveSessionId}`,
+        sessionId: liveSessionId,
         open: liveVoiceOpen,
         onToggle: () => toggleExtraPod('live-voice'),
         roster,

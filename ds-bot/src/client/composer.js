@@ -16,6 +16,7 @@ import {
 import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
+import { isSameLiveTarget } from './live/context-collector.js'
 
 // -------------------------------------------------------------------------
 // Composer: dictation mic and the voice-chat button. The shell's send
@@ -342,13 +343,9 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     cancelDictationRef.current?.()
   }
   const voiceTarget = useUi(state => state.voice)
-  const liveActive = useRoster((state) => {
-    if (!voiceTarget) return false
-    if (voiceTarget === sessionId) return true
-    const currentBotId = state?.byId?.[sessionId]?.id
-    if (!currentBotId) return false
-    return voiceTarget === currentBotId || state?.byId?.[voiceTarget]?.id === currentBotId
-  })
+  const rosterById = useRoster(state => state?.byId)
+  const rosterBots = useRoster(state => state?.bots)
+  const liveActive = isSameLiveTarget({ byId: rosterById, bots: rosterBots }, sessionId, voiceTarget)
   const openVoiceChat = () => {
     if (liveActive) { actions.closeVoice?.(); return }
     if (dictation.listening) dictation.stop()
