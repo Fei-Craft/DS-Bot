@@ -440,12 +440,13 @@ test('#3534: local PDF and skill guidance matches the route and chat scope', asy
   const nativeMain = await promptFor('m1', 'deepseek', 'v4')
   assert.ok(nativeMain.sections.some(item => item.name === officeTool))
   assert.match(teamRulesOf(nativeMain), /\bdocument_render or office_render\b/)
-  // Recorded from the upstream native Main prompt with dual DSH support. The existing
+  // Recorded from origin/dev eb969a8d5557b9c3ba3b5d0d64d02603f0784a89 native Main prompt
+  // (after create_bot, update_bot, and delete_section MAIN_RULES updates). The existing
   // manual path differs between checkouts, so normalize that one path.
   const manualPath = JSON.stringify(join(manualDirectory(), 'SKILL.md'))
   const nativeSections = [teamRulesOf(nativeMain), identityOf(nativeMain)].map(text => text.replace(manualPath, '"<manual-path>"'))
   assert.equal(createHash('sha256').update(JSON.stringify(nativeSections)).digest('hex'),
-    '7a51bd25d5347855c6c9cfca7f00670c977b3cdc9aa996ceb15866adcd19cfe3')
+    'f505da8d04ce0e591735ba82f5749745d56b0b7fa46f5952227f84f399637a83')
 
   const adminPaths = (await maintenanceProvider().list()).map(skill => JSON.stringify(skill.locator))
   const reportPath = JSON.stringify((await goalProvider().list()).find(skill => skill.name === 'report-ds-bot-issue').locator)
@@ -740,6 +741,68 @@ test('regression: epoch opening on delegated wake still sends ROOM_CALLS on the 
   await runRound('d2', 'Any other thoughts?')
   const ordinary2 = delivered.find(d => d.sessionId === 'gm1')?.text ?? ''
   assert.doesNotMatch(ordinary2, /Use delegate_work to assign tasks to group members/)
+})
+
+test('regression (#3534): groupMeta ignores goal-grill install path changes while still reporting real role changes', async (t) => {
+  const host = startHost()
+  t.after(async () => {
+    await host.rt.ledger.flush()
+    await host.stop()
+  })
+  await host.rt.load()
+
+  const delivered = []
+  host.rt.deliver = async (args) => {
+    delivered.push(args)
+    setImmediate(() => host.rt.roomWaiters.get(args.exchangeId)?.resolve('Done.'))
+  }
+  host.rt.ensureCapabilities = async () => {}
+
+  const room = host.rt.roomOf('r1')
+  const membersList = 'Members: the user, Writer, Coder and you (admin).'
+  const staleMountPath = '/tmp/.mount_dsbotAAA123/resources/app/node_modules/ds-bot/src/host/skills/goal-grill/SKILL.md'
+  const staleAdminText = [
+    'You are this group\'s admin.',
+    'Plain messages come to you first: answer them, or assign tasks to members with delegate_work.',
+    'When the user asks, change the group with update_group.',
+    `When the user wants this group to reach a goal, set it with group_goal: align with the user first (goal-grill skill), then start it. If you have no skill loader, use your read tool to open ${JSON.stringify(staleMountPath)}.`,
+  ].join(' ')
+  const { createHash } = await import('node:crypto')
+  const stalePayload = { membersList, notice: room.notice, adminText: staleAdminText }
+  const staleHash = createHash('sha256').update(JSON.stringify(stalePayload)).digest('hex').slice(0, 16)
+  host.rt.contextRuntime.setGroupMeta('gm1', { hash: staleHash, epoch: 0, full: true, hasCallRules: true, ...stalePayload })
+
+  let eventSeq = 0
+  const runRound = async (callId, userText) => {
+    for (const listener of host.ctx.listeners.get('session/event') ?? []) {
+      if (listener.length >= 2) listener({ id: 'r1' }, { type: 'user/message', seq: ++eventSeq, data: { content: [{ type: 'text', text: userText }], source: { kind: 'user' } } })
+    }
+    await host.tool('group_relay', {}, 'r1', { callId, signal: AbortSignal.timeout(5_000) })
+    const deadline = Date.now() + 3_000
+    while ((delivered.length === 0 || host.rt.roomActive('r1')) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+
+  // 1. Restarting from a different install path (e.g. AppImage mount point) emits no false role update
+  //    and rewrites persisted groupMeta without the install-location path.
+  await runRound('p1', 'Back after restart')
+  const afterPathChange = delivered.find(d => d.sessionId === 'gm1')?.text ?? ''
+  assert.doesNotMatch(afterPathChange, /Updated group role:/)
+  assert.doesNotMatch(afterPathChange, /goal-grill\/SKILL\.md/)
+  const migratedMeta = host.rt.contextRuntime.groupMetaOf('gm1')
+  assert.equal(migratedMeta.adminText.includes('goal-grill/SKILL.md'), false)
+  assert.equal(migratedMeta.adminText.includes('If you have no skill loader'), false)
+
+  // 2. A real admin mode/duty change still emits "Updated group role:" carrying the live goal-grill path.
+  const goalSkill = (await goalProvider().list()).find(skill => skill.name === 'goal-grill')
+  room.mode = 'all'
+  delivered.length = 0
+  await runRound('p2', 'Mode changed to all')
+  const afterRoleChange = delivered.find(d => d.sessionId === 'gm1')?.text ?? ''
+  assert.match(afterRoleChange, /Updated group role:/)
+  assert.ok(afterRoleChange.includes(JSON.stringify(goalSkill.locator)), 'real role delta includes live goal-grill path')
+  assert.doesNotMatch(afterRoleChange, /Plain messages come to you first:/)
 })
 
 test('regression: mcp-stdio.js subscribes to GET SSE after initialize and forwards notifications/tools/list_changed to stdout', async (t) => {

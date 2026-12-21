@@ -214,12 +214,19 @@ const slotLabel = (slot, self) => {
   return slot.name
 }
 
-const adminNote = room => [
+const ADMIN_GOAL_SKILL_HINT = / If you have no skill loader, use your read tool to open "(?:[^"\\]|\\.)*"\.$/
+const adminNote = (room, { includeSkillPath = true } = {}) => [
   'You are this group\'s admin.',
   room.mode === 'admin' ? 'Plain messages come to you first: answer them, or assign tasks to members with delegate_work.' : '',
   'When the user asks, change the group with update_group.',
-  `When the user wants this group to reach a goal, set it with group_goal: align with the user first (goal-grill skill), then start it. If you have no skill loader, use your read tool to open ${JSON.stringify(goalSkillPath('goal-grill'))}.`,
+  includeSkillPath
+    ? `When the user wants this group to reach a goal, set it with group_goal: align with the user first (goal-grill skill), then start it. If you have no skill loader, use your read tool to open ${JSON.stringify(goalSkillPath('goal-grill'))}.`
+    : 'When the user wants this group to reach a goal, set it with group_goal: align with the user first (goal-grill skill), then start it.',
 ].filter(Boolean).join(' ')
+// Strip the install-location skill hint when diffing persisted groupMeta so
+// relocating or remounting the app (e.g. Linux AppImage) never triggers a
+// spurious "Updated group role" delta.
+const stableAdminMetaText = text => (typeof text === 'string' ? text.replace(ADMIN_GOAL_SKILL_HINT, '') : text)
 
 const roomKickoff = language => `The user just created this group and has not written yet. Greet the user in one short message and ask what they want this group to work on. Do not delegate to members yet, and do not reply [PASS]. No name prefix. Write in ${language ?? 'the user\'s language if known; otherwise Chinese'}.`
 
@@ -7034,6 +7041,7 @@ export function install(rt) {
     const noticeText = room.notice ?? ''
     const notice = noticeText ? `Group notice (shared instructions for every member):\n${noticeText}` : ''
     const adminText = leads ? adminNote(room) : ''
+    const adminMetaText = leads ? adminNote(room, { includeSkillPath: false }) : ''
     if (round.kickoff) return { text: [members, notice, adminText, roomKickoff(rt.uiLanguage?.())].filter(Boolean).join('\n\n'), images: [], files: [], meta: undefined }
 
     // Group rules, members list, notice, and admin role are delivered in full once
@@ -7041,7 +7049,7 @@ export function install(rt) {
     // the same epoch send only a delta when group metadata changes plus a compact footer.
     const epoch = sessionId !== undefined ? (rt.contextRuntime?.epochOf?.(sessionId) ?? 0) : 0
     const prevMeta = sessionId !== undefined ? rt.contextRuntime?.groupMetaOf?.(sessionId) : undefined
-    const metaPayload = { membersList, notice: noticeText, adminText }
+    const metaPayload = { membersList, notice: noticeText, adminText: adminMetaText }
     const metaHash = createHash('sha256').update(JSON.stringify(metaPayload)).digest('hex').slice(0, 16)
     const hasSnapshot = prevMeta !== undefined && prevMeta.epoch === epoch && prevMeta.full === true
     const hasCallRules = prevMeta?.hasCallRules === true
@@ -7067,7 +7075,7 @@ export function install(rt) {
       if (prevMeta.notice !== noticeText) {
         deltas.push(noticeText ? `Updated group notice (shared instructions for every member):\n${noticeText}` : 'Group notice was cleared.')
       }
-      if (prevMeta.adminText !== adminText) {
+      if (stableAdminMetaText(prevMeta.adminText) !== adminMetaText) {
         deltas.push(adminText ? `Updated group role: ${adminText}` : 'You are no longer this group\'s admin.')
       }
       if (overrideInstructions !== undefined) deltas.push(overrideInstructions)
