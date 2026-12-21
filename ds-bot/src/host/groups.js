@@ -4806,16 +4806,21 @@ export function install(rt) {
     if (!room || room.goal?.status === 'active' || room.goal?.status === 'paused') return undefined
     // A resumed room_call can delegate again under the same workId. Archived
     // results (e.g. suppressed stops) also have readAt but were never consumed.
+    // Only explicit member delegations define this failure batch. A parent work can also
+    // carry room_report/other call rows, whose result inbox entries must not change the
+    // all-failed determination or swallow a valid failure wake.
+    const delegatedCalls = handle.listCalls({ parentWorkId: work.workId, limit: Infinity })
+      .filter(call => call.meta?.kind === CALL_WORK_KIND)
+    const delegatedCallIds = new Set(delegatedCalls.map(call => call.callId))
     const results = handle.listInbox(work.workId, { includeNotes: false, limit: Infinity })
-      .filter(row => row.kind === 'result')
+      .filter(row => row.kind === 'result' && delegatedCallIds.has(row.callId))
     const unread = results.filter(row => row.readAt == null)
     if (!unread.length || unread.some(row => row.payload?.outcome !== 'failed' || row.payload.visibleScope !== 'room')) return undefined
     const ids = new Set(unread.map(row => row.callId))
     const previous = results.filter(row => row.readAt != null && !row.archived && row.callId && !ids.has(row.callId))
     const consumed = new Set(previous.map(row => row.callId))
     const throughSeq = previous.at(-1)?.seq ?? 0
-    const calls = handle.listCalls({ parentWorkId: work.workId, limit: Infinity })
-      .filter(call => !consumed.has(call.callId))
+    const calls = delegatedCalls.filter(call => !consumed.has(call.callId))
     if (calls.length !== ids.size || calls.some(call => !ids.has(call.callId) || call.status !== 'failed'
       || (call.meta?.callerConsumedSeq ?? 0) < throughSeq
       || call.meta?.kind !== CALL_WORK_KIND || call.roomId !== room.id || call.callerBotId !== work.botId
@@ -7512,7 +7517,10 @@ export function install(rt) {
       if (slot.resultOnly) {
         // A failure has no result line. room.seq may already point to an unrelated post.
         const seq = slot.finished?.results?.at(-1)?.seq
-        slot.resultRef = seq === undefined && slot.finished?.failures?.length ? slot.finished.failures[0].workId : `G${seq ?? room.seq}`
+        // A mixed wake must point follow-up work at the failed child, not a successful
+        // G reference that would make the caller retry the wrong delegation.
+        const failedWorkId = slot.finished?.failures?.[0]?.workId
+        slot.resultRef = failedWorkId ?? `G${seq ?? room.seq}`
       }
       // Bind consumption strictly to the generation presented in `slot.finished` (`slot.throughSeq`)
       // so newer child results arriving after this slot started `speaking` are NEVER prematurely acked.
