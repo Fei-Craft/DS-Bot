@@ -70,7 +70,7 @@ const module = { exports: {} }
 const nav = { clipboard: { writeText: async () => {} } }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
-  btoa, setTimeout, clearTimeout,
+  btoa, TextEncoder, setTimeout, clearTimeout,
   document: dom.window.document,
   navigator: nav,
   window: { matchMedia: () => ({ matches: false }), dshDesktop: {}, open: () => null },

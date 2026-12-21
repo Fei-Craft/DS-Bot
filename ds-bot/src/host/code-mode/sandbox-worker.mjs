@@ -175,7 +175,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     let cur = rootNode
     for (let j = 0; j < entry.path.length; j++) {
       const seg = String(entry.path[j])
-      if (!Object.prototype.hasOwnProperty.call(cur.children, seg)) {
+      if (!Object.hasOwn(cur.children, seg)) {
         cur.children[seg] = { children: Object.create(null), toolName: null, path: null }
       }
       cur = cur.children[seg]
@@ -211,7 +211,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
       get(t, prop, receiver) {
         if (typeof prop === 'symbol') return Reflect.get(t, prop, receiver)
         if (prop === 'then' || prop === 'toJSON') return undefined
-        if (Object.prototype.hasOwnProperty.call(t, prop)) return t[prop]
+        if (Object.hasOwn(t, prop)) return t[prop]
         throw new TypeError('Unknown tool binding: ' + prefix + '.' + prop + '. Inspect Object.keys(tools).')
       },
       set() { throw new TypeError('tools is read-only') },
@@ -239,7 +239,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     get(t, prop, receiver) {
       if (typeof prop === 'symbol') return Reflect.get(t, prop, receiver)
       if (prop === 'then' || prop === 'toJSON') return undefined
-      if (Object.prototype.hasOwnProperty.call(t, prop)) return t[prop]
+      if (Object.hasOwn(t, prop)) return t[prop]
       throw new ReferenceError('inputs.' + prop + ' was not supplied; supplied inputs: ' + suppliedList)
     },
     set() { throw new TypeError('inputs is read-only') },
@@ -657,7 +657,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     let cur = rootNode
     for (let j = 0; j < entry.path.length; j++) {
       const seg = String(entry.path[j])
-      if (!Object.prototype.hasOwnProperty.call(cur.children, seg)) {
+      if (!Object.hasOwn(cur.children, seg)) {
         cur.children[seg] = { children: Object.create(null), toolName: null, path: null }
       }
       cur = cur.children[seg]
@@ -701,7 +701,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       get(t, prop, receiver) {
         if (typeof prop === 'symbol') return Reflect.get(t, prop, receiver)
         if (prop === 'then' || prop === 'toJSON') return undefined
-        if (Object.prototype.hasOwnProperty.call(t, prop)) return t[prop]
+        if (Object.hasOwn(t, prop)) return t[prop]
         return makeUnboundProxy(path.concat(String(prop)))
       },
       apply(_t, _thisArg, argList) {
@@ -739,7 +739,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     get(t, prop, receiver) {
       if (typeof prop === 'symbol') return Reflect.get(t, prop, receiver)
       if (prop === 'then' || prop === 'toJSON') return undefined
-      if (Object.prototype.hasOwnProperty.call(t, prop)) return t[prop]
+      if (Object.hasOwn(t, prop)) return t[prop]
       throw new ReferenceError('inputs.' + prop + ' was not supplied; supplied inputs: ' + suppliedList)
     },
     set() { throw new TypeError('inputs is read-only') },
