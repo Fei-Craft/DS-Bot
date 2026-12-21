@@ -53551,7 +53551,7 @@ function ToolApprovalCard({
         } } : null
       ] : onOpenChat ? [{ key: "open", label: openChatLabel || t("Open chat"), variant: "secondary", onClick: onOpenChat }] : null
     },
-    code ? (0, import_react25.createElement)(DeepViewCode, { label: null, text: code, copyable: false }) : null,
+    code ? (0, import_react25.createElement)(DeepViewCode, { label: approval.tool === "plugin_manager" ? "JSON" : null, text: code, copyable: false }) : null,
     reason ? (0, import_react25.createElement)("p", { className: "bt-approval-reason" }, reason) : null,
     reviewNote ? (0, import_react25.createElement)("p", { className: "bt-approval-review", role: "status" }, reviewNote) : null,
     scopeText ? (0, import_react25.createElement)("p", { className: "bt-approval-scope" }, scopeText) : null

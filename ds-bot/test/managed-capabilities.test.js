@@ -416,24 +416,35 @@ test('live policy rejects private sharing, termination and missing Agent scope b
   assert.equal(await group.lookup(), undefined)
 })
 
-test('large managed calls display a bounded redacted preview and still need approval', async t => {
+test('large managed calls use the complete redacted snapshot or refuse oversized evidence', async t => {
   const { rt, alice, demo, echo, calls } = await setup(t)
   await rt.usePack('alice', demo)
   const cards = []
+  const args = { token: 'fixture-hidden', message: 'x'.repeat(6000) + 'inspect this operation' + 'y'.repeat(6000),
+    headers: { Authorization: 'fixture-hidden', 'X-API-Key': 'fixture-hidden', Cookie: 'fixture-hidden' },
+    nested: [{ apiKey: 'fixture-hidden', note: 'known-value' }] }
+  const original = structuredClone(args)
+  rt.redactSecrets = text => text.replaceAll('known-value', '[secret]')
   rt.requestActionApproval = async (_, evidence) => {
-    cards.push(evidence.managedArguments)
-    return cards.length === 1 ? 'denied' : 'allowed-once'
+    assert.doesNotMatch(JSON.stringify(evidence), /fixture-hidden|known-value/)
+    cards.push(JSON.parse(evidence.managedArguments))
+    if (cards.length === 1) return 'denied'
+    args.message = 'changed during approval'
+    args.nested[0].note = 'changed too'
+    return 'allowed-once'
   }
   const tool = alice.tools.get(echo)
-  const args = { token: 'fixture-hidden', message: 'begin' + 'x'.repeat(12000) + 'end' }
   await assert.rejects(tool.execute(args, { agent: alice }))
   assert.equal(calls.length, 0)
-  assert.equal(cards.length, 1)
-  assert.ok(cards[0].length <= 8000)
-  assert.match(cards[0], /begin.*omitted.*end/s)
-  assert.doesNotMatch(cards[0], /fixture-hidden/)
   await tool.execute(args, { agent: alice })
-  assert.equal(calls[0][1].message, args.message)
+  assert.deepEqual(cards[0], cards[1])
+  assert.deepEqual(cards[1], { token: '[secret]', message: original.message,
+    headers: { Authorization: '[secret]', 'X-API-Key': '[secret]', Cookie: '[secret]' },
+    nested: [{ apiKey: '[secret]', note: '[secret]' }] })
+  assert.deepEqual(calls[0][1], original)
+  await assert.rejects(tool.execute({ message: '界'.repeat(22000) }, { agent: alice }))
+  assert.equal(cards.length, 2)
+  assert.equal(calls.length, 1)
 })
 
 test('string group ownership enforces room read-only and private skill restrictions', async t => {

@@ -98,19 +98,24 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
   }
   async function approve({ operation }, payload, abort, callId) {
     const redact = value => rt.redactSecrets?.(value) ?? value
+    const sensitive = /^(?:proxy-authorization|authorization|cookie|set-cookie|x-api-key|clientSecret|refreshToken|accessToken|apiKey|privateKey)$/i
     const redactArguments = value => {
       if (Array.isArray(value)) return value.map(redactArguments)
-      if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, child]) =>
-        [redact(key), SENSITIVE_ENV_PATTERN.test(key) || /^authorization$/i.test(key) ? '[secret]' : redactArguments(child)]))
+      if (value && typeof value === 'object') {
+        const fields = Object.entries(value).map(([key, child]) =>
+          [redact(key), SENSITIVE_ENV_PATTERN.test(key) || sensitive.test(key) ? '[secret]' : redactArguments(child)])
+        const result = Object.fromEntries(fields)
+        if (Object.keys(result).length !== fields.length) throw unavailable()
+        return result
+      }
       return typeof value === 'string' ? redact(value) : value
     }
     const detail = payload === undefined ? undefined : JSON.stringify(redactArguments(payload), null, 2)
-    const preview = detail?.length > 8000
-      ? detail.slice(0, 3900) + '\n… [' + (detail.length - 7800) + ' characters omitted] …\n' + detail.slice(-3900)
-      : detail
+    // The card can fold the JSON, but approval must never cover an omitted section.
+    if (detail !== undefined && Buffer.byteLength(detail) > 64 * 1024) return false
     const result = await rt.requestActionApproval({ agent, toolName: 'plugin_manager', signal: abort, callId,
       reason: 'Allow ' + item.name + ' / ' + operation + ' for ' + botId + '?' },
-    { kind: 'plugin', action: operation, target: request.target, ...(detail !== undefined && { managedArguments: preview }) })
+    { kind: 'plugin', action: operation, target: request.target, ...(detail !== undefined && { managedArguments: detail }) })
     return !abort.aborted && result === 'allowed-once'
   }
   function register(name, description, parameters, run) {

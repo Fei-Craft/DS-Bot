@@ -19,7 +19,7 @@ import { approvalQuestionTitle } from '../src/client/approval-card.js'
 
 const { outputFiles } = await build({
   stdin: {
-    contents: `export { ToolCell } from './src/client/cells.js'`,
+    contents: `export { ToolCell } from './src/client/cells.js'; export { ToolApprovalCard } from './src/client/approval-card.js'`,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
     loader: 'js',
   },
@@ -163,7 +163,7 @@ function loadToolCellHarness() {
     if (Array.isArray(node)) return node.map(textOf).join(' ')
     return textOf(node.props?.children)
   }
-  return { ToolCell: sandbox.module.exports.ToolCell, mount, all, textOf }
+  return { ToolApprovalCard: sandbox.module.exports.ToolApprovalCard, ToolCell: sandbox.module.exports.ToolCell, mount, all, textOf }
 }
 
 test('approvalViewOf normalizes host `tool` and DSH `toolName` payloads into one canonical shape', () => {
@@ -420,4 +420,20 @@ test('ToolCell renders inline approval for non-DRAWN running call, toggles appro
   })
   assert.equal(all(hiddenInst.render(), n => n.props?.['data-approval-card'] === '').length, 0)
   hiddenInst.unmount()
+})
+
+test('managed approval expands the entire JSON including the middle and folds it again', () => {
+  const { ToolApprovalCard, mount, all, textOf } = loadToolCellHarness()
+  const code = JSON.stringify({ start: 'x'.repeat(6000), action: 'inspect this operation', end: 'y'.repeat(6000) }, null, 2)
+  const card = mount(ToolApprovalCard, { approval: approvalViewOf({ id: 'managed', tool: 'plugin_manager', detail: { code } }) })
+  const toggle = tree => all(tree, n => n.props?.className === 'dsb-tool-fold')[0]
+  const folded = card.render()
+  assert.doesNotMatch(textOf(folded), /inspect this operation/)
+  toggle(folded).props.onClick()
+  const expanded = card.render()
+  assert.equal(textOf(all(expanded, n => n.type === 'code')[0]), code)
+  assert.equal(toggle(expanded).props['aria-expanded'], true)
+  toggle(expanded).props.onClick()
+  assert.doesNotMatch(textOf(card.render()), /inspect this operation/)
+  card.unmount()
 })
