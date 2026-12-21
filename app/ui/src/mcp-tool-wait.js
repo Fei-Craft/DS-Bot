@@ -36,12 +36,12 @@ export function McpToolWait({ block, sessionId, botId = null, turn = undefined, 
     if (entry.sessionId && entry.sessionId !== sessionId) return false
     if (entry.callId) {
       if (!callId || entry.callId !== callId) return false
-      if (entry.botId && entry.botId !== botId) return false
+      if (botId && entry.botId && entry.botId !== botId) return false
       if (typeof entry.callTurn === 'number' && typeof callTurn === 'number' && entry.callTurn !== callTurn) return false
       return entry.tool === name
     }
     // Older approval records had no callId; retain the session+tool fallback.
-    if (entry.botId && entry.botId !== botId) return false
+    if (botId && entry.botId && entry.botId !== botId) return false
     return entry.tool === name
   }))
   const [resumedAt, setResumedAt] = useState(() => approvalResumedAt.get(approvalKey) ?? 0)
