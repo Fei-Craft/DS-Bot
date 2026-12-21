@@ -43,6 +43,6 @@ export function failureText(code) {
 export const FailureCell = createCompactLazy({
   name: 'turn-error',
   load: () => import('../../../../ds-bot/src/client/turn-error.js'),
-  chunkPattern: /\/turn-error(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  chunkPattern: 'turn-error',
   pick: m => m.FailureCell,
 })
