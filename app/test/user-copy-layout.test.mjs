@@ -5,17 +5,36 @@ import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { build } from 'esbuild'
 
+import { findSystemChromiumExecutable, playwrightHeadlessShellExists } from '../../ds-bot/src/host/browser/executable.js'
+
 const root = resolve(import.meta.dirname, '../..')
 const app = join(root, 'app')
-const requirePlugin = createRequire(join(root, 'ds-bot/package.json'))
-let chromium
-try {
-  ({ chromium } = requirePlugin('playwright-core'))
-} catch (error) {
-  if (error.code !== 'MODULE_NOT_FOUND') throw error
+function loadPlaywright() {
+  for (const pkgPath of [join(app, 'package.json'), join(root, 'ds-bot/package.json')]) {
+    try {
+      return createRequire(pkgPath)('playwright-core')
+    } catch (error) {
+      if (error.code !== 'MODULE_NOT_FOUND') throw error
+    }
+  }
+  return undefined
 }
-const chromePath = process.env.BROWSER_EXECUTABLE_PATH
-  ?? [chromium?.executablePath(), '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(path => path && existsSync(path))
+const chromium = loadPlaywright()?.chromium
+function resolveLaunchOptions() {
+  if (!chromium) return undefined
+  if (process.env.BROWSER_EXECUTABLE_PATH) {
+    return existsSync(process.env.BROWSER_EXECUTABLE_PATH)
+      ? { headless: true, executablePath: process.env.BROWSER_EXECUTABLE_PATH }
+      : undefined
+  }
+  const pwPath = chromium.executablePath()
+  if ((pwPath && existsSync(pwPath)) || playwrightHeadlessShellExists(pwPath)) {
+    return { headless: true }
+  }
+  const systemPath = findSystemChromiumExecutable()
+  return systemPath ? { headless: true, executablePath: systemPath } : undefined
+}
+const launchOptions = resolveLaunchOptions()
 
 async function bundle(native) {
   const { outputFiles } = await build({
@@ -40,11 +59,15 @@ async function bundle(native) {
         const files = [file('Quarterly summary.pdf'), file('Reference notes.txt')]
         const imageBlock = { type: 'image', attachment: { name: 'Sample image', attachmentId: 'sample', previewUrl: image } }
         const text = value => ({ type: 'text', text: value })
+        const foldedText = ('A long folded user message that should keep Copy centered on the bubble. ').repeat(26)
+        const foldedLinesText = Array.from({ length: 30 }, (_, index) => 'Folded line ' + (index + 1) + ' with enough text to wrap cleanly.').join('\\n')
         const scenarios = {
           single: [files[0], text('Please review.')],
           multiple: [...files, text('Please review.')],
           image: [imageBlock, text('Please review.')],
           text: [text(('A multiline message that should wrap at the configured message width. ').repeat(5))],
+          folded: [text(foldedText)],
+          foldedLines: [text(foldedLinesText)],
           attachmentOnly: [...files],
         }
 
@@ -97,6 +120,9 @@ async function bundle(native) {
     plugins: [{
       name: 'user-content-primitives',
       setup(builder) {
+        builder.onResolve({ filter: /^ds-bot\/deep-view\/(core|fence-languages|react)$/ }, ({ path }) => ({
+          path: join(root, 'ds-bot/src/deep-view', `${path.slice('ds-bot/deep-view/'.length)}.js`),
+        }))
         builder.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({
           path: native ? 'native' : 'projected', namespace: 'fixture',
         }))
@@ -147,6 +173,9 @@ async function measure(page) {
       attachments: rect('.bt-uattach, [data-message-attachments]'),
       bubble: rect('.bt-ubody, [data-message-bubble]'),
       tool: rect('.bt-utools'),
+      foldInsideLine: Boolean(row.querySelector('.bt-ubody-line .bt-fold')),
+      folded: Boolean(row.querySelector('[data-folded]')),
+      hasMore: Boolean(row.querySelector('.bt-more')),
       overflow: document.documentElement.scrollWidth > innerWidth,
     }
   })
@@ -183,9 +212,14 @@ async function checkHoverAndKeyboard(page, surface, layout, label, failures) {
   await button.evaluate(element => element.blur())
 }
 
-test('Copy sits beside user text with files and images across chat layouts', { skip: !chromium || !chromePath }, async () => {
+test('Copy sits beside user text with files and images across chat layouts', async (t) => {
+  if (!launchOptions) {
+    if (process.env.DSB_REQUIRE_BROWSER === '1') throw new Error('playwright-core or Chromium executable unavailable')
+    t.skip('playwright-core or Chromium executable unavailable')
+    return
+  }
   const bundles = await Promise.all([bundle(false), bundle(true)])
-  const browser = await chromium.launch({ headless: true, executablePath: chromePath })
+  const browser = await chromium.launch(launchOptions)
   const results = []
   const failures = []
   try {
@@ -196,14 +230,15 @@ test('Copy sits beside user text with files and images across chat layouts', { s
         try {
           await openFixture(page, fixture, surface)
           for (const layout of ['bubble', 'flat']) {
-            for (const scenario of ['single', 'multiple', 'image', 'text', 'attachmentOnly']) {
+            for (const scenario of ['single', 'multiple', 'image', 'text', 'folded', 'foldedLines', 'attachmentOnly']) {
               const label = `${surface}/${width}/${layout}/${scenario}`
               await render(page, surface, layout, scenario)
               const geometry = await measure(page)
               results.push({ label, ...geometry })
-              const { row, stack, attachments, bubble, tool, overflow } = geometry
+              const { row, stack, attachments, bubble, tool, foldInsideLine, folded, hasMore, overflow } = geometry
               if (overflow || Math.abs(row.right - stack.right) > 1 || stack.width > row.width * .8 + 1) failures.push(`${label} stack bounds`)
               if (attachments && Math.abs(row.right - attachments.right) > 1) failures.push(`${label} attachment bounds`)
+              if (foldInsideLine) failures.push(`${label} fold control inside .bt-ubody-line`)
               if (scenario === 'attachmentOnly') {
                 if (tool || bubble) failures.push(`${label} unexpected Copy or bubble`)
                 continue
@@ -214,6 +249,17 @@ test('Copy sits beside user text with files and images across chat layouts', { s
               if (Math.abs(dy) > 1 || gap < 0 || gap > 8) failures.push(`${label} Copy center Δ${dy.toFixed(1)}px, gap ${gap.toFixed(1)}px`)
               if (Math.abs(row.right - bubble.right) > 1) failures.push(`${label} bubble right edge`)
               if (scenario === 'text' && Math.abs(bubble.width - row.width * .8) > 1) failures.push(`${label} text width ${bubble.width}px`)
+              if (scenario === 'folded' || scenario === 'foldedLines') {
+                if (!folded || !hasMore) failures.push(`${label} did not enter folded state`)
+                await page.locator('.bt-more').click()
+                await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+                const expanded = await measure(page)
+                if (expanded.folded || !expanded.hasMore) failures.push(`${label} did not expand`)
+                if (expanded.foldInsideLine) failures.push(`${label} expanded fold control inside .bt-ubody-line`)
+                const expDy = (expanded.tool.top + expanded.tool.height / 2) - (expanded.bubble.top + expanded.bubble.height / 2)
+                const expGap = expanded.bubble.left - expanded.tool.right
+                if (Math.abs(expDy) > 1 || expGap < 0 || expGap > 8) failures.push(`${label} expanded Copy center Δ${expDy.toFixed(1)}px, gap ${expGap.toFixed(1)}px`)
+              }
               if (process.env.DSBOT_COPY_CAPTURE && surface === 'desktop' && layout === 'bubble' && scenario === 'multiple') {
                 await page.mouse.move(bubble.right - 8, bubble.top + bubble.height / 2)
                 await page.waitForFunction(() => getComputedStyle(document.querySelector('.bt-utools')).opacity === '1')

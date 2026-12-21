@@ -81696,14 +81696,14 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
     "div",
     { className: "bt-ubody", title: clock4(data.time), "data-folded": folded || void 0, "data-text-interaction-source": text !== "" ? "" : void 0, onClick },
     control ? (0, import_react66.createElement)("div", { className: "bt-fold-body" }, body) : body,
-    control,
     rest.map((block, index) => import_dsh_client_ui_primitives.JsonBlock ? (0, import_react66.createElement)(import_dsh_client_ui_primitives.JsonBlock, { key: index, label: t("Content"), payload: block }) : null)
   ) : null;
+  const bubbleLine = userMessageBody(bubble, tools);
   return (0, import_react66.createElement)(
     import_react66.Fragment,
     null,
     attachments.length > 0 ? (0, import_react66.createElement)(Attachments, { attachments, renderMessageImages }) : null,
-    userMessageBody(bubble, tools),
+    control ? (0, import_react66.createElement)("div", { className: "bt-uhost" }, bubbleLine, control) : bubbleLine,
     referenceLabels.length > 0 ? (0, import_react66.createElement)("div", { className: "bt-urefs" }, t("Referenced {labels}", { labels: referenceLabels.join(t(", ")) })) : null
   );
 }

@@ -437,12 +437,12 @@ function ProjectedContent({ data, text, shown, folded, control, fullSecrets, rev
   const bubble = text !== '' || rest.length > 0
     ? h('div', { className: 'bt-ubody', title: clock(data.time), 'data-folded': folded || undefined, 'data-text-interaction-source': text !== '' ? '' : undefined, onClick },
       control ? h('div', { className: 'bt-fold-body' }, body) : body,
-      control,
       rest.map((block, index) => (ui.JsonBlock ? h(ui.JsonBlock, { key: index, label: t('Content'), payload: block }) : null)))
     : null
+  const bubbleLine = userMessageBody(bubble, tools)
   return h(Fragment, null,
     attachments.length > 0 ? h(Attachments, { attachments, renderMessageImages }) : null,
-    userMessageBody(bubble, tools),
+    control ? h('div', { className: 'bt-uhost' }, bubbleLine, control) : bubbleLine,
     referenceLabels.length > 0 ? h('div', { className: 'bt-urefs' }, t('Referenced {labels}', { labels: referenceLabels.join(t(', ')) })) : null)
 }
 

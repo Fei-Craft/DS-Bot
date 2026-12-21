@@ -1078,7 +1078,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
     onClick: tapTools,
   },
   row.text !== '' ? (control ? h('div', { className: 'bt-fold-body' }, body) : body) : null,
-  row.text !== '' ? control : null,
+  classic && row.text !== '' ? control : null,
   restBlocks) : null
   if (classic) {
     return h('div', {
@@ -1102,6 +1102,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
       row.text !== '' ? h(CopyTextButton, { text: copyText, className: 'dsb-dsh-act-btn' }) : null) : null)
   }
   const tools = row.text === '' ? null : h('div', { className: 'bt-utools', 'data-open': toolsOpen || undefined }, h(CopyTextButton, { text: copyText }))
+  const bubbleLine = userMessageBody(bubbleNode, tools)
   const anchor = (pendingSteering || pendingClaimed) ? {} : messageAnchor(sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq))
   return h('div', {
     ref: container,
@@ -1111,7 +1112,7 @@ const UserRow = memo(function UserRow({ row, sessionId, parent, mode, ancestors,
   },
   h('div', { className: 'bt-ustack' },
     attachNode,
-    userMessageBody(bubbleNode, tools),
+    row.text !== '' && control ? h('div', { className: 'bt-uhost' }, bubbleLine, control) : bubbleLine,
     refLine,
     (metaText || row.via) ? h('div', {
       className: 'bt-utime',

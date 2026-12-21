@@ -364,3 +364,62 @@ test('plugin user-message Copy masks tokens, URL passwords, and PEM keys by defa
   assert.equal(clipboardWrites[1].includes(urlPass), false, 'Copy keeps unrevealed URL password masked')
   assert.equal(clipboardWrites[1].includes(pemBody), false, 'Copy keeps unrevealed PEM masked')
 })
+
+test('both HostContent and ProjectedContent anchor .bt-utools on .bt-ubody-line and keep fold controls outside it', async () => {
+  const longText = 'Long folded message text that exceeds the 1500 character threshold. '.repeat(26)
+  for (const [label, mod] of [['current', current], ['older', older]]) {
+    // 1. Folded long message (> FOLD_AT chars): .bt-fold stays a sibling outside .bt-ubody-line.
+    fresh()
+    const { props } = hostProps([{ type: 'text', text: longText }])
+    const foldedTree = render(mod, props)
+    const [hostWrap] = find(foldedTree, node => node.props?.className === 'bt-uhost')
+    assert.ok(hostWrap, `${label}: folded message wraps bubble line and fold control in .bt-uhost`)
+    const directChildren = hostWrap.children.filter(child => child && typeof child === 'object')
+    assert.equal(directChildren[0]?.props?.className, 'bt-ubody-line', `${label}: .bt-ubody-line is the first child inside .bt-uhost`)
+    assert.equal(directChildren[1]?.props?.className, 'bt-fold', `${label}: .bt-fold sits directly beside .bt-ubody-line`)
+    assert.equal(find(directChildren[0], node => node.props?.className === 'bt-utools').length, 1, `${label}: .bt-utools sits inside .bt-ubody-line`)
+    assert.equal(find(directChildren[0], node => node.props?.className === 'bt-fold').length, 0, `${label}: .bt-fold must not sit inside .bt-ubody-line`)
+    assert.equal(find(foldedTree, node => node.props?.['data-folded'] === true).length, 1, `${label}: exactly one data-folded marker`)
+    if (label === 'older') {
+      const [bubble] = find(directChildren[0], node => node.props?.className === 'bt-ubody')
+      assert.ok(bubble, 'older: .bt-ubody sits inside .bt-ubody-line')
+      assert.equal(bubble.props['data-folded'], true, 'older: data-folded stays on .bt-ubody')
+      assert.equal(find(bubble, node => node.props?.className === 'bt-fold').length, 0, 'older: .bt-fold sits outside .bt-ubody')
+    }
+    // Expand and verify .bt-fold ("Show less") remains outside .bt-ubody-line.
+    const [showAll] = find(directChildren[1], node => node.type === 'button' && node.props?.className === 'bt-more')
+    await showAll.props.onClick()
+    const expandedTree = render(mod, props)
+    const [expandedWrap] = find(expandedTree, node => node.props?.className === 'bt-uhost')
+    const expandedChildren = expandedWrap.children.filter(child => child && typeof child === 'object')
+    assert.equal(expandedChildren[0]?.props?.className, 'bt-ubody-line', `${label}: expanded keeps .bt-ubody-line`)
+    assert.equal(expandedChildren[1]?.props?.className, 'bt-fold', `${label}: expanded keeps .bt-fold outside .bt-ubody-line`)
+    assert.match(words(expandedChildren[1]), /Show less/)
+
+    // 2. Message with attachments and text keeps attachments outside .bt-ubody-line.
+    fresh()
+    const withAtt = hostProps([
+      { type: 'file', attachment: { attachmentId: 'f1', name: 'notes.pdf', bytes: 12 } },
+      { type: 'text', text: 'Please review.' },
+    ])
+    const attTree = render(mod, withAtt.props)
+    const [bodyLine] = find(attTree, node => node.props?.className === 'bt-ubody-line')
+    assert.ok(bodyLine, `${label}: text message wraps body and tools in .bt-ubody-line`)
+    assert.equal(find(bodyLine, node => node.props?.className === 'bt-utools').length, 1)
+    assert.equal(find(bodyLine, node => node.props?.className === 'bt-uattach').length, 0)
+    if (label === 'current') {
+      const factoryInLine = find(bodyLine, node => node.type === 'factory:conversation.chat.user.content')
+      assert.equal(factoryInLine.length, 1, 'current: only text layer sits in .bt-ubody-line')
+      assert.equal(factoryInLine[0].props.content.attachments.length, 0)
+    }
+
+    // 3. Attachment-only message renders no .bt-utools and no .bt-ubody-line.
+    fresh()
+    const attOnly = hostProps([
+      { type: 'file', attachment: { attachmentId: 'f1', name: 'notes.pdf', bytes: 12 } },
+    ])
+    const attOnlyTree = render(mod, attOnly.props)
+    assert.equal(find(attOnlyTree, node => node.props?.className === 'bt-ubody-line').length, 0, `${label}: attachment-only has no .bt-ubody-line`)
+    assert.equal(find(attOnlyTree, node => node.props?.className === 'bt-utools').length, 0, `${label}: attachment-only has no .bt-utools`)
+  }
+})
