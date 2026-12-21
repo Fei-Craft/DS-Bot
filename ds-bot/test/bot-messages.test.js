@@ -208,6 +208,35 @@ const teamWithTwoGroups = () => {
   return seed
 }
 
+test('a missing private session does not fault a healthy group session', async (t) => {
+  const { rt, tool, stop } = await start(teamWithTwoGroups())
+  t.after(stop)
+  rt.botOf('b').sessionMissing = 'b'
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'Private note' }, 'a'), /Writer is faulted/)
+  assert.match(await tool('delegate_work', { to: 'Writer', goal: 'Review the plan' }, 'ga'), /Called Writer in "Ops"/)
+  assert.equal(rt.botOf('b').sessionMissing, 'b')
+})
+
+test('a stalled background rollover blocks its own task but not healthy private chat', async (t) => {
+  const { rt, tool, stop } = await start(team())
+  t.after(stop)
+  rt.botOf('b').tasks = [{
+    id: 'review', sessionId: 'task-current', status: 'running', segments: [{ sessionId: 'task-earlier' }],
+  }]
+  rt.state.switching['task-earlier'] = { botId: 'b', next: 'task-current', stalled: true }
+  assert.equal(rt.blockBot('b', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'Private note' }, 'a'), /^Left a silent note/)
+  assert.equal(rt.botOf('b').blocked?.code, 'PART_SWITCH_FAILED')
+
+  const { workId } = rt.openCall({ callerBotId: 'a', calleeBotId: 'b', title: 'Review the plan', sessionId: 'task-current' })
+  assert.equal(rt.askBackWork(workId, 'Which plan?').status, 'asked')
+  await assert.rejects(tool('answer_work', { work_id: workId, answer: 'The roadmap' }, 'a'), /Writer is faulted/)
+  assert.equal(rt.resolveWork(workId).work.state, 'need_input')
+
+  rt.state.switching.b = { botId: 'b', stalled: true }
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'Second private note' }, 'a'), /Writer is faulted/)
+})
+
 for (const code of ['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT', 'PART_SWITCH_FAILED']) {
   test(`a group ${code} never faults other conversations or clears on a DM turn`, async (t) => {
     const { rt, emit, tool, stop } = await start(teamWithTwoGroups())

@@ -31,11 +31,21 @@ const TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped'])
 
 // Share the repair card's lifetime across model and local-agent Bots. A transient
 // turn failure alone (e.g. an overloaded provider) does not close the inbox.
-function botFaulted(bot, roomId) {
-  if (bot?.sessionMissing != null && bot.sessionMissing === currentSession(bot)) return true
-  const blocked = bot?.blocked
+function botFaulted(rt, bot, roomId, logicalAddress) {
+  if (bot === undefined) return false
+  const chat = currentSession(bot)
+  const sessionId = roomId === undefined ? (rt.resolveLogicalSession?.(logicalAddress) ?? chat) : undefined
+  if (roomId === undefined && bot.sessionMissing != null && bot.sessionMissing === chat && sessionId === chat) return true
+  const blocked = bot.blocked
   if (blocked == null || PAUSED_CODES.has(blocked.code)) return false
-  return !HOST_BLOCKING_CODES.has(blocked.code) || blocked.roomId === roomId
+  if (!HOST_BLOCKING_CODES.has(blocked.code)) return true
+  if (blocked.roomId !== roomId) return false
+  if (roomId !== undefined) return true
+  // Background rollover repairs are displayed in the private chat, not necessarily owned by it.
+  if (rt.hasPendingPartSwitch?.(bot.id, roomId)) {
+    return rt.hasPendingPartSwitch(bot.id, roomId, { targetSessionId: sessionId })
+  }
+  return blocked.sessionId === sessionId
 }
 
 export function checkGroupPostRoute(rt, room, opener) {
@@ -51,14 +61,14 @@ export function checkGroupPostRoute(rt, room, opener) {
   }
   if (isCallRoute(route)) {
     for (const target of resolveOpeningCall(rt, room, { ...opener, route }).speakers) {
-      assertBotCanReceive(target, room.id)
+      assertBotCanReceive(rt, target, room.id)
     }
   }
   return route ?? roomVisible()
 }
 
-export function assertBotCanReceive(bot, roomId) {
-  if (!botFaulted(bot, roomId)) return
+export function assertBotCanReceive(rt, bot, roomId, logicalAddress) {
+  if (!botFaulted(rt, bot, roomId, logicalAddress)) return
   const error = new Error(`Not sent: ${bot.name} is faulted and cannot receive messages from other Bots. Ask the user to repair it before retrying.`)
   error.requestOutcome = 'unsent'
   throw error
@@ -2161,7 +2171,7 @@ export function install(rt) {
       return what.said ? `: "${what.said.slice(0, 100)}"` : ''
     }
     const lines = []
-    if (botFaulted(bot)) lines.push('faulted, cannot receive messages from other Bots until repaired')
+    if (botFaulted(rt, bot)) lines.push('faulted, cannot receive messages from other Bots until repaired')
     const approval = (rt.approvalsView?.() ?? []).find(entry => entry.botId === botId)
     const switching = [...(rt.switchJobs?.() ?? [])].find(job => job.botId === botId)
     const running = sessions.filter(sessionId => rt.live.get(sessionId)?.turn !== undefined)

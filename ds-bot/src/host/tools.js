@@ -423,10 +423,10 @@ export function install(rt) {
 
   // Long messages can yield while an attachment is written. Recheck the
   // current roster before the caller makes any durable coordination changes.
-  async function prepareBotMessage(target, text, filename, roomId) {
-    assertBotCanReceive(target, roomId)
+  async function prepareBotMessage(target, text, filename, roomId, logicalAddress) {
+    assertBotCanReceive(rt, target, roomId, logicalAddress)
     const long = await rt.attachLong(text, filename)
-    assertBotCanReceive(rt.botOf(target.id), roomId)
+    assertBotCanReceive(rt, rt.botOf(target.id), roomId, logicalAddress)
     return long
   }
 
@@ -1057,7 +1057,7 @@ export function install(rt) {
         const seen = await rt.knownRequest(request)
         if (seen !== undefined) return answer(seen)
       }
-      assertBotCanReceive(target, room?.id)
+      assertBotCanReceive(rt, target, room?.id)
       const fromResult = (trigger?.role === 'reply' || Boolean(trigger?.resultRef)) && !trigger?.work
       const userTurn = rt.live.get(exec.agent?.id)?.userInput === true
       if (fromResult && !userTurn && resultRef !== undefined) {
@@ -1156,9 +1156,9 @@ export function install(rt) {
       const body = absoluteLinks(question, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
       const call = resolved.work.callId === undefined ? undefined : rt.existingCoordDb?.()?.getCall(resolved.work.callId)
       const callerWorkId = call?.parentWorkId ?? resolved.work.parent
-      const callerRoomId = call?.roomId ?? resolved.work.room
-        ?? (callerWorkId === undefined ? undefined : rt.resolveWork?.(callerWorkId)?.work.room)
-      const long = await prepareBotMessage(caller, body, `Question from ${sender.name}.txt`, callerRoomId)
+      const callerWork = callerWorkId === undefined ? undefined : rt.resolveWork?.(callerWorkId)?.work
+      const callerRoomId = call?.roomId ?? resolved.work.room ?? callerWork?.room
+      const long = await prepareBotMessage(caller, body, `Question from ${sender.name}.txt`, callerRoomId, callerWork?.logicalAddress)
       if (long === undefined) return tooLong(body)
       const askExchangeId = randomUUID()
       const outcome = rt.askBackWork?.(resolved.id, question, {
@@ -1244,7 +1244,7 @@ export function install(rt) {
       const worker = rt.botOf(resolved.work.to)
       if (worker === undefined) refuse('The assigned Bot is no longer on the team.')
       const body = absoluteLinks(answerText, rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
-      const long = await prepareBotMessage(worker, body, `Answer from ${sender.name}.txt`, resolved.work.room)
+      const long = await prepareBotMessage(worker, body, `Answer from ${sender.name}.txt`, resolved.work.room, resolved.work.logicalAddress)
       if (long === undefined) return tooLong(body)
       const senderAddr = rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id }) ?? foregroundAddress(sender.id)
       const answerExchangeId = randomUUID()

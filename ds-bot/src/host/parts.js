@@ -3616,7 +3616,7 @@ export function install(rt) {
     rt.reconcileScheduler?.({ reason: 'part_switch_stalled' })
   }
 
-  function hasPendingPartSwitch(botId, roomId, { excludeSessionId } = {}) {
+  function hasPendingPartSwitch(botId, roomId, { excludeSessionId, targetSessionId } = {}) {
     if (typeof botId !== 'string' || botId === '') return false
     return Object.entries(state.switching ?? {}).some(([sid, entry]) => (
       sid !== excludeSessionId
@@ -3624,7 +3624,14 @@ export function install(rt) {
       && !isCleanupOnlySwitching(entry)
       && entry.botId === botId
       && (roomId !== undefined ? entry.roomId === roomId : entry.roomId === undefined)
+      && (targetSessionId === undefined || partSwitchDestination(sid, entry) === targetSessionId)
     ))
+  }
+
+  function partSwitchDestination(sid, owner) {
+    if (!isTaskSwitchingEntry(sid, owner)) return threadTargetOf(sid, owner)
+    return threadCurrentOfPart(rt.botOf(owner.botId), sid)
+      ?? (rt.taskOwners?.has(owner.next) ? owner.next : sid)
   }
 
   function clearPartSwitchBlock(owner) {
