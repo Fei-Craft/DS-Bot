@@ -126,7 +126,7 @@ test('managed install is local, lease-bound and separate from native consent and
   const [record] = result.value.managed
   assert.notEqual(record.sourceId, 'forged')
   assert.equal(record.packageId, 'sample')
-  assert.ok(record.components.find(c => c.id === 'existing').conflict)
+  assert.deepEqual(record.components.find(c => c.id === 'existing').conflict, { kind: 'manual' })
   assert.ok(!record.components.find(c => c.id === 'fresh').conflict)
   assert.equal(JSON.stringify(record).includes('never-start'), false)
   assert.equal(Object.hasOwn(record, 'grants'), false)
@@ -189,13 +189,22 @@ test('managed install endpoint binds updates, repairs and migrations to the prev
   writeManifest(moved, '2')
   writeFileSync(join(moved, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\n')
   const relocation = { ...update, path: moved, expectedGeneration: repaired.generation }
-  assert.equal((await preview(moved)).managedSource, undefined)
+  const movedPreview = await preview(moved)
+  assert.equal(movedPreview.managedSource, undefined)
+  assert.deepEqual(movedPreview.migrationCandidate, { sourceId: first.sourceId, generation: 3, packageId: 'sample' })
   assert.match((await install(relocation)).error.message, /Confirm plugin source migration/)
   assert.equal((await install({ ...relocation, confirmMigration: 'true' })).error.code, 'bot/invalid')
   const migrated = (await install({ ...relocation, confirmMigration: true })).value.managed[0]
   assert.equal(migrated.generation, 4)
   assert.equal(migrated.sourceId, first.sourceId)
   assert.deepEqual((await preview(moved)).managedSource, { sourceId: first.sourceId, generation: 4 })
+
+  const duplicate = (await install({ path, fingerprint: update.fingerprint })).value.managed.find(record => record.sourceId !== first.sourceId)
+  assert.deepEqual(duplicate.components[0].conflict, { kind: 'managed', owner: 'sample', component: 'notes' })
+  const distinct = join(root, 'another-source')
+  mkdirSync(distinct)
+  writeManifest(distinct, '2')
+  assert.equal((await preview(distinct)).migrationCandidate, undefined)
 })
 
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {

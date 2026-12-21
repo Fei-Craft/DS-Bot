@@ -172,7 +172,7 @@ test('managed installation confirms the preview, discards stale previews and sho
   let fingerprint = 'before'
   const managed = [{
     sourceId: 'local-tools', packageId: 'toolkit', version: '1.0', fingerprint: 'after',
-    components: [{ type: 'skill', id: 'notes', shortName: 'notes-2', conflict: 'notes belongs to other-toolkit' }],
+    components: [{ type: 'skill', id: 'notes', shortName: 'notes-2', conflict: { kind: 'managed', owner: 'other-toolkit', component: 'notes' } }],
   }]
   const { draw, calls } = mountPluginsPage({ actions: {
     pluginsPreview: async () => ({ preview: {
@@ -207,7 +207,7 @@ test('managed installation confirms the preview, discards stale previews and sho
   await button('Confirm installation').props.onClick()
   assert.deepEqual(installs, [{ path: '/canonical', fingerprint: 'before' }, { path: '/canonical', fingerprint: 'after' }])
   assert.deepEqual(calls, [])
-  assert.match(textOf(draw()), /toolkit.*Not authorized.*local-tools.*notes-2.*notes belongs to other-toolkit/)
+  assert.match(textOf(draw()), /toolkit.*Not authorized.*local-tools.*notes-2.*This name is used by notes in other-toolkit\./)
 
   const reopened = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, roster: { readOnly: true } })
   reopened.draw()
@@ -218,7 +218,7 @@ test('managed installation confirms the preview, discards stale previews and sho
   assert.equal(findAll(reopened.draw(), n => n.props?.role === 'switch').length, 0)
 })
 
-test('managed update uses the previewed generation without leaving the custom view after cancellation', async () => {
+test('managed update uses the previewed generation and disables navigation while saving', async () => {
   const managed = [{ sourceId: 'local-tools', generation: 3, packageId: 'toolkit', components: [] }]
   const cache = { current: null }
   const requests = []
@@ -244,12 +244,42 @@ test('managed update uses the previewed generation without leaving the custom vi
   assert.equal(button('Confirm installation'), undefined)
   const request = button('Confirm update or repair').props.onClick()
   assert.deepEqual(requests, [{ path: '/selected', fingerprint: 'next', sourceId: 'local-tools', expectedGeneration: 2 }])
-  button('Cancel').props.onClick()
+  const cancel = button('Cancel')
+  const back = findAll(draw(), n => n.type === 'button' && n.props['aria-label'] === 'Back')[0]
+  assert.equal(cancel.props.disabled, true)
+  assert.equal(back.props.disabled, true)
+  cancel.props.onClick()
+  back.props.onClick()
+  assert.match(textOf(draw()), /Preview local plugin/)
   complete({ managed })
   await request
-  assert.ok(button('Choose a folder…'))
+  assert.match(textOf(draw()), /Installed.*Managed plugins/)
   assert.equal(cache.current.plugins, SAMPLE_VIEW.plugins)
   assert.deepEqual(cache.current.managed, managed)
+})
+
+test('a migration candidate permits a fresh installation or an explicitly confirmed move', async () => {
+  const requests = []
+  for (const move of [false, true]) {
+    const { draw } = mountPluginsPage({ actions: {
+      pluginsPreview: async () => ({
+        preview: { sourceCandidate: '/new', fingerprint: 'next', name: 'toolkit', schemaVersion: 1,
+          components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [] },
+        migrationCandidate: { sourceId: 'local-tools', generation: 2, packageId: 'toolkit' },
+      }),
+      pluginsInstallManaged: async body => { requests.push(body); return { managed: [] } },
+    } })
+    const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+    draw()
+    await flush()
+    button('Custom').props.onClick()
+    await button('Choose a folder…').props.onClick()
+    await button(move ? 'Move existing installation of toolkit here' : 'Confirm installation').props.onClick()
+  }
+  assert.deepEqual(requests, [
+    { path: '/new', fingerprint: 'next' },
+    { path: '/new', fingerprint: 'next', sourceId: 'local-tools', expectedGeneration: 2, confirmMigration: true },
+  ])
 })
 
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {

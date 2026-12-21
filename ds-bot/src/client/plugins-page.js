@@ -256,10 +256,10 @@ function RefreshGlyph({ spinning }) {
     h('path', { d: 'M16 3.5v4h-4' }))
 }
 
-function Subview({ title, onBack, end = null, children }) {
+function Subview({ title, onBack, backDisabled = false, end = null, children }) {
   return h('div', { className: 'bt-plg-subview' },
     h('div', { className: 'bt-plg-sub-head' },
-      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), onClick: onBack }, h(ChevronLeftIcon)),
+      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back'), disabled: backDisabled, onClick: onBack }, h(ChevronLeftIcon)),
       h('h3', null, title),
       end ? h('div', { className: 'bt-plg-sub-end' }, end) : null),
     children)
@@ -560,12 +560,23 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
       : null)
 }
 
+function managedConflictText(conflict) {
+  switch (conflict.kind) {
+    case 'connector': return t('This name is reserved by a connector.')
+    case 'manual': return t('This name is used by a manual capability.')
+    case 'builtin': return t('This name is used by a built-in capability.')
+    case 'managed': return t('This name is used by {component} in {plugin}.', { component: conflict.component, plugin: conflict.owner })
+    default: return t('This name is used by another plugin.')
+  }
+}
+
 function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
-  const { preview, error, managedSource } = result
+  const { preview, error, managedSource, migrationCandidate } = result
+  const back = () => { if (!busy) onBack() }
   const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
   return h(Subview, {
-    title: t('Preview local plugin'), onBack,
-    end: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onBack }, t('Cancel')),
+    title: t('Preview local plugin'), onBack: back, backDisabled: busy,
+    end: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: back }, t('Cancel')),
   },
   error ? h(StatusAlert, { error }) : !preview ? h('p', { role: 'status' }, t('Loading…')) : [
     h(Section, { key: 'plugin', title: preview.version ? t('Version {version}', { version: preview.version }) : t('Preview') },
@@ -586,10 +597,16 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
       h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
     onInstall && preview.components.length > 0 && h(DeepViewActions, {
       key: 'install', start: t('Installation grants no permissions and runs no code.'),
-      actions: [{
-        variant: 'primary', busy, onClick: onInstall,
-        label: busy ? t('Installing…') : managedSource ? t('Confirm update or repair') : t('Confirm installation'),
-      }],
+      actions: [
+        ...(migrationCandidate ? [{
+          disabled: busy, onClick: () => onInstall(true),
+          label: t('Move existing installation of {plugin} here', { plugin: migrationCandidate.packageId }),
+        }] : []),
+        {
+          variant: 'primary', busy, onClick: () => onInstall(false),
+          label: busy ? t('Installing…') : managedSource ? t('Confirm update or repair') : t('Confirm installation'),
+        },
+      ],
     }),
   ])
 }
@@ -632,20 +649,21 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
   if (result) return h(LocalPluginPreview, {
     result, busy, Section, Row,
     onBack: () => {
-      installAttempt.current = null
+      if (installAttempt.current) return
       setResult(null)
     },
-    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async migrate => {
       if (disabled || installAttempt.current) return
       const { sourceCandidate, fingerprint } = result.preview
-      const { managedSource } = result
+      const source = migrate ? result.migrationCandidate : result.managedSource
       const attempt = {}
       installAttempt.current = attempt
       const isCurrent = () => installAttempt.current === attempt
       try {
         await onInstallManaged({
           path: sourceCandidate, fingerprint,
-          ...(managedSource ? { sourceId: managedSource.sourceId, expectedGeneration: managedSource.generation } : {}),
+          ...(source ? { sourceId: source.sourceId, expectedGeneration: source.generation } : {}),
+          ...(migrate ? { confirmMigration: true } : {}),
         }, isCurrent)
       } catch (error) {
         setResult(current => current === result ? showError(error) : current)
@@ -1221,7 +1239,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
             hint: pkg.sourceId,
           }, pkg.components.map(component => h('div', { key: component.type + ':' + component.id },
             [component.type, component.id, component.shortName].filter(Boolean).join(' · '),
-            component.conflict ? h(StatusAlert, { error: pluginErrorText(component.conflict) }) : null))))) : null,
+            component.conflict ? h(StatusAlert, { error: managedConflictText(component.conflict) }) : null))))) : null,
         installedBrowser.length > 0 ? h('section', { className: 'bt-plg-section' },
           h('div', { className: 'bt-plg-sec-head' },
             h('h3', null, t('Browser plugins')),

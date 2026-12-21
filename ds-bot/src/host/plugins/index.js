@@ -322,9 +322,20 @@ export function install(rt) {
 
   async function managedView() {
     const records = await managedStore().list()
+    const managedOwners = new Map()
+    for (const { packageId, components, tombstones } of records) {
+      for (const { key, id } of [...components, ...tombstones]) {
+        managedOwners.set(key, { kind: 'managed', owner: packageId, component: id })
+      }
+    }
+    const conflictView = conflict => {
+      if (!conflict) return null
+      if (['connector', 'manual', 'builtin'].includes(conflict)) return { kind: conflict }
+      return managedOwners.get(conflict) ?? { kind: 'plugin' }
+    }
     return records.map(({ sourceId, packageId, version, fingerprint, generation, components }) => ({
       sourceId, packageId, version, fingerprint, generation,
-      components: components.map(({ type, id, shortName, conflict }) => ({ type, id, shortName, conflict })),
+      components: components.map(({ type, id, shortName, conflict }) => ({ type, id, shortName, conflict: conflictView(conflict) })),
     }))
   }
 
@@ -4938,8 +4949,13 @@ function oversizedConsentMessage(hashError) {
       }
       case 'preview': {
         const { canonicalSourcePath, ...preview } = await previewPluginDirectory(body.path, signal)
-        const existing = (await managedStore().list()).find(record => !relative(record.sourcePath, canonicalSourcePath))
-        return { preview, ...(existing ? { managedSource: { sourceId: existing.sourceId, generation: existing.generation } } : {}) }
+        const records = await managedStore().list()
+        const existing = records.find(record => !relative(record.sourcePath, canonicalSourcePath))
+        if (existing) return { preview, managedSource: { sourceId: existing.sourceId, generation: existing.generation } }
+        const candidates = records.filter(record => record.packageId === preview.name)
+        if (candidates.length !== 1) return { preview }
+        const { sourceId, generation, packageId } = candidates[0]
+        return { preview, migrationCandidate: { sourceId, generation, packageId } }
       }
       case 'catalog-refresh':
         await rt.load()

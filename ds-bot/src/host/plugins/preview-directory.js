@@ -52,7 +52,7 @@ export async function previewPluginDirectory(path, signal) {
     for (const name of names.sort()) {
       signal?.throwIfAborted()
       const key = prefix + name
-      if (key.length > 1024 || /[\\:\u0000-\u001f\ufffd]/.test(name)) throw invalid('Invalid plugin path')
+      if (key.length > 1024 || /[\\:\p{Cc}\ufffd]/u.test(name)) throw invalid('Invalid plugin path')
       const full = join(dir, name)
       const stat = await lstat(full)
       if (stat.isDirectory()) {

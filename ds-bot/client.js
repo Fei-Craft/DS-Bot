@@ -2647,6 +2647,12 @@ var init_zh = __esm({
       "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
       "Confirm installation": "确认安装",
       "Confirm update or repair": "确认更新或修复",
+      "Move existing installation of {plugin} here": "将 {plugin} 的现有安装迁移到此处",
+      "This name is reserved by a connector.": "此名称已被连接器保留。",
+      "This name is used by a manual capability.": "此名称已被手动能力使用。",
+      "This name is used by a built-in capability.": "此名称已被内置能力使用。",
+      "This name is used by {component} in {plugin}.": "此名称已被 {plugin} 的 {component} 使用。",
+      "This name is used by another plugin.": "此名称已被其他插件使用。",
       "Managed plugins": "受管插件",
       "Not authorized": "未授权",
       "Preview only. Nothing will be installed or run.": "仅供预览，不会安装或运行任何内容。",
@@ -7127,6 +7133,12 @@ var init_ja = __esm({
       "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
       "Confirm installation": "インストールを確定",
       "Confirm update or repair": "更新または修復を確定",
+      "Move existing installation of {plugin} here": "{plugin} の既存のインストールをここに移動",
+      "This name is reserved by a connector.": "この名前はコネクターに予約されています。",
+      "This name is used by a manual capability.": "この名前は手動で追加した機能に使用されています。",
+      "This name is used by a built-in capability.": "この名前は組み込み機能に使用されています。",
+      "This name is used by {component} in {plugin}.": "この名前は {plugin} の {component} に使用されています。",
+      "This name is used by another plugin.": "この名前は別のプラグインに使用されています。",
       "Managed plugins": "管理対象のプラグイン",
       "Not authorized": "未承認",
       "Preview only. Nothing will be installed or run.": "プレビューのみです。インストールや実行は行いません。",
@@ -11878,6 +11890,12 @@ var init_ko = __esm({
       "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
       "Confirm installation": "설치 확인",
       "Confirm update or repair": "업데이트 또는 복구 확인",
+      "Move existing installation of {plugin} here": "{plugin}의 기존 설치를 여기로 이동",
+      "This name is reserved by a connector.": "이 이름은 커넥터에서 예약되어 있습니다.",
+      "This name is used by a manual capability.": "이 이름은 수동으로 추가한 기능에서 사용 중입니다.",
+      "This name is used by a built-in capability.": "이 이름은 기본 제공 기능에서 사용 중입니다.",
+      "This name is used by {component} in {plugin}.": "이 이름은 {plugin}의 {component}에서 사용 중입니다.",
+      "This name is used by another plugin.": "이 이름은 다른 플러그인에서 사용 중입니다.",
       "Managed plugins": "관리형 플러그인",
       "Not authorized": "권한 미부여",
       "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",
@@ -16630,6 +16648,12 @@ var init_es = __esm({
       "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
       "Confirm installation": "Confirmar instalación",
       "Confirm update or repair": "Confirmar actualización o reparación",
+      "Move existing installation of {plugin} here": "Mover aquí la instalación existente de {plugin}",
+      "This name is reserved by a connector.": "Este nombre está reservado por un conector.",
+      "This name is used by a manual capability.": "Una capacidad manual usa este nombre.",
+      "This name is used by a built-in capability.": "Una capacidad integrada usa este nombre.",
+      "This name is used by {component} in {plugin}.": "{component} de {plugin} usa este nombre.",
+      "This name is used by another plugin.": "Otro plugin usa este nombre.",
       "Managed plugins": "Plugins administrados",
       "Not authorized": "Sin autorización",
       "Preview only. Nothing will be installed or run.": "Solo vista previa. No se instalará ni ejecutará nada.",
@@ -21338,6 +21362,12 @@ var init_fr = __esm({
       "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
       "Confirm installation": "Confirmer l’installation",
       "Confirm update or repair": "Confirmer la mise à jour ou la réparation",
+      "Move existing installation of {plugin} here": "Déplacer ici l’installation existante de {plugin}",
+      "This name is reserved by a connector.": "Ce nom est réservé par un connecteur.",
+      "This name is used by a manual capability.": "Ce nom est utilisé par une capacité manuelle.",
+      "This name is used by a built-in capability.": "Ce nom est utilisé par une capacité intégrée.",
+      "This name is used by {component} in {plugin}.": "Ce nom est utilisé par {component} dans {plugin}.",
+      "This name is used by another plugin.": "Ce nom est utilisé par un autre plugin.",
       "Managed plugins": "Plugins gérés",
       "Not authorized": "Non autorisé",
       "Preview only. Nothing will be installed or run.": "Aperçu uniquement. Aucun élément ne sera installé ni exécuté.",
@@ -26089,6 +26119,12 @@ var init_de = __esm({
       "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
       "Confirm installation": "Installation bestätigen",
       "Confirm update or repair": "Aktualisierung oder Reparatur bestätigen",
+      "Move existing installation of {plugin} here": "Vorhandene Installation von {plugin} hierher verschieben",
+      "This name is reserved by a connector.": "Dieser Name ist für einen Konnektor reserviert.",
+      "This name is used by a manual capability.": "Dieser Name wird von einer manuellen Funktion verwendet.",
+      "This name is used by a built-in capability.": "Dieser Name wird von einer integrierten Funktion verwendet.",
+      "This name is used by {component} in {plugin}.": "Dieser Name wird von {component} in {plugin} verwendet.",
+      "This name is used by another plugin.": "Dieser Name wird von einem anderen Plugin verwendet.",
       "Managed plugins": "Verwaltete Plugins",
       "Not authorized": "Nicht autorisiert",
       "Preview only. Nothing will be installed or run.": "Nur Vorschau. Es wird nichts installiert oder ausgeführt.",
@@ -97163,14 +97199,14 @@ function RefreshGlyph({ spinning }) {
     (0, import_react94.createElement)("path", { d: "M16 3.5v4h-4" })
   );
 }
-function Subview3({ title, onBack, end = null, children }) {
+function Subview3({ title, onBack, backDisabled = false, end = null, children }) {
   return (0, import_react94.createElement)(
     "div",
     { className: "bt-plg-subview" },
     (0, import_react94.createElement)(
       "div",
       { className: "bt-plg-sub-head" },
-      (0, import_react94.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react94.createElement)(ChevronLeftIcon)),
+      (0, import_react94.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), disabled: backDisabled, onClick: onBack }, (0, import_react94.createElement)(ChevronLeftIcon)),
       (0, import_react94.createElement)("h3", null, title),
       end ? (0, import_react94.createElement)("div", { className: "bt-plg-sub-end" }, end) : null
     ),
@@ -97447,15 +97483,33 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
     ) : null
   );
 }
+function managedConflictText(conflict) {
+  switch (conflict.kind) {
+    case "connector":
+      return t("This name is reserved by a connector.");
+    case "manual":
+      return t("This name is used by a manual capability.");
+    case "builtin":
+      return t("This name is used by a built-in capability.");
+    case "managed":
+      return t("This name is used by {component} in {plugin}.", { component: conflict.component, plugin: conflict.owner });
+    default:
+      return t("This name is used by another plugin.");
+  }
+}
 function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2, Row: Row4 }) {
-  const { preview, error, managedSource } = result;
+  const { preview, error, managedSource, migrationCandidate } = result;
+  const back = () => {
+    if (!busy) onBack();
+  };
   const field = (label, value) => (0, import_react94.createElement)(Row4, { label }, (0, import_react94.createElement)("code", { className: "bt-plg-code" }, value));
   return (0, import_react94.createElement)(
     Subview3,
     {
       title: t("Preview local plugin"),
-      onBack,
-      end: (0, import_react94.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: onBack }, t("Cancel"))
+      onBack: back,
+      backDisabled: busy,
+      end: (0, import_react94.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: back }, t("Cancel"))
     },
     error ? (0, import_react94.createElement)(StatusAlert, { error }) : !preview ? (0, import_react94.createElement)("p", { role: "status" }, t("Loading…")) : [
       (0, import_react94.createElement)(
@@ -97486,12 +97540,19 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
       onInstall && preview.components.length > 0 && (0, import_react94.createElement)(DeepViewActions, {
         key: "install",
         start: t("Installation grants no permissions and runs no code."),
-        actions: [{
-          variant: "primary",
-          busy,
-          onClick: onInstall,
-          label: busy ? t("Installing…") : managedSource ? t("Confirm update or repair") : t("Confirm installation")
-        }]
+        actions: [
+          ...migrationCandidate ? [{
+            disabled: busy,
+            onClick: () => onInstall(true),
+            label: t("Move existing installation of {plugin} here", { plugin: migrationCandidate.packageId })
+          }] : [],
+          {
+            variant: "primary",
+            busy,
+            onClick: () => onInstall(false),
+            label: busy ? t("Installing…") : managedSource ? t("Confirm update or repair") : t("Confirm installation")
+          }
+        ]
       })
     ]
   );
@@ -97540,13 +97601,13 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     Section: Section2,
     Row: Row4,
     onBack: () => {
-      installAttempt.current = null;
+      if (installAttempt.current) return;
       setResult(null);
     },
-    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async (migrate) => {
       if (disabled || installAttempt.current) return;
       const { sourceCandidate, fingerprint } = result.preview;
-      const { managedSource } = result;
+      const source = migrate ? result.migrationCandidate : result.managedSource;
       const attempt = {};
       installAttempt.current = attempt;
       const isCurrent = () => installAttempt.current === attempt;
@@ -97554,7 +97615,8 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
         await onInstallManaged({
           path: sourceCandidate,
           fingerprint,
-          ...managedSource ? { sourceId: managedSource.sourceId, expectedGeneration: managedSource.generation } : {}
+          ...source ? { sourceId: source.sourceId, expectedGeneration: source.generation } : {},
+          ...migrate ? { confirmMigration: true } : {}
         }, isCurrent);
       } catch (error) {
         setResult((current2) => current2 === result ? showError(error) : current2);
@@ -98230,7 +98292,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             "div",
             { key: component.type + ":" + component.id },
             [component.type, component.id, component.shortName].filter(Boolean).join(" · "),
-            component.conflict ? (0, import_react94.createElement)(StatusAlert, { error: pluginErrorText(component.conflict) }) : null
+            component.conflict ? (0, import_react94.createElement)(StatusAlert, { error: managedConflictText(component.conflict) }) : null
           ))))
         ) : null,
         installedBrowser.length > 0 ? (0, import_react94.createElement)(
