@@ -73,19 +73,19 @@ export function rawToolId(approvalOrTool) {
  */
 function stripNamespace(toolId) {
   const raw = cleanText(toolId)
-  if (!raw) return { namespace: '', local: '' }
+  if (!raw) return { namespace: '', local: '', isMcp: false }
   // `mcp__server__tool_name`
   const mcpDouble = raw.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/i)
-  if (mcpDouble) return { namespace: mcpDouble[1], local: mcpDouble[2] }
+  if (mcpDouble) return { namespace: mcpDouble[1], local: mcpDouble[2], isMcp: true }
   // `server__tool_name`
   const doubleIdx = raw.indexOf('__')
   if (doubleIdx > 0 && doubleIdx < raw.length - 2) {
-    return { namespace: raw.slice(0, doubleIdx), local: raw.slice(doubleIdx + 2) }
+    return { namespace: raw.slice(0, doubleIdx), local: raw.slice(doubleIdx + 2), isMcp: false }
   }
   // `server:tool`, `server/tool`, `server.tool`
   const sepMatch = raw.match(/^([^:/.]+)[:/.](.+)$/)
-  if (sepMatch) return { namespace: sepMatch[1], local: sepMatch[2] }
-  return { namespace: '', local: raw }
+  if (sepMatch) return { namespace: sepMatch[1], local: sepMatch[2], isMcp: false }
+  return { namespace: '', local: raw, isMcp: false }
 }
 
 function splitWords(segment) {
@@ -116,10 +116,11 @@ function formatWord(word, capitalizeFirst) {
 export function humanizeToolId(toolId) {
   const raw = cleanText(toolId)
   if (!raw) return ''
-  const { namespace, local } = stripNamespace(raw)
+  const { namespace, local, isMcp } = stripNamespace(raw)
   const localWords = splitWords(local)
   const localText = localWords.map(w => formatWord(w, false)).join(' ')
-  if (!namespace || namespace.toLowerCase() === 'mcp' || namespace.toLowerCase() === 'builtin' || namespace.toLowerCase() === 'default') {
+  const nsLower = namespace.toLowerCase()
+  if (!namespace || (!isMcp && (nsLower === 'mcp' || nsLower === 'builtin' || nsLower === 'default'))) {
     return localText || raw
   }
   const nsWords = splitWords(namespace)
@@ -132,7 +133,8 @@ export function humanizeToolId(toolId) {
 function classifyTool(toolId) {
   const raw = cleanText(toolId)
   if (!raw) return null
-  const { namespace, local } = stripNamespace(raw)
+  const { namespace, local, isMcp } = stripNamespace(raw)
+  if (isMcp) return null
   const key = local.toLowerCase().replace(/_v\d+$/, '')
   const ns = namespace.toLowerCase()
 

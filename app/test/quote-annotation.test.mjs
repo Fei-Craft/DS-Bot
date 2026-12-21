@@ -17,6 +17,7 @@ const entryCode = `
   export { UserMessageText, splitUserMessageBlocks, copyableUserText } from './ui/src/user-text.js'
   export { Composer } from './ui/src/composer-area.js'
   export { TextSelectionOverlay } from './ui/src/chat.js'
+  export { TextSelectionOverlay as LazyTextSelectionOverlay } from './ui/src/lazy-client/text-selection-overlay-lazy.js'
   export { ChatRows } from '../ds-bot/src/client/cells.js'
 `
 
@@ -107,7 +108,7 @@ sandbox.self = sandbox
 sandbox.module.exports = sandbox.exports
 runInNewContext(outputFiles[0].text, sandbox)
 
-const { UserMessageText, splitUserMessageBlocks, copyableUserText, Composer, TextSelectionOverlay, ChatRows } = sandbox.module.exports
+const { UserMessageText, splitUserMessageBlocks, copyableUserText, Composer, TextSelectionOverlay, LazyTextSelectionOverlay, ChatRows } = sandbox.module.exports
 
 function createFreshBundleExports() {
   const fresh = { ...sandbox, module: { exports: {} }, exports: {} }
@@ -804,6 +805,92 @@ test('Composer persists staged quotes across remount/restart, keeps IDs unique, 
     assert.equal(inlineView.host.textContent, '> Excerpt Follow up')
   } finally {
     inlineView.unmount()
+  }
+})
+
+test('TextSelectionOverlay skips mount capture after right-click/contextmenu and lazy wrapper ignores right-click mouseup', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('div')
+  msg.className = 'bt-md'
+  msg.textContent = 'Selectable assistant reply'
+  container.appendChild(msg)
+  document.body.appendChild(container)
+  const textNode = msg.firstChild
+  const previousSelection = window.getSelection
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'Selectable assistant reply',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  // 1. Direct TextSelectionOverlay skips initial mount capture when skipMountCaptureRef.current is true.
+  const skipMountCaptureRef = { current: true }
+  let mountedCount = 0
+  const directView = mountDom(React.createElement(TextSelectionOverlay, {
+    sessionId: 's-rc-1',
+    containerRef: { current: container },
+    insertQuoteRef: { current: () => true },
+    canQuote: true,
+    actions: { reportError() {} },
+    useRoster: select => select({ byId: { 's-rc-1': { id: 'bot-1' } }, roomsById: {} }),
+    skipMountCaptureRef,
+    onMount: () => { mountedCount += 1 },
+  }))
+  try {
+    assert.equal(mountedCount, 1, 'onMount is called once the overlay mounts')
+    assert.equal(skipMountCaptureRef.current, false, 'skipMountCaptureRef is consumed and reset on mount')
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'floating pill must not appear over native context menu on mount')
+    // A subsequent normal left mouseup still shows the floating pill.
+    await React.act(async () => { document.dispatchEvent(makeEvent('mouseup', { button: 0 })) })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mouseup after skipped mount capture still opens pill')
+  } finally {
+    directView.unmount()
+  }
+
+  // 2. Lazy wrapper ignores right-click mouseup and suppresses mount capture if contextmenu fired before idle preload.
+  const origRIC = window.requestIdleCallback
+  const origCIC = window.cancelIdleCallback
+  let scheduledIdle = null
+  window.requestIdleCallback = cb => { scheduledIdle = cb; return 42 }
+  window.cancelIdleCallback = () => { scheduledIdle = null }
+  const lazyView = mountDom(React.createElement(LazyTextSelectionOverlay, {
+    sessionId: 's-rc-2',
+    containerRef: { current: container },
+    insertQuoteRef: { current: () => true },
+    canQuote: true,
+    actions: { reportError() {} },
+    useRoster: select => select({ byId: { 's-rc-2': { id: 'bot-1' } }, roomsById: {} }),
+  }))
+  try {
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 2 }))
+      document.dispatchEvent(makeEvent('contextmenu', { button: 2 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 2 }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'right-click mouseup must not open pill')
+    // Even if idle preload subsequently mounts the overlay while the native context menu is open,
+    // mount capture must stay suppressed.
+    await React.act(async () => {
+      scheduledIdle?.()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'idle mount after contextmenu must not draw pill over native menu')
+  } finally {
+    lazyView.unmount()
+    window.requestIdleCallback = origRIC
+    window.cancelIdleCallback = origCIC
+    window.getSelection = previousSelection
+    container.remove()
   }
 })
 

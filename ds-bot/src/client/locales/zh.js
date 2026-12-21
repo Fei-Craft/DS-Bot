@@ -4152,6 +4152,7 @@ const HOST_ZH = {
   'Restart DS Bot to start using DS Bot {version}.': '重启 DS Bot 后开始使用 DS Bot {version}。',
   'Runtime engine': '运行引擎',
   'Engine update': '引擎更新',
+  'Updating DS Bot engine…': '正在更新 DS Bot 引擎…',
   'Restart DS Bot to start using version {version}.': '重启 DS Bot 后开始使用 {version} 版本。',
   'DS Bot engine {version} is available': 'DS Bot 引擎 {version} 可以更新',
   'DS Bot engine {version}': 'DS Bot 引擎 {version}',

@@ -4199,6 +4199,7 @@ var init_zh = __esm({
       "Restart DS Bot to start using DS Bot {version}.": "重启 DS Bot 后开始使用 DS Bot {version}。",
       "Runtime engine": "运行引擎",
       "Engine update": "引擎更新",
+      "Updating DS Bot engine…": "正在更新 DS Bot 引擎…",
       "Restart DS Bot to start using version {version}.": "重启 DS Bot 后开始使用 {version} 版本。",
       "DS Bot engine {version} is available": "DS Bot 引擎 {version} 可以更新",
       "DS Bot engine {version}": "DS Bot 引擎 {version}",
@@ -8121,6 +8122,7 @@ var init_ja = __esm({
       "Restart DS Bot to start using DS Bot {version}.": "DS Bot {version} の使用を開始するには DS Bot を再起動してください。",
       "Runtime engine": "ランタイムエンジン",
       "Engine update": "エンジン更新",
+      "Updating DS Bot engine…": "DS Bot エンジンを更新中…",
       "Restart DS Bot to start using version {version}.": "バージョン {version} の使用を開始するには DS Bot を再起動してください。",
       "DS Bot engine {version} is available": "DS Bot エンジン {version} が利用可能です",
       "DS Bot engine {version}": "DS Bot エンジン {version}",
@@ -12921,27 +12923,28 @@ var init_ko = __esm({
       "Restart DS Bot to start using DS Bot {version}.": "DS Bot {version} 버전을 사용하려면 DS Bot을 다시 시작하세요.",
       "Runtime engine": "런타임 엔진",
       "Engine update": "엔진 업데이트",
+      "Updating DS Bot engine…": "DS Bot 엔진 업데이트 중…",
       "Restart DS Bot to start using version {version}.": "버전 {version}을(를) 사용하려면 DS Bot을 다시 시작하세요.",
       "DS Bot engine {version} is available": "DS Bot 엔진 {version} 버전을 사용할 수 있습니다",
       "DS Bot engine {version}": "DS Bot 엔진 {version}",
-      "Start a clean section": "새 섹션 시작",
-      "Start a clean section for idle Bots here, or add @Bot": "여기서 대기 중인 Bot의 새 섹션을 시작하거나 @Bot을 지정하세요",
+      "Start a clean section": "새 파트 시작",
+      "Start a clean section for idle Bots here, or add @Bot": "여기서 대기 중인 Bot의 새 파트를 시작하거나 @Bot을 지정하세요",
       "Begin with a clean context; earlier messages stay searchable": "새 컨텍스트로 시작하며 이전 메시지는 계속 검색할 수 있습니다",
-      "Starting a clean section does not take attachments.": "새 섹션을 시작할 때는 첨부 파일을 포함할 수 없습니다.",
-      "Open the latest section to start a clean one.": "새 섹션을 시작하려면 최신 섹션을 열어주세요.",
-      "Could not start a clean section right now": "지금은 새 섹션을 시작할 수 없습니다",
-      "Started a clean section for {names}": "{names}의 새 섹션을 시작했습니다",
-      "Started a clean section for {switched}; skipped busy: {busy}; could not switch: {failed}": "{switched}의 새 섹션을 시작했습니다. 작업 중 건너뜀: {busy}; 전환 실패: {failed}",
-      "Started a clean section for {switched}; could not switch: {failed}": "{switched}의 새 섹션을 시작했습니다. 전환 실패: {failed}",
-      "Started a clean section for {switched}; skipped busy: {busy}": "{switched}의 새 섹션을 시작했습니다. 작업 중 건너뜀: {busy}",
+      "Starting a clean section does not take attachments.": "새 파트를 시작할 때는 첨부 파일을 포함할 수 없습니다.",
+      "Open the latest section to start a clean one.": "새 파트를 시작하려면 최신 대화 파트를 열어주세요.",
+      "Could not start a clean section right now": "지금은 새 파트를 시작할 수 없습니다",
+      "Started a clean section for {names}": "{names}의 새 파트를 시작했습니다",
+      "Started a clean section for {switched}; skipped busy: {busy}; could not switch: {failed}": "{switched}의 새 파트를 시작했습니다. 작업 중 건너뜀: {busy}; 전환 실패: {failed}",
+      "Started a clean section for {switched}; could not switch: {failed}": "{switched}의 새 파트를 시작했습니다. 전환 실패: {failed}",
+      "Started a clean section for {switched}; skipped busy: {busy}": "{switched}의 새 파트를 시작했습니다. 작업 중 건너뜀: {busy}",
       "{clean} already have a clean context; skipped busy: {busy}; could not switch: {failed}": "{clean}은(는) 이미 새 컨텍스트 상태입니다. 작업 중 건너뜀: {busy}; 전환 실패: {failed}",
       "{clean} already have a clean context; could not switch: {failed}": "{clean}은(는) 이미 새 컨텍스트 상태입니다. 전환 실패: {failed}",
       "{clean} already have a clean context; skipped busy: {busy}": "{clean}은(는) 이미 새 컨텍스트 상태입니다. 작업 중 건너뜀: {busy}",
       "{name} already has a clean context": "{name}은(는) 이미 새 컨텍스트 상태입니다",
       "{names} already have a clean context": "{names}은(는) 이미 새 컨텍스트 상태입니다",
-      "Could not start a clean section for {names}": "{names}의 새 섹션을 시작할 수 없습니다",
-      "Wait for {name} to finish before starting a clean section": "새 섹션을 시작하기 전에 {name}의 작업이 끝날 때까지 기다려 주세요",
-      "Wait for busy Bots to finish before starting a clean section: {names}": "새 섹션을 시작하기 전에 작업 중인 Bot이 끝날 때까지 기다려 주세요: {names}",
+      "Could not start a clean section for {names}": "{names}의 새 파트를 시작할 수 없습니다",
+      "Wait for {name} to finish before starting a clean section": "새 파트를 시작하기 전에 {name}의 작업이 끝날 때까지 기다려 주세요",
+      "Wait for busy Bots to finish before starting a clean section: {names}": "새 파트를 시작하기 전에 작업 중인 Bot이 끝날 때까지 기다려 주세요: {names}",
       "Send now (interrupts the current turn)": "지금 보내기(현재 응답 중단)",
       "Couldn’t send the queued message right now. Try again.": "대기 중인 메시지를 지금 보낼 수 없습니다. 다시 시도해 주세요.",
       "Press Enter to send queued messages now": "Enter를 눌러 대기 중인 메시지를 지금 보내기",
@@ -17722,6 +17725,7 @@ var init_es = __esm({
       "Restart DS Bot to start using DS Bot {version}.": "Reinicia DS Bot para empezar a usar DS Bot {version}.",
       "Runtime engine": "Motor de ejecución",
       "Engine update": "Actualización del motor",
+      "Updating DS Bot engine…": "Actualizando el motor de DS Bot…",
       "Restart DS Bot to start using version {version}.": "Reinicia DS Bot para empezar a usar la versión {version}.",
       "DS Bot engine {version} is available": "El motor de DS Bot {version} está disponible",
       "DS Bot engine {version}": "Motor de DS Bot {version}",
@@ -22479,6 +22483,7 @@ var init_fr = __esm({
       "Restart DS Bot to start using DS Bot {version}.": "Redémarrez DS Bot pour commencer à utiliser DS Bot {version}.",
       "Runtime engine": "Moteur d’exécution",
       "Engine update": "Mise à jour du moteur",
+      "Updating DS Bot engine…": "Mise à jour du moteur DS Bot…",
       "Restart DS Bot to start using version {version}.": "Redémarrez DS Bot pour commencer à utiliser la version {version}.",
       "DS Bot engine {version} is available": "Le moteur DS Bot {version} est disponible",
       "DS Bot engine {version}": "Moteur DS Bot {version}",
@@ -27279,6 +27284,7 @@ var init_de = __esm({
       "Restart DS Bot to start using DS Bot {version}.": "Starte DS Bot neu, um DS Bot {version} zu verwenden.",
       "Runtime engine": "Laufzeit-Engine",
       "Engine update": "Engine-Update",
+      "Updating DS Bot engine…": "DS Bot-Engine wird aktualisiert…",
       "Restart DS Bot to start using version {version}.": "Starte DS Bot neu, um Version {version} zu verwenden.",
       "DS Bot engine {version} is available": "DS Bot-Engine {version} ist verfügbar",
       "DS Bot engine {version}": "DS Bot-Engine {version}",
@@ -27329,8 +27335,8 @@ var init_de = __esm({
       "Allow sending an email?": "Senden von E-Mails erlauben?",
       "Allow {name} to read emails?": "Darf {name} E-Mails lesen?",
       "Allow reading emails?": "Lesen von E-Mails erlauben?",
-      "Allow {name} to update memory?": "Darf {name} den Speicher aktualisieren?",
-      "Allow updating memory?": "Aktualisieren des Speichers erlauben?",
+      "Allow {name} to update memory?": "Darf {name} das Gedächtnis aktualisieren?",
+      "Allow updating memory?": "Aktualisieren des Gedächtnisses erlauben?",
       "Allow {name} to manage scheduled tasks?": "Darf {name} geplante Aufgaben verwalten?",
       "Allow managing scheduled tasks?": "Verwalten geplanter Aufgaben erlauben?",
       "OpenSSH not found": "OpenSSH nicht gefunden",
@@ -53726,16 +53732,16 @@ function rawToolId(approvalOrTool) {
 }
 function stripNamespace(toolId) {
   const raw = cleanText(toolId);
-  if (!raw) return { namespace: "", local: "" };
+  if (!raw) return { namespace: "", local: "", isMcp: false };
   const mcpDouble = raw.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/i);
-  if (mcpDouble) return { namespace: mcpDouble[1], local: mcpDouble[2] };
+  if (mcpDouble) return { namespace: mcpDouble[1], local: mcpDouble[2], isMcp: true };
   const doubleIdx = raw.indexOf("__");
   if (doubleIdx > 0 && doubleIdx < raw.length - 2) {
-    return { namespace: raw.slice(0, doubleIdx), local: raw.slice(doubleIdx + 2) };
+    return { namespace: raw.slice(0, doubleIdx), local: raw.slice(doubleIdx + 2), isMcp: false };
   }
   const sepMatch = raw.match(/^([^:/.]+)[:/.](.+)$/);
-  if (sepMatch) return { namespace: sepMatch[1], local: sepMatch[2] };
-  return { namespace: "", local: raw };
+  if (sepMatch) return { namespace: sepMatch[1], local: sepMatch[2], isMcp: false };
+  return { namespace: "", local: raw, isMcp: false };
 }
 function splitWords(segment) {
   return String(segment ?? "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/\bv\d+\b$/i, "").trim().split(/\s+/).filter(Boolean);
@@ -53749,10 +53755,11 @@ function formatWord(word, capitalizeFirst) {
 function humanizeToolId(toolId) {
   const raw = cleanText(toolId);
   if (!raw) return "";
-  const { namespace, local } = stripNamespace(raw);
+  const { namespace, local, isMcp } = stripNamespace(raw);
   const localWords = splitWords(local);
   const localText = localWords.map((w) => formatWord(w, false)).join(" ");
-  if (!namespace || namespace.toLowerCase() === "mcp" || namespace.toLowerCase() === "builtin" || namespace.toLowerCase() === "default") {
+  const nsLower = namespace.toLowerCase();
+  if (!namespace || !isMcp && (nsLower === "mcp" || nsLower === "builtin" || nsLower === "default")) {
     return localText || raw;
   }
   const nsWords = splitWords(namespace);
@@ -53764,7 +53771,8 @@ function humanizeToolId(toolId) {
 function classifyTool(toolId) {
   const raw = cleanText(toolId);
   if (!raw) return null;
-  const { namespace, local } = stripNamespace(raw);
+  const { namespace, local, isMcp } = stripNamespace(raw);
+  if (isMcp) return null;
   const key = local.toLowerCase().replace(/_v\d+$/, "");
   const ns = namespace.toLowerCase();
   if (ns && ns !== "builtin" && ns !== "default") return null;
@@ -53869,7 +53877,8 @@ function TechnicalDetails({
   );
 }
 var TECH_DETAILS_CSS = `
-.bt-tech{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.bt-tech{display:block}
+div.bt-tech{display:flex;flex-direction:column;align-items:flex-start}
 .bt-tech-toggle{display:inline-flex;align-items:center;gap:4px;min-height:28px;min-width:28px;padding:4px 6px;margin-left:-6px;border:0;border-radius:6px;background:none;color:var(--bt-ink-3);font:inherit;font-size:12px;line-height:17px;font-weight:500;cursor:pointer;list-style:none;transition:color .12s ease,background-color .12s ease}
 .bt-tech-toggle::-webkit-details-marker{display:none}
 .bt-tech-toggle:hover{color:var(--bt-ink-2);background:var(--bt-hover)}
@@ -53877,7 +53886,7 @@ var TECH_DETAILS_CSS = `
 .bt-tech-chev{display:inline-flex;align-items:center;transition:transform .14s ease}
 .bt-tech-chev svg{width:13px;height:13px}
 .bt-tech[open]>.bt-tech-toggle .bt-tech-chev,.bt-tech-toggle[data-open] .bt-tech-chev{transform:rotate(90deg)}
-.bt-tech-panel{display:flex;flex-direction:column;gap:4px;width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;background:var(--bt-main);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-tech-panel{display:flex;flex-direction:column;gap:4px;width:100%;margin-top:6px;box-sizing:border-box;padding:8px 10px;border-radius:8px;background:var(--bt-main);box-shadow:inset 0 0 0 1px var(--bt-line);font-size:12px;line-height:17px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-tech-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 .bt-tech-label{color:var(--bt-ink-3)}
 .bt-tech-code{font-family:var(--bt-mono);font-size:11px;padding:1px 5px;border-radius:4px;background:var(--bt-hover);color:var(--bt-ink)}
@@ -70926,7 +70935,7 @@ function engineUpdateDialogLabel(scope) {
   return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t("Engine update") : t("DSH update");
 }
 function engineUpdatingLabel(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t("Updating DS Bot…") : t("Updating DSH…");
+  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t("Updating DS Bot engine…") : t("Updating DSH…");
 }
 function engineInstalledRestartText(version2, scope) {
   return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t("Restart DS Bot to start using version {version}.", { version: version2 }) : t("Restart DSH to start using DSH {version}.", { version: version2 });

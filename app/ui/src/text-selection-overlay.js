@@ -29,7 +29,7 @@ async function copySelectedText(text) {
   return false
 }
 
-export const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, containerRef, insertQuoteRef, canQuote = true, actions, useRoster }) {
+export const TextSelectionOverlay = memo(function TextSelectionOverlay({ sessionId, containerRef, insertQuoteRef, canQuote = true, actions, useRoster, skipMountCaptureRef, onMount }) {
   const [selection, setSelection] = useState(null)
   const [box, setBox] = useState(null)
   const hostRef = useRef(null)
@@ -120,14 +120,18 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
     document.addEventListener('mouseup', capture)
     document.addEventListener('keyup', capture)
     document.addEventListener('contextmenu', onContextMenu)
-    // If mounted lazily after the user already finished a text selection, capture it immediately.
-    capture({ type: 'mount' })
+    onMount?.()
+    const skipMountCapture = Boolean(skipMountCaptureRef?.current)
+    if (skipMountCaptureRef) skipMountCaptureRef.current = false
+    // If mounted lazily after the user already finished a text selection, capture it immediately,
+    // unless a right-click / contextmenu just opened the native menu.
+    if (!skipMountCapture) capture({ type: 'mount' })
     return () => {
       document.removeEventListener('mouseup', capture)
       document.removeEventListener('keyup', capture)
       document.removeEventListener('contextmenu', onContextMenu)
     }
-  }, [containerRef, dismiss])
+  }, [containerRef, dismiss, onMount, skipMountCaptureRef])
 
   useEffect(() => {
     if (!hasSelection || typeof document === 'undefined' || typeof window === 'undefined') {

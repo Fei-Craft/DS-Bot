@@ -3719,6 +3719,7 @@ export const JA = {
   "Restart DS Bot to start using DS Bot {version}.": "DS Bot {version} の使用を開始するには DS Bot を再起動してください。",
   "Runtime engine": "ランタイムエンジン",
   "Engine update": "エンジン更新",
+  "Updating DS Bot engine…": "DS Bot エンジンを更新中…",
   "Restart DS Bot to start using version {version}.": "バージョン {version} の使用を開始するには DS Bot を再起動してください。",
   "DS Bot engine {version} is available": "DS Bot エンジン {version} が利用可能です",
   "DS Bot engine {version}": "DS Bot エンジン {version}",

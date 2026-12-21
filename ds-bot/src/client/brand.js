@@ -41,7 +41,7 @@ export function engineUpdateDialogLabel(scope) {
 }
 
 export function engineUpdatingLabel(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Updating DS Bot…') : t('Updating DSH…')
+  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Updating DS Bot engine…') : t('Updating DSH…')
 }
 
 export function engineInstalledRestartText(version, scope) {

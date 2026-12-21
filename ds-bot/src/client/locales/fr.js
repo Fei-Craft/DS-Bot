@@ -3719,6 +3719,7 @@ export const FR = {
   "Restart DS Bot to start using DS Bot {version}.": "Redémarrez DS Bot pour commencer à utiliser DS Bot {version}.",
   "Runtime engine": "Moteur d’exécution",
   "Engine update": "Mise à jour du moteur",
+  "Updating DS Bot engine…": "Mise à jour du moteur DS Bot…",
   "Restart DS Bot to start using version {version}.": "Redémarrez DS Bot pour commencer à utiliser la version {version}.",
   "DS Bot engine {version} is available": "Le moteur DS Bot {version} est disponible",
   "DS Bot engine {version}": "Moteur DS Bot {version}",

@@ -172,6 +172,7 @@ test('brand helper adapts host, agent, preset, and update copy between standalon
   assert.equal(noModelsSetUpHint(desktopWin), 'No models are set up in DS Bot yet.')
   assert.equal(engineRowLabel(desktopWin), 'Runtime engine')
   assert.equal(engineUpdateDialogLabel(desktopWin), 'Engine update')
+  assert.equal(engineUpdatingLabel(desktopWin), 'Updating DS Bot engine…')
   assert.equal(engineAvailableLabel('1.2.3', desktopWin), 'DS Bot engine 1.2.3 is available')
   assert.equal(engineVersionHeading('1.2.3', desktopWin), 'DS Bot engine 1.2.3')
 
@@ -214,6 +215,7 @@ test('brand helper adapts host, agent, preset, and update copy between standalon
   assert.match(botUpdateRestartText('1.2.3', pluginWin), /Restart DSH/)
   assert.equal(engineRowLabel(pluginWin), 'DeepSeek Harness')
   assert.equal(engineUpdateDialogLabel(pluginWin), 'DSH update')
+  assert.equal(engineUpdatingLabel(pluginWin), 'Updating DSH…')
 })
 
 test('brand helper respects explicit __DS_BOT_STANDALONE__ false vs true build flags', () => {
@@ -290,6 +292,14 @@ test('tool-labels maps built-in tools, namespaced MCP tools, and unknown snake_c
     'Allow Chief to use Browser: navigate?',
   )
 
+  // MCP servers named `default`, `builtin`, or `mcp` MUST NOT be misclassified as built-in tools
+  assert.equal(humanizeToolId('mcp__default__bash'), 'Default: bash')
+  assert.equal(humanizeToolId('mcp__builtin__write'), 'Builtin: write')
+  assert.equal(humanizeToolId('mcp__mcp__bash'), 'MCP: bash')
+  assert.equal(formatToolApprovalTitle('mcp__default__bash', 'Chief'), 'Allow Chief to use Default: bash?')
+  assert.equal(formatToolApprovalTitle('mcp__builtin__write', 'Chief'), 'Allow Chief to use Builtin: write?')
+  assert.equal(formatToolApprovalTitle('mcp__mcp__bash', 'Chief'), 'Allow Chief to use MCP: bash?')
+
   // Only unnamespaced, builtin, and default namespaces classify as generic built-in actions
   assert.equal(formatToolApprovalTitle('builtin:read_file', 'Chief'), 'Allow Chief to read files?')
   assert.equal(formatToolApprovalTitle('default:bash', 'Chief'), 'Allow Chief to run this command?')
@@ -317,6 +327,9 @@ test('ToolApprovalCard hides raw tool ID inside pure native uncontrolled Technic
   const summary = allNodes(details, n => n.type === 'summary' && textOf(n).includes('Technical details'))[0]
   assert.ok(summary, 'Technical details <summary> toggle must be rendered')
   assert.equal(summary.props.onClick, undefined, 'native <summary> must not use preventDefault onClick double-control')
+  assert.match(TECH_DETAILS_CSS, /\.bt-tech\{display:block\}/, 'native <details class="bt-tech"> must stay block layout for WebKit/Safari collapsed hiding')
+  assert.match(TECH_DETAILS_CSS, /div\.bt-tech\{display:flex;flex-direction:column;align-items:flex-start\}/, 'controlled div.bt-tech keeps flex column layout')
+  assert.match(TECH_DETAILS_CSS, /\.bt-tech-panel\{[^}]*margin-top:6px/, 'Technical details panel spacing should use margin-top instead of details gap')
   assert.match(TECH_DETAILS_CSS, /\.bt-tech-toggle\{[^}]*min-height:28px;min-width:28px/, 'Technical details toggle must meet 28x28 hit target')
 
   const panel = allNodes(details, n => n.props?.className === 'bt-tech-panel')[0]
