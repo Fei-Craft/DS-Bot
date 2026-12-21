@@ -173,17 +173,24 @@ function catalogAfterSave(provider, draft, roster) {
   const replacement = draftSummary(draft).selected.map((row) => {
     const ref = `${provider.id}/${row.id}`
     const entry = known.get(ref)
-    // A retained row still reflects the old key. Only override its flag if the
-    // user also edited the key; provider details alone aren't a catalog refresh.
-    if (entry !== undefined) return {
-      ...entry,
-      name: row.returned ? row.model?.name ?? row.id : entry.name,
-      ...(draft.keyEdited ? { needsKey: provider.key?.configured === false } : {}),
+    // A retained row still reflects the old key. Native-auth providers restore their
+    // built-in sign-in when the derived API key is removed, so their rows remain usable.
+    const requiresKey = provider.nativeAuth === undefined && provider.key?.configured === false
+    if (entry !== undefined) {
+      const next = {
+        ...entry,
+        name: row.returned ? row.model?.name ?? row.id : entry.name,
+      }
+      if (draft.keyEdited) {
+        if (requiresKey) next.needsKey = true
+        else delete next.needsKey
+      }
+      return next
     }
     return {
       ref, provider: provider.id, providerName: provider.name, id: row.id,
       name: row.model?.name ?? row.id,
-      ...(provider.key?.configured === false ? { needsKey: true } : {}),
+      ...(requiresKey ? { needsKey: true } : {}),
     }
   })
   const out = []
@@ -234,9 +241,13 @@ export function fallbacksFor(provider, draft, roster) {
     if (isLocalBot(bot)) { local.push(bot); continue }
     const target = nextModel(bot, entries, roster)
     if (target === undefined) failed.push(bot)
-    else if (target.ref !== (bot.model ?? bot.appliedModel)) {
-      // It can be the already-applied fallback that this edit removes, not the pin.
-      switching.push({ ...bot, target, crossProvider: routeOf(target.ref) !== provider.id })
+    else {
+      // Compare with the route the Bot is currently using. If an applied fallback
+      // was removed, comparing against the fixed pin would hide that switch.
+      const current = bot.appliedModel ?? bot.model
+      if (target.ref !== current) {
+        switching.push({ ...bot, target, crossProvider: routeOf(target.ref) !== provider.id })
+      }
     }
   }
   return { switching, failed, local }
@@ -483,7 +494,7 @@ function impactOf(detail, draft, roster, keyEdited) {
   for (const id of after) if (!served.some(model => model.id === id)) rows.push({ id, model: { id }, existing: false, returned: true, selected: true })
   // The key as this save leaves it: removed, newly typed, or as stored.
   const key = keyEdited ? { configured: draft.key !== null } : detail.key
-  return fallbacksFor({ id: detail.id, name: detail.name, key }, { rows, keyEdited }, roster)
+  return fallbacksFor({ id: detail.id, name: detail.name, nativeAuth: detail.nativeAuth, key }, { rows, keyEdited }, roster)
 }
 
 function ProviderEditor({ kind, id, actions, roster }) {
@@ -583,7 +594,9 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const patch = patchOf(detail, base, draft)
   const keyChange = draft.key === null || (typeof draft.key === 'string' && draft.key.trim() !== '')
   const dirty = (creating && !isPlan) || Object.keys(patch).length > 0 || keyChange
-  const impact = !creating && (patch.models !== undefined || patch.modelOverrides !== undefined) ? impactOf(detail, draft, roster, keyChange) : { switching: [], failed: [], local: [] }
+  const impact = !creating && (patch.models !== undefined || patch.modelOverrides !== undefined || keyChange)
+    ? impactOf(detail, draft, roster, keyChange)
+    : { switching: [], failed: [], local: [] }
   const missing = []
   const typedKeyNow = typeof draft.key === 'string' && draft.key.trim() !== ''
   if (kind === 'custom') {
