@@ -271,7 +271,7 @@ function readPackageJsonAt(dir) {
 function classifyPackageSurface(pkg) {
   if (!pkg || typeof pkg !== 'object') return { hasDshClient: false, hasDsBotUi: false }
   const dshClient = Boolean(pkg.dsh && typeof pkg.dsh === 'object' && pkg.dsh.client && typeof pkg.dsh.client === 'object')
-  const clientExport = Boolean(pkg.exports && typeof pkg.exports === 'object' && Object.prototype.hasOwnProperty.call(pkg.exports, './client'))
+  const clientExport = Boolean(pkg.exports && typeof pkg.exports === 'object' && Object.hasOwn(pkg.exports, './client'))
   const depNames = [
     ...Object.keys(pkg.dependencies ?? {}),
     ...Object.keys(pkg.peerDependencies ?? {}),
@@ -1238,7 +1238,11 @@ export function install(rt) {
         if (pm === undefined) throw refused('Plugin manager is not available on this host')
         const bundleName = typeof body.name === 'string' ? body.name.trim() : ''
         if (bundleName === '' || typeof body.enabled !== 'boolean') throw invalid('Bundle name and enabled flag are required')
-        return await pm.setBundleEnabled(bundleName, body.enabled)
+        const res = await pm.setBundleEnabled(bundleName, body.enabled)
+        await rt.reconcilePlugins?.().catch((error) => {
+          rt.warn?.('ds-bot: reconcile after bundle toggle failed: %s', error)
+        })
+        return res
       }
       case 'plugins-toggle-plugin': {
         writeCheck()
