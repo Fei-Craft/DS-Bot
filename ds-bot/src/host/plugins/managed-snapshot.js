@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, opendir, realpath, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
+import { validatePluginEntry } from './preview-directory.js'
 
 export async function stagePlugin(source, destination, signal) {
   const root = await lstat(source)
@@ -16,7 +17,7 @@ export async function stagePlugin(source, destination, signal) {
       signal?.throwIfAborted()
       if (++entries > 2048) throw new Error('Too many plugin entries')
       const path = join(dir, name)
-      if (relative(source, path).length > 1024 || /[\\:\p{Cc}\ufffd]/u.test(name)) throw new Error('Invalid plugin path')
+      validatePluginEntry(name, relative(source, path))
       const stat = await lstat(path)
       const out = join(target, name)
       if (stat.isDirectory()) {

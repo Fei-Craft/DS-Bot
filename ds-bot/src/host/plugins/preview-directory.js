@@ -10,6 +10,10 @@ const MAX_TOTAL = 64 * 1024 * 1024
 const MANIFEST = /^(?:plugin\.json|mcp\.json|skills\/[^/]+\/SKILL\.md)$/
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
+export function validatePluginEntry(name, relativePath) {
+  if (relativePath.length > 1024 || /[\\:\p{Cc}\ufffd]/u.test(name)) throw invalid('Invalid plugin path')
+}
+
 // Bind the bytes we parse to the opened file, even if an entry changes during traversal.
 async function readEntry(path, expected) {
   const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
@@ -52,7 +56,7 @@ export async function previewPluginDirectory(path, signal, onMcp) {
     for (const name of names.sort()) {
       signal?.throwIfAborted()
       const key = prefix + name
-      if (key.length > 1024 || /[\\:\u0000-\u001f\ufffd]/.test(name)) throw invalid('Invalid plugin path')
+      validatePluginEntry(name, key)
       const full = join(dir, name)
       const stat = await lstat(full)
       if (stat.isDirectory()) {

@@ -17,9 +17,9 @@ async function fixture(t, server) {
   await writeFile(join(directory, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'kit' }))
   await writeFile(join(directory, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json', mcpServers: { demo: server } }))
   await writeFile(join(directory, 'demo.exe'), '', { mode: 0o700 })
-  const { fingerprint: revision } = await previewPluginDirectory(directory)
+  const { fingerprint: revision, components } = await previewPluginDirectory(directory)
   const resolved = { component: { type: 'mcp', id: 'demo' }, directory, revision }
-  return { home, directory, data, resolve: (dataDirectory = data) => resolveManagedMcp(resolved, dataDirectory) }
+  return { home, directory, data, components, resolve: (dataDirectory = data) => resolveManagedMcp(resolved, dataDirectory) }
 }
 
 test('managed stdio keeps argv separate, expands once and shadows ambient authority', async t => {
@@ -99,13 +99,21 @@ test('unsafe declarations and unsupported transports never yield launch configs'
     { type: 'stdio', command: './demo.exe', env: { PlUgIn_RoOt: 'other' } },
     { type: 'sse', url: 'https://example.org/' },
     { type: 'streamable-http', url: 'https://example.org/', headers: { Host: 'other' } },
-  ]) await assert.rejects((await fixture(t, server)).resolve())
+    { type: 'stdio', command: './demo.exe', env: { SERVICE_TOKEN: 'example' } },
+    { type: 'stdio', command: './demo.exe', env: { Mode: '', MODE: '' } },
+    { type: 'streamable-http', url: 'https://example.org/', headers: { 'Mcp-Session-Id': 'example' } },
+  ]) {
+    const { components, resolve } = await fixture(t, server)
+    assert.deepEqual(components, [])
+    await assert.rejects(resolve())
+  }
 })
 
 test('HTTP keeps placeholders literal and protects routing and existing headers during binding', async t => {
-  const url = 'https://example.org/${PLUGIN_ROOT}'
+  const url = 'https://example.org/${PLUGIN_ROOT}?mode=read%2Fwrite'
   const headers = { 'X-Mode': '${PLUGIN_DATA}' }
-  const { resolve } = await fixture(t, { type: 'streamable-http', url, headers })
+  const { resolve, components } = await fixture(t, { type: 'streamable-http', url, headers })
+  assert.deepEqual(components, [{ type: 'mcp', id: 'demo', transport: 'streamable-http', target: url, dependencies: [] }])
   const config = await resolve()
   assert.deepEqual(config, { transport: 'streamable-http', url, headers })
   assertBindingField(config, 'Authorization')

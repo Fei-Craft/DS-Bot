@@ -7,7 +7,8 @@ import { previewPluginDirectory } from './preview-directory.js'
 import { stagePlugin } from './managed-snapshot.js'
 
 const writers = new Map()
-const snapshotName = /^snapshot-[a-z0-9]{6}$/iu
+// Match libuv's six ASCII characters exactly, including during orphan cleanup.
+const snapshotName = /^snapshot-[A-Za-z0-9]{6}$/u
 const pathKey = path => process.platform === 'win32' ? path.toLowerCase() : path
 function serialize(root, operation) {
   const key = pathKey(root)
@@ -95,7 +96,7 @@ function validateRecords(records) {
   for (const record of records) {
     const { sourceId, sourcePath, packageId, snapshot, generation, components, tombstones, grants } = record
     if (!sourceId || sources.has(sourceId) || !isAbsolute(sourcePath) || !packageId ||
-      !snapshotName.test(snapshot) || !Number.isSafeInteger(generation) || generation < 1 ||
+      typeof snapshot !== 'string' || !snapshotName.test(snapshot) || !Number.isSafeInteger(generation) || generation < 1 ||
       !Array.isArray(components) || !Array.isArray(tombstones) || !Array.isArray(grants) ||
       !grants.every(grant => validGrant(record, grant))) throw new Error('Invalid managed plugin record')
     sources.add(sourceId)

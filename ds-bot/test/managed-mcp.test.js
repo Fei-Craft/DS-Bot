@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -149,6 +151,7 @@ test('managed HTTP does not refresh on first request or session rebuild when ups
   let gateway
   await f.open({ load: async () => ({
     name: 'managed-mcp-http-probe', Config: client.Config, apply(_, config) { gateway = config },
+    connectionStatusOf: () => ({ current: () => ({ state: 'connected' }), onChange: () => () => {} }),
   }) })
   const send = (method, params, session) => fetch(gateway.url, {
     method: 'POST',
@@ -348,4 +351,53 @@ test('fresh grants reconnect while old requests and live handles remain stale', 
   assert.equal(requests.length, count)
   assert.equal(f.reads.length, 2)
   assert.equal((await next.call('echo', {})).content[0].text, 'remote')
+})
+
+test('non-local grants and sharing fail before probing managed storage', async () => {
+  let probes = 0
+  for (const policy of [{ intent: 'grant' }, { intent: 'execute', privacy: 'share' }]) {
+    const open = createManagedMcpAdapter({
+      store: { resolveComponent() { probes++ } },
+      facts: () => ({ session: { channel: 'api', ...policy } }),
+    })
+    await assert.rejects(open({ request: { operation: 'connect' } }, new AbortController().signal))
+  }
+  assert.equal(probes, 0)
+})
+
+test('real stdio child exit releases the authenticated relay without status notifications', async t => {
+  const script = `
+    const reply = ${reply.toString()}
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const rpc = JSON.parse(line)
+      if (rpc.id !== undefined) console.log(JSON.stringify(reply(rpc, String(process.pid))))
+    })
+  `
+  const f = await fixture(t, { type: 'stdio', command: 'node', args: ['-e', script] })
+  let port, lifetime
+  const handle = await f.open({
+    approve(_, __, signal) { lifetime = signal; return true },
+    load: async () => ({ ...client, connectionStatusOf: undefined, apply(ctx, options) {
+      port = Number(options.args.at(-1))
+      return client.apply(ctx, options)
+    } }),
+  })
+  const pid = Number((await handle.call('echo', {})).content[0].text)
+  const stopped = once(lifetime, 'abort', { signal: AbortSignal.timeout(5000) })
+  process.kill(pid, 'SIGKILL')
+  await stopped
+  assert.equal(f.signal.signal.aborted, false)
+  await assert.rejects(handle.listTools())
+  await handle.release()
+  const socket = connect(port, '127.0.0.1')
+  t.after(() => socket.destroy())
+  await assert.rejects(once(socket, 'connect'), { code: 'ECONNREFUSED' })
+})
+
+test('HTTP without a disconnect observer fails before binding or opening the gateway', async t => {
+  const { server, requests } = await endpoint(t)
+  const f = await fixture(t, server)
+  await assert.rejects(f.open({ load: async () => ({ ...client, connectionStatusOf: undefined }) }))
+  assert.equal(f.reads.length, 0)
+  assert.equal(requests.length, 0)
 })

@@ -1,4 +1,6 @@
-import { validateHeaderName, validateHeaderValue } from 'node:http'
+import { validateHeaderValue } from 'node:http'
+import { SENSITIVE_ENV_PATTERN } from './env.js'
+import { checkField } from './managed-mcp-fields.js'
 
 const schema = (version, kind) => 'https://agent-plugins.org/schemas/' + version + '/' + kind + '.schema.json'
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -101,7 +103,17 @@ function validCwd(cwd, directories) {
 function stdio(server, files, directories) {
   const { command, args = [], env = {}, cwd = './' } = server
   if (!string(command) || !strings(args) || !record(env) || !Object.values(env).every(string)) return null
-  if (Object.keys(env).some(key => /^PLUGIN_(ROOT|DATA)$/iu.test(key)) || !validCwd(cwd, directories)) return null
+  if (!validCwd(cwd, directories) || args.some(arg => arg.includes('\0'))) return null
+  const names = new Set()
+  for (const [key, value] of Object.entries(env)) {
+    try {
+      checkField('stdio', key)
+    } catch {
+      return null
+    }
+    if (SENSITIVE_ENV_PATTERN.test(key) || names.has(key.toUpperCase()) || value.includes('\0')) return null
+    names.add(key.toUpperCase())
+  }
   const bundled = command.startsWith('./')
   const program = bundled ? command.slice(2) : command
   if (!/^[a-zA-Z0-9_+.@/-]+$/u.test(program) || !safePath(program)) return null
@@ -119,17 +131,17 @@ function httpTarget({ url, headers = {} }) {
   if (!string(url) || !record(headers) || !/^https?:\/\/[^/?#]+/iu.test(url) || /[#\\\s\p{Cc}]/u.test(url)) return null
   if (url.split(/[/?]/u)[2].includes('@')) return null
   try {
-    const { hostname, protocol, origin, searchParams } = new URL(url)
+    const { hostname, protocol, searchParams } = new URL(url)
     for (const key of searchParams.keys()) if (credentialKey(key)) return null
     if (protocol === 'http:' && hostname !== 'localhost' && hostname !== '[::1]' && !/^127(?:\.\d+){3}$/u.test(hostname)) return null
     const names = new Set()
     for (const [key, value] of Object.entries(headers)) {
       if (credentialKey(key) || !string(value) || names.has(key.toLowerCase())) return null
-      validateHeaderName(key)
+      checkField('streamable-http', key)
       validateHeaderValue(key, value)
       names.add(key.toLowerCase())
     }
-    return { target: origin, dependencies: [] }
+    return { target: url, dependencies: [] }
   } catch {
     // URL and header errors can quote credentials from the package.
     return null

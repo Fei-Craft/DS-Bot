@@ -33,6 +33,16 @@ for (const version of ['1.0.0', '1.1.0']) {
   })
 }
 
+test('preview rejects DEL and C1 control characters before staging', async t => {
+  const root = await fixture(t)
+  for (const name of ['file\u007f', 'file\u0085']) {
+    const path = join(root, name)
+    await writeFile(path, 'asset')
+    await assert.rejects(previewPluginDirectory(root), { code: 'bot/invalid', message: 'Invalid plugin path' })
+    await rm(path)
+  }
+})
+
 test('hooks alone give an empty preview, malformed root rejects the package', async t => {
   const root = await fixture(t)
   await writeFile(join(root, 'hooks.json'), 'not parsed')

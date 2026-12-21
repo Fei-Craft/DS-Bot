@@ -23,7 +23,7 @@ for (const version of ['1.0.0', '1.1.0']) {
       version: 'development', extensions: { 'org.example': { token: 'private' } }, extra: 'private',
     }, {
       bad: { ...local, url: http.url },
-      bundled: { ...local, command: './bin/tool', args: ['private', '${PLUGIN_DATA}'], env: { TOKEN: 'private' }, cwd: '${PLUGIN_ROOT}/bin' },
+      bundled: { ...local, command: './bin/tool', args: ['private', '${PLUGIN_DATA}'], env: { OUTPUT: 'private' }, cwd: '${PLUGIN_ROOT}/bin' },
       remote: { ...http, url: 'https://example.org/private?mode=${PLUGIN_ROOT}', headers: { 'X-Mode': '${PLUGIN_DATA}' } },
       old: { ...http, type: 'sse' },
     }, {
@@ -35,7 +35,7 @@ for (const version of ['1.0.0', '1.1.0']) {
       components: [
         { type: 'skill', id: 'demo', dependencies: [] },
         { type: 'mcp', id: 'bundled', transport: 'stdio', program: './bin/tool', dependencies: ['PLUGIN_ROOT', 'PLUGIN_DATA'] },
-        { type: 'mcp', id: 'remote', transport: 'streamable-http', target: 'https://example.org', dependencies: [] },
+        { type: 'mcp', id: 'remote', transport: 'streamable-http', target: 'https://example.org/private?mode=${PLUGIN_ROOT}', dependencies: [] },
       ],
       diagnostics: ['Ignored unknown plugin.json field (extra)', 'Skipped invalid skill (other)', 'Skipped invalid MCP server (bad)',
         'Skipped unsupported SSE server (old)', 'Skipped unsupported hooks.json'],
@@ -90,9 +90,10 @@ test('unsafe and unknown servers are skipped individually', () => {
   const invalid = [
     ...['../tool', './bin/../tool', 'bin/tool', 'node -e private', 'C:\\tool', './missing', '${PLUGIN_ROOT}/tool'].map(command => ({ ...local, command })),
     ...['bin', '/bin', './missing', '${PLUGIN_DATA}/../bin', './..\\bin'].map(cwd => ({ ...local, cwd })),
-    ...['PLUGIN_ROOT', 'PLUGIN_DATA'].map(key => ({ ...local, env: { [key]: 'private' } })),
+    { ...local, args: ['a\0b'] }, { ...local, env: { OUTPUT: 'a\0b' } }, { ...local, env: { Mode: '', MODE: '' } },
+    ...['Path', 'NODE_OPTIONS', 'TOKEN', 'A=B', '__proto__', 'PLUGIN_ROOT', 'PLUGIN_DATA'].map(key => ({ ...local, env: { [key]: 'private' } })),
     ...['http://127.example.org', 'http://example.org', 'https://private@host', 'https://host/#', 'file:///private'].map(url => ({ ...http, url })),
-    ...['Authorization', 'Proxy-Authorization', 'Cookie', 'X-API-Key', 'X-Auth-Token'].map(key => ({ ...http, headers: { [key]: 'test' } })),
+    ...['Host', 'MCP-Session-Id', 'X-Forwarded-For', 'constructor', 'Authorization', 'Proxy-Authorization', 'Cookie', 'X-API-Key', 'X-Auth-Token'].map(key => ({ ...http, headers: { [key]: 'test' } })),
     ...['access_token', 'api%5Fkey', 'password', 'client_secret', 'X-Amz-Signature'].map(key => ({ ...http, url: http.url + '?' + key + '=private' })),
     { ...local, type: 'unknown' }, { ...local, args: [1] }, { ...local, extra: 1 },
     { ...http, headers: { X: 'private', x: 'other' } }, { ...http, headers: { X: 'private\n' } },

@@ -40,16 +40,18 @@ function validSession(s) {
 // hardAllowed includes execution restrictions in read-only sessions. Only the host
 // can resolve a privacy prompt into fresh facts. A confirmation flag has no authority.
 export function decidePluginAuthorization(facts) {
-  const { request, current, grant, session } = facts ?? {}
+  const { request, session } = facts ?? {}
   if (!validScope(request) || !validSession(session)) return deny('incomplete')
 
   const { intent, channel, group, recipient, privacy, actor } = session
+  if (channel !== 'local' && (intent === 'grant' || privacy === 'share')) return deny('local-only')
   const { subject } = request
   if (intent === 'select' && channel !== 'local') {
     if (channel !== 'bot' || subject.kind !== 'bot' ||
         (actor.id !== subject.id && (!actor.main || session.privateBot))) return deny('forbidden-selection')
   }
 
+  const { current, grant } = facts
   if (current?.terminated === true) return deny('terminated')
   if (current?.enabled === false) return deny('disabled')
   if (current?.terminated !== false || current.enabled !== true ||
@@ -71,7 +73,6 @@ export function decidePluginAuthorization(facts) {
     if (!sameScope(request, grant)) return deny('outside-grant')
   }
   if (intent === 'grant' || privacy === 'share') {
-    if (channel !== 'local') return deny('local-only')
     return { decision: 'manual', reasonCode: intent === 'grant' ? 'plugin-confirmation' : 'privacy-share' }
   }
   return { decision: 'continue', reasonCode: 'within-grant' }

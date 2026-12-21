@@ -246,6 +246,24 @@ test('a damaged snapshot needs the original record for repair and loses all gran
   assert.deepEqual(await store.recover(), [repaired])
 })
 
+test('recovery keeps mixed-case mkdtemp snapshots and ignores Unicode lookalikes', async t => {
+  const { root, store, candidate, open } = await fixture(t)
+  const record = await store.install(await candidate('a'))
+  const snapshot = 'snapshot-aZ09Kx'
+  await rename(join(root, record.snapshot), join(root, snapshot))
+  const index = join(root, 'index.json')
+  const save = name => writeFile(index, JSON.stringify({ format: 1, records: [{ ...record, snapshot: name }] }))
+  await save(snapshot)
+  const unrelated = 'snapshot-ſ12345'
+  await mkdir(join(root, unrelated))
+  assert.deepEqual(await open().recover(), [{ ...record, snapshot }])
+  assert.ok((await readdir(root)).includes(unrelated))
+  for (const name of [unrelated, [snapshot], 'snapshot-../abc', 'snapshot-..\\abc', 'snapshot-ab:cde']) {
+    await save(name)
+    await assert.rejects(open().list(), /Invalid managed plugin record/)
+  }
+})
+
 test('updates retire snapshots and recovery removes only unreferenced snapshot directories', async t => {
   const { store, candidate, root, home } = await fixture(t)
   assert.deepEqual(await store.recover(), [])

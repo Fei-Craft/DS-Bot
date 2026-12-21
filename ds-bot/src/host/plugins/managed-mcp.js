@@ -70,10 +70,15 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       return closing
     }
     signal.addEventListener('abort', release, { once: true })
+    function checkSession() {
+      const { session } = facts()
+      if (session.intent !== 'execute' || session.privacy === 'share') throw denied()
+    }
     async function connectionFacts() {
       try {
         signal.throwIfAborted()
         controller.signal.throwIfAborted()
+        checkSession()
         const resolved = await store.resolveComponent(request.component, signal)
         if (!resolved) throw denied()
         const config = await resolveManagedMcp(resolved, dataDirectory)
@@ -142,6 +147,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
     }
     try {
       if (request.operation !== 'connect') throw denied()
+      checkSession()
       const summary = await describeManagedMcp(store, request.component, dataDirectory, binding)
       if (summary.purpose !== request.purpose) throw denied()
       await authorize('connect')
@@ -150,6 +156,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       controller.signal.throwIfAborted()
       const serverName = 'managed'
       if (initial.transport === 'streamable-http') {
+        if (typeof client.connectionStatusOf !== 'function') throw denied()
         gateway = createGateway({ credential: id => id === serverName && !controller.signal.aborted ? initial : undefined,
           readOnly: () => false,
           onUnauthorized: () => false,
@@ -197,6 +204,8 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       fiber = registry.context.plugin(client, options)
       await fiber.await()
       const status = client.connectionStatusOf?.(fiber)
+      if (stdio) stdio.watch(release)
+      else if (!status) throw denied()
       if (status) {
         unwatch = status.onChange(({ state }) => { if (state !== 'connected') void release() })
         if (status.current().state !== 'connected') throw denied()

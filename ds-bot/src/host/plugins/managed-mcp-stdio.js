@@ -27,7 +27,7 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
   const nonce = randomBytes(32).toString('hex')
   const expected = Buffer.from(nonce)
   const sockets = new Set()
-  let child, exited, starting = false, stopping = false
+  let child, active, onDisconnect, exited, starting = false, stopping = false
   function killChild(process) {
     if (process?.pid !== undefined && process.exitCode === null && process.signalCode === null) process.kill('SIGKILL')
   }
@@ -41,8 +41,18 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
       const childEnv = Object.fromEntries(Object.entries(env).filter(([key, value]) =>
         key.toUpperCase() !== electronMode && (value !== '' || declared.includes(key))))
       const process = child = spawn(command, args, { cwd, env: childEnv, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+      active = socket
+      function disconnected() {
+        if (!stopping && active === socket) {
+          active = undefined
+          onDisconnect?.()
+        }
+      }
       exited = new Promise(resolve => {
-        process.once('exit', resolve)
+        process.once('exit', () => {
+          resolve()
+          disconnected()
+        })
         process.on('error', () => {
           if (process.pid === undefined) resolve()
           socket.destroy()
@@ -51,6 +61,7 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
       process.stdin.on('error', () => socket.destroy())
       process.stdout.on('error', () => socket.destroy())
       socket.once('close', () => {
+        disconnected()
         killChild(process)
         process.stdin.destroy()
         process.stdout.destroy()
@@ -93,6 +104,11 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
   })
 
   return {
+    // The SDK may replace a probe socket during negotiation. Only monitor the final connection.
+    watch(listener) {
+      if (!active || active.destroyed || stopping) throw new Error('MCP relay disconnected')
+      onDisconnect = listener
+    },
     async launcher() {
       await ready
       const launcherEnv = Object.fromEntries(Object.entries(env).map(([key, value]) => [
@@ -107,6 +123,7 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
     },
     async close() {
       stopping = true
+      onDisconnect = undefined
       killChild(child)
       for (const socket of sockets) socket.destroy()
       if (await ready.then(() => true, () => false)) await new Promise(resolve => server.close(resolve))

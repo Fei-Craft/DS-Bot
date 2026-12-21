@@ -1,23 +1,8 @@
 import { constants } from 'node:fs'
 import { access, lstat, realpath, stat } from 'node:fs/promises'
-import { validateHeaderName } from 'node:http'
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
-import { SENSITIVE_ENV_PATTERN } from './env.js'
+import { checkField, inherited } from './managed-mcp-fields.js'
 import { previewPluginDirectory } from './preview-directory.js'
-
-const inherited = /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL|LC_CTYPE)$/i
-const reserved = /^(?:PLUGIN_ROOT$|PLUGIN_DATA$|DSH(?:_|$)|DS_BOT(?:_|$)|NODE_|LD_|DYLD_|ELECTRON_|PYTHON|NPM_|BASH_ENV$|ENV$|COMSPEC$|SHELL$|HOME$|USERPROFILE$|SSH_|KUBECONFIG$|DOCKER_|GPG_|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i
-const controlled = /^(?:host|connection|keep-alive|content-length|transfer-encoding|upgrade|te|trailer|expect|origin|referer|accept|content-type|mcp-session-id|mcp-protocol-version|last-event-id|forwarded|via|proxy-.*|sec-.*|x-forwarded-.*)$/i
-
-function checkField(transport, field) {
-  if (typeof field !== 'string' || Object.hasOwn(Object.prototype, field) || field === 'prototype') throw new Error('Invalid MCP field')
-  if (transport === 'stdio') {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(field) || reserved.test(field) || inherited.test(field)) throw new Error('Unsafe MCP environment name')
-  } else if (transport === 'streamable-http') {
-    validateHeaderName(field)
-    if (controlled.test(field)) throw new Error('Unsafe MCP header')
-  } else throw new Error('Unsupported MCP transport')
-}
 
 export function assertBindingField(config, field) {
   checkField(config.transport, field)
@@ -75,28 +60,18 @@ export async function resolveManagedMcp({ component, directory, revision }, data
   if (preview.fingerprint !== revision || !server) throw new Error('MCP component changed or unavailable')
   const { type: transport, headers = {} } = server
   if (transport === 'streamable-http') {
-    for (const key of Object.keys(headers)) checkField(transport, key)
     return { transport, url: server.url, headers }
   }
   if (!isAbsolute(dataDirectory)) throw new Error('Expected absolute MCP data directory')
   const root = preview.sourceCandidate
   const data = await checkedDataDirectory(dataDirectory)
-  const expand = value => {
-    if (value.includes('\0')) throw new Error('Invalid MCP value')
-    return value.replace(/\$\{PLUGIN_(ROOT|DATA)\}/gu, (_, name) => name === 'ROOT' ? root : data)
-  }
+  const expand = value => value.replace(/\$\{PLUGIN_(ROOT|DATA)\}/gu, (_, name) => name === 'ROOT' ? root : data)
   const cwd = server.cwd ?? './'
   const working = await checkedPath(cwd.startsWith('./') ? join(root, cwd) : expand(cwd), true)
   const command = await executable(root, server.command)
   // DSH merges its parent environment first. Shadow every other ambient name, including unknown ones.
   const env = Object.fromEntries(Object.entries(process.env).map(([key, value]) => [key, inherited.test(key) ? value : '']))
-  const names = new Set()
-  for (const [key, value] of Object.entries(server.env ?? {})) {
-    checkField(transport, key)
-    if (SENSITIVE_ENV_PATTERN.test(key) || names.has(key.toUpperCase())) throw new Error('Unsafe MCP environment declaration')
-    names.add(key.toUpperCase())
-    env[key] = expand(value)
-  }
+  for (const [key, value] of Object.entries(server.env ?? {})) env[key] = expand(value)
   env.PLUGIN_ROOT = root
   env.PLUGIN_DATA = data
   return { transport, command, declared: Object.keys(server.env ?? {}), args: (server.args ?? []).map(expand), cwd: working, env }

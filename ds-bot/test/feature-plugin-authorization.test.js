@@ -46,8 +46,13 @@ for (const [name, session, expected] of [
 
 for (const channel of ['remote', 'api', 'im', 'bot']) {
   test(channel + ' cannot confirm consent or private sharing', () => {
-    assert.deepEqual(decide(facts({ channel, intent: 'grant' })), deny('local-only'))
-    assert.deepEqual(decide(facts({ channel, privacy: 'share' })), deny('local-only'))
+    for (const policy of [{ intent: 'grant' }, { privacy: 'share' }]) {
+      const input = facts({ channel, ...policy })
+      for (const field of ['current', 'grant']) {
+        Object.defineProperty(input, field, { get() { throw new Error('probed ' + field) } })
+      }
+      assert.deepEqual(decide(input), deny('local-only'))
+    }
   })
 }
 
