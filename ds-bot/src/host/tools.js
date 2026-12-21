@@ -3617,7 +3617,7 @@ export function install(rt) {
     }
     const hasStep = toolStep !== null && toolStep !== undefined
       && toolStep.agent === scope && Array.isArray(toolStep.declarations)
-    if (hasStep || ((hasConnectorOff || lazyMcp) && typeof ctx.tools?.getAll === 'function')) {
+    if ((hasStep || ((hasConnectorOff || lazyMcp) && typeof ctx.tools?.getAll === 'function')) && canAssignProp(context, 'toolStep')) {
       let declarations
       if (hasStep) {
         declarations = toolStep.declarations
@@ -3635,7 +3635,7 @@ export function install(rt) {
         const kept = lazyMcp
           ? (rt.filterLazyMcpDefinitions?.(id, afterMask, lazySlot ?? context) ?? afterMask)
           : afterMask
-        if (kept.length < declarations.length && canAssignProp(context, 'toolStep')) {
+        if (kept.length < declarations.length) {
           const hadOwn = Object.hasOwn(context, 'toolStep')
           const keptByName = new Map(kept.map(tool => [tool.name, tool]))
           const foldedByName = lazyMcp && lazySlot?.snapshot?.active === true && Array.isArray(lazySlot.snapshot.mcpTools)
@@ -3657,13 +3657,15 @@ export function install(rt) {
         }
       }
     }
-    if (setRecord !== undefined || stepRecord !== undefined || lazySlot !== undefined) {
-      const entry = { set: setRecord, step: stepRecord, lazySlot }
-      if (setRecord !== undefined) context.toolSet = setRecord.filtered
-      if (stepRecord !== undefined) context.toolStep = stepRecord.filtered
-      assemblyOverrides.set(context, entry)
-      queueMicrotask(() => restoreAssemblyTools(context, entry))
+    if (setRecord === undefined && stepRecord === undefined) {
+      if (lazySlot !== undefined) rt.discardLazyMcpSlot?.(context, lazySlot)
+      return
     }
+    const entry = { set: setRecord, step: stepRecord, lazySlot }
+    if (setRecord !== undefined) context.toolSet = setRecord.filtered
+    if (stepRecord !== undefined) context.toolStep = stepRecord.filtered
+    assemblyOverrides.set(context, entry)
+    queueMicrotask(() => restoreAssemblyTools(context, entry))
   })
 
   const filterAssembled = (agent, id, assembled) => {

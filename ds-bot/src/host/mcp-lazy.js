@@ -255,9 +255,9 @@ export function searchMcpTools(tools, { query, server, names, limit } = {}) {
     return blocks.join('\n\n')
   }
 
-  // 2. Optional `server` filter (matches both parsed server name and raw
-  // `mcp__<server>__` prefix so DSH profile servers containing `__` or trailing
-  // `_` resolve accurately, and tolerates omitting the `dsbp-` plugin prefix).
+  // 2. Optional `server` filter (matches both the first-`__` parsed server name
+  // and raw `mcp__<server>__` prefix fallback, and tolerates omitting the
+  // `dsbp-` plugin prefix).
   const wantedServer = typeof server === 'string' ? server.trim().toLowerCase() : ''
   let pool = entries
   if (wantedServer !== '') {
@@ -484,10 +484,10 @@ export function install(rt) {
 
   const attachFoldedMcpToToolStep = (toolStep, slotOrContext) => {
     if (!toolStep || typeof toolStep !== 'object') return
-    const snapshot = slotOrContext && typeof slotOrContext === 'object' && Object.hasOwn(slotOrContext, 'snapshot')
-      ? slotOrContext.snapshot
-      : undefined
-    if (snapshot?.active === true && Array.isArray(snapshot.mcpTools) && snapshot.mcpTools.length > 0) {
+    const isSlot = slotOrContext && typeof slotOrContext === 'object' && Object.hasOwn(slotOrContext, 'snapshot')
+    if (isSlot && slotOrContext.claimed) return
+    const snapshot = isSlot ? slotOrContext.snapshot : undefined
+    if (snapshot?.active === true && Array.isArray(snapshot.mcpTools)) {
       foldedMcpByToolStep.set(toolStep, new Map(snapshot.mcpTools.map(tool => [tool.name, tool])))
     } else {
       foldedMcpByToolStep.delete(toolStep)
@@ -499,7 +499,7 @@ export function install(rt) {
     const isSlot = slotOrContext && typeof slotOrContext === 'object' && Object.hasOwn(slotOrContext, 'snapshot')
     if (isSlot && slotOrContext.claimed) return
     const snapshot = isSlot ? slotOrContext.snapshot : undefined
-    if (snapshot?.active === true && Array.isArray(snapshot.mcpTools) && snapshot.mcpTools.length > 0) {
+    if (snapshot?.active === true && Array.isArray(snapshot.mcpTools)) {
       foldedMcpByToolSet.set(filteredToolSet, {
         originalToolSet,
         foldedMap: new Map(snapshot.mcpTools.map(tool => [tool.name, tool])),
@@ -772,6 +772,7 @@ export function install(rt) {
   const recordSlotSnapshot = (target, snapshot) => {
     if (!target || typeof target !== 'object') return
     if (Object.hasOwn(target, 'snapshot') && Object.hasOwn(target, 'claimed')) {
+      if (target.claimed) return
       target.snapshot = snapshot
       return
     }

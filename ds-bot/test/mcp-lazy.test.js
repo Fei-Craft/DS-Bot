@@ -1329,4 +1329,44 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   } finally {
     rt.codeModeFor = prevCodeMode
   }
+
+  // 20. DSH 0.2.2 0-MCP grace window records an empty `foldedMap` in `foldedMcpByToolSet`,
+  //     so switching to eager + reconnecting MCP mid-step cannot bypass step-snapshot admission.
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, dsh022McpPing]
+  const graceInitCtx = { agent: dsh022Agent, scope: dsh022Agent }
+  vars022.get('ds_bot_connector_scope')(graceInitCtx)
+  graceInitCtx.toolSet.view(dsh022Agent)
+  dsh022Rt.foldLazyMcpAssembly(dsh022Agent, 'a', { tools: [dsh022CoreRead, dsh022Search, dsh022Call], sections: [] }, graceInitCtx)
+  // Step 2: 0 MCP tools during grace window.
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call]
+  const graceZeroCtx = { agent: dsh022Agent, scope: dsh022Agent }
+  vars022.get('ds_bot_connector_scope')(graceZeroCtx)
+  const graceFilteredToolSet = graceZeroCtx.toolSet
+  graceFilteredToolSet.view(dsh022Agent)
+  dsh022Rt.foldLazyMcpAssembly(dsh022Agent, 'a', { tools: [dsh022CoreRead, dsh022Search, dsh022Call], sections: [] }, graceZeroCtx)
+  // Mid-step: switch Bot to eager AND reconnect MCP tool -> step snapshot still had 0 MCP tools!
+  dsh022Rt.state.bots.a.mcpToolLoading = 'eager'
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, dsh022McpPing]
+  try {
+    await assert.rejects(
+      () => dsh022Call.execute(
+        { name: 'mcp__github__ping', arguments: { msg: 'bypass' } },
+        { callId: 'c-022-grace-eager', agent: dsh022Agent, toolSet: graceFilteredToolSet, signal: new AbortController().signal },
+      ),
+      /not available/,
+      '0-MCP grace filtered toolSet keeps empty foldedMap and refuses mid-step eager+reconnect bypass',
+    )
+  } finally {
+    delete dsh022Rt.state.bots.a.mcpToolLoading
+  }
+
+  // 21. Read-only / frozen `context` where neither `toolSet` nor `toolStep` can be assigned
+  //     does NOT record or retain a `lazySlot` snapshot.
+  const frozenCtx = Object.freeze({ agent: synthAgent, scope: synthAgent })
+  connectorVar030(frozenCtx)
+  assert.equal(
+    synthRt.claimLazyMcpSnapshot(frozenCtx),
+    undefined,
+    'frozen context that cannot install toolSet/toolStep discards lazySlot instead of latching',
+  )
 })
