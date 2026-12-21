@@ -1024,8 +1024,11 @@ export function install(rt, {
     if (entry === undefined || !registeredRoutes.has(route)) {
       return { exists: false, warmable: false, reason: 'unavailable' }
     }
-    const signedIn = target.isProfile ? profileProbes.get(route)?.signedIn : entry.signedIn
-    if (signedIn === false) return { exists: true, warmable: false, reason: 'not-signed-in' }
+    const signIn = target.isProfile ? profileProbes.get(route) : entry
+    const signedIn = signIn?.signedIn
+    if (signedIn === false && now() - signIn.signedInAt < SIGNED_IN_TTL_MS) {
+      return { exists: true, warmable: false, reason: 'not-signed-in' }
+    }
     const versionKnown = entry.version !== undefined
     // Antigravity's unattended warmer clears a higher bar than its manual probe:
     // anything below the dedicated `usage --json` subcommand (1.5.22) can bill a

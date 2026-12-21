@@ -13,6 +13,7 @@ let sidebarQuotaStamp = 0
 export function blockSidebarQuotas() {
   if (sidebarQuotaBlocked.value) return
   sidebarQuotaBlocked.value = true
+  sidebarQuotaStates.clear()
   for (const listeners of sidebarQuotaListeners.values()) {
     for (const listener of Array.from(listeners)) listener()
   }
@@ -29,6 +30,7 @@ function sameQuotaValue(a, b) {
 }
 
 export function setSidebarQuotaState(route, patch) {
+  if (sidebarQuotaBlocked.value) return false
   const prev = sidebarQuotaStates.get(route) ?? EMPTY_SIDEBAR_QUOTA_STATE
   const next = { ...prev, ...patch }
   if (sameQuotaValue(prev.view, next.view) && sameQuotaValue(prev.meta, next.meta) && prev.generation === next.generation) return false

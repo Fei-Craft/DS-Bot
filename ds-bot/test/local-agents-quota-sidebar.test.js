@@ -611,6 +611,36 @@ test('sidebarWarm cold start resolves profile routes through their own sign-in p
   assert.equal(warm.skipped['local-codex-cli@work'], undefined)
 })
 
+for (const route of ['local-codex-cli', 'local-codex-cli@work']) {
+  test(`sidebarWarm rechecks an expired negative sign-in result for ${route}`, async (t) => {
+    const { rt } = makeRt(t, { profiles: [{ id: 'work', baseRoute: 'local-codex-cli', name: 'Work' }] })
+    let now = 1_000_000
+    let signedIn = false
+    let signInProbes = 0
+    installLocalAgents(rt, {
+      now: () => now,
+      findExecutable: cmd => (cmd === 'codex' ? '/nonexistent/codex' : undefined),
+      probeVersion: async () => ({ ok: true, version: 'codex-cli 0.120.0' }),
+      probeSignIn: async () => { signInProbes += 1; return signedIn },
+      refreshSearchDirs: async () => {},
+    })
+    const query = options => rt.localAgentsEndpoint('local-agent-quotas', { routes: [route], ...options })
+    const warm = () => query({ sidebarWarm: true })
+    assert.equal((await warm()).skipped[route].reason, 'not-signed-in')
+    signedIn = true
+    now += 59_999
+    assert.equal((await warm()).skipped[route].reason, 'not-signed-in')
+    assert.equal(signInProbes, 1)
+    now += 1
+    const snapshot = await query({ cachedOnly: true })
+    assert.equal(snapshot.meta[route].reason, 'unknown-signin')
+    assert.equal(snapshot.quotas[route], null)
+    assert.equal(signInProbes, 1, 'the passive endpoint does not start a subprocess')
+    assert.equal(Object.hasOwn((await warm()).quotas, route), true)
+    assert.equal(signInProbes, 2)
+  })
+}
+
 test('dispose() during a batch stops it: later routes never spawn a probe and the spacing is not waited out', async () => {
   const probes = new QuotaProbes(() => 1_000_000)
   const spawned = []

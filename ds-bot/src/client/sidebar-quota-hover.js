@@ -32,7 +32,7 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
   const popRef = useRef(null)
   const pointerInPopover = useRef(false)
   const focusTimer = useRef(null)
-  const pendingTimer = useRef(null)
+  const hoverTimer = useRef(null)
   const open = place !== null && canOpen
 
   const clearFocusTimer = useCallback(() => {
@@ -42,6 +42,12 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
     }
   }, [])
   useEffect(() => clearFocusTimer, [clearFocusTimer])
+  const clearHoverTimer = () => {
+    if (hoverTimer.current !== null) {
+      clearTimeout(hoverTimer.current)
+      hoverTimer.current = null
+    }
+  }
 
   const requestOpen = useCallback(() => {
     const rect = anchorRef.current?.getBoundingClientRect?.()
@@ -89,9 +95,11 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
   }, [place, closeNow])
 
   bridge.ui = {
-    enter: () => hover.scheduleOpen(false),
+    enter: () => {
+      if (hoverTimer.current === null) hover.scheduleOpen(false)
+    },
     leave: () => {
-      if (pendingTimer.current !== null) { clearTimeout(pendingTimer.current); pendingTimer.current = null }
+      clearHoverTimer()
       hover.scheduleClose()
     },
     focus: () => {
@@ -111,16 +119,16 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
   // The eager shell records the pointer/focus time while this chunk was loading:
   // the 450ms intent delay counts from that moment, not from chunk arrival.
   useEffect(() => {
-    const arm = (at, delay, reason) => {
+    const arm = (at, delay, reason, timer) => {
       if (at === null || at === undefined) return false
       const wait = delay - (Date.now() - at)
       if (wait <= 0 || (reason === 'hover' && SIDEBAR_QUOTA_HOVER_GROUP.isWarm())) hover.openNow(reason)
-      else pendingTimer.current = setTimeout(() => { pendingTimer.current = null; hover.openNow(reason) }, wait)
+      else timer.current = setTimeout(() => { timer.current = null; hover.openNow(reason) }, wait)
       return true
     }
-    if (arm(bridge.ea, HOVER_TIMING.CARD_OPEN_MS, 'hover')) bridge.ea = null
-    if (arm(bridge.fa, 300, 'focus')) bridge.fa = null
-    return () => { if (pendingTimer.current !== null) { clearTimeout(pendingTimer.current); pendingTimer.current = null } }
+    if (arm(bridge.ea, HOVER_TIMING.CARD_OPEN_MS, 'hover', hoverTimer)) bridge.ea = null
+    if (arm(bridge.fa, 300, 'focus', focusTimer)) bridge.fa = null
+    return clearHoverTimer
   }, [])
 
   if (!open) return null

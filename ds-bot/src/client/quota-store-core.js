@@ -9,7 +9,7 @@ export const sidebarQuotaBlocked = { value: false }
 
 export const isSidebarQuotaBlocked = () => sidebarQuotaBlocked.value
 
-export const getSidebarQuotaState = route => sidebarQuotaStates.get(route) ?? EMPTY_SIDEBAR_QUOTA_STATE
+export const getSidebarQuotaState = route => sidebarQuotaBlocked.value ? EMPTY_SIDEBAR_QUOTA_STATE : sidebarQuotaStates.get(route) ?? EMPTY_SIDEBAR_QUOTA_STATE
 
 export function subscribeSidebarQuota(route, listener) {
   if (!route || typeof route !== 'string') return () => {}

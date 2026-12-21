@@ -28867,7 +28867,7 @@ var init_quota_store_core = __esm({
     sidebarQuotaListeners = /* @__PURE__ */ new Map();
     sidebarQuotaBlocked = { value: false };
     isSidebarQuotaBlocked = () => sidebarQuotaBlocked.value;
-    getSidebarQuotaState = (route) => sidebarQuotaStates.get(route) ?? EMPTY_SIDEBAR_QUOTA_STATE;
+    getSidebarQuotaState = (route) => sidebarQuotaBlocked.value ? EMPTY_SIDEBAR_QUOTA_STATE : sidebarQuotaStates.get(route) ?? EMPTY_SIDEBAR_QUOTA_STATE;
   }
 });
 
@@ -28926,6 +28926,7 @@ var init_sidebar_quota_slot_model = __esm({
 function blockSidebarQuotas() {
   if (sidebarQuotaBlocked.value) return;
   sidebarQuotaBlocked.value = true;
+  sidebarQuotaStates.clear();
   for (const listeners6 of sidebarQuotaListeners.values()) {
     for (const listener of Array.from(listeners6)) listener();
   }
@@ -28940,6 +28941,7 @@ function sameQuotaValue(a, b2) {
   return JSON.stringify(a) === JSON.stringify(b2);
 }
 function setSidebarQuotaState(route, patch) {
+  if (sidebarQuotaBlocked.value) return false;
   const prev = sidebarQuotaStates.get(route) ?? EMPTY_SIDEBAR_QUOTA_STATE;
   const next = { ...prev, ...patch };
   if (sameQuotaValue(prev.view, next.view) && sameQuotaValue(prev.meta, next.meta) && prev.generation === next.generation) return false;
@@ -32179,7 +32181,7 @@ function useHoverIntent({
     };
     const openNow = (reason = "hover") => {
       if (s.opts.disabled) return;
-      if (reason !== "pin" && typeof window !== "undefined" && noHover()) return;
+      if (reason !== "pin" && reason !== "focus" && typeof window !== "undefined" && noHover()) return;
       clearOpen();
       clearClose();
       if (s.open) return;
@@ -34016,7 +34018,7 @@ function SidebarQuotaHoverHost({ route, state, refs, bridge: bridge3 }) {
   const popRef = (0, import_react20.useRef)(null);
   const pointerInPopover = (0, import_react20.useRef)(false);
   const focusTimer = (0, import_react20.useRef)(null);
-  const pendingTimer = (0, import_react20.useRef)(null);
+  const hoverTimer = (0, import_react20.useRef)(null);
   const open = place !== null && canOpen;
   const clearFocusTimer = (0, import_react20.useCallback)(() => {
     if (focusTimer.current !== null) {
@@ -34025,6 +34027,12 @@ function SidebarQuotaHoverHost({ route, state, refs, bridge: bridge3 }) {
     }
   }, []);
   (0, import_react20.useEffect)(() => clearFocusTimer, [clearFocusTimer]);
+  const clearHoverTimer = () => {
+    if (hoverTimer.current !== null) {
+      clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
+  };
   const requestOpen = (0, import_react20.useCallback)(() => {
     const rect = anchorRef.current?.getBoundingClientRect?.();
     setPlace(sidebarQuotaPopoverPlace(rect));
@@ -34061,12 +34069,11 @@ function SidebarQuotaHoverHost({ route, state, refs, bridge: bridge3 }) {
     };
   }, [place, closeNow]);
   bridge3.ui = {
-    enter: () => hover.scheduleOpen(false),
+    enter: () => {
+      if (hoverTimer.current === null) hover.scheduleOpen(false);
+    },
     leave: () => {
-      if (pendingTimer.current !== null) {
-        clearTimeout(pendingTimer.current);
-        pendingTimer.current = null;
-      }
+      clearHoverTimer();
       hover.scheduleClose();
     },
     focus: () => {
@@ -34083,24 +34090,19 @@ function SidebarQuotaHoverHost({ route, state, refs, bridge: bridge3 }) {
     }
   };
   (0, import_react20.useEffect)(() => {
-    const arm = (at3, delay, reason) => {
+    const arm = (at3, delay, reason, timer3) => {
       if (at3 === null || at3 === void 0) return false;
       const wait = delay - (Date.now() - at3);
       if (wait <= 0 || reason === "hover" && SIDEBAR_QUOTA_HOVER_GROUP.isWarm()) hover.openNow(reason);
-      else pendingTimer.current = setTimeout(() => {
-        pendingTimer.current = null;
+      else timer3.current = setTimeout(() => {
+        timer3.current = null;
         hover.openNow(reason);
       }, wait);
       return true;
     };
-    if (arm(bridge3.ea, HOVER_TIMING.CARD_OPEN_MS, "hover")) bridge3.ea = null;
-    if (arm(bridge3.fa, 300, "focus")) bridge3.fa = null;
-    return () => {
-      if (pendingTimer.current !== null) {
-        clearTimeout(pendingTimer.current);
-        pendingTimer.current = null;
-      }
-    };
+    if (arm(bridge3.ea, HOVER_TIMING.CARD_OPEN_MS, "hover", hoverTimer)) bridge3.ea = null;
+    if (arm(bridge3.fa, 300, "focus", focusTimer)) bridge3.fa = null;
+    return clearHoverTimer;
   }, []);
   if (!open) return null;
   return (0, import_react20.createElement)(SidebarQuotaPopover, {

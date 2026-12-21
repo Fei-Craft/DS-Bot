@@ -277,8 +277,17 @@ test('a refused quota endpoint (remote/Web client) latches the sidebar quota off
     return { ok: true, json: async () => ({ ok: false, error: { code: 'bot/refused', message: 'Computer-only endpoint' } }) }
   }
   try {
+    const route = 'local-codex-cli'
+    absorbSidebarQuotaSnapshot({ quotas: { [route]: okView(0.5) } })
+    const beforeBlock = getSidebarQuotaState(route)
+    assert.ok(beforeBlock.slot)
+    const snapshots = []
+    subscribeSidebarQuota(route, () => snapshots.push(getSidebarQuotaState(route)))
     await assert.rejects(reconcileSidebarQuotas(['local-codex-cli']), error => error.code === 'bot/refused')
     assert.equal(isSidebarQuotaBlocked(), true)
+    assert.equal(snapshots.length, 1)
+    assert.notEqual(snapshots[0], beforeBlock)
+    assert.equal(snapshots[0].view, null)
     const before = calls.length
     await reconcileSidebarQuotas(['local-codex-cli'])
     await warmSidebarQuotas(['local-codex-cli'])
@@ -723,6 +732,7 @@ test('dismissing the popover without a mouseleave clears the pointer flag for la
   listeners.resize()
   const dismissed = harness.render(harness.React.createElement(Probe))
   assert.equal(JSON.stringify(dismissed).includes('bt-la-q-pop'), false, 'the resize closed the card')
+  win.matchMedia = query => ({ matches: query === '(hover: none)' })
   // Keyboard focus opens it again; losing that focus has to close it.
   latest.onFocus({ target: { matches: selector => selector === ':focus-visible' } })
   await new Promise(resolve => setTimeout(resolve, 360))
@@ -731,5 +741,39 @@ test('dismissing the popover without a mouseleave clears the pointer flag for la
   latest.onBlur({ relatedTarget: null })
   const afterBlur = harness.render(harness.React.createElement(Probe))
   assert.equal(JSON.stringify(afterBlur).includes('bt-la-q-pop'), false, 'a stale pointer flag must not keep the card open')
+  harness.unmount()
+})
+
+test('blur and pointer leave cancel their separate deferred opens after the quota chunk loads', async () => {
+  const code = await loadClientBundle(`
+    export { useSidebarQuotaHover } from './src/client/sidebar-quota.js'
+    export { absorbSidebarQuotaSnapshot } from './src/client/quota-sync.js'
+  `)
+  const harness = makeStatefulReact()
+  const module = { exports: {} }
+  const timers = new Map()
+  let id = 0
+  runInNewContext(code, { module, exports: module.exports,
+    setTimeout: fn => { timers.set(++id, fn); return id },
+    clearTimeout: key => timers.delete(key),
+    require: name => (name === 'react' ? harness.React : {}) })
+  const route = 'local-codex-cli'
+  module.exports.absorbSidebarQuotaSnapshot({ quotas: { [route]: okView(0.5) } })
+  let hover
+  const Probe = () => {
+    hover = module.exports.useSidebarQuotaHover(route, { current: null })
+    return hover.popover
+  }
+  const draw = () => harness.render(harness.React.createElement(Probe))
+  draw()
+  hover.onMouseEnter()
+  hover.onFocus({ target: { matches: () => true } })
+  await new Promise(resolve => setImmediate(resolve))
+  draw()
+  assert.equal(timers.size, 2)
+  hover.onBlur({ relatedTarget: null })
+  assert.equal(timers.size, 1, 'blur cancels the deferred focus open')
+  hover.onMouseLeave()
+  assert.equal(timers.size, 0, 'leaving also cancels the independent pointer open')
   harness.unmount()
 })
