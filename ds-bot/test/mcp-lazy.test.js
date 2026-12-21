@@ -13,7 +13,6 @@ import { LAZY_MCP_TOOLS } from '../src/host/constants.js'
 import { install as installMcpCalls } from '../src/host/mcp-calls.js'
 import {
   LAZY_MCP_CATALOG_SECTION,
-  formatMcpPackSummary,
   install as installMcpLazy,
   isMcpToolName,
   parseMcpToolName,
@@ -73,7 +72,7 @@ function startFakeHost(t, { seed = makeSeed(), config = {} } = {}) {
   return { home, ctx, rt, assembleHook }
 }
 
-test('pure helpers: parseMcpToolName, renderLazyMcpCatalog, formatMcpPackSummary, and searchMcpTools', () => {
+test('pure helpers: parseMcpToolName, renderLazyMcpCatalog, and searchMcpTools', () => {
   assert.equal(isMcpToolName('mcp__github__list_issues'), true)
   assert.equal(isMcpToolName('read'), false)
   assert.deepEqual(parseMcpToolName('mcp__github__list_issues'), { server: 'github', tool: 'list_issues' })
@@ -93,11 +92,6 @@ test('pure helpers: parseMcpToolName, renderLazyMcpCatalog, formatMcpPackSummary
   assert.match(catalog, /- linear \(5 tools\):/)
   // Deterministic across input order permutations.
   assert.equal(renderLazyMcpCatalog([...tools].reverse()), catalog)
-
-  // Pack summary lists names compactly.
-  const packSummary = formatMcpPackSummary(tools.slice(0, 15))
-  assert.match(packSummary, /MCP tools available on demand via mcp_search \/ mcp_call \(15\):/)
-  assert.match(packSummary, /\(\+3 more\)/)
 
   // Search with no args returns grouped overview.
   const overview = searchMcpTools(tools, {})
@@ -1243,4 +1237,28 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
     '',
     'step after grace emits explicit empty-text clear in lockstep with provider tool removal',
   )
+
+  // 16. Reusing an `assembleContext` object after an aborted or standalone variable pass
+  //     (even AFTER microtask restore runs) replaces the orphaned slot instead of skewing FIFO.
+  const reusedCtx = { agent: dsh022Agent, scope: dsh022Agent }
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, dsh022McpPing]
+  vars022.get('ds_bot_connector_scope')(reusedCtx)
+  // Standalone variable pass never enters scopeTeamTools; let its microtask restore complete.
+  await Promise.resolve()
+  await Promise.resolve()
+  // Now reuse `reusedCtx` for a real assembly with a different MCP tool.
+  const dsh022Linear = defineTool({
+    name: 'mcp__linear__list',
+    description: 'List Linear',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'linear' },
+  })
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, dsh022Linear]
+  vars022.get('ds_bot_connector_scope')(reusedCtx)
+  reusedCtx.toolSet.view(dsh022Agent)
+  const claimedReused = dsh022Rt.claimLazyMcpSnapshot(reusedCtx)
+  assert.equal(claimedReused?.active, true, 'reused context receives second assembly snapshot without FIFO skew')
+  assert.deepEqual(claimedReused?.mcpTools?.map(tool => tool.name), ['mcp__linear__list'])
+  assert.equal(dsh022Rt.claimLazyMcpSnapshot(reusedCtx), undefined, 'no orphaned slot remains after claim')
 })

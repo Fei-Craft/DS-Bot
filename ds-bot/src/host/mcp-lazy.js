@@ -142,17 +142,6 @@ export function renderLazyMcpCatalog(tools, {
   return lines.join('\n')
 }
 
-export function formatMcpPackSummary(tools) {
-  const names = (Array.isArray(tools) ? tools : [])
-    .map(tool => (typeof tool === 'string' ? tool : tool?.name))
-    .filter(isMcpToolName)
-    .sort(cmp)
-  if (names.length === 0) return ''
-  const shown = names.slice(0, DEFAULT_INLINE_PER_SERVER)
-  const suffix = names.length > shown.length ? `, … (+${names.length - shown.length} more)` : ''
-  return `MCP tools available on demand via mcp_search / mcp_call (${names.length}): ${shown.join(', ')}${suffix}`
-}
-
 function tokenizeQuery(query) {
   return String(query ?? '')
     .toLowerCase()
@@ -719,35 +708,34 @@ export function install(rt) {
 
   rt.teamTools.push(mcpSearchTool, mcpCallTool)
 
-  // Per-`assembleContext` FIFO queue of one-slot-per-assembly tokens created by
+  // Per-`assembleContext` latest unclaimed slot created by
   // `beginLazyMcpAssembly(context)` inside `ds_bot_connector_scope`. Multiple
   // `view()` / `getAll()` reads within one assembly update the SAME slot
-  // idempotently. Slots intentionally survive `restoreAssemblyTools`'s microtask
-  // so async `{ prepend: true }` `system-prompt/assemble` hooks never lose the
-  // snapshot before `scopeTeamTools` claims it; a long `.unref()` timer sweeps
-  // any orphaned slot from standalone variable calls that never run the waterfall.
+  // idempotently, and `scopeTeamTools` claims and clears it synchronously
+  // before its first `await`. Replacing any prior unclaimed slot on a new
+  // `beginLazyMcpAssembly(context)` prevents stale FIFO skew if a reused
+  // context had a standalone variable evaluation or an aborted earlier hook,
+  // while keeping the slot alive across `restoreAssemblyTools`'s microtask for
+  // async `{ prepend: true }` hooks (with a `.unref()` fallback sweep timer).
   const assemblySlots = new WeakMap()
 
-  const removeSlot = (assembleContext, slot) => {
-    if (!assembleContext || typeof assembleContext !== 'object' || !slot) return
-    const queue = assemblySlots.get(assembleContext)
-    if (!Array.isArray(queue)) return
-    const idx = queue.indexOf(slot)
-    if (idx !== -1) queue.splice(idx, 1)
-    if (queue.length === 0) assemblySlots.delete(assembleContext)
+  const clearSlotTimer = (slot) => {
+    if (slot?.timer !== undefined) {
+      clearTimeout(slot.timer)
+      slot.timer = undefined
+    }
   }
 
   const beginLazyMcpAssembly = (assembleContext) => {
     const slot = { snapshot: undefined, claimed: false, timer: undefined }
     if (assembleContext && typeof assembleContext === 'object') {
-      let queue = assemblySlots.get(assembleContext)
-      if (queue === undefined) {
-        queue = []
-        assemblySlots.set(assembleContext, queue)
-      }
-      queue.push(slot)
+      const prior = assemblySlots.get(assembleContext)
+      if (prior !== undefined) clearSlotTimer(prior)
+      assemblySlots.set(assembleContext, slot)
       slot.timer = setTimeout(() => {
-        if (!slot.claimed) removeSlot(assembleContext, slot)
+        if (!slot.claimed && assemblySlots.get(assembleContext) === slot) {
+          assemblySlots.delete(assembleContext)
+        }
       }, UNCLAIMED_SLOT_SWEEP_MS)
       slot.timer.unref?.()
     }
@@ -756,26 +744,20 @@ export function install(rt) {
 
   const claimLazyMcpSnapshot = (assembleContext) => {
     if (!assembleContext || typeof assembleContext !== 'object') return undefined
-    const queue = assemblySlots.get(assembleContext)
-    if (!Array.isArray(queue) || queue.length === 0) return undefined
-    const slot = queue.shift()
-    if (queue.length === 0) assemblySlots.delete(assembleContext)
-    if (!slot) return undefined
+    const slot = assemblySlots.get(assembleContext)
+    if (slot === undefined) return undefined
+    assemblySlots.delete(assembleContext)
     slot.claimed = true
-    if (slot.timer !== undefined) {
-      clearTimeout(slot.timer)
-      slot.timer = undefined
-    }
+    clearSlotTimer(slot)
     return slot.snapshot
   }
 
   const discardLazyMcpSlot = (assembleContext, slot) => {
     if (!slot || slot.claimed) return
-    if (slot.timer !== undefined) {
-      clearTimeout(slot.timer)
-      slot.timer = undefined
+    clearSlotTimer(slot)
+    if (assembleContext && typeof assembleContext === 'object' && assemblySlots.get(assembleContext) === slot) {
+      assemblySlots.delete(assembleContext)
     }
-    removeSlot(assembleContext, slot)
   }
 
   const recordSlotSnapshot = (target, snapshot) => {
@@ -785,9 +767,9 @@ export function install(rt) {
       return
     }
     // Direct test callers passing an `assembleContext` without `beginLazyMcpAssembly`.
-    const queue = assemblySlots.get(target)
-    if (Array.isArray(queue) && queue.length > 0) {
-      queue[queue.length - 1].snapshot = snapshot
+    const existing = assemblySlots.get(target)
+    if (existing !== undefined) {
+      existing.snapshot = snapshot
       return
     }
     const slot = beginLazyMcpAssembly(target)
