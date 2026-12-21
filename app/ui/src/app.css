@@ -70,7 +70,7 @@ body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-head .bt-head{flex:1 1 auto;width:100%}
 .dsb-chat{position:relative;display:flex;flex-direction:column;flex:1 1 0%;min-width:0;min-height:0;overflow:hidden;overflow:clip}
 /* A thin gutter kept for the scrollbar, so the column does not move when one appears. */
-.dsb-scroll{flex:1 1 0%;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;margin-right:2px;padding:76px 11px 16px 16px;--bt-composer-inset:0px}
+.dsb-scroll{flex:1 1 0%;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-gutter:stable;margin-right:2px;padding:76px 11px 16px 16px;--bt-composer-inset:0px}
 /* Softly dissolve scrolled transcript content approaching the floating Dynamic Island in light, dark, and wallpaper themes. */
 .dsb-main:not([data-classic]) .dsb-scroll:not([data-empty-hero]){scroll-padding-top:calc(80px + env(safe-area-inset-top,0px));--dsb-fade-a:38px;--dsb-fade-b:52px;--dsb-fade-c:66px;--dsb-fade-d:76px;-webkit-mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(var(--dsb-fade-a) + env(safe-area-inset-top,0px)),rgba(0,0,0,.18) calc(var(--dsb-fade-b) + env(safe-area-inset-top,0px)),rgba(0,0,0,.76) calc(var(--dsb-fade-c) + env(safe-area-inset-top,0px)),#000 calc(var(--dsb-fade-d) + env(safe-area-inset-top,0px)),#000 100%);mask-image:linear-gradient(to bottom,transparent 0%,transparent calc(var(--dsb-fade-a) + env(safe-area-inset-top,0px)),rgba(0,0,0,.18) calc(var(--dsb-fade-b) + env(safe-area-inset-top,0px)),rgba(0,0,0,.76) calc(var(--dsb-fade-c) + env(safe-area-inset-top,0px)),#000 calc(var(--dsb-fade-d) + env(safe-area-inset-top,0px)),#000 100%)}
 /* Virtualized transcripts anchor scroll position explicitly in SessionTranscript;
@@ -102,6 +102,9 @@ body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier):is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
 .dsb-flow>:nth-last-child(-n+24):not(.bt-earlier) :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables),
 .dsb-vrow:not([data-vkind="earlier"]) :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables){content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none}
+/* Virtualized scrollers disable native Scroll Anchoring (`overflow-anchor: none`), so loaded
+   `.bt-earlier` rows inside one must keep laid-out heights instead of collapsing to intrinsic
+   placeholders as they scroll offscreen. */
 .dsb-scroll[data-bt-virtual] .bt-earlier :is(.bt-ubody,.dsb-dsh-user-bubble,.bt-ububble,.bt-bubble,.dsb-dsh-asst-body,.dsb-tool,.dsb-deliverables){content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none}
 /* The first separator sits where DSH puts a transcript's opening time. */
 .dsb-flow>.bt-time-sep,.dsb-vrow>.bt-time-sep{margin:8px 0 2px}
@@ -123,11 +126,12 @@ body[data-bt-bg] .dsb-head::before{background:none}
 .dsb-pending .bt-umsg .dsb-pending-meta{margin-top:-4px;line-height:14px}
 .dsb-pending .dsb-dsh-user .dsb-pending-meta{margin-top:4px;line-height:20px}
 .dsb-pending .dsb-pending-meta:not([data-reconnecting]){animation:bt-veil-in .18s ease-out .26s backwards}
+.dsb-initial-loading{display:inline-flex;animation:bt-veil-in .18s ease-out .26s backwards}
 .dsb-steer-unread{margin-top:-4px;line-height:14px;font-variant-numeric:tabular-nums}
 .dsb-pending-meta[data-reconnecting]{color:var(--bt-warn)}
 .dsb-pending-dot{flex:none;width:6px;height:6px;border-radius:50%;corner-shape:round;background:currentColor;animation:dsb-tool-pulse 1.3s ease-in-out infinite}
-@media (prefers-reduced-motion:reduce){.dsb-pending .bt-umsg,.dsb-pending .dsb-dsh-user,.dsb-pending .dsb-pending-meta:not([data-reconnecting]){animation:none}}
-body[data-bt-effects=off] .dsb-pending :is(.bt-umsg,.dsb-dsh-user,.dsb-pending-meta:not([data-reconnecting])){animation:none}
+@media (prefers-reduced-motion:reduce){.dsb-pending .bt-umsg,.dsb-pending .dsb-dsh-user,.dsb-pending .dsb-pending-meta:not([data-reconnecting]),.dsb-initial-loading{animation:none}}
+body[data-bt-effects=off] .dsb-pending :is(.bt-umsg,.dsb-dsh-user,.dsb-pending-meta:not([data-reconnecting])),body[data-bt-effects=off] .dsb-initial-loading{animation:none}
 
 .dsb-head-conn{position:absolute;top:calc(16px + env(safe-area-inset-top,0px));left:0;right:0;z-index:20;display:flex;justify-content:center;pointer-events:none}
 .dsb-main[data-classic] .dsb-head-conn{top:calc(var(--bt-titlebar-h,var(--dsb-band,48px)) + 8px)}
@@ -385,7 +389,7 @@ details.dsb-ctx-row .dsb-ctx-title{flex:none;font-weight:400;color:inherit;white
 /* Generic tool call cards (`tool-card.js`) base styles now live in `DEEP_VIEW_CSS` (`ui/deep-view.js`);
    desktop-specific tool tree / details / ask-list styles remain here. */
 .dsb-tool-errline{font-size:12px;line-height:17px;color:var(--bt-danger);overflow-wrap:anywhere}
-.dsb-tool-wrap:has(> [data-bt-empty]):not(:has(> :not([data-bt-empty]))),.dsb-tool-wrap:has(> .bt-q-inline[data-claimed]),.dsb-tool-wrap:has(> .bt-q-inline > .bt-q-hold[data-claimed]){display:none}
+.dsb-tool-wrap:empty,.dsb-tool-wrap[data-bt-emptied],.dsb-tool-wrap:has(> [data-bt-empty]):not(:has(> :not([data-bt-empty]))),.dsb-tool-wrap:has(> .bt-q-inline[data-claimed]):not(:has(> :not([data-bt-empty]):not(.bt-q-inline[data-claimed]))),.dsb-tool-wrap:has(> .bt-q-inline:only-child > .bt-q-hold[data-claimed]),.dsb-vrow:has(> .dsb-tool-wrap:only-child:empty),.dsb-vrow:has(> .dsb-tool-wrap:only-child[data-bt-emptied]),.dsb-vrow:has(> .dsb-tool-wrap:only-child > [data-bt-empty]):not(:has(> .dsb-tool-wrap > :not([data-bt-empty]))),.dsb-vrow:has(> .dsb-tool-wrap:only-child > .bt-q-inline[data-claimed]):not(:has(> .dsb-tool-wrap > :not([data-bt-empty]):not(.bt-q-inline[data-claimed]))),.dsb-vrow:has(> .dsb-tool-wrap:only-child > .bt-q-inline:only-child > .bt-q-hold[data-claimed]),.dsb-vrow:has(> [data-bt-empty]):not(:has(> :not([data-bt-empty]))){display:none}
 .dsb-tool-tree{display:flex;flex-direction:column;gap:4px;min-width:0}
 .dsb-tool-children{display:flex;flex-direction:column;gap:4px;margin-left:14px;padding-left:10px;border-left:1.5px solid var(--bt-line-2)}
 .dsb-tool-details{margin:0;display:flex;flex-direction:column;gap:4px}
@@ -575,6 +579,7 @@ button.dsb-sub-crumb:focus-visible{outline:2px solid var(--bt-accent);outline-of
 
 .dsb-slot-error,.dsb-session-error,.dsb-card-error-compact{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0;padding:8px 12px;border-radius:12px;background:var(--bt-card);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink-2);font-size:13px;line-height:18px;box-sizing:border-box}
 .dsb-frame>.dsb-slot-error{position:fixed;left:50%;bottom:24px;z-index:var(--bt-z-lightbox);transform:translateX(-50%);max-width:min(520px,calc(100vw - 32px));margin:0}
+.dsb-frame>[data-boundary="overlays"]{position:fixed;left:50%;bottom:24px;z-index:var(--bt-z-lightbox);transform:translateX(-50%);width:auto;max-width:min(520px,calc(100vw - 32px));margin:0}
 .dsb-session-error{margin:0 0 10px}
 .dsb-card-error{pointer-events:auto}
 .dsb-card-error-compact{width:100%;max-width:min(992px,100%);justify-content:flex-start}
