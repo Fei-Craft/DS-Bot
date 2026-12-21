@@ -160,33 +160,35 @@ export function OpenDocumentAction({ readOnly = false }) {
  * Heavy settings components are lazy-loaded only when the user opens a section, and
  * `pages` lets the runtime defer plugin activation until Settings opens.
  */
+export function applyEngineSettingsPlugin(ctx, { loadEngineSettings = defaultLoadEngineSettings } = {}) {
+  const loadWithRetry = attempt => loadEngineSettings(attempt + (ctx.retryCount ?? 0))
+  const LazyAccountSection = createRetryableLazy(loadWithRetry, mod => mod.AccountSettingsPage)
+  const LazyWebSearchSection = createRetryableLazy(loadWithRetry, mod => mod.WebSearchSettingsPage)
+  const LazyPluginsSection = createRetryableLazy(loadWithRetry, mod => mod.PluginsSettingsPage)
+  const LazyEngineDiagnosticsSection = createRetryableLazy(loadWithRetry, mod => mod.EngineDiagnosticsSection)
+  const LazyAgentPresetsSection = createRetryableLazy(loadWithRetry, mod => mod.AgentPresetsSettingsPage)
+  const LazyArchivedSessionsSection = createRetryableLazy(loadWithRetry, mod => mod.ArchivedSessionsPage)
+  const LazyDefaultPermissionItem = createRetryableLazy(loadWithRetry, mod => mod.DefaultPermissionPresetItem)
+  const LazyNotificationsItem = createRetryableLazy(loadWithRetry, mod => mod.NotificationsRow)
+
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'account', priority: 10, meta: { labelKey: 'Account' } }, LazyAccountSection)
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'web-search', priority: 15, meta: { labelKey: 'Web search' } }, LazyWebSearchSection)
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'plugins', priority: 20, meta: { labelKey: 'Plugins' } }, LazyPluginsSection)
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'engine-diagnostics', priority: 25, meta: { labelKey: 'Engine diagnostics' } }, LazyEngineDiagnosticsSection)
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'agent-presets', priority: 30, meta: { labelKey: 'Agent presets' } }, LazyAgentPresetsSection)
+  ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'archived-sessions', priority: 40, meta: { labelKey: 'Archived sessions', surface: 'agent' } }, LazyArchivedSessionsSection)
+  ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'language', priority: 1, meta: { sync: true } }, LanguageGeneralItem)
+  ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'notifications', priority: 5 }, LazyNotificationsItem)
+  ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'permission', priority: 10 }, LazyDefaultPermissionItem)
+  ctx.slot({ name: SETTINGS_ACTION_SLOT, id: 'open-document', priority: 0, meta: { sync: true } }, OpenDocumentAction)
+}
+
 export function registerEngineSettingsPlugin(runtime, { pages, loadEngineSettings = defaultLoadEngineSettings } = {}) {
   return runtime.use({
     id: 'ds-bot.engine-settings',
     name: 'Engine settings',
     ...(Array.isArray(pages) ? { pages } : {}),
-  }, (ctx) => {
-    const loadWithRetry = attempt => loadEngineSettings(attempt + (ctx.retryCount ?? 0))
-    const LazyAccountSection = createRetryableLazy(loadWithRetry, mod => mod.AccountSettingsPage)
-    const LazyWebSearchSection = createRetryableLazy(loadWithRetry, mod => mod.WebSearchSettingsPage)
-    const LazyPluginsSection = createRetryableLazy(loadWithRetry, mod => mod.PluginsSettingsPage)
-    const LazyEngineDiagnosticsSection = createRetryableLazy(loadWithRetry, mod => mod.EngineDiagnosticsSection)
-    const LazyAgentPresetsSection = createRetryableLazy(loadWithRetry, mod => mod.AgentPresetsSettingsPage)
-    const LazyArchivedSessionsSection = createRetryableLazy(loadWithRetry, mod => mod.ArchivedSessionsPage)
-    const LazyDefaultPermissionItem = createRetryableLazy(loadWithRetry, mod => mod.DefaultPermissionPresetItem)
-    const LazyNotificationsItem = createRetryableLazy(loadWithRetry, mod => mod.NotificationsRow)
-
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'account', priority: 10, meta: { labelKey: 'Account' } }, LazyAccountSection)
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'web-search', priority: 15, meta: { labelKey: 'Web search' } }, LazyWebSearchSection)
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'plugins', priority: 20, meta: { labelKey: 'Plugins' } }, LazyPluginsSection)
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'engine-diagnostics', priority: 25, meta: { labelKey: 'Engine diagnostics' } }, LazyEngineDiagnosticsSection)
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'agent-presets', priority: 30, meta: { labelKey: 'Agent presets' } }, LazyAgentPresetsSection)
-    ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'archived-sessions', priority: 40, meta: { labelKey: 'Archived sessions', surface: 'agent' } }, LazyArchivedSessionsSection)
-    ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'language', priority: 1, meta: { sync: true } }, LanguageGeneralItem)
-    ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'notifications', priority: 5 }, LazyNotificationsItem)
-    ctx.slot({ name: SETTINGS_GENERAL_ITEM_SLOT, id: 'permission', priority: 10 }, LazyDefaultPermissionItem)
-    ctx.slot({ name: SETTINGS_ACTION_SLOT, id: 'open-document', priority: 0, meta: { sync: true } }, OpenDocumentAction)
-  })
+  }, ctx => applyEngineSettingsPlugin(ctx, { loadEngineSettings }))
 }
 
 /**

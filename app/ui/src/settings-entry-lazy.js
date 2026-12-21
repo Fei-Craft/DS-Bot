@@ -4,13 +4,37 @@ import { Component, Suspense, createElement as h, useEffect } from 'react'
 import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { createChunkLoader, createRetryableLazy, reloadWindowSafely, scheduleIdlePreload } from './retryable-lazy.js'
+import { slots } from './slots.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 
+const loadSettingsChunk = createChunkLoader(
+  () => import('../../../ds-bot/src/client/settings.js'),
+  /\/settings(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+const loadEngineSettingsBridgeChunk = createChunkLoader(
+  () => import('./engine-settings-bridge.js'),
+  /\/engine-settings-bridge(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+
 const LazySettingsDialog = createRetryableLazy(
-  createChunkLoader(
-    () => import('../../../ds-bot/src/client/settings.js'),
-    /\/settings(?:-[^/?#]+)?\.js(?:$|[?#])/i,
-  ),
+  async (attempt) => {
+    const [settingsMod, bridgeMod] = await Promise.all([
+      loadSettingsChunk(attempt),
+      loadEngineSettingsBridgeChunk(attempt),
+    ])
+    const Inner = settingsMod.SettingsDialog
+    const readBridge = bridgeMod.useDshSettingsBridge
+    function BridgedSettingsDialog({ dshBridgeProps, ...rest }) {
+      const dsh = readBridge(slots, dshBridgeProps)
+      return h(Inner, { ...rest, dsh })
+    }
+    function ConnectedSettingsDialog({ dsh, dshBridgeProps, ...rest }) {
+      return dsh
+        ? h(Inner, { ...rest, dsh })
+        : h(BridgedSettingsDialog, { ...rest, dshBridgeProps })
+    }
+    return { SettingsDialog: ConnectedSettingsDialog }
+  },
   mod => mod.SettingsDialog,
 )
 

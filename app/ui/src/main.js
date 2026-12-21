@@ -8,7 +8,6 @@ import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from 
 import { App } from './app.js'
 import { openSessionFollow } from './api.js'
 import { startInitialStatePrefetch } from './boot-prefetch.js'
-import { registerEngineSettingsPlugin } from './engine-settings-bridge.js'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'
@@ -77,7 +76,15 @@ pluginRuntime.use({
     return { apply: () => mod.registerClassicPlanView(slots) }
   },
 })
-registerEngineSettingsPlugin(pluginRuntime, { pages: ['settings'] })
+pluginRuntime.use({
+  id: 'ds-bot.engine-settings',
+  name: 'Engine settings',
+  pages: ['settings'],
+  load: async () => {
+    const mod = await import('./engine-settings-bridge.js')
+    return { apply: ctx => mod.applyEngineSettingsPlugin(ctx) }
+  },
+})
 globalThis.dsBotPlugins = pluginRuntime
 document.documentElement.lang = guessedLang
 // Mark desktop runtime so shared DS Bot views skip DSH plugin-only document.body style writes.
