@@ -16,12 +16,13 @@ export function SidebarRailPreview({ columnRef }) {
   const card = React.useRef(null)
   const dismiss = React.useRef(null)
   const escapeRegistered = React.useRef(false)
-  const openRow = React.useRef(null)
+  const handlers = React.useRef(null)
   const [group] = React.useState(() => createHoverGroup())
   const hover = useHoverIntent({
     group,
     openDelay: HOVER_TIMING.CARD_OPEN_MS,
-    onOpen: () => openRow.current?.(),
+    onOpen: () => handlers.current?.open(),
+    onClose: reason => { if (reason === 'leave') handlers.current?.hide() },
   })
   useEscape(() => dismiss.current?.(), active !== null, { priority: ESCAPE_PRIORITY.INLINE_ACTION })
 
@@ -48,13 +49,16 @@ export function SidebarRailPreview({ columnRef }) {
         visible.title = title
       }
     }
-    const close = () => {
-      hover.closeNow()
+    const hide = () => {
       restoreTitle()
       anchor = null
       input = null
       if (visible) setActive(null)
       visible = null
+    }
+    const close = () => {
+      hover.closeNow('dismiss')
+      hide()
     }
     const refresh = () => {
       const row = anchor
@@ -75,10 +79,13 @@ export function SidebarRailPreview({ columnRef }) {
       observer.observe(column, { childList: true, subtree: true })
       refresh()
     }
-    openRow.current = open
+    handlers.current = { open, hide }
     const choose = (row, source) => {
-      if (row === anchor && (source === input || source === 'pointer')) return
-      hover.closeNow()
+      if (row === anchor && (source === input || source === 'pointer')) {
+        hover.cancelClose()
+        return
+      }
+      hover.closeNow('switch')
       anchor = row
       input = source
       if (source === 'keyboard') hover.openNow('pin')
@@ -90,7 +97,10 @@ export function SidebarRailPreview({ columnRef }) {
     }
     const leave = (event) => {
       if (input !== 'pointer' || rowAt(event.target) !== anchor || rowAt(event.relatedTarget)) return
-      close()
+      // Bridge only the gap between rows, never a pending first hover.
+      if (visible && event.relatedTarget instanceof view.Node && column.contains(event.relatedTarget)) {
+        hover.scheduleClose(HOVER_TIMING.GROUP_GAP_MS)
+      } else close()
     }
     const focus = (event) => {
       const row = rowAt(event.target)
@@ -135,9 +145,9 @@ export function SidebarRailPreview({ columnRef }) {
     }
     return () => {
       controller.abort()
-      hover.closeNow()
+      hover.closeNow('unmount')
       restoreTitle()
-      openRow.current = null
+      handlers.current = null
       group.reset()
       dismiss.current = null
     }

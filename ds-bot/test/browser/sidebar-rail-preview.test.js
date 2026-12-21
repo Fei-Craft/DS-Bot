@@ -117,6 +117,15 @@ test('collapsed Bot and group rows share a live pointer and keyboard preview', a
     assert.equal(layers.preview, layers.palette)
     assert.ok(layers.popover < layers.preview && layers.preview < layers.modal)
     assert.equal(await card.evaluate(node => node.parentElement === document.body), true)
+    // Crossing a gap inside the rail must not start an exit animation.
+    const gapTitle = await alpha.evaluate(row => {
+      const gap = row.closest('.bt-leftcol')
+      row.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: gap }))
+      const title = row.title
+      row.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: gap }))
+      return title
+    })
+    assert.equal(gapTitle, '')
     const sameCard = await card.elementHandle()
 
     await room.hover()

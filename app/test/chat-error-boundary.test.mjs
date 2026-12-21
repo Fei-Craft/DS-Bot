@@ -716,3 +716,43 @@ test('Chat re-attaches ResizeObserver to the remounted Composer DOM node after c
     console.error = origErr
   }
 })
+
+test('rail preview isolates a failed chunk and retries without replacing the chat', async () => {
+  const { createRailPreview, ChatErrorBoundary } = await loadBundledUi(`
+    export { createRailPreview } from './app/ui/src/lazy-client/sidebar-rail-preview-lazy.js'
+    export { ChatErrorBoundary } from './app/ui/src/error-boundary.js'
+  `)
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const origErr = console.error
+  console.error = () => {}
+  try {
+    const attempts = []
+    const Preview = createRailPreview(async ({ attempt }) => {
+      attempts.push(attempt)
+      if (attempt === 0) throw new Error('preview chunk unavailable')
+      return { SidebarRailPreview: () => React.createElement('div', { className: 'preview-ready' }) }
+    })
+    await React.act(async () => {
+      root.render(React.createElement(ChatErrorBoundary, { name: 'chat' },
+        React.createElement('div', { className: 'chat-body' }),
+        React.createElement(Preview)))
+    })
+    const chat = container.querySelector('.chat-body')
+    assert.ok(chat, 'the chat must remain mounted when the preview fails')
+    const retry = container.querySelector('.dsb-card-error-compact')?.querySelector('button')
+    assert.ok(retry)
+    await React.act(async () => { clickEl(retry) })
+    assert.deepEqual(attempts, [0, 1])
+    assert.equal(container.querySelector('.chat-body'), chat)
+    assert.ok(container.querySelector('.preview-ready'))
+    assert.equal(container.querySelector('.dsb-card-error-compact'), null)
+  } finally {
+    await React.act(async () => { root.unmount() })
+    console.error = origErr
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT
+  }
+})

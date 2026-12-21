@@ -1,14 +1,14 @@
 // The expanded desktop sidebar never mounts the preview. Vite extracts the
 // real styles through SIDEBAR_CSS even before this chunk is requested.
-import { createElement as h, Suspense } from 'react'
-import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
+import { createCompactLazy } from './compact-lazy.js'
 
 export const SIDEBAR_RAIL_PREVIEW_CSS = ''
 
 export function createRailPreview(load) {
-  const loadPreview = createChunkLoader(load, 'sidebar-rail-preview')
-  const LazyPreview = createRetryableLazy(loadPreview, mod => mod.SidebarRailPreview)
-  return function SidebarRailPreview(props) {
-    return h(Suspense, { fallback: null }, h(LazyPreview, props))
-  }
+  return createCompactLazy({
+    name: 'sidebar-rail-preview',
+    load,
+    chunkPattern: 'sidebar-rail-preview',
+    pick: mod => mod.SidebarRailPreview,
+  })
 }
