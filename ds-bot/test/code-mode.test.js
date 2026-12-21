@@ -767,8 +767,9 @@ test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation'
   assert.equal(blockedNested.results[0].result.isError, true)
   assert.match(content(blockedNested), /private Bot/)
 
-  // 4. Nested tools.bash through real NodePtcRuntime dispatches through privacy.js: exact 8-item loop succeeds,
-  // while >8 expansion overflow is blocked before tool execution with the actionable static-analysis-limit error (#3639).
+  // 4. Nested tools.bash through CodeModeExecutor (QuickJS-ng WASM ScriptWorkerPool + NativeToolExecutor)
+  // dispatches through privacy.js: exact 8-item loop succeeds, while >8 expansion overflow is blocked
+  // before tool execution with the actionable static-analysis-limit error (#3639).
   const okEightLoop = await executor.execute({
     calls: [program('return await tools.bash({ command: "for bu in A B C D E F G H; do ls \\"$bu\\"; done" })')],
     agent,

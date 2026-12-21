@@ -159,6 +159,35 @@ test('jumpToMountedMessage cancels a prior jump and its cancel stops later DOM q
   second()
 })
 
+function createOutcomeWaiter(timeoutMs = 5_000) {
+  const outcomes = []
+  let settled = false
+  let resolveWait
+  let rejectWait
+  const promise = new Promise((resolve, reject) => {
+    resolveWait = resolve
+    rejectWait = reject
+  })
+  const timer = setTimeout(() => {
+    if (settled) return
+    settled = true
+    rejectWait(new Error(`jumpToMessageThroughHistory did not finish within ${timeoutMs}ms`))
+  }, timeoutMs)
+  const onFinished = (outcome) => {
+    outcomes.push(outcome)
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    resolveWait(outcome)
+  }
+  return {
+    outcomes,
+    onFinished,
+    wait: () => promise,
+    cleanup: () => clearTimeout(timer),
+  }
+}
+
 test('jumpToMessageThroughHistory pages older history until the row mounts', async () => {
   const attrs = messageAnchor('room-1', undefined, 'response', 'line:12')
   const mounted = []
@@ -167,7 +196,7 @@ test('jumpToMessageThroughHistory pages older history until the row mounts', asy
   const target = messageJumpTarget('room-1', { group: true, role: 'response', messageId: 'line:12' })
   let pages = 0
   let more = true
-  const outcomes = []
+  const waiter = createOutcomeWaiter()
   const paging = {
     ready: () => true,
     hasMore: () => more,
@@ -179,18 +208,22 @@ test('jumpToMessageThroughHistory pages older history until the row mounts', asy
   }
   const cancel = jumpToMessageThroughHistory(root, target, () => 'room-1', () => true, paging, {
     settleMs: 0,
-    onFinished: outcome => outcomes.push(outcome),
+    onFinished: waiter.onFinished,
   })
-  await new Promise(resolve => setTimeout(resolve, 400))
-  cancel()
-  assert.equal(outcomes[0], 'found')
+  try {
+    await waiter.wait()
+  } finally {
+    cancel()
+    waiter.cleanup()
+  }
+  assert.equal(waiter.outcomes[0], 'found')
   assert.ok(pages >= 1 && pages <= 3, `pages ${pages} between 1 and 3`)
 })
 
 test('jumpToMessageThroughHistory reports exhaustion when history ends without the row', async () => {
   const root = { querySelectorAll: () => [] }
   const target = messageJumpTarget('room-1', { group: true, role: 'response', messageId: 'line:12' })
-  const outcomes = []
+  const waiter = createOutcomeWaiter()
   const paging = {
     ready: () => true,
     hasMore: () => false,
@@ -199,17 +232,21 @@ test('jumpToMessageThroughHistory reports exhaustion when history ends without t
   }
   const cancel = jumpToMessageThroughHistory(root, target, () => 'room-1', () => true, paging, {
     settleMs: 0,
-    onFinished: outcome => outcomes.push(outcome),
+    onFinished: waiter.onFinished,
   })
-  await new Promise(resolve => setTimeout(resolve, 300))
-  cancel()
-  assert.deepEqual(outcomes, ['exhausted'])
+  try {
+    await waiter.wait()
+  } finally {
+    cancel()
+    waiter.cleanup()
+  }
+  assert.deepEqual(waiter.outcomes, ['exhausted'])
 })
 
 test('jumpToMessageThroughHistory caps automatic paging and reports limited', async () => {
   const root = { querySelectorAll: () => [] }
   const target = messageJumpTarget('room-1', { group: true, role: 'response', messageId: 'line:12' })
-  const outcomes = []
+  const waiter = createOutcomeWaiter()
   let pages = 0
   const paging = {
     ready: () => true,
@@ -220,25 +257,33 @@ test('jumpToMessageThroughHistory caps automatic paging and reports limited', as
   const cancel = jumpToMessageThroughHistory(root, target, () => 'room-1', () => true, paging, {
     settleMs: 0,
     maxPages: 3,
-    onFinished: outcome => outcomes.push(outcome),
+    onFinished: waiter.onFinished,
   })
-  await new Promise(resolve => setTimeout(resolve, 500))
-  cancel()
-  assert.deepEqual(outcomes, ['limited'])
+  try {
+    await waiter.wait()
+  } finally {
+    cancel()
+    waiter.cleanup()
+  }
+  assert.deepEqual(waiter.outcomes, ['limited'])
   assert.equal(pages, 3)
 })
 
 test('jumpToMessageThroughHistory without paging support ends unavailable after the settle window', async () => {
   const root = { querySelectorAll: () => [] }
   const target = messageJumpTarget('room-1', { group: true, role: 'response', messageId: 'line:12' })
-  const outcomes = []
+  const waiter = createOutcomeWaiter()
   const cancel = jumpToMessageThroughHistory(root, target, () => 'room-1', () => true, null, {
     settleMs: 100,
-    onFinished: outcome => outcomes.push(outcome),
+    onFinished: waiter.onFinished,
   })
-  await new Promise(resolve => setTimeout(resolve, 400))
-  cancel()
-  assert.deepEqual(outcomes, ['unavailable'])
+  try {
+    await waiter.wait()
+  } finally {
+    cancel()
+    waiter.cleanup()
+  }
+  assert.deepEqual(waiter.outcomes, ['unavailable'])
 })
 
 test('jumpToMessageThroughHistory never reports after cancel or supersede', async () => {
@@ -289,7 +334,7 @@ test('sessionHistoryPaging adapts the session-controller object shape', () => {
 test('jumpToMessageThroughHistory stops retrying a failing page instead of burning the budget', async () => {
   const root = { querySelectorAll: () => [] }
   const target = messageJumpTarget('room-1', { group: true, role: 'response', messageId: 'line:12' })
-  const outcomes = []
+  const waiter = createOutcomeWaiter()
   let pages = 0
   const paging = {
     ready: () => true,
@@ -298,12 +343,17 @@ test('jumpToMessageThroughHistory stops retrying a failing page instead of burni
     failed: () => true,
     loadOlder: () => { pages += 1 },
   }
-  jumpToMessageThroughHistory(root, target, () => 'room-1', () => true, paging, {
+  const cancel = jumpToMessageThroughHistory(root, target, () => 'room-1', () => true, paging, {
     settleMs: 0, maxPages: 20,
-    onFinished: outcome => outcomes.push(outcome),
+    onFinished: waiter.onFinished,
   })
-  await new Promise(resolve => setTimeout(resolve, 500))
-  assert.deepEqual(outcomes, ['unavailable'])
+  try {
+    await waiter.wait()
+  } finally {
+    cancel()
+    waiter.cleanup()
+  }
+  assert.deepEqual(waiter.outcomes, ['unavailable'])
   assert.ok(pages <= 3, `failing pages retried at most a couple of times, got ${pages}`)
 })
 

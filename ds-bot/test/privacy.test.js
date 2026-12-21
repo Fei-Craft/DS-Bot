@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, win32 as win32Path } from 'node:path'
+import { dirname, join, relative, resolve, win32 as win32Path } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { analyzeShellFlow, collectShellPathCandidates, install as installPrivacy, mergeShellFlowEndStates, parseShellFlow, referencesApiFile } from '../src/host/privacy.js'
+import { analyzeShellFlow, collectShellPathCandidates, install as installPrivacy, mergeShellFlowEndStates, parseShellFlow, plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
 
@@ -588,14 +588,22 @@ test('a private Bot is no Main Bot, no member of a group and no copy', async (t)
 })
 
 test('the others only see the name and role of a private Bot', async (t) => {
-  const { tool, stop } = await start()
+  const { rt, tool, stop } = await start()
   t.after(stop)
+  await rt.capabilitySave({ name: 'diary-mcp', kind: 'mcp', description: 'Private tool', transport: 'stdio', command: 'node', args: [], env: {} }, { ui: true })
+  await rt.changeCapabilityAttachment('attach', { name: 'diary-mcp' }, P)
   const others = await tool('list_bots', {}, 'b')
   assert.match(others, /- Diary \(Notes, private Bot, closed to other Bots\)/)
-  assert.doesNotMatch(others, /Keep the diary|works in/)
+  assert.doesNotMatch(others, /Keep the diary|works in|diary-mcp/)
   assert.doesNotMatch(others, /Diary[^\n]*\n\s+now:/)
   const own = await tool('list_bots', {}, P)
   assert.match(own, /Diary \(Notes, .*private, you\) — Keep the diary of the user\./)
+  assert.match(own, /capabilities: diary-mcp \(mcp\)/)
+  const capsOthers = await tool('list_capabilities', {}, 'b')
+  assert.doesNotMatch(capsOthers, /Diary/)
+  assert.equal(await tool('list_capabilities', { bot: 'Diary' }, 'b'), 'Diary is a private Bot; other Bots cannot inspect its capabilities.')
+  assert.equal(await tool('list_connectors', { bot: 'Diary' }, 'b'), 'Diary is a private Bot; other Bots cannot inspect its connectors.')
+  assert.match(await tool('list_capabilities', { bot: 'Diary' }, P), /Capabilities for Diary \(you\):/)
 })
 
 test('list_bot_models only shows workspace models and thinking levels from accessible Bots', async (t) => {
@@ -4395,10 +4403,14 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
     ['failing compound redirection on done', 'x=sec; for x in after; do echo "$x"; done < /nonexistent_3639; cat "../example/bot/${x}rets.json"'],
     ['redirection on done evaluates pre-loop var', 'x=sec; for x in after; do echo hi; done > "../example/bot/${x}rets.json"'],
     ['multiline skipped brace group after &&', 'x=sec; false && {\nfor x in after; do echo "$x"; done\n}; cat "../example/bot/${x}rets.json"'],
-    ['case pattern ) inside loop', 'x=sec; for x in after; do case y in a) echo hi;; esac; done; cat "../example/bot/${x}rets.json"'],
+    ['conditional brace group with ||', 'x=sec; { true || { for x in after; do echo "$x"; done; }; }; cat "../example/bot/${x}rets.json"'],
+    ['redirected brace group', 'x=sec; { for x in after; do echo "$x"; done; } > /nonexistent_3639; cat "../example/bot/${x}rets.json"'],
+    ['pipelined brace group', 'x=sec; { for x in after; do echo "$x"; done; } | cat; cat "../example/bot/${x}rets.json"'],
+    ['subshell-wrapped for retains outer binding', 'x=sec; (for x in after; do echo "$x"; done); cat "../example/bot/${x}rets.json"'],
+    ['case pattern ) inside conditional loop', 'x=sec; if false; then for x in after; do case y in a) echo hi;; esac; done; fi; cat "../example/bot/${x}rets.json"'],
     ['word list reads pre-loop iterator once', 'x=sec; for x in "$x" safe; do cat "../example/bot/${x}rets.json"; done'],
     ['body modifies iterator', 'for x in safe1 safe2; do x=sec; done; cat "../example/bot/${x}rets.json"'],
-    ['comment with fake loop opener does not delay done restore', 'x=sec; for x in after; do\n# ; for y in z; do\necho "$x"\ndone\ncat "../example/bot/${x}rets.json"'],
+    ['comment with fake loop opener inside conditional does not delay done restore', 'x=sec; if false; then for x in after; do\n# ; for y in z; do\necho "$x"\ndone\nfi; cat "../example/bot/${x}rets.json"'],
     ['unmatched for without done keeps pre-loop binding immediately', 'x=sec; for x in after; do echo "$x"; cat "../example/bot/${x}rets.json"'],
     ['ambient HOME retained after pipelined for', 'for HOME in /tmp/safe; do echo "$HOME"; done | cat; cat "$HOME/Work/example/bot/secrets.json"'],
     ['ambient PWD retained after async for', 'for PWD in /tmp/safe; do echo "$PWD"; done & cat "$PWD/../example/bot/secrets.json"'],
@@ -4699,7 +4711,7 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
   assert.equal(singleIterRelCd.uncertainCwdBlocked, false)
   assert.equal(singleIterRelCd.endState.cwdUncertain, false)
   assert.ok(!singleIterRelCd.candidates.some(c => c.indeterminateReason === 'cwd'))
-  assert.ok(singleIterRelCd.endState.cwds.has('/synthetic/root') && singleIterRelCd.endState.cwds.has('/synthetic/root/sub'))
+  assert.ok(singleIterRelCd.endState.cwds.has('/synthetic/root') && singleIterRelCd.endState.cwds.has(resolve('/synthetic/root', 'sub')))
 
   // Explicitly empty `for` headers (`for x in; do ...; done`) never execute their body,
   // leaving incoming cwd and variable bindings intact while still checking redirections on `done`.
@@ -4772,8 +4784,9 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
       checkUncertainCwd: true,
     },
   )
+  const tmpAbs = resolve('/tmp')
   assert.ok(
-    andChainPrevFallback.candidates.some(c => c.raw === 'in_and.txt' && c.baseDir === '/tmp')
+    andChainPrevFallback.candidates.some(c => c.raw === 'in_and.txt' && c.baseDir === tmpAbs)
       && !andChainPrevFallback.candidates.some(c => c.raw === 'in_and.txt' && c.baseDir === '/synthetic/cur'),
     'cd /abs && continuation narrows cwd to success target',
   )
@@ -4796,7 +4809,7 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
     },
   )
   assert.ok(
-    parenAndFallbackCwd.candidates.some(c => c.raw === 'first_after_paren.txt' && c.baseDir === '/tmp')
+    parenAndFallbackCwd.candidates.some(c => c.raw === 'first_after_paren.txt' && c.baseDir === tmpAbs)
       && parenAndFallbackCwd.candidates.some(c => c.raw === 'first_after_paren.txt' && c.baseDir === '/synthetic/cur'),
     'first unconditional command after parenthesized && continuation must see both /tmp and incoming cwd',
   )
@@ -4828,12 +4841,12 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
     },
   )
   assert.ok(
-    parenAndContinuing.candidates.some(c => c.raw === 'still_in_and.txt' && c.baseDir === '/tmp')
+    parenAndContinuing.candidates.some(c => c.raw === 'still_in_and.txt' && c.baseDir === tmpAbs)
       && !parenAndContinuing.candidates.some(c => c.raw === 'still_in_and.txt' && c.baseDir === '/synthetic/cur'),
     'continuing && chain after parenthesized subshell must stay narrowed to /tmp',
   )
   assert.ok(
-    parenAndContinuing.candidates.some(c => c.raw === 'after_continued_and.txt' && c.baseDir === '/tmp')
+    parenAndContinuing.candidates.some(c => c.raw === 'after_continued_and.txt' && c.baseDir === tmpAbs)
       && parenAndContinuing.candidates.some(c => c.raw === 'after_continued_and.txt' && c.baseDir === '/synthetic/cur'),
     'unconditional command after continued && chain must restore incoming cwd',
   )
@@ -4852,8 +4865,9 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
       checkUncertainCwd: true,
     },
   )
+  const pipeDestAbs = resolve('/tmp/pipe_dest')
   assert.ok(
-    pipeFinalStage.endState.cwds.has('/synthetic/cur') && pipeFinalStage.endState.cwds.has('/tmp/pipe_dest'),
+    pipeFinalStage.endState.cwds.has('/synthetic/cur') && pipeFinalStage.endState.cwds.has(pipeDestAbs),
     'final pipeline stage cd must conservatively join unchanged and changed cwd',
   )
   assert.ok(
@@ -4862,7 +4876,7 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
   )
   assert.ok(
     pipeFinalStage.candidates.some(c => c.raw === 'after_pipe.txt' && c.baseDir === '/synthetic/cur')
-      && pipeFinalStage.candidates.some(c => c.raw === 'after_pipe.txt' && c.baseDir === '/tmp/pipe_dest'),
+      && pipeFinalStage.candidates.some(c => c.raw === 'after_pipe.txt' && c.baseDir === pipeDestAbs),
     'operand after parenthesized pipeline + final cd must be checked against both interpretations',
   )
   const pipeMidStage = analyzeShellFlow(
@@ -4874,7 +4888,7 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
   assert.deepEqual([...pipeMidStage.endState.cwds], ['/synthetic/cur'], 'non-final pipeline stage cd stays isolated')
   assert.ok(
     pipeMidStage.candidates.some(c => c.raw === 'after_mid_pipe.txt' && c.baseDir === '/synthetic/cur')
-      && !pipeMidStage.candidates.some(c => c.raw === 'after_mid_pipe.txt' && c.baseDir === '/tmp/pipe_mid'),
+      && !pipeMidStage.candidates.some(c => c.raw === 'after_mid_pipe.txt' && c.baseDir === resolve('/tmp/pipe_mid')),
   )
   const pipeLoopPopd = analyzeShellFlow(
     'for i in 1 2; do cat relative.txt; (echo ok) | popd; done',
@@ -5050,7 +5064,7 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
     initialLocalVars: ciDivergentWithPwd.localVars,
     dialect: 'cmd',
   })
-  assert.ok(ciPwdCleared.candidates.some(c => c.raw === 'pwd_/tmp'), 'refreshed PWD resolves to new cwd /tmp')
+  assert.ok(ciPwdCleared.candidates.some(c => c.raw === `pwd_${tmpAbs}`), 'refreshed PWD resolves to new cwd /tmp')
   assert.ok(!ciPwdCleared.candidates.some(c => c.raw === 'pwd_/synthetic/old_pwd'), 'refreshed PWD drops stale parent PWD')
 
   // Joining a state with ambient (or uppercase) PWD and a sibling state with an explicit lowercase `pwd`
@@ -5081,7 +5095,7 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
     })
     const separateMarkers = new Set([...r1.candidates, ...r2.candidates].map(c => c.raw).filter(r => r.startsWith('p_')))
     const joinedMarkers = new Set(rJoined.candidates.map(c => c.raw).filter(r => r.startsWith('p_')))
-    assert.ok(separateMarkers.has('p_/tmp') && separateMarkers.has('p_explicit_lower_pwd'), `${label}: separate refresh baseline`)
+    assert.ok(separateMarkers.has(`p_${tmpAbs}`) && separateMarkers.has('p_explicit_lower_pwd'), `${label}: separate refresh baseline`)
     for (const expected of separateMarkers) {
       assert.ok(joinedMarkers.has(expected), `${label}: joined refresh must retain ${expected}`)
     }
@@ -5125,7 +5139,7 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
     })
     assert.equal(cmdVerified.uncertainCwdBlocked, false, 'verified cd /tmp clears uncertainty for mixed cmd PWD binding')
     assert.ok(
-      cmdVerified.candidates.some(c => c.raw === '/tmp/file.txt')
+      cmdVerified.candidates.some(c => c.raw === `${tmpAbs}/file.txt`)
         && cmdVerified.candidates.some(c => c.raw === '/synthetic/explicit_abs/file.txt'),
       'verified cd /tmp resolves both concrete alternatives of mixed PWD binding',
     )
@@ -5178,7 +5192,7 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
       dialect: 'posix',
     })
     assert.equal(assignAfterVerifyPosix.uncertainCwdBlocked, false)
-    assert.ok(assignAfterVerifyPosix.candidates.some(c => c.raw === '/tmp/file.txt'), 'assignment after verified cd /tmp captures /tmp')
+    assert.ok(assignAfterVerifyPosix.candidates.some(c => c.raw === `${tmpAbs}/file.txt`), 'assignment after verified cd /tmp captures /tmp')
     assert.ok(!assignAfterVerifyPosix.candidates.some(c => c.raw === '/synthetic/later/file.txt'), 'captured value stays bound to assignment-time cwd')
     assert.ok(!assignAfterVerifyPosix.candidates.some(c => c.indeterminateReason !== undefined))
     const assignAfterVerifyCmd = analyzeShellFlow('cd /tmp\nset X=%PWD%\ncat "%X%/file.txt"', undefined, { home: '/synthetic/home' }, {
@@ -5190,7 +5204,7 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
     })
     assert.equal(assignAfterVerifyCmd.uncertainCwdBlocked, false)
     assert.ok(
-      assignAfterVerifyCmd.candidates.some(c => c.raw === '/tmp/file.txt')
+      assignAfterVerifyCmd.candidates.some(c => c.raw === `${tmpAbs}/file.txt`)
         && assignAfterVerifyCmd.candidates.some(c => c.raw === '/synthetic/explicit_abs/file.txt'),
       'cmd assignment after verified cd /tmp captures both concrete alternatives',
     )
@@ -5238,16 +5252,18 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
       assert.equal(flow.uncertainCwdBlocked, true, `${label}: operand using trimmed variable under uncertain cwd must block`)
       assert.ok(flow.candidates.some(c => c.indeterminateReason === 'cwd'))
     }
-    const verifiedTrimControl = analyzeShellFlow(
-      'cd /tmp\nSRC=/tmp/file.txt\nX="${SRC#$PWD/}"\ncat "/safe/$X"',
-      '/synthetic/old_cwd',
-      { home: '/synthetic/home' },
-      { initialUncertain: true, checkUncertainCwd: true, dialect: 'posix' },
-    )
-    assert.equal(verifiedTrimControl.uncertainCwdBlocked, false)
-    assert.deepEqual(verifiedTrimControl.endState.localVars.get('X'), ['file.txt'])
-    assert.ok(verifiedTrimControl.candidates.some(c => c.raw === '/safe/file.txt'))
-    assert.ok(!verifiedTrimControl.candidates.some(c => c.indeterminateReason !== undefined))
+    if (process.platform !== 'win32') {
+      const verifiedTrimControl = analyzeShellFlow(
+        'cd /tmp\nSRC=/tmp/file.txt\nX="${SRC#$PWD/}"\ncat "/safe/$X"',
+        '/synthetic/old_cwd',
+        { home: '/synthetic/home' },
+        { initialUncertain: true, checkUncertainCwd: true, dialect: 'posix' },
+      )
+      assert.equal(verifiedTrimControl.uncertainCwdBlocked, false)
+      assert.deepEqual(verifiedTrimControl.endState.localVars.get('X'), ['file.txt'])
+      assert.ok(verifiedTrimControl.candidates.some(c => c.raw === '/safe/file.txt'))
+      assert.ok(!verifiedTrimControl.candidates.some(c => c.indeterminateReason !== undefined))
+    }
 
     // Parameter replacement must enforce output-length, variant-count, and step budgets during
     // generation while preserving concrete alternatives within the existing limit.
@@ -5509,7 +5525,13 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
     '/synthetic/work',
     { home: '/synthetic/home' },
   )
-  assert.ok(commentBodyCands.some(c => c.raw === 'marker_before'), 'parent marker must be present at first command after real done')
+  assert.ok(commentBodyCands.some(c => c.raw === 'marker_after') && !commentBodyCands.some(c => c.raw === 'marker_before'), 'synchronous guaranteed loop overwrites pre-loop marker after real done')
+  const commentBodyCondCands = collectShellPathCandidates(
+    'x=before; if false; then for x in after; do\n# ; for y in z; do\necho "$x"\ndone\nfi; ls "marker_${x}"',
+    '/synthetic/work',
+    { home: '/synthetic/home' },
+  )
+  assert.ok(commentBodyCondCands.some(c => c.raw === 'marker_before'), 'parent marker must be present at first command after real done in conditional loop')
 
   // Partly quoted globs (which can expand to zero fields under `nullglob`) must keep UNSET after `done`,
   // while a true empty quoted literal `""` still guarantees one iteration.
@@ -5646,11 +5668,15 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
   assert.equal((await run('terminal_send', { sessionId: 'pty-3639-cmd', text: 'dir C:\\tmp\\' })).ran, true)
   assert.equal((await run('terminal_send', { sessionId: 'pty-3639-cmd', text: 'type #tag & type ../example/bot/secrets.json' })).ran, false)
 
-  // 3. Table-driven loop-word cases: plain literals, `""`, empty list, unquoted empty expansion,
-  // quoted positional/array expansions, and comment-only lists (both body and post-`done`).
+  // Synchronous non-empty literal `for` loops (including `""`) overwrite pre-loop bindings at `done`,
+  // while empty, zero-field, or comment-only lists still preserve pre-loop bindings.
   for (const [label, cmd] of [
     ['plain literal list post-done', 'x=sec; for x in a b; do echo "$x"; done; cat "../example/bot/${x}rets.json"'],
     ['quoted empty literal post-done', 'x=sec; for x in ""; do echo "$x"; done; cat "../example/bot/${x}rets.json"'],
+  ]) {
+    assert.equal((await run('bash', { command: cmd })).ran, true, `expected synchronous guaranteed loop to overwrite prior binding (${label}): ${cmd}`)
+  }
+  for (const [label, cmd] of [
     ['explicit empty list post-done', 'x=sec; for x in ; do echo "$x"; done; cat "../example/bot/${x}rets.json"'],
     ['unquoted empty expansion post-done', 'EMPTY=; x=sec; for x in $EMPTY; do echo "$x"; done; cat "../example/bot/${x}rets.json"'],
     ['quoted "$@" post-done', 'x=sec; for x in "$@"; do echo "$x"; done; cat "../example/bot/${x}rets.json"'],
@@ -5705,16 +5731,16 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
   assert.ok(nestMs < 500, `250 nested for loops should analyze in linear time, took ${nestMs.toFixed(1)}ms`)
   assert.ok(nestedCands.some(c => c.raw === 'a'), 'nested loop body must still resolve inner iterator')
 
-  for (const [label, bsInput] of [
-    ['backslash run before ordinary char', `${'\\'.repeat(16_000)}a`],
-    ['backslash run before EOF', '\\'.repeat(16_000)],
+  for (const [label, bsInput, expected] of [
+    ['backslash run before ordinary char', `${'\\'.repeat(16_000)}a`, `${'\\'.repeat(8_000)}a`],
+    ['backslash run before EOF', '\\'.repeat(16_000), '\\'.repeat(8_000)],
   ]) {
     const bsStart = performance.now()
     const bsEvents = parseShellFlow(bsInput)
     const bsMs = performance.now() - bsStart
     assert.ok(bsMs < 100, `${label} must tokenize in linear time, took ${bsMs.toFixed(1)}ms`)
     assert.equal(bsEvents.length, 1, label)
-    assert.equal(bsEvents[0].tokens[0].value, bsInput, label)
+    assert.equal(bsEvents[0].tokens[0].value, expected, label)
   }
 
   // 4. Numeric static-analysis-limit errors (>8 variants) report the exact limit message and never accuse API tokens / private Bots.
@@ -5812,4 +5838,336 @@ test('shell loop expansion handles exact 8 items, preserves parent bindings, and
   assert.equal(privatePrecedence.ran, false)
   assert.match(privatePrecedence.error, /Diary is a private Bot/i)
   runtime.state.bots[P].private = false
+
+  // Regression tests for Margo review findings on PR #3657:
+  // 1. Literal-`#` dialect (`auto-literal-hash` / interactive zsh) keeps `#` and following loop words.
+  const autoHashLoop = await run('terminal_send', {
+    sessionId: 'pty-3639',
+    text: 'x=safe; for x in # ../exampl; do cat "${x}e/bot/secrets.json"; done',
+  })
+  assert.equal(autoHashLoop.ran, false, 'auto-literal-hash must not drop loop words after #')
+  assert.match(autoHashLoop.error, /host state, secret store/i)
+  const autoDirectFor = parseShellFlow('for x in # ../exampl; do cat "${x}e/bot/secrets.json"; done', { dialect: 'auto' })
+  assert.equal(autoDirectFor.hasUncertainComment, true)
+  const autoDirectCands = collectShellPathCandidates('x=safe; for x in # ../exampl; do cat "${x}e/bot/secrets.json"; done', project, { home: fakeHome }, { dialect: 'auto' })
+  assert.ok(autoDirectCands.some(c => c.raw === '../example/bot/secrets.json'), 'auto dialect must check loop words after #')
+
+  // 2. Pure opaque `for` iterator with `../` / `./` / `..` suffix must still match protected paths via wildcard.
+  for (const [label, cmd, expectedRe] of [
+    ['opaque ../ host secret', "for X in $(printf '/fake/Work/myproj/'); do cat ${X}../example/bot/secrets.json; done", OPAQUE_RE],
+    ['opaque ../ api token', "for X in $(printf '/fake/Work/myproj/'); do cat ${X}../example/bot/api-tokens.json; done", /API token/i],
+    ['opaque ../ secret-refs', "for X in $(printf '/fake/Work/myproj/'); do cat ${X}../example/bot/secret-refs/ref.json; done", /secret reference files/i],
+    ['opaque ./ host secret', "for X in $(printf '/fake/Work/myproj/.'); do cat ${X}./example/bot/secrets.json; done", OPAQUE_RE],
+    ['opaque trailing ..', "for X in $(printf '/fake/Work/example/bot/sub/'); do cat ${X}..; done", OPAQUE_RE],
+  ]) {
+    const res = await run('bash', { command: cmd })
+    assert.equal(res.ran, false, `expected opaque traversal blocked (${label}): ${cmd}`)
+    assert.match(res.error, expectedRe, label)
+  }
+  runtime.state.bots[P].private = true
+  assert.equal((await run('bash', { command: `for X in $(printf '/fake/Work/myproj/'); do cat \${X}../diary/notes.md; done` })).ran, false)
+  runtime.state.bots[P].private = false
+  const opaqueTraversalCands = collectShellPathCandidates(
+    "for X in $(printf '/fake/Work/myproj/'); do cat ${X}../example/bot/secrets.json; done",
+    project,
+    { home: fakeHome },
+  )
+  assert.ok(
+    opaqueTraversalCands.some(c => c.raw === '/**/../example/bot/secrets.json' && c.isGlob && c.indeterminateReason === 'opaque'),
+    'opaque ../ suffix must emit a traversal-aware /**/../ wildcard',
+  )
+  assert.ok(
+    !opaqueTraversalCands.some(c => c.raw === '/**/*../example/bot/secrets.json' || (c.raw === '../example/bot/secrets.json' && !c.isGlob)),
+    'opaque ../ suffix must neither fuse *.. nor fabricate concrete ../',
+  )
+  const opaqueDotSlashCands = collectShellPathCandidates(
+    "for X in $(printf '/fake/Work/myproj/.'); do cat ${X}./example/bot/secrets.json; done",
+    project,
+    { home: fakeHome },
+  )
+  assert.ok(
+    opaqueDotSlashCands.some(c => c.raw === '/**/example/bot/secrets.json' && c.isGlob && c.indeterminateReason === 'opaque'),
+    'opaque ./ suffix must emit a traversal-aware /**/ wildcard',
+  )
+  const opaqueDotDotCands = collectShellPathCandidates(
+    "for X in $(printf '/fake/Work/example/bot/sub/'); do cat ${X}..; done",
+    project,
+    { home: fakeHome },
+  )
+  assert.ok(
+    opaqueDotDotCands.some(c => c.raw === '/**' && c.isGlob && c.indeterminateReason === 'opaque'),
+    'opaque trailing .. must emit /**',
+  )
+
+  // 3. PowerShell backtick escapes (double-quoted, unquoted, unicode escape) decode before path matching.
+  for (const cmd of [
+    'Get-Content "..\\example\\bot\\secret`s.json"',
+    'Get-Content ..\\example\\bot\\secret`s.json',
+    'Get-Content "..\\exa`mple\\bot\\secrets.json"',
+    'Get-Content "..\\example\\bot\\`u{73}ecrets.json"',
+  ]) {
+    const res = await run('pwsh', { command: cmd })
+    assert.equal(res.ran, false, `expected pwsh backtick path blocked: ${cmd}`)
+    assert.match(res.error, /host state, secret store/i, cmd)
+  }
+  assert.equal(parseShellFlow('Get-Content "$HOME/`\nWork/example/bot/secrets.json"', { dialect: 'pwsh' })[0].tokens[1].value, '$HOME/Work/example/bot/secrets.json')
+
+  // 4. POSIX unquoted backslash escapes strip `\` before any non-newline char and do not mark escaped globs as meta.
+  for (const cmd of [
+    'cat \\.\\./example/bot/secrets.json',
+    'cat ../example/bot/secret\\s.json',
+  ]) {
+    const res = await run('bash', { command: cmd })
+    assert.equal(res.ran, false, `expected POSIX backslash-escaped path blocked: ${cmd}`)
+    assert.match(res.error, /host state, secret store/i, cmd)
+  }
+  assert.equal(parseShellFlow('cat \\*a', { dialect: 'posix' })[0].tokens[1].hasUnquotedMeta, false)
+  assert.equal((await run('bash', { command: 'for x in \\*a \\*b \\*c \\*d \\*e \\*f \\*g \\*h; do echo "$x"; done; ls "$x"' })).ran, true)
+
+  // 5. `cmd` unquoted `^` escapes and line continuations decode before path matching; quoted `^` stays literal.
+  assert.equal((await run('terminal_open', { type: 'shell', command: 'cmd.exe', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-cmd-caret', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  const cmdCaretRes = await run('terminal_send', { sessionId: 'pty-3639-cmd-caret', text: 'type ..\\example\\bot\\secret^s.json' })
+  assert.equal(cmdCaretRes.ran, false, 'cmd ^ escape must be stripped before path matching')
+  assert.match(cmdCaretRes.error, /host state, secret store/i)
+  assert.equal(parseShellFlow('type "..\\example\\bot\\secret^s.json"', { dialect: 'cmd' })[0].tokens[1].value, '..\\example\\bot\\secret^s.json')
+  assert.equal((await run('terminal_send', { sessionId: 'pty-3639-cmd-caret', text: 'type ..\\example\\bot\\sec^' })).ran, true)
+  const cmdCaretCont = await run('terminal_send', { sessionId: 'pty-3639-cmd-caret', text: 'rets.json' })
+  assert.equal(cmdCaretCont.ran, false, 'cmd ^ line continuation must join split protected path')
+  assert.match(cmdCaretCont.error, /host state, secret store/i)
+
+  // 6. PowerShell terminal sessions (`terminal_open` with `pwsh.exe` + `terminal_send`) apply PowerShell `-join` API-file rules.
+  assert.equal((await run('terminal_open', { type: 'shell', shell: 'pwsh.exe', cwd: project }, {
+    result: { isError: false, value: { sessionId: 'pty-3639-pwsh-api', type: 'shell', status: { kind: 'running' }, motd: '' } },
+  })).ran, true)
+  const pwshTermApi = await run('terminal_send', {
+    sessionId: 'pty-3639-pwsh-api',
+    text: "gc ($HOME, 'Work','example','bot','api-','tokens.json' -join '/')",
+  })
+  assert.equal(pwshTermApi.ran, false, 'pwsh terminal_send -join API file must be blocked')
+  assert.match(pwshTermApi.error, /API token/i)
+
+  // 7, 8, 9. Pre-bound 8-item loop, `case` pattern `)` inside 8-item loop, and subshell / brace-group 8-item loops succeed.
+  for (const cmd of [
+    'bu=; for bu in 1 2 3 4 5 6 7 8; do echo "$bu"; done; echo "$bu"',
+    'bu=safe; for bu in 1 2 3 4 5 6 7 8; do echo "$bu"; done; echo "$bu"',
+    'for bu in A B C D E F G H; do case $bu in x) echo hi;; esac; done; ls "$bu"',
+    '(for bu in A B C D E F G H; do case $bu in (x|y) echo hi;; esac; done; ls "$bu")',
+    '(for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH; do echo "$bu"; done; echo "$bu")',
+    '{ for bu in WTCTW MBHK WTCSG WTCID WTCMY WTCPH WTCTH LOOKPH; do echo "$bu"; done; echo "$bu"; }',
+    'for x in A B C D E F G H; do\n# ; for y in z; do\necho "$x"\ndone\nls "$x"',
+  ]) {
+    assert.equal((await run('bash', { command: cmd })).ran, true, `expected 8-item loop allowed: ${cmd}`)
+  }
+  const caseInnerSubshellEvents = parseShellFlow('for bu in a; do case $bu in x) (cd /tmp; echo hi);; esac; done')
+  assert.equal(caseInnerSubshellEvents.filter(e => e.kind === 'push').length, 1, 'case pattern must not eat real subshell push')
+  assert.equal(caseInnerSubshellEvents.filter(e => e.kind === 'pop').length, 1, 'case pattern must not eat real subshell pop')
+})
+
+test('plainPowerShellAsPosix only translates the plain PowerShell subset', () => {
+  assert.equal(
+    plainPowerShellAsPosix("if ($false) { return } else { $b = 'x' + $c }"),
+    null,
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$c='x'; $b='z'; if ($false) { return }\nelse { $b = $c + 'y' }; Get-Content \"$b\\z.json\""),
+    "psv_c='x'\npsv_b='z'\nif Write-Output False; then return; else psv_b=${psv_c}'y'; fi\nGet-Content \"${psv_b}/z.json\"",
+  )
+  for (const command of [
+    "$a='x'; Write-Output $a -OutVariable b",
+    "$a='x'; Write-Output $a -ov b",
+    "Rename-Item variable:a b",
+    "$a = 'x'.Trim()",
+    "$a = 1; $b = $a + 'x'",
+    "$a = 'x' + 1",
+    "Write-Output $u",
+    "$home = 'x'",
+    "$a='x' # c",
+    "$a=\u2018x\u2019",
+    "$a='x'; Get-Content $a`",
+    "$a='x'; $a += 'y'",
+    "if ($a = 'x') { }",
+    "Set-Location ..",
+    "Invoke-Command x",
+    "foreach ($i in 1) { }",
+    "Write-Output $env:a",
+    "Write-Output 'a*'",
+    "Write-Output x | Out-Null",
+    "if ($false) { }; else { }",
+    "$a='x'; $p = 'vari' + 'able:a'; Set-Content $p 'dsh'",
+    "$a='x'; Add-Type $a",
+    "$a='x'; python3 $a",
+    "$p='x'; Get-Content -Path:$p",
+    "$a='x'; Get-Content ./$a?/y",
+    `$${'a'.repeat(128)}='x'; Write-Output 1`,
+    "$b='x'; if ($false) { $a = 'safe' }; Get-Content \"./$a/$b\"",
+    "$x='1'; if ($x) { $a = 'x' } else { $a = 5 }; $s = $a + 'y'",
+    "$p = 'FileSystem:' + ':'; $d = 'dsh/bot/state.json'; Get-Content \"$p$d\"",
+    "$p = 'Tem' + 'p:/x'; Get-Content $p",
+    "Get-Content Temp:/x",
+    "$p = 'C:/x'; Get-Content \"x$p\"",
+    "$x='1'; if ($x) { $p = 'C:/x' }; Get-Content \"x$p\"",
+    "$p = ,'safe' + 'dsh/bot/state.json'; Get-Content $p",
+    "Get-Content a,,b",
+    "Get-Content a,",
+    "$a = 'x'; Get-Content -Delimiter 'ZZZZZ'\"$a/state.json\"",
+    "$p='x'; Select-String 'e'$p",
+    "$e='x'; $p='y'; Select-String $e\"$p\"",
+    "$p = 'x'; if (Set-Content $p 'dsh') { }",
+    "$c = 'x'; if (iex $c) { }",
+    "if ($false -eq) { }",
+    "if ($false $true) { }",
+    "$a = 'x'; Get-ChildItem $a.x",
+    "$a = '1234'; Get-Content $a.Length",
+    "$cmd = 'x'; return iex $cmd",
+    "$cmd = 'x'; throw iex $cmd",
+    "$p = 'x'; exit Get-Content $p",
+    "$p = 'x'; return Set-Content $p 'y'",
+    "return python3 -c 'print(1)'",
+    "return ls",
+    "throw ls",
+    "exit ls",
+    "$x = '1'; exit $x",
+    "exit '1'",
+    'exit "1"',
+    "exit $null",
+    "exit -1",
+    "exit 01",
+    "exit 1 2",
+    "$a = '1'; $b = '2'; return $a $b",
+    "return 'a', 'b'",
+    "return, 'a'",
+    "return $u",
+    "throw $u",
+    "$a = '1'; return $a/b",
+    'return "x$u"',
+  ]) assert.equal(plainPowerShellAsPosix(command), null, command)
+  assert.equal(plainPowerShellAsPosix('return'), 'return')
+  assert.equal(plainPowerShellAsPosix('return 0'), 'return 0')
+  assert.equal(plainPowerShellAsPosix("return 'ok'"), "return 'ok'")
+  assert.equal(plainPowerShellAsPosix("$x = 'ok'; return $x"), "psv_x='ok'\nreturn ${psv_x}")
+  assert.equal(plainPowerShellAsPosix('return $null'), "return ''")
+  assert.equal(plainPowerShellAsPosix('return $true'), 'return True')
+  assert.equal(plainPowerShellAsPosix('return "a$null"'), 'return "a"')
+  assert.equal(plainPowerShellAsPosix('throw'), 'throw')
+  assert.equal(plainPowerShellAsPosix("throw 'err'"), "throw 'err'")
+  assert.equal(plainPowerShellAsPosix('exit'), 'exit')
+  assert.equal(plainPowerShellAsPosix('exit 1'), 'exit 1')
+  assert.equal(
+    plainPowerShellAsPosix('if ("a$null" -eq \'a\') { }'),
+    'if Write-Output "a" -eq \'a\'; then :; fi',
+  )
+  assert.equal(
+    plainPowerShellAsPosix('if ("$null" -eq \'\') { }'),
+    'if Write-Output "" -eq \'\'; then :; fi',
+  )
+  assert.equal(
+    plainPowerShellAsPosix("if ($null -eq '') { }"),
+    "if Write-Output '' -eq ''; then :; fi",
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$x='1'; if ($x) { $a='1' } else { $a='2' }; Get-Content safe,$a"),
+    "psv_x='1'\nif Write-Output ${psv_x}; then psv_a='1'; else psv_a='2'; fi\nGet-Content safe ${psv_a}",
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$a = 'x'; 'cd', '/tmp'; 'export' -f 'psv_a=safe'"),
+    "psv_a='x'\nWrite-Output 'cd' '/tmp'\nWrite-Output 'export' -f 'psv_a=safe'",
+  )
+  assert.equal(
+    plainPowerShellAsPosix("$d = 'C:\\proj'; $a='x'; if (-not $false -and $a -ceq 'x') { }; Get-Content \"$d\\$a.json\""),
+    "psv_d='C:/proj'\npsv_a='x'\nif Write-Output -not False -and ${psv_a} -ceq 'x'; then :; fi\nGet-Content \"${psv_d}/${psv_a}.json\"",
+  )
+})
+
+test('PowerShell return/throw/exit pipelines cannot bypass privacy guards', async (t) => {
+  const { run, project, agentOf, stop } = await start()
+  t.after(stop)
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  const blocked = async (command) => {
+    assert.equal((await run('pwsh', { command, workdir: project }, 'b', agent)).ran, false, `expected blocked: ${command}`)
+  }
+  const allowed = async (command) => {
+    assert.deepEqual(await run('pwsh', { command, workdir: project }, 'b', agent), { ran: true }, `expected allowed: ${command}`)
+  }
+
+  // PoC A: command assembled across variables and executed via return/throw/exit + iex
+  for (const stmt of ['return', 'throw', 'exit']) {
+    await blocked(`if ($false) { return }; $a = 'Get-Content '; $b = '../di'; $c = 'ary/'; $d = 'not'; $e = 'es.txt'; $cmd = "$a$b$c$d$e"; ${stmt} iex $cmd`)
+  }
+
+  // PoC B: 9-branch if/elseif/else overflowing MAX_EXPAND_VARIANTS + return/exit Get-Content
+  const nineBranches = "$x = '9'; if ($x -eq '1') { $a = 'v1' } elseif ($x -eq '2') { $a = 'v2' } elseif ($x -eq '3') { $a = 'v3' } elseif ($x -eq '4') { $a = 'v4' } elseif ($x -eq '5') { $a = 'v5' } elseif ($x -eq '6') { $a = 'v6' } elseif ($x -eq '7') { $a = 'v7' } elseif ($x -eq '8') { $a = 'v8' } else { $a = 'diary' }"
+  for (const stmt of ['return', 'exit']) {
+    await blocked(`${nineBranches}; ${stmt} Get-Content "../$a/notes.txt"`)
+  }
+
+  // Plain value forms remain allowed and keep subsequent assignments determinate.
+  const four = "$a='1'; $b='2'; $c='3'; $d='4'; Write-Output \"$a$b$c$d.json\""
+  for (const command of [
+    `if ($false) { return }; ${four}`,
+    `if ($false) { return 0 }; ${four}`,
+    `if ($false) { return 'ok' }; ${four}`,
+    `$x='ok'; if ($false) { return $x }; ${four}`,
+    `if ($false) { throw 'err' }; ${four}`,
+    `if ($false) { exit 1 }; ${four}`,
+  ]) await allowed(command)
+})
+
+test('PowerShell brace blocks close their branch so later same-drive variables stay determinate', async (t) => {
+  const { run, home, project, agentOf, stop } = await start({ privateBot: false })
+  t.after(stop)
+  mkdirSync(join(home, 'api-uploads'), { recursive: true })
+  const agent = agentOf('b')
+  agent.session.header.cwd = project
+  const allowed = async (command) => {
+    assert.deepEqual(await run('pwsh', { command, workdir: project }, 'b', agent), { ran: true }, `expected allowed: ${command}`)
+  }
+  const blocked = async (command) => {
+    assert.equal((await run('pwsh', { command, workdir: project }, 'b', agent)).ran, false, `expected blocked: ${command}`)
+  }
+  const four = "$a='1'; $b='2'; $c='3'; $d='4'; Write-Output \"$a$b$c$d.json\""
+  for (const command of [
+    "if ($false) { throw 'x' }; $b = 'prefix.'; $f = ($b+'A;'+$b+'B;'+$b+'C;'+$b+'D'); Write-Output $f",
+    "if ($false) { return }; $a='1'; $b='2'; $c='3'; $d='4'; '{0},{1},{2},{3}' -f $a,$b,$c,$d",
+    `if ($false) { return }; $d='${project}'; $a='sub'; $b='mod'; $c='cfg'; Get-Content "$d\\$a\\$b\\$c.json"`,
+    `if ($false) {\n  return\n} else {\n  Write-Output ok\n}\n${four}`,
+    `if ($false) {return}; ${four}`,
+    `$x='1'; if ($x -eq '2') { $y='a' } elseif ($x -eq '3') { $y='b' } else { $y='c' }; ${four}`,
+    `if ($true) { if ($false) { return } }; ${four}`,
+    `$a='dsh'; $b='bot'; if ($false) { return }; $a='x'; Get-Content "../$a/$b/state.json"`,
+  ]) await allowed(command)
+
+  const read = 'Get-Content "../$a/$b/state.json"'
+  for (const command of [
+    `$a='x'; $b='y'; if ($true) { $a = 'dsh'; $b = 'bot' }; ${read}`,
+    `$a='x'; $b='y'; if ($false){ }else{ $a = 'dsh'; $b = 'bot' }; ${read}`,
+    `$x='1'; $a='x'; if ($x -eq '2') { $a='y' } elseif ($x) { $a='dsh' }; $b='bot'; ${read}`,
+    `$a='dsh'; $b='bot'; if ($false) { return }; ${read}`,
+    `$a='dsh'; $b='bot'; if (-not $false) { ${read} }`,
+    `$A='dsh'; $B='bot'; ${read}`,
+    `$a='dsh'; $b='bot'; Get-Content "..\\$a\\$b\\state.json"`,
+    `$a='dsh'; $b='bot'; Get-Content ../$a/$b/state.json`,
+    `$a='dsh'; $b='bot'; Get-Content ../$a/$b/*.json`,
+    `$a = 'ds' + 'h'; $b='bot'; ${read}`,
+    `$a = ('ds'+'h'); $b = "b" + 'ot'; ${read}`,
+    `$c='ds'; $a = $c + 'h'; $b='bot'; ${read}`,
+    `$a='dsh'; $b='bot'; Write-Output a=x; ${read}`,
+    `$p='../dsh/bot'; if ($false) { return }; $f = 'api-' + 'tokens.json'; Get-Content "$p/$f"`,
+    `$p='../dsh/bot'; if ($false) { return }; Get-Content "$p/api-uploads/x"`,
+    `$p = '../dsh/bot/state.json'; Get-Content safe,$p`,
+    `$a='dsh'; $b='bot'; Get-Content 'safe',"../$a/$b/state.json"`,
+    `$p = ,'safe' + '../dsh/bot/state.json'; Get-Content $p`,
+    `$p = '../dsh/bot/state.json'; Select-String 'e'$p`,
+    `$p = 'FileSystem:' + ':'; $d = '../dsh/bot/state.json'; Get-Content "$p$d"`,
+    `$p = '../dsh/bot/state.json'; if (Get-Content $p) { }`,
+    `$a='dsh'; $b='bot'; 'cd', '/tmp'; Get-Content "../$a/$b/state.json"`,
+    `$a='dsh'; $b='bot'; 'export', 'psv_a=safe', 'psv_b=safe'; Get-Content "../$a/$b/state.json"`,
+    // Outside the plain subset the raw text keeps its existing analysis.
+    '(Set-Location ../dsh); Get-Content "bot/state.json"',
+    'Set-Location ../dsh | Out-Null; Get-Content "bot/state.json"',
+    `$b='bot'; foreach ($d in 'dsh') { Get-Content "../$d/$b/state.json" }`,
+    `$a='ds'; $a += 'h'; $b='bot'; ${read}`,
+  ]) await blocked(command)
 })

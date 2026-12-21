@@ -502,6 +502,26 @@ export function accountIdOf(route) {
   return split === null ? `${route}:global` : route
 }
 
+// Account login/logout must verify the CLI's real OpenAI credential, never the
+// "unknown" answer a custom-provider config produces for inventory probes.
+function withoutCodexCustomProvider(check) {
+  if (check === null || typeof check !== 'object') return check
+  let next = check
+  if (check.codexCustomProvider === true) next = { ...next, codexCustomProvider: false }
+  if (check.fallback !== undefined) {
+    const fallback = withoutCodexCustomProvider(check.fallback)
+    if (fallback !== check.fallback) next = { ...next, fallback }
+  }
+  return next
+}
+
+function isCodexCustomProviderCheck(check) {
+  for (let current = check; current !== undefined; current = current.fallback) {
+    if (current?.codexCustomProvider === true) return true
+  }
+  return false
+}
+
 // ---------------------------------------------------------------------------
 // The manager: owns every in-flight login, the per-account mutex, and the
 // sanitized status snapshots the endpoints serve.
@@ -557,13 +577,17 @@ export class AccountManager {
         if (run.settling === undefined || run.settleCounted === true) continue
         const left = Math.max(0, deadline - this.now())
         // eslint-disable-next-line no-await-in-loop -- settlement order is serial by design: the budget is shared.
+        let timer
         const landed = left === 0 ? false : await Promise.race([
           run.settling.then(() => true),
           new Promise(resolve => {
-            const timer = setTimeout(() => resolve(false), left)
-            timer.unref?.()
+            // Keep this explicitly-awaited race timer ref'd so Node 22 does not
+            // exit the event loop while waiting on settlement, and clear it on exit.
+            timer = setTimeout(() => resolve(false), left)
           }),
-        ])
+        ]).finally(() => {
+          clearTimeout(timer)
+        })
         run.settleCounted = true
         if (!landed) remaining += 1
       }
@@ -610,10 +634,9 @@ export class AccountManager {
       if (Date.now() >= deadline) return down()
       const wait = Math.min(120, deadline - Date.now())
       if (wait <= 0) return false
-      await new Promise(resolve => {
-        const timer = setTimeout(resolve, wait)
-        timer.unref?.()
-      })
+      // Keep this explicitly-awaited short poll timer ref'd: once the child exits,
+      // an unref'd timer leaves the event loop empty on Node 22 and cancels the test.
+      await new Promise(resolve => { setTimeout(resolve, wait) })
     }
   }
 
@@ -961,13 +984,17 @@ export class AccountManager {
     }
     let settlingLanded = true
     if (run.settling !== undefined) {
+      let timer
       settlingLanded = await Promise.race([
         run.settling.then(() => true),
         new Promise(resolve => {
-          const timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs))
-          timer.unref?.()
+          // Keep this explicitly-awaited race timer ref'd for Node 22 and clear it
+          // as soon as settlement resolves so it never delays process exit.
+          timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs))
         }),
-      ])
+      ]).finally(() => {
+        clearTimeout(timer)
+      })
     }
     return childSettled && settlingLanded
   }
@@ -1135,12 +1162,14 @@ export class AccountManager {
   }
 
   probeSignIn(run) {
-    const check = signedInFor(run.spec, run.executable)
+    const platform = this.deps.platform ?? process.platform
+    const check = signedInFor(run.spec, run.executable, { platform })
     if (check === undefined) return Promise.resolve(null)
     const probe = this.deps.probeSignIn ?? probeSignIn
-    return probe(run.executable, check, {
+    return probe(run.executable, withoutCodexCustomProvider(check), {
       extraEnv: run.spec.env,
       isolated: run.spec.profile === true,
+      platform,
     })
   }
 
@@ -1354,6 +1383,7 @@ export class AccountManager {
         }
         const executable = this.executableOf(spec)
         if (executable === undefined) throw Object.assign(new Error(`${spec.name} is not installed`), { code: 'bot/not-found' })
+        const customProviderRoute = isCodexCustomProviderCheck(signedInFor(spec, executable))
         let result = { ok: true, timedOut: false }
         if (fileLogout) {
           removeAntigravityProfileTokens(spec.profileDir)
@@ -1386,7 +1416,7 @@ export class AccountManager {
         // that never persisted fails the logout honestly — the gate stays
         // parked, and the retry of any login or logout finishes the job.
         try {
-          await this.invalidateIdentity(clean, { signedIn: false })
+          await this.invalidateIdentity(clean, { signedIn: customProviderRoute ? undefined : false })
         } catch (error) {
           this.deps.warn?.('ds-bot: account invalidation failed: %s', error)
           if (release !== undefined) {

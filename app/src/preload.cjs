@@ -189,6 +189,7 @@ if (startPage !== undefined) {
       const req = workspaceTargetOf(target)
       if (req.path || req.sessionId) ipcRenderer.send('ds-bot:start-drag', req)
     },
+    copyText: (text) => ipcRenderer.invoke('ds-bot:copy-text', String(text ?? '')),
     copyImage: (base64, mime) => ipcRenderer.invoke('ds-bot:copy-image', String(base64 ?? ''), typeof mime === 'string' ? mime : ''),
     saveImage: (base64, name) => ipcRenderer.invoke('ds-bot:save-image', String(base64 ?? ''), typeof name === 'string' ? name : 'image.png'),
     systemLanguage: () => ipcRenderer.invoke('ds-bot:system-language'),
@@ -810,6 +811,12 @@ function browserBridge() {
       command: (botId, tabId, command) => ipcRenderer.invoke('ds-bot:browser-view-command', String(botId), String(tabId), String(command)),
       focus: (botId, tabId) => ipcRenderer.invoke('ds-bot:browser-view-focus', String(botId), String(tabId)),
       read: (botId, tabId, script) => ipcRenderer.invoke('ds-bot:browser-view-read', String(botId), String(tabId), String(script)),
+      preview: (botId, tabId, options) => ipcRenderer.invoke('ds-bot:browser-view-preview', String(botId), String(tabId), options && typeof options === 'object' ? {
+        ...(typeof options.zoom === 'number' ? { zoom: options.zoom } : {}),
+        ...(typeof options.appearance === 'string' ? { appearance: options.appearance } : {}),
+        ...(options.clearErrors === true ? { clearErrors: true } : {}),
+        ...(typeof options.picking === 'boolean' ? { picking: options.picking } : {}),
+      } : {}),
       close: (botId, tabId) => ipcRenderer.invoke('ds-bot:browser-view-close', String(botId), String(tabId)),
       hold: (botId, held) => ipcRenderer.invoke('ds-bot:browser-view-hold', String(botId), held === true),
       subscribe(listener) { viewListeners.add(listener); return () => viewListeners.delete(listener) },
