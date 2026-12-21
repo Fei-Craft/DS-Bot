@@ -628,14 +628,19 @@ export function useAutoHideScrollbar(delayMs = 900) {
   }, [delayMs])
 }
 
-export const MENU_ITEM_SELECTOR = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)'
+const MENU_ITEM_ONLY_SELECTOR = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"])'
+const MENU_INITIAL_INPUT_SELECTOR = 'input:not(:disabled):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea:not(:disabled)'
+export const MENU_ITEM_SELECTOR = `${MENU_ITEM_ONLY_SELECTOR}, button[role="switch"]:not(:disabled)`
 
-// Moves initial focus to the first enabled menu item unless focus is already inside the menu.
+// Moves initial focus to an embedded search/text input or the first enabled menu item
+// unless focus is already inside the menu.
 export function focusFirstMenuItem(menu) {
   if (!menu || typeof document === 'undefined') return false
   const active = document.activeElement
   if (active && menu.contains?.(active)) return false
-  const first = menu.querySelector?.(MENU_ITEM_SELECTOR)
+  const first = menu.querySelector?.(MENU_INITIAL_INPUT_SELECTOR)
+    ?? menu.querySelector?.(MENU_ITEM_ONLY_SELECTOR)
+    ?? menu.querySelector?.(MENU_ITEM_SELECTOR)
   if (!first) return false
   first.focus?.({ preventScroll: true })
   return true

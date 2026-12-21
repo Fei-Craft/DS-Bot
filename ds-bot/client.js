@@ -44482,12 +44482,14 @@ function useAutoHideScrollbar(delayMs = 900) {
     }, delayMs);
   }, [delayMs]);
 }
-var MENU_ITEM_SELECTOR = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)';
+var MENU_ITEM_ONLY_SELECTOR = 'button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"])';
+var MENU_INITIAL_INPUT_SELECTOR = 'input:not(:disabled):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea:not(:disabled)';
+var MENU_ITEM_SELECTOR = `${MENU_ITEM_ONLY_SELECTOR}, button[role="switch"]:not(:disabled)`;
 function focusFirstMenuItem(menu) {
   if (!menu || typeof document === "undefined") return false;
   const active = document.activeElement;
   if (active && menu.contains?.(active)) return false;
-  const first = menu.querySelector?.(MENU_ITEM_SELECTOR);
+  const first = menu.querySelector?.(MENU_INITIAL_INPUT_SELECTOR) ?? menu.querySelector?.(MENU_ITEM_ONLY_SELECTOR) ?? menu.querySelector?.(MENU_ITEM_SELECTOR);
   if (!first) return false;
   first.focus?.({ preventScroll: true });
   return true;
@@ -50914,9 +50916,27 @@ function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
   }
   if (inMenu || inTrigger) restoreFocus(triggerEl);
   onDismiss();
+  if (menuEl && typeof menuEl === "object" && !menuEl.inert) menuEl.inert = true;
   return { dismissed: menuEl ? [menuEl] : [] };
 }
 function useMenuKeyboard(isOpen, menu, button, onTabDismiss, onEscDismiss) {
+  const inertEl = (0, import_react16.useRef)(null);
+  const markInert = (el) => {
+    if (!el || inertEl.current === el) return;
+    if (inertEl.current) releaseInert(inertEl.current);
+    inertEl.current = el;
+    acquireInert(el);
+  };
+  const clearInert = () => {
+    if (!inertEl.current) return;
+    releaseInert(inertEl.current);
+    inertEl.current = null;
+  };
+  (0, import_react16.useLayoutEffect)(() => {
+    if (isOpen) clearInert();
+    else markInert(menu.current);
+  }, [isOpen, menu]);
+  (0, import_react16.useEffect)(() => clearInert, []);
   (0, import_react16.useEffect)(() => {
     if (!isOpen) return void 0;
     focusFirstMenuItem(menu.current);
@@ -50926,8 +50946,12 @@ function useMenuKeyboard(isOpen, menu, button, onTabDismiss, onEscDismiss) {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [isOpen, menu, button]);
-  useMenuTab((event) => handleMenuTab(menu.current, button.current, event, onTabDismiss), isOpen);
+  useMenuTab((event) => handleMenuTab(menu.current, button.current, event, () => {
+    markInert(menu.current);
+    onTabDismiss();
+  }), isOpen);
   useEscape(() => {
+    markInert(menu.current);
     onEscDismiss();
     restoreFocus(button.current);
   }, isOpen, { priority: ESCAPE_PRIORITY.MENU });
@@ -51013,7 +51037,7 @@ function Collapse({ open, children }) {
   if (!shown) return null;
   return (0, import_react16.createElement)(
     "div",
-    { ref: box, className: "bt-collapse", "data-open": expanded || void 0 },
+    { ref: box, className: "bt-collapse", "data-open": expanded || void 0, inert: !open || void 0 },
     (0, import_react16.createElement)("div", { className: "bt-collapse-in" }, open ? children : last.current)
   );
 }
@@ -121377,7 +121401,7 @@ function useContextMenuKeyboard({ menuRef, triggerRef, active, sub: sub2 = null,
     return () => window.removeEventListener("keydown", onKey, true);
   }, [active, menuRef, triggerRef]);
   useMenuTab((event) => {
-    if (event.key !== "Tab" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return null;
+    if (!isTabKey(event)) return null;
     const doc = menuRef.current?.ownerDocument ?? (typeof document === "undefined" ? null : document);
     const activeEl = doc?.activeElement ?? null;
     const s = refs.current.sub;

@@ -75,10 +75,16 @@ function makeFakeElement({
 
 function matchesMenuItem(el, selector) {
   if (!selector) return false
+  if (selector.includes('input') && !selector.includes('button')) {
+    return (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && !el.disabled
+  }
+  if (selector.includes('button,input')) {
+    return ['BUTTON', 'INPUT', 'TEXTAREA', 'A'].includes(el.tagName) && !el.disabled
+  }
   const role = el.role ?? ''
   if (el.tagName === 'BUTTON' && role.startsWith('menuitem') && !el.disabled) return true
   if (el.tagName === 'A' && role.startsWith('menuitem') && el.getAttribute('aria-disabled') !== 'true') return true
-  if (el.tagName === 'BUTTON' && role === 'switch' && !el.disabled) return true
+  if (selector.includes('switch') && el.tagName === 'BUTTON' && role === 'switch' && !el.disabled) return true
   return false
 }
 
@@ -890,6 +896,175 @@ test('JSDOM: open useAnchoredMenu inside a Dialog with useModalFocusTrap handles
     assert.equal(menuApi.isOpen, false)
     assert.deepEqual(dismissed, ['tab'])
     assert.equal(doc.activeElement, nextBtn)
+  } finally {
+    cleanup()
+  }
+})
+
+test('JSDOM: useInlineMenu marks closing menu inert synchronously on Tab so default Tab skips lingering menu to next sibling, and clears inert on reopen', () => {
+  const { doc, exports: { useInlineMenu }, render, dispatchTab, cleanup } = loadJsdomHarness()
+  try {
+    const root = doc.createElement('div')
+    const triggerBtn = doc.createElement('button')
+    triggerBtn.textContent = 'Model'
+    const menuEl = doc.createElement('div')
+    menuEl.setAttribute('role', 'menu')
+    const searchInput = doc.createElement('input')
+    searchInput.type = 'search'
+    const modelA = doc.createElement('button')
+    modelA.setAttribute('role', 'menuitemradio')
+    modelA.textContent = 'Model A'
+    const modelB = doc.createElement('button')
+    modelB.setAttribute('role', 'menuitemradio')
+    modelB.textContent = 'Model B'
+    menuEl.append(searchInput, modelA, modelB)
+    const permissionsBtn = doc.createElement('button')
+    permissionsBtn.textContent = 'Permissions'
+    root.append(triggerBtn, menuEl)
+    doc.body.append(root, permissionsBtn)
+
+    let api
+    function InlineModelHost() {
+      api = useInlineMenu()
+      api.root.current = root
+      api.button.current = triggerBtn
+      // Simulate Collapse keeping menuEl mounted in the DOM during exit linger.
+      api.menu.current = menuEl
+      return null
+    }
+
+    render(InlineModelHost, {})
+    triggerBtn.focus()
+    api.open()
+    render(InlineModelHost, {})
+    assert.equal(api.isOpen, true)
+    assert.equal(menuEl.inert, false)
+    assert.equal(doc.activeElement, searchInput)
+
+    // Tab from search input -> first model item (stays open).
+    const tabToItem = dispatchTab(searchInput)
+    assert.equal(tabToItem.defaultPrevented, true)
+    assert.equal(doc.activeElement, modelA)
+
+    // Tab from model item -> restores trigger and marks menuEl inert BEFORE React re-renders,
+    // so the browser's default Tab skips the lingering in-flow menu and lands on Permissions.
+    const tabOut = dispatchTab(modelA)
+    assert.equal(tabOut.defaultPrevented, false)
+    assert.equal(doc.activeElement, triggerBtn)
+    assert.equal(menuEl.inert, true)
+    const tabbable = [...doc.querySelectorAll('button, input')].filter(el => {
+      for (let node = el; node; node = node.parentElement) {
+        if (node.inert) return false
+      }
+      return true
+    })
+    assert.equal(tabbable[tabbable.indexOf(doc.activeElement) + 1], permissionsBtn)
+
+    // React flushes close while menuEl stays mounted in Collapse linger.
+    render(InlineModelHost, {})
+    assert.equal(api.isOpen, false)
+    assert.equal(menuEl.inert, true)
+
+    // Reopening during linger clears inert and refocuses the reused search input (not modelA).
+    triggerBtn.focus()
+    api.open()
+    render(InlineModelHost, {})
+    assert.equal(api.isOpen, true)
+    assert.equal(menuEl.inert, false)
+    assert.equal(doc.activeElement, searchInput)
+  } finally {
+    cleanup()
+  }
+})
+
+test('JSDOM: useAnchoredMenu reopening during exit linger refocuses reused search input instead of first menuitem', () => {
+  const { doc, win, exports: { useAnchoredMenu }, render, cleanup } = loadJsdomHarness()
+  try {
+    const triggerBtn = doc.createElement('button')
+    triggerBtn.textContent = 'Model'
+    const menuEl = doc.createElement('div')
+    menuEl.setAttribute('role', 'menu')
+    const searchInput = doc.createElement('input')
+    searchInput.type = 'search'
+    const firstModel = doc.createElement('button')
+    firstModel.setAttribute('role', 'menuitemradio')
+    firstModel.textContent = 'Model A'
+    menuEl.append(searchInput, firstModel)
+    doc.body.append(triggerBtn, menuEl)
+
+    let api
+    function LingerSearchHost() {
+      api = useAnchoredMenu(240, 'right')
+      api.button.current = triggerBtn
+      // Keep menuEl attached across close/reopen to simulate useLinger exit window.
+      api.menu.current = menuEl
+      return null
+    }
+
+    render(LingerSearchHost, {})
+    triggerBtn.focus()
+    api.open()
+    render(LingerSearchHost, {})
+    render(LingerSearchHost, {})
+    assert.equal(api.isOpen, true)
+    assert.equal(doc.activeElement, searchInput)
+
+    // Close via Escape -> restores trigger and marks lingering menu inert.
+    const esc = new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    searchInput.dispatchEvent(esc)
+    render(LingerSearchHost, {})
+    assert.equal(api.isOpen, false)
+    assert.equal(doc.activeElement, triggerBtn)
+    assert.equal(menuEl.inert, true)
+
+    // Reopen before exit linger finishes -> clears inert and focuses searchInput, not firstModel.
+    api.open()
+    render(LingerSearchHost, {})
+    render(LingerSearchHost, {})
+    assert.equal(api.isOpen, true)
+    assert.equal(menuEl.inert, false)
+    assert.equal(doc.activeElement, searchInput)
+  } finally {
+    cleanup()
+  }
+})
+
+test('JSDOM: focusFirstMenuItem prefers first menuitem* over leading role="switch" in FolderMenu multi-select, while Arrow keys still reach switch', () => {
+  const { doc, win, exports: { focusFirstMenuItem, stepMenuFocus }, cleanup } = loadJsdomHarness()
+  try {
+    const trigger = doc.createElement('button')
+    const menu = doc.createElement('div')
+    menu.setAttribute('role', 'menu')
+    const multiSwitch = doc.createElement('button')
+    multiSwitch.setAttribute('role', 'switch')
+    const doneBtn = doc.createElement('button')
+    doneBtn.className = 'bt-folder-mode-done'
+    const firstFolder = doc.createElement('button')
+    firstFolder.setAttribute('role', 'menuitemcheckbox')
+    const secondFolder = doc.createElement('button')
+    secondFolder.setAttribute('role', 'menuitemcheckbox')
+    menu.append(multiSwitch, doneBtn, firstFolder, secondFolder)
+    doc.body.append(trigger, menu)
+
+    trigger.focus()
+    assert.equal(focusFirstMenuItem(menu), true)
+    assert.equal(doc.activeElement, firstFolder, 'initial focus lands on first folder menuitem, not Multiple switch')
+
+    // ArrowUp from firstFolder steps onto the Multiple switch.
+    const upEv = new win.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })
+    assert.equal(stepMenuFocus(menu, upEv, trigger), true)
+    assert.equal(doc.activeElement, multiSwitch)
+
+    // Menu with only a switch still falls back to focusing it.
+    const switchOnlyMenu = doc.createElement('div')
+    switchOnlyMenu.setAttribute('role', 'menu')
+    const soloSwitch = doc.createElement('button')
+    soloSwitch.setAttribute('role', 'switch')
+    switchOnlyMenu.append(soloSwitch)
+    doc.body.append(switchOnlyMenu)
+    trigger.focus()
+    assert.equal(focusFirstMenuItem(switchOnlyMenu), true)
+    assert.equal(doc.activeElement, soloSwitch)
   } finally {
     cleanup()
   }

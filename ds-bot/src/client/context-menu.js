@@ -5,7 +5,7 @@ import { isMainOf } from './sources.js'
 import { HEADER, currentPart, stripHeader } from './text.js'
 import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, ChevronDownIcon, PeopleIcon, SignOutIcon } from './icons.js'
 import { BotMark, RoomAvatar } from './mark.js'
-import { ESCAPE_PRIORITY, useEscape, useMenuTab } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, isTabKey, useEscape, useMenuTab } from './overlay-hooks.js'
 import { focusFirstMenuItem, restoreFocus, stepMenuFocus, useViewport, viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
@@ -246,7 +246,7 @@ function useContextMenuKeyboard({ menuRef, triggerRef, active, sub = null, onClo
   }, [active, menuRef, triggerRef])
 
   useMenuTab((event) => {
-    if (event.key !== 'Tab' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return null
+    if (!isTabKey(event)) return null
     const doc = menuRef.current?.ownerDocument ?? (typeof document === 'undefined' ? null : document)
     const activeEl = doc?.activeElement ?? null
     const s = refs.current.sub

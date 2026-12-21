@@ -4,7 +4,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MENU_ITEM_SELECTOR, SPRING_SLIDE, focusFirstMenuItem, restoreFocus, stepMenuFocus, useLinger, useViewport, viewBottom } from '../motion.js'
-import { ESCAPE_PRIORITY, collectFocusableControls, isTabKey, useEscape, useMenuTab } from '../overlay-hooks.js'
+import { ESCAPE_PRIORITY, acquireInert, collectFocusableControls, isTabKey, releaseInert, useEscape, useMenuTab } from '../overlay-hooks.js'
 import { registerPopupOwner } from '../popup-ownership.js'
 import { measureScrollFade, useScrollFade } from './scroll-fade.js'
 
@@ -35,10 +35,28 @@ export function handleMenuTab(menuEl, triggerEl, event, onDismiss) {
   }
   if (inMenu || inTrigger) restoreFocus(triggerEl)
   onDismiss()
+  if (menuEl && typeof menuEl === 'object' && !menuEl.inert) menuEl.inert = true
   return { dismissed: menuEl ? [menuEl] : [] }
 }
 
 function useMenuKeyboard(isOpen, menu, button, onTabDismiss, onEscDismiss) {
+  const inertEl = useRef(null)
+  const markInert = (el) => {
+    if (!el || inertEl.current === el) return
+    if (inertEl.current) releaseInert(inertEl.current)
+    inertEl.current = el
+    acquireInert(el)
+  }
+  const clearInert = () => {
+    if (!inertEl.current) return
+    releaseInert(inertEl.current)
+    inertEl.current = null
+  }
+  useLayoutEffect(() => {
+    if (isOpen) clearInert()
+    else markInert(menu.current)
+  }, [isOpen, menu])
+  useEffect(() => clearInert, [])
   useEffect(() => {
     if (!isOpen) return undefined
     focusFirstMenuItem(menu.current)
@@ -46,8 +64,15 @@ function useMenuKeyboard(isOpen, menu, button, onTabDismiss, onEscDismiss) {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [isOpen, menu, button])
-  useMenuTab((event) => handleMenuTab(menu.current, button.current, event, onTabDismiss), isOpen)
-  useEscape(() => { onEscDismiss(); restoreFocus(button.current) }, isOpen, { priority: ESCAPE_PRIORITY.MENU })
+  useMenuTab((event) => handleMenuTab(menu.current, button.current, event, () => {
+    markInert(menu.current)
+    onTabDismiss()
+  }), isOpen)
+  useEscape(() => {
+    markInert(menu.current)
+    onEscDismiss()
+    restoreFocus(button.current)
+  }, isOpen, { priority: ESCAPE_PRIORITY.MENU })
 }
 
 // A menu that opens under its trigger, or above when the window has no room below.
@@ -132,7 +157,7 @@ export function Collapse({ open, children }) {
     setExpanded(open)
   }, [open])
   if (!shown) return null
-  return h('div', { ref: box, className: 'bt-collapse', 'data-open': expanded || undefined },
+  return h('div', { ref: box, className: 'bt-collapse', 'data-open': expanded || undefined, inert: !open || undefined },
     h('div', { className: 'bt-collapse-in' }, open ? children : last.current))
 }
 
