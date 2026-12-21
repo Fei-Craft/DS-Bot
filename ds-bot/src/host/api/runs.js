@@ -11,9 +11,12 @@ import { validateViewAnswer } from '../../deep-view/core.js'
 import { HANDOFF_ACK, REPLY_KIND } from '../constants.js'
 import { viewReply } from '../parts.js'
 import { textOf } from '../text.js'
+import { resolveLogicalSession } from '../threads.js'
 import { turnFailure } from '../turns.js'
 import { usageChunk } from '../usage.js'
 import { sanitizeRunError } from './routes.js'
+
+const EXECUTING_WORK_STATUSES = new Set(['running', 'stopping'])
 
 const EVENT_BUFFER_MAX = 400
 const IDEMPOTENCY_MAX_LEN = 200
@@ -974,17 +977,111 @@ export function createRunCoordinator(rt, auth) {
     emitRunEvent(tracker, 'run.resumed', { status: 'running' })
   }
 
+  // Approval text crossing the External API is re-masked by the approval's resolved
+  // Bot and room scope, not only by its Session, which may be a retired or switching
+  // part the vault no longer maps to a group.
+  function redactApprovalText(entry, value) {
+    if (typeof value !== 'string' || value === '') return value
+    const sessionId = entry?.ownerSessionId ?? entry?.sessionId
+    if (typeof rt.redactGroupVaultScope === 'function') {
+      return rt.redactGroupVaultScope({ sessionId, botId: entry?.botId, roomId: entry?.roomId }, value)
+    }
+    return rt.redactGroupVault?.(sessionId, value) ?? value
+  }
+
   function approvalActionOf(entry) {
-    const isPrivacyApproval = rt.isPrivacyApproval?.(entry.id) === true
+    const isLocalOnly = rt.isPrivacyApproval?.(entry.id) === true || rt.isLocalOnlyApproval?.(entry.id) === true
+    const reason = redactApprovalText(entry, entry.reason)
     return {
       kind: 'approval',
       actionId: entry.id,
       botId: entry.botId,
       sessionId: entry.sessionId,
-      summary: `${entry.tool || 'tool'}${entry.reason ? `: ${entry.reason}` : ''}`,
+      summary: `${entry.tool || 'tool'}${reason ? `: ${reason}` : ''}`,
       options: ['allow', 'reject'],
-      canRespondViaApi: entry.answerable === true && !isPrivacyApproval,
+      canRespondViaApi: entry.answerable === true && !isLocalOnly,
     }
+  }
+
+  function isArchivedOrSwitchingSession(sid) {
+    if (typeof sid !== 'string' || sid === '') return false
+    return rt.pastOwners?.has(sid) === true || rt.own?.(rt.state?.switching, sid) !== undefined
+  }
+
+  // A retired (`pastOwners`) or in-flight switching part this group Run neither tracks
+  // nor speaks through as the room's current member Session.
+  function isHistoricalGroupSession(tracker, sid) {
+    if (typeof sid !== 'string' || sid === '') return false
+    if (tracker.sessions.has(sid) || tracker.run.sessionId === sid) return false
+    if (rt.groupOwners?.get(sid)?.roomId === tracker.run.target.id) return false
+    return isArchivedOrSwitchingSession(sid)
+  }
+
+  // The segment a room Work belongs to. A Work that is executing stays in the Session it
+  // was claimed into. A Work that is not executing (queued, waiting, paused) is delivered
+  // again through its logical address, like the dispatcher does, so a row still carrying
+  // a retired Session id but re-bound to the member's current part is not historical.
+  function workSegmentOf(work) {
+    if (EXECUTING_WORK_STATUSES.has(work.status)) return work.sessionId
+    const resolve = typeof rt.resolveLogicalSession === 'function'
+      ? rt.resolveLogicalSession
+      : address => resolveLogicalSession(rt, address)
+    const rebound = typeof work.logicalAddress === 'string' ? resolve(work.logicalAddress) : undefined
+    return typeof rebound === 'string' && rebound !== '' ? rebound : work.sessionId
+  }
+
+  // An approval owned by a historical segment of the room. Shared by the pending-action
+  // filter and room settlement so a wait the Run never surfaces can never hold it open.
+  function isHistoricalGroupApproval(tracker, entry) {
+    if (!entry) return false
+    const approvalId = entry.id ?? entry.approvalId
+    if (entry.archived === true || (approvalId !== undefined && rt.approvalById?.(approvalId)?.archived === true)) return true
+    const ownerSid = entry.ownerSessionId ?? entry.sessionId
+    if (ownerSid === undefined) return false
+    if (tracker.sessions.has(ownerSid) || (entry.sessionId !== undefined && tracker.sessions.has(entry.sessionId))) return false
+    if (rt.groupOwners?.get(ownerSid)?.roomId === tracker.run.target.id) return false
+    return isHistoricalGroupSession(tracker, ownerSid) || isHistoricalGroupSession(tracker, entry.sessionId)
+  }
+
+  function matchesGroupApproval(tracker, entry, { workId } = {}) {
+    if (!entry || entry.roomId !== tracker.run.target.id) return false
+    if (entry.taskId !== undefined || (typeof workId === 'string' && workId.startsWith('task:'))) return false
+    return !isHistoricalGroupApproval(tracker, entry)
+  }
+
+  // Projects an open SQLite approval wait onto the live approval it mirrors, so the
+  // ownership checks see the same owner, room, task, and archived flag as the live card.
+  function approvalWaitCandidate(wait) {
+    const meta = wait.meta ?? {}
+    const approvalId = String(meta.approvalId ?? (wait.targetId?.startsWith('approval:') ? wait.targetId.slice(9) : wait.waitId))
+    const liveEntry = rt.approvalById?.(approvalId)
+    const candidate = {
+      ...meta,
+      ...(liveEntry !== undefined ? {
+        id: liveEntry.id,
+        sessionId: liveEntry.sessionId ?? meta.sessionId,
+        ownerSessionId: liveEntry.ownerSessionId ?? meta.ownerSessionId,
+        botId: liveEntry.botId ?? meta.botId,
+        roomId: liveEntry.roomId ?? meta.roomId,
+        taskId: liveEntry.taskId ?? meta.taskId,
+      } : { id: approvalId }),
+      ...(liveEntry?.archived === true || meta.archived === true ? { archived: true } : {}),
+    }
+    return { approvalId, liveEntry, candidate }
+  }
+
+  function matchesRunApproval(tracker, entry, { workId, requireChatTurn = false } = {}) {
+    if (!entry) return false
+    const { run } = tracker
+    if (run.target.kind === 'group') {
+      return matchesGroupApproval(tracker, entry, { workId })
+    }
+    if (run.mode === 'chat') {
+      if (requireChatTurn && tracker.chatTurn === undefined) return false
+      return entry.sessionId === run.sessionId
+    }
+    return tracker.sessions.has(entry.sessionId)
+      || Boolean(run.taskId && (entry.taskId === run.taskId || workId === `task:${run.taskId}`))
   }
 
   // Inspects whether a Bot/session/room currently has any open human-interaction card
@@ -1000,10 +1097,7 @@ export function createRunCoordinator(rt, auth) {
     // 1. Open tool approvals (live view, preserving privacy check)
     const approvals = rt.approvalsView?.() ?? []
     for (const entry of approvals) {
-      const match = roomId !== undefined
-        ? entry.roomId === roomId
-        : (sessionIds.includes(entry.sessionId) || (run.taskId && entry.taskId === run.taskId))
-      if (!match) continue
+      if (!matchesRunApproval(tracker, entry)) continue
       return approvalActionOf(entry)
     }
 
@@ -1092,25 +1186,29 @@ export function createRunCoordinator(rt, auth) {
         for (const wait of openWaits) {
           if (wait.kind !== 'approval' && wait.kind !== 'secret' && wait.kind !== 'user_question') continue
           const meta = wait.meta ?? {}
-          const match = roomId !== undefined
-            ? meta.roomId === roomId
-            : (sessionIds.includes(meta.sessionId)
-              || (run.taskId && (meta.taskId === run.taskId || wait.workId === `task:${run.taskId}`)))
-          if (!match) continue
           if (wait.kind === 'approval') {
-            const approvalId = String(meta.approvalId ?? (wait.targetId.startsWith('approval:') ? wait.targetId.slice(9) : wait.waitId))
-            const isPrivacy = meta.privacy === true || rt.isPrivacyApproval?.(approvalId) === true
-            const reason = rt.redactGroupVault?.(meta.sessionId, meta.reason) ?? meta.reason
+            const { approvalId, liveEntry, candidate } = approvalWaitCandidate(wait)
+            if (!matchesRunApproval(tracker, candidate, { workId: wait.workId })) continue
+            const isLocalOnly = meta.privacy === true
+              || meta.localHumanOnly === true
+              || rt.isPrivacyApproval?.(approvalId) === true
+              || rt.isLocalOnlyApproval?.(approvalId) === true
+            const reason = redactApprovalText(candidate, meta.reason)
             return {
               kind: 'approval',
               actionId: approvalId,
-              botId: meta.botId ?? botId ?? null,
-              sessionId: meta.sessionId ?? run.sessionId,
+              botId: candidate.botId ?? botId ?? null,
+              sessionId: candidate.sessionId ?? run.sessionId,
               summary: `${meta.tool || 'tool'}${reason ? `: ${reason}` : ''}`,
               options: ['allow', 'reject'],
-              canRespondViaApi: !isPrivacy && rt.approvalById?.(approvalId)?.answer !== undefined,
+              canRespondViaApi: !isLocalOnly && liveEntry?.answer !== undefined,
             }
           }
+          const match = roomId !== undefined
+            ? matchesGroupApproval(tracker, meta, { workId: wait.workId })
+            : (sessionIds.includes(meta.sessionId)
+              || (run.taskId && (meta.taskId === run.taskId || wait.workId === `task:${run.taskId}`)))
+          if (!match) continue
           if (wait.kind === 'secret') {
             if (roomId !== undefined || meta.roomId !== undefined) continue
             return {
@@ -1198,15 +1296,45 @@ export function createRunCoordinator(rt, auth) {
     const db = readableDb()
     if (db) {
       try {
-        const activeRoomWorks = db.listWorks({ roomId, activeOnly: true, limit: 50 })
+        // Scan every unsettled room Work: historical rows are skipped below, so a capped
+        // page of newer historical rows could hide an older Work that still runs.
+        const activeRoomWorks = db.listWorks({ roomId, activeOnly: true, limit: null })
           .filter(w => w.apiRunId === null && w.originKind !== 'request_dedup' && w.status !== 'idle')
         const priorSecretIds = tracker?.priorGroupSecretIds
+        // Works running in a retired or switching segment, and waiting Works held only by
+        // historical-segment approvals, use the same ownership rule as the pending-action
+        // filter: the Run never surfaces them, so they never hold it open either.
+        const ignorableWait = wait => (wait.kind === 'secret' && priorSecretIds?.has(wait.meta?.requestId) === true)
+          || (tracker !== undefined && wait.kind === 'approval'
+            && isHistoricalGroupApproval(tracker, approvalWaitCandidate(wait).candidate))
+        // A Work is excluded when it runs in a historical segment, or when it only waits
+        // and every open required wait is ignorable or a call whose target Work is itself
+        // excluded. Follows `call.targetWorkId` edges; a revisited Work (a cycle) counts
+        // as a real hold.
+        const excluded = new Map()
+        const visiting = new Set()
+        const isExcludedWork = (work) => {
+          if (excluded.has(work.workId)) return excluded.get(work.workId)
+          if (visiting.has(work.workId)) return false
+          visiting.add(work.workId)
+          let result = false
+          if (tracker !== undefined && isHistoricalGroupSession(tracker, workSegmentOf(work))) {
+            result = true
+          } else if (work.status === 'waiting') {
+            const required = db.listWaits({ workId: work.workId, status: 'open', limit: null }).filter(wait => wait.required)
+            result = required.length > 0 && required.every(wait => {
+              if (ignorableWait(wait)) return true
+              if (tracker === undefined || wait.kind !== 'call' || typeof wait.targetWorkId !== 'string') return false
+              const target = db.getWork(wait.targetWorkId)
+              return target !== undefined && target !== null && isExcludedWork(target)
+            })
+          }
+          visiting.delete(work.workId)
+          excluded.set(work.workId, result)
+          return result
+        }
         for (const work of activeRoomWorks) {
-          if (work.status !== 'waiting' || !priorSecretIds?.size) return false
-          const waits = db.listWaits({ workId: work.workId, status: 'open', limit: 200 })
-          const required = waits.filter(wait => wait.required)
-          if (waits.length === 200 || required.length === 0
-            || required.some(wait => wait.kind !== 'secret' || !priorSecretIds.has(wait.meta?.requestId))) return false
+          if (!isExcludedWork(work)) return false
         }
       } catch { /* best-effort */ }
     }
@@ -1766,20 +1894,23 @@ export function createRunCoordinator(rt, auth) {
   const offApproval = rt.onApproval?.((kind, data) => {
     for (const tracker of active.values()) {
       if (isTerminal(tracker.run.status)) continue
-      const match = tracker.run.target.kind === 'group'
-        ? tracksGroupWork(tracker) && data?.roomId === tracker.run.target.id
-        : tracker.run.mode === 'chat'
-          ? tracker.chatTurn !== undefined && data?.sessionId === tracker.run.sessionId
-          : (tracker.sessions.has(data?.sessionId) || (tracker.run.taskId && data?.taskId === tracker.run.taskId))
-      if (!match) continue
-      if (kind === 'open') {
-        setWaitingHuman(tracker, approvalActionOf(data))
-      } else if (kind === 'settled') {
-        if (tracker.run.pendingAction?.kind === 'approval' && tracker.run.pendingAction.actionId === data?.id) {
-          clearWaitingHuman(tracker)
+      if (kind === 'settled') {
+        // Clear `waiting_human` by the tracked approval id; any closed approval in the
+        // Run's room may also release a SQLite Work hold, so re-check room settlement.
+        const tracked = tracker.run.pendingAction?.kind === 'approval' && tracker.run.pendingAction.actionId === data?.id
+        if (tracked) clearWaitingHuman(tracker)
+        if (tracker.run.target.kind === 'group'
+          && (tracked || (data?.roomId !== undefined && data.roomId === tracker.run.target.id && tracksGroupWork(tracker)))) {
+          scheduleGroupSettleCheck(tracker)
         }
-        if (tracker.run.target.kind === 'group') scheduleGroupSettleCheck(tracker)
+        continue
       }
+      if (kind !== 'open') continue
+      const match = tracker.run.target.kind === 'group'
+        ? tracksGroupWork(tracker) && matchesGroupApproval(tracker, data)
+        : matchesRunApproval(tracker, data, { requireChatTurn: true })
+      if (!match) continue
+      setWaitingHuman(tracker, approvalActionOf(data))
     }
   })
 
@@ -2552,8 +2683,15 @@ export function createRunCoordinator(rt, auth) {
     if (action.kind === 'approval') {
       const live = (rt.approvalsView?.() ?? []).find(entry => entry.id === action.actionId && entry.sessionId === action.sessionId && entry.botId === action.botId && entry.answerable === true)
       if (!live) return { ok: false, status: 409, code: 'run/stale-action', message: 'This approval is no longer open' }
+      const effectiveTracker = tracker ?? { run: record, sessions: new Set(record.sessionId ? [record.sessionId] : []) }
+      if (!matchesRunApproval(effectiveTracker, live)) {
+        return { ok: false, status: 409, code: 'run/stale-action', message: 'This approval is no longer open' }
+      }
       if (rt.isPrivacyApproval?.(live.id) === true) {
         return { ok: false, status: 403, code: 'api/action-not-permitted', message: 'Privacy approvals must be completed by the user on the computer or phone' }
+      }
+      if (rt.isLocalOnlyApproval?.(live.id) === true) {
+        return { ok: false, status: 403, code: 'api/action-not-permitted', message: 'This approval must be completed by the user on the computer or phone' }
       }
     }
     if (action.kind === 'question' && rt.own(state.questions, action.sessionId)?.id !== action.actionId) {
@@ -2571,7 +2709,17 @@ export function createRunCoordinator(rt, auth) {
       if (choice !== 'allow' && choice !== 'reject') {
         return { ok: false, status: 400, code: 'api/invalid', message: 'choice must be "allow" or "reject"' }
       }
-      rt.answerApproval(action.actionId, choice)
+      try {
+        rt.answerApproval(action.actionId, choice, { channel: 'api' })
+      } catch (error) {
+        if (error?.code === 'bot/refused') {
+          return { ok: false, status: 403, code: 'api/action-not-permitted', message: error.message || 'This approval must be completed by the user on the computer or phone' }
+        }
+        if (error?.code === 'bot/stale') {
+          return { ok: false, status: 409, code: 'run/stale-action', message: 'This approval is no longer open' }
+        }
+        throw error
+      }
       if (tracker !== undefined) clearWaitingHuman(tracker)
       return { ok: true, run: toPublicView(record) }
     }
@@ -2621,7 +2769,7 @@ export function createRunCoordinator(rt, auth) {
       }
       delete state.views[action.sessionId]
       try {
-        await rt.ensureCapabilities(action.sessionId)
+        await rt.ensureCapabilities(action.sessionId, { visible: true })
         const agent = await rt.resolveAgent(action.sessionId)
         agent.followup(createUserMessage({ content: [{ type: 'text', text: reply.text }], source: { ...reply.source, rpcId: `api:${principal.keyId}:${record.runId}:v` } }))
         await ctx.sessions.flush(agent.session)

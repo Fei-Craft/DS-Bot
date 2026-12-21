@@ -36,6 +36,14 @@ export function install(rt) {
   })
 
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+    if (!signal?.aborted && typeof rt.browserPreStep === 'function') {
+      try {
+        await rt.browserPreStep({ agent, signal })
+      } catch (error) {
+        if (signal?.aborted) throw error
+        rt.warn?.('ds-bot: browser pre-step failed: %s', error)
+      }
+    }
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted) return decision
     await rt.load()

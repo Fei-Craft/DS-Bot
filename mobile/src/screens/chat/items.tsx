@@ -14,10 +14,9 @@ import { Markdown, hasBlockContent } from './markdown.tsx'
 import { useTeam } from '../../team/context.tsx'
 import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { formatBytes } from '../../team/upload.ts'
-import { ViewCard } from './view.tsx'
+import { ViewBlueprintBody, ViewCard } from './view.tsx'
 import { viewHasControls } from './inline-views.ts'
-import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
-import { viewAnswerText } from '../../../../ds-bot/src/deep-view/core-lite.js'
+import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
 import { PhotoActions } from './photo-actions.tsx'
 
@@ -36,12 +35,14 @@ export interface ChatItem {
   // A group round's event (mobile.js replyItem): failed, missed, approval, done…
   event?: string
   code?: string
+  status?: number
   name?: string
   botId?: string
   sessionId?: string
   images?: number
   // The IM platform a user message came in over (parts.js viaOf).
   via?: string
+  requestId?: string
   imageRefs?: ImageRef[]
   fileRefs?: FileRef[]
   files?: FileRef[]
@@ -144,7 +145,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     if (item.role === 'paused') return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{t('Paused after {count} Bot relays. Waiting: {names}', { count: item.ms ?? 0, names: item.text ?? '' })}</Text>
     if (item.role === 'schedule') return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{item.text ? t('Scheduled task: {text}', { text: item.text }) : t('Routine started')}</Text>
     const name = item.name ?? t('a Bot')
-    const round = roundEventText(name, item.event, item.text, item.code)
+    const round = roundEventText(name, item.event, item.text, item.code, item.status)
     if (round !== undefined) return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{round}</Text>
     const label = { request: t('asked for work'), reply: t('replied'), report: t('reported back'), stopped: t('stopped') }[item.role ?? ''] ?? item.role ?? ''
     return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{t('{name} {event}', { name: item.name ?? t('a Bot'), event: label })}</Text>
@@ -158,6 +159,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
           <Text style={[type.small, { color: p.ink2, fontWeight: '500', flex: 1, minWidth: 0 }]}>{prompt}</Text>
           <DeepViewBadge label={badge} p={p} />
         </View>
+        {item.view !== undefined ? <ViewBlueprintBody sessionId={rowSessionId ?? ''} root={item.view} p={p} readOnly /> : null}
       </DeepViewCard>
     )
   }
@@ -212,17 +214,14 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
         </DeepViewCard>
       )
     }
-    const viewReplies = (item.views ?? []).map((entry, i) => {
-      const answer = (item.answers ?? []).find(a => a.id === entry.id) ?? item.answers?.[i]
-      const detail = answer !== undefined && entry.view !== undefined ? viewAnswerText(entry.view, answer as never) : ''
-      return { title: entry.title, detail }
-    })
+    const viewReplies = settledViewReplies(item)
     if (viewReplies.length > 0) return (
       <DeepViewCard variant="settled" indent={inRoom && !flat} onLongPress={longPress} p={p}>
         {viewReplies.map((reply, i) => (
           <View key={i} style={{ gap: 4 }}>
             {reply.title ? <Text style={[type.small, { color: p.ink2, fontWeight: '500' }]}>{reply.title}</Text> : null}
             <Text style={[type.small, { color: p.ink }]}>{reply.detail !== '' ? reply.detail : source}</Text>
+            {reply.view !== undefined ? <ViewBlueprintBody sessionId={rowSessionId ?? ''} root={reply.view} settledAnswer={reply.answer} p={p} readOnly /> : null}
           </View>
         ))}
       </DeepViewCard>
