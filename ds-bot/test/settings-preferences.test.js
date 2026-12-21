@@ -268,7 +268,12 @@ test('the shell adapter uses public configForms, locale and dotted Remote servic
 })
 
 test('a stored value outside the options shows itself, and only an empty list shows Loading', () => {
-  const label = element => element.props.children[0].props.children[0]
+  const label = (element) => {
+    const span = element.props.children[0].props.children[0]
+    assert.equal(span.type, 'span')
+    assert.equal(span.props.className, 'bt-select-label')
+    return span.props.children[0]
+  }
   assert.equal(label(PreferenceSelect({ label: 'Mode', value: 'custom', options: [{ id: 'a', label: 'A' }], pick() {} })), 'custom')
   assert.equal(label(PreferenceSelect({ label: 'Mode', value: 'a', options: [{ id: 'a', label: 'A' }], pick() {} })), 'A')
   assert.equal(label(PreferenceSelect({ label: 'Mode', value: 'custom', options: [], pick() {} })), 'Loading…')
