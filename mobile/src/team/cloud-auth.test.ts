@@ -887,3 +887,61 @@ test('a later caller retries after the captured refresh has already failed', asy
   assert.equal(secondToken, 'access-2')
   assert.equal(requests, 2)
 })
+
+
+test('a cleared web client notices a newer shared session after local sign-out', async () => {
+  const store = memoryStore()
+  store.bag.set('dsbot.cloudAuth', JSON.stringify({
+    issuer: ISSUER,
+    refreshToken: 'old-refresh',
+    user: { displayName: 'Old' },
+    updatedAt: 1,
+  }))
+  const client = createCloudAuthClient({
+    store,
+    fetchFn: async () => new Response('{}', { status: 404 }),
+  })
+  assert.equal((await client.loadCloudSession())?.refreshToken, 'old-refresh')
+
+  // This models another same-origin tab completing a later sign-in after this
+  // tab cleared its in-memory session.
+  await client.clearCloudSession()
+  await store.setItemAsync('dsbot.cloudAuth', JSON.stringify({
+    issuer: ISSUER,
+    refreshToken: 'new-refresh',
+    user: { displayName: 'New' },
+    updatedAt: Date.now() + 1,
+  }))
+
+  assert.equal((await client.loadCloudSession())?.refreshToken, 'new-refresh')
+})
+
+test('a caller whose captured refresh failed retries after the failed promise settled', async () => {
+  const { client, store, held, waitHeld } = await heldSessionClient()
+  const first = client.getCloudAccessToken({ forceRefresh: true })
+  await waitHeld(1)
+
+  const blocked = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const get = store.getItemAsync
+  let blockNextRead = true
+  store.getItemAsync = async key => {
+    if (blockNextRead) {
+      blockNextRead = false
+      blocked.resolve()
+      await release.promise
+    }
+    return get(key)
+  }
+
+  const second = client.getCloudAccessToken({ forceRefresh: true })
+  await blocked.promise
+  held[0].answer(500, { error: 'temporary_failure' })
+  assert.equal(await first, undefined)
+
+  release.resolve()
+  await waitHeld(2)
+  assert.equal(held[1].body.refresh_token, 'old-refresh')
+  held[1].answer(200, { access_token: 'recovered-access', refresh_token: 'recovered-refresh' })
+  assert.equal(await second, 'recovered-access')
+})
