@@ -8310,4 +8310,69 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
     assert.equal(updateRes.error?.code, 'bot/refused')
     assert.equal(updateCalls, 0, 'updateBundle must NEVER run when pre-update disable was overridden')
   }
+
+  // 6. R7-P1: stale trustedOfficialBundles entries are cleared on restart-required removal
+  //    and pruned in refreshBundles after out-of-band removal.
+  {
+    const pkg = '@deepseek-ai/dsh-subagent-codex'
+    let installedBundle = {
+      name: pkg,
+      version: '1.0.0',
+      source: `${pkg}@1.0.0`,
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: true,
+    }
+    const toggles = []
+    const { rt, call, stop } = startRuntime({
+      config: { ownWindow: false },
+      state: {
+        version: 1,
+        plugins: {
+          trustedOfficialBundles: { [pkg]: { version: '1.0.0', source: `${pkg}@1.0.0` } },
+        },
+      },
+      services: {
+        pluginManager: {
+          async listBundles() { return installedBundle ? [{ ...installedBundle }] : [] },
+          async removeBundle() {
+            return { changed: true, application: 'restart-required', restartReason: 'no-hmr' }
+          },
+          async setBundleEnabled(name, enabled) {
+            toggles.push([name, enabled])
+            if (installedBundle) installedBundle.enabled = enabled
+            return { changed: true, application: 'applied', target: name, enabled }
+          },
+        },
+      },
+    })
+    t.after(stop)
+    await rt.load()
+
+    const rmRes = await call('plugins-remove', { id: `dsh:${pkg}` })
+    assert.equal(rmRes.ok, true, JSON.stringify(rmRes.error))
+    assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'restart-required removeBundle must revoke trustedOfficialBundles immediately')
+
+    // Out-of-band removal followed by independent newer official install in shared DSH host.
+    rt.state.plugins.trustedOfficialBundles[pkg] = { version: '1.0.0', source: `${pkg}@1.0.0` }
+    installedBundle = null
+    await rt.plugins.reconcileAll()
+    assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'refreshBundles must prune stale trustedOfficialBundles after out-of-band removal')
+
+    installedBundle = {
+      name: pkg,
+      version: '2.0.0',
+      source: `${pkg}@2.0.0`,
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: true,
+    }
+    await rt.plugins.reconcileAll()
+    assert.deepEqual(toggles, [], 'newer independently installed official bundle after out-of-band removal must NOT be disabled by stale provenance')
+    assert.equal(installedBundle.enabled, true)
+  }
 })

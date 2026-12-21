@@ -771,6 +771,14 @@ export function install(rt) {
           pruned = true
         }
       }
+      for (const pkg of Object.keys(store.trustedOfficialBundles)) {
+        const bundle = next.get(pkg)
+        const pendingAction = pendingRestartPackages.get(pkg)?.action
+        if ((!bundle || !isBundleResolvable(bundle)) && pendingAction !== 'install' && pendingAction !== 'update') {
+          delete store.trustedOfficialBundles[pkg]
+          pruned = true
+        }
+      }
       if (pruned && !isReadOnly()) void rt.save().catch(() => {})
     } catch (error) {
       rt.warn?.('ds-bot: failed to list DSH bundles: %s', error?.message ?? error)
@@ -1978,6 +1986,7 @@ export function install(rt) {
           fingerprint: null,
           hashError: check.inputs.hashError ?? null,
           killed: Boolean(check.kill),
+          blocked: true,
         }
       }
       return null
@@ -1994,7 +2003,13 @@ export function install(rt) {
       nativeId: spec.descriptor?.id ?? null,
     })
     if (!inputs || inputs.kind === 'builtin') return null
-    return { inputs, fingerprint: inputs.hashError ? null : consentFingerprint(inputs), hashError: inputs.hashError ?? null, killed: false }
+    return {
+      inputs,
+      fingerprint: inputs.hashError ? null : consentFingerprint(inputs),
+      hashError: inputs.hashError ?? null,
+      killed: false,
+      blocked: inputs.kind === 'invalid',
+    }
   }
 
 // One phrasing for the unverifiable state everywhere it surfaces, so the UI, the
@@ -2451,7 +2466,7 @@ function oversizedConsentMessage(hashError) {
       // a recomputed fingerprint that no longer matches what was mounted falls through
       // to the full remount path, where the consent gate re-evaluates and blocks.
       const live = await liveFingerprintOfMount(targetId)
-      const drifted = Boolean(live && (live.killed || live.hashError
+      const drifted = Boolean(live && (live.blocked || live.killed || live.hashError
         || (live.fingerprint ?? null) !== (current.securityFingerprint ?? null)))
       if (!drifted) {
         rt.reapplyToolMasks?.()
@@ -2999,7 +3014,7 @@ function oversizedConsentMessage(hashError) {
           // remount path where the consent gate re-evaluates instead of silently
           // running unconsented bytes.
           const live = await liveFingerprintOfMount(stateKey)
-          const drifted = Boolean(live && (live.killed || live.hashError
+          const drifted = Boolean(live && (live.blocked || live.killed || live.hashError
             || (live.fingerprint ?? null) !== (existing.securityFingerprint ?? null)))
           if (!drifted) continue
         }
@@ -5872,6 +5887,10 @@ function oversizedConsentMessage(hashError) {
         delete store.managedBundles[removedPkg]
         if (actuallyRemovedFromProfile) {
           delete store.customRegistries[removedPkg]
+          delete store.trustedOfficialBundles[removedPkg]
+        } else if (removalResult?.application === 'restart-required') {
+          // Revoke positive official provenance immediately when removal is queued for
+          // restart, while conservatively retaining `customRegistries` until removal finishes.
           delete store.trustedOfficialBundles[removedPkg]
         }
       }
