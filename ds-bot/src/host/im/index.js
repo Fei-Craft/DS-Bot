@@ -2852,6 +2852,7 @@ export function install(rt) {
         }),
         after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message),
         onDrop: () => unmarkCard(conn.id, cardKey, chatKey),
+        onDismiss: () => { inFlightCards.delete(inFlightCardKey(conn.id, cardKey, chatKey)) },
       })
     }
   }
@@ -4316,47 +4317,69 @@ export function install(rt) {
     async 'im-retry'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
+      const targetChatKey = body.chatKey !== undefined && body.chatKey !== null && String(body.chatKey) !== ''
+        ? String(body.chatKey)
+        : undefined
       if (statuses.get(conn.id)?.state !== 'ready') {
         if (runners.has(conn.id)) await stop(conn.id)
         await sync({ retryRecoveryId: conn.id })
       }
       if (!runners.has(conn.id)) return true
       const chats = failedSends.get(conn.id)
-      failedSends.delete(conn.id)
       const runner = runners.get(conn.id)
-      for (const [chatKey, pending] of pendingSends.get(conn.id) ?? []) {
-        pending.firstRetained = undefined
-        pending.waiter = { conn, runner }
-        setSendStatus(conn.id, chatKey, { state: 'retrying' })
-      }
-      for (const [chatKey, jobs] of chats ?? []) {
-        setSendStatus(conn.id, chatKey, { state: 'retrying' })
-        for (const job of jobs) {
-          delete job.failedError
-          delete job.failedPermanent
-          delete job.failedAt
-          enqueue(conn, chatKey, job)
+      const pendingMap = pendingSends.get(conn.id)
+      const retryChat = (chatKey) => {
+        const pending = pendingMap?.get(chatKey)
+        if (pending !== undefined) {
+          pending.firstRetained = undefined
+          pending.waiter = { conn, runner }
+          setSendStatus(conn.id, chatKey, { state: 'retrying' })
+        }
+        const jobs = chats?.get(chatKey)
+        if (jobs !== undefined) {
+          chats.delete(chatKey)
+          setSendStatus(conn.id, chatKey, { state: 'retrying' })
+          for (const job of jobs) {
+            delete job.failedError
+            delete job.failedPermanent
+            delete job.failedAt
+            enqueue(conn, chatKey, job)
+          }
+        }
+        const queue = runner?.queues?.get(chatKey)
+        if (queue !== undefined && queue.retry !== undefined && !queue.draining && queue.jobs.length > 0) {
+          clearSendRetry(queue)
+          queue.jobs[0].attempts = 0
+          setSendStatus(conn.id, chatKey, { state: 'retrying' })
+          void drain(conn, chatKey)
         }
       }
-      for (const [chatKey, queue] of runner?.queues ?? []) {
-        if (queue.retry === undefined || queue.draining || queue.jobs.length === 0) continue
-        clearSendRetry(queue)
-        queue.jobs[0].attempts = 0
-        setSendStatus(conn.id, chatKey, { state: 'retrying' })
-        void drain(conn, chatKey)
+      if (targetChatKey !== undefined) {
+        retryChat(targetChatKey)
+      } else {
+        const keys = new Set([
+          ...(pendingMap?.keys() ?? []),
+          ...(chats?.keys() ?? []),
+          ...(runner?.queues?.keys() ?? []),
+        ])
+        for (const chatKey of keys) retryChat(chatKey)
       }
+      if (chats !== undefined && chats.size === 0) failedSends.delete(conn.id)
       return true
     },
     async 'im-clear-failed'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
       const chats = failedSends.get(conn.id)
-      const dropped = []
+      const dismissed = []
       const clearChat = (chatKey) => {
         const jobs = chats?.get(chatKey)
         if (jobs !== undefined) {
           chats.delete(chatKey)
-          for (const job of jobs) dropped.push(Promise.resolve(job.onDrop?.()).catch(() => {}))
+          // Release in-flight tracking without unmarking card deliveries: calling
+          // onDrop/unmarkCard would make the next dispatchCards() reconcile re-queue
+          // the exact failed card the user explicitly dismissed.
+          for (const job of jobs) dismissed.push(Promise.resolve(job.onDismiss?.()).catch(() => {}))
         }
         const pending = pendingSends.get(conn.id)?.get(chatKey)
         if (pending !== undefined) pending.firstRetained = undefined
@@ -4372,7 +4395,7 @@ export function install(rt) {
         for (const chatKey of keys) clearChat(chatKey)
       }
       if (chats !== undefined && chats.size === 0) failedSends.delete(conn.id)
-      await Promise.all(dropped)
+      await Promise.all(dismissed)
       return true
     },
     async 'im-login-start'(body) {
@@ -4560,6 +4583,12 @@ export function install(rt) {
             // Phase 3: durably commit new account/settings/botId/owner; when no cursor reset is
             // required (same-account session refresh), atomically clear `pendingAccountSwap` here
             // so `im-retry` can confirm durability without leaving an orphaned swap marker.
+            // Snapshot owner auto-pair/chat additions once before rt.save so a concurrent unpair
+            // or chat removal during disk I/O is never resurrected during commit().
+            const ownerId = login.owner !== undefined && String(login.owner.id ?? '') !== '' ? String(login.owner.id) : ''
+            const addOwnerPair = ownerId !== '' && !(Array.isArray(conn.paired) && conn.paired.some(entry => entry.id === ownerId))
+            const addOwnerChat = ownerId !== '' && conn.chats?.[ownerId] === undefined
+            const phase3At = Date.now()
             const applyPhase3 = () => {
               const hadEpoch = Object.hasOwn(conn, 'accountEpoch')
               const prevEpoch = conn.accountEpoch
@@ -4600,13 +4629,11 @@ export function install(rt) {
               }
               conn.paired = Array.isArray(conn.paired) ? [...conn.paired] : []
               conn.chats = conn.chats ? { ...conn.chats } : {}
-              if (login.owner !== undefined && String(login.owner.id ?? '') !== '') {
-                if (!conn.paired.some(entry => entry.id === login.owner.id)) {
-                  conn.paired.push({ id: login.owner.id, name: login.owner.name, at: Date.now() })
-                }
-                if (conn.chats[login.owner.id] === undefined) {
-                  conn.chats[login.owner.id] = { kind: 'direct', title: login.owner.name, at: Date.now() }
-                }
+              if (addOwnerPair && !conn.paired.some(entry => entry.id === ownerId)) {
+                conn.paired.push({ id: ownerId, name: login.owner.name, at: phase3At })
+              }
+              if (addOwnerChat && conn.chats[ownerId] === undefined) {
+                conn.chats[ownerId] = { kind: 'direct', title: login.owner.name, at: phase3At }
               }
               return () => {
                 if (hadEpoch) conn.accountEpoch = prevEpoch; else delete conn.accountEpoch

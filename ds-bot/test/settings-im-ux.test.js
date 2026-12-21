@@ -308,7 +308,7 @@ test('ImPage UX: PlatformTile single button, Credentials edit, WeChat QR re-auth
     const actions = {
       imUpdate: (id, patch) => { calls.push(['imUpdate', id, patch]); return Promise.resolve(true) },
       imRemove: (id) => { calls.push(['imRemove', id]); return Promise.resolve(true) },
-      imRetry: (id) => { calls.push(['imRetry', id]); return Promise.resolve(true) },
+      imRetry: (id, chatKey) => { calls.push(chatKey === undefined ? ['imRetry', id] : ['imRetry', id, chatKey]); return Promise.resolve(true) },
       imClearFailed: (id, chatKey) => { calls.push(['imClearFailed', id, chatKey]); return Promise.resolve(true) },
       imLoginStart: (payload) => { calls.push(['imLoginStart', payload]); return Promise.resolve({ loginId: `lid-${calls.length}`, qr: 'weixin://qr/test', expiresAt: Date.now() + 60_000 }) },
       imLoginWait: () => new Promise(() => {}),
@@ -392,6 +392,20 @@ test('ImPage UX: PlatformTile single button, Credentials edit, WeChat QR re-auth
     assert.match(textOf(tree), /Failed deliveries/)
     assert.match(textOf(tree), /Group chat/)
     assert.match(textOf(tree), /Target removed/)
+
+    const retryBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(retryBtn && !retryBtn.props.disabled, 'Retry button enabled for failed delivery on enabled connection')
+    retryBtn.props.onClick()
+    assert.deepEqual(calls.at(-1), ['imRetry', 'im_fs', 'oc_unnamed'], 'per-chat Retry scopes imRetry to item.chatKey')
+    await new Promise(r => setTimeout(r, 0))
+    const disabledRoster = {
+      ...roster,
+      im: { ...roster.im, connections: roster.im.connections.map(c => (c.id === 'im_fs' ? { ...c, enabled: false } : c)) },
+    }
+    const disabledTree = render(disabledRoster)
+    const disabledRetryBtn = findAll(disabledTree, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.equal(disabledRetryBtn.props.disabled, true, 'per-chat Retry is disabled when connection is turned off')
+    tree = render()
 
     const dismissBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Dismiss')[0]
     assert.ok(dismissBtn, 'Dismiss button rendered for failed delivery')

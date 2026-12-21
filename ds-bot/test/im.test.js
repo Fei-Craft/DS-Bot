@@ -6982,3 +6982,58 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
   await new Promise(resolve => setTimeout(resolve, 60))
   assert.equal(connectsCount, connectsBeforeClearFail, 'published:true clearSwapIntent fsync failure keeps polling fenced until explicit retry')
 })
+
+test('im-retry scopes to chatKey when provided and im-clear-failed does not re-queue dismissed cards', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  await dm(s, 'u1', 'hi', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+  await dm(s, 'u2', 'hi', { chat: { key: 'c2', kind: 'direct', title: 'Bob' } })
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u2', allow: true })
+  await s.flush()
+  s.fake.sent.length = 0
+
+  // Permanently fail sends on both c1 and c2.
+  await dm(s, 'u1', 'from u1', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  s.imTurn('a')
+  s.fake.fails.push(Object.assign(new Error('blocked c1'), { status: 403, permanent: true }))
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'reply u1' }] } })
+  await s.rt.imWhenIdle()
+  await dm(s, 'u2', 'from u2', { chat: { key: 'c2', kind: 'direct', title: 'Bob' } })
+  s.imTurn('a')
+  s.fake.fails.push(Object.assign(new Error('blocked c2'), { status: 403, permanent: true }))
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'reply u2' }] } })
+  await s.rt.imWhenIdle()
+
+  const beforeRetry = s.rt.imStatusView()[conn.id]?.failedSends ?? []
+  assert.deepEqual(beforeRetry.map(x => x.chatKey).sort(), ['c1', 'c2'])
+
+  // Retry ONLY c1: c1 delivers while c2 remains failed untouched.
+  s.fake.sent.length = 0
+  await s.rt.imEndpoint('im-retry', { id: conn.id, chatKey: 'c1' })
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [['c1', 'reply u1']])
+  const afterScopedRetry = s.rt.imStatusView()[conn.id]?.failedSends ?? []
+  assert.deepEqual(afterScopedRetry.map(x => x.chatKey), ['c2'], 'scoped im-retry must not touch other failed chats')
+
+  // Clear c2, then fail a pending question card on c1 and Dismiss it via im-clear-failed.
+  await s.rt.imEndpoint('im-clear-failed', { id: conn.id, chatKey: 'c2' })
+  s.fake.sent.length = 0
+  await dm(s, 'u1', 'ask me', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  s.imTurn('a')
+  s.fake.fails.push(Object.assign(new Error('forbidden card'), { status: 403, permanent: true }))
+  s.rt.state.questions.a = { id: 'q-dismiss-1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  assert.equal((s.rt.imStatusView()[conn.id]?.failedSends ?? []).length, 1, 'card failed permanently and entered failedSends')
+
+  // Dismiss the failed card delivery, then trigger another reconcile save — card must NOT re-queue.
+  await s.rt.imEndpoint('im-clear-failed', { id: conn.id, chatKey: 'c1' })
+  assert.equal((s.rt.imStatusView()[conn.id]?.failedSends ?? []).length, 0)
+  s.fake.sent.length = 0
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0, 'dismissed failed card must not be re-queued on next reconcile')
+  assert.equal((s.rt.imStatusView()[conn.id]?.failedSends ?? []).length, 0)
+})

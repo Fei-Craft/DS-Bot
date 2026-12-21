@@ -694,7 +694,7 @@ function DetailView({ conn, status, roster, actions, onBack }) {
                 h('span', { className: 'bt-tag', 'data-tone': 'error' }, item.count === 1 ? t('1 message') : t('{count} messages', { count: item.count }))),
               item.error ? h('span', { className: 'bt-im-failed-reason' }, hostText(item.error)) : null),
             h('span', { className: 'bt-set-control' },
-              h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly, onClick: () => run(actions.imRetry(conn.id)) }, t('Retry')),
+              h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly || !conn.enabled, onClick: () => run(actions.imRetry(conn.id, item.chatKey)) }, t('Retry')),
               h('button', { type: 'button', className: 'bt-mini bt-im-danger', disabled: busy || readOnly, onClick: () => run(actions.imClearFailed(conn.id, item.chatKey)) }, t('Dismiss'))))
         }))) : null,
     conn.requests.length > 0 ? h('section', { className: 'bt-set-section' },

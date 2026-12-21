@@ -41348,7 +41348,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     imPair: (id, senderId, allow) => after(call2("im-pair", { id, senderId, allow })),
     imUnpair: (id, senderId) => after(call2("im-unpair", { id, senderId })),
     imChat: (id, body) => after(call2("im-chat", { id, ...body })),
-    imRetry: (id) => after(call2("im-retry", { id })),
+    imRetry: (id, chatKey) => after(call2("im-retry", chatKey === void 0 ? { id } : { id, chatKey })),
     imClearFailed: (id, chatKey) => after(call2("im-clear-failed", { id, ...chatKey !== void 0 ? { chatKey } : {} })),
     imLoginStart: (payload) => call2("im-login-start", payload),
     imLoginCancel: (payload) => call2("im-login-cancel", payload),
@@ -95091,7 +95091,7 @@ function DetailView({ conn, status, roster, actions, onBack }) {
             (0, import_react87.createElement)(
               "span",
               { className: "bt-set-control" },
-              (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => run2(actions.imRetry(conn.id)) }, t("Retry")),
+              (0, import_react87.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly || !conn.enabled, onClick: () => run2(actions.imRetry(conn.id, item.chatKey)) }, t("Retry")),
               (0, import_react87.createElement)("button", { type: "button", className: "bt-mini bt-im-danger", disabled: busy || readOnly, onClick: () => run2(actions.imClearFailed(conn.id, item.chatKey)) }, t("Dismiss"))
             )
           );

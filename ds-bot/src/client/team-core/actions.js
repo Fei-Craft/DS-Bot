@@ -625,7 +625,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     imPair: (id, senderId, allow) => after(call('im-pair', { id, senderId, allow })),
     imUnpair: (id, senderId) => after(call('im-unpair', { id, senderId })),
     imChat: (id, body) => after(call('im-chat', { id, ...body })),
-    imRetry: id => after(call('im-retry', { id })),
+    imRetry: (id, chatKey) => after(call('im-retry', chatKey === undefined ? { id } : { id, chatKey })),
     imClearFailed: (id, chatKey) => after(call('im-clear-failed', { id, ...(chatKey !== undefined ? { chatKey } : {}) })),
     imLoginStart: payload => call('im-login-start', payload),
     imLoginCancel: payload => call('im-login-cancel', payload),
