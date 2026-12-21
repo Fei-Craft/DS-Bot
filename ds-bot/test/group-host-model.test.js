@@ -327,3 +327,129 @@ test('session-scoped retryModel cleans up sessionRetry and stops retrying when s
   await rt.retryModel('b', groupMemberSid)
   assert.equal(groupSelectAttempts, 2, 'deleted group session must be cleared from sessionRetry after session/not-found')
 })
+
+test('session-scoped retryModel settles sessionRetry even when DSH emits model/selection session/event during selectModel', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-group-retry-event-')))
+  const home = join(root, 'bot')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const ctx = fakeContext()
+  let sessions = 0
+  let groupMemberSid
+  let failOnce = true
+  let groupSelectAttempts = 0
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => [
+        { id: 'v4-flash', name: 'v4-flash' },
+        { id: 'v4-pro', name: 'v4-pro' },
+      ],
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
+      selectModel: async ({ sessionId, provider, model }) => {
+        if (sessionId === groupMemberSid && model === 'v4-pro') {
+          groupSelectAttempts += 1
+          if (failOnce) {
+            failOnce = false
+            throw new Error('transient group session lock')
+          }
+          // Mirror real DSH emitting `session/event` (`model/selection`) during selectModel.
+          for (const listener of ctx.listeners.get('session/event') ?? []) {
+            listener({ id: sessionId }, { type: 'model/selection', data: { provider, model } })
+          }
+        }
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  groupMemberSid = (await rt.ensureGroupMemberSession(room, rt.botOf('b'))).id
+
+  await rt.updateBot('b', { model: 'deepseek/v4-pro' })
+  assert.equal(groupSelectAttempts, 1)
+
+  // Healing retryModel must succeed AND settle sessionRetry despite the self-emitted model/selection event.
+  await rt.retryModel('b', groupMemberSid)
+  assert.equal(groupSelectAttempts, 2)
+
+  // Subsequent retryModel must be a no-op because sessionRetry was settled.
+  await rt.retryModel('b', groupMemberSid)
+  assert.equal(groupSelectAttempts, 2, 'sessionRetry must be settled after healing retryModel succeeds')
+})
+
+test('initial selectSessionModel failure when creating a new group member session records sessionRetry and heals on next wake', async (t) => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-group-init-retry-')))
+  const home = join(root, 'bot')
+  mkdirSync(home, { recursive: true })
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    bots: {
+      ...TEAM.bots,
+      b: { ...TEAM.bots.b, model: 'deepseek/v4-pro' },
+    },
+  }))
+  const ctx = fakeContext()
+  let sessions = 0
+  let failFirstMemberSelect = true
+  const applied = []
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek' }],
+      listModels: async () => [
+        { id: 'v4-flash', name: 'v4-flash' },
+        { id: 'v4-pro', name: 'v4-pro' },
+      ],
+    },
+    workspaceRegistry: {
+      get: id => (id === 'w1' ? { id: 'w1', path: home } : undefined),
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: `s${++sessions}` }),
+      resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, followup() {} } }),
+      selectModel: async ({ sessionId, provider, model }) => {
+        if (failFirstMemberSelect && model === 'v4-pro') {
+          failFirstMemberSelect = false
+          throw new Error('transient lock during initial group member session create')
+        }
+        applied.push(`${sessionId}:${provider}/${model}`)
+      },
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+
+  // First wake creates member b's group session, but initial selectSessionModel transiently fails.
+  const first = await rt.ensureGroupMemberSession(room, rt.botOf('b'))
+  assert.equal(applied.includes(`${first.id}:deepseek/v4-pro`), false)
+
+  // Next wake must retry and apply deepseek/v4-pro to the persisted group session.
+  const second = await rt.ensureGroupMemberSession(room, rt.botOf('b'))
+  assert.equal(second.id, first.id)
+  assert.equal(applied.includes(`${first.id}:deepseek/v4-pro`), true, 'next wake must heal initial group session model failure via sessionRetry')
+})

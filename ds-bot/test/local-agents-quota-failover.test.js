@@ -1362,87 +1362,196 @@ test('QuotaFailoverPool generation guard protects model-scoped cooldowns from un
   assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), true, 'sibling model cooldown stays preserved')
 })
 
-test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and recovers cleanly on the newly requested model', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'dsb-busy-live-model-quota-'))
-  const clock = Date.parse('2026-12-10T06:00:00.000Z')
-  const pool = new QuotaFailoverPool({ now: () => clock })
-  const profiles = [{ id: 'default', route: 'local-antigravity', engine: 'antigravity', name: 'Antigravity', home }]
-  const records = new Map()
-  const openedModels = []
-  let activeOldSession
+test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and recovers cleanly across both aborted turns and suspended tool continuations', async () => {
+  // Scenario 1: Turn 1 is aborted via AbortSignal while still running on gemini-4-neon,
+  // leaving live.state === 'running'. Turn 2 switches to claude-opus-4-6-thinking; the
+  // reused old-model CLI emits LOCAL_AGENT_QUOTA, which cools down ONLY gemini-4-neon
+  // and transparently recovers Turn 2 on a fresh claude-opus-4-6-thinking CLI.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-busy-abort-model-quota-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const profiles = [{ id: 'default', route: 'local-antigravity', engine: 'antigravity', name: 'Antigravity', home }]
+    const records = new Map()
+    const openedModels = []
+    let activeOldSession
+    let firstPromptStarted
+    const waitFirstPrompt = new Promise(resolve => { firstPromptStarted = resolve })
 
-  const adapter = new LocalAgentAdapter({
-    home,
-    rt: { warn() {} },
-    profiles: () => profiles,
-    customAgents: () => [],
-    findExecutable: () => '/usr/bin/agy',
-    spawnEngine: (_kind, route) => {
-      const eng = fakeEngine(route, async (session) => {
-        const model = eng.opens.at(-1)?.opts?.model
-        openedModels.push(model)
-        if (model === 'gemini-4-neon') {
-          activeOldSession = session
-          session.push({ type: 'text', text: 'turn-1-ok' })
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => profiles,
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          openedModels.push(model)
+          if (model === 'gemini-4-neon') {
+            activeOldSession = session
+            firstPromptStarted?.()
+            // Stay running without pushing done until aborted + quota error arrives.
+            return
+          }
+          session.push({ type: 'text', text: `ok-on-${model}` })
           session.push({ type: 'done' })
-          return
-        }
-        session.push({ type: 'text', text: `ok-on-${model}` })
-        session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      const ac1 = new AbortController()
+      const firstTurn = collectStream(adapter.stream({
+        sessionId: 'busy-abort-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        signal: ac1.signal,
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+      }))
+      await waitFirstPrompt
+      // Abort Turn 1 while the CLI is still running, then simulate a busy live still
+      // in state='running' when Turn 2 arrives on claude-opus-4-6-thinking.
+      ac1.abort(new Error('user switched model'))
+      const firstChunks = await firstTurn
+      assert.equal(firstChunks.at(-1)?.reason?.kind, 'aborted')
+      const busyLive = adapter.live.get('busy-abort-sess')
+      assert.equal(busyLive?.model, 'gemini-4-neon')
+      busyLive.state = 'running'
+
+      // Old CLI now reports quota exhaustion as Turn 2 arrives on claude-opus-4-6-thinking.
+      activeOldSession.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+      const secondChunks = await collectStream(adapter.stream({
+        sessionId: 'busy-abort-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'switched' }] },
+        ],
+      }))
+      const secondText = secondChunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+      assert.equal(secondText, 'ok-on-claude-opus-4-6-thinking')
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true, 'old running model must be cooled down')
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false, 'newly requested model must NOT be poisoned')
+      assert.ok(openedModels.includes('claude-opus-4-6-thinking'))
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // Scenario 2: Suspended bridged tool call + explicit model switch on the same route.
+  // Rewinding the handed cursor before closing the mismatched live ensures the fresh
+  // replacement CLI receives the tool continuation instead of finishing with no input.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-busy-tool-model-quota-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const profiles = [{ id: 'default', route: 'local-antigravity', engine: 'antigravity', name: 'Antigravity', home }]
+    const records = new Map()
+    const receivedPrompts = []
+    let activeOldSession
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => profiles,
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          receivedPrompts.push({ model, text })
+          if (model === 'gemini-4-neon') {
+            activeOldSession = session
+            session.push({ type: 'text', text: 'asking user' })
+            session.push({ type: 'done' })
+            return
+          }
+          session.push({ type: 'text', text: `continued-on-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      await collectStream(adapter.stream({
+        sessionId: 'busy-tool-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'start' }] }],
+      }))
+
+      // Place the warm live into the exact state left after suspending on a bridged tool call:
+      // state='suspended', turnConfirmed=true, pending tool call waiting for its DSH tool result.
+      const suspendedLive = adapter.live.get('busy-tool-sess')
+      assert.equal(suspendedLive?.model, 'gemini-4-neon')
+      suspendedLive.state = 'suspended'
+      suspendedLive.turnConfirmed = true
+      suspendedLive.pending.set('call-1', {
+        name: 'ask_user',
+        resolve: () => {
+          // Resuming the suspended old-model turn immediately hits quota before streaming output.
+          activeOldSession.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+        },
       })
-      return eng
-    },
-    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: ['local-antigravity'],
-      signInState: () => true,
-    }),
-    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
-    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
-    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
-    onQuotaFailover: () => {},
-    record: sid => records.get(sid),
-    saveRecord: (sid, rec) => records.set(sid, rec),
-    presetFor: () => 'workspace-write',
-    cwdFor: async () => home,
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
-    toolsFor: () => [],
-  })
 
-  try {
-    // Turn 1 establishes a warm live CLI on gemini-4-neon.
-    const firstChunks = await collectStream(adapter.stream({
-      sessionId: 'busy-sess-1',
-      provider: 'local-antigravity',
-      model: 'gemini-4-neon',
-      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
-    }))
-    assert.equal(firstChunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'turn-1-ok')
-
-    // Simulate the existing gemini-4-neon live still being busy (state !== 'idle') when
-    // the user switches to claude-opus-4-6-thinking and sends the next turn: liveFor reuses
-    // the busy gemini-4-neon live, and the old model fails with LOCAL_AGENT_QUOTA.
-    const busyLive = adapter.live.get('busy-sess-1')
-    assert.equal(busyLive?.model, 'gemini-4-neon')
-    busyLive.state = 'running'
-    activeOldSession.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
-
-    const secondChunks = await collectStream(adapter.stream({
-      sessionId: 'busy-sess-1',
-      provider: 'local-antigravity',
-      model: 'claude-opus-4-6-thinking',
-      messages: [
-        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
-        { id: 'm2', role: 'user', content: [{ type: 'text', text: 'switched' }] },
-      ],
-    }))
-    const secondText = secondChunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
-    assert.equal(secondText, 'ok-on-claude-opus-4-6-thinking')
-    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true, 'old running model must be cooled down')
-    assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false, 'newly requested model must NOT be poisoned by old busy live quota error')
-    assert.ok(openedModels.includes('claude-opus-4-6-thinking'))
-  } finally {
-    await adapter.dispose()
-    rmSync(home, { recursive: true, force: true })
+      // User switches Bot to claude-opus-4-6-thinking and answers the tool call.
+      const resumedChunks = await collectStream(adapter.stream({
+        sessionId: 'busy-tool-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'start' }] },
+          { id: 'm2', role: 'tool', toolCallId: 'call-1', content: [{ type: 'text', text: 'approved by user' }] },
+        ],
+      }))
+      const resumedText = resumedChunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+      assert.equal(resumedText, 'continued-on-claude-opus-4-6-thinking')
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true)
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false)
+      const replacementPrompt = receivedPrompts.find(entry => entry.model === 'claude-opus-4-6-thinking')
+      assert.ok(replacementPrompt, 'replacement CLI must be prompted after rewinding handed cursor')
+      assert.match(replacementPrompt.text, /approved by user/, 'replacement CLI must receive the settled tool continuation')
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
   }
 })

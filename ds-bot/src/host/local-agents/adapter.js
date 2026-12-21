@@ -2311,6 +2311,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       : undefined
     let claimedLive
     let live
+    let handedAtAttemptStart
+    let promptHashAtAttemptStart
     let yieldedFromDrain = false
     const consumedPending = new Map()
     const deferredInterruptPending = []
@@ -2342,6 +2344,8 @@ export class LocalAgentAdapter extends LlmAdapter {
         : undefined
     }
     const hadWarmEngineSession = live.engineSession !== undefined
+    handedAtAttemptStart = live.handed
+    promptHashAtAttemptStart = live.promptHash
 
     // What the request carries past the last handed message. When the marker is
     // gone the CLI session is stale or new: it gets a replay instead of a delta.
@@ -2504,7 +2508,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const startedFreshCli = freshCli || resumeDropped
       needsReplay = fresh || resumeDropped
       const canSteer = live.engine.canSteer?.(live.engineSession) !== false
-      const willDispatchNow = needsReplay || remaining.length > 0 || (settled.length > 0 && !canSteer)
+      const willDispatchNow = needsReplay || remaining.length > 0 || (settled.length > 0 && (!canSteer || live.state === 'idle'))
       const supportsImages = live.spec.kind !== 'acp' || live.engine.supportsImages?.(live.engineSession) !== false
       // Whether a reply already follows each message anywhere in this request's
       // full history decides the offloaded-image wording (#2976); replay and delta
@@ -2577,7 +2581,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         delete live.handedBefore
         delete live.promptHashBefore
       }
-      if (settledText !== '' && !canSteer) {
+      if (settledText !== '' && (!canSteer || live.state === 'idle')) {
         // The turn this answer belongs to is over: it needs a turn of its own, in the same
         // prompt as whatever else this call brought — runtime context, a further user
         // message — because context alone would carry the turn without the decision.
@@ -2781,6 +2785,13 @@ export class LocalAgentAdapter extends LlmAdapter {
             && live?.closeFailure === undefined
             && !options.signal?.aborted
           ) {
+            if (live !== undefined && live.handed !== handedAtAttemptStart) {
+              live.handed = handedAtAttemptStart
+              live.promptHash = promptHashAtAttemptStart
+              live.handedRolledBack = true
+              live.contextDirty = false
+              this.deps.saveRecord(sessionId, this.recordOf(live))
+            }
             releaseClaim()
             if (live !== undefined) await this.closeLive(live, { idle: true })
             yield* this.stream({

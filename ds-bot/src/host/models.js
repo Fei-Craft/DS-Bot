@@ -300,6 +300,7 @@ export function install(rt) {
   // buy nothing and the witness shape stays what it was.
   let selectionWrites = 0
   const sessionWriteGenerations = new Map()
+  const activeWriteListeners = new Map()
   const advanceWriteGeneration = (sessionId) => {
     const next = ++selectionWrites
     sessionWriteGenerations.set(sessionId, next)
@@ -311,6 +312,26 @@ export function install(rt) {
     const next = advanceWriteGeneration(sessionId)
     onWriteGeneration?.(prev, next)
     return next
+  }
+  const withActiveWriteListener = (sessionId, onWriteGeneration, fn) => {
+    if (onWriteGeneration === undefined) return fn()
+    const prev = activeWriteListeners.get(sessionId)
+    activeWriteListeners.set(sessionId, onWriteGeneration)
+    const restore = () => {
+      if (activeWriteListeners.get(sessionId) === onWriteGeneration) {
+        if (prev === undefined) activeWriteListeners.delete(sessionId)
+        else activeWriteListeners.set(sessionId, prev)
+      }
+    }
+    try {
+      const result = fn()
+      if (typeof result?.then === 'function') return result.finally(restore)
+      restore()
+      return result
+    } catch (error) {
+      restore()
+      throw error
+    }
   }
 
   // Routes (provider/model keys) whose wire-level `off` refusal is proven durably.
@@ -564,7 +585,7 @@ export function install(rt) {
   })
   ctx.on?.('session/event', (session, event) => {
     if (event?.type === 'model/selection' && session?.id !== undefined) {
-      advanceWriteGeneration(session.id)
+      bumpWriteGeneration(session.id, activeWriteListeners.get(session.id))
     }
     const replay = effortReplays.get(session?.id)
     if (event?.type === 'turn/start' && replay !== undefined && event.data.turn !== replay.turn) {
@@ -1489,7 +1510,9 @@ export function install(rt) {
       if (llm() === undefined || readOnly()) return { selected: { ...selected } }
       const beforeSelect = agent.model.current?.()
       bumpWriteGeneration(sessionId, onWriteGeneration)
-      agent.model.select(selected)
+      withActiveWriteListener(sessionId, onWriteGeneration, () => {
+        agent.model.select(selected)
+      })
       if (beforeSelect?.provider && beforeSelect?.model
         && (beforeSelect.provider !== selected.provider || beforeSelect.model !== selected.model)) {
         abortPendingRetries(sessionId)
@@ -1542,10 +1565,10 @@ export function install(rt) {
             return applied
           }
           if (llm() === undefined || readOnly()) return { selected: route }
-          return await ctx.sessionController.selectModel({
+          return await withActiveWriteListener(sessionId, onWriteGeneration, () => ctx.sessionController.selectModel({
             sessionId, provider, model,
             ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-          })
+          }))
         } catch (error) {
           if (rt.isCorruptSessionError?.(error)) {
             throw await rt.decorateCorruptSessionError(sessionId, error)
@@ -2075,15 +2098,20 @@ export function install(rt) {
           settleSessionRetry(sessionId, false)
           return
         }
-        const result = await selectSessionModel(sessionId, picked.route, {
+        let admitted = false
+        await selectSessionModel(sessionId, picked.route, {
           force: sessionForced,
           modelScope: picked.modelScope,
-          guard: stillCurrent,
+          guard: () => {
+            if (!stillCurrent()) return false
+            admitted = true
+            return true
+          },
           onWriteGeneration: (prevGen, nextGen) => {
             if (expectedWriteGen === prevGen) expectedWriteGen = nextGen
           },
         })
-        if (result === undefined || llm() === undefined || readOnly()) return
+        if (!admitted || llm() === undefined || readOnly()) return
         if (stillCurrent()) settleSessionRetry(sessionId, sessionForced)
       } catch (error) {
         if (!stillCurrent()) return
@@ -2155,6 +2183,7 @@ export function install(rt) {
     stepAttemptActivity.delete(sessionId)
     effortSteps.delete(sessionId)
     stepSelections.delete(sessionId)
+    activeWriteListeners.delete(sessionId)
     sessionWriteGenerations.delete(sessionId)
     sessionSelections.delete(sessionId)
     selectedSessions.delete(sessionId)
@@ -2196,6 +2225,7 @@ export function install(rt) {
     stepOutput.clear()
     stepAttemptActivity.clear()
     stepSelections.clear()
+    activeWriteListeners.clear()
     listingEpoch += 1
     listing = undefined
     listingInFlight = undefined
@@ -2215,6 +2245,6 @@ export function install(rt) {
     hostClosing: () => llm() === undefined,
     catalog, prepareStateCatalog, cachedCatalog: () => answerable(visibleCatalog()), cachedDefault: () => pickDefault(visibleCatalog()),
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
-    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
+    sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel, noteSessionModelRetry: noteSessionRetry, routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
   })
 }
