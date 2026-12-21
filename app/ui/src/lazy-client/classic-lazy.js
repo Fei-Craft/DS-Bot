@@ -21,96 +21,46 @@ function loadClassicFeedbackState() {
   return inflightFeedbackState
 }
 
+const EMPTY_FEEDBACK_STATE = Object.freeze({ available: false, items: new Map(), pendingIds: new Set() })
+const STALE_FEEDBACK_RESULT = () => Promise.resolve({ ok: false, stale: true })
+
 export function useSessionFeedback(sessionId, enabled) {
-  const [available, setAvailable] = useState(false)
-  const [items, setItems] = useState(() => new Map())
-  const [pendingIds, setPendingIds] = useState(() => new Set())
-  const itemsRef = useRef(items)
-  itemsRef.current = items
-  const queuesRef = useRef(new Map())
-  const sessionRef = useRef(sessionId)
-  sessionRef.current = sessionId
+  const [state, setState] = useState(EMPTY_FEEDBACK_STATE)
+  const ctrlRef = useRef(null)
 
   useEffect(() => {
-    setItems(new Map())
-    setPendingIds(new Set())
-    queuesRef.current.clear()
+    setState(EMPTY_FEEDBACK_STATE)
     if (!enabled || !sessionId) {
-      setAvailable(false)
+      ctrlRef.current = null
       return undefined
     }
     let alive = true
+    let ctrl = null
     void loadClassicFeedbackState()
-      .then(mod => mod.listSessionFeedbackRpc(sessionId))
-      .then((res) => {
+      .then((mod) => {
         if (!alive) return
-        setAvailable(res.available)
-        setItems(res.items)
+        ctrl = mod.createSessionFeedbackController(sessionId, (next) => {
+          if (alive) setState(next)
+        })
+        ctrlRef.current = ctrl
       })
-      .catch(() => { if (alive) setAvailable(false) })
-    return () => { alive = false }
+      .catch(() => { if (alive) setState(EMPTY_FEEDBACK_STATE) })
+    return () => {
+      alive = false
+      ctrl?.dispose()
+      if (ctrl && ctrlRef.current === ctrl) ctrlRef.current = null
+    }
   }, [sessionId, enabled])
 
-  const enqueue = useCallback((messageId, fn) => {
-    const prev = queuesRef.current.get(messageId) ?? Promise.resolve()
-    const run = prev.catch(() => {}).then(async () => {
-      setPendingIds(set => new Set(set).add(messageId))
-      try {
-        return await fn()
-      } finally {
-        if (sessionRef.current === sessionId) {
-          setPendingIds((set) => {
-            const next = new Set(set)
-            next.delete(messageId)
-            return next
-          })
-        }
-      }
-    })
-    queuesRef.current.set(messageId, run)
-    return run
-  }, [sessionId])
-
-  const submit = useCallback((messageId, payload) => enqueue(messageId, async () => {
-    const mod = await loadClassicFeedbackState()
-    const current = itemsRef.current.get(messageId) ?? null
-    const outcome = await mod.submitSessionFeedbackRpc(sessionId, messageId, payload, current)
-    if (sessionRef.current !== sessionId) return { ok: false, stale: true }
-    if (outcome.ok && outcome.item) {
-      setItems((prev) => { const next = new Map(prev); next.set(messageId, outcome.item); return next })
-    } else if (outcome.code === 'version-conflict') {
-      setItems((prev) => {
-        const next = new Map(prev)
-        if (outcome.current) next.set(messageId, outcome.current)
-        else next.delete(messageId)
-        return next
-      })
-    }
-    return outcome
-  }), [sessionId, enqueue])
-
-  const retract = useCallback((messageId) => enqueue(messageId, async () => {
-    const mod = await loadClassicFeedbackState()
-    const current = itemsRef.current.get(messageId) ?? null
-    const outcome = await mod.retractSessionFeedbackRpc(sessionId, messageId, current)
-    if (sessionRef.current !== sessionId) return { ok: false, stale: true }
-    if (outcome.ok && outcome.absent) {
-      setItems((prev) => { const next = new Map(prev); next.delete(messageId); return next })
-    } else if (outcome.code === 'version-conflict') {
-      setItems((prev) => {
-        const next = new Map(prev)
-        if (outcome.current) next.set(messageId, outcome.current)
-        else next.delete(messageId)
-        return next
-      })
-    }
-    return outcome
-  }), [sessionId, enqueue])
-
-  return useMemo(
-    () => ({ available, items, pendingIds, submit, retract }),
-    [available, items, pendingIds, submit, retract],
+  const submit = useCallback(
+    (messageId, payload) => ctrlRef.current?.submit(messageId, payload) ?? STALE_FEEDBACK_RESULT(),
+    [],
   )
+  const retract = useCallback(
+    messageId => ctrlRef.current?.retract(messageId) ?? STALE_FEEDBACK_RESULT(),
+    [],
+  )
+  return useMemo(() => ({ ...state, submit, retract }), [state, submit, retract])
 }
 
 const loadClassicSidebar = createChunkLoader(

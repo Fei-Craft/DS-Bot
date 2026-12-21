@@ -3,10 +3,26 @@
 // while keeping `coversConversation` synchronous. Only chunk-load failures are
 // caught here (clearing covering overlays so `<main>` is never stranded inert);
 // runtime errors inside Overlays bubble straight to App's `Contain/closeOverlays`.
-import { Suspense, createElement as h, useCallback, useEffect, useRef } from 'react'
+import { Suspense, createElement as h, useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
 import { ChatErrorBoundary } from './error-boundary.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 
+let overlaysChunkFailed = false
+const overlaysFailedListeners = new Set()
+const setOverlaysChunkFailed = (next) => {
+  if (overlaysChunkFailed === next) return
+  overlaysChunkFailed = next
+  for (const listener of overlaysFailedListeners) listener()
+}
+const subscribeOverlaysChunkFailed = (listener) => {
+  overlaysFailedListeners.add(listener)
+  return () => { overlaysFailedListeners.delete(listener) }
+}
+export const useOverlaysChunkFailed = () => useSyncExternalStore(
+  subscribeOverlaysChunkFailed,
+  () => overlaysChunkFailed,
+  () => false,
+)
 export const coversConversation = ui => Boolean(ui.newChat) || ui.inbox === true
 
 const CHUNK_LOAD_TAG = Symbol('overlays-chunk-load')
@@ -59,16 +75,18 @@ function closeCoveringOverlays(actions) {
   actions.closeOverlay?.()
 }
 
-function LoadedSignal({ onLoaded }) {
+function LoadedSignal({ onLoaded, onMounted }) {
   useEffect(() => {
+    onMounted?.()
     const id = setTimeout(() => { onLoaded?.() }, 0)
     return () => clearTimeout(id)
-  }, [onLoaded])
+  }, [onLoaded, onMounted])
   return null
 }
 
 export function Overlays(props) {
   const boundaryRef = useRef(null)
+  const onMounted = useCallback(() => { setOverlaysChunkFailed(false) }, [])
   const onLoaded = useCallback(() => { boundaryRef.current?.confirmRecovery?.() }, [])
   useEffect(() => {
     // Warm notification-watcher in parallel with overlays-lazy so cold-start transitions aren't serialized.
@@ -81,7 +99,10 @@ export function Overlays(props) {
     actions: props?.actions,
     shouldCatch: isChunkLoadError,
     deferRetryReset: true,
-    onError: () => closeCoveringOverlays(props?.actions),
+    onError: () => {
+      setOverlaysChunkFailed(true)
+      closeCoveringOverlays(props?.actions)
+    },
     onRetry: () => LazyOverlays.reset(),
-  }, h(Suspense, { fallback: null }, h(LazyOverlays, props), h(LoadedSignal, { onLoaded })))
+  }, h(Suspense, { fallback: null }, h(LazyOverlays, props), h(LoadedSignal, { onLoaded, onMounted })))
 }

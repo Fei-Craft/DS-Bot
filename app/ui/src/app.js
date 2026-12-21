@@ -1,6 +1,6 @@
 import { Component, createElement as h, Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { maskOf } from '../../../ds-bot/src/client/characters.js'
+import { maskOf } from '../../../ds-bot/src/shared/characters.js'
 import { sendsOnEnter } from '../../../ds-bot/src/client/enter-key.js'
 import { ErrorToast } from '../../../ds-bot/src/client/feedback.js'
 import { ConnectionIslandPod, HeaderPill } from '../../../ds-bot/src/client/header.js'
@@ -8,7 +8,7 @@ import { hasActiveTodos, TodoIslandPod } from '../../../ds-bot/src/client/todo-i
 import { DynamicIsland } from '../../../ds-bot/src/client/ui/island.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { SidebarIcon } from '../../../ds-bot/src/client/icons.js'
-import { inkText, paintCss } from '../../../ds-bot/src/client/inks.js'
+import { inkText, paintCss } from '../../../ds-bot/src/shared/inks.js'
 import { PendingLearning } from '../../../ds-bot/src/client/learning-card.js'
 import { lookOf } from '../../../ds-bot/src/client/mark.js'
 import { DeepSeekSignIn } from '../../../ds-bot/src/client/model-menu.js'
@@ -28,10 +28,10 @@ import { Chat } from './chat.js'
 import { ClassicGoalIslandPod } from './classic-goal-island.js'
 import { AgentEmptyHero, ClassicHeader, ClassicSidebar } from './classic-sidebar.js'
 import { ChatErrorBoundary } from './error-boundary.js'
+import { useOverlaysChunkFailed } from './overlays-shell.js'
 import { attachLazyMouseNavigation } from './lazy-client/mouse-navigation-lazy.js'
 import { getAppLocale } from './locale.js'
 import { pluginRuntime, usePluginPage } from './plugin-runtime.js'
-import { buildWorkspacePluginMenuItems, buildWorkspaceTabs } from './right-panel-tabs.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 import { isMacPlatform, matchGlobalShortcut, resolveActiveModal, setLiveShortcutContext } from './shortcuts.js'
 import { closeActiveSurface, isSurfaceCloseKeyEvent, isSurfaceReloadKeyEvent, reloadActiveSurface } from './surface-shortcuts.js'
@@ -46,6 +46,11 @@ const LazyWorkspacePaneBody = createRetryableLazy(
   createChunkLoader(() => import('./right-panel.js'), /\/right-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i),
   mod => mod.WorkspacePaneBody,
 )
+const loadRightPanelTabs = createChunkLoader(
+  () => import('./right-panel-tabs.js'),
+  /\/right-panel-tabs(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+const EMPTY_LIST = Object.freeze([])
 const preloadWorkspacePaneBody = () => LazyWorkspacePaneBody.preload?.()
 const LazyShortcutsDialog = createRetryableLazy(
   createChunkLoader(() => import('./shortcuts-dialog.js'), /\/shortcuts-dialog(?:-[^/?#]+)?\.js(?:$|[?#])/i),
@@ -379,7 +384,8 @@ export function App({ initialTeam } = {}) {
   const settingsOpen = hooks.useUi(state => Boolean(state.settings))
   const paletteOpen = hooks.useUi(state => Boolean(state.palette))
   const panelOpen = hooks.useUi(state => Boolean(state.details))
-  const conversationCovered = hooks.useUi(coversConversation)
+  const overlaysChunkFailed = useOverlaysChunkFailed()
+  const conversationCovered = hooks.useUi(coversConversation) && !overlaysChunkFailed
   const mainRef = useRef(null)
   useInert(mainRef, conversationCovered)
   const rightPanel = hooks.useUi(state => state.rightPanel)
@@ -985,13 +991,23 @@ export function App({ initialTeam } = {}) {
     }).catch(() => {})
     return () => { active = false; dispose?.() }
   }, [rightPluginEntries])
+  const needsRightPanelTabs = Boolean(rightPanel?.tab || (Array.isArray(rightPanel?.tabs) && rightPanel.tabs.length > 0) || rightPluginEntries.length > 0)
+  const [rightPanelTabsMod, setRightPanelTabsMod] = useState(null)
+  useEffect(() => {
+    if (!needsRightPanelTabs || rightPanelTabsMod !== null) return undefined
+    let active = true
+    void loadRightPanelTabs(0).then((mod) => {
+      if (active) setRightPanelTabsMod(mod)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [needsRightPanelTabs, rightPanelTabsMod])
   const workspaceTabs = useMemo(
-    () => buildWorkspaceTabs(rightPanel, rightPluginEntries, { hasSubjectDetails: Boolean(chat) }),
-    [rightPanel, rightPluginEntries, localeVersion, chat],
+    () => (rightPanelTabsMod ? rightPanelTabsMod.buildWorkspaceTabs(rightPanel, rightPluginEntries, { hasSubjectDetails: Boolean(chat) }) : EMPTY_LIST),
+    [rightPanelTabsMod, rightPanel, rightPluginEntries, localeVersion, chat],
   )
   const workspacePluginMenuItems = useMemo(
-    () => buildWorkspacePluginMenuItems(rightPluginEntries, tabId => actions.setRightPanelTab(tabId), { hasSubjectDetails: Boolean(chat) }),
-    [rightPluginEntries, actions, localeVersion, chat],
+    () => (rightPanelTabsMod ? rightPanelTabsMod.buildWorkspacePluginMenuItems(rightPluginEntries, tabId => actions.setRightPanelTab(tabId), { hasSubjectDetails: Boolean(chat) }) : EMPTY_LIST),
+    [rightPanelTabsMod, rightPluginEntries, actions, localeVersion, chat],
   )
   useEffect(() => {
     if (terminalFocusNonce > 0 && rightPanel?.tab !== 'terminal') {
