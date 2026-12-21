@@ -48,6 +48,8 @@ export function createCascadeLiveSession({
   let awaitingNewAttempt = false
   let activeAttemptId = null
   let silencedAttemptId = null
+  let silencedMessageSeq = null
+  let turnTtsFailed = false
   let lastStreamRaw = ''
   let streamedCoverText = ''
   let browserBargeIn = false
@@ -112,6 +114,14 @@ export function createCascadeLiveSession({
           onCaption?.({ role: 'bot', text })
           // Do not clobber 'hearing' while the user is actively recording a steering utterance.
           if (!muted && !recordingUtterance) emitPhase('speaking')
+        } else if (status === 'failed') {
+          if (!turnTtsFailed) {
+            turnTtsFailed = true
+            onNote?.("Couldn't read the reply")
+          }
+          if (!recordingUtterance && (phase === 'speaking' || phase === 'thinking')) {
+            emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
+          }
         } else if (status === 'idle') {
           if (phase === 'speaking' && !recordingUtterance) {
             emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
@@ -152,9 +162,10 @@ export function createCascadeLiveSession({
       return
     }
     // Always silence any queued pre-steer TTS before submitting the new spoken turn
-    // so old sentences never interleave with the steered reply. If an earlier turn
-    // is still streaming, keep it silenced until a genuinely new attempt starts.
-    const priorInFlight = streamInFlight || activeReplyTurn || getRunning?.() === true
+    // so old sentences never interleave with the steered reply. Only expect an
+    // unsettled Turn 1 reply to drop when an assistant stream is actually in flight
+    // (not merely when tools are running with no open assistant stream).
+    const priorInFlight = streamInFlight || activeReplyTurn
     const priorAttempt = activeAttemptId ?? silencedAttemptId
     stopPlayback({ silenceCurrent: true })
     onCaption?.({ role: 'user', text: clean })
@@ -162,6 +173,8 @@ export function createCascadeLiveSession({
     spokenWindow = ''
     lastStreamRaw = ''
     streamedCoverText = ''
+    turnTtsFailed = false
+    silencedMessageSeq = null
     if (priorInFlight) {
       replySilenced = true
       silencedAttemptId = priorAttempt
@@ -201,7 +214,9 @@ export function createCascadeLiveSession({
       if (data.phase === 'start') {
         replySilenced = false
         silencedAttemptId = null
+        silencedMessageSeq = null
         awaitingNewAttempt = false
+        turnTtsFailed = false
         streamInFlight = true
         activeAttemptId = data.attemptId ?? null
         activeReplyTurn = false
@@ -218,7 +233,7 @@ export function createCascadeLiveSession({
           streamInFlight = false
           return
         }
-        if (!replySilenced && !awaitingNewAttempt && !muted && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
+        if (!replySilenced && !awaitingNewAttempt && !turnTtsFailed && !muted && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
           const tail = splitter.flush()
           streamedCoverText = plainSpeakableText(lastStreamRaw)
           activeReplyTurn = false
@@ -238,7 +253,9 @@ export function createCascadeLiveSession({
       if (data.attemptId !== undefined && data.attemptId !== silencedAttemptId && (awaitingNewAttempt || (activeAttemptId !== null && data.attemptId !== activeAttemptId))) {
         replySilenced = false
         silencedAttemptId = null
+        silencedMessageSeq = null
         awaitingNewAttempt = false
+        turnTtsFailed = false
         activeAttemptId = data.attemptId
         activeReplyTurn = false
         lastStreamRaw = ''
@@ -249,7 +266,7 @@ export function createCascadeLiveSession({
         return
       }
       streamInFlight = true
-      if (replySilenced || muted || recordingUtterance || !data.text) return
+      if (replySilenced || turnTtsFailed || muted || recordingUtterance || !data.text) return
       lastStreamRaw = String(data.text)
       if (SILENT_SENTINEL.test(lastStreamRaw)) return
       if (!activeReplyTurn) {
@@ -269,14 +286,20 @@ export function createCascadeLiveSession({
     }
     if (event === 'message' && data.item?.kind === 'bot') {
       const text = typeof data.item.text === 'string' ? data.item.text : ''
+      const msgSeq = Number.isInteger(data.item.seq) ? data.item.seq : null
       streamInFlight = false
       lastStreamRaw = ''
+      if (silencedMessageSeq !== null && msgSeq === silencedMessageSeq) {
+        // Suppress remaining blocks (block 1, 2, ...) of the same interrupted assistant message.
+        return
+      }
       if (awaitingNewAttempt) {
         // Consume the settled message of the interrupted Turn 1 silently without
         // prematurely dropping phase out of 'thinking', keeping silencedAttemptId
-        // intact so any late chunks from that attempt stay blocked.
+        // and silencedMessageSeq intact so remaining blocks stay suppressed.
         awaitingNewAttempt = false
         replySilenced = false
+        if (msgSeq !== null) silencedMessageSeq = msgSeq
         activeAttemptId = null
         activeReplyTurn = false
         streamedCoverText = ''
@@ -285,10 +308,19 @@ export function createCascadeLiveSession({
       }
       if (replySilenced) {
         replySilenced = false
-        silencedAttemptId = null
+        if (msgSeq !== null) silencedMessageSeq = msgSeq
         activeAttemptId = null
         activeReplyTurn = false
         streamedCoverText = ''
+        splitter.reset()
+        if (!recordingUtterance && (phase === 'thinking' || phase === 'speaking')) emitPhase(muted ? 'muted' : 'listening')
+        return
+      }
+      if (turnTtsFailed) {
+        // Streaming TTS already failed and notified once for this reply.
+        turnTtsFailed = false
+        activeAttemptId = null
+        activeReplyTurn = false
         splitter.reset()
         if (!recordingUtterance && (phase === 'thinking' || phase === 'speaking')) emitPhase(muted ? 'muted' : 'listening')
         return
@@ -327,7 +359,10 @@ export function createCascadeLiveSession({
       const settleQueue = (q) => {
         void q.finish().then((outcome) => {
           if (!active) return
-          if (outcome === 'failed') onNote?.("Couldn't read the reply")
+          if (outcome === 'failed' && !turnTtsFailed) {
+            turnTtsFailed = true
+            onNote?.("Couldn't read the reply")
+          }
           if (!recordingUtterance && (phase === 'speaking' || phase === 'thinking')) {
             emitPhase(muted ? 'muted' : 'listening')
           }
@@ -512,6 +547,8 @@ export function createCascadeLiveSession({
     streamInFlight = false
     activeAttemptId = null
     silencedAttemptId = null
+    silencedMessageSeq = null
+    turnTtsFailed = false
     lastStreamRaw = ''
     streamedCoverText = ''
     // Idempotent restart: always tear down any previous capture/stream before starting.

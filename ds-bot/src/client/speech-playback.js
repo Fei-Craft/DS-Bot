@@ -496,7 +496,7 @@ export function createStreamingSpeechQueue({
           queue = []
           abortAll()
         }
-        onState?.('idle', '')
+        onState?.(outcome === 'failed' ? 'failed' : 'idle', '')
         resolveDone?.(outcome)
         resolveDone = null
       }

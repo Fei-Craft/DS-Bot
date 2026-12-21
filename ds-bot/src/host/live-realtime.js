@@ -20,9 +20,7 @@ const refused = message => Object.assign(new Error(message), { code: 'bot/refuse
 
 const isRef = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
 const clipLine = (value, max = MAX_FIELD) => {
-  const s = typeof value === 'string'
-    ? value.replace(/[\r\n]+/g, ' ').replace(/\[/g, '(').replace(/\]/g, ')').trim()
-    : ''
+  const s = typeof value === 'string' ? value.replace(/[\r\n]+/g, ' ').trim() : ''
   if (!s) return ''
   return s.length > max ? `${s.slice(0, max - 1)}…` : s
 }
@@ -79,6 +77,7 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
   const matched = entries.filter(item => item && providerIds.includes(item.provider))
   const blockedRefs = new Set()
   const explicitOfficialRefs = []
+  let sawDefaultOfficialProfile = false
   let blockReason = ''
 
   for (const entry of matched) {
@@ -110,21 +109,28 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
       }
       continue
     }
-    if (explicitKeyRef && !explicitOfficialRefs.includes(explicitKeyRef)) {
-      explicitOfficialRefs.push(explicitKeyRef)
+    if (explicitKeyRef) {
+      if (!explicitOfficialRefs.includes(explicitKeyRef)) explicitOfficialRefs.push(explicitKeyRef)
+    } else {
+      sawDefaultOfficialProfile = true
     }
   }
 
-  // Only apply the standalone launchEnvironment baseUrlEnv guard when no matching
-  // provider entry resolved its own effective endpoint (e.g. profile.baseURL).
-  if (matched.length === 0) {
-    const envBase = baseUrlEnv ? envGet(baseUrlEnv) : undefined
-    const envOrigin = originOf(envBase)
-    if (envOrigin !== undefined && envOrigin !== officialOrigin) {
-      for (const ref of defaultRefs) blockedRefs.add(ref)
-      if (!blockReason) {
-        blockReason = `${baseUrlEnv} points to a custom gateway; official Realtime requires an official API key.`
-      }
+  // Check launchEnvironment's baseUrlEnv unconditionally: if launchEnvironment
+  // points at a non-official gateway, defaultRefs in launchEnvironment belong to
+  // that gateway and must NEVER be read as official credentials even when a
+  // Settings profile overrides baseURL to the official origin. Furthermore, only
+  // allow defaultRefs from the credentials store under a gateway env when an
+  // official profile explicitly relies on defaultRefs (never as an implicit
+  // fallback from an unset custom apiKeyEnv).
+  const envBase = baseUrlEnv ? envGet(baseUrlEnv) : undefined
+  const envOrigin = originOf(envBase)
+  const envGatewayActive = envOrigin !== undefined && envOrigin !== officialOrigin
+  const blockedEnvRefs = new Set(envGatewayActive ? defaultRefs : [])
+  if (envGatewayActive && !sawDefaultOfficialProfile) {
+    for (const ref of defaultRefs) blockedRefs.add(ref)
+    if (!blockReason) {
+      blockReason = `${baseUrlEnv} points to a custom gateway; official Realtime requires an official API key.`
     }
   }
 
@@ -141,10 +147,10 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
       reason: blockReason || `Configured endpoint points to a custom gateway; official Realtime requires an official API key.`,
     }
   }
-  return { blocked: false, refs: allowedRefs }
+  return { blocked: false, refs: allowedRefs, blockedEnvRefs }
 }
 
-async function describeCredential(ctx, refs) {
+async function describeCredential(ctx, refs, blockedEnvRefs = new Set()) {
   const credentials = ctx.get?.('credentials')
   for (const ref of refs) {
     if (!isRef(ref)) continue
@@ -157,15 +163,17 @@ async function describeCredential(ctx, refs) {
         if (typeof value === 'string' && value.trim() !== '') return { ref, configured: true }
       }
     } catch {}
-    const envVal = ctx.get?.('launchEnvironment')?.get?.(ref)?.value
-    if (typeof envVal === 'string' && envVal.trim() !== '') {
-      return { ref, configured: true }
+    if (!blockedEnvRefs.has(ref)) {
+      const envVal = ctx.get?.('launchEnvironment')?.get?.(ref)?.value
+      if (typeof envVal === 'string' && envVal.trim() !== '') {
+        return { ref, configured: true }
+      }
     }
   }
   return null
 }
 
-async function resolveCredential(ctx, refs) {
+async function resolveCredential(ctx, refs, blockedEnvRefs = new Set()) {
   const credentials = ctx.get?.('credentials')
   for (const ref of refs) {
     if (!isRef(ref)) continue
@@ -182,9 +190,11 @@ async function resolveCredential(ctx, refs) {
         }
       }
     } catch {}
-    const envVal = ctx.get?.('launchEnvironment')?.get?.(ref)?.value
-    if (typeof envVal === 'string' && envVal.trim() !== '') {
-      return { ref, value: envVal.trim() }
+    if (!blockedEnvRefs.has(ref)) {
+      const envVal = ctx.get?.('launchEnvironment')?.get?.(ref)?.value
+      if (typeof envVal === 'string' && envVal.trim() !== '') {
+        return { ref, value: envVal.trim() }
+      }
     }
   }
   return null
@@ -210,7 +220,7 @@ async function describeRealtimeProvider(ctx, kind, { resolveSecret = false } = {
     return { configured: false, model, reason: spec.reason, ref: spec.ref }
   }
   if (!resolveSecret) {
-    const info = await describeCredential(ctx, spec.refs)
+    const info = await describeCredential(ctx, spec.refs, spec.blockedEnvRefs)
     if (!info) {
       return {
         configured: false,
@@ -221,7 +231,7 @@ async function describeRealtimeProvider(ctx, kind, { resolveSecret = false } = {
     }
     return { configured: true, model, ref: info.ref }
   }
-  const found = await resolveCredential(ctx, spec.refs)
+  const found = await resolveCredential(ctx, spec.refs, spec.blockedEnvRefs)
   if (!found) {
     return {
       configured: false,

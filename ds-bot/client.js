@@ -52533,7 +52533,7 @@ function createStreamingSpeechQueue({
           queue2 = [];
           abortAll();
         }
-        onState?.("idle", "");
+        onState?.(outcome === "failed" ? "failed" : "idle", "");
         resolveDone?.(outcome);
         resolveDone = null;
       }
@@ -116535,6 +116535,8 @@ function createCascadeLiveSession({
   let awaitingNewAttempt = false;
   let activeAttemptId = null;
   let silencedAttemptId = null;
+  let silencedMessageSeq = null;
+  let turnTtsFailed = false;
   let lastStreamRaw = "";
   let streamedCoverText = "";
   let browserBargeIn = false;
@@ -116595,6 +116597,14 @@ function createCascadeLiveSession({
           spokenWindow = `${spokenWindow} ${text}`.slice(-260);
           onCaption?.({ role: "bot", text });
           if (!muted && !recordingUtterance) emitPhase("speaking");
+        } else if (status === "failed") {
+          if (!turnTtsFailed) {
+            turnTtsFailed = true;
+            onNote?.("Couldn't read the reply");
+          }
+          if (!recordingUtterance && (phase === "speaking" || phase === "thinking")) {
+            emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+          }
         } else if (status === "idle") {
           if (phase === "speaking" && !recordingUtterance) {
             emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
@@ -116630,7 +116640,7 @@ function createCascadeLiveSession({
       }
       return;
     }
-    const priorInFlight = streamInFlight || activeReplyTurn || getRunning?.() === true;
+    const priorInFlight = streamInFlight || activeReplyTurn;
     const priorAttempt = activeAttemptId ?? silencedAttemptId;
     stopPlayback({ silenceCurrent: true });
     onCaption?.({ role: "user", text: clean });
@@ -116638,6 +116648,8 @@ function createCascadeLiveSession({
     spokenWindow = "";
     lastStreamRaw = "";
     streamedCoverText = "";
+    turnTtsFailed = false;
+    silencedMessageSeq = null;
     if (priorInFlight) {
       replySilenced = true;
       silencedAttemptId = priorAttempt;
@@ -116676,7 +116688,9 @@ function createCascadeLiveSession({
       if (data.phase === "start") {
         replySilenced = false;
         silencedAttemptId = null;
+        silencedMessageSeq = null;
         awaitingNewAttempt = false;
+        turnTtsFailed = false;
         streamInFlight = true;
         activeAttemptId = data.attemptId ?? null;
         activeReplyTurn = false;
@@ -116690,7 +116704,7 @@ function createCascadeLiveSession({
           streamInFlight = false;
           return;
         }
-        if (!replySilenced && !awaitingNewAttempt && !muted && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
+        if (!replySilenced && !awaitingNewAttempt && !turnTtsFailed && !muted && !recordingUtterance && activeReplyTurn && !SILENT_SENTINEL.test(lastStreamRaw)) {
           const tail = splitter.flush();
           streamedCoverText = plainSpeakableText(lastStreamRaw);
           activeReplyTurn = false;
@@ -116708,7 +116722,9 @@ function createCascadeLiveSession({
       if (data.attemptId !== void 0 && data.attemptId !== silencedAttemptId && (awaitingNewAttempt || activeAttemptId !== null && data.attemptId !== activeAttemptId)) {
         replySilenced = false;
         silencedAttemptId = null;
+        silencedMessageSeq = null;
         awaitingNewAttempt = false;
+        turnTtsFailed = false;
         activeAttemptId = data.attemptId;
         activeReplyTurn = false;
         lastStreamRaw = "";
@@ -116718,7 +116734,7 @@ function createCascadeLiveSession({
         return;
       }
       streamInFlight = true;
-      if (replySilenced || muted || recordingUtterance || !data.text) return;
+      if (replySilenced || turnTtsFailed || muted || recordingUtterance || !data.text) return;
       lastStreamRaw = String(data.text);
       if (SILENT_SENTINEL.test(lastStreamRaw)) return;
       if (!activeReplyTurn) {
@@ -116738,11 +116754,16 @@ function createCascadeLiveSession({
     }
     if (event === "message" && data.item?.kind === "bot") {
       const text = typeof data.item.text === "string" ? data.item.text : "";
+      const msgSeq = Number.isInteger(data.item.seq) ? data.item.seq : null;
       streamInFlight = false;
       lastStreamRaw = "";
+      if (silencedMessageSeq !== null && msgSeq === silencedMessageSeq) {
+        return;
+      }
       if (awaitingNewAttempt) {
         awaitingNewAttempt = false;
         replySilenced = false;
+        if (msgSeq !== null) silencedMessageSeq = msgSeq;
         activeAttemptId = null;
         activeReplyTurn = false;
         streamedCoverText = "";
@@ -116751,10 +116772,18 @@ function createCascadeLiveSession({
       }
       if (replySilenced) {
         replySilenced = false;
-        silencedAttemptId = null;
+        if (msgSeq !== null) silencedMessageSeq = msgSeq;
         activeAttemptId = null;
         activeReplyTurn = false;
         streamedCoverText = "";
+        splitter.reset();
+        if (!recordingUtterance && (phase === "thinking" || phase === "speaking")) emitPhase(muted ? "muted" : "listening");
+        return;
+      }
+      if (turnTtsFailed) {
+        turnTtsFailed = false;
+        activeAttemptId = null;
+        activeReplyTurn = false;
         splitter.reset();
         if (!recordingUtterance && (phase === "thinking" || phase === "speaking")) emitPhase(muted ? "muted" : "listening");
         return;
@@ -116790,7 +116819,10 @@ function createCascadeLiveSession({
       const settleQueue = (q2) => {
         void q2.finish().then((outcome) => {
           if (!active) return;
-          if (outcome === "failed") onNote?.("Couldn't read the reply");
+          if (outcome === "failed" && !turnTtsFailed) {
+            turnTtsFailed = true;
+            onNote?.("Couldn't read the reply");
+          }
           if (!recordingUtterance && (phase === "speaking" || phase === "thinking")) {
             emitPhase(muted ? "muted" : "listening");
           }
@@ -116967,6 +116999,8 @@ function createCascadeLiveSession({
     streamInFlight = false;
     activeAttemptId = null;
     silencedAttemptId = null;
+    silencedMessageSeq = null;
+    turnTtsFailed = false;
     lastStreamRaw = "";
     streamedCoverText = "";
     teardownIO();
@@ -117170,6 +117204,7 @@ function createRealtimeLiveSession({
   let nextPlayTime = 0;
   let activeSources = /* @__PURE__ */ new Set();
   let levelFrame = 0;
+  let decodeChain = Promise.resolve();
   const emitPhase = (next) => {
     if (phase === next) return;
     phase = next;
@@ -117211,6 +117246,7 @@ function createRealtimeLiveSession({
     });
     outAudioCtx = null;
     nextPlayTime = 0;
+    decodeChain = Promise.resolve();
     capture?.close();
     capture = null;
     dc = null;
@@ -117439,8 +117475,11 @@ function createRealtimeLiveSession({
     ws = socket;
     socket.onmessage = (event) => {
       if (!active || ownStart !== startGen) return;
-      void decodeWsPayload(event.data).then((raw) => {
-        if (!active || ownStart !== startGen || !raw) return;
+      const payload = event.data;
+      decodeChain = decodeChain.then(async () => {
+        if (!active || ownStart !== startGen || ws !== socket) return;
+        const raw = await decodeWsPayload(payload);
+        if (!active || ownStart !== startGen || ws !== socket || !raw) return;
         let msg;
         try {
           msg = JSON.parse(raw);
@@ -117511,14 +117550,20 @@ function createRealtimeLiveSession({
       }
     }));
   };
+  const cancelOpenAiOutput = () => {
+    if (dc?.readyState !== "open") return;
+    try {
+      dc.send(JSON.stringify({ type: "response.cancel" }));
+    } catch {
+    }
+    try {
+      dc.send(JSON.stringify({ type: "output_audio_buffer.clear" }));
+    } catch {
+    }
+  };
   const onExternalSpeechClaim = () => {
     clearGeminiAudio();
-    if (dc?.readyState === "open") {
-      try {
-        dc.send(JSON.stringify({ type: "response.cancel" }));
-      } catch {
-      }
-    }
+    cancelOpenAiOutput();
   };
   const start = async () => {
     const ownStart = ++startGen;
@@ -117547,12 +117592,7 @@ function createRealtimeLiveSession({
       capture?.setMuted(true);
       clearGeminiAudio();
       if (remoteAudio) remoteAudio.muted = true;
-      if (dc?.readyState === "open") {
-        try {
-          dc.send(JSON.stringify({ type: "response.cancel" }));
-        } catch {
-        }
-      }
+      cancelOpenAiOutput();
       onLevel?.(0);
       emitPhase("muted");
     },
@@ -117569,12 +117609,7 @@ function createRealtimeLiveSession({
     },
     interrupt() {
       clearGeminiAudio();
-      if (dc?.readyState === "open") {
-        try {
-          dc.send(JSON.stringify({ type: "response.cancel" }));
-        } catch {
-        }
-      }
+      cancelOpenAiOutput();
       if (active && phase === "speaking") emitPhase(muted ? "muted" : "listening");
     },
     notifyWorkEvent(summary) {
@@ -131830,6 +131865,8 @@ ${rules.join("\n")}` : rules.join("\n");
           if (binding === void 0 || typeof listener !== "function") return () => {
           };
           const conversation = ctx.uiConversation.binding(binding);
+          let streamGen = 0;
+          let activeAttempt = null;
           let lastStreamText = "";
           let lastOpenTurn = null;
           let lastClosedTurn = -1;
@@ -131839,19 +131876,41 @@ ${rules.join("\n")}` : rules.join("\n");
             const turns2 = snap?.timeline?.turns;
             if (!turns2) return;
             if (Number.isInteger(openTurn)) {
-              const attemptId = `turn:${openTurn}`;
               if (openTurn !== lastOpenTurn) {
+                if (activeAttempt !== null) {
+                  listener("stream", { sessionId, attemptId: activeAttempt, phase: "end" });
+                  activeAttempt = null;
+                }
                 lastOpenTurn = openTurn;
                 lastStreamText = "";
-                listener("stream", { sessionId, attemptId, phase: "start" });
               }
               const loc = turns2.get(openTurn);
               const liveText = (loc?.data?.get("turn-tail")?.closing?.blocks ?? []).filter((b2) => b2.kind === "text" && typeof b2.text === "string").map((b2) => b2.text).join("\n\n");
-              if (liveText && liveText !== lastStreamText) {
+              if (!liveText) {
+                if (activeAttempt !== null) {
+                  listener("stream", { sessionId, attemptId: activeAttempt, phase: "end" });
+                  activeAttempt = null;
+                  lastStreamText = "";
+                }
+                return;
+              }
+              if (liveText !== lastStreamText) {
+                const resetGeneration = activeAttempt === null || lastStreamText !== "" && !liveText.startsWith(lastStreamText);
+                if (resetGeneration) {
+                  if (activeAttempt !== null) {
+                    listener("stream", { sessionId, attemptId: activeAttempt, phase: "end" });
+                  }
+                  activeAttempt = `turn:${openTurn}:gen:${++streamGen}`;
+                  listener("stream", { sessionId, attemptId: activeAttempt, phase: "start" });
+                }
                 lastStreamText = liveText;
-                listener("stream", { sessionId, attemptId, text: liveText, cumulative: true });
+                listener("stream", { sessionId, attemptId: activeAttempt, text: liveText, cumulative: true });
               }
             } else {
+              if (activeAttempt !== null) {
+                listener("stream", { sessionId, attemptId: activeAttempt, phase: "end" });
+                activeAttempt = null;
+              }
               let maxTurn = -1;
               for (const key of turns2.keys()) if (Number.isInteger(key) && key > maxTurn) maxTurn = key;
               if (maxTurn >= 0 && maxTurn !== lastClosedTurn) {

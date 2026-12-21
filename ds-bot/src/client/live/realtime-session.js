@@ -80,6 +80,7 @@ export function createRealtimeLiveSession({
   let nextPlayTime = 0
   let activeSources = new Set()
   let levelFrame = 0
+  let decodeChain = Promise.resolve()
 
   const emitPhase = (next) => {
     if (phase === next) return
@@ -111,6 +112,7 @@ export function createRealtimeLiveSession({
     void outAudioCtx?.close().catch(() => {})
     outAudioCtx = null
     nextPlayTime = 0
+    decodeChain = Promise.resolve()
     capture?.close()
     capture = null
     dc = null
@@ -343,8 +345,13 @@ export function createRealtimeLiveSession({
 
     socket.onmessage = (event) => {
       if (!active || ownStart !== startGen) return
-      void decodeWsPayload(event.data).then((raw) => {
-        if (!active || ownStart !== startGen || !raw) return
+      const payload = event.data
+      // Serialize async Blob/ArrayBuffer decoding so rapid PCM frames and
+      // serverContent.interrupted signals are always processed strictly in order.
+      decodeChain = decodeChain.then(async () => {
+        if (!active || ownStart !== startGen || ws !== socket) return
+        const raw = await decodeWsPayload(payload)
+        if (!active || ownStart !== startGen || ws !== socket || !raw) return
         let msg
         try { msg = JSON.parse(raw) } catch { return }
         if (msg.setupComplete) {
@@ -411,11 +418,15 @@ export function createRealtimeLiveSession({
     }))
   }
 
+  const cancelOpenAiOutput = () => {
+    if (dc?.readyState !== 'open') return
+    try { dc.send(JSON.stringify({ type: 'response.cancel' })) } catch {}
+    try { dc.send(JSON.stringify({ type: 'output_audio_buffer.clear' })) } catch {}
+  }
+
   const onExternalSpeechClaim = () => {
     clearGeminiAudio()
-    if (dc?.readyState === 'open') {
-      try { dc.send(JSON.stringify({ type: 'response.cancel' })) } catch {}
-    }
+    cancelOpenAiOutput()
   }
 
   const start = async () => {
@@ -446,9 +457,7 @@ export function createRealtimeLiveSession({
       capture?.setMuted(true)
       clearGeminiAudio()
       if (remoteAudio) remoteAudio.muted = true
-      if (dc?.readyState === 'open') {
-        try { dc.send(JSON.stringify({ type: 'response.cancel' })) } catch {}
-      }
+      cancelOpenAiOutput()
       onLevel?.(0)
       emitPhase('muted')
     },
@@ -465,9 +474,7 @@ export function createRealtimeLiveSession({
     },
     interrupt() {
       clearGeminiAudio()
-      if (dc?.readyState === 'open') {
-        try { dc.send(JSON.stringify({ type: 'response.cancel' })) } catch {}
-      }
+      cancelOpenAiOutput()
       if (active && phase === 'speaking') emitPhase(muted ? 'muted' : 'listening')
     },
     notifyWorkEvent(summary) {

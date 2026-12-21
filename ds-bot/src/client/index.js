@@ -925,6 +925,8 @@ export function apply(ctx) {
           const binding = ctx.sessions.binding(sessionId)
           if (binding === undefined || typeof listener !== 'function') return () => {}
           const conversation = ctx.uiConversation.binding(binding)
+          let streamGen = 0
+          let activeAttempt = null
           let lastStreamText = ''
           let lastOpenTurn = null
           let lastClosedTurn = -1
@@ -934,22 +936,46 @@ export function apply(ctx) {
             const turns = snap?.timeline?.turns
             if (!turns) return
             if (Number.isInteger(openTurn)) {
-              const attemptId = `turn:${openTurn}`
               if (openTurn !== lastOpenTurn) {
+                if (activeAttempt !== null) {
+                  listener('stream', { sessionId, attemptId: activeAttempt, phase: 'end' })
+                  activeAttempt = null
+                }
                 lastOpenTurn = openTurn
                 lastStreamText = ''
-                listener('stream', { sessionId, attemptId, phase: 'start' })
               }
               const loc = turns.get(openTurn)
               const liveText = (loc?.data?.get('turn-tail')?.closing?.blocks ?? [])
                 .filter(b => b.kind === 'text' && typeof b.text === 'string')
                 .map(b => b.text)
                 .join('\n\n')
-              if (liveText && liveText !== lastStreamText) {
+              if (!liveText) {
+                // Closing text cleared between steps (e.g. tool call or mid-turn steer);
+                // close the previous generation so the next step mints a fresh attemptId.
+                if (activeAttempt !== null) {
+                  listener('stream', { sessionId, attemptId: activeAttempt, phase: 'end' })
+                  activeAttempt = null
+                  lastStreamText = ''
+                }
+                return
+              }
+              if (liveText !== lastStreamText) {
+                const resetGeneration = activeAttempt === null || (lastStreamText !== '' && !liveText.startsWith(lastStreamText))
+                if (resetGeneration) {
+                  if (activeAttempt !== null) {
+                    listener('stream', { sessionId, attemptId: activeAttempt, phase: 'end' })
+                  }
+                  activeAttempt = `turn:${openTurn}:gen:${++streamGen}`
+                  listener('stream', { sessionId, attemptId: activeAttempt, phase: 'start' })
+                }
                 lastStreamText = liveText
-                listener('stream', { sessionId, attemptId, text: liveText, cumulative: true })
+                listener('stream', { sessionId, attemptId: activeAttempt, text: liveText, cumulative: true })
               }
             } else {
+              if (activeAttempt !== null) {
+                listener('stream', { sessionId, attemptId: activeAttempt, phase: 'end' })
+                activeAttempt = null
+              }
               let maxTurn = -1
               for (const key of turns.keys()) if (Number.isInteger(key) && key > maxTurn) maxTurn = key
               if (maxTurn >= 0 && maxTurn !== lastClosedTurn) {
