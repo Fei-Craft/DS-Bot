@@ -1085,11 +1085,12 @@ async function edgeDrag({ start, reduced = false }, run) {
   const column = document.querySelector('.bt-leftcol')
   const grip = column.querySelector('.bt-leftcol-grip')
   const center = document.querySelector('.x_centerCol')
-  const frame = { viewport: 1280, sidebarWidth: start.width, collapsedWidth: 0, collapsed: false }
+  const refs = []
+  let frame = { viewport: 1280, sidebarWidth: start.width, collapsedWidth: 0, collapsed: false }
   const stored = { pref: start.pref }
   const roster = { bots: [], rooms: [], agents: [], byId: {}, ready: true }
   const actions = {
-    setPanelYield() {}, setLeftDrawer() {}, toggleSidebar() {}, toggleLeftHidden() {},
+    setPanelYield() {}, setLeftDrawer(value) { stored.drawer = value }, toggleSidebar() {}, toggleLeftHidden() {},
     setSidebarWidth: (width) => { frame.sidebarWidth = width },
     setSidebarPref: (pref) => { stored.pref = pref },
   }
@@ -1105,7 +1106,13 @@ async function edgeDrag({ start, reduced = false }, run) {
       if (!node || typeof node !== 'object') return undefined
       return node.type?.name === 'LeftColumn' ? node : find(node.props?.children)
     }
-    return find(render()).props
+    renderRefs = refs
+    refIndex = 0
+    try {
+      return find(render()).props
+    } finally {
+      renderRefs = undefined
+    }
   }
   const globals = { document, performance, setTimeout, clearTimeout, requestAnimationFrame: next => setTimeout(next, 0), cancelAnimationFrame: clearTimeout, CSS: { escape: value => value } }
   Object.assign(sandbox, globals)
@@ -1114,7 +1121,8 @@ async function edgeDrag({ start, reduced = false }, run) {
   const pointer = (type, clientX) => grip.dispatchEvent(new dom.window.MouseEvent(type, { clientX }))
   try {
     return await run({
-      column, center, leftColumn,
+      column, center, leftColumn, stored,
+      resize: width => { frame = { ...frame, viewport: width }; leftColumn() },
       press: () => leftColumn().onGrip({ button: 0, pointerId: 1, currentTarget: grip, preventDefault() {} }),
       move: clientX => pointer('pointermove', clientX),
       release: clientX => pointer('pointerup', clientX),
@@ -1126,6 +1134,16 @@ async function edgeDrag({ start, reduced = false }, run) {
     delete viewport.matchMedia
   }
 }
+
+test('a drag lands in the drawer if the preview takes the docking space before release', async () => {
+  await edgeDrag({ start: { pref: 'open', width: 350 }, reduced: true }, async ({ press, move, resize, release, stored }) => {
+    press()
+    move(320)
+    resize(500)
+    release(320)
+    assert.equal(stored.drawer, true)
+  })
+})
 
 // After the drag ends the column's own width must be the one the sidebar renders for the
 // state it stored, or the edge sits at the CSS fallback (57px on the rail).

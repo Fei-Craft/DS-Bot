@@ -85410,6 +85410,8 @@ function TeamSidebar(props) {
   if (roomOwner.current === null) roomOwner.current = {};
   const dragRef = (0, import_react71.useRef)(drag);
   dragRef.current = drag;
+  const viewportRef = (0, import_react71.useRef)(frameSnap.viewport);
+  viewportRef.current = frameSnap.viewport;
   const collapsedWidthRef = (0, import_react71.useRef)(collapsedWidth);
   collapsedWidthRef.current = collapsedWidth;
   const modeRef = (0, import_react71.useRef)(mode);
@@ -85693,7 +85695,7 @@ function TeamSidebar(props) {
     };
     const track = (x) => {
       const prev = last;
-      last = dragColumn(x, frameSnap.viewport);
+      last = dragColumn(x, viewportRef.current);
       if (last.left !== liveLeft) {
         liveLeft = last.left;
         if (!reducedMotion()) springOn();

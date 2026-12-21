@@ -1067,6 +1067,9 @@ export function TeamSidebar(props) {
   if (roomOwner.current === null) roomOwner.current = {}
   const dragRef = useRef(drag)
   dragRef.current = drag
+  // Pointer listeners stay attached while a preview or window resize changes the frame.
+  const viewportRef = useRef(frameSnap.viewport)
+  viewportRef.current = frameSnap.viewport
   const collapsedWidthRef = useRef(collapsedWidth)
   collapsedWidthRef.current = collapsedWidth
   const modeRef = useRef(mode)
@@ -1388,7 +1391,7 @@ export function TeamSidebar(props) {
     }
     const track = (x) => {
       const prev = last
-      last = dragColumn(x, frameSnap.viewport)
+      last = dragColumn(x, viewportRef.current)
       if (last.left !== liveLeft) {
         liveLeft = last.left
         if (!reducedMotion()) springOn()
