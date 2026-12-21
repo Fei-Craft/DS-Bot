@@ -4,7 +4,6 @@ import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from
 import { CheckIcon, FileIcon, FolderIcon, SideIcon, TerminalIcon } from './icons.js'
 import { stepMenuFocus, useLinger } from './motion.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
-import { LivePreviewIcon } from './side-app-icons.js'
 import { menuSideApps } from './side-apps.js'
 import { t } from './i18n.js'
 
@@ -15,6 +14,7 @@ const icon = (paths, strokeWidth = 1.5) => function BrowserIcon() {
 
 export const GlobeIcon = icon(['M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14z', 'M3 10h14', 'M10 3c2 2.2 2.9 4.5 2.9 7S12 14.8 10 17c-2-2.2-2.9-4.5-2.9-7S8 5.2 10 3z'])
 export const PlusTabIcon = icon(['M10 4.5v11M4.5 10h11'], 1.75)
+const PanelStartIcon = icon(['M3.5 4.5h13v11h-13z', 'M3.5 7.5h13', 'M7 11h2m2 0h2'])
 
 /** A page's favicon, or the globe while there is none or it fails to load. */
 export function Favicon({ src, className }) {
@@ -91,6 +91,7 @@ export function menuItemFor(key, actions, subject) {
     case 'side': return { key, icon: SideIcon, label: t('Side chat'), onPick: report(() => actions.newSideChat(subject)) }
     case 'terminal': return { key, icon: TerminalIcon, label: t('Terminal'), onPick: report(() => actions.newTerminal()) }
     case 'files': return { key, icon: FolderIcon, label: t('Files'), onPick: report(() => actions.openFiles()) }
+    case 'start': return { key, icon: PanelStartIcon, label: t('Start page'), onPick: report(() => actions.openRightStart()) }
     default: return { sep: true }
   }
 }
@@ -102,17 +103,6 @@ export function sideAppMenuItems(subject, actions, onView, extraItems = [], opti
     if (!item) continue
     if (item.key) seen.add(item.key)
     out.push(item)
-  }
-  if (typeof actions?.openLivePreview === 'function' && !seen.has('side-app:live-preview')) {
-    seen.add('side-app:live-preview')
-    out.push({
-      key: 'side-app:live-preview',
-      icon: LivePreviewIcon,
-      label: t('Live Preview'),
-      onPick: () => {
-        void Promise.resolve(actions.openLivePreview(subject)).catch(error => actions.reportError?.(error, 'live-preview-open'))
-      },
-    })
   }
   for (const app of menuSideApps(options)) {
     const key = `side-app:${app.id}`

@@ -1,7 +1,7 @@
 // Expo config plugin that installs DS Bot's Android native modules (in-app APK
-// updater with streaming SHA-256 verification and FileProvider handoff, plus
-// native notification channels, Foreground Service, JobScheduler sync, and
-// UnifiedPush v2 connector) without affecting iOS or Web builds.
+// updater with streaming SHA-256 verification and FileProvider handoff, a MediaStore
+// gallery save, plus native notification channels, Foreground Service, JobScheduler
+// sync, and UnifiedPush v2 connector) without affecting iOS or Web builds.
 const { copyFileSync, mkdirSync } = require('node:fs')
 const { join } = require('node:path')
 const { withAndroidManifest, withDangerousMod, withMainApplication } = require('expo/config-plugins')
@@ -18,12 +18,17 @@ const KOTLIN_FILES = [
   'DsBotBackgroundService.kt',
   'DsBotBootReceiver.kt',
   'DsBotHeadlessRunner.kt',
+  'DsBotLiveActivity.kt',
+  'DsBotLiveContent.kt',
+  'DsBotMediaModule.kt',
   'DsBotNotificationsModule.kt',
   'DsBotNotifyHelper.kt',
   'DsBotRelaySockets.kt',
   'DsBotSyncJobService.kt',
   'DsBotUnifiedPushReceiver.kt',
   'DsBotUpdaterModule.kt',
+  'DsBotVendorInfo.kt',
+  'DsBotXiaomiFocus.kt',
 ]
 
 const REQUIRED_PERMISSIONS = [
@@ -33,6 +38,7 @@ const REQUIRED_PERMISSIONS = [
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.WAKE_LOCK',
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+  'android.permission.POST_PROMOTED_NOTIFICATIONS',
 ]
 
 function patchMainApplication(contents) {

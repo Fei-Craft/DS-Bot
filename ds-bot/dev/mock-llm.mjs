@@ -118,8 +118,36 @@ function isSummary(body) {
   return last === undefined ? undefined : summaryKind(last)
 }
 
+// The Settings input (src/host/settings-intent.js): the request is JSON with the settings
+// the window can show. A few phrases pick from it the way a model would:
+//   深色/浅色 · 字号大/小 or N号字 · 思考过程 · 安静 · 紧凑 · 用电脑 · 微信 · 全员换模型
+function planSettings(content) {
+  const { settings, models, request } = JSON.parse(content)
+  const byId = new Map(settings.map(spec => [spec.id, spec]))
+  const items = []
+  const add = (id, value) => { if (byId.has(id)) items.push(value === undefined ? { id } : { id, value }) }
+  // "Show thinking, but do not let Bots use the computer": each clause says its own no.
+  const off = pattern => request.split(/[，,。；;、\n]/).some(part => pattern.test(part) && /关|不要|别|隐藏/.test(part))
+  if (/深色|护眼|夜|晚上|dark/i.test(request)) add('color-mode', 'dark')
+  if (/浅色|light/i.test(request)) add('color-mode', 'light')
+  const size = /(\d+)\s*(?:号|px)/.exec(request)
+  if (size) add('font-size', Number(size[1]))
+  else if (/字.*大|大.*字|护眼/.test(request)) add('font-size', (byId.get('font-size')?.value ?? 14) + 2)
+  else if (/字.*小|小.*字/.test(request)) add('font-size', (byId.get('font-size')?.value ?? 14) - 1)
+  if (/行距|护眼|看着累/.test(request)) add('line-height', 1.8)
+  if (/思考/.test(request)) add('show-thinking', !off(/思考/))
+  if (/安静|别动/.test(request)) { add('bot-animation', 'quiet'); add('interface-motion', 'reduced') }
+  if (/紧凑/.test(request)) add('density', 'compact')
+  if (/主题/.test(request)) add('theme-picker')
+  if (/用电脑|操作电脑/.test(request)) add('computer-enabled', !off(/用电脑|操作电脑/))
+  if (/微信|飞书|IM/i.test(request)) add('im')
+  if (/(?:全员|所有|全部).*模型/.test(request)) for (const spec of settings) if (/^bot:.+:model$/.test(spec.id)) add(spec.id, models.find(model => model.ref !== spec.value)?.ref)
+  return JSON.stringify({ items, note: /天气/.test(request) ? '这里只能改设置，天气可以直接问 Bot。' : '' })
+}
+
 function decide(body) {
   const system = systemText(body.system) + '\n' + (body.messages ?? []).filter(m => m.role === 'system').map(m => textOf(m.content)).join('\n')
+  if (system.startsWith('You are the Settings page of DS Bot')) return [text(planSettings(textOf(body.messages?.at(-1)?.content)))]
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
   // Clock snapshots and conversation-layer memory snapshots/updates are context, not a new scripted user command.
   const messages = (body.messages ?? []).filter(m => m.role !== 'system').map(message => {
@@ -149,85 +177,6 @@ function decide(body) {
     const pairs = messages.filter(message => message.role === 'assistant'
       && textBlocks(message.content).some(value => value.startsWith('Side note:'))).length
     return [text(`Side note: ${pairs} earlier pair(s) seen.`)]
-  }
-  if (last?.role === 'user' && textBlocks(last.content).some(value => value.startsWith('ds-bot/chat-map\n') || value === 'ds-bot/chat-map')) {
-    const rawPrompt = textBlocks(last.content).join('\n')
-    const parsedTurns = []
-    for (const block of rawPrompt.split(/\n(?=\[P\d+ T\d+\])/)) {
-      const m = /^\[P(\d+) T(\d+)\]\n([\s\S]*)$/.exec(block.trim())
-      if (!m) continue
-      const partIndex = Number(m[1])
-      const turn = Number(m[2])
-      const body = m[3]
-      const userLine = /^User:\s*(.+)$/m.exec(body)?.[1]?.trim() ?? ''
-      const asstLine = /^Assistant(?:\s*\([^)]*\))?:\s*(.+)$/m.exec(body)?.[1]?.trim() ?? ''
-      parsedTurns.push({ partIndex, turn, userLine, asstLine })
-    }
-    if (parsedTurns.length === 0) {
-      return [text(JSON.stringify({ origin: { title: 'Empty', summary: '', turn: 1 }, branches: [], nodes: [], todos: [] }))]
-    }
-    const fenceIdx = rawPrompt.search(/^<<<+ transcript$/m)
-    const sampleText = fenceIdx >= 0
-      ? rawPrompt.slice(fenceIdx)
-      : parsedTurns.map(entry => `${entry.userLine} ${entry.asstLine}`).join(' ')
-    const isZh = /[\u4e00-\u9fff]/.test(sampleText)
-    const clip = (s, n) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`)
-    const first = parsedTurns[0]
-    const nodes = []
-    const branches = [{ id: 'main', label: isZh ? '主线推进' : 'Main thread', status: 'active' }]
-    const todos = []
-    const branchCue = /^(?:btw\b|by the way\b|side note\b|quick question\b|off[- ]?topic\b|顺便|对了|另外|题外话|插一句|先看下|换个话题)/i
-    const mergeCue = /^(?:back to\b|anyway\b|returning to\b|resuming\b|回到|说回|继续刚才|拉回来|回归)/i
-    let mainTail = 'n1'
-    let activeBranch = null
-    let branchSeq = 0
-    for (let i = 0; i < parsedTurns.length; i += 1) {
-      const item = parsedTurns[i]
-      const id = `n${i + 1}`
-      const isLast = i === parsedTurns.length - 1
-      const title = clip((item.userLine || item.asstLine || `Turn ${item.turn}`).replace(/^(?:顺便问一下|顺便看下|顺便|对了|另外|回到刚才的?|回到之前的?|回到|继续刚才的?|btw[,:]?\s*|back to\s*)/i, '').replace(/^[，,：:\s]+/, ''), 42)
-      const summary = clip(item.asstLine || item.userLine || '', 88)
-      if (i === 0) {
-        nodes.push({ id, title, summary, kind: 'origin', status: isLast ? 'active' : 'done', branchId: 'main', parentId: null, mergeFromBranchId: null, mergeFromNodeId: null, turn: item.turn, endTurn: null, partIndex: item.partIndex })
-      } else if (!activeBranch && branchCue.test(item.userLine)) {
-        branchSeq += 1
-        const bid = `b${branchSeq}`
-        activeBranch = { id: bid, label: clip(title, 24), status: 'open', forkFromNodeId: mainTail, mergeIntoNodeId: null, tail: id }
-        branches.push(activeBranch)
-        nodes.push({ id, title, summary, kind: 'branch', status: isLast ? 'active' : 'done', branchId: bid, parentId: mainTail, mergeFromBranchId: null, mergeFromNodeId: null, turn: item.turn, endTurn: null, partIndex: item.partIndex })
-      } else if (activeBranch && mergeCue.test(item.userLine)) {
-        activeBranch.status = 'merged'
-        activeBranch.mergeIntoNodeId = id
-        nodes.push({ id, title, summary, kind: 'merge', status: isLast ? 'active' : 'done', branchId: 'main', parentId: mainTail, mergeFromBranchId: activeBranch.id, mergeFromNodeId: activeBranch.tail, turn: item.turn, endTurn: null, partIndex: item.partIndex })
-        mainTail = id
-        activeBranch = null
-      } else if (activeBranch && branchCue.test(item.userLine)) {
-        const tailNode = nodes.find(n => n.id === activeBranch.tail)
-        if (tailNode) tailNode.status = 'open'
-        branchSeq += 1
-        const bid = `b${branchSeq}`
-        activeBranch = { id: bid, label: clip(title, 24), status: 'open', forkFromNodeId: mainTail, mergeIntoNodeId: null, tail: id }
-        branches.push(activeBranch)
-        nodes.push({ id, title, summary, kind: 'branch', status: isLast ? 'active' : 'done', branchId: bid, parentId: mainTail, mergeFromBranchId: null, mergeFromNodeId: null, turn: item.turn, endTurn: null, partIndex: item.partIndex })
-      } else if (activeBranch) {
-        nodes.push({ id, title, summary, kind: 'branch', status: isLast ? 'active' : 'done', branchId: activeBranch.id, parentId: activeBranch.tail, mergeFromBranchId: null, mergeFromNodeId: null, turn: item.turn, endTurn: null, partIndex: item.partIndex })
-        activeBranch.tail = id
-      } else {
-        nodes.push({ id, title, summary, kind: /(?:拍板|定下来|决定|结论|decided|agreed|settled)/i.test(`${item.userLine} ${item.asstLine}`) ? 'decision' : 'step', status: isLast ? 'active' : 'done', branchId: 'main', parentId: mainTail, mergeFromBranchId: null, mergeFromNodeId: null, turn: item.turn, endTurn: null, partIndex: item.partIndex })
-        mainTail = id
-      }
-      const todoMatch = /(?:TODO[:：]\s*|待办[:：]\s*|遗留[:：]\s*|稍后|别忘了|记得|follow[- ]?up[:：]?\s*)(.+)/i.exec(`${item.userLine}\n${item.asstLine}`)
-      if (todoMatch?.[1]) {
-        todos.push({ text: clip(todoMatch[1].replace(/[。！!.]+$/, '').trim(), 96), done: false, nodeId: id, turn: item.turn })
-      }
-    }
-    const cleanBranches = branches.map(({ tail: _tail, ...rest }) => rest)
-    return [text(JSON.stringify({
-      origin: { title: nodes[0].title, summary: clip(first.userLine || first.asstLine, 140), turn: first.turn },
-      branches: cleanBranches,
-      nodes,
-      todos,
-    }))]
   }
   const me = /You are (.+?), a Bot on the user's team/.exec(system)?.[1] ?? 'Bot'
   const isMain = system.includes('You are the Main Bot')

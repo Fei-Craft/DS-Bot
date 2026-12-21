@@ -12,7 +12,6 @@ const fixture = JSON.parse(readFileSync(
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
-const deepViewReact = fileURLToPath(import.meta.resolve('deep-view/react'))
 const stubs = {
   'cells.js': `
     export const Bubbles = ({ texts, streaming, msgKey, legacyMsgKeys, sessionId, turn, messageId }) => ({ type: 'bubbles', props: {
@@ -95,9 +94,9 @@ const entryCode = `
   export { applyFrame, addPage, emptyLog, transcriptOf, writingBlocks } from '../ds-bot/src/client/session-log.js'
   export { openSessionFollow } from './ui/src/api.js'
   export { createSlotRegistry, SlotErrorBoundary, TOOL_VIEW_SLOT, CHAT_NODE_SLOT } from './ui/src/slots.js'
-  export { buildSessionRowParts, buildSessionRows, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
+  export { buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, splitReasoning, streamReasoningMs } from './ui/src/session-transcript.js'
   export { ToolCallCard, argSummary, clipLongText, formatArgs, formatResult } from './ui/src/tool-card.js'
-  export { SessionTranscript, advanceReplyWatermark, reasoningStartFrom, useSessionFollow } from './ui/src/session-chat.js'
+  export { SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, computeVirtualListTop, findLeadingPartStartIndex, findOffsetEndIndex, reasoningStartFrom, useSessionFollow } from './ui/src/session-chat.js'
   export { Chat } from './ui/src/chat.js'
   export { createTeam } from './ui/src/team.js'
 `
@@ -107,14 +106,14 @@ const { outputFiles } = await build({
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
     loader: 'js',
   },
-  bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
+  bundle: true, format: 'cjs', platform: 'browser',
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))], write: false, logLevel: 'silent',
   external: ['react', 'react-dom'],
   plugins: [{
     name: 'session-chat-stubs',
     setup(bundler) {
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
-      bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
       bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'session-chat-stub' }
@@ -267,8 +266,8 @@ const {
   applyFrame, addPage, emptyLog,
   openSessionFollow,
   createSlotRegistry, TOOL_VIEW_SLOT,
-  buildSessionRowParts, buildSessionRows, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, argSummary, clipLongText, ToolCallCard,
-  SessionTranscript, advanceReplyWatermark, reasoningStartFrom, useSessionFollow, Chat, createTeam,
+  buildSessionRowParts, buildSessionRows, extractTurnFacts, isBareHandoffTurn, makeToolArgs, resolvePendingInboxUsers, argSummary, clipLongText, ToolCallCard,
+  SessionTranscript, advanceReplyWatermark, captureViewportAnchor, computeAnchorDrift, computeVirtualListTop, findLeadingPartStartIndex, findOffsetEndIndex, reasoningStartFrom, useSessionFollow, Chat, createTeam,
 } = module.exports
 
 const resolveType = type => (type && typeof type === 'object' && type.$$typeof === MEMO_TYPE ? type.type : type)
@@ -639,7 +638,7 @@ test('openSessionFollow handles split CRLF frames, reader cancel on end, backoff
     fetchCtrl.latest().close()
     await tick()
     await tick()
-    assert.equal(recordedTimers[0], 500)
+    assert.deepEqual(recordedTimers.filter(ms => ms <= 5_000), [500])
 
     // Wait for backoff to trigger attempt 3 -> another `bot/internal` without frame must back off to 1000ms (not reset to 500ms!).
     await new Promise(resolve => setTimeout(resolve, 540))
@@ -648,7 +647,7 @@ test('openSessionFollow handles split CRLF frames, reader cancel on end, backoff
     fetchCtrl.latest().close()
     await tick()
     await tick()
-    assert.equal(recordedTimers[1], 1000, 'non-terminal SSE error must keep escalating backoff')
+    assert.deepEqual(recordedTimers.filter(ms => ms <= 5_000), [500, 1000], 'non-terminal SSE error must keep escalating backoff')
 
     // Next attempt returns HTTP 400 / terminal bot/not-found; callback calls reopen() synchronously once,
     // which must trigger attempt 5 instead of being swallowed, then attempt 5 stops terminally.
@@ -952,10 +951,218 @@ test('openSessionFollow stops reconnecting and surfaces a terminal error when a 
     await tick()
     await tick()
     assert.equal(cancelled, true)
-    assert.equal(recordedTimers.length, 0, 'oversized session SSE frame must not schedule a retry')
+    assert.deepEqual(recordedTimers.filter(ms => ms <= 5_000), [], 'oversized session SSE frame must not schedule a retry')
     assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/stream-overflow'), true)
   } finally {
     handle.close()
+    fetchCtrl.reset()
+  }
+})
+
+test('openSessionFollow treats bot/session-corrupt as terminal (stops auto-reconnect) while explicit reopen() reconnects', async () => {
+  fetchCtrl.reset()
+  recordedTimers.length = 0
+  const events = []
+  let fetchCalls = 0
+  fetchCtrl.setImpl(async () => {
+    fetchCalls += 1
+    const payload = fetchCalls === 1
+      ? 'event: error\ndata: {"code":"bot/session-corrupt","message":"Corrupt session"}\n\n'
+      : 'event: ready\ndata: {"sessionId":"b1"}\n\n'
+    return {
+      ok: true,
+      body: {
+        getReader: () => {
+          let sent = false
+          return {
+            async read() {
+              if (!sent) {
+                sent = true
+                return { value: new TextEncoder().encode(payload), done: false }
+              }
+              return { value: undefined, done: true }
+            },
+            async cancel() {},
+          }
+        },
+      },
+    }
+  })
+  const handle = openSessionFollow({ sessionId: 'b1' }, (event, data) => events.push([event, data]))
+  try {
+    await tick()
+    await tick()
+    assert.equal(fetchCalls, 1)
+    assert.deepEqual(recordedTimers.filter(ms => ms <= 5_000), [], 'bot/session-corrupt must not schedule auto-reconnect timers')
+    assert.equal(events.some(([ev, data]) => ev === 'error' && data?.code === 'bot/session-corrupt'), true)
+    assert.equal(events.some(([ev]) => ev === 'lost'), false, 'terminal bot/session-corrupt must not emit lost')
+
+    handle.reopen()
+    await tick()
+    await tick()
+    assert.equal(fetchCalls, 2, 'explicit reopen() must reconnect after terminal bot/session-corrupt')
+  } finally {
+    handle.close()
+    fetchCtrl.reset()
+  }
+})
+
+test('openSessionFollow aborts a stalled opening SSE stream after openingTimeoutMs, emits lost, and auto-recovers on retry', async () => {
+  fetchCtrl.reset()
+  recordedTimers.length = 0
+  const events = []
+  let attempt = 0
+  let firstCancelled = false
+  fetchCtrl.setImpl(async () => {
+    attempt += 1
+    if (attempt === 1) {
+      // Simulate HTTP 200 SSE that emits keepalive comments without ever delivering the opening snapshot.
+      let keepaliveSent = false
+      let releaseRead = null
+      return {
+        ok: true,
+        body: {
+          getReader: () => ({
+            read() {
+              if (!keepaliveSent) {
+                keepaliveSent = true
+                return Promise.resolve({ value: new TextEncoder().encode(': keepalive\n\n'), done: false })
+              }
+              return new Promise((resolve) => { releaseRead = resolve })
+            },
+            async cancel() {
+              firstCancelled = true
+              releaseRead?.({ value: undefined, done: true })
+            },
+          }),
+        },
+      }
+    }
+    const payload = 'event: frame\ndata: {"type":"snapshot","header":{"id":"b1"},"cursor":1,"records":[],"hasMore":false}\n\n'
+    let sent = false
+    let releaseSecond = null
+    return {
+      ok: true,
+      body: {
+        getReader: () => ({
+          read() {
+            if (!sent) {
+              sent = true
+              return Promise.resolve({ value: new TextEncoder().encode(payload), done: false })
+            }
+            return new Promise((resolve) => { releaseSecond = resolve })
+          },
+          async cancel() {
+            releaseSecond?.({ value: undefined, done: true })
+          },
+        }),
+      },
+    }
+  })
+  const handle = openSessionFollow({ sessionId: 'b1', openingTimeoutMs: 40 }, (event, data) => events.push([event, data]))
+  try {
+    await new Promise(resolve => setTimeout(resolve, 90))
+    assert.equal(firstCancelled, true, 'stalled opening SSE reader must be cancelled on timeout')
+    assert.equal(events.some(([ev]) => ev === 'lost'), true, 'stalled opening SSE must emit lost so UI exits blank loading state')
+
+    // Backoff reconnect (500ms) recovers automatically with the opening snapshot.
+    await new Promise(resolve => setTimeout(resolve, 560))
+    assert.equal(attempt, 2, 'openSessionFollow must automatically reconnect after opening-snapshot timeout')
+    assert.equal(events.some(([ev, data]) => ev === 'frame' && data?.type === 'snapshot'), true)
+  } finally {
+    handle.close()
+    fetchCtrl.reset()
+  }
+})
+
+test('openSessionFollow default watchdog exceeds host 30s opening budget, lets slow cold reads finish on attempt 1, and times out stalled non-2xx bodies', async () => {
+  fetchCtrl.reset()
+  recordedTimers.length = 0
+  const events = []
+  let attempts = 0
+  fetchCtrl.setImpl(async () => {
+    attempts += 1
+    // Slow-but-valid cold snapshot arrives at 55ms (past a shorter budget, within client's 120ms budget).
+    await new Promise(resolve => setTimeout(resolve, 55))
+    const payload = 'event: frame\ndata: {"type":"snapshot","header":{"id":"b1"},"cursor":2,"records":[],"hasMore":false}\n\n'
+    let sent = false
+    let release = null
+    return {
+      ok: true,
+      body: {
+        getReader: () => ({
+          read() {
+            if (!sent) {
+              sent = true
+              return Promise.resolve({ value: new TextEncoder().encode(payload), done: false })
+            }
+            return new Promise((resolve) => { release = resolve })
+          },
+          async cancel() { release?.({ value: undefined, done: true }) },
+        }),
+      },
+    }
+  })
+  // First verify the default opening watchdog exceeds host's 30s timeout (35s).
+  const defaultHandle = openSessionFollow({ sessionId: 'b1' }, (event, data) => events.push([event, data]))
+  try {
+    await new Promise(resolve => setTimeout(resolve, 90))
+    assert.equal(attempts, 1, 'slow cold read within host budget must deliver snapshot on attempt 1 without aborting')
+    assert.equal(recordedTimers.some(ms => ms >= 35_000), true, 'default client opening watchdog must exceed host 30s timeout')
+    assert.equal(events.some(([ev, data]) => ev === 'frame' && data?.type === 'snapshot'), true)
+  } finally {
+    defaultHandle.close()
+  }
+
+  // Now verify a non-2xx HTTP 503 whose body hangs is aborted by openingTimeoutMs, emits lost, and retries cleanly.
+  fetchCtrl.reset()
+  recordedTimers.length = 0
+  const bodyEvents = []
+  let bodyAttempts = 0
+  let stalledBodyCancelled = false
+  fetchCtrl.setImpl(async () => {
+    bodyAttempts += 1
+    if (bodyAttempts === 1) {
+      return {
+        ok: false,
+        status: 503,
+        body: {
+          cancel: async () => { stalledBodyCancelled = true },
+        },
+        json: () => new Promise(() => {}),
+      }
+    }
+    const payload = 'event: frame\ndata: {"type":"snapshot","header":{"id":"b1"},"cursor":3,"records":[],"hasMore":false}\n\n'
+    let sent = false
+    let release = null
+    return {
+      ok: true,
+      body: {
+        getReader: () => ({
+          read() {
+            if (!sent) {
+              sent = true
+              return Promise.resolve({ value: new TextEncoder().encode(payload), done: false })
+            }
+            return new Promise((resolve) => { release = resolve })
+          },
+          async cancel() { release?.({ value: undefined, done: true }) },
+        }),
+      },
+    }
+  })
+  const stalled503 = openSessionFollow({ sessionId: 'b1', openingTimeoutMs: 40 }, (event, data) => bodyEvents.push([event, data]))
+  try {
+    await new Promise(resolve => setTimeout(resolve, 90))
+    assert.equal(stalledBodyCancelled, true, 'stalled non-2xx error body must be cancelled when opening watchdog fires')
+    assert.equal(bodyEvents.some(([ev]) => ev === 'lost'), true, 'stalled non-2xx body timeout must emit lost instead of hanging')
+    assert.equal(bodyEvents.some(([ev]) => ev === 'error'), false, 'stalled non-2xx body timeout must not synthesize terminal error')
+
+    await new Promise(resolve => setTimeout(resolve, 560))
+    assert.equal(bodyAttempts, 2, 'stalled non-2xx body timeout must reconnect automatically')
+    assert.equal(bodyEvents.some(([ev, data]) => ev === 'frame' && data?.type === 'snapshot'), true)
+  } finally {
+    stalled503.close()
     fetchCtrl.reset()
   }
 })
@@ -3591,5 +3798,841 @@ test('Chat hides stale QueueDock rows on the exact frame session-follow steers o
     assert.match(queueCountText(tree), /2/, 'after snapshot clears ephemeral next-step, qm-1 is immediately restored in DesktopQueueDock')
   } finally {
     inst.unmount()
+  }
+})
+
+test('#3325: transcript never hides streaming or committed assistant replies on a turn containing human user input even if exchangeTurns still lists that turn', () => {
+  const roster = {
+    bots: [{ id: 'b1', name: 'Chief', sessionId: 's-3325' }],
+    byId: { b1: { id: 'b1', name: 'Chief', sessionId: 's-3325' }, 's-3325': { id: 'b1', name: 'Chief', sessionId: 's-3325' } },
+    roomsById: {},
+    prefs: {},
+    // Both turn 5 (user + Bot relay collision) and turn 6 (pure Bot-to-Bot exchange) are listed in exchangeTurns.
+    exchangeTurns: { 's-3325': [5, 6] },
+  }
+
+  let log = emptyLog()
+  log = applyFrame(log, {
+    type: 'snapshot',
+    header: { id: 's-3325' },
+    cursor: 3,
+    hasMore: false,
+    records: [
+      { type: 'event', event: { type: 'turn/start', seq: 1, time: 1000, data: { turn: 5 } } },
+      {
+        type: 'event',
+        event: {
+          type: 'user/message',
+          seq: 2,
+          time: 1001,
+          data: {
+            turn: 5,
+            content: [{ type: 'text', text: '[Work #W5 from Worker]\nping' }],
+            source: { kind: 'bot', role: 'request', senderSessionId: 'worker', senderName: 'Worker', exchangeId: 'x5' },
+          },
+        },
+      },
+      {
+        type: 'event',
+        event: {
+          type: 'user/message',
+          seq: 3,
+          time: 1002,
+          data: { turn: 5, content: [{ type: 'text', text: '第三十五条……修还是停' }], source: { kind: 'user' } },
+        },
+      },
+    ],
+  }).log
+
+  // Live streaming reply for turn 5 must stay visible even while roster.exchangeTurns still lists turn 5.
+  log = applyFrame(log, {
+    type: 'assistant-stream',
+    frame: { type: 'start', revision: 1, attemptId: 'att-5', turn: 5, step: 1, startedAfterSeq: 3 },
+  }).log
+  log = applyFrame(log, {
+    type: 'assistant-stream',
+    frame: { type: 'chunk', revision: 2, attemptId: 'att-5', index: 0, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
+  }).log
+  log = applyFrame(log, {
+    type: 'assistant-stream',
+    frame: { type: 'chunk', revision: 3, attemptId: 'att-5', index: 1, chunk: { type: 'text-delta', index: 0, text: '修，马上补齐。' } },
+  }).log
+
+  const liveParts = buildSessionRowParts(log, { roster, sessionId: 's-3325' })
+  assert.equal(liveParts.live.length, 1, 'streaming assistant reply must not be dropped for a user-input turn')
+  assert.deepEqual(plain(liveParts.live[0].texts), ['修，马上补齐。'])
+
+  // Committed reply for turn 5 must stay visible, while pure Bot-to-Bot turn 6 stays hidden.
+  log = applyFrame(log, {
+    type: 'event',
+    event: {
+      type: 'assistant/message',
+      seq: 4,
+      time: 1005,
+      data: { turn: 5, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '修，马上补齐。' }] } },
+    },
+  }).log
+  log = applyFrame(log, { type: 'event', event: { type: 'turn/end', seq: 5, time: 1006, data: { turn: 5, reason: { kind: 'completed' } } } }).log
+  log = applyFrame(log, { type: 'event', event: { type: 'turn/start', seq: 6, time: 2000, data: { turn: 6 } } }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: {
+      type: 'user/message',
+      seq: 7,
+      time: 2001,
+      data: {
+        turn: 6,
+        content: [{ type: 'text', text: '[Work #W6 from Worker]\nprivate' }],
+        source: { kind: 'bot', role: 'request', senderSessionId: 'worker', senderName: 'Worker', exchangeId: 'x6' },
+      },
+    },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: {
+      type: 'assistant/message',
+      seq: 8,
+      time: 2002,
+      data: { turn: 6, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'internal only' }] } },
+    },
+  }).log
+  log = applyFrame(log, { type: 'event', event: { type: 'turn/end', seq: 9, time: 2003, data: { turn: 6, reason: { kind: 'completed' } } } }).log
+
+  const rows = buildSessionRows(log, { roster, sessionId: 's-3325' })
+  const assistantTexts = rows.filter(r => r.kind === 'assistant').flatMap(r => r.texts)
+  assert.deepEqual(plain(assistantTexts), ['修，马上补齐。'], 'turn 5 reply renders; pure Bot-to-Bot turn 6 remains hidden')
+
+  const facts = extractTurnFacts(log.events, { roster, sessionId: 's-3325' })
+  assert.equal(facts.turns.has(5), true, 'turn 5 is included in turn facts')
+  assert.equal(facts.closingReplies.get(5), '修，马上补齐。')
+  assert.equal(facts.turns.has(6), false, 'pure Bot-to-Bot turn 6 stays excluded from turn facts')
+})
+
+// #3325 review (Reviewer-Sec R1 P1): in a hidden Bot-triggered turn that receives human input
+// mid-turn, internal Bot rows strictly BEFORE the first human input must stay hidden on
+// history rebuild — whether or not `exchangeTurns` still lists the turn — while the human
+// input and everything after it render.
+for (const listed of [true, false]) {
+  test(`#3325 review: mixed-turn boundary hides pre-human internal Bot rows (exchangeTurns ${listed ? 'contains' : 'does not contain'} the turn)`, () => {
+    const roster = {
+      bots: [{ id: 'b1', name: 'Chief', sessionId: 's-mix' }],
+      byId: { b1: { id: 'b1', name: 'Chief', sessionId: 's-mix' }, 's-mix': { id: 'b1', name: 'Chief', sessionId: 's-mix' } },
+      roomsById: {},
+      prefs: {},
+      exchangeTurns: { 's-mix': listed ? [7] : [] },
+    }
+
+    let log = emptyLog()
+    const records = [
+      { type: 'turn/start', seq: 20, time: 1000, data: { turn: 7 } },
+      {
+        type: 'user/message', seq: 21, time: 1001,
+        data: {
+          turn: 7,
+          content: [{ type: 'text', text: '[Work #W7 from Worker]\ninternal check' }],
+          source: { kind: 'bot', role: 'request', senderSessionId: 'worker', senderName: 'Worker', exchangeId: 'x7' },
+        },
+      },
+      // Internal Bot assistant text before the human input — must NEVER render.
+      {
+        type: 'assistant/message', seq: 22, time: 1002,
+        data: { turn: 7, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '内部先核对一轮' }] } },
+      },
+      // Internal tool call/result before the human input — must NEVER render.
+      { type: 'tool/call', seq: 23, time: 1003, data: { turn: 7, step: 1, name: 'bash', callId: 'call-internal', arguments: { command: 'scan' } } },
+      { type: 'tool/result', seq: 24, time: 1004, data: { turn: 7, step: 1, message: { toolCallId: 'call-internal', content: [{ type: 'text', text: 'internal result' }], ok: true } } },
+      // First human input — the visibility boundary.
+      { type: 'user/message', seq: 25, time: 1005, data: { turn: 7, content: [{ type: 'text', text: '怎么样了' }], source: { kind: 'user' } } },
+      // Post-boundary tool call — renders.
+      { type: 'tool/call', seq: 26, time: 1006, data: { turn: 7, step: 2, name: 'bash', callId: 'call-after', arguments: { command: 'ls' } } },
+      { type: 'tool/result', seq: 27, time: 1007, data: { turn: 7, step: 2, message: { toolCallId: 'call-after', content: [{ type: 'text', text: 'ok' }], ok: true } } },
+      {
+        type: 'assistant/message', seq: 28, time: 1008,
+        data: { turn: 7, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: '扫完了，给你看。' }] } },
+      },
+      { type: 'turn/end', seq: 29, time: 1009, data: { turn: 7, reason: { kind: 'completed' } } },
+    ]
+    log = applyFrame(log, {
+      type: 'snapshot',
+      header: { id: 's-mix' },
+      cursor: 29,
+      hasMore: false,
+      records: records.map(event => ({ type: 'event', event })),
+    }).log
+
+    const rows = buildSessionRows(log, { roster, sessionId: 's-mix' })
+    const assistantTexts = rows.filter(r => r.kind === 'assistant').flatMap(r => r.texts)
+    assert.deepEqual(plain(assistantTexts), ['扫完了，给你看。'],
+      `pre-human internal assistant text must stay hidden (listed: ${listed}); the post-human reply renders`)
+    const userTexts = rows.filter(r => r.kind === 'user').flatMap(r => (typeof r.text === 'string' ? [r.text] : []))
+    assert.ok(userTexts.some(text => text.includes('怎么样了')), 'the human message itself always renders')
+
+    const toolRows = rows.filter(r => r.kind === 'tool')
+    assert.equal(toolRows.some(r => r.callId === 'call-internal'), false,
+      `pre-human internal tool row must stay hidden (listed: ${listed})`)
+    assert.equal(toolRows.some(r => r.callId === 'call-after'), true,
+      'post-human tool row renders')
+
+    const facts = extractTurnFacts(log.events, { roster, sessionId: 's-mix' })
+    assert.equal(facts.turns.has(7), true, 'the mixed turn is visible in turn facts (boundary semantics)')
+    assert.equal(facts.closingReplies.get(7), '扫完了，给你看。',
+      'extractTurnFacts closing reply must be the post-human text, never the internal pre-human one')
+  })
+}
+test('virtualized transcript anchoring ignores offscreen vrows and avoids double-compensation across EarlierParts, scroll anchoring, and clamping', () => {
+  const makeRow = (key, top, height, connected = true) => ({
+    key,
+    isConnected: connected,
+    nextElementSibling: null,
+    hasAttribute: attr => attr === 'data-bt-vrow',
+    getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+    _setTop(nextTop) { top = nextTop },
+  })
+  const link = (rows) => {
+    for (let i = 0; i < rows.length; i += 1) rows[i].nextElementSibling = rows[i + 1] ?? null
+    return { firstElementChild: rows[0] ?? null }
+  }
+  const makeScroller = (scrollTop, top = 100, bottom = 900, scrollHeight = 12000) => ({
+    scrollTop,
+    scrollHeight,
+    getBoundingClientRect: () => ({ top, bottom, height: bottom - top }),
+  })
+
+  // 1. Offscreen rows below scrollerBottom (e.g. when viewing EarlierParts above) must not be anchored.
+  const belowViewport = makeRow('r0', 960, 120)
+  assert.equal(captureViewportAnchor(makeScroller(200), link([belowViewport])), null)
+
+  // 2. First intersecting row inside [scrollerTop, scrollerBottom) is anchored with both docTop and viewportTop.
+  const above = makeRow('r-above', -120, 100)
+  const visible = makeRow('r-vis', 240, 180)
+  const scroller = makeScroller(5000)
+  const anchor = captureViewportAnchor(scroller, link([above, visible]))
+  assert.equal(anchor?.el, visible)
+  assert.equal(anchor?.viewportTop, 140)
+  assert.equal(anchor?.docTop, 5140)
+  assert.equal(anchor?.scrollHeight, 12000)
+
+  // 3. Pure layout growth above anchor (+280px) returns +280 so scrollTop compensates cleanly.
+  visible._setTop(240 + 280)
+  assert.equal(computeAnchorDrift(anchor, scroller), 280)
+
+  // 4. Native Scroll Anchoring or EarlierParts already shifted scrollTop by +280px (viewportTop unchanged) -> 0 (no double compensation).
+  scroller.scrollTop = 5280
+  visible._setTop(240)
+  assert.equal(computeAnchorDrift(anchor, scroller), 0)
+
+  // 5. Browser clamped scrollTop down by -200px while content above shrank -300px -> only remaining -100px is returned.
+  scroller.scrollTop = 4800
+  visible._setTop(240 - 100)
+  assert.equal(computeAnchorDrift(anchor, scroller), -100)
+
+  // 6. Content below shrank and clamped scrollTop (-150px) while docTop above did not change -> 0.
+  scroller.scrollTop = 4850
+  visible._setTop(240 + 150)
+  assert.equal(computeAnchorDrift(anchor, scroller), 0)
+
+  // 7. Manual user scroll (+60px) without layout change above -> 0.
+  scroller.scrollTop = 5060
+  visible._setTop(240 - 60)
+  assert.equal(computeAnchorDrift(anchor, scroller), 0)
+
+  // 8. Disconnected anchor returns 0.
+  visible.isConnected = false
+  assert.equal(computeAnchorDrift(anchor, scroller), 0)
+
+  // 9. Tall row starting above scrollerTop (e.g. multiple images in one bubble/deliverables row)
+  // descends into structural containers to hold the block at the viewport top edge so:
+  // (a) intra-row expansion ABOVE that block compensates scrollTop, and
+  // (b) expansion BELOW the reading point inside that block leaves drift at 0.
+  const makeInner = (id, top, height, tagName = 'DIV') => ({
+    id,
+    tagName,
+    isConnected: true,
+    nextElementSibling: null,
+    firstElementChild: null,
+    className: '',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+    _setTop(nextTop) { top = nextTop },
+  })
+  const tallImgAbove = makeInner('img-0', -360, 40, 'P')
+  const tallReadingSpan = makeInner('p-reading', -20, 320, 'P')
+  const tallBelow = makeInner('p-next', 310, 420, 'P')
+  tallImgAbove.nextElementSibling = tallReadingSpan
+  tallReadingSpan.nextElementSibling = tallBelow
+  const tallWrap = makeInner('md-wrap', -400, 1200, 'DIV')
+  tallWrap.firstElementChild = tallImgAbove
+  const tallRow = makeRow('r-tall', -400, 1200)
+  tallRow.firstElementChild = tallWrap
+  const tallScroller = makeScroller(7500)
+  const tallAnchor = captureViewportAnchor(tallScroller, link([tallRow]))
+  // Anchors to the spanning reading paragraph at viewport top edge, NOT the later sibling below it.
+  assert.equal(tallAnchor?.el, tallReadingSpan)
+  assert.equal(tallAnchor?.rowEl, tallRow)
+  assert.equal(tallAnchor?.viewportTop, -120)
+  assert.equal(tallAnchor?.docTop, 7380)
+  // (b) Image expanding at the bottom of tallReadingSpan pushes only tallBelow (+300px);
+  // tallReadingSpan.top stays at -20 -> drift is 0 (reading text is not yanked off-screen).
+  tallBelow._setTop(310 + 300)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 0)
+  // (a) Intra-row expansion above tallReadingSpan (+422px) leaves tallRow.top unchanged (-400)
+  // while pushing tallReadingSpan down by +422px -> computeAnchorDrift returns +422.
+  tallReadingSpan._setTop(-20 + 422)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 422)
+  // If the inner element disconnects, computeAnchorDrift falls back cleanly to rowEl.
+  tallReadingSpan.isConnected = false
+  tallRow._setTop(-400 + 180)
+  assert.equal(computeAnchorDrift(tallAnchor, tallScroller), 180)
+
+  // 10. Anchor also covers `.bt-earlier` (showTopEarlierParts) and live `.dsb-vrow` rows without data-bt-vrow.
+  const makeClassRow = (id, cls, top, height) => ({
+    id,
+    isConnected: true,
+    nextElementSibling: null,
+    firstElementChild: null,
+    classList: { contains: (name) => name === cls },
+    hasAttribute: () => false,
+    getBoundingClientRect: () => ({ top, bottom: top + height, height }),
+    _setTop(nextTop) { top = nextTop },
+  })
+  const earlierBlock = makeClassRow('earlier', 'bt-earlier', 120, 400)
+  const earlierAnchor = captureViewportAnchor(makeScroller(50), link([earlierBlock]))
+  assert.equal(earlierAnchor?.el, earlierBlock)
+  const liveRow = makeClassRow('live-0', 'dsb-vrow', 140, 300)
+  const liveAnchor = captureViewportAnchor(makeScroller(9000), link([liveRow]))
+  assert.equal(liveAnchor?.el, liveRow)
+})
+
+test('computeVirtualListTop accounts for leading EarlierParts prefix and ignores trailing tail rows', () => {
+  const makeNode = ({ attrs = {}, classes = [], top = 0, height = 0, width = 600, visible = true } = {}) => ({
+    nextElementSibling: null,
+    classList: { contains: c => classes.includes(c) },
+    hasAttribute: name => Object.hasOwn(attrs, name),
+    getClientRects: () => (visible ? [{ top, bottom: top + height, height, width }] : []),
+    getBoundingClientRect: () => ({ top, bottom: top + height, height, width }),
+  })
+  const link = (nodes, flowTop = 76) => {
+    for (let i = 0; i < nodes.length; i += 1) nodes[i].nextElementSibling = nodes[i + 1] ?? null
+    return {
+      offsetTop: flowTop,
+      firstElementChild: nodes[0] ?? null,
+      getBoundingClientRect: () => ({ top: flowTop, bottom: flowTop + 1000, height: 1000, width: 600 }),
+    }
+  }
+  const makeScroller = (scrollTop, top = 0) => ({
+    scrollTop,
+    getBoundingClientRect: () => ({ top, bottom: top + 720, height: 720 }),
+  })
+
+  // 1. Plain flow starting directly with committed vrows returns flow top (scroll-invariant).
+  const firstRow = makeNode({ attrs: { 'data-bt-vrow': 'u:1' }, classes: ['dsb-vrow'], top: -424, height: 48 })
+  const flowPlain = link([firstRow], -424)
+  assert.equal(computeVirtualListTop(makeScroller(500), flowPlain), 76)
+
+  // 2. Leading EarlierParts sibling before __vtop / committed rows shifts list top past EarlierParts + 6px gap.
+  const earlier = makeNode({ classes: ['bt-earlier'], top: -7924, height: 6800 })
+  const vtop = makeNode({ attrs: { 'data-bt-vspacer': 'top' }, classes: ['dsb-vspacer'], top: -1118, height: 400 })
+  const flowWithEarlier = link([earlier, vtop], -7924)
+  assert.equal(computeVirtualListTop(makeScroller(8000), flowWithEarlier), 6882)
+
+  // 3. Trailing tail rows (`pendingInbox` `.bt-umsg`, `RequestTail` `[data-bt-tail]`, `[data-bt-running]`) are never miscounted as prefix, while `data-bt-history-reloaded` and visible `.bt-earlier` are included.
+  const hiddenEarlier = makeNode({ classes: ['bt-earlier'], top: 0, height: 0, width: 0, visible: false })
+  const pendingMsg = makeNode({ classes: ['bt-umsg'], attrs: { 'data-pending-steering': '' }, top: 200, height: 48 })
+  const reqTail = makeNode({ classes: ['bt-tail'], attrs: { 'data-bt-tail': '' }, top: 260, height: 52 })
+  const runningTail = makeNode({ attrs: { 'data-bt-running': '' }, top: 400, height: 36 })
+  const flowEmptyCommitted = link([hiddenEarlier, pendingMsg, reqTail, runningTail], 76)
+  assert.equal(computeVirtualListTop(makeScroller(0), flowEmptyCommitted), 76)
+
+  const reloadSep = makeNode({ classes: ['bt-time-sep'], attrs: { 'data-bt-history-reloaded': '' }, top: 76, height: 28 })
+  const firstRowAtReload = makeNode({ attrs: { 'data-bt-vrow': 'u:1' }, classes: ['dsb-vrow'], top: 110, height: 48 })
+  const flowReloaded = link([reloadSep, firstRowAtReload], 76)
+  assert.equal(computeVirtualListTop(makeScroller(0), flowReloaded), 110)
+
+  // 4. findOffsetEndIndex advances past runs of zero-height rows sitting at `bottom`.
+  const flatOffsets = new Float64Array([0, 100, 100, 100, 100, 340])
+  assert.equal(findOffsetEndIndex(flatOffsets, 100), 5)
+  assert.equal(findOffsetEndIndex(flatOffsets, 99), 1)
+  assert.equal(findOffsetEndIndex(flatOffsets, 340), 5)
+
+  // 5. findLeadingPartStartIndex skips leading hidden compaction/context rows in Bot DM, stays -1 in Classic mode.
+  assert.equal(findLeadingPartStartIndex([{ kind: 'compaction' }, { kind: 'context' }, { kind: 'part-start', key: 'part:2' }], false), 2)
+  assert.equal(findLeadingPartStartIndex([{ kind: 'user' }, { kind: 'part-start', key: 'part:1' }], false), -1)
+  assert.equal(findLeadingPartStartIndex([{ kind: 'part-start', key: 'part:0' }], true), -1)
+
+  // 6. Desktop app.css collapses empty/claimed tool `.dsb-vrow` wrappers (including Suspense `:empty` and `[data-bt-emptied]` `.dsb-tool-wrap`), keeps `.bt-earlier` bubbles visible inside virtual scrollers, and delays initial loading shimmer.
+  const css = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  assert.match(css, /\.dsb-tool-wrap:empty\b/)
+  assert.match(css, /\.dsb-tool-wrap\[data-bt-emptied\]/)
+  assert.match(css, /\.dsb-vrow:has\(> \.dsb-tool-wrap:only-child:empty\)/)
+  assert.match(css, /\.dsb-vrow:has\(> \.dsb-tool-wrap:only-child\[data-bt-emptied\]\)/)
+  assert.match(css, /\.dsb-vrow:has\(> \.dsb-tool-wrap:only-child > \[data-bt-empty\]\):not\(:has\(> \.dsb-tool-wrap > :not\(\[data-bt-empty\]\)\)\)/)
+  assert.match(css, /\.dsb-scroll\[data-bt-virtual\] \.bt-earlier :is\([^)]*\.bt-bubble[^)]*\)\{content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none\}/)
+  assert.match(css, /\.dsb-initial-loading\{[^}]*animation:bt-veil-in\b/)
+})
+
+test('Bot DM transcript hides [PASS] sentinel bubbles in streaming and committed rows, keeps human pass and Classic verbatim', async () => {
+  const roster = { bots: [], byId: {}, roomsById: {}, prefs: {}, exchangeTurns: {} }
+  const snapshot = (records, cursor) => ({ type: 'snapshot', header: { id: 's1', cwd: '/repo' }, cursor, hasMore: false, records })
+  const ev = (type, seq, time, data) => ({ type: 'event', event: { type, seq, time, data } })
+  const assistantTexts = rows => rows.filter(r => r.kind === 'assistant').flatMap(r => r.texts ?? [])
+  const base = [
+    ev('turn/start', 1, 1000, { turn: 1 }),
+    ev('user/message', 2, 1001, { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗？' }] }),
+  ]
+
+  // Committed [PASS] on a human turn (no exchangeTurns sync yet) never renders.
+  let log = applyFrame(emptyLog(), snapshot([...base,
+    ev('assistant/message', 3, 1002, { turn: 1, step: 1, message: { content: [{ type: 'text', text: '[PASS]' }] } }),
+    ev('turn/end', 4, 1003, { turn: 1, reason: { kind: 'completed' } }),
+  ], 4)).log
+  assert.equal(assistantTexts(buildSessionRows(log, { roster, sessionId: 's1' })).length, 0, 'committed [PASS] bubble suppressed in Bot DM')
+  assert.equal(extractTurnFacts(log.events, { roster, sessionId: 's1' }).closingReplies.get(1), '', '[PASS] never becomes a closing reply')
+
+  // Multi-step: [PASS] step stripped, later real reply renders.
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'turn/start', seq: 5, time: 1100, data: { turn: 2 } },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'user/message', seq: 6, time: 1101, data: { turn: 2, source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] } },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'assistant/message', seq: 7, time: 1102, data: { turn: 2, step: 1, message: { content: [{ type: 'text', text: '[PASS]' }] } } },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'assistant/message', seq: 8, time: 1103, data: { turn: 2, step: 2, message: { content: [{ type: 'text', text: '真正的回复在这里。' }] } } },
+  }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(log, { roster, sessionId: 's1' }))], ['真正的回复在这里。'])
+
+  // Reasoning sharing the step survives; only the sentinel block drops.
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'turn/start', seq: 9, time: 1200, data: { turn: 3 } },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'user/message', seq: 10, time: 1201, data: { turn: 3, source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] } },
+  }).log
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'assistant/message', seq: 11, time: 1202, data: { turn: 3, step: 1, message: { content: [{ type: 'reasoning', text: '想一下' }, { type: 'text', text: '[PASS]' }] } } },
+  }).log
+  const reasoningRows = buildSessionRows(log, { roster, sessionId: 's1' }).filter(r => r.kind === 'assistant' && r.turn === 3)
+  assert.equal(reasoningRows.length, 1, 'reasoning keeps the row alive')
+  assert.equal(reasoningRows[0].texts.length, 0)
+  assert.match(reasoningRows[0].reasoning, /想一下/)
+
+  // Human answer `pass` (bare) stays visible; bracket `【PASS】` does not.
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'assistant/message', seq: 12, time: 1203, data: { turn: 3, step: 2, message: { content: [{ type: 'text', text: 'pass' }] } } },
+  }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(log, { roster, sessionId: 's1' })).filter(t => t === 'pass')], ['pass'], 'bare pass on a human turn is not mis-hidden')
+  log = applyFrame(log, {
+    type: 'event',
+    event: { type: 'assistant/message', seq: 13, time: 1204, data: { turn: 3, step: 3, message: { content: [{ type: 'text', text: '【PASS】' }] } } },
+  }).log
+  assert.equal(assistantTexts(buildSessionRows(log, { roster, sessionId: 's1' })).includes('【PASS】'), false)
+
+  // Classic mode renders the sentinel verbatim in both rows and extractTurnFacts.
+  const classicRows = buildSessionRows(log, { roster, sessionId: 's1', classic: true })
+  assert.equal(assistantTexts(classicRows).includes('【PASS】'), true, 'Classic mode keeps [PASS] verbatim')
+  assert.equal(extractTurnFacts(log.events, { roster, sessionId: 's1', classic: true }).closingReplies.get(1), '[PASS]', 'Classic extractTurnFacts keeps [PASS] verbatim')
+
+  // Mixed Bot-triggered + human-steered turn: human override keeps bare `pass`
+  // visible while still stripping `[PASS]`, and preserves `mentionRefsByText` alignment.
+  const mixedLog = applyFrame(emptyLog(), snapshot([
+    ev('turn/start', 1, 1000, { turn: 4 }),
+    ev('user/message', 2, 1001, { turn: 4, source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] }),
+    ev('user/message', 3, 1002, { turn: 4, source: { kind: 'user' }, content: [{ type: 'text', text: '测试过了吗？' }] }),
+    {
+      type: 'event',
+      event: {
+        type: 'assistant/message',
+        seq: 4,
+        time: 1003,
+        botMentions: { assistant: [[], [{ botId: 'b', name: 'Bob' }]] },
+        data: { turn: 4, step: 1, message: { content: [{ type: 'text', text: '[PASS]' }, { type: 'text', text: 'pass' }] } },
+      },
+    },
+  ], 4)).log
+  const mixedRow = buildSessionRows(mixedLog, { roster, sessionId: 's1' }).find(r => r.kind === 'assistant')
+  assert.deepEqual([...(mixedRow?.texts ?? [])], ['pass'], 'human steer overrides bot silent vocabulary while stripping [PASS]')
+  assert.deepEqual(JSON.parse(JSON.stringify(mixedRow?.mentionRefsByText ?? null)), [[{ botId: 'b', name: 'Bob' }]], 'mentionRefsByText stays aligned after stripping [PASS]')
+
+  // #3690 review (klarkxy): on a mixed turn the HUMAN input locks the turn out of the
+  // Bot-only silent-vocabulary set. Any later silent Bot event in the SAME turn — a note,
+  // a stopped/cancelled notice, or a queued relay — must NEVER re-mark the turn
+  // bot-triggered and strip the human's legitimate short replies.
+  const silentAfterHumanLog = applyFrame(emptyLog(), snapshot([
+    ev('turn/start', 1, 1000, { turn: 5 }),
+    ev('user/message', 2, 1001, { turn: 5, source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] }),
+    ev('user/message', 3, 1002, { turn: 5, source: { kind: 'user' }, content: [{ type: 'text', text: '跑通了吗？' }] }),
+    ev('assistant/message', 4, 1003, { turn: 5, step: 1, message: { content: [{ type: 'text', text: 'pass' }] } }),
+    // Silent Bot traffic arriving AFTER the human spoke — the exact regression trigger.
+    ev('user/message', 5, 1004, { turn: 5, source: { kind: 'bot', role: 'note', silent: true, senderSessionId: 'b' }, content: [{ type: 'text', text: 'FYI' }] }),
+    ev('user/message', 6, 1005, { turn: 5, source: { kind: 'bot', role: 'stopped', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work stopped]' }] }),
+    ev('turn/end', 7, 1006, { turn: 5, reason: { kind: 'completed' } }),
+  ], 7)).log
+  const silentAfterHumanRows = buildSessionRows(silentAfterHumanLog, { roster, sessionId: 's1' })
+  assert.deepEqual([...assistantTexts(silentAfterHumanRows)], ['pass'], 'a post-human silent Bot event never re-marks the turn and strips the human reply')
+  const silentAfterHumanFacts = extractTurnFacts(silentAfterHumanLog.events, { roster, sessionId: 's1' })
+  assert.equal(silentAfterHumanFacts.closingReplies.get(5), 'pass', 'extractTurnFacts closing reply survives post-human silent Bot traffic')
+
+  // Inverse direction: Bot relay first, human input second IN THE SAME TURN — the pair is
+  // detected for visibility even though the relay was a silent internal note.
+  const noteFirstLog = applyFrame(emptyLog(), snapshot([
+    ev('turn/start', 1, 1000, { turn: 6 }),
+    ev('user/message', 2, 1001, { turn: 6, source: { kind: 'bot', role: 'note', silent: true, senderSessionId: 'b' }, content: [{ type: 'text', text: 'internal' }] }),
+    ev('user/message', 3, 1002, { turn: 6, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗' }] }),
+    ev('assistant/message', 4, 1003, { turn: 6, step: 1, message: { content: [{ type: 'text', text: 'pass' }] } }),
+    ev('turn/end', 5, 1004, { turn: 6, reason: { kind: 'completed' } }),
+  ], 5)).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(noteFirstLog, { roster, sessionId: 's1' }))], ['pass'], 'a silent Bot note before the human input still pairs the turn and never strips the reply')
+
+  // #3690 review (klarkxy P2): pre-turn/start race batch — a Bot request AND the human input
+  // both land BEFORE turn/start. The collision is still detected (pendingSeenBot), the
+  // silent-vocabulary set is locked by the human (pBot === 2), and `pass` is never stripped.
+  const preTurnRaceLog = applyFrame(emptyLog(), snapshot([
+    { type: 'event', event: { type: 'user/message', seq: 8, time: 1007, data: { source: { kind: 'bot', role: 'request', senderSessionId: 'b', exchangeId: 'x-race' }, content: [{ type: 'text', text: '[Work #W1 from Worker]\ninternal' }] } } },
+    { type: 'event', event: { type: 'user/message', seq: 9, time: 1008, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '结果呢？' }] } } },
+    ev('turn/start', 10, 1009, { turn: 7 }),
+    ev('assistant/message', 11, 1010, { turn: 7, step: 1, message: { content: [{ type: 'text', text: 'pass' }] } }),
+    ev('turn/end', 12, 1011, { turn: 7, reason: { kind: 'completed' } }),
+  ], 12)).log
+  const preTurnRaceRows = buildSessionRows(preTurnRaceLog, { roster, sessionId: 's1' })
+  assert.deepEqual([...assistantTexts(preTurnRaceRows)], ['pass'], 'pre-turn/start mixed batch: human input locks silent vocabulary, pass survives')
+  assert.equal(extractTurnFacts(preTurnRaceLog.events, { roster, sessionId: 's1' }).closingReplies.get(7), 'pass', 'extractTurnFacts keeps the pre-turn race reply too')
+
+  // Streaming anti-flash: `[` -> `[PA` -> `[PASS]` shows no bubble; `[1] 正常回复` shows at once.
+  const streamLog = applyFrame(emptyLog(), snapshot([
+    ev('turn/start', 1, 1000, { turn: 1 }),
+    ev('user/message', 2, 1001, { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗？' }] }),
+  ], 2)).log
+  let live = applyFrame(streamLog, { type: 'assistant-stream', frame: { type: 'start', attemptId: 'att-pass', revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } }).log
+  let revision = 1
+  let chunkIndex = 0
+  const chunk = (body) => {
+    revision += 1
+    const frame = { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-pass', revision, index: chunkIndex, time: 2000 + revision, chunk: body } }
+    chunkIndex += 1
+    live = applyFrame(live, frame).log
+    return live
+  }
+  chunk({ type: 'block-start', index: 0, blockType: 'text' })
+  for (const piece of ['[', 'PA', 'SS', ']']) {
+    chunk({ type: 'text-delta', index: 0, text: piece })
+    assert.equal(assistantTexts(buildSessionRows(live, { roster, sessionId: 's1' })).length, 0, `streaming prefix ${JSON.stringify(piece)} renders no bubble`)
+  }
+  chunk({ type: 'text-delta', index: 0, text: ' 后面补一句' })
+  const followed = buildSessionRows(live, { roster, sessionId: 's1' })
+  assert.deepEqual([...assistantTexts(followed)], ['[PASS] 后面补一句'], 'deviation past the sentinel renders immediately')
+
+  // Closed non-PASS brackets (`[]`, `[ ]`, `[P]`) render immediately during streaming.
+  for (const literal of ['[]', '[ ]', '[P]']) {
+    let lit = applyFrame(streamLog, { type: 'assistant-stream', frame: { type: 'start', attemptId: `att-${literal}`, revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } }).log
+    lit = applyFrame(lit, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: `att-${literal}`, revision: 2, index: 0, time: 2100, chunk: { type: 'block-start', index: 0, blockType: 'text' } } }).log
+    lit = applyFrame(lit, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: `att-${literal}`, revision: 3, index: 1, time: 2101, chunk: { type: 'text-delta', index: 0, text: literal } } }).log
+    assert.deepEqual([...assistantTexts(buildSessionRows(lit, { roster, sessionId: 's1' }))], [literal], `${JSON.stringify(literal)} must not be held back as a [PASS] prefix`)
+  }
+
+  // Reasoning + streaming `[` -> `[PA` -> `[PASS]` keeps reasoning alive without flashing `[PA`.
+  let rLive = applyFrame(streamLog, { type: 'assistant-stream', frame: { type: 'start', attemptId: 'att-rpass', revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } }).log
+  let rRev = 1
+  let rIdx = 0
+  const rChunk = (body) => {
+    rRev += 1
+    rLive = applyFrame(rLive, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-rpass', revision: rRev, index: rIdx++, time: 2200 + rRev, chunk: body } }).log
+  }
+  rChunk({ type: 'block-start', index: 0, blockType: 'reasoning' })
+  rChunk({ type: 'reasoning-delta', index: 0, text: '先核查一下' })
+  rChunk({ type: 'block-end', index: 0, block: { type: 'reasoning', text: '先核查一下' } })
+  rChunk({ type: 'block-start', index: 1, blockType: 'text' })
+  for (const piece of ['[', 'PA', 'SS', ']']) {
+    rChunk({ type: 'text-delta', index: 1, text: piece })
+    const rRows = buildSessionRows(rLive, { roster, sessionId: 's1' }).filter(r => r.kind === 'assistant')
+    assert.equal(rRows.length, 1, 'reasoning row remains visible while sentinel streams')
+    assert.match(rRows[0].reasoning, /先核查一下/)
+    assert.deepEqual([...rRows[0].texts], [], `reasoning+streaming prefix ${JSON.stringify(piece)} must not flash`)
+  }
+
+  // Completed prefix text block (`[PA`) renders immediately on `block-end` (even before any next block starts).
+  let closedPref = applyFrame(streamLog, { type: 'assistant-stream', frame: { type: 'start', attemptId: 'att-closed-pref', revision: 1, turn: 1, step: 1, startedAfterSeq: 2 } }).log
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 2, index: 0, time: 2300, chunk: { type: 'block-start', index: 0, blockType: 'text' } } }).log
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 3, index: 1, time: 2301, chunk: { type: 'text-delta', index: 0, text: '[PA' } } }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], [], 'open trailing [PA held back')
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 4, index: 2, time: 2302, chunk: { type: 'block-end', index: 0, block: { type: 'text', text: '[PA' } } } }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'closed [PA text block renders immediately on block-end')
+  // Trailing metadata (`usage`) after `block-end` must not re-hide the closed `[PA` block.
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 5, index: 3, time: 2303, chunk: { type: 'usage', usage: { inputTokens: 1, outputTokens: 1 } } } }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'usage chunk after block-end keeps closed [PA visible')
+  // Snapshot reconnect wrapping `block-end` inside `record.chunk` also keeps closed `[PA` visible.
+  const reconLog = applyFrame(emptyLog(), {
+    type: 'snapshot',
+    header: { id: 's1', cwd: '/repo' },
+    cursor: 2,
+    hasMore: false,
+    records: [
+      ev('turn/start', 1, 1000, { turn: 1 }),
+      ev('user/message', 2, 1001, { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗？' }] }),
+    ],
+    assistantStream: {
+      revision: 5,
+      activeAttempt: {
+        attemptId: 'att-recon',
+        turn: 1,
+        step: 1,
+        startedAfterSeq: 2,
+        nextIndex: 3,
+        stream: [
+          { type: 'chunk', index: 0, chunk: { type: 'block-start', index: 0, blockType: 'text' } },
+          { type: 'chunk', index: 1, chunk: { type: 'text-delta', index: 0, text: '[PA' } },
+          { type: 'chunk', index: 2, chunk: { type: 'block-end', index: 0, block: { type: 'text', text: '[PA' } } },
+        ],
+      },
+    },
+  }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(reconLog, { roster, sessionId: 's1' }))], ['[PA'], 'snapshot reconnect unwraps record.chunk block-end for closed [PA')
+  // Snapshot reconnect with an open `text-chunks` stream still holds back `[PA`.
+  const reconOpenLog = applyFrame(emptyLog(), {
+    type: 'snapshot',
+    header: { id: 's1', cwd: '/repo' },
+    cursor: 2,
+    hasMore: false,
+    records: [
+      ev('turn/start', 1, 1000, { turn: 1 }),
+      ev('user/message', 2, 1001, { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: '在吗？' }] }),
+    ],
+    assistantStream: {
+      revision: 3,
+      activeAttempt: {
+        attemptId: 'att-recon-open',
+        turn: 1,
+        step: 1,
+        startedAfterSeq: 2,
+        nextIndex: 1,
+        stream: [
+          { type: 'text-chunks', index: 0, time0: 2100, dt: [1], texts: ['[', 'PA'] },
+        ],
+      },
+    },
+  }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(reconOpenLog, { roster, sessionId: 's1' }))], [], 'snapshot reconnect with open text-chunks holds back [PA prefix')
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 6, index: 4, time: 2304, chunk: { type: 'block-start', index: 1, blockType: 'reasoning' } } }).log
+  closedPref = applyFrame(closedPref, { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-closed-pref', revision: 7, index: 5, time: 2305, chunk: { type: 'reasoning-delta', index: 1, text: '思考中' } } }).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(closedPref, { roster, sessionId: 's1' }))], ['[PA'], 'closed [PA text block stays visible once next block starts')
+
+  // Bare handoff and `silent: true` notices never skew Bot vs user turn classification,
+  // regardless of arrival order before `turn/start`.
+  for (const [label, preEvents] of [
+    ['handoff-then-reply', [
+      ev('user/message', 1, 1000, { source: { kind: 'bot', handoff: true }, content: [{ type: 'text', text: 'handoff' }] }),
+      ev('user/message', 2, 1001, { source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] }),
+    ]],
+    ['reply-then-handoff', [
+      ev('user/message', 1, 1000, { source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] }),
+      ev('user/message', 2, 1001, { source: { kind: 'bot', handoff: true }, content: [{ type: 'text', text: 'handoff' }] }),
+    ]],
+    ['silent-note-then-reply', [
+      ev('user/message', 1, 1000, { source: { kind: 'bot', role: 'note', silent: true }, content: [{ type: 'text', text: '[Note]' }] }),
+      ev('user/message', 2, 1001, { source: { kind: 'bot', role: 'reply', senderSessionId: 'b' }, content: [{ type: 'text', text: '[Work done]' }] }),
+    ]],
+  ]) {
+    const orderLog = applyFrame(emptyLog(), snapshot([
+      ...preEvents,
+      ev('turn/start', 3, 1002, { turn: 1 }),
+      ev('assistant/message', 4, 1003, { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'pass' }] } }),
+    ], 4)).log
+    assert.deepEqual([...assistantTexts(buildSessionRows(orderLog, { roster, sessionId: 's1' }))], [], `${label}: bare pass stays hidden on bot reply turn`)
+  }
+  // A `silent: true` note before a `continue` (user resume) turn must not misclassify it as Bot-triggered.
+  const contLog = applyFrame(emptyLog(), snapshot([
+    ev('user/message', 1, 1000, { source: { kind: 'bot', role: 'note', silent: true }, content: [{ type: 'text', text: '[Note]' }] }),
+    ev('turn/start', 2, 1001, { turn: 1 }),
+    ev('user/message', 3, 1002, { turn: 1, source: { kind: 'bot', role: 'continue' }, content: [{ type: 'text', text: 'continue' }] }),
+    ev('assistant/message', 4, 1003, { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'pass' }] } }),
+    ev('assistant/message', 5, 1004, { turn: 1, step: 2, message: { content: [{ type: 'text', text: '[PASS]' }] } }),
+  ], 5)).log
+  assert.deepEqual([...assistantTexts(buildSessionRows(contLog, { roster, sessionId: 's1' }))], ['pass'], 'continue turn keeps bare pass visible while stripping [PASS]')
+
+  // Real SessionTranscript production call forwards `classic` to `extractTurnFacts` via `noteTurnFacts`.
+  let notedClassicFacts = null
+  const classicInst = mount(SessionTranscript, {
+    log,
+    sessionId: 's1',
+    bot: { id: 's1', name: 'Classic' },
+    roster,
+    actions: { noteTurnFacts: (_sid, facts) => { notedClassicFacts = facts } },
+    classic: true,
+  })
+  try {
+    classicInst.render()
+    assert.equal(notedClassicFacts?.closingReplies?.get(1), '[PASS]', 'SessionTranscript forwards classic=true to extractTurnFacts')
+  } finally {
+    classicInst.unmount()
+  }
+})
+
+test('UserImageThumb retries failed preview loads with backoff, then by click, and cleans timers on unmount', async () => {
+  const roster = {
+    bots: [{ id: 'b1', name: 'Chief', color: 'blue' }],
+    byId: { b1: { id: 'b1', name: 'Chief', color: 'blue' } },
+    rooms: [], roomsById: {}, prefs: {}, exchangeTurns: {},
+  }
+  const makeLog = (attachmentId) => applyFrame(emptyLog(), {
+    type: 'snapshot',
+    header: { id: 'b1', cwd: '/repo' },
+    cursor: 1,
+    hasMore: false,
+    records: [{
+      type: 'event',
+      event: {
+        seq: 1,
+        time: 1000,
+        type: 'user/message',
+        data: {
+          source: { kind: 'user' },
+          content: [{ type: 'image', attachment: { attachmentId, name: 'photo.png', width: 10, height: 10 } }],
+        },
+      },
+    }],
+  }).log
+  const imgs = tree => all(tree, n => n.type === 'img' && n.props?.className === 'dsb-uimg')
+  const placeholders = tree => all(tree, n => n.type === 'button' && n.props?.className === 'bt-ufile')
+
+  // Controllable timers: record delays, fire manually.
+  const realSetTimeout = sandbox.setTimeout
+  const realClearTimeout = sandbox.clearTimeout
+  const pending = []
+  sandbox.setTimeout = (fn, ms) => { const entry = { fn, ms, cleared: false }; pending.push(entry); return entry }
+  sandbox.clearTimeout = (entry) => { if (entry) entry.cleared = true }
+  const fireNext = () => { const entry = pending.shift(); assert.ok(entry, 'expected a scheduled retry timer'); assert.equal(entry.cleared, false); entry.fn() }
+
+  const prevCall = sandbox.__testCall
+  let failCount = 0
+  let calls = 0
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint !== 'image') return {}
+    calls += 1
+    if (calls <= failCount) return null
+    return { mime: 'image/png', data: 'iVBORw0KGgo=' }
+  }
+  try {
+    // Phase 1: first load fails (consumes retry #1 -> 400ms), retry succeeds,
+    // then <img> decode fails and shares the same bounded retry budget (1200ms, 3000ms).
+    failCount = 1
+    calls = 0
+    let inst = mount(SessionTranscript, { log: makeLog('att-retry-auto'), sessionId: 'b1', bot: roster.byId.b1, roster, actions: { openSession() {}, noteTurnTime() {} } })
+    inst.render()
+    await tick()
+    let tree = inst.render()
+    assert.equal(imgs(tree).length, 0, 'failed first load keeps the placeholder')
+    assert.equal(placeholders(tree).length, 1, 'placeholder is a clickable retry button')
+    assert.equal(pending[0]?.ms, 400, 'first backoff is 400ms')
+    fireNext()
+    await tick()
+    tree = inst.render()
+    assert.equal(imgs(tree).length, 1, 'backoff retry renders the thumbnail')
+    assert.equal(calls, 2)
+    // Repeated decode failure on the same bad URL must NOT loop infinitely:
+    // onError consumes remaining backoff slots (1200ms, 3000ms), forces fresh host
+    // fetches, and stops on the clickable placeholder once the budget is exhausted.
+    imgs(tree)[0].props.onError()
+    inst.render()
+    tree = inst.render()
+    assert.equal(imgs(tree).length, 0, 'decode error immediately falls back to placeholder')
+    assert.equal(pending[0]?.ms, 1200, 'decode error uses second backoff slot (1200ms)')
+    fireNext()
+    await tick()
+    tree = inst.render()
+    assert.equal(calls, 3, 'decode error retry bypasses stale cache and fetches fresh')
+    assert.equal(imgs(tree).length, 0, 'same broken URL is not remounted')
+    assert.equal(pending[0]?.ms, 3000, 'final backoff slot (3000ms) scheduled')
+    fireNext()
+    await tick()
+    tree = inst.render()
+    assert.equal(calls, 4, 'final fresh retry executes')
+    assert.equal(imgs(tree).length, 0, 'still broken URL stays on placeholder')
+    assert.equal(pending.length, 0, 'retry budget exhausted — no infinite loop')
+    assert.equal(placeholders(tree).length, 1, 'exhausted placeholder remains clickable')
+    inst.unmount()
+
+    // Phase 1b: direct previewUrl decode failure falls back to non-clickable placeholder.
+    const directLog = applyFrame(emptyLog(), {
+      type: 'snapshot',
+      header: { id: 'b1', cwd: '/repo' },
+      cursor: 1,
+      hasMore: false,
+      records: [{
+        type: 'event',
+        event: {
+          seq: 1,
+          time: 1000,
+          type: 'user/message',
+          data: {
+            source: { kind: 'user' },
+            content: [{ type: 'image', attachment: { previewUrl: 'blob:broken', name: 'direct.png', width: 10, height: 10 } }],
+          },
+        },
+      }],
+    }).log
+    inst = mount(SessionTranscript, { log: directLog, sessionId: 'b1', bot: roster.byId.b1, roster, actions: { openSession() {}, noteTurnTime() {} } })
+    tree = inst.render()
+    assert.equal(imgs(tree).length, 1, 'direct previewUrl renders img initially')
+    imgs(tree)[0].props.onError()
+    tree = inst.render()
+    assert.equal(imgs(tree).length, 0, 'direct previewUrl decode error falls back to placeholder')
+    assert.equal(all(tree, n => n.type === 'span' && n.props?.className === 'bt-ufile').length, 1, 'direct preview placeholder is a static span')
+    inst.unmount()
+
+    // Phase 2: all bounded retries fail (1 + 3 attempts), then a click retries.
+    failCount = 4
+    calls = 0
+    pending.length = 0
+    inst = mount(SessionTranscript, { log: makeLog('att-retry-click'), sessionId: 'b1', bot: roster.byId.b1, roster, actions: { openSession() {}, noteTurnTime() {} } })
+    inst.render()
+    await tick()
+    tree = inst.render()
+    for (const delay of [400, 1200, 3000]) {
+      assert.equal(pending[0]?.ms, delay, `backoff ${delay}ms scheduled`)
+      fireNext()
+      await tick()
+      tree = inst.render()
+    }
+    assert.equal(calls, 4, 'bounded retries exhausted after 1 + 3 attempts')
+    assert.equal(imgs(tree).length, 0)
+    assert.equal(pending.length, 0, 'no further automatic retry is scheduled')
+    failCount = 4 // next call (5th) succeeds
+    placeholders(tree)[0].props.onClick()
+    inst.render()
+    await tick()
+    await tick()
+    tree = inst.render()
+    assert.equal(imgs(tree).length, 1, `clicking the exhausted placeholder retries and renders (calls=${calls} pending=${pending.length})`)
+    assert.equal(calls, 5)
+    inst.unmount()
+
+    // Phase 3: unmount with a pending retry timer clears it without errors.
+    failCount = 99
+    calls = 0
+    pending.length = 0
+    inst = mount(SessionTranscript, { log: makeLog('att-retry-unmount'), sessionId: 'b1', bot: roster.byId.b1, roster, actions: { openSession() {}, noteTurnTime() {} } })
+    inst.render()
+    await tick()
+    assert.equal(pending.length, 1, 'a retry timer is pending before unmount')
+    const entry = pending[0]
+    inst.unmount()
+    assert.equal(entry.cleared, true, 'unmount clears the pending retry timer')
+    await tick()
+    inst.render()
+    assert.equal(calls, 1, 'no load fires after unmount')
+  } finally {
+    sandbox.setTimeout = realSetTimeout
+    sandbox.clearTimeout = realClearTimeout
+    sandbox.__testCall = prevCall
   }
 })

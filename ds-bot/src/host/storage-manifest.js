@@ -80,6 +80,22 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyTier: 'private-shared',
     privacyShared: true,
   }),
+  entry({
+    name: 'chat-tails',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/parts.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Per-Bot persisted own-chat tail cache (<botId>.json) written via temp+replaceFile(sync:true) under assertTeamWriteLease and liveness checks; missing or corrupt files fall back to cold page reads without blocking startup.',
+    rebuildable: true,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'home-generic',
+    privacyTier: 'host',
+    privacyShared: true,
+    bareKnownHostDir: true,
+  }),
 
   // --- SQLite databases (transactional runtime vs mutable rebuildable index/aggregate) ---
   entry({
@@ -251,22 +267,6 @@ export const STORAGE_MANIFEST = Object.freeze([
     writeDiscipline: 'append-only',
     writeLeaseRequired: true,
     recovery: 'Append-only JSONL books (<book>.jsonl) fenced by assertTeamWriteLease on append/prepend/merge/drop; torn trailing lines are skipped on parse and separated by newline on the next append.',
-    rebuildable: false,
-    hideFromBots: true,
-    moveWithData: true,
-    privacyTier: 'private-shared',
-    privacyShared: true,
-  }),
-
-  // --- Event probes, subscriptions & dead-letters ---
-  entry({
-    name: 'events',
-    scope: 'bot-home',
-    kind: 'dir',
-    owner: 'src/host/events/index.js',
-    writeDiscipline: 'dir-entries',
-    writeLeaseRequired: true,
-    recovery: 'Pull probe configs, runtime ETag/cursor snapshots, subscriptions, and dead-letters written via mode 0600 temp+flush+rename under assertTeamWriteLease; runtime cursors rebuild cleanly on next baseline.',
     rebuildable: false,
     hideFromBots: true,
     moveWithData: true,
@@ -650,6 +650,20 @@ export const STORAGE_MANIFEST = Object.freeze([
 
   // --- Learning, IM, UI panels, assets, spillover & legacy directories ---
   entry({
+    name: 'chat-map',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/privacy.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: false,
+    recovery: 'Legacy pre-plugin Thread Map directory kept fenced from cross-Bot reads and migrated on read by the standalone dsbot-thread-map plugin.',
+    rebuildable: true,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyTier: 'private-shared',
+    privacyShared: true,
+  }),
+  entry({
     name: 'inflight.json',
     scope: 'bot-home',
     kind: 'file',
@@ -748,20 +762,6 @@ export const STORAGE_MANIFEST = Object.freeze([
     hideFromBots: false,
     moveWithData: true,
     privacyTier: 'bot-region',
-  }),
-  entry({
-    name: 'chat-map',
-    scope: 'bot-home',
-    kind: 'dir',
-    owner: 'src/host/chat-map.js',
-    writeDiscipline: 'dir-entries',
-    writeLeaseRequired: true,
-    recovery: 'Per-conversation Thread Map cache and follow-up to-dos (<scopeId>.json) written atomically; timeline nodes are rebuildable from Session history while manual to-dos persist.',
-    rebuildable: false,
-    hideFromBots: true,
-    moveWithData: true,
-    privacyTier: 'private-shared',
-    privacyShared: true,
   }),
   entry({
     name: 'avatars',

@@ -3,12 +3,13 @@
 // and CHANGELOG.md, follows --bt-* theme tokens, and shows only the current version's
 // highlights (with a footer link to the full GitHub changelog for earlier releases).
 import { createElement as h, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { MAIN_LOOK } from './characters.js'
+import { MAIN_LOOK } from '../shared/characters.js'
 import { language, t } from './i18n.js'
 import { ArrowUpRightIcon, CloseIcon } from './icons.js'
 import { toTraditional } from './locales/zh-tw.js'
 import { BotMark } from './mark.js'
 import { matchProviderId, ProviderLogo } from './provider-logos.js'
+import { ESCAPE_PRIORITY } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import {
   cleanSemver,
@@ -137,7 +138,7 @@ export function ReleaseNotesDialog({
     dialogRef,
     initialFocusRef: dialogRef,
     ariaLabelledBy: titleId,
-    escapePriority: 20,
+    escapePriority: ESCAPE_PRIORITY.SHORTCUTS,
     focusTrap: true,
     variant: 'modal', scrim: 'blur',
     className: 'bt-rn-dialog',
@@ -164,8 +165,8 @@ export function ReleaseNotesDialog({
               h('span', { className: 'bt-rn-dot', 'aria-hidden': true }),
               h('span', { className: 'bt-rn-text' }, item)))),
           block.outro ? h('p', { className: 'bt-rn-outro' }, block.outro) : null)
-      : h('p', { className: 'bt-rn-empty' }, t('No release notes for this version yet.')),
-    entry && sponsor
+      : h('p', { className: 'bt-rn-empty' }, t('No release notes for this version yet.'))),
+  entry && sponsor
       ? h('aside', { className: 'bt-rn-sponsor', 'aria-label': t('Sponsored') },
           h('div', { className: 'bt-rn-sponsor-head' },
             sponsorLogo ? h('span', { className: 'bt-rn-sponsor-logo', 'aria-hidden': true }, sponsorLogo) : null,
@@ -190,7 +191,7 @@ export function ReleaseNotesDialog({
                     }, sponsorLinkLabel, h(ArrowUpRightIcon))
                   : null)
             : null)
-      : null),
+      : null,
   h('div', { className: 'bt-rn-foot' },
     h('a', {
       className: 'bt-rn-link',

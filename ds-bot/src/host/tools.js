@@ -1,6 +1,7 @@
 // Team tools: the roster, bot-to-bot delegations & notes, group chat settings and posts,
 // and question/view cards. Backed by `rt.coordDb` + `rt.kickScheduler()` + D1/D4 adapter.
 import { randomUUID } from 'node:crypto'
+import { isAbsolute, join, resolve } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
@@ -18,19 +19,22 @@ import {
   TEXT_KEPT,
   VAULT_SHELL_TOOL,
 } from './constants.js'
-import { within } from './folders.js'
+import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
 import { absoluteLinks } from './links.js'
-import { splitProfileRoute } from './local-agents/engines.js'
+import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
 import { NAME_MAX } from './requests.js'
+import { serviceOf } from './services.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
 import { splitRef, unquote } from './text.js'
-import { foregroundAddress, ownChatSessions } from './threads.js'
+import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
-import { checkShownView, showViewDescription, showViewParameters, viewCardText } from 'deep-view/core'
+import { resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
+import { viewCardImText } from '../deep-view/im-format.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
+import { mergeCapabilityLibrary } from './catalog-skills.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
 export const GROUP_REF = { type: 'string', required: true, description: 'Exact group chat name from list_bots' }
@@ -194,8 +198,6 @@ const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memor
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
 const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
-const FRESH_HIDDEN_TEAM_TOOLS = [...TASK_HIDDEN_TEAM_TOOLS, 'read_own_chat', 'group_schedule_create', 'request_connector']
-const FRESH_HIDDEN_GLOBAL_TOOLS = [...TASK_HIDDEN_GLOBAL_TOOLS, 'mail_send', 'computer_handoff']
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
 const SCHEDULE_TARGET_REFUSAL = 'A Bot’s scheduled tasks run in its own chat. Use target "this_session".'
@@ -294,14 +296,28 @@ export function install(rt) {
   }
 
   const canSeeBotDetails = (bot, self) => bot.private !== true || bot.id === self
-  const botLine = (bot, self) => {
+  const capabilitySummary = (bot, byName) => {
+    const format = (names) => [...new Set(names ?? [])]
+      .map(name => byName.get(name))
+      .filter(Boolean)
+      .map(item => `${item.name} (${item.kind})`)
+    const attached = format(bot.capabilities)
+    const catalog = format(bot.packs)
+    if (attached.length === 0 && catalog.length === 0) return ''
+    const parts = []
+    if (attached.length > 0) parts.push(`capabilities: ${attached.join(', ')}`)
+    if (catalog.length > 0) parts.push(`catalog: ${catalog.join(', ')}`)
+    return `\n  ${parts.join('; ')}`
+  }
+  const botLine = (bot, self, byName) => {
     if (!canSeeBotDetails(bot, self)) return `- ${bot.name} (${[bot.role, 'private Bot, closed to other Bots'].filter(Boolean).join(', ')})`
     const model = bot.appliedModel ?? bot.model
     const section = sectionNameOf(bot.sectionId)
     const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
     const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
     const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id)}`
-    return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${now}`
+    const caps = capabilitySummary(bot, byName)
+    return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${now}${caps}`
   }
   const listScope = (args, self) => {
     const all = Object.values(state.bots)
@@ -320,7 +336,7 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'list_bots',
-    description: 'List every Bot on the user\'s team with its role, what it does and what it is doing right now, and the group chats you can see. Give bot or group to list only that Bot or that group\'s members; with both, the Bot must be in the group.',
+    description: 'List every Bot on the user\'s team with its role, attached capabilities (MCP servers, skills, packs), what it does and what it is doing right now, and the group chats you can see. Give bot or group to list only that Bot or that group\'s members; with both, the Bot must be in the group.',
     parameters: {
       bot: { type: 'string', description: 'Exact name of one Bot to list, with the group chats you can see that it is in' },
       group: { type: 'string', description: 'Exact group chat name: list only its members and that group' },
@@ -332,37 +348,64 @@ export function install(rt) {
       if (Object.keys(state.bots).length === 0) return 'No Bots yet.'
       const { bots, rooms, none, error } = listScope(args, self)
       if (error !== undefined) return error
-      return [
+      const byName = new Map((rt.capabilityLibraryView?.() ?? []).map(item => [item.name, item]))
+      const lines = [
         'Bots:',
-        ...bots.map(bot => botLine(bot, self)),
+        ...bots.map(bot => botLine(bot, self, byName)),
         '',
         rooms.length === 0 ? none : 'Group chats:',
         ...rooms.map(room => roomLine(room, self)),
-      ].join('\n')
+      ]
+      if (rt.isMain(self) && !args.bot && !args.group && (state.sections ?? []).length > 0) {
+        const counts = rt.sectionEntryCounts?.() ?? new Map()
+        lines.push('', 'Sidebar sections:')
+        for (const section of state.sections ?? []) {
+          const count = counts.get(section.id) ?? 0
+          lines.push(`- "${section.name}" [${section.id}] — ${count} ${count === 1 ? 'entry' : 'entries'}${count === 0 ? ' (empty)' : ''}`)
+        }
+      }
+      return lines.join('\n')
+    },
+  }))
+
+  rt.teamTools.push(defineTool({
+    name: 'delete_section',
+    description: 'Main Bot only. Delete one empty sidebar section by its exact id from the Sidebar sections list in list_bots. It never moves or deletes entries; use the sidebar menu to ungroup a section that still has entries.',
+    parameters: {
+      section_id: { type: 'string', required: true, description: 'Exact section id in brackets after its name in the Sidebar sections list' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const self = rt.selfOf(exec.agent?.id)
+      if (!rt.isMain(self)) return 'Only a Main Bot can delete sidebar sections.'
+      try {
+        const deleted = await rt.deleteEmptySection(args.section_id, { actorId: self })
+        return `Deleted empty sidebar section "${deleted.name}" [${deleted.id}].`
+      } catch (error) {
+        if (error?.code === 'SECTION_UNKNOWN') return error.message
+        if (error?.code === 'SECTION_FORBIDDEN') return error.message
+        if (error?.code === 'SECTION_NOT_EMPTY') {
+          const count = error.count ?? rt.sectionEntryCounts?.().get(args.section_id) ?? 0
+          return `Not deleted: section [${args.section_id}] still has ${count} ${count === 1 ? 'entry' : 'entries'}. Move its entries out first, or use the sidebar menu's Ungroup section to dissolve it.`
+        }
+        throw error
+      }
     },
   }))
 
   const activeSessions = (botId) => {
     const bot = rt.botOf(botId)
     const own = bot === undefined ? [rt.chatOf(botId)] : ownChatSessions(bot)
-    const fresh = rt.freshDelegationSessionsOf?.(botId) ?? []
-    const running = [...new Set([...own, ...rt.groupSessionsOf(botId), ...fresh])]
+    const running = [...new Set([...own, ...rt.groupSessionsOf(botId)])]
       .filter(sessionId => sessionId !== undefined && rt.live.get(sessionId)?.turn !== undefined)
     return { running, idle: running.length === 0 }
   }
   const whereOf = (sessionId) => {
     const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId)
     if (room) return `group "${room.name}"`
-    if (rt.isFreshDelegationSession?.(sessionId)) return 'an isolated fresh work'
     if (rt.taskOwners?.has(sessionId)) return 'a background task'
     return 'its own chat'
-  }
-  const isFreshWorkSnapshot = (snapshot) => {
-    if (!snapshot) return false
-    if (rt.isFreshDelegationSession?.(snapshot.toSession) === true) return true
-    if (snapshot.work?.meta?.fresh === true) return true
-    const dbWork = snapshot.id ? rt.existingCoordDb?.()?.getWork?.(snapshot.id) : undefined
-    return dbWork?.meta?.fresh === true
   }
   const refuse = (message) => { throw new Error(message) }
 
@@ -600,7 +643,7 @@ export function install(rt) {
   }
 
   // Dispatches a delegated work request in a single atomic SQLite transaction + `rt.kickScheduler()`.
-  async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', fresh = false, request }) {
+  async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request }) {
     const status = rt.statusOf(target.id)
     const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
     if (long === undefined) {
@@ -737,14 +780,13 @@ export function install(rt) {
           returnAddr: senderReturn,
           title: text,
           imOrigin,
-          ...(fresh ? { deferSessionBind: true } : { sessionId: targetChat }),
+          sessionId: targetChat,
           priority: when === 'queue' ? 'background' : 'interactive',
           initialMessage: {
             dedupKey: request?.dedupKey ?? `call:${exchangeId}:request`,
             senderAddress: senderReturn,
             senderBotId: sender.id,
             bodyPreview: oneLine(text, 400),
-            ...(fresh ? { wake: false } : {}),
             payload: {
               role: 'request',
               fromId: sender.id,
@@ -756,18 +798,16 @@ export function install(rt) {
                 senderName: sender.name,
                 ...(fromPart ? { senderPart: fromPart } : {}),
                 ...(follows ? { follows } : {}),
-                ...(fresh ? { fresh: true } : {}),
               },
               ...(long.files?.length ? { files: long.files } : {}),
               ...(long.length !== undefined ? { length: long.length, ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
               ...(follows ? { follows } : {}),
               when,
-              ...(fresh ? { fresh: true } : {}),
               exchangeId,
               pairExchange: { id: exchangeId, from: sender.id, to: target.id, work: exchangeId },
             },
           },
-          meta: { ...(fromPart ? { fromPart } : {}), when, ...(fresh ? { fresh: true, freshPendingBind: true } : {}) },
+          meta: { ...(fromPart ? { fromPart } : {}), when },
         })
       } catch (error) {
         if (error?.code === 'coordination/wait_cycle') {
@@ -781,75 +821,7 @@ export function install(rt) {
         throw error
       }
 
-      let boundSessionId = targetChat
-      let freshSessionId
-      const rollbackFreshSession = async () => {
-        if (freshSessionId === undefined) return
-        const sid = freshSessionId
-        freshSessionId = undefined
-        await rt.closeFreshDelegationSession?.(sid, { botId: target.id, reason: 'fresh-delegation-rollback', immediate: true }).catch(() => {})
-      }
-      const dropFreshWorkIntent = () => {
-        if (fresh && typeof rt.coordDb?.getWork === 'function') {
-          try {
-            const current = rt.coordDb.getWork(created.workId)
-            // If restart/crash reconciliation already claimed cleanup ownership (`freshReconciling`
-            // or `freshReconciled`), or another path already bound a session, leave the work record intact.
-            if (current?.meta?.freshReconciling === true
-              || current?.meta?.freshReconciled === true
-              || (typeof current?.sessionId === 'string' && current.sessionId !== '')) {
-              return
-            }
-          } catch {}
-        }
-        if (fresh && typeof rt.coordDb?.updateWorkMeta === 'function') {
-          try {
-            rt.coordDb.updateWorkMeta(created.workId, (meta) => {
-              const next = { ...meta }
-              delete next.freshPendingBind
-              delete next.pendingSessionBind
-              return next
-            })
-          } catch {}
-        }
-        rt.dropWork?.(created.workId)
-      }
-      if (fresh) {
-        try {
-          if (typeof rt.openFreshDelegationSession !== 'function') {
-            throw new Error('Fresh delegation sessions are not available on this host.')
-          }
-          const opened = await rt.openFreshDelegationSession(target, { workId: created.workId, title: text })
-          freshSessionId = opened.sessionId
-          boundSessionId = freshSessionId
-          rt.coordDb.transaction(() => {
-            const currentWork = rt.coordDb.getWork(created.workId)
-            if (!currentWork || currentWork.status === 'done' || currentWork.status === 'failed' || currentWork.status === 'stopped') {
-              throw new Error('Delegated work ended before its fresh isolated session finished opening.')
-            }
-            if (currentWork.meta?.freshReconciling === true || currentWork.meta?.freshReconciled === true || currentWork.meta?.freshPendingBind !== true) {
-              throw new Error('Delegated work was already claimed or reconciled before its fresh isolated session could bind.')
-            }
-            if (typeof currentWork.sessionId === 'string' && currentWork.sessionId !== '') {
-              throw new Error('Delegated work was already bound to another session before its fresh isolated session could bind.')
-            }
-            rt.coordDb.updateWorkMeta?.(created.workId, (meta) => {
-              const next = { ...meta, fresh: true, freshSessionId }
-              delete next.freshPendingBind
-              return next
-            })
-            rt.coordDb.rebindSession(created.workId, freshSessionId, {
-              enqueue: true,
-              clearPendingBind: true,
-              reason: 'fresh_session_bound',
-            })
-          })
-        } catch (error) {
-          await rollbackFreshSession()
-          dropFreshWorkIntent()
-          throw markUnsent(error)
-        }
-      }
+      const boundSessionId = targetChat
 
       try {
         await rt.recordPairExchange?.({
@@ -868,7 +840,6 @@ export function install(rt) {
           delivered: typeof rt.markPairExchangeDelivered !== 'function',
         })
       } catch (error) {
-        await rollbackFreshSession()
         rt.dropWork?.(created.workId)
         throw markUnsent(error)
       }
@@ -884,7 +855,6 @@ export function install(rt) {
           || w?.status === 'paused'
         if (!transientDispatchError(error) && !heldOrAdopted) {
           if (error?.delivered !== true && w !== undefined && w.status !== 'running' && w.status !== 'needs_verification' && w.activeDeliveryKey === null) {
-            await rollbackFreshSession()
             rt.dropWork?.(created.workId)
             if (error?.sendAttempted !== true) markUnsent(error)
           }
@@ -897,7 +867,6 @@ export function install(rt) {
       if ((finalStatus === 'failed' || finalStatus === 'stopped')
         && dispatchError?.delivered !== true
         && (dispatchError !== undefined || (finalWork?.deliveryAttempt ?? 0) === 0)) {
-        await rollbackFreshSession()
         const fatalErr = dispatchError ?? new Error(finalWork?.error?.message ?? `Could not deliver work to ${target.name}.`)
         if (fatalErr?.sendAttempted !== true) markUnsent(fatalErr)
         throw fatalErr
@@ -906,7 +875,6 @@ export function install(rt) {
       const label = created.workRef ? ` work #${created.workRef}` : ''
       const workNoun = label || ' work'
       const theWork = label || ' the work'
-      const freshContextNote = fresh ? ' in a fresh isolated context' : ''
       const parentResolved = parentWorkId ? rt.resolveWork?.(parentWorkId) : undefined
       const asker = parentResolved !== undefined && rt.ownsWork?.(sender.id, parentWorkId) ? rt.botOf(parentResolved.work.from)?.name : undefined
       const transientIo = transientDispatchError(dispatchError) && dispatchError?.delivered !== true
@@ -924,12 +892,12 @@ export function install(rt) {
         needs_verification: `Delivery of${workNoun} to ${target.name} hit ${ioLabel} and could not be verified, so${theWork} is paused waiting for verification (the user can continue or cancel it from the paused work card once storage recovers). Do not re-send it (to avoid duplicate execution) and do not wait or poll.`,
         queued: when === 'queue'
           ? (transientIo
-            ? `Queued${label} for ${target.name}${freshContextNote} (kept queued for retry after ${retryReason}; not delivered yet): it will run and return the result once delivered and done. Do not re-send, wait, or poll.`
-            : `Queued${label} for ${target.name}${freshContextNote}: it will run and return the result once done. Do not wait or poll.`)
-          : `Delegated${label} to ${target.name}${freshContextNote} (${queuedReason}). Its result returns automatically and closes${theWork} ${transientIo ? 'once delivered and done; do not re-send, wait, or poll' : 'when done; do not wait or poll'}.`,
+            ? `Queued${label} for ${target.name} (kept queued for retry after ${retryReason}; not delivered yet): it will run and return the result once delivered and done. Do not re-send, wait, or poll.`
+            : `Queued${label} for ${target.name}: it will run and return the result once done. Do not wait or poll.`)
+          : `Delegated${label} to ${target.name} (${queuedReason}). Its result returns automatically and closes${theWork} ${transientIo ? 'once delivered and done; do not re-send, wait, or poll' : 'when done; do not wait or poll'}.`,
         running: when === 'queue'
-          ? `Queued${label} for ${target.name}${freshContextNote}: it will run and return the result once done. Do not wait or poll.`
-          : `Delegated${label} to ${target.name}${freshContextNote}. Its result returns automatically and closes${theWork} when done; do not wait or poll.`,
+          ? `Queued${label} for ${target.name}: it will run and return the result once done. Do not wait or poll.`
+          : `Delegated${label} to ${target.name}. Its result returns automatically and closes${theWork} when done; do not wait or poll.`,
       }
       const sent = receipts[receiptState]
       const notes = [
@@ -937,15 +905,11 @@ export function install(rt) {
         asker ? `When you have handed on everything, end your turn: each completed sub-work brings you back, and your answer goes to ${asker} once all of it is back.` : '',
       ].filter(Boolean)
       const out = [sent, ...notes].join(' ')
-      const elsewhere = activeSessions(target.id).running.filter(sessionId => sessionId !== boundSessionId)
+      const chat = rt.chatOf(target.id)
+      const elsewhere = activeSessions(target.id).running.filter(sessionId => sessionId !== chat)
       if (elsewhere.length === 0) return out
       const stop = rt.isMain(sender.id) ? ' If it must not go on there, use stop_bot.' : ''
       return `${out} This request does not reach its work in ${elsewhere.map(whereOf).join(' and ')}.${stop}`
-    }
-
-    if (fresh) {
-      if (request !== undefined) request.unsent = true
-      refuse('Not sent: fresh: true requires the coordination runtime.')
     }
 
     // Fallback when `rt.coordDb` / `rt.kickScheduler` are absent (narrow unit tests).
@@ -996,11 +960,8 @@ export function install(rt) {
     if (resolved === undefined) return false
     const snapshot = rt.cancelWork?.(resolved.id, { by: 'user', reason, cascadeChildren: true })
     if (snapshot === undefined) return false
-    const freshWork = isFreshWorkSnapshot(snapshot)
     await rt.abortWorkExecution?.(snapshot, { reason, by: 'user' }).catch(() => {})
-    if (freshWork) {
-      await rt.closeFreshDelegationSession?.(snapshot.toSession, { botId: snapshot.to, reason: 'fresh-delegation-cancelled', immediate: true }).catch(() => {})
-    } else if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
+    if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
       await sendSilentNote({
         senderName: 'The user',
         targetId: snapshot.to,
@@ -1034,10 +995,6 @@ export function install(rt) {
         enum: ['now', 'queue'],
         description: 'Applies to work delegated from a Bot chat that returns to you. "now" (default) delivers promptly when the receiving Bot is available. "queue" schedules the work at background priority.',
       },
-      fresh: {
-        type: 'boolean',
-        description: 'Run in a clean one-shot context instead of the target Bot\'s chat; auto-archives when settled (default false).',
-      },
       request_id: {
         type: 'string',
         description: `Your own name for this request, up to ${NAME_MAX} characters, so a repeat with the same goal is not sent twice. A request_id names one request: with other content it is refused.`,
@@ -1063,16 +1020,6 @@ export function install(rt) {
       const room = rt.roomOf(rt.groupOwners.get(exec.agent?.id)?.roomId)
       const deliverTo = args.deliver_to === 'user' || args.reply_to === 'user' ? 'user' : 'me'
       const when = args.when === 'queue' ? 'queue' : 'now'
-      if (args.fresh !== undefined && typeof args.fresh !== 'boolean') {
-        refuse('Not sent: fresh must be a boolean.')
-      }
-      const fresh = args.fresh === true
-      if (fresh && deliverTo === 'user') {
-        refuse('Not sent: fresh: true runs in an isolated one-shot context that returns its result to you, so it cannot be combined with deliver_to "user". Leave fresh false to answer the user in the Bot\'s own chat.')
-      }
-      if (fresh && room !== undefined) {
-        refuse('Not sent: fresh: true applies to direct Bot-to-Bot delegations that return to you; in a group chat, leave fresh false so members collaborate in the group.')
-      }
       const trigger = rt.live.get(exec.agent?.id)?.info
       const resultRef = trigger?.resultRef ?? (trigger?.role === 'reply' ? trigger.workRef ?? rt.workRefOf?.(trigger.replyTo) ?? trigger.replyTo : undefined)
       const followUp = String(args.follow_up_to ?? '').trim().replace(/^#/, '').toUpperCase()
@@ -1085,7 +1032,6 @@ export function install(rt) {
           goal: rawGoal.replace(/\r\n?/g, '\n').trim(),
           deliver_to: deliverTo,
           when,
-          ...(fresh ? { fresh: true } : {}),
           ...(followUp ? { followUp } : {}),
         },
       })
@@ -1159,7 +1105,6 @@ export function install(rt) {
           follows: followUp || undefined,
           toUser,
           when,
-          fresh,
           request,
         })
       }
@@ -1405,12 +1350,9 @@ export function install(rt) {
       for (const item of matches) {
         const snapshot = rt.cancelWork?.(item.id, { by: sender.id, reason, cascadeChildren: true })
         if (snapshot === undefined) continue
-        const freshWork = isFreshWorkSnapshot(snapshot)
         cancelledRefs.push(snapshot.ref ? `#${snapshot.ref}` : snapshot.id)
         await rt.abortWorkExecution?.(snapshot, { reason, by: sender.id }).catch(() => {})
-        if (freshWork) {
-          await rt.closeFreshDelegationSession?.(snapshot.toSession, { botId: snapshot.to, reason: 'fresh-delegation-cancelled', immediate: true }).catch(() => {})
-        } else if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
+        if (snapshot.to && rt.botOf(snapshot.to) !== undefined && snapshot.state !== 'paused') {
           const note = reason || `Work ${snapshot.ref ? `#${snapshot.ref} ` : ''}was cancelled.`
           await sendSilentNote({
             senderId: sender.id,
@@ -1491,25 +1433,18 @@ export function install(rt) {
       if (running.length === 0 && activeTasks.length === 0 && openWorks.length === 0) {
         refuse(`${target.name} is not running right now, so there is nothing to stop. Use delegate_work to assign work.`)
       }
-      const nonTaskRunning = running.filter(sessionId => !rt.taskOwners?.has(sessionId) || rt.isFreshDelegationSession?.(sessionId) === true)
-      const places = nonTaskRunning.map(whereOf)
+      const nonTaskRunning = running.filter(sessionId => !rt.taskOwners?.has(sessionId))
       const originalTurns = new Map(nonTaskRunning.map(sessionId => [sessionId, rt.live.get(sessionId)?.turn]))
-      const onlyFreshStopped = nonTaskRunning.every(sessionId => rt.isFreshDelegationSession?.(sessionId) === true)
-        && activeTasks.length === 0
-        && openWorks.every(work => work.meta?.fresh === true)
       const why = String(args.reason ?? '').trim() || `Stopped by ${sender.name}; previous turn was ended on purpose.`
       for (const work of openWorks) {
         const snapshot = rt.cancelWork?.(work.workId, { by: sender.id, reason: why, cascadeChildren: true })
         if (snapshot === undefined) continue
-        const freshWork = isFreshWorkSnapshot(snapshot)
         const result = await rt.abortWorkExecution?.(snapshot, { reason: why, by: sender.id }).catch(() => {})
-        if (freshWork) {
-          await rt.closeFreshDelegationSession?.(snapshot.toSession, { botId: target.id, reason: 'fresh-delegation-cancelled', immediate: true }).catch(() => {})
-        }
         for (const { sessionId, turn } of result?.cancelledTurns ?? []) {
           if (originalTurns.get(sessionId) === turn) originalTurns.delete(sessionId)
         }
       }
+      const places = nonTaskRunning.map(whereOf)
       if (activeTasks.length > 0) {
         await rt.stopAllTasksOfBot?.(target, why, { tasks: activeTasks })
         places.push(`${activeTasks.length} background task${activeTasks.length === 1 ? '' : 's'}`)
@@ -1525,20 +1460,15 @@ export function install(rt) {
       if (places.length === 0 && openWorks.length > 0) {
         places.push(`${openWorks.length} open work${openWorks.length === 1 ? '' : 's'}`)
       }
-      if (!onlyFreshStopped) {
-        await sendSilentNote({
-          senderId: sender.id,
-          senderName: sender.name,
-          senderAddress: rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id }),
-          targetId: target.id,
-          role: 'stopped',
-          text: why,
-        }).catch(error => rt.warn?.('ds-bot: silent stop notice failed: %s', error))
-      }
+      await sendSilentNote({
+        senderId: sender.id,
+        senderName: sender.name,
+        senderAddress: rt.returnAddress?.({ sessionId: exec.agent?.id, botId: sender.id }),
+        targetId: target.id,
+        role: 'stopped',
+        text: why,
+      }).catch(error => rt.warn?.('ds-bot: silent stop notice failed: %s', error))
       void rt.kickScheduler?.().catch(() => {})
-      if (onlyFreshStopped) {
-        return `Stopped ${target.name} in ${places.join(' and ')}. Its isolated fresh work was stopped and archived; ${target.name} was not woken to reply.`
-      }
       return `Stopped ${target.name} in ${places.join(' and ')}. The reason was logged silently; ${target.name} was not woken to reply.`
     },
   }))
@@ -1549,7 +1479,7 @@ export function install(rt) {
     parameters: {
       name: { type: 'string', required: true, description: 'Short display name, e.g. "Researcher" or "Editor"' },
       role: { type: 'string', required: true, description: `Short role label shown under the name; at most ${ROLE_MAX} characters` },
-      instructions: { type: 'string', required: true, description: 'What this Bot is responsible for and how it should work' },
+      instructions: { type: 'string', required: true, description: 'What this Bot is responsible for and its unique boundaries; keep concise and do not repeat project rules already in AGENTS.md' },
       brief: { type: 'string', description: 'Why the user wants it, passed to the new Bot as its first context' },
       model: { type: 'string', description: 'Model the Bot runs on, as provider/model or a model id. Only when the user names one; otherwise the team default model from DS Bot settings, or the model you run on.' },
       effort: { type: 'string', description: 'Thinking level for the model, as list_bot_models shows it. Only when the user names one.' },
@@ -1585,7 +1515,7 @@ export function install(rt) {
       bot: { type: 'string', description: 'Current name of the Bot to change; leave out to change yourself' },
       name: { type: 'string', description: 'New name' },
       role: { type: 'string', description: `New role label; at most ${ROLE_MAX} characters` },
-      instructions: { type: 'string', description: 'Replacement instructions' },
+      instructions: { type: 'string', description: 'Replacement instructions; keep concise and focused on role boundaries instead of duplicating project rules in AGENTS.md' },
       color: { type: 'string', description: `One of ${[...COLORS, ...EXTRA_COLORS].join(', ')}` },
       avatar: { ...AVATAR_PARAM, description: `${AVATAR_PARAM.description} An empty string removes the photo and shows the Bot's character again.` },
       model: { type: 'string', description: 'Move the Bot to another model, as provider/model or a model id. It stays on what it runs on: only the user moves a Bot between DS Bot models and a local agent CLI, or between two CLIs, in its settings.' },
@@ -1617,12 +1547,42 @@ export function install(rt) {
         if (moving && workDir !== bot.workDir) await rt.approveFolder(exec, { path: workDir, botId: bot.id, who: { en: bot.name, zh: ` ${bot.name} ` } })
         const extraDirs = args.extra_dirs === undefined ? undefined : await rt.cleanExtraDirs(args.extra_dirs)
         if (extraDirs !== undefined) await rt.approveExtraDirs(exec, { paths: extraDirs, before: bot.extraDirs, botId: bot.id, extra: true, who: { en: bot.name, zh: ` ${bot.name} ` } })
+        const roleBefore = bot.role
+        const instructionsBefore = bot.instructions
+        const workDirBefore = bot.workDir
         const avatar = image === undefined ? undefined : { ...rt.botOf(bot.id)?.avatar, image }
         const next = await rt.updateBot(bot.id, { name: newName, role, instructions, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
         const extras = extraDirs === undefined ? '' : extraDirs.length === 0 ? (bot.id === caller.id ? ' You have no extra folders now.' : ' It has no extra folders now.') : ` ${bot.id === caller.id ? 'You' : 'It'} also work${bot.id === caller.id ? '' : 's'} in ${extraDirs.join(', ')}.`
-        if (!moving) return `Updated ${next.name}.${extras}`
+        let hygieneNote = ''
+        if (next.role !== roleBefore || next.workDir !== workDirBefore || next.instructions !== instructionsBefore) {
+          const canSeeMem = next.id === caller.id || next.private !== true
+          const memCount = canSeeMem && typeof rt.botMemoryEntryCount === 'function'
+            ? await rt.botMemoryEntryCount(next.id).catch(() => 0)
+            : 0
+          const library = mergeCapabilityLibrary(state.capabilities?.items)
+          const skillNames = new Set()
+          for (const capName of [...(next.capabilities ?? []), ...(next.packs ?? [])]) {
+            const item = Object.hasOwn(library, capName) ? library[capName] : undefined
+            if (!item) continue
+            if (item.kind === 'skill') skillNames.add(capName)
+            else if (item.kind === 'pack') {
+              for (const childName of item.items ?? []) {
+                const child = Object.hasOwn(library, childName) ? library[childName] : undefined
+                if (child?.kind === 'skill') skillNames.add(childName)
+              }
+            }
+          }
+          const skillCount = skillNames.size
+          const hints = []
+          if (memCount > 0) hints.push(`${memCount} saved memory ${memCount === 1 ? 'entry' : 'entries'}`)
+          if (skillCount > 0) hints.push(`${skillCount} attached ${skillCount === 1 ? 'skill' : 'skills'}`)
+          if (hints.length > 0) {
+            hygieneNote = ` Note: ${next.name} still has ${hints.join(' and ')} from before this change; review or detach any that no longer fit.`
+          }
+        }
+        if (!moving) return `Updated ${next.name}.${extras}${hygieneNote}`
         const folder = workDir ?? 'the team workspace'
-        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${extras}` : `Updated ${next.name}. It now works in ${folder}.${extras}`
+        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${extras}${hygieneNote}` : `Updated ${next.name}. It now works in ${folder}.${extras}${hygieneNote}`
       } catch (error) {
         return `Could not update the Bot: ${error.message}`
       }
@@ -1932,6 +1892,7 @@ export function install(rt) {
       done: { type: 'boolean', description: 'true ticks the item, false unticks it; defaults to true (action "check")' },
     },
     output,
+    isConcurrencySafe: args => args?.action === 'list',
     async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
@@ -2129,7 +2090,6 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const id = exec.agent?.id
-      if (rt.isFreshDelegationSession?.(id) === true) return 'Fresh isolated delegations cannot show question cards directly. Call ask_back to ask the calling Bot if input or a decision is needed.'
       if (rt.taskOwners?.has(id)) return 'Background tasks cannot show question cards directly. Put the question in your reply so it goes back to your own chat, where you can ask the user and start a follow-up task if needed.'
       const owner = rt.groupOwners.get(id)
       if (owner !== undefined && !rt.roomHasImOrigin?.(owner.roomId)) return 'Question cards only work in your own chat. In a group, ask in your message instead.'
@@ -2152,6 +2112,7 @@ export function install(rt) {
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
+        ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
         question: String(args.question ?? '').trim(),
         ...(args.detail ? { detail: String(args.detail).trim() } : {}),
         options,
@@ -2193,6 +2154,19 @@ export function install(rt) {
     },
   }))
 
+  const latestViews = new Map()
+  const MAX_LATEST_VIEWS = 256
+  const rememberViewSnapshot = (sessionId, viewId, snapshot) => {
+    const key = `${sessionId}\0${viewId}`
+    latestViews.delete(key)
+    latestViews.set(key, snapshot)
+    while (latestViews.size > MAX_LATEST_VIEWS) {
+      const oldest = latestViews.keys().next().value
+      if (oldest === undefined) break
+      latestViews.delete(oldest)
+    }
+  }
+
   rt.teamTools.push(defineTool({
     name: 'show_view',
     description: `${showViewDescription({ where: 'your own chat or an IM-origin group' })} IM forms and multi-select views show instructions for replying with !card <code> and typed values. Group replies must mention the Bot. Bare codes never answer cards.`,
@@ -2204,14 +2178,24 @@ export function install(rt) {
     async execute(args, exec) {
       await rt.load()
       const id = exec.agent?.id
-      if (rt.isFreshDelegationSession?.(id) === true) return 'Fresh isolated delegations cannot show view cards directly. Return the data in your reply or call ask_back if a decision is needed.'
       if (rt.taskOwners?.has(id)) return 'Background tasks cannot show view cards directly. Report the data or question back to your own chat, where you can show a view to the user.'
       const owner = rt.groupOwners.get(id)
       if (owner !== undefined && !rt.roomHasImOrigin?.(owner.roomId)) return 'View cards only work in your own chat. In a group, ask in your message instead.'
       if (owner === undefined && !rt.chatOwners.has(id)) return `Only Bots on the team can use show_view. Use ${BLOCKING_QUESTION_TOOL} if it is available in this session, or ask the user in your reply.`
       args = rt.redactGroupVault?.(id, args) ?? args
-      const checked = checkShownView(args.title, args.view)
-      if (checked.error !== undefined) return checked.error
+      const viewId = typeof args.view_id === 'string' && args.view_id.trim() !== '' ? args.view_id.trim() : undefined
+      const baseRevision = args.base_revision
+      if (baseRevision !== undefined && viewId === undefined) {
+        return 'base_revision requires view_id.'
+      }
+      const existing = viewId === undefined ? undefined : latestViews.get(`${id}\0${viewId}`)
+      if (baseRevision !== undefined) {
+        if (existing === undefined) return `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`
+        if (baseRevision !== existing.revision) return `View "${viewId}" is at revision ${existing.revision}, not ${baseRevision}.`
+      }
+      const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
+      if (resolved.error !== undefined) return resolved.error
+      const checked = resolved.shown
       const title = checked.title
       const view = checked.view
       if (owner !== undefined && args.report_issue !== undefined) return 'Issue reports only work in your own chat.'
@@ -2219,13 +2203,39 @@ export function install(rt) {
       if (checked.interactive && args.await_reply === false) return 'This view has controls to submit, so it waits for the user\'s answer; call show_view without await_reply: false.'
       const issueDraft = args.report_issue === undefined ? undefined : rt.claimIssueDraft?.(id, args.report_issue, checked)
       if (args.report_issue !== undefined && issueDraft === undefined) return 'This draft changed or expired. Call prepare_ds_bot_issue again and use its exact arguments.'
+      const revision = viewId === undefined ? undefined : (existing?.revision ?? 0) + 1
+      if (viewId !== undefined) {
+        rememberViewSnapshot(id, viewId, {
+          id: viewId,
+          title,
+          view,
+          interactive: checked.interactive,
+          revision,
+          ...(resolved.source !== undefined ? { source: resolved.source } : {}),
+        })
+      }
+      let recordedPatch = false
+      if (baseRevision !== undefined && exec.callId) {
+        if (state.resolvedViews === undefined) state.resolvedViews = {}
+        const nextBucket = { ...rt.own(state.resolvedViews, id), [exec.callId]: { title, view, interactive: checked.interactive } }
+        const keys = Object.keys(nextBucket)
+        while (keys.length > 64) delete nextBucket[keys.shift()]
+        state.resolvedViews[id] = nextBucket
+        recordedPatch = true
+      }
+      const revisionNote = viewId !== undefined ? ` (view_id: ${viewId}, revision: ${revision})` : ''
       const awaitReply = args.await_reply ?? checked.interactive
       if (!awaitReply) {
         if (owner !== undefined) {
-          rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, text: viewCardText({ title, view }) || title })
+          const imText = viewCardImText({ title, view }) || title
+          const log = () => rt.logRoom(rt.roomOf(owner.roomId), { who: rt.botOf(owner.botId).name, botId: owner.botId, text: viewCardText({ title, view }) || title })
+          if (typeof rt.withRoomImText === 'function') rt.withRoomImText(owner.roomId, owner.botId, imText, log)
+          else log()
+          await rt.save()
+        } else if (recordedPatch) {
           await rt.save()
         }
-        return 'The view is on screen.'
+        return `The view is on screen.${revisionNote}`
       }
       const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
       const prevView = rt.own(state.views, id)
@@ -2236,6 +2246,7 @@ export function install(rt) {
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
+        ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
         ...(typeof callSeq === 'number' && Number.isInteger(callSeq) ? { callSeq } : {}),
         title,
         view,
@@ -2278,21 +2289,15 @@ export function install(rt) {
 
   // --- Tool Scoping & Masking ---
 
-  const scopeOf = (id) => {
-    const isFresh = rt.isFreshDelegationSession?.(id) === true
-    const override = rt.toolScopeForTurn?.(id)
-    if (override !== undefined) return { ...override, isTask: override.isTask === true && !isFresh, isFresh }
-    return {
-      main: rt.isMain(rt.selfOf(id)),
-      hasRooms: Object.keys(state.rooms ?? {}).length > 0,
-      inRoom: rt.roomsOf?.(rt.selfOf(id))?.length > 0,
-      isGroup: rt.groupOwners?.has(id) === true,
-      isTask: rt.taskOwners?.has(id) === true && !isFresh,
-      isFresh,
-      hasTaskRoom: rt.taskOwners?.get(id)?.roomId !== undefined,
-      preserveTaskPrefix: rt.taskOwners?.get(id)?.preservePrefix === true,
-      hasPacks: (rt.botOf(rt.selfOf(id))?.packs?.length ?? 0) > 0 || rt.hasLoadedPacks?.(id) === true,
-    }
+  const scopeOf = id => rt.toolScopeForTurn?.(id) ?? {
+    main: rt.isMain(rt.selfOf(id)),
+    hasRooms: Object.keys(state.rooms ?? {}).length > 0,
+    inRoom: rt.roomsOf?.(rt.selfOf(id))?.length > 0,
+    isGroup: rt.groupOwners?.has(id) === true,
+    isTask: rt.taskOwners?.has(id) === true,
+    hasTaskRoom: rt.taskOwners?.get(id)?.roomId !== undefined,
+    preserveTaskPrefix: rt.taskOwners?.get(id)?.preservePrefix === true,
+    hasPacks: (rt.botOf(rt.selfOf(id))?.packs?.length ?? 0) > 0 || rt.hasLoadedPacks?.(id) === true,
   }
   // Codex caches tools/list and does not listen for the MCP list_changed notification.
   const mainGroupToolsAvailable = (id, scope) => {
@@ -2305,7 +2310,7 @@ export function install(rt) {
     const hideTaskTools = s.isTask && !s.preserveTaskPrefix
     const canScheduleInGroup = rt.canScheduleInGroup?.(id)
     const canScriptSchedule = rt.canScriptSchedule?.(id)
-    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.isFresh ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
+    return `${s.main ? 1 : 0}:${s.main && mainGroupToolsAvailable(id, s) ? 1 : 0}:${s.inRoom ? 1 : 0}:${(s.isGroup || s.hasTaskRoom) ? 1 : 0}:${hideTaskTools ? 1 : 0}:${hideTaskTools && s.hasTaskRoom ? 1 : 0}:${s.hasPacks ? 1 : 0}:${groupVaultShell(id) ? 1 : 0}:${canScheduleInGroup ? 1 : 0}:${canScriptSchedule ? 1 : 0}`
   }
 
   const groupVaultShell = id => rt.groupOwners.has(id) && rt.isLocalAgentSession?.(id) !== true
@@ -2333,9 +2338,6 @@ export function install(rt) {
       for (const name of TASK_HIDDEN_TEAM_TOOLS) hidden.add(name)
       if (s.hasTaskRoom) hidden.add('delegate_work')
     }
-    if (s.isFresh) {
-      for (const name of FRESH_HIDDEN_TEAM_TOOLS) hidden.add(name)
-    }
     if (!s.hasPacks) {
       for (const name of CATALOG_PACK_TOOLS) hidden.add(name)
     }
@@ -2346,9 +2348,7 @@ export function install(rt) {
     if (!rt.isBotSession(id)) return hidden
     for (const name of rt.hiddenBuiltinTools(id)) hidden.add(name)
     const s = scopeOf(id)
-    if (s.isFresh) {
-      for (const name of FRESH_HIDDEN_GLOBAL_TOOLS) hidden.add(name)
-    } else if (s.isTask && !s.preserveTaskPrefix) {
+    if (s.isTask && !s.preserveTaskPrefix) {
       for (const name of TASK_HIDDEN_GLOBAL_TOOLS) hidden.add(name)
     }
     return hidden
@@ -2364,6 +2364,7 @@ export function install(rt) {
   let suppressMutationNotify = false
   let reapplyScheduled = false
   let externalToolsChanged = false
+  let externalToolsEpoch = 0
   const selfToolOpFrames = []
 
   // Cordis FiberState.DISPOSED = 4, FiberState.UNLOADING = 5 (const enum inlined as numbers).
@@ -2489,7 +2490,7 @@ export function install(rt) {
     withToolMutation(undefined, () => {
       for (const [id, held] of scoped.entries()) {
         const agent = held.agent
-        if (agent === undefined || isAgentInactive(agent) || typeof agent.ctx?.tools?.restrict !== 'function') continue
+        if (agent === undefined || held.shadowOnly || isAgentInactive(agent) || typeof agent.ctx?.tools?.restrict !== 'function') continue
         const fresh = added.filter(name => !held.added?.has(name))
         if (fresh.length === 0) continue
         const botId = rt.selfOf(id)
@@ -2521,8 +2522,7 @@ export function install(rt) {
           }
           if (isTaskGlobalMasked(id) && !maskingTaskGlobals.has(agent)) {
             const denied = (held.taskGlobalDenied ??= new Set())
-            const hiddenGlobals = rt.isFreshDelegationSession?.(agent.session?.id) === true ? FRESH_HIDDEN_GLOBAL_TOOLS : TASK_HIDDEN_GLOBAL_TOOLS
-            const toDeny = fresh.filter(name => !denied.has(name) && hiddenGlobals.includes(name))
+            const toDeny = fresh.filter(name => !denied.has(name) && TASK_HIDDEN_GLOBAL_TOOLS.includes(name))
             addIncrementalDenials(agent, toDeny, (held.taskGlobalLifts ??= []), denied)
           }
         } catch (error) {
@@ -2579,9 +2579,8 @@ export function install(rt) {
 
   const isTaskGlobalMasked = (id) => {
     if (!rt.isBotSession(id)) return false
-    if (rt.isFreshDelegationSession?.(id) === true) return true
     const override = rt.toolScopeForTurn?.(id)
-    if (override !== undefined) return override.isFresh === true || (override.isTask === true && !override.preserveTaskPrefix)
+    if (override !== undefined) return override.isTask === true && !override.preserveTaskPrefix
     return rt.taskOwners?.has(id) === true && rt.taskOwners?.get(id)?.preservePrefix !== true
   }
 
@@ -2594,6 +2593,7 @@ export function install(rt) {
     }
     held.added?.delete(name)
     held.unlisted?.delete(name)
+    held.pluginExactChecked = undefined
     if (typeof dispose === 'function') {
       try { runSelfToolOp(() => dispose()) } catch { /* already disposed */ }
     }
@@ -2613,6 +2613,7 @@ export function install(rt) {
       for (const lift of held.pluginLifts ?? []) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
       held.pluginLifts = []
       held.pluginDenied = new Set()
+      held.pluginExactChecked = undefined
       for (const dispose of held.disposers) {
         try { runSelfToolOp(() => dispose()) } catch (error) { rt.warn('ds-bot: a scoped tool of %s was not removed: %s', id, error) }
       }
@@ -2645,6 +2646,15 @@ export function install(rt) {
     return scoped.get(id)?.agent?.status === 'running'
   }
   const isRoomRelaySession = (id) => isCurrentRoomSession(id) || isActiveRotatedRoomPart(id)
+  const isClassicShadowSession = (id) => (
+    id !== undefined
+    && !rt.isBotSession(id)
+    && !isRoomRelaySession(id)
+    && !rt.chatOwners?.has(id)
+    && !rt.groupOwners?.has(id)
+    && !rt.taskOwners?.has(id)
+    && rt.agentOf?.(id) !== undefined
+  )
 
   const syncScopedSession = (id) => {
     if (id === undefined) return
@@ -2652,10 +2662,9 @@ export function install(rt) {
     if (held?.agent !== undefined) hideBotUnusedTools(held.agent)
   }
   const syncScopedTools = () => {
-    rt.restoreFreshDelegationOwners?.()
     withToolMutation(undefined, () => {
       for (const id of Array.from(scoped.keys())) {
-        if (!rt.isBotSession(id) && !isRoomRelaySession(id)) unscope(id)
+        if (!rt.isBotSession(id) && !isRoomRelaySession(id) && !isClassicShadowSession(id)) unscope(id)
       }
       const agents = ctx.get?.('agents')
       const seen = new Set()
@@ -2704,11 +2713,13 @@ export function install(rt) {
     withToolMutation(id, () => {
       const owns = rt.isBotSession(id)
       const relayOnly = !owns && isRoomRelaySession(id)
+      const shadowOnly = !owns && !relayOnly && isClassicShadowSession(id)
       const wanted = owns || relayOnly
       let held = scoped.get(id)
       const self = owns ? rt.botOf(rt.selfOf(id)) : undefined
       const localBot = rt.isLocalAgentRef?.(self?.model ?? self?.appliedModel) === true
       if (held !== undefined && (!wanted || held.agent !== agent || held.relay !== relayOnly || (held.tools === true && held.local !== localBot))) {
+        if (shadowOnly && held.shadowOnly === true && held.agent === agent) return
         unscope(id)
         held = undefined
       }
@@ -3070,11 +3081,15 @@ export function install(rt) {
             }
           }
         }
-        if (scopedChanged) servedReader?.invalidate()
+        if (scopedChanged) {
+          held.pluginExactChecked = undefined
+          servedReader?.invalidate()
+        }
       }
 
       if (typeof agent.ctx?.tools?.restrict !== 'function') return false
       if (prefixes.length === 0 && exact.length === 0) {
+        held.pluginExactChecked = undefined
         if ((held.pluginLifts?.length ?? 0) === 0 && (held.pluginDenied?.size ?? 0) === 0) return false
         const prevLifts = held.pluginLifts ?? []
         const hadDenied = (held.pluginDenied?.size ?? 0) > 0
@@ -3084,6 +3099,13 @@ export function install(rt) {
         servedReader?.invalidate()
         return prevLifts.length > 0 || hadDenied
       }
+      const exactKey = prefixes.length === 0 ? [...exact].sort().join('\0') : undefined
+      if (exactKey !== undefined
+        && held.pluginExactChecked?.key === exactKey
+        && held.pluginExactChecked.epoch === externalToolsEpoch) {
+        return false
+      }
+      if (exactKey === undefined) held.pluginExactChecked = undefined
       const rawServed = servedReader ? servedReader.read() : toolNamesOf(ctx, agent)
       // Exact-name denials fail closed when the host cannot enumerate (#2553):
       // they are applied blind (a name nothing serves fails without effect),
@@ -3117,7 +3139,12 @@ export function install(rt) {
         }
       }
       const before = held.pluginDenied ?? new Set()
-      if (deny.size === before.size && [...deny].every(name => before.has(name))) return false
+      if (deny.size === before.size && [...deny].every(name => before.has(name))) {
+        if (exactKey !== undefined && rawServed !== undefined) {
+          held.pluginExactChecked = { key: exactKey, epoch: externalToolsEpoch }
+        }
+        return false
+      }
 
       const prevLifts = held.pluginLifts ?? []
       held.pluginLifts = []
@@ -3125,6 +3152,9 @@ export function install(rt) {
       for (const lift of prevLifts) { try { runSelfToolOp(() => lift()) } catch { /* already lifted */ } }
 
       if (deny.size === 0) {
+        if (exactKey !== undefined && rawServed !== undefined) {
+          held.pluginExactChecked = { key: exactKey, epoch: externalToolsEpoch }
+        }
         if (prevLifts.length > 0) servedReader?.invalidate()
         return prevLifts.length > 0 || before.size > 0
       }
@@ -3144,6 +3174,9 @@ export function install(rt) {
         }
       }
       held.pluginDenied = applied
+      if (exactKey !== undefined && rawServed !== undefined) {
+        held.pluginExactChecked = { key: exactKey, epoch: externalToolsEpoch }
+      }
       if (prevLifts.length > 0) servedReader?.invalidate()
       else if (applied.size > 0) servedReader?.removeDenied(applied)
       return didLiftDenied(before, applied)
@@ -3186,8 +3219,7 @@ export function install(rt) {
         for (const name of held.taskGlobalDenied) served.add(name)
       }
       const deny = new Set()
-      const hiddenGlobals = rt.isFreshDelegationSession?.(agent.session?.id) === true ? FRESH_HIDDEN_GLOBAL_TOOLS : TASK_HIDDEN_GLOBAL_TOOLS
-      for (const name of hiddenGlobals) {
+      for (const name of TASK_HIDDEN_GLOBAL_TOOLS) {
         if ((served === undefined || served.has(name)) && !held.added?.has(name)) deny.add(name)
       }
       const before = held.taskGlobalDenied ?? new Set()
@@ -3293,8 +3325,9 @@ export function install(rt) {
         maskHiddenTools(agent, held, served, servedReader)
       })
     }
-    run('task tool mask', () => maskTaskGlobalTools(agent, held, servedReader))
+    const taskLifted = run('task tool mask', () => maskTaskGlobalTools(agent, held, servedReader))
     const connectorLifted = run('connector mask', () => maskConnectorTools(agent, held, servedReader))
+    if (taskLifted || connectorLifted) held.pluginExactChecked = undefined
     const pluginLifted = run('plugin mask', () => maskPluginTools(agent, held, servedReader))
     // If a later mask lifted a restriction, an earlier mask may not have seen the
     // tool while it was hidden. Re-run earlier masks once on this same agent so
@@ -3342,6 +3375,7 @@ export function install(rt) {
               }
               if (scoped.get(id) !== held) continue
               try { rt.refreshShellShadows?.(held.agent) } catch (error) { rt.warn('ds-bot: shell shadow refresh failed: %s', error) }
+              if (held.shadowOnly) continue
               applyAgentMasks(held.agent, held, { isolateErrors: true })
             }
           } while (reapplyQueued && !isContextDisposing())
@@ -3391,14 +3425,21 @@ export function install(rt) {
         rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error)
       }
       shareBotTools(agent)
+      const owns = rt.isBotSession(id)
+      const shadowOnly = !owns && !isRoomRelaySession(id) && isClassicShadowSession(id)
       const shadows = rt.shadowShells?.(agent) ?? []
       if (shadows.length > 0) {
         const held = scoped.get(id) ?? { relay: false, tools: false, hiddenChecked: false, hiddenDenied: new Set(), hiddenPending: new Set(), disposers: [], unlisted: new Set() }
         held.agent = agent
+        if (shadowOnly) held.shadowOnly = true
         ;(held.nonToolDisposers ??= []).push(...shadows)
         scoped.set(id, held)
+        if (shadowOnly && held.effectBound !== true) {
+          held.effectBound = true
+          agent.ctx?.effect?.(() => () => { if (scoped.get(id) === held) unscope(id) })
+        }
       }
-      if (agent === undefined || !rt.isBotSession(id)) return
+      if (agent === undefined || !owns) return
       const held = scoped.get(id) ?? { relay: false, tools: false, hiddenChecked: false, hiddenDenied: new Set(), hiddenPending: new Set(), disposers: [], unlisted: new Set() }
       held.agent = agent
       scoped.set(id, held)
@@ -3421,6 +3462,7 @@ export function install(rt) {
     // credit above. If a mask pass is in flight, mark dirty and let that pass
     // loop until clean so already-visited Bots still see the new tool. Otherwise
     // coalesce into one microtask; flushPendingToolMasks closes the window.
+    externalToolsEpoch += 1
     if (reapplying) {
       externalToolsChanged = true
       reapplyQueued = true
@@ -3442,14 +3484,6 @@ export function install(rt) {
     // the schema never left the model's list.
     if (botId && isConnectorDeniedTool(botId, exec.name)) {
       return `Tool "${exec.name}" is disabled for this Bot: its connector is switched off in DS Bot settings.`
-    }
-    if (rt.isFreshDelegationSession?.(exec.agent?.id) === true) {
-      if (exec.name === 'read_own_chat') return 'Fresh isolated delegations cannot read the main chat archive. Work strictly from the delegated goal, workspace, and memory, or call ask_back if information is missing.'
-      if (TASK_HIDDEN_TEAM_TOOLS.includes(exec.name) || exec.name === 'request_connector' || exec.name === 'mail_send' || exec.name === 'computer_handoff') {
-        return `Tool "${exec.name}" is unavailable in a fresh isolated delegation. Use ask_back to ask the calling Bot if input or a decision is needed.`
-      }
-      if (exec.name === 'plugin_manager') return 'Fresh isolated delegations cannot manage plugins. Report back to the calling Bot instead.'
-      if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create') return 'Fresh isolated delegations cannot create or change schedules on a temporary one-shot session.'
     }
     if (rt.taskOwners?.has(exec.agent?.id)) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
@@ -3485,33 +3519,111 @@ export function install(rt) {
     return next()
   })
 
-  const systemPrompt = ctx.get?.('systemPrompt') ?? ctx.systemPrompt
-  const assemblyToolSets = new WeakMap()
-  // DSH reads the assembly's tool set after prompt variables and before the
-  // presentation waterfall. Keep registered names intact for toolOrder.
-  systemPrompt?.variable?.('ds_bot_connector_scope', (context) => {
-    const { agent, scope } = context
-    const previous = assemblyToolSets.get(context)
-    const toolSet = previous?.filtered === context.toolSet ? previous?.original : context.toolSet
-    if (previous !== undefined) {
-      context.toolSet = toolSet
-      assemblyToolSets.delete(context)
+  const systemPrompt = serviceOf(ctx, 'systemPrompt')
+  const assemblyOverrides = new WeakMap()
+  const canAssignProp = (obj, prop) => {
+    let cur = obj
+    while (cur !== null && cur !== undefined) {
+      const desc = Object.getOwnPropertyDescriptor(cur, prop)
+      if (desc !== undefined) {
+        if ('get' in desc || 'set' in desc) return false
+        return desc.writable === true && (cur === obj || Object.isExtensible(obj))
+      }
+      cur = Object.getPrototypeOf(cur)
     }
+    return Object.isExtensible(obj)
+  }
+  const restoreAssemblyTools = (context, expected) => {
+    if (context === null || typeof context !== 'object') return { toolSet: undefined, toolStep: undefined }
+    const previous = assemblyOverrides.get(context)
+    if (expected !== undefined && previous !== expected) {
+      return { toolSet: context.toolSet, toolStep: context.toolStep }
+    }
+    const toolSet = previous?.set !== undefined && previous.set.filtered === context.toolSet
+      ? previous.set.original
+      : context.toolSet
+    const toolStep = previous?.step !== undefined && previous.step.filtered === context.toolStep
+      ? previous.step.original
+      : context.toolStep
+    if (previous !== undefined) {
+      if (previous.set !== undefined && previous.set.filtered === context.toolSet) {
+        if (previous.set.hadOwn) context.toolSet = toolSet
+        else delete context.toolSet
+      }
+      if (previous.step !== undefined && previous.step.filtered === context.toolStep) {
+        if (previous.step.hadOwn) context.toolStep = toolStep
+        else delete context.toolStep
+      }
+      assemblyOverrides.delete(context)
+    }
+    return { toolSet, toolStep }
+  }
+  // DSH reads the assembly's toolSet (0.2.2) or toolStep (0.3.0) synchronously
+  // right after prompt variables and before the presentation waterfall, and
+  // keeps `tools` provider-owned (ignoring waterfall mutations). Each override
+  // is owned by its own entry token and restored on the microtask boundary (or
+  // at the start of any synchronous re-entry) so concurrent assemblies reusing
+  // one `context` object never clobber a newer assembly's filter. Keep
+  // registered names intact for toolOrder.
+  systemPrompt?.variable?.('ds_bot_connector_scope', (context) => {
+    if (context === null || typeof context !== 'object') return
+    const { agent, scope } = context
+    const { toolSet, toolStep } = restoreAssemblyTools(context)
     const id = scope?.session?.id ?? agent?.session?.id ?? agent?.id
     if (scope === undefined || !rt.isBotSession(id)) return
+    flushPendingToolMasks()
     const prefixes = connectorPrefixesFor(rt.selfOf(id))
-    if (!prefixes.some(Boolean)) return
-    if (typeof ctx.tools.definitions !== 'function') return
-    const filtered = {
-      dispose() {},
-      view(viewScope) {
-        if (viewScope !== scope) return new Map()
-        const tools = ctx.tools.definitions(scope, toolSet)
-        return new Map(tools.filter(tool => !matchesConnectorPrefix(tool.name, prefixes)).map(tool => [tool.name, tool]))
-      },
+    const hasConnectorOff = prefixes.some(Boolean)
+    let setRecord
+    let stepRecord
+    if (hasConnectorOff && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
+      const hadOwn = Object.hasOwn(context, 'toolSet')
+      const filtered = {
+        dispose() {},
+        view(viewScope) {
+          if (viewScope !== scope) return new Map()
+          const tools = ctx.tools.definitions(scope, toolSet)
+          return new Map(tools.filter(tool => !matchesConnectorPrefix(tool.name, prefixes)).map(tool => [tool.name, tool]))
+        },
+      }
+      setRecord = { original: toolSet, filtered, hadOwn }
     }
-    context.toolSet = filtered
-    assemblyToolSets.set(context, { original: toolSet, filtered })
+    const hasStep = toolStep !== null && toolStep !== undefined
+      && toolStep.agent === scope && Array.isArray(toolStep.declarations)
+    if (hasStep || (hasConnectorOff && typeof ctx.tools?.getAll === 'function')) {
+      let declarations
+      if (hasStep) {
+        declarations = toolStep.declarations
+      } else {
+        try {
+          declarations = ctx.tools.getAll(scope)
+        } catch {
+          declarations = undefined
+        }
+      }
+      if (Array.isArray(declarations)) {
+        const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
+        const dropName = name => hidden.has(name) || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
+        const kept = declarations.filter(tool => !dropName(tool?.name))
+        if (kept.length < declarations.length && canAssignProp(context, 'toolStep')) {
+          const hadOwn = Object.hasOwn(context, 'toolStep')
+          const keptByName = new Map(kept.map(tool => [tool.name, tool]))
+          const filtered = {
+            agent: scope,
+            declarations: kept,
+            declares: definition => definition !== undefined && keptByName.get(definition.name) === definition,
+          }
+          stepRecord = { original: toolStep, filtered, hadOwn }
+        }
+      }
+    }
+    if (setRecord !== undefined || stepRecord !== undefined) {
+      const entry = { set: setRecord, step: stepRecord }
+      if (setRecord !== undefined) context.toolSet = setRecord.filtered
+      if (stepRecord !== undefined) context.toolStep = stepRecord.filtered
+      assemblyOverrides.set(context, entry)
+      queueMicrotask(() => restoreAssemblyTools(context, entry))
+    }
   })
 
   const filterAssembled = (agent, id, assembled) => {
@@ -3521,7 +3633,7 @@ export function install(rt) {
     const bridged = localCli ? new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action']) : undefined
     const scopedTools = scoped.get(id)?.added
     const hasBridgedTool = name => bridged?.has(name) && !hidden.has(name) && scopedTools?.has(name) === true
-    const dropTool = tool => hidden.has(tool?.name)
+    const dropTool = tool => hidden.has(tool?.name) || isConnectorDeniedTool(rt.selfOf(id), tool?.name)
     const dropSection = (section) => {
       const name = section?.name
       if (HIDDEN_SECTIONS.has(name)) return true
@@ -3689,26 +3801,706 @@ export function install(rt) {
     keptUp.delete(id)
   })
 
+  const SESSION_SKILL_TIMEOUT_MS = 15_000
+  const sessionSkillTimeoutMs = () => {
+    const configured = Number(rt.config?.sessionSkillTimeoutMs)
+    return Number.isFinite(configured) && configured > 0 ? configured : SESSION_SKILL_TIMEOUT_MS
+  }
+  const isLocalAgentBot = candidate => rt.isLocalAgentRef?.(candidate?.model ?? candidate?.appliedModel) === true
+  const formatCapabilityStatus = (status, includeError = true) => (status
+    ? ` (${status.state}${includeError && status.error ? `: ${status.error}` : ''})`
+    : '')
+  const formatCapabilityExtra = (item, byName) => {
+    if (item.kind === 'pack') {
+      const members = (item.items ?? []).map((child) => {
+        const entry = byName.get(child)
+        return entry ? `${child} (${entry.kind})` : child
+      })
+      return `; includes ${members.join(', ') || 'nothing'}`
+    }
+    if (item.kind === 'mcp') {
+      return item.transport === 'stdio'
+        ? `; stdio, ${item.approved ? 'allowed' : 'needs user approval'}`
+        : '; http'
+    }
+    return ''
+  }
+  const capabilityHolders = (item, bots, byName, allStatuses, self) => {
+    const attached = []
+    const catalog = []
+    for (const candidate of bots) {
+      const label = candidate.id === self ? 'you' : candidate.name
+      const includeError = candidate.id === self
+      const local = isLocalAgentBot(candidate)
+      const alwaysNames = candidate.capabilities ?? []
+      const catalogNames = candidate.packs ?? []
+      if (alwaysNames.includes(item.name)) {
+        const statusText = local
+          ? ' (unavailable on local-agent Bots)'
+          : formatCapabilityStatus(allStatuses[candidate.id]?.[item.name], includeError)
+        attached.push(`${label}${statusText}`)
+      } else if (item.kind !== 'pack') {
+        const viaAlways = [...new Set(alwaysNames)].filter((packName) => {
+          const pack = byName.get(packName)
+          return pack?.kind === 'pack' && (pack.items ?? []).includes(item.name)
+        })
+        if (viaAlways.length > 0) {
+          const viaSuffix = local
+            ? `via ${viaAlways.join(', ')}; unavailable on local-agent Bots`
+            : `via ${viaAlways.join(', ')}`
+          attached.push(`${label} (${viaSuffix})`)
+        }
+      }
+      if (catalogNames.includes(item.name)) {
+        catalog.push(local ? `${label} (unavailable on local-agent Bots)` : label)
+      } else if (item.kind !== 'pack') {
+        const viaCatalog = [...new Set(catalogNames)].filter((packName) => {
+          const pack = byName.get(packName)
+          return pack?.kind === 'pack' && (pack.items ?? []).includes(item.name)
+        })
+        if (viaCatalog.length > 0) {
+          const viaSuffix = local
+            ? `via ${viaCatalog.join(', ')}; unavailable on local-agent Bots`
+            : `via ${viaCatalog.join(', ')}`
+          catalog.push(`${label} (${viaSuffix})`)
+        }
+      }
+    }
+    return { attached, catalog }
+  }
+  const formatHoldersSuffix = ({ attached, catalog }) => {
+    const attachedPart = attached.length > 0 ? `; attached to ${attached.join(', ')}` : ''
+    const catalogPart = catalog.length === 1 && catalog[0] === 'you'
+      ? '; in your catalog'
+      : catalog.length > 0
+        ? `; in catalog: ${catalog.join(', ')}`
+        : ''
+    return `${attachedPart}${catalogPart}`
+  }
+  const safeMcpSummaryLines = (item) => {
+    const redact = value => (typeof rt.redactSecrets === 'function' ? rt.redactSecrets(String(value ?? '')) : String(value ?? ''))
+    if (item.transport === 'stdio') {
+      return [
+        `Transport: stdio (${item.approved ? 'allowed' : 'needs user approval'})`,
+      ]
+    }
+    let endpoint = ''
+    try {
+      const parsed = new URL(String(item.url ?? ''))
+      endpoint = (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+        ? redact(parsed.origin)
+        : '(invalid URL)'
+    } catch {
+      endpoint = '(invalid URL)'
+    }
+    return [
+      'Transport: streamable-http',
+      `Endpoint: ${endpoint}`,
+    ]
+  }
+  const targetSessionsFor = (botTarget, self) => {
+    const sessions = []
+    const seen = new Set()
+    const add = (sessionId, label, kind) => {
+      if (typeof sessionId !== 'string' || sessionId === '' || seen.has(sessionId)) return
+      seen.add(sessionId)
+      sessions.push({ sessionId, label, kind })
+    }
+    add(rt.chatOf(botTarget.id), 'chat', 'own')
+
+    const allowedRooms = visibleRooms(self)
+    const allowedRoomById = new Map(allowedRooms.map(room => [room.id, room]))
+
+    for (const room of allowedRooms) {
+      if (!room.members.includes(botTarget.id)) continue
+      add(room.sessions?.[botTarget.id], `group "${room.name}"`, 'group')
+    }
+
+    for (const task of activeTasksOf(botTarget)) {
+      if (typeof task.roomId === 'string' && task.roomId !== '') {
+        const room = allowedRoomById.get(task.roomId)
+        if (!room) continue
+        add(task.sessionId, `a background task in "${room.name}"`, 'task')
+      } else {
+        add(task.sessionId, 'a background task', 'task')
+      }
+    }
+    return sessions
+  }
+  const packStatusesFor = (sessionId) => {
+    if (typeof rt.loadedPackStatusesOf === 'function') return rt.loadedPackStatusesOf(sessionId)
+    const fallback = new Map()
+    for (const name of rt.loadedPacksOf?.(sessionId) ?? []) {
+      fallback.set(name, { state: 'ready', readyLeaves: null })
+    }
+    return fallback
+  }
+  const formatLoadedPackStatus = (status, label, includeError) => {
+    if (!status) return ''
+    if (status.state === 'ready') return `loaded in ${label}`
+    const errSuffix = includeError && status.error ? `: ${status.error}` : ''
+    if (status.state === 'partial') {
+      const detail = status.blocker === 'error' ? `error${errSuffix}` : status.blocker
+      return `partially loaded in ${label} (${detail})`
+    }
+    if (status.state === 'error') return `load failed in ${label} (error${errSuffix})`
+    if (status.state === 'needs-approval') return `load blocked in ${label} (needs-approval)`
+    return `loading in ${label} (connecting)`
+  }
+  const visibleCapabilityStatuses = (bots, self) => {
+    const allowedByBot = new Map()
+    for (const candidate of bots) {
+      allowedByBot.set(
+        candidate.id,
+        new Set(targetSessionsFor(candidate, self).map(entry => entry.sessionId)),
+      )
+    }
+    return rt.capabilityStatusesView(allowedByBot)
+  }
+  const hasOtherProtectedBots = (self) => {
+    for (const candidate of Object.values(state.bots)) {
+      if (candidate.private === true && candidate.id !== self) return true
+    }
+    for (const archived of state.privateArchives ?? []) {
+      if (archived.id !== self) return true
+    }
+    return false
+  }
+  const isSharedUserDshSkillPath = async (filePath, self, memo) => {
+    const roots = [rt.dshHome, process.env.DS_BOT_USER_DSH_HOME?.trim()].filter(Boolean)
+    if (roots.length === 0) return false
+    const expanded = expandHome(filePath)
+    if (!isAbsolute(expanded)) return false
+    const resolved = resolve(expanded)
+    const realPath = await (rt.realBeyond ?? rt.real)?.(resolved).catch(() => resolved) ?? resolved
+    let inUserDshSkills = false
+    for (const root of roots) {
+      const skillsDir = resolve(expandHome(root), 'skills')
+      const realSkillsDir = await (rt.realBeyond ?? rt.real)?.(skillsDir).catch(() => skillsDir) ?? skillsDir
+      if ((within(resolved, skillsDir) || within(resolved, realSkillsDir)) && within(realPath, realSkillsDir)) {
+        inUserDshSkills = true
+        break
+      }
+    }
+    if (!inUserDshSkills) return false
+    if (typeof rt.privateClash === 'function' && (await rt.privateClash(resolved, { except: self, memo })) !== undefined) {
+      return false
+    }
+    return true
+  }
+  const isSkillPathBlocked = async (filePath, self, { base, search = false, memo } = {}) => {
+    if (typeof filePath !== 'string' || filePath.trim() === '') return false
+    const owner = typeof rt.privateOwnerOf === 'function'
+      ? await rt.privateOwnerOf(filePath, { self, base, search, memo })
+      : (typeof rt.isPrivatePathBlocked === 'function' && await rt.isPrivatePathBlocked(filePath, self, base) ? true : undefined)
+    if (owner === undefined) return false
+    if (!search && base === undefined && await isSharedUserDshSkillPath(filePath, self, memo)) return false
+    return true
+  }
+  const isSessionCwdBlocked = async (cwd, self, memo) => {
+    if (typeof cwd !== 'string' || cwd.trim() === '') return false
+    if (await isSkillPathBlocked(cwd, self, { memo })) return true
+    const expanded = resolve(expandHome(cwd))
+    if (await isSkillPathBlocked(join(expanded, '.dsh', 'skills'), self, { search: true, memo })) return true
+    if (await isSkillPathBlocked(join(expanded, '.agents', 'skills'), self, { search: true, memo })) return true
+    return false
+  }
+  const isModelInvocableSkill = (item) => {
+    if (item?.invocation && typeof item.invocation === 'object' && item.invocation.modelInvocable === false) {
+      return false
+    }
+    if (item?.modelInvocable === false) return false
+    return true
+  }
+  const raceSessionSkillQuery = (run, timeoutMs, execSignal) => {
+    if (execSignal instanceof AbortSignal && execSignal.aborted) {
+      const err = execSignal.reason instanceof Error
+        ? execSignal.reason
+        : Object.assign(new Error('Aborted'), { name: 'AbortError' })
+      return Promise.reject(err)
+    }
+    const controller = new AbortController()
+    let settled = false
+    let timer
+    let onExecAbort
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      if (onExecAbort !== undefined && execSignal instanceof AbortSignal) {
+        execSignal.removeEventListener('abort', onExecAbort)
+        onExecAbort = undefined
+      }
+    }
+    return new Promise((resolvePromise, rejectPromise) => {
+      const finish = (fn, value) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        fn(value)
+      }
+      timer = setTimeout(() => {
+        const err = new Error(`Session skill query timed out after ${timeoutMs}ms`)
+        err.name = 'TimeoutError'
+        controller.abort(err)
+        finish(rejectPromise, err)
+      }, timeoutMs)
+      timer.unref?.()
+      if (execSignal instanceof AbortSignal) {
+        onExecAbort = () => {
+          const reason = execSignal.reason instanceof Error
+            ? execSignal.reason
+            : Object.assign(new Error('Aborted'), { name: 'AbortError' })
+          controller.abort(reason)
+          finish(rejectPromise, reason)
+        }
+        execSignal.addEventListener('abort', onExecAbort, { once: true })
+      }
+      Promise.resolve()
+        .then(() => run(controller.signal))
+        .then(
+          value => finish(resolvePromise, value),
+          error => finish(rejectPromise, error),
+        )
+    })
+  }
+  const resolveSessionSkillContext = async (sessionId, signal, { requireSession = false } = {}) => {
+    const agents = serviceOf(ctx, 'agents')
+    const sessionsService = serviceOf(ctx, 'sessions')
+    const workingDirectory = serviceOf(ctx, 'workingDirectory')
+    const sessionQuery = serviceOf(ctx, 'sessionQuery')
+    const live = agents?.get?.(sessionId)
+    const liveSession = live?.session ?? sessionsService?.get?.(sessionId)
+    let cwd
+    let agentPreset
+
+    if (typeof sessionQuery?.observeSession === 'function') {
+      let obs
+      try {
+        obs = await sessionQuery.observeSession(sessionId, { signal })
+        if (obs?.projections !== undefined) {
+          cwd = obs.projections.values?.workingDirectory
+            ?? obs.header?.cwd
+            ?? workingDirectory?.defaultDirectory
+          agentPreset = obs.projections.values?.agentPreset ?? undefined
+        } else if (requireSession && live === undefined) {
+          throw new Error('skill catalog requires a projected Session observation')
+        }
+      } catch (error) {
+        if (requireSession && live === undefined) throw error
+      } finally {
+        if (typeof obs?.[Symbol.dispose] === 'function') obs[Symbol.dispose]()
+        else obs?.dispose?.()
+      }
+    }
+
+    // Read-only invariant: a peer capability inspection must never mutate the inspected
+    // Bot's Session. `workingDirectory.ensure()` appends `working-directory/change` to
+    // uninitialized Sessions and can even commit a recovered directory plus an injected
+    // notice when the recorded one is gone, so only the committed projection read is
+    // acceptable here. When no usable directory can be read, cwdVerified stays false and
+    // the direct registry path reports that session's skills as unavailable instead of
+    // writing to the Session or scanning the wrong workspace.
+    const wdSession = live?.session ?? liveSession
+    if (wdSession !== undefined && typeof workingDirectory?.get === 'function') {
+      cwd = workingDirectory.get(wdSession)
+    } else if (typeof wdSession?.header?.cwd === 'string' && wdSession.header.cwd.trim() !== '') {
+      cwd = wdSession.header.cwd
+    } else if (cwd === undefined && wdSession !== undefined && typeof workingDirectory?.defaultDirectory === 'string') {
+      cwd = workingDirectory.defaultDirectory
+    }
+
+    const trimmedCwd = typeof cwd === 'string' ? cwd.trim() : ''
+    const cwdVerified = trimmedCwd !== '' && isAbsolute(expandHome(trimmedCwd))
+    return { live, cwd: cwdVerified ? trimmedCwd : undefined, cwdVerified, agentPreset }
+  }
+  const normalizeSessionSkills = (raw) => {
+    const seen = new Set()
+    const skills = []
+    for (const item of Array.isArray(raw) ? raw : []) {
+      if (!isModelInvocableSkill(item)) continue
+      const name = typeof item?.name === 'string' ? item.name.trim() : ''
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      const description = typeof item?.description === 'string' ? item.description.replace(/\s+/g, ' ').trim() : ''
+      const path = typeof item?.path === 'string' && item.path.trim() !== '' ? item.path.trim() : undefined
+      const resourceDir = item?.resourceBase?.kind === 'directory' && typeof item.resourceBase.path === 'string' && item.resourceBase.path.trim() !== ''
+        ? item.resourceBase.path.trim()
+        : undefined
+      const source = typeof item?.source === 'string' && item.source !== '' ? item.source : undefined
+      skills.push({
+        name,
+        description,
+        ...(path !== undefined ? { path } : {}),
+        ...(resourceDir !== undefined ? { resourceDir } : {}),
+        ...(source !== undefined ? { source } : {}),
+      })
+    }
+    return skills
+  }
+  const filterVisibleSessionSkills = async (result, self, privacyMemo) => {
+    if (!result || !Array.isArray(result.skills) || result.skills.length === 0) return []
+    if (!hasOtherProtectedBots(self)) return result.skills
+    const cwdBlocked = result.cwdBlocked || (result.cwdVerified && await isSessionCwdBlocked(result.cwd, self, privacyMemo))
+    const visible = []
+    for (const skill of result.skills) {
+      if (typeof skill.path === 'string') {
+        const expanded = expandHome(skill.path)
+        if (!isAbsolute(expanded)) {
+          if (!result.cwdVerified || cwdBlocked) continue
+          if (await isSkillPathBlocked(skill.path, self, { base: result.cwd, memo: privacyMemo })) continue
+        } else if (await isSkillPathBlocked(skill.path, self, { memo: privacyMemo })) {
+          continue
+        }
+      }
+      if (typeof skill.resourceDir === 'string') {
+        const expandedDir = expandHome(skill.resourceDir)
+        if (!isAbsolute(expandedDir)) {
+          if (!result.cwdVerified || cwdBlocked) continue
+          if (await isSkillPathBlocked(skill.resourceDir, self, { base: result.cwd, memo: privacyMemo })) continue
+        } else if (await isSkillPathBlocked(skill.resourceDir, self, { memo: privacyMemo })) {
+          continue
+        }
+      }
+      if (skill.path === undefined) {
+        if (result.viaRegistry) {
+          if (skill.source === 'project-dsh' || skill.source === 'project-agents') {
+            if (cwdBlocked || !result.cwdVerified) continue
+          } else if (skill.source !== 'bundled' && skill.source !== 'runtime') {
+            const hasVerifiedResourceDir = typeof skill.resourceDir === 'string' && isAbsolute(expandHome(skill.resourceDir))
+            if (!hasVerifiedResourceDir && (cwdBlocked || !result.cwdVerified)) continue
+          }
+        } else if (cwdBlocked || !result.cwdVerified) {
+          // Fallback sessionSkillCatalog entries lack a `source` discriminator; fail closed
+          // when the scanned workspace cannot be verified safe for the caller.
+          continue
+        }
+      }
+      visible.push(skill)
+    }
+    return visible
+  }
+  const fetchSessionSkills = async (sessions, self, execSignal) => {
+    const catalog = serviceOf(ctx, 'sessionSkillCatalog')
+    const hostSkills = serviceOf(ctx, 'skills')
+    const agentPresets = serviceOf(ctx, 'agentPresets')
+    const sessionQuery = serviceOf(ctx, 'sessionQuery')
+    const agents = serviceOf(ctx, 'agents')
+    const hasCatalog = typeof catalog?.list === 'function'
+    const hasRegistry = typeof hostSkills?.list === 'function' || typeof agentPresets?.serviceFor === 'function'
+    if ((!hasCatalog && !hasRegistry) || sessions.length === 0) {
+      return { bySession: new Map(), failures: [] }
+    }
+    const timeoutMs = sessionSkillTimeoutMs()
+    const prePrivacyMemo = new Map()
+    const bySession = new Map()
+    const failures = []
+    await Promise.all(sessions.map(async (entry) => {
+      try {
+        const result = await raceSessionSkillQuery(async (signal) => {
+          const live = agents?.get?.(entry.sessionId)
+          const scopedRegistry = live !== undefined ? agentPresets?.serviceFor?.(live, 'skills') : undefined
+          const skillRegistry = scopedRegistry ?? hostSkills
+          const useDirectRegistry = typeof skillRegistry?.list === 'function'
+            && (live !== undefined || typeof sessionQuery?.observeSession === 'function' || !hasCatalog)
+
+          if (useDirectRegistry) {
+            // Direct ctx.skills matches dsh-tool-skill (model-invocable skills, including
+            // userInvocable:false + modelInvocable:true) and honors AbortSignal end-to-end.
+            const context = await resolveSessionSkillContext(entry.sessionId, signal, { requireSession: true })
+            // Without a readable effective directory the workspace scan cannot run
+            // read-only, and partial scope-only entries would misrepresent the session's
+            // skills; report the session as unavailable instead.
+            if (!context.cwdVerified) {
+              throw Object.assign(
+                new Error('session working directory unavailable'),
+                { skillQueryReason: 'working directory unavailable' },
+              )
+            }
+            const protectedActive = hasOtherProtectedBots(self)
+            const cwdBlocked = protectedActive && context.cwdVerified
+              ? await isSessionCwdBlocked(context.cwd, self, prePrivacyMemo)
+              : false
+            const queryCwd = protectedActive && (cwdBlocked || !context.cwdVerified) ? undefined : context.cwd
+            let lease
+            if (context.live === undefined && typeof agentPresets?.acquireScope === 'function') {
+              try {
+                lease = await agentPresets.acquireScope(context.agentPreset)
+              } catch {
+                lease = undefined
+              }
+            }
+            const scope = context.live ?? lease?.key
+            try {
+              const raw = await skillRegistry.list({ cwd: queryCwd, scope, signal })
+              return {
+                skills: normalizeSessionSkills(raw),
+                cwd: context.cwd,
+                cwdVerified: context.cwdVerified,
+                cwdBlocked,
+                viaRegistry: true,
+              }
+            } finally {
+              await (lease?.[Symbol.asyncDispose]?.() ?? lease?.[Symbol.dispose]?.())
+            }
+          }
+
+          if (!hasCatalog) {
+            return { skills: [], cwd: undefined, cwdVerified: false, cwdBlocked: false, viaRegistry: true }
+          }
+
+          // Fallback when direct ctx.skills is unavailable: sessionSkillCatalog pre-filters by
+          // isUserInvocable (cannot see userInvocable:false model skills), so filter out
+          // modelInvocable:false entries and verify the session cwd + skill paths before returning.
+          const context = await resolveSessionSkillContext(entry.sessionId, signal, { requireSession: false })
+          const value = await catalog.list({ sessionId: entry.sessionId }, signal)
+          return {
+            skills: normalizeSessionSkills(value?.skills),
+            cwd: context.cwd,
+            cwdVerified: context.cwdVerified,
+            cwdBlocked: false,
+            viaRegistry: false,
+          }
+        }, timeoutMs, execSignal)
+        bySession.set(entry.sessionId, result)
+      } catch (error) {
+        const timedOut = error?.name === 'TimeoutError'
+        const cancelled = !timedOut && (execSignal?.aborted === true || error?.name === 'AbortError')
+        failures.push({
+          sessionId: entry.sessionId,
+          label: entry.label,
+          kind: entry.kind,
+          reason: timedOut ? 'timed out' : cancelled ? 'cancelled'
+            : typeof error?.skillQueryReason === 'string' ? error.skillQueryReason : 'query failed',
+        })
+      }
+    }))
+    return { bySession, failures }
+  }
+
   rt.teamTools.push(defineTool({
     name: 'list_capabilities',
-    description: 'List shared MCP servers, skills, and packs, plus the capabilities attached to you.',
-    parameters: {},
+    description: 'List shared MCP servers, skills, and packs, and which Bots have them attached or in their catalog. Give bot to inspect one Bot\'s capabilities and skills, or name to inspect one capability in detail.',
+    parameters: {
+      bot: { type: 'string', description: 'Optional exact Bot name from list_bots: inspect that Bot\'s attached and catalog capabilities (MCP servers, skills, packs) and session skills' },
+      name: { type: 'string', description: 'Optional capability name to inspect in detail (including skill instructions or pack members)' },
+    },
     output,
-    async execute(_args, exec) {
+    // Read-only inspection: mid-flight attachment, membership, and privacy changes are
+    // absorbed by the post-async re-checks below, so parallel execution is safe.
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
       const bot = rt.botOf(self)
       if (!bot) return 'Only Bots on the team can use list_capabilities.'
+      const botRef = typeof args?.bot === 'string' ? args.bot.trim() : ''
+      const capName = typeof args?.name === 'string' ? args.name.trim() : ''
+      let target
+      if (botRef) {
+        target = rt.findBot(botRef)
+        if (!target) return `No Bot named ${botRef}. Team: ${teamNames()}`
+        if (!canSeeBotDetails(target, self)) return `${target.name} is a private Bot; other Bots cannot inspect its capabilities.`
+      }
       const items = rt.capabilityLibraryView()
+      const byName = new Map(items.map(item => [item.name, item]))
+      const visibleBots = target
+        ? [target]
+        : Object.values(state.bots)
+          .filter(candidate => canSeeBotDetails(candidate, self))
+          .sort((a, b) => Number(b.id === self) - Number(a.id === self))
+      const allStatuses = visibleCapabilityStatuses(visibleBots, self)
+
+      if (capName) {
+        const item = byName.get(capName)
+        if (!item) return `No capability named ${capName}.`
+        const holders = capabilityHolders(item, visibleBots, byName, allStatuses, self)
+        const lines = [
+          `Capability: ${item.name} (${item.kind})${item.builtin ? ' [built-in, catalog only]' : ''}`,
+          ...(item.description ? [`Description: ${item.description}`] : []),
+        ]
+        if (item.kind === 'mcp') lines.push(...safeMcpSummaryLines(item))
+        if (item.kind === 'pack') {
+          const members = (item.items ?? []).map((childName) => {
+            const child = byName.get(childName)
+            return child ? `- ${child.name} (${child.kind})${child.description ? ` — ${child.description}` : ''}` : `- ${childName}`
+          })
+          lines.push('Includes:', ...(members.length > 0 ? members : ['(none)']))
+        }
+        if (holders.attached.length > 0) lines.push(`Attached to: ${holders.attached.join(', ')}`)
+        if (holders.catalog.length > 0) lines.push(`In catalog: ${holders.catalog.join(', ')}`)
+        if (holders.attached.length === 0 && holders.catalog.length === 0) {
+          lines.push(target ? `Not attached to ${target.id === self ? 'you' : target.name}.` : 'Not attached to any visible Bot.')
+        }
+        if (item.kind === 'skill') {
+          lines.push('', 'Instructions:', item.content || '(empty)')
+        }
+        return lines.join('\n')
+      }
+
+      if (target) {
+        // Local-agent CLIs do not receive DSH host/runtime session skills; skip querying sessionSkillCatalog for them.
+        const skillLookup = isLocalAgentBot(target)
+          ? { bySession: new Map(), failures: [] }
+          : await fetchSessionSkills(targetSessionsFor(target, self), self, exec?.signal)
+        // Re-check existence and privacy after the async lookup before spending
+        // the per-skill filesystem privacy checks on a Bot the caller can no longer inspect.
+        const midTarget = rt.botOf(target.id)
+        if (!midTarget) return `${target.name} was removed while checking its capabilities.`
+        if (!canSeeBotDetails(midTarget, self)) return `${midTarget.name} is a private Bot; other Bots cannot inspect its capabilities.`
+        const localTarget = isLocalAgentBot(midTarget)
+
+        // Async phase: filter every looked-up session's skills by the caller's current
+        // privacy reach, keyed by sessionId. These are the LAST awaits of this tool
+        // execution; everything below them runs synchronously against freshly re-read
+        // state so a mid-flight removal or privacy change can never leak stale results.
+        const filteredSkillsBySession = new Map()
+        if (!localTarget) {
+          const postPrivacyMemo = new Map()
+          for (const [sessionId, rawResult] of skillLookup.bySession) {
+            filteredSkillsBySession.set(sessionId, await filterVisibleSessionSkills(rawResult, self, postPrivacyMemo))
+          }
+        }
+
+        // Final synchronous phase: re-check existence/privacy once more and recompute the
+        // visible session set NOW — the caller may have been removed from a group chat or
+        // the target may have turned private while the skill path checks above awaited.
+        // Skills, failures, pack statuses, and MCP statuses are then derived only from
+        // this latest set; no await may appear between here and the returned text.
+        const currentTarget = rt.botOf(target.id)
+        if (!currentTarget) return `${midTarget.name} was removed while checking its capabilities.`
+        if (!canSeeBotDetails(currentTarget, self)) return `${currentTarget.name} is a private Bot; other Bots cannot inspect its capabilities.`
+        const freshItems = rt.capabilityLibraryView()
+        const freshByName = new Map(freshItems.map(item => [item.name, item]))
+        const attachedItems = [...new Set(currentTarget.capabilities ?? [])].map(name => freshByName.get(name)).filter(Boolean)
+        const catalogItems = [...new Set(currentTarget.packs ?? [])].map(name => freshByName.get(name)).filter(Boolean)
+        const targetSessions = targetSessionsFor(currentTarget, self)
+        const freshStatuses = rt.capabilityStatusesView(
+          new Map([[currentTarget.id, new Set(targetSessions.map(entry => entry.sessionId))]]),
+        )[currentTarget.id] ?? {}
+        const sessionById = new Map(targetSessions.map(entry => [entry.sessionId, entry]))
+        const packStatusesBySession = new Map(targetSessions.map(entry => [entry.sessionId, packStatusesFor(entry.sessionId)]))
+
+        const alwaysMountedSkills = new Set()
+        for (const item of attachedItems) {
+          if (item.kind === 'skill') alwaysMountedSkills.add(item.name)
+          else if (item.kind === 'pack') {
+            for (const childName of item.items ?? []) {
+              if (freshByName.get(childName)?.kind === 'skill') alwaysMountedSkills.add(childName)
+            }
+          }
+        }
+        const mountedSkillsInSession = (sessionId) => {
+          const mounted = new Set(alwaysMountedSkills)
+          const packStatuses = packStatusesBySession.get(sessionId)
+          for (const item of catalogItems) {
+            const st = packStatuses?.get(item.name)
+            if (!st) continue
+            if (Array.isArray(st.readyLeaves)) {
+              for (const leaf of st.readyLeaves) {
+                if (freshByName.get(leaf)?.kind === 'skill') mounted.add(leaf)
+              }
+            } else if (st.state === 'ready') {
+              if (item.kind === 'skill') mounted.add(item.name)
+              else if (item.kind === 'pack') {
+                for (const childName of item.items ?? []) {
+                  if (freshByName.get(childName)?.kind === 'skill') mounted.add(childName)
+                }
+              }
+            }
+          }
+          return mounted
+        }
+
+        const extraSkills = []
+        const seenExtraSkills = new Set()
+        const skillFailures = []
+        if (!localTarget) {
+          for (const session of targetSessions) {
+            const rawSkills = filteredSkillsBySession.get(session.sessionId)
+            if (!rawSkills) continue
+            const mountedHere = mountedSkillsInSession(session.sessionId)
+            for (const skill of rawSkills) {
+              if (mountedHere.has(skill.name) || seenExtraSkills.has(skill.name)) continue
+              seenExtraSkills.add(skill.name)
+              extraSkills.push({
+                name: skill.name,
+                description: skill.description,
+                ...(session.kind !== 'own' ? { where: session.label } : {}),
+              })
+            }
+          }
+          for (const failure of skillLookup.failures) {
+            const currentSession = sessionById.get(failure.sessionId)
+            if (!currentSession) continue
+            skillFailures.push({ ...failure, label: currentSession.label, kind: currentSession.kind })
+          }
+        }
+
+        const header = `Capabilities for ${currentTarget.name}${currentTarget.id === self ? ' (you)' : ''}:`
+        if (attachedItems.length === 0 && catalogItems.length === 0 && extraSkills.length === 0 && skillFailures.length === 0) {
+          return localTarget
+            ? `${header}\nNone attached or in catalog. (Shared DS Bot capabilities and host session skills are unavailable on local-agent Bots.)`
+            : `${header}\nNone attached or in catalog.`
+        }
+        const sections = [header]
+        const includeError = currentTarget.id === self
+        if (attachedItems.length === 0 && catalogItems.length === 0) {
+          sections.push('None attached or in catalog.')
+        }
+        if (attachedItems.length > 0) {
+          sections.push('Attached (always on):')
+          for (const item of attachedItems) {
+            const extra = formatCapabilityExtra(item, freshByName)
+            const builtin = item.builtin ? '; built in, catalog only' : ''
+            const st = localTarget
+              ? '; unavailable on local-agent Bots'
+              : formatCapabilityStatus(freshStatuses[item.name], includeError)
+            sections.push(`- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}${builtin}${st}`)
+          }
+        }
+        if (catalogItems.length > 0) {
+          sections.push('In catalog (use_pack):')
+          for (const item of catalogItems) {
+            const extra = formatCapabilityExtra(item, freshByName)
+            const builtin = item.builtin ? '; built in, catalog only' : ''
+            let loadedSuffix = ''
+            if (localTarget) {
+              loadedSuffix = '; unavailable on local-agent Bots'
+            } else {
+              const parts = []
+              for (const session of targetSessions) {
+                const st = packStatusesBySession.get(session.sessionId)?.get(item.name)
+                if (st) parts.push(formatLoadedPackStatus(st, session.label, includeError))
+              }
+              if (parts.length > 0) loadedSuffix = `; ${parts.join('; ')}`
+            }
+            sections.push(`- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}${builtin}${loadedSuffix}`)
+          }
+        }
+        if (extraSkills.length > 0 || skillFailures.length > 0) {
+          if (extraSkills.length === 0 && skillFailures.length === 1 && skillFailures[0].kind === 'own') {
+            sections.push(`Session skills (workspace / host): unavailable (${skillFailures[0].reason})`)
+          } else {
+            sections.push('Session skills (workspace / host):')
+            for (const skill of extraSkills) {
+              const where = skill.where ? ` (in ${skill.where})` : ''
+              sections.push(`- ${skill.name}${skill.description ? ` — ${skill.description}` : ''}${where}`)
+            }
+            for (const failure of skillFailures) {
+              sections.push(`- Unavailable for ${failure.label} (${failure.reason})`)
+            }
+          }
+        }
+        return sections.join('\n')
+      }
+
       if (items.length === 0) return 'No shared capabilities are saved yet.'
-      const statuses = rt.capabilityStatusesView()[bot.id] ?? {}
       const lines = items.map((item) => {
-        const extra = item.kind === 'pack' ? `; includes ${(item.items ?? []).join(', ') || 'nothing'}`
-          : item.kind === 'mcp' && item.transport === 'stdio' ? `; ${item.approved ? 'allowed' : 'needs user approval'}` : ''
-        const itemStatus = statuses[item.name]
-        const st = itemStatus ? ` (${itemStatus.state}${itemStatus.error ? `: ${itemStatus.error}` : ''})` : ''
-        const status = bot.capabilities?.includes(item.name) ? `; attached to you${st}` : bot.packs?.includes(item.name) ? '; in your catalog' : ''
+        const extra = formatCapabilityExtra(item, byName)
         const builtin = item.builtin ? '; built in, catalog only' : ''
+        const status = formatHoldersSuffix(capabilityHolders(item, visibleBots, byName, allStatuses, self))
         return `- ${item.name} (${item.kind})${item.description ? ` — ${item.description}` : ''}${extra}${builtin}${status}`
       })
       return ['Shared capabilities:', ...lines].join('\n')
@@ -3775,9 +4567,10 @@ export function install(rt) {
         if (!rt.botOf(self)) return `Only Bots on the team can use ${name}.`
         try {
           const result = await rt.changeCapabilityAttachment(endpoint, args, self)
-          const attached = rt.own(state.capabilities.items, args.name)
+          const library = mergeCapabilityLibrary(state.capabilities?.items)
+          const attached = Object.hasOwn(library, args.name) ? library[args.name] : undefined
           const members = attached?.kind === 'pack'
-            ? (attached.items ?? []).map(child => rt.own(state.capabilities.items, child)).filter(Boolean)
+            ? (attached.items ?? []).map(child => (Object.hasOwn(library, child) ? library[child] : undefined)).filter(Boolean)
             : attached ? [attached] : []
           const approvals = members
             .filter(item => item.kind === 'mcp' && item.transport === 'stdio' && item.approved !== true)
@@ -3807,7 +4600,17 @@ export function install(rt) {
               : ''
             return `Detached ${args.name} ${whom}. Changes apply from ${result.bot}'s next message.${inheritedMounted}${inheritedCatalog}`
           }
-          return `${verb} ${args.name} ${args.bot ? `to ${result.bot}` : 'to yourself'}. Changes apply from ${result.bot}'s next message.${approvals}`
+          const targetBot = args.bot ? rt.findBot(args.bot) : rt.botOf(self)
+          const hasSkillMember = members.some(item => item.kind === 'skill')
+          const localProvider = splitRef(targetBot?.model || targetBot?.appliedModel)?.provider
+          const isLocalTarget = targetBot !== undefined && (
+            rt.localAgentOf?.(targetBot) !== undefined
+            || (localProvider !== undefined && (rt.isLocalAgentRoute?.(localProvider) === true || isLocalAgentRoute(localProvider)))
+          )
+          const localSkillNote = hasSkillMember && isLocalTarget
+            ? ` Note: ${result.bot} runs on a local agent CLI, which does not load DS Bot runtime skills; keep project rules in AGENTS.md or the CLI's native skills instead.`
+            : ''
+          return `${verb} ${args.name} ${args.bot ? `to ${result.bot}` : 'to yourself'}. Changes apply from ${result.bot}'s next message.${approvals}${localSkillNote}`
         } catch (error) { return error.message }
       },
     }))
