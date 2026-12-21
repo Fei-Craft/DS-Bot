@@ -1647,3 +1647,46 @@ test('group chat preserves backfill progress across identical empty-tail refresh
     sandbox.clearTimeout = origClearTimeout
   }
 })
+
+test('empty-room full refresh failure with a resumable cursor surfaces Retry instead of silent Load earlier', async () => {
+  defaultField = makeField()
+  let attempt = 0
+  let failRefresh = true
+  sandbox.__testCall = async () => {
+    attempt += 1
+    if (attempt === 1) {
+      return {
+        roomId: 'r1',
+        tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 50, roomSeq: 1, openCounts: {} },
+        items: [],
+        cursor: { part: 0, beforeSeq: 50 },
+      }
+    }
+    if (failRefresh) throw new Error('transient refresh error')
+    return {
+      roomId: 'r1',
+      tip: { boot: 'b1', sessionId: 'r1', part: 0, seq: 50, roomSeq: 1, openCounts: {} },
+      items: [{ id: 'm1', sessionId: 'r1', kind: 'user', text: 'recovered after retry', time: 100 }],
+      cursor: null,
+    }
+  }
+  const { team, emit } = makeRoomTeam()
+  const inst = mount({ sessionId: 'r1', team })
+  try {
+    inst.render()
+    await tick()
+    inst.render()
+    emit('hello', { resumed: false })
+    await tick()
+    const tree = inst.render()
+    const retryBtn = all(tree, n => n.type === 'button' && n.props?.className === 'bt-soft' && JSON.stringify(n.props?.children ?? '').includes('Retry'))[0]
+    assert.ok(retryBtn, 'empty-room refresh failure with resumable cursor must render Retry button')
+    failRefresh = false
+    retryBtn.props.onClick()
+    await tick()
+    const afterTree = inst.render()
+    assert.ok(JSON.stringify(afterTree).includes('recovered after retry'), 'clicking Retry reloads room and recovers history')
+  } finally {
+    inst.unmount()
+  }
+})

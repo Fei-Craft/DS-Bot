@@ -2110,20 +2110,20 @@ export function SessionTranscript({
   const firstUnreadIn = (rows) => {
     for (const row of rows) {
       if (row.kind === 'part-start' || row.kind === 'compaction' || row.kind === 'turn-tail' || row.kind === 'context') continue
-      if (!isVisibleSessionRow(row, { classic: false, showThinking })) continue
+      if (!isVisibleSessionRow(row, { classic: false, showThinking, roster, sessionId, rooms: roster?.rooms })) continue
       if (unseenSince(visit, row.time)) return row.key
     }
     return null
   }
   const committedFirstUnreadKey = useMemo(
     () => (classic || typeof visit?.seen !== 'number' ? null : firstUnreadIn(rowParts.committed)),
-    [classic, visit?.seen, visit?.entered, rowParts.committed, showThinking],
+    [classic, visit?.seen, visit?.entered, rowParts.committed, showThinking, roster, sessionId],
   )
   const firstUnreadKey = useMemo(
     () => (committedFirstUnreadKey !== null || classic || typeof visit?.seen !== 'number'
       ? committedFirstUnreadKey
       : firstUnreadIn(rowParts.live)),
-    [committedFirstUnreadKey, classic, visit?.seen, visit?.entered, rowParts.live, showThinking],
+    [committedFirstUnreadKey, classic, visit?.seen, visit?.entered, rowParts.live, showThinking, roster, sessionId],
   )
   const displayCommitted = useMemo(
     () => compactSessionRows(rowParts.committed, {

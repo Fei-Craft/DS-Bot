@@ -574,7 +574,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
     } catch {
       if (gen.current !== myGen) return
       ready.current = cursor !== undefined || refresh || ready.current
-      if (!refresh || (viewRef.current.items.length === 0 && viewRef.current.cursor === null)) {
+      if (!refresh || viewRef.current.items.length === 0) {
         viewRef.current = { ...viewRef.current, loading: false, failed: true, ...(refresh ? { refreshFailed: true } : {}) }
         setView(current => ({ ...current, loading: false, failed: true, ...(refresh ? { refreshFailed: true } : {}) }))
       }
@@ -1030,7 +1030,7 @@ export const Transcript = memo(function Transcript({
     if (!node || messageJump || stopJumpCentering.current) return
     if (pendingRestoreRef.current && pendingRestoreRef.current.sessionId === activeSessionId) {
       const end = scrollEnd(node)
-      if (!contentLoading || end >= pendingRestoreRef.current.scrollTop) {
+      if ((!contentLoading && !deferHeadRef.current) || end >= pendingRestoreRef.current.scrollTop) {
         const targetTop = Math.max(0, Math.min(pendingRestoreRef.current.scrollTop, end))
         node.scrollTop = targetTop
         noteScrollTop(node)
@@ -1251,7 +1251,7 @@ export const Transcript = memo(function Transcript({
   const autoLoadKey = isRoom
     ? (room?.id ? `room:${room.id}:${roomChat.view.windowEpoch ?? 0}` : '')
     : (viewedSessionId ? `dm:${viewedSessionId}:${dmChat.reloadEpoch}` : '')
-  const freshAutoLoad = key => ({ key, fillCount: 0, emptyScrollCount: 0, tried: new Set(), pendingScrollBaseCount: null })
+  const freshAutoLoad = key => ({ key, fillCount: 0, emptyScrollCount: 0, emptyScanActive: false, tried: new Set(), pendingScrollBaseCount: null })
   const autoLoadRef = useRef(freshAutoLoad(''))
   if (autoLoadRef.current.key !== autoLoadKey) autoLoadRef.current = freshAutoLoad(autoLoadKey)
   const resetAutoLoad = useCallback(() => { autoLoadRef.current = freshAutoLoad(autoLoadKey) }, [autoLoadKey])
@@ -1376,7 +1376,12 @@ export const Transcript = memo(function Transcript({
     })) return
     tracker.fillCount += 1
     tracker.tried.add(earlierCursorKey)
-    loadEarlierRef.current?.(false, !isRoom && isEmpty ? { maxMessages: EMPTY_AUTO_FILL_PAGE_SIZE } : undefined)
+    const scroller = scrollerRef.current
+    const underfilled = isEmpty || Boolean(scroller && scroller.clientHeight > 0 && scroller.scrollHeight <= scroller.clientHeight + 1)
+    if (!isRoom && isEmpty) tracker.emptyScanActive = true
+    else if (!underfilled) tracker.emptyScanActive = false
+    const useEmptyPageSize = !isRoom && (isEmpty || (tracker.emptyScanActive && underfilled))
+    loadEarlierRef.current?.(false, useEmptyPageSize ? { maxMessages: EMPTY_AUTO_FILL_PAGE_SIZE } : undefined)
   }
 
   // While following the tail (`following === true`), automatically pull earlier pages when
@@ -1420,6 +1425,19 @@ export const Transcript = memo(function Transcript({
   const syncScrollAfterHydration = useCallback((alreadyAnchored = false) => {
     const node = scrollerRef.current
     if (!node || messageJump || stopJumpCentering.current) return false
+    if (pendingRestoreRef.current && pendingRestoreRef.current.sessionId === activeSessionId) {
+      const end = scrollEnd(node)
+      if ((!contentLoading && !deferHeadRef.current) || end >= pendingRestoreRef.current.scrollTop) {
+        const targetTop = Math.max(0, Math.min(pendingRestoreRef.current.scrollTop, end))
+        node.scrollTop = targetTop
+        noteScrollTop(node)
+        lastScrollEndRef.current = end
+        lastScrollTopRef.current = node.scrollTop
+        pendingRestoreRef.current = null
+        return true
+      }
+      return false
+    }
     if (keep.current !== null) {
       if (!alreadyAnchored) {
         node.scrollTop = node.scrollHeight - keep.current
@@ -1445,7 +1463,7 @@ export const Transcript = memo(function Transcript({
       if (!deferHeadRef.current) maybeAutoFillRef.current?.()
     }
     return false
-  }, [scrollerRef, messageJump, pinTail])
+  }, [scrollerRef, messageJump, pinTail, activeSessionId, contentLoading])
   const onProgrammaticScroll = useCallback((delta) => {
     const node = scrollerRef.current
     if (!node || !Number.isFinite(delta) || delta === 0) return
