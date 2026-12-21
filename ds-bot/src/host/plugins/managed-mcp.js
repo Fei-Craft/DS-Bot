@@ -5,6 +5,7 @@ import { validateHeaderValue } from 'node:http'
 import { createGateway } from '../connectors/gateway.js'
 import { decidePluginAuthorization } from '../feature-plugin-authorization.js'
 import { createMcpClientLoader } from '../mcp-client-loader.js'
+import { officeNode } from '../office-skills.js'
 import { assertBindingField, resolveManagedMcp } from './managed-mcp-config.js'
 
 const denied = () => new Error('Managed MCP unavailable or authorization expired')
@@ -40,7 +41,7 @@ export async function describeManagedMcp(store, component, dataDirectory, bindin
   const config = await resolveManagedMcp(resolved, dataDirectory)
   if (binding) {
     if (Object.keys(binding).some(key => !['kind', 'id', 'field', 'purpose'].includes(key))) throw denied()
-    if (!['secret', 'connector'].includes(binding.kind) || !text(binding.id) || !text(binding.purpose)) throw denied()
+    if (binding.kind !== 'secret' || !text(binding.id) || !text(binding.purpose)) throw denied()
     assertBindingField(config, binding.field)
   }
   const purpose = binding ? JSON.stringify([binding.kind, binding.id, binding.field, binding.purpose]) : 'anonymous'
@@ -63,13 +64,14 @@ function privateRegistry() {
 
 // F owns the revocation signal, subject isolation and the existing action approval guard.
 // facts() must synchronously resolve live session policy, including the actual recipient.
-export function createManagedMcpAdapter({ ctx, store, facts, approve, credential, load = createMcpClientLoader(ctx) }) {
+export function createManagedMcpAdapter({ ctx, store, facts, approve, credential, onFatal, load = createMcpClientLoader(ctx) }) {
   return async function connect(input, signal) {
     const { request, binding, dataDirectory } = structuredClone(input)
     const controller = new AbortController()
     const registry = privateRegistry()
     signal.throwIfAborted()
     let gateway, fiber, closing, value, boundFields
+    const invalidated = denied()
     function release() {
       if (!closing) {
         signal.removeEventListener('abort', release)
@@ -84,17 +86,22 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       return closing
     }
     signal.addEventListener('abort', release, { once: true })
-    async function check(operation) {
-      signal.throwIfAborted()
-      controller.signal.throwIfAborted()
-      const resolved = await store.resolveComponent(request.component, signal)
-      if (!resolved) throw denied()
-      const config = await resolveManagedMcp(resolved, dataDirectory)
-      const target = await targetOf(config)
-      const record = (await store.list()).find(item => item.sourceId === resolved.component.owner)
-      if (!record || record.generation !== resolved.generation || record.fingerprint !== resolved.revision) throw denied()
+    async function check(operation, active = controller.signal) {
+      active.throwIfAborted()
+      let resolved, config, target, record
+      try {
+        resolved = await store.resolveComponent(request.component, active)
+        if (!resolved) throw invalidated
+        config = await resolveManagedMcp(resolved, dataDirectory)
+        target = await targetOf(config)
+        record = (await store.list()).find(item => item.sourceId === resolved.component.owner)
+      } catch {
+        active.throwIfAborted()
+        throw invalidated
+      }
+      if (!record || record.generation !== resolved.generation || record.fingerprint !== resolved.revision) throw invalidated
       const { session, enabled, terminated, subject, isolated } = facts()
-      if (isolated !== true || session.intent !== 'execute') throw denied()
+      if (isolated !== true || session.intent !== 'execute') throw invalidated
       // DSH synchronizes tools during startup and can refresh them on list changes.
       // Both grants must remain live for the lifetime of either transport.
       for (const required of new Set(['connect', 'tools/list', operation])) {
@@ -102,30 +109,39 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         const current = { component: resolved.component.key, revision: resolved.revision, generation: resolved.generation,
           operation: required, target, purpose: request.purpose, subject, enabled, terminated }
         if (!record.grants.some(grant =>
-          decidePluginAuthorization({ request: original, current, grant, session }).decision === 'continue')) throw denied()
+          decidePluginAuthorization({ request: original, current, grant, session }).decision === 'continue')) {
+          throw required === 'connect' || required === 'tools/list' ? invalidated : denied()
+        }
       }
-      signal.throwIfAborted()
-      controller.signal.throwIfAborted()
+      active.throwIfAborted()
       return config
     }
-    async function authorize(operation, payload) {
-      await check(operation)
-      if (await approve(structuredClone({ ...request, operation }), structuredClone(payload), controller.signal) !== true) throw denied()
-      return check(operation)
+    async function authorize(operation, payload, active = controller.signal) {
+      await check(operation, active)
+      if (await approve(structuredClone({ ...request, operation }), structuredClone(payload), active) !== true) throw denied()
+      return check(operation, active)
     }
-    async function run(operation, payload, execute) {
+    async function run(operation, payload, execute, callSignal) {
+      const active = callSignal ? AbortSignal.any([controller.signal, callSignal]) : controller.signal
       try {
         const snapshot = structuredClone(payload)
-        await authorize(operation, snapshot)
-        const result = await execute(snapshot, { signal: controller.signal })
-        await check(operation)
+        if (operation === 'tools/list') await check(operation, active)
+        else await authorize(operation, snapshot, active)
+        const result = await execute(snapshot, { signal: active })
+        await check(operation, active)
+        let leaked = false
         if (value) JSON.stringify(result, (key, part) => {
-          if (key.includes(value) || (typeof part === 'string' && part.includes(value))) throw denied()
+          if (key.includes(value) || (typeof part === 'string' && part.includes(value))) leaked = true
           return part
         })
+        if (leaked) throw invalidated
         return result
-      } catch {
-        await release()
+      } catch (error) {
+        if (error === invalidated && !closing) {
+          const closed = release()
+          if (operation !== 'tools/list') await onFatal?.()
+          await closed
+        }
         throw denied()
       }
     }
@@ -174,7 +190,12 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         const names = Object.keys(config.env).filter(key => config.env[key] !== '' || config.declared.includes(key))
         delete config.declared
         config.args = ['-e', launch, '--', JSON.stringify(names), config.command, ...config.args]
-        config.command = process.execPath
+        const { node } = officeNode()
+        if (node) config.command = node
+        else if (process.versions.electron !== undefined && process.env.ELECTRON_RUN_AS_NODE === '1') {
+          config.env.ELECTRON_RUN_AS_NODE = '1'
+          config.command = process.execPath
+        } else throw denied()
       }
       const options = client.Config({ ...config, serverName, expandTemplates: false, reconnect: { enabled: false },
         failOnStartupError: true, startupTimeoutMs: 15000 })
@@ -186,10 +207,10 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         listTools: () => run('tools/list', {}, () => Array.from(registry.tools.values(), tool => ({
           name: tool.name.slice('mcp__managed__'.length), description: tool.description, inputSchema: structuredClone(tool.parameters),
         }))),
-        listResources: cursor => run('resources/list', { method: 'resources/list', cursor }, registry.resource),
-        call: (name, args) => text(name) ? run('tools/call:' + name, args, (body, exec) =>
-          registry.tools.get('mcp__managed__' + name).execute(body, exec)) : Promise.reject(denied()),
-        read: uri => text(uri) ? run('resources/read:' + uri, { method: 'resources/read', uri }, registry.resource) : Promise.reject(denied()),
+        listResources: (cursor, active) => run('resources/list', { method: 'resources/list', cursor }, registry.resource, active),
+        call: (name, args, active) => text(name) ? run('tools/call:' + name, args, (body, exec) =>
+          registry.tools.get('mcp__managed__' + name).execute(body, exec), active) : Promise.reject(denied()),
+        read: (uri, active) => text(uri) ? run('resources/read:' + uri, { method: 'resources/read', uri }, registry.resource, active) : Promise.reject(denied()),
       }
     } catch {
       await release()

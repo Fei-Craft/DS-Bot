@@ -3,7 +3,7 @@ import { access, realpath, stat } from 'node:fs/promises'
 import { validateHeaderName } from 'node:http'
 import { delimiter, extname, isAbsolute, join, relative } from 'node:path'
 import { SENSITIVE_ENV_PATTERN } from './env.js'
-import { previewPluginDirectory } from './preview-directory.js'
+import { previewPluginDirectory, realPluginDirectory } from './preview-directory.js'
 
 const inherited = /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL|LC_CTYPE|ELECTRON_RUN_AS_NODE)$/i
 const reserved = /^(?:PLUGIN_ROOT$|PLUGIN_DATA$|DSH(?:_|$)|DS_BOT(?:_|$)|NODE_|LD_|DYLD_|ELECTRON_|PYTHON|NPM_|BASH_ENV$|ENV$|COMSPEC$|SHELL$|HOME$|USERPROFILE$|SSH_|KUBECONFIG$|DOCKER_|GPG_|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i
@@ -72,7 +72,7 @@ export async function resolveManagedMcp({ component, directory, revision }, data
   }
   if (!isAbsolute(dataDirectory)) throw new Error('Expected absolute MCP data directory')
   const root = preview.sourceCandidate
-  const data = await checkedPath(dataDirectory, true)
+  const data = await realPluginDirectory(dataDirectory)
   const expand = value => {
     if (value.includes('\0')) throw new Error('Invalid MCP value')
     return value.replace(/\$\{PLUGIN_(ROOT|DATA)\}/gu, (_, name) => name === 'ROOT' ? root : data)

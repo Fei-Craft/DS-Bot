@@ -937,6 +937,8 @@ export function install(rt) {
     if (!target) throw new Error(`No Bot named ${targetRef}.`)
     if (target.id !== caller.id && target.private === true) throw new Error('Other Bots cannot change a private Bot’s capabilities.')
     if (target.id !== caller.id && !rt.isMain(callerId)) throw new Error('Only a Main Bot can change another Bot’s capabilities.')
+    const readiness = rt.plugins?.managed?.ready?.()
+    if (readiness) await readiness
     const item = own(library(), String(name ?? ''))
     if (!item) throw new Error(`No capability named ${name}.`)
     const result = await applyAttachment(target, item.name, endpoint === 'attach', mode)
@@ -1265,7 +1267,13 @@ export function install(rt) {
             mounted.managed = activeItem.managed
             mounted.botId = bot.id
             mounted.fiber = startManagedMount(rt, agent, bot.id, activeItem, loadMcpPlugin,
-              () => mounted.active && !isStale() && agentMounts.get(name) === mounted && desiredStillIncludes())
+              () => mounted.active && !isStale() && agentMounts.get(name) === mounted && desiredStillIncludes(),
+              async () => {
+                await drop(mounted)
+                if (!isSuperseded() && !agentMounts.has(name) && desiredStillIncludes()) {
+                  statusSet(bot.id, name, sessionId, { state: 'error', error: 'Managed MCP unavailable' })
+                }
+              })
             await mounted.fiber.await()
             if (isStale() || !mounted.active || agentMounts.get(name) !== mounted || !desiredStillIncludes()) {
               await drop(mounted)
@@ -2405,6 +2413,8 @@ export function install(rt) {
       writeCheck()
       const bot = rt.botOf(String(body.botId ?? ''))
       if (!bot) throw new Error('Unknown Bot')
+      const readiness = rt.plugins?.managed?.ready?.()
+      if (readiness) await readiness
       const name = String(body.name ?? '')
       if (!own(library(), name)) throw new Error(`No capability named ${name}.`)
       return applyAttachment(bot, name, body.attached === true, body.mode)

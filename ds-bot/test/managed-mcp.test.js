@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -41,7 +41,7 @@ async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']
   const store = createManagedInstallStore({ root, assertWritable() {} })
   const record = await store.install({ path, fingerprint: (await previewPluginDirectory(path)).fingerprint })
   const subject = { kind: 'bot', id: 'reader' }
-  const binding = { kind: server.type === 'stdio' ? 'secret' : 'connector', id: 'selected', purpose: 'lookup',
+  const binding = { kind: 'secret', id: 'selected', purpose: 'lookup',
     field: server.type === 'stdio' ? 'MY_TOKEN' : 'Authorization' }
   const summary = await describeManagedMcp(store, record.components[0].key, dataDirectory, binding)
   const request = { ...summary, subject, generation: record.generation + 1, operation: 'connect' }
@@ -67,7 +67,7 @@ async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']
       grants: current.grants.map(grant => ({ ...grant, generation })) })
     return { ...input, request: { ...request, generation } }
   }
-  return { open, regrant, input, reads, key, policy, signal, revoke, root, directory: join(root, record.snapshot) }
+  return { open, regrant, input, reads, key, policy, signal, revoke, root, store, directory: join(root, record.snapshot) }
 }
 
 async function endpoint(t, redirect) {
@@ -123,6 +123,42 @@ test('Streamable HTTP injects only selected account, leaves templates literal, d
   assert.ok(requests.every(r => r.auth === f.key && r.literal === '${credential:untrusted}' && r.url === '/rpc'))
   assert.deepEqual(f.reads, ['selected'])
   assert.equal((await readFile(join(f.root, 'index.json'), 'utf8')).includes(f.key), false)
+})
+
+test('describe rejects connector bindings before granting a managed HTTP server', async t => {
+  const { server } = await endpoint(t)
+  const { input, store } = await fixture(t, server)
+  await assert.rejects(describeManagedMcp(store, input.request.component, input.dataDirectory,
+    { ...input.binding, kind: 'connector' }), /Managed MCP unavailable/)
+})
+
+test('stdio uses the desktop Node wrapper only in a known run-as-Node host', async t => {
+  const script = `const reply = ${reply.toString()};
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const rpc = JSON.parse(line)
+      if (rpc.id !== undefined) console.log(JSON.stringify(reply(rpc, 'desktop')))
+    });`
+  const f = await fixture(t, { type: 'stdio', command: 'node', args: ['-e', script] })
+  const alias = f.input.dataDirectory + '-alias'
+  await symlink(join(f.input.dataDirectory, '..'), alias, 'junction')
+  const throughAlias = { ...f.input, dataDirectory: join(alias, 'data') }
+  const previous = Object.getOwnPropertyDescriptor(process.versions, 'electron')
+  const { DS_BOT_OFFICE_NODE: node, ELECTRON_RUN_AS_NODE: runAsNode } = process.env
+  t.after(() => {
+    if (previous) Object.defineProperty(process.versions, 'electron', previous)
+    else delete process.versions.electron
+    if (node === undefined) delete process.env.DS_BOT_OFFICE_NODE
+    else process.env.DS_BOT_OFFICE_NODE = node
+    if (runAsNode === undefined) delete process.env.ELECTRON_RUN_AS_NODE
+    else process.env.ELECTRON_RUN_AS_NODE = runAsNode
+  })
+  Object.defineProperty(process.versions, 'electron', { value: 'test', configurable: true })
+  delete process.env.DS_BOT_OFFICE_NODE
+  delete process.env.ELECTRON_RUN_AS_NODE
+  await assert.rejects(f.open({}, throughAlias), /Managed MCP unavailable/)
+  process.env.ELECTRON_RUN_AS_NODE = '1'
+  const handle = await f.open({}, throughAlias)
+  assert.equal((await handle.call('echo', {})).content[0].text, 'desktop')
 })
 
 test('approval, target, account, purpose, subject and isolation changes deny before credential or connection', async t => {
@@ -203,7 +239,8 @@ for (const transport of ['stdio', 'streamable-http']) {
 test('fresh grants reconnect while old requests and live handles remain stale', async t => {
   const { server, requests } = await endpoint(t)
   const f = await fixture(t, server)
-  const old = await f.open()
+  let invalidated = 0
+  const old = await f.open({ onFatal: () => { invalidated++ } })
   const fresh = await f.regrant(await f.revoke())
   const approvals = []
   const next = await f.open({ approve(scope) {
@@ -215,6 +252,7 @@ test('fresh grants reconnect while old requests and live handles remain stale', 
   const count = requests.length
   await assert.rejects(f.open())
   await assert.rejects(old.call('echo', {}))
+  assert.equal(invalidated, 1)
   assert.equal(requests.length, count)
   assert.equal(f.reads.length, 2)
   assert.equal((await next.call('echo', {})).content[0].text, 'remote')

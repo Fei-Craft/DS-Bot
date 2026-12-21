@@ -188,7 +188,7 @@ test('managed installation confirms the preview, discards stale previews and sho
   const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
   draw()
   await flush()
-  button('Add plugin').props.onClick()
+  button('Custom').props.onClick()
   await button('Choose a folder…').props.onClick()
   button('Cancel').props.onClick()
   fingerprint = 'empty'

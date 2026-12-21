@@ -23,9 +23,9 @@ async function setup(t, hooks = {}) {
       const data = config.env.PLUGIN_DATA
       ctx.tools.register({
         name: 'mcp__managed__echo', description: 'Echo', parameters: { type: 'object' },
-        async execute(args) {
+        async execute(args, { signal }) {
           calls.push([data, args])
-          await hooks.execute?.()
+          await hooks.execute?.(args, signal)
           return { content: [{ type: 'text', text: args.message }] }
         },
       })
@@ -167,6 +167,51 @@ test('revoke during action approval blocks forwarding and invalidates retained t
   await assert.rejects(async () => previous.execute({}, { agent: bob }))
   await bob.tools.get(echo).execute({ message: 'live' }, { agent: bob })
   assert.deepEqual(calls, [[data('bob'), { message: 'live' }]])
+})
+
+test('mount approves discovery once and retains tools after a call is cancelled, denied or fails', async t => {
+  const started = Promise.withResolvers()
+  const { rt, alice, demo, echo, closed, calls } = await setup(t, {
+    async execute({ message }, signal) {
+      if (message === 'cancel') {
+        started.resolve()
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      }
+      if (message === 'error') throw new Error('tool failed')
+    },
+  })
+  const approvals = []
+  rt.requestActionApproval = async (_exec, { action }) => {
+    approvals.push(action)
+    return approvals.length === 4 ? 'denied' : 'allowed-once'
+  }
+  await rt.usePack('alice', demo)
+  assert.deepEqual(approvals, ['connect', 'tools/list'])
+  const tool = alice.tools.get(echo)
+  const controller = new AbortController()
+  const cancelled = assert.rejects(tool.execute({ message: 'cancel' }, { agent: alice, signal: controller.signal }))
+  await Promise.race([started.promise, cancelled.then(() => assert.fail('Call never reached the tool'))])
+  controller.abort()
+  await cancelled
+  await assert.rejects(tool.execute({ message: 'denied' }, { agent: alice }))
+  await assert.rejects(tool.execute({ message: 'error' }, { agent: alice }))
+  await tool.execute({ message: 'ok' }, { agent: alice })
+  assert.equal(alice.tools.get(echo), tool)
+  assert.deepEqual(closed, [])
+  assert.deepEqual(calls.map(([, args]) => args.message), ['cancel', 'error', 'ok'])
+})
+
+test('both capability attachment routes wait for managed records at startup', async t => {
+  const { rt, notes, demo } = await setup(t)
+  const managed = rt.plugins.managed
+  const records = managed.records()
+  let available = false
+  rt.save = async () => {}
+  managed.records = () => available ? records : []
+  managed.ready = async () => { available = true }
+  assert.equal((await rt.capabilityEndpoint('bot-capability', { botId: 'alice', name: notes, attached: true })).changed, true)
+  available = false
+  assert.equal((await rt.changeCapabilityAttachment('attach', { name: demo }, 'alice')).changed, true)
 })
 
 test('read-only group cannot mount a managed MCP granted for the same Bot in private', async t => {

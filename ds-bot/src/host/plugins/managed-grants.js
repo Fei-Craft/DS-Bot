@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, realpath, rmdir } from 'node:fs/promises'
-import { relative, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { decidePluginAuthorization, nextPluginGeneration } from '../feature-plugin-authorization.js'
 import { describeManagedMcp } from './managed-mcp.js'
+import { realPluginDirectory } from './preview-directory.js'
 
 function refuse(message = 'Managed plugin authorization unavailable') {
   throw Object.assign(new Error(message), { code: 'bot/refused' })
@@ -99,10 +100,20 @@ export function createManagedGrants(rt, managedStore, kills) {
     if (record.grants.some(g => g.operation === 'connect' && g.subject.id === botId)) return
     const dir = dataDirectory(record, botId)
     try {
-      if (!relative(dir, await realpath(dir))) await rmdir(dir)
+      const actual = await managedDataPath(dir)
+      if (!relative(actual, await realpath(actual))) await rmdir(actual)
     } catch (error) {
       if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error
     }
+  }
+
+  async function managedDataPath(dir, create = false) {
+    const root = resolve(rt.home, 'managed-plugins')
+    const actual = await realPluginDirectory(root)
+    const data = join(actual, 'data')
+    if (create) await mkdir(data, { recursive: true, mode: 0o700 })
+    if (relative(data, await realPluginDirectory(data))) refuse()
+    return join(actual, relative(root, dir))
   }
 
   async function describe(record, item, botId, binding, lease, preview) {
@@ -110,11 +121,12 @@ export function createManagedGrants(rt, managedStore, kills) {
     if (binding !== undefined && (binding?.kind !== 'secret' || item.type !== 'mcp')) refuse()
     let result
     if (item.type === 'mcp') {
-      const dir = dataDirectory(record, botId)
       rt.assertTeamWriteLease(lease, 'managed plugin data')
+      const original = dataDirectory(record, botId)
+      const dir = await managedDataPath(original, true)
       const created = await mkdir(dir, { recursive: true, mode: 0o700 })
       try {
-        if (relative(dir, await realpath(dir))) refuse()
+        if (relative(dir, await realPluginDirectory(dir))) refuse()
         result = await describeManagedMcp(store, item.key, dir, binding)
       } finally {
         if (created && (preview || !result)) await releaseDirectory(record, botId)

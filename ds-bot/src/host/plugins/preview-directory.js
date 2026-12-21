@@ -31,6 +31,17 @@ async function readEntry(path, expected) {
   }
 }
 
+export async function realPluginDirectory(path) {
+  const expected = await lstat(path)
+  if (!expected.isDirectory()) throw invalid('Choose a directory without links')
+  const actual = await realpath(path)
+  const current = await lstat(actual)
+  if (!current.isDirectory() || current.ino !== expected.ino || current.dev !== expected.dev) {
+    throw invalid('Unsafe plugin directory')
+  }
+  return actual
+}
+
 export async function previewPluginDirectory(path, signal, onMcp) {
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0') || /^[/\\]{2}/.test(path)
     || (process.platform === 'win32' && !/^[a-z]:[/\\]/i.test(path))) throw invalid('Choose a local plugin directory')
@@ -71,12 +82,10 @@ export async function previewPluginDirectory(path, signal, onMcp) {
     }
   }
 
-  const rootStat = await lstat(root).catch(error => {
+  const rootReal = await realPluginDirectory(root).catch(error => {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw invalid('Choose a local plugin directory')
     throw error
   })
-  if (!rootStat.isDirectory()) throw invalid('Choose a directory without links')
-  const rootReal = await realpath(root)
   await walk(rootReal, '', 0)
   return { sourceCandidate: root, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories, onMcp) }
 }

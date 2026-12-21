@@ -70,6 +70,23 @@ test('preview mismatch, replaced directory and empty package cannot publish a re
   assert.deepEqual(await store.list(), [])
 })
 
+test('symlinked ancestors work for preview and recovery but linked roots and descendants are rejected', async t => {
+  const { home, root, open, candidate } = await fixture(t)
+  await mkdir(join(home, 'real'))
+  await symlink(join(home, 'real'), join(home, 'alias'), 'junction')
+  const source = await candidate('alias/source')
+  const store = open({ root: join(home, 'alias', 'managed') })
+  const record = await store.install(source)
+  assert.equal((await store.install(await preview(join(home, 'real', 'source')))).sourceId, record.sourceId)
+  assert.deepEqual(await store.recover(), [record])
+  await symlink(join(home, 'real', 'managed'), root, 'junction')
+  await assert.rejects(open().recover(), /directory without links/)
+  const snapshot = join(home, 'real', 'managed', record.snapshot)
+  await rename(snapshot, snapshot + '-moved')
+  await symlink(snapshot + '-moved', snapshot, 'junction')
+  await assert.rejects(store.recover(), /directory without links/)
+})
+
 test('commit failure after staging removes the candidate and preserves the previous selection and grants', async t => {
   const { root, open, candidate, store } = await fixture(t)
   const first = await store.install(await candidate('a'))

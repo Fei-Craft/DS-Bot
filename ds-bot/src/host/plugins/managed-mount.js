@@ -54,7 +54,7 @@ function managedSession(rt, agent, botId, kind) {
 }
 
 // One lifetime per leaf in the Agent's existing mount map, shared by all pack paths.
-export function startManagedMount(rt, agent, botId, item, load, currentMount) {
+export function startManagedMount(rt, agent, botId, item, load, currentMount, onFatal) {
   const managed = rt.plugins.managed
   const { store } = managed
   const { component, sourceId, generation } = item.managed
@@ -96,16 +96,10 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount) {
         signal.throwIfAborted()
         if (exec?.agent !== agent) throw unavailable()
         exec.signal?.throwIfAborted()
-        const cancel = () => controller.abort()
-        exec.signal?.addEventListener('abort', cancel, { once: true })
-        try {
-          const result = await run(args)
-          signal.throwIfAborted()
-          exec.signal?.throwIfAborted()
-          return result
-        } finally {
-          exec.signal?.removeEventListener('abort', cancel)
-        }
+        const result = await run(args, exec.signal)
+        signal.throwIfAborted()
+        exec.signal?.throwIfAborted()
+        return result
       } })
     removers.add(remove)
   }
@@ -122,23 +116,23 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount) {
       if (kind !== 'secret') throw unavailable()
       binding = { kind, id, field, purpose }
     }
-    const connect = createManagedMcpAdapter({ ctx: agent.ctx, store, facts, approve, load,
+    const connect = createManagedMcpAdapter({ ctx: agent.ctx, store, facts, approve, load, onFatal,
       credential: ({ id }) => rt.canUseSecret(id, botId) ? rt.secretValue(id) : undefined })
     handle = await connect({ request, binding, dataDirectory: managed.dataDirectory(record, botId) }, signal)
     const allowed = op => grantFor(record, component, botId, op)
     const tools = await handle.listTools()
     for (const tool of tools) {
       if (!allowed('tools/call:' + tool.name) || !/^[a-zA-Z0-9_-]+$/.test(tool.name)) continue
-      register(tool.name, tool.description, tool.inputSchema, args => handle.call(tool.name, args))
+      register(tool.name, tool.description, tool.inputSchema, (args, active) => handle.call(tool.name, args, active))
     }
     const resources = record.grants.filter(g => g.subject.kind === 'bot' && g.subject.id === botId &&
       g.component === component && g.operation.startsWith('resources/read:')).map(g => g.operation.slice(15))
     if (allowed('resources/list') && !tools.some(t => t.name === 'list_resources')) {
-      register('list_resources', 'List resources', { type: 'object', properties: { cursor: { type: 'string' } } }, args => handle.listResources(args.cursor))
+      register('list_resources', 'List resources', { type: 'object', properties: { cursor: { type: 'string' } } }, (args, active) => handle.listResources(args.cursor, active))
     }
     if (resources.length && !tools.some(t => t.name === 'read_resource')) {
       register('read_resource', 'Read an approved resource', { type: 'object', required: ['uri'],
-        properties: { uri: { type: 'string', enum: resources } } }, args => handle.read(args.uri))
+        properties: { uri: { type: 'string', enum: resources } } }, (args, active) => handle.read(args.uri, active))
     }
   }
   const ready = mount()

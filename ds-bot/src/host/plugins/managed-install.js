@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CONNECTOR_IDS, validateCapabilityName } from '../capabilities.js'
-import { previewPluginDirectory } from './preview-directory.js'
+import { previewPluginDirectory, realPluginDirectory } from './preview-directory.js'
 import { stagePlugin } from './managed-snapshot.js'
 
 const writers = new Map()
@@ -94,12 +94,12 @@ function checkGeneration(record, expected) {
 export function createManagedInstallStore({ root, assertWritable, occupied = async () => [] }) {
   if (!isAbsolute(root)) throw new Error('Expected absolute managed plugin directory')
   root = resolve(root)
-  const index = join(root, 'index.json')
 
   async function list() {
     let text
     try {
-      if (relative(root, await realpath(root)) || !(await lstat(index)).isFile()) throw new Error('Unsafe managed plugin index')
+      const index = join(await realPluginDirectory(root), 'index.json')
+      if (!(await lstat(index)).isFile()) throw new Error('Unsafe managed plugin index')
       text = await readFile(index, 'utf8')
     } catch (error) {
       if (error.code === 'ENOENT') return []
@@ -115,6 +115,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
 
   async function commit(records, signal) {
     validateRecords(records)
+    const index = join(await realPluginDirectory(root), 'index.json')
     const temp = index + '.' + randomUUID()
     try {
       assertWritable()
@@ -135,9 +136,14 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     const preview = await previewPluginDirectory(path, signal)
     if (preview.fingerprint !== fingerprint) throw new Error('Plugin changed since preview')
     if (!preview.components.length) throw new Error('No usable components')
-    const sourcePath = preview.sourceCandidate
+    const sourcePath = await realPluginDirectory(preview.sourceCandidate)
+    if (contains(preview.sourceCandidate, root) || contains(root, preview.sourceCandidate)) throw new Error('Unsafe managed plugin source')
     if (contains(sourcePath, root) || contains(root, sourcePath)) throw new Error('Unsafe managed plugin source')
-    const samePath = records.find(item => !relative(item.sourcePath, sourcePath))
+    let samePath
+    for (const item of records) {
+      const priorPath = await realpath(item.sourcePath).catch(() => item.sourcePath)
+      if (!relative(priorPath, sourcePath)) { samePath = item; break }
+    }
     const prior = sourceId === undefined ? samePath : records.find(item => item.sourceId === sourceId)
     if (sourceId !== undefined && !prior) throw new Error('Unknown plugin source')
     if (prior && prior.packageId !== preview.name) throw new Error('Plugin package identity changed')
@@ -160,8 +166,9 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     sourceId = prior?.sourceId ?? randomUUID()
     assertWritable()
     await mkdir(root, { recursive: true, mode: 0o700 })
-    if (relative(root, await realpath(root))) throw new Error('Unsafe managed plugin directory')
-    const dir = await mkdtemp(join(root, 'snapshot-'))
+    const realRoot = await realPluginDirectory(root)
+    if (contains(sourcePath, realRoot) || contains(realRoot, sourcePath)) throw new Error('Unsafe managed plugin source')
+    const dir = await mkdtemp(join(realRoot, 'snapshot-'))
     try {
       await stagePlugin(sourcePath, dir, signal)
       const staged = await previewPluginDirectory(dir, signal)
@@ -171,7 +178,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       const tombstones = prior ? [...prior.tombstones, ...prior.components].filter(item => !live.has(item.key)) : []
       const record = {
         sourceId, sourcePath, packageId: staged.name, version: staged.version, fingerprint,
-        generation: (prior?.generation ?? 0) + 1, snapshot: relative(root, dir), components, tombstones, grants: [],
+        generation: (prior?.generation ?? 0) + 1, snapshot: relative(realRoot, dir), components, tombstones, grants: [],
       }
       if (prior) records[records.indexOf(prior)] = record
       else records.push(record)
@@ -198,7 +205,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
   }
 
   async function verify(record, signal) {
-    const directory = join(root, record.snapshot)
+    const directory = join(await realPluginDirectory(root), record.snapshot)
     const preview = await previewPluginDirectory(directory, signal)
     if (preview.fingerprint !== record.fingerprint || preview.name !== record.packageId || preview.version !== record.version ||
       preview.components.length !== record.components.length || preview.components.some(({ type, id, dependencies }, i) => {
