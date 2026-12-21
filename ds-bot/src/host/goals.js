@@ -926,6 +926,7 @@ export function install(rt) {
       summary: { type: 'string', description: 'complete: what the group delivered, for the user' },
     },
     output,
+    isConcurrencySafe: args => args?.action === 'show',
     async execute(args, exec) {
       await rt.load()
       const sessionId = exec.agent?.id
