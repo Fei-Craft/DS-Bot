@@ -1734,6 +1734,12 @@ export function install(rt, {
         return customView()
       }
       case 'local-agent-profile-add':
+        if (remote && (body?.configDir !== undefined || body?.env !== undefined)) {
+          throw Object.assign(
+            new Error('Profile config folder and environment overrides can only be set on this computer'),
+            { code: 'bot/refused' },
+          )
+        }
         return withConfigLock(async () => {
           const leaseState = captureWriteLease()
           const baseRoute = String(body?.baseRoute ?? '').trim()
@@ -1821,6 +1827,12 @@ export function install(rt, {
           return profileViewOf(clean, { remote })
         })
       case 'local-agent-profile-update':
+        if (remote && (body?.configDir !== undefined || body?.env !== undefined)) {
+          throw Object.assign(
+            new Error('Profile config folder and environment overrides can only be changed on this computer'),
+            { code: 'bot/refused' },
+          )
+        }
         return withConfigLock(async () => {
           const leaseState = captureWriteLease()
           const { entry } = findProfile(body)

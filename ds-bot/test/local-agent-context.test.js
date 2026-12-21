@@ -1446,7 +1446,7 @@ test('CLI profile config update and removal drop persisted and in-memory windows
   assert.equal(rt.state.localAgents.windows[route]?.['gpt-5.4'], 1_048_576)
 
   // Changing profile env clears persisted and in-memory windows for that profile route.
-  await rt.localAgentsEndpoint('local-agent-profile-update', { baseRoute: 'local-codex-cli', id: 'work', env: { OPENAI_BASE_URL: 'https://example.invalid/v1' } })
+  await rt.localAgentsEndpoint('local-agent-profile-update', { baseRoute: 'local-codex-cli', id: 'work', env: { CODEX_PROFILE_TAG: 'v2' } })
   assert.equal(rt.state.localAgents.windows[route], undefined)
   assert.equal((await adapter.resolveModel(route, 'gpt-5.4')).context.contextWindow, 200_000)
 

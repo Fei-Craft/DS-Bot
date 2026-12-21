@@ -396,15 +396,46 @@ test('team endpoints local-agents and local-agent-global-update do not expose co
   assert.equal('customConfigDir' in remoteRefreshed.profiles[0], false)
   assert.equal(remoteRefreshed.profiles[0].envCount, 1)
 
+  // Paired remote devices cannot write computer-only configDir or env via profile add/update.
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-profile-add', {
+      baseRoute: 'local-codex-cli',
+      name: 'RemoteEnv',
+      env: { CUSTOM_SECRET_TOKEN: 's3cr3t' },
+    }, { remote: true }),
+    err => err?.code === 'bot/refused',
+  )
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-profile-add', {
+      baseRoute: 'local-codex-cli',
+      name: 'RemoteDir',
+      configDir: '/tmp/remote-should-not-create',
+    }, { remote: true }),
+    err => err?.code === 'bot/refused',
+  )
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-profile-update', {
+      route: addedLocal.route,
+      env: { CUSTOM_SECRET_TOKEN: 'overwrite' },
+    }, { remote: true }),
+    err => err?.code === 'bot/refused',
+  )
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-profile-update', {
+      route: addedLocal.route,
+      configDir: '/tmp/remote-should-not-rebind',
+    }, { remote: true }),
+    err => err?.code === 'bot/refused',
+  )
+
   const remoteAdded = await rt.localAgentsEndpoint('local-agent-profile-add', {
     baseRoute: 'local-codex-cli',
     name: 'Personal',
-    env: { CUSTOM_SECRET_TOKEN: 's3cr3t' },
   }, { remote: true })
   assert.equal('env' in remoteAdded, false)
   assert.equal('configDir' in remoteAdded, false)
   assert.equal('customConfigDir' in remoteAdded, false)
-  assert.equal(remoteAdded.envCount, 1)
+  assert.equal(remoteAdded.envCount, 0)
 
   const remoteUpdated = await rt.localAgentsEndpoint('local-agent-profile-update', {
     route: remoteAdded.route,
@@ -413,7 +444,7 @@ test('team endpoints local-agents and local-agent-global-update do not expose co
   assert.equal('env' in remoteUpdated, false)
   assert.equal('configDir' in remoteUpdated, false)
   assert.equal('customConfigDir' in remoteUpdated, false)
-  assert.equal(remoteUpdated.envCount, 1)
+  assert.equal(remoteUpdated.envCount, 0)
 
   const remoteReordered = await rt.localAgentsEndpoint('local-agent-profile-reorder', {
     baseRoute: 'local-codex-cli',
@@ -424,7 +455,6 @@ test('team endpoints local-agents and local-agent-global-update do not expose co
     assert.equal('env' in row, false)
     assert.equal('configDir' in row, false)
     assert.equal('customConfigDir' in row, false)
-    assert.equal(row.envCount, 1)
   }
 
   const updated = await rt.localAgentsEndpoint('local-agent-global-update', { route: 'local-codex-cli', name: 'Desk' })
@@ -9161,7 +9191,12 @@ test('real CodexEngine falls back from missing thread/resume to thread/start wit
 })
 
 test('profile env rejects Python/shell/runtime injection vars and POSIX PTY bridge spawns Python with -I (Dual-Review P1-1)', async (t) => {
-  for (const key of ['PYTHONPATH', 'pythonpath', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONUSERBASE', 'NODE_PATH', 'BASH_ENV', 'ENV', 'CDPATH', 'ZDOTDIR', 'PERL5OPT', 'RUBYOPT']) {
+  for (const key of [
+    'PYTHONPATH', 'pythonpath', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONUSERBASE',
+    'NODE_PATH', 'BASH_ENV', 'ENV', 'CDPATH', 'ZDOTDIR', 'PERL5OPT', 'RUBYOPT',
+    'OPENAI_BASE_URL', 'OPENAI_API_BASE', 'CURSOR_API_KEY', 'WINDSURF_API_KEY',
+    'GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_EXEC_PATH', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TEMPLATE_DIR',
+  ]) {
     assert.throws(
       () => validateProfileEnv({ [key]: '/tmp/evil' }),
       /cannot be overridden in a profile/,
