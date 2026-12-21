@@ -387,8 +387,24 @@ export class WorkbuddyHarnessEngine {
     peer.requestHandler = (method, params) => this.onRequest(method, params, peer)
     peer.notificationHandler = (method, params) => this.onNotice(method, params, peer)
     const closed = new Promise((resolveExit) => {
-      child.once('exit', (code, signal) => resolveExit({ code, signal }))
-      child.once('error', error => resolveExit({ error }))
+      let settled = false
+      let exitInfo
+      let drainTimer
+      const finish = (info) => {
+        if (settled) return
+        settled = true
+        clearTimeout(drainTimer)
+        resolveExit(info)
+      }
+      child.once('error', error => finish({ error }))
+      child.once('exit', (code, signal) => {
+        exitInfo = { code, signal }
+        drainTimer = setTimeout(() => finish(exitInfo), POST_KILL_CLOSE_MS)
+        drainTimer.unref?.()
+      })
+      child.once('close', (code, signal) => {
+        finish(exitInfo ?? { code, signal })
+      })
     })
     peer.exitPromise = closed
     closed.then(({ code, signal, error: spawnError }) => {
@@ -445,7 +461,8 @@ export class WorkbuddyHarnessEngine {
     if (initialize?.protocolVersion !== 1) {
       throw Object.assign(new Error(`${this.name} answered initialize with protocolVersion ${JSON.stringify(initialize?.protocolVersion)}; the WorkBuddy harness must speak Harness Protocol v1`), { code: 'LOCAL_AGENT_PROTOCOL' })
     }
-    this.caps.image = initialize?.capabilities?.agent?.session?.prompt?.image !== undefined
+    const imgCap = initialize?.capabilities?.agent?.session?.prompt?.image
+    this.caps.image = imgCap !== undefined && imgCap !== null && imgCap !== false
     this.caps.deleteSession = initialize?.capabilities?.agent?.session?.delete != null
     this.caps.mcp = initialize?.capabilities?.agent?.session?.mcp ?? {}
     this.caps.mcpMode = this.caps.mcp.http !== undefined ? 'http' : this.caps.mcp.stdio !== undefined ? 'stdio' : 'none'
@@ -470,9 +487,10 @@ export class WorkbuddyHarnessEngine {
   // -------------------------------------------------------------------------
   // Session registry shared by notices and reverse requests.
   sessionFor(dshSessionId) {
+    const key = String(dshSessionId)
     const queue = new EventQueue()
     const session = {
-      dshSessionId,
+      dshSessionId: key,
       acpSessionId: undefined,
       dead: false,
       modes: [],
@@ -485,7 +503,7 @@ export class WorkbuddyHarnessEngine {
       next: () => queue.next(),
       drainQueue: () => queue.drain(),
     }
-    this.sessions.set(dshSessionId, session)
+    this.sessions.set(key, session)
     return session
   }
 
@@ -521,7 +539,7 @@ export class WorkbuddyHarnessEngine {
       }
       if (update.sessionUpdate === 'tool_call_update') {
         const id = update.toolCallId
-        if (id !== undefined && (update.status === 'completed' || update.status === 'failed')) {
+        if (id !== undefined && (update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled')) {
           session.toolCalls.delete(id)
         }
         return
@@ -551,7 +569,7 @@ export class WorkbuddyHarnessEngine {
         const id = update.toolCallId
         const known = id === undefined ? undefined : session.toolCalls.get(id)
         const call = mergeCall(known, update)
-        const terminal = update.status === 'completed' || update.status === 'failed'
+        const terminal = update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled'
         if (id !== undefined) {
           if (terminal) {
             session.toolCalls.delete(id)
@@ -615,6 +633,11 @@ export class WorkbuddyHarnessEngine {
           const stopReason = update.stopReason ?? 'end_turn'
           const attachment = update._meta?.['codebuddy.ai/sessionAttachment']
           if (attachment?.state === 'detached') {
+            session.dead = true
+            if (this.sessions.get(String(session.dshSessionId)) === session) {
+              this.sessions.delete(String(session.dshSessionId))
+            }
+            this.rearmIdleClose()
             session.push({
               type: 'error',
               error: Object.assign(new Error(`the WorkBuddy session detached (${attachment.reason ?? 'unknown reason'}); sign-in state may have changed`), { code: 'LOCAL_AGENT_SESSION_LOST' }),
@@ -766,8 +789,11 @@ export class WorkbuddyHarnessEngine {
   }
 
   async setConfigOption(session, configId, value, { signal, type } = {}) {
-    const peer = await this.ensure()
     signal?.throwIfAborted()
+    const peer = session?._peer ?? this.peer
+    if (session?.dead === true || peer === undefined || peer.closeError !== undefined || peer !== this.peer) {
+      throw Object.assign(new Error(`${this.name} session closed`), { code: 'LOCAL_AGENT_EXIT' })
+    }
     const reply = await peer.request('session/set_config_option', {
       sessionId: session.acpSessionId,
       configId,
@@ -824,7 +850,7 @@ export class WorkbuddyHarnessEngine {
 
   supportsImages(session) {
     if (session !== undefined && session.capsImage !== undefined) return session.capsImage
-    return this.caps.image === true
+    return this.caps.image !== false
   }
 
   // -------------------------------------------------------------------------
@@ -960,7 +986,7 @@ export class WorkbuddyHarnessEngine {
       try {
         const params = { cwd, mcpServers: this.mcpServers(mcp, mode) }
         const reply = await peer.request('session/new', params, { timeout: OPEN_TIMEOUT_MS, signal })
-        if (mcp !== undefined) this.caps.mcpMode = mode
+        if (mcp !== undefined && mode !== 'none') this.caps.mcpMode = mode
         return { reply, mcpAttached: mcp !== undefined && mode !== 'none' }
       } catch (error) {
         if (signal?.aborted) throw error
@@ -985,7 +1011,7 @@ export class WorkbuddyHarnessEngine {
           cwd,
           mcpServers: this.mcpServers(mcp, mode),
         }, { timeout: RESUME_TIMEOUT_MS, signal })
-        if (mcp !== undefined) this.caps.mcpMode = mode
+        if (mcp !== undefined && mode !== 'none') this.caps.mcpMode = mode
         return { reply, loaded: true, mcpAttached: mcp !== undefined && mode !== 'none' }
       } catch (error) {
         if (signal?.aborted) throw error
@@ -1038,9 +1064,17 @@ export class WorkbuddyHarnessEngine {
       signal?.removeEventListener('abort', onAbort)
     }
     if (timedOut) {
+      const timeoutError = Object.assign(new Error('cancel acknowledgement timed out'), { code: 'LOCAL_AGENT_EXIT' })
       session.dead = true
-      turn.controller?.abort(new Error('cancel acknowledgement timed out'))
-      throw Object.assign(new Error('cancel acknowledgement timed out'), { code: 'LOCAL_AGENT_EXIT' })
+      if (this.sessions.get(String(session.dshSessionId)) === session) {
+        this.sessions.delete(String(session.dshSessionId))
+      }
+      turn.error = timeoutError
+      turn.controller?.abort(timeoutError)
+      session.push({ type: 'error', error: timeoutError })
+      turn.settle?.()
+      this.rearmIdleClose()
+      throw timeoutError
     }
     signal?.throwIfAborted()
   }
@@ -1139,6 +1173,7 @@ export class WorkbuddyHarnessEngine {
       }
       settle()
     }
+    if (turn.error !== undefined) throw turn.error
     return turn.messageId
   }
 
@@ -1218,7 +1253,7 @@ export class WorkbuddyHarnessEngine {
     if (session === undefined) return true
     session.dead = true
     this.endTurn(session)
-    const peer = this.peer
+    const peer = session._peer ?? this.peer
     if (peer === undefined || peer.closeError !== undefined || session.acpSessionId === undefined) {
       if (forget) this.forget(session.dshSessionId, { expectedSession: session })
       this.rearmIdleClose()

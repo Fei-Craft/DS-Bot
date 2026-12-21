@@ -795,3 +795,80 @@ test('usageDelta preserves raw calls=1 baseline so 1->2 reports delta 1, not 2',
   const d3 = engine.usageDelta(session, { inputTokens: 300, outputTokens: 90, calls: 5 }, 5)
   assert.equal(d3.calls, 3, '2 -> 5 cumulative calls reports delta 3')
 })
+
+test('detached sessionAttachment marks session dead and removes it from active registry', async () => {
+  const engine = makeEngine()
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open(42, { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    assert.equal(engine.sessions.has('42'), true, 'numeric dshSessionId is normalized to string key')
+    session.promptTurn = { cancelled: false, settle: () => {} }
+    session.running = true
+    engine.onNotice('session/update', {
+      sessionId: session.acpSessionId,
+      update: {
+        sessionUpdate: 'state_update',
+        state: 'idle',
+        _meta: { 'codebuddy.ai/sessionAttachment': { state: 'detached', reason: 'auth_revoked' } },
+      },
+    })
+    assert.equal(session.dead, true)
+    assert.equal(engine.sessions.has('42'), false)
+    const event = await session.next()
+    assert.equal(event.type, 'error')
+    assert.equal(event.error.code, 'LOCAL_AGENT_SESSION_LOST')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('cancel-ack timeout settles and rejects the original wedged prompt', async () => {
+  const engine = makeEngine({ fixtureArgs: ['--no-cancel-ack'], deps: { cancelAckTimeoutMs: 120 } })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const wedged = engine.prompt(session, [{ type: 'text', text: 'hang forever' }], {})
+    await delay(60)
+    engine.cancel(session)
+    await assert.rejects(
+      engine.prompt(session, [{ type: 'text', text: 'second turn' }], {}),
+      error => error?.code === 'LOCAL_AGENT_EXIT',
+    )
+    await assert.rejects(wedged, error => error?.code === 'LOCAL_AGENT_EXIT')
+    assert.equal(session.dead, true)
+    assert.equal(engine.sessions.has('s1'), false)
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('tool_call_update cancelled clears toolRunning and supportsImages defaults true before handshake', () => {
+  const engine = makeEngine()
+  assert.equal(engine.supportsImages(), true, 'uninitialized engine defaults supportsImages to true')
+  const session = engine.sessionFor('s1')
+  session.acpSessionId = 'wb-1'
+  session.toolCalls.set('tc-1', { toolCallId: 'tc-1', title: 'bash' })
+  assert.equal(engine.toolRunning(session), true)
+  engine.onNotice('session/update', {
+    sessionId: 'wb-1',
+    update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'cancelled' },
+  })
+  assert.equal(engine.toolRunning(session), false, 'cancelled tool_call_update clears toolCalls')
+})
+
+test('transient MCP fallback to none does not permanently cache caps.mcpMode as none', async () => {
+  const engine = makeEngine({ fixtureArgs: ['--reject-mcp'] })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', {
+      cwd,
+      preset: 'workspace-write',
+      requiredPreset: () => undefined,
+      mcp: { url: 'http://127.0.0.1:1/mcp', token: 'tok' },
+    })
+    assert.equal(session.mcpAttached, false)
+    assert.notEqual(engine.caps.mcpMode, 'none', 'transient fallback to none must not permanently poison caps.mcpMode')
+  } finally {
+    await closeEngine(engine)
+  }
+})
