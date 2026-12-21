@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { createServer } from 'node:net'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
-import { connectImap } from '../src/host/connectors/mail/transport.js'
+import { connectGmail, connectImap } from '../src/host/connectors/mail/transport.js'
 
 const execFileP = promisify(execFile)
 const account = {
@@ -182,4 +182,236 @@ test('a mail is parsed by mailparser, loaded on the first read', async () => {
   const { messages } = await session.read({ uid: 1 })
   assert.equal(messages[0].subject, '中文')
   await session.close()
+})
+
+test('IMAP reads HTML when multipart mail has no usable plain text', async (t) => {
+  const fake = transport()
+  const html = [
+    'Content-Type: text/html; charset=utf-8', '',
+    '<html><style>unused style</style><p>HTML &amp; 正文</p><p>Second<br>Line</p></html>',
+  ]
+  const plain = 'Content-Type: text/plain; charset=utf-8'
+  const multipart = (textPart = [], htmlPart = html) => [
+    'Content-Type: multipart/alternative; boundary="body"', '', ...textPart,
+    '--body', ...htmlPart, '--body--',
+  ]
+  const encodedHtml = [
+    'Content-Type: text/html; charset=iso-8859-1',
+    'Content-Transfer-Encoding: quoted-printable', '',
+    '<p>Jos=E9 &amp; Mira&nbsp;<BR />Lunch</p>=',
+    '<table><tr><th>Dish  of the day</th><td>Salad</td></tr></table>',
+  ]
+  const mixed = [
+    'Content-Type: multipart/mixed; boundary="mixed"', '', '--mixed',
+    ...multipart(['--body', plain, '', ''], encodedHtml),
+    '--mixed', 'Content-Type: text/html; charset=utf-8',
+    'Content-Disposition: attachment; filename="menu.html"', '',
+    '<p>Attached menu</p>', '--mixed--',
+  ]
+  const htmlText = 'HTML & 正文\nSecond\nLine'
+  const cases = [
+    ['empty plain part', multipart(['--body', plain, '', '']), htmlText],
+    ['whitespace-only plain part', multipart(['--body', plain, '', '   ']), htmlText],
+    ['empty base64 plain part', multipart(['--body', plain, 'Content-Transfer-Encoding: base64', '', '']), htmlText],
+    ['missing plain part', multipart(), htmlText],
+    ['useful plain part', multipart(['--body', plain, '', '  Keep the plain body.  ']), '  Keep the plain body.  '],
+    ['standalone plain body', [plain, '', 'Plain body.'], 'Plain body.'],
+    ['standalone HTML body', html, 'HTML & 正文\n\nSecond\nLine'],
+    ['encoded HTML with a separate attachment', mixed, 'José & Mira\nLunch\nDish  of the day\tSalad', 'menu.html'],
+  ]
+  const messagesByUid = new Map(cases.map(([, body], index) => {
+    const uid = index + 1
+    const messageId = `<${uid}@example.invalid>`
+    const inReplyTo = uid === 2 ? '<1@example.invalid>' : undefined
+    const source = Buffer.from([
+      'From: sender@example.invalid', 'To: reader@example.invalid', `Subject: Message ${uid}`,
+      `Message-ID: ${messageId}`, ...(inReplyTo ? [`In-Reply-To: ${inReplyTo}`] : []),
+      'MIME-Version: 1.0', ...body,
+    ].join('\r\n'))
+    return [uid, { uid, source, envelope: { messageId, inReplyTo } }]
+  }))
+  fake.modules.ImapFlow.prototype.getMailboxLock = async () => ({ release() {} })
+  fake.modules.ImapFlow.prototype.fetchOne = async uid => messagesByUid.get(uid)
+  fake.modules.ImapFlow.prototype.search = async () => [1, 2]
+  fake.modules.ImapFlow.prototype.fetch = async function* (uids) {
+    for (const uid of uids) yield messagesByUid.get(uid)
+  }
+  const session = await connectImap(account, { modules: fake.modules })
+  t.after(() => session.close())
+
+  for (const [index, [name, , expected, attachment]] of cases.entries()) {
+    await t.test(name, async () => {
+      const { messages } = await session.read({ uid: index + 1 })
+      assert.equal(messages[0].text, expected)
+      assert.deepEqual(messages[0].attachments.map(file => file.filename), attachment === undefined ? [] : [attachment])
+    })
+  }
+  await t.test('both messages in a thread use the fallback', async () => {
+    const { messages } = await session.read({ uid: 1, thread: true })
+    assert.deepEqual(messages.map(message => [message.uid, message.text]), [[1, htmlText], [2, htmlText]])
+  })
+})
+
+test('Gmail preserves plain text and renders ordinary HTML using the shared fallback', async () => {
+  const mailPart = (type, data) => ({ mimeType: `text/${type}`, body: { data: Buffer.from(data).toString('base64url') } })
+  const html = mailPart('html', '<p><a title="Lunch < 2pm">Menu</a>&nbsp;<br>Soup&nbsp;&amp; salad</p>')
+  const makeMessage = (id, text) => ({
+    id, payload: { mimeType: 'multipart/alternative', parts: [mailPart('plain', text), html] },
+  })
+  const messages = {
+    plain: makeMessage('plain', '  Keep this text.  '),
+    html: makeMessage('html', ' '),
+  }
+  const session = connectGmail(account, {
+    token: () => 'fixture',
+    fetch: async url => {
+      const id = new URL(url).pathname.split('/').at(-1)
+      return Response.json(messages[id])
+    },
+  })
+  const plain = await session.read({ uid: 'plain' })
+  assert.equal(plain.messages[0].text, '  Keep this text.  ')
+  const fallback = await session.read({ uid: 'html' })
+  assert.equal(fallback.messages[0].text, 'Menu\nSoup & salad')
+})
+
+test('Gmail search fetches metadata with bounded concurrency and preserves order', async () => {
+  const total = 15
+  const ids = Array.from({ length: total }, (_, index) => `msg-${index + 1}`)
+  let inFlight = 0
+  let maxInFlight = 0
+  const session = connectGmail(account, {
+    token: () => 'fixture',
+    fetch: async (url) => {
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/messages')) {
+        return Response.json({ messages: ids.map(id => ({ id })) })
+      }
+      const id = parsed.pathname.split('/').at(-1)
+      const num = Number(id.replace('msg-', ''))
+      assert.equal(parsed.searchParams.get('format'), 'metadata')
+      assert.deepEqual(parsed.searchParams.getAll('metadataHeaders'), ['Subject', 'From', 'To', 'Date'])
+      inFlight += 1
+      if (inFlight > maxInFlight) maxInFlight = inFlight
+      try {
+        // Reverse delays so later messages resolve before earlier ones.
+        await new Promise(resolve => setTimeout(resolve, (total - num + 1) * 4))
+        return Response.json({
+          id,
+          labelIds: num % 2 === 0 ? ['INBOX', 'STARRED'] : ['INBOX', 'UNREAD'],
+          payload: {
+            headers: [
+              { name: 'From', value: `sender-${num}@example.invalid` },
+              { name: 'To', value: 'reader@example.invalid' },
+              { name: 'Subject', value: `Subject ${num}` },
+              { name: 'Date', value: `2026-01-${String(num).padStart(2, '0')}T00:00:00Z` },
+            ],
+          },
+        })
+      } finally {
+        inFlight -= 1
+      }
+    },
+  })
+
+  const rows = await session.search({ limit: total })
+  assert.equal(maxInFlight, 6)
+  assert.equal(rows.length, total)
+  assert.deepEqual(rows.map(row => row.uid), ids)
+  assert.deepEqual(rows[0], {
+    uid: 'msg-1',
+    folder: 'gmail',
+    from: 'sender-1@example.invalid',
+    to: 'reader@example.invalid',
+    subject: 'Subject 1',
+    date: '2026-01-01T00:00:00Z',
+    seen: false,
+    flagged: false,
+  })
+  assert.deepEqual(rows[1], {
+    uid: 'msg-2',
+    folder: 'gmail',
+    from: 'sender-2@example.invalid',
+    to: 'reader@example.invalid',
+    subject: 'Subject 2',
+    date: '2026-01-02T00:00:00Z',
+    seen: true,
+    flagged: true,
+  })
+})
+
+test('Gmail search aborts in-flight peer fetches and stops queueing on the first failure', async () => {
+  const ids = Array.from({ length: 12 }, (_, index) => `msg-${index + 1}`)
+  const requested = []
+  const aborted = []
+  const batchStarted = Promise.withResolvers()
+  const session = connectGmail(account, {
+    token: () => 'fixture',
+    fetch: async (url, init) => {
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/messages')) {
+        return Response.json({ messages: ids.map(id => ({ id })) })
+      }
+      const id = parsed.pathname.split('/').at(-1)
+      requested.push(id)
+      if (requested.length === 6) batchStarted.resolve()
+      if (id === 'msg-3') {
+        await batchStarted.promise
+        return new Response('boom', { status: 500 })
+      }
+      return await new Promise((_, reject) => {
+        const onAbort = () => {
+          aborted.push(id)
+          reject(init.signal.reason ?? new Error('aborted'))
+        }
+        if (init.signal.aborted) onAbort()
+        else init.signal.addEventListener('abort', onAbort, { once: true })
+      })
+    },
+  })
+
+  await assert.rejects(() => session.search({ limit: 12 }), /Gmail answered 500/)
+  assert.equal(requested.length, 6)
+  assert.deepEqual(aborted.sort(), ['msg-1', 'msg-2', 'msg-4', 'msg-5', 'msg-6'])
+})
+
+test('Gmail search returns an empty array without fetching metadata when no messages match', async () => {
+  let calls = 0
+  const session = connectGmail(account, {
+    token: () => 'fixture',
+    fetch: async () => {
+      calls += 1
+      return Response.json({})
+    },
+  })
+
+  const rows = await session.search({ from: 'nobody@example.invalid' })
+  assert.deepEqual(rows, [])
+  assert.equal(calls, 1)
+})
+
+test('Gmail search finishes faster than sequential metadata fetches under simulated latency', async () => {
+  const total = 12
+  const latencyMs = 40
+  const ids = Array.from({ length: total }, (_, index) => `msg-${index + 1}`)
+  const session = connectGmail(account, {
+    token: () => 'fixture',
+    fetch: async (url) => {
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/messages')) {
+        return Response.json({ messages: ids.map(id => ({ id })) })
+      }
+      const id = parsed.pathname.split('/').at(-1)
+      await new Promise(resolve => setTimeout(resolve, latencyMs))
+      return Response.json({ id, payload: { headers: [{ name: 'Subject', value: id }] } })
+    },
+  })
+
+  const startedAt = performance.now()
+  const rows = await session.search({ limit: total })
+  const elapsedMs = performance.now() - startedAt
+  assert.equal(rows.length, total)
+  assert.deepEqual(rows.map(row => row.uid), ids)
+  // Sequential execution would take at least 12 * 40ms = 480ms; 6 workers need 2 batches (~80ms).
+  assert.ok(elapsedMs < total * latencyMs * 0.6, `expected concurrent search < ${total * latencyMs * 0.6}ms, got ${elapsedMs.toFixed(1)}ms`)
 })

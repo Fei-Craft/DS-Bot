@@ -16,14 +16,6 @@ import { createRuntime } from '../index.js'
 import { extractClaimKeys, normalizeGoalKey, stripLeadingMentions } from '../src/host/handoffs.js'
 import { fakeContext } from './fake-ctx.js'
 
-const waitFor = async (check, timeoutMs = 2000) => {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (check()) return
-    await new Promise(r => setTimeout(r, 10))
-  }
-}
-
 const makeTeam = (over = {}) => ({
   version: 1,
   mainBotIds: ['a'],
@@ -236,10 +228,11 @@ test('#2551: the exact same goal delegated twice to a busy Bot starts ONE execut
   await makeHelperBusy(env)
 
   const first = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
-  assert.match(first, /background task while its foreground chat is busy/)
-  assert.equal(env.rt.botOf('b').tasks.length, 1)
-  const workId = env.rt.botOf('b').tasks[0].exchangeId
-  const firstWork = env.rt.coordDb.getWork(workId)
+  assert.match(first, /Delegated work #W1 to Helper/)
+  assert.equal(env.createdSessions.length, 0, 'busy Bot delegation queues cleanly without spawning hidden background sessions')
+  const firstWork = activeNonFgWorks(env.rt).find(w => w.botId === 'b')
+  assert.ok(firstWork !== undefined)
+  const workId = firstWork.workId
   assert.equal(typeof firstWork.meta?.goalKey, 'string', 'admitted work must carry its normalized goal key')
 
   // The same batch dispatched again (a second entry point) must NOT spawn a second executor.
@@ -254,8 +247,7 @@ test('#2551: the exact same goal delegated twice to a busy Bot starts ONE execut
       return true
     },
   )
-  assert.equal(env.rt.botOf('b').tasks.length, 1, 'no second bot-handoff task may be spawned')
-  assert.equal(env.createdSessions.length, 1, 'no second background session may be created')
+  assert.equal(env.createdSessions.length, 0, 'no background session may be created')
   assert.equal(activeNonFgWorks(env.rt).length, 1, 'exactly one active delegation work exists')
 
   // The repeated content is not lost: it sits in the existing work's inbox as a revision
@@ -278,7 +270,7 @@ test('#2551: whitespace and case drift in the repeated goal is caught by normali
     () => env.tool('delegate_work').execute({ to: 'Helper', goal: '  clean   up the stale   branches ' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal',
   )
-  assert.equal(env.rt.botOf('b').tasks.length, 1)
+  assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 1)
 })
 
 test('#2551: settled work releases the key, and different goals or different bots are unaffected', async (t) => {
@@ -288,12 +280,12 @@ test('#2551: settled work releases the key, and different goals or different bot
   await makeHelperBusy(env)
 
   await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
-  const workId = env.rt.botOf('b').tasks[0].exchangeId
+  const workId = activeNonFgWorks(env.rt).find(w => w.botId === 'b').workId
 
-  // A different task for the same Bot is a different assignment: admitted in parallel.
+  // A different task for the same Bot is a different assignment: admitted cleanly.
   const other = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the release notes' }, execOf(dmA))
   assert.match(other, /Delegated/)
-  assert.equal(env.rt.botOf('b').tasks.length, 2)
+  assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 2)
 
   // The same task for a DIFFERENT Bot is unaffected (goal dedup is per callee).
   const tester = await env.tool('delegate_work').execute({ to: 'Tester', goal: 'Clean up the stale branches' }, execOf(dmA))
@@ -312,10 +304,10 @@ test('#2551: a differently-phrased repeat naming the same issue collides through
   await makeHelperBusy(env)
 
   await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Apply the cleanup batch for #2551: reset, reinstall, restart' }, execOf(dmA))
-  const workId = env.rt.botOf('b').tasks[0].exchangeId
+  const workId = activeNonFgWorks(env.rt).find(w => w.botId === 'b').workId
 
   // The follow-up is phrased completely differently but names the same reference:
-  // it must never become a second executor, and its content merges into the running one.
+  // it must never become a second executor, and its content merges into the queued/running one.
   await assert.rejects(
     () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'The user approved the plan in #2551, you may proceed' }, execOf(dmA)),
     (error) => {
@@ -326,7 +318,7 @@ test('#2551: a differently-phrased repeat naming the same issue collides through
       return true
     },
   )
-  assert.equal(env.rt.botOf('b').tasks.length, 1, 'no second executor for the approval notice')
+  assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 1, 'no second executor for the approval notice')
   const inbox = env.rt.coordDb.listInbox?.(workId) ?? []
   assert.ok(inbox.some(msg => msg.kind === 'revise' && (msg.payload?.renderedText ?? '').includes('you may proceed')))
 })
@@ -364,7 +356,7 @@ test('#2551: claim keys never match across Bots — the same issue number can le
   await env.tool('delegate_work').execute({ to: 'Tester', goal: 'Run the cleanup batch of #2551' }, execOf(dmA))
   const other = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Review the fix for #2551' }, execOf(dmA))
   assert.match(other, /Delegated/, 'a different Bot working the same reference is a different job, admitted in parallel')
-  assert.equal((env.rt.botOf('b').tasks ?? []).length, 1)
+  assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 1)
 
   // But the SAME Bot may never run overlapping scope twice.
   await assert.rejects(
@@ -373,45 +365,28 @@ test('#2551: claim keys never match across Bots — the same issue number can le
   )
 })
 
-test('#2359: a duplicate notice to a busy Bot is merged as input, never executed by a parallel background session', async (t) => {
+test('#2359: a duplicate notice to a busy Bot is merged as input, never executed as a second work', async (t) => {
   const env = await startEnv()
   t.after(env.stop)
   const dmA = env.agentMap.get('dm-a')
-  const dmB = env.agentMap.get('dm-b')
   await makeHelperBusy(env)
 
-  // Entry 1: the coordinator delegates the side-effecting batch while Helper is busy.
+  // Entry 1: the coordinator delegates the side-effecting batch while Helper is busy -> queued cleanly on Helper.
   const first = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout, reinstall dependencies and restart the service for #2359' }, execOf(dmA))
-  assert.match(first, /background task while its foreground chat is busy/)
-  const task = env.rt.botOf('b').tasks[0]
-  const workId = task.exchangeId
+  assert.match(first, /Delegated work #W1 to Helper/)
+  const work = activeNonFgWorks(env.rt).find(w => w.botId === 'b')
+  assert.ok(work !== undefined)
+  const workId = work.workId
 
-  // Entry 2: the approval notice repeats the same command sequence. Before the fix it was
-  // turned into a second bot-handoff session which re-ran the commands in parallel.
+  // Entry 2: the approval notice repeats the same command sequence -> merged as revision into the single queued work.
   await assert.rejects(
     () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'User approved. Reset the checkout, reinstall dependencies and restart the service for #2359' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal' && error.details?.merged === true,
   )
-  assert.equal(env.rt.botOf('b').tasks.length, 1, 'exactly one executor exists')
-  assert.equal(env.createdSessions.length, 1, 'exactly one background session exists')
-
-  // The single executor finishes its work; the merged revision blocks silent settlement,
-  // and exactly one reply returns to the caller — no duplicated execution chain.
-  const taskSid = task.sessionId
-  const taskAgent = env.agentMap.get(taskSid)
-  const deliveredReq = taskAgent.followups.find(m => m.source?.role === 'request')
-  assert.ok(deliveredReq !== undefined)
-  await env.emit(taskSid, 'turn/start', { turn: 1 })
-  await env.emit(taskSid, 'user/message', { content: deliveredReq.content, source: deliveredReq.source })
-  await env.emit(taskSid, 'assistant/message', { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'Service restarted cleanly.' }] } })
-  await env.emit(taskSid, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
-  await waitFor(() => {
-    const w = env.rt.coordDb.getWork(workId)
-    return w !== undefined && (w.status === 'done' || w.status === 'queued' || w.status === 'running')
-  })
-  // Helper's foreground session was never disturbed and no extra session consumed the notice as a fresh instruction.
-  assert.equal(env.rt.botOf('b').sessionId, 'dm-b')
-  assert.equal(dmB.followups.filter(m => m.source?.role === 'request').length, 0, 'the notice never reaches the busy foreground as a new request')
+  assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 1, 'exactly one executor exists')
+  assert.equal(env.createdSessions.length, 0, 'zero hidden background sessions spawned')
+  const inbox = env.rt.coordDb.listInbox?.(workId) ?? []
+  assert.ok(inbox.some(msg => msg.kind === 'revise' && (msg.payload?.renderedText ?? '').includes('User approved')))
 })
 
 test('#2551: a group mention repeating a privately delegated goal opens no second room work', async (t) => {
@@ -428,7 +403,7 @@ test('#2551: a group mention repeating a privately delegated goal opens no secon
 
   // Private entry point: the cleanup batch goes to Helper as a tracked work.
   await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
-  const privateWorkId = env.rt.botOf('b').tasks[0].exchangeId
+  const privateWorkId = activeNonFgWorks(env.rt).find(w => w.botId === 'b')?.workId
   assert.ok(privateWorkId !== undefined)
 
   // Group entry point: the same batch repeated as a room call must not open a second work.
@@ -580,7 +555,7 @@ test('a paused work still blocks re-execution but honestly reports its state and
   await makeHelperBusy(env)
 
   await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
-  const workId = env.rt.botOf('b').tasks[0].exchangeId
+  const workId = activeNonFgWorks(env.rt).find(w => w.botId === 'b').workId
   env.rt.pauseWork(workId, { reason: 'user_pause' })
 
   await assert.rejects(
@@ -642,7 +617,7 @@ test('a duplicate refusal whose input merged settles as delivered: a same-reques
   await makeHelperBusy(env)
 
   await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches' }, execOf(dmA))
-  const workId = env.rt.botOf('b').tasks[0].exchangeId
+  const workId = activeNonFgWorks(env.rt).find(w => w.botId === 'b').workId
 
   // First use of a request_id colliding with the existing work: refused as a duplicate,
   // but the input WAS delivered — merged as a revision into the running execution.
@@ -661,7 +636,6 @@ test('a duplicate refusal whose input merged settles as delivered: a same-reques
   env.rt.coordDb.settleWork({ workId, outcome: 'done', force: true, summary: 'done' })
   const retried = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Clean up the stale branches', request_id: 'cleanup-1' }, execOf(dmA))
   assert.match(retried, /already executing this exact task/, 'the replayed receipt says what actually happened')
-  assert.equal(env.rt.botOf('b').tasks.length, 1, 'no second executor is spawned by the retry')
   assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b' && w.status !== 'done').length, 0, 'no new active work exists')
 
   // A different request content under the same request_id is a conflict, as always.
@@ -1051,7 +1025,7 @@ test('#2359: rows a completed previous turn already consumed never match as curr
 
   const admitted = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service' }, execOf(dmA))
   assert.match(admitted, /Delegated/, 'the completed turn\'s consumed row must not falsely refuse the new request')
-  assert.equal((env.rt.botOf('b').tasks ?? []).length, 1, 'the fresh delegation is admitted')
+  assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 1, 'the fresh delegation is admitted')
 
   // But the CURRENT batch's own row still dedups while it is in flight.
   await assert.rejects(
@@ -1102,7 +1076,7 @@ test('#2359: a queued foreground work after a completed batch carries NO in-flig
 
   const admitted = await env.tool('delegate_work').execute({ to: 'Helper', goal: 'Reset the checkout and restart the service' }, execOf(dmA))
   assert.match(admitted, /Delegated/, 'a queued work must not duplicate-reject on rows a finished batch consumed')
-  assert.equal((env.rt.botOf('b').tasks ?? []).length, 1, 'the fresh delegation is admitted')
+  assert.equal(activeNonFgWorks(env.rt).filter(w => w.botId === 'b').length, 1, 'the fresh delegation is admitted')
 
   // The genuinely pending unread row of the queued work DOES still dedup.
   await assert.rejects(
@@ -1164,6 +1138,127 @@ test('#2359: consumed prior rows never match a running work regardless of timing
     () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Write the weekly summary' }, execOf(dmA)),
     (error) => error.code === 'coordination/duplicate_goal',
   )
+})
+
+test('unread scoped note pinning lastConsumedSeq does not make completed foreground requests block fresh delegations', async (t) => {
+  const env = await startEnv()
+  t.after(env.stop)
+  const dmA = env.agentMap.get('dm-a')
+  const fg = env.rt.ensureForegroundWorkForBot('b')
+
+  // seq=1: unread session-scoped cancellation note parked on fg:b (pins lastConsumedSeq at 0).
+  env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'note',
+    dedupKey: 'scoped-cancel-seq-1',
+    bodyPreview: 'Cancelled background task',
+    payload: { renderedText: 'Cancelled background task', targetSessionId: 'sess-other-task-b' },
+    wake: false,
+  })
+  // seq=2: foreground request that completes and is acked/yielded while seq=1 remains unread.
+  env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'fg-req-seq-2',
+    senderAddress: 'foreground:a',
+    senderBotId: 'a',
+    bodyPreview: 'Audit the billing webhook retries',
+    payload: { role: 'request', text: 'Audit the billing webhook retries', source: { senderName: 'Chief' } },
+    wake: true,
+  })
+  const first = env.rt.coordDb.claimReady({ workId: fg.workId, owner: 'test' })
+  assert.ok(first?.work !== undefined)
+  assert.equal(first.work.claimedFromSeq, 1, 'first waking claim starts right before seq=2')
+  env.rt.coordDb.markDelivered(fg.workId, 2)
+  env.rt.coordDb.ackInbox(fg.workId, 2, { claimToken: first.claimToken })
+  env.rt.coordDb.yieldWork({ workId: fg.workId, claimToken: first.claimToken, nextStatus: 'idle' })
+  assert.equal(env.rt.coordDb.getWork(fg.workId).lastConsumedSeq, 0, 'lastConsumedSeq stays pinned below unread scoped note seq=1')
+
+  // Wait-only claim with no unread waking rows must also exclude completed seq=2 from the active batch.
+  env.rt.coordDb.addWait({ workId: fg.workId, kind: 'call', targetId: 'child-w-1', required: true })
+  env.rt.coordDb.resolveWait({ workId: fg.workId, kind: 'call', targetId: 'child-w-1', resolution: { ok: true }, wake: true })
+  const waitOnly = env.rt.coordDb.claimReady({ workId: fg.workId, owner: 'test' })
+  assert.ok(waitOnly?.work !== undefined)
+  assert.equal(waitOnly.work.claimedFromSeq, 2, 'wait-only claim with no unread waking rows excludes finished seq=2')
+  env.rt.coordDb.yieldWork({ workId: fg.workId, claimToken: waitOnly.claimToken, nextStatus: 'idle' })
+
+  // seq=3: new unrelated foreground request starts running while seq=1 is still unread.
+  env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'fg-req-seq-3',
+    senderAddress: 'foreground:a',
+    senderBotId: 'a',
+    bodyPreview: 'Draft the quarterly roadmap memo',
+    payload: { role: 'request', text: 'Draft the quarterly roadmap memo', source: { senderName: 'Chief' } },
+    wake: true,
+  })
+  const second = env.rt.coordDb.claimReady({ workId: fg.workId, owner: 'test' })
+  assert.ok(second?.work !== undefined)
+  env.rt.coordDb.markDelivered(fg.workId, 3)
+  env.rt.coordDb.ackInbox(fg.workId, 3, { claimToken: second.claimToken })
+  const running = env.rt.coordDb.getWork(fg.workId)
+  assert.equal(running.status, 'running')
+  assert.equal(running.lastConsumedSeq, 0, 'all-inbox consumed watermark still stays below unread scoped note seq=1')
+  assert.equal(running.claimedFromSeq, 2, 'waking claim boundary excludes completed seq=2')
+
+  // Duplicate of currently running seq=3 is still rejected.
+  await assert.rejects(
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Draft the quarterly roadmap memo' }, execOf(dmA)),
+    (error) => error.code === 'coordination/duplicate_goal',
+  )
+  // Fresh delegation matching already-completed seq=2 is admitted!
+  const admitted = await env.tool('delegate_work').execute(
+    { to: 'Helper', goal: 'Audit the billing webhook retries' },
+    execOf(dmA),
+  )
+  assert.match(admitted, /Delegated/, 'completed seq=2 must not block a fresh delegation while seq=1 scoped note is unread')
+
+  // Also verify an out-of-order already-read request (seq=5 dropped while seq=4 result stays unread)
+  // inside a claimed range is not misclassified as in-flight when seq=6 is claimed.
+  env.rt.coordDb.yieldWork({ workId: fg.workId, claimToken: second.claimToken, nextStatus: 'idle' })
+  env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'result',
+    dedupKey: 'fg-res-seq-4',
+    bodyPreview: 'Background result ready',
+    payload: { text: 'Background result ready' },
+    wake: false,
+  })
+  const dropped = env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'fg-req-dropped-seq-5',
+    senderAddress: 'foreground:a',
+    senderBotId: 'a',
+    bodyPreview: 'Rotate the staging TLS certificates',
+    payload: { role: 'request', text: 'Rotate the staging TLS certificates', source: { senderName: 'Chief' } },
+    wake: false,
+  }).message
+  assert.equal(env.rt.coordDb.dropUnreadInboxSeq(fg.workId, dropped.seq), true)
+  const seq6 = env.rt.coordDb.receiveMessage({
+    workId: fg.workId,
+    kind: 'request',
+    dedupKey: 'fg-req-seq-6',
+    senderAddress: 'foreground:a',
+    senderBotId: 'a',
+    bodyPreview: 'Prepare the database index plan',
+    payload: { role: 'request', text: 'Prepare the database index plan', source: { senderName: 'Chief' } },
+    wake: true,
+  }).message
+  const third = env.rt.coordDb.claimReady({ workId: fg.workId, owner: 'test' })
+  assert.ok(third?.work !== undefined)
+  env.rt.coordDb.markDelivered(fg.workId, seq6.seq)
+  env.rt.coordDb.ackInbox(fg.workId, seq6.seq, { claimToken: third.claimToken })
+  await assert.rejects(
+    () => env.tool('delegate_work').execute({ to: 'Helper', goal: 'Prepare the database index plan' }, execOf(dmA)),
+    (error) => error.code === 'coordination/duplicate_goal',
+  )
+  const admittedDropped = await env.tool('delegate_work').execute(
+    { to: 'Helper', goal: 'Rotate the staging TLS certificates' },
+    execOf(dmA),
+  )
+  assert.match(admittedDropped, /Delegated/, 'pre-read/dropped request inside a claimed span must not block a fresh delegation')
 })
 
 test('claimed_from_seq freezes the consumed watermark exactly — a controlled-clock ack and claim in the same millisecond', async (t) => {
