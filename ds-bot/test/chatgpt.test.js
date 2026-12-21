@@ -638,6 +638,8 @@ test('adapter routing retains cache keys when a route cannot be identified safel
   llm.listConfigurableProviders = directory
   llm.listProviders = () => []
   assert.equal(request(), digest)
+  llm.listProviders = () => [null, undefined, ...live()]
+  assert.equal(request(), 'child')
   llm.listProviders = live
   assert.equal(request(), 'child')
   assert.equal(request('session-title'), stableCacheKey('title', 'child'))

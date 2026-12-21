@@ -21,7 +21,7 @@ function usesDirectAdapter(ctx, provider) {
       if (typeof entry?.provider !== 'string' || !entry.provider || entry.provider === provider) return false
     }
     const live = llm.listProviders?.()
-    return Array.isArray(live) && live.some(route => route.id === provider)
+    return Array.isArray(live) && live.some(route => route?.id === provider)
   } catch {
     return false
   }
