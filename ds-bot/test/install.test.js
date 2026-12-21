@@ -92,6 +92,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on tools/result',
     'on agent/disposed',
     'on agent/inbox/inserted',
+    'on agent/disposed',
     'on agent/assistant-stream',
     'on session/event',
     'effect ds-bot: lost hand-offs',
@@ -192,6 +193,9 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/status',
     'effect ds-bot: images cleanup',
     'effect ds-bot: unused background pictures',
+    // mcp-calls.js: the MCP call log. It runs outside the secrets wrapper, so it
+    // measures what the model is given, not what the tool returned before redaction.
+    'on tools/execute',
     'on tools/execute',
     'on llm/stream',
     'effect ds-bot: load secrets',
@@ -214,6 +218,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/inbox/inserted',
     'on agent/created',
     'effect ds-bot: browser plugin',
+    'effect ds-bot: browser plugins cleanup',
     'on agent/status',
     'on agent/created',
     'on agent/disposed',

@@ -149,10 +149,13 @@ test('resolveSiteIcon pins the validated IP address on the HTTP request to preve
   assert.deepEqual(seenLookups[1], [{ address: '93.184.216.34', family: 4 }])
 })
 
-test('resolveSiteIcon aborts slow-drip responses via absolute deadline so inFlight never hangs', async () => {
+test('resolveSiteIcon aborts slow-drip responses via absolute deadline so inFlight never hangs', async (t) => {
   const pubLookup = async () => [{ address: '93.184.216.34', family: 4 }]
   let destroyed = 0
   let interval = null
+  t.after(() => {
+    if (interval) { clearInterval(interval); interval = null }
+  })
   const slowDripRequest = (_options, cb) => {
     const req = {
       setTimeout() {},
@@ -174,8 +177,9 @@ test('resolveSiteIcon aborts slow-drip responses via absolute deadline so inFlig
         }
         cb(res)
         // Drip 1 byte every 15ms forever (never hits idle timeout, never finishes).
+        // Keep the drip interval ref'd to match a real open socket so Node 22's
+        // test runner does not drain the event loop before the unref'd deadline fires.
         interval = setInterval(() => resHandlers.data?.(Buffer.from([0x89])), 15)
-        interval.unref?.()
       },
     }
     return req
