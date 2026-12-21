@@ -1555,3 +1555,128 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
     }
   }
 })
+
+test('switching models while a cross-account failover sibling is still busy preserves the in-flight failover turn and returns to primary once idle', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-busy-failover-switch-'))
+  const clock = Date.parse('2026-12-10T06:00:00.000Z')
+  const pool = new QuotaFailoverPool({ now: () => clock })
+  const profiles = [
+    { id: 'agy2', baseRoute: 'local-antigravity', name: 'AGY 2' },
+  ]
+  const routes = ['local-antigravity', 'local-antigravity@agy2']
+  const records = new Map()
+  const engines = new Map()
+  const closedSessions = []
+  let activeAgy2Session
+
+  const adapter = new LocalAgentAdapter({
+    home,
+    rt: { warn() {} },
+    profiles: () => profiles,
+    customAgents: () => [],
+    findExecutable: () => '/usr/bin/agy',
+    spawnEngine: (_kind, route) => {
+      const eng = fakeEngine(route, async (session) => {
+        const model = eng.opens.at(-1)?.opts?.model
+        if (route === 'local-antigravity' && model === 'gemini-4-neon') {
+          session.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+          return
+        }
+        if (route === 'local-antigravity@agy2') {
+          activeAgy2Session = session
+        }
+        session.push({ type: 'text', text: `${route}:${model}` })
+        session.push({ type: 'done' })
+      })
+      const origClose = eng.closeSession.bind(eng)
+      eng.closeSession = async (session) => {
+        closedSessions.push(`${route}:${session.acpSessionId}`)
+        return origClose(session)
+      }
+      engines.set(route, eng)
+      return eng
+    },
+    resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+      ...opts,
+      candidates: routes,
+      signInState: () => true,
+    }),
+    quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+    onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+    onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+    onQuotaFailover: (info) => {
+      pool.recordSessionFailover(info.sessionId, {
+        requestedRoute: info.requestedRoute,
+        activeRoute: info.toRoute,
+        fromRoute: info.fromRoute,
+        model: info.model,
+        cooldownUntil: info.fromCooldown?.cooldownUntil ?? null,
+      })
+    },
+    record: sid => records.get(sid),
+    saveRecord: (sid, rec) => records.set(sid, rec),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => home,
+    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    toolsFor: () => [],
+  })
+
+  try {
+    // Turn 1: primary exhausts gemini-4-neon and fails over to local-antigravity@agy2.
+    const t1 = await collectStream(adapter.stream({
+      sessionId: 'failover-busy-sess',
+      provider: 'local-antigravity',
+      model: 'gemini-4-neon',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] }],
+    }))
+    assert.equal(t1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'local-antigravity@agy2:gemini-4-neon')
+
+    // Simulate the failover sibling live still being busy (suspended on a tool call) when the
+    // user switches to claude-opus-4-6-thinking and clears session failover stickiness.
+    const agy2Live = adapter.live.get('failover-busy-sess')
+    assert.equal(agy2Live?.route, 'local-antigravity@agy2')
+    agy2Live.state = 'suspended'
+    agy2Live.turnConfirmed = true
+    agy2Live.pending.set('call-busy', {
+      name: 'ask_user',
+      resolve: () => {
+        activeAgy2Session.push({ type: 'text', text: 'finished-inflight-on-agy2' })
+        activeAgy2Session.push({ type: 'done' })
+      },
+    })
+    pool.clearSessionFailover('failover-busy-sess')
+    const closedBeforeBusyResume = closedSessions.length
+
+    // Turn 2 arrives with the new model while @agy2 is still suspended/busy: must NOT kill
+    // @agy2 mid-turn; let the suspended turn finish cleanly first.
+    const t2 = await collectStream(adapter.stream({
+      sessionId: 'failover-busy-sess',
+      provider: 'local-antigravity',
+      model: 'claude-opus-4-6-thinking',
+      messages: [
+        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+        { id: 'm2', role: 'tool', toolCallId: 'call-busy', content: [{ type: 'text', text: 'answer' }] },
+      ],
+    }))
+    assert.equal(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'finished-inflight-on-agy2')
+    assert.equal(closedSessions.length, closedBeforeBusyResume, 'busy cross-account failover live must not be killed mid-turn')
+    assert.equal(adapter.live.get('failover-busy-sess')?.state, 'idle')
+
+    // Turn 3 now that @agy2 is idle: immediately returns to the healthy primary account on claude-opus-4-6-thinking.
+    const t3 = await collectStream(adapter.stream({
+      sessionId: 'failover-busy-sess',
+      provider: 'local-antigravity',
+      model: 'claude-opus-4-6-thinking',
+      messages: [
+        { id: 'm1', role: 'user', content: [{ type: 'text', text: 'turn 1' }] },
+        { id: 'm2', role: 'tool', toolCallId: 'call-busy', content: [{ type: 'text', text: 'answer' }] },
+        { id: 'm3', role: 'user', content: [{ type: 'text', text: 'turn 3 on new model' }] },
+      ],
+    }))
+    assert.equal(t3.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'local-antigravity:claude-opus-4-6-thinking')
+    assert.equal(adapter.live.get('failover-busy-sess')?.route, 'local-antigravity')
+  } finally {
+    await adapter.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

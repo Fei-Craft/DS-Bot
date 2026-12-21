@@ -1576,6 +1576,8 @@ export function install(rt) {
           throw error
         }
       }
+      const fallbackBefore = serviceOf(ctx, 'agents')?.get?.(sessionId)?.session?.requestHeader?.()?.config
+        ?? stepSelections.get(sessionId)
       // DSH validates the model and level again inside selectModel / selectOnAgent.
       const result = await withSessionModelScope(provider, model, modelScope, select)
       if (llm() === undefined || readOnly()) return result
@@ -1588,7 +1590,7 @@ export function install(rt) {
           ?? witnessedBefore?.resolved
           ?? witnessedBefore?.requested
           ?? witnessedBefore
-          ?? serviceOf(ctx, 'agents')?.get?.(sessionId)?.session?.requestHeader?.()?.config
+          ?? fallbackBefore
         if (priorKnown?.provider && priorKnown?.model
           && (priorKnown.provider !== saved.provider || priorKnown.model !== saved.model)) {
           abortPendingRetries(sessionId)

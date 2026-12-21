@@ -4453,6 +4453,8 @@ export function install(rt) {
         return isGone() ? undefined : { id: existing, brief: undefined }
       }
       const hadAnchoredSeen = Number.isInteger(room.seen?.[member.id]) || Number.isInteger(room.cleanFloor?.[member.id])
+      const initialModel = member.model
+      const initialEffort = member.effort
       let initialModelFailed = false
       try {
         const ref = await rt.desiredModel(member)
@@ -4512,7 +4514,7 @@ export function install(rt) {
         throw saveError
       }
       createdNewSession = true
-      if (initialModelFailed) {
+      if (initialModelFailed || member.model !== initialModel || member.effort !== initialEffort) {
         rt.noteSessionModelRetry?.(member.id, id, true)
       }
       await rt.resolveAgent(id)

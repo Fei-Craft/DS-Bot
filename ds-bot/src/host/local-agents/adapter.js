@@ -2261,7 +2261,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const warmRoute = existingLive !== undefined
         && !existingLive.dead
         && existingLive.engineSession !== undefined
-        && existingLive.model === requestedModel
+        && (existingLive.model === requestedModel || existingLive.state !== 'idle')
         ? existingLive.route
         : undefined
       resolution = this.deps.resolveQuotaRoute(requestedRoute, {
