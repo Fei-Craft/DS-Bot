@@ -535,7 +535,8 @@ export function install(rt) {
     }
     const decision = await next()
     if (decision?.kind === 'enter' && !signal?.aborted && agent?.id !== undefined) {
-      const picked = modelSelection?.provider && modelSelection?.model
+      const hasPreResolvedSelection = Boolean(modelSelection?.provider && modelSelection?.model)
+      const picked = hasPreResolvedSelection
         ? modelSelection
         : agent.model?.current?.() ?? agent.session?.requestHeader?.()?.config
       if (picked?.provider && picked?.model) {
@@ -544,7 +545,7 @@ export function install(rt) {
           step,
           provider: picked.provider,
           model: picked.model,
-          epoch: startEpoch,
+          epoch: hasPreResolvedSelection ? startEpoch : (retryAbortEpochs.get(agent.id) ?? 0),
         })
       }
     }

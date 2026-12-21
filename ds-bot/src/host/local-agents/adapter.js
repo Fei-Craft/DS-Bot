@@ -2594,6 +2594,41 @@ export class LocalAgentAdapter extends LlmAdapter {
         delete live.promptHashBefore
       }
       let sentFreshPrompt = false
+      // If a reused busy live transitioned to idle while this stream was preparing
+      // input (e.g. async image/delta rendering) and now targets a different model
+      // or route, recycle the now-idle CLI instead of starting a new turn on the old model.
+      if (
+        live.state === 'idle'
+        && live.pending.size === 0
+        && options[MODEL_MISMATCH_RETRIED] !== true
+        && !options.signal?.aborted
+      ) {
+        let needsSwitchBeforeDispatch = live.model !== requestedModel
+        if (!needsSwitchBeforeDispatch && requestedRoute !== live.route) {
+          if (typeof this.deps.resolveQuotaRoute === 'function') {
+            const resolved = this.deps.resolveQuotaRoute(requestedRoute, {
+              sessionId: String(sessionId),
+              model: requestedModel,
+              warmRoute: live.route,
+              warmBusy: false,
+              preserveSessionBinding: true,
+            })
+            needsSwitchBeforeDispatch = resolved?.route !== live.route
+          } else {
+            needsSwitchBeforeDispatch = true
+          }
+        }
+        if (needsSwitchBeforeDispatch) {
+          if (flushedContext !== undefined && flushedContext.length > 0) {
+            this.stashQueuedContext(sessionId, [{ flushedContext }], live)
+            handedFlushedContext = true
+          }
+          this.stashCarriedState(live)
+          await this.closeLive(live, { idle: true }).catch(() => {})
+          queuedRouteSwitchRetry = { nextIndex: options[STREAM_START_INDEX] ?? 0, usage: options[STREAM_PRIOR_USAGE] }
+        }
+      }
+      if (queuedRouteSwitchRetry === undefined) {
       if (settledText !== '' && (!canSteer || live.state === 'idle')) {
         // The turn this answer belongs to is over: it needs a turn of its own, in the same
         // prompt as whatever else this call brought — runtime context, a further user
@@ -2664,6 +2699,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           markedHandedInAttempt = true
         }
       }
+      }
     } catch (error) {
       if (!handedFlushedContext && flushedContext !== undefined && flushedContext.length > 0) {
         this.stashQueuedContext(sessionId, [{ flushedContext }], live)
@@ -2682,8 +2718,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       throw error
     }
 
-    if (settled.length > 0 || remaining.length > 0 || needsReplay) live.orphanedPending = undefined
+    if (queuedRouteSwitchRetry === undefined && (settled.length > 0 || remaining.length > 0 || needsReplay)) live.orphanedPending = undefined
 
+    if (queuedRouteSwitchRetry === undefined) {
     try {
       if (settled.length > 0 && live.state === 'suspended' && live.pending.size === 0) {
         live.state = 'running'
@@ -2788,6 +2825,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
       }
       throw error
+    }
     }
     } catch (error) {
       const llmError = live !== undefined ? toLlmError(error, live) : error
@@ -2908,7 +2946,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       releaseClaim()
     }
-    if (queuedRouteSwitchRetry !== undefined && !options.signal?.aborted) {
+    if (queuedRouteSwitchRetry !== undefined) {
+      if (options.signal?.aborted) {
+        yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'the turn was stopped' } } }
+        return
+      }
       yield* this.stream({
         ...options,
         [FAILOVER_ROUTE]: undefined,
@@ -5183,7 +5225,12 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         if (!effectiveSignal.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
           const nextTried = new Set([...tried, route])
-          const next = this.deps.resolveQuotaRoute(requestedRoute, { sessionId: String(sessionId), model: requestedModel, exclude: nextTried })
+          const next = this.deps.resolveQuotaRoute(requestedRoute, {
+            sessionId: String(sessionId),
+            model: requestedModel,
+            exclude: nextTried,
+            preserveSessionBinding: true,
+          })
           if (next?.route && !nextTried.has(next.route)) {
             failoverNext = { route: next.route, tried: nextTried }
           } else if (nextTried.size > 1 && typeof this.deps.formatQuotaExhausted === 'function') {

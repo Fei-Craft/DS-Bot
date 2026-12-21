@@ -2511,4 +2511,98 @@ test('queued explicit-to-default switch replays full history on fresh default CL
       rmSync(home, { recursive: true, force: true })
     }
   }
+
+  // 6. Reused busy old-model live transitions to idle while stream() is still preparing
+  //    input (before dispatch): must recycle the now-idle CLI onto the new model instead
+  //    of starting a new turn on the old model.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-busy-becomes-idle-before-dispatch-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const promptsByModel = []
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/codex',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          promptsByModel.push({ model, text })
+          session.push({ type: 'text', text: `ran-on-${model}` })
+          session.push({ type: 'done' })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-codex-cli'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      await collectStream(adapter.stream({
+        sessionId: 'idle-before-dispatch-sess',
+        provider: 'local-codex-cli',
+        model: 'gpt-5.3-codex',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+      }))
+      const busyLive = adapter.live.get('idle-before-dispatch-sess')
+      assert.equal(busyLive?.model, 'gpt-5.3-codex')
+      busyLive.state = 'running'
+
+      // Simulate busyLive finishing its prior turn and becoming idle during async image
+      // resolution right before sendInput/startTurn dispatches the switched-model turn.
+      const origResolveImage = adapter.resolveImageBlock.bind(adapter)
+      adapter.resolveImageBlock = async (block, opts) => {
+        busyLive.state = 'idle'
+        return origResolveImage(block, opts)
+      }
+
+      const t2 = await collectStream(adapter.stream({
+        sessionId: 'idle-before-dispatch-sess',
+        provider: 'local-codex-cli',
+        model: 'gpt-5.4',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+          {
+            id: 'm2',
+            role: 'user',
+            content: [
+              { type: 'image', attachment: undefined },
+              { type: 'text', text: 'run on gpt-5.4' },
+            ],
+          },
+        ],
+      }))
+      assert.equal(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ran-on-gpt-5.4')
+      assert.equal(adapter.live.get('idle-before-dispatch-sess')?.model, 'gpt-5.4')
+      assert.equal(
+        promptsByModel.some(p => p.model === 'gpt-5.3-codex' && /run on gpt-5\.4/.test(p.text)),
+        false,
+        'old model CLI must never receive a fresh turn once live became idle before dispatch',
+      )
+      assert.ok(promptsByModel.some(p => p.model === 'gpt-5.4' && /run on gpt-5\.4/.test(p.text)))
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
 })
