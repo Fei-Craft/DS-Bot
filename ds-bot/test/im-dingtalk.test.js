@@ -1041,4 +1041,24 @@ test('DingTalk guards non-numeric expires_in and marks pre-headers TCP reset on 
     handleScalar.stop()
     await fakeScalar.close()
   }
+
+  // HTTP 200 errcode: -1 (system busy) from /gettoken is transient, not a permanent credential failure.
+  const fakeBusy = await fakeDingtalk()
+  t.after(() => fakeBusy.close())
+  const baseBusy = env(fakeBusy)
+  await assert.rejects(
+    () => dingtalk.check(FIELDS, {
+      ...baseBusy,
+      fetch: async (url, init) => {
+        if (String(url).includes('/gettoken')) {
+          return new Response(JSON.stringify({ errcode: -1, errmsg: 'system busy' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json', 'retry-after': '3' },
+          })
+        }
+        return baseBusy.fetch(url, init)
+      },
+    }),
+    error => error.permanent === false && error.retryAfter === 3 && /system busy/.test(error.message),
+  )
 })

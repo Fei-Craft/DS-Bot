@@ -2075,3 +2075,34 @@ test('Feishu tenantToken treats HTTP 200 transient business codes without token 
     error => error.permanent === false && error.retryAfter === 2 && /rate limit/.test(error.message),
   )
 })
+
+test('Feishu connect() preserves domain: lark for startup and refresh tenantToken requests without env.config.api', async (t) => {
+  const fake = await fakeFeishu()
+  t.after(() => fake.close())
+  const seenUrls = []
+  let sendCount = 0
+  const base = env(fake)
+  const fetchImpl = async (url, init) => {
+    const raw = String(url)
+    seenUrls.push(raw)
+    const rewritten = raw.replace(/^https:\/\/open\.larksuite\.com/, fake.api)
+    if (raw.includes('/open-apis/im/v1/messages')) {
+      sendCount += 1
+      if (sendCount === 1) {
+        return new Response(JSON.stringify({ code: 99991663, msg: 'token expired' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+    }
+    return base.fetch(rewritten, init)
+  }
+  const larkEnv = { fetch: fetchImpl, config: {}, runtime: { get: () => ({}), set: () => {} }, log: { warn() {} } }
+  const handle = feishu.connect({ ...FIELDS, domain: 'lark' }, larkEnv, { onMessage() {}, onAction() {}, onStatus() {} })
+  t.after(() => handle.stop())
+  await until(() => fake.sockets.length === 1)
+  await handle.send({ key: 'oc_1', kind: 'direct' }, { text: 'hello lark' })
+  const tokenUrls = seenUrls.filter(u => u.includes('/open-apis/auth/v3/tenant_access_token/internal'))
+  assert.equal(tokenUrls.length, 2, 'startup + 401 refresh both hit tenant_access_token')
+  assert.ok(tokenUrls.every(u => u.startsWith('https://open.larksuite.com/')), `all Lark token requests must hit open.larksuite.com (got ${JSON.stringify(tokenUrls)})`)
+})

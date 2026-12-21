@@ -701,8 +701,14 @@ async function appToken(fields, env, signal) {
     const body = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
     if (body.errcode !== 0 || body.access_token === undefined) {
       const error = new Error(String(body.errmsg ?? 'DingTalk refused these credentials'))
-      // A 5xx or a 429 is the service, not the credentials: retry those.
-      error.permanent = !(response.status >= 500 || response.status === 429)
+      const errcode = Number(body.errcode)
+      // A 5xx, 429, or gateway busy/rate-limit errcode (-1 / 429) is transient, not bad credentials.
+      const transient = response.status >= 500 || response.status === 429 || errcode === -1 || errcode === 429
+      error.permanent = !transient
+      if (transient) {
+        const retryAfter = parseRetryAfter(response.headers)
+        if (retryAfter !== undefined) error.retryAfter = retryAfter
+      }
       throw error
     }
     const rawTtl = Number(body.expires_in ?? 7200)

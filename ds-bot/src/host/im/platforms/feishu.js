@@ -250,7 +250,7 @@ export default {
           token = undefined
           tokenExpiresAt = 0
         }
-        refreshing = tenantToken({ appId, appSecret }, env, { signal: stopping.signal })
+        refreshing = tenantToken({ ...fields, appId, appSecret }, env, { signal: stopping.signal })
           .then(got => {
             token = got.token
             tokenExpiresAt = got.expiresAt
@@ -628,7 +628,7 @@ export default {
       let attempt = 0
       while (!stopped) {
         try {
-          const got = await tenantToken({ appId, appSecret }, env, { signal: stopping.signal })
+          const got = await tenantToken({ ...fields, appId, appSecret }, env, { signal: stopping.signal })
           token = got.token
           tokenExpiresAt = got.expiresAt
           const me = await api(env, apiBase(env, fields), token, '/open-apis/bot/v3/info', { method: 'GET', signal: stopping.signal }).catch(() => ({}))
