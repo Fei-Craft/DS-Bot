@@ -1594,3 +1594,112 @@ test('createSentenceSplitter delta mode (cumulative:false) preserves spaces and 
   assert.deepEqual(s.push('line.', { cumulative: false }), [])
   assert.deepEqual(s.flush(), ['Next line.'])
 })
+
+test('Cascade SSE reconnect replay of same attemptId never re-speaks or unsilences, and getInitialMuted preserves user mute', async () => {
+  setupAudioEnv()
+  const prevWin = globalThis.window
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevDsBotApp = globalThis.dsBotApp
+  delete globalThis.dsBotApp
+
+  const recs = []
+  class FakeRec {
+    constructor() { recs.push(this) }
+    start() { this.started = true }
+    stop() { this.stopped = true }
+    abort() { this.aborted = true }
+  }
+  globalThis.window = { SpeechRecognition: FakeRec }
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US' }, configurable: true })
+  globalThis.requestAnimationFrame = () => 1
+  globalThis.cancelAnimationFrame = () => {}
+
+  try {
+    // 1. User-explicit mute persists across restart / engine switch via getInitialMuted.
+    const mutedPhases = []
+    const mutedSession = createCascadeLiveSession({
+      sessionId: 'b1',
+      actions: { send: async () => {}, watchStream: () => () => {} },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getInitialMuted: () => true,
+      onState: p => mutedPhases.push(p),
+    })
+    await mutedSession.start()
+    assert.equal(mutedPhases.at(-1), 'muted')
+    assert.equal(recs.at(-1).stopped, true)
+    mutedSession.stop()
+
+    // 2. SSE reconnect replay of an active attempt must NOT replay already-spoken sentences,
+    //    and replay of a silenced attempt must stay suppressed.
+    const streamListeners = new Set()
+    const spoken = []
+    const phases = []
+    let running = true
+    const session = createCascadeLiveSession({
+      sessionId: 'b1',
+      actions: {
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spoken.push(text); return clip() },
+        watchStream: (_sid, fn) => { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella' } }),
+      getRunning: () => running,
+      onState: p => phases.push(p),
+    })
+    const emit = (event, data) => { for (const fn of streamListeners) fn(event, data) }
+    await session.start()
+
+    emit('stream', { sessionId: 'b1', attemptId: 'sse-1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'sse-1', text: 'First sentence. Second half' })
+    await tick()
+    assert.deepEqual(spoken, ['First sentence.'])
+
+    // Simulated SSE reconnect replays phase:'start' + cumulative snapshot for the same attemptId.
+    emit('stream', { sessionId: 'b1', attemptId: 'sse-1', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'sse-1', text: 'First sentence. Second half done. Third' })
+    await tick()
+    assert.deepEqual(spoken, ['First sentence.', 'Second half done.'])
+    FakeAudio.all[0].end()
+    await tick()
+    FakeAudio.all[1].end()
+    await tick()
+
+    // Interim settled message while running=true finishes back to 'thinking', not 'listening'.
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 30, text: 'First sentence. Second half done. Third.' } })
+    await tick()
+    FakeAudio.all.at(-1).end()
+    await tick()
+    assert.equal(phases.at(-1), 'thinking')
+
+    // Interrupt attempt sse-2 -> SSE reconnect replays sse-2 -> MUST stay silenced.
+    const countBefore = spoken.length
+    emit('stream', { sessionId: 'b1', attemptId: 'sse-2', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'sse-2', text: 'Done. Long interrupted reply' })
+    await tick()
+    assert.equal(spoken.length, countBefore + 1)
+    session.interrupt()
+    emit('stream', { sessionId: 'b1', attemptId: 'sse-2', phase: 'start' })
+    emit('stream', { sessionId: 'b1', attemptId: 'sse-2', text: 'Done. Long interrupted reply continues.' })
+    emit('stream', { sessionId: 'b1', attemptId: 'sse-2', phase: 'end' })
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 31, text: 'Done. Long interrupted reply continues.' } })
+    await tick()
+    assert.equal(spoken.length, countBefore + 1)
+
+    // After Turn 1's settled message is consumed, stale silencedCoverText must be cleared so
+    // a subsequent short non-streamed "Done." reply speaks cleanly.
+    running = false
+    emit('message', { sessionId: 'b1', item: { kind: 'bot', seq: 32, text: 'Done.' } })
+    await tick()
+    assert.equal(spoken.at(-1), 'Done.')
+
+    session.stop()
+  } finally {
+    globalThis.window = prevWin
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc)
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCaf
+    if (prevDsBotApp !== undefined) globalThis.dsBotApp = prevDsBotApp
+  }
+})

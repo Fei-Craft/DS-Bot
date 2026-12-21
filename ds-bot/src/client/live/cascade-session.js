@@ -21,6 +21,7 @@ export function createCascadeLiveSession({
   getRunning,
   getWorkspaceContext,
   getAttachWorkspace,
+  getInitialMuted,
   onState,
   onCaption,
   onLevel,
@@ -249,6 +250,18 @@ export function createCascadeLiveSession({
     if (!active || !data || data.sessionId !== sessionId) return
     if (event === 'stream') {
       if (data.phase === 'start') {
+        const incomingId = data.attemptId ?? null
+        // SSE reconnect replay of an already-silenced attempt must stay suppressed.
+        if (incomingId !== null && incomingId === silencedAttemptId && (replySilenced || awaitingNewAttempt)) {
+          streamInFlight = true
+          return
+        }
+        // SSE reconnect replay of the currently active attempt must NOT reset splitter/emittedCount
+        // or already-spoken sentences would replay from sentence 0.
+        if (incomingId !== null && incomingId === activeAttemptId && (activeReplyTurn || streamInFlight)) {
+          streamInFlight = true
+          return
+        }
         replySilenced = false
         silencedAttemptId = null
         silencedMessageSeq = null
@@ -256,7 +269,7 @@ export function createCascadeLiveSession({
         awaitingNewAttempt = false
         turnTtsFailed = false
         streamInFlight = true
-        activeAttemptId = data.attemptId ?? null
+        activeAttemptId = incomingId
         activeReplyTurn = false
         lastStreamRaw = ''
         streamedCoverText = ''
@@ -357,6 +370,7 @@ export function createCascadeLiveSession({
         awaitingNewAttempt = false
         replySilenced = false
         if (msgSeq !== null) silencedMessageSeq = msgSeq
+        silencedCoverText = ''
         activeAttemptId = null
         activeReplyTurn = false
         streamedCoverText = ''
@@ -366,6 +380,7 @@ export function createCascadeLiveSession({
       if (replySilenced) {
         replySilenced = false
         if (msgSeq !== null) silencedMessageSeq = msgSeq
+        silencedCoverText = ''
         activeAttemptId = null
         activeReplyTurn = false
         streamedCoverText = ''
@@ -463,7 +478,7 @@ export function createCascadeLiveSession({
         void q.finish().then(() => {
           if (!active) return
           if (!recordingUtterance && (phase === 'speaking' || phase === 'thinking')) {
-            emitPhase(muted ? 'muted' : 'listening')
+            emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
           }
         })
       }
@@ -478,7 +493,7 @@ export function createCascadeLiveSession({
         settleQueue(speechQueue)
         return
       }
-      if (phase === 'thinking') emitPhase('listening')
+      if (phase === 'thinking' && getRunning?.() !== true) emitPhase(muted ? 'muted' : 'listening')
     }
   }
 
@@ -641,7 +656,7 @@ export function createCascadeLiveSession({
   const start = async () => {
     const ownStart = ++startGen
     active = true
-    muted = false
+    muted = getInitialMuted?.() === true
     suspendedByReadAloud = false
     turnGen += 1
     replySilenced = false

@@ -803,11 +803,17 @@ export function createTeam({ onPluginsChange } = {}) {
           if (!data || data.sessionId !== sessionId) return
           if (event === 'stream') {
             if (data.phase === 'start') {
+              // On SSE reconnect, host replays phase:'start' + full accumulated text for an
+              // in-flight attempt; reset our local accumulator for the replayed snapshot but
+              // suppress the duplicate 'start' so Live does not reset its sentence splitter.
+              const isReplay = sawStart && data.attemptId !== undefined && data.attemptId === currentAttempt
               currentAttempt = data.attemptId ?? null
               accumulated = ''
               sawStart = true
               skippedAttempt = null
-              listener('stream', { sessionId, attemptId: data.attemptId, phase: 'start' })
+              if (!isReplay) {
+                listener('stream', { sessionId, attemptId: data.attemptId, phase: 'start' })
+              }
               return
             }
             if (data.phase === 'end') {

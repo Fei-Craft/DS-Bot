@@ -119,6 +119,8 @@ export function LiveVoicePod({
   const sessionRef = useRef(null)
   const attachRef = useRef(attachWorkspace)
   attachRef.current = attachWorkspace
+  // Persist explicit user mute across engine switches and automatic session restarts.
+  const userMutedRef = useRef(false)
 
   // Read live workspace context snapshot (right panel file / browser page / selection).
   const uiSnap = useReadUi(state => state)
@@ -237,6 +239,7 @@ export function LiveVoicePod({
         panelVisible: panelVisibleRef.current,
       }),
       getAttachWorkspace: () => attachRef.current,
+      getInitialMuted: () => userMutedRef.current,
       getWorkSummary: () => (approvalCountRef.current > 0 ? 'Waiting for user approval' : runningRef.current ? 'Working' : 'Idle'),
       onState: (next) => { if (live) setPhase(next) },
       onCaption: (next) => { if (live) setCaption(next) },
@@ -301,8 +304,13 @@ export function LiveVoicePod({
 
   const toggleMute = (event) => {
     event.stopPropagation()
-    if (phase === 'muted') sessionRef.current?.unmute()
-    else sessionRef.current?.mute()
+    if (phase === 'muted') {
+      userMutedRef.current = false
+      sessionRef.current?.unmute()
+    } else {
+      userMutedRef.current = true
+      sessionRef.current?.mute()
+    }
   }
 
   const toggleAttach = (event) => {

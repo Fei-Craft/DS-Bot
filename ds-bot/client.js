@@ -116269,7 +116269,26 @@ async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } = {}) {
   let capturing = false;
   let utteranceChunks = [];
   let utteranceSamples = 0;
+  const PCM_CHUNK_SAMPLES = 960;
+  let pcmPending = [];
+  let pcmPendingSamples = 0;
   const preRoll = createPcmRingBuffer(Math.round(TARGET_RATE * preRollMs / 1e3));
+  const flushPcmPending = () => {
+    if (pcmPendingSamples === 0 || typeof onPcm16 !== "function") {
+      pcmPending = [];
+      pcmPendingSamples = 0;
+      return;
+    }
+    const merged = new Float32Array(pcmPendingSamples);
+    let offset = 0;
+    for (const chunk of pcmPending) {
+      merged.set(chunk, offset);
+      offset += chunk.length;
+    }
+    pcmPending = [];
+    pcmPendingSamples = 0;
+    onPcm16(encodePcm16(merged));
+  };
   const handleSamples = (raw, sampleRate) => {
     if (closed) return;
     if (muted) {
@@ -116282,7 +116301,9 @@ async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } = {}) {
     currentLevel = Math.min(1, rms * 4);
     const pcm16k = downsampleTo16k(raw, sampleRate);
     if (typeof onPcm16 === "function" && pcm16k.length > 0) {
-      onPcm16(encodePcm16(pcm16k));
+      pcmPending.push(pcm16k);
+      pcmPendingSamples += pcm16k.length;
+      if (pcmPendingSamples >= PCM_CHUNK_SAMPLES) flushPcmPending();
     }
     if (capturing) {
       utteranceChunks.push(pcm16k);
@@ -116333,6 +116354,9 @@ async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } = {}) {
       node.connect(silentGain);
       processor = node;
     }
+    if (!processor) {
+      throw captureError2("unavailable");
+    }
   } catch (error) {
     if (workletUrl) URL.revokeObjectURL(workletUrl);
     stream.getTracks().forEach((track) => track.stop());
@@ -116346,6 +116370,8 @@ async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } = {}) {
     capturing = false;
     utteranceChunks = [];
     utteranceSamples = 0;
+    pcmPending = [];
+    pcmPendingSamples = 0;
     currentLevel = 0;
     preRoll.clear();
     try {
@@ -116375,6 +116401,8 @@ async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } = {}) {
         capturing = false;
         utteranceChunks = [];
         utteranceSamples = 0;
+        pcmPending = [];
+        pcmPendingSamples = 0;
         preRoll.clear();
       }
     },
@@ -116535,6 +116563,7 @@ function createCascadeLiveSession({
   getRunning,
   getWorkspaceContext,
   getAttachWorkspace,
+  getInitialMuted,
   onState,
   onCaption,
   onLevel,
@@ -116752,6 +116781,15 @@ function createCascadeLiveSession({
     if (!active || !data || data.sessionId !== sessionId) return;
     if (event === "stream") {
       if (data.phase === "start") {
+        const incomingId = data.attemptId ?? null;
+        if (incomingId !== null && incomingId === silencedAttemptId && (replySilenced || awaitingNewAttempt)) {
+          streamInFlight = true;
+          return;
+        }
+        if (incomingId !== null && incomingId === activeAttemptId && (activeReplyTurn || streamInFlight)) {
+          streamInFlight = true;
+          return;
+        }
         replySilenced = false;
         silencedAttemptId = null;
         silencedMessageSeq = null;
@@ -116759,7 +116797,7 @@ function createCascadeLiveSession({
         awaitingNewAttempt = false;
         turnTtsFailed = false;
         streamInFlight = true;
-        activeAttemptId = data.attemptId ?? null;
+        activeAttemptId = incomingId;
         activeReplyTurn = false;
         lastStreamRaw = "";
         streamedCoverText = "";
@@ -116844,6 +116882,7 @@ function createCascadeLiveSession({
         awaitingNewAttempt = false;
         replySilenced = false;
         if (msgSeq !== null) silencedMessageSeq = msgSeq;
+        silencedCoverText = "";
         activeAttemptId = null;
         activeReplyTurn = false;
         streamedCoverText = "";
@@ -116853,6 +116892,7 @@ function createCascadeLiveSession({
       if (replySilenced) {
         replySilenced = false;
         if (msgSeq !== null) silencedMessageSeq = msgSeq;
+        silencedCoverText = "";
         activeAttemptId = null;
         activeReplyTurn = false;
         streamedCoverText = "";
@@ -116932,7 +116972,7 @@ function createCascadeLiveSession({
         void q2.finish().then(() => {
           if (!active) return;
           if (!recordingUtterance && (phase === "speaking" || phase === "thinking")) {
-            emitPhase(muted ? "muted" : "listening");
+            emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
           }
         });
       };
@@ -116947,7 +116987,7 @@ function createCascadeLiveSession({
         settleQueue(speechQueue);
         return;
       }
-      if (phase === "thinking") emitPhase("listening");
+      if (phase === "thinking" && getRunning?.() !== true) emitPhase(muted ? "muted" : "listening");
     }
   };
   const finishRecordedUtterance = async ({ fromBargeIn = false } = {}) => {
@@ -117106,7 +117146,7 @@ function createCascadeLiveSession({
   const start = async () => {
     const ownStart = ++startGen;
     active = true;
-    muted = false;
+    muted = getInitialMuted?.() === true;
     suspendedByReadAloud = false;
     turnGen += 1;
     replySilenced = false;
@@ -117311,6 +117351,7 @@ function createRealtimeLiveSession({
   getWorkSummary,
   getWorkspaceContext,
   getAttachWorkspace,
+  getInitialMuted,
   onState,
   onCaption,
   onLevel,
@@ -117732,7 +117773,7 @@ function createRealtimeLiveSession({
   const start = async () => {
     const ownStart = ++startGen;
     active = true;
-    muted = false;
+    muted = getInitialMuted?.() === true;
     suspendedByReadAloud = false;
     teardownTransport();
     emitPhase("connecting");
@@ -117917,6 +117958,7 @@ function LiveVoicePod({
   const sessionRef = (0, import_react123.useRef)(null);
   const attachRef = (0, import_react123.useRef)(attachWorkspace);
   attachRef.current = attachWorkspace;
+  const userMutedRef = (0, import_react123.useRef)(false);
   const uiSnap = useReadUi((state) => state);
   const browserPages = useReadPages((state) => state);
   const frameSnap = useReadFrame((state) => state);
@@ -118028,6 +118070,7 @@ function LiveVoicePod({
         panelVisible: panelVisibleRef.current
       }),
       getAttachWorkspace: () => attachRef.current,
+      getInitialMuted: () => userMutedRef.current,
       getWorkSummary: () => approvalCountRef.current > 0 ? "Waiting for user approval" : runningRef.current ? "Working" : "Idle",
       onState: (next) => {
         if (live2) setPhase(next);
@@ -118102,8 +118145,13 @@ function LiveVoicePod({
   };
   const toggleMute = (event) => {
     event.stopPropagation();
-    if (phase === "muted") sessionRef.current?.unmute();
-    else sessionRef.current?.mute();
+    if (phase === "muted") {
+      userMutedRef.current = false;
+      sessionRef.current?.unmute();
+    } else {
+      userMutedRef.current = true;
+      sessionRef.current?.mute();
+    }
   };
   const toggleAttach = (event) => {
     event.stopPropagation();

@@ -61,6 +61,7 @@ export function createRealtimeLiveSession({
   getWorkSummary,
   getWorkspaceContext,
   getAttachWorkspace,
+  getInitialMuted,
   onState,
   onCaption,
   onLevel,
@@ -470,7 +471,7 @@ export function createRealtimeLiveSession({
   const start = async () => {
     const ownStart = ++startGen
     active = true
-    muted = false
+    muted = getInitialMuted?.() === true
     suspendedByReadAloud = false
     teardownTransport()
     emitPhase('connecting')

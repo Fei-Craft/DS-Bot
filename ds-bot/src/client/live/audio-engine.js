@@ -232,7 +232,29 @@ export async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } =
   let capturing = false
   let utteranceChunks = []
   let utteranceSamples = 0
+  // Coalesce 16kHz PCM into ~60ms frames (960 samples) so Realtime WebSockets send
+  // ~17 frames/sec instead of spamming 128-sample AudioWorklet quanta (~375 frames/sec).
+  const PCM_CHUNK_SAMPLES = 960
+  let pcmPending = []
+  let pcmPendingSamples = 0
   const preRoll = createPcmRingBuffer(Math.round((TARGET_RATE * preRollMs) / 1000))
+
+  const flushPcmPending = () => {
+    if (pcmPendingSamples === 0 || typeof onPcm16 !== 'function') {
+      pcmPending = []
+      pcmPendingSamples = 0
+      return
+    }
+    const merged = new Float32Array(pcmPendingSamples)
+    let offset = 0
+    for (const chunk of pcmPending) {
+      merged.set(chunk, offset)
+      offset += chunk.length
+    }
+    pcmPending = []
+    pcmPendingSamples = 0
+    onPcm16(encodePcm16(merged))
+  }
 
   const handleSamples = (raw, sampleRate) => {
     if (closed) return
@@ -247,7 +269,9 @@ export async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } =
 
     const pcm16k = downsampleTo16k(raw, sampleRate)
     if (typeof onPcm16 === 'function' && pcm16k.length > 0) {
-      onPcm16(encodePcm16(pcm16k))
+      pcmPending.push(pcm16k)
+      pcmPendingSamples += pcm16k.length
+      if (pcmPendingSamples >= PCM_CHUNK_SAMPLES) flushPcmPending()
     }
     if (capturing) {
       utteranceChunks.push(pcm16k)
@@ -298,6 +322,9 @@ export async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } =
       node.connect(silentGain)
       processor = node
     }
+    if (!processor) {
+      throw captureError('unavailable')
+    }
   } catch (error) {
     if (workletUrl) URL.revokeObjectURL(workletUrl)
     stream.getTracks().forEach(track => track.stop())
@@ -311,6 +338,8 @@ export async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } =
     capturing = false
     utteranceChunks = []
     utteranceSamples = 0
+    pcmPending = []
+    pcmPendingSamples = 0
     currentLevel = 0
     preRoll.clear()
     try { processor?.disconnect() } catch {}
@@ -331,6 +360,8 @@ export async function openLiveAudioCapture({ preRollMs = 300, onPcm16 = null } =
         capturing = false
         utteranceChunks = []
         utteranceSamples = 0
+        pcmPending = []
+        pcmPendingSamples = 0
         preRoll.clear()
       }
     },
