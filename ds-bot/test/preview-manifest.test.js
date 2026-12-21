@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parsePluginPreview } from '../src/host/plugins/preview-manifest.js'
+import { parsePluginPreview, parsePluginSkill } from '../src/host/plugins/preview-manifest.js'
 
 const json = value => Buffer.from(JSON.stringify(value))
 const schema = (version, file) => 'https://agent-plugins.org/schemas/' + version + '/' + file + '.schema.json'
@@ -51,9 +51,44 @@ test('version-specific fields use the declared schema', () => {
   assert.deepEqual(preview('1.1.0', { displayName: 'Demo' }, { extended }).diagnostics, [])
   for (const root of [{ displayName: false }, { name: 'a--b' }, { name: 'x\n' }, { name: 'a'.repeat(65) },
     { version: 1 }, { author: { extra: true } }, { keywords: [1] }, { extensions: { bad: [] } }, { $schema: 'private' }]) {
-    assert.throws(() => preview('1.1.0', root, {}), /Invalid|Unsupported/u)
+    assert.throws(() => preview('1.1.0', root, {}), { code: 'bot/invalid', message: /Invalid|Unsupported/u })
   }
-  assert.throws(() => parsePluginPreview(new Map([['plugin.json', Buffer.from('private')]]), new Set()), /invalid plugin\.json/u)
+  assert.throws(() => parsePluginPreview(new Map([['plugin.json', Buffer.from('private')]]), new Set()),
+    { code: 'bot/invalid', message: /invalid plugin\.json/u })
+})
+
+test('skill descriptions distinguish quoted hashes, inline comments and block scalar headers', () => {
+  for (const description of [
+    '"Format C# and #1 headings"',
+    "'Format ''C#'' and #1 headings' # outside the value",
+    '"Format \\"C#\\" and #1 headings" # outside the value',
+    'Format C# # outside the value',
+    "'|' # a quoted indicator is text",
+    '|-  \n  Format C#',
+    '>+ # fold the description\n  Format #1 headings',
+  ]) {
+    const bytes = Buffer.from('---\nname: demo\ndescription: ' + description + '\n---\n')
+    assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).components,
+      [{ type: 'skill', id: 'demo', dependencies: [] }], description)
+  }
+  for (const description of ['"" # empty', '"unclosed # heading', '"first" "second"', '| # empty', "''"]) {
+    const bytes = Buffer.from('---\nname: demo\ndescription: ' + description + '\n---\n')
+    assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).diagnostics,
+      ['Skipped invalid skill (demo)', 'No usable components'], description)
+  }
+})
+
+test('quoted skill descriptions and boolean invocation flags share one parser', () => {
+  const frontmatter = flag => Buffer.from(
+    '---\nname: demo\ndescription: "Format #1 headings" # outside the value\n' +
+    'user-invocable: false # outside the value\ndisable-model-invocation: ' + flag + '\n---\nInstructions',
+  )
+  const skill = parsePluginSkill('demo', frontmatter('true'))
+  assert.equal(skill.description, 'Format #1 headings')
+  assert.equal(skill.values.get('user-invocable'), 'false')
+  assert.equal(skill.values.get('disable-model-invocation'), 'true')
+  assert.equal(skill.content, 'Instructions')
+  assert.equal(parsePluginSkill('demo', frontmatter('yes')), false)
 })
 
 test('a mismatched MCP schema skips only MCP', () => {

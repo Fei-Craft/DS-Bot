@@ -3,6 +3,11 @@ import { lstat, mkdir, open, opendir, realpath, writeFile } from 'node:fs/promis
 import { join, relative } from 'node:path'
 
 export async function stagePlugin(source, destination, signal) {
+  const root = await lstat(source)
+  if (!root.isDirectory()) throw new Error('Unsafe plugin directory')
+  source = await realpath(source)
+  const current = await lstat(source)
+  if (!current.isDirectory() || current.dev !== root.dev || current.ino !== root.ino) throw new Error('Plugin directory changed')
   let entries = 0
   let total = 0
   async function copy(dir, target, depth) {

@@ -2805,6 +2805,7 @@ export const KO = {
   "Preview local plugin": "로컬 플러그인 미리보기",
   "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
   "Confirm installation": "설치 확인",
+  "Confirm update or repair": "업데이트 또는 복구 확인",
   "Managed plugins": "관리형 플러그인",
   "Not authorized": "권한 미부여",
   "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",
@@ -3980,6 +3981,10 @@ export const KO = {
 }
 
 export const HOST_ERRORS_KO = [
+  [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, 'plugin.json의 알 수 없는 필드를 무시했습니다$1'],
+  [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, '잘못된 스킬을 건너뛰었습니다$1'],
+  [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, '잘못된 MCP 서버를 건너뛰었습니다$1'],
+  [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, '지원되지 않는 SSE 서버를 건너뛰었습니다$1'],
   [/^No model is available yet\. Add one in Settings\.$/, '아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요.'],
   [/^The request contains a secret$/, '비밀 값이 있어 모델에 보내지 않았습니다.'],
   [/^The request contains a saved secret$/, '저장된 비밀 값이 있어 모델에 보내지 않았습니다.'],

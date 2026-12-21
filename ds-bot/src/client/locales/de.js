@@ -2805,6 +2805,7 @@ export const DE = {
   "Preview local plugin": "Lokales Plugin anzeigen",
   "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
   "Confirm installation": "Installation bestätigen",
+  "Confirm update or repair": "Aktualisierung oder Reparatur bestätigen",
   "Managed plugins": "Verwaltete Plugins",
   "Not authorized": "Nicht autorisiert",
   "Preview only. Nothing will be installed or run.": "Nur Vorschau. Es wird nichts installiert oder ausgeführt.",
@@ -3980,6 +3981,10 @@ export const DE = {
 }
 
 export const HOST_ERRORS_DE = [
+  [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, 'Unbekanntes plugin.json-Feld ignoriert$1'],
+  [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, 'Ungültigen Skill übersprungen$1'],
+  [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, 'Ungültigen MCP-Server übersprungen$1'],
+  [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, 'Nicht unterstützten SSE-Server übersprungen$1'],
   [/^No model is available yet\. Add one in Settings\.$/, 'Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu.'],
   [/^The request contains a secret$/, 'Die Anfrage enthält ein Geheimnis und wurde nicht gesendet.'],
   [/^The request contains a saved secret$/, 'Die Anfrage enthält ein gespeichertes Geheimnis und wurde nicht gesendet.'],

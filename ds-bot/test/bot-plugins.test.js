@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { createServer as createHttpServer } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -76,7 +76,8 @@ test('local Agent Plugins preview returns a summary without accessing execution 
   network.mock.resetCalls()
   const forbidden = () => { throw new Error('unexpected side effect') }
   const guards = [network, t.mock.method(ChildProcess.prototype, 'spawn', forbidden),
-    t.mock.method(globalThis, 'fetch', forbidden), t.mock.method(rt, 'secretValue', forbidden), t.mock.method(rt, 'save', forbidden)]
+    t.mock.method(globalThis, 'fetch', forbidden), t.mock.method(rt, 'secretValue', forbidden), t.mock.method(rt, 'save', forbidden),
+    t.mock.method(rt, 'noteFailure', forbidden)]
   const before = JSON.stringify(rt.state.plugins)
   const result = await call('plugins-preview', { path })
   assert.equal(result.ok, true, result.error?.message)
@@ -86,6 +87,8 @@ test('local Agent Plugins preview returns a summary without accessing execution 
   assert.equal(JSON.stringify(rt.state.plugins), before)
   const remote = await rt.channelCall('plugins-preview', { path }, undefined, true)
   assert.equal(remote.error.code, 'bot/refused')
+  const invalid = await call('plugins-preview', { path: join(path, 'missing') })
+  assert.equal(invalid.error.code, 'bot/invalid')
   for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
   t.mock.restoreAll()
 })
@@ -105,7 +108,7 @@ test('managed install is local, lease-bound and separate from native consent and
   rt.state.capabilities.items.existing = { name: 'existing', kind: 'skill', text: 'keep' }
   const before = structuredClone(rt.state.capabilities)
   const { preview } = (await call('plugins-preview', { path })).value
-  const payload = { path, fingerprint: preview.fingerprint, sourceId: 'forged', grants: ['all'] }
+  const payload = { path, fingerprint: preview.fingerprint, grants: ['all'] }
   const endpoint = 'plugins-install-managed'
   assert.equal((await rt.channelCall(endpoint, payload, undefined, true)).error.code, 'bot/refused')
   const lease = t.mock.method(rt, 'teamWriteLease', () => undefined)
@@ -137,6 +140,62 @@ test('managed install is local, lease-bound and separate from native consent and
   assert.deepEqual(listed.value.managed, [])
   assert.equal((await call(endpoint, payload)).ok, false)
   assert.equal(readFileSync(index, 'utf8'), '{broken')
+})
+
+test('managed install endpoint binds updates, repairs and migrations to the previewed generation', async t => {
+  const { call, stop, home } = startRuntime()
+  t.after(stop)
+  const root = realpathSync(home)
+  const path = join(root, 'source')
+  mkdirSync(join(path, 'skills', 'notes'), { recursive: true })
+  const writeManifest = (dir, version) => writeFileSync(join(dir, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'sample', version,
+  }))
+  writeFileSync(join(path, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\n')
+  writeManifest(path, '1')
+  const preview = async path => {
+    const response = await call('plugins-preview', { path })
+    assert.equal(response.ok, true, response.error?.message)
+    return response.value
+  }
+  const install = body => call('plugins-install-managed', body)
+  const firstPreview = await preview(path)
+  const input = { path, fingerprint: firstPreview.preview.fingerprint }
+  assert.equal(firstPreview.managedSource, undefined)
+  assert.equal((await install({ ...input, sourceId: 'forged' })).error.code, 'bot/invalid')
+  assert.match((await install({ ...input, sourceId: 'forged', expectedGeneration: 1 })).error.message, /Unknown plugin source/)
+  const first = (await install(input)).value.managed[0]
+  assert.equal(first.generation, 1)
+  assert.equal(Object.hasOwn(first, 'sourcePath'), false)
+
+  writeManifest(path, '2')
+  const updatedPreview = await preview(path)
+  assert.deepEqual(updatedPreview.managedSource, { sourceId: first.sourceId, generation: 1 })
+  const update = { path, fingerprint: updatedPreview.preview.fingerprint, sourceId: first.sourceId, expectedGeneration: 1 }
+  assert.equal((await install({ ...update, expectedGeneration: '1' })).error.code, 'bot/invalid')
+  assert.match((await install({ ...update, expectedGeneration: 2 })).error.message, /Stale plugin generation/)
+  const changed = (await install(update)).value.managed[0]
+  assert.equal(changed.generation, 2)
+  assert.deepEqual(changed.components, first.components)
+
+  const index = JSON.parse(readFileSync(join(root, 'managed-plugins', 'index.json'), 'utf8'))
+  writeFileSync(join(root, 'managed-plugins', index.records[0].snapshot, 'extra'), 'damage')
+  const repaired = (await install({ ...update, expectedGeneration: changed.generation })).value.managed[0]
+  assert.equal(repaired.generation, 3)
+  assert.equal(repaired.fingerprint, changed.fingerprint)
+
+  const moved = join(root, 'moved')
+  mkdirSync(join(moved, 'skills', 'notes'), { recursive: true })
+  writeManifest(moved, '2')
+  writeFileSync(join(moved, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\n')
+  const relocation = { ...update, path: moved, expectedGeneration: repaired.generation }
+  assert.equal((await preview(moved)).managedSource, undefined)
+  assert.match((await install(relocation)).error.message, /Confirm plugin source migration/)
+  assert.equal((await install({ ...relocation, confirmMigration: 'true' })).error.code, 'bot/invalid')
+  const migrated = (await install({ ...relocation, confirmMigration: true })).value.managed[0]
+  assert.equal(migrated.generation, 4)
+  assert.equal(migrated.sourceId, first.sourceId)
+  assert.deepEqual((await preview(moved)).managedSource, { sourceId: first.sourceId, generation: 4 })
 })
 
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {

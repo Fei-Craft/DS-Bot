@@ -2646,6 +2646,7 @@ var init_zh = __esm({
       "Preview local plugin": "预览本地插件",
       "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
       "Confirm installation": "确认安装",
+      "Confirm update or repair": "确认更新或修复",
       "Managed plugins": "受管插件",
       "Not authorized": "未授权",
       "Preview only. Nothing will be installed or run.": "仅供预览，不会安装或运行任何内容。",
@@ -3518,6 +3519,10 @@ var init_zh = __esm({
       "Search plugins": "搜索插件"
     };
     HOST_ERRORS = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "已忽略 plugin.json 中的未知字段$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效技能$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过无效的 MCP 服务$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "已跳过不受支持的 SSE 服务$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
       [/^The request contains a secret$/, "这句话里有密钥，没有发给模型。"],
       [/^The request contains a saved secret$/, "这句话里有已保存的密钥，没有发给模型。"],
@@ -7121,6 +7126,7 @@ var init_ja = __esm({
       "Preview local plugin": "ローカルプラグインをプレビュー",
       "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
       "Confirm installation": "インストールを確定",
+      "Confirm update or repair": "更新または修復を確定",
       "Managed plugins": "管理対象のプラグイン",
       "Not authorized": "未承認",
       "Preview only. Nothing will be installed or run.": "プレビューのみです。インストールや実行は行いません。",
@@ -8295,6 +8301,10 @@ var init_ja = __esm({
       "Search plugins": "プラグインを検索"
     };
     HOST_ERRORS_JA = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json の不明なフィールドを無視しました$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "無効なスキルをスキップしました$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "無効な MCP サーバーをスキップしました$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "未対応の SSE サーバーをスキップしました$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
       [/^The request contains a secret$/, "シークレットが含まれているため、モデルには送っていません。"],
       [/^The request contains a saved secret$/, "保存済みのシークレットが含まれているため、モデルには送っていません。"],
@@ -11867,6 +11877,7 @@ var init_ko = __esm({
       "Preview local plugin": "로컬 플러그인 미리보기",
       "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
       "Confirm installation": "설치 확인",
+      "Confirm update or repair": "업데이트 또는 복구 확인",
       "Managed plugins": "관리형 플러그인",
       "Not authorized": "권한 미부여",
       "Preview only. Nothing will be installed or run.": "미리보기 전용입니다. 설치하거나 실행하지 않습니다.",
@@ -13041,6 +13052,10 @@ var init_ko = __esm({
       "Search plugins": "플러그인 검색"
     };
     HOST_ERRORS_KO = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "plugin.json의 알 수 없는 필드를 무시했습니다$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 스킬을 건너뛰었습니다$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "잘못된 MCP 서버를 건너뛰었습니다$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "지원되지 않는 SSE 서버를 건너뛰었습니다$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
       [/^The request contains a secret$/, "비밀 값이 있어 모델에 보내지 않았습니다."],
       [/^The request contains a saved secret$/, "저장된 비밀 값이 있어 모델에 보내지 않았습니다."],
@@ -16614,6 +16629,7 @@ var init_es = __esm({
       "Preview local plugin": "Vista previa del plugin local",
       "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
       "Confirm installation": "Confirmar instalación",
+      "Confirm update or repair": "Confirmar actualización o reparación",
       "Managed plugins": "Plugins administrados",
       "Not authorized": "Sin autorización",
       "Preview only. Nothing will be installed or run.": "Solo vista previa. No se instalará ni ejecutará nada.",
@@ -17788,6 +17804,10 @@ var init_es = __esm({
       "Search plugins": "Buscar plugins"
     };
     HOST_ERRORS_ES = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Se ignoró un campo desconocido de plugin.json$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió una habilidad no válida$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor MCP no válido$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Se omitió un servidor SSE no compatible$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
       [/^The request contains a secret$/, "La petición contiene un secreto y no se envió."],
       [/^The request contains a saved secret$/, "La petición contiene un secreto guardado y no se envió."],
@@ -21317,6 +21337,7 @@ var init_fr = __esm({
       "Preview local plugin": "Aperçu du plugin local",
       "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
       "Confirm installation": "Confirmer l’installation",
+      "Confirm update or repair": "Confirmer la mise à jour ou la réparation",
       "Managed plugins": "Plugins gérés",
       "Not authorized": "Non autorisé",
       "Preview only. Nothing will be installed or run.": "Aperçu uniquement. Aucun élément ne sera installé ni exécuté.",
@@ -22491,6 +22512,10 @@ var init_fr = __esm({
       "Search plugins": "Rechercher des extensions"
     };
     HOST_ERRORS_FR = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Champ inconnu de plugin.json ignoré$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Compétence invalide ignorée$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur MCP invalide ignoré$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Serveur SSE non pris en charge ignoré$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
       [/^The request contains a secret$/, "La demande contient un secret et n’a pas été envoyée."],
       [/^The request contains a saved secret$/, "La demande contient un secret enregistré et n’a pas été envoyée."],
@@ -26063,6 +26088,7 @@ var init_de = __esm({
       "Preview local plugin": "Lokales Plugin anzeigen",
       "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
       "Confirm installation": "Installation bestätigen",
+      "Confirm update or repair": "Aktualisierung oder Reparatur bestätigen",
       "Managed plugins": "Verwaltete Plugins",
       "Not authorized": "Nicht autorisiert",
       "Preview only. Nothing will be installed or run.": "Nur Vorschau. Es wird nichts installiert oder ausgeführt.",
@@ -27237,6 +27263,10 @@ var init_de = __esm({
       "Search plugins": "Plugins durchsuchen"
     };
     HOST_ERRORS_DE = [
+      [/^Ignored unknown plugin\.json field( \([a-z0-9_.-]{1,64}\))?$/iu, "Unbekanntes plugin.json-Feld ignoriert$1"],
+      [/^Skipped invalid skill( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen Skill übersprungen$1"],
+      [/^Skipped invalid MCP server( \([a-z0-9_.-]{1,64}\))?$/iu, "Ungültigen MCP-Server übersprungen$1"],
+      [/^Skipped unsupported SSE server( \([a-z0-9_.-]{1,64}\))?$/iu, "Nicht unterstützten SSE-Server übersprungen$1"],
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
       [/^The request contains a secret$/, "Die Anfrage enthält ein Geheimnis und wurde nicht gesendet."],
       [/^The request contains a saved secret$/, "Die Anfrage enthält ein gespeichertes Geheimnis und wurde nicht gesendet."],
@@ -97418,7 +97448,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
   );
 }
 function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2, Row: Row4 }) {
-  const { preview, error } = result;
+  const { preview, error, managedSource } = result;
   const field = (label, value) => (0, import_react94.createElement)(Row4, { label }, (0, import_react94.createElement)("code", { className: "bt-plg-code" }, value));
   return (0, import_react94.createElement)(
     Subview3,
@@ -97453,19 +97483,16 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
         { key: "diagnostics", title: t("Diagnostics") },
         (0, import_react94.createElement)(Row4, { label: preview.diagnostics.map(pluginErrorText).join(" · ") || t("None") })
       ),
-      onInstall && preview.components.length > 0 && (0, import_react94.createElement)(
-        Section2,
-        { key: "install" },
-        (0, import_react94.createElement)(
-          Row4,
-          { label: t("Installation grants no permissions and runs no code.") },
-          (0, import_react94.createElement)(
-            "button",
-            { type: "button", className: "bt-send bt-soft-sm", disabled: busy, onClick: onInstall },
-            busy ? t("Installing…") : t("Confirm installation")
-          )
-        )
-      )
+      onInstall && preview.components.length > 0 && (0, import_react94.createElement)(DeepViewActions, {
+        key: "install",
+        start: t("Installation grants no permissions and runs no code."),
+        actions: [{
+          variant: "primary",
+          busy,
+          onClick: onInstall,
+          label: busy ? t("Installing…") : managedSource ? t("Confirm update or repair") : t("Confirm installation")
+        }]
+      })
     ]
   );
 }
@@ -97492,6 +97519,10 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     folderPick: actions.folderPick
   }), [actions.folders, actions.folderList, actions.folderPick]);
   const [result, setResult] = (0, import_react94.useState)(null);
+  const installAttempt = (0, import_react94.useRef)(null);
+  (0, import_react94.useEffect)(() => () => {
+    installAttempt.current = null;
+  }, []);
   const showError = (error) => ({ error: pluginErrorText(error?.message || error) || t("Failed to load") });
   const previewFolder = async (path2) => {
     const pending = { path: path2 };
@@ -97508,14 +97539,27 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     busy,
     Section: Section2,
     Row: Row4,
-    onBack: () => setResult(null),
+    onBack: () => {
+      installAttempt.current = null;
+      setResult(null);
+    },
     onInstall: !readOnly && view && actions.pluginsInstallManaged ? async () => {
-      if (disabled) return;
+      if (disabled || installAttempt.current) return;
       const { sourceCandidate, fingerprint } = result.preview;
+      const { managedSource } = result;
+      const attempt = {};
+      installAttempt.current = attempt;
+      const isCurrent = () => installAttempt.current === attempt;
       try {
-        await onInstallManaged({ path: sourceCandidate, fingerprint });
+        await onInstallManaged({
+          path: sourceCandidate,
+          fingerprint,
+          ...managedSource ? { sourceId: managedSource.sourceId, expectedGeneration: managedSource.generation } : {}
+        }, isCurrent);
       } catch (error) {
         setResult((current2) => current2 === result ? showError(error) : current2);
+      } finally {
+        if (isCurrent()) installAttempt.current = null;
       }
     } : null
   });
@@ -97882,6 +97926,13 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       const nextView = res?.view ?? (res?.plugins ? res : null);
       if (nextView) {
         receiveView(nextView);
+      } else if (id === "managed" && Array.isArray(res?.managed)) {
+        setView((current2) => {
+          if (!current2) return current2;
+          const next = { ...current2, managed: res.managed };
+          if (viewCache) viewCache.current = next;
+          return next;
+        });
       } else {
         return load(false).then(() => res);
       }
@@ -98145,11 +98196,9 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         onBack: () => setSubview(null),
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: (body) => runInstall(body, "custom"),
-        onInstallManaged: async (body) => {
-          await exec("managed", actions.pluginsInstallManaged(body).then(({ managed }) => ({ ...view, managed })), {
-            onError: () => true
-          });
-          setSubview("installed");
+        onInstallManaged: async (body, isCurrent) => {
+          await exec("managed", actions.pluginsInstallManaged(body), { onError: () => true });
+          if (aliveRef.current && isCurrent()) setSubview((current2) => current2 === "add" ? "installed" : current2);
         },
         onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: (id) => exec("source", actions.pluginsSourceRemove(id)).catch(() => {
