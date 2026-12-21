@@ -280,7 +280,15 @@ export function install(rt, {
       }
     }
     applyRoutes()
+    void ensureGrokProfileVersion()?.catch?.(() => {})
     return [...found.values()]
+  }
+  const ensureGrokProfileVersion = () => {
+    const grokEntry = found.get('local-grok-cli')
+    if (grokEntry === undefined || grokEntry.version !== undefined) return undefined
+    const hasGrokProfile = visibleProfiles().some(profile => profile?.baseRoute === 'local-grok-cli')
+    if (!hasGrokProfile) return undefined
+    return probeEntryVersion(grokEntry)
   }
   async function probeEntryVersion(entry, { force = false } = {}) {
     if (entry === undefined) return
@@ -976,6 +984,7 @@ export function install(rt, {
     if (!disposed) {
       syncAdoptedRouteSignatures()
       applyRoutes()
+      void ensureGrokProfileVersion()?.catch?.(() => {})
     }
   }).catch(() => {})
   const offSecretsChanged = rt.onSecretsChanged?.(() => {
@@ -1159,6 +1168,7 @@ export function install(rt, {
     manager?.cancelStaleLeaseLogins?.()
     adapter.invalidateStaleRoutes()
     applyRoutes()
+    void ensureGrokProfileVersion()?.catch?.(() => {})
     if (routesChangedOnAdopt) {
       void rt.catalog?.({ fresh: true }).catch(() => {})
     }
@@ -1395,18 +1405,18 @@ export function install(rt, {
       name: profile.name,
       displayName: spec?.name ?? `${ENGINES[profile.baseRoute]?.name ?? profile.baseRoute} (${profile.name})`,
       ...(remote
-        ? { envCount: envKeys.length }
+        ? { envCount: envKeys.length, signIn: null }
         : {
             configDir: spec?.profileDir ?? profile.configDir ?? null,
             customConfigDir: profile.configDir ?? null,
             env: profile.env ?? {},
+            signIn: signInFor(spec, baseFound?.path, { platform }),
           }),
       enabled,
       autoFailover,
       available,
       path: baseFound?.path ?? null,
       version: baseFound?.version ?? null,
-      signIn: signInFor(spec, baseFound?.path, { platform }),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
       supportsQuota: enabled && available && supportsQuota(spec?.quota, baseFound?.version),
       quota,
@@ -2020,6 +2030,7 @@ export function install(rt, {
             if (typeof release === 'function') release()
           }
           if (unblockAfterRelease) {
+            if (entry.baseRoute === 'local-grok-cli') await ensureGrokProfileVersion()?.catch?.(() => {})
             const signedInNow = profileProbes.get(route)?.signedIn
             const runnable = quotaFailover.selectRoute(route, {
               candidates: sameEngineCandidates(route),
@@ -2301,6 +2312,7 @@ export function install(rt, {
             if (typeof release === 'function') release()
           }
           if (unblockAfterRelease) {
+            if (route === 'local-grok-cli') await ensureGrokProfileVersion()?.catch?.(() => {})
             const signedInNow = found.get(route)?.signedIn
             const runnable = quotaFailover.selectRoute(route, {
               candidates: sameEngineCandidates(route),
@@ -2381,6 +2393,9 @@ export function install(rt, {
         // Only clear runtime cooldowns; never drop quota-probe readings that reflect
         // real exhausted quota windows reported by the provider, and preserve warm
         // failover session affinity so an active backup conversation is not churned.
+        if (baseRouteOf(route) === 'local-grok-cli') {
+          await ensureGrokProfileVersion()?.catch?.(() => {})
+        }
         quotaFailover.clearCooldown(route)
         const remainingCooldown = quotaFailover.statusOf(route, { quotaView: quotaProbes.peek(route) })
         const cleared = remainingCooldown?.coolingDown !== true
@@ -2625,10 +2640,6 @@ export function install(rt, {
         if (splitRef(ref)?.provider === route) botIds.add(bot.id)
       }
     }
-    let rooms = 0
-    for (const room of Object.values(state.rooms ?? {})) {
-      if ((room?.members ?? []).some(id => botIds.has(id))) rooms += 1
-    }
     const isTeamSession = id => (typeof rt.isTeamSession === 'function'
       ? rt.isTeamSession(id)
       : rt.selfOf?.(id) !== undefined
@@ -2658,12 +2669,32 @@ export function install(rt, {
     }
     let classic = 0
     let archived = 0
+    const roomIds = new Set()
     for (const [sid, record] of Object.entries(store().sessions)) {
       if (record?.route !== route) continue
-      if (classicIds.has(sid)) classic += 1
-      else if (restorableArchived.has(sid)) archived += 1
+      if (classicIds.has(sid)) {
+        classic += 1
+      } else if (restorableArchived.has(sid)) {
+        archived += 1
+      } else {
+        // Active Bot/room session currently held on this account via warm failover:
+        // count its owning Bot (and room, if applicable) so removal confirmation
+        // reflects active failover impact on backup accounts.
+        const ownerBot = rt.selfOf?.(sid)
+        if (typeof ownerBot === 'string' && ownerBot !== '' && state.bots?.[ownerBot] !== undefined) {
+          botIds.add(ownerBot)
+        }
+        const ownerRoom = rt.roomOf?.(sid)
+        if (typeof ownerRoom === 'string' && ownerRoom !== '' && state.rooms?.[ownerRoom] !== undefined) {
+          roomIds.add(ownerRoom)
+        }
+      }
+    }
+    for (const [roomId, room] of Object.entries(state.rooms ?? {})) {
+      if ((room?.members ?? []).some(id => botIds.has(id))) roomIds.add(room?.id ?? roomId)
     }
     const bots = botIds.size
+    const rooms = roomIds.size
     // `total` covers every reference class: the delete confirmation reads it as
     // the size of what removal touches, rooms included even though they derive
     // from the same bots.

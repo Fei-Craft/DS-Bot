@@ -388,12 +388,14 @@ test('team endpoints local-agents and local-agent-global-update do not expose co
   assert.equal('env' in remoteList.profiles[0], false)
   assert.equal('configDir' in remoteList.profiles[0], false)
   assert.equal('customConfigDir' in remoteList.profiles[0], false)
+  assert.equal(remoteList.profiles[0].signIn, null, 'remote profile view must not leak host profileDir inside signIn')
   assert.equal(remoteList.profiles[0].envCount, 1)
 
   const remoteRefreshed = await rt.localAgentsEndpoint('local-agent-refresh', {}, { remote: true })
   assert.equal('env' in remoteRefreshed.profiles[0], false)
   assert.equal('configDir' in remoteRefreshed.profiles[0], false)
   assert.equal('customConfigDir' in remoteRefreshed.profiles[0], false)
+  assert.equal(remoteRefreshed.profiles[0].signIn, null)
   assert.equal(remoteRefreshed.profiles[0].envCount, 1)
 
   // Paired remote devices cannot write computer-only configDir or env via profile add/update.
@@ -9318,4 +9320,98 @@ test('external state adoption refreshes catalog when global alias or profile nam
   await new Promise(r => setTimeout(r, 15))
   assert.equal(catalogCalls, 2, 'adopting profile name rename must refresh catalog')
   assert.equal(state.localAgents.sessions['s-profile']?.cliSessionId, 'cli-w-1', 'profile rename must not drop CLI session')
+})
+
+test('Grok named profiles eagerly probe Grok version on startup so failover and unblocking work after restart without opening Settings (Dual-Review P1)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-grok-startup-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const ctx = new Context()
+  const registered = new Set()
+  let adapter = null
+  ctx.provide('llm')
+  ctx.set('llm', {
+    listProviders: () => [...registered].map(id => ({ id })),
+    registerAdapter(routes, inst) {
+      adapter = inst
+      for (const r of routes) registered.add(r)
+      return Object.assign(() => { registered.clear() }, {
+        replace(next) { registered.clear(); for (const r of next) registered.add(r) },
+      })
+    },
+  })
+  const state = {
+    bots: {
+      b1: {
+        id: 'b1',
+        name: 'GrokBot',
+        model: 'local-grok-cli@work/default',
+        blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-grok-cli@work', message: 'Quota' },
+      },
+    },
+    rooms: {},
+    agents: {},
+    localAgents: {
+      globals: {},
+      profiles: [{ id: 'work', baseRoute: 'local-grok-cli', name: 'Work' }],
+      custom: [],
+      sessions: {},
+      windows: {},
+      retiredProfiles: [],
+    },
+  }
+  let versionProbeCalls = 0
+  const rt = {
+    ctx,
+    home,
+    state,
+    load: async () => state,
+    save: async () => {},
+    warn: () => {},
+    catalog: async () => {},
+  }
+  install(rt, {
+    findExecutable: cmd => (cmd === 'grok' ? '/fake/bin/grok' : undefined),
+    refreshSearchDirs: async () => {},
+    probeVersion: async () => { versionProbeCalls += 1; return { ok: true, version: '1.0.97' } },
+    probeSignIn: async () => true,
+  })
+  t.after(async () => { await ctx.scope?.dispose?.() })
+
+  // Wait for startup scan + eager Grok version probe (WITHOUT ever calling local-agents or local-agent-accounts).
+  for (let i = 0; i < 40 && versionProbeCalls === 0; i += 1) {
+    await new Promise(r => setTimeout(r, 15))
+  }
+  await new Promise(r => setTimeout(r, 20))
+  assert.ok(versionProbeCalls >= 1, 'startup must eagerly probe Grok version when Grok named profiles exist')
+
+  // Quota failover from global Grok must include @work immediately after restart.
+  adapter.deps.onQuotaExhausted('local-grok-cli', { error: { message: 'Resets in 10m' } })
+  const res = adapter.deps.resolveQuotaRoute('local-grok-cli', { sessionId: 's-grok-1' })
+  assert.equal(res.route, 'local-grok-cli@work', 'Grok failover must include named profile after restart')
+
+  // Cooldown clear on @work must unblock the Grok profile Bot.
+  await rt.localAgentsEndpoint('local-agent-cooldown-clear', { route: 'local-grok-cli@work' })
+  assert.equal(state.bots.b1.blocked, undefined, 'clearing cooldown on Grok profile must unblock blocked Bot')
+})
+
+test('accountRefsOf counts active warm-failover Bot and room sessions on backup account (Dual-Review P2)', async (t) => {
+  const sessionOwners = new Map([['s-warm-failover', 'b1']])
+  const { rt } = makeHost(t, {
+    executables: { codex: '/fake/bin/codex' },
+    selfOf: sid => sessionOwners.get(sid),
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  const backup = await rt.localAgentsEndpoint('local-agent-profile-add', { baseRoute: 'local-codex-cli', name: 'Backup' })
+
+  // Bot b1 is bound to global Codex, NOT backup, and participates in room r1;
+  // its active session s-warm-failover currently runs on backup via warm failover.
+  rt.state.bots.b1 = { id: 'b1', name: 'Coder', model: 'local-codex-cli/default' }
+  rt.state.rooms.r1 = { id: 'r1', name: 'Team', members: ['b1'] }
+  rt.state.localAgents.sessions['s-warm-failover'] = { route: backup.route, cliSessionId: 'cli-b-1', cwd: '/tmp' }
+
+  const view = await rt.localAgentsEndpoint('local-agent-accounts', {})
+  const backupRow = view.accounts.find(a => a.route === backup.route)
+  assert.equal(backupRow?.refs?.bots, 1, 'backup account refs must include Bot running warm failover session on it')
+  assert.equal(backupRow?.refs?.rooms, 1, 'backup account refs must include room of that Bot')
+  assert.equal(backupRow?.refs?.total, 2)
 })
