@@ -110,10 +110,17 @@ function resolvePathThroughSymlinks(targetPath, maxHops = 40) {
   return null
 }
 
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin'
+function normalizePathForCompare(p) {
+  const s = String(p ?? '')
+  return CASE_INSENSITIVE_FS ? s.toLowerCase() : s
+}
+
 // Verifies that `targetPath` stays strictly inside at least one allowed workspace root,
 // resolving symlinks (including dangling symlinks for not-yet-created target files) so
 // symlink escapes are blocked at L3. Relative paths resolve against `baseDir` (live session cwd)
-// when supplied, or `validRoots[0]` otherwise.
+// when supplied, or `validRoots[0]` otherwise. Uses platform-aware case folding on macOS/Windows
+// and handles filesystem roots already ending in `sep`.
 export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {}) {
   if (typeof targetPath !== 'string' || targetPath.trim() === '') return false
   const trimmed = targetPath.trim()
@@ -130,7 +137,13 @@ export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {
   const absTarget = resolve(base, trimmed)
   const realTarget = resolvePathThroughSymlinks(absTarget)
   if (realTarget === null) return false
-  return validRoots.some(root => realTarget === root || realTarget.startsWith(root + sep))
+  const cmpTarget = normalizePathForCompare(realTarget)
+  return validRoots.some((root) => {
+    const cmpRoot = normalizePathForCompare(root)
+    if (cmpTarget === cmpRoot) return true
+    const prefix = cmpRoot.endsWith(sep) ? cmpRoot : cmpRoot + sep
+    return cmpTarget.startsWith(prefix)
+  })
 }
 
 // Blocks autonomous file writes to `.git/` metadata, `.gitattributes`, and `.gitmodules`

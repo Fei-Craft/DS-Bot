@@ -72844,7 +72844,8 @@ function consumeSingleShellToken(str, start, { powerShell = false } = {}) {
   }
   return { token: buf, nextIndex: i };
 }
-function expandPosixShortFlags(args, { valueFlags = /* @__PURE__ */ new Set(), attachedOnlyFlags = /* @__PURE__ */ new Set(), stopAtPositional = false } = {}) {
+function expandPosixShortFlags(args, { valueFlags = /* @__PURE__ */ new Set(), attachedOnlyFlags = /* @__PURE__ */ new Set(), stopAtPositional = false, powerShell = false } = {}) {
+  if (powerShell) return [...args];
   const out = [];
   let passthrough = false;
   let expectValue = false;
@@ -73011,6 +73012,114 @@ var WGET_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "--wait"
 ]);
 var CP_MV_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["t", "S"]);
+var TEE_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set(["-a", "--append", "-i", "--ignore-interrupts"]);
+var MKDIR_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set(["-p", "--parents", "-v", "--verbose"]);
+var MKDIR_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set(["-m", "--mode"]);
+var TOUCH_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set(["-a", "-c", "--no-create", "-h", "--no-dereference", "-m"]);
+var TOUCH_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set(["-d", "--date", "-r", "--reference", "-t"]);
+var CP_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
+  "-n",
+  "--no-clobber",
+  "-f",
+  "--force",
+  "-i",
+  "--interactive",
+  "-u",
+  "--update",
+  "-v",
+  "--verbose",
+  "-p",
+  "--preserve",
+  "-L",
+  "-P",
+  "-H"
+]);
+var MV_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
+  "-n",
+  "--no-clobber",
+  "-f",
+  "--force",
+  "-i",
+  "--interactive",
+  "-u",
+  "--update",
+  "-v",
+  "--verbose"
+]);
+var SORT_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
+  "-b",
+  "-d",
+  "-f",
+  "-g",
+  "-i",
+  "-M",
+  "-h",
+  "-n",
+  "-R",
+  "-r",
+  "-V",
+  "-c",
+  "-C",
+  "-m",
+  "-s",
+  "-u",
+  "-z",
+  "--unique",
+  "--reverse",
+  "--numeric-sort",
+  "--ignore-case",
+  "--stable",
+  "--check",
+  "--merge",
+  "--zero-terminated"
+]);
+var SORT_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set(["-k", "--key", "-t", "--field-separator", "-S", "--buffer-size"]);
+var TREE_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
+  "-a",
+  "-d",
+  "-l",
+  "-f",
+  "-x",
+  "-i",
+  "-q",
+  "-N",
+  "-Q",
+  "-p",
+  "-u",
+  "-g",
+  "-s",
+  "-h",
+  "--si",
+  "-D",
+  "-F",
+  "-v",
+  "-r",
+  "-t",
+  "-c",
+  "-U",
+  "-C",
+  "-n",
+  "--dirsfirst",
+  "--noreport",
+  "--gitignore",
+  "--prune",
+  "-J"
+]);
+var TREE_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set(["-L", "-P", "-I", "-H", "-T"]);
+var UNIQ_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
+  "-c",
+  "--count",
+  "-d",
+  "--repeated",
+  "-D",
+  "-i",
+  "--ignore-case",
+  "-u",
+  "--unique",
+  "-z",
+  "--zero-terminated"
+]);
+var UNIQ_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set(["-f", "--skip-fields", "-s", "--skip-chars", "-w", "--check-chars"]);
 var MKDIR_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["m"]);
 var TOUCH_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["d", "r", "t"]);
 var SORT_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["o", "k", "t", "T", "S"]);
@@ -73211,14 +73320,14 @@ function inspectShellRedlinesAll(command, {
       continue;
     }
     if (headBase === "fd" || headBase === "fdfind") {
-      const fdArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: FD_VALUE_SHORT_FLAGS });
-      if (fdArgs.some((t2) => t2 === "-x" || t2 === "-X" || t2 === "--exec" || t2 === "--exec-batch" || t2.startsWith("--exec=") || t2.startsWith("--exec-batch="))) {
+      const fdArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: FD_VALUE_SHORT_FLAGS, powerShell });
+      if (fdArgs.some((t2) => t2 === "-x" || t2 === "-X" || t2 === "--exec" || t2 === "--exec-batch" || t2.startsWith("--exec=") || t2.startsWith("--exec-batch=") || /^-(?:x|X|-?exec(?:-batch)?):/i.test(t2))) {
         requests.push({ action: "delete_user_data", reason: "fd_exec_blocked" });
       }
       continue;
     }
     if (headBase === "sort") {
-      const sortArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: SORT_VALUE_SHORT_FLAGS });
+      const sortArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: SORT_VALUE_SHORT_FLAGS, powerShell });
       for (let k = 0; k < sortArgs.length; k += 1) {
         const t2 = sortArgs[k];
         if (t2 === "--") break;
@@ -73226,47 +73335,98 @@ function inspectShellRedlinesAll(command, {
           requests.push({ action: "delete_user_data", reason: "sort_exec_blocked" });
           break;
         }
-        if (t2 === "-o" || t2 === "--output") {
+        if (powerShell && t2.startsWith("-") && t2 !== "-") {
+          requests.push({ action: "delete_user_data", reason: "unverified_pwsh_flag" });
+          break;
+        }
+        if (t2 === "-o" || t2 === "--output" || t2 === "-T" || t2 === "--temporary-directory") {
           if (sortArgs[k + 1]) pushWriteTarget(sortArgs[k + 1]);
           k += 1;
-        } else if (t2.startsWith("--output=")) {
-          pushWriteTarget(t2.slice("--output=".length));
+          continue;
+        }
+        if (t2.startsWith("--output=") || t2.startsWith("--temporary-directory=")) {
+          pushWriteTarget(t2.slice(t2.indexOf("=") + 1));
+          continue;
+        }
+        if (t2.startsWith("-") && t2 !== "-") {
+          if (SORT_SAFE_BOOL_FLAGS.has(t2)) continue;
+          if (SORT_SAFE_VALUE_FLAGS.has(t2)) {
+            k += 1;
+            continue;
+          }
+          const eqIdx = t2.indexOf("=");
+          if (eqIdx > 2 && SORT_SAFE_VALUE_FLAGS.has(t2.slice(0, eqIdx))) continue;
+          requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+          break;
         }
       }
       continue;
     }
     if (headBase === "tree") {
-      const treeArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TREE_VALUE_SHORT_FLAGS });
+      const treeArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TREE_VALUE_SHORT_FLAGS, powerShell });
       for (let k = 0; k < treeArgs.length; k += 1) {
         const t2 = treeArgs[k];
         if (t2 === "--") break;
+        if (powerShell && t2.startsWith("-") && t2 !== "-") {
+          requests.push({ action: "delete_user_data", reason: "unverified_pwsh_flag" });
+          break;
+        }
         if (t2 === "-o" || t2 === "--output") {
           if (treeArgs[k + 1]) pushWriteTarget(treeArgs[k + 1]);
           k += 1;
-        } else if (t2.startsWith("--output=")) {
+          continue;
+        }
+        if (t2.startsWith("--output=")) {
           pushWriteTarget(t2.slice("--output=".length));
+          continue;
+        }
+        if (t2.startsWith("-") && t2 !== "-") {
+          if (TREE_SAFE_BOOL_FLAGS.has(t2)) continue;
+          if (TREE_SAFE_VALUE_FLAGS.has(t2)) {
+            k += 1;
+            continue;
+          }
+          const eqIdx = t2.indexOf("=");
+          if (eqIdx > 2 && TREE_SAFE_VALUE_FLAGS.has(t2.slice(0, eqIdx))) continue;
+          requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+          break;
         }
       }
       continue;
     }
     if (headBase === "uniq") {
-      const uniqArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: UNIQ_VALUE_SHORT_FLAGS });
+      const uniqArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: UNIQ_VALUE_SHORT_FLAGS, powerShell });
       const pos = [];
+      let blockedUniq = false;
       for (let k = 0; k < uniqArgs.length; k += 1) {
         const t2 = uniqArgs[k];
         if (t2 === "--") {
           pos.push(...uniqArgs.slice(k + 1));
           break;
         }
-        if (t2 === "-f" || t2 === "--skip-fields" || t2 === "-s" || t2 === "--skip-chars" || t2 === "-w" || t2 === "--check-chars") {
-          k += 1;
-          continue;
+        if (powerShell && t2.startsWith("-") && t2 !== "-") {
+          requests.push({ action: "delete_user_data", reason: "unverified_pwsh_flag" });
+          blockedUniq = true;
+          break;
         }
-        if (t2.startsWith("-") && t2 !== "-") continue;
+        if (t2.startsWith("-") && t2 !== "-") {
+          if (UNIQ_SAFE_BOOL_FLAGS.has(t2)) continue;
+          if (UNIQ_SAFE_VALUE_FLAGS.has(t2)) {
+            k += 1;
+            continue;
+          }
+          const eqIdx = t2.indexOf("=");
+          if (eqIdx > 2 && UNIQ_SAFE_VALUE_FLAGS.has(t2.slice(0, eqIdx))) continue;
+          requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+          blockedUniq = true;
+          break;
+        }
         pos.push(t2);
       }
-      for (const outPath of pos.slice(1)) {
-        if (outPath !== "-") pushWriteTarget(outPath);
+      if (!blockedUniq) {
+        for (const outPath of pos.slice(1)) {
+          if (outPath !== "-") pushWriteTarget(outPath);
+        }
       }
       continue;
     }
@@ -73565,86 +73725,147 @@ function inspectShellRedlinesAll(command, {
     const writeTargets = [];
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
       if (headBase === "tee") {
-        const teeArgs = expandPosixShortFlags(segTokens.slice(1));
+        const teeArgs = expandPosixShortFlags(segTokens.slice(1), { powerShell });
         for (let k = 0; k < teeArgs.length; k += 1) {
           const t2 = teeArgs[k];
           if (t2 === "--") {
             writeTargets.push(...teeArgs.slice(k + 1));
             break;
           }
-          if (!t2.startsWith("-")) writeTargets.push(t2);
+          if (t2.startsWith("-") && t2 !== "-") {
+            if (powerShell || !TEE_SAFE_BOOL_FLAGS.has(t2)) {
+              requests.push({ action: "delete_user_data", reason: powerShell ? "unverified_pwsh_flag" : "unverified_write_flag" });
+              break;
+            }
+            continue;
+          }
+          if (t2 !== "-") writeTargets.push(t2);
         }
       } else if (headBase === "mkdir") {
-        const mkdirArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: MKDIR_VALUE_SHORT_FLAGS });
+        const mkdirArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: MKDIR_VALUE_SHORT_FLAGS, powerShell });
         for (let k = 0; k < mkdirArgs.length; k += 1) {
           const t2 = mkdirArgs[k];
           if (t2 === "--") {
             writeTargets.push(...mkdirArgs.slice(k + 1));
             break;
           }
-          if (t2 === "-m" || t2 === "--mode" || t2 === "--context") {
-            k += 1;
-            continue;
+          if (t2.startsWith("-")) {
+            if (powerShell) {
+              requests.push({ action: "delete_user_data", reason: "unverified_pwsh_flag" });
+              break;
+            }
+            if (MKDIR_SAFE_BOOL_FLAGS.has(t2)) continue;
+            if (MKDIR_SAFE_VALUE_FLAGS.has(t2)) {
+              k += 1;
+              continue;
+            }
+            const eqIdx = t2.indexOf("=");
+            if (eqIdx > 2 && MKDIR_SAFE_VALUE_FLAGS.has(t2.slice(0, eqIdx))) continue;
+            requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+            break;
           }
-          if (t2.startsWith("-")) continue;
           writeTargets.push(t2);
         }
       } else if (headBase === "touch") {
-        const touchArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TOUCH_VALUE_SHORT_FLAGS });
+        const touchArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TOUCH_VALUE_SHORT_FLAGS, powerShell });
         for (let k = 0; k < touchArgs.length; k += 1) {
           const t2 = touchArgs[k];
           if (t2 === "--") {
             writeTargets.push(...touchArgs.slice(k + 1));
             break;
           }
-          if (t2 === "-d" || t2 === "--date" || t2 === "-r" || t2 === "--reference" || t2 === "-t") {
-            k += 1;
-            continue;
+          if (t2.startsWith("-") && t2 !== "-") {
+            if (powerShell) {
+              requests.push({ action: "delete_user_data", reason: "unverified_pwsh_flag" });
+              break;
+            }
+            if (TOUCH_SAFE_BOOL_FLAGS.has(t2)) continue;
+            if (TOUCH_SAFE_VALUE_FLAGS.has(t2)) {
+              k += 1;
+              continue;
+            }
+            const eqIdx = t2.indexOf("=");
+            if (eqIdx > 2 && TOUCH_SAFE_VALUE_FLAGS.has(t2.slice(0, eqIdx))) continue;
+            requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+            break;
           }
-          if (t2.startsWith("-")) continue;
-          writeTargets.push(t2);
+          if (t2 !== "-") writeTargets.push(t2);
         }
       } else {
-        const cpMvArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CP_MV_VALUE_SHORT_FLAGS });
+        const cpMvArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CP_MV_VALUE_SHORT_FLAGS, powerShell });
+        const safeBoolFlags = headBase === "mv" ? MV_SAFE_BOOL_FLAGS : CP_SAFE_BOOL_FLAGS;
         const pos = [];
-        let hasExplicitTargetDir = false;
+        let explicitTargetDir = null;
+        let blockedCpMv = false;
         for (let k = 0; k < cpMvArgs.length; k += 1) {
           const t2 = cpMvArgs[k];
           if (t2 === "--") {
             pos.push(...cpMvArgs.slice(k + 1));
             break;
           }
-          if (t2 === "-t" || t2 === "--target-directory") {
-            hasExplicitTargetDir = true;
-            if (cpMvArgs[k + 1]) writeTargets.push(cpMvArgs[k + 1]);
-            k += 1;
-            continue;
+          if (t2.startsWith("-") && t2 !== "-") {
+            if (powerShell) {
+              requests.push({ action: "delete_user_data", reason: "unverified_pwsh_flag" });
+              blockedCpMv = true;
+              break;
+            }
+            if (t2 === "-t" || t2 === "--target-directory") {
+              if (!cpMvArgs[k + 1]) {
+                requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "unverified_write_flag" });
+                blockedCpMv = true;
+                break;
+              }
+              explicitTargetDir = cpMvArgs[k + 1];
+              writeTargets.push(explicitTargetDir);
+              k += 1;
+              continue;
+            }
+            if (t2.startsWith("--target-directory=")) {
+              explicitTargetDir = t2.slice("--target-directory=".length);
+              writeTargets.push(explicitTargetDir);
+              continue;
+            }
+            if (t2 === "-S" || t2 === "--suffix") {
+              k += 1;
+              continue;
+            }
+            if (t2.startsWith("--suffix=")) continue;
+            if (safeBoolFlags.has(t2)) continue;
+            requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+            blockedCpMv = true;
+            break;
           }
-          if (t2.startsWith("--target-directory=")) {
-            hasExplicitTargetDir = true;
-            writeTargets.push(t2.slice("--target-directory=".length));
-            continue;
-          }
-          if (t2 === "-S" || t2 === "--suffix") {
-            k += 1;
-            continue;
-          }
-          if (t2.startsWith("-")) continue;
           pos.push(t2);
         }
-        if (headBase === "mv") {
-          writeTargets.push(...pos);
-        } else if (!hasExplicitTargetDir && pos.length > 0) {
-          writeTargets.push(pos.at(-1));
+        if (!blockedCpMv) {
+          const destDir = explicitTargetDir ?? (pos.length > 0 ? pos.at(-1) : null);
+          const sources = explicitTargetDir !== null ? pos : pos.slice(0, -1);
+          if (headBase === "mv") {
+            writeTargets.push(...pos);
+          } else if (explicitTargetDir === null && destDir !== null) {
+            writeTargets.push(destDir);
+          }
+          if (destDir !== null) {
+            const resolvedDestBase = resolveWithCwd(destDir, currentCwd);
+            for (const src of sources) {
+              const srcBase = String(src ?? "").trim().replace(/[/\\]+$/, "").split(/[/\\]/).at(-1) ?? "";
+              if (srcBase === "" || srcBase === "." || srcBase === "..") {
+                requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "cp_mv_unverified_source" });
+              } else {
+                writeTargets.push(resolveWithCwd(srcBase, resolvedDestBase));
+              }
+            }
+          }
         }
       }
     } else if (headBase === "curl") {
-      const curlArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CURL_VALUE_SHORT_FLAGS });
+      const curlArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CURL_VALUE_SHORT_FLAGS, powerShell });
       let method = null;
       let hasMutationPayload = false;
       let writesToCwd = false;
       let outputDir = null;
       let segmentUrls = [];
+      let segmentOutFiles = [];
       let blockedCurl = false;
       const flushCurlSegment = () => {
         for (const u of segmentUrls) {
@@ -73652,8 +73873,11 @@ function inspectShellRedlinesAll(command, {
             requests.push({ action: "external_send", reason: "curl_unsafe_scheme" });
           }
         }
+        const destBase = outputDir ? resolveWithCwd(outputDir, currentCwd) : currentCwd || ".";
+        for (const outFile of segmentOutFiles) {
+          writeTargets.push(outputDir ? resolveWithCwd(outFile, destBase) : outFile);
+        }
         if (writesToCwd) {
-          const destBase = outputDir ? resolveWithCwd(outputDir, currentCwd) : currentCwd || ".";
           writeTargets.push(destBase);
           if (segmentUrls.length === 0) {
             requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "curl_remote_output_unparsed" });
@@ -73677,6 +73901,7 @@ function inspectShellRedlinesAll(command, {
         writesToCwd = false;
         outputDir = null;
         segmentUrls = [];
+        segmentOutFiles = [];
       };
       for (let k = 0; k < curlArgs.length; k += 1) {
         const t2 = curlArgs[k];
@@ -73709,12 +73934,22 @@ function inspectShellRedlinesAll(command, {
           }
           continue;
         }
-        if (t2 === "-o" || t2 === "--output" || t2 === "-D" || t2 === "--dump-header" || t2 === "-c" || t2 === "--cookie-jar" || t2 === "--trace" || t2 === "--trace-ascii" || t2 === "--stderr" || t2 === "--etag-save" || t2 === "--hsts" || t2 === "--alt-svc") {
+        if (t2 === "-o" || t2 === "--output") {
+          if (curlArgs[k + 1] && curlArgs[k + 1] !== "-") segmentOutFiles.push(curlArgs[k + 1]);
+          k += 1;
+          continue;
+        }
+        if (t2.startsWith("--output=")) {
+          const val = t2.slice("--output=".length);
+          if (val && val !== "-") segmentOutFiles.push(val);
+          continue;
+        }
+        if (t2 === "-D" || t2 === "--dump-header" || t2 === "-c" || t2 === "--cookie-jar" || t2 === "--trace" || t2 === "--trace-ascii" || t2 === "--stderr" || t2 === "--etag-save" || t2 === "--hsts" || t2 === "--alt-svc") {
           if (curlArgs[k + 1] && curlArgs[k + 1] !== "-") writeTargets.push(curlArgs[k + 1]);
           k += 1;
           continue;
         }
-        if (/^--(?:output|dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t2)) {
+        if (/^--(?:dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t2)) {
           const val = t2.slice(t2.indexOf("=") + 1);
           if (val && val !== "-") writeTargets.push(val);
           continue;
@@ -73767,7 +74002,7 @@ function inspectShellRedlinesAll(command, {
       }
       if (!blockedCurl) flushCurlSegment();
     } else if (headBase === "wget") {
-      const wgetArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: WGET_VALUE_SHORT_FLAGS });
+      const wgetArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: WGET_VALUE_SHORT_FLAGS, powerShell });
       let method = null;
       let hasMutationPayload = false;
       let stdoutOnly = false;

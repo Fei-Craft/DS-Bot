@@ -596,7 +596,10 @@ function consumeSingleShellToken(str, start, { powerShell = false } = {}) {
 
 // Expands POSIX bundled short-option clusters (e.g. `-sX`, `-sdfoo`, `-qO`, `-rt`, `-ni`, `-uf`)
 // into individual `-x` flags (preserving attached values for value-taking flags) up to `--`.
-function expandPosixShortFlags(args, { valueFlags = new Set(), attachedOnlyFlags = new Set(), stopAtPositional = false } = {}) {
+// When `powerShell` is true, returns args untouched so PowerShell named parameters like
+// `-FilePath:/outside/pwn.txt` or `-OutFile:/outside/pwn.txt` are never misparsed as POSIX clusters.
+function expandPosixShortFlags(args, { valueFlags = new Set(), attachedOnlyFlags = new Set(), stopAtPositional = false, powerShell = false } = {}) {
+  if (powerShell) return [...args]
   const out = []
   let passthrough = false
   let expectValue = false
@@ -696,6 +699,32 @@ const WGET_SAFE_VALUE_FLAGS = new Set([
   '-T', '--timeout', '-t', '--tries', '-U', '--user-agent', '--header', '--max-redirect', '--wait',
 ])
 const CP_MV_VALUE_SHORT_FLAGS = new Set(['t', 'S'])
+const TEE_SAFE_BOOL_FLAGS = new Set(['-a', '--append', '-i', '--ignore-interrupts'])
+const MKDIR_SAFE_BOOL_FLAGS = new Set(['-p', '--parents', '-v', '--verbose'])
+const MKDIR_SAFE_VALUE_FLAGS = new Set(['-m', '--mode'])
+const TOUCH_SAFE_BOOL_FLAGS = new Set(['-a', '-c', '--no-create', '-h', '--no-dereference', '-m'])
+const TOUCH_SAFE_VALUE_FLAGS = new Set(['-d', '--date', '-r', '--reference', '-t'])
+const CP_SAFE_BOOL_FLAGS = new Set([
+  '-n', '--no-clobber', '-f', '--force', '-i', '--interactive', '-u', '--update',
+  '-v', '--verbose', '-p', '--preserve', '-L', '-P', '-H',
+])
+const MV_SAFE_BOOL_FLAGS = new Set([
+  '-n', '--no-clobber', '-f', '--force', '-i', '--interactive', '-u', '--update', '-v', '--verbose',
+])
+const SORT_SAFE_BOOL_FLAGS = new Set([
+  '-b', '-d', '-f', '-g', '-i', '-M', '-h', '-n', '-R', '-r', '-V', '-c', '-C', '-m', '-s', '-u', '-z',
+  '--unique', '--reverse', '--numeric-sort', '--ignore-case', '--stable', '--check', '--merge', '--zero-terminated',
+])
+const SORT_SAFE_VALUE_FLAGS = new Set(['-k', '--key', '-t', '--field-separator', '-S', '--buffer-size'])
+const TREE_SAFE_BOOL_FLAGS = new Set([
+  '-a', '-d', '-l', '-f', '-x', '-i', '-q', '-N', '-Q', '-p', '-u', '-g', '-s', '-h', '--si',
+  '-D', '-F', '-v', '-r', '-t', '-c', '-U', '-C', '-n', '--dirsfirst', '--noreport', '--gitignore', '--prune', '-J',
+])
+const TREE_SAFE_VALUE_FLAGS = new Set(['-L', '-P', '-I', '-H', '-T'])
+const UNIQ_SAFE_BOOL_FLAGS = new Set([
+  '-c', '--count', '-d', '--repeated', '-D', '-i', '--ignore-case', '-u', '--unique', '-z', '--zero-terminated',
+])
+const UNIQ_SAFE_VALUE_FLAGS = new Set(['-f', '--skip-fields', '-s', '--skip-chars', '-w', '--check-chars'])
 const MKDIR_VALUE_SHORT_FLAGS = new Set(['m'])
 const TOUCH_VALUE_SHORT_FLAGS = new Set(['d', 'r', 't'])
 const SORT_VALUE_SHORT_FLAGS = new Set(['o', 'k', 't', 'T', 'S'])
@@ -916,14 +945,14 @@ export function inspectShellRedlinesAll(command, {
       continue
     }
     if (headBase === 'fd' || headBase === 'fdfind') {
-      const fdArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: FD_VALUE_SHORT_FLAGS })
-      if (fdArgs.some(t => t === '-x' || t === '-X' || t === '--exec' || t === '--exec-batch' || t.startsWith('--exec=') || t.startsWith('--exec-batch='))) {
+      const fdArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: FD_VALUE_SHORT_FLAGS, powerShell })
+      if (fdArgs.some(t => t === '-x' || t === '-X' || t === '--exec' || t === '--exec-batch' || t.startsWith('--exec=') || t.startsWith('--exec-batch=') || /^-(?:x|X|-?exec(?:-batch)?):/i.test(t))) {
         requests.push({ action: 'delete_user_data', reason: 'fd_exec_blocked' })
       }
       continue
     }
     if (headBase === 'sort') {
-      const sortArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: SORT_VALUE_SHORT_FLAGS })
+      const sortArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: SORT_VALUE_SHORT_FLAGS, powerShell })
       for (let k = 0; k < sortArgs.length; k += 1) {
         const t = sortArgs[k]
         if (t === '--') break
@@ -931,45 +960,87 @@ export function inspectShellRedlinesAll(command, {
           requests.push({ action: 'delete_user_data', reason: 'sort_exec_blocked' })
           break
         }
-        if (t === '-o' || t === '--output') {
+        if (powerShell && t.startsWith('-') && t !== '-') {
+          requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
+          break
+        }
+        if (t === '-o' || t === '--output' || t === '-T' || t === '--temporary-directory') {
           if (sortArgs[k + 1]) pushWriteTarget(sortArgs[k + 1])
           k += 1
-        } else if (t.startsWith('--output=')) {
-          pushWriteTarget(t.slice('--output='.length))
+          continue
+        }
+        if (t.startsWith('--output=') || t.startsWith('--temporary-directory=')) {
+          pushWriteTarget(t.slice(t.indexOf('=') + 1))
+          continue
+        }
+        if (t.startsWith('-') && t !== '-') {
+          if (SORT_SAFE_BOOL_FLAGS.has(t)) continue
+          if (SORT_SAFE_VALUE_FLAGS.has(t)) { k += 1; continue }
+          const eqIdx = t.indexOf('=')
+          if (eqIdx > 2 && SORT_SAFE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
+          requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+          break
         }
       }
       continue
     }
     if (headBase === 'tree') {
-      const treeArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TREE_VALUE_SHORT_FLAGS })
+      const treeArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TREE_VALUE_SHORT_FLAGS, powerShell })
       for (let k = 0; k < treeArgs.length; k += 1) {
         const t = treeArgs[k]
         if (t === '--') break
+        if (powerShell && t.startsWith('-') && t !== '-') {
+          requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
+          break
+        }
         if (t === '-o' || t === '--output') {
           if (treeArgs[k + 1]) pushWriteTarget(treeArgs[k + 1])
           k += 1
-        } else if (t.startsWith('--output=')) {
+          continue
+        }
+        if (t.startsWith('--output=')) {
           pushWriteTarget(t.slice('--output='.length))
+          continue
+        }
+        if (t.startsWith('-') && t !== '-') {
+          if (TREE_SAFE_BOOL_FLAGS.has(t)) continue
+          if (TREE_SAFE_VALUE_FLAGS.has(t)) { k += 1; continue }
+          const eqIdx = t.indexOf('=')
+          if (eqIdx > 2 && TREE_SAFE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
+          requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+          break
         }
       }
       continue
     }
     if (headBase === 'uniq') {
-      const uniqArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: UNIQ_VALUE_SHORT_FLAGS })
+      const uniqArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: UNIQ_VALUE_SHORT_FLAGS, powerShell })
       const pos = []
+      let blockedUniq = false
       for (let k = 0; k < uniqArgs.length; k += 1) {
         const t = uniqArgs[k]
         if (t === '--') { pos.push(...uniqArgs.slice(k + 1)); break }
-        if (t === '-f' || t === '--skip-fields' || t === '-s' || t === '--skip-chars' || t === '-w' || t === '--check-chars') {
-          k += 1
-          continue
+        if (powerShell && t.startsWith('-') && t !== '-') {
+          requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
+          blockedUniq = true
+          break
         }
-        if (t.startsWith('-') && t !== '-') continue
+        if (t.startsWith('-') && t !== '-') {
+          if (UNIQ_SAFE_BOOL_FLAGS.has(t)) continue
+          if (UNIQ_SAFE_VALUE_FLAGS.has(t)) { k += 1; continue }
+          const eqIdx = t.indexOf('=')
+          if (eqIdx > 2 && UNIQ_SAFE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
+          requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+          blockedUniq = true
+          break
+        }
         pos.push(t)
       }
-      // POSIX `uniq [INPUT [OUTPUT]]`: 2nd (and any trailing) positional operand writes a file!
-      for (const outPath of pos.slice(1)) {
-        if (outPath !== '-') pushWriteTarget(outPath)
+      if (!blockedUniq) {
+        // POSIX `uniq [INPUT [OUTPUT]]`: 2nd (and any trailing) positional operand writes a file!
+        for (const outPath of pos.slice(1)) {
+          if (outPath !== '-') pushWriteTarget(outPath)
+        }
       }
       continue
     }
@@ -1311,68 +1382,130 @@ export function inspectShellRedlinesAll(command, {
     const writeTargets = []
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
       if (headBase === 'tee') {
-        const teeArgs = expandPosixShortFlags(segTokens.slice(1))
+        const teeArgs = expandPosixShortFlags(segTokens.slice(1), { powerShell })
         for (let k = 0; k < teeArgs.length; k += 1) {
           const t = teeArgs[k]
           if (t === '--') { writeTargets.push(...teeArgs.slice(k + 1)); break }
-          if (!t.startsWith('-')) writeTargets.push(t)
+          if (t.startsWith('-') && t !== '-') {
+            if (powerShell || !TEE_SAFE_BOOL_FLAGS.has(t)) {
+              requests.push({ action: 'delete_user_data', reason: powerShell ? 'unverified_pwsh_flag' : 'unverified_write_flag' })
+              break
+            }
+            continue
+          }
+          if (t !== '-') writeTargets.push(t)
         }
       } else if (headBase === 'mkdir') {
-        const mkdirArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: MKDIR_VALUE_SHORT_FLAGS })
+        const mkdirArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: MKDIR_VALUE_SHORT_FLAGS, powerShell })
         for (let k = 0; k < mkdirArgs.length; k += 1) {
           const t = mkdirArgs[k]
           if (t === '--') { writeTargets.push(...mkdirArgs.slice(k + 1)); break }
-          if (t === '-m' || t === '--mode' || t === '--context') { k += 1; continue }
-          if (t.startsWith('-')) continue
+          if (t.startsWith('-')) {
+            if (powerShell) {
+              requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
+              break
+            }
+            if (MKDIR_SAFE_BOOL_FLAGS.has(t)) continue
+            if (MKDIR_SAFE_VALUE_FLAGS.has(t)) { k += 1; continue }
+            const eqIdx = t.indexOf('=')
+            if (eqIdx > 2 && MKDIR_SAFE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
+            requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+            break
+          }
           writeTargets.push(t)
         }
       } else if (headBase === 'touch') {
-        const touchArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TOUCH_VALUE_SHORT_FLAGS })
+        const touchArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TOUCH_VALUE_SHORT_FLAGS, powerShell })
         for (let k = 0; k < touchArgs.length; k += 1) {
           const t = touchArgs[k]
           if (t === '--') { writeTargets.push(...touchArgs.slice(k + 1)); break }
-          if (t === '-d' || t === '--date' || t === '-r' || t === '--reference' || t === '-t') { k += 1; continue }
-          if (t.startsWith('-')) continue
-          writeTargets.push(t)
+          if (t.startsWith('-') && t !== '-') {
+            if (powerShell) {
+              requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
+              break
+            }
+            if (TOUCH_SAFE_BOOL_FLAGS.has(t)) continue
+            if (TOUCH_SAFE_VALUE_FLAGS.has(t)) { k += 1; continue }
+            const eqIdx = t.indexOf('=')
+            if (eqIdx > 2 && TOUCH_SAFE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
+            requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+            break
+          }
+          if (t !== '-') writeTargets.push(t)
         }
       } else {
-        // cp / mv: when `-t DIR` / `--target-directory` is provided for `cp`, ONLY that directory
-        // is the write destination. For `mv`, moving removes the source(s), so ALL sources AND the
-        // destination must remain inside the workspace!
-        const cpMvArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CP_MV_VALUE_SHORT_FLAGS })
+        // cp / mv: strict flag allowlist (rejects PowerShell `-Param:Value` and recursive `-r`/`-R`/`-a`
+        // directory copies whose nested targets cannot be statically validated), AND resolves BOTH
+        // destination AND `<destDir>/<basename(src)>` for every source so `cp sub/.gitattributes .`
+        // or `cp payload sub` (where `sub/payload` is a symlink) cannot bypass `.git`/workspace fences!
+        const cpMvArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CP_MV_VALUE_SHORT_FLAGS, powerShell })
+        const safeBoolFlags = headBase === 'mv' ? MV_SAFE_BOOL_FLAGS : CP_SAFE_BOOL_FLAGS
         const pos = []
-        let hasExplicitTargetDir = false
+        let explicitTargetDir = null
+        let blockedCpMv = false
         for (let k = 0; k < cpMvArgs.length; k += 1) {
           const t = cpMvArgs[k]
           if (t === '--') { pos.push(...cpMvArgs.slice(k + 1)); break }
-          if (t === '-t' || t === '--target-directory') {
-            hasExplicitTargetDir = true
-            if (cpMvArgs[k + 1]) writeTargets.push(cpMvArgs[k + 1])
-            k += 1
-            continue
+          if (t.startsWith('-') && t !== '-') {
+            if (powerShell) {
+              requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
+              blockedCpMv = true
+              break
+            }
+            if (t === '-t' || t === '--target-directory') {
+              if (!cpMvArgs[k + 1]) {
+                requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'unverified_write_flag' })
+                blockedCpMv = true
+                break
+              }
+              explicitTargetDir = cpMvArgs[k + 1]
+              writeTargets.push(explicitTargetDir)
+              k += 1
+              continue
+            }
+            if (t.startsWith('--target-directory=')) {
+              explicitTargetDir = t.slice('--target-directory='.length)
+              writeTargets.push(explicitTargetDir)
+              continue
+            }
+            if (t === '-S' || t === '--suffix') { k += 1; continue }
+            if (t.startsWith('--suffix=')) continue
+            if (safeBoolFlags.has(t)) continue
+            requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+            blockedCpMv = true
+            break
           }
-          if (t.startsWith('--target-directory=')) {
-            hasExplicitTargetDir = true
-            writeTargets.push(t.slice('--target-directory='.length))
-            continue
-          }
-          if (t === '-S' || t === '--suffix') { k += 1; continue }
-          if (t.startsWith('-')) continue
           pos.push(t)
         }
-        if (headBase === 'mv') {
-          writeTargets.push(...pos)
-        } else if (!hasExplicitTargetDir && pos.length > 0) {
-          writeTargets.push(pos.at(-1))
+        if (!blockedCpMv) {
+          const destDir = explicitTargetDir ?? (pos.length > 0 ? pos.at(-1) : null)
+          const sources = explicitTargetDir !== null ? pos : pos.slice(0, -1)
+          if (headBase === 'mv') {
+            writeTargets.push(...pos)
+          } else if (explicitTargetDir === null && destDir !== null) {
+            writeTargets.push(destDir)
+          }
+          if (destDir !== null) {
+            const resolvedDestBase = resolveWithCwd(destDir, currentCwd)
+            for (const src of sources) {
+              const srcBase = String(src ?? '').trim().replace(/[/\\]+$/, '').split(/[/\\]/).at(-1) ?? ''
+              if (srcBase === '' || srcBase === '.' || srcBase === '..') {
+                requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'cp_mv_unverified_source' })
+              } else {
+                writeTargets.push(resolveWithCwd(srcBase, resolvedDestBase))
+              }
+            }
+          }
         }
       }
     } else if (headBase === 'curl') {
-      const curlArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CURL_VALUE_SHORT_FLAGS })
+      const curlArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CURL_VALUE_SHORT_FLAGS, powerShell })
       let method = null
       let hasMutationPayload = false
       let writesToCwd = false
       let outputDir = null
       let segmentUrls = []
+      let segmentOutFiles = []
       let blockedCurl = false
       const flushCurlSegment = () => {
         for (const u of segmentUrls) {
@@ -1380,8 +1513,11 @@ export function inspectShellRedlinesAll(command, {
             requests.push({ action: 'external_send', reason: 'curl_unsafe_scheme' })
           }
         }
+        const destBase = outputDir ? resolveWithCwd(outputDir, currentCwd) : (currentCwd || '.')
+        for (const outFile of segmentOutFiles) {
+          writeTargets.push(outputDir ? resolveWithCwd(outFile, destBase) : outFile)
+        }
         if (writesToCwd) {
-          const destBase = outputDir ? resolveWithCwd(outputDir, currentCwd) : (currentCwd || '.')
           writeTargets.push(destBase)
           if (segmentUrls.length === 0) {
             requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'curl_remote_output_unparsed' })
@@ -1405,6 +1541,7 @@ export function inspectShellRedlinesAll(command, {
         writesToCwd = false
         outputDir = null
         segmentUrls = []
+        segmentOutFiles = []
       }
       for (let k = 0; k < curlArgs.length; k += 1) {
         const t = curlArgs[k]
@@ -1438,14 +1575,24 @@ export function inspectShellRedlinesAll(command, {
           }
           continue
         }
-        if (t === '-o' || t === '--output' || t === '-D' || t === '--dump-header'
+        if (t === '-o' || t === '--output') {
+          if (curlArgs[k + 1] && curlArgs[k + 1] !== '-') segmentOutFiles.push(curlArgs[k + 1])
+          k += 1
+          continue
+        }
+        if (t.startsWith('--output=')) {
+          const val = t.slice('--output='.length)
+          if (val && val !== '-') segmentOutFiles.push(val)
+          continue
+        }
+        if (t === '-D' || t === '--dump-header'
           || t === '-c' || t === '--cookie-jar' || t === '--trace' || t === '--trace-ascii'
           || t === '--stderr' || t === '--etag-save' || t === '--hsts' || t === '--alt-svc') {
           if (curlArgs[k + 1] && curlArgs[k + 1] !== '-') writeTargets.push(curlArgs[k + 1])
           k += 1
           continue
         }
-        if (/^--(?:output|dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t)) {
+        if (/^--(?:dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t)) {
           const val = t.slice(t.indexOf('=') + 1)
           if (val && val !== '-') writeTargets.push(val)
           continue
@@ -1502,7 +1649,7 @@ export function inspectShellRedlinesAll(command, {
       }
       if (!blockedCurl) flushCurlSegment()
     } else if (headBase === 'wget') {
-      const wgetArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: WGET_VALUE_SHORT_FLAGS })
+      const wgetArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: WGET_VALUE_SHORT_FLAGS, powerShell })
       let method = null
       let hasMutationPayload = false
       let stdoutOnly = false

