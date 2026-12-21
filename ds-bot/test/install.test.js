@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { reviewContext } from '../src/host/approval-review.js'
+import { review, setupV2 } from './approval-v2-helpers.js'
 
 let rt
 function start(state, { config = {}, services } = {}) {
@@ -314,6 +315,46 @@ test('changing workspace-write grants refreshes tools and invalidates approval r
   assert.deepEqual(calls, [])
   assert.equal((await call('set-prefs', { botEscalationGrant: false })).ok, true)
   assert.deepEqual(calls, [['cancel', {}, false], ['sync', false], ['notify', false]])
+})
+
+test('the grant tool cancels its in-flight review without settling the original approval', { timeout: 5000 }, async t => {
+  const { rt, stop } = start()
+  t.after(stop)
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const approval = setupV2(t, {
+    nativeMode: 'read-only',
+    prefs: { botEscalationGrant: true },
+    script: ({ args }) => args.system.includes('second, independent review')
+      ? { text: JSON.stringify({ outcome: 'covered', rationale: 'Matches the action.' }), hold: held }
+      : review({ risk: 'high' }),
+  })
+  rt.authorizePendingEscalation = approval.rt.authorizePendingEscalation
+  const pending = approval.ask({ command: 'npm run build', args: { command: 'npm run build', sandbox_permissions: 'workspace-write' } })
+  const entry = await approval.waitManual()
+  const tool = rt.teamTools.find(def => def.name === 'authorize_pending_escalation')
+  const controller = new AbortController()
+  const grant = tool.execute({ approval_id: entry.id, scope: 'the exact build' }, { agent: { id: 'm' }, signal: controller.signal })
+  await approval.waitForCalls(2)
+  controller.abort()
+  assert.match(await grant, /superseded/)
+  assert.equal(approval.calls[1].signal.aborted, true)
+  assert.equal(approval.rt.approvalsView()[0].secondReview.phase, 'manual')
+  assert.equal(approval.rt.approvalReviewsView()[0].outcome, 'superseded')
+  release()
+  approval.rt.answerApproval(entry.id, 'reject')
+  assert.equal(await pending, 'rejected')
+
+  const alreadyAborted = approval.ask({ callId: 'already-aborted', command: 'npm run build', args: { command: 'npm run build', sandbox_permissions: 'workspace-write' } })
+  const next = await approval.waitManual()
+  assert.match(await tool.execute({ approval_id: next.id, scope: 'the exact build' }, {
+    agent: { id: 'm' }, signal: AbortSignal.abort(),
+  }), /superseded/)
+  assert.equal(approval.rt.approvalsView()[0].secondReview.phase, 'manual')
+  assert.equal(approval.calls.length, 3, 'an already aborted grant does not call the second reviewer')
+  approval.rt.answerApproval(next.id, 'reject')
+  assert.equal(await alreadyAborted, 'rejected')
 })
 
 test('the client channel answers from the saved state', async (t) => {

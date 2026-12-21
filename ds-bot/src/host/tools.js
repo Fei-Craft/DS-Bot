@@ -1422,7 +1422,7 @@ export function install(rt) {
       const result = rt.authorizePendingEscalation?.(exec.agent?.id, {
         approvalId: args.approval_id === undefined || String(args.approval_id).trim() === '' ? undefined : String(args.approval_id).trim(),
         scope: args.scope,
-      })
+      }, exec.signal)
       if (result === undefined) refuse('Authorization of pending escalations is not available here.')
       if (!result.ok) refuse(result.error)
       if (Array.isArray(result.pending)) {

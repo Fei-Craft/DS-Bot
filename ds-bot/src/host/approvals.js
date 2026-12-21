@@ -78,10 +78,17 @@ async function nativeEvidence(ctx, exec) {
     // argument the model typed. Targets that cannot be bound stay absent, which
     // the review treats as unknown instead of guessing.
     const targets = await resolveFileTargets(ctx, { name: exec.name, args: evidence.arguments, agent: exec.agent, signal: exec.signal }).catch(() => undefined)
+    const fs = ctx.get?.('fs')
     let sessionCwd
-    try { sessionCwd = await ctx.get?.('workingDirectory')?.ensure?.(exec.agent, exec.signal) } catch { sessionCwd = undefined }
-    const cwd = typeof sessionCwd === 'string' && isAbsolute(sessionCwd) ? sessionCwd : undefined
-    return { ...evidence, ...(targets === undefined ? {} : { targets }), ...(cwd === undefined ? {} : { sessionCwd: cwd, cwd }) }
+    let cwd
+    try {
+      sessionCwd = await ctx.get?.('workingDirectory')?.ensure?.(exec.agent, exec.signal)
+      if (typeof sessionCwd === 'string' && isAbsolute(sessionCwd) && fs?.resolve && fs?.stat && fs?.processPath) {
+        const target = await fs.resolve(sessionCwd, { signal: exec.signal })
+        if ((await fs.stat(target, exec.signal))?.type === 'directory') cwd = fs.processPath(target)
+      }
+    } catch { /* The review cannot bind the action directory. */ }
+    return { ...evidence, ...(targets === undefined ? {} : { targets }), ...(typeof cwd === 'string' && isAbsolute(cwd) ? { sessionCwd, cwd } : {}) }
   }
   if (!['bash', 'pwsh', VAULT_SHELL_TOOL].includes(exec.name)) return evidence
   const directories = ctx.get?.('workingDirectory')
@@ -804,7 +811,12 @@ export function install(rt) {
         if (!pending.has(id)) return
         if (entry.secondReview?.phase === 'awaiting-grant') {
           reviewer.abort()
-          entry.secondReview.stale = true
+          if (!entry.secondReview.canGrant()) {
+            entry.secondReview.phase = 'manual'
+            auditFinal({ decision: 'superseded', reasonCode: 'superseded' })
+          } else {
+            entry.secondReview.stale = true
+          }
           entry.review = { ...entry.review, reason: copyFor('superseded'), reasonCode: 'superseded' }
           changed(entry)
           return
@@ -828,7 +840,7 @@ export function install(rt) {
       // the first pass: nothing here can widen the action, the permission mode
       // or the risk grading. Every failure falls back to the already-open
       // manual card — the chain never closes the human path by itself.
-      const startSecondReview = (grant) => {
+      const startSecondReview = (grant, signal) => {
         const chainState = entry.secondReview
         if (!chainState || chainState.phase !== 'awaiting-grant' || !pending.has(id)) return
         const refreshFirst = chainState.stale === true
@@ -838,10 +850,14 @@ export function install(rt) {
         const chainReviewer = new AbortController()
         let resolveCompletion
         let completionSettled = false
+        let chainTimer
+        const abortGrant = () => chainState.abort('superseded')
         chainState.completion = new Promise(resolve => { resolveCompletion = resolve })
         chainState.finish = terminal => {
           if (completionSettled) return
           completionSettled = true
+          signal?.removeEventListener('abort', abortGrant)
+          clearTimeout(chainTimer)
           resolveCompletion(terminal)
         }
         const finalizeChain = (code) => {
@@ -854,7 +870,9 @@ export function install(rt) {
           if (chainState.phase === 'manual') return
           chainState.phase = 'manual'
           chainState.terminal = { outcome, reviewed: true, reasonCode: code }
-          entry.review = { ...entry.review, status: 'manual', reason: copyFor(code), reasonCode: code }
+          if (code !== 'grant-not-covering' && code !== 'grant-expired') {
+            entry.review = { ...entry.review, status: 'manual', reason: copyFor(code), reasonCode: code }
+          }
           auditFinal({ decision: outcome, reasonCode: code })
           chainState.finish(chainState.terminal)
           changed(entry)
@@ -863,8 +881,10 @@ export function install(rt) {
           chainReviewer.abort()
           finalizeChain(code)
         }
+        if (signal?.aborted) return abortGrant()
+        signal?.addEventListener('abort', abortGrant, { once: true })
         changed(entry)
-        let chainTimer
+        if (chainState.phase !== 'reviewing') return
         const chainTimeout = new Promise((_, fail) => {
           chainTimer = setTimeout(() => {
             chainState.abort('timeout')
@@ -1044,7 +1064,7 @@ export function install(rt) {
             && request.privacy !== true && rt.botOf(owner.botId)?.private !== true
             && grantEscalationEnabled()) {
             entry.escalation = decision.escalation
-            entry.secondReview = { phase: 'awaiting-grant', firstDecision: decision, start: startSecondReview }
+            entry.secondReview = { phase: 'awaiting-grant', firstDecision: decision, start: startSecondReview, canGrant: () => enabled(owner) && grantEscalationEnabled() }
             manual(decision.reasonCode)
             return
           }
@@ -1363,7 +1383,7 @@ export function install(rt) {
   // arguments, message text or tool results. A grant is accepted exactly once
   // per pending request, only for a first-level authorization-insufficient
   // sandbox escalation, never for the caller's own execution.
-  function authorizePendingEscalation(callerSessionId, { approvalId, scope } = {}) {
+  function authorizePendingEscalation(callerSessionId, { approvalId, scope } = {}, signal) {
     if (!grantEscalationEnabled()) {
       return { ok: false, error: 'Bot-to-Bot workspace-write grants are off. A user must enable them in Settings.' }
     }
@@ -1379,12 +1399,12 @@ export function install(rt) {
       && (callerRoomId !== undefined
         ? entry.roomId === callerRoomId && (main || adminOf(entry))
         : main)
+    const grantable = entry => visibleToCaller(entry) && entry.secondReview?.phase === 'awaiting-grant' && entry.secondReview.canGrant()
     if (approvalId === undefined) {
       // Discovery follows the same authority as the grant itself: a group
       // session or group task sees only that room, an own-chat Main sees
       // eligible public requests, and other own-chat callers cannot enumerate.
-      const rows = [...pending.values()].filter(entry =>
-        entry.secondReview?.phase === 'awaiting-grant' && visibleToCaller(entry))
+      const rows = [...pending.values()].filter(grantable)
       if (rows.length === 0) return { ok: false, error: 'No pending escalation is waiting for your grant right now.' }
       return {
         ok: true,
@@ -1400,15 +1420,9 @@ export function install(rt) {
       }
     }
     const entry = pending.get(String(approvalId))
-    if (entry?.botId !== undefined && entry.botId === callerId) {
-      return { ok: false, error: 'This approval is unavailable for your grant.' }
-    }
     // Do not reveal whether another role's or group's approval exists, which
     // phase it is in, or whether it is private. Unknown and invisible are one response.
-    if (!visibleToCaller(entry)) {
-      return { ok: false, error: 'This approval is unavailable for your grant.' }
-    }
-    if (entry.secondReview?.phase !== 'awaiting-grant') {
+    if (!grantable(entry)) {
       return { ok: false, error: 'This approval is unavailable for your grant.' }
     }
     if (typeof scope !== 'string' || scope.trim() === '' || scope.trim().length > 500) {
@@ -1420,10 +1434,7 @@ export function install(rt) {
       scope: scope.trim(),
       at: Date.now(),
     }
-    entry.secondReview.start(grant)
-    if (entry.secondReview.phase !== 'reviewing') {
-      return { ok: false, error: 'This request already has a grant being reviewed.' }
-    }
+    entry.secondReview.start(grant, signal)
     return { ok: true, approvalId: entry.id, status: 'second-review', message: 'Grant accepted. The independent second review is checking whether it covers the exact action.', completion: entry.secondReview.completion }
   }
   Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, registerApprovalSource, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval, authorizePendingEscalation })

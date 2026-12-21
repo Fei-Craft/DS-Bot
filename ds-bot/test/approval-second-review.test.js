@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { copyFor, parseSecondReview, sandboxEscalationOf } from '../src/host/approval-review.js'
 import { TEAM_TOOLS } from '../src/host/constants.js'
@@ -411,15 +411,15 @@ test('covered: execution is exact-once and the next identical request goes throu
 
 test('covered: the second payload preserves edit replace_all and cwd', async t => {
   const { rt, ask, calls, waitManual, outcome, project } = setupV2(t, { script: secondScript(highAllow(), covered) })
-  const file = `${project}/package.json`
+  const file = join(project, 'package.json')
   const result = ask({ toolName: 'edit', args: { file_path: file, old_string: 'x', new_string: 'y', replace_all: true, sandbox_permissions: 'workspace-write', justification: 'scope test' } })
   const entry = await waitManual()
   rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'replace every x in this file once' })
   assert.equal(await outcome(result), 'allowed-once')
   const action = secondPayloadOf(calls).action
   assert.equal(action.replace_all, true)
-  assert.equal(action.cwd, project)
-  assert.equal(action.targets[0].path.replaceAll('\\', '/'), file.replaceAll('\\', '/'))
+  assert.equal(action.cwd.replaceAll('\\', '/'), realpathSync(project).replaceAll('\\', '/'))
+  assert.equal(action.targets[0].path.replaceAll('\\', '/'), realpathSync(file).replaceAll('\\', '/'))
 })
 
 test('verdict: strict schema rejections fall back to manual without executing', async () => {
@@ -520,6 +520,8 @@ test('verdict: not-covered never executes even when the text claims otherwise', 
   const audit = auditOf(rt, entry.id)
   assert.equal(audit.length, 1)
   assert.equal(audit[0].reasonCode, 'grant-not-covering')
+  assert.equal(rt.approvalsView()[0].review.reasonCode, entry.review.reasonCode)
+  assert.equal(rt.approvalsView()[0].review.reason, entry.review.reason)
   rt.answerApproval(entry.id, 'reject')
   assert.equal(await result, 'rejected')
 })
@@ -655,6 +657,8 @@ test('binding: a permission mode flip before settlement voids the grant', async 
   assert.equal(await settledOrOpen(result), 'unsettled', 'a mode change never executes')
   const audit = auditOf(rt, entry.id)
   assert.equal(audit.length, 1)
+  assert.equal(audit[0].outcome, 'superseded')
+  assert.equal(audit[0].reasonCode, 'superseded')
   rt.answerApproval(entry.id, 'reject')
   assert.equal(await outcome(result), 'rejected')
 })
@@ -739,25 +743,30 @@ for (const [change, reasonCode] of [
   })
 }
 
-test('binding: a grant submitted after the review permission is withdrawn audits superseded', async t => {
-  const { rt, ask, waitManual, rooms, outcome } = setupV2(t, {
-    script: secondScript(highAllow(), covered),
+for (const setting of ['review permission', 'grant preference']) {
+  test(`binding: withdrawing the ${setting} hides the candidate and audits superseded`, async t => {
+    const { rt, ask, waitManual, rooms, outcome, calls } = setupV2(t, {
+      script: secondScript(highAllow(), covered),
+    })
+    const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
+    const entry = await waitManual()
+    assert.equal(rt.authorizePendingEscalation('a').pending[0].approvalId, entry.id)
+    if (setting === 'review permission') rooms.r.permission = 'read-only'
+    else delete rt.state.prefs.botEscalationGrant
+    assert.equal(rt.authorizePendingEscalation('a').ok, false)
+    assert.equal(rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' }).ok, false)
+    rt.cancelApprovalReviews({ roomId: 'r' })
+    assert.equal(rt.approvalsView()[0].secondReview.phase, 'manual')
+    assert.equal(calls.length, 1, 'a disabled review never starts the second pass')
+    const audit = await waitAudit(rt, entry.id)
+    assert.equal(audit.length, 1)
+    assert.equal(audit[0].outcome, 'superseded')
+    assert.equal(audit[0].reasonCode, 'superseded')
+    assert.equal(await settledOrOpen(result), 'unsettled')
+    rt.answerApproval(entry.id, 'reject')
+    assert.equal(await outcome(result), 'rejected')
   })
-  const result = ask({ sessionId: 'g', command: 'npm run build', args: ESCALATED('npm run build') })
-  const entry = await waitManual()
-  rooms.r.permission = 'read-only'
-  rt.cancelApprovalReviews({ roomId: 'r' })
-  const grant = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' })
-  assert.equal(grant.ok, true)
-  assert.deepEqual(await grant.completion, { outcome: 'superseded', reviewed: true, reasonCode: 'superseded' })
-  const audit = await waitAudit(rt, entry.id)
-  assert.equal(audit.length, 1)
-  assert.equal(audit[0].outcome, 'superseded')
-  assert.equal(audit[0].reasonCode, 'superseded')
-  assert.equal(await settledOrOpen(result), 'unsettled')
-  rt.answerApproval(entry.id, 'reject')
-  assert.equal(await outcome(result), 'rejected')
-})
+}
 
 test('binding: a Main Bot losing the role before settlement fails closed', async t => {
   let release
@@ -779,6 +788,8 @@ test('binding: a Main Bot losing the role before settlement fails closed', async
   const audit = auditOf(rt, entry.id)
   assert.equal(audit.length, 1)
   assert.equal(audit[0].reasonCode, 'grant-expired')
+  assert.equal(rt.approvalsView()[0].review.reasonCode, entry.review.reasonCode)
+  assert.equal(rt.approvalsView()[0].review.reason, entry.review.reason)
   rt.answerApproval(entry.id, 'reject')
   assert.equal(await outcome(result), 'rejected')
 })

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { symlinkSync, writeFileSync } from 'node:fs'
+import { realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import * as approvalReviewExports from '../src/host/approval-review.js'
 import { analyzeShell, hardFloorShell, matrixDecision, parseInspection, parseReview, redactSensitive, reviewContext, scanShell, verifyAuthorization } from '../src/host/approval-review.js'
@@ -215,8 +215,8 @@ test('end to end: edit payloads preserve replace_all and the real file cwd', asy
     const entry = await waitManual()
     const action = payloadOf(calls[0]).action
     assert.equal(action.replace_all, replaceAll)
-    assert.equal(action.cwd, project)
-    assert.equal(action.targets[0].path, file)
+    assert.equal(action.cwd.replaceAll('\\', '/'), realpathSync(project).replaceAll('\\', '/'))
+    assert.equal(action.targets[0].path.replaceAll('\\', '/'), realpathSync(file).replaceAll('\\', '/'))
     payloads.push(action)
     rt.answerApproval(entry.id, 'reject')
     assert.equal(await result, 'rejected')
@@ -1140,6 +1140,24 @@ test('native write evidence carries cwd so inspections use the action directory'
   const evidence = payloadOf(calls[1]).evidence[0].result
   assert.notEqual(evidence?.error, 'the action directory is unavailable')
   assert.equal(evidence.exists, false)
+})
+
+test('native file evidence and absolute inspections use the same canonical directory through a workspace symlink', async t => {
+  let file
+  const { ask, calls, directories, outcome, project, scratch } = setupV2(t, {
+    script: ({ round }) => round === 0 ? inspect('inspect_target', file) : review(),
+  })
+  const link = join(scratch, 'workspace')
+  symlinkSync(project, link, process.platform === 'win32' ? 'junction' : 'dir')
+  directories.b = link
+  writeFileSync(join(project, 'report.md'), 'The report.')
+  file = realpathSync(join(project, 'report.md'))
+  const result = ask({ toolName: 'write', args: { file_path: './report.md', content: 'requested' } })
+  assert.equal(await outcome(result), 'allowed-once')
+  const { action } = payloadOf(calls[0])
+  assert.equal(action.cwd.replaceAll('\\', '/'), realpathSync(project).replaceAll('\\', '/'))
+  assert.equal(action.targets[0].path.replaceAll('\\', '/'), file.replaceAll('\\', '/'))
+  assert.equal(payloadOf(calls[1]).evidence[0].result.text, 'The report.')
 })
 
 test('inspect_project marks oversize .pnpmfile.cjs as incomplete and parses SCP/github lockfile sources', async t => {
