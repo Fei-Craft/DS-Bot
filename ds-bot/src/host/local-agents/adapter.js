@@ -439,7 +439,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     const scoped = this.workspaceModelScope.getStore()
     if (scoped?.route === route) return (await scoped.models).map(entry => ({ ...entry, provider: route, inputModalities }))
     const listed = [{ provider: route, id: 'default', name: 'CLI default' }, ...(this.modelCache.get(route) ?? [])]
-    const used = this.modelFreshness.get(route)?.listed === true ? [] : (this.deps.usedModels?.(route) ?? []).filter(id => !listed.some(model => model.id === id))
+    const complete = !spec.modelScopedThoughtLevels && this.modelFreshness.get(route)?.listed === true
+    const used = complete ? [] : (this.deps.usedModels?.(route) ?? []).filter(id => !listed.some(model => model.id === id))
     return [...listed, ...used.map(id => ({ provider: route, id, name: id }))]
       .map(entry => ({ ...entry, inputModalities }))
   }
@@ -458,7 +459,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     return (this.deps.now ?? Date.now)()
   }
 
-  markModelFresh(route, listed = false) {
+  markModelFresh(route, listed = this.modelFreshness.get(route)?.listed) {
     this.modelFreshness.set(route, { at: this.nowMs(), listed })
   }
 
@@ -716,14 +717,14 @@ export class LocalAgentAdapter extends LlmAdapter {
         const real = (models ?? []).filter(model => model !== null && typeof model === 'object' && typeof model.id === 'string' && model.id !== '' && model.id !== 'default')
         if (real.length > 0) {
           succeeded = true
-          this.markModelFresh(route, true)
+          this.markModelFresh(route, refresh || undefined)
           this.invalidateWorkspaceModelProbes(route, workspace)
         } else if ((this.modelCache.get(route)?.length ?? 0) > 0) {
           this.markModelFailure(route)
         }
       }
       if (outcome !== undefined) outcome.ok = succeeded
-      if (succeeded) await this.syncDiscoveredModels(route, epoch)
+      if (succeeded) await this.syncDiscoveredModels(route, epoch, workspace)
       return models
     } catch {
       if (target === undefined && this.modelEpochOf(route) === epoch && !this.disposed
@@ -741,15 +742,20 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   // Hands a freshly accepted catalog to the host's narrow catalog sync so the
   // model list and menu update in place. Never runs for superseded evidence.
-  async syncDiscoveredModels(route, epoch) {
+  async syncDiscoveredModels(route, epoch, workspace) {
     if (typeof this.deps.onModelsUpdated !== 'function') return
     if (this.modelEpochOf(route) !== epoch) return
     const models = await this.listModels(route).catch(() => undefined)
     if (models === undefined || this.modelEpochOf(route) !== epoch) return
     if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return
-    await this.deps.onModelsUpdated(route, models.map(model => model.id === 'default' || model.reasoning !== undefined
-      ? model
-      : { ...model, reasoning: { efforts: [] } }))
+    const scoped = this.specOf(route)?.modelScopedThoughtLevels
+    const discoveredIds = new Set(this.modelCache.get(route)?.map(model => model.id))
+    const engine = this.engines.get(route)
+    await this.deps.onModelsUpdated(route, models.map(model => {
+      if (model.reasoning !== undefined || !discoveredIds.has(model.id)) return model
+      if (scoped && !engine?.hasProbedThoughtOptions?.(workspace, [model.id])) return model
+      return { ...model, reasoning: { efforts: [] } }
+    }))
   }
 
   dropModelCache(route) {

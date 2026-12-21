@@ -36,7 +36,7 @@ const until = async (check, what = 'the condition') => {
   }
 }
 
-function makeAdapter(t, { engines, onModelsUpdated, usedModels = () => [] } = {}) {
+function makeAdapter(t, { engines, onModelsUpdated, usedModels = () => [], hasProbedThoughtOptions = () => false } = {}) {
   const calls = []
   const updates = []
   const clock = { now: 1_000_000 }
@@ -58,7 +58,7 @@ function makeAdapter(t, { engines, onModelsUpdated, usedModels = () => [] } = {}
           return []
         },
         async close() {},
-        hasProbedThoughtOptions: () => false,
+        hasProbedThoughtOptions,
       }
       return engine
     },
@@ -336,6 +336,25 @@ test('a successful listing removes delisted saved models from the selectable cat
     assert.deepEqual(models.map(model => model.id), ['default', 'listed-model'])
   }
   assert.equal((await adapter.resolveModel(ROUTE_A, 'saved-model')).id, 'saved-model')
+})
+
+test('an OpenCode refresh keeps other workspaces’ saved refs and distinguishes unknown efforts from empty', async (t) => {
+  const route = 'local-opencode'
+  const { adapter, updates } = makeAdapter(t, {
+    usedModels: () => ['other-workspace-model'],
+    hasProbedThoughtOptions: (_workspace, [model]) => model === 'confirmed-empty',
+    engines: { [route]: async ({ publishModels }) => {
+      const models = [{ id: 'uninspected' }, { id: 'confirmed-empty' }]
+      publishModels(models)
+      return models
+    } },
+  })
+  await adapter.readModels(route, { refresh: true })
+  const byId = new Map(updates.at(-1).models.map(model => [model.id, model]))
+  assert.ok(byId.has('other-workspace-model'))
+  assert.equal(byId.get('other-workspace-model').reasoning, undefined)
+  assert.equal(byId.get('uninspected').reasoning, undefined)
+  assert.deepEqual(byId.get('confirmed-empty').reasoning, { efforts: [] })
 })
 
 test('local-agent-models validates refresh strictly and reports manual failures', async (t) => {
