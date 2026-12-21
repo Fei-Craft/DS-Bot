@@ -108,8 +108,29 @@ test('pure helpers: parseMcpToolName, renderLazyMcpCatalog, formatMcpPackSummary
   assert.match(byPlugin, /Found 4 MCP tools:/)
   assert.match(byPlugin, /### mcp__dsbp-playwright__action_00/)
   assert.match(byPlugin, /Parameters: \{/)
-  // oneOf with null was flattened by plainToolSchema.
-  assert.doesNotMatch(byPlugin, /"oneOf"/)
+  // Preserves union variants (oneOf) instead of stripping branches via plainToolSchema.
+  assert.match(byPlugin, /"oneOf"/)
+
+  // Preserves $defs/$ref expansion, const, allOf, and discriminated oneOf branches.
+  const complexTool = {
+    name: 'mcp__fastmcp__create_filter',
+    description: 'Create a typed filter',
+    parameters: {
+      type: 'object',
+      $defs: {
+        Range: { type: 'object', properties: { min: { type: 'number' }, max: { type: 'number' } }, required: ['min'] },
+      },
+      properties: {
+        range: { $ref: '#/$defs/Range' },
+        mode: { oneOf: [{ type: 'object', properties: { kind: { const: 'exact' }, value: { type: 'string' } } }, { type: 'object', properties: { kind: { const: 'regex' }, pattern: { type: 'string' } } }] },
+      },
+      required: ['range', 'mode'],
+    },
+  }
+  const complexOut = searchMcpTools([complexTool], { names: ['mcp__fastmcp__create_filter'] })
+  assert.match(complexOut, /"min":\{"type":"number"\}/, '$ref/$defs is inlined without stripping nested properties')
+  assert.match(complexOut, /"const":"exact"/, 'discriminated union first const branch preserved')
+  assert.match(complexOut, /"const":"regex"/, 'discriminated union second const branch preserved')
 
   // Large server match returns compact summary with required* keys.
   const large = searchMcpTools(tools, { server: 'github' })
@@ -606,8 +627,15 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   assert.equal(ran030, true)
   assert.deepEqual(res030.content, [{ type: 'text', text: 'pong-030' }])
 
-  // 4. Strict step admission: DSH 0.2.2 `exec.toolSet` excluding a live MCP tool must be refused.
+  // 4. Strict step admission: DSH 0.2.2 `exec.toolSet` excluding a live MCP tool must be refused
+  //    in both mcp_call and mcp_search.
   const emptyToolSet = { dispose() {}, view: () => new Map() }
+  const mcpSearch022 = rt030.teamTools.find(def => def.name === 'mcp_search')
+  const searchExcluded022 = await mcpSearch022.execute(
+    { server: 'github' },
+    { callId: 'c-022-search-denied', agent: { id: 'a', session: { id: 'a' } }, toolSet: emptyToolSet, signal: new AbortController().signal },
+  )
+  assert.match(searchExcluded022, /No MCP tools are currently available/, 'mcp_search honors DSH 0.2.2 exec.toolSet')
   await assert.rejects(
     () => origExec(
       { name: 'mcp__github__ping', arguments: {} },
@@ -711,12 +739,14 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
   assert.equal(dsh030Called, false)
 
   // Filtered ToolStep produced after filterLazyMcpDefinitions (which omits folded mcp__*
-  // from declarations) must STILL execute the exact folded MCP definition via ToolExecutionPipeline!
+  // from declarations) must STILL execute the exact folded MCP definition via ToolExecutionPipeline,
+  // including when DSH 0.3.0 wraps the declaration with `.origin` pointing to the underlying tool!
+  const wrapped030Tool = { ...live030ToolExec, origin: live030ToolExec }
   const dsh030CtxObj = { agent: { id: 'a', session: { id: 'a' } } }
   const slot030 = dsh030Rt.beginLazyMcpAssembly(dsh030CtxObj)
   const kept030 = dsh030Rt.filterLazyMcpDefinitions(
     'a',
-    [coreTool, { name: 'mcp_search' }, { name: 'mcp_call' }, live030ToolExec],
+    [coreTool, { name: 'mcp_search' }, { name: 'mcp_call' }, wrapped030Tool],
     slot030,
   )
   assert.deepEqual(kept030.map(t => t.name), ['read', 'mcp_search', 'mcp_call'])

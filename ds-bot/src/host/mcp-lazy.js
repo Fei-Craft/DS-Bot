@@ -20,8 +20,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { LAZY_MCP_TOOLS } from './constants.js'
-import { lookupExecutableTool } from './dsh-tools-compat.js'
-import { plainToolSchema } from './tool-schema.js'
+import { lookupExecutableTool, sameToolDefinition } from './dsh-tools-compat.js'
+import { inlineToolSchemaRefs } from './tool-schema.js'
 import { output, projectToolSchemaEntry, toolSchemasOf } from './tools.js'
 
 export const LAZY_MCP_CATALOG_SECTION = 'mcp:__dsbot_catalog__'
@@ -189,11 +189,11 @@ function scoreToolMatch(tool, parsed, tokens) {
 }
 
 function formatDetailedTool(tool) {
-  const plain = plainToolSchema(tool.parameters ?? { type: 'object', properties: {} })
+  const resolved = inlineToolSchemaRefs(tool.parameters ?? { type: 'object', properties: {} })
   const desc = oneLine(tool.description, 400)
   const lines = [`### ${tool.name}`]
   if (desc) lines.push(desc)
-  lines.push(`Parameters: ${JSON.stringify(plain)}`)
+  lines.push(`Parameters: ${JSON.stringify(resolved)}`)
   return lines.join('\n')
 }
 
@@ -429,12 +429,17 @@ export function install(rt) {
     return false
   }
 
-  const visibleMcpToolsFor = (agent, sessionId) => {
+  const visibleMcpToolsFor = (agent, sessionId, exec) => {
     const schemas = toolSchemasOf(ctx, agent)
     if (!Array.isArray(schemas)) return []
     const botId = rt.selfOf?.(sessionId)
     return schemas
-      .filter(tool => tool && isMcpToolName(tool.name) && !isDeniedMcpForBot(botId, tool.name))
+      .filter(tool => (
+        tool
+        && isMcpToolName(tool.name)
+        && !isDeniedMcpForBot(botId, tool.name)
+        && (exec === undefined || resolveExecutableMcpTool(tool.name, exec) !== undefined)
+      ))
       .sort((a, b) => cmp(a.name, b.name))
   }
 
@@ -483,7 +488,7 @@ export function install(rt) {
       } catch {
         return undefined
       }
-      return live === foldedDef ? live : undefined
+      return sameToolDefinition(live, foldedDef) ? live : undefined
     }
     // Unfiltered DSH 0.2.3/0.3.0 ToolStep (or no ToolStep): enforce `step.declares(live)`.
     return lookupExecutableTool(ctx.tools, targetName, {
@@ -525,7 +530,7 @@ export function install(rt) {
       await rt.load()
       const sessionId = exec.agent?.session?.id ?? exec.agent?.id
       if (!rt.isBotSession(sessionId)) return 'Only Bots on the team can use mcp_search.'
-      const visible = visibleMcpToolsFor(exec.agent, sessionId)
+      const visible = visibleMcpToolsFor(exec.agent, sessionId, exec)
       return searchMcpTools(visible, args ?? {})
     },
   })
@@ -566,7 +571,7 @@ export function install(rt) {
 
       const targetDef = resolveExecutableMcpTool(targetName, exec)
       if (targetDef === undefined) {
-        const visible = visibleMcpToolsFor(exec.agent, sessionId)
+        const visible = visibleMcpToolsFor(exec.agent, sessionId, exec)
         const parsed = parseMcpToolName(targetName)
         const close = visible
           .filter(tool => parsed && (tool.name.includes(parsed.tool) || tool.name.startsWith(`mcp__${parsed.server}__`)))
@@ -618,8 +623,8 @@ export function install(rt) {
       if (result.isError) {
         const message = extractResultText(result)
         if (looksLikeArgsError(result, message) && targetDef.parameters) {
-          const plain = plainToolSchema(targetDef.parameters)
-          throw new Error(`${message}\n\nExpected parameters for ${targetName}: ${JSON.stringify(plain)}`)
+          const resolved = inlineToolSchemaRefs(targetDef.parameters)
+          throw new Error(`${message}\n\nExpected parameters for ${targetName}: ${JSON.stringify(resolved)}`)
         }
         throw new Error(message)
       }
