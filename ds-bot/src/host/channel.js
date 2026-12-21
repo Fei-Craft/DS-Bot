@@ -32,6 +32,7 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
+import { botTemplateRoutes, confirmBotTemplate } from './bot-templates.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -822,6 +823,7 @@ export function install(rt) {
   registerChannelRoutes('inbox', inboxRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  registerChannelRoutes('bot-templates', botTemplateRoutes(rt))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -1308,10 +1310,16 @@ export function install(rt) {
         }
         case 'create-bot': {
           await rt.bootstrap()
-          const bot = await rt.createBot({ name: body.name, role: body.role, color: body.color, instructions: body.instructions, brief: body.brief, avatar: body.avatar, model: body.model, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, agentPreset: body.agentPreset, section: body.section, sectionId: body.sectionId })
+          if (remote && body.templateChoice != null) return fail('Bot templates require the local window', 'bot/refused')
+          const form = { role: body.role, instructions: body.instructions, model: body.model, agentPreset: body.agentPreset, workDir: body.workDir }
+          const choice = remote ? null : body.templateChoice
+          if (choice === undefined && state.prefs.defaultBotTemplate) return fail('Review the default Bot template or continue without it.', 'bot/refused')
+          const template = choice == null ? {} : await confirmBotTemplate(rt, choice, { form, signal })
+          const bot = await rt.createBot({ ...form, name: body.name, color: body.color, brief: body.brief, avatar: body.avatar, effort: body.effort, workDir: body.workDir, extraDirs: body.extraDirs, section: body.section, sectionId: body.sectionId, ...template })
           return ok(bot)
         }
         case 'update-bot':
+          if (remote && body.templateChoice !== undefined) return fail('Bot templates require the local window', 'bot/refused')
           await rt.load()
           return ok(await rt.updateBot(body.id, body))
         // Give up one wait for a hand-off that will not come back: only that sub-work

@@ -1,6 +1,22 @@
 // Japanese (ja) localization for DS Bot client and DSH settings namespaces.
 
 export const JA = {
+  'Not enabled': '無効',
+  'Template value': 'テンプレートの値',
+  'Replace my text': '自分のテキストを置き換える',
+  'Replace label': 'ラベルを置き換える',
+  'Replace instructions': '指示を置き換える',
+  'Required': '必須',
+  'Manage capability access separately in Bot settings.': '機能へのアクセスは Bot 設定で個別に管理してください。',
+  'Set as default': '既定に設定',
+  'Apply template': 'テンプレートを適用',
+  'Default Bot template': '既定の Bot テンプレート',
+  'Bot template': 'Bot テンプレート',
+  'Browse templates': 'テンプレートを見る',
+  'Continue without template': 'テンプレートなしで続行',
+  'Choose a Bot template': 'Bot テンプレートを選択',
+  'No installed Bot templates.': 'インストール済みの Bot テンプレートはありません。',
+  'Review the default Bot template or continue without it.': '既定の Bot テンプレートを確認するか、テンプレートなしで続行してください。',
   'Now {value}': '現在：{value}',
   'What would you like to change?': '何を変更しますか？',
   'Apply': '適用',

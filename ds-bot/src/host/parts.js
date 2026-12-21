@@ -31,6 +31,7 @@ import { FORWARDED_UNKNOWN_SOURCE_KIND, imChannelNameOfSource, isContextOnlyMess
 import { buildCheckpointPack, clipHeadTail as packClipHeadTail, extractToolTrail, toolArgSummary as summarizeToolArg } from './context-pack.js'
 import { install as ensureContextRuntime } from './context-runtime.js'
 import { assembleLlmStream } from './models.js'
+import { assertBotTemplate } from './bot-templates.js'
 import { isImageUrlRejection } from './overload.js'
 import {
   assessPruneCacheImpact,
@@ -6331,7 +6332,16 @@ export function install(rt) {
     if (payload.step === 1 && rt.consumeEmptyTaskWake?.(agent.id) && (payload.messages?.length ?? 0) === 0) {
       return { kind: 'reject' }
     }
-    const local = rt.localAgentOf?.(rt.botOf(rt.selfOf(agent.id)))
+    const owner = rt.botOf(rt.selfOf(agent.id))
+    if (owner?.botTemplate && rt.isBotSession(agent.id)) {
+      try {
+        await assertBotTemplate(rt, owner, payload.signal)
+      } catch (error) {
+        payload.signal?.throwIfAborted()
+        throw new LlmError(error.message, 'BOT_TEMPLATE_UNAVAILABLE')
+      }
+    }
+    const local = rt.localAgentOf?.(owner)
     const route = splitRef(local)?.provider
     if (route !== undefined && rt.isLocalAgentAvailable?.(route) === false) {
       throw new LlmError(`Local agent ${route} is unavailable: its route is owned by another adapter`, 'LOCAL_AGENT_MISSING')

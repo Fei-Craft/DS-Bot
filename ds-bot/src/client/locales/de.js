@@ -1,6 +1,22 @@
 // German (de) localization for DS Bot client and DSH settings namespaces.
 
 export const DE = {
+  'Not enabled': 'Nicht aktiviert',
+  'Template value': 'Vorlagenwert',
+  'Replace my text': 'Meinen Text ersetzen',
+  'Replace label': 'Bezeichnung ersetzen',
+  'Replace instructions': 'Anweisungen ersetzen',
+  'Required': 'Erforderlich',
+  'Manage capability access separately in Bot settings.': 'Verwalte den Zugriff auf Funktionen separat in den Bot-Einstellungen.',
+  'Set as default': 'Als Standard festlegen',
+  'Apply template': 'Vorlage anwenden',
+  'Default Bot template': 'Standard-Bot-Vorlage',
+  'Bot template': 'Bot-Vorlage',
+  'Browse templates': 'Vorlagen durchsuchen',
+  'Continue without template': 'Ohne Vorlage fortfahren',
+  'Choose a Bot template': 'Bot-Vorlage auswählen',
+  'No installed Bot templates.': 'Keine Bot-Vorlagen installiert.',
+  'Review the default Bot template or continue without it.': 'Prüfe die Standard-Bot-Vorlage oder fahre ohne Vorlage fort.',
   'Now {value}': 'Jetzt {value}',
   'What would you like to change?': 'Was möchtest du ändern?',
   'Apply': 'Anwenden',

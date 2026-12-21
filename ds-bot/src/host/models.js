@@ -1155,7 +1155,7 @@ export function install(rt) {
     if (service === undefined) throw new Error('DS Bot is shutting down')
     const scoped = workspaceModels(ref, scope)
     const known = scoped === undefined ? await service.listModels(provider).catch(() => []) : await scoped
-    const probed = scoped === undefined && !known.some(entry => entry.id === model)
+    const probed = scope?.allowProbe !== false && scoped === undefined && !known.some(entry => entry.id === model)
     const served = probed ? await rt.localAgentModels(provider) : known
     if (served.some(entry => entry.id === model)) {
       if (probed) dropCatalog()
@@ -1190,6 +1190,7 @@ export function install(rt) {
   // what the provider serves.
   async function desiredModel(bot) {
     if (!bot.model) return undefined
+    if (bot.botTemplate?.model !== undefined) return bot.model
     if (isLocal(bot.model)) return bot.model
     const { entries, failed } = await listedCatalog()
     if (entries.some(entry => entry.ref === bot.model)) return bot.model

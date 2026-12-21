@@ -1,6 +1,22 @@
 // Korean (ko) localization for DS Bot client and DSH settings namespaces.
 
 export const KO = {
+  'Not enabled': '비활성화됨',
+  'Template value': '템플릿 값',
+  'Replace my text': '내 텍스트 바꾸기',
+  'Replace label': '라벨 바꾸기',
+  'Replace instructions': '지침 바꾸기',
+  'Required': '필수',
+  'Manage capability access separately in Bot settings.': '기능 접근 권한은 Bot 설정에서 별도로 관리하세요.',
+  'Set as default': '기본값으로 설정',
+  'Apply template': '템플릿 적용',
+  'Default Bot template': '기본 Bot 템플릿',
+  'Bot template': 'Bot 템플릿',
+  'Browse templates': '템플릿 둘러보기',
+  'Continue without template': '템플릿 없이 계속',
+  'Choose a Bot template': 'Bot 템플릿 선택',
+  'No installed Bot templates.': '설치된 Bot 템플릿이 없습니다.',
+  'Review the default Bot template or continue without it.': '기본 Bot 템플릿을 검토하거나 템플릿 없이 계속하세요.',
   'Now {value}': '현재 {value}',
   'What would you like to change?': '무엇을 바꿀까요?',
   'Apply': '적용',

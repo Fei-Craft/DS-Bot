@@ -1,6 +1,22 @@
 // French (fr) localization for DS Bot client and DSH settings namespaces.
 
 export const FR = {
+  'Not enabled': 'Non activée',
+  'Template value': 'Valeur du modèle',
+  'Replace my text': 'Remplacer mon texte',
+  'Replace label': 'Remplacer le libellé',
+  'Replace instructions': 'Remplacer les instructions',
+  'Required': 'Obligatoire',
+  'Manage capability access separately in Bot settings.': 'Gérez séparément l’accès aux fonctionnalités dans les paramètres du Bot.',
+  'Set as default': 'Définir par défaut',
+  'Apply template': 'Appliquer le modèle',
+  'Default Bot template': 'Modèle de Bot par défaut',
+  'Bot template': 'Modèle de Bot',
+  'Browse templates': 'Parcourir les modèles',
+  'Continue without template': 'Continuer sans modèle',
+  'Choose a Bot template': 'Choisir un modèle de Bot',
+  'No installed Bot templates.': 'Aucun modèle de Bot installé.',
+  'Review the default Bot template or continue without it.': 'Examinez le modèle de Bot par défaut ou continuez sans modèle.',
   'Now {value}': 'Actuellement {value}',
   'What would you like to change?': 'Que voulez-vous changer ?',
   'Apply': 'Appliquer',

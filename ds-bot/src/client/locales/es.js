@@ -1,6 +1,22 @@
 // Spanish (es) localization for DS Bot client and DSH settings namespaces.
 
 export const ES = {
+  'Not enabled': 'No habilitada',
+  'Template value': 'Valor de la plantilla',
+  'Replace my text': 'Reemplazar mi texto',
+  'Replace label': 'Reemplazar etiqueta',
+  'Replace instructions': 'Reemplazar instrucciones',
+  'Required': 'Obligatorio',
+  'Manage capability access separately in Bot settings.': 'Gestiona el acceso a las capacidades por separado en los ajustes del Bot.',
+  'Set as default': 'Establecer como predeterminada',
+  'Apply template': 'Aplicar plantilla',
+  'Default Bot template': 'Plantilla de Bot predeterminada',
+  'Bot template': 'Plantilla de Bot',
+  'Browse templates': 'Explorar plantillas',
+  'Continue without template': 'Continuar sin plantilla',
+  'Choose a Bot template': 'Elegir una plantilla de Bot',
+  'No installed Bot templates.': 'No hay plantillas de Bot instaladas.',
+  'Review the default Bot template or continue without it.': 'Revisa la plantilla de Bot predeterminada o continúa sin ella.',
   'Now {value}': 'Ahora {value}',
   'What would you like to change?': '¿Qué quieres cambiar?',
   'Apply': 'Aplicar',

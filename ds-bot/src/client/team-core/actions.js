@@ -392,6 +392,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     refreshModels: () => after(call('models')).catch(() => {}),
     // The Agent presets of the profile: the directory the Agent preset picker shows.
     presets: () => call('presets'),
+    botTemplates: () => call('bot-templates'),
+    previewBotTemplate: payload => call('preview-bot-template', payload),
+    defaultBotTemplate: choice => after(call('default-bot-template', { choice })),
     // One local agent's models: the first look starts its CLI, later ones read what it said.
     agentModels: route => after(call('local-agent-models', { route })).catch(() => {}),
     efforts: ref => call('efforts', { ref }),

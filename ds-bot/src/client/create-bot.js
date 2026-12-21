@@ -15,6 +15,7 @@ import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-c
 import { agentAvatar, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { hostText, t } from './i18n.js'
 import { nameProblem } from '../shared/mentions.js'
+import { BotTemplatePicker } from './bot-templates.js'
 
 const pick = list => list[Math.floor(Math.random() * list.length)]
 const randomLook = (avoid = {}) => {
@@ -50,6 +51,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [reading, readModels] = useAgentModels(actions)
   const [role, setRole] = useState('')
   const [instructions, setInstructions] = useState('')
+  const [template, setTemplate] = useState(undefined)
   const [workDir, setWorkDir] = useState('')
   const [extraDirs, setExtraDirs] = useState([])
   const local = mode === 'local'
@@ -61,7 +63,8 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const finalName = name.trim() || fallbackName
   const clash = roster.bots.some(bot => bot.name.toLowerCase() === finalName.toLowerCase())
   const problem = nameProblem(finalName)
-  const blocked = busy || clash || Boolean(problem) || (local && chosen === '')
+  const needsTemplateReview = roster.prefs?.defaultBotTemplate && template === undefined
+  const blocked = busy || clash || Boolean(problem) || (local && chosen === '') || needsTemplateReview
   const runFolder = task => Promise.resolve(task).catch((failure) => {
     setError(failure?.message ?? String(failure))
     return false
@@ -71,7 +74,8 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setError('')
     setBusy(true)
     try {
-      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId }))
+      const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId })
+      const bot = await actions.createBot({ ...payload, templateChoice: template?.choice ?? template })
       onCreated(bot)
     } catch (failure) {
       setError(failure?.message ?? String(failure))
@@ -124,6 +128,11 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     // The library is a block of its own under the look, not a part of the button row.
     library ? h(AvatarLibraryPanel, { actions, onPick: entry => { setImage(entry.image); setLibrary(false) } }) : null,
     h('div', { className: 'bt-create-section' },
+      h(BotTemplatePicker, { actions, defaultKey: roster.prefs?.defaultBotTemplate, selected: template, disabled: busy,
+        form: { role, instructions, model: chosen, agentPreset: local ? undefined : pickedPreset, workDir: workDir || undefined },
+        onConfirm: (choice, title) => setTemplate({ key: choice.key, title, choice }), onClear: () => setTemplate(null),
+      }),
+      needsTemplateReview ? h('span', { className: 'bt-note' }, t('Review the default Bot template or continue without it.')) : null,
       h('div', { className: 'bt-create-row' },
         h('label', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Name')),

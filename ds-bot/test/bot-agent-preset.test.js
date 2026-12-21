@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -184,6 +184,107 @@ const until = async (check, ms = 3000) => {
   }
 }
 const text = message => (message.content ?? []).map(block => block.text ?? '').join('\n')
+
+test('installed Bot template variants preview, preserve later edits and block runs after removal', async t => {
+  const host = start()
+  t.after(host.stop)
+  const namespace = 'com.github.fei-craft.ds-bot'
+  const root = join(host.home, 'variant-source')
+  mkdirSync(join(root, namespace, 'presets'), { recursive: true })
+  const definitions = {
+    base: { role: 'Reviewer', instructions: 'Check changes.', agentPreset: 'research' },
+    concise: { extends: 'base', instructions: 'Keep it short.', capabilities: [{ type: 'skill', id: 'notes' }] },
+    detailed: { extends: 'base', instructions: 'Explain the findings.' },
+    cycle: { extends: 'cycle' },
+    missing: { extends: 'absent' },
+    unsafe: { private: false, permission: 'full-access' },
+  }
+  const manifest = keys => writeFileSync(join(root, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.1.0/plugin.schema.json', name: 'reviewers',
+    extensions: { [namespace]: { presets: keys.map(id => namespace + '/presets/' + id + '.json') } },
+  }))
+  const fixture = (id, data) => writeFileSync(join(root, namespace, 'presets', id + '.json'), JSON.stringify(data))
+  for (const [id, data] of Object.entries(definitions)) fixture(id, data)
+  const skill = join(root, 'skills', 'notes')
+  mkdirSync(skill, { recursive: true })
+  writeFileSync(join(skill, 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nNotes.')
+  manifest(Object.keys(definitions))
+  const ok = async (endpoint, payload) => {
+    const result = await host.call(endpoint, payload)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    return result.value
+  }
+  const failure = async (endpoint, payload) => {
+    const result = await host.call(endpoint, payload)
+    assert.equal(result.ok, false, JSON.stringify(result))
+    return JSON.stringify(result)
+  }
+  const { preview } = await ok('plugins-preview', { path: root })
+  const { managed: [initial] } = await ok('plugins-install-managed', { path: root, fingerprint: preview.fingerprint })
+  let record = initial
+  const keyOf = id => initial.components.find(c => c.type === 'preset' && c.id === id).key
+  const key = keyOf('concise')
+  const inspect = (id = 'concise', botId) => ok('preview-bot-template', { key: keyOf(id), botId })
+  for (const [id, reason] of [['cycle', /cycle/], ['missing', /Missing Bot template base/], ['unsafe', /Invalid Bot template fields/]]) {
+    assert.match(await failure('preview-bot-template', { key: keyOf(id) }), reason)
+  }
+  const first = await inspect('concise', 'chief')
+  assert.equal(first.recommendations[0].status, 'not-authorized')
+  assert.equal((await inspect('detailed', 'chief')).diff[1].candidate, 'Explain the findings.')
+  assert.equal(host.rt.botOf('chief').instructions, '')
+  const choice = view => ({ key: view.key, review: view.review })
+  await ok('update-bot', { id: 'chief', templateChoice: choice(first), private: true, permission: 'full-access' })
+  const chief = host.rt.botOf('chief')
+  assert.equal(chief.role, 'Lead')
+  assert.equal(chief.instructions, 'Keep it short.')
+  assert.equal(chief.private, undefined)
+  assert.equal(chief.permission, undefined)
+  assert.deepEqual(host.rt.state.mainBotIds, ['chief'])
+  assert.equal(chief.agentPreset, 'research')
+  assert.equal(chief.capabilities?.length ?? 0, 0)
+  await ok('update-bot', { id: 'chief', instructions: 'My later instructions.' })
+  assert.match(await failure('update-bot', { id: 'chief', templateChoice: choice(first) }), /changed/)
+  const change = async action => {
+    const scope = { sourceId: record.sourceId, expectedGeneration: record.generation }
+    const { token } = await ok('plugins-preview-change-managed', { ...scope, change: action })
+    const { managed: [saved] } = await ok('plugins-' + action, { ...scope, token })
+    record = saved
+  }
+  manifest(Object.keys(definitions).reverse())
+  fixture('concise', { ...definitions.concise, instructions: 'New template instructions.' })
+  await change('update-managed')
+  const updated = await inspect('concise', 'chief')
+  assert.equal(updated.key, key)
+  assert.deepEqual(updated.diff[1], { field: 'instructions', base: 'Keep it short.', current: 'My later instructions.', candidate: 'New template instructions.', keep: true })
+  await ok('update-bot', { id: 'chief', templateChoice: choice(updated) })
+  assert.equal(chief.instructions, 'My later instructions.')
+  await ok('default-bot-template', { choice: choice(await inspect('detailed')) })
+  assert.equal((await ok('bot-templates')).defaultKey, keyOf('detailed'))
+  assert.match(await failure('create-bot', { name: 'Writer' }), /Review the default Bot template/)
+  const writer = await ok('create-bot', { name: 'Writer', templateChoice: choice(await inspect('detailed')) })
+  assert.equal(writer.agentPreset, 'research')
+  assert.equal(writer.instructions, 'Explain the findings.')
+  const plain = await ok('create-bot', { name: 'Plain', templateChoice: null })
+  assert.equal(plain.botTemplate, undefined)
+  const copied = await ok('duplicate-bot', { id: 'chief' })
+  assert.equal(copied.instructions, 'My later instructions.')
+  assert.equal(copied.botTemplate.key, key)
+  assert.equal(copied.capabilities?.length ?? 0, 0)
+  await change('uninstall-managed')
+  assert.match(await failure('preview-bot-template', { key, botId: 'chief' }), /unavailable/)
+  assert.match(await failure('duplicate-bot', { id: 'chief' }), /unavailable/)
+  await assert.rejects(host.step(host.chatOf('chief')), /selected Bot template is unavailable/)
+  assert.equal(chief.botTemplate.key, key)
+  await change('restore-managed')
+  assert.equal((await inspect('concise', 'chief')).key, key)
+  assert.equal(chief.instructions, 'My later instructions.')
+  const replacement = await inspect('concise', 'chief')
+  await ok('update-bot', { id: 'chief', templateChoice: { ...choice(replacement), replace: ['instructions'] } })
+  assert.equal(chief.instructions, 'New template instructions.')
+  await ok('update-bot', { id: 'chief', templateChoice: null })
+  assert.equal(chief.botTemplate, undefined)
+  assert.equal(chief.instructions, 'New template instructions.')
+})
 
 const completedTurnEvents = () => [
   { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
