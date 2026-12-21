@@ -204,9 +204,30 @@ export const externalWaitSessions = recorded => Array.isArray(recorded) ? record
 
 const withoutExternalWaits = (metaJson) => {
   const meta = fromJson(metaJson)
-  if (meta?.externalWaits === undefined) return metaJson
+  if (meta?.externalWaits === undefined && meta?.externalWaitsStale === undefined) return metaJson
   delete meta.externalWaits
+  delete meta.externalWaitsStale
   return Object.keys(meta).length === 0 ? null : toJson(meta)
+}
+
+const hasRecordedExternalWaitIds = recorded => externalWaitSessions(recorded)
+  .some(session => (session?.jobIds?.length ?? 0) > 0 || (session?.subagentIds?.length ?? 0) > 0)
+
+// When leaving `waiting` or entering `waiting` without a fresh snapshot:
+// drop empty snapshots outright, and mark non-empty snapshots stale so
+// cross-part job/subagent provenance survives until the next snapshot while
+// `hasWorkExternalWaits` still falls back to session-level running activity.
+const invalidateExternalWaits = (metaJson) => {
+  const meta = fromJson(metaJson)
+  if (meta?.externalWaits === undefined && meta?.externalWaitsStale === undefined) return metaJson
+  if (!hasRecordedExternalWaitIds(meta.externalWaits)) {
+    delete meta.externalWaits
+    delete meta.externalWaitsStale
+    return Object.keys(meta).length === 0 ? null : toJson(meta)
+  }
+  if (meta.externalWaitsStale === true) return metaJson
+  meta.externalWaitsStale = true
+  return toJson(meta)
 }
 
 const nonEmptyString = (value, field) => {
@@ -1516,7 +1537,8 @@ export function openCoordinationDb({
     if (waitingOnExternalActivity(workRow)) return undefined
     if (workRow.status === 'waiting' || workRow.status === 'idle' || workRow.status === 'queued') {
       if (workRow.status !== 'queued') {
-        db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, workRow.work_id)
+        db.prepare("UPDATE works SET status = 'queued', meta_json = ?, updated_at = ? WHERE work_id = ?")
+          .run(invalidateExternalWaits(workRow.meta_json), ts, workRow.work_id)
       }
       const refreshed = stmt.getWork.get(workRow.work_id)
       enqueueReadyInternal(refreshed, priority ?? (refreshed.kind === 'foreground' ? 'foreground' : refreshed.priority), reason, ts)
@@ -1855,6 +1877,7 @@ export function openCoordinationDb({
         clearPendingSessionBindMeta(existing, ts)
       }
       if (enqueue && (existing.status === 'idle' || existing.status === 'waiting')) {
+        const current = stmt.getWork.get(workId)
         db.prepare(`
           UPDATE works
           SET status = 'queued',
@@ -1863,9 +1886,10 @@ export function openCoordinationDb({
               claimed_at = NULL,
               active_delivery_key = NULL,
               active_turn = NULL,
+              meta_json = ?,
               updated_at = ?
           WHERE work_id = ?
-        `).run(ts, workId)
+        `).run(invalidateExternalWaits(current?.meta_json), ts, workId)
         const refreshed = stmt.getWork.get(workId)
         enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : refreshed.priority, reason, ts)
       }
@@ -2048,7 +2072,8 @@ export function openCoordinationDb({
           else readyPriority = refreshed.priority
         }
         if (refreshed.status !== 'queued') {
-          db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, workId)
+          db.prepare("UPDATE works SET status = 'queued', meta_json = ?, updated_at = ? WHERE work_id = ?")
+            .run(invalidateExternalWaits(refreshed.meta_json), ts, workId)
         }
         enqueueReadyInternal(refreshed, readyPriority, kind, ts)
         readyEnqueued = true
@@ -2386,7 +2411,7 @@ export function openCoordinationDb({
           }
         } else if ((workRow.kind === 'foreground' && inboxMessage !== undefined) || allRequiredCleared || allBlockingCleared) {
           if (canWakeNullClaimRunning) {
-            const nextMetaJson = withoutRequeuedClaimMeta(workRow.meta_json)
+            const nextMetaJson = invalidateExternalWaits(withoutRequeuedClaimMeta(workRow.meta_json))
             db.prepare(`
               UPDATE works
               SET status = 'queued',
@@ -3031,10 +3056,11 @@ export function openCoordinationDb({
             claimed_at = NULL,
             active_delivery_key = NULL,
             active_turn = NULL,
+            meta_json = ?,
             updated_at = ?
         WHERE work_id = ?
           AND status IN ('running', 'queued', 'idle')
-      `).run(ts, workId)
+      `).run(invalidateExternalWaits(work.meta_json), ts, workId)
       return mapWork(stmt.getWork.get(workId))
     })
   }
@@ -3173,7 +3199,7 @@ export function openCoordinationDb({
       }
 
       if (status === 'not_found' || (status === 'aborted' && !consumed)) {
-        const nextMetaJson = withRequeuedClaimMeta(work)
+        const nextMetaJson = invalidateExternalWaits(withRequeuedClaimMeta(work))
         db.prepare(`
           UPDATE works
           SET status = 'queued',
@@ -3208,7 +3234,7 @@ export function openCoordinationDb({
           })
           return { action: 'needs_verification', work: paused.work }
         }
-        const nextMetaJson = withRequeuedClaimMeta(work)
+        const nextMetaJson = invalidateExternalWaits(withRequeuedClaimMeta(work))
         db.prepare(`
           UPDATE works
           SET status = 'queued',
@@ -3253,9 +3279,10 @@ export function openCoordinationDb({
                   claim_token = NULL,
                   claim_owner = NULL,
                   claimed_at = NULL,
+                  meta_json = ?,
                   updated_at = ?
               WHERE work_id = ?
-            `).run(ts, workId)
+            `).run(invalidateExternalWaits(work.meta_json), ts, workId)
             const refreshed = stmt.getWork.get(workId)
             enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : 'interactive', 'reconcile_unread', ts)
             return { action: 'requeue', work: mapWork(stmt.getWork.get(workId)) }
@@ -3267,9 +3294,10 @@ export function openCoordinationDb({
                 claim_token = NULL,
                 claim_owner = NULL,
                 claimed_at = NULL,
+                meta_json = ?,
                 updated_at = ?
             WHERE work_id = ?
-          `).run(nextStatus, ts, workId)
+          `).run(nextStatus, invalidateExternalWaits(work.meta_json), ts, workId)
           return { action: 'yielded', work: mapWork(stmt.getWork.get(workId)) }
         }
         if (autoSettle) {
@@ -3351,9 +3379,10 @@ export function openCoordinationDb({
               claim_owner = NULL,
               claimed_at = NULL,
               error_json = ?,
+              meta_json = ?,
               updated_at = ?
           WHERE work_id = ?
-        `).run(nextStatus, toJson(failure), ts, workId)
+        `).run(nextStatus, toJson(failure), invalidateExternalWaits(work.meta_json), ts, workId)
         if (nextStatus === 'queued') {
           const refreshed = stmt.getWork.get(workId)
           enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : refreshed.priority, 'failed_turn_pending_inbox', ts)
@@ -3511,10 +3540,14 @@ export function openCoordinationDb({
       if (recordExternalWaits || (hasRequeuedClaim && existingMeta?.requeuedClaim !== undefined)) {
         const meta = existingMeta ?? fromJson(work.meta_json) ?? {}
         if (hasRequeuedClaim) delete meta.requeuedClaim
-        if (recordExternalWaits) meta.externalWaits = externalWaits
+        if (recordExternalWaits) {
+          meta.externalWaits = externalWaits
+          delete meta.externalWaitsStale
+        }
         nextMetaJson = Object.keys(meta).length > 0 ? toJson(meta) : null
       }
       if (targetStatus === 'idle') nextMetaJson = withoutExternalWaits(nextMetaJson)
+      else if (!recordExternalWaits) nextMetaJson = invalidateExternalWaits(nextMetaJson)
 
       db.prepare(`
         UPDATE works
@@ -4273,6 +4306,14 @@ export function openCoordinationDb({
         const nextMeta = { ...meta, pauseCount: (Number.isInteger(meta.pauseCount) ? meta.pauseCount : 0) + 1 }
         delete nextMeta.requeuedClaim
         delete nextMeta.claimedPriorReadSeqs
+        if (nextMeta.externalWaits !== undefined || nextMeta.externalWaitsStale !== undefined) {
+          if (!hasRecordedExternalWaitIds(nextMeta.externalWaits)) {
+            delete nextMeta.externalWaits
+            delete nextMeta.externalWaitsStale
+          } else {
+            nextMeta.externalWaitsStale = true
+          }
+        }
         updateStmt.run(status, toSql(reason), toJson(detail), toJson(nextMeta), ts, target.work_id)
         stmt.deleteReady.run(target.work_id)
         pausedWorkIds.push(target.work_id)
@@ -4336,7 +4377,7 @@ export function openCoordinationDb({
       // Pass 1: move all resumed targets out of paused/needs_verification first so
       // `blockingRequiredWaitsFor` sees concurrently resumed children as live again.
       for (const target of targets) {
-        const nextMetaJson = withoutRequeuedClaimMeta(target.meta_json)
+        const nextMetaJson = invalidateExternalWaits(withoutRequeuedClaimMeta(target.meta_json))
         clearPause.run(resetProgress ? 1 : 0, resetProgress ? 1 : 0, resetProgress ? 1 : 0, nextMetaJson, ts, target.work_id)
         resumedWorkIds.push(target.work_id)
       }
@@ -4484,7 +4525,7 @@ export function openCoordinationDb({
       const ts = now()
       clearPendingSessionBindMeta(work, ts)
       const currentForRequeue = stmt.getWork.get(workId)
-      const nextMetaJson = withRequeuedClaimMeta(currentForRequeue)
+      const nextMetaJson = invalidateExternalWaits(withRequeuedClaimMeta(currentForRequeue))
       db.prepare(`
         UPDATE works
         SET status = 'queued',
@@ -4529,7 +4570,7 @@ export function openCoordinationDb({
       const ts = now()
       clearPendingSessionBindMeta(work, ts)
       const current = stmt.getWork.get(workId)
-      const nextMetaJson = withoutRequeuedClaimMeta(current.meta_json)
+      const nextMetaJson = invalidateExternalWaits(withoutRequeuedClaimMeta(current.meta_json))
       db.prepare(`
         UPDATE works
         SET status = 'queued',
@@ -4840,7 +4881,8 @@ export function openCoordinationDb({
         if (work.status === 'waiting' && busyWorkIds?.has(work.work_id) === true) continue
         if (busyWorkIds === undefined && waitingOnExternalActivity(work)) continue
         if (blockingRequiredWaitsFor(work) > 0) continue
-        db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
+        db.prepare("UPDATE works SET status = 'queued', meta_json = ?, updated_at = ? WHERE work_id = ?")
+          .run(invalidateExternalWaits(work.meta_json), ts, work.work_id)
         const refreshed = stmt.getWork.get(work.work_id)
         enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : refreshed.priority, reason, ts)
         results.push({ workId: work.work_id, action: 'requeued', reason: 'held_wait_unblocked', work: mapWork(refreshed) })

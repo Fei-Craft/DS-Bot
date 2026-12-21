@@ -5095,6 +5095,7 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     first.rt.coordDb.receiveMessage({ workId: work.workId, kind: 'answer', bodyPreview: 'Pending answer' })
     assert.deepEqual(first.rt.jobsForWork(first.callee.id, work.workId), ['restart-owned'])
     assert.deepEqual(first.rt.coordDb.getWork(work.workId).meta?.externalWaits?.jobIds, ['previous-job'])
+    assert.equal(first.rt.coordDb.getWork(work.workId).meta?.externalWaitsStale, true)
     first.ctx.dispose()
 
     const { rt, callee, caller, begin, end } = delegationWaitRig(t, { home, jobs })
@@ -5112,6 +5113,167 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     await rt.kickScheduler()
     assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
     assert.equal(caller.followups[0].msg.source.replyTo, work.workId)
+  })
+
+  it('#3532 Margo-1: stale meta.externalWaits is cleared across wake, reconcile, pause/resume, and yield without snapshot', async (t) => {
+    const home = makeHome()
+    const jobs = []
+    const first = delegationWaitRig(t, { home, jobs })
+    const work = await first.start()
+    first.begin(1)
+    const { wait: wait1 } = first.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:m1-1', required: true })
+    first.end(1, 'Waiting with empty snapshot')
+    assert.deepEqual(first.rt.coordDb.getWork(work.workId).meta?.externalWaits, { sessionId: first.callee.id, jobIds: [], subagentIds: [] })
+
+    // Leaving waiting clears empty stale snapshot.
+    assert.equal(first.rt.coordDb.resolveWait({ waitId: wait1.waitId }).workWoken, true)
+    assert.equal(first.rt.coordDb.getWork(work.workId).meta?.externalWaits, undefined)
+    await first.rt.kickScheduler()
+    first.begin(2)
+    // Seed an empty stale snapshot directly before pause/resume transitions and confirm both strip it.
+    first.rt.coordDb.updateWorkMeta(work.workId, m => ({ ...m, externalWaits: { sessionId: first.callee.id, jobIds: [], subagentIds: [] } }))
+    first.rt.coordDb.pauseWork(work.workId, { reason: 'check_pause' })
+    assert.equal(first.rt.coordDb.getWork(work.workId).meta?.externalWaits, undefined)
+    first.rt.coordDb.updateWorkMeta(work.workId, m => ({ ...m, externalWaits: { sessionId: first.callee.id, jobIds: [], subagentIds: [] } }))
+    first.rt.coordDb.resumeWork(work.workId)
+    assert.equal(first.rt.coordDb.getWork(work.workId).meta?.externalWaits, undefined)
+
+    // Re-claim and start a live job with an open required wait before restart.
+    await first.rt.kickScheduler()
+    first.begin(3)
+    const { wait: wait2 } = first.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:m1-2', required: true })
+    first.rt.coordDb.updateWorkMeta(work.workId, m => ({ ...m, externalWaits: { sessionId: first.callee.id, jobIds: [], subagentIds: [] } }))
+    jobs.push({ id: 'live-after-restart', status: 'running' })
+    first.ctx.dispose()
+
+    // Restart: reconcileDeliveryStatus returns work to waiting without a fresh snapshot, so stale snapshot must clear.
+    const second = delegationWaitRig(t, { home, jobs })
+    const rec = second.rt.coordDb.reconcileDeliveryStatus({
+      workId: work.workId,
+      deliveryStatus: { status: 'completed', consumed: true, turn: 3, yielded: true },
+    })
+    assert.equal(rec.work.status, 'waiting')
+    assert.equal(rec.work.meta?.externalWaits, undefined)
+    assert.equal(second.rt.hasWorkExternalWaits(rec.work), true)
+    // Closing wait2 must NOT wake work while live-after-restart is still running.
+    assert.equal(second.rt.coordDb.resolveWait({ waitId: wait2.waitId }).workWoken, false)
+    assert.equal(second.rt.coordDb.getWork(work.workId).status, 'waiting')
+    // Once the job finishes, sweep wakes the work cleanly.
+    jobs.pop()
+    assert.equal(second.rt.hasWorkExternalWaits(second.rt.coordDb.getWork(work.workId)), false)
+    second.rt.coordDb.sweepStarvedWaitingWorks({ busySessionIds: new Set(), busyWorkIds: new Set() })
+    assert.equal(second.rt.coordDb.getWork(work.workId).status, 'queued')
+
+    // Non-empty stale snapshot also keeps provenance for cross-part/cancel while forcing session fallback after restart.
+    await second.rt.kickScheduler()
+    second.begin(4)
+    const { wait: wait3 } = second.rt.coordDb.addWait({ workId: work.workId, kind: 'user_question', targetId: 'question:m1-3', required: true })
+    second.rt.coordDb.updateWorkMeta(work.workId, m => ({ ...m, externalWaits: { sessionId: second.callee.id, jobIds: ['old-finished'], subagentIds: [] } }))
+    second.rt.coordDb.pauseWork(work.workId, { reason: 'check_nonempty_pause' })
+    const pausedNonEmpty = second.rt.coordDb.getWork(work.workId)
+    assert.deepEqual(pausedNonEmpty.meta?.externalWaits?.jobIds, ['old-finished'])
+    assert.equal(pausedNonEmpty.meta?.externalWaitsStale, true)
+    second.rt.coordDb.resumeWork(work.workId)
+    await second.rt.kickScheduler()
+    second.begin(5)
+    jobs.push({ id: 'live-after-nonempty-stale', status: 'running' })
+    const recNonEmpty = second.rt.coordDb.reconcileDeliveryStatus({
+      workId: work.workId,
+      deliveryStatus: { status: 'completed', consumed: true, turn: 5, yielded: true },
+    })
+    assert.equal(recNonEmpty.work.status, 'waiting')
+    assert.equal(recNonEmpty.work.meta?.externalWaitsStale, true)
+    assert.equal(second.rt.hasWorkExternalWaits(recNonEmpty.work), true)
+    assert.equal(second.rt.coordDb.resolveWait({ waitId: wait3.waitId }).workWoken, false)
+    jobs.pop()
+    assert.equal(second.rt.hasWorkExternalWaits(second.rt.coordDb.getWork(work.workId)), false)
+  })
+
+  it('#3532 Margo-2: adopted live turn after in-place reload preserves untracked running jobs and post-reload job/registered', async (t) => {
+    const home = makeHome()
+    const jobs = [{ id: 'pre-reload-job', status: 'running' }]
+    const rig = delegationWaitRig(t, { home, jobs })
+    rig.rt.chatOwners = new Map()
+    rig.rt.selfOf = id => id === rig.callee.id ? 'callee' : (id === rig.caller.id ? 'caller' : undefined)
+    rig.rt.save = async () => {}
+    const work = await rig.start()
+    const started = rig.begin(1)
+    // Simulate in-place reload: live turn is adopted while sessionJobs and entry.calls are empty.
+    rig.callee.status = 'running'
+    rig.callee.session.snapshotEvents = () => [
+      { type: 'turn/start', time: 1, data: { turn: 1 } },
+      { type: 'user/message', time: 2, data: { source: started } },
+    ]
+    rig.rt.live.delete(rig.callee.id)
+    await rig.rt.adoptLiveTurnMaps()
+    assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 1), true)
+    // Post-reload job/registered for a pre-reload tool call (entry.calls empty) is still captured.
+    jobs.push({ id: 'post-reload-reg', status: 'running' })
+    rig.ctx.emit('session/event', rig.callee.session, {
+      type: 'job/registered', data: { owner: rig.callee.id, jobId: 'post-reload-reg', toolCall: { callId: 'pre-reload-call' } },
+    })
+    assert.deepEqual(
+      rig.rt.jobsForWork(rig.callee.id, work.workId, { turn: 1, adopted: true }).sort(),
+      ['post-reload-reg', 'pre-reload-job'],
+    )
+    // When adopted turn 1 ends via real turn/end (live entry retained with lastAdoptedTurn),
+    // both jobs are persisted in meta.externalWaits so work waits instead of settling early.
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    const afterEnd = rig.rt.coordDb.getWork(work.workId)
+    assert.equal(afterEnd.status, 'waiting')
+    assert.deepEqual(afterEnd.meta?.externalWaits?.jobIds?.sort(), ['post-reload-reg', 'pre-reload-job'])
+    assert.equal(rig.caller.followups.length, 0)
+    // A subsequent non-adopted turn on the same session must restore strict workId isolation.
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'turn/start', data: { turn: 2 } })
+    assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 2), false)
+    assert.equal(rig.rt.isAdoptedTurn(rig.callee.id, 1), false)
+    jobs.push({ id: 'unrelated-job', status: 'running' })
+    assert.equal(rig.rt.jobsForWork(rig.callee.id, work.workId, { turn: 2 }).includes('unrelated-job'), false)
+  })
+
+  it('#3532 Margo-3: savedIds never claim a continuable subagent resumed by another work or user turn, while keeping unknown-owner restart fallback', async (t) => {
+    const home = makeHome()
+    const rig = delegationWaitRig(t, { home, jobs: [] })
+    const stopped = []
+    rig.rt.stopSubagents = async (_sid, opts) => { stopped.push(opts) }
+    rig.rt.groupOwners = new Map([[rig.callee.id, { roomId: 'r1', botId: 'botB' }]])
+    const workA = rig.rt.coordDb.createWork({ workId: 'w-a', botId: 'botB', kind: 'task', sessionId: rig.callee.id }).work
+    const workB = rig.rt.coordDb.createWork({ workId: 'w-b', botId: 'botB', kind: 'task', sessionId: rig.callee.id }).work
+
+    // Work A starts continuable child-c on a group member session (no coordDb call wait), records savedIds, and child-c ends.
+    rig.rt.liveOf(rig.callee.id).turn = 1
+    rig.rt.liveOf(rig.callee.id).info = { coordWorkId: workA.workId }
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'subagent/catalog', data: { childId: 'child-c', label: 'Run 1' } })
+    rig.rt.coordDb.parkWaiting(workA.workId)
+    rig.rt.coordDb.updateWorkMeta(workA.workId, m => {
+      const next = { ...m, externalWaits: { sessionId: rig.callee.id, jobIds: [], subagentIds: ['child-c'] } }
+      delete next.externalWaitsStale
+      return next
+    })
+    rig.ctx.emit('subagent/end', { id: 'child-c' })
+
+    // Case 1: work B resumes continuable child-c -> work A must neither wait on nor stop child-c.
+    rig.rt.liveOf(rig.callee.id).turn = 2
+    rig.rt.liveOf(rig.callee.id).info = { coordWorkId: workB.workId }
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'subagent/catalog', data: { childId: 'child-c', label: 'Run 2' } })
+    assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workA.workId, { savedIds: ['child-c'] }), [])
+    assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workB.workId), ['child-c'])
+    assert.equal(rig.rt.hasWorkExternalWaits(rig.rt.coordDb.getWork(workA.workId)), false)
+    await rig.rt.abortWorkExecution(workA.workId, { reason: 'cancel A' })
+    assert.equal(stopped.length, 0, 'cancelling work A must not stop work B continuable child-c')
+    rig.ctx.emit('subagent/end', { id: 'child-c' })
+
+    // Case 2: plain non-work user turn resumes child-c (info.workId = null) -> work A must not claim it either.
+    rig.rt.liveOf(rig.callee.id).turn = 3
+    rig.rt.liveOf(rig.callee.id).info = undefined
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'subagent/catalog', data: { childId: 'child-c', label: 'User run' } })
+    assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workA.workId, { savedIds: ['child-c'] }), [])
+    rig.ctx.emit('subagent/end', { id: 'child-c' })
+
+    // Case 3: restart-adopted child-c with unknown owner (info.workId = undefined) still matches via savedIds.
+    rig.rt.live.delete(rig.callee.id)
+    rig.ctx.emit('session/event', rig.callee.session, { type: 'subagent/catalog', data: { childId: 'child-c', label: 'Adopted' } })
+    assert.deepEqual(rig.rt.subagentsForWork(rig.callee.id, workA.workId, { savedIds: ['child-c'] }), ['child-c'])
   })
 
   it('#3532: startup preserves a legacy idle child while its session has a live job', async (t) => {

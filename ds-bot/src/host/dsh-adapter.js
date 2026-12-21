@@ -4403,7 +4403,11 @@ export function install(rt) {
   const workExternalActivity = (work, sessionId, turn, excludedSubagents = closedSubagentsFor(work, sessionId)) => {
     const saved = externalWaitSessions(work.meta?.externalWaits).find(record => record.sessionId === sessionId)
     return {
-      jobIds: rt.jobsForWork?.(sessionId, work.workId, { turn, savedIds: Array.isArray(saved?.jobIds) ? saved.jobIds : [] }) ?? [],
+      jobIds: rt.jobsForWork?.(sessionId, work.workId, {
+        turn,
+        savedIds: Array.isArray(saved?.jobIds) ? saved.jobIds : [],
+        adopted: turn !== undefined && rt.isAdoptedTurn?.(sessionId, turn) === true,
+      }) ?? [],
       subagentIds: rt.subagentsForWork?.(sessionId, work.workId, {
         turn,
         savedIds: Array.isArray(saved?.subagentIds) ? saved.subagentIds : [],
@@ -4423,9 +4427,11 @@ export function install(rt) {
   }
 
   const hasWorkExternalWaits = (work, sessionIds = candidateSessionsForWork(work)) => {
-    // Only a recorded waiting row describes the current set of waits. A running
-    // or idle work may have started more activity since its last persisted yield.
-    const needsSessionFallback = work.status !== 'waiting' || work.meta?.externalWaits === undefined
+    // Only a fresh recorded waiting row describes the current set of waits. A running,
+    // idle, or invalidated waiting work may have started more activity since its last snapshot.
+    const needsSessionFallback = work.status !== 'waiting'
+      || work.meta?.externalWaits === undefined
+      || work.meta?.externalWaitsStale === true
     for (const sid of sessionIds) {
       const closedSubagents = closedSubagentsFor(work, sid)
       if (needsSessionFallback
@@ -7090,7 +7096,8 @@ export function install(rt) {
 
       for (const recorded of recordedWaits) {
         if (recorded.sessionId === sessionId || !Array.isArray(recorded.subagentIds) || recorded.subagentIds.length === 0) continue
-        const childIds = rt.subagentsForWork?.(recorded.sessionId, workId, { savedIds: recorded.subagentIds }) ?? []
+        const excludedIds = workId ? closedSubagentsFor({ workId }, recorded.sessionId) : undefined
+        const childIds = rt.subagentsForWork?.(recorded.sessionId, workId, { savedIds: recorded.subagentIds, excludedIds }) ?? []
         if (childIds.length === 0) continue
         for (const childId of childIds) ownedSubagentChildIds.delete(childId)
         await rt.stopSubagents?.(recorded.sessionId, { workId, childIds }).catch(() => {})
@@ -7118,7 +7125,8 @@ export function install(rt) {
         } else if (workId) {
           const saved = recordedWaits.find(record => record.sessionId === sessionId)?.subagentIds
           const savedIds = Array.isArray(saved) ? saved : []
-          for (const childId of rt.subagentsForWork?.(sessionId, workId, { savedIds }) ?? []) {
+          const excludedIds = closedSubagentsFor({ workId }, sessionId)
+          for (const childId of rt.subagentsForWork?.(sessionId, workId, { savedIds, excludedIds }) ?? []) {
             ownedSubagentChildIds.add(childId)
           }
           if (ownedSubagentChildIds.size > 0) {

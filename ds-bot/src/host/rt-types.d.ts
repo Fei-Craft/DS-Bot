@@ -848,6 +848,8 @@ export interface HostRuntime {
   isAdmittedForSend: any
   /** @owner src/host/bot-tasks.js */
   isAdmittedOn: any
+  /** @owner src/host/turns.js */
+  isAdoptedTurn: any
   /** @owner src/host/resume.js */
   isAdoptingLiveWork: any
   /** @owner src/host/store.js */
