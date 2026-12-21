@@ -75,6 +75,10 @@ export function mergeWithdrawnDraft(existingDraft: string, withdrawnText: string
   return `${existingDraft.trimEnd()}\n${withdrawnText}`
 }
 
+function nonEmptyId(value: string | undefined): string | undefined {
+  return value !== undefined && value !== '' ? value : undefined
+}
+
 /**
  * Resolves the active session id used to read `team.sessionQueues` and target
  * `bot-queue-update`. Group chats (`kind === 'room'`) roll to a fresh session id
@@ -90,12 +94,9 @@ export function resolveQueueSessionId(params: {
   pageTipSessionId?: string
 }): string | undefined {
   if (params.kind === 'room') {
-    const resolved = params.roomSessionId ?? params.pageTipSessionId ?? params.roomId
-    return resolved !== undefined && resolved !== '' ? resolved : undefined
+    return nonEmptyId(params.roomSessionId) ?? nonEmptyId(params.pageTipSessionId) ?? nonEmptyId(params.roomId)
   }
-  const resolved = (params.sessionId !== undefined && params.sessionId !== '' ? params.sessionId : undefined)
-    ?? (params.kind === 'bot' ? params.botSessionId : undefined)
-  return resolved !== undefined && resolved !== '' ? resolved : undefined
+  return nonEmptyId(params.sessionId) ?? (params.kind === 'bot' ? nonEmptyId(params.botSessionId) : undefined)
 }
 
 /**

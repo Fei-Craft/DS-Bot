@@ -114,6 +114,14 @@ test('resolveQueueSessionId uses room.sessionId (or page.tip.sessionId) over roo
     'r2',
   )
   assert.equal(
+    resolveQueueSessionId({ kind: 'room', sessionId: 'g1', roomId: 'g1', roomSessionId: '', pageTipSessionId: 'r2' }),
+    'r2',
+  )
+  assert.equal(
+    resolveQueueSessionId({ kind: 'room', sessionId: 'g1', roomId: 'g1', roomSessionId: '', pageTipSessionId: '' }),
+    'g1',
+  )
+  assert.equal(
     resolveQueueSessionId({ kind: 'room', sessionId: 'g1', roomId: 'g1' }),
     'g1',
   )
