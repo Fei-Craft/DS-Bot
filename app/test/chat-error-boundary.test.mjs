@@ -783,13 +783,19 @@ test('Overlays lazy shell catches chunk-load failure, clears covering overlays, 
     assert.equal(outerCaught, 0, 'chunk-load failure must not trip outer Contain')
     assert.equal(closedInbox, 1, 'chunk-load failure must clear inbox so main is never stranded inert')
     assert.equal(closedOverlay, 1, 'chunk-load failure must clear covering overlay state')
+    assert.equal(coversConversation({ inbox: true }), false, 're-opening Inbox while Overlays chunk failed must not lock main inert')
+    assert.equal(coversConversation({ newChat: true }), false, 're-opening New Chat while Overlays chunk failed must not lock main inert')
     const retryBtn = errEl.querySelector('button')
     assert.ok(retryBtn, 'overlays fallback must expose Retry button')
     const attemptsBeforeRetry = loadAttempts
     assert.ok(attemptsBeforeRetry >= 1)
     allowLoad = true
-    await React.act(async () => { clickEl(retryBtn) })
+    await React.act(async () => {
+      clickEl(retryBtn)
+      await new Promise(r => setTimeout(r, 20))
+    })
     assert.ok(container.querySelector('.overlays-ok'), 'Retry must reset LazyOverlays and mount Overlays cleanly')
+    assert.equal(coversConversation({ newChat: true }), true, 'coversConversation resumes once Overlays chunk recovers')
     assert.ok(loadAttempts > attemptsBeforeRetry, 'Retry must re-run the lazy loader after reset()')
 
     // Runtime render errors inside OverlaysImpl must bubble straight to App's outer Contain/closeOverlays.

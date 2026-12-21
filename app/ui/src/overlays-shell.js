@@ -7,7 +7,8 @@ import { Suspense, createElement as h, useCallback, useEffect, useRef } from 're
 import { ChatErrorBoundary } from './error-boundary.js'
 import { createChunkLoader, createRetryableLazy } from './retryable-lazy.js'
 
-export const coversConversation = ui => Boolean(ui.newChat) || ui.inbox === true
+let overlaysChunkFailed = false
+export const coversConversation = ui => !overlaysChunkFailed && (Boolean(ui.newChat) || ui.inbox === true)
 
 const CHUNK_LOAD_TAG = Symbol('overlays-chunk-load')
 const isChunkLoadError = error => Boolean(error?.[CHUNK_LOAD_TAG])
@@ -59,16 +60,18 @@ function closeCoveringOverlays(actions) {
   actions.closeOverlay?.()
 }
 
-function LoadedSignal({ onLoaded }) {
+function LoadedSignal({ onLoaded, onMounted }) {
   useEffect(() => {
+    onMounted?.()
     const id = setTimeout(() => { onLoaded?.() }, 0)
     return () => clearTimeout(id)
-  }, [onLoaded])
+  }, [onLoaded, onMounted])
   return null
 }
 
 export function Overlays(props) {
   const boundaryRef = useRef(null)
+  const onMounted = useCallback(() => { overlaysChunkFailed = false }, [])
   const onLoaded = useCallback(() => { boundaryRef.current?.confirmRecovery?.() }, [])
   useEffect(() => {
     // Warm notification-watcher in parallel with overlays-lazy so cold-start transitions aren't serialized.
@@ -81,7 +84,10 @@ export function Overlays(props) {
     actions: props?.actions,
     shouldCatch: isChunkLoadError,
     deferRetryReset: true,
-    onError: () => closeCoveringOverlays(props?.actions),
+    onError: () => {
+      overlaysChunkFailed = true
+      closeCoveringOverlays(props?.actions)
+    },
     onRetry: () => LazyOverlays.reset(),
-  }, h(Suspense, { fallback: null }, h(LazyOverlays, props), h(LoadedSignal, { onLoaded })))
+  }, h(Suspense, { fallback: null }, h(LazyOverlays, props), h(LoadedSignal, { onLoaded, onMounted })))
 }
