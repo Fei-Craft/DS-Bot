@@ -19,6 +19,7 @@ import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HE
 import { textOf } from '../text.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isLocalAgentInputBlockCode, isOutputConfigLimitMessage, isOverloadFailure, normalizeFailureCode } from '../overload.js'
 import { engineOf, cliMode, grokSocketIsolationAvailable, localTeamCall, MIN_GROK_SOCKET_VERSION, signInFor, sortEfforts, supportsSecretEnv } from './engines.js'
+import { baseRouteOf } from './failover.js'
 import { PROBE_FORCE_KILL_AFTER_MS } from './discover.js'
 import { LoopbackMcp, toolSignature } from './mcp.js'
 
@@ -2258,6 +2259,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const triedRoutes = options[FAILOVER_TRIED] ?? new Set()
     let effectiveRoute = options[FAILOVER_ROUTE] ?? requestedRoute
     let resolution
+    let pinnedBusyLive
     if (options[FAILOVER_ROUTE] === undefined) {
       const existingLive = this.live.get(String(sessionId))
       const warmBusy = existingLive !== undefined
@@ -2266,12 +2268,17 @@ export class LocalAgentAdapter extends LlmAdapter {
         && existingLive.state !== 'idle'
         && !this.closingRoutes.has(existingLive.route)
         && this.specOf(existingLive.route) !== undefined
-      if (warmBusy && existingLive.model !== requestedModel) {
-        // Keep the busy CLI's own route while an older model's turn is still running or
-        // suspended on a tool call so in-flight continuations are never killed or failed
-        // fast by the newly requested model's cooldown; ACP user interrupts and queued
-        // post-switch prompts recycle cleanly onto `requestedRoute`/`requestedModel`.
+      const sameEngineAsRequested = existingLive !== undefined && (
+        existingLive.route === requestedRoute
+        || (baseRouteOf(existingLive.route) !== null && baseRouteOf(existingLive.route) === baseRouteOf(requestedRoute))
+      )
+      if (warmBusy && existingLive.model !== requestedModel && sameEngineAsRequested) {
+        // Keep the busy same-engine CLI's own route while an older model's turn is still
+        // running or suspended on a tool call so in-flight continuations are never killed
+        // or failed fast by the newly requested model's cooldown; ACP user interrupts and
+        // queued post-switch prompts recycle cleanly onto `requestedRoute`/`requestedModel`.
         effectiveRoute = existingLive.route
+        pinnedBusyLive = existingLive
       } else if (typeof this.deps.resolveQuotaRoute === 'function') {
         const warmRoute = existingLive !== undefined
           && !existingLive.dead
@@ -2358,6 +2365,26 @@ export class LocalAgentAdapter extends LlmAdapter {
         claimedLive = target
       },
     })
+    if (
+      pinnedBusyLive !== undefined
+      && (live !== pinnedBusyLive || live.state === 'idle')
+      && options[MODEL_MISMATCH_RETRIED] !== true
+      && !options.signal?.aborted
+    ) {
+      // The busy live we pinned `effectiveRoute` to finished or closed before liveFor()
+      // acquired it. Close before openLiveSession() can spawn a CLI on the stale route
+      // and re-enter stream() so resolveQuotaRoute picks the true target route.
+      if (live.queue.length > 0) this.stashQueuedContext(sessionId, live.queue.splice(0), live)
+      this.stashCarriedState(live)
+      releaseClaim()
+      await this.closeLive(live, { idle: true }).catch(() => {})
+      yield* this.stream({
+        ...options,
+        [FAILOVER_ROUTE]: undefined,
+        [MODEL_MISMATCH_RETRIED]: true,
+      })
+      return
+    }
     if (live.model !== attemptModel) {
       attemptModel = live.model
       quotaEpoch = typeof this.deps.quotaEpochOf === 'function'

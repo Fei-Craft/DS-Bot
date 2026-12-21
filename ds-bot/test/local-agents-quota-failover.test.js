@@ -1852,7 +1852,7 @@ test('busy steerable live that already accepted a steer on old model does not re
   }
 })
 
-test('side-chat ask() after primary quota recovery preserves the main chat warm failover binding, while explicit profile switch still takes effect', async () => {
+test('warm failover session returns to preferred account after cooldown expiry while side-chat ask never mutates failover binding', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-side-ask-failover-'))
   let clock = Date.parse('2026-12-10T06:00:00.000Z')
   const pool = new QuotaFailoverPool({ now: () => clock })
@@ -1910,8 +1910,10 @@ test('side-chat ask() after primary quota recovery preserves the main chat warm 
     }))
     assert.equal(t1.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity@agy2')
     assert.equal(adapter.live.get('side-preserve-sess')?.route, 'local-antigravity@agy2')
+    assert.equal(pool.sessionFailoverOf('side-preserve-sess')?.activeRoute, 'local-antigravity@agy2')
 
-    // Primary cooldown expires, then a one-off side-chat ask() runs with the same sessionId.
+    // Primary cooldown expires while agy2 stays warm; a side-chat ask() runs with
+    // preserveSessionBinding: true and must NOT mutate sessionRoutes on its own.
     primaryQuotaExhausted = false
     clock += 25 * 60_000
     const aside = await adapter.ask('side-preserve-sess', {
@@ -1920,8 +1922,23 @@ test('side-chat ask() after primary quota recovery preserves the main chat warm 
       prompt: 'quick side question',
     })
     assert.equal(aside, 'reply-from-local-antigravity')
+    assert.equal(pool.sessionFailoverOf('side-preserve-sess')?.activeRoute, 'local-antigravity@agy2', 'side-chat ask must never delete the main chat failover record')
 
-    // Main chat Turn 2 must still stay on its warm agy2 failover thread (no context churn).
+    // While agy2 is actively busy (warmBusy: true), selectRoute keeps it on agy2 so
+    // an in-flight turn is never interrupted by primary recovery.
+    const busyPick = pool.selectRoute('local-antigravity', {
+      sessionId: 'side-preserve-sess',
+      model: 'gemini-4-neon',
+      candidates: routes,
+      signInState: () => true,
+      warmRoute: 'local-antigravity@agy2',
+      warmBusy: true,
+    })
+    assert.equal(busyPick.route, 'local-antigravity@agy2')
+
+    // Once idle between turns after primary's cooldown expired, the next same-model
+    // main-chat turn must recover back to the preferred primary account (not stay
+    // pinned on agy2 indefinitely) and clear the stale failover binding.
     const t2 = await collectStream(adapter.stream({
       sessionId: 'side-preserve-sess',
       provider: 'local-antigravity',
@@ -1931,8 +1948,9 @@ test('side-chat ask() after primary quota recovery preserves the main chat warm 
         { id: 'm2', role: 'user', content: [{ type: 'text', text: 'turn 2' }] },
       ],
     }))
-    assert.equal(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity@agy2')
-    assert.equal(adapter.live.get('side-preserve-sess')?.route, 'local-antigravity@agy2')
+    assert.equal(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'reply-from-local-antigravity')
+    assert.equal(adapter.live.get('side-preserve-sess')?.route, 'local-antigravity')
+    assert.equal(pool.sessionFailoverOf('side-preserve-sess'), null)
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
@@ -2842,6 +2860,127 @@ test('queued explicit-to-default switch replays full history on fresh default CL
       assert.ok(
         promptsByModel.some(p => p.model === 'claude-opus-4-6-thinking' && /turn 2 on claude/.test(p.text)),
         'S2 must recycle the now-idle CLI and run turn 2 on the newly selected model',
+      )
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+
+  // 10. Cross-engine switch while an older engine is busy must NOT pin effectiveRoute
+  //     to the old engine, and same-engine warmBusy turning idle before liveFor() must
+  //     re-resolve onto the real target route before openLiveSession() runs.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-cross-engine-and-toctou-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const opens = []
+    const routes = ['local-antigravity', 'local-antigravity@backup']
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [{ id: 'backup', name: 'Backup', baseRoute: 'local-antigravity' }],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/fake',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          session.push({ type: 'text', text: `ok:${route}:${model}` })
+          session.push({ type: 'done' })
+        })
+        const origOpen = eng.open.bind(eng)
+        eng.open = async (sid, opts) => {
+          opens.push({ route, model: opts.model })
+          return origOpen(sid, opts)
+        }
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => {
+        if (baseRouteOf(requestedRoute) === 'local-antigravity') {
+          return pool.selectRoute(requestedRoute, { ...opts, candidates: routes, signInState: () => true })
+        }
+        return pool.selectRoute(requestedRoute, { ...opts, candidates: [requestedRoute], signInState: () => true })
+      },
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      // Part A: Cross-engine switch from busy local-codex-cli to local-antigravity
+      // must NOT pin to local-codex-cli or open local-codex-cli with a foreign model.
+      await collectStream(adapter.stream({
+        sessionId: 'cross-engine-sess',
+        provider: 'local-codex-cli',
+        model: 'gpt-5.3-codex',
+        messages: [{ id: 'c1', role: 'user', content: [{ type: 'text', text: 'codex turn' }] }],
+      }))
+      const codexLive = adapter.live.get('cross-engine-sess')
+      codexLive.state = 'running'
+
+      const crossRes = await collectStream(adapter.stream({
+        sessionId: 'cross-engine-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'c1', role: 'user', content: [{ type: 'text', text: 'codex turn' }] },
+          { id: 'c2', role: 'user', content: [{ type: 'text', text: 'switch to antigravity' }] },
+        ],
+      }))
+      assert.equal(crossRes.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ok:local-antigravity:claude-opus-4-6-thinking')
+      assert.equal(
+        opens.some(o => o.route === 'local-codex-cli' && o.model === 'claude-opus-4-6-thinking'),
+        false,
+        'cross-engine switch must NEVER open the old engine with a foreign model ID',
+      )
+
+      // Part B: Same-engine warmBusy TOCTOU where backup/gemini turns idle right as
+      // liveFor() runs while switching to claude (healthy on primary). Must NOT open
+      // claude on backup; must re-resolve to primary before openLiveSession().
+      pool.markExhausted('local-antigravity', { model: 'gemini-4-neon', error: { message: 'Resets in 2h' } })
+      await collectStream(adapter.stream({
+        sessionId: 'toctou-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 't1', role: 'user', content: [{ type: 'text', text: 'on backup' }] }],
+      }))
+      const backupLive = adapter.live.get('toctou-sess')
+      assert.equal(backupLive?.route, 'local-antigravity@backup')
+      backupLive.state = 'running'
+
+      const origLiveFor = adapter.liveFor.bind(adapter)
+      let flippedIdle = false
+      adapter.liveFor = async (...args) => {
+        if (!flippedIdle) {
+          flippedIdle = true
+          backupLive.state = 'idle'
+        }
+        return origLiveFor(...args)
+      }
+
+      const toctouRes = await collectStream(adapter.stream({
+        sessionId: 'toctou-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 't1', role: 'user', content: [{ type: 'text', text: 'on backup' }] },
+          { id: 't2', role: 'user', content: [{ type: 'text', text: 'switch to claude on primary' }] },
+        ],
+      }))
+      assert.equal(toctouRes.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'ok:local-antigravity:claude-opus-4-6-thinking')
+      assert.equal(
+        opens.some(o => o.route === 'local-antigravity@backup' && o.model === 'claude-opus-4-6-thinking'),
+        false,
+        'idle TOCTOU must NEVER spawn the new model on the stale backup failover route',
       )
     } finally {
       await adapter.dispose()

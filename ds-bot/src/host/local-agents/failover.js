@@ -481,18 +481,13 @@ export class QuotaFailoverPool {
       }
     }
 
-    // Preferred route is healthy: use it directly unless the session holds an active
-    // busy turn on another healthy sibling or an active failover session recorded for
-    // this exact requested route & model (avoids churning context mid-failover while
-    // ensuring explicit profile switches or cleared failovers take effect immediately).
+    // Preferred route is healthy: return to it immediately between turns so a
+    // recovered primary account is never starved by a warm failover sibling.
+    // Only stay on another healthy sibling while it is actively mid-turn (`warmBusy`).
     const recordedFailover = typeof sessionId === 'string' ? this.sessionRoutes.get(sessionId) : undefined
-    const recordedMatchesWarm = recordedFailover !== undefined
-      && recordedFailover.requestedRoute === requestedRoute
-      && recordedFailover.activeRoute === warmRoute
-      && (normModel === null || recordedFailover.model === null || recordedFailover.model === normModel)
     const requestedHealthy = healthy.find(entry => entry.route === requestedRoute)
     if (requestedHealthy !== undefined) {
-      if (typeof warmRoute === 'string' && warmRoute !== requestedRoute && (warmBusy === true || recordedMatchesWarm)) {
+      if (warmBusy === true && typeof warmRoute === 'string' && warmRoute !== requestedRoute) {
         const warmHealthy = healthy.find(entry => entry.route === warmRoute)
         if (warmHealthy !== undefined) {
           return {
