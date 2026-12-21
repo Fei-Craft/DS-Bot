@@ -234,7 +234,7 @@ export function createBotBrowsers(options) {
     closeTab: (botId, tabId) => ensureReal().then(inst => inst?.closeTab(botId, tabId)),
     activate: (botId, tabId) => { runVoid(inst => inst.activate(botId, tabId)) },
     show: (tabId, box) => { runVoid(inst => inst.show(tabId, box)) },
-    navigate: (tabId, input) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input) : false)),
+    navigate: (tabId, input, downloadFallback) => ensureReal().then(inst => (inst ? inst.navigate(tabId, input, downloadFallback) : false)),
     command: (tabId, name) => ensureReal().then(inst => inst?.command(tabId, name)),
     focus: tabId => ensureReal().then(inst => inst?.focus(tabId)),
     execute: (tabId, script, opts) => ensureReal().then(inst => inst?.execute(tabId, script, opts)),

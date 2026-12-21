@@ -2950,6 +2950,32 @@ function makeBrowserBridgeAndStorage() {
   }
 }
 
+test('the desktop browser proxy forwards download fallback and preserves its result', async () => {
+  const realMod = await import('../../ds-bot/src/client/bot-browsers.js')
+  const { createSource } = await import('../../ds-bot/src/client/sources.js')
+  const { lazy, loads } = await loadDeferredBotBrowsersLazy()
+  const env = makeBrowserBridgeAndStorage()
+  const calls = []
+  env.bridge.views.navigate = async (...args) => {
+    calls.push(args)
+    return 'download-canceled'
+  }
+  const proxy = lazy.createBotBrowsers({ bridge: env.bridge, createSource, storage: env.storage, document: env.doc })
+  try {
+    const ready = proxy.ready()
+    await new Promise(resolve => setImmediate(resolve))
+    loads[0].resolve(realMod)
+    await ready
+    const tabId = proxy.openTab('a')
+    const url = 'https://example.com/release'
+    assert.equal(await proxy.navigate(tabId, url, true), 'download-canceled')
+    assert.deepEqual(calls, [['a', tabId, url, true]])
+  } finally {
+    proxy.dispose()
+    delete globalThis.__TEST_LOAD_BB_R3__
+  }
+})
+
 test('PR #4185 R3 P1-2: deleting a Bot still clears its browser data while the browser feature is off and the chunk never loaded', async () => {
   const realMod = await import('../../ds-bot/src/client/bot-browsers.js')
   const { createSource } = await import('../../ds-bot/src/client/sources.js')

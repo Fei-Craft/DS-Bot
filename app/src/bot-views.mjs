@@ -206,8 +206,8 @@ export class BotViews {
       if (client.discover) this.#send(client.socket, { method: 'Target.targetCreated', params: { targetInfo: this.#targetInfo(entry) } })
       if (client.autoAttach) client.attach(entry)
     }
-    contents.on('did-navigate', () => {
-      entry.downloadNavigation = undefined
+    contents.on('did-navigate', (_event, target) => {
+      if (entry.downloadNavigation && allowedNavigation(target, this.#origin())) entry.downloadNavigation.committed = true
       if (contents.getURL()) entry.fallbackTitle = ''
       if (entry.previewZoom !== 1 && typeof contents.setZoomFactor === 'function') contents.setZoomFactor(entry.previewZoom)
       if (entry.desiredPreviewAppearance !== 'system') void this.#applyPreviewEmulation(entry, entry.desiredPreviewAppearance, { internal: true }).catch(() => {})
@@ -265,7 +265,9 @@ export class BotViews {
     contents.on('will-navigate', (event, target) => { if (!allowedNavigation(target, this.#origin())) event.preventDefault() })
     contents.on('will-redirect', (event, target) => { if (!allowedNavigation(target, this.#origin())) event.preventDefault() })
     contents.on('will-frame-navigate', event => {
-      if (event.isMainFrame && !allowedNavigation(event.url, this.#origin())) event.preventDefault()
+      if (!event.isMainFrame) return
+      if (!allowedNavigation(event.url, this.#origin())) event.preventDefault()
+      else if (entry.downloadNavigation?.committed) entry.downloadNavigation.settle(true)
     })
     contents.setWindowOpenHandler(({ url: target, postBody }) => {
       if (this.#views.get(tabId) === entry && postBody === undefined && allowedNavigation(target, this.#origin()) && this.#botTabCount(botId) < this.#maxTabsPerBot) {
@@ -313,6 +315,7 @@ export class BotViews {
     if (activate) this.#active.set(botId, tabId)
     entry.initialLoading = wasDormant && url !== 'about:blank'
     const rawLoad = this.#loadUrl(entry, url, downloadFallback)
+    if (url === 'about:blank') entry.bootstrapLoad = rawLoad.catch(() => {})
     entry.rawInitialLoad = rawLoad
     entry.initialLoad = rawLoad.then(
       () => {
@@ -332,23 +335,22 @@ export class BotViews {
   }
 
   #download(entry, event, item) {
-    const cancel = () => {
-      const navigation = entry.downloadNavigation
-      if (navigation) {
-        const chain = item.getURLChain?.()
-        if (chain?.[0]?.split('#')[0] === navigation.url && chain.every(url => allowedNavigation(url, this.#origin()))) {
-          navigation.cancelled()
-        }
+    const navigation = entry.downloadNavigation
+    if (navigation && !navigation.committed) {
+      const chain = item.getURLChain?.()
+      if (chain?.[0]?.split('#')[0] === navigation.url && chain.every(url => allowedNavigation(url, this.#origin()))) {
+        event.preventDefault()
+        navigation.settle('download-canceled')
+        return
       }
-      event.preventDefault()
     }
     if (entry.downloadPath === undefined || entry.sessions.size === 0) {
-      cancel()
+      event.preventDefault()
       return
     }
     const downloadPath = this.#allowedDownloadPath(entry.botId, entry.downloadPath)
     if (downloadPath === undefined) {
-      cancel()
+      event.preventDefault()
       return
     }
     try {
@@ -370,28 +372,27 @@ export class BotViews {
         if (state !== 'completed') void rm(savePath, { force: true }).catch(() => {})
       })
     } catch {
-      cancel()
+      event.preventDefault()
     }
   }
 
   async #loadUrl(entry, url, downloadFallback) {
     entry.downloadNavigation = undefined
     if (!downloadFallback) return entry.view.webContents.loadURL(url)
-    let cancelled
-    const download = new Promise(resolve => { cancelled = () => resolve('download-canceled') })
-    const navigation = { url: new URL(url).href.split('#')[0], cancelled }
+    let settle
+    const outcome = new Promise(resolve => { settle = resolve })
+    const navigation = { url: new URL(url).href.split('#')[0], settle }
     entry.downloadNavigation = navigation
     try {
-      try {
-        return await entry.view.webContents.loadURL(url)
-      } catch (error) {
-        // An attachment can abort loadURL before its will-download event arrives.
-        if (error?.code === 'ERR_ABORTED' || error?.errno === -3) {
-          const result = await Promise.race([download, delay(500, undefined, { ref: false })])
-          if (result) return result
-        }
-        throw error
+      return await entry.view.webContents.loadURL(url)
+    } catch (error) {
+      const aborted = error?.code === 'ERR_ABORTED' || error?.errno === -3
+      // loadURL can reject before will-download or will-frame-navigate fires.
+      if (aborted || (!navigation.committed && (error?.code === 'ERR_FAILED' || error?.errno === -2))) {
+        const result = await Promise.race([outcome, delay(500, undefined, { ref: false })])
+        if (result === 'download-canceled' || (aborted && result === true)) return result
       }
+      throw error
     } finally {
       if (entry.downloadNavigation === navigation) entry.downloadNavigation = undefined
     }
@@ -503,6 +504,8 @@ export class BotViews {
         case 'navigate': {
           const url = String(payload.url)
           if (!allowedNavigation(url, this.#origin())) throw new Error('This address is not allowed')
+          // The blank bootstrap can otherwise settle Electron's next-load promise.
+          if (payload.downloadFallback === true) await entry.bootstrapLoad
           return await this.#loadUrl(entry, url, payload.downloadFallback === true)
         }
         case 'command':
