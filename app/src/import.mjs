@@ -1,15 +1,16 @@
 // The first-run import: a copy of the Bot team in the user's own DSH home. It only reads there.
-import { execFileSync } from 'node:child_process'
 import { homedir, hostname } from 'node:os'
-import { join, relative, resolve, win32 } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { parseSessionFormatLogFilename } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import { pidAlive, processStartDefault } from 'ds-bot/process-identity'
 import { dump, load } from 'js-yaml'
 import { parse } from 'yaml'
 import { copyTree, disk, within } from './copy-tree.mjs'
 
 export { within }
+export { createWinProcessTimeProbe, processStartDefault, procStatStart, psLstart, WIN_NATIVE_UNAVAILABLE } from 'ds-bot/process-identity'
 
 const { existsSync, readdirSync, readFileSync, statSync } = disk
 const { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } = disk.promises
@@ -147,96 +148,6 @@ export function teamInUse(from, { host = hostname(), now = Date.now(), isAlive =
     return start === holder.pidStart
   }
   return false
-}
-
-// The 22nd field of /proc/<pid>/stat, the process start time in clock ticks since boot; the
-// command in parentheses may itself contain spaces and closing parentheses, so the fields
-// after it count from the LAST ')'. Field 3 (fields[0]) is the run state: an unreaped
-// zombie ('Z') or dead ('X'/'x') process returns null (confirmed exited). Same as in
-// ds-bot's src/host/home-lock.js.
-export function procStatStart(stat, pid) {
-  if (typeof stat !== 'string' || !stat.startsWith(`${pid} (`)) return undefined
-  const close = stat.lastIndexOf(')')
-  if (close === -1) return undefined
-  const fields = stat.slice(close + 1).trim().split(/\s+/)
-  const state = fields[0]
-  const start = fields[19]
-  if (start === undefined || !/^\d+$/.test(start)) return undefined
-  if (state === 'Z' || state === 'X' || state === 'x') return null
-  return start
-}
-
-// `ps -o state=,lstart=` prints one line: BSD run-state flags (first char Z for an
-// unreaped zombie, returning null) followed by the process start time. Same as in
-// ds-bot's src/host/home-lock.js.
-export function psLstart(output) {
-  if (typeof output !== 'string') return undefined
-  const trimmed = output.trim()
-  if (trimmed === '') return undefined
-  const match = /^(\S+)\s+(.+)$/.exec(trimmed)
-  if (match === null) return undefined
-  const [, state, start] = match
-  if (state[0] === 'Z') return null
-  return start
-}
-
-// `(Get-Process -Id <pid>).StartTime.ToFileTimeUtc()` is the kernel start time in 100ns ticks
-// since 1601 UTC: timezone- and locale-free, stable for the life of one process. HasExited,
-// ObjectNotFound and Win32 Access Denied (code 5) return null so exited handles and pid reuse
-// by a higher-privilege service never deadlock import. Same as in ds-bot's src/host/home-lock.js.
-function powershellFileTime(pid) {
-  const command = `try { $p = Get-Process -Id ${pid} -ErrorAction Stop; if ($p.HasExited) { 'EXITED' } else { $p.StartTime.ToFileTimeUtc() } } catch { $e = $_.Exception; while ($null -ne $e -and $null -ne $e.InnerException) { $e = $e.InnerException }; if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { 'EXITED' } elseif (($e -is [System.ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 5) -or $e -is [System.UnauthorizedAccessException]) { 'DENIED' } else { throw } }`
-  const options = { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
-  const shell = process.env.SystemRoot
-    ? win32.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    : 'powershell.exe'
-  const candidates = shell === 'powershell.exe' ? [shell] : [shell, 'powershell.exe']
-  for (const candidate of candidates) {
-    try {
-      const trimmed = execFileSync(candidate, ['-NoProfile', '-NonInteractive', '-Command', command], options).trim()
-      if (trimmed === 'EXITED' || trimmed === 'DENIED') return null
-      return /^\d+$/.test(trimmed) ? trimmed : undefined
-    } catch (error) {
-      if (error?.code !== 'ENOENT' || candidate === 'powershell.exe') return undefined
-    }
-  }
-  return undefined
-}
-
-// The pid must be a positive integer: it ends up in a file path and a shell command line. Same
-// as in ds-bot's src/host/home-lock.js.
-export function processStartDefault(platform, pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined
-  try {
-    if (platform === 'linux' || platform === 'android') {
-      return procStatStart(readFileSync(`/proc/${pid}/stat`, 'utf8'), pid)
-    }
-    if (platform === 'darwin') {
-      const output = execFileSync('ps', ['-o', 'state=,lstart=', '-p', String(pid)], {
-        encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'],
-        // LC_ALL pins the date format, but not the timezone: a machine that changes its timezone
-        // (or lives through a DST jump) would print a different string for the very same process.
-        env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' },
-      })
-      return psLstart(output)
-    }
-    if (platform === 'win32') {
-      const start = powershellFileTime(pid)
-      return typeof start === 'string' ? `win:${start}` : start
-    }
-  } catch {}
-  return undefined
-}
-
-function pidAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    // EPERM: the process exists but belongs to someone else.
-    return error?.code === 'EPERM'
-  }
 }
 
 // sessions/<group>/<id>/: the group is the folder the Session works in.

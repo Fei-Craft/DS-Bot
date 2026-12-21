@@ -2,14 +2,53 @@
 
 [English](known-issues.md) | 中文
 
-## 从 DS Bot 0.4.1 或 0.4.2 升级后，Bot 会话无法打开
+## Figma 远程 MCP 暂无法直接连接
 
-如果报错 `tool/result is outside an open turn`，可能是旧版本在回合结束后裁剪了工具结果（[#2649](https://github.com/Fei-Craft/DS-Bot/issues/2649)）。可以按以下步骤恢复历史：
+Figma 远程 MCP 服务（`https://mcp.figma.com/mcp`）目前仅向 Figma MCP Catalog 白名单内的客户端开放，对未收录客户端的动态注册（DCR）直接返回 `HTTP 403 Forbidden`（[#1217](https://github.com/Fei-Craft/DS-Bot/issues/1217)），自建 Figma OAuth 应用也无法申请 `mcp:connect` 权限。
+
+**替代用法（官方本地 MCP）：**
+
+1. 在 **Figma 桌面端**开启 Dev Mode 本地 MCP 服务（需要 Dev 或 Full 席位，默认监听 `http://127.0.0.1:3845/mcp`）。
+2. 在 DS Bot 中打开 **设置 → 连接器 → 设计 → Figma**，点击 **添加本地服务**（或在 **自定义 → 地址** 中填入 `http://127.0.0.1:3845/mcp`，保持 **登录** 开关关闭）。
+
+## macOS 上 Kiro CLI 需要本地代理时，Bot 的模型列表不完整
+
+如果在终端给 `kiro-cli chat --list-models` 设置代理后才看到预期的模型，可以让 DS Bot 用同一个代理启动 Kiro（[#3032](https://github.com/Fei-Craft/DS-Bot/issues/3032)）。
+
+1. 打开**设置 → 模型 → 本地 Agent → 自定义 Agent → 添加 Agent**。
+2. 填入下表内容，将 `7890` 换成本机 HTTP 代理的端口。参数会保存在 Agent 设置中，请使用不含账号密码的本地代理地址。
+
+   | 字段 | 值 |
+   | --- | --- |
+   | 名称 | Kiro (local proxy) |
+   | 命令 | `/usr/bin/env` |
+   | 参数 | `HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 NO_PROXY=127.0.0.1,localhost,::1 kiro-cli acp` |
+
+   `NO_PROXY` 让 Kiro 直连 DS Bot 的本机团队工具。
+   如果原有的代理例外列表包含其他主机，请保留这些主机，并把上表中的三个回环地址加入同一份列表，用英文逗号分隔。
+   如果环境使用小写变量，在 `kiro-cli` 前也加上 `http_proxy=http://127.0.0.1:7890`、`https_proxy=http://127.0.0.1:7890` 和 `no_proxy=127.0.0.1,localhost,::1`，大小写两套配置都填写实际端口和完整的例外列表。
+
+3. 保存后，在 Bot 设置中选中 **Kiro (local proxy)**。内置的 **Kiro CLI** 使用自己的启动设置。
+4. 从自定义 Agent 的模型列表中选择一个模型，发送消息以验证模型连接。再让 Bot 调用 `list_bots`，确认工具能返回团队成员列表。
+
+## Bot 会话无法打开（`tool/result is outside an open turn` 或回合外孤儿 `tool/result`）
+
+如果报错 `tool/result is outside an open turn` 或 `tool/result does not match an open turn and step`，可能是旧版本在回合结束后裁剪了工具结果（[#2649](https://github.com/Fei-Craft/DS-Bot/issues/2649)），或在轮次之间残留了孤儿 `tool/result` 事件（[#2666](https://github.com/Fei-Craft/DS-Bot/issues/2666)）。DS Bot 会以只读方式隔离该会话，不会修改原日志。按以下步骤诊断并恢复历史：
 
 1. 退出 DS Bot 以及使用同一数据目录的所有 DSH 实例。
 2. 在任何 DSH 安装目录或 npm 项目之外新建一个空文件夹，并在该文件夹中打开终端。使用 Node.js 24 或更新版本运行以下命令，以免 npm 复用本地已安装的 `ds-bot`：
 
    ```sh
+   # 可选：先运行 fail-all 诊断，一次列出全部违规项
+   npm exec --legacy-peer-deps --package=ds-bot \
+     --package=@deepseek-ai/cordis@4.1.0 \
+     --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \
+     --package=@deepseek-ai/dsh-session-format-catalog@0.2.2-rc.5 \
+     -- ds-bot repair-session --check "/path/to/session.v4.jsonl.zstd"
+
+   # 生成经过校验的修复副本，不修改原文件
    npm exec --legacy-peer-deps --package=ds-bot \
      --package=@deepseek-ai/cordis@4.1.0 \
      --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
@@ -19,12 +58,12 @@
      -- ds-bot repair-session "/path/to/session.v4.jsonl.zstd" "/path/to/repaired.zstd"
    ```
 
-   该命令仅为离线修复安装指定版本的 DSH 库，不会更改已安装的插件或 DSH。输入报错中给出的日志路径，并指定一个尚不存在的输出文件。命令会验证修复后的副本，不修改原文件。普通的回合外工具结果或其他无法安全修复的损坏会被拒绝。
-3. 把原文件备份到会话存储目录之外。将修复后的副本放回原路径，并使用原文件名。如果 `storages/session_projcache/sessions/` 中有该会话的 JSON 缓存文件，也先将其移走，让 DSH 重建缓存，然后重启 DS Bot。
+   该命令仅为离线修复安装指定版本的 DSH 库，不会更改已安装的插件或 DSH。输入报错中给出的日志路径，并指定一个尚不存在的输出文件（或使用 `--in-place "/path/to/session.v4.jsonl.zstd"`，会先在同目录写入带 SHA-256 校验的 `.corrupt-*.bak` 备份后再原子替换）。命令支持移回回合外替换块、修剪孤儿 `tool/result` 簇、从 0 重编 `seq` 并重写全部事件引用，写入前会通过 DSH 严格 v4 校验；无法安全修复的损坏会拒绝写入并输出全部违规清单。
+3. 把原文件（或 `.corrupt-*.bak` 备份）保存到会话存储目录之外。将修复后的副本放回原路径并使用原文件名。如果 `storages/session_projcache/sessions/` 中有该会话的 JSON 缓存文件，也先将其移走，让 DSH 重建缓存，然后重启 DS Bot。
 
 ## 还没发出的消息里，「@名字」显示成文件
 
-**在哪里：** 你自己的消息还在等待时：刚按下发送的一瞬间，或者 Bot 正忙、消息在排队的时候。
+**在哪里：** 仅限 DSH Web / DSH Desktop 插件模式（独立桌面应用使用自绘前端，不受此问题影响）。出现在你自己的消息还在等待时：刚按下发送的一瞬间，或者 Bot 正忙、消息在排队的时候。
 
 **会看到什么：** DeepSeek Harness 会把这条消息里的「@」部分画成文件引用，带一个文件图标。下面这些情况还会把名字切错：
 
@@ -73,14 +112,14 @@ Error: configured web provider "auto" is not registered
 
 错误码是 `WEB_PROVIDER_CONFIGURED_MISSING`。
 
-独立桌面应用在下次启动时会恢复基础 bundle 的网页搜索配置（`app/src/search-patch.mjs`）。先重启应用。下面的手动恢复适用于插件宿主，或没有可用基础选择的情况。
+独立桌面应用在下次启动时会自动恢复 `web-search-auto`（`searchProvider`）与 `web-fetch-auto`（`fetchProvider`）的基础配置（`app/src/search-patch.mjs`）。先重启应用。下面的手动恢复适用于插件宿主，或没有可用基础选择的情况。
 
-**原因：** 不管 `web-search-auto` 这一行开没开，DS Bot 的 `cordis.patch.yml` 都会把 `web` 行的 `searchProvider` 设成 `auto`；而它指定的 provider 不存在时，DeepSeek Harness 不会换用别的 provider。
+**原因：** 不管 `web-search-auto` / `web-fetch-auto` 这一行开没开，DS Bot 的 `cordis.patch.yml` 都会把 `web` 行的 `searchProvider` 与 `fetchProvider` 设成 `auto`；而指定的 provider 不存在时，DeepSeek Harness 不会换用别的 provider。
 
 **怎么处理：** profile 文件夹和上一条里的一样。
 
 1. 退出 DSH。
-2. 打开 profile 文件夹里的 `cordis.patch.yml`。在关掉 `web-search-auto` 的那一行旁边，加一条 `web` 行，指定另一个搜索 provider。这一条会替换 `web` 行的整个 config，所以 `fetchProvider` 也要写上：
+2. 打开 profile 文件夹里的 `cordis.patch.yml`。在关掉 `web-search-auto`（或 `web-fetch-auto`）的那一行旁边，加一条 `web` 行，指定另一个 provider。这一条会替换 `web` 行的整个 config，所以 `searchProvider` 和 `fetchProvider` 都要写上（未禁用 `web-fetch-auto` 时保持 `fetchProvider: auto`，同时禁用时改为 `fetchProvider: http`）：
 
    ```yaml
    - id: web-search-auto
@@ -90,7 +129,7 @@ Error: configured web provider "auto" is not registered
      name: '@deepseek-ai/dsh-web'
      config:
        searchProvider: deepseek-official
-       fetchProvider: http
+       fetchProvider: auto
    ```
 
 3. 重新启动 DSH。

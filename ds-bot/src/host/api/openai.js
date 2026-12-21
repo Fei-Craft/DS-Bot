@@ -1,26 +1,47 @@
 // Thin opt-in OpenAI-compatible adapter (/compat/openai/v1/*) backed by the exact same
 // Run coordinator, auth, scopes, and privacy filters as /v1/*.
-import { httpError, readJsonBody, sendJson } from './routes.js'
+import { createRequestAbortSignal, httpError, MULTIMODAL_JSON_BODY_LIMIT, readJsonBody, sendJson } from './routes.js'
+import { createSseLeaseManager } from './sse-leases.js'
+import { createSseStreamLifecycle } from './sse-stream.js'
 
 const BOT_PREFIX = 'dsbot/bot/'
 const GROUP_PREFIX = 'dsbot/group/'
 const DEFAULT_SYNC_WAIT_SEC = 180
 
-function extractLastUserText(messages) {
-  if (!Array.isArray(messages)) return ''
+function extractLastUserInput(messages) {
+  if (!Array.isArray(messages)) return { text: '', attachments: [] }
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]
     if (msg?.role !== 'user') continue
-    if (typeof msg.content === 'string') return msg.content.trim()
+    if (typeof msg.content === 'string') return { text: msg.content.trim(), attachments: [] }
     if (Array.isArray(msg.content)) {
-      return msg.content
-        .filter(part => part?.type === 'text' && typeof part.text === 'string')
-        .map(part => part.text)
-        .join('\n')
-        .trim()
+      const texts = []
+      const attachments = []
+      for (const part of msg.content) {
+        if (!part || typeof part !== 'object') continue
+        if ((part.type === 'text' || part.type === 'input_text') && typeof part.text === 'string') {
+          texts.push(part.text)
+        } else if (part.type === 'image_url' || part.type === 'input_image') {
+          const rawUrl = typeof part.image_url === 'string'
+            ? part.image_url
+            : typeof part.image_url?.url === 'string'
+              ? part.image_url.url
+              : null
+          if (rawUrl === null || rawUrl.trim() === '') {
+            throw httpError(400, 'api/invalid-attachment', 'image_url content part must contain a non-empty url')
+          }
+          attachments.push({
+            url: rawUrl,
+            ...(typeof part.name === 'string' && part.name.trim() !== '' ? { name: part.name } : {}),
+          })
+        } else {
+          throw httpError(400, 'api/invalid-attachment', `Unsupported content part type "${String(part.type ?? '')}"; supported types are text and image_url`)
+        }
+      }
+      return { text: texts.join('\n').trim(), attachments }
     }
   }
-  return ''
+  return { text: '', attachments: [] }
 }
 
 function parseModelTarget(model) {
@@ -36,7 +57,8 @@ function waitingNotice(run) {
   return `[DS Bot paused (waiting_human · ${action.kind}): ${action.summary}. Run ID: ${run.runId}]`
 }
 
-export function createOpenAiHandler({ auth, service, runs, sseClients }) {
+export function createOpenAiHandler({ auth, service, runs, sseClients, sseLeases, onStateChange } = {}) {
+  sseLeases ??= createSseLeaseManager()
   async function handleOpenAi(req, res, url, principal, audit) {
     if (!url.pathname.startsWith('/compat/openai/v1/')) return false
     if (auth.getConfig().openaiCompat !== true) {
@@ -69,23 +91,50 @@ export function createOpenAiHandler({ auth, service, runs, sseClients }) {
     }
 
     if (req.method === 'POST' && sub === 'chat/completions') {
-      const body = await readJsonBody(req)
+      if (!principal.hasScope('message')) {
+        throw httpError(403, 'api/scope-required', 'This endpoint requires the "message" scope')
+      }
+      const body = await readJsonBody(req, MULTIMODAL_JSON_BODY_LIMIT)
       const target = parseModelTarget(body.model)
       if (target === null) {
         throw httpError(400, 'api/invalid-model', 'model must be "dsbot/bot/<id>" or "dsbot/group/<id>"')
       }
-      const text = extractLastUserText(body.messages)
-      if (text === '') {
+      const { text, attachments } = extractLastUserInput(body.messages)
+      if (text === '' && attachments.length === 0) {
         throw httpError(400, 'api/invalid', 'messages must contain at least one non-empty user message')
       }
       const idempotencyKey = req.headers['idempotency-key'] ? String(req.headers['idempotency-key']) : undefined
       const wantsStream = body.stream === true
       const created = Math.floor(Date.now() / 1000)
       const wait = wantsStream ? 0 : DEFAULT_SYNC_WAIT_SEC
-
-      const { run } = target.kind === 'bot'
-        ? await service.sendToBot(principal, target.id, { text, mode: 'chat', wait }, { idempotencyKey })
-        : await service.sendToGroup(principal, target.id, { text, wait }, { idempotencyKey })
+      const abort = createRequestAbortSignal(req, res)
+      // A streaming completion occupies the shared SSE connection slot from
+      // before the run starts. The lease is acquired inside the service —
+      // after target existence, authorization, and attachment validation have
+      // all passed, so a 400/403/404 always wins over a 429 — and it is bound
+      // to the connection lifecycle at once, so a disconnect during dispatch
+      // frees the slot immediately instead of when the dispatch returns.
+      let streamLease = null
+      const acquireStreamLease = wantsStream
+        ? () => {
+          const acquired = sseLeases.acquire()
+          if (!acquired.ok) throw httpError(acquired.status, acquired.code, acquired.message, acquired.details)
+          streamLease = acquired.lease
+          streamLease.bind(res, req, abort.signal)
+        }
+        : undefined
+      let run
+      try {
+        ({ run } = target.kind === 'bot'
+          ? await service.sendToBot(principal, target.id, { text, attachments, mode: 'chat', wait }, { idempotencyKey, signal: abort.signal, imagesOnly: true, acquireStreamLease })
+          : await service.sendToGroup(principal, target.id, { text, attachments, wait }, { idempotencyKey, signal: abort.signal, imagesOnly: true, acquireStreamLease }))
+      } catch (error) {
+        // The stream never opened, so no socket lifecycle can free the slot.
+        streamLease?.release()
+        throw error
+      } finally {
+        abort.cleanup()
+      }
 
       audit.targetKind = run.target.kind
       audit.targetId = run.target.id
@@ -96,81 +145,131 @@ export function createOpenAiHandler({ auth, service, runs, sseClients }) {
       const chatId = `chatcmpl-${run.runId}`
 
       if (wantsStream) {
+        // The lease may already be gone: a disconnect during dispatch released
+        // it together with the response, or a server drain force-freed it.
+        // Either way this response must never become a stream — exit cleanly
+        // without SSE headers or a subscription.
+        if (streamLease == null || streamLease.released() || res.writableEnded || res.destroyed === true) {
+          streamLease?.release()
+          return true
+        }
         let unsub
-        let authTimer
-        res.writeHead(200, {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-store',
-          connection: 'keep-alive',
-          'x-dsbot-run-id': run.runId,
-          'x-dsbot-status': run.status,
+        // The lease taken before the run launched is already bound to the
+        // connection lifecycle (first bind wins, so this is a no-op); a
+        // writeHead failure releases it manually because such a response may
+        // never emit finish/close.
+        streamLease.bind(res, req)
+        try {
+          res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-store',
+            connection: 'keep-alive',
+            'x-dsbot-run-id': run.runId,
+            'x-dsbot-status': run.status,
+          })
+        } catch (error) {
+          streamLease.release()
+          throw error
+        }
+        // Same handshake discipline as the /v1 streams: headers flush at once
+        // instead of waiting for the first completion chunk.
+        res.flushHeaders?.()
+        const canAccessTarget = () => {
+          if (run.target?.kind === 'bot') return principal.canAccessBot?.(run.target.id) !== false
+          if (run.target?.kind === 'group') return principal.canAccessRoom?.(run.target.id) !== false
+          return true
+        }
+        const authorized = () => principal.isCurrent?.() !== false && canAccessTarget()
+        const { pacer, ender, client, cleanup, dead, isCleaned } = createSseStreamLifecycle({
+          res,
+          req,
+          lease: streamLease,
+          sseLeases,
+          sseClients,
+          auth,
+          principal,
+          authorized,
+          shutdownFrame: 'data: [DONE]\n\n',
+          onStateChange,
+          onCleanup: () => {
+            unsub?.()
+            unsub = undefined
+          },
         })
-        const sendChunk = (delta, finishReason = null) => {
-          if (principal.isCurrent?.() === false) { client.close(); return }
-          if (res.writableEnded) return
-          res.write(`data: ${JSON.stringify({
+        const sendDoneAndEnd = () => {
+          if (!res.writableEnded) {
+            pacer.writeRaw('data: [DONE]\n\n')
+          }
+          ender.end()
+        }
+        const sendChunk = (delta, finishReason = null, opts) => {
+          if (!authorized()) { client.close(); return }
+          if (dead()) { cleanup(); return }
+          pacer.enqueue(`data: ${JSON.stringify({
             id: chatId,
             object: 'chat.completion.chunk',
             created,
             model: modelId,
             choices: [{ index: 0, delta, finish_reason: finishReason }],
-          })}\n\n`)
+          })}\n\n`, opts)
         }
-        const client = {
-          res,
-          close: () => {
-            clearInterval(authTimer)
-            unsub?.()
-            sseClients.delete(client)
-            if (!res.writableEnded) {
-              try { res.write('data: [DONE]\n\n'); res.end() } catch {}
-            }
-          },
-        }
-        sseClients.add(client)
-        authTimer = setInterval(() => {
-          if (principal.isCurrent?.() === false) client.close()
-        }, 1_000)
-        authTimer.unref?.()
         sendChunk({ role: 'assistant' })
+        if (isCleaned() || res.writableEnded) {
+          cleanup()
+          return true
+        }
         let sawDelta = false
-        unsub = runs.subscribeRun(run.runId, (entry) => {
-          if (entry.event === 'delta' && typeof entry.data?.text === 'string') {
-            sawDelta = true
-            sendChunk({ content: entry.data.text })
-          } else if (entry.event === 'group.message' && entry.data?.message) {
-            sawDelta = true
-            sendChunk({ content: `${entry.data.message.name}: ${entry.data.message.text}\n\n` })
-          } else if (entry.event === 'human.required') {
-            const latest = runs.getRunForPrincipal(run.runId, principal)
-            sendChunk({ content: `\n${waitingNotice(latest.ok ? latest.run : run)}` }, 'stop')
-            if (!res.writableEnded) {
-              res.write('data: [DONE]\n\n')
-              res.end()
+        pacer.beginReplay()
+        // A subscription that fails — null because the run record vanished,
+        // or a thrown coordinator error — must end the stream through the
+        // same unified teardown as every other closing path: never a 200
+        // response left open holding its lease on keepalives forever.
+        try {
+          unsub = runs.subscribeRun(run.runId, (entry) => {
+            if (!authorized()) { client.close(); return }
+            if (entry.event === 'delta' && typeof entry.data?.text === 'string') {
+              sawDelta = true
+              sendChunk({ content: entry.data.text })
+            } else if (entry.event === 'group.message' && entry.data?.message) {
+              sawDelta = true
+              sendChunk({ content: `${entry.data.message.name}: ${entry.data.message.text}\n\n` })
+            } else if (entry.event === 'human.required') {
+              const latest = runs.getRunForPrincipal(run.runId, principal)
+              if (!latest.ok) { client.close(); return }
+              sendChunk({ content: `\n${waitingNotice(latest.run)}` }, 'stop', {
+                afterWrite: () => {
+                  sendDoneAndEnd()
+                  cleanup()
+                },
+              })
+            } else if (entry.event === 'run.completed' || entry.event === 'run.failed' || entry.event === 'run.stopped') {
+              if (!sawDelta && entry.data?.output?.text) {
+                sendChunk({ content: entry.data.output.text })
+              }
+              sendChunk({}, 'stop', {
+                afterWrite: () => {
+                  sendDoneAndEnd()
+                  cleanup()
+                },
+              })
             }
-            sseClients.delete(client)
-            clearInterval(authTimer)
-            unsub?.()
-          } else if (entry.event === 'run.completed' || entry.event === 'run.failed' || entry.event === 'run.stopped') {
-            if (!sawDelta && entry.data?.output?.text) {
-              sendChunk({ content: entry.data.output.text })
-            }
-            sendChunk({}, 'stop')
-            if (!res.writableEnded) {
-              res.write('data: [DONE]\n\n')
-              res.end()
-            }
-            sseClients.delete(client)
-            clearInterval(authTimer)
-            unsub?.()
-          }
-        })
-        if (res.writableEnded) { clearInterval(authTimer); unsub?.() }
-        req.on('close', () => {
-          clearInterval(authTimer)
-          sseClients.delete(client)
+          })
+        } catch (error) {
+          sendDoneAndEnd()
+          cleanup()
+          throw error
+        }
+        if (unsub === null) {
+          sendDoneAndEnd()
+          cleanup()
+          return true
+        }
+        pacer.endReplay()
+        if (isCleaned() || res.writableEnded) {
           unsub?.()
-        })
+          unsub = undefined
+          cleanup()
+        }
         return true
       }
 

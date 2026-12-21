@@ -6,7 +6,6 @@ import { build } from 'esbuild'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
-const deepViewReact = fileURLToPath(import.meta.resolve('deep-view/react'))
 
 // Lightweight stubs matching app/test/chat.test.mjs & composer-menus-and-tails.test.mjs
 // while keeping ModelMenu / useAnchoredMenu interactive enough to verify compact classic props.
@@ -14,6 +13,7 @@ const stubs = {
   'cells.js': `
     export const Bubbles = ({ texts }) => ({ type: 'bubbles', props: { texts, children: texts } })
     export const ThinkingRow = ({ text }) => ({ type: 'thinking', props: { text, children: [text] } })
+    export const AgentActivityRow = ({ items }) => ({ type: 'agent-activity', props: { items, children: items ?? [] } })
     export const EarlierParts = () => null
     export const PartLine = () => null
     export const NewDivider = () => ({ type: 'new-divider', props: { className: 'bt-new-sep', children: [] } })
@@ -25,10 +25,10 @@ const stubs = {
     export const ToolCell = () => null
     export const isBotTool = () => false
   `,
-  'widget-cell.js': 'export const WidgetCell = () => null\nexport const WidgetDock = () => null\nexport const AnsweredReply = () => null\nexport const ViewCard = () => null\n',
+  'widget-cell.js': 'export const WidgetCell = () => null\nexport const ViewTail = () => null\nexport const AnsweredReply = () => null\n',
   'model-menu.js': `
     import { createElement as h, useState } from 'react'
-    export const ModelChoiceDock = () => null
+    export const ModelChoiceTail = () => null
     export const ModelKeyCard = () => null
     export const ModelMenu = (props) => {
       globalThis.__lastModelMenuProps = props
@@ -67,6 +67,7 @@ const stubs = {
   'primitives.js': `
     export const FishLogo = ({ size, className }) => ({ type: 'fish-logo', props: { size, className, children: [] } })
     export const MarkdownText = ({ text }) => ({ type: 'markdown', props: { text, children: [text] } })
+    export const JsonBlock = ({ value }) => ({ type: 'json-block', props: { value, children: [] } })
     export const writeClipboard = async (text) => { globalThis.__copiedText = text; return true }
     export const fileExtension = name => /\\.([^./\\\\]+)$/.exec(String(name ?? ''))?.[1] ?? ''
     export const fileSizeText = bytes => (Number.isFinite(bytes) ? bytes + ' B' : '')
@@ -76,7 +77,8 @@ const stubs = {
 const entryCode = `
   export { Chat, clearFailedSends, pruneFailedSends } from './ui/src/chat.js'
   export { ClassicControls, ClassicPermissionMenu, ClassicPlanChip, classicPresetLabel } from './ui/src/classic-controls.js'
-  export { ClassicQuestionDock, ClassicPlanReviewDock, parseRecommendedLabel, extractPlanHeading, stripPlanHeading } from './ui/src/classic-questions.js'
+  export { ClassicQuestionTail, ClassicPlanReviewTail, parseRecommendedLabel, extractPlanHeading, stripPlanHeading } from './ui/src/classic-questions.js'
+  export { makeTailContext } from '../ds-bot/src/client/request-registry.js'
   export { ClassicPlanCard, planStatusOf, registerClassicPlanView } from './ui/src/classic-plan-view.js'
   export { DesktopQueueDock, queueRowText } from './ui/src/queue-dock.js'
   export { FailedSendBar } from './ui/src/failed-send-bar.js'
@@ -95,6 +97,7 @@ const { outputFiles } = await build({
   bundle: true,
   format: 'cjs',
   platform: 'browser',
+  nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
   write: false,
   logLevel: 'silent',
   external: ['react', 'react-dom'],
@@ -103,7 +106,6 @@ const { outputFiles } = await build({
     setup(bundler) {
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-llm\/assistant-stream$/ }, () => ({ path: assistantStream }))
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-util-values$/ }, () => ({ path: utilValues }))
-      bundler.onResolve({ filter: /^deep-view\/react$/ }, () => ({ path: deepViewReact }))
       bundler.onResolve({ filter: /(src\/client\/(cells|widget-cell|model-menu|api|dsh-primitives)|ui\/src\/primitives)\.js$|^\.\/(dsh-)?primitives\.js$/ }, (args) => {
         const name = args.path.split('/').pop()
         return { path: name === 'dsh-primitives.js' ? 'primitives.js' : name, namespace: 'parity-stub' }
@@ -144,6 +146,8 @@ const MEMO_TYPE = Symbol.for('react.memo')
 const react = {
   Component: TestComponent,
   Fragment: 'fragment',
+  Suspense: ({ children }) => children,
+  lazy: () => () => null,
   memo: fn => ({ $$typeof: MEMO_TYPE, type: fn }),
   createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } }),
   useState: (initial) => {
@@ -244,7 +248,7 @@ function mount(Component, initialProps) {
       fiber.index = 0
       const prev = current.fiber
       current.fiber = fiber
-      const rendered = fn.prototype?.isReactComponent ? new fn(node.props).render() : fn(node.props)
+      const rendered = (fn.prototype?.isReactComponent || fn.prototype instanceof TestComponent) ? new fn(node.props).render() : fn(node.props)
       current.fiber = prev
       return expand(rendered, fpath)
     }
@@ -474,7 +478,7 @@ test('Classic composer renders compact ModelMenu, PermissionMenu with risk confi
     tree = inst.render()
     all(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio')[2].props.onClick()
     tree = inst.render()
-    const dialog = all(tree, n => n.props?.role === 'dialog' && n.props?.['aria-modal'] === 'true')[0]
+    const dialog = all(tree, n => n.props?.role === 'dialog' && (n.props?.['aria-modal'] === true || n.props?.['aria-modal'] === 'true'))[0]
     assert.ok(dialog, 'RiskConfirmDialog opens for danger-full-access')
     const confirmBtnBefore = all(dialog, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-q-submit'))[0]
     assert.equal(confirmBtnBefore.props.disabled, true, 'confirm button stays disabled before ack checkbox')
@@ -623,6 +627,8 @@ test('Classic / menu loads commands lazily, toggles /plan off when active, avoid
     }
     const fileInput = all(tree, n => n.type === 'input' && n.props?.type === 'file')[0]
     fileInput.props.onChange({ target: { files: [new FakeFile(['hello'], 'notes.txt', { type: 'text/plain' })], value: 'x' } })
+    await tick()
+    await tick()
     tree = inst.render()
     ta().props.onChange({ target: { value: '/compact', selectionStart: 8 } })
     tree = inst.render()
@@ -735,7 +741,7 @@ test('Classic drafts persist across switching Classic sessions and switching Cla
   }
 })
 
-test('ClassicQuestionDock handles multi-question batches, Recommended badges, multiSelect, free text, skip, minimize, and dismiss', async () => {
+test('ClassicQuestionTail handles multi-question batches, Recommended badges, multiSelect, free text, skip, minimize, and dismiss', async () => {
   assert.deepEqual(plain(mod.parseRecommendedLabel('SQLite (Recommended)')), { label: 'SQLite', recommended: true })
   assert.deepEqual(plain(mod.parseRecommendedLabel('方案一（推荐）')), { label: '方案一', recommended: true })
   assert.deepEqual(plain(mod.parseRecommendedLabel('Plain')), { label: 'Plain', recommended: false })
@@ -772,26 +778,32 @@ test('ClassicQuestionDock handles multi-question batches, Recommended badges, mu
     },
   })
 
-  const inst = mount(mod.ClassicQuestionDock, {
-    sessionId: 'classic-1',
-    useUserQuestions: team.hooks.useUserQuestions,
-    useRoster: team.hooks.useRoster,
-    actions: team.actions,
+  const inst = mount(mod.ClassicQuestionTail, {
+    ctx: mod.makeTailContext({
+      sessionId: 'classic-1',
+      hooks: {
+        useUserQuestions: team.hooks.useUserQuestions,
+        useRoster: team.hooks.useRoster,
+      },
+      actions: team.actions,
+    }),
   })
   try {
     let tree = inst.render()
-    // Badge strips "(Recommended)" from display while keeping raw label for submission.
-    assert.equal(all(tree, n => n.props?.className === 'dsb-cq-rec').length, 1)
+    // Badge strips "(Recommended)" from display while keeping raw label for submission,
+    // and multi-select pre-selects "(Recommended)" options by default.
+    assert.equal(all(tree, n => n.props?.className === 'bt-q-rec').length, 1)
     const opts = all(tree, n => n.type === 'button' && n.props?.className === 'bt-q-opt')
     assert.equal(opts.length, 2)
-    opts[0].props.onClick()
+    assert.equal(opts[0].props['aria-pressed'], true)
+    assert.equal(opts[1].props['aria-pressed'], false)
     opts[1].props.onClick()
     tree = inst.render()
 
     // Minimize & Expand preserves selections.
     all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Minimize')[0].props.onClick()
     tree = inst.render()
-    assert.equal(all(tree, n => n.props?.className === 'bt-q bt-q-raised dsb-cq-mini').length, 1)
+    assert.equal(all(tree, n => /(^| )dsb-cq-mini( |$)/.test(String(n.props?.className ?? ''))).length, 1)
     all(tree, n => n.type === 'button' && String(n.props?.className ?? '').includes('dsb-cq-mini-btn'))[0].props.onClick()
     tree = inst.render()
 
@@ -828,20 +840,21 @@ test('ClassicQuestionDock handles multi-question batches, Recommended badges, mu
     }
     tree = inst.render()
     assert.equal(all(tree, n => n.props?.className === 'dsb-cq-timer').length, 1, 'timed question renders countdown badge')
-    all(tree, n => n.type === 'button' && n.props?.className === 'bt-q-opt')[0].props.onClick()
+    all(tree, n => n.type === 'button' && n.props?.className === 'bt-q-opt')[1].props.onClick()
     all(tree, n => n.type === 'textarea' && n.props?.className === 'bt-q-input')[0].props.onChange({ target: { value: 'in progress note' } })
     tree = inst.render()
     team.userQuestions[0] = { ...entry, id: 'continued:call-42', callId: 'call-42', mode: 'continued' }
     tree = inst.render()
     assert.equal(all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Dismiss question').length, 0, 'continued question hides Dismiss')
     assert.equal(all(tree, n => n.type === 'textarea' && n.props?.className === 'bt-q-input')[0].props.value, 'in progress note', 'draft text survives blocking -> continued transition')
-    assert.equal(all(tree, n => n.type === 'button' && n.props?.className === 'bt-q-opt')[0].props['aria-pressed'], true, 'selected option survives blocking -> continued transition')
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.className === 'bt-q-opt')[0].props['aria-pressed'], true, 'recommended option stays selected across blocking -> continued transition')
+    assert.equal(all(tree, n => n.type === 'button' && n.props?.className === 'bt-q-opt')[1].props['aria-pressed'], true, 'selected option survives blocking -> continued transition')
   } finally {
     inst.unmount()
   }
 })
 
-test('ClassicPlanReviewDock approves, requests changes with feedback, uses real DSH exit_plan_mode outcomes, strips duplicate H1, and hides Dismiss on continued', async () => {
+test('ClassicPlanReviewTail approves, requests changes with feedback, uses real DSH exit_plan_mode outcomes, strips duplicate H1, and hides Dismiss on continued', async () => {
   const answers = []
   const planEntry = {
     id: 'plan-1',
@@ -864,11 +877,15 @@ test('ClassicPlanReviewDock approves, requests changes with feedback, uses real 
     },
   })
 
-  const inst = mount(mod.ClassicPlanReviewDock, {
-    sessionId: 'classic-1',
-    useUserQuestions: team.hooks.useUserQuestions,
-    useRoster: team.hooks.useRoster,
-    actions: team.actions,
+  const inst = mount(mod.ClassicPlanReviewTail, {
+    ctx: mod.makeTailContext({
+      sessionId: 'classic-1',
+      hooks: {
+        useUserQuestions: team.hooks.useUserQuestions,
+        useRoster: team.hooks.useRoster,
+      },
+      actions: team.actions,
+    }),
   })
   try {
     let tree = inst.render()
@@ -973,8 +990,10 @@ test('ClassicPlanReviewDock approves, requests changes with feedback, uses real 
     assert.ok(textOf(cardTree).includes('Approved'))
     const mdNode = all(cardTree, n => n.type === 'markdown')[0]
     assert.ok(mdNode && !mdNode.props.text.startsWith('# Rollout Plan'), 'ClassicPlanCard strips duplicate H1')
-    const toolLabels = all(cardTree, n => n.type === 'button' && n.props?.className === 'dsb-plan-card-tool').map(b => b.props['aria-label'])
-    assert.deepEqual(toolLabels, ['Copy plan', 'Collapse plan'], 'PlanCard tool buttons follow unified [Copy] [Collapse] order')
+    const copyBtn = all(cardTree, n => n.type === 'button' && n.props?.['aria-label'] === 'Copy plan')[0]
+    assert.ok(copyBtn, 'ClassicPlanCard renders Copy plan action button')
+    const headToggle = all(cardTree, n => n.type === 'button' && String(n.props?.className ?? '').includes('dsb-tool-head'))[0]
+    assert.equal(headToggle?.props?.['aria-expanded'], true, 'ClassicPlanCard expands/collapses via unified DeepViewRow header')
   } finally {
     cardInst.unmount()
   }
@@ -1157,7 +1176,7 @@ test('Failed send protects in-flight image URLs across unmount, re-keys restored
     all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
     await tick()
     tree = inst.render()
-    assert.equal(ta().props.value, '')
+    assert.equal(ta().props.value, '', 'composer clears immediately on submit while send is in flight')
 
     // User immediately starts typing the next message before the first send fails.
     ta().props.onChange({ target: { value: 'next message in progress', selectionStart: 24 } })
@@ -1203,6 +1222,8 @@ test('Failed send protects in-flight image URLs across unmount, re-keys restored
     let tree = instA.render()
     const fileInput = all(tree, n => n.type === 'input' && n.props?.type === 'file')[0]
     fileInput.props.onChange({ target: { files: [new FakeFile(['png'], 'pic.png', { type: 'image/png' })], value: 'x' } })
+    await tick()
+    await tick()
     tree = instA.render()
     imgUrl = createdUrls[0]
     assert.ok(imgUrl)
@@ -1253,6 +1274,8 @@ test('Failed send protects in-flight image URLs across unmount, re-keys restored
     all(tree, n => n.type === 'input' && n.props?.type === 'file')[0].props.onChange({
       target: { files: [new FakeFile(['png3'], 'bye.png', { type: 'image/png' })], value: 'x' },
     })
+    await tick()
+    await tick()
     tree = instC.render()
     b2Url = createdUrls[beforeLen]
     all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
@@ -1268,4 +1291,150 @@ test('Failed send protects in-flight image URLs across unmount, re-keys restored
   assert.equal(revokedUrls.includes(b2Url), false)
   mod.pruneFailedSends(['b2'])
   assert.equal(revokedUrls.includes(b2Url), true, 'pruneFailedSends revokes held preview URLs when a chat is deleted')
+})
+
+test('remounted composer re-keys direct-restored failed attachments and guards empty-Enter queue steer right after submit', async () => {
+  storageMap.clear()
+  mod.forgetKeptFiles()
+  mod.clearFailedSends()
+
+  let rejectFirst
+  const sentBatches = []
+  let uploadSeq = 0
+  const steerCalls = []
+  const team = makeTeam({
+    running: true,
+    queues: {
+      b1: [
+        { id: 'q1', content: [{ type: 'text', text: 'already queued' }], source: { kind: 'user' } },
+      ],
+    },
+    actions: {
+      stageImage: async (_mime, _data, name) => ({ id: `img-${++uploadSeq}-${name}` }),
+      send: async (_sid, text, opts) => {
+        if (sentBatches.length === 0) {
+          sentBatches.push({ text, images: opts?.images ?? [] })
+          return await new Promise((_res, rej) => { rejectFirst = rej })
+        }
+        sentBatches.push({ text, images: opts?.images ?? [] })
+        return true
+      },
+      steerSessionQueue: async (sid, ids) => {
+        steerCalls.push({ sid, ids })
+        return { accepted: true, steered: ids.length }
+      },
+    },
+  })
+
+  // 1. Submit image A while running -> composer clears immediately; immediate Enter / repeat Enter does NOT steer.
+  const inst1 = mount(mod.Chat, { sessionId: 'b1', team })
+  try {
+    let tree = inst1.render()
+    all(tree, n => n.type === 'input' && n.props?.type === 'file')[0].props.onChange({
+      target: { files: [new FakeFile(['imgA'], 'first.png', { type: 'image/png' })], value: 'x' },
+    })
+    await tick()
+    await tick()
+    tree = inst1.render()
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+    tree = inst1.render()
+    assert.equal(all(tree, n => n.props?.className === 'dsb-attach-thumb').length, 0, 'attachments clear immediately on submit')
+
+    const ta = () => all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0]
+    ta().props.onKeyDown({ key: 'Enter', repeat: false, preventDefault() {}, stopPropagation() {} })
+    ta().props.onKeyDown({ key: 'Enter', repeat: true, preventDefault() {}, stopPropagation() {} })
+    assert.equal(steerCalls.length, 0, 'empty Enter within 250ms of submit does not accidentally steer the queue')
+
+    // After the 250ms debounce window, non-repeat empty Enter steers cleanly (while repeat still does not).
+    await new Promise(resolve => setTimeout(resolve, 270))
+    ta().props.onKeyDown({ key: 'Enter', repeat: true, preventDefault() {}, stopPropagation() {} })
+    assert.equal(steerCalls.length, 0, 'key-repeat Enter never steers')
+    ta().props.onKeyDown({ key: 'Enter', repeat: false, preventDefault() {}, stopPropagation() {} })
+    await tick()
+    assert.deepEqual(plain(steerCalls), [{ sid: 'b1', ids: ['q1'] }])
+  } finally {
+    inst1.unmount()
+  }
+
+  // 2. Remount empty composer on the same chat (A -> B -> A) while the first send is still in flight,
+  //    then fail the first send -> restores directly into the new composer with a fresh non-colliding ID!
+  const inst2 = mount(mod.Chat, { sessionId: 'b1', team })
+  try {
+    let tree = inst2.render()
+    rejectFirst(new Error('network down'))
+    await tick()
+    await tick()
+    tree = inst2.render()
+    assert.equal(all(tree, n => n.props?.className === 'dsb-attach-thumb').length, 1, 'failed attachment restores into empty remounted composer')
+
+    // Add a second image B -> new instance's seqRef must not collide with the restored attachment's ID.
+    all(tree, n => n.type === 'input' && n.props?.type === 'file')[0].props.onChange({
+      target: { files: [new FakeFile(['imgB'], 'second.png', { type: 'image/png' })], value: 'x' },
+    })
+    await tick()
+    await tick()
+    tree = inst2.render()
+    const thumbs = all(tree, n => n.props?.className === 'dsb-attach-thumb')
+    assert.equal(thumbs.length, 2)
+    assert.notEqual(thumbs[0].props.key, thumbs[1].props.key, 'restored and newly added attachments have distinct IDs after remount')
+
+    // Send both -> both distinct staged image IDs are sent (never duplicating second.png and losing first.png!).
+    all(tree, n => n.type === 'button' && n.props?.className === 'dsb-send')[0].props.onClick()
+    await tick()
+    await tick()
+    assert.equal(sentBatches.length, 2)
+    assert.deepEqual(plain(sentBatches[1].images), ['img-1-first.png', 'img-2-second.png'])
+  } finally {
+    inst2.unmount()
+  }
+})
+
+test('DesktopQueueDock and Composer let users send queued messages when idle via button or empty Enter', async () => {
+  storageMap.clear()
+  mod.forgetKeptFiles()
+  mod.clearFailedSends()
+
+  const queueCalls = []
+  const sendAllCalls = []
+  let resolveSendAll
+  const team = makeTeam({
+    running: false,
+    queues: {
+      b1: [
+        { id: 'q1', content: [{ type: 'text', text: 'stranded queued message' }], source: { kind: 'user' } },
+      ],
+    },
+    actions: {
+      updateSessionQueue: async (sid, itemId, action) => {
+        queueCalls.push({ sid, itemId, action })
+        return { accepted: true, sent: 1 }
+      },
+      sendSessionQueue: async (sid, ids) => {
+        sendAllCalls.push({ sid, ids })
+        return await new Promise((resolve) => { resolveSendAll = () => resolve({ accepted: true, sent: ids.length }) })
+      },
+    },
+  })
+
+  const inst = mount(mod.Chat, { sessionId: 'b1', team })
+  try {
+    const tree = inst.render()
+    const sendBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Send queued message')[0]
+    assert.ok(sendBtn, 'idle queued row renders Send queued message button')
+    assert.equal(sendBtn.props.disabled, false, 'idle queued row send button must be enabled')
+    sendBtn.props.onClick()
+    await tick()
+    assert.deepEqual(plain(queueCalls), [{ sid: 'b1', itemId: 'q1', action: { kind: 'send' } }])
+
+    const ta = all(tree, n => n.type === 'textarea' && n.props?.['data-bt-composer-input'] === '')[0]
+    assert.equal(ta.props.placeholder, 'Press Enter to send queued messages')
+    ta.props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    ta.props.onKeyDown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+    assert.equal(sendAllCalls.length, 1, 'rapid double-Enter while idle does not double-fire sendSessionQueue')
+    resolveSendAll()
+    await tick()
+    assert.deepEqual(plain(sendAllCalls), [{ sid: 'b1', ids: ['q1'] }])
+  } finally {
+    inst.unmount()
+  }
 })

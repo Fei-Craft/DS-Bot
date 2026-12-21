@@ -464,6 +464,13 @@ export class StartWindow {
     this.#update({ shown: true })
   }
 
+  /** The tray's reload while the recovery card is up: the same as the card's button. */
+  reloadView() {
+    if (!this.#open() || this.#revealed || this.#state.view !== 'viewFailed') return false
+    this.#reload()
+    return true
+  }
+
   /** Brings the start window back while it is the one showing. */
   focus() {
     if (!this.#open() || this.#revealed) return false
@@ -609,13 +616,23 @@ export class StartWindow {
 
   /** The team window's loadURL failed: show the team-view failure page now instead of waiting 20 s. */
   teamViewFailed(error) {
-    if (!this.#open() || !['boot', 'card'].includes(this.#state.view)) return
+    const midHandoff = this.#state?.view === 'handoff' && !this.#revealed
+    if (!this.#open() || (!['boot', 'card'].includes(this.#state.view) && !midHandoff)) return false
     this.#clear('teamView')
     const rawDetail = error instanceof Error ? error.message : String(error ?? '')
     const detail = rawDetail ? redactDetail(rawDetail) : ''
     note(detail ? `the team view failed to load: ${detail}` : 'the team view failed to load')
-    if (this.#asks > 0 || this.#state.view === 'card') { this.#viewLate = 'failed'; return }
+    if (midHandoff) {
+      this.#cancelHandoff()
+      this.#clear('fallback')
+      this.#showStart('team view failed', { now: true })
+      this.#update({ view: 'viewFailed', failure: { reason: 'other', log: this.#o.log.tail(FAILURE_LINES) } })
+      this.#window.webContents.reload()
+      return true
+    }
+    if (this.#asks > 0 || this.#state.view === 'card') { this.#viewLate = 'failed'; return true }
     this.#showViewFailed()
+    return true
   }
 
   #showViewFailed() {
@@ -918,7 +935,14 @@ export class StartWindow {
     this.placeMain(main)
     const box = this.#state.landing === undefined || this.#readyReport === undefined ? undefined : this.#teamBox(main, payload)
     if (box === undefined || !this.#under) { this.#reveal(); return }
-    main.webContents.send(TEAM_HANDOFF, { ...box, hold: HOLD_MS })
+    try {
+      if (main.webContents.isDestroyed?.() || main.webContents.isCrashed?.()) { this.#reveal(); return }
+      main.webContents.send(TEAM_HANDOFF, { ...box, hold: HOLD_MS })
+    } catch (error) {
+      note(`could not hand off whale to team page (${error instanceof Error ? error.message : String(error)})`)
+      this.#reveal()
+      return
+    }
     this.#later('teamWait', TEAM_WAIT_MS, () => { note('the team page did not say it drew the whale'); this.#reveal() })
   }
 
@@ -1035,6 +1059,7 @@ export class StartWindow {
     // Leaves the taskbar only now, so the app's button never goes away.
     win.setSkipTaskbar(true)
     note(`team window shown (${how}) at ready + ${String(Date.now() - this.#readyAt)} ms`)
+    this.#o.onRevealed?.()
     this.#later('destroy', DESTROY_AFTER_MS, () => { this.#destroy() })
   }
 
@@ -1078,7 +1103,11 @@ export class StartWindow {
     note(`cross-fade at ready + ${String(Date.now() - this.#readyAt)} ms`)
     const began = Date.now()
     const step = () => {
-      if (!this.#open() || main.isDestroyed()) return
+      if (!this.#open()) {
+        if (!main.isDestroyed()) this.#o.onRevealed?.()
+        return
+      }
+      if (main.isDestroyed()) return
       const time = this.#o.effects === 'off' ? 1 : Math.min(1, (Date.now() - began) / CROSSFADE.duration)
       const eased = time * time * (3 - 2 * time)
       main.setOpacity(eased)
@@ -1097,6 +1126,7 @@ export class StartWindow {
         if (!savedMaximized) this.#boundsReady = true
       }
       note(`team window shown (${how}) at ready + ${String(Date.now() - this.#readyAt)} ms`)
+      this.#o.onRevealed?.()
     }
     step()
   }
