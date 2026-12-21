@@ -962,6 +962,11 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.ds_bot_win, 'false')
     assert.equal(fast.docker, 'false')
     assert.equal(fast.telemetry, 'false')
+
+    const sharedStage = runClassifier('test.yml', ['ds-bot/src/shared/oauth-stage.js'])
+    assert.equal(sharedStage.cloud_auth, 'true')
+    assert.equal(sharedStage.ds_bot, 'true')
+    assert.equal(sharedStage.ds_bot_win, 'false')
   })
 
   it('wires telemetry and host allowlist changes to telemetry without triggering unrelated runners', () => {
