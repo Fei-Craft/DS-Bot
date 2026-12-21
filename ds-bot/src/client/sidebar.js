@@ -832,8 +832,12 @@ export function TeamSidebar(props) {
   })
   // A drag of the column's edge shows where it would land, live; an explicit
   // hide takes precedence so toggling the sidebar mid-drag aborts the drag.
-  const [drag, setDrag] = useState(null)
-  const mode = layout.left === 'hidden' ? 'hidden' : (drag?.left ?? layout.left)
+  // Width follows the pointer imperatively between snap changes. If the host
+  // resizes mid-drag, derive the preview from that same pointer, not the saved width.
+  const dragX = useRef(0)
+  const [dragSide, setDragSide] = useState(null)
+  const drag = dragSide === null || layout.left === 'hidden' ? null : dragColumn(dragX.current, frameSnap.viewport)
+  const mode = drag?.left ?? layout.left
   // A hidden column stays mounted until the slide spring reaches rest; `shown` is
   // the last visible mode it slides out from.
   const leftColRef = useRef(null)
@@ -1065,8 +1069,6 @@ export function TeamSidebar(props) {
   const activeDrag = useRef(null)
   const roomOwner = useRef(null)
   if (roomOwner.current === null) roomOwner.current = {}
-  const dragRef = useRef(drag)
-  dragRef.current = drag
   // Pointer listeners stay attached while a preview or window resize changes the frame.
   const viewportRef = useRef(frameSnap.viewport)
   viewportRef.current = frameSnap.viewport
@@ -1226,6 +1228,9 @@ export function TeamSidebar(props) {
       chatRoom.setLeftInset(mode === 'hidden' ? 0 : pushed, roomOwner.current)
     }
     if (activeDrag.current !== null) {
+      // The drag's inline margins outrank the room rule until pointerup.
+      // Reconcile them even when the pointer itself hasn't moved.
+      if (drag && !activeDrag.current.settling) activeDrag.current.reflow(drag)
       state.springs.seed({ slide: targetSlide, margin: targetMargin, pane: pushed })
       state.docked = docked
       state.collapsedWidth = collapsedWidth
@@ -1391,11 +1396,12 @@ export function TeamSidebar(props) {
     }
     const track = (x) => {
       const prev = last
+      dragX.current = x
       last = dragColumn(x, viewportRef.current)
       if (last.left !== liveLeft) {
         liveLeft = last.left
         if (!reducedMotion()) springOn()
-        setDrag(last)
+        setDragSide(last.left)
       } else if (springUntil > 0 && prev !== null && last.left !== 'rail' && last.width !== prev.width) {
         springOff()
       }
@@ -1412,12 +1418,17 @@ export function TeamSidebar(props) {
       settling: false,
       landedMode: null,
       landedPushed: null,
+      reflow(at) {
+        last = at
+        liveLeft = at.left
+        write(at)
+      },
       cancel(commitLanded) {
         if (!done) {
           done = true
           grip.removeEventListener('pointermove', onMove)
           for (const name of ends) grip.removeEventListener(name, onEnd)
-          if (dragRef.current !== null) setDrag(null)
+          setDragSide(null)
         }
         if (settleTimer.current) { clearTimeout(settleTimer.current); settleTimer.current = 0 }
         if (springTimer.current) { clearTimeout(springTimer.current); springTimer.current = 0 }
@@ -1437,13 +1448,15 @@ export function TeamSidebar(props) {
       },
     }
     activeDrag.current = dragState
+    dragX.current = ourWidth
+    setDragSide(mode)
     const onEnd = (end) => {
       if (done) return
       done = true
       if (end.type === 'pointerup') track(end.clientX)
       grip.removeEventListener('pointermove', onMove)
       for (const name of ends) grip.removeEventListener(name, onEnd)
-      setDrag(null)
+      setDragSide(null)
       if (last === null || !chatRoom.isLeftOwner(roomOwner.current)) { dragState.cancel(false); return }
       // The drag is the latest explicit gesture: it takes back a yielded panel's room.
       // Clear transient pane rollback tracking as soon as the drag commits so a

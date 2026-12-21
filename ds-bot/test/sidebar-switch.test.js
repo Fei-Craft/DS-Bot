@@ -1086,6 +1086,7 @@ async function edgeDrag({ start, reduced = false }, run) {
   const grip = column.querySelector('.bt-leftcol-grip')
   const center = document.querySelector('.x_centerCol')
   const refs = []
+  const states = []
   let frame = { viewport: 1280, sidebarWidth: start.width, collapsedWidth: 0, collapsed: false }
   const stored = { pref: start.pref }
   const roster = { bots: [], rooms: [], agents: [], byId: {}, ready: true }
@@ -1106,11 +1107,14 @@ async function edgeDrag({ start, reduced = false }, run) {
       if (!node || typeof node !== 'object') return undefined
       return node.type?.name === 'LeftColumn' ? node : find(node.props?.children)
     }
+    renderStates = states
+    stateIndex = 0
     renderRefs = refs
     refIndex = 0
     try {
       return find(render()).props
     } finally {
+      renderStates = undefined
       renderRefs = undefined
     }
   }
@@ -1122,7 +1126,16 @@ async function edgeDrag({ start, reduced = false }, run) {
   try {
     return await run({
       column, center, leftColumn, stored,
-      resize: width => { frame = { ...frame, viewport: width }; leftColumn() },
+      resize: width => {
+        frame = { ...frame, viewport: width }
+        layoutEffects = []
+        try {
+          leftColumn().columnRef.current = column
+          layoutEffects.forEach(effect => effect())
+        } finally {
+          layoutEffects = undefined
+        }
+      },
       press: () => leftColumn().onGrip({ button: 0, pointerId: 1, currentTarget: grip, preventDefault() {} }),
       move: clientX => pointer('pointermove', clientX),
       release: clientX => pointer('pointerup', clientX),
@@ -1136,9 +1149,19 @@ async function edgeDrag({ start, reduced = false }, run) {
 }
 
 test('a drag lands in the drawer if the preview takes the docking space before release', async () => {
-  await edgeDrag({ start: { pref: 'open', width: 350 }, reduced: true }, async ({ press, move, resize, release, stored }) => {
+  await edgeDrag({ start: { pref: 'open', width: 350 }, reduced: true }, async ({ press, move, resize, release, stored, leftColumn, center }) => {
     press()
     move(320)
+    resize(500)
+    assert.equal(leftColumn().mode, 'drawer')
+    assert.equal(leftColumn().width, 320)
+    assert.equal(center.style.getPropertyValue('--bt-chat-left'), '88px')
+    resize(720)
+    assert.equal(center.style.getPropertyValue('--bt-chat-left'), '300px')
+    resize(1280)
+    assert.equal(center.style.getPropertyValue('--bt-chat-left'), '320px')
+    assert.equal(leftColumn().mode, 'open')
+    assert.equal(leftColumn().width, 320)
     resize(500)
     release(320)
     assert.equal(stored.drawer, true)
@@ -1439,14 +1462,14 @@ test('installFrameWatch reserves the live width of a docked preview and releases
       notify()
       await settle()
       assert.equal(frame.getSnapshot().viewport, 456)
-      shell.setAttribute('data-rightbar-fullscreen', '')
-      await settle()
-      assert.equal(frame.getSnapshot().viewport, 865)
-      shell.removeAttribute('data-rightbar-fullscreen')
-      shell.setAttribute('data-rightbar-collapsed', '')
-      await settle()
-      assert.equal(frame.getSnapshot().viewport, 865)
-      shell.removeAttribute('data-rightbar-collapsed')
+      for (const attr of ['data-rightbar-fullscreen', 'data-rightbar-collapsed']) {
+        for (const value of ['', 'true', 'false']) {
+          shell.setAttribute(attr, value)
+          await settle()
+          assert.equal(frame.getSnapshot().viewport, value === 'false' ? 456 : 865, attr + '=' + value)
+        }
+        shell.removeAttribute(attr)
+      }
       await settle()
       assert.equal(frame.getSnapshot().viewport, 456)
       for (const position of ['absolute', 'fixed', 'static']) {

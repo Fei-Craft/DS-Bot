@@ -10,10 +10,15 @@
 // DSH's frame attributes.
 export const RIGHTBAR_ATTRIBUTES = ['data-rightbar-collapsed', 'data-rightbar-fullscreen']
 
+// Some hosts keep the attribute mounted and toggle its string value.
+const FULLSCREEN = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])'
+const COLLAPSED = '[data-rightbar-collapsed]:not([data-rightbar-collapsed="false"])'
+export const RIGHTBAR_WITHOUT_TRACK = `${COLLAPSED},${FULLSCREEN}`
+
 // The column's on-screen state, read off the document.
 export function rightColumnOpen(doc) {
-  if (doc.querySelector('[data-rightbar-fullscreen]')) return true
-  if (doc.querySelector('[data-rightbar-collapsed]')) return false
+  if (doc.querySelector(FULLSCREEN)) return true
+  if (doc.querySelector(COLLAPSED)) return false
   return doc.querySelector('[data-rightbar-col]') !== null
 }
 

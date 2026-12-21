@@ -2,7 +2,7 @@
 // sidebar track in DSH plugin mode. Shared center-column layout lives in `chat-room.js`.
 import { nextCollapsedWidth, trackRoom } from './frame-layout.js'
 import { chatRoom, registerHostCollapsed } from './chat-room.js'
-import { RIGHTBAR_ATTRIBUTES } from './right-panel.js'
+import { RIGHTBAR_ATTRIBUTES, RIGHTBAR_WITHOUT_TRACK } from './right-panel.js'
 
 export { chatRoom }
 
@@ -78,7 +78,7 @@ export function installFrameWatch(frame) {
     const collapsed = hasDesktopSidebar ? Boolean(column.closest?.('[data-sidebar-collapsed]')) : null
     collapsedWidth = nextCollapsedWidth({ measured: width, collapsed, animating, last: collapsedWidth })
     // Only docked previews consume layout width. Overlay and fullscreen panels do not.
-    const reserved = rightColumn?.isConnected && reservesTrack(rightColumn) && !rightColumn.closest('[data-rightbar-collapsed],[data-rightbar-fullscreen]')
+    const reserved = rightColumn?.isConnected && reservesTrack(rightColumn) && !rightColumn.closest(RIGHTBAR_WITHOUT_TRACK)
       ? rightColumn.getBoundingClientRect().width : 0
     frame.set((state) => {
       const next = {

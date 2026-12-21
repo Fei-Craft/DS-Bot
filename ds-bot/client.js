@@ -85172,8 +85172,10 @@ function TeamSidebar(props) {
     drawer: leftDrawer,
     panel: details ? { view, yielded: panelYield } : null
   });
-  const [drag, setDrag] = (0, import_react71.useState)(null);
-  const mode = layout.left === "hidden" ? "hidden" : drag?.left ?? layout.left;
+  const dragX = (0, import_react71.useRef)(0);
+  const [dragSide, setDragSide] = (0, import_react71.useState)(null);
+  const drag = dragSide === null || layout.left === "hidden" ? null : dragColumn(dragX.current, frameSnap.viewport);
+  const mode = drag?.left ?? layout.left;
   const leftColRef = (0, import_react71.useRef)(null);
   const [heldMode, setHeldMode] = (0, import_react71.useState)(mode === "hidden" ? null : mode);
   const shown = mode !== "hidden" ? mode : heldMode ?? "hidden";
@@ -85409,8 +85411,6 @@ function TeamSidebar(props) {
   const activeDrag = (0, import_react71.useRef)(null);
   const roomOwner = (0, import_react71.useRef)(null);
   if (roomOwner.current === null) roomOwner.current = {};
-  const dragRef = (0, import_react71.useRef)(drag);
-  dragRef.current = drag;
   const viewportRef = (0, import_react71.useRef)(frameSnap.viewport);
   viewportRef.current = frameSnap.viewport;
   const collapsedWidthRef = (0, import_react71.useRef)(collapsedWidth);
@@ -85553,6 +85553,7 @@ function TeamSidebar(props) {
       chatRoom.setLeftInset(mode === "hidden" ? 0 : pushed, roomOwner.current);
     }
     if (activeDrag.current !== null) {
+      if (drag && !activeDrag.current.settling) activeDrag.current.reflow(drag);
       state.springs.seed({ slide: targetSlide, margin: targetMargin, pane: pushed });
       state.docked = docked;
       state.collapsedWidth = collapsedWidth;
@@ -85696,11 +85697,12 @@ function TeamSidebar(props) {
     };
     const track = (x) => {
       const prev = last;
+      dragX.current = x;
       last = dragColumn(x, viewportRef.current);
       if (last.left !== liveLeft) {
         liveLeft = last.left;
         if (!reducedMotion()) springOn();
-        setDrag(last);
+        setDragSide(last.left);
       } else if (springUntil > 0 && prev !== null && last.left !== "rail" && last.width !== prev.width) {
         springOff();
       }
@@ -85712,12 +85714,17 @@ function TeamSidebar(props) {
       settling: false,
       landedMode: null,
       landedPushed: null,
+      reflow(at3) {
+        last = at3;
+        liveLeft = at3.left;
+        write(at3);
+      },
       cancel(commitLanded) {
         if (!done) {
           done = true;
           grip.removeEventListener("pointermove", onMove);
           for (const name of ends) grip.removeEventListener(name, onEnd);
-          if (dragRef.current !== null) setDrag(null);
+          setDragSide(null);
         }
         if (settleTimer.current) {
           clearTimeout(settleTimer.current);
@@ -85743,13 +85750,15 @@ function TeamSidebar(props) {
       }
     };
     activeDrag.current = dragState;
+    dragX.current = ourWidth;
+    setDragSide(mode);
     const onEnd = (end) => {
       if (done) return;
       done = true;
       if (end.type === "pointerup") track(end.clientX);
       grip.removeEventListener("pointermove", onMove);
       for (const name of ends) grip.removeEventListener(name, onEnd);
-      setDrag(null);
+      setDragSide(null);
       if (last === null || !chatRoom.isLeftOwner(roomOwner.current)) {
         dragState.cancel(false);
         return;
@@ -113508,9 +113517,12 @@ var SETTINGS_SHELL_CSS = `
 
 // src/client/right-panel.js
 var RIGHTBAR_ATTRIBUTES = ["data-rightbar-collapsed", "data-rightbar-fullscreen"];
+var FULLSCREEN = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])';
+var COLLAPSED = '[data-rightbar-collapsed]:not([data-rightbar-collapsed="false"])';
+var RIGHTBAR_WITHOUT_TRACK = `${COLLAPSED},${FULLSCREEN}`;
 function rightColumnOpen(doc) {
-  if (doc.querySelector("[data-rightbar-fullscreen]")) return true;
-  if (doc.querySelector("[data-rightbar-collapsed]")) return false;
+  if (doc.querySelector(FULLSCREEN)) return true;
+  if (doc.querySelector(COLLAPSED)) return false;
   return doc.querySelector("[data-rightbar-col]") !== null;
 }
 function drawerOpened(columnOpen) {
@@ -113584,7 +113596,7 @@ function installFrameWatch(frame3) {
     const width = animating ? null : hasDesktopSidebar ? sidebarTrackWidth(column) : null;
     const collapsed = hasDesktopSidebar ? Boolean(column.closest?.("[data-sidebar-collapsed]")) : null;
     collapsedWidth = nextCollapsedWidth({ measured: width, collapsed, animating, last: collapsedWidth });
-    const reserved = rightColumn?.isConnected && reservesTrack(rightColumn) && !rightColumn.closest("[data-rightbar-collapsed],[data-rightbar-fullscreen]") ? rightColumn.getBoundingClientRect().width : 0;
+    const reserved = rightColumn?.isConnected && reservesTrack(rightColumn) && !rightColumn.closest(RIGHTBAR_WITHOUT_TRACK) ? rightColumn.getBoundingClientRect().width : 0;
     frame3.set((state) => {
       const next = {
         ...state,
