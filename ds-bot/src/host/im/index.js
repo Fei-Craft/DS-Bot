@@ -4526,9 +4526,6 @@ export function install(rt) {
         }
         chat.target = nextTarget
       }
-      if (body.remove !== true && body.proactive !== undefined) {
-        applyProactivePatch(conn, String(body.chatKey ?? ''), body.proactive)
-      }
       await rt.save()
       return true
     },
@@ -5166,7 +5163,10 @@ export function install(rt) {
     if (origin === undefined) {
       const proactive = proactiveTurns.get(roomSessionId)
       if (proactive !== undefined) {
-        deliverProactive(roomSessionId, `room:${room.id}`, proactive.kind, line.text, {
+        const proactiveBody = rawImText !== undefined
+          ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
+          : line.text
+        deliverProactive(roomSessionId, `room:${room.id}`, proactive.kind, proactiveBody, {
           botId: line.botId,
           prefix: `**${line.who}**: `,
           dedupeScope: `room:${room.id}:p${proactive.seq}:seq${line.seq ?? ''}:${line.botId}`,

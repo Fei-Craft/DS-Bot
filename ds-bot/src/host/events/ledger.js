@@ -18,6 +18,7 @@ export const TERMINAL_DECISION_OUTCOMES = new Set([
   'coalesced_into',
   'failed_dlq',
   'paused_rate_limit',
+  'paused_context_queue_full',
   'dropped_quiet_hours',
   'denied_source_scope',
   'skipped_stale_watch',

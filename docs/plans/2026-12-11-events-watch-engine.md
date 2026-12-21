@@ -22,20 +22,20 @@ All Watch modules live under `ds-bot/src/host/events/`:
 | Kind | Trust | Trigger / Poller | Key Events / Config |
 |---|---|---|---|
 | `session` | `internal` | Real-time host signals + `onSaved` | `turn_done`, `idle`, `blocked`, `error`, `reply`, `part_switch` (`config.botId`, `config.events`) |
-| `work` | `internal` | `rt.coordDb` + `onSaved` + tick | `completed`, `blocked`, `failed`, `stale` (`config.workId` / `config.ref`, `config.staleAfterSec`) |
+| `work` | `internal` | `rt.coordDb` + `onSaved` + tick | `completed`, `blocked`, `failed`, `stale` (`config.workId` / `config.workRef`, `config.staleAfterSec`) |
 | `room` | `internal` | `groups.js` + `onSaved` | `message`, `member_done`, `goal_change`, `task_change` (`config.roomId`, `config.events`; structured `task_change` payload `{ roomId, taskId, botId, status, prevStatus, goal, progress, result }`) |
-| `watchdog` | `internal` | Host timer (zero LLM) | `turn_stale`, `work_stale` (`config.botId` / `config.workId`, `config.staleAfterSec`) |
-| `github` | `external_untrusted` | ETag 304 poller | `pr_state`, `pr_ci`, `pr_review`, `issue_new` (`config.owner`, `config.repo`, `config.pr` / `config.prs`, `config.watch`) |
-| `http` | `external_untrusted` | DNS-pinned SSRF-safe poller | `http_changed`, `http_down`, `http_up`, `rss_item` (`config.url`, `config.mode`: `diff`/`health`/`rss`) |
-| `folder` | `external_untrusted` | `lstatSync` + `realpathSync` poller | `file_created`, `file_modified`, `file_deleted` (`config.path`, `config.include`, `config.exclude`, `config.maxDepth`, `config.maxFiles`) |
-| `mail` | `external_untrusted` | IMAP connector delta poller | `mail_received` (`config.account`, `config.folder`, `config.from`, `config.subject`, `config.unreadOnly`) |
-| `push` | `external_untrusted` | `POST /v1/events` | Arbitrary push events matched by `config.match` (`sourceKind`, `sourceId`, `eventType`, `threadKey`, `titleContains`) |
+| `watchdog` | `internal` | Host timer (zero LLM) | `watchdog.stalled` (`config.botId` / `config.workId` / `config.workRef`, `config.staleAfterSec`) |
+| `github` | `external_untrusted` | ETag 304 poller | `github.pr.state_changed`, `github.pr.ci_changed`, `github.pr.review`, `github.issue.opened`, `github.event` (`config.repo`, `config.prNumbers`, `config.watch`: `pr_ci` / `pr_review` / `pr_state` / `issues` / `events`) |
+| `http` | `external_untrusted` | DNS-pinned SSRF-safe poller | `http.content_changed`, `http.health_down`, `http.health_recovered`, `http.rss_item` (`config.url`, `config.mode`: `health` / `change` / `both` / `rss`) |
+| `folder` | `external_untrusted` | `lstatSync` + `realpathSync` poller | `folder.changed` (`config.path`, `config.extensions`, `config.ignore`, `config.maxDepth`, `config.maxFiles`) |
+| `mail` | `external_untrusted` | IMAP connector delta poller | `mail.unread` (`config.account`, `config.folder`, `config.from`, `config.subject`, `config.unreadOnly`) |
+| `push` | `external_untrusted` | `POST /v1/events` | Arbitrary push events matched by `config.match` (`sourceKind`, `sourceId`, `eventTypes`, `threadKey`, `keywords`) |
 
 ## Anti-Runaway & Security Invariants
 
 1. **First-run baseline**: pollers (`github`, `http`, `folder`, `mail`) and internal trackers (`session`, `room`, `work`) seed initial state without flooding historical events.
 2. **Self-trigger suppression**: an event-originated turn cannot re-trigger a `session` Watch back onto the same originating Bot.
-3. **Coalescing**: repeated hits on the same `(watchId, entityKey)` inside `coalesceSec` are folded.
+3. **Coalescing**: repeated hits on the same `(watchId, entityKey)` inside `fastPath.coalesceMs` (default `0`, optional per-Watch window) are folded.
 4. **Pause-on-limit (never silent drop)**: exceeding `maxPerHour` transitions the Watch to `status: 'paused'`, `pauseReason: 'rate_limit'`, records overflow in `dead-letters.json`, and allows explicit `events-watch-resume` and `events-dlq-replay`. Active 1-hour sliding windows are persisted atomically in `events/rate-hits.json` so cold restarts and host lock takeovers cannot bypass `maxPerHour`.
 5. **Privacy & host-lock isolation**:
    - Event storage paths (`events`, `events/watches.json`, `events/probe-state.json`, `events/dead-letters.json`, `events/context-queue.json`, `events/pending-deliveries.json`, `events/rate-hits.json`, `events/subscriptions.json`) are registered in `ds-bot/src/host/storage-manifest.js` and protected by `privacy.js`.

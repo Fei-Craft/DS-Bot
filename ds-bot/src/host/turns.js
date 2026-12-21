@@ -3392,7 +3392,12 @@ export function install(rt) {
             ...(source.exchangeId ? { exchangeId: source.exchangeId } : {}),
             ...(source.eventId ? { eventId: source.eventId } : {}),
             ...(source.watchId ? { watchId: source.watchId } : {}),
+            ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
             ...(source.sourceName ? { sourceName: source.sourceName } : {}),
+            ...(source.trust ? { trust: source.trust } : {}),
+            ...(source.eventType ? { eventType: source.eventType } : {}),
+            ...(source.title ? { title: source.title } : {}),
+            ...(source.summary ? { summary: source.summary } : {}),
             ...(source.causalChain ? { causalChain: source.causalChain } : {}),
             eventSource: true,
           })

@@ -312,7 +312,10 @@ test('internal session Watch supports persistent, once auto-complete, idle/block
   const beforeIdle = h.followups.length
   h.emitAgentStatus('b2', 'running')
   h.emitAgentStatus('b2', 'idle')
-  await new Promise(r => setTimeout(r, 20))
+  const idleDeadline = Date.now() + 2000
+  while (!h.followups.slice(beforeIdle).some(f => f.msg.source.eventType === 'session.idle') && Date.now() < idleDeadline) {
+    await delay(10)
+  }
   assert.ok(h.followups.length > beforeIdle)
   assert.ok(h.followups.slice(beforeIdle).some(f => f.msg.source.eventType === 'session.idle'))
 
@@ -434,7 +437,10 @@ test('internal room Watch fires message/member_done/goal_change and blocks non-m
   // goal_change detected when room.goal changes on save.
   h.rt.state.rooms.r1.goal = { title: 'Ship v0.5 Watch Engine', status: 'active', updatedAt: Date.now() }
   await h.rt.save()
-  await new Promise(r => setTimeout(r, 20))
+  const goalDeadline = Date.now() + 2000
+  while (!h.followups.some(f => f.msg.source.eventType === 'room.goal_change') && Date.now() < goalDeadline) {
+    await delay(10)
+  }
   assert.ok(h.followups.some(f => f.msg.source.eventType === 'room.goal_change'))
 })
 

@@ -628,12 +628,35 @@ export function install(rt) {
       intervalSec: validatedInterval,
     }, { isUser, callerBotId, token })
 
-    // Reset runtime cursor when the external watch source identity changed.
+    // Reset runtime cursor when the external watch source identity, signals, mode, or filters changed
+    // so newly enabled signals/modes/filters re-baseline instead of flooding historical items.
     if (existing && EXTERNAL_WATCH_KINDS.has(kind)) {
-      const sourceChanged = (kind === 'github' && (existing.config?.repo !== saved.config?.repo || existing.config?.apiBase !== saved.config?.apiBase))
-        || (kind === 'http' && existing.config?.url !== saved.config?.url)
-        || (kind === 'folder' && existing.config?.path !== saved.config?.path)
-        || (kind === 'mail' && (existing.config?.folder !== saved.config?.folder || existing.config?.account !== saved.config?.account))
+      const sortedKey = list => JSON.stringify(Array.isArray(list) ? [...list].map(String).sort() : [])
+      const sourceChanged = (kind === 'github' && (
+        existing.config?.repo !== saved.config?.repo
+        || existing.config?.apiBase !== saved.config?.apiBase
+        || sortedKey(existing.config?.watch) !== sortedKey(saved.config?.watch)
+        || sortedKey(existing.config?.prNumbers) !== sortedKey(saved.config?.prNumbers)
+      ))
+        || (kind === 'http' && (
+          existing.config?.url !== saved.config?.url
+          || existing.config?.mode !== saved.config?.mode
+          || existing.config?.method !== saved.config?.method
+        ))
+        || (kind === 'folder' && (
+          existing.config?.path !== saved.config?.path
+          || sortedKey(existing.config?.extensions) !== sortedKey(saved.config?.extensions)
+          || sortedKey(existing.config?.ignore) !== sortedKey(saved.config?.ignore)
+          || existing.config?.maxDepth !== saved.config?.maxDepth
+          || existing.config?.maxFiles !== saved.config?.maxFiles
+        ))
+        || (kind === 'mail' && (
+          existing.config?.folder !== saved.config?.folder
+          || existing.config?.account !== saved.config?.account
+          || (existing.config?.from ?? '') !== (saved.config?.from ?? '')
+          || (existing.config?.subject ?? '') !== (saved.config?.subject ?? '')
+          || (existing.config?.unreadOnly !== false) !== (saved.config?.unreadOnly !== false)
+        ))
       if (sourceChanged) probes.clearRuntime(saved.id)
       else if (!existing.enabled && saved.enabled) probes.onWatchResume(saved)
     }

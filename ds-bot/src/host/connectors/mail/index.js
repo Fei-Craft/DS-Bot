@@ -1773,27 +1773,47 @@ export function install(rt, host) {
     if (list.length === 0) {
       return { ok: false, skipped: 'mail_not_configured', messages: [] }
     }
-    const account = accountOf(accountArg)
-    if (account === undefined) {
-      return { ok: false, skipped: 'mail_account_ambiguous', messages: [] }
+    const hasExplicitAccount = typeof accountArg === 'string' && accountArg.trim() !== ''
+    let targets = []
+    if (hasExplicitAccount) {
+      const account = accountOf(accountArg)
+      if (account === undefined) {
+        return { ok: false, error: `Unknown mail account "${accountArg.trim()}"`, messages: [] }
+      }
+      targets = [account]
+    } else {
+      targets = list
     }
-    let session
-    try {
-      session = await connect(account)
-      const rows = await session.search({
-        folder: folder || 'INBOX',
-        ...(from ? { from } : {}),
-        ...(subject ? { subject } : {}),
-        ...(unread !== false ? { unread: true } : { unread: false }),
-        limit: limit ?? 20,
-      })
-      return { ok: true, messages: Array.isArray(rows) ? rows : [] }
-    } catch (error) {
-      const stale = session ?? sessions.get(account.id)
-      if (sessions.get(account.id) === stale) sessions.delete(account.id)
-      void stale?.close?.().catch(() => {})
-      throw error
+    const collected = []
+    let lastError = null
+    for (const account of targets) {
+      let session
+      try {
+        session = await connect(account)
+        const rows = await session.search({
+          folder: folder || 'INBOX',
+          ...(from ? { from } : {}),
+          ...(subject ? { subject } : {}),
+          ...(unread !== false ? { unread: true } : { unread: false }),
+          limit: limit ?? 20,
+        })
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
+            collected.push(targets.length > 1
+              ? { ...row, accountId: row?.accountId ?? account.id, accountEmail: row?.accountEmail ?? account.email }
+              : row)
+          }
+        }
+      } catch (error) {
+        const stale = session ?? sessions.get(account.id)
+        if (sessions.get(account.id) === stale) sessions.delete(account.id)
+        void stale?.close?.().catch(() => {})
+        lastError = error
+        if (targets.length === 1) throw error
+      }
     }
+    if (collected.length === 0 && lastError !== null) throw lastError
+    return { ok: true, messages: collected.slice(0, limit ?? 20) }
   }
 
   syncTools()

@@ -901,6 +901,22 @@ export function install(rt) {
     const time = record.time
     if (record.kind === undefined) {
       const mentions = record.mentionRefs === undefined ? {} : { mentionRefs: record.mentionRefs }
+      if (record.eventSource === true) {
+        return {
+          kind: 'event',
+          role: 'event',
+          text: record.text,
+          time,
+          ...(record.eventId ? { eventId: record.eventId } : {}),
+          ...(record.watchId ? { watchId: record.watchId } : {}),
+          ...(record.sourceKind ? { sourceKind: record.sourceKind } : {}),
+          ...(record.sourceName ? { sourceName: record.sourceName } : {}),
+          ...(record.trust ? { trust: record.trust } : {}),
+          ...(record.eventType ? { eventType: record.eventType } : {}),
+          ...(record.title ? { title: record.title } : {}),
+          ...(record.summary ? { summary: record.summary } : {}),
+        }
+      }
       if (record.botId === undefined) {
         const requestId = typeof record.rpcId === 'string' && record.rpcId.trim() !== '' ? record.rpcId.trim() : undefined
         return {
@@ -8867,6 +8883,13 @@ export function install(rt) {
       return at([], 'visible')
     }
 
+    // Watch event delivered to a group: never treat as a user message, never parse
+    // untrusted `@Name` mentions in event body, and wake only the group admin (or first
+    // member if no admin) so one coordinator triages the event safely.
+    if (opener.eventSource === true) {
+      return at(admin ? [admin] : (everyone.length > 0 ? [everyone[0]] : []), 'invite')
+    }
+
     // User message -> `invite`.
     const mentions = mentionsIn(opener.text ?? '', everyone, opener.references)
     const invite = resolveUserInvite({ members: everyone, adminId: room.admin, mode: room.mode, mentions })
@@ -9418,7 +9441,7 @@ export function install(rt) {
     }
     const startSeq = Math.min(room.seq + 1, ...posts.map(post => post.logged).filter(seq => typeof seq === 'number'))
     const event = item => item.failed || item.resumed || item.stopped || item.done || item.resumedPause || pendingResumedRoomWorks.has(item.exchangeId) || item.goal === 'nudge' || item.goal === 'resume'
-    const userPost = post => post.botId === undefined && post.kickoff !== true && !event(post)
+    const userPost = post => post.botId === undefined && post.kickoff !== true && post.eventSource !== true && !event(post)
     const stoppedOnly = posts.length > 0 && posts.every(item => event(item) && item.stopped === true && item.askedBy === undefined)
 
     for (const post of posts.filter(item => !item.kickoff && !event(item) && item.logged === undefined)) {
@@ -9437,7 +9460,14 @@ export function install(rt) {
         who,
         ...(post.botId ? { botId: post.botId } : {}),
         ...(post.eventSource === true ? { eventSource: true } : {}),
+        ...(post.eventId ? { eventId: post.eventId } : {}),
         ...(post.watchId ? { watchId: post.watchId } : {}),
+        ...(post.sourceKind ? { sourceKind: post.sourceKind } : {}),
+        ...(post.sourceName ? { sourceName: post.sourceName } : {}),
+        ...(post.trust ? { trust: post.trust } : {}),
+        ...(post.eventType ? { eventType: post.eventType } : {}),
+        ...(post.title ? { title: post.title } : {}),
+        ...(post.summary ? { summary: post.summary } : {}),
         ...(post.causalChain ? { causalChain: post.causalChain } : {}),
         ...(post.botId && post.exchangeId ? { exchangeId: post.exchangeId } : {}),
         ...(post.route ? { route: post.route } : {}),
@@ -9674,6 +9704,7 @@ export function install(rt) {
       const relayParentId = kind === 'call' && poster !== undefined ? (post.parentWorkId ?? post.parentBatchKey) : undefined
       if (speakers.length > 0) {
         const postNote = post.kickoff ? 'the group was just created'
+          : post.eventSource === true ? 'a Watch event arrived in the group'
           : post.goal === 'draft' ? 'the user wants to set a goal for this group'
           : post.goal === 'nudge' ? 'goal check'
           : post.goal === 'resume' ? 'the user resumed the goal'

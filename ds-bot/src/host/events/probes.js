@@ -48,7 +48,8 @@ const DEFAULT_MAX_BODY_BYTES = 256 * 1024
 const MAX_ALLOWED_BODY_BYTES = 2 * 1024 * 1024
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000
 const MAX_CONSECUTIVE_ERRORS = 5
-const SEEN_CAP = 500
+const SEEN_CAP = 2_000
+const TRACKED_PRS_CAP = 200
 const DEFAULT_FOLDER_MAX_DEPTH = 6
 const MAX_FOLDER_DEPTH = 12
 const DEFAULT_FOLDER_MAX_FILES = 2_000
@@ -1014,6 +1015,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         if (res.etag) etags.pulls = res.etag
         if (!res.notModified && Array.isArray(res.data)) {
           const nextTracked = {}
+          const openPagePrs = []
           for (const item of res.data.slice(0, cfg.maxPrs)) {
             const num = Number(item?.number)
             if (!Number.isSafeInteger(num) || num <= 0) continue
@@ -1027,41 +1029,69 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
               url: String(item.html_url ?? `https://github.com/${cfg.repo}/pull/${num}`),
               author: String(item.user?.login ?? ''),
               actor: String(item.user?.login ?? ''),
+              trackedAt: nowMs,
             }
             nextTracked[String(num)] = currPr
+            if (currPr.state === 'open') openPagePrs.push(currPr)
             if (isBaselined && signals.has('pr_state') && prevTracked[String(num)]) {
               const ev = prStateEvent(watchObj, cfg, prevTracked[String(num)], currPr, rtState)
               if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
             }
           }
-          // Check previously tracked open PRs that left the open list when `pr_state` is enabled.
-          if (isBaselined && signals.has('pr_state')) {
+          // Check previously tracked open PRs that left page 1 when `pr_state` is enabled,
+          // retaining still-open overflow PRs AND closed/merged baselines (bounded by TRACKED_PRS_CAP)
+          // so neither late merges nor closed->open reopens are silently dropped.
+          if (signals.has('pr_state')) {
             for (const [numKey, prevPr] of Object.entries(prevTracked)) {
-              if (nextTracked[numKey] || prevPr?.state !== 'open') continue
-              try {
-                const detail = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/pulls/${numKey}`, { headers, nowMs })
-                if (!detail.notModified && detail.data) {
-                  const currPr = {
-                    number: Number(detail.data.number ?? numKey),
-                    title: String(detail.data.title ?? prevPr.title ?? ''),
-                    state: String(detail.data.state ?? 'closed'),
-                    merged: detail.data.merged === true || Boolean(detail.data.merged_at),
-                    draft: detail.data.draft === true,
-                    headSha: String(detail.data.head?.sha ?? prevPr.headSha ?? ''),
-                    url: String(detail.data.html_url ?? prevPr.url),
-                    author: String(detail.data.user?.login ?? prevPr.author ?? ''),
-                    actor: String(detail.data.merged_by?.login ?? detail.data.user?.login ?? ''),
+              if (nextTracked[numKey] || !prevPr) continue
+              if (isBaselined && prevPr.state === 'open') {
+                try {
+                  const detail = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/pulls/${numKey}`, { headers, nowMs })
+                  if (!detail.notModified && detail.data) {
+                    const currPr = {
+                      number: Number(detail.data.number ?? numKey),
+                      title: String(detail.data.title ?? prevPr.title ?? ''),
+                      state: String(detail.data.state ?? 'closed'),
+                      merged: detail.data.merged === true || Boolean(detail.data.merged_at),
+                      draft: detail.data.draft === true,
+                      headSha: String(detail.data.head?.sha ?? prevPr.headSha ?? ''),
+                      url: String(detail.data.html_url ?? prevPr.url),
+                      author: String(detail.data.user?.login ?? prevPr.author ?? ''),
+                      actor: String(detail.data.merged_by?.login ?? detail.data.user?.login ?? ''),
+                      trackedAt: nowMs,
+                    }
+                    nextTracked[numKey] = currPr
+                    const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
+                    if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
+                    continue
                   }
-                  const ev = prStateEvent(watchObj, cfg, prevPr, currPr, rtState)
-                  if (ev && !(ev.source.actor && ignoreActors.has(ev.source.actor.toLowerCase()))) emitted.push(ev)
-                }
-              } catch { /* best-effort disappeared PR check */ }
+                } catch { /* best-effort disappeared PR check; retain prevPr for next poll */ }
+              }
+              nextTracked[numKey] = prevPr
             }
           }
-          for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
-          Object.assign(trackedPrs, nextTracked)
+          const entries = Object.entries(nextTracked)
+          if (entries.length > TRACKED_PRS_CAP) {
+            entries.sort(([, a], [, b]) => {
+              const aOpen = a?.state === 'open' ? 1 : 0
+              const bOpen = b?.state === 'open' ? 1 : 0
+              if (aOpen !== bOpen) return bOpen - aOpen
+              return (b?.trackedAt ?? 0) - (a?.trackedAt ?? 0)
+            })
+            const kept = Object.fromEntries(entries.slice(0, TRACKED_PRS_CAP))
+            for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
+            Object.assign(trackedPrs, kept)
+          } else {
+            for (const key of Object.keys(trackedPrs)) delete trackedPrs[key]
+            Object.assign(trackedPrs, nextTracked)
+          }
+          activePrs = openPagePrs.slice(0, cfg.maxPrs)
+        } else {
+          activePrs = Object.values(trackedPrs)
+            .filter(pr => pr && pr.state === 'open')
+            .sort((a, b) => (b.trackedAt ?? 0) - (a.trackedAt ?? 0))
+            .slice(0, cfg.maxPrs)
         }
-        activePrs = Object.values(trackedPrs).filter(pr => pr && pr.state === 'open').slice(0, cfg.maxPrs)
       }
     }
 
@@ -1092,7 +1122,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
             if (statusRes.etag) etags[statusKey] = statusRes.etag
             if (!statusRes.notModified) rollup = normalizeCommitStatusRollup(statusRes.data)
           }
-        } else if (prCi[String(pr.number)]?.source === 'status' && cfg.includeCommitStatus !== false) {
+        } else if (prCi[String(pr.number)]?.source !== 'check_runs' && cfg.includeCommitStatus !== false) {
           const statusKey = `status:${pr.headSha}`
           activeEtagKeys.add(statusKey)
           const statusRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/commits/${pr.headSha}/status`, {
@@ -1167,7 +1197,13 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           const state = String(rev?.state ?? '').toUpperCase()
           if (!revId || state === 'PENDING') continue
           const revKeyId = `${pr.number}:${revId}:${state}`
-          if (seenReviews.has(revKeyId)) continue
+          if (seenReviews.has(revKeyId)) {
+            // LRU touch: keep every review observed in this poll at the tail so capping
+            // never evicts an active PR's review and re-emits it on the next poll.
+            seenReviews.delete(revKeyId)
+            seenReviews.add(revKeyId)
+            continue
+          }
           seenReviews.add(revKeyId)
           if (!isBaselined) continue
           const actor = String(rev?.user?.login ?? '')
@@ -1287,10 +1323,11 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (activeNumSet.has(k)) nextPrCi[k] = v
     }
 
+    const reviewCap = Math.max(SEEN_CAP, (cfg.maxPrs ?? DEFAULT_MAX_PRS) * 60)
     rtState.etags = nextEtags
     rtState.trackedPrs = trackedPrs
     rtState.prCi = nextPrCi
-    rtState.seenReviewIds = [...seenReviews].slice(-SEEN_CAP)
+    rtState.seenReviewIds = [...seenReviews].slice(-reviewCap)
     rtState.seenIssueIds = [...seenIssues].slice(-SEEN_CAP)
     rtState.seenEventIds = [...seenEvents].slice(-SEEN_CAP)
     rtState.baselined = true
@@ -1644,7 +1681,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const current = walk.snapshot
     const prev = rtState.folderSnapshot
 
-    rtState.folderSnapshot = walk.truncatedReason === 'max_walk_ms' && prev && typeof prev === 'object'
+    rtState.folderSnapshot = walk.truncated && prev && typeof prev === 'object'
       ? { ...prev, ...current }
       : current
     rtState.lastWalkStats = {
@@ -1668,7 +1705,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         modified.push(rel)
       }
     }
-    if (walk.truncatedReason !== 'max_walk_ms') {
+    if (!walk.truncated) {
       for (const rel of Object.keys(prev)) {
         if (!Object.prototype.hasOwnProperty.call(current, rel)) {
           deleted.push(rel)
@@ -1755,6 +1792,9 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         limit: cfg.limit ?? 20,
       })
       if (res?.skipped) {
+        if (res.skipped === 'mail_account_ambiguous') {
+          throw new Error('Multiple mail accounts are connected; specify config.account on the Mail Watch')
+        }
         return { events: [], changed: false, skipped: res.skipped }
       }
       if (res?.error) {
@@ -1830,7 +1870,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     for (const msg of [...messages].reverse()) {
       const uid = String(msg?.uid ?? msg?.id ?? '')
       if (!uid) continue
-      const key = `${cfg.account || ''}:${cfg.folder || 'INBOX'}:${uid}`
+      const msgAccount = String(cfg.account || msg?.accountId || msg?.accountEmail || '')
+      const key = `${msgAccount}:${cfg.folder || 'INBOX'}:${uid}`
       if (seenUids.has(key)) continue
       seenUids.add(key)
       if (!rtState.baselined) continue
@@ -1840,8 +1881,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         watchId: watchObj.id,
         source: { kind: 'mail', id: watchObj.id, name: watchObj.name, actor: from, actorTrusted: false },
         trust: 'external_untrusted',
-        threadKey: `mail:${cfg.folder || 'INBOX'}:${uid}`,
-        entityKey: `mail:${watchObj.id}:${uid}`,
+        threadKey: `mail:${cfg.folder || 'INBOX'}:${msgAccount ? `${msgAccount}:` : ''}${uid}`,
+        entityKey: `mail:${watchObj.id}:${msgAccount ? `${msgAccount}:` : ''}${uid}`,
         eventType: 'mail.unread',
         dedupeKey: `mail:${watchObj.id}:${key}`,
         title: subject,
@@ -1855,7 +1896,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         meta: {
           uid,
           folder: cfg.folder || 'INBOX',
-          ...(cfg.account ? { account: cfg.account } : {}),
+          ...(msgAccount ? { account: msgAccount } : {}),
           from,
           subject,
         },
@@ -1887,13 +1928,16 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     running.add(id)
     const rtState = readRuntime(id)
     rtState.lastRunAt = nowMs
+    // Work on a deep clone during probing so any mid-poll API failure NEVER persists
+    // mutated cursors/seen-sets/trackedPrs for events that were never delivered.
+    const workingRtState = structuredClone(rtState)
 
     try {
       let result
-      if (watchObj.kind === 'github') result = await probeGithub(watchObj, rtState, nowMs)
-      else if (watchObj.kind === 'http') result = await probeHttp(watchObj, rtState)
-      else if (watchObj.kind === 'folder') result = await probeFolder(watchObj, rtState)
-      else if (watchObj.kind === 'mail') result = await probeMail(watchObj, rtState)
+      if (watchObj.kind === 'github') result = await probeGithub(watchObj, workingRtState, nowMs)
+      else if (watchObj.kind === 'http') result = await probeHttp(watchObj, workingRtState)
+      else if (watchObj.kind === 'folder') result = await probeFolder(watchObj, workingRtState)
+      else if (watchObj.kind === 'mail') result = await probeMail(watchObj, workingRtState)
       else throw invalid(`Unsupported external watch kind: ${watchObj.kind}`)
 
       // Fence in-flight poll completion against lock takeover or watch disable/delete/edit.
@@ -1921,10 +1965,14 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           break
         }
         deliveredCount += 1
+        // Only abort this poll batch when the POLLING watch itself was paused — a secondary
+        // matching push Watch hitting rate-limit or context-queue overflow must never interrupt
+        // or dead-letter the source Watch's remaining events.
         const pauseDecision = decisions.find(
-          d => d?.outcome === 'paused_rate_limit'
-            || d?.outcome === 'blocked_causal_loop'
-            || d?.outcome === 'paused_context_queue_full',
+          d => d?.watchId === watchObj.id
+            && (d?.outcome === 'paused_rate_limit'
+              || d?.outcome === 'blocked_causal_loop'
+              || d?.outcome === 'paused_context_queue_full'),
         )
         if (pauseDecision) {
           pollPauseReason = pauseDecision.pauseReason ?? (
@@ -1969,15 +2017,15 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         return { ok: true, skipped: 'stale_watch', emitted: deliveredCount, watch: afterWatch }
       }
 
-      rtState.lastOkAt = nowMs
-      rtState.errorCount = 0
+      workingRtState.lastOkAt = nowMs
+      workingRtState.errorCount = 0
       if (pausedByThisPoll) {
-        rtState.pausedReason = pollPauseDetail
+        workingRtState.pausedReason = pollPauseDetail
       } else {
-        rtState.lastError = null
+        workingRtState.lastError = null
       }
-      if (!result.rateLimited) rtState.backoffUntilMs = 0
-      saveRuntime(id, rtState, token)
+      if (!result.rateLimited) workingRtState.backoffUntilMs = 0
+      saveRuntime(id, workingRtState, token)
       router.recordWatchCheck(id, {
         nowMs,
         ...(pausedByThisPoll ? {} : { lastError: null }),

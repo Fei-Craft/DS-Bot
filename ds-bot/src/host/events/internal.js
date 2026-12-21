@@ -49,7 +49,9 @@ function valuesOf(collection) {
 function normalizeWorkRef(raw) {
   const text = String(raw ?? '').trim()
   if (!text) return ''
-  return text.startsWith('#') ? text.slice(1).trim() : text
+  const bare = text.startsWith('#') ? text.slice(1).trim() : text
+  const m = /^w(\d+)$/i.exec(bare)
+  return m ? `W${m[1]}` : bare
 }
 
 function normalizeWorkStatus(rawStatus) {
@@ -57,7 +59,7 @@ function normalizeWorkStatus(rawStatus) {
   if (s === 'done' || s === 'completed') return 'completed'
   if (s === 'failed' || s === 'stopped' || s === 'cancelled' || s === 'canceled') return 'failed'
   if (s === 'blocked' || s === 'paused' || s === 'waiting_user' || s === 'waiting_caller' || s === 'waiting_approval' || s === 'needs_verification') return 'blocked'
-  if (s === 'running' || s === 'queued' || s === 'waiting' || s === 'waiting_children' || s === 'open' || s === 'active') return 'active'
+  if (s === 'idle' || s === 'stopping' || s === 'running' || s === 'queued' || s === 'waiting' || s === 'waiting_children' || s === 'open' || s === 'active') return 'active'
   return s || 'unknown'
 }
 
@@ -197,42 +199,46 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     if (ref && typeof rt.resolveWork === 'function') {
       const resolved = rt.resolveWork(ref)
       if (resolved) {
+        const inner = resolved.dbWork ?? resolved.work ?? resolved
+        const compat = resolved.work ?? {}
         return {
-          workId: resolved.workId ?? resolved.id ?? ref,
-          workRef: resolved.workRef ?? resolved.ref ?? ref,
-          botId: resolved.botId ?? resolved.toId ?? null,
-          roomId: resolved.roomId ?? null,
-          status: resolved.status ?? (resolved.closed ? 'done' : 'running'),
-          visibility: resolved.visibility ?? 'team',
-          privacyScoped: Boolean(resolved.privacyScoped),
-          pauseReason: resolved.pauseReason ?? null,
-          resultSummary: resolved.resultSummary ?? null,
-          error: resolved.error ?? null,
-          meta: resolved.meta ?? null,
-          createdAt: resolved.createdAt ?? 0,
-          updatedAt: resolved.updatedAt ?? resolved.startedAt ?? resolved.createdAt ?? 0,
-          startedAt: resolved.startedAt ?? resolved.createdAt ?? 0,
-          finishedAt: resolved.finishedAt ?? null,
+          workId: inner.workId ?? resolved.workId ?? resolved.id ?? ref,
+          workRef: inner.workRef ?? inner.ref ?? compat.ref ?? resolved.workRef ?? resolved.ref ?? ref,
+          botId: inner.botId ?? inner.toId ?? compat.botId ?? compat.toId ?? resolved.botId ?? resolved.toId ?? null,
+          roomId: inner.roomId ?? compat.roomId ?? resolved.roomId ?? null,
+          status: inner.status ?? compat.status ?? resolved.status ?? (resolved.closed ? 'done' : 'running'),
+          visibility: inner.visibility ?? compat.visibility ?? resolved.visibility ?? 'team',
+          privacyScoped: Boolean(inner.privacyScoped || compat.privacyScoped || resolved.privacyScoped),
+          pauseReason: inner.pauseReason ?? compat.pauseReason ?? resolved.pauseReason ?? null,
+          resultSummary: inner.resultSummary ?? compat.resultSummary ?? resolved.resultSummary ?? null,
+          error: inner.error ?? compat.error ?? resolved.error ?? null,
+          meta: inner.meta ?? compat.meta ?? resolved.meta ?? null,
+          createdAt: inner.createdAt ?? compat.createdAt ?? resolved.createdAt ?? 0,
+          updatedAt: inner.updatedAt ?? inner.startedAt ?? inner.createdAt ?? compat.updatedAt ?? resolved.updatedAt ?? resolved.startedAt ?? resolved.createdAt ?? 0,
+          startedAt: inner.startedAt ?? inner.createdAt ?? compat.startedAt ?? resolved.startedAt ?? resolved.createdAt ?? 0,
+          finishedAt: inner.finishedAt ?? compat.finishedAt ?? resolved.finishedAt ?? null,
         }
       }
     }
     if (ref && typeof rt.closedWorkOf === 'function') {
       const closed = rt.closedWorkOf(ref)
       if (closed) {
+        const inner = closed.dbWork ?? closed.work ?? closed
+        const compat = closed.work ?? {}
         return {
-          workId: closed.workId ?? closed.id ?? ref,
-          workRef: closed.workRef ?? closed.ref ?? ref,
-          botId: closed.botId ?? closed.toId ?? null,
-          roomId: closed.roomId ?? null,
-          status: closed.status ?? 'done',
-          visibility: closed.visibility ?? 'team',
-          privacyScoped: Boolean(closed.privacyScoped),
-          resultSummary: closed.resultSummary ?? null,
-          error: closed.error ?? null,
-          meta: closed.meta ?? null,
-          createdAt: closed.createdAt ?? 0,
-          updatedAt: closed.updatedAt ?? closed.finishedAt ?? 0,
-          finishedAt: closed.finishedAt ?? null,
+          workId: inner.workId ?? closed.workId ?? closed.id ?? ref,
+          workRef: inner.workRef ?? inner.ref ?? compat.ref ?? closed.workRef ?? closed.ref ?? ref,
+          botId: inner.botId ?? inner.toId ?? compat.botId ?? compat.toId ?? closed.botId ?? closed.toId ?? null,
+          roomId: inner.roomId ?? compat.roomId ?? closed.roomId ?? null,
+          status: inner.status ?? compat.status ?? closed.status ?? 'done',
+          visibility: inner.visibility ?? compat.visibility ?? closed.visibility ?? 'team',
+          privacyScoped: Boolean(inner.privacyScoped || compat.privacyScoped || closed.privacyScoped),
+          resultSummary: inner.resultSummary ?? compat.resultSummary ?? closed.resultSummary ?? null,
+          error: inner.error ?? compat.error ?? closed.error ?? null,
+          meta: inner.meta ?? compat.meta ?? closed.meta ?? null,
+          createdAt: inner.createdAt ?? compat.createdAt ?? closed.createdAt ?? 0,
+          updatedAt: inner.updatedAt ?? inner.finishedAt ?? compat.updatedAt ?? closed.updatedAt ?? closed.finishedAt ?? 0,
+          finishedAt: inner.finishedAt ?? compat.finishedAt ?? closed.finishedAt ?? null,
         }
       }
     }
@@ -452,7 +458,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
   // --- Session & Room real-time activity tracking ---
 
   function markSessionActivity(sessionId, { active = true, nowMs = Date.now() } = {}) {
-    if (!sessionId) return
+    if (!sessionId || !writes()) return
     const botId = rt.selfOf?.(sessionId) ?? rt.chatOwners?.get(sessionId)
     const roomId = rt.groupOwners?.get(sessionId)?.roomId ?? null
     if (!active) {
@@ -546,7 +552,12 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
       if (w.config?.botId !== signal.botId) continue
       // Self-trigger suppression.
       if (signal.triggerWatchId && signal.triggerWatchId === w.id) continue
-      if (w.config?.ignoreSelf !== false && signal.triggerRole === 'event' && w.target?.kind === 'bot' && w.target.botId === signal.botId) {
+      if (
+        w.config?.ignoreSelf !== false
+        && w.target?.kind === 'bot'
+        && w.target.botId === signal.botId
+        && (signal.triggerRole === 'event' || (signal.type === 'idle' && w.mode === 'wake'))
+      ) {
         continue
       }
 
@@ -1260,6 +1271,8 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
 
   function reloadForLease(token) {
     for (const id of Array.from(timers.keys())) unschedule(id)
+    activeSessions.clear()
+    sessionStatus.clear()
     knownChatSessions.clear()
     knownRoomGoals.clear()
     knownRoomTasks.clear()
@@ -1268,6 +1281,8 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
 
   function stopForLostLease() {
     for (const id of Array.from(timers.keys())) unschedule(id)
+    activeSessions.clear()
+    sessionStatus.clear()
   }
 
   function dispose() {

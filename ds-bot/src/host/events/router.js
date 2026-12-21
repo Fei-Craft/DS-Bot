@@ -1304,12 +1304,31 @@ export function createEventRouter(rt, eventLedger, {
 
   const contextClaimFlightKey = (itemId, sessionId, claimId) => `${itemId}\u0000${sessionId}\u0000${claimId ?? ''}`
 
+  function liveRoomMemberSessions(room) {
+    if (!room || typeof room !== 'object') return []
+    const sessions = room.sessions && typeof room.sessions === 'object' ? room.sessions : {}
+    if (Array.isArray(room.members)) {
+      return [...new Set(room.members.map(bid => sessions[bid]).filter(Boolean))]
+    }
+    return [...new Set(Object.values(sessions).filter(Boolean))]
+  }
+
   function resolveSessionContextTarget(sessionId) {
     if (!sessionId) return { tKey: null, isRoomSession: false }
     const chatOwnerBotId = rt.chatOwners?.get(sessionId)
     if (chatOwnerBotId !== undefined) return { tKey: `bot:${chatOwnerBotId}`, isRoomSession: false }
     const groupOwner = rt.groupOwners?.get(sessionId)
-    if (groupOwner !== undefined) return { tKey: `room:${groupOwner.roomId}`, isRoomSession: false }
+    if (groupOwner !== undefined) {
+      const room = rt.roomOf?.(groupOwner.roomId)
+      if (!room) return { tKey: null, isRoomSession: false }
+      if (Array.isArray(room.members) && !room.members.includes(groupOwner.botId)) {
+        return { tKey: null, isRoomSession: false }
+      }
+      if (room.sessions && typeof room.sessions === 'object' && room.sessions[groupOwner.botId] && room.sessions[groupOwner.botId] !== sessionId) {
+        return { tKey: null, isRoomSession: false }
+      }
+      return { tKey: `room:${groupOwner.roomId}`, isRoomSession: false }
+    }
     // Never claim `room:<id>` context items on the synthetic room coordinator session
     // (`rt.roomOf(sessionId)`): it only runs `group_relay`, not a member LLM turn, and
     // claiming there would both leak into the group transcript and drop context before
@@ -1321,9 +1340,7 @@ export function createEventRouter(rt, eventLedger, {
     if (openClaimsCount > 0) return false
     if (isRoomSession) return true
     const targetRoom = rt.roomOf?.(tKey.slice(5))
-    const memberSessions = targetRoom
-      ? Object.values(targetRoom.sessions ?? {}).filter(Boolean)
-      : []
+    const memberSessions = liveRoomMemberSessions(targetRoom)
     return memberSessions.length > 0 && memberSessions.every(sid => seenList.includes(sid))
   }
 
@@ -1339,16 +1356,43 @@ export function createEventRouter(rt, eventLedger, {
         if (claim?.state === 'handed_off') seen.add(sid)
       }
       const targetRoom = rt.roomOf?.(item.targetKey.slice(5))
-      const memberSessions = targetRoom
-        ? Object.values(targetRoom.sessions ?? {}).filter(Boolean)
-        : []
+      const memberSessions = liveRoomMemberSessions(targetRoom)
       if (memberSessions.length > 0 && memberSessions.every(sid => seen.has(sid))) return false
       return true
     }
     return true
   }
 
+  // Reconcile room context entries against live room membership: if the room was deleted or
+  // every remaining live member has already consumed an entry (and no claims are open),
+  // prune it and remember its deliveryKey as consumed so stale room entries never block capacity.
+  function pruneCompletedRoomContextEntries({ token, targetKeyFilter } = {}) {
+    if (contextQueue.length === 0) return 0
+    let pruned = 0
+    for (let i = contextQueue.length - 1; i >= 0; i -= 1) {
+      const item = contextQueue[i]
+      if (!item || typeof item.targetKey !== 'string' || !item.targetKey.startsWith('room:')) continue
+      if (targetKeyFilter && item.targetKey !== targetKeyFilter) continue
+      const claims = item.claims && typeof item.claims === 'object' && !Array.isArray(item.claims) ? item.claims : {}
+      if (Object.keys(claims).length > 0) continue
+      const targetRoom = rt.roomOf?.(item.targetKey.slice(5))
+      const seen = Array.isArray(item.consumedBy) ? item.consumedBy : []
+      const memberSessions = liveRoomMemberSessions(targetRoom)
+      const done = !targetRoom || (memberSessions.length > 0 && memberSessions.every(sid => seen.includes(sid)))
+      if (done) {
+        if (item.deliveryKey) rememberBoundedKey(contextConsumedKeys, item.deliveryKey)
+        contextQueue.splice(i, 1)
+        pruned += 1
+      }
+    }
+    if (pruned > 0 && token !== undefined && (!leaseFence || token) && isTokenValid(token)) {
+      saveContextQueue(token)
+    }
+    return pruned
+  }
+
   function enqueueContext(event, watch, envelope, sourceMeta, { privateBotId, nowMs = Date.now(), deliveryKey, token } = {}) {
+    pruneCompletedRoomContextEntries({ token })
     if (deliveryKey) {
       const existingEntry = contextQueue.find(item => item.deliveryKey === deliveryKey)
       if (existingEntry || contextConsumedKeys.has(deliveryKey)) {
@@ -1719,6 +1763,7 @@ export function createEventRouter(rt, eventLedger, {
         }
       }
     }
+    pruneCompletedRoomContextEntries({ token: activeToken })
     return { confirmed, released }
   }
 
@@ -2498,12 +2543,12 @@ export function createEventRouter(rt, eventLedger, {
     const keyId = typeof ev?.meta?.keyId === 'string' ? ev.meta.keyId.trim() : ''
     if (!keyId) return () => false
     return (target) => {
-      if (!target) return true
       const livePrincipal = rt.apiPrincipalByKeyId(keyId)
       if (!livePrincipal) return false
       if (typeof livePrincipal.hasScope === 'function' && !livePrincipal.hasScope('event:ingest')) {
         return false
       }
+      if (!target) return true
       if (target.kind === 'bot') {
         return typeof livePrincipal.canAccessBot === 'function' ? livePrincipal.canAccessBot(target.botId) === true : false
       }
@@ -2560,7 +2605,7 @@ export function createEventRouter(rt, eventLedger, {
       for (const item of byEntity.values()) {
         if (!isTokenValid(token)) break
         const recoveryAccess = createRecoveryAccessChecker(item.event)
-        if (typeof recoveryAccess === 'function' && watch.target && !recoveryAccess(watch.target)) {
+        if (typeof recoveryAccess === 'function' && !recoveryAccess(watch.target)) {
           await eventLedger.recordDecision({
             eventId: item.event.id,
             deliveryKey: item.deliveryKey,
@@ -2724,7 +2769,7 @@ export function createEventRouter(rt, eventLedger, {
       return { outcome: 'skipped_stale_watch', skipped: true }
     }
     const recoveryAccess = createRecoveryAccessChecker(entry.latestEvent)
-    if (typeof recoveryAccess === 'function' && liveWatch.target && !recoveryAccess(liveWatch.target)) {
+    if (typeof recoveryAccess === 'function' && !recoveryAccess(liveWatch.target)) {
       await eventLedger.recordDecision({
         eventId: entry.latestEvent.id,
         deliveryKey: entry.deliveryKey,
@@ -3741,7 +3786,7 @@ export function createEventRouter(rt, eventLedger, {
           continue
         }
         const recoveryAccess = createRecoveryAccessChecker(item.event)
-        if (typeof recoveryAccess === 'function' && targetWatch.target && !recoveryAccess(targetWatch.target)) {
+        if (typeof recoveryAccess === 'function' && !recoveryAccess(targetWatch.target)) {
           // If the target already accepted this delivery before the crash, reconcile
           // that terminal outcome without redelivering; otherwise deny retries now that
           // the API principal is revoked or narrowed.
