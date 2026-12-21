@@ -5,7 +5,6 @@ import {
   HOT_DATA_PLANE_TOOLS,
   classifyToolTier,
 } from './catalog-lock.js'
-import { renderNamespaceIndex } from './discovery.js'
 
 export { CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, classifyToolTier }
 
@@ -167,6 +166,49 @@ function rawPathForTool(toolName) {
     return ['mcp', safeIdent(rest)]
   }
   return [toolName]
+}
+
+export function dotPathForToolName(toolName) {
+  return rawPathForTool(String(toolName ?? '')).join('.')
+}
+
+function classifyLongTailNamespace(toolName) {
+  if (toolName.startsWith('mcp__')) {
+    const rest = toolName.slice(5)
+    const sep = rest.indexOf('__')
+    const server = sep > 0 ? rest.slice(0, sep) : rest
+    return `mcp.${safeIdent(server)}`
+  }
+  if (toolName.startsWith('browser_')) return 'browser'
+  if (toolName.startsWith('office_') || toolName.startsWith('document_')) return 'office'
+  if (toolName.startsWith('computer_') || toolName.startsWith('cua')) return 'computer'
+  if (toolName.startsWith('mail_')) return 'mail'
+  return 'other'
+}
+
+function renderCompactNamespaceIndex(tools, maxSamplesPerNamespace = 4) {
+  const groups = new Map()
+  const sorted = (Array.isArray(tools) ? tools : [])
+    .map(tool => toolNameOf(tool))
+    .filter(Boolean)
+    .sort(cmpCodeUnit)
+  for (const name of sorted) {
+    const ns = classifyLongTailNamespace(name)
+    let list = groups.get(ns)
+    if (!list) groups.set(ns, list = [])
+    const leaf = name.startsWith('mcp__')
+      ? safeIdent(name.slice(5).includes('__') ? name.slice(5).slice(name.slice(5).indexOf('__') + 2) : name.slice(5))
+      : name
+    list.push(leaf)
+  }
+  const lines = []
+  for (const ns of [...groups.keys()].sort(cmpCodeUnit)) {
+    const leaves = groups.get(ns)
+    const sample = leaves.slice(0, maxSamplesPerNamespace).join(', ')
+    const more = leaves.length > maxSamplesPerNamespace ? ', ...' : ''
+    lines.push(`- ${ns} (${leaves.length} ${leaves.length === 1 ? 'tool' : 'tools'}): ${sample}${more}`)
+  }
+  return lines.join('\n')
 }
 
 export function buildBindings(tools, mode = 'script') {
@@ -611,11 +653,11 @@ export function renderScriptSdk(tools, { mode = 'script', includeGuidance = true
     }
 
     if (longTailTools.length > 0) {
-      const indexText = renderNamespaceIndex(longTailTools, { mode: 'layered' })
+      const indexText = renderCompactNamespaceIndex(longTailTools)
       if (indexText) {
         parts.push(
           [
-            'Additional long-tail tools (discover via top-level `tool_search({ query, unlock: true })` or in-script `searchTools(query)` / `describeTool(name)` / `ALL_TOOLS`; invoke via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`):',
+            'Additional long-tail tools (discover via top-level `tool_search({ query })` or in-script `searchTools(query)` / `describeTool(name)` / `ALL_TOOLS`; invoke via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`):',
             indexText,
           ].join('\n'),
         )

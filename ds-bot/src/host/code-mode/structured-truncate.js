@@ -1,4 +1,30 @@
-import { cutHeadTailUtf8 } from './output.js'
+function cutHeadTailUtf8Local(text, budgetBytes, pointer) {
+  const buf = Buffer.from(text, 'utf8')
+  const total = buf.length
+  if (total <= budgetBytes) return text
+  const pointerSuffix = pointer ? `; full output: ${pointer}` : ''
+  let omitted = total
+  let marker = ''
+  let kept = 0
+  let prev
+  do {
+    prev = omitted
+    marker = `\n[... ${omitted} bytes cut from the middle of ${total} bytes${pointerSuffix}]\n`
+    kept = Math.max(0, budgetBytes - Buffer.byteLength(marker, 'utf8'))
+    omitted = Math.max(0, total - kept)
+  } while (omitted !== prev)
+  if (kept === 0) {
+    const markerBuf = Buffer.from(marker, 'utf8')
+    return markerBuf.subarray(0, clampUtf8Head(markerBuf, budgetBytes)).toString('utf8')
+  }
+  const headTarget = Math.ceil(kept * 0.7)
+  const tailTarget = kept - headTarget
+  const headEnd = clampUtf8Head(buf, headTarget)
+  const tailStart = tailTarget > 0 ? clampUtf8Tail(buf, total - tailTarget) : total
+  const headText = buf.subarray(0, headEnd).toString('utf8')
+  const tailText = tailStart < total ? buf.subarray(tailStart).toString('utf8') : ''
+  return `${headText}${marker}${tailText}`
+}
 
 const DEFAULT_PRESERVE_STRING_LENGTH = 160
 const DEFAULT_HEAD_ARRAY_ITEMS = 5
@@ -328,7 +354,7 @@ export function compactStructuredValue(value, maxBytes, options = {}) {
 
   // Guarantee UTF-8 byte ceiling strictly when maxBytes > 0.
   const fallbackSource = stage4Text.length > 0 ? stage4Text : normalizeClone(value)
-  const fallbackText = cutHeadTailUtf8(
+  const fallbackText = cutHeadTailUtf8Local(
     typeof fallbackSource === 'string' ? fallbackSource : serializeValue(fallbackSource, false),
     budget,
     'truncated',

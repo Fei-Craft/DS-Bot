@@ -158,6 +158,7 @@ export class ScriptOutputLedger {
     this.resultSeq = 0
     this.textCalls = 0
     this.textAfterCap = 0
+    this.compactedPointers = []
     this.modelTextBytes = 0
     this.modelOutputCut = false
     this.unfilteredEchoBytes = 0
@@ -316,18 +317,32 @@ export class ScriptOutputLedger {
       this.writeLogSection(`text ${textOrdinal}`, fullOriginal)
       this.modelOutputCut = true
       const pointer = `## text ${textOrdinal} in ${this.logPath ?? 'log'}`
-      if (render !== 'execute' && value !== null && typeof value === 'object' && remaining >= 256) {
-        const suffix = `\n[structured output compacted; full output: ${pointer}]`
-        const suffixBytes = Buffer.byteLength(suffix, 'utf8')
+      if (render !== 'execute' && value !== null && typeof value === 'object') {
+        this.compactedPointers.push(pointer)
         const target = this.applyEchoCheckDeep(value)
-        const compactBudget = Math.max(128, remaining - suffixBytes)
-        const compacted = compactStructuredValue(target, compactBudget)
-        const compactedText = this.redact(compacted.text)
-        const withSuffix = `${compactedText}${suffix}`
-        if (Buffer.byteLength(withSuffix, 'utf8') <= remaining) {
-          rendered = withSuffix
+        if (remaining >= 128) {
+          const compacted = compactStructuredValue(target, remaining)
+          const compactedText = this.redact(compacted.text)
+          // Keep structured output strictly valid JSON; the log pointer is reported in closingLine.
+          let validJson = false
+          try {
+            JSON.parse(compactedText)
+            validJson = Buffer.byteLength(compactedText, 'utf8') <= remaining
+          } catch {
+            validJson = false
+          }
+          if (validJson) {
+            rendered = compactedText
+          } else {
+            const minimal = JSON.stringify({
+              __compacted: true,
+              __omittedBytes: renderedBytes,
+            })
+            rendered = Buffer.byteLength(minimal, 'utf8') <= remaining ? minimal : '{}'
+          }
         } else {
-          rendered = cutHeadTailUtf8(compactedText, remaining, pointer)
+          const minimal = JSON.stringify({ __compacted: true })
+          rendered = Buffer.byteLength(minimal, 'utf8') <= remaining ? minimal : '{}'
         }
       } else {
         rendered = remaining > 0
@@ -412,6 +427,9 @@ export class ScriptOutputLedger {
       ]
       if (this.unfilteredEchoBytes > 0) {
         parts.push(`${(this.unfilteredEchoBytes / 1024).toFixed(1)} KiB passed through unfiltered`)
+      }
+      if (this.compactedPointers.length > 0) {
+        parts.push(`structured output compacted (${this.compactedPointers.join(', ')})`)
       }
       if (this.textAfterCap > 0) {
         parts.push(`${this.textAfterCap} text() after budget in log`)

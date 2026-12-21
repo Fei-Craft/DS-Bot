@@ -99,7 +99,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (bot?.codeMode === 'off') return 'off'
     if (ACTIVE_MODES.has(bot?.codeMode)) return bot.codeMode
     if (!defaultEnabled) return 'off'
-    return ACTIVE_MODES.has(config.mode) ? config.mode : 'hybrid'
+    return ACTIVE_MODES.has(config.mode) ? config.mode : 'layered'
   }
 
   const getUnloadedPacks = sessionId => {
@@ -269,6 +269,12 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     return manager
   }
 
+  const policyFingerprintFor = sessionId => {
+    const hidden = [...(rt.hiddenToolsFor?.(sessionId) ?? [])].sort()
+    const offPrefixes = [...(rt.connectorOffFor?.(rt.selfOf?.(sessionId)) ?? [])].sort()
+    return `${hidden.join(',')}|${offPrefixes.join(',')}`
+  }
+
   const scopeCodeMode = agent => {
     const id = agent?.session?.id
     if (id === undefined) return
@@ -281,7 +287,16 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       }
       return releaseEntry(id, held, { restore: true, disposeManager: true })
     }
-    if (held?.agent === agent && held.mode === mode) return
+    if (held?.agent === agent && held.mode === mode) {
+      // Policy changes (Main Bot promotion/demotion, hidden tools, connector revocations)
+      // must invalidate the static SDK cache without tearing down active script runs.
+      const nextPolicyFp = policyFingerprintFor(id)
+      if (held.policyFingerprint !== nextPolicyFp) {
+        held.policyFingerprint = nextPolicyFp
+        held.executor?.invalidatePrefixLock?.(id, 'policy')
+      }
+      return
+    }
     if (held !== undefined) {
       // Synchronously detach prior executor before re-mounting on the same agent key;
       // the session's ScriptRunManager stays intact so active/background runs survive hot-switches.
@@ -322,9 +337,11 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       return true
     }
     try {
+      const policyFingerprint = policyFingerprintFor(id)
       const executor = plugin.apply(scope.ctx, effectiveConfig, {
         filterTools: tools => filterConnectorTools(filterTools(tools)),
         filterConnectorTools,
+        policyFingerprint: () => policyFingerprintFor(id),
         workerPool: getWorkerPool(),
         manager,
         sessionStore: getSessionStore(id),
@@ -335,7 +352,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
         onBackgroundComplete,
         onNotify,
       })
-      scopes.set(id, { agent, key, scope, mode, executor })
+      scopes.set(id, { agent, key, scope, mode, executor, policyFingerprint })
     } catch (error) {
       if (!hadManager) disposeSessionManager(id)
       void Promise.resolve().then(() => scope.dispose()).catch(disposeError => {
@@ -471,8 +488,14 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const offCompactionEvent = typeof scopeCtx.on === 'function'
     ? scopeCtx.on('session/event', (session, event) => {
         if (!session?.id || !event?.type) return
-        if (event.type === 'compaction' || event.type === 'compaction/end' || event.type === 'session/compacted') {
-          scopes.get(session.id)?.executor?.invalidatePrefixLock?.('compaction')
+        if (
+          event.type === 'compaction/summary'
+          || event.type === 'compaction/end'
+          || event.type === 'compaction/prune'
+          || event.type === 'compaction'
+          || event.type === 'session/compacted'
+        ) {
+          scopes.get(session.id)?.executor?.invalidatePrefixLock?.(session.id, event.type)
         }
       })
     : undefined

@@ -743,6 +743,7 @@ export class ScriptWorkerPool {
     bindings,
     catalog,
     toolDocs,
+    storeKeysMeta,
     timeoutMs = DEFAULT_DRY_RUN_TIMEOUT_MS,
     signal,
     scriptOrigin = 'script.js',
@@ -952,6 +953,7 @@ export class ScriptWorkerPool {
         }
         if (Array.isArray(catalog)) dryHeader.catalog = catalog
         if (toolDocs && typeof toolDocs === 'object') dryHeader.toolDocs = toolDocs
+        if (Array.isArray(storeKeysMeta)) dryHeader.storeKeysMeta = storeKeysMeta
         if (liftedInputs.slots.length > 0) dryHeader.slots = liftedInputs.slots
 
         if (!worker.send(dryHeader, liftedInputs.buffers)) {

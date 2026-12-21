@@ -24,6 +24,7 @@ import {
 import {
   TOP_LEVEL_ONLY_TOOLS,
   buildBindings,
+  dotPathForToolName,
   isDirectTool,
   isProgramTool,
   renderDeltaBindings,
@@ -51,7 +52,7 @@ export const VALID_CODE_MODES = new Set(['off', 'layered', 'hybrid', 'script', '
 const activeRunApprovalScope = new AsyncLocalStorage()
 
 export const Config = z.object({
-  mode: z.union([z.const('layered'), z.const('hybrid'), z.const('script'), z.const('code-only')]).default('hybrid'),
+  mode: z.union([z.const('layered'), z.const('hybrid'), z.const('script'), z.const('code-only')]).default('layered'),
   maxResultChars: z.natural().min(256),
   sharedTextBudget: z.natural().min(256).default(DEFAULT_SHARED_TEXT_BUDGET),
   toolEchoBudget: z.natural().min(256).default(DEFAULT_TOOL_ECHO_BUDGET),
@@ -110,7 +111,7 @@ const RUN_CODE_DESCRIPTION = [
 
 const WAIT_FOR_SCRIPT_DESCRIPTION = 'Observe, check status of, or stop a running `run_code` script by its `toolCallId` (supports unambiguous ID prefixes). Use `action: "wait"` (default) to wait for completion or progress, `"status"` for an immediate snapshot, or `"kill"` to cancel the script and its active calls.'
 
-const TOOL_SEARCH_DESCRIPTION = 'Search and unlock long-tail MCP, browser, office, document, computer, or connector tools for use inside `run_code` without changing the cached prompt prefix. Returns exact TypeScript signatures ready to call via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`.'
+const TOOL_SEARCH_DESCRIPTION = 'Search and inspect long-tail MCP, browser, office, document, computer, or connector tools for use inside `run_code` without changing the cached prompt prefix. Returns exact TypeScript signatures ready to call via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`.'
 
 function formatFailureMessage(err, statementAt) {
   let message = err?.message || String(err ?? 'Script execution failed')
@@ -212,8 +213,9 @@ export class CodeModeExecutor {
     this.sessionStore = options.sessionStore ?? new ScriptSessionStore({ redact: this.redactSecrets })
     this.ownsSessionStore = options.sessionStore === undefined
     this.catalogLock = new SessionCatalogLock()
-    this._lockedDescribe = null
     this._lockedSectionText = null
+    this._lockedPolicyFingerprint = null
+    this.policyFingerprintOf = typeof options.policyFingerprint === 'function' ? options.policyFingerprint : null
     this.liveApprovalHooks = new Set()
     this.activeApprovalHooks = new Map()
     this.activeCallApprovalHooks = new Map()
@@ -338,27 +340,48 @@ export class CodeModeExecutor {
         : 5000,
       interpolate: false,
       text: tools => {
-        if (this.config.mode === 'layered' && this.config.lockPrefixInLayered && this._lockedSectionText !== null) {
-          return this._lockedSectionText
-        }
         const visible = this.filterTools ? this.filterTools(tools) : tools
-        const rendered = renderScriptSdk(visible, {
+        if (this.config.mode === 'layered' && this.config.lockPrefixInLayered) {
+          const policyFp = this.#computeSectionPolicyFingerprint(visible)
+          if (this._lockedSectionText !== null && this._lockedPolicyFingerprint === policyFp) {
+            return this._lockedSectionText
+          }
+          const rendered = renderScriptSdk(visible, {
+            mode: this.config.mode,
+            includeGuidance: true,
+            foldMcpInHybrid: this.config.foldMcpInHybrid,
+          })
+          if (visible.length > 0) {
+            this._lockedSectionText = rendered
+            this._lockedPolicyFingerprint = policyFp
+          }
+          return rendered
+        }
+        return renderScriptSdk(visible, {
           mode: this.config.mode,
           includeGuidance: true,
           foldMcpInHybrid: this.config.foldMcpInHybrid,
         })
-        if (this.config.mode === 'layered' && this.config.lockPrefixInLayered && visible.length > 0) {
-          this._lockedSectionText = rendered
-        }
-        return rendered
       },
     }]
   }
 
-  invalidatePrefixLock(reason = 'boundary') {
-    this._lockedDescribe = null
+  #computeSectionPolicyFingerprint(visibleTools) {
+    // Key prefix lock on Tier-1 (control-plane) + Tier-2 (hot-data) membership + caller policy
+    // (hidden/connector revocations), intentionally excluding newly arriving long-tail MCP tools
+    // so late MCP startup never busts prefix cache while Main Bot/use_pack/revocations apply immediately.
+    const tier12 = visibleTools
+      .map(tool => (typeof tool === 'string' ? tool : tool?.name))
+      .filter(name => typeof name === 'string' && (CONTROL_PLANE_TOOLS.has(name) || (isProgramTool(name, 'layered') && !name.startsWith('mcp__') && !name.startsWith('browser_') && !name.startsWith('office_') && !name.startsWith('document_') && !name.startsWith('computer_') && !name.startsWith('cua') && !name.startsWith('mail_'))))
+      .sort()
+    const extraPolicy = this.policyFingerprintOf ? String(this.policyFingerprintOf() ?? '') : ''
+    return `${tier12.join(',')}|${extraPolicy}`
+  }
+
+  invalidatePrefixLock(sessionId = 'default', reason = 'boundary') {
     this._lockedSectionText = null
-    this.catalogLock.invalidateOnBoundary('default', reason)
+    this._lockedPolicyFingerprint = null
+    this.catalogLock.invalidateOnBoundary(sessionId, reason)
   }
 
   #bindSignalHooks(signal, entries) {
@@ -555,7 +578,6 @@ export class CodeModeExecutor {
         render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
       },
       async execute(args, exec) {
-        const sessionId = exec.agent?.session?.id ?? exec.agent?.id ?? 'default'
         const programToolSet = self.programToolSet({ agent: exec.agent, toolSet: exec.toolSet }, {
           mode: self.config.mode,
         })
@@ -574,13 +596,12 @@ export class CodeModeExecutor {
           return `No tools matched "${query}"${namespace ? ` in namespace "${namespace}"` : ''}. Available namespaces: ${namespaces.join(', ') || '(none)'}.`
         }
         const matchedNames = matches.map(m => m.name)
-        const unlock = args?.unlock !== false
-        if (unlock) self.catalogLock.unlockTools(sessionId, matchedNames)
+        const includeDocs = args?.unlock !== false
         const lines = [
-          `Found ${matches.length} of ${total} matching tool(s)${unlock ? ' (unlocked for run_code)' : ''}:`,
+          `Found ${matches.length} of ${total} matching tool(s)${includeDocs ? ' (ready to call in run_code)' : ''}:`,
           ...matches.map(m => `- ${m.path} (${m.name}): ${m.description}`),
         ]
-        if (unlock) {
+        if (includeDocs) {
           lines.push('', describeToolCatalog(catalog, matchedNames))
         }
         return lines.join('\n')
@@ -653,6 +674,7 @@ export class CodeModeExecutor {
         const catalog = buildToolCatalog(admittedSchemas, { mode: self.config.mode, bindings })
         const allTools = buildAllToolsList(catalog)
         const toolDocs = self.#buildToolDocsMap(catalog)
+        const storeKeysMeta = self.sessionStore ? self.sessionStore.keys() : []
         const { code: execCode } = stripTypeScriptSyntax(parsed.code)
 
         if (self.config.dryRunPreflight && typeof self.workerPool.runDryRun === 'function') {
@@ -661,6 +683,9 @@ export class CodeModeExecutor {
             code: execCode,
             inputs: parsed.inputs,
             bindings,
+            catalog: allTools,
+            toolDocs,
+            storeKeysMeta,
             toolSchemas: schemaByName,
             topLevelTools,
             unloadedPacks,
@@ -672,13 +697,22 @@ export class CodeModeExecutor {
           }
         }
 
-        // 4. Create output ledger and nested dispatcher.
+        // 4. Create output ledger and nested dispatcher (honoring parsed @options budgets).
+        const requestedMaxTokens = parsed.options?.max_output_tokens ?? parsed.options?.maxOutputTokens
+        const effectiveSharedBudget = Number.isInteger(requestedMaxTokens) && requestedMaxTokens > 0
+          ? Math.max(256, Math.min(self.config.sharedTextBudget, requestedMaxTokens * 4))
+          : self.config.sharedTextBudget
+        const requestedTimeoutMs = parsed.options?.timeout_ms ?? parsed.options?.timeoutMs
+        const effectiveCpuMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0
+          ? Math.max(50, Math.min(self.config.cpuMs, Math.floor(requestedTimeoutMs)))
+          : self.config.cpuMs
+
         const ledger = new ScriptOutputLedger({
           logDir: self.logDir,
           sessionId,
           callId: exec.callId,
-          sharedTextBudget: self.config.sharedTextBudget,
-          toolEchoBudget: self.config.toolEchoBudget,
+          sharedTextBudget: effectiveSharedBudget,
+          toolEchoBudget: Math.min(self.config.toolEchoBudget, effectiveSharedBudget),
           redact: self.redactSecrets,
         })
 
@@ -817,7 +851,7 @@ export class CodeModeExecutor {
                 limits: {
                   heapBytes: self.config.heapBytes,
                   stackBytes: DEFAULT_STACK_BYTES,
-                  cpuMs: self.config.cpuMs,
+                  cpuMs: effectiveCpuMs,
                 },
                 signal: runSignal,
                 scriptOrigin: 'script.js',
@@ -1021,9 +1055,9 @@ export class CodeModeExecutor {
   }
 
   describe(tools) {
-    if (this.config.mode === 'layered' && this.config.lockPrefixInLayered && this._lockedDescribe !== null) {
-      return this._lockedDescribe
-    }
+    // Late-arriving long-tail MCP/browser/office tools are already excluded by
+    // isDirectTool(tool, 'layered'), so computing describe() live stays prefix-stable
+    // across late MCP arrivals while immediately honoring Main Bot/use_pack/revocation updates.
     const filtered = this.filterTools ? this.filterTools(tools) : tools
     const visible = this.filterConnectorTools ? this.filterConnectorTools(filtered) : filtered
     const programSchemas = this.config.mode === 'layered'
@@ -1041,18 +1075,15 @@ export class CodeModeExecutor {
     }))
     const native = this.native.describe(directDefs)
     const schemas = [...native.schemas, ...programSchemas]
-    const described = native.knownNames === undefined
+    if (native.knownNames === undefined) {
       // Omit knownNames so dsh-tools fills all registered names (including restricted/inactive),
       // while our scoped systemPrompt.tools provider adds run_code / wait_for_script / tool_search.
-      ? { schemas }
-      : {
-          schemas,
-          knownNames: [...new Set([...native.knownNames, ...programNames])],
-        }
-    if (this.config.mode === 'layered' && this.config.lockPrefixInLayered && visible.length > 0) {
-      this._lockedDescribe = described
+      return { schemas }
     }
-    return described
+    return {
+      schemas,
+      knownNames: [...new Set([...native.knownNames, ...programNames])],
+    }
   }
 
   canAppendToolEvent(agent, log) {
@@ -1115,12 +1146,10 @@ export class CodeModeExecutor {
           && !result.isError
           && !(this.config.mode === 'layered' ? CONTROL_PLANE_TOOLS : TOP_LEVEL_ONLY_TOOLS).has(exec.name)
         ) {
-          const dotPath = exec.name.startsWith('mcp__')
-            ? `mcp.${exec.name.slice(5).replace(/__/g, '.')}`
-            : exec.name
+          const dotPath = dotPathForToolName(exec.name)
           const reminderText = this.config.mode === 'layered'
             ? buildSoftDirectCallNudge(exec.name, dotPath)
-            : `[code-mode] Note: "${exec.name}" is bound inside run_code as tools.${exec.name}(args). Next time, call it inside run_code to batch related steps in one turn.`
+            : `[code-mode] Note: "${exec.name}" is bound inside run_code as tools.${dotPath}(args). Next time, call it inside run_code to batch related steps in one turn.`
           const reminder = createUserMessage({
             content: [{
               type: 'text',
@@ -1156,8 +1185,8 @@ export class CodeModeExecutor {
     if (this.ownsManager) this.manager.disposeAll()
     if (this.ownsWorkerPool) this.workerPool.dispose()
     if (this.ownsSessionStore) this.sessionStore?.clear?.()
-    this._lockedDescribe = null
     this._lockedSectionText = null
+    this._lockedPolicyFingerprint = null
     this.catalogLock.clear()
   }
 }

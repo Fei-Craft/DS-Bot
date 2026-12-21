@@ -141,7 +141,7 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   assert.equal(ctx.tools.selectExecutor(agent), executor)
   assert.equal(ctx.tools.selectExecutor(undefined), fallback)
   const prompt = await ctx.systemPrompt.assemble({ scope: agent })
-  assert.deepEqual(prompt.tools.map(tool => tool.name).sort(), ['read', 'run_code', 'wait_for_script'])
+  assert.deepEqual(prompt.tools.map(tool => tool.name).sort(), ['run_code', 'tool_search', 'wait_for_script'])
   owned.add('missing-scope')
   assert.throws(() => rt.scopeCodeMode({ ctx, session: { id: 'missing-scope' } }), /Agent registration scope/)
   owned.delete('missing-scope')
@@ -242,11 +242,11 @@ test('Bot code-mode omits an agent-scoped MCP tool while its connector prefix is
   t.after(() => fiber.dispose())
   const assemble = () => ctx.systemPrompt.assemble({ agent, scope: agent })
   const sdk = prompt => prompt.sections.find(section => section.name === 'tools:code-mode').text
-  assert.match(sdk(await assemble()), /shared:/)
+  assert.match(sdk(await assemble()), /mcp\.shared/)
   prefixes = ['mcp__shared__']
   const disabled = await assemble()
-  assert.match(sdk(disabled), /unrelated:/)
-  assert.doesNotMatch(sdk(disabled), /shared:/)
+  assert.match(sdk(disabled), /mcp\.unrelated/)
+  assert.doesNotMatch(sdk(disabled), /mcp\.shared/)
   assert.equal(disabled.tools.some(tool => tool.name === name), false)
 })
 
@@ -398,7 +398,7 @@ test('hideBotUnusedTools isolates scopeCodeMode errors without aborting team too
 })
 
 test('hybrid describes native tools plus run_code and wait_for_script; code-only describes only run_code and wait_for_script', async t => {
-  const hybrid = await boot(t)
+  const hybrid = await boot(t, { mode: 'hybrid' })
   assert.deepEqual(
     hybrid.executor.describe(definitions).schemas.map(tool => tool.name),
     [...fixture.map(tool => tool.name), 'run_code', 'wait_for_script'],
@@ -408,7 +408,7 @@ test('hybrid describes native tools plus run_code and wait_for_script; code-only
   assert.deepEqual(only.executor.describe([]).schemas.map(tool => tool.name), ['run_code', 'wait_for_script'])
   assert.ok(!hybrid.executor.sections.some(section => section.name === 'tools:ptc-only'))
   const defaults = Config({})
-  assert.equal(defaults.mode, 'hybrid')
+  assert.equal(defaults.mode, 'layered')
   assert.equal(defaults.sharedTextBudget, 65536)
   assert.equal(defaults.toolEchoBudget, 32768)
   assert.equal(defaults.foregroundWaitMs, 250000)
@@ -434,7 +434,7 @@ test('hybrid preserves hidden registered names for toolOrder without exposing th
 })
 
 test('hybrid unions explicit knownNames from native executor with run_code and wait_for_script', async t => {
-  const { executor } = await boot(t)
+  const { executor } = await boot(t, { mode: 'hybrid' })
   executor.native.describe = () => ({ schemas: [], knownNames: ['hidden', 'shared'] })
   assert.deepEqual(executor.describe([]).knownNames, ['hidden', 'shared', 'run_code', 'wait_for_script'])
 })

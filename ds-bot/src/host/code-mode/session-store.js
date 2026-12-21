@@ -34,12 +34,18 @@ function normalizeDesc(desc, redact) {
 }
 
 function redactJsonStrings(value, redact) {
-  if (typeof value === 'string') return redact(value)
+  if (typeof value === 'string') {
+    const out = redact(value)
+    if (typeof out !== 'string') throw new TypeError('redact must return a string')
+    return out
+  }
   if (Array.isArray(value)) return value.map(item => redactJsonStrings(item, redact))
   if (value !== null && typeof value === 'object') {
     const out = Object.create(null)
     for (const [k, v] of Object.entries(value)) {
-      out[k] = redactJsonStrings(v, redact)
+      const rk = redact(k)
+      if (typeof rk !== 'string') throw new TypeError('redact must return a string')
+      out[rk] = redactJsonStrings(v, redact)
     }
     return out
   }
@@ -58,20 +64,20 @@ function serializeWithRedaction(value, redact, isIdentityRedact) {
   }
   if (isIdentityRedact) return rawJson
 
-  const redacted = redact(rawJson)
-  if (typeof redacted !== 'string') {
+  // Always redact string leaves (and object keys) BEFORE JSON escaping so secrets
+  // containing newlines, quotes, or backslashes cannot bypass redaction.
+  const parsed = JSON.parse(rawJson)
+  const leafRedactedJson = JSON.stringify(redactJsonStrings(parsed, redact))
+  const finalRedacted = redact(leafRedactedJson)
+  if (typeof finalRedacted !== 'string') {
     throw new TypeError('redact must return a string')
   }
-  if (redacted === rawJson) return rawJson
-
-  // Prefer the redacted JSON string directly when valid; if a custom redactor
-  // inserted unescaped quotes/control chars, fall back to redacting string leaves.
+  if (finalRedacted === leafRedactedJson) return leafRedactedJson
   try {
-    JSON.parse(redacted)
-    return redacted
+    JSON.parse(finalRedacted)
+    return finalRedacted
   } catch {
-    const parsed = JSON.parse(rawJson)
-    return JSON.stringify(redactJsonStrings(parsed, redact))
+    return leafRedactedJson
   }
 }
 

@@ -22,7 +22,7 @@ test('structured-truncate stage 0 returns value unchanged when already within by
 
 test('structured-truncate stage 1 shortens long prose strings while preserving short strings, URLs, paths, and IDs', () => {
   const longUrl = `https://example.com/api/v3/resources/${'segment/'.repeat(28)}item`
-  const longAbsPath = `/Users/developer/workspace/projects/${'nested/'.repeat(26)}handler.js`
+  const longAbsPath = `/workspace/projects/${'nested/'.repeat(26)}handler.js`
   const longRelPath = `ds-bot/src/host/code-mode/${'subdir/'.repeat(24)}module.js`
   const longReqId = `req_${'ab12cd34'.repeat(24)}`
   const longShaId = `sha256:${'0123456789abcdef'.repeat(6)}`

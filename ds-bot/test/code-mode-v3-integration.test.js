@@ -141,20 +141,33 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
   const defsAfter = root.tools.definitions(agent)
   const descAfter = executor.describe(defsAfter)
   const sdkAfter = executor.sections[0].text(defsAfter)
-  assert.equal(descAfter, descBefore, 'top-level schemas stay locked on late MCP arrival')
+  assert.deepEqual(descAfter.schemas.map(s => s.name).sort(), topNamesBefore, 'top-level schemas stay prefix-stable on late MCP arrival')
   assert.equal(sdkAfter, sdkBefore, 'static SDK prefix stays byte-for-byte identical on late MCP arrival')
 
-  // Top-level tool_search unlocks late-arriving Sentry MCP & GitHub MCP without changing prefix!
+  // Mid-session control-plane tool addition (e.g. use_pack enabling browser_handoff) MUST appear immediately!
+  register({
+    name: 'browser_handoff',
+    description: 'Hand off the browser to the user.',
+    parameters: { reason: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute() { return 'handed off' },
+  })
+  const defsWithControl = root.tools.definitions(agent)
+  const topNamesWithControl = executor.describe(defsWithControl).schemas.map(s => s.name).sort()
+  assert.ok(topNamesWithControl.includes('browser_handoff'), 'mid-session control-plane addition is immediately reachable')
+
+  // Top-level tool_search discovers late-arriving Sentry MCP without mutating prefix!
+  const sdkBeforeSearch = executor.sections[0].text(defsWithControl)
   const searchRes = await runCall('tool_search', { query: 'sentry', unlock: true })
   assert.equal(searchRes.isError, false)
   const searchText = searchRes.content.map(b => b.text).join('\n')
   assert.match(searchText, /mcp\.sentry\.list_errors/)
   assert.match(searchText, /list_errors\(/)
-  assert.equal(executor.sections[0].text(defsAfter), sdkBefore, 'tool_search does NOT bust cached prefix')
+  assert.equal(executor.sections[0].text(defsWithControl), sdkBeforeSearch, 'tool_search does NOT bust cached prefix')
 
   // Boundary invalidation (e.g. compaction) releases lock so new namespace appears cleanly.
-  executor.invalidatePrefixLock('compaction')
-  const sdkRebuilt = executor.sections[0].text(defsAfter)
+  executor.invalidatePrefixLock('sess-layered-1', 'compaction/summary')
+  const sdkRebuilt = executor.sections[0].text(defsWithControl)
   assert.match(sdkRebuilt, /mcp\.sentry/)
 })
 
@@ -250,7 +263,7 @@ test('layered mode soft-executes habitual direct calls with nudge and compacts h
   const nudgeText = directRes.additionalContexts.flatMap(m => m.content ?? []).map(b => b.text).join('\n')
   assert.match(nudgeText, /tools\.read\(args\)/)
 
-  // Large structured output exceeding 4 KiB is compacted via 4-stage funnel keeping first & last items + valid JSON!
+  // Large structured output exceeding 4 KiB is compacted via 4-stage funnel keeping first & last items + STRICT VALID JSON!
   const bigRes = await runCall('run_code', {
     code: [
       'const items = Array.from({ length: 16 }, (_, i) => ({',
@@ -263,8 +276,63 @@ test('layered mode soft-executes habitual direct calls with nudge and compacts h
   })
   assert.equal(bigRes.isError, false)
   const firstBlock = bigRes.content[0]?.text ?? ''
+  const parsedJson = JSON.parse(firstBlock)
+  assert.ok(Array.isArray(parsedJson), 'compacted structured output MUST remain valid JSON')
   assert.match(firstBlock, /ITEM-100/, 'first Promise.all item preserved')
   assert.match(firstBlock, /ITEM-115/, 'last Promise.all item preserved')
   assert.match(firstBlock, /https:\/\/example\.com\/item\/115/, 'short URL preserved')
-  assert.match(firstBlock, /structured output compacted/, 'disk log pointer included')
+  const fullText = bigRes.content.map(b => b.text).join('\n')
+  assert.match(fullText, /structured output compacted/, 'disk log pointer reported in closingLine, not inside JSON')
+})
+
+test('dry-run allows scripts deriving args from searchTools/storeKeys, coalesces storeOps in loops, redacts multiline secrets, and formats hyphenated MCP nudges', async (t) => {
+  const { register, runCall, executor } = await bootLayered(t, { sharedTextBudget: 16_384 })
+
+  register({
+    name: 'write',
+    description: 'Write a file.',
+    parameters: { path: { type: 'string', required: true }, content: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute(args) { return `wrote:${args.path}:${args.content.length}` },
+  })
+  register({
+    name: 'mcp__my-server__list__items',
+    description: 'List items from hyphenated MCP server.',
+    parameters: { q: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
+    async execute(args) { return `items:${args.q}` },
+  })
+
+  // Dry-run MUST NOT falsely reject scripts using storeKeys()[0]?.key or searchTools().matches[0]?.name
+  const introspectRes = await runCall('run_code', {
+    code: [
+      'const firstKey = storeKeys()[0]?.key ?? "fallback";',
+      'const foundName = searchTools("hyphenated").matches[0]?.name ?? "none";',
+      'for (let i = 0; i < 20; i++) store("progress", { step: i }, "loop");',
+      'store("temp", "big-temp");',
+      'store("temp", undefined);',
+      'const w = await tools.write({ path: "out.txt", content: `${firstKey}:${foundName}` });',
+      'return { w, foundName, keys: storeKeys().map(k => k.key), progress: load("progress") };',
+    ].join('\n'),
+  })
+  assert.equal(introspectRes.isError, false, introspectRes.content.map(b => b.text).join('\n'))
+  const introspectBody = introspectRes.content[0]?.text ?? ''
+  assert.match(introspectBody, /mcp__my-server__list__items/)
+  assert.deepEqual(executor.sessionStore.get('progress'), { step: 19 })
+  assert.equal(executor.sessionStore.get('temp'), undefined)
+
+  // Soft direct-call nudge for hyphenated MCP uses valid safeIdent dotPath (`tools.mcp.my_server.list__items`)
+  const directMcp = await runCall('mcp__my-server__list__items', { q: 'hi' })
+  assert.equal(directMcp.isError, false)
+  const nudge = directMcp.additionalContexts.flatMap(m => m.content ?? []).map(b => b.text).join('\n')
+  assert.match(nudge, /tools\.mcp\.my_server\.list__items\(args\)/)
+
+  // Multiline secret with newline + quote is redacted BEFORE JSON escaping in ScriptSessionStore
+  const { ScriptSessionStore } = await import('../src/host/code-mode/session-store.js')
+  const secret = 'BEGIN-SECRET\nLINE-"TWO"'
+  const s = new ScriptSessionStore({ redact: text => text.replaceAll(secret, '[REDACTED]') })
+  const tx = s.beginTransaction()
+  tx.set('cred', { pem: secret }, 'test')
+  tx.commit()
+  assert.equal(s.get('cred').pem, '[REDACTED]')
 })

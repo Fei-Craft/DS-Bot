@@ -593,7 +593,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
 
   const storeMap = new Map()
   let storeTotalBytes = 0
-  const storeOps = []
+  const storeOpsByKey = new Map()
 
   if (config.storeSnapshot && typeof config.storeSnapshot === 'object') {
     const snapKeys = Object.keys(config.storeSnapshot)
@@ -641,7 +641,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
         storeTotalBytes -= prev.bytes
         storeMap.delete(key)
       }
-      storeOps.push({ op: 'delete', key })
+      storeOpsByKey.set(key, { op: 'delete', key })
       return
     }
     let json
@@ -669,7 +669,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     const safeDesc = typeof desc === 'string' ? desc.slice(0, 160) : ''
     storeMap.set(key, { json, bytes, desc: safeDesc })
     storeTotalBytes = nextTotal
-    storeOps.push({ op: 'set', key, value: JSON.parse(json), desc: safeDesc })
+    storeOpsByKey.set(key, { op: 'set', key, value: JSON.parse(json), desc: safeDesc })
   }
 
   function storeKeys() {
@@ -720,7 +720,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     isError(v) { return v instanceof Error },
     isNull(v) { return v === null },
     isSame(a, b) { return Object.is(a, b) },
-    getStoreOps() { return storeOps },
+    getStoreOps() { return Array.from(storeOpsByKey.values()) },
   }
 })`
 
@@ -1192,7 +1192,17 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
   }
 
   function dryLoad() { return makeTainted() }
-  function dryStoreKeys() { return [] }
+  const dryKnownStoreKeys = Array.isArray(config.storeKeysMeta) ? config.storeKeysMeta : null
+  function dryStoreKeys() {
+    if (dryKnownStoreKeys && dryKnownStoreKeys.length > 0) {
+      return dryKnownStoreKeys.map(item => ({
+        key: String(item && item.key !== undefined ? item.key : ''),
+        bytes: typeof item?.bytes === 'number' ? item.bytes : 0,
+        desc: typeof item?.desc === 'string' ? item.desc : '',
+      }))
+    }
+    return makeTainted()
+  }
 
   const consoleProxy = Object.freeze({
     log: noop,
@@ -2470,6 +2480,7 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
       inputs: frame.inputs && typeof frame.inputs === 'object' ? frame.inputs : {},
       catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
       toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
+      storeKeysMeta: Array.isArray(frame.storeKeysMeta) ? frame.storeKeysMeta : [],
       taintSentinelJson: JSON.stringify(TAINT_SENTINEL),
     }, Number.isFinite(remaining) ? { remaining } : null)
     if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
