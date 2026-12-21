@@ -3967,6 +3967,49 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (stashedStaleQueue !== undefined && stashedStaleQueue.length > 0) {
             live.queue.unshift(...stashedStaleQueue)
           }
+          // When a busy old-model turn fails with LOCAL_AGENT_QUOTA (even after streaming
+          // partial output) while a post-switch prompt for a DIFFERENT model/route is still
+          // queued and never dispatched to the old CLI, close any open blocks, preserve
+          // monotonically increasing block index + usage, close the old live, and hand off
+          // to stream() so the queued prompt runs cleanly on the newly selected model.
+          if (
+            llmError.code === 'LOCAL_AGENT_QUOTA'
+            && live.queue.length > 0
+            && typeof onModelSwitchRetry === 'function'
+            && options[MODEL_MISMATCH_RETRIED] !== true
+            && live.pending.size === 0
+            && live.closeFailure === undefined
+            && !options.signal?.aborted
+          ) {
+            const head = live.queue[0]
+            const targetModel = head.targetModel ?? live.model
+            const targetRequestedRoute = head.requestedRoute ?? live.route
+            let needsRouteSwitch = targetModel !== live.model
+            if (!needsRouteSwitch && targetRequestedRoute !== live.route) {
+              if (typeof this.deps.resolveQuotaRoute === 'function') {
+                const resolved = this.deps.resolveQuotaRoute(targetRequestedRoute, {
+                  sessionId: live.sessionId,
+                  model: targetModel,
+                  warmRoute: live.route,
+                  warmBusy: false,
+                  preserveSessionBinding: true,
+                })
+                needsRouteSwitch = resolved?.route !== live.route
+              } else {
+                needsRouteSwitch = true
+              }
+            }
+            if (needsRouteSwitch) {
+              yield* closeBlocks()
+              const queuedItems = live.queue.splice(0)
+              this.stashQueuedContext(live.sessionId, queuedItems, live)
+              this.rollbackUnread(live, live.sessionId)
+              this.stashCarriedState(live)
+              await this.closeLive(live, { idle: true }).catch(() => {})
+              onModelSwitchRetry({ nextIndex: index, usage })
+              return
+            }
+          }
           if (live.secretsStale) {
             this.stashQueuedContext(live.sessionId, [...(staleAttempt !== undefined ? [staleAttempt] : []), ...(stashedStaleQueue ?? [])], live)
             this.rollbackUnread(live, live.sessionId)

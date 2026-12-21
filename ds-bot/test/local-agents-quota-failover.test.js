@@ -2423,4 +2423,92 @@ test('queued explicit-to-default switch replays full history on fresh default CL
       rmSync(home, { recursive: true, force: true })
     }
   }
+
+  // 5. Busy old-model turn streams partial text and THEN fails with LOCAL_AGENT_QUOTA
+  //    while a post-switch prompt for a healthy new model is queued (never dispatched):
+  //    must close block 0, preserve old-model cooldown, hand off sequential block index 1
+  //    to the new model, and succeed cleanly on the new model.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-busy-partial-quota-handoff-'))
+    const clock = Date.parse('2026-12-10T06:00:00.000Z')
+    const pool = new QuotaFailoverPool({ now: () => clock })
+    const records = new Map()
+    const promptsByModel = []
+    let activeOldSession
+
+    const adapter = new LocalAgentAdapter({
+      home,
+      rt: { warn() {} },
+      profiles: () => [],
+      customAgents: () => [],
+      findExecutable: () => '/usr/bin/agy',
+      spawnEngine: (_kind, route) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
+          const model = eng.opens.at(-1)?.opts?.model
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          promptsByModel.push({ model, text })
+          if (model === 'gemini-4-neon') {
+            activeOldSession = session
+            session.push({ type: 'text', text: 'turn-1-ok' })
+            session.push({ type: 'done' })
+            return
+          }
+          session.push({ type: 'text', text: `recovered-on-${model}` })
+          session.push({ type: 'done', usage: { inputTokens: 40, outputTokens: 12 } })
+        })
+        return eng
+      },
+      resolveQuotaRoute: (requestedRoute, opts) => pool.selectRoute(requestedRoute, {
+        ...opts,
+        candidates: ['local-antigravity'],
+        signInState: () => true,
+      }),
+      quotaEpochOf: (route, opts) => pool.generationOf(route, opts),
+      onQuotaExhausted: (route, { model, error } = {}) => { pool.markExhausted(route, { model, error }) },
+      onQuotaHealthy: (route, { model, generation } = {}) => pool.markHealthy(route, { model, generation }),
+      onQuotaFailover: () => {},
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => home,
+      probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+      toolsFor: () => [],
+    })
+
+    try {
+      await collectStream(adapter.stream({
+        sessionId: 'partial-quota-handoff-sess',
+        provider: 'local-antigravity',
+        model: 'gemini-4-neon',
+        messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] }],
+      }))
+      const busyLive = adapter.live.get('partial-quota-handoff-sess')
+      busyLive.state = 'running'
+
+      // Old busy turn emits partial text AND then fails with LOCAL_AGENT_QUOTA before
+      // finishing, while Turn 2 (switched to claude-opus-4-6-thinking) is queued.
+      activeOldSession.push({ type: 'text', text: 'partial-from-old-model' })
+      activeOldSession.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
+      const t2 = await collectStream(adapter.stream({
+        sessionId: 'partial-quota-handoff-sess',
+        provider: 'local-antigravity',
+        model: 'claude-opus-4-6-thinking',
+        messages: [
+          { id: 'm1', role: 'user', content: [{ type: 'text', text: 'first' }] },
+          { id: 'm2', role: 'user', content: [{ type: 'text', text: 'continue on claude' }] },
+        ],
+      }))
+      assert.match(t2.filter(c => c.type === 'text-delta').map(c => c.text).join(''), /recovered-on-claude-opus-4-6-thinking/)
+      assert.deepEqual(t2.filter(c => c.type === 'block-start').map(c => c.index), [0, 1])
+      assert.deepEqual(t2.filter(c => c.type === 'block-end').map(c => c.index), [0, 1])
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true, 'old exhausted model must stay in cooldown')
+      assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false, 'new healthy model must NOT be cooled down')
+      assert.ok(promptsByModel.some(p => p.model === 'claude-opus-4-6-thinking' && /continue on claude/.test(p.text)))
+    } finally {
+      await adapter.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
 })
