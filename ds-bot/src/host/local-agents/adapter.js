@@ -254,6 +254,33 @@ const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value :
 const nonNegativeInt = value => (Number.isSafeInteger(value) && value >= 0 ? value : undefined)
 const nonNegativeMs = value => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined)
 
+function acpUsageBaseline(live, size) {
+  const session = live.engineSession
+  if (live.spec.kind !== 'acp' || session === undefined || session.dead === true || live.openingSession !== undefined) return
+  const selected = session.configOptions?.find(option => (option?.category ?? option?.id) === 'model')?.currentValue
+  return { session, model: live.model, generation: session.modelChangeGeneration, selected, size }
+}
+
+function sameAcpUsageBaseline(sample, baseline) {
+  return sample !== undefined && baseline !== undefined && sample.session === baseline.session
+    && sample.model === baseline.model && sample.generation === baseline.generation
+    && sample.selected === baseline.selected && sample.size === baseline.size
+}
+
+function trackAcpUsage(live, used, size) {
+  const baseline = acpUsageBaseline(live, size)
+  const previous = live.acpUsage
+  const comparable = sameAcpUsageBaseline(previous, baseline) && live.context?.stale !== true
+  if (!comparable) live.acpUsage = undefined
+  if (baseline === undefined || live.compacting !== undefined || !(used > 0)) return false
+  const drop = comparable ? previous.used - used : 0
+  const inferred = drop >= 100_000 && drop >= previous.used / 2
+  // An explicit completion can arrive after the post-compaction usage notice.
+  const inferredPeak = inferred ? previous.used : comparable && used < previous.inferredPeak ? previous.inferredPeak : undefined
+  live.acpUsage = { ...baseline, used, inferredPeak }
+  return inferred
+}
+
 export class LocalAgentAdapter extends LlmAdapter {
   // deps: {rt, findExecutable, spawnEngine(kind,route,engine), record(sessionId),
   //        saveRecord, dropRecord, presetFor(sessionId), toolsFor(options), signInHint(route),
@@ -1294,6 +1321,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const reported = positiveInt(event.size)
       const size = reported ?? live.context?.size
       const used = nonNegativeInt(event.used)
+      const inferred = trackAcpUsage(live, used, size)
       live.context = used !== undefined
         ? { used, ...(size === undefined ? {} : { size }) }
         : { ...live.context, ...(size === undefined ? {} : { size }) }
@@ -1307,11 +1335,14 @@ export class LocalAgentAdapter extends LlmAdapter {
         this.windows.set(windowKey(live.route, live.model), reported)
         this.deps.saveWindow?.(live.route, live.model, reported)
       }
+      if (inferred) return this.recordCompletedCompaction(live)
       live.contextDirty = true
       this.deps.patchRecord?.(live.sessionId, { context: live.context })
       return
     }
     if (event?.type !== 'compaction') return
+    const sample = live.acpUsage
+    live.acpUsage = undefined
     if (event.status === 'started') {
       live.compacting = { before: live.context }
       live.context = { ...live.context, stale: true }
@@ -1323,8 +1354,14 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (during !== undefined && live.context?.stale === true) live.context = during.before
       return
     }
-    live.compactions += 1
+    if (during === undefined && sample?.inferredPeak !== undefined
+      && sameAcpUsageBaseline(sample, acpUsageBaseline(live, live.context?.size))) return
     if (during === undefined) live.context = { ...live.context, stale: true }
+    this.recordCompletedCompaction(live)
+  }
+
+  recordCompletedCompaction(live) {
+    live.compactions += 1
     // An ACP agent read the team instructions as a prompt, which a compaction may
     // have condensed away: the next prompt carries them again.
     if (live.spec.kind === 'acp') live.promptHash = undefined

@@ -15,7 +15,9 @@ import { AcpEngine, modelsFromProbe, usageOf } from '../src/host/local-agents/ac
 import { ClaudeEngine } from '../src/host/local-agents/claude.js'
 import { ENGINES } from '../src/host/local-agents/engines.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
+import { OWN_MEMORY_SOURCE } from '../src/host/memory-copy.js'
 import { install as partsInstall } from '../src/host/parts.js'
+import { LOCAL_COMPACTION_LIMIT } from '../src/host/steward.js'
 import { runStatsOf } from '../src/client/text.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -61,7 +63,7 @@ test('Codex 0.166, as recorded: the last request is the context, its usage count
 const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
 const system = (id, text) => ({ id, role: 'system', content: [{ type: 'text', text }], source: { kind: 'system-prompt' } })
 
-function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engines = [], windows = {}, windowSaves = [] } = {}) {
+function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engines = [], windows = {}, windowSaves = [], onCompaction } = {}) {
   const file = FIXTURE(kind === 'acp' ? 'fake-acp.mjs' : 'fake-codex.mjs')
   return new LocalAgentAdapter({
     rt: { warn: () => {} },
@@ -83,6 +85,7 @@ function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engine
     },
     patchRecord: (sessionId, patch) => { if (records[sessionId]) Object.assign(records[sessionId], patch) },
     recordUsage: entry => usage.push(entry),
+    onCompaction,
     presetFor: () => 'workspace-write',
     cwdFor: async () => mkdtempSync(join(tmpdir(), 'dsb-cwd-')),
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
@@ -128,6 +131,73 @@ test('an ACP agent that lists no compact command condenses only on its own', asy
   await turn(adapter, 's1', [user('m1', 'hello')])
   assert.equal(await adapter.compact('s1', AbortSignal.timeout(10_000)), 'unsupported')
   assert.equal(adapter.contextOf('s1').compactions, 0)
+})
+
+test('silent ACP compactions clear stale memory and re-inject team instructions once', async t => {
+  const records = {}
+  const engines = []
+  const notices = []
+  const adapter = makeAdapter({ records, engines, onCompaction: (_, info) => notices.push(info.compactions) })
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'team rules'), user('m1', 'hello')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const sessionId = live.engineSession.acpSessionId
+  const usageUpdate = used => engines[0].onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 1_048_576 },
+  })
+  const memory = { kind: OWN_MEMORY_SOURCE, text: 'old memory' }
+  const handoff = { kind: 'handoff', text: 'keep me' }
+  live.pendingContext = [memory, handoff]
+  for (const [before, after] of [[509_863, 53_457], [383_156, 20_795], [361_856, 18_698], [512_581, 58_027]]) {
+    usageUpdate(before)
+    usageUpdate(after)
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(notices, [1, 2, 3, 4])
+  assert.deepEqual(adapter.contextOf('s1'), { used: 58_027, size: 1_048_576, compactions: 4 })
+  assert.equal(records.s1.promptHash, undefined)
+  assert.deepEqual(records.s1.pendingContext, [handoff])
+  engines[0].onNotice('_cognition.ai/compaction', { sessionId, status: 'completed' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(adapter.contextOf('s1').compactions, 4)
+
+  history.push(user('m2', 'again'))
+  assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+  history.push(user('m3', 'once more'))
+  assert.doesNotMatch((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+})
+
+test('ACP usage skips cold samples, small drops and model or window changes, and honors explicit compaction', () => {
+  const adapter = makeAdapter()
+  const live = {
+    sessionId: 's1', route: 'local-acp-fake', spec: { kind: 'acp' }, model: 'default',
+    context: { used: 510_000, size: 1_048_576 }, compactions: 0,
+  }
+  const usage = (used, size) => adapter.observe(live, { type: 'context', used, size })
+  usage(510_000, 1_048_576)
+  live.engineSession = { configOptions: [{ category: 'model', currentValue: 'default' }] }
+  usage(30_000)
+  usage(510_000)
+  usage(0)
+  usage(500_000)
+  live.engineSession.configOptions[0].currentValue = 'other'
+  usage(30_000)
+  usage(510_000)
+  usage(30_000, 1_000_000)
+  assert.equal(live.compactions, 0)
+
+  usage(510_000)
+  adapter.observe(live, { type: 'compaction', status: 'started' })
+  usage(30_000)
+  adapter.observe(live, { type: 'compaction', status: 'completed' })
+  assert.equal(live.compactions, 1)
+  assert.deepEqual(live.context, { used: 30_000, size: 1_000_000 })
+
+  usage(510_000)
+  adapter.observe(live, { type: 'compaction', status: 'completed' })
+  usage(30_000)
+  assert.equal(live.compactions, 2)
 })
 
 test('cancelling an ACP compaction after its prompt ended still cancels the native work', async t => {
@@ -559,6 +629,31 @@ test('below the check line, a compaction the CLI ran on its own still gets the s
   await run.settle()
   assert.equal(run.calls.asks.length, 1)
   assert.equal(run.bot.sessionId, 's2')
+})
+
+test('the local compaction limit rolls over below the check line once live work is idle', async () => {
+  const run = localPart({
+    context: { used: 45_000, size: 262_000, compactions: LOCAL_COMPACTION_LIMIT - 1 },
+    decision: 'compact',
+  })
+  run.idle()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(run.calls.asks.length, 1)
+  assert.equal(run.bot.sessionId, 's1')
+
+  run.rt.runningJobs = () => ['live-job']
+  run.setContext({ used: undefined, compactions: LOCAL_COMPACTION_LIMIT })
+  run.idle()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(run.bot.sessionId, 's1')
+  assert.equal(run.calls.notes.length, 0)
+
+  run.rt.runningJobs = () => []
+  run.idle()
+  await run.settle()
+  assert.equal(run.bot.sessionId, 's2')
+  assert.equal(run.calls.asks.length, 1)
+  assert.equal(run.calls.compacts.length, 0)
 })
 
 test('a CLI that reports nothing about its context is not checked', async () => {
