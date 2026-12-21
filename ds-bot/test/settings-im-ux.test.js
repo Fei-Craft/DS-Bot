@@ -274,6 +274,9 @@ test('IM helpers: connTitle never translates arbitrary account names, chatDispla
     const roStatus = { state: 'off', connection: { state: 'off' }, offReason: 'read-only' }
     assert.equal(stateOf(conn, roStatus), 'off')
     assert.equal(stateText(conn, roStatus), '正在另一个窗口中运行')
+    const staleErrRo = { state: 'error', error: 'old socket error', connection: { state: 'error', error: 'old socket error' }, offReason: 'read-only' }
+    assert.equal(stateOf(conn, staleErrRo), 'off')
+    assert.equal(stateText(conn, staleErrRo), '正在另一个窗口中运行')
 
     const retryStatus = { state: 'retrying', connection: { state: 'retrying', error: 'timeout' } }
     assert.equal(stateOf(conn, retryStatus), 'retrying')

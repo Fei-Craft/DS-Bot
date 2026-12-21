@@ -4320,8 +4320,12 @@ export function install(rt) {
       const targetChatKey = body.chatKey !== undefined && body.chatKey !== null && String(body.chatKey) !== ''
         ? String(body.chatKey)
         : undefined
+      let restartedRunner = false
       if (statuses.get(conn.id)?.state !== 'ready') {
-        if (runners.has(conn.id)) await stop(conn.id)
+        if (runners.has(conn.id)) {
+          await stop(conn.id)
+          restartedRunner = true
+        }
         await sync({ retryRecoveryId: conn.id })
       }
       if (!runners.has(conn.id)) return true
@@ -4354,7 +4358,7 @@ export function install(rt) {
           void drain(conn, chatKey)
         }
       }
-      if (targetChatKey !== undefined) {
+      if (targetChatKey !== undefined && !restartedRunner) {
         retryChat(targetChatKey)
       } else {
         const keys = new Set([
@@ -4607,9 +4611,7 @@ export function install(rt) {
               const hadSettings = Object.hasOwn(conn, 'settings')
               const prevSettings = conn.settings ? { ...conn.settings } : conn.settings
               const hadPaired = Object.hasOwn(conn, 'paired')
-              const prevPaired = Array.isArray(conn.paired) ? [...conn.paired] : conn.paired
               const hadChats = Object.hasOwn(conn, 'chats')
-              const prevChats = conn.chats ? { ...conn.chats } : conn.chats
 
               conn.account = login.connection.account
               conn.settings = { ...conn.settings, ...login.connection.settings }
@@ -4627,13 +4629,24 @@ export function install(rt) {
                 }
                 conn.botId = liveBot.id
               }
-              conn.paired = Array.isArray(conn.paired) ? [...conn.paired] : []
-              conn.chats = conn.chats ? { ...conn.chats } : {}
-              if (addOwnerPair && !conn.paired.some(entry => entry.id === ownerId)) {
-                conn.paired.push({ id: ownerId, name: login.owner.name, at: phase3At })
+              // Mutate paired/chats additively and roll back ONLY the entry added
+              // by this transaction so a concurrent im-unpair or im-chat removal
+              // during rt.save disk I/O is never overwritten or resurrected.
+              let addedPair = false
+              if (addOwnerPair) {
+                if (!Array.isArray(conn.paired)) conn.paired = []
+                if (!conn.paired.some(entry => entry.id === ownerId)) {
+                  conn.paired = [...conn.paired, { id: ownerId, name: login.owner.name, at: phase3At }]
+                  addedPair = true
+                }
               }
-              if (addOwnerChat && conn.chats[ownerId] === undefined) {
-                conn.chats[ownerId] = { kind: 'direct', title: login.owner.name, at: phase3At }
+              let addedChat = false
+              if (addOwnerChat) {
+                if (!conn.chats) conn.chats = {}
+                if (conn.chats[ownerId] === undefined) {
+                  conn.chats = { ...conn.chats, [ownerId]: { kind: 'direct', title: login.owner.name, at: phase3At } }
+                  addedChat = true
+                }
               }
               return () => {
                 if (hadEpoch) conn.accountEpoch = prevEpoch; else delete conn.accountEpoch
@@ -4644,8 +4657,17 @@ export function install(rt) {
                 if (hadBotId) conn.botId = prevBotId; else delete conn.botId
                 if (hadPastBotIds) conn.pastBotIds = prevPastBotIds; else delete conn.pastBotIds
                 if (hadSettings) conn.settings = prevSettings; else delete conn.settings
-                if (hadPaired) conn.paired = prevPaired; else delete conn.paired
-                if (hadChats) conn.chats = prevChats; else delete conn.chats
+                if (addedPair && Array.isArray(conn.paired)) {
+                  const nextPaired = conn.paired.filter(entry => !(entry.id === ownerId && entry.at === phase3At))
+                  if (!hadPaired && nextPaired.length === 0) delete conn.paired
+                  else conn.paired = nextPaired
+                }
+                if (addedChat && conn.chats?.[ownerId]?.at === phase3At) {
+                  const nextChats = { ...conn.chats }
+                  delete nextChats[ownerId]
+                  if (!hadChats && Object.keys(nextChats).length === 0) delete conn.chats
+                  else conn.chats = nextChats
+                }
               }
             }
             let phase3Committed = false
@@ -5417,10 +5439,9 @@ export function install(rt) {
           })
         }
       }
-      const adapterState = adapter?.state ?? status.state
       const offReason = conn !== undefined && conn.enabled !== false && !runners.has(id)
         ? (!hasSecrets(conn) ? 'missing-secrets'
-          : adapterState === 'off' && rt.readOnly() !== undefined ? 'read-only'
+          : rt.readOnly() !== undefined ? 'read-only'
             : undefined)
         : undefined
       entries.push([id, {

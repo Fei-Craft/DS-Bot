@@ -6998,6 +6998,48 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
   adapters.weixin.loginWait = origLoginWait
   await new Promise(resolve => setTimeout(resolve, 60))
   assert.equal(connectsCount, connectsBeforeClearFail, 'published:true clearSwapIntent fsync failure keeps polling fenced until explicit retry')
+
+  // Phase 3 rollback must NOT resurrect a paired account or chat removed concurrently during rt.save.
+  await s.rt.imEndpoint('im-retry', { id: connId })
+  conn.paired.push({ id: 'revoke-me', name: 'Revoke Me', at: 1 })
+  conn.chats['remove-chat'] = { kind: 'direct', title: 'Remove Chat', at: 1 }
+  await s.rt.save()
+  let phase3SaveCalls = 0
+  s.rt.save = async (opts) => {
+    if (opts?.requireDurable === true) {
+      phase3SaveCalls += 1
+      if (phase3SaveCalls === 2) {
+        // Run stage, then simulate concurrent im-unpair and im-chat removal before save fails and rolls back.
+        const undo = opts.stage?.()
+        conn.paired = conn.paired.filter(entry => entry.id !== 'revoke-me')
+        delete conn.chats['remove-chat']
+        undo?.()
+        throw new Error('injected phase3 disk write failure')
+      }
+    }
+    return realSave(opts)
+  }
+  const origWait2 = adapters.weixin.loginWait
+  adapters.weixin.loginWait = async () => ({
+    status: 'done',
+    connection: {
+      settings: { baseUrl: 'https://ilink-rb.weixin.qq.com/' },
+      secrets: { token: 'wx-tok-rb' },
+      account: { id: 'bot-rb', name: 'WeChat' },
+    },
+    owner: { id: 'owner-rb', name: 'Owner RB' },
+  })
+  const rbRaceStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: rbRaceStart.loginId }),
+    /injected phase3 disk write failure/i,
+  )
+  s.rt.save = realSave
+  adapters.weixin.loginWait = origWait2
+  assert.equal(conn.paired.some(entry => entry.id === 'revoke-me'), false, 'Phase 3 rollback must not resurrect concurrently unpaired account')
+  assert.equal(conn.paired.some(entry => entry.id === 'owner-rb'), false, 'Phase 3 rollback still removes the new owner added by the failed tx')
+  assert.equal(conn.chats['remove-chat'], undefined, 'Phase 3 rollback must not resurrect concurrently removed chat')
+  assert.equal(conn.chats['owner-rb'], undefined, 'Phase 3 rollback still removes the new owner chat added by the failed tx')
 })
 
 test('im-retry scopes to chatKey when provided and im-clear-failed does not re-queue dismissed cards', async (t) => {

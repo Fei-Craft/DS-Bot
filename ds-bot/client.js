@@ -94382,7 +94382,7 @@ function failedSendsOf(status) {
 }
 function stateOf(conn, status) {
   if (!conn?.enabled) return "off";
-  if (status?.offReason === "missing-secrets") return "off";
+  if (status?.offReason === "missing-secrets" || status?.offReason === "read-only") return "off";
   const connStatus = status?.connection ?? status;
   if (connStatus?.state === "off" && status?.offReason) return "off";
   return connStatus?.state === "ready" || connStatus?.state === "error" || connStatus?.state === "retrying" || connStatus?.state === "connecting" ? connStatus.state : "connecting";
@@ -95196,7 +95196,7 @@ function BotRow3({ conn, status, roster, onOpen }) {
   const shown = platformOf(conn.platform);
   const state = stateOf(conn, status);
   const failed = failedSendsOf(status);
-  const hasDeliveryFailed = state === "ready" && failed.length > 0;
+  const hasDeliveryFailed = (state === "ready" || state === "connecting") && failed.length > 0;
   const bot = (roster.bots ?? []).find((entry) => entry.id === conn.botId);
   const botMissing = Boolean(conn.botId) && !bot;
   const waiting = conn.requests.length;
