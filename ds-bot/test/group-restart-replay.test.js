@@ -944,8 +944,14 @@ test('image-bearing recovery enforces FIFO prefix truncation, bidirectional isol
     )
     await delay(30)
     if (delivered.length < 2) {
-      const openedSecond = await rt.recoverPendingRoomLedgerDispatches(room.id)
-      assert.equal(openedSecond, 1, 'plainB should open its own round once imageA round finishes')
+      // Nudge recovery so the round opens without waiting out the retry backoff. No count is
+      // asserted on the return value: the finalization of the imageA round re-schedules the
+      // automatic pending-ledger retry (first fire ≈ 200ms later), and that pass may legitimately
+      // claim plainB first — a concurrent recovery then correctly reports 0 because the item is
+      // already in-flight, and the auto chain still completes the delivery. Slow CI workers widen
+      // the round-finalization window enough to hit that interleaving; the hard failure signal
+      // stays with the delivery and isolation assertions below.
+      await rt.recoverPendingRoomLedgerDispatches(room.id)
     }
     await waitFor(() => delivered.length >= 2, 3000, 'delivery of plainB in separate round')
     await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'plainB round completion')
@@ -1023,8 +1029,13 @@ test('image-bearing recovery enforces FIFO prefix truncation, bidirectional isol
 
     await delay(30)
     if (delivered.length < 2) {
-      const openedSecond = await rt.recoverPendingRoomLedgerDispatches(room.id)
-      assert.equal(openedSecond, 1, 'imageB should open in its own follow-up round')
+      // Same reasoning as Part A above: this is a best-effort nudge only. The automatic
+      // pending-ledger retry chain re-scheduled by the plainA round's finalization may claim
+      // imageB first, in which case a concurrent nudge correctly returns 0 (the seq is already
+      // in-flight) — asserting 1 here was a timing assumption that only holds when the test's
+      // nudge wins the race against the retry chain, which slow Windows CI workers do not
+      // guarantee. Delivery correctness and round isolation stay pinned by the assertions below.
+      await rt.recoverPendingRoomLedgerDispatches(room.id)
     }
     await waitFor(() => delivered.length >= 2, 3000, 'delivery of imageB')
     await waitFor(() => ![...rt.roomProgress.values()].some(r => r.roomId === room.id), 3000, 'imageB round finish')
@@ -3023,4 +3034,142 @@ test('restoring a previously deleted part session clears permanent hold on next 
     assert.ok(delivered[0].text.includes('Screenshot mentions @Writer inside image'), 'Admin still receives full OCR text')
     await ctx.dispose()
   }
+})
+
+async function ledgerHistoryRoom(t) {
+  const { ctx, rt, delivered } = makeHarness(t)
+  await rt.load()
+  const admin = { id: 'b1', name: 'Chief', role: 'Admin', sessionId: 'b1-own' }
+  rt.state.bots = { b1: admin }
+  rt.state.mainBotId = admin.id
+  const room = {
+    id: 'r1', name: 'History', sessionId: 'r1', admin: admin.id, mode: 'admin',
+    members: [admin.id], sessions: { b1: 'm-b1' }, seen: { b1: 40 }, seq: 42, log: [],
+  }
+  rt.state.rooms = { [room.id]: room }
+
+  const book = `group-${room.id}`
+  const time = 1_732_357_200_000
+  // Mix pre-0.4.10 history with modern rows: v0.3.x user rows have neither rpcId/messageId
+  // nor eventSeq/eventSession, and v0.4.0–0.4.9 rows carry eventSeq + eventSession but still
+  // lack rpcId/messageId. Both are common in upgraded group books.
+  for (let seq = 1; seq <= 40; seq++) {
+    let row
+    if (seq % 4 === 1) row = { who: 'User', text: 'history-v0.3' }
+    else if (seq % 4 === 3) row = { who: 'User', text: 'history-v0.4', eventSeq: 100 + seq, eventSession: room.sessionId }
+    else row = { who: admin.name, botId: admin.id, text: 'history' }
+    rt.ledger.append(book, { seq, ...row, time: time + seq })
+  }
+  rt.ledger.append(book, { seq: 41, who: 'User', rpcId: 'saved', text: 'saved', time: time + 41 })
+  rt.ledger.append(book, { seq: 42, who: 'User', messageId: 'msg-writing', text: 'writing', time: time + 42 })
+  await rt.ledger.written(book)
+
+  const events = ['saved', 'writing', 'missing'].flatMap((rpcId, i) => [
+    {
+      seq: i * 2 + 1, type: 'user/message', time: time + 100 + i,
+      data: { id: `msg-${rpcId}`, source: { kind: 'user', rpcId }, content: [{ type: 'text', text: rpcId }] },
+    },
+    { seq: i * 2 + 2, type: 'turn/end', data: { reason: { kind: 'interrupted' } } },
+  ])
+  const checks = { history: 0, total: 0, writing: true, snapshotChecks: 0, snapshotHistory: 0, leaseChecks: 0 }
+  const isPersisted = rt.ledger.isPersisted.bind(rt.ledger)
+  rt.ledger.isPersisted = (key, record) => {
+    if (key === book) {
+      checks.total++
+      if (record?.seq <= 40) checks.history++
+      if (record?.seq === 42 && checks.writing) return false
+    }
+    return isPersisted(key, record)
+  }
+  // The groups code uses the per-scan persistence snapshot; keep the unfinished seq 42 write
+  // simulated there as well, and count real isPersisted probes separately from O(1) checks.
+  if (typeof rt.ledger.persistedSnapshot === 'function') {
+    const persistedSnapshot = rt.ledger.persistedSnapshot.bind(rt.ledger)
+    rt.ledger.persistedSnapshot = key => {
+      const check = persistedSnapshot(key)
+      if (key !== book) return check
+      return record => {
+        checks.snapshotChecks++
+        if (record?.seq <= 40) checks.snapshotHistory++
+        if (record?.seq === 42 && checks.writing) return false
+        return check(record)
+      }
+    }
+  }
+  // Every ledger open(book) resolves the real write-lease / lock state through
+  // `teamWriteLease`; counting it proves per-scan opens stay O(1) on the writable host.
+  if (typeof rt.teamWriteLease === 'function') {
+    const lease = rt.teamWriteLease.bind(rt)
+    rt.teamWriteLease = (...args) => {
+      checks.leaseChecks++
+      return lease(...args)
+    }
+  }
+  return { ctx, rt, delivered, room, book, events, checks }
+}
+
+test('cold recovery skips persistence checks for unrelated room history (#4051)', async (t) => {
+  const { rt, room, book, events, checks } = await ledgerHistoryRoom(t)
+  rt.readSessionEvidence = async sid => ({ status: 'ok', persisted: true, events: sid === room.sessionId ? events : [] })
+
+  rt.ledger.append(book, { seq: ++room.seq, who: 'User', text: 'later', rpcId: 'later', dispatch: 'pending', time: events.at(-2).time + 1 })
+  await rt.ledger.written(book)
+  checks.leaseChecks = 0
+  const opened = await rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(opened, 0, 'the later post must wait behind the unfinished write')
+  const records = rt.ledger.records(book)
+  const superseded = records.filter(r => r.event === 'supersede').map(r => r.targetSeq)
+  assert.ok(superseded.includes(41))
+  assert.ok(!superseded.includes(42))
+  assert.deepEqual(records.filter(r => r.dispatch === 'pending').map(r => r.rpcId), ['later', 'missing'])
+  t.diagnostic(`cold recovery: isPersisted history=${checks.history} total=${checks.total}; snapshotChecks=${checks.snapshotChecks} history=${checks.snapshotHistory}; leaseChecks=${checks.leaseChecks}`)
+  assert.equal(checks.history, 0)
+  assert.ok(checks.leaseChecks > 0, 'cold recovery still validates the real write lease/lock')
+  assert.ok(checks.leaseChecks <= 120, `cold recovery ledger opens/lease checks must stay bounded (not per legacy row), got ${checks.leaseChecks}`)
+})
+
+test('live group relay skips persistence checks for unrelated room history (#4051)', async (t) => {
+  const { ctx, rt, delivered, room, events, checks } = await ledgerHistoryRoom(t)
+  const prevGet = ctx.get
+  ctx.get = name => name === 'agents' ? ctx.agents : prevGet(name)
+  const { agent } = await ctx.sessionController.resolveAgent(room.sessionId)
+  agent._events.push(...events.slice(0, 4))
+  attachDurableMemberDelivery(ctx, rt, delivered)
+  const relay = rt.teamTools.find(tool => tool.name === 'group_relay')
+  rt.roomInbox.set(room.id, [{ text: 'later', rpcId: 'later' }])
+  checks.leaseChecks = 0
+  await relay.execute({ roundId: 'first' }, { agent })
+  assert.equal(rt.roomActive(room.id), false, 'the unfinished write blocks relay')
+  checks.writing = false
+  await relay.execute({ roundId: 'second' }, { agent })
+  assert.equal(rt.roomActive(room.id), true, 'the saved turns no longer block relay')
+  await Promise.all(rt.roomRounds(room.id))
+  assert.equal(delivered.length, 1)
+  t.diagnostic(`group_relay: isPersisted history=${checks.history} total=${checks.total}; snapshotChecks=${checks.snapshotChecks} history=${checks.snapshotHistory}; leaseChecks=${checks.leaseChecks}`)
+  assert.equal(checks.history, 0)
+  assert.ok(checks.leaseChecks > 0, 'group_relay still validates the real write lease/lock')
+  assert.ok(checks.leaseChecks <= 120, `group_relay ledger opens/lease checks must stay bounded (not per legacy row), got ${checks.leaseChecks}`)
+})
+
+test('writable rowsView reuses ledger snapshots for legacy history and stays O(1) (#4051)', async (t) => {
+  const { rt, room, book, checks } = await ledgerHistoryRoom(t)
+  assert.equal(rt.readOnly(), undefined, 'the real writable host path is covered')
+  const records = rt.ledger.records(book)
+  assert.ok(records.some(r => r.seq <= 40 && r.who === 'User' && r.rpcId === undefined && r.messageId === undefined && r.eventSeq === undefined), 'v0.3.x legacy user rows are present')
+  assert.ok(records.some(r => r.seq <= 40 && r.who === 'User' && r.rpcId === undefined && Number.isInteger(r.eventSeq) && r.eventSeq >= 100 && r.eventSession === room.sessionId), 'v0.4.x legacy user rows are present')
+  // Warm ensureRoomLog once, then measure one synchronous rowsView scan over the mixed book.
+  assert.ok(rt.groupRowsView(room.id, 1, 42).rows.length > 0)
+  checks.history = 0
+  checks.total = 0
+  checks.snapshotChecks = 0
+  checks.snapshotHistory = 0
+  checks.leaseChecks = 0
+  const view = rt.groupRowsView(room.id, 1, 42)
+  assert.ok(view.rows.length > 0)
+  t.diagnostic(`rowsView: isPersisted total=${checks.total} history=${checks.history}; snapshotChecks=${checks.snapshotChecks} history=${checks.snapshotHistory}; leaseChecks=${checks.leaseChecks}`)
+  assert.equal(checks.history, 0, 'legacy history rows must not trigger per-record isPersisted probes')
+  assert.ok(checks.total <= 2, `rowsView must not linearly probe isPersisted (got ${checks.total})`)
+  assert.ok(checks.leaseChecks > 0, 'rowsView still validates the real write lease/lock')
+  assert.ok(checks.leaseChecks <= 12, `rowsView ledger opens/lease checks must stay O(1), got ${checks.leaseChecks}`)
+  assert.ok(checks.snapshotChecks >= 1, 'persistence snapshot is used for the scan')
 })
