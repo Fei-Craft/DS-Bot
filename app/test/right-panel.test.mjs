@@ -5313,11 +5313,31 @@ test('FilePreview renders rich multi-format views (document, presentation, noteb
     assert.match(textOf(tree), /Slide 1 of 2/)
     assert.match(textOf(tree), /Speak slowly/)
     assert.match(textOf(tree), /Hidden/)
+    const slides = all(tree, n => n.type === 'section' && n.props?.className === 'dsb-pv-slide')
+    assert.equal(slides.length, 2)
+    assert.equal(slides[0].props.onClick, undefined, 'slide section must stay non-interactive')
+    const slideBtns = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-pv-slide-btn')
+    assert.equal(slideBtns.length, 2)
+    assert.equal(slideBtns[0].props['aria-current'], 'step')
+    assert.equal(slideBtns[1].props['aria-current'], undefined)
+    slideBtns[1].props.onClick()
+    tree = presView.render()
+    assert.match(textOf(tree), /Slide 2 of 2/)
+    let updatedSlideBtns = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-pv-slide-btn')
+    assert.equal(updatedSlideBtns[0].props['aria-current'], undefined)
+    assert.equal(updatedSlideBtns[1].props['aria-current'], 'step')
+    const prevBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Previous slide')[0]
+    assert.ok(prevBtn)
+    prevBtn.props.onClick()
+    tree = presView.render()
+    assert.match(textOf(tree), /Slide 1 of 2/)
     const nextBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Next slide')[0]
     assert.ok(nextBtn)
     nextBtn.props.onClick()
     tree = presView.render()
     assert.match(textOf(tree), /Slide 2 of 2/)
+    updatedSlideBtns = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-pv-slide-btn')
+    assert.equal(updatedSlideBtns[1].props['aria-current'], 'step')
   } finally {
     presView.unmount()
   }
@@ -5452,9 +5472,16 @@ test('FilePreview renders rich multi-format views (document, presentation, noteb
     assert.ok(filterInput, 'archive with >8 entries renders filter input')
     filterInput.props.onChange({ target: { value: 'main.js' } })
     tree = arcView.render()
-    const rows = all(tree, n => n.props?.role === 'listitem')
-    assert.equal(rows.length, 1)
-    await rows[0].props.onClick()
+    const arcList = all(tree, n => n.type === 'ul' && n.props?.className === 'dsb-pv-arc-list')[0]
+    assert.ok(arcList, 'archive entries render inside a semantic <ul>')
+    assert.equal(arcList.props.role, 'list', 'archive <ul> preserves role="list" for Safari/VoiceOver')
+    const items = all(tree, n => n.type === 'li')
+    assert.equal(items.length, 1)
+    const rowBtn = all(items[0], n => n.type === 'button')[0]
+    assert.ok(rowBtn, 'previewable archive entry renders a native <button> inside <li>')
+    assert.equal(rowBtn.props.type, 'button')
+    assert.equal(rowBtn.props.role, undefined, 'archive row button must not override native button role with role="listitem"')
+    await rowBtn.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     tree = arcView.render()
     assert.deepEqual(plain(archiveReads), ['src/main.js'])
@@ -5463,12 +5490,38 @@ test('FilePreview renders rich multi-format views (document, presentation, noteb
     const backBtn = all(tree, n => n.type === 'button' && textOf(n).includes('Back to archive'))[0]
     backBtn.props.onClick()
     tree = arcView.render()
-    assert.equal(all(tree, n => n.props?.role === 'listitem').length, 1, 'returning from inner preview preserves archive filter')
+    assert.equal(all(tree, n => n.type === 'li').length, 1, 'returning from inner preview preserves archive filter')
     all(tree, n => n.type === 'input' && n.props?.type === 'search')[0].props.onChange({ target: { value: '' } })
     tree = arcView.render()
-    assert.equal(all(tree, n => n.props?.role === 'listitem').length, 10)
+    assert.equal(all(tree, n => n.type === 'li').length, 10)
+    assert.equal(all(tree, n => n.props?.role === 'listitem').length, 0, 'archive rows rely on native <li> semantics without role="listitem" overrides')
   } finally {
     arcView.unmount()
+  }
+  const arcDirView = mount(FilePreview, {
+    file: {
+      kind: 'archive',
+      format: 'ZIP',
+      name: 'dirs.zip',
+      path: 'dirs.zip',
+      size: 512,
+      fileCount: 1,
+      entries: [
+        { path: 'src/', kind: 'dir' },
+        { path: 'src/binary.bin', kind: 'file', size: 128, previewable: false },
+      ],
+    },
+    onReadArchiveEntry: async () => null,
+  })
+  try {
+    const tree = arcDirView.render()
+    const items = all(tree, n => n.type === 'li')
+    assert.equal(items.length, 2)
+    assert.equal(all(tree, n => n.props?.role === 'listitem').length, 0)
+    assert.equal(all(items[0], n => n.type === 'button').length, 0, 'directory row renders non-interactive <div> inside <li>')
+    assert.equal(all(items[1], n => n.type === 'button').length, 0, 'non-previewable file renders non-interactive <div> inside <li>')
+  } finally {
+    arcDirView.unmount()
   }
 
   // 6. FontPreview graceful fallback when FontFace API is unavailable and ready specimen when available
@@ -5514,6 +5567,18 @@ test('FilePreview renders rich multi-format views (document, presentation, noteb
     let tree = jsonView.render()
     assert.match(textOf(tree), /Expand all/)
     assert.match(textOf(tree), /Collapse all/)
+    const statusBefore = all(tree, n => n.props?.role === 'status')
+    assert.equal(statusBefore.length, 1, 'JsonTreePreview mounts a persistent role="status" node before copy')
+    assert.equal(textOf(statusBefore[0]), '')
+    const leafBtns = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-pv-json-leaf')
+    assert.ok(leafBtns.length >= 1, 'JSON leaves render as native <button> elements')
+    assert.equal(leafBtns[0].props.type, 'button')
+    leafBtns[0].props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    tree = jsonView.render()
+    const statusAfter = all(tree, n => n.props?.role === 'status')
+    assert.equal(statusAfter.length, 1)
+    assert.equal(textOf(statusAfter[0]), 'Copied')
     const srcBtn = all(tree, n => n.type === 'button' && textOf(n) === 'Source')[0]
     srcBtn.props.onClick()
     tree = jsonView.render()
