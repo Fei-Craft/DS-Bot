@@ -17,10 +17,11 @@ import { install as installX, X_TOOL_NAMES } from './x/index.js'
 import { CONNECTOR_IDS } from '../capabilities.js'
 import { matchSecretRefs } from '../secret-refs.js'
 import { DS_BOT_REPO } from '../diagnostics.js'
+import { preferredCallbackLang, sendOAuthCallbackPage } from '../oauth-callback-page.js'
 import { output } from '../tools.js'
+import { createMcpClientLoader } from '../mcp-client-loader.js'
 
 export const GITHUB_SECRET = 'GITHUB_TOKEN'
-const MCP_CLIENT = '@deepseek-ai/dsh-mcp-client'
 const CHECK_TIMEOUT_MS = 15_000
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000
 const BOT_RETRY_COOLDOWN_MS = 5_000
@@ -62,7 +63,6 @@ export function install(rt) {
   const connectionEpochs = new Map()
   const connectorMutations = new Map()
   const gateways = { gw: null }
-  const pluginP = { p: null }
   let xApi = null
 
   // An added remote server that signs in with OAuth takes the same shape as a
@@ -97,6 +97,13 @@ export function install(rt) {
     return entry
   }
   const reason = (error) => rt.redactSecrets([error, error?.cause].filter(Boolean).map(part => String(part?.message ?? part)).join(': ') || 'error').slice(0, 300)
+  const isAllowlistBlocked = (entry) => Boolean(entry?.auth?.allowlist && !entry.auth.client?.id)
+  const allowlistMessage = (entry) => {
+    const localUrl = entry.auth?.allowlist?.localUrl
+    return localUrl
+      ? `${entry.name} remote MCP only allows approved clients. Use the desktop local MCP server (${localUrl}) under Settings → Connectors → Custom instead.`
+      : `${entry.name} remote MCP only allows approved clients.`
+  }
 
   // --- credentials ------------------------------------------------------
 
@@ -177,15 +184,7 @@ export function install(rt) {
     return gateways.gw
   }
 
-  const loadMcpPlugin = async () => {
-    pluginP.p ??= (async () => {
-      const loader = ctx.get?.('loader')
-      if (typeof loader?.import !== 'function') throw new Error('This DSH cannot load connectors')
-      const mod = await loader.import(MCP_CLIENT)
-      return loader.unwrapExports?.(mod) ?? mod?.default ?? mod
-    })()
-    return pluginP.p
-  }
+  const loadMcpPlugin = createMcpClientLoader(ctx, { unavailableError: 'This DSH cannot load connectors' })
 
   const resolveRefs = (value) => String(value).replace(SECRET_REF, (_m, name) => rt.secretValue(name) ?? '')
 
@@ -573,14 +572,49 @@ export function install(rt) {
 
   // close() waits for the connections still open on the listener, and a browser
   // keeps one alive: the callback port would stay bound after the attempt ends.
-  const closeListener = (listener) => new Promise(resolve => {
+  // When tearing down right after sending the callback HTML (`response`), wait
+  // for the response to flush cleanly with `Connection: close` before forcing
+  // any lingering sockets closed so the browser never receives a TCP RST.
+  const closeListener = (listener, { response } = {}) => new Promise(resolve => {
     if (listener?.listening !== true) { resolve(); return }
-    for (const socket of listener.loopbackSockets ?? []) socket.destroy()
-    listener.loopbackSockets?.clear()
-    try { listener.close(() => resolve()) } catch { resolve() }
+    const forceCloseSockets = () => {
+      for (const socket of listener.loopbackSockets ?? []) socket.destroy()
+      listener.loopbackSockets?.clear()
+    }
+    if (!response) {
+      forceCloseSockets()
+      try { listener.close(() => resolve()) } catch { resolve() }
+      return
+    }
+    let settled = false
+    let grace = null
+    const done = () => {
+      if (settled) return
+      settled = true
+      if (grace !== null) clearTimeout(grace)
+      resolve()
+    }
+    try { listener.close(done) } catch { done(); return }
+    listener.closeIdleConnections?.()
+    let scheduled = false
+    const scheduleForce = () => {
+      if (scheduled || settled) return
+      scheduled = true
+      grace = setTimeout(() => {
+        forceCloseSockets()
+        done()
+      }, 250)
+      grace.unref?.()
+    }
+    if (!response.writableFinished && !response.destroyed) {
+      response.once('finish', scheduleForce)
+      response.once('close', scheduleForce)
+    } else {
+      scheduleForce()
+    }
   })
 
-  async function endPending(id, status, expectedPending) {
+  async function endPending(id, status, expectedPending, { response } = {}) {
     // If an external cancel/re-sign-in arrives after `finishTokens` already crossed
     // its point of no return into secret writes, wait for the commit barrier to
     // settle before tearing down so it cannot interleave with the secrets queue.
@@ -597,7 +631,7 @@ export function install(rt) {
     // attempt started while sockets drain can never have its status clobbered.
     if (status !== undefined) statuses.set(id, status)
     else statuses.delete(id)
-    await closeListener(pending?.listener)
+    await closeListener(pending?.listener, { response })
     return true
   }
 
@@ -609,9 +643,21 @@ export function install(rt) {
       let url
       try { url = new URL(req.url ?? '/', 'http://127.0.0.1') } catch { res.writeHead(400); res.end(); return }
       if (url.pathname !== '/callback') { res.writeHead(404); res.end(); return }
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-      res.end('<!doctype html><title>Signed in</title><p style="font-family:sans-serif;margin:3em;text-align:center">Signed in — you can close this tab and go back to DS Bot.</p>')
-      void ready({ code: url.searchParams.get('code'), state: url.searchParams.get('state'), iss: url.searchParams.get('iss'), error: url.searchParams.get('error'), errorDescription: url.searchParams.get('error_description') }).catch(error => rt.warn('ds-bot: connector sign-in callback failed: %s', reason(error)))
+      const lang = preferredCallbackLang(req.headers['accept-language'])
+      const failed = Boolean(url.searchParams.get('error')) || !url.searchParams.get('code')
+      sendOAuthCallbackPage(res, {
+        status: 200,
+        ok: !failed,
+        title: failed
+          ? (lang === 'zh' ? '未完成登录' : 'Sign-in not completed')
+          : (lang === 'zh' ? '已登录 DS Bot' : 'Signed in'),
+        body: lang === 'zh'
+          ? '你可以关闭此标签页并返回 DS Bot。'
+          : 'You can close this tab and return to DS Bot.',
+        lang,
+        closeConnection: true,
+      })
+      void ready({ code: url.searchParams.get('code'), state: url.searchParams.get('state'), iss: url.searchParams.get('iss'), error: url.searchParams.get('error'), errorDescription: url.searchParams.get('error_description'), response: res }).catch(error => rt.warn('ds-bot: connector sign-in callback failed: %s', reason(error)))
     })
     const sockets = new Set()
     listener.loopbackSockets = sockets
@@ -641,7 +687,7 @@ export function install(rt) {
 
   async function startBrowserFlow(id, entry, pending, expectedPending) {
     const bound = pending.listener === undefined
-      ? await loopback(({ code, state, iss, error, errorDescription }) => completeBrowser(id, { code, state, iss, error, errorDescription }))
+      ? await loopback(({ code, state, iss, error, errorDescription, response }) => completeBrowser(id, { code, state, iss, error, errorDescription, response }))
       : pending
     const { listener, fixed, redirectUri } = bound
     // A reused listener arrives with the replaced attempt's timeout, which would
@@ -761,10 +807,10 @@ export function install(rt) {
         onCommitStart: () => { pending.committing = true },
       })
       if (!committed) return
-      await endPending(id, undefined, pending)
+      await endPending(id, undefined, pending, { response: result.response })
       await sync(true)
     } catch (error) {
-      await endPending(id, { state: 'error', error: reason(error), owner: 'sign-in' }, pending)
+      await endPending(id, { state: 'error', error: reason(error), owner: 'sign-in' }, pending, { response: result.response })
     }
   }
 
@@ -805,6 +851,7 @@ export function install(rt) {
   async function beginSignIn(id) {
     const entry = known(id)
     if (entry.auth.kind !== 'oauth') throw new Error('This connector does not sign in')
+    if (isAllowlistBlocked(entry)) throw new Error(allowlistMessage(entry))
     if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
     await rt.loadSecrets()
     const currentStatus = statuses.get(id)
@@ -998,41 +1045,94 @@ export function install(rt) {
         request.status = 'connected'
         request.settledAt = Date.now()
         const entry = entryFor(id)
-        notes.push([botId, `The user connected ${entry?.name ?? id}. Its tools are available as ${toolHint(id)} now. Carry on with what you needed it for.`])
+        notes.push([botId, `The user connected ${entry?.name ?? id}. Its tools are available as ${toolHint(id)} now. Carry on with what you needed it for.`, request.callId, request.rootCallId])
       }
     }
     if (notes.length === 0) return
     await rt.save()
-    for (const [botId, text] of notes) {
-      await rt.deliver({ toId: botId, role: 'connector', text }).catch(error => rt.warn('ds-bot: connector note to %s failed: %s', botId, error))
+    for (const [botId, text, callId, rootCallId] of notes) {
+      await rt.deliver({ toId: botId, role: 'connector', text, ...(callId ? { callId } : {}), ...(rootCallId ? { rootCallId } : {}) }).catch(error => rt.warn('ds-bot: connector note to %s failed: %s', botId, error))
     }
   }
 
   rt.teamTools.push(defineTool({
     name: 'list_connectors',
-    description: 'List the connectors the team can use: name, what it offers, whether it is connected, and whether you may use it. Connect one for yourself with request_connector.',
-    parameters: {},
+    description: 'List the connectors the team can use: name, what it offers, whether it is connected, and any per-Bot restrictions (turned off or unavailable on local-agent Bots; connected connectors without restrictions are available to all visible Bots). Give bot to check one Bot\'s connector availability. Connect one for yourself with request_connector.',
+    parameters: {
+      bot: { type: 'string', description: 'Optional exact Bot name from list_bots to check connector availability for that Bot' },
+    },
     output,
-    async execute(_args, exec) {
+    async execute(args, exec) {
       await rt.load()
       const self = rt.selfOf(exec.agent?.id)
       const bot = rt.botOf(self)
       if (!bot) return 'Only Bots on the team can use list_connectors.'
+      const canSeeBot = candidate => candidate.private !== true || candidate.id === self
+      const botRef = typeof args?.bot === 'string' ? args.bot.trim() : ''
+      let target
+      if (botRef) {
+        target = rt.findBot(botRef)
+        if (!target) {
+          const team = Object.values(state.bots).map(candidate => candidate.name).join(', ')
+          return `No Bot named ${botRef}. Team: ${team}`
+        }
+        if (!canSeeBot(target)) return `${target.name} is a private Bot; other Bots cannot inspect its connectors.`
+      }
       const rows = entries().filter(entry => entry.id !== 'mail' || mailHasAccounts())
       if (rows.length === 0) return 'No connectors are set up.'
+      const isBridgedConnector = entry => entry.id === 'mail' || entry.id === 'x'
+      const aboutOf = entry => (entry.custom !== undefined
+        ? (entry.custom.url ? 'custom HTTP MCP server' : 'custom local MCP server')
+        : entry.about)
+      const labelOf = (entry) => (entry.id === 'mail'
+        ? (mailHasAccounts() ? 'connected' : 'not connected')
+        : (() => {
+          const { state: s } = connectorState(entry.id)
+          if (s === 'ready') return 'connected'
+          if (s === 'connecting') return 'connecting'
+          if ((s === 'off' || s === 'needs-sign-in') && isAllowlistBlocked(entry)) {
+            const localUrl = entry.auth.allowlist.localUrl
+            return localUrl ? `remote unavailable (allowlist; use local MCP ${localUrl} via Custom)` : 'remote unavailable (allowlist)'
+          }
+          if (s === 'needs-sign-in') return 'needs sign-in'
+          if (s === 'error') return 'error'
+          return 'not connected'
+        })())
+      if (target) {
+        const localTarget = rt.isLocalAgentRef?.(target.model ?? target.appliedModel) === true
+        const lines = rows.map((entry) => {
+          const label = labelOf(entry)
+          const off = offFor(entry.id).includes(target.id)
+          const bridged = isBridgedConnector(entry)
+          let suffix = ''
+          if (off) suffix = `; turned off for ${target.id === self ? 'you' : target.name}`
+          else if (localTarget && !bridged) suffix = '; unavailable on local-agent Bots'
+          else if (label === 'connected') suffix = `; enabled for ${target.id === self ? 'you' : target.name}`
+          return `- ${entry.name} (${entry.id}) — ${aboutOf(entry)} — ${label}${suffix}`
+        })
+        return [`Connectors for ${target.name}${target.id === self ? ' (you)' : ''}:`, ...lines].join('\n')
+      }
+      const visibleBots = Object.values(state.bots)
+        .filter(canSeeBot)
+        .sort((a, b) => Number(b.id === self) - Number(a.id === self))
+      const localVisibleBots = visibleBots.filter(candidate => rt.isLocalAgentRef?.(candidate.model ?? candidate.appliedModel) === true)
       const lines = rows.map((entry) => {
-        const label = entry.id === 'mail'
-          ? (mailHasAccounts() ? 'connected' : 'not connected')
-          : (() => {
-            const { state: s } = connectorState(entry.id)
-            if (s === 'ready') return 'connected'
-            if (s === 'connecting') return 'connecting'
-            if (s === 'needs-sign-in') return 'needs sign-in'
-            if (s === 'error') return 'error'
-            return 'not connected'
-          })()
-        const usable = !offFor(entry.id).includes(bot.id)
-        return `- ${entry.name} (${entry.id}) — ${entry.about} — ${label}${usable ? '' : '; turned off for you'}`
+        const label = labelOf(entry)
+        const offSet = new Set(offFor(entry.id))
+        const offLabels = visibleBots
+          .filter(candidate => offSet.has(candidate.id))
+          .map(candidate => (candidate.id === self ? 'you' : candidate.name))
+        const parts = []
+        if (offLabels.length > 0) parts.push(`turned off for ${offLabels.join(', ')}`)
+        if (!isBridgedConnector(entry)) {
+          const localUnavailable = localVisibleBots
+            .filter(candidate => !offSet.has(candidate.id))
+            .map(candidate => (candidate.id === self ? 'you' : candidate.name))
+          if (localUnavailable.length === 1 && localUnavailable[0] === 'you') parts.push('unavailable on local-agent Bots')
+          else if (localUnavailable.length > 0) parts.push(`unavailable on local-agent Bots (${localUnavailable.join(', ')})`)
+        }
+        const suffix = parts.length > 0 ? `; ${parts.join('; ')}` : ''
+        return `- ${entry.name} (${entry.id}) — ${aboutOf(entry)} — ${label}${suffix}`
       })
       return ['Connectors:', ...lines].join('\n')
     },
@@ -1132,6 +1232,7 @@ export function install(rt) {
       if (connected && !signIn && !offFor(id).includes(bot.id)) {
         return `${entry.name} is already connected; use its tools (${toolHint(id)}).`
       }
+      if ((!connected || signIn) && isAllowlistBlocked(entry)) return allowlistMessage(entry)
       if (offFor(id).includes(bot.id)) return `${entry.name} is turned off for you. The user can turn it on in your details.`
       if (rt.taskOwners?.has(agentId)) return 'Background tasks cannot show connector cards. Finish or report back to your own chat so it can ask the user.'
       if (rt.groupOwners.has(agentId)) return 'Connector cards only work in your own chat. Tell the group you will ask the user in your own chat, and call request_connector there.'
@@ -1144,6 +1245,7 @@ export function install(rt) {
       list.push({
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
+        ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
         sessionId: agentId,
         connectorId: id,
         name: entry.name,
@@ -1432,15 +1534,30 @@ export function install(rt) {
     async 'connector-set'(body) {
       const entry = known(body.id)
       if (entry.id === 'x') {
-        await xApi.set(body)
+        await mutateConnector('x', () => xApi.set(body))
         return connectorsView()
       }
-      const patch = {}
-      if (body.readOnly !== undefined) patch.readOnly = body.readOnly === true
-      if (Array.isArray(body.offFor)) patch.offFor = [...new Set(body.offFor.filter(id => rt.botOf(id) !== undefined))]
+      const hasBotToggle = typeof body.botId === 'string' && typeof body.enabled === 'boolean'
       // Share the per-connector mutation queue with credential commits/rollbacks so
-      // a failing WAL write or rollback can never overwrite a concurrent readOnly/offFor update.
-      await mutateConnector(entry.id, () => saveState(entry.id, patch))
+      // a failing WAL write or rollback can never overwrite a concurrent readOnly/offFor update,
+      // and per-Bot toggles merge atomically against the latest persisted offFor list.
+      await mutateConnector(entry.id, () => {
+        const patch = {}
+        if (body.readOnly !== undefined) patch.readOnly = body.readOnly === true
+        if (hasBotToggle) {
+          const toggleBotId = rt.botOf(body.botId) !== undefined ? body.botId : null
+          const current = Array.isArray(state.connectors?.[entry.id]?.offFor) ? state.connectors[entry.id].offFor : []
+          const valid = current.filter(id => rt.botOf(id) !== undefined)
+          patch.offFor = toggleBotId === null
+            ? [...new Set(valid)]
+            : body.enabled
+              ? [...new Set(valid.filter(id => id !== toggleBotId))]
+              : [...new Set([...valid, toggleBotId])]
+        } else if (Array.isArray(body.offFor)) {
+          patch.offFor = [...new Set(body.offFor.filter(id => rt.botOf(id) !== undefined))]
+        }
+        return saveState(entry.id, patch)
+      })
       rt.reapplyToolMasks?.()
       return connectorsView()
     },
@@ -1542,7 +1659,13 @@ export function install(rt) {
       found.request.status = 'canceled'
       found.request.settledAt = Date.now()
       await rt.save()
-      await rt.deliver({ toId: found.botId, role: 'connector', text: `The user dismissed your request to connect ${entryFor(found.request.connectorId)?.name ?? found.request.connectorId}. Carry on without it, or tell the user what you cannot do without it.` }).catch(() => {})
+      await rt.deliver({
+        toId: found.botId,
+        role: 'connector',
+        text: `The user dismissed your request to connect ${entryFor(found.request.connectorId)?.name ?? found.request.connectorId}. Carry on without it, or tell the user what you cannot do without it.`,
+        ...(found.request.callId ? { callId: found.request.callId } : {}),
+        ...(found.request.rootCallId ? { rootCallId: found.request.rootCallId } : {}),
+      }).catch(() => {})
       return true
     },
   }
@@ -1572,11 +1695,14 @@ export function install(rt) {
     return endpoints[endpoint](body ?? {})
   }
 
+  const offSecretsChanged = rt.onSecretsChanged?.(() => { if (!stopped) void sync() })
+
   ctx.effect(() => {
     stopped = false
     void rt.load().then(() => rt.loadSecrets()).then(() => sync())
     return () => {
       stopped = true
+      offSecretsChanged?.()
       const released = [...pendings.values()].map(pending => {
         if (pending.timer !== undefined) clearTimeout(pending.timer)
         return closeListener(pending.listener)
@@ -1605,7 +1731,6 @@ export function install(rt) {
       return prefixes
     },
     connectorSettleRequests: settleRequests,
-    secretsChanged: () => { void sync() },
     connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf },
   })
 }

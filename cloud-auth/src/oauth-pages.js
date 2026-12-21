@@ -48,6 +48,37 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;')
 }
 
+export function preferredLang(request) {
+  const header = request?.headers?.get?.('accept-language') ?? ''
+  let bestLang = 'en'
+  let bestQ = -1
+  let bestIndex = Number.POSITIVE_INFINITY
+  const parts = header.split(',')
+  for (let i = 0; i < parts.length; i += 1) {
+    const raw = parts[i].trim()
+    if (!raw) continue
+    const [tagPart, ...params] = raw.split(';')
+    const tag = tagPart.trim().toLowerCase()
+    if (!tag) continue
+    let q = 1
+    for (const param of params) {
+      const m = /^q\s*=\s*([0-9.]+)$/i.exec(param.trim())
+      if (m) {
+        const parsed = Number(m[1])
+        q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0
+      }
+    }
+    if (q <= 0) continue
+    const candidate = tag === 'zh' || tag.startsWith('zh-') ? 'zh' : tag === 'en' || tag.startsWith('en-') ? 'en' : null
+    if (candidate && (q > bestQ || (q === bestQ && i < bestIndex))) {
+      bestLang = candidate
+      bestQ = q
+      bestIndex = i
+    }
+  }
+  return bestLang
+}
+
 const NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/
 
 function initialOf(value, fallback = 'D') {
@@ -86,12 +117,12 @@ export function htmlResponse(html, { status = 200, redirectOrigin = null, script
   return new Response(html, { status, headers })
 }
 
-function pageShell(title, bodyHtml, footerHtml = '', { lang = 'en' } = {}) {
+function pageShell(title, bodyHtml, footerHtml = '', { lang = 'en', extraHead = '' } = {}) {
   return `<!doctype html>
 <html lang="${lang === 'zh' ? 'zh-CN' : 'en'}">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">${extraHead ? `\n  ${extraHead}` : ''}
   <link rel="icon" type="image/svg+xml" href="/dsbot-icon.svg">
   <title>${escapeHtml(title)} — DS Bot Account</title>
   <style>
@@ -463,8 +494,65 @@ function pageShell(title, bodyHtml, footerHtml = '', { lang = 'en' } = {}) {
       font-size: 12px;
       color: var(--danger);
     }
+    .field-label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 550;
+      color: var(--ink-2);
+      margin-bottom: 6px;
+    }
+    .code-input {
+      width: 100%;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-subtle);
+      color: var(--ink);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-align: center;
+      text-transform: uppercase;
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+    .code-input:focus {
+      outline: none;
+      background: var(--surface);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .inline-err {
+      margin: 0 0 14px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      background: var(--danger-soft);
+      color: var(--danger);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .device-meta {
+      display: inline-flex;
+      align-items: center;
+      margin: 8px 0 0;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--ink-2);
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .footer-note {
+      margin: 16px 0 0;
+      font-size: 12px;
+      color: var(--ink-3);
+      line-height: 1.5;
+      text-align: center;
+    }
     @media (prefers-reduced-motion: reduce) {
-      .btn, .switch-btn, .cancel-btn { transition: none; }
+      .btn, .switch-btn, .cancel-btn, .code-input { transition: none; }
     }
     @media (max-width: 440px) {
       .card { padding: 26px 20px 22px; border-radius: 18px; }
@@ -544,7 +632,7 @@ const HANDOFF_INTERACTIVE_SCRIPT = `(function(){
   }
 
   function pokeWhale(){
-    if(!whale)return;
+    if(!whale||reduceMotion)return;
     whale.classList.remove('is-poked');
     void whale.offsetWidth;
     whale.classList.add('is-poked');
@@ -866,6 +954,11 @@ const HANDOFF_INTERACTIVE_SCRIPT = `(function(){
     scheduleBlink();
 
     window.addEventListener('resize',function(){resize();if(reduceMotion)drawFrame(0);});
+    if(darkQuery){
+      var onThemeChange=function(){if(reduceMotion)drawFrame(0);};
+      if(darkQuery.addEventListener)darkQuery.addEventListener('change',onThemeChange);
+      else if(darkQuery.addListener)darkQuery.addListener(onThemeChange);
+    }
     document.addEventListener('visibilitychange',function(){
       if(document.hidden&&rafId){cancelAnimationFrame(rafId);rafId=0;}
       else if(!document.hidden&&!reduceMotion&&!rafId){rafId=requestAnimationFrame(drawFrame);}
@@ -1167,7 +1260,11 @@ function handoffPageShell(title, bodyHtml, { lang = 'en', centered = false, show
       45% { transform: scaleY(0.14); }
     }
     @media (prefers-reduced-motion: reduce) {
-      .mark-wrap-hero .mark-body { animation: none; }
+      .mark-wrap-hero .mark-body,
+      .mark-wrap-interactive.is-poked .mark-body,
+      .mark-wrap-interactive.is-poked .mark-eye rect,
+      .mark-wrap-interactive.is-blinking .mark-eye rect { animation: none; }
+      .mark-wrap-interactive .mark-svg { transition: none; }
     }
     .stage-center .mark-hero {
       margin: 0 auto 30px;
@@ -1454,51 +1551,9 @@ function handoffPageShell(title, bodyHtml, { lang = 'en', centered = false, show
       color: var(--ink-3);
       line-height: 1.45;
     }
-    .code-input {
-      width: 100%;
-      padding: 12px 14px;
-      border-radius: 12px;
-      border: 1px solid var(--line);
-      background: var(--surface);
-      color: var(--ink);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 20px;
-      font-weight: 700;
-      letter-spacing: 0.14em;
-      text-align: center;
-      text-transform: uppercase;
+    .sub-final {
+      margin-bottom: 0;
     }
-    .code-input:focus {
-      outline: 2px solid var(--accent);
-      outline-offset: 1px;
-    }
-    .field-label {
-      display: block;
-      font-size: 13px;
-      font-weight: 600;
-      margin-bottom: 6px;
-    }
-    .inline-err {
-      margin: 0 0 12px;
-      padding: 8px 10px;
-      border-radius: 10px;
-      background: rgba(220, 38, 38, 0.1);
-      color: var(--danger);
-      font-size: 13px;
-    }
-    .device-meta {
-      margin: 0 0 16px;
-      font-size: 12px;
-      color: var(--ink-2);
-    }
-    .status-dot {
-      width: 12px;
-      height: 12px;
-      border-radius: 999px;
-      margin: 0 0 14px;
-    }
-    .status-dot-ok { background: #00c972; }
-    .status-dot-err { background: var(--danger); }
   </style>
 </head>
 <body>
@@ -1697,72 +1752,80 @@ export function renderMobileHandoffPage({ ok, targetUrl, allowedRedirectUri = ''
   return handoffPageShell(title, body, { lang, centered: true, showBrandRow: false, scriptNonce })
 }
 
-export function renderDeviceConfirmPage({ providerLabel, deviceLabel, txId, csrfToken, errorMessage = '' }) {
+export function renderDeviceConfirmPage({ providerLabel, deviceLabel, txId, csrfToken, errorMessage = '', lang = 'en' }) {
+  const zh = lang === 'zh'
+  const localizedProvider = zh && providerLabel === 'Zhihu' ? '知乎' : providerLabel
   const deviceNote = deviceLabel
-    ? `<p class="device-meta">Reported device name (unverified): ${escapeHtml(deviceLabel)}</p>`
+    ? `<p class="device-meta">${zh ? '设备上报名称（未验证）：' : 'Reported device name (unverified): '}${escapeHtml(deviceLabel)}</p>`
     : ''
   const errHtml = errorMessage
     ? `<p class="inline-err" role="alert">${escapeHtml(errorMessage)}</p>`
     : ''
+  const heading = zh ? '在其他设备上登录' : 'Sign in to another device'
+  const sub = zh
+    ? `输入 DS Bot 上显示的确认码，继续使用 <strong>${escapeHtml(localizedProvider)}</strong> 登录。`
+    : `Enter the confirmation code shown in DS Bot to continue signing in with <strong>${escapeHtml(providerLabel)}</strong>.`
+  const codeLabel = zh ? '确认码' : 'Confirmation code'
+  const continueLabel = zh ? `使用 ${localizedProvider} 继续` : `Continue with ${providerLabel}`
+  const cancelLabel = zh ? '取消' : 'Cancel'
+  const footNote = zh
+    ? '请只输入你本人 DS Bot 屏幕上显示的确认码，切勿批准他人发起的登录请求。'
+    : 'Only enter a code shown on your own DS Bot screen. Never approve a sign-in requested by someone else.'
   const body = `
-    <h1>Sign in to another device</h1>
-    <p class="sub">Enter the confirmation code shown in DS Bot to continue signing in with <strong>${escapeHtml(providerLabel)}</strong>.</p>
-    ${deviceNote}
+    <div class="hero">
+      <div class="brand-row">${renderBrandMark(56)}</div>
+      <h1>${escapeHtml(heading)}</h1>
+      <p class="sub">${sub}</p>
+      ${deviceNote}
+    </div>
     ${errHtml}
     <form method="POST" action="/v1/device/verify" class="stack">
       <input type="hidden" name="tx" value="${escapeHtml(txId)}">
       <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
       <div>
-        <label class="field-label" for="user_code">Confirmation code</label>
+        <label class="field-label" for="user_code">${escapeHtml(codeLabel)}</label>
         <input id="user_code" class="code-input" type="text" name="user_code" placeholder="XXXX-XXXX" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="32" autofocus>
       </div>
-      <button class="btn btn-primary" type="submit" name="decision" value="continue">Continue with ${escapeHtml(providerLabel)}</button>
-      <button class="btn btn-secondary" type="submit" name="decision" value="deny">Cancel</button>
+      <button class="btn btn-primary" type="submit" name="decision" value="continue">${escapeHtml(continueLabel)}</button>
+      <button class="btn btn-secondary" type="submit" name="decision" value="deny">${escapeHtml(cancelLabel)}</button>
     </form>
-    <p class="footer-note">Only enter a code shown on your own DS Bot screen. Never approve a sign-in requested by someone else.</p>
+    <p class="footer-note">${escapeHtml(footNote)}</p>
   `
-  return pageShell('Confirm sign-in', body)
+  const footer = `<p class="outer-note">${LOCK_ICON}<span>DS Bot Account</span></p>`
+  return pageShell(zh ? '确认登录' : 'Confirm sign-in', body, footer, { lang })
 }
 
-export function renderDeviceRedirectPage({ providerLabel, authorizeUrl }) {
+export function renderDeviceRedirectPage({ providerLabel, authorizeUrl, lang = 'en' }) {
+  const zh = lang === 'zh'
+  const localizedProvider = zh && providerLabel === 'Zhihu' ? '知乎' : providerLabel
   const safeUrl = escapeHtml(authorizeUrl)
-  const title = `Continue to ${providerLabel}`
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="0;url=${safeUrl}">
-  <title>${escapeHtml(title)} — DS Bot Account</title>
-  <style>
-    :root { color-scheme: light dark; --bg: #f6f7f9; --card: #ffffff; --border: #e2e6ec; --text: #111827; --muted: #6b7280; --primary: #2563eb; }
-    @media (prefers-color-scheme: dark) { :root { --bg: #0f1117; --card: #171a23; --border: #2a2f3d; --text: #f3f4f6; --muted: #9ca3af; --primary: #3b82f6; } }
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
-    .card { width: 100%; max-width: 420px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 28px 24px; }
-    .brand { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 8px; }
-    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 650; }
-    .sub { margin: 0 0 20px; font-size: 14px; color: var(--muted); }
-    .btn { display: inline-flex; align-items: center; justify-content: center; width: 100%; padding: 10px 14px; border-radius: 9px; background: var(--primary); color: #fff; font-size: 14px; font-weight: 600; text-decoration: none; }
-  </style>
-</head>
-<body>
-  <main class="card">
-    <p class="brand">DS Bot Account</p>
-    <h1>Redirecting to ${escapeHtml(providerLabel)}…</h1>
-    <p class="sub">If your browser does not redirect automatically, click below to continue.</p>
-    <a class="btn" href="${safeUrl}">Continue to ${escapeHtml(providerLabel)}</a>
-  </main>
-</body>
-</html>`
+  const title = zh ? `前往 ${localizedProvider}` : `Continue to ${providerLabel}`
+  const heading = zh ? `正在前往 ${localizedProvider}…` : `Redirecting to ${providerLabel}…`
+  const sub = zh
+    ? '如果浏览器没有自动跳转，请点击下方按钮继续。'
+    : 'If your browser does not redirect automatically, click below to continue.'
+  const cta = zh ? `继续前往 ${localizedProvider}` : `Continue to ${providerLabel}`
+  const body = `
+    <div class="hero">
+      <div class="brand-row">${renderBrandMark(56)}</div>
+      <h1>${escapeHtml(heading)}</h1>
+      <p class="sub">${escapeHtml(sub)}</p>
+    </div>
+    <a class="btn btn-primary" href="${safeUrl}">${escapeHtml(cta)}</a>
+  `
+  const footer = `<p class="outer-note">${LOCK_ICON}<span>DS Bot Account</span></p>`
+  return pageShell(title, body, footer, {
+    lang,
+    extraHead: `<meta http-equiv="refresh" content="0;url=${safeUrl}">`,
+  })
 }
 
-export function renderDeviceStatusPage({ ok, title, message }) {
-  const dotClass = ok ? 'status-dot status-dot-ok' : 'status-dot status-dot-err'
+export function renderDeviceStatusPage({ ok, title, message, lang = 'en', scriptNonce = null }) {
+  const interactive = typeof scriptNonce === 'string' && NONCE_RE.test(scriptNonce)
   const body = `
-    <div class="${dotClass}" aria-hidden="true"></div>
+    <div class="mark-hero">${renderHandoffBrandMark({ size: 76, badge: ok ? 'ok' : 'err', hero: true, interactive })}</div>
     <h1>${escapeHtml(title)}</h1>
-    <p class="sub">${escapeHtml(message)}</p>
+    <p class="sub sub-final">${escapeHtml(message)}</p>
   `
-  return pageShell(title, body)
+  return handoffPageShell(title, body, { lang, centered: true, showBrandRow: false, scriptNonce, okState: Boolean(ok) })
 }

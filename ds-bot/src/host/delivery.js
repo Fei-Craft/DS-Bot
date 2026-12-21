@@ -6,17 +6,32 @@
 // in-memory `pendingSilent` buffers or `agent.inject()` while busy.
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
+import {
+  DELIVERY_SLOW_LOG_MS,
+  DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS,
+  DISPATCH_ACTIVATION_TIMEOUT_MS,
+  DISPATCH_FLUSH_TIMEOUT_MS,
+  HISTORY_TIMEOUT_MS,
+  LONG_HEAD,
+  MESSAGE_INLINE_MAX,
+  READ_LINE_MAX,
+  SOURCE_KIND,
+  TEXT_KEPT,
+  TEXT_SHOW_MAX,
+} from './constants.js'
+import { boundedDispatchStage, formatDispatchTimings, positiveTimeoutMs, safeDispatchErrorCode } from './dispatch-stage.js'
 import { headOf, textOf } from './text.js'
-import { sameConversation } from './threads.js'
+import { parseLogicalAddress, roomMemberAddress, sameConversation } from './threads.js'
 import { visibleCharCount } from '../shared/text-count.js'
 
 export function install(rt) {
   const { ctx, state } = rt
 
-  const resolveAgent = async (sessionId) => {
+  const resolveAgent = async (sessionId, options) => {
     try {
-      const agent = await rt.resolveAgent(sessionId)
+      const agent = options === undefined
+        ? await rt.resolveAgent(sessionId)
+        : await rt.resolveAgent(sessionId, options)
       rt.clearCorruptSession?.(sessionId)
       return agent
     } catch (error) {
@@ -26,6 +41,15 @@ export function install(rt) {
       throw error
     }
   }
+
+  const activationTimeoutMs = () => positiveTimeoutMs(rt.dispatchActivationTimeoutMs, DISPATCH_ACTIVATION_TIMEOUT_MS)
+  const activationCancelTimeoutMs = () => positiveTimeoutMs(rt.dispatchActivationCancelTimeoutMs, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS)
+  const flushTimeoutMs = () => positiveTimeoutMs(rt.dispatchFlushTimeoutMs, DISPATCH_FLUSH_TIMEOUT_MS)
+  const slowLogMs = () => positiveTimeoutMs(rt.deliverySlowLogMs, DELIVERY_SLOW_LOG_MS)
+  let disposed = false
+  ctx.effect?.(() => () => {
+    disposed = true
+  }, 'ds-bot: delivery')
 
   const headerFor = (role, fromName, roomName, audience, note, deferred = false, { resumed = false, retried = false, resent = false, abandoned = false, abandonedReason, asker, workRef } = {}) => {
     const label = note ?? 'new message'
@@ -63,13 +87,11 @@ export function install(rt) {
     if (role === 'task') return `[Background task · ${label}]`
     if (role === 'task-followup') return `[Follow-up from your own chat · ${label}]`
     if (role === 'task-report') return `[Background task report · ${label}${goesOn}]`
-    if (role === 'event') return note ?? ''
     if (audience === 'user') return `[Work from ${fromName} · the user sees your reply here]`
     return `[Work${tag} from ${fromName} · reply closes work; call ask_back if blocked]`
   }
 
-  const markLedgerDelivered = (ledger, overrideSessionId) => {
-    if (ledger?.book === undefined) return Promise.resolve()
+  const appendLedgerDelivered = (ledger, overrideSessionId) => {
     rt.ledger.append(ledger.book, {
       event: 'delivered',
       id: ledger.id,
@@ -79,6 +101,30 @@ export function install(rt) {
       ...(typeof ledger.work === 'string' && ledger.work !== '' ? { work: ledger.work } : {}),
     })
     return rt.ledger.written(ledger.book).catch(() => {})
+  }
+
+  const markLedgerDelivered = (ledger, overrideSessionId, { shouldWrite } = {}) => {
+    if (ledger?.book === undefined) return Promise.resolve()
+    if (disposed || rt.readOnly?.() !== undefined) return Promise.resolve()
+    if (typeof shouldWrite === 'function' && !shouldWrite()) return Promise.resolve()
+    if (typeof rt.ledger?.openAsync !== 'function' || rt.ledger.isCached?.(ledger.book) === true) {
+      try {
+        return appendLedgerDelivered(ledger, overrideSessionId)
+      } catch (error) {
+        rt.warn?.('ds-bot: failed to mark ledger delivered book=%s error=%s', ledger.book, safeDispatchErrorCode(error))
+        return Promise.resolve()
+      }
+    }
+    return (async () => {
+      try {
+        await rt.ledger.openAsync(ledger.book)
+        if (disposed || rt.readOnly?.() !== undefined) return
+        if (typeof shouldWrite === 'function' && !shouldWrite()) return
+        await appendLedgerDelivered(ledger, overrideSessionId)
+      } catch (error) {
+        rt.warn?.('ds-bot: failed to mark ledger delivered book=%s error=%s', ledger.book, safeDispatchErrorCode(error))
+      }
+    })()
   }
 
   // Roles recorded as team exchanges.
@@ -245,6 +291,19 @@ export function install(rt) {
   // bookkeeping consistency — otherwise every later boot would replay the same reply again
   // and `deliveredReplyOf`/`undeliveredReplyOf` would disagree with reality forever.
   async function markReplyDelivered(fromId, toId, replyTo, { sessionId } = {}) {
+    if (typeof rt.ledger?.openAsync === 'function' && typeof fromId === 'string' && fromId !== '' && rt.botOf(fromId) !== undefined) {
+      if (typeof toId === 'string' && toId !== '' && rt.botOf(toId) !== undefined) {
+        await rt.ledger.openAsync(pairBook(fromId, toId))
+      } else {
+        const candidates = Object.keys(state.bots ?? {})
+          .filter(otherId => otherId !== fromId)
+          .map(otherId => pairBook(fromId, otherId))
+        if (candidates.length > 0) {
+          if (typeof rt.ledger.preload === 'function') await rt.ledger.preload(candidates)
+          else await Promise.all(candidates.map(b => rt.ledger.openAsync(b)))
+        }
+      }
+    }
     const record = undeliveredReplyOf(fromId, toId, replyTo)
     if (record === undefined) return false
     const book = pairBook(record.from, record.to)
@@ -280,6 +339,54 @@ export function install(rt) {
   const wasFailureRequestDelivered = (fromId, toId, requestId, targetSessionId, parentWork) =>
     deliveredFailuresOf(fromId, toId, requestId, targetSessionId, parentWork).length > 0
 
+  const ownerBotOfTaskOrApiAddress = (canonicalAddress, parsed) => {
+    if (parsed.kind === 'task' && state?.bots && typeof state.bots === 'object') {
+      const stripped = parsed.taskId.startsWith('task:') ? parsed.taskId.slice('task:'.length) : parsed.taskId
+      for (const bot of Object.values(state.bots)) {
+        if (!bot || typeof bot !== 'object') continue
+        const matched = (bot.tasks ?? []).some(item =>
+          item?.id === parsed.taskId || item?.id === stripped || item?.workId === parsed.taskId || item?.workId === stripped)
+        if (matched && typeof bot.id === 'string' && bot.id !== '') return bot.id
+      }
+    }
+    const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
+    if (coordDb && !coordDb.isClosed?.()) {
+      const work = parsed.kind === 'api'
+        ? (coordDb.getWorkByApiRunId?.(parsed.apiRunId) ?? coordDb.getWorkByLogicalAddress?.(canonicalAddress))
+        : (coordDb.getWorkByLogicalAddress?.(canonicalAddress)
+          ?? coordDb.getWork?.(parsed.taskId)
+          ?? coordDb.getWork?.(canonicalAddress))
+      if (typeof work?.botId === 'string' && work.botId !== '') return work.botId
+    }
+    return undefined
+  }
+
+  const resolveExplicitLogicalAddress = (address, toId) => {
+    const isFgAlias = address.startsWith('fg:') && address.length > 3
+    const canonicalAddress = isFgAlias ? `foreground:${address.slice(3)}` : address
+    const parsed = parseLogicalAddress(canonicalAddress)
+    // Cross-Bot ownership guard: any logical address naming or owned by a different Bot
+    // MUST fail closed instead of delivering into Bot A's session while accounting under Bot B.
+    if (parsed?.botId !== undefined && parsed.botId !== toId) return undefined
+    if (parsed?.kind === 'task' || parsed?.kind === 'api') {
+      const ownerBotId = ownerBotOfTaskOrApiAddress(canonicalAddress, parsed)
+      if (ownerBotId !== undefined && ownerBotId !== toId) return undefined
+    }
+
+    const resolved = rt.resolveLogicalSession?.(address)
+      ?? (isFgAlias ? rt.resolveLogicalSession?.(canonicalAddress) : undefined)
+    if (typeof resolved === 'string' && resolved !== '') return resolved
+
+    // Minimal-mock fallback only when `rt.resolveLogicalSession` is absent AND the address
+    // explicitly targets `toId`'s own foreground chat. Non-foreground addresses (`room:*`,
+    // `task:*`, `api:*`, etc.) NEVER fall back to `rt.chatOf(toId)`.
+    if (typeof rt.resolveLogicalSession !== 'function' && parsed?.kind === 'foreground' && parsed.botId === toId && rt.botOf(toId) !== undefined) {
+      const chatId = rt.chatOf(toId)
+      return typeof chatId === 'string' && chatId !== '' ? chatId : undefined
+    }
+    return undefined
+  }
+
   async function deliver({
     fromId,
     fromName: senderName,
@@ -296,6 +403,8 @@ export function install(rt) {
     exchangeId = randomUUID(),
     transferId,
     idempotencyKey,
+    callId,
+    rootCallId,
     steer = false,
     wake = true,
     deferred = false,
@@ -332,11 +441,50 @@ export function install(rt) {
     ledgerDispatchSeqs,
     roomMessageIdentities,
     shouldEnqueue,
-    eventMeta,
+    onFlushSettled,
   }) {
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
+    const explicitSessionId = typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined
+    const hasExplicitLogicalAddress = logicalAddress !== undefined
+    const explicitLogicalAddress = typeof logicalAddress === 'string' && logicalAddress.trim() !== ''
+      ? logicalAddress.trim()
+      : undefined
+    if (explicitSessionId === undefined && hasExplicitLogicalAddress && explicitLogicalAddress === undefined) {
+      // Explicit empty/whitespace/non-string logicalAddress is unresolvable, not omitted:
+      // fail closed instead of silently falling back to foreground DM.
+      rt.warn?.(
+        'ds-bot: refusing delivery %s to %s (%s): invalid empty logicalAddress',
+        exchangeId,
+        toId,
+        role ?? 'message',
+      )
+      return undefined
+    }
+    const effectiveLogicalAddress = explicitSessionId === undefined
+      ? (explicitLogicalAddress ?? (role === 'room' ? (roomMemberAddress(roomId, toId) ?? 'room:<missing>') : undefined))
+      : explicitLogicalAddress
+    let targetSessionId
+    if (explicitSessionId !== undefined) {
+      targetSessionId = explicitSessionId
+    } else if (effectiveLogicalAddress !== undefined) {
+      targetSessionId = resolveExplicitLogicalAddress(effectiveLogicalAddress, toId)
+      if (targetSessionId === undefined) {
+        // HARD INVARIANT (threads.js): an inactive/missing task or room logical address
+        // NEVER falls back to a Bot's foreground DM.
+        rt.warn?.(
+          'ds-bot: refusing delivery %s to %s (%s): logical address %s has no live session',
+          exchangeId,
+          toId,
+          role ?? 'message',
+          effectiveLogicalAddress,
+        )
+        return undefined
+      }
+    } else {
+      targetSessionId = rt.chatOf(toId)
+    }
     const fromName = senderName ?? from?.name ?? 'You'
     const room = rt.roomOf(roomId)
     const asker = work === undefined ? undefined : rt.botOf(rt.resolveWork?.(work)?.work?.from ?? state.works?.[work]?.from)?.name
@@ -356,6 +504,8 @@ export function install(rt) {
       exchangeId,
       ...(resolvedTransferId ? { transferId: resolvedTransferId } : {}),
       idempotencyKey: idemKey,
+      ...(typeof callId === 'string' && callId !== '' ? { callId } : {}),
+      ...(typeof rootCallId === 'string' && rootCallId !== '' ? { rootCallId } : {}),
       senderName: fromName,
       ...(wake === false ? { silent: true } : {}),
       ...(work ? { work } : {}),
@@ -386,22 +536,7 @@ export function install(rt) {
       ...(typeof coordDeliveryKey === 'string' && coordDeliveryKey !== '' ? { coordDeliveryKey } : {}),
       ...(validLedgerDispatchSeqs.length > 0 ? { ledgerDispatchSeqs: validLedgerDispatchSeqs } : {}),
       ...(validRoomMessageIdentities.length > 0 ? { roomMessageIdentities: validRoomMessageIdentities } : {}),
-      ...(role === 'event' && eventMeta && typeof eventMeta === 'object' ? {
-        ...(typeof eventMeta.eventId === 'string' ? { eventId: eventMeta.eventId } : {}),
-        ...(typeof eventMeta.sourceKind === 'string' ? { sourceKind: eventMeta.sourceKind } : {}),
-        ...(typeof eventMeta.sourceId === 'string' ? { sourceId: eventMeta.sourceId } : {}),
-        ...(typeof eventMeta.sourceName === 'string' ? { sourceName: eventMeta.sourceName } : {}),
-        ...(typeof eventMeta.threadKey === 'string' ? { threadKey: eventMeta.threadKey } : {}),
-        ...(typeof eventMeta.entityKey === 'string' ? { entityKey: eventMeta.entityKey } : {}),
-        ...(typeof eventMeta.eventType === 'string' ? { eventType: eventMeta.eventType } : {}),
-        ...(typeof eventMeta.trust === 'string' ? { trust: eventMeta.trust } : {}),
-        ...(typeof eventMeta.summary === 'string' ? { summary: eventMeta.summary } : {}),
-        ...(typeof eventMeta.subId === 'string' ? { subId: eventMeta.subId } : {}),
-        ...(typeof eventMeta.mandate === 'string' ? { mandate: eventMeta.mandate } : {}),
-        ...(eventMeta.speculative === true ? { speculative: true } : {}),
-      } : {}),
     }
-    const targetSessionId = sessionId ?? (logicalAddress ? rt.resolveLogicalSession?.(logicalAddress) : undefined) ?? rt.chatOf(toId)
     const bookPeer = fromId !== undefined && from !== undefined
       ? fromId
       : (pairFrom !== undefined && rt.botOf(pairFrom) !== undefined ? pairFrom : undefined)
@@ -415,8 +550,7 @@ export function install(rt) {
           ...(typeof work === 'string' && work !== '' ? { work } : {}),
         }
       : undefined
-    const header = headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })
-    const renderedText = header === '' ? text : `${header}\n${text}`
+    const renderedText = `${headerFor(role, fromName, room?.name, audience, note, deferred, { resumed, retried, resent, abandoned, abandonedReason, asker, workRef: resolvedWorkRef })}\n${text}`
     const message = createUserMessage({
       content: [
         { type: 'text', text: renderedText },
@@ -427,7 +561,21 @@ export function install(rt) {
     })
 
     let enqueued = false
+    const safeRole = typeof role === 'string' && role !== '' ? role : 'message'
+    const elapsedSince = startedAt => Math.max(0, Math.round(performance.now() - startedAt))
+    const timings = {
+      leaseMs: undefined,
+      capabilitiesMs: undefined,
+      resolveAgentMs: undefined,
+      injectMs: undefined,
+      flushMs: undefined,
+    }
+    const timedOutStages = []
+    let dispatchStartedAt
     try {
+      if (book !== undefined && typeof rt.ledger?.openAsync === 'function') {
+        await rt.ledger.openAsync(book)
+      }
       if (book !== undefined && (merged || !pairRecords(bookPeer, toId).written.has(exchangeId))) {
         rt.ledger.append(book, {
           id: exchangeId,
@@ -446,52 +594,234 @@ export function install(rt) {
         await rt.ledger.written(book)
       }
 
-      if (wake === false) {
-        if (typeof rt.dispatchNote === 'function') {
-          const noteRes = await rt.dispatchNote(logicalAddress ?? targetSessionId, message, {
+      dispatchStartedAt = performance.now()
+      if (wake === false && typeof rt.dispatchNote === 'function') {
+        timings.leaseMs = 0
+        timings.capabilitiesMs = 0
+        const actTimeoutMs = activationTimeoutMs()
+        const flTimeoutMs = flushTimeoutMs()
+        const noteBaseBudgetMs = actTimeoutMs + flTimeoutMs
+        const noteHeadroomMs = Math.min(5_000, Math.max(50, Math.round(noteBaseBudgetMs * 0.25)))
+        const noteTimeoutMs = noteBaseBudgetMs + noteHeadroomMs
+        const noteRes = await boundedDispatchStage(
+          () => rt.dispatchNote(effectiveLogicalAddress ?? targetSessionId, message, {
             idempotencyKey: idemKey,
             dedupKey: idemKey,
             sessionId: targetSessionId,
             senderBotId: fromId,
             bodyPreview: renderedText.slice(0, 400),
             payload: { renderedText, role, exchangeId },
-          })
-          enqueued = noteRes === undefined
-            ? true
-            : (noteRes === true || noteRes?.delivered === true || noteRes?.queuedInDb === true)
-        } else {
+          }),
+          'dispatch note',
+          targetSessionId,
+          noteTimeoutMs,
+          {
+            onTimeout: ({ elapsedMs, timeoutMs }) => {
+              timedOutStages.push('dispatch note')
+              timings.injectMs = elapsedMs
+              rt.warn?.(
+                'ds-bot: delivery stage timed out stage=%s sessionId=%s messageId=%s role=%s wake=%s elapsedMs=%d budgetMs=%d',
+                'dispatch note',
+                targetSessionId,
+                exchangeId,
+                safeRole,
+                false,
+                elapsedMs,
+                Math.round(timeoutMs),
+              )
+            },
+            onLateRejection: (lateError, { elapsedMs }) => {
+              rt.warn?.(
+                'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
+                'dispatch note',
+                targetSessionId,
+                exchangeId,
+                elapsedMs,
+                safeDispatchErrorCode(lateError),
+              )
+            },
+            onComplete: ({ elapsedMs }) => {
+              if (timings.injectMs === undefined) timings.injectMs = elapsedMs
+            },
+          },
+        )
+        enqueued = noteRes === undefined
+          ? true
+          : (noteRes === true || noteRes?.delivered === true || noteRes?.queuedInDb === true)
+      } else {
+        const leaseStartedAt = performance.now()
+        const actTimeoutMs = activationTimeoutMs()
+        const actCancelTimeoutMs = activationCancelTimeoutMs()
+        const activationOpts = { activationTimeoutMs: actTimeoutMs, activationCancelTimeoutMs: actCancelTimeoutMs }
+        const flTimeoutMs = flushTimeoutMs()
+        try {
           await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
-            await rt.ensureCapabilities?.(targetSessionId)
-            const agent = await resolveAgent(targetSessionId)
-            if (shouldEnqueue?.(agent) === false) return exchangeId
-            if (typeof agent.appendNote === 'function') {
-              agent.appendNote(message, { idempotencyKey: idemKey })
+            timings.leaseMs = elapsedSince(leaseStartedAt)
+            // Activate/resolve the target Agent BEFORE ensuring capabilities so cold
+            // session activation uses its own `activationTimeoutMs` budget and timing
+            // attribution. Register visibility before activation so cold `agent/created`
+            // capability mounts surface "Preparing tools" while silent wakes stay quiet.
+            const endVisible = wake !== false ? rt.beginVisibleCapabilities?.(targetSessionId) : undefined
+            let agent
+            try {
+              agent = await boundedDispatchStage(
+                () => resolveAgent(targetSessionId, activationOpts),
+                'session activation',
+                targetSessionId,
+                actTimeoutMs,
+                {
+                  onTimeout: ({ elapsedMs }) => {
+                    timedOutStages.push('session activation')
+                    timings.resolveAgentMs = elapsedMs
+                  },
+                  onLateRejection: (lateError, { elapsedMs }) => {
+                    rt.warn?.(
+                      'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
+                      'session activation',
+                      targetSessionId,
+                      exchangeId,
+                      elapsedMs,
+                      safeDispatchErrorCode(lateError),
+                    )
+                  },
+                  onComplete: ({ elapsedMs }) => {
+                    if (timings.resolveAgentMs === undefined) timings.resolveAgentMs = elapsedMs
+                  },
+                },
+              )
+
+              // Delegate single-flight coalescing, config/secret keying, per-MCP timeout
+              // isolation, and visible preparation status directly to `capabilities.js` —
+              // never silently skip healthy MCP startup with a short outer timeout, and
+              // never flash preparation status for Bots without capabilities.
+              const ensureFn = typeof rt.ensureCapabilities === 'function' ? rt.ensureCapabilities : undefined
+              if (ensureFn !== undefined) {
+                const capStartedAt = performance.now()
+                const ensureOpts = wake !== false ? { ...activationOpts, visible: true } : activationOpts
+                try {
+                  await ensureFn.call(rt, targetSessionId, ensureOpts)
+                } finally {
+                  timings.capabilitiesMs = elapsedSince(capStartedAt)
+                }
+              } else {
+                timings.capabilitiesMs = 0
+              }
+            } finally {
+              endVisible?.()
+            }
+
+            const injectStartedAt = performance.now()
+            if (shouldEnqueue?.(agent) === false) {
+              timings.injectMs = elapsedSince(injectStartedAt)
+              timings.flushMs = 0
+              return exchangeId
+            }
+            if (wake === false) {
+              if (typeof agent.appendNote === 'function') {
+                agent.appendNote(message, { idempotencyKey: idemKey })
+                enqueued = true
+              }
+            } else {
+              if (steer) agent.steer(message, { idempotencyKey: idemKey })
+              else agent.followup(message, { idempotencyKey: idemKey })
               enqueued = true
-              await ctx.sessions.flush(agent.session)
+              rt.notePendingDelivery?.(targetSessionId, { exchangeId, transferId: resolvedTransferId, role, work, replyTo, ...(taskId ? { taskId } : {}) })
+            }
+            timings.injectMs = elapsedSince(injectStartedAt)
+
+            if (enqueued && typeof ctx.sessions?.flush === 'function') {
+              await boundedDispatchStage(
+                () => ctx.sessions.flush(agent.session),
+                'session flush',
+                targetSessionId,
+                flTimeoutMs,
+                {
+                  onTimeout: ({ elapsedMs }) => {
+                    timedOutStages.push('session flush')
+                    timings.flushMs = elapsedMs
+                  },
+                  onLateRejection: (lateError, { elapsedMs }) => {
+                    rt.warn?.(
+                      'ds-bot: background delivery stage failed stage=%s sessionId=%s messageId=%s elapsedMs=%d errorCode=%s',
+                      'session flush',
+                      targetSessionId,
+                      exchangeId,
+                      elapsedMs,
+                      safeDispatchErrorCode(lateError),
+                    )
+                  },
+                  onLateSettle: ({ rejected, value }) => {
+                    if (disposed) return
+                    const ok = !rejected && value !== false
+                    const canMarkLedger = () => (
+                      !disposed
+                      && rt.readOnly?.() === undefined
+                      && rt.botOf?.(toId) !== undefined
+                      && (from === undefined || rt.botOf?.(fromId) !== undefined)
+                      && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
+                    )
+                    if (ok && ledgerMeta !== undefined && canMarkLedger()) {
+                      void markLedgerDelivered(ledgerMeta, targetSessionId, { shouldWrite: canMarkLedger }).catch(() => {})
+                    }
+                    if (typeof onFlushSettled === 'function') {
+                      try {
+                        const res = onFlushSettled({ ok, rejected })
+                        if (typeof res?.catch === 'function') res.catch(() => {})
+                      } catch {}
+                    }
+                  },
+                  onComplete: ({ elapsedMs }) => {
+                    if (timings.flushMs === undefined) timings.flushMs = elapsedMs
+                  },
+                },
+              )
+            } else {
+              timings.flushMs = 0
             }
           })
+        } finally {
+          if (timings.leaseMs === undefined) timings.leaseMs = elapsedSince(leaseStartedAt)
         }
-      } else {
-        await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
-          await rt.ensureCapabilities?.(targetSessionId)
-          const agent = await resolveAgent(targetSessionId)
-          if (shouldEnqueue?.(agent) === false) return exchangeId
-          if (steer) agent.steer(message, { idempotencyKey: idemKey })
-          else agent.followup(message, { idempotencyKey: idemKey })
-          enqueued = true
-          rt.notePendingDelivery?.(targetSessionId, { exchangeId, transferId: resolvedTransferId, role, work, replyTo, ...(taskId ? { taskId } : {}) })
-          await ctx.sessions.flush(agent.session)
-        })
       }
     } catch (error) {
+      if (error?.code === 'session/activation-timeout' && !timedOutStages.includes('session activation')) {
+        timedOutStages.push('session activation')
+      }
       if (error !== null && typeof error === 'object' && error.delivered === undefined) {
         error.delivered = enqueued
       }
       throw error
+    } finally {
+      if (dispatchStartedAt !== undefined) {
+        const totalMs = elapsedSince(dispatchStartedAt)
+        if (timedOutStages.length > 0 || totalMs >= slowLogMs()) {
+          const summary = [
+            `sessionId=${targetSessionId}`,
+            `messageId=${exchangeId}`,
+            ...(idemKey !== exchangeId ? [`idempotencyKey=${idemKey}`] : []),
+            ...(typeof roomId === 'string' && roomId !== '' ? [`roomId=${roomId}`] : []),
+            `role=${safeRole}`,
+            `wake=${wake !== false}`,
+            `enqueued=${enqueued}`,
+            `totalMs=${totalMs}`,
+            formatDispatchTimings(timings),
+            ...(timedOutStages.length > 0 ? [`timedOut=${timedOutStages.join(',')}`] : []),
+          ].join(' ')
+          rt.warn?.('ds-bot: delivery dispatch stages %s', summary)
+        }
+      }
     }
 
     if (enqueued && ledgerMeta !== undefined) {
-      await markLedgerDelivered(ledgerMeta, targetSessionId)
+      await markLedgerDelivered(ledgerMeta, targetSessionId, {
+        shouldWrite: () => (
+          !disposed
+          && rt.readOnly?.() === undefined
+          && rt.botOf?.(toId) !== undefined
+          && (from === undefined || rt.botOf?.(fromId) !== undefined)
+          && (bookPeer === undefined || rt.botOf?.(bookPeer) !== undefined)
+        ),
+      })
     }
     return exchangeId
   }

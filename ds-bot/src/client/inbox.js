@@ -4,7 +4,7 @@
 // Each waiting item pairs a quiet attribution eyebrow with the chat's own canonical
 // ViewCard in a single column so the user can triage top-to-bottom with zero nested boxes.
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useOptionKeys as useBlueprintOptionKeys } from 'deep-view/react'
+import { useOptionKeys as useBlueprintOptionKeys } from '../deep-view/option-keys.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_TRAIL, Segmented, reducedMotion, spring } from './motion.js'
 import { Collapse } from './ui/popover.js'
@@ -24,7 +24,7 @@ import { ProposalCard } from './learning-card.js'
 import { sendsOnEnter } from './enter-key.js'
 import { currentPart, previewOf } from './text.js'
 import { t } from './i18n.js'
-import { INBOX_SECTIONS, inboxSummary, inboxTag } from './inbox-text.js'
+import { INBOX_SECTIONS, inboxSummary, inboxTag } from '../shared/inbox-text.js'
 import { InboxEntry, InboxIcon, inboxItems, isInboxOnlySecret, secretRequestOf, waitLineOf, waitsOf } from './inbox-summary.js'
 
 export { InboxEntry, InboxIcon, inboxItems, waitLineOf, waitsOf }

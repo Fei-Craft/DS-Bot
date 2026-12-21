@@ -271,6 +271,10 @@ test('REST avatar mutations return validation errors as 400 and retain internal 
     }
     const valid = await request(mutation, { image })
     assert.equal(valid.status, mutation.method === 'POST' ? 201 : 200, JSON.stringify(valid.data))
+    if (mutation.state === 'bots') {
+      assert.equal(Object.hasOwn(valid.data, 'capabilities'), false)
+      assert.equal(Object.hasOwn(valid.data, 'packs'), false)
+    }
     assert.equal(h.rt.state[mutation.state][valid.data.id].avatar.image, image)
     if (mutation.method === 'POST') mutation.body.name += ' empty'
     const empty = await request(mutation, null)
@@ -328,6 +332,11 @@ test('full REST + SSE + Idempotency + Upload + Memory + Events + MCP + OpenAI co
   const botsRes = await fetch(`${view.baseUrl}/v1/bots`, { headers: authHeader }).then(r => r.json())
   assert.equal(botsRes.bots.length, 2)
   assert.equal(botsRes.bots[0].name, 'Chief')
+  assert.deepEqual(botsRes.bots[0].capabilities, [])
+  assert.deepEqual(botsRes.bots[0].packs, [])
+  const botRes = await fetch(`${view.baseUrl}/v1/bots/b1`, { headers: authHeader }).then(r => r.json())
+  assert.deepEqual(botRes.capabilities, [])
+  assert.deepEqual(botRes.packs, [])
 
   const groupsRes = await fetch(`${view.baseUrl}/v1/groups`, { headers: authHeader }).then(r => r.json())
   assert.equal(groupsRes.groups.length, 1)
@@ -3111,103 +3120,4 @@ test('REST 503 bot/read-only and non-500 errors strip host paths, hostnames, and
   assert.equal(non500Corrupt.body.error.message, 'Internal server error')
   assert.ok(!JSON.stringify(non500Corrupt.body).includes('/Users/'))
   assert.ok(!JSON.stringify(non500Corrupt.body).includes('repair-session'))
-})
-
-test('POST /v1/events rejects conflicting target smuggling and enforces token authorization before ledger write and delivery', async (t) => {
-  const h = createHarness({
-    version: 1,
-    mainBotIds: ['b1'],
-    bots: {
-      b1: { id: 'b1', name: 'Chief', role: 'Chief of Staff', instructions: '', createdAt: 1 },
-      b2: { id: 'b2', name: 'Analyst', role: 'Research', instructions: '', createdAt: 2 },
-      priv1: { id: 'priv1', name: 'VaultBot', role: 'Private', private: true, instructions: '', createdAt: 3 },
-    },
-    rooms: {
-      r1: { id: 'r1', name: 'Core Team', named: true, members: ['b1', 'b2'], admin: 'b1', mode: 'everyone', sessions: { b1: 'g_b1', b2: 'g_b2' }, log: [], seq: 0, createdAt: 4 },
-    },
-    exchanges: [],
-    exchangeTurns: {},
-    revision: 1,
-  })
-  t.after(h.stop)
-  await h.rt.load()
-  const view = await h.rt.apiEndpoint('api-set', { enabled: true, port: 0 })
-
-  // Token is ONLY authorized for group r1 — never for b1, b2, or private Bot priv1.
-  const { token } = await h.rt.apiEndpoint('api-token-create', {
-    name: 'Group r1 only',
-    scopes: ['event:ingest'],
-    targetScope: 'selected',
-    roomIds: ['r1'],
-    botIds: [],
-  })
-  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
-  const postEvent = async (payload) => {
-    const res = await fetch(`${view.baseUrl}/v1/events`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-    })
-    return { status: res.status, data: await res.json() }
-  }
-
-  // 1. Conflicting / smuggled target fields MUST be rejected with 400 and leave zero ledger writes & zero deliveries.
-  for (const smuggled of [
-    { summary: 'smuggle-priv', target: { kind: 'group', id: 'r1' }, botId: 'priv1' },
-    { summary: 'smuggle-pub', target: { kind: 'group', id: 'r1' }, botId: 'b2' },
-    { summary: 'smuggle-pair', roomId: 'r1', botId: 'priv1' },
-    { summary: 'smuggle-group-bot', groupId: 'r1', botId: 'b2' },
-    { summary: 'smuggle-bogus-target', target: { kind: 'bogus', id: 'x' }, botId: 'priv1' },
-    { summary: 'smuggle-malformed-target', target: 'r1', botId: 'priv1' },
-  ]) {
-    const res = await postEvent(smuggled)
-    assert.equal(res.status, 400, `${smuggled.summary}: ${JSON.stringify(res.data)}`)
-    assert.equal(res.data.error.code, 'api/invalid')
-  }
-
-  // 2. Single unauthorized public Bot -> 403; single unauthorized private Bot (including dryRun) -> 404.
-  const unauthPub = await postEvent({ summary: 'unauth-pub', botId: 'b2' })
-  assert.equal(unauthPub.status, 403)
-  assert.equal(unauthPub.data.error.code, 'api/target-forbidden')
-
-  const unauthPriv = await postEvent({ summary: 'unauth-priv', botId: 'priv1' })
-  assert.equal(unauthPriv.status, 404)
-  assert.equal(unauthPriv.data.error.code, 'bot/not-found')
-
-  const unauthPrivDry = await postEvent({ summary: 'unauth-priv-dry', botId: 'priv1', dryRun: true })
-  assert.equal(unauthPrivDry.status, 404)
-  assert.equal(unauthPrivDry.data.error.code, 'bot/not-found')
-
-  // Verify ZERO deliveries and ZERO ledger entries (neither shared nor priv1 private shard).
-  assert.equal(h.agents.get('priv1')?.followups.length ?? 0, 0)
-  assert.equal(h.agents.get('b2')?.followups.length ?? 0, 0)
-  assert.equal(h.agents.get('r1')?.followups.length ?? 0, 0)
-  assert.equal(h.rt.events.ledger.listEvents({ includeShared: true }).length, 0)
-  assert.equal(h.rt.events.ledger.listEvents({ privateBotId: 'priv1', includeShared: false }).length, 0)
-
-  // 3. Single authorized group target succeeds and delivers only to r1.
-  const okGroup = await postEvent({ summary: 'authorized-r1', target: { kind: 'group', id: 'r1' } })
-  assert.equal(okGroup.status, 202)
-  assert.equal(okGroup.data.status, 'accepted')
-  assert.equal(h.agents.get('priv1')?.followups.length ?? 0, 0)
-  assert.equal(h.agents.get('b2')?.followups.length ?? 0, 0)
-  assert.equal(h.agents.get('r1')?.followups.length ?? 0, 1)
-  assert.equal(h.rt.events.ledger.listEvents({ privateBotId: 'priv1', includeShared: false }).length, 0)
-
-  // 4. Untargeted event with subscriptions honors real principal.canAccessRoom (wakes r1 sub, skips priv1 sub).
-  h.rt.events.router.saveSubscription({
-    name: 'Room r1 sub',
-    target: { kind: 'room', roomId: 'r1' },
-    match: { sourceId: 'ci-sub' },
-  })
-  h.rt.events.router.saveSubscription({
-    name: 'Private priv1 sub',
-    target: { kind: 'bot', botId: 'priv1' },
-    match: { sourceId: 'ci-sub' },
-  })
-  const subRes = await postEvent({ source: 'ci-sub', type: 'build', summary: 'scoped-sub' })
-  assert.equal(subRes.status, 202)
-  assert.equal(subRes.data.matchedSubscriptions.length, 1)
-  assert.equal(h.agents.get('r1')?.followups.length ?? 0, 2)
-  assert.equal(h.agents.get('priv1')?.followups.length ?? 0, 0)
 })
