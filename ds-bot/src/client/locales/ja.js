@@ -2772,7 +2772,7 @@ export const JA = {
   "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
   "Confirm installation": "インストールを確定",
   "Confirm update or repair": "更新または修復を確定",
-  "Move existing installation of {plugin} here": "{plugin} の既存のインストールをここに移動",
+  "Move existing installation": "既存のインストールを移動",
   "This name is reserved by a connector.": "この名前はコネクターに予約されています。",
   "This name is used by a manual capability.": "この名前は手動で追加した機能に使用されています。",
   "This name is used by a built-in capability.": "この名前は組み込み機能に使用されています。",

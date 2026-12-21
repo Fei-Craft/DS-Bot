@@ -2591,7 +2591,7 @@ export const ZH = {
   "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
   "Confirm installation": "确认安装",
   "Confirm update or repair": "确认更新或修复",
-  "Move existing installation of {plugin} here": "将 {plugin} 的现有安装迁移到此处",
+  "Move existing installation": "迁移现有安装",
   "This name is reserved by a connector.": "此名称已被连接器保留。",
   "This name is used by a manual capability.": "此名称已被手动能力使用。",
   "This name is used by a built-in capability.": "此名称已被内置能力使用。",

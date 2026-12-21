@@ -595,18 +595,19 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
     field(t('Dependencies'), component.dependencies.join(', ') || t('None')))),
     h(Section, { key: 'diagnostics', title: t('Diagnostics') },
       h(Row, { label: preview.diagnostics.map(pluginErrorText).join(' · ') || t('None') })),
+    onInstall && preview.components.length > 0 && migrationCandidate && h(DeepViewActions, {
+      key: 'migrate',
+      actions: [{
+        disabled: busy, onClick: () => onInstall(true),
+        label: t('Move existing installation'),
+      }],
+    }),
     onInstall && preview.components.length > 0 && h(DeepViewActions, {
       key: 'install', start: t('Installation grants no permissions and runs no code.'),
-      actions: [
-        ...(migrationCandidate ? [{
-          disabled: busy, onClick: () => onInstall(true),
-          label: t('Move existing installation of {plugin} here', { plugin: migrationCandidate.packageId }),
-        }] : []),
-        {
-          variant: 'primary', busy, onClick: () => onInstall(false),
-          label: busy ? t('Installing…') : managedSource ? t('Confirm update or repair') : t('Confirm installation'),
-        },
-      ],
+      actions: [{
+        variant: 'primary', busy, onClick: () => onInstall(false),
+        label: busy ? t('Installing…') : managedSource ? t('Confirm update or repair') : t('Confirm installation'),
+      }],
     }),
   ])
 }

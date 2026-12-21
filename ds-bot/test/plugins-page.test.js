@@ -274,7 +274,11 @@ test('a migration candidate permits a fresh installation or an explicitly confir
     await flush()
     button('Custom').props.onClick()
     await button('Choose a folder…').props.onClick()
-    await button(move ? 'Move existing installation of toolkit here' : 'Confirm installation').props.onClick()
+    const rows = findAll(draw(), n => n.props?.className?.split(' ').includes('bt-q-foot'))
+    assert.deepEqual(rows.map(row => findAll(row, n => n.type === 'button').map(textOf)), [
+      ['Move existing installation'], ['Confirm installation'],
+    ])
+    await button(move ? 'Move existing installation' : 'Confirm installation').props.onClick()
   }
   assert.deepEqual(requests, [
     { path: '/new', fingerprint: 'next' },

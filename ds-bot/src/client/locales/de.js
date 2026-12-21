@@ -2806,7 +2806,7 @@ export const DE = {
   "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
   "Confirm installation": "Installation bestätigen",
   "Confirm update or repair": "Aktualisierung oder Reparatur bestätigen",
-  "Move existing installation of {plugin} here": "Vorhandene Installation von {plugin} hierher verschieben",
+  "Move existing installation": "Installation verschieben",
   "This name is reserved by a connector.": "Dieser Name ist für einen Konnektor reserviert.",
   "This name is used by a manual capability.": "Dieser Name wird von einer manuellen Funktion verwendet.",
   "This name is used by a built-in capability.": "Dieser Name wird von einer integrierten Funktion verwendet.",
