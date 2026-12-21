@@ -336,7 +336,9 @@ test('a retried reply resends only the chunks QQ did not take', async (t) => {
   const sent = await handle.send({ key: 'u1', kind: 'direct' }, job)
   const posts = fake.calls.filter(call => call.path === '/v2/users/u1/messages').map(call => call.params.markdown.content[0])
   assert.deepEqual(posts, ['a', 'b', 'b', 'c'], 'the delivered first chunk is not posted again')
-  assert.equal(sent.messageId, 'id-4')
+  const seqs = fake.calls.filter(call => call.path === '/v2/users/u1/messages').map(call => call.params.msg_seq)
+  assert.deepEqual(seqs, [1, 2, 2, 3], 'the retried chunk reuses the same msg_seq for server-side dedupe')
+  assert.equal(sent.messageId, 'id-3')
   // A finished job starts over if it is ever sent again.
   await handle.send({ key: 'u1', kind: 'direct' }, job)
   assert.equal(fake.calls.filter(call => call.path === '/v2/users/u1/messages').length, 7)
@@ -1589,4 +1591,128 @@ test('a 4004 before authentication after transient socket-construction failures 
   assert.equal(tokenCalls, 2, 'the token rotated exactly once — the construction retries neither reset the verdict nor re-rotated, and the terminal verdict ended the loop')
   assert.equal(raw.connections.length, 2, 'no further socket is dialed after the fresh token itself is refused')
   assert.equal(statuses.at(-1)?.state, 'error')
+})
+
+test('QQ persists passiveContext across restarts, warns without dropping msg_id past window, and orders msgId inside inOrder', async (t) => {
+  const fake = await fakeQq()
+  const runtime = {}
+  const warns = []
+  const messages = []
+  const handle1 = qq.connect(FIELDS, {
+    ...env(fake, runtime),
+    log: { warn: (...args) => warns.push(args.join(' ')) },
+  }, { onMessage: async msg => { messages.push(msg) }, onStatus() {} })
+  t.after(() => { handle1.stop(); fake.close() })
+  const ws1 = await until(() => fake.sockets[0])
+  await until(() => fake.packets.some(p => p.op === 2))
+
+  fake.push(ws1, { op: 0, t: 'C2C_MESSAGE_CREATE', s: 2, d: { id: 'm-persist', content: 'hi', author: { user_openid: 'u1' } } })
+  await until(() => messages.length === 1)
+  await handle1.send({ key: 'u1', kind: 'direct' }, { text: 'reply 1' })
+  assert.equal(runtime.passiveContext?.u1?.msgId, 'm-persist')
+  assert.equal(runtime.passiveContext?.u1?.seq, 1)
+  handle1.stop()
+
+  // Restart with the same runtime: stays passive and continues from msg_seq 2.
+  const handle2 = qq.connect(FIELDS, {
+    ...env(fake, runtime),
+    log: { warn: (...args) => warns.push(args.join(' ')) },
+  }, { onMessage: async msg => { messages.push(msg) }, onStatus() {} })
+  t.after(() => handle2.stop())
+  await until(() => fake.sockets.length >= 2)
+  await handle2.send({ key: 'u1', kind: 'direct' }, { text: 'reply 2 after restart' })
+  const posts = fake.calls.filter(c => c.path === '/v2/users/u1/messages')
+  assert.equal(posts.at(-1).params.msg_id, 'm-persist')
+  assert.equal(posts.at(-1).params.msg_seq, 2)
+
+  // Age past 5 minutes: warns and KEEPS msg_id instead of burning proactive quota.
+  runtime.passiveContext.u1.receivedAt = Date.now() - 10 * 60_000
+  const handle3 = qq.connect(FIELDS, {
+    ...env(fake, runtime),
+    log: { warn: (...args) => warns.push(args.join(' ')) },
+  }, { onMessage: () => {}, onStatus() {} })
+  t.after(() => handle3.stop())
+  await handle3.send({ key: 'u1', kind: 'direct' }, { text: 'reply 3 late' })
+  const latePost = fake.calls.filter(c => c.path === '/v2/users/u1/messages').at(-1)
+  assert.equal(latePost.params.msg_id, 'm-persist', 'msg_id is kept instead of silently dropping to proactive send')
+  assert.ok(warns.some(w => /passive reply window\/quota/.test(w)))
+})
+
+test('QQ HTTP 200 frequency errors stay transient, HTTP 200 token-expired codes trigger refresh, and getToken surfaces real message', async (t) => {
+  const fake = await fakeQq()
+  rotatingTokens(fake)
+  const messages = []
+  const handle = qq.connect(FIELDS, env(fake), { onMessage: msg => { messages.push(msg) }, onStatus() {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.packets.some(p => p.op === 2))
+  fake.push(ws, { op: 0, t: 'C2C_MESSAGE_CREATE', s: 2, d: { id: 'm1', content: 'hi', author: { user_openid: 'u1' } } })
+  await until(() => messages.length === 1)
+
+  // HTTP 200 with "frequency" message stays transient (permanent: false) with Retry-After.
+  fake.replies['/v2/users/u1/messages'] = {
+    status: 200,
+    headers: { 'retry-after': '4' },
+    result: { err_code: 304026, message: 'hit frequency limit' },
+  }
+  await assert.rejects(
+    () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'fast' }),
+    error => error.permanent === false && error.retryAfter === 4,
+  )
+
+  // HTTP 200 with token-expired bizCode 11244 refreshes token once and succeeds.
+  fake.replies['/v2/users/u1/messages'] = (_params, call) => (
+    call.auth === 'QQBot qqtok-1'
+      ? { status: 200, result: { code: 11244, message: 'access_token expired' } }
+      : { result: { id: 'refreshed-200' } }
+  )
+  assert.deepEqual(await handle.send({ key: 'u1', kind: 'direct' }, { text: 'after 200 11244' }), { messageId: 'refreshed-200' })
+  assert.equal(tokenCalls(fake).length, 2)
+
+  // getToken() surfaces real body.message + body.code (e.g. IP whitelist refusal).
+  fake.replies['/app/getAppAccessToken'] = { status: 200, result: { code: 11254, message: 'IP not in whitelist' } }
+  await assert.rejects(
+    () => qq.check(FIELDS, env(fake)),
+    error => error.permanent === true && /IP not in whitelist/.test(error.message) && /11254/.test(error.message),
+  )
+})
+
+test('QQ pre-stop guard, cached markdownUnsupported across 40054005/50056, delivery timeout unknown, and group sender username (#1200)', async (t) => {
+  const fake = await fakeQq()
+  const messages = []
+  const handle = qq.connect(FIELDS, env(fake), { onMessage: msg => { messages.push(msg) }, onStatus() {} })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.packets.some(p => p.op === 2))
+
+  // #1200: group sender reads author.username / author.nick when present, else falls back to member_openid.
+  fake.push(ws, { op: 0, t: 'GROUP_AT_MESSAGE_CREATE', s: 2, d: { id: 'mg1', content: 'hi', group_openid: 'g1', author: { member_openid: 'm_id_1', username: 'Alice' } } })
+  fake.push(ws, { op: 0, t: 'GROUP_AT_MESSAGE_CREATE', s: 3, d: { id: 'mg2', content: 'hi2', group_openid: 'g1', author: { member_openid: 'm_id_2', nick: 'Bob' } } })
+  fake.push(ws, { op: 0, t: 'GROUP_AT_MESSAGE_CREATE', s: 4, d: { id: 'mg3', content: 'hi3', group_openid: 'g1', author: { member_openid: 'm_id_3' } } })
+  await until(() => messages.length === 3)
+  assert.deepEqual(messages.map(m => m.sender), [
+    { id: 'm_id_1', name: 'Alice' },
+    { id: 'm_id_2', name: 'Bob' },
+    { id: 'm_id_3', name: 'm_id_3' },
+  ])
+
+  // markdownUnsupported cached on 50056: second send skips msg_type 2 completely.
+  fake.replies['/v2/groups/g1/messages'] = (params) => (params.msg_type === 2
+    ? { result: { err_code: 50056, message: 'markdown disabled' } }
+    : { result: { id: 'plain-ok' } })
+  await handle.send({ key: 'g1', kind: 'group' }, { text: '**hello**' })
+  await handle.send({ key: 'g1', kind: 'group' }, { text: '**second**' })
+  const groupPosts = fake.calls.filter(c => c.path === '/v2/groups/g1/messages')
+  assert.deepEqual(groupPosts.map(p => p.params.msg_type), [2, 0, 0], 'markdownUnsupported cached so second send skips msg_type 2')
+  assert.equal(groupPosts[2].params.content, 'second')
+
+  // Pre-stop guard throws stopped: true before touching the wire.
+  handle.stop()
+  for (const call of [
+    () => handle.send({ key: 'g1', kind: 'group' }, { text: 'late' }),
+    () => handle.sendImage({ key: 'g1', kind: 'group' }, { data: Buffer.from([1]) }),
+    () => handle.sendFile({ key: 'g1', kind: 'group' }, { name: 'a.txt', data: Buffer.from('x') }),
+  ]) {
+    await assert.rejects(call, error => error.stopped === true)
+  }
 })

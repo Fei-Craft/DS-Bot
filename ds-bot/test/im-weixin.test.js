@@ -1398,3 +1398,160 @@ test('oversized HTTP 200 acknowledgement on sendmessage marks unknown:true to pr
   assert.equal(caught.afterHeaders, true)
   assert.equal(caught.unknown, true, 'oversized HTTP 200 sendmessage ack must be marked unknown to prevent duplicate send retries')
 })
+
+test('WeChat unifies errcode/ret across send, poll, check, and request (including -14 status & -1/429 transient)', async (t) => {
+  const fake = await fakeIlink()
+  t.after(() => fake.close())
+
+  // check() treats errcode -2 identically to ret -2.
+  fake.replies.updates = { errcode: -2, errmsg: 'bad token' }
+  await assert.rejects(
+    () => weixin.check(FIELDS, env(fake)),
+    error => error.permanent === true && /answered -2/.test(error.message),
+  )
+
+  // request() treats errcode 429 as rate-limit with Retry-After.
+  const rateEnv = {
+    ...env(fake),
+    fetch: async () => new Response(JSON.stringify({ errcode: 429 }), { status: 200, headers: { 'retry-after': '3' } }),
+  }
+  await assert.rejects(
+    () => weixin.check(FIELDS, rateEnv),
+    error => error.permanent !== true && error.retryAfter === 3,
+  )
+
+  // send() treats errcode -1 as transient, errcode -14 as permanent + immediately emits session error,
+  // and resumes multi-chunk retries from done.count while reading latest context_token per chunk.
+  const runtime = { cursor: 'c1', contextTokens: { u1: 'tok-1' } }
+  fake.replies.updates = { ret: 0, msgs: [], get_updates_buf: 'c1' }
+  const { env: watched, statuses } = tracked(fake, runtime)
+  const handle = weixin.connect(FIELDS, watched, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => handle.stop())
+  await until(() => statuses.some(s => s.state === 'ready'))
+
+  let attempts = 0
+  fake.replies['/ilink/bot/sendmessage'] = () => {
+    attempts += 1
+    if (attempts === 1) return { ret: 0, msg_id: 'srv-1' }
+    if (attempts === 2) return { errcode: -1, errmsg: 'system busy' }
+    return { ret: 0, msg_id: 'srv-2' }
+  }
+  const job = { text: `${'A'.repeat(1800)}${'B'.repeat(200)}` }
+  await assert.rejects(
+    () => handle.send({ key: 'u1', kind: 'direct' }, job),
+    error => error.permanent === false && error.parts?.length === 1 && error.parts[0].ids.includes('srv-1'),
+  )
+  const sent = await handle.send({ key: 'u1', kind: 'direct' }, job)
+  assert.equal(attempts, 3, 'retry resumed at chunk 2 without duplicating chunk 1')
+  assert.equal(sent.parts.length, 2)
+  assert.ok(sent.parts[0].ids.includes('srv-1') && sent.parts[1].ids.includes('srv-2'))
+
+  // errcode -14 on send() immediately notifies session-expired error status.
+  fake.replies['/ilink/bot/sendmessage'] = { errcode: -14, errmsg: 'session timeout' }
+  await assert.rejects(
+    () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'expired' }),
+    error => error.permanent === true && /session expired/i.test(error.message),
+  )
+  assert.ok(statuses.some(s => s.state === 'error' && /session expired/i.test(s.error)))
+
+  // getuploadurl transient -1 is retryable (permanent: false).
+  fake.replies['/ilink/bot/getuploadurl'] = { errcode: -1, errmsg: 'busy' }
+  await assert.rejects(
+    () => handle.sendImage({ key: 'u1', kind: 'direct' }, { data: Buffer.from([1, 2, 3]) }),
+    error => error.permanent === false && /busy/.test(error.message),
+  )
+
+  // Pre-stop guard on send/sendImage/sendFile rejects with stopped=true before wire.
+  handle.stop()
+  for (const fn of [
+    () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'late' }),
+    () => handle.sendImage({ key: 'u1', kind: 'direct' }, { data: Buffer.from([1]) }),
+    () => handle.sendFile({ key: 'u1', kind: 'direct' }, { name: 'a.txt', data: Buffer.from('x') }),
+  ]) {
+    await assert.rejects(fn, error => error.stopped === true)
+  }
+})
+
+test('WeChat rejects HTTP 200 HTML on sendmessage (as unknown), getuploadurl, notifystart, and HTTP errors on QR login', async (t) => {
+  const fake = await fakeIlink()
+  t.after(() => fake.close())
+  assert.equal(weixin.imageMaxBytes, 20 * 1024 * 1024)
+
+  // HTML 200 on sendmessage rejects with unknown: true instead of resolving silently.
+  const runtime = { cursor: 'c1', contextTokens: { u1: 'tok-u1' } }
+  fake.replies.updates = { ret: 0, msgs: [], get_updates_buf: 'c1' }
+  const handle = weixin.connect(FIELDS, env(fake, runtime), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => handle.stop())
+  await until(() => fake.calls.some(c => c.path === '/ilink/bot/getupdates'))
+  fake.replies.raw = { '/ilink/bot/sendmessage': '<html>502 gateway</html>', '/ilink/bot/getuploadurl': '<html>proxy</html>' }
+  await assert.rejects(
+    () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'hello' }),
+    error => error.unknown === true && /unreadable/.test(error.message),
+  )
+  await assert.rejects(
+    () => handle.sendImage({ key: 'u1', kind: 'direct' }, { data: Buffer.from([1, 2, 3]) }),
+    error => /unreadable/.test(error.message),
+  )
+
+  // loginStart / loginWait fail cleanly on HTTP 500/403 and HTML 200 instead of looping waiting forever.
+  const qr500Env = {
+    fetch: async () => new Response('<html>500</html>', { status: 500, headers: { 'content-type': 'text/html' } }),
+    config: { qr: fake.base },
+    runtime: { get: () => ({}), set: () => {} },
+    log: { warn: () => {} },
+  }
+  await assert.rejects(() => weixin.loginStart(qr500Env), error => error.status === 500 && error.permanent === false)
+
+  const qr403Env = { ...qr500Env, fetch: async () => new Response('forbidden', { status: 403 }) }
+  await assert.rejects(() => weixin.loginStart(qr403Env), error => error.status === 403 && error.permanent === true)
+
+  const { loginId } = await weixin.loginStart(env(fake))
+  await assert.rejects(() => weixin.loginWait(loginId, qr500Env), error => error.status === 500 && error.permanent === false)
+  const html200Env = { ...qr500Env, fetch: async () => new Response('<html>login page</html>', { status: 200 }) }
+  await assert.rejects(() => weixin.loginWait(loginId, html200Env), error => /unreadable/.test(error.message))
+})
+
+test('WeChat same-second messages advance context_token, poll ready waits for array msgs, and typing caches ticket + stopTyping', async (t) => {
+  const fake = await fakeIlink()
+  t.after(() => fake.close())
+  const runtime = {}
+  const messages = []
+  const statuses = []
+  let pollIndex = 0
+  fake.replies.updates = () => {
+    pollIndex += 1
+    if (pollIndex === 1) return { ret: 0, get_updates_buf: 'bad-no-msgs' } // malformed: no msgs array
+    if (pollIndex === 2) {
+      return {
+        ret: 0,
+        get_updates_buf: 'c1',
+        msgs: [
+          { from_user_id: 'u1', client_id: 'same-sec-1', create_time: 1700000000, context_token: 'ct-1', item_list: [{ type: 1, text_item: { text: 'first' } }] },
+          { from_user_id: 'u1', client_id: 'same-sec-2', create_time: 1700000000, context_token: 'ct-2', item_list: [{ type: 1, text_item: { text: 'second' } }] },
+        ],
+      }
+    }
+    return { ret: 0, msgs: [], get_updates_buf: 'c1' }
+  }
+  fake.replies['/ilink/bot/getconfig'] = { ret: 0, typing_ticket: 'tk-typing-1' }
+  fake.replies['/ilink/bot/sendtyping'] = { ret: 0 }
+  const handle = weixin.connect(FIELDS, { ...env(fake, runtime), config: { ...env(fake, runtime).config, pollRetryMs: 10 } }, {
+    onMessage: async msg => { messages.push(msg) },
+    onAction: () => {},
+    onStatus: s => statuses.push(s),
+  })
+  t.after(() => handle.stop())
+  await until(() => messages.length === 2 && runtime.cursor === 'c1')
+  assert.equal(runtime.contextTokens.u1, 'ct-2', 'second message in the same Unix second updates context_token')
+  await until(() => pollIndex >= 4)
+  assert.equal(statuses.filter(s => s.state === 'ready').length, 1, 'ready is emitted once after valid array msgs, not flooded per idle poll')
+
+  // typing caches typing_ticket across calls; stopTyping sends status: 2 reusing cached ticket.
+  await handle.typing({ key: 'u1', kind: 'direct' })
+  await handle.typing({ key: 'u1', kind: 'direct' })
+  await handle.stopTyping({ key: 'u1', kind: 'direct' })
+  assert.equal(fake.calls.filter(c => c.path === '/ilink/bot/getconfig').length, 1, 'getconfig cached per chat')
+  const typingCalls = fake.calls.filter(c => c.path === '/ilink/bot/sendtyping')
+  assert.deepEqual(typingCalls.map(c => c.params.status), [1, 1, 2])
+  assert.ok(typingCalls.every(c => c.params.typing_ticket === 'tk-typing-1'))
+})

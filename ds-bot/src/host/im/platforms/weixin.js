@@ -34,6 +34,8 @@ const LOGIN_TIMEOUT_MS = 15_000
 // the host; binary media is downloaded separately under IMAGE_LIMIT/FILE_LIMIT.
 const CONTROL_BODY_LIMIT = 4 * 1024 * 1024
 const CONTEXT_TOKENS_MAX = 500
+const LOGINS_MAX = 100
+const TYPING_TICKET_TTL_MS = 5 * 60_000
 const ILINK_APP_ID = 'bot'
 // The iLink client version, packed as 0x00MMNNPP: 2.4.6 is what the reference
 // client (dsh-im 5.10.0, the source of this port) identifies itself as.
@@ -41,6 +43,14 @@ const ILINK_CLIENT_VERSION = (2 << 16) | (4 << 8) | 6
 // The server answers this on getupdates when the bot session is not open; the
 // account has to scan a new QR code.
 const SESSION_EXPIRED = -14
+const SESSION_EXPIRED_ERROR = 'WeChat session expired; scan the QR code again'
+// Transient iLink business codes (system busy / rate limit): safe to retry.
+const TRANSIENT_CODES = new Set([-1, 429])
+const isTransientCode = code => TRANSIENT_CODES.has(Number(code))
+// Retried multi-chunk sends must not repeat chunks WeChat already accepted:
+// track delivered chunks per message object so retries resume cleanly while
+// keeping every accepted chunk's ids/text intact for quote memory.
+const delivered = new WeakMap()
 // Waits between attempts to open the session, from the reference client; the
 // last one repeats while the network stays down, like the poll's own retry.
 const START_RETRY_DELAYS_MS = [250, 1_000, 3_000]
@@ -139,6 +149,7 @@ const fail = (reason, opts = {}) => Object.assign(new Error(String(reason)), opt
 
 export default {
   id: 'weixin',
+  imageMaxBytes: IMAGE_LIMIT,
   fileMaxBytes: FILE_SEND_LIMIT,
 
   // This platform hands back a quoted reply's message, so the host keeps what
@@ -162,15 +173,29 @@ export default {
         const text = await readCappedText(response, CONTROL_BODY_LIMIT, deadlineSignal)
         let parsed
         try { parsed = text === '' ? {} : JSON.parse(text) } catch { parsed = undefined }
-        return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+        const json = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+        if (!response.ok) {
+          const error = fail(json.errmsg ?? `WeChat answered ${response.status}`, {
+            status: response.status,
+            permanent: response.status >= 400 && response.status < 500 && response.status !== 429,
+          })
+          if (response.status === 429) {
+            const retryAfter = parseRetryAfter(response.headers)
+            if (retryAfter !== undefined) error.retryAfter = retryAfter
+          }
+          throw error
+        }
+        return json
       },
       fetchTimeoutOf(env, LOGIN_TIMEOUT_MS),
     )
     if (body.qrcode === undefined) throw fail(body.errmsg ?? 'WeChat did not return a code', { permanent: false })
     const loginId = `wx_${randomBytes(8).toString('hex')}`
     const expiresAt = Date.now() + 5 * 60_000
+    const now = Date.now()
+    for (const [id, held] of logins) if (held.expiresAt < now) logins.delete(id)
     logins.set(loginId, { qrcode: String(body.qrcode), expiresAt })
-    for (const [id, held] of logins) if (held.expiresAt < Date.now()) logins.delete(id)
+    while (logins.size > LOGINS_MAX) logins.delete(logins.keys().next().value)
     return { loginId, qr: String(body.qrcode_img_content ?? body.qrcode), expiresAt }
   },
 
@@ -193,7 +218,22 @@ export default {
           const text = await readCappedText(response, CONTROL_BODY_LIMIT, deadlineSignal)
           let parsed
           try { parsed = text === '' ? {} : JSON.parse(text) } catch { parsed = undefined }
-          return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+          const json = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
+          if (!response.ok) {
+            const error = fail(json?.errmsg ?? `WeChat answered ${response.status}`, {
+              status: response.status,
+              permanent: response.status >= 400 && response.status < 500 && response.status !== 429,
+            })
+            if (response.status === 429) {
+              const retryAfter = parseRetryAfter(response.headers)
+              if (retryAfter !== undefined) error.retryAfter = retryAfter
+            }
+            throw error
+          }
+          if (json === undefined) {
+            throw fail('WeChat answered an unreadable response', { status: response.status, permanent: false })
+          }
+          return json
         },
         fetchTimeoutOf(env, POLL_TIMEOUT_MS),
       )
@@ -239,13 +279,14 @@ export default {
     }
   },
 
-  // The token is proven by a short getupdates poll: ret 0 is a valid bot. iLink
-  // omits ret altogether on success and sends it only on errors; without one the
-  // answer must still look like a getupdates answer.
+  // The token is proven by a short getupdates poll: ret/errcode 0 is a valid bot.
+  // iLink omits the code altogether on success and sends it only on errors; without
+  // one the answer must still look like a getupdates answer.
   async check(fields, env) {
     const answer = await request(env, base(env, fields), fields.token, 'getupdates', { get_updates_buf: '', timeout_ms: 0 }, 8_000, { requireJson: true })
-    if (answer.ret !== undefined) {
-      if (Number(answer.ret) !== 0) throw fail(`WeChat answered ${answer.ret}`, { permanent: true })
+    const code = answer?.ret ?? answer?.errcode
+    if (code !== undefined) {
+      if (Number(code) !== 0) throw fail(`WeChat answered ${code}`, { permanent: true })
     } else if (!isUpdatesAnswer(answer)) {
       throw fail('WeChat answered an unreadable response')
     }
@@ -256,12 +297,18 @@ export default {
   connect(fields, env, handlers) {
     let stopped = false
     let running = false
+    let isReady = false
     let generation = 0
     // Every request this connection makes ends with the connection: a stop must not
     // leave the getupdates long poll (up to 50 s) holding the host process open.
     const stopping = new AbortController()
     const call = (endpoint, body, timeoutMs, options) =>
       request(env, base(env, fields), fields.token, endpoint, body, timeoutMs, { ...options, signal: stopping.signal })
+    const emitStatus = (next) => {
+      isReady = next.state === 'ready'
+      handlers.onStatus(next)
+    }
+    const typingTickets = new Map() // chatKey → { ticket, expiresAt }
 
     // Media URLs may legitimately point at this connection's own relay (the
     // scanned or manually configured base), even when no global config.api/cdn
@@ -279,6 +326,7 @@ export default {
     // cursor the file holds, the file's tokens are consistent with it.
     const persistedTokens = () => runtime().contextTokens ?? {}
     const persistedTokenTimes = () => runtime().contextTokenTimes ?? {}
+    const persistedSeedTimes = { ...persistedTokenTimes() }
     const liveTokens = { ...persistedTokens() }
     // The newest per-user message timestamp whose token each tier holds. Tokens
     // of messages WITHOUT a timestamp are published unconditionally (nothing
@@ -300,6 +348,17 @@ export default {
     // over; and persistence is judged against this waterline, not against the
     // ordering of one batch.
     const deliveredTimes = { ...persistedTokenTimes() }
+    const capObjectMap = (map, companion) => {
+      const keys = Object.keys(map)
+      if (keys.length <= CONTEXT_TOKENS_MAX) return
+      for (const oldKey of keys.slice(0, keys.length - CONTEXT_TOKENS_MAX)) {
+        delete map[oldKey]
+        if (companion !== undefined) delete companion[oldKey]
+      }
+    }
+    capObjectMap(liveTokens, liveTokenTimes)
+    capObjectMap(liveTokenTimes)
+    capObjectMap(deliveredTimes)
     const contextTokens = () => liveTokens
     const tokenTimeOf = msg => {
       const raw = msg?.create_time ?? msg?.timestamp
@@ -309,8 +368,13 @@ export default {
     // Publish a token into the live tier the moment its message is delivered.
     // Monotonic per user: in-order serial delivery moves it forward, a known
     // redelivery never republishes, and a strictly older timestamp is refused
-    // even when the redelivery is not recognisable (after a restart). Returns
-    // true only when the tier actually advanced to this message's token.
+    // even when the redelivery is not recognisable (after a restart). Within a
+    // live session, two distinct messages arriving in the same Unix second
+    // advance the token in arrival order (`time < prevTime` rejects only older
+    // messages), while an equal-time different token at the exact pre-restart
+    // persisted waterline stays rejected so a post-restart out-of-order frame
+    // cannot regress the persisted token. Returns true only when the tier
+    // actually advanced to this message's token.
     //
     // A message the frame left UNTIMED inherits the confirmed delivery
     // waterline as its effective time — exactly the value its persistence
@@ -325,19 +389,23 @@ export default {
       if (typeof token !== 'string' || token === '') return false
       if (alreadyDelivered) return false
       const prevTime = liveTokenTimes[userId]
-      // The recorded time is strictly monotonically non-decreasing per user:
-      // any message at or below the newest timestamp on record — whether a
-      // cross-restart redelivery or an out-of-order frame — can never move
-      // either the token or its time backwards. A re-publish of the very
-      // token already held is the one tolerated no-op: it changes nothing,
-      // and even it never lowers the recorded time.
-      if (time !== undefined && prevTime !== undefined && time <= prevTime) {
-        if (token === liveTokens[userId]) return false
-        return false
+      if (time !== undefined && prevTime !== undefined) {
+        if (time < prevTime) return false
+        if (time === prevTime) {
+          if (token === liveTokens[userId]) return false
+          if (persistedSeedTimes[userId] !== undefined && time === persistedSeedTimes[userId]) return false
+        }
       }
+      delete liveTokens[userId]
       liveTokens[userId] = token
       const effectiveTime = time ?? deliveredTimes[userId]
-      if (effectiveTime !== undefined) liveTokenTimes[userId] = prevTime !== undefined ? Math.max(prevTime, effectiveTime) : effectiveTime
+      if (effectiveTime !== undefined) {
+        const nextTime = prevTime !== undefined ? Math.max(prevTime, effectiveTime) : effectiveTime
+        delete liveTokenTimes[userId]
+        liveTokenTimes[userId] = nextTime
+      }
+      capObjectMap(liveTokens, liveTokenTimes)
+      capObjectMap(liveTokenTimes)
       return true
     }
     // Persist the batch's tokens — newest in batch order per user — together
@@ -495,7 +563,12 @@ export default {
       // nobody ever delivered at. Redeliveries re-advance it through max():
       // they are confirmed deliveries too, and the monotonic merge makes the
       // re-advance a no-op whenever newer messages already moved past.
-      if (tokenTime !== undefined) deliveredTimes[userId] = deliveredTimes[userId] !== undefined ? Math.max(deliveredTimes[userId], tokenTime) : tokenTime
+      if (tokenTime !== undefined) {
+        const nextDelivered = deliveredTimes[userId] !== undefined ? Math.max(deliveredTimes[userId], tokenTime) : tokenTime
+        delete deliveredTimes[userId]
+        deliveredTimes[userId] = nextDelivered
+        capObjectMap(deliveredTimes)
+      }
       const token = msg.context_token
       if (typeof token !== 'string' || token === '') return undefined
       // The time a token contribution carries: the message's own timestamp,
@@ -581,7 +654,7 @@ export default {
             } else {
               warnTransient(`poll:${msg}`, `ds-bot im: weixin poll failed: ${msg}`)
             }
-            handlers.onStatus({ state: error.permanent ? 'error' : 'connecting', ...(error.permanent ? { error: error.message } : {}) })
+            emitStatus({ state: error.permanent ? 'error' : 'connecting', ...(error.permanent ? { error: error.message } : {}) })
             if (error.permanent) return
             const wait = Number.isFinite(error.retryAfter) && error.retryAfter > 0
               ? error.retryAfter * 1000
@@ -590,30 +663,28 @@ export default {
             continue
           }
           const code = answer.ret ?? answer.errcode
-          if (Number(code) === SESSION_EXPIRED) {
-            const reason = 'WeChat session expired; scan the QR code again'
-            env.log?.warn?.('ds-bot im: %s', reason)
-            handlers.onStatus({ state: 'error', error: reason })
+          if (code !== undefined && Number(code) === SESSION_EXPIRED) {
+            env.log?.warn?.('ds-bot im: %s', SESSION_EXPIRED_ERROR)
+            emitStatus({ state: 'error', error: SESSION_EXPIRED_ERROR })
             return
           }
-          if (answer.ret !== undefined) {
-            if (Number(answer.ret) !== 0) {
-              if (Number(answer.ret) === 401 || Number(answer.ret) === 403) {
-                env.log?.warn?.('ds-bot im: weixin getupdates answered %s', answer.ret)
-                handlers.onStatus({ state: 'error', error: `WeChat answered ${answer.ret}` })
+          if (code !== undefined) {
+            if (Number(code) !== 0) {
+              if (Number(code) === 401 || Number(code) === 403) {
+                env.log?.warn?.('ds-bot im: weixin getupdates answered %s', code)
+                emitStatus({ state: 'error', error: `WeChat answered ${code}` })
                 return
               }
-              warnTransient(`ret:${answer.ret}`, `ds-bot im: weixin getupdates answered ${answer.ret}`)
+              warnTransient(`ret:${code}`, `ds-bot im: weixin getupdates answered ${code}`)
               await sleep(nextRetryWait(), stopping.signal)
               continue
             }
           } else if (!isUpdatesAnswer(answer)) {
             warnTransient('unreadable', 'ds-bot im: weixin getupdates answered an unreadable response')
-            handlers.onStatus({ state: 'connecting' })
+            emitStatus({ state: 'connecting' })
             await sleep(nextRetryWait(), stopping.signal)
             continue
           }
-          handlers.onStatus({ state: 'ready' })
           const pollCursor = runtime().cursor ?? ''
           // A poll answer whose msgs field is missing or not an array is a
           // malformed transport frame: treating it as an empty batch would
@@ -622,9 +693,11 @@ export default {
           // not — may ever confirm a batch.
           if (!Array.isArray(answer.msgs)) {
             warnTransient('malformed-msgs', 'ds-bot im: weixin getupdates answered a malformed message list')
+            if (isReady) emitStatus({ state: 'connecting' })
             await sleep(nextRetryWait(), stopping.signal)
             continue
           }
+          if (!isReady) emitStatus({ state: 'ready' })
           const msgs = answer.msgs
           let deliveredAll = true
           const batchTokens = []
@@ -739,14 +812,14 @@ export default {
           const reason = String(error?.message ?? error)
           if (error?.permanent === true) {
             env.log?.warn?.('ds-bot im: weixin could not start the session: %s', reason)
-            handlers.onStatus({ state: 'error', error: reason })
+            emitStatus({ state: 'error', error: reason })
             return
           }
           const wait = delays[attempt]
           if (wait === undefined && !shown) {
             shown = true
             env.log?.warn?.('ds-bot im: weixin could not start the session, still retrying: %s', reason)
-            handlers.onStatus({ state: 'error', error: reason })
+            emitStatus({ state: 'error', error: reason })
           } else if (wait !== undefined) {
             env.log?.warn?.('ds-bot im: weixin session start failed, retrying: %s', reason)
           }
@@ -757,6 +830,7 @@ export default {
     }
 
     const sendMedia = async (chat, attachment, kind) => {
+      if (stopped || stopping.signal.aborted) throw fail('stopped', { stopped: true })
       const isFile = kind === 'file'
       const contextTokenForSend = () => {
         const token = contextTokens()[chat.key]
@@ -783,11 +857,16 @@ export default {
         filesize: padded,
         no_need_thumb: true,
         aeskey: aesKey.toString('hex'),
-      })
-      const ticketError = (message) => fail(message, isFile ? { permanent: true, rawAnswer: upload } : { permanent: true })
+      }, undefined, { requireJson: true })
+      const ticketError = (message, permanent = true) => fail(message, isFile ? { permanent, rawAnswer: upload } : { permanent })
       const upCode = upload?.ret ?? upload?.errcode
       if (upCode !== undefined && Number(upCode) !== 0) {
-        throw ticketError(`WeChat refused the ${kind} upload (${upload.errmsg ?? upCode})`)
+        if (Number(upCode) === SESSION_EXPIRED) {
+          env.log?.warn?.('ds-bot im: %s', SESSION_EXPIRED_ERROR)
+          emitStatus({ state: 'error', error: SESSION_EXPIRED_ERROR })
+          throw ticketError(SESSION_EXPIRED_ERROR, true)
+        }
+        throw ticketError(`WeChat refused the ${kind} upload (${upload.errmsg ?? upCode})`, !isTransientCode(upCode))
       }
       const full = String(upload?.upload_full_url ?? '').trim()
       const param = String(upload?.upload_param ?? '').trim()
@@ -854,35 +933,76 @@ export default {
             from_user_id: '', to_user_id: chat.key, client_id: clientId,
             message_type: 2, message_state: 2,
             item_list: [isFile
-            ? { type: 4, file_item: { media, file_name: attachment.name || 'file', len: String(bytes.byteLength) } }
-            : { type: 2, image_item: { media, mid_size: encrypted.byteLength } }],
+              ? { type: 4, file_item: { media, file_name: attachment.name || 'file', len: String(bytes.byteLength) } }
+              : { type: 2, image_item: { media, mid_size: encrypted.byteLength } }],
             ...(contextToken ? { context_token: contextToken } : {}),
           },
-        })
+        }, undefined, { requireJson: true })
       } catch (error) {
-        if (error?.timeout === true || error?.afterHeaders === true || error?.overLimit === true) error.unknown = true
+        if (error && typeof error === 'object') {
+          if (error.timeout === true || error.afterHeaders === true || error.overLimit === true) error.unknown = true
+        }
         throw error
       }
       const sendCode = answer?.ret ?? answer?.errcode
       if (sendCode !== undefined && Number(sendCode) !== 0) {
-        throw fail(`WeChat refused the ${kind} (${answer.errmsg ?? sendCode})`, { permanent: true })
+        if (Number(sendCode) === SESSION_EXPIRED) {
+          env.log?.warn?.('ds-bot im: %s', SESSION_EXPIRED_ERROR)
+          emitStatus({ state: 'error', error: SESSION_EXPIRED_ERROR })
+          throw fail(SESSION_EXPIRED_ERROR, { permanent: true })
+        }
+        throw fail(`WeChat refused the ${kind} (${answer.errmsg ?? sendCode})`, { permanent: !isTransientCode(sendCode) })
       }
       return { messageId: clientId }
     }
 
-    handlers.onStatus({ state: 'connecting' })
+    const getTypingTicket = async (chatKey) => {
+      const cached = typingTickets.get(chatKey)
+      if (cached !== undefined && cached.expiresAt > Date.now()) return cached.ticket
+      typingTickets.delete(chatKey)
+      const answer = await call('getconfig', { ilink_user_id: chatKey }, 8_000).catch(() => undefined)
+      const ticket = String(answer?.typing_ticket ?? '')
+      if (ticket === '') return ''
+      typingTickets.set(chatKey, { ticket, expiresAt: Date.now() + TYPING_TICKET_TTL_MS })
+      while (typingTickets.size > CONTEXT_TOKENS_MAX) typingTickets.delete(typingTickets.keys().next().value)
+      return ticket
+    }
+
+    const sendTypingStatus = async (chat, status) => {
+      if (stopped || stopping.signal.aborted) return
+      const ticket = await getTypingTicket(chat.key)
+      if (ticket === '' || stopped || stopping.signal.aborted) return
+      try {
+        const answer = await call('sendtyping', { ilink_user_id: chat.key, typing_ticket: ticket, status }, 8_000)
+        const code = answer?.ret ?? answer?.errcode
+        if (code !== undefined && Number(code) !== 0) typingTickets.delete(chat.key)
+      } catch {
+        typingTickets.delete(chat.key)
+      }
+    }
+
+    emitStatus({ state: 'connecting' })
     void startSession()
 
     return {
-      send: async (chat, { text }) => {
-        const chunks = chunk(String(text ?? ''), TEXT_LIMIT)
-        const contextToken = contextTokens()[chat.key]
-        let messageId
-        const ids = []
+      send: async (chat, message) => {
+        if (stopped || stopping.signal.aborted) throw fail('stopped', { stopped: true })
+        const text = String(message?.text ?? '')
+        const chunks = chunk(text, TEXT_LIMIT)
+        const prev = typeof message === 'object' && message !== null ? delivered.get(message) : undefined
+        const done = prev?.text === text && prev?.chatKey === chat.key ? prev : undefined
+        let count = done?.count ?? 0
+        let messageId = done?.messageId
+        const ids = done ? [...done.ids] : []
         // A long reply goes out as several WeChat messages with an id each, so a
         // quote names one chunk: keep every chunk's ids next to its own text.
-        const parts = []
-        for (const chunkText of chunks) {
+        const parts = done ? [...done.parts] : []
+        for (let index = count; index < chunks.length; index += 1) {
+          if (stopped || stopping.signal.aborted) {
+            throw fail('WeChat connection stopped before delivery', parts.length > 0 ? { parts } : {})
+          }
+          const chunkText = chunks[index]
+          const contextToken = contextTokens()[chat.key]
           const clientId = `ds-bot-${randomBytes(8).toString('hex')}`
           let answer
           try {
@@ -893,7 +1013,7 @@ export default {
                 item_list: [{ type: 1, text_item: { text: chunkText } }],
                 ...(contextToken ? { context_token: contextToken } : {}),
               },
-            })
+            }, undefined, { requireJson: true })
           } catch (error) {
             if (error && typeof error === 'object') {
               if (error.timeout === true || error.afterHeaders === true || error.overLimit === true) error.unknown = true
@@ -901,11 +1021,17 @@ export default {
             }
             throw error
           }
-          if (Number(answer.ret) !== 0 && answer.ret !== undefined) {
+          const code = answer?.ret ?? answer?.errcode
+          if (code !== undefined && Number(code) !== 0) {
             // WeChat may already have accepted earlier chunks. Hand them back on
             // the error so the host can still remember them for quoted replies:
             // a later failure must not lose the ids of delivered messages.
-            throw fail(`WeChat refused the reply (${answer.errmsg ?? answer.ret})`, { permanent: true, parts })
+            if (Number(code) === SESSION_EXPIRED) {
+              env.log?.warn?.('ds-bot im: %s', SESSION_EXPIRED_ERROR)
+              emitStatus({ state: 'error', error: SESSION_EXPIRED_ERROR })
+              throw fail(SESSION_EXPIRED_ERROR, { permanent: true, parts })
+            }
+            throw fail(`WeChat refused the reply (${answer.errmsg ?? code})`, { permanent: !isTransientCode(code), parts })
           }
           messageId = clientId
           addId(ids, clientId)
@@ -915,20 +1041,23 @@ export default {
             addId(partIds, id)
           }
           parts.push({ ids: partIds, text: chunkText })
+          count += 1
+          if (typeof message === 'object' && message !== null) {
+            delivered.set(message, { chatKey: chat.key, text, count, messageId, ids: [...ids], parts: [...parts] })
+          }
         }
+        if (typeof message === 'object' && message !== null) delivered.delete(message)
         return { messageId, ids, parts }
       },
       sendImage: (chat, image) => sendMedia(chat, image, 'image'),
       sendFile: (chat, file) => sendMedia(chat, file, 'file'),
-      typing: async (chat) => {
-        const answer = await call('getconfig', { ilink_user_id: chat.key }, 8_000).catch(() => undefined)
-        const ticket = String(answer?.typing_ticket ?? '')
-        if (ticket === '') return
-        await call('sendtyping', { ilink_user_id: chat.key, typing_ticket: ticket, status: 1 }, 8_000).catch(() => {})
-      },
+      typing: (chat) => sendTypingStatus(chat, 1),
+      stopTyping: (chat) => sendTypingStatus(chat, 2),
       stop: () => {
         stopped = true
+        isReady = false
         generation += 1
+        typingTickets.clear()
         stopping.abort(new Error('stopped'))
       },
     }
@@ -1021,13 +1150,13 @@ const answerIds = (answer) => {
 // iLink only carries getupdates for an opened session: before msg/notifystart
 // the server keeps answering {"errcode":-14,"errmsg":"session timeout"}.
 async function notifyStart(env, baseUrl, token, signal) {
-  const answer = await request(env, baseUrl, token, 'msg/notifystart', {}, 10_000, { signal })
-  const code = answer?.errcode ?? answer?.ret
+  const answer = await request(env, baseUrl, token, 'msg/notifystart', {}, 10_000, { signal, requireJson: true })
+  const code = answer?.ret ?? answer?.errcode
   if (code === undefined || Number(code) === 0) return
   const reason = Number(code) === SESSION_EXPIRED
-    ? 'WeChat session expired; scan the QR code again'
+    ? SESSION_EXPIRED_ERROR
     : `WeChat did not start the session (${code})`
-  throw fail(reason, { permanent: true })
+  throw fail(reason, { permanent: !isTransientCode(code) })
 }
 
 const raceSignal = (promise, signal) => {
@@ -1173,14 +1302,16 @@ async function request(env, baseUrl, token, endpoint, body, timeoutMs = POLL_TIM
         let parsed
         try { parsed = text === '' ? {} : JSON.parse(text) } catch { parsed = undefined }
         const json = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
-        if (json?.ret === 429) {
+        const code = json?.ret ?? json?.errcode
+        if (code !== undefined && Number(code) === 429) {
           const retryAfter = parseRetryAfter(response.headers)
           throw fail('WeChat rate limited the request', retryAfter !== undefined ? { retryAfter } : {})
         }
-        // A caller that reads fields from the answer (getupdates) needs a real JSON
-        // object; anyone else keeps the old empty answer on a malformed body.
+        // A caller that reads fields from the answer (getupdates, sendmessage,
+        // getuploadurl, notifystart) needs a real JSON object; anyone else keeps
+        // the old empty answer on a malformed body.
         if (json === undefined) {
-          if (requireJson) throw fail('WeChat answered an unreadable response', { status: response.status })
+          if (requireJson) throw fail('WeChat answered an unreadable response', { status: response.status, afterHeaders: true })
           return {}
         }
         return json

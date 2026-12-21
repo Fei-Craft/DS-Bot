@@ -5,17 +5,19 @@
 // batchSend/groupMessages path answers instead. No buttons — the core
 // numbers choices. Wire details ported from dingtalk-stream (MIT, see
 // NOTICE).
-import { chunkMarkdown } from '../format.js'
+import { chunkMarkdown, toPlain } from '../format.js'
 import {
   createChatQueue, detectImageMediaType, discardBody, fetchTimeoutOf, fetchWithDeadline,
-  FILE_LIMIT, IMAGE_LIMIT, isHttpUrl, mediaSignal, readCappedBytes, readJson,
+  fileExtension, FILE_LIMIT, IMAGE_LIMIT, isHttpUrl, mediaSignal, readCappedBytes, readJson,
 } from './media.js'
 import { parseRetryAfter, retryDelay, retryWait } from './retry.js'
-import { closeOrTerminate, socketClass } from './socket.js'
+import { boundPeerClose, closeOrTerminate, socketClass } from './socket.js'
 
 const GATEWAY = 'https://api.dingtalk.com'
 const OAPI = 'https://oapi.dingtalk.com'
 const TEXT_LIMIT = 5000
+const IMAGE_MAX_BYTES = 20 * 1024 * 1024
+const FILE_MAX_BYTES = 20 * 1024 * 1024
 const SOCKET_TIMEOUT = 30_000
 const IDLE_TIMEOUT = 10 * 60_000
 const SESSION_WEBHOOKS_MAX = 500
@@ -29,12 +31,46 @@ const SESSION_WEBHOOK_FALLBACK_MS = 20 * 60_000
 // is a verdict about this one reply, not about the webhook, so it must not
 // evict the cached webhook or trigger the OpenAPI fallback.
 const SESSION_WEBHOOK_DEAD_ERRCODE = 300001
+const TRANSIENT_WEBHOOK_ERRCODES = new Set([130101, -1, 88, 429])
+const TOKEN_EXPIRED_UPLOAD_ERRCODES = new Set([40014, 42001])
+const TRANSIENT_UPLOAD_ERRCODES = new Set([...TOKEN_EXPIRED_UPLOAD_ERRCODES, -1, 429])
+const delivered = new WeakMap()
 
 const gatewayBase = env => String(env.config?.gateway ?? env.config?.api ?? GATEWAY).replace(/\/+$/, '')
 const oapiBase = env => String(env.config?.oapi ?? env.config?.api ?? OAPI).replace(/\/+$/, '')
 
+const markdownTitle = (chunk) => {
+  const plain = toPlain(chunk).replace(/\s+/g, ' ').trim()
+  return Array.from(plain || chunk).slice(0, 30).join('')
+}
+
+const isDingTalkAuthError = (error) => {
+  if (error?.status === 401) return true
+  const code = String(error?.code ?? '')
+  return /^InvalidAuthentication\b|^InvalidAccessToken\b/i.test(code) || code === '40014' || code === '42001'
+}
+
+const checkBatchSendResult = (answer) => {
+  const flowControlled = Array.isArray(answer?.flowControlledStaffIdList) ? answer.flowControlledStaffIdList : []
+  if (flowControlled.length > 0) {
+    throw Object.assign(
+      new Error(`DingTalk rate limited DM delivery for ${flowControlled.join(', ')}`),
+      { permanent: false },
+    )
+  }
+  const invalid = Array.isArray(answer?.invalidStaffIdList) ? answer.invalidStaffIdList : []
+  if (invalid.length > 0) {
+    throw Object.assign(
+      new Error(`DingTalk rejected invalid staff ID(s): ${invalid.join(', ')}`),
+      { permanent: true },
+    )
+  }
+}
+
 export default {
   id: 'dingtalk',
+  imageMaxBytes: IMAGE_MAX_BYTES,
+  fileMaxBytes: FILE_MAX_BYTES,
 
   async check(fields, env) {
     await appToken(fields, env)
@@ -53,16 +89,43 @@ export default {
     let token
     let tokenExpiresAt = 0
     let tokenRefresh
-    const ensureToken = async (signal) => {
-      if (token !== undefined && tokenExpiresAt > Date.now() + 30_000) return token
-      tokenRefresh ??= appToken(fields, env, signal)
-        .then((answer) => {
-          token = answer.accessToken
-          tokenExpiresAt = answer.expiresAt
-          return token
-        })
-        .finally(() => { tokenRefresh = undefined })
-      return tokenRefresh
+    const stoppedError = () => Object.assign(new Error('stopped'), { stopped: true })
+    const interruptedByStopError = () => new Error('DingTalk connection stopped before delivery')
+    // Always fetch the app token against `stopping.signal` rather than a single
+    // caller's short mediaSignal so one slow caller cannot poison the shared
+    // token refresh promise for every other caller.
+    const ensureToken = async ({ force = false, failedToken } = {}) => {
+      const stale = token === undefined
+        || tokenExpiresAt <= Date.now() + 30_000
+        || (force && (failedToken === undefined || token === failedToken))
+      if (!stale) return token
+      if (stopped || stopping.signal.aborted) throw interruptedByStopError()
+      if (tokenRefresh === undefined) {
+        if (force && (failedToken === undefined || token === failedToken)) {
+          token = undefined
+          tokenExpiresAt = 0
+        }
+        tokenRefresh = appToken(fields, env, stopping.signal)
+          .then((answer) => {
+            token = answer.accessToken
+            tokenExpiresAt = answer.expiresAt
+            return token
+          })
+          .finally(() => { tokenRefresh = undefined })
+      }
+      return await tokenRefresh
+    }
+    const authedRobot = async (path, body, { signal = stopping.signal, delivery = false } = {}) => {
+      const current = await ensureToken()
+      if (stopped || stopping.signal.aborted) throw interruptedByStopError()
+      try {
+        return await robot(env, current, clientId, path, body, { signal, delivery })
+      } catch (error) {
+        if (!isDingTalkAuthError(error) || stopped || stopping.signal.aborted) throw error
+        const fresh = await ensureToken({ force: true, failedToken: current })
+        if (stopped || stopping.signal.aborted) throw interruptedByStopError()
+        return await robot(env, fresh, clientId, path, body, { signal, delivery })
+      }
     }
     // Passive replies reuse the inbound sessionWebhook while it lives.
     const sessionWebhooks = new Map()
@@ -77,14 +140,19 @@ export default {
       data: JSON.stringify(data),
     })
 
-    const stoppedError = () => Object.assign(new Error('stopped'), { stopped: true })
-
-    const markdown = async (chat, text) => {
-      const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT)
-      let messageId
+    const markdown = async (chat, message) => {
+      if (stopped || stopping.signal.aborted) throw stoppedError()
+      const text = String(message?.text ?? '')
+      const chunks = chunkMarkdown(text, TEXT_LIMIT)
+      const prev = typeof message === 'object' && message !== null ? delivered.get(message) : undefined
+      const done = prev?.text === text && prev?.chatKey === chat.key ? prev : undefined
+      let count = done?.count ?? 0
+      let messageId = done?.messageId
       try {
-        for (const chunk of chunks) {
-          if (stopped || stopping.signal.aborted) throw stoppedError()
+        for (let index = count; index < chunks.length; index += 1) {
+          if (stopped || stopping.signal.aborted) throw interruptedByStopError()
+          const chunk = chunks[index]
+          const title = markdownTitle(chunk)
           let hook = sessionWebhooks.get(chat.key)
           if (hook !== undefined && hook.until <= Date.now()) {
             sessionWebhooks.delete(chat.key)
@@ -93,70 +161,131 @@ export default {
           if (hook !== undefined) {
             // fetchWithDeadline keeps the timeout armed across headers and body
             // while still honoring stopping.signal immediately on stop().
-            const { response, parsed } = await fetchWithDeadline(env.fetch, hook.url, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ msgtype: 'markdown', markdown: { title: chunk.slice(0, 30), text: chunk } }),
-              signal: stopping.signal,
-            }, async (response, signal) => ({
-              response,
-              parsed: await readJson(response, { allowInvalid: true, signal }),
-            }), fetchTimeoutOf(env))
-            if (!response.ok && (response.status >= 500 || response.status === 429)) {
-              throw new Error(`DingTalk answered ${response.status}`)
-            }
-            if (response.ok && !parsed.ok) {
-              throw new Error(`DingTalk returned an invalid JSON response (HTTP ${response.status})`)
-            }
-            const body = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-            if (body.errcode !== 0) {
-              // Only a definitive dead-session verdict evicts the webhook and
-              // falls through to OpenAPI: DingTalk answered 200 and refused, so
-              // nothing was delivered and the fallback cannot double-send. A
-              // network error or timeout never reaches this branch — the send
-              // may have landed, so it fails retryable instead of retrying
-              // through a second path.
-              if (Number(body.errcode) === SESSION_WEBHOOK_DEAD_ERRCODE) {
-                // Evict only the entry this send used, by identity: a fresher
-                // webhook committed by a newer frame while this request flew
-                // stays — even when the platform reissued the very same URL.
-                if (sessionWebhooks.get(chat.key) === hook) sessionWebhooks.delete(chat.key)
-                env.log?.warn?.('ds-bot im: dingtalk session webhook is dead (%s), falling back to the robot API', String(body.errmsg ?? body.errcode))
-              } else {
-                throw Object.assign(new Error(String(body.errmsg ?? 'DingTalk refused the reply')), { permanent: true })
+            let webhookResult
+            try {
+              webhookResult = await fetchWithDeadline(env.fetch, hook.url, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ msgtype: 'markdown', markdown: { title, text: chunk } }),
+                signal: stopping.signal,
+              }, async (response, signal) => {
+                if (response.status === 404 || response.status === 410) {
+                  await discardBody(response)
+                  return { response, parsed: { ok: false, value: {} } }
+                }
+                let parsed
+                try {
+                  parsed = await readJson(response, { allowInvalid: true, signal })
+                } catch (error) {
+                  if (!response.ok) {
+                    const failure = new Error(`DingTalk answered ${response.status}`)
+                    failure.status = response.status
+                    failure.permanent = response.status >= 400 && response.status < 500 && response.status !== 429
+                    if (!failure.permanent) {
+                      const retryAfter = parseRetryAfter(response.headers)
+                      if (retryAfter !== undefined) failure.retryAfter = retryAfter
+                    }
+                    failure.cause = error
+                    throw failure
+                  }
+                  throw Object.assign(new Error('DingTalk accepted the send but did not finish the response body'), { unknown: true, cause: error })
+                }
+                return { response, parsed }
+              }, fetchTimeoutOf(env))
+            } catch (error) {
+              if (error?.unknown !== true && error?.permanent !== true && !stopping.signal.aborted
+                && (error?.name === 'TimeoutError' || error?.name === 'AbortError')) {
+                throw Object.assign(new Error('DingTalk did not answer the send in time'), { unknown: true, cause: error })
               }
+              throw error
+            }
+            const { response, parsed } = webhookResult
+            if (response.status === 404 || response.status === 410) {
+              if (sessionWebhooks.get(chat.key) === hook) sessionWebhooks.delete(chat.key)
+              env.log?.warn?.('ds-bot im: dingtalk session webhook answered %s, falling back to the robot API', response.status)
+            } else if (!response.ok) {
+              const json = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
+              const error = new Error(String(json.errmsg ?? json.message ?? `DingTalk answered ${response.status}`))
+              error.status = response.status
+              error.permanent = response.status >= 400 && response.status < 500 && response.status !== 429
+              if (!error.permanent) {
+                const retryAfter = parseRetryAfter(response.headers)
+                if (retryAfter !== undefined) error.retryAfter = retryAfter
+              }
+              throw error
             } else {
-              messageId = String(body.processQueryKey ?? messageId ?? '')
-              continue
+              if (!parsed.ok) {
+                throw Object.assign(new Error(`DingTalk returned an invalid JSON response (HTTP ${response.status})`), { unknown: true })
+              }
+              const body = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
+              const errcode = body.errcode !== undefined ? Number(body.errcode) : 0
+              if (errcode !== 0) {
+                // Only a definitive dead-session verdict evicts the webhook and
+                // falls through to OpenAPI: DingTalk answered 200 and refused, so
+                // nothing was delivered and the fallback cannot double-send. A
+                // network error or timeout never reaches this branch — the send
+                // may have landed, so it fails retryable/unknown instead of
+                // retrying through a second path.
+                if (errcode === SESSION_WEBHOOK_DEAD_ERRCODE) {
+                  // Evict only the entry this send used, by identity: a fresher
+                  // webhook committed by a newer frame while this request flew
+                  // stays — even when the platform reissued the very same URL.
+                  if (sessionWebhooks.get(chat.key) === hook) sessionWebhooks.delete(chat.key)
+                  env.log?.warn?.('ds-bot im: dingtalk session webhook is dead (%s), falling back to the robot API', String(body.errmsg ?? body.errcode))
+                } else {
+                  const transient = TRANSIENT_WEBHOOK_ERRCODES.has(errcode)
+                  const error = new Error(String(body.errmsg ?? `DingTalk refused the reply (${body.errcode})`))
+                  error.errcode = errcode
+                  error.permanent = !transient
+                  if (transient) {
+                    const retryAfter = parseRetryAfter(response.headers)
+                    if (retryAfter !== undefined) error.retryAfter = retryAfter
+                  }
+                  throw error
+                }
+              } else {
+                messageId = String(body.processQueryKey ?? messageId ?? '')
+                count += 1
+                if (typeof message === 'object' && message !== null) {
+                  delivered.set(message, { chatKey: chat.key, text, count, messageId })
+                }
+                continue
+              }
             }
           }
           if (chat.kind === 'direct') {
-            const answer = await robot(env, await ensureToken(stopping.signal), clientId, '/v1.0/robot/oToMessages/batchSend', {
+            const answer = await authedRobot('/v1.0/robot/oToMessages/batchSend', {
               robotCode: clientId, userIds: [chat.key],
-              msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title: chunk.slice(0, 30), text: chunk }),
-            }, stopping.signal)
+              msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title, text: chunk }),
+            }, { delivery: true })
+            checkBatchSendResult(answer)
             messageId = String(answer?.processQueryKey ?? messageId ?? '')
           } else {
-            const answer = await robot(env, await ensureToken(stopping.signal), clientId, '/v1.0/robot/groupMessages/send', {
+            const answer = await authedRobot('/v1.0/robot/groupMessages/send', {
               robotCode: clientId, openConversationId: chat.key,
-              msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title: chunk.slice(0, 30), text: chunk }),
-            }, stopping.signal)
+              msgKey: 'sampleMarkdown', msgParam: JSON.stringify({ title, text: chunk }),
+            }, { delivery: true })
             messageId = String(answer?.processQueryKey ?? messageId ?? '')
           }
+          count += 1
+          if (typeof message === 'object' && message !== null) {
+            delivered.set(message, { chatKey: chat.key, text, count, messageId })
+          }
         }
+        if (typeof message === 'object' && message !== null) delivered.delete(message)
         return { messageId }
       } catch (error) {
-        if (stopped || stopping.signal.aborted) throw stoppedError()
+        if ((stopped || stopping.signal.aborted) && error?.permanent !== true && error?.unknown !== true) throw interruptedByStopError()
         throw error
       }
     }
 
     const downloadCodeBytes = async (downloadCode, limit, robotCode = clientId) => {
       const signal = mediaSignal(stopping.signal)
-      const answer = await robot(env, await ensureToken(signal), clientId, '/v1.0/robot/messageFiles/download', {
+      const answer = await authedRobot('/v1.0/robot/messageFiles/download', {
         downloadCode: String(downloadCode),
         robotCode: String(robotCode || clientId),
-      }, signal)
+      }, { signal })
       const url = String(answer?.downloadUrl ?? '').trim()
       if (!isHttpUrl(url)) return undefined
       const response = await env.fetch(url, { signal })
@@ -175,29 +304,39 @@ export default {
 
     const onCallback = async (headers, raw) => {
       let data
-      try { data = JSON.parse(raw) } catch { return }
-      if (data.text === undefined && !['text', 'richText', 'picture', 'file'].includes(data.msgtype)) { ack(headers, { ok: true }); return }
+      try { data = JSON.parse(raw) } catch {
+        ack(headers, { ok: true })
+        return
+      }
+      if (data === null || typeof data !== 'object') {
+        ack(headers, { ok: true })
+        return
+      }
+      if (data.text === undefined && !['text', 'richText', 'picture', 'file', 'audio', 'video'].includes(data.msgtype)) {
+        ack(headers, { ok: true })
+        return
+      }
       const direct = data.conversationType === '1'
       const mentioned = direct ? false : data.isInAtList === true
       const key = String(direct ? data.senderStaffId ?? data.senderId ?? '' : data.conversationId ?? '')
-      if (data.sessionWebhook !== undefined) {
-        const now = Date.now()
-        for (const [k, entry] of sessionWebhooks) {
-          if (entry.until <= now) sessionWebhooks.delete(k)
-        }
-        sessionWebhooks.delete(key)
-        sessionWebhooks.set(key, {
-          url: String(data.sessionWebhook),
-          until: sessionWebhookExpiry(data.sessionWebhookExpiredTime) ?? now + SESSION_WEBHOOK_FALLBACK_MS,
-        })
-        while (sessionWebhooks.size > SESSION_WEBHOOKS_MAX) sessionWebhooks.delete(sessionWebhooks.keys().next().value)
-      }
       const sender = String(data.senderStaffId ?? data.senderId ?? '')
       const robotCode = String(data.robotCode || clientId)
       // ACK promptly before downloading media so DingTalk does not redeliver the frame.
       ack(headers, { ok: true })
-      await inOrder(key, async () => {
+      const task = async () => {
         if (stopped) return
+        if (key !== '' && data.sessionWebhook !== undefined && isHttpUrl(data.sessionWebhook)) {
+          const now = Date.now()
+          for (const [k, entry] of sessionWebhooks) {
+            if (entry.until <= now) sessionWebhooks.delete(k)
+          }
+          sessionWebhooks.delete(key)
+          sessionWebhooks.set(key, {
+            url: String(data.sessionWebhook),
+            until: sessionWebhookExpiry(data.sessionWebhookExpiredTime) ?? now + SESSION_WEBHOOK_FALLBACK_MS,
+          })
+          while (sessionWebhooks.size > SESSION_WEBHOOKS_MAX) sessionWebhooks.delete(sessionWebhooks.keys().next().value)
+        }
         const texts = []
         if (typeof data.text?.content === 'string' && data.text.content.trim() !== '') texts.push(data.text.content.trim())
         const content = typeof data.content === 'string'
@@ -205,12 +344,30 @@ export default {
           : (data.content ?? {})
         const pictureCodes = []
         const fileEntries = []
+        const msgId = String(data.msgId ?? '').trim()
         if (data.msgtype === 'picture') {
           const code = content?.downloadCode ?? content?.pictureDownloadCode
           if (code) pictureCodes.push(String(code))
         } else if (data.msgtype === 'file') {
           const code = content?.downloadCode
           if (code) fileEntries.push({ code: String(code), name: String(content?.fileName ?? 'file') })
+        } else if (data.msgtype === 'audio') {
+          const recognition = typeof content?.recognition === 'string' ? content.recognition.trim() : ''
+          if (recognition !== '') {
+            texts.push(recognition)
+          } else if (content?.downloadCode) {
+            fileEntries.push({
+              code: String(content.downloadCode),
+              name: String(content?.fileName || (msgId ? `audio-${msgId}.amr` : 'audio.amr')),
+            })
+          }
+        } else if (data.msgtype === 'video') {
+          if (content?.downloadCode) {
+            fileEntries.push({
+              code: String(content.downloadCode),
+              name: String(content?.fileName || (msgId ? `video-${msgId}.mp4` : 'video.mp4')),
+            })
+          }
         } else if (data.msgtype === 'richText' && Array.isArray(content?.richText)) {
           for (const part of content.richText) {
             if (!part || typeof part !== 'object') continue
@@ -222,28 +379,30 @@ export default {
         }
         const images = []
         const files = []
-        for (const code of pictureCodes) {
-          if (stopped) return
-          try {
-            const got = await downloadCodeBytes(code, IMAGE_LIMIT, robotCode)
+        if (direct || mentioned) {
+          for (const code of pictureCodes) {
             if (stopped) return
-            if (got !== undefined) {
-              const mediaType = detectImageMediaType(got.bytes)
-              if (mediaType !== undefined) images.push({ mediaType, data: got.bytes.toString('base64') })
-              else files.push({ name: 'image', data: got.bytes })
+            try {
+              const got = await downloadCodeBytes(code, IMAGE_LIMIT, robotCode)
+              if (stopped) return
+              if (got !== undefined) {
+                const mediaType = detectImageMediaType(got.bytes)
+                if (mediaType !== undefined) images.push({ mediaType, data: got.bytes.toString('base64') })
+                else files.push({ name: 'image', data: got.bytes })
+              }
+            } catch (error) {
+              if (!stopped) env.log?.warn?.('ds-bot im: dingtalk image download failed: %s', error?.message ?? error)
             }
-          } catch (error) {
-            if (!stopped) env.log?.warn?.('ds-bot im: dingtalk image download failed: %s', error?.message ?? error)
           }
-        }
-        for (const item of fileEntries) {
-          if (stopped) return
-          try {
-            const got = await downloadCodeBytes(item.code, FILE_LIMIT, robotCode)
+          for (const item of fileEntries) {
             if (stopped) return
-            if (got !== undefined) files.push({ name: item.name, data: got.bytes })
-          } catch (error) {
-            if (!stopped) env.log?.warn?.('ds-bot im: dingtalk file download failed: %s', error?.message ?? error)
+            try {
+              const got = await downloadCodeBytes(item.code, FILE_LIMIT, robotCode)
+              if (stopped) return
+              if (got !== undefined) files.push({ name: item.name, data: got.bytes })
+            } catch (error) {
+              if (!stopped) env.log?.warn?.('ds-bot im: dingtalk file download failed: %s', error?.message ?? error)
+            }
           }
         }
         await handlers.onMessage({
@@ -252,7 +411,8 @@ export default {
           text: texts.join('\n').trim(), images, files,
           mentioned, messageId: String(data.msgId ?? ''),
         })
-      })
+      }
+      await (key === '' ? task() : inOrder(key, task))
     }
 
     const clearSocketTimers = () => {
@@ -326,6 +486,7 @@ export default {
         if (stopped || generation !== gen) return
         next = new Socket(url)
         socket = next
+        boundPeerClose(next)
       } catch (error) {
         retry(gen, `DingTalk could not open a socket: ${error?.message ?? error}`)
         return
@@ -392,53 +553,118 @@ export default {
       if (!stopped) await open()
     })()
 
-    return {
-      send: async (chat, { text }) => markdown(chat, text),
-      sendImage: async (chat, image) => {
-        const bytes = Buffer.isBuffer(image?.data) ? image.data : Buffer.from(image?.data ?? [])
-        if (bytes.byteLength === 0) throw Object.assign(new Error('Empty image'), { permanent: true })
+    const uploadDingTalkMedia = async (type, bytes, name, mediaType, label) => {
+      const uploadTimeoutMs = fetchTimeoutOf(env, 30_000)
+      const attempt = async (accessToken) => {
         const form = new FormData()
-        form.append('media', new Blob([bytes], { type: image.mediaType || 'image/png' }), image.name || 'image.png')
-        const uploadTimeoutMs = fetchTimeoutOf(env, 30_000)
-        const sendSignal = mediaSignal(stopping.signal, uploadTimeoutMs)
-        try {
-          if (stopped || stopping.signal.aborted) throw stoppedError()
-          const { response: upResp, parsed } = await fetchWithDeadline(env.fetch, `${oapiBase(env)}/media/upload?access_token=${encodeURIComponent(await ensureToken(sendSignal))}&type=image`, {
+        form.append('media', new Blob([bytes], { type: mediaType }), name)
+        const { response: upResp, parsed } = await fetchWithDeadline(
+          env.fetch,
+          `${oapiBase(env)}/media/upload?access_token=${encodeURIComponent(accessToken)}&type=${encodeURIComponent(type)}`,
+          {
             method: 'POST',
             body: form,
-            signal: sendSignal,
-          }, async (response, signal) => ({
-            response,
-            parsed: await readJson(response, { allowInvalid: true, signal }),
-          }), uploadTimeoutMs)
-          if (upResp.ok && !parsed.ok) {
-            throw new Error(`DingTalk returned an invalid JSON upload response (HTTP ${upResp.status})`)
-          }
-          const upJson = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-          const mediaId = String(upJson?.media_id ?? '')
-          if (!upResp.ok || (upJson.errcode !== undefined && upJson.errcode !== 0) || mediaId === '') {
-            // Clear cached token on expired/invalid access_token codes so retry fetches a fresh one.
-            if ([40014, 42001].includes(Number(upJson.errcode))) { token = undefined; tokenExpiresAt = 0 }
-            const error = new Error(String(upJson.errmsg ?? `DingTalk image upload answered ${upResp.status}`))
-            error.status = upResp.status
-            if (upResp.status === 429) {
-              const retryAfter = parseRetryAfter(upResp.headers)
-              if (retryAfter !== undefined) error.retryAfter = retryAfter
+            signal: stopping.signal,
+          },
+          async (response, signal) => {
+            let parsedBody
+            try {
+              parsedBody = await readJson(response, { allowInvalid: true, signal })
+            } catch (error) {
+              if (!response.ok) {
+                const failure = new Error(`DingTalk ${label} upload answered ${response.status}`)
+                failure.status = response.status
+                failure.permanent = response.status >= 400 && response.status < 500 && response.status !== 429 && response.status !== 401
+                if (!failure.permanent) {
+                  const retryAfter = parseRetryAfter(response.headers)
+                  if (retryAfter !== undefined) failure.retryAfter = retryAfter
+                }
+                failure.cause = error
+                throw failure
+              }
+              throw error
             }
-            error.permanent = upResp.status >= 400 && upResp.status < 500 && upResp.status !== 429
-            throw error
+            return { response, parsed: parsedBody }
+          },
+          uploadTimeoutMs,
+        )
+        if (upResp.ok && !parsed.ok) {
+          throw new Error(`DingTalk returned an invalid JSON upload response (HTTP ${upResp.status})`)
+        }
+        const upJson = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
+        const errcode = upJson.errcode !== undefined ? Number(upJson.errcode) : 0
+        const mediaId = String(upJson?.media_id ?? '')
+        if (!upResp.ok || errcode !== 0 || mediaId === '') {
+          const error = new Error(String(upJson.errmsg ?? `DingTalk ${label} upload answered ${upResp.status}`))
+          error.status = upResp.status
+          if (upJson.errcode !== undefined) error.code = errcode
+          if (!upResp.ok) {
+            error.permanent = upResp.status >= 400 && upResp.status < 500 && upResp.status !== 429 && upResp.status !== 401
+          } else {
+            error.permanent = errcode !== 0 ? !TRANSIENT_UPLOAD_ERRCODES.has(errcode) : true
           }
-          const msgParam = JSON.stringify({ photoURL: mediaId })
-          const answer = chat.kind === 'direct'
-            ? await robot(env, await ensureToken(stopping.signal), clientId, '/v1.0/robot/oToMessages/batchSend', {
-              robotCode: clientId, userIds: [chat.key], msgKey: 'sampleImageMsg', msgParam,
-            }, stopping.signal)
-            : await robot(env, await ensureToken(stopping.signal), clientId, '/v1.0/robot/groupMessages/send', {
-              robotCode: clientId, openConversationId: chat.key, msgKey: 'sampleImageMsg', msgParam,
-            }, stopping.signal)
-          return { messageId: String(answer?.processQueryKey ?? '') }
+          if (!error.permanent) {
+            const retryAfter = parseRetryAfter(upResp.headers)
+            if (retryAfter !== undefined) error.retryAfter = retryAfter
+          }
+          throw error
+        }
+        return mediaId
+      }
+      const current = await ensureToken()
+      if (stopped || stopping.signal.aborted) throw interruptedByStopError()
+      try {
+        return await attempt(current)
+      } catch (error) {
+        const tokenExpired = error?.status === 401 || TOKEN_EXPIRED_UPLOAD_ERRCODES.has(Number(error?.code))
+        if (!tokenExpired || stopped || stopping.signal.aborted) throw error
+        const fresh = await ensureToken({ force: true, failedToken: current })
+        if (stopped || stopping.signal.aborted) throw interruptedByStopError()
+        return await attempt(fresh)
+      }
+    }
+
+    const sendRobotMessage = async (chat, msgKey, msgParam) => {
+      if (chat.kind === 'direct') {
+        const answer = await authedRobot('/v1.0/robot/oToMessages/batchSend', {
+          robotCode: clientId, userIds: [chat.key], msgKey, msgParam,
+        }, { delivery: true })
+        checkBatchSendResult(answer)
+        return { messageId: String(answer?.processQueryKey ?? '') }
+      }
+      const answer = await authedRobot('/v1.0/robot/groupMessages/send', {
+        robotCode: clientId, openConversationId: chat.key, msgKey, msgParam,
+      }, { delivery: true })
+      return { messageId: String(answer?.processQueryKey ?? '') }
+    }
+
+    return {
+      send: async (chat, message) => markdown(chat, message),
+      sendImage: async (chat, image) => {
+        if (stopped || stopping.signal.aborted) throw stoppedError()
+        const bytes = Buffer.isBuffer(image?.data) ? image.data : Buffer.from(image?.data ?? [])
+        if (bytes.byteLength === 0) throw Object.assign(new Error('Empty image'), { permanent: true })
+        if (bytes.byteLength > IMAGE_MAX_BYTES) throw Object.assign(new Error('Image too large for DingTalk'), { permanent: true })
+        try {
+          const mediaId = await uploadDingTalkMedia('image', bytes, image.name || 'image.png', image.mediaType || 'image/png', 'image')
+          return await sendRobotMessage(chat, 'sampleImageMsg', JSON.stringify({ photoURL: mediaId }))
         } catch (error) {
-          if (stopped || stopping.signal.aborted) throw stoppedError()
+          if ((stopped || stopping.signal.aborted) && error?.permanent !== true && error?.unknown !== true) throw interruptedByStopError()
+          throw error
+        }
+      },
+      sendFile: async (chat, file) => {
+        if (stopped || stopping.signal.aborted) throw stoppedError()
+        const bytes = Buffer.isBuffer(file?.data) ? file.data : Buffer.from(file?.data ?? [])
+        if (bytes.byteLength === 0) throw Object.assign(new Error('Empty file'), { permanent: true })
+        if (bytes.byteLength > FILE_MAX_BYTES) throw Object.assign(new Error('File too large for DingTalk'), { permanent: true })
+        try {
+          const fileName = file.name || 'file'
+          const fileType = fileExtension(fileName) || 'file'
+          const mediaId = await uploadDingTalkMedia('file', bytes, fileName, file.mediaType || 'application/octet-stream', 'file')
+          return await sendRobotMessage(chat, 'sampleFile', JSON.stringify({ mediaId, fileName, fileType }))
+        } catch (error) {
+          if ((stopped || stopping.signal.aborted) && error?.permanent !== true && error?.unknown !== true) throw interruptedByStopError()
           throw error
         }
       },
@@ -477,30 +703,67 @@ async function appToken(fields, env, signal) {
   }, fetchTimeoutOf(env))
 }
 
-async function robot(env, token, clientId, path, body, signal) {
+async function robot(env, token, clientId, path, body, { signal, delivery = false } = {}) {
   if (token === undefined) throw Object.assign(new Error('DingTalk has no access token yet'), { permanent: false })
-  return await fetchWithDeadline(env.fetch, `${gatewayBase(env)}${path}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-acs-dingtalk-access-token': token },
-    body: JSON.stringify(body),
-    ...(signal !== undefined ? { signal } : {}),
-  }, async (response, deadlineSignal) => {
-    if (response.status === 204) {
-      await discardBody(response)
-      return {}
+  try {
+    return await fetchWithDeadline(env.fetch, `${gatewayBase(env)}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-acs-dingtalk-access-token': token },
+      body: JSON.stringify(body),
+      ...(signal !== undefined ? { signal } : {}),
+    }, async (response, deadlineSignal) => {
+      if (response.status === 204) {
+        await discardBody(response)
+        return {}
+      }
+      let parsed
+      try {
+        parsed = await readJson(response, { allowInvalid: true, signal: deadlineSignal })
+      } catch (error) {
+        if (!response.ok) {
+          const failure = new Error(`DingTalk answered ${response.status}`)
+          failure.status = response.status
+          failure.permanent = response.status >= 400 && response.status < 500 && response.status !== 429 && response.status !== 401
+          if (!failure.permanent) {
+            const retryAfter = parseRetryAfter(response.headers)
+            if (retryAfter !== undefined) failure.retryAfter = retryAfter
+          }
+          failure.cause = error
+          throw failure
+        }
+        if (delivery) {
+          throw Object.assign(new Error('DingTalk accepted the send but did not finish the response body'), { unknown: true, cause: error })
+        }
+        throw error
+      }
+      if (!response.ok) {
+        const json = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
+        const error = new Error(String(json.message ?? json.errmsg ?? `DingTalk answered ${response.status}`))
+        error.status = response.status
+        if (json.code !== undefined || json.errcode !== undefined) error.code = json.code ?? json.errcode
+        const authErr = isDingTalkAuthError(error)
+        error.permanent = !authErr && response.status >= 400 && response.status < 500 && response.status !== 429
+        if (!error.permanent) {
+          const retryAfter = parseRetryAfter(response.headers)
+          if (retryAfter !== undefined) error.retryAfter = retryAfter
+        }
+        throw error
+      }
+      if (!parsed.ok || parsed.value === null || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
+        const error = new Error(`DingTalk returned an invalid JSON response (HTTP ${response.status})`)
+        if (delivery) error.unknown = true
+        throw error
+      }
+      return parsed.value
+    }, fetchTimeoutOf(env))
+  } catch (error) {
+    if (delivery === true && error?.unknown !== true && error?.permanent !== true
+      && signal?.aborted !== true
+      && (error?.name === 'TimeoutError' || error?.name === 'AbortError')) {
+      throw Object.assign(new Error('DingTalk did not answer the send in time'), { unknown: true, cause: error })
     }
-    const parsed = await readJson(response, { allowInvalid: true, signal: deadlineSignal })
-    if (!response.ok) {
-      const json = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
-      const error = new Error(String(json.message ?? json.errmsg ?? `DingTalk answered ${response.status}`))
-      error.permanent = response.status >= 400 && response.status < 500 && response.status !== 429
-      throw error
-    }
-    if (!parsed.ok || parsed.value === null || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
-      throw new Error(`DingTalk returned an invalid JSON response (HTTP ${response.status})`)
-    }
-    return parsed.value
-  }, fetchTimeoutOf(env))
+    throw error
+  }
 }
 
 // The callback can carry sessionWebhookExpiredTime, the platform's own deadline

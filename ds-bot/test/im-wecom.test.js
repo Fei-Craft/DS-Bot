@@ -402,7 +402,7 @@ test('a decrypted PNG is declared image/png across every padding length', async 
   }
 })
 
-test('a JPEG keeps image/jpeg, and unknown bytes fall back on the name', async (t) => {
+test('a JPEG keeps image/jpeg, and unrecognized/BMP bytes degrade to files instead of faking an image MIME type', async (t) => {
   const { createCipheriv, randomBytes } = await import('node:crypto')
   const key = randomBytes(32)
   const fake = await fakeWecom()
@@ -414,7 +414,8 @@ test('a JPEG keeps image/jpeg, and unknown bytes fall back on the name', async (
     return Buffer.concat([cipher.update(Buffer.concat([plain, Buffer.alloc(pad, pad)])), cipher.final()])
   }
   const jpeg = encrypt(Buffer.concat([Buffer.from('ffd8ff', 'hex'), randomBytes(40)]))
-  const odd = encrypt(Buffer.from('not an image at all, but named webp', 'utf8'))
+  const oddPlain = Buffer.from('not an image at all, but named webp', 'utf8')
+  const odd = encrypt(oddPlain)
   let current = jpeg
   const mediaEnv = {
     ...env(fake),
@@ -433,7 +434,10 @@ test('a JPEG keeps image/jpeg, and unknown bytes fall back on the name', async (
   current = odd
   fake.push(ws, { cmd: 'aibot_msg_callback', headers: { req_id: 'req-o' }, body: { msgid: 'm-odd', msgtype: 'image', chattype: 'single', from: { userid: 'u1' }, image: { url: 'https://cdn.invalid/o', aeskey: key.toString('base64') } } })
   const unknown = await until(() => messages.find(msg => msg.messageId === 'm-odd'))
-  assert.equal(unknown.images[0].mediaType, 'image/webp')
+  assert.equal(unknown.images.length, 0, 'unrecognized bytes never enter images')
+  assert.equal(unknown.files.length, 1, 'unrecognized bytes degrade cleanly to files')
+  assert.equal(unknown.files[0].name, 'picture.webp')
+  assert.deepEqual(Buffer.from(unknown.files[0].data), oddPlain)
 })
 
 // The cap has to bite before the body is in memory, or it guards nothing. A body
@@ -1141,11 +1145,14 @@ test('a passive aibot_respond_msg rate-limit (45009) rejects retryably instead o
   )
   // Retry succeeds on errcode 0.
   await assert.doesNotReject(() => handle.send({ key: 'u1', kind: 'direct' }, { text: 'rate limited reply' }))
-  // Non-transient passive refusal is marked permanent.
-  await assert.rejects(
-    () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'bad passive' }),
-    error => /invalid passive reply/.test(error.message) && error.permanent === true,
-  )
+  // Non-transient passive refusal retires req-rate and falls back once to aibot_send_msg.
+  const fallback = await handle.send({ key: 'u1', kind: 'direct' }, { text: 'bad passive' })
+  assert.equal(fallback.messageId, 'w1')
+  assert.equal(fake.packets.filter(p => p.cmd === 'aibot_send_msg').length, 1)
+  // Subsequent send uses aibot_send_msg directly instead of retrying retired req-rate.
+  await handle.send({ key: 'u1', kind: 'direct' }, { text: 'after retire' })
+  assert.equal(fake.packets.filter(p => p.cmd === 'aibot_respond_msg').length, 3, 'retired req_id is never reused')
+  assert.equal(fake.packets.filter(p => p.cmd === 'aibot_send_msg').length, 2)
 })
 
 test('a timed-out passive req_id is retired and serialized so late acks never settle later sends', async (t) => {
@@ -1561,4 +1568,110 @@ test('a send started synchronously inside onMessage does not deadlock', async (t
   const respond = await until(() => fake.packets.find(packet => packet.cmd === 'aibot_respond_msg'))
   assert.ok(respond, 'the synchronous answer rode the passive callback')
   assert.equal(respond.headers.req_id, 'req-sync')
+})
+
+test('WeCom check() rejects immediately when the socket closes before answering subscribe', async (t) => {
+  const wss = await fakeWsServer({
+    checkUpgrade: () => undefined,
+    onSocket(ws) {
+      ws.on('message', () => ws.close(1008, 'kicked'))
+    },
+  })
+  t.after(() => wss.close())
+  const started = Date.now()
+  await assert.rejects(
+    () => wecom.check(FIELDS, { fetch: globalThis.fetch, config: { gateway: wss.url } }),
+    error => /closed before answering/.test(error.message),
+  )
+  assert.ok(Date.now() - started < 3_000, 'check() rejected immediately on close instead of waiting 10s')
+})
+
+test('WeCom handles disconnected_event, parses inbound quotes, skips redundant ready on send receipts, and guards invalid media', async (t) => {
+  const fake = await fakeWecom()
+  const messages = []
+  const statuses = []
+  const warns = []
+  const key = randomBytes(32)
+  const mediaEnv = {
+    ...env(fake),
+    config: { gateway: fake.url, subscribeTimeoutMs: Infinity, sendTimeoutMs: NaN },
+    log: { warn: (...args) => warns.push(args.join(' ')) },
+    fetch: async () => ({ ok: true, headers: { get: () => null }, arrayBuffer: async () => Buffer.from('short-not-16-bytes') }),
+  }
+  const handle = wecom.connect(FIELDS, mediaEnv, {
+    onMessage: async msg => { messages.push(msg) },
+    onAction: () => {},
+    onStatus: status => statuses.push(status),
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(s => s.state === 'ready'))
+
+  // Outbound receipts do NOT emit redundant ready events, and template_card slices code-point safely.
+  await handle.send({ key: 'u1', kind: 'direct' }, {
+    text: `🚀${'🎉'.repeat(110)}`,
+    buttons: [{ data: 'b1', label: `🔥${'👍'.repeat(35)}` }],
+  })
+  assert.equal(statuses.filter(s => s.state === 'ready').length, 1, 'send receipt did not emit extra ready status')
+  const cardSend = fake.packets.findLast(p => p.cmd === 'aibot_send_msg')
+  assert.equal(cardSend.body.msgtype, 'template_card')
+  assert.equal(Array.from(cardSend.body.template_card.main_title.title).length, 100)
+  assert.ok(!/[\uD800-\uDBFF]$/.test(cardSend.body.template_card.main_title.title))
+  assert.equal(Array.from(cardSend.body.template_card.button_selection.option_list[0].text).length, 30)
+  assert.ok(!/[\uD800-\uDBFF]$/.test(cardSend.body.template_card.button_selection.option_list[0].text))
+
+  // Inbound quotes (text, voice, mixed) are parsed into quote: { ids: [], text }.
+  fake.push(ws, {
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'req-q1' },
+    body: {
+      msgid: 'm-q1', msgtype: 'text', chattype: 'single', from: { userid: 'u1' },
+      text: { content: 'follow up' },
+      quote: { msgtype: 'text', text: { content: 'quoted original' } },
+    },
+  })
+  fake.push(ws, {
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'req-q2' },
+    body: {
+      msgid: 'm-q2', msgtype: 'text', chattype: 'single', from: { userid: 'u1' },
+      text: { content: 'about voice' },
+      quote: { msgtype: 'voice', voice: { content: 'quoted voice text' } },
+    },
+  })
+  fake.push(ws, {
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'req-q3' },
+    body: {
+      msgid: 'm-q3', msgtype: 'text', chattype: 'single', from: { userid: 'u1' },
+      text: { content: 'about mixed' },
+      quote: { msgtype: 'mixed', mixed: { msg_item: [{ msgtype: 'text', text: { content: 'line A' } }, { msgtype: 'text', text: { content: 'line B' } }] } },
+    },
+  })
+  // Non-HTTP media URL and non-multiple-of-16 ciphertext are skipped with warnings (no crash).
+  fake.push(ws, {
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'req-bad-url' },
+    body: { msgid: 'm-bad-url', msgtype: 'image', chattype: 'single', from: { userid: 'u1' }, image: { url: 'file:///etc/passwd', aeskey: key.toString('base64') } },
+  })
+  fake.push(ws, {
+    cmd: 'aibot_msg_callback',
+    headers: { req_id: 'req-bad-len' },
+    body: { msgid: 'm-bad-len', msgtype: 'image', chattype: 'single', from: { userid: 'u1' }, image: { url: 'https://cdn.invalid/short', aeskey: key.toString('base64') } },
+  })
+  await until(() => messages.length === 5)
+  assert.deepEqual(messages.find(m => m.messageId === 'm-q1').quote, { ids: [], text: 'quoted original' })
+  assert.deepEqual(messages.find(m => m.messageId === 'm-q2').quote, { ids: [], text: 'quoted voice text' })
+  assert.deepEqual(messages.find(m => m.messageId === 'm-q3').quote, { ids: [], text: 'line A\nline B' })
+  assert.ok(warns.some(w => /invalid URL/.test(w)))
+  assert.ok(warns.some(w => /not a multiple of 16/.test(w)))
+
+  // disconnected_event logs warning and surfaces error status.
+  fake.push(ws, {
+    cmd: 'aibot_event_callback',
+    headers: { req_id: 'req-disc' },
+    body: { event: { event_type: 'disconnected_event', disconnected_event: { reason: 'replaced by another client' } } },
+  })
+  await until(() => statuses.some(s => s.state === 'error' && /replaced by another client/.test(s.error)))
+  assert.ok(warns.some(w => /disconnected_event/.test(w)))
 })

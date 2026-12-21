@@ -262,11 +262,12 @@ for (const [mediaType, bytes] of [
   })
 }
 
-test('an unrecognized image is diagnosed instead of being declared as PNG', async (t) => {
+test('an unrecognized image degrades to files with a warning instead of dropping or declaring as PNG', async (t) => {
   const fake = await fakeFeishu()
   const messages = []
   const warnings = []
-  fake.resources['/open-apis/im/v1/messages/om_image/resources/img_1?type=image'] = Buffer.from('not an image')
+  const raw = Buffer.from('not an image')
+  fake.resources['/open-apis/im/v1/messages/om_image/resources/img_1?type=image'] = raw
   const environment = { ...env(fake), log: { warn: (...args) => warnings.push(args.join(' ')) } }
   const handle = feishu.connect(FIELDS, environment, { onMessage: async msg => { messages.push(msg) }, onAction() {}, onStatus() {} })
   t.after(() => { handle.stop(); fake.close() })
@@ -275,9 +276,11 @@ test('an unrecognized image is diagnosed instead of being declared as PNG', asyn
     chat_type: 'p2p', chat_id: 'oc_1', message_id: 'om_image',
     message_type: 'image', content: JSON.stringify({ image_key: 'img_1' }),
   })))
-  await until(() => warnings.length > 0 || messages.length > 0)
-  assert.equal(messages.length, 0)
-  assert.match(warnings.join('\n'), /unsupported image format/i)
+  await until(() => messages.length === 1)
+  assert.equal(messages[0].images.length, 0, 'unrecognized bytes must not be declared as PNG')
+  assert.equal(messages[0].files.length, 1, 'unrecognized image falls back to files instead of dropping the message')
+  assert.deepEqual(Buffer.from(messages[0].files[0].data), raw)
+  assert.match(warnings.join('\n'), /unsupported format/i)
 })
 
 test('a card action reports the button data', async (t) => {
@@ -562,6 +565,7 @@ test('a failed image download warns instead of staying silent', async (t) => {
   }), { messageId: 'fm1' }))
   await until(() => warns.length === 1)
   assert.match(warns[0], /om_1/)
+  assert.match(warns[0], /401/)
   await until(() => messages.length === 1)
   assert.equal(messages[0].images.length, 0, 'the message still arrives, without the image')
 })
@@ -1813,4 +1817,202 @@ test('a mid-body socket reset on an HTTP 200 delivery reply is classified unknow
   assert.equal(error.unknown, true, 'a TCP reset mid-2xx-body leaves delivery outcome unknown instead of double-posting')
   assert.notEqual(error.permanent, true)
   assert.ok(error.cause instanceof Error)
+})
+
+test('Feishu auto-refreshes tenant token once on 401 and auth-expired codes in rest() and uploadMedia()', async (t) => {
+  let tokenCount = 0
+  let msgCalls = 0
+  let imgUploadCalls = 0
+  const fake = await scriptableFeishu(({ req, res, json, canned }) => {
+    if (req.url === '/open-apis/auth/v3/tenant_access_token/internal') {
+      tokenCount += 1
+      json({ code: 0, tenant_access_token: `fs-rot-${tokenCount}`, expire: 7200 })
+      return
+    }
+    if (canned()) return
+    if (req.url.startsWith('/open-apis/im/v1/messages?')) {
+      msgCalls += 1
+      if (req.headers.authorization === 'Bearer fs-rot-1') {
+        json({ code: 99991663, msg: 'invalid access token' }, { status: 400 })
+        return
+      }
+      json({ code: 0, data: { message_id: `om_${msgCalls}` } })
+      return
+    }
+    if (req.url === '/open-apis/im/v1/images') {
+      imgUploadCalls += 1
+      if (req.headers.authorization === 'Bearer fs-rot-2') {
+        json({ code: 99991661, msg: 'token expired' }, { status: 401 })
+        return
+      }
+      json({ code: 0, data: { image_key: 'img_refreshed' } })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  t.after(() => fake.close())
+  const { handle } = await boot(t, fake)
+  assert.equal(tokenCount, 1)
+
+  // Concurrent sends hitting 99991663 coalesce into a single refresh to fs-rot-2.
+  const [a, b] = await Promise.all([
+    handle.send({ key: 'oc_1', kind: 'direct' }, { text: 'one' }),
+    handle.send({ key: 'oc_1', kind: 'direct' }, { text: 'two' }),
+  ])
+  assert.ok(a.messageId && b.messageId)
+  assert.equal(tokenCount, 2, 'concurrent auth-expired sends coalesced into one token refresh')
+
+  // uploadMedia() hitting 401 refreshes to fs-rot-3 and retries multipart upload cleanly.
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1])
+  const sent = await handle.sendImage({ key: 'oc_1', kind: 'direct' }, { data: png, mediaType: 'image/png', name: 'x.png' })
+  assert.ok(sent.messageId)
+  assert.equal(imgUploadCalls, 2)
+  assert.equal(tokenCount, 3)
+})
+
+test('Feishu decodeFrame preserves >2^53 BigInt SeqID/LogID, skips wire types 1 & 5, and rejects truncated buffers', () => {
+  const bigSeq = 9007199254740993123n
+  const bigLog = 12345678901234567899n
+  const encoded = encodeFrame({
+    SeqID: bigSeq,
+    LogID: bigLog,
+    service: 100,
+    method: 1,
+    headers: [{ key: 'type', value: 'event' }],
+    payload: Buffer.from('{"ok":true}'),
+  })
+  // Append unknown field #10 wire type 1 (fixed64) and field #11 wire type 5 (fixed32).
+  const withFixed = Buffer.concat([
+    encoded,
+    Buffer.from([(10 << 3) | 1, 1, 2, 3, 4, 5, 6, 7, 8]),
+    Buffer.from([(11 << 3) | 5, 1, 2, 3, 4]),
+  ])
+  const decoded = decodeFrame(withFixed)
+  assert.equal(decoded.SeqID, bigSeq)
+  assert.equal(decoded.LogID, bigLog)
+  assert.equal(decoded.service, 100)
+  assert.equal(decoded.payload.toString('utf8'), '{"ok":true}')
+
+  // Truncated length-delimited field throws RangeError instead of reading garbage.
+  assert.throws(() => decodeFrame(Buffer.from([(8 << 3) | 2, 50, 1, 2])), RangeError)
+  // Unsupported wire type 3 throws RangeError instead of infinite looping.
+  assert.throws(() => decodeFrame(Buffer.from([(1 << 3) | 3])), RangeError)
+})
+
+test('Feishu HTTP 200 business errors attach code and classify transient vs permanent, multi-chunk retries deduplicate, and cards/files follow limits', async (t) => {
+  let replyMode = 'ok'
+  let chunkCalls = 0
+  const uploadedTypes = []
+  const fake = await scriptableFeishu(({ req, res, json, canned }) => {
+    if (canned()) return
+    if (req.url === '/open-apis/im/v1/files') {
+      const text = req.headers['content-type']?.includes('multipart') ? fake.calls.at(-1).body.toString('utf8') : ''
+      const match = /name="file_type"\r\n\r\n([^\r\n]+)/.exec(text)
+      if (match) uploadedTypes.push(match[1])
+      json({ code: 0, data: { file_key: 'fk_1' } })
+      return
+    }
+    if (req.url.startsWith('/open-apis/im/v1/messages?')) {
+      if (replyMode === 'perm200') { json({ code: 200861, msg: 'bad card' }); return }
+      if (replyMode === 'rate200') { json({ code: 99991400, msg: 'rate limited' }); return }
+      if (replyMode === 'chunkRetry') {
+        chunkCalls += 1
+        if (chunkCalls === 2) { json({ code: 2200, msg: 'internal busy' }); return }
+      }
+      json({ code: 0, data: { message_id: `om_${fake.calls.length}` } })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  t.after(() => fake.close())
+  const { handle } = await boot(t, fake)
+
+  assert.equal(feishu.imageMaxBytes, 10 * 1024 * 1024)
+  await assert.rejects(
+    () => handle.sendImage({ key: 'oc_1', kind: 'direct' }, { data: Buffer.alloc(feishu.imageMaxBytes + 1) }),
+    error => error.permanent === true && /too large/i.test(error.message),
+  )
+
+  // HTTP 200 non-zero code: permanent by default, transient for 99991400/2200.
+  replyMode = 'perm200'
+  await assert.rejects(
+    () => handle.send({ key: 'oc_1', kind: 'direct' }, { text: 'bad' }),
+    error => error.permanent === true && error.code === 200861 && /\(code 200861\)/.test(error.message),
+  )
+  replyMode = 'rate200'
+  await assert.rejects(
+    () => handle.send({ key: 'oc_1', kind: 'direct' }, { text: 'slow down' }),
+    error => error.permanent === false && error.code === 99991400,
+  )
+
+  // Multi-chunk retry resumes at chunk 2 without duplicating chunk 1.
+  replyMode = 'chunkRetry'
+  const job = { text: `${'a'.repeat(3500)}\n\n${'b'.repeat(3500)}` }
+  await assert.rejects(() => handle.send({ key: 'oc_1', kind: 'direct' }, job), error => error.permanent === false)
+  await handle.send({ key: 'oc_1', kind: 'direct' }, job)
+  assert.equal(chunkCalls, 3, 'chunk 1 was sent once, chunk 2 failed once and succeeded on retry')
+
+  // Card has config.update_multi: true, >5 buttons chunk into multiple column_set rows, and code-point-safe labels.
+  replyMode = 'ok'
+  const emojiLabel = `🚀${'🎉'.repeat(25)}`
+  const buttons = Array.from({ length: 7 }, (_, i) => ({ data: `b:${i}`, label: i === 0 ? emojiLabel : `Opt ${i}` }))
+  await handle.send({ key: 'oc_1', kind: 'direct' }, { text: 'Pick', buttons })
+  const cardPost = fake.calls.findLast(c => c.path.startsWith('/open-apis/im/v1/messages?'))
+  const card = JSON.parse(cardPost.params.content)
+  assert.deepEqual(card.config, { update_multi: true })
+  const rows = card.body.elements.filter(el => el.tag === 'column_set')
+  assert.equal(rows.length, 2, '7 buttons chunk into rows of 5 + 2')
+  assert.equal(rows[0].columns.length, 5)
+  assert.equal(rows[1].columns.length, 2)
+  const firstBtnText = rows[0].columns[0].elements[0].text.content
+  assert.equal(Array.from(firstBtnText).length, 20)
+  assert.ok(!/[\uD800-\uDBFF]$/.test(firstBtnText), 'code-point-safe slicing leaves no lone surrogate')
+
+  // sendFile maps known extensions to Feishu file_type values.
+  for (const [name, expected] of [
+    ['report.pdf', 'pdf'],
+    ['notes.docx', 'doc'],
+    ['sheet.xlsx', 'xls'],
+    ['deck.pptx', 'ppt'],
+    ['clip.mp4', 'mp4'],
+    ['voice.opus', 'opus'],
+    ['plain.txt', 'stream'],
+  ]) {
+    await handle.sendFile({ key: 'oc_1', kind: 'direct' }, { name, data: Buffer.from('x') })
+    assert.equal(uploadedTypes.at(-1), expected, `${name} maps to ${expected}`)
+  }
+})
+
+test('Feishu tracks group chatKind for card.action.trigger with dedup id and skips resource downloads on unmentioned groups', async (t) => {
+  const fake = await fakeFeishu()
+  const messages = []
+  const actions = []
+  const handle = feishu.connect(FIELDS, env(fake), {
+    onMessage: async msg => { messages.push(msg) },
+    onAction: async action => { actions.push(action) },
+    onStatus: () => {},
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+
+  // Unmentioned group image does not trigger resource download.
+  fake.push(ws, fake.dataFrame('event', message({
+    chat_type: 'group', chat_id: 'oc_grp', message_id: 'om_unmentioned', message_type: 'image',
+    content: JSON.stringify({ image_key: 'img_skip' }),
+    mentions: [],
+  }), { messageId: 'fm_unm' }))
+  await until(() => messages.length === 1)
+  assert.equal(messages[0].images.length, 0)
+  assert.equal(fake.calls.some(c => c.path.includes('img_skip')), false, 'unmentioned group image was not downloaded')
+
+  // Card action in that group carries kind: 'group' and event_id for dedup.
+  fake.push(ws, fake.dataFrame('card', {
+    header: { event_type: 'card.action.trigger', event_id: 'evt_card_1' },
+    event: { action: { value: { v: 'q:1:0' } }, operator: { open_id: 'ou_u1' }, context: { open_chat_id: 'oc_grp' }, message_id: 'om_card' },
+  }, { messageId: 'fm_card' }))
+  await until(() => actions.length === 1)
+  assert.equal(actions[0].chat.kind, 'group')
+  assert.equal(actions[0].id, 'evt_card_1')
 })
