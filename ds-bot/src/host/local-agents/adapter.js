@@ -1142,9 +1142,15 @@ export class LocalAgentAdapter extends LlmAdapter {
         const needsToolRefresh = canRecycleForTools
           && toolSignature(this.deps.toolsFor?.(options, sessionId)) !== servedSig
         const currentPreset = resolvePreset()
+        const liveRouteEngine = this.engines.get(route)
+        // Rebuild only when the live process actually runs --effort or the route
+        // still supports it. A process started without --effort on a route that
+        // no longer accepts it has nothing to change.
         const effortChanged = existing.spec?.kind === 'claude'
-          && existing.engineSession?.engine?.noEffort !== true
           && normalizeCliEffort(existing.effort) !== normalizeCliEffort(options.reasoningEffort)
+          && (existing.engineSession?.usedEffort === true || liveRouteEngine?.noEffort !== true)
+        // Effort is a Claude-only lifecycle change, handled like a model change:
+        // it never force-stops an in-flight turn and never borrows the secrets text.
         const envOrArgsChanged = existing.secretsStale === true
           || supportsSecretEnv(existing.spec) !== supportsSecretEnv(spec)
           || !isDeepStrictEqual(existing.secrets, resolveSecrets())
@@ -4306,13 +4312,18 @@ export class LocalAgentAdapter extends LlmAdapter {
       model, codexInstructions, claudeSystem, expectedPeer, expectedRetainedEntry,
     } = opts
     const defaultEffort = Object.hasOwn(opts, 'defaultEffort') ? opts.defaultEffort : live.defaultEffort
+    // Claude records the thinking level only after spawn, so the value handed to a
+    // fresh open must be the one this turn asked for; ACP keeps its session-level one.
+    const effort = live.spec.kind === 'claude'
+      ? (Object.hasOwn(opts, 'effort') ? opts.effort : live.effort)
+      : live.effort
     return permissionArgs => ({
       cwd, extraDirs, mcp, resumeId, resumeOnly,
       ...(forkSession === undefined ? {} : { forkSession }),
       ...(expectedPeer === undefined ? {} : { expectedPeer }),
       ...(expectedRetainedEntry === undefined ? {} : { expectedRetainedEntry }),
       ...permissionArgs,
-      model, defaultEffort, effort: live.effort,
+      model, defaultEffort, effort,
       // Codex carries the team instructions as developer config on a new
       // thread (including when thread/resume falls back to thread/start, where
       // the callback refreshes memory before thread/start sends startup config;
@@ -4451,6 +4462,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             cwd, extraDirs, mcp, resumeId: priorCliId, forkSession: isForkOpen,
             resumeOnly: switchOnResumeLost && priorCliId !== undefined && !isForkOpen,
             model: options.model,
+            effort: options.reasoningEffort,
             codexInstructions: () => { if (!freshCli) refreshMemory(); return instructions },
             claudeSystem: instructions,
           }), {
@@ -4750,9 +4762,6 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (live.spec.kind === 'acp') {
         if (live.engineSession.defaultEffort !== undefined) live.defaultEffort = live.engineSession.defaultEffort
         live.effort = live.engineSession.effort
-      } else if (live.spec.kind === 'claude') {
-        // Claude has no effort event: the flag in the spawn args is the truth.
-        live.effort = options.reasoningEffort
       }
       this.startEventPump(live)
     } finally {

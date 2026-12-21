@@ -271,3 +271,28 @@ test('normalizeCliEffort normalizes spellings and rejects unknown stops', () => 
   assert.equal(normalizeCliEffort(42), undefined)
   assert.equal(normalizeCliEffort(undefined), undefined)
 })
+
+test('a bare model keeps its own levels when a [1m] variant is also in the table', async () => {
+  // Order must not matter: storing bare aliases would let "group/x[1m]" overwrite
+  // the explicit "group/x" entry when the variant appears later in the string.
+  for (const order of [
+    'group/x=effort;group/x[1m]=effort,xhigh_effort,max_effort',
+    'group/x[1m]=effort,xhigh_effort,max_effort;group/x=effort',
+  ]) {
+    const dir = tempDir()
+    try {
+      writeFileSync(join(dir, 'settings.json'), JSON.stringify({
+        env: { CLAUDE_CODE_MODEL_CAPABILITIES: order },
+        modelPicker: { options: [{ model: 'group/x' }, { model: 'group/x[1m]' }] },
+      }), 'utf8')
+      const capabilities = readClaudeModelCapabilities(engineFor(dir).engine)
+      assert.deepEqual(capabilities.get('group/x'), ['low', 'medium', 'high'], `bare entry survives order: ${order}`)
+      assert.deepEqual(capabilities.get('group/x[1m]'), ['low', 'medium', 'high', 'xhigh', 'max'], `variant keeps its own levels: ${order}`)
+      const models = await engineFor(dir).listModels()
+      assert.deepEqual(models[1].reasoning.efforts.map(level => level.id), ['low', 'medium', 'high'])
+      assert.deepEqual(models[2].reasoning.efforts.map(level => level.id), ['low', 'medium', 'high', 'xhigh', 'max'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})

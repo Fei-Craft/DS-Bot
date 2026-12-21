@@ -75,8 +75,10 @@ function parseClaudeCapabilities(raw) {
     if (model === '') continue
     const levels = effortLevelsForFlags(chunk.slice(eq + 1))
     if (levels.length === 0) continue
-    const bare = model.replace(/\[[^\]]*\]$/, '')
-    for (const key of new Set([model, model.toLowerCase(), bare, bare.toLowerCase()])) map.set(key, levels)
+    // Store only explicit keys. reasoningForModel falls back to the
+    // bracket-stripped id on lookup, so writing bare aliases here would let a
+    // later "foo[1m]" entry overwrite an explicit "foo" entry (order-dependent).
+    for (const key of new Set([model, model.toLowerCase()])) map.set(key, levels)
   }
   return map
 }
@@ -192,6 +194,10 @@ export class ClaudeEngine {
     this.noHookEvents = false
     this.noAddDir = false
     this.noDisallowedTools = false
+    this.noEffort = false
+    // Levels this route's CLI rejected by value (e.g. an unsupported 'max').
+    // Kept per engine so one bad value never disables effort for other models.
+    this.rejectedEfforts = new Set()
     this.forkSupported = undefined
     this.sessions = new Map()
     this.closingChildren = new Set()
@@ -283,10 +289,17 @@ export class ClaudeEngine {
     const withEfforts = (row) => {
       // The adapter's recordDiscoveredModels drops the id==='default' row and rebuilds
       // it without reasoning, so attaching efforts to the default row would be dead
-      // data — keep the engine contract consistent by skipping it here.
+      // data; keep the engine contract consistent by skipping it here.
       if (row.id === 'default') return { ...row }
+      // A route that rejected --effort entirely must not advertise levels it can
+      // no longer send; a per-value rejection hides just that level.
+      if (this.engine.noEffort === true) return { ...row }
       const reasoning = reasoningForModel(capabilities, row.id)
-      return reasoning === undefined ? { ...row } : { ...row, reasoning }
+      if (reasoning === undefined) return { ...row }
+      const rejected = this.engine.rejectedEfforts
+      if (rejected === undefined || rejected.size === 0) return { ...row, reasoning }
+      const efforts = reasoning.efforts.filter(level => !rejected.has(level.id))
+      return efforts.length === 0 ? { ...row } : { ...row, reasoning: { efforts } }
     }
     const picked = readClaudeModelPicker(this.engine, settings)
     if (picked.length > 0) {
@@ -418,9 +431,12 @@ class ClaudeSession {
     // rejects it is remembered on the engine (see detectStderrFlags below).
     if (effort !== undefined && this.engine.noEffort !== true) {
       const level = normalizeCliEffort(effort)
-      if (level !== undefined) {
+      // A previously rejected level is dropped only for this route's engine, so
+      // one bad value never silences --effort for every model sharing the route.
+      if (level !== undefined && !this.engine.rejectedEfforts?.has(level)) {
         args.push('--effort', level)
         this.usedEffort = true
+        this.effort = level
       }
     }
     // Print mode has no one to ask: without a prompt tool a call that needs
@@ -504,13 +520,19 @@ class ClaudeSession {
         this.engine.noDisallowedTools = true
         this.cliFlagUnsupported = true
       }
-      // Also covers a CLI that knows --effort but rejects a specific level value
-      // (commander: "option '--effort <level>' argument 'x' is invalid. Allowed choices are …").
-      if (this.usedEffort === true && /unknown option.*effort|unrecognized option.*effort|--effort[^\n]*(?:invalid|must be one of|not (?:a )?valid)|(?:invalid|unrecognized)[^\n]*--effort/i.test(stderr)) {
+      // A CLI that never learned --effort is remembered on the engine so no
+      // session on this route sends it again. A CLI that knows --effort but
+      // rejects one specific level is different: only that level is dropped,
+      // the rest of the route keeps working.
+      if (this.usedEffort === true && /unknown option.*effort|unrecognized option.*effort/i.test(stderr)) {
         this.engine.noEffort = true
         this.effortUnsupported = true
         // The adapter's retry gate keys off cliFlagUnsupported: without it the
         // first turn dies as LOCAL_AGENT_EXIT instead of restarting without the flag.
+        this.cliFlagUnsupported = true
+      } else if (this.usedEffort === true && /--effort[^\n]*(?:invalid|must be one of|not (?:a )?valid)|(?:invalid|unrecognized)[^\n]*--effort/i.test(stderr)) {
+        if (this.effort !== undefined) this.engine.rejectedEfforts?.add(this.effort)
+        this.effortValueRejected = true
         this.cliFlagUnsupported = true
       }
       if (this.usedForkSession === true && /unknown option.*fork-session|unrecognized option.*fork-session/i.test(stderr)) {

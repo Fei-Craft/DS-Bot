@@ -5668,3 +5668,29 @@ test('Codex message IDs are local to the thread and missing IDs never collapse e
     assert.deepEqual(pushed, ['OK', 'OK', 'OK'])
   }
 })
+
+// A CLI that knows --effort but rejects one specific level must not poison the
+// whole route: only that level is dropped, other levels keep sending the flag.
+test('claude: a rejected effort value is dropped without disabling effort on the route', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-claude-bad-effort-'))
+  const runs = join(dir, 'runs')
+  const adapter = makeAdapter({ claude: FIXTURE('fake-claude-bad-effort-value.mjs'), claudeArgs: [runs, `${runs}.argv`] })
+  t.after(() => { adapter.dispose(); rmSync(dir, { recursive: true, force: true }) })
+  const out = await collect(adapter.stream(options('s1', [user('m1', 'hello')], { provider: 'local-claude-code', reasoningEffort: 'max' })))
+  assert.equal(out.finish.kind, 'stop')
+  assert.match(out.text, /hello/)
+  const argvs = readFileSync(`${runs}.argv`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(argvs.length, 2, 'the retry stays inside the same request')
+  assert.equal(argvs[0][argvs[0].indexOf('--effort') + 1], 'max', 'the first run tries the requested level')
+  assert.equal(argvs[1].includes('--effort'), false, 'the retry drops only the refused value')
+  const engine = adapter.engines.get('local-claude-code')
+  assert.equal(engine.noEffort, false, 'one bad value must not disable --effort route-wide')
+  assert.equal(engine.rejectedEfforts.has('max'), true, 'the refused level is remembered')
+  // Another valid level still reaches the CLI with the flag.
+  const again = await collect(adapter.stream(options('s1', [user('m2', 'again')], { provider: 'local-claude-code', reasoningEffort: 'high' })))
+  assert.equal(again.finish.kind, 'stop')
+  assert.match(again.text, /again/)
+  const argvs2 = readFileSync(`${runs}.argv`, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const last = argvs2[argvs2.length - 1]
+  assert.equal(last[last.indexOf('--effort') + 1], 'high', 'another level still uses --effort')
+  assert.equal(engine.noEffort, false, 'the route still has effort enabled')
