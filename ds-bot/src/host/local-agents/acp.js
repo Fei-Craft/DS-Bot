@@ -1838,8 +1838,13 @@ export class AcpEngine {
         session.push({ type: 'effort', defaultEffort: session.defaultEffort, effort: undefined })
       }
     }
-    await this.holdMode(session, signal)
-    checkSessionActive(peer)
+    for (;;) {
+      await this.holdMode(session, signal)
+      checkSessionActive(peer)
+      if (session.pendingPrompt === undefined) break
+      await this.waitForPrompt(session, signal)
+      checkSessionActive(peer)
+    }
     // Checked here, with nothing awaited before the send: the mode is the one it goes out in.
     if (!this.modeHeld(session)) throw modeRefused(this.engine.name, session.requiredPreset())
     if (peer.closeError !== undefined) throw peer.closeError

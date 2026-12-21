@@ -61,8 +61,43 @@ test('prompt refusals retire only a session the CLI declared unusable', async ()
   }
 })
 
-test('tombstoned session id is blocked from resume and claim', async () => {
+test('overlapping prompt starts wait for the previous request before dispatching', async () => {
+  const { engine, session, events } = promptFixture('Session already has an active Turn')
+  const prompts = []
+  const firstReply = Promise.withResolvers()
+  engine.ensure = async () => ({
+    request: async (method, params) => {
+      assert.equal(method, 'session/prompt')
+      prompts.push(params.sessionId)
+      if (prompts.length === 1) return firstReply.promise
+      if (events.length === 0) throw Object.assign(new Error('Session already has an active Turn'), { code: -32603 })
+      return { stopReason: 'end_turn' }
+    },
+  })
+  const first = engine.prompt(session, [{ type: 'text', text: 'first' }], {})
+  const second = engine.prompt(session, [{ type: 'text', text: 'second' }], {})
+  await new Promise(resolve => setImmediate(resolve))
+  const promptsBeforeReply = [...prompts]
+  firstReply.resolve({ stopReason: 'end_turn' })
+  await Promise.all([first, second])
+  assert.deepEqual(promptsBeforeReply, ['cli-1'])
+  assert.deepEqual(prompts, ['cli-1', 'cli-1'])
+  assert.deepEqual(events.map(event => event.type), ['done', 'done'])
+  assert.equal(engine.isRefusedSession('cli-1'), false)
+})
+
+test('a sibling tombstone blocks lookup and claim even while a retained MCP entry exists', async () => {
   const engine = makeEngine()
+  const sibling = engine.spawnWorker()
+  const peer = sibling.peer = {}
+  const mcp = { server: { listening: true }, close() {} }
+  const entry = { peer, mcp, cliSessionId: 'cli-1' }
+  const options = { cliSessionId: 'cli-1' }
+  sibling.retainedMcps.set('dsh-1', entry)
+  assert.equal(sibling.retainedMcpEntry('dsh-1', options)?.entry, entry)
+  assert.equal((await sibling.claimRetainedMcp('dsh-1', options))?.mcp, mcp)
+  sibling.retainedMcps.set('dsh-1', entry)
+
   const session = { acpSessionId: 'cli-1', dshSessionId: 'dsh-1', dead: false }
   engine.sessions.set('dsh-1', session)
   engine.retireRefusedSession(session)
@@ -70,10 +105,9 @@ test('tombstoned session id is blocked from resume and claim', async () => {
   assert.equal(engine.isRefusedSession('cli-1'), true)
   assert.equal(engine.sessions.has('dsh-1'), false)
 
-  // retainedMcpEntry must refuse the tombstoned id.
-  assert.equal(engine.retainedMcpEntry('dsh-1', { cliSessionId: 'cli-1' }), undefined)
-  // claimRetainedMcp must refuse the tombstoned id.
-  assert.equal(await engine.claimRetainedMcp('dsh-1', { cliSessionId: 'cli-1' }), undefined)
+  assert.equal(sibling.retainedMcps.get('dsh-1'), entry)
+  assert.equal(sibling.retainedMcpEntry('dsh-1', options), undefined)
+  assert.equal(await sibling.claimRetainedMcp('dsh-1', options), undefined)
 })
 
 test('retiring a refused session releases its retained MCP bridge', () => {

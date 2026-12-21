@@ -80322,6 +80322,8 @@ function GroupFailureEvent({ reply, bot, room: room2, actions, latestFailure = f
     });
   };
   const canRecover = !done && groupFailureApplies({ room: room2, bot, reply, latestFailure }) && typeof actions?.groupNewPart === "function";
+  const showConfirmation = canRecover && confirming;
+  if (!canRecover && confirming) setConfirming(false);
   const start = (force) => {
     if (!canRecover || busy !== null) return;
     setBusy(force ? "force" : "part");
@@ -80375,12 +80377,12 @@ function GroupFailureEvent({ reply, bot, room: room2, actions, latestFailure = f
       (0, import_react63.createElement)("button", { type: "button", className: "bt-fail-copy", onClick: copy2 }, copied ? (0, import_react63.createElement)(CheckIcon) : (0, import_react63.createElement)(CopyIcon), copied ? t("Copied") : t("Copy"))
     )
   );
-  if (!confirming && error === "") return row;
+  if (!showConfirmation && error === "") return row;
   return (0, import_react63.createElement)(
     import_react63.Fragment,
     null,
     row,
-    confirming ? (0, import_react63.createElement)(
+    showConfirmation ? (0, import_react63.createElement)(
       Dialog,
       {
         variant: "inline",

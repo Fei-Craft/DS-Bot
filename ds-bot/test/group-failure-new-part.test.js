@@ -65,8 +65,8 @@ function setup({ items = [failedItem('f1')], roster = rosterWith(), groupNewPart
     },
     notice: (text, options) => notices.push([text, options]),
   }
-  const render = () => harness.render(harness.React.createElement(ChatRows, {
-    items, sessionId: 'r1', roster, actions, clock: false,
+  const render = (currentRoster = roster) => harness.render(harness.React.createElement(ChatRows, {
+    items, sessionId: 'r1', roster: currentRoster, actions, clock: false,
   }))
   return { calls, notices, render }
 }
@@ -133,6 +133,22 @@ test('group failure force path requires a confirmation dialog and surfaces coded
   assert.match(textOf(alert), /did not stop in time/)
   assert.match(textOf(alert), /\(bot\/stop-unconfirmed\)/)
   assert.equal(alert.props['data-error-code'], 'bot/stop-unconfirmed')
+})
+
+test('group failure force confirmation closes when the failure is no longer recoverable', () => {
+  const flow = setup()
+  const dialogs = tree => findAll(tree, n => n.props?.role === 'alertdialog')
+  button(flow.render(), 'Force a new part').props.onClick()
+  assert.equal(dialogs(flow.render()).length, 1)
+
+  const settled = flow.render(rosterWith({}))
+  assert.equal(dialogs(settled).length, 0)
+  assert.equal(button(settled, 'Force a new part'), undefined)
+
+  const recoverable = flow.render()
+  assert.ok(button(recoverable, 'Force a new part'))
+  assert.equal(dialogs(recoverable).length, 0)
+  assert.deepEqual(flow.calls, [])
 })
 
 test('ChatRows keeps recovery on a current-part failure after later replies from other members', async () => {

@@ -515,6 +515,8 @@ export function GroupFailureEvent({ reply, bot, room, actions, latestFailure = f
   const canRecover = !done
     && groupFailureApplies({ room, bot, reply, latestFailure })
     && typeof actions?.groupNewPart === 'function'
+  const showConfirmation = canRecover && confirming
+  if (!canRecover && confirming) setConfirming(false)
   const start = (force) => {
     if (!canRecover || busy !== null) return
     setBusy(force ? 'force' : 'part')
@@ -571,10 +573,10 @@ export function GroupFailureEvent({ reply, bot, room, actions, latestFailure = f
   h('div', { className: 'bt-fail-row-details' },
     h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
     h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy'))))
-  if (!confirming && error === '') return row
+  if (!showConfirmation && error === '') return row
   return h(Fragment, null,
     row,
-    confirming ? h(Dialog, {
+    showConfirmation ? h(Dialog, {
       variant: 'inline',
       role: 'alertdialog',
       label: t('Force a new part?'),
