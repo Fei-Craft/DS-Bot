@@ -65,7 +65,8 @@ function start(config = {}) {
       archiveSession: async () => {},
     },
     sessionController: {
-      create: async () => ({ sessionId: `s${++sessions}` }),
+      // The privacy guard also matches private session IDs inside paths (#4448).
+      create: async () => ({ sessionId: `mobile-fixture-session-${++sessions}` }),
       resolveAgent: async sessionId => ({ agent: { session: { id: sessionId, seq: (history[sessionId]?.at(-1)?.seq ?? 0) + 1 }, followup: message => sent.push({ sessionId, message }) } }),
       selectModel: async () => {},
       prompt: async (request) => {
@@ -1498,7 +1499,8 @@ test('markdown-image blocks images nested in a private Bot folder inside a share
   const { call, rt, stop } = start()
   t.after(stop)
   const { chief, writer, room } = await team(call)
-  const shared = await rt.real(mkdtempSync(join(tmpdir(), 'ds-bot-md-shared-')))
+  // Include the old writer ID in the path to exercise the collision on any machine.
+  const shared = await rt.real(mkdtempSync(join(tmpdir(), 'ds-bot-md-shared-s2-')))
   t.after(() => rmSync(shared, { recursive: true, force: true }))
   const nestedPrivate = join(shared, 'writer-notes')
   mkdirSync(join(nestedPrivate, 'charts'), { recursive: true })
