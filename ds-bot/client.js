@@ -50971,8 +50971,10 @@ var COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`;
 var FULLSCREEN_RIGHTBAR_COL = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col],[data-rightbar-col][data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])';
 var FULLSCREEN_RIGHTBAR_PANES = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col] :is([data-dockkit-pane],[data-dockkit-empty]),[data-rightbar-col] [data-sidebar-right-panel="fullscreen"] :is([data-dockkit-pane],[data-dockkit-empty]),[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open] :is([data-dockkit-pane],[data-dockkit-empty])';
 var DSH_RETURN_CSS = `
-:has(>[data-slot="sidebar.footer.action"]>.bt-return>.bt-return-name){flex-wrap:wrap;row-gap:6px;margin-bottom:6px}
-[data-slot="sidebar.footer.action"]>.bt-return:has(>.bt-return-name){box-sizing:border-box;flex:0 0 100%;min-width:0}
+:has(>[data-slot="sidebar.footer.action"]>.bt-return>.bt-return-name),
+:has(>[data-slot="sidebar.footer.action"]>[data-slot-item]>.bt-return>.bt-return-name){flex-wrap:wrap;row-gap:6px;margin-bottom:6px}
+[data-slot="sidebar.footer.action"]>.bt-return:has(>.bt-return-name),
+[data-slot="sidebar.footer.action"]>[data-slot-item]>.bt-return:has(>.bt-return-name){box-sizing:border-box;flex:0 0 100%;min-width:0}
 `;
 var DSH_SHELL_CSS = `
 :root{--bt-left-inset:0px;--bt-chrome-top:var(--dsh-frame-chrome-top,0px);--bt-top-clearance:var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:var(--dsh-windows-titlebar-height,0px);--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}

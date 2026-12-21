@@ -15,11 +15,13 @@ const COLLAPSED_BOT_SHELL = `${COLLAPSED_SHELL}:has(>${SHELL_CENTER} .bt-head)`
 const FULLSCREEN_RIGHTBAR_COL = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col],[data-rightbar-col][data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"])'
 const FULLSCREEN_RIGHTBAR_PANES = '[data-rightbar-fullscreen]:not([data-rightbar-fullscreen="false"]) [data-rightbar-col] :is([data-dockkit-pane],[data-dockkit-empty]),[data-rightbar-col] [data-sidebar-right-panel="fullscreen"] :is([data-dockkit-pane],[data-dockkit-empty]),[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open] :is([data-dockkit-pane],[data-dockkit-empty])'
 
-// Agent mode withdraws the shell styles. The slot uses display:contents,
+// Agent mode withdraws the shell styles. The slot and its optional item wrapper use display:contents,
 // so its flex parent must wrap when the expanded return button is present.
 export const DSH_RETURN_CSS = `
-:has(>[data-slot="sidebar.footer.action"]>.bt-return>.bt-return-name){flex-wrap:wrap;row-gap:6px;margin-bottom:6px}
-[data-slot="sidebar.footer.action"]>.bt-return:has(>.bt-return-name){box-sizing:border-box;flex:0 0 100%;min-width:0}
+:has(>[data-slot="sidebar.footer.action"]>.bt-return>.bt-return-name),
+:has(>[data-slot="sidebar.footer.action"]>[data-slot-item]>.bt-return>.bt-return-name){flex-wrap:wrap;row-gap:6px;margin-bottom:6px}
+[data-slot="sidebar.footer.action"]>.bt-return:has(>.bt-return-name),
+[data-slot="sidebar.footer.action"]>[data-slot-item]>.bt-return:has(>.bt-return-name){box-sizing:border-box;flex:0 0 100%;min-width:0}
 `
 
 // Maps DSH's private `--dsh-*` tokens onto DS Bot's `--bt-*` contract at the exact
