@@ -3789,6 +3789,9 @@ export function openCoordinationDb({
         ? stmt.listChainActiveWorks.all(work.root_work_id).filter(t => t.kind !== 'foreground' || t.work_id === workId)
         : [work]
       const ts = now()
+      const pauseDetail = detail && typeof detail === 'object'
+        ? { ...detail, at: Number.isFinite(detail.at) ? detail.at : ts }
+        : { at: ts }
       const pausedWorkIds = []
       const updateStmt = db.prepare(`
         UPDATE works
@@ -3806,7 +3809,7 @@ export function openCoordinationDb({
         const meta = fromJson(target.meta_json) ?? {}
         const nextMeta = { ...meta, pauseCount: (Number.isInteger(meta.pauseCount) ? meta.pauseCount : 0) + 1 }
         delete nextMeta.requeuedClaim
-        updateStmt.run(status, toSql(reason), toJson(detail), toJson(nextMeta), ts, target.work_id)
+        updateStmt.run(status, toSql(reason), toJson(pauseDetail), toJson(nextMeta), ts, target.work_id)
         stmt.deleteReady.run(target.work_id)
         pausedWorkIds.push(target.work_id)
       }
