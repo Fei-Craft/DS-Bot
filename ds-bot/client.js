@@ -116800,7 +116800,7 @@ function createCascadeLiveSession({
     return created;
   };
   const flushAnnouncement = () => {
-    if (!active || muted || suspendedByReadAloud || phase !== "listening" && phase !== "thinking" || pendingAnnounce.length === 0) return;
+    if (!active || muted || suspendedByReadAloud || recordingUtterance || phase !== "listening" && phase !== "thinking" || pendingAnnounce.length === 0) return;
     const next = pendingAnnounce.shift();
     if (!next) return;
     const q2 = ensureQueue();
@@ -116819,8 +116819,9 @@ function createCascadeLiveSession({
     const clean = String(text ?? "").trim();
     if (!clean || !active) return;
     if (fromBargeIn && isLikelyEcho(clean, spokenWindow)) {
-      if (phase === "transcribing" || phase === "hearing") {
+      if (!recordingUtterance && (phase === "transcribing" || phase === "hearing")) {
         emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+        flushAnnouncement();
       }
       return;
     }
@@ -116855,7 +116856,7 @@ function createCascadeLiveSession({
       activeReplyTurn = false;
     }
     sawRunning = getRunning?.() === true;
-    emitPhase("thinking");
+    if (!recordingUtterance) emitPhase("thinking");
     const running = getRunning?.() === true;
     const liveContext = buildLiveContextPayload({
       attachWorkspace: getAttachWorkspace?.() === true,
@@ -116866,12 +116867,16 @@ function createCascadeLiveSession({
         ...running ? { mode: "steer" } : {},
         liveContext
       });
+      if (active && !recordingUtterance) flushAnnouncement();
     } catch (error) {
       activeReplyTurn = false;
       awaitingNewAttempt = false;
       if (!active) return;
       onNote?.(error?.message || "Message could not be sent");
-      emitPhase(muted ? "muted" : "listening");
+      if (!recordingUtterance) {
+        emitPhase(muted ? "muted" : "listening");
+        flushAnnouncement();
+      }
     }
   };
   const handleStreamEvent = (event, data) => {
@@ -117208,7 +117213,10 @@ function createCascadeLiveSession({
     const maxSec = Math.max(1, (catalog.maxDurationSeconds ?? 120) - 1);
     const wave2 = capture.finishUtterance(maxSec);
     if (!wave2 || !active || own !== turnGen) {
-      if (active && own === turnGen && !recordingUtterance) emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+      if (active && own === turnGen && !recordingUtterance) {
+        emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+        flushAnnouncement();
+      }
       return;
     }
     if (!recordingUtterance) emitPhase("transcribing");
@@ -117226,6 +117234,7 @@ function createCascadeLiveSession({
           await submitSpoken(text, { fromBargeIn });
         } else if (!recordingUtterance && activeTranscribes.size <= 1) {
           emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+          flushAnnouncement();
         }
       } catch (error) {
         if (!active || own !== turnGen || ctl.signal.aborted) return;
@@ -117233,6 +117242,7 @@ function createCascadeLiveSession({
         onNote?.(kind === "too-long" ? "That was too long to recognize" : "Couldn't reach the speech service");
         if (!recordingUtterance && activeTranscribes.size <= 1) {
           emitPhase(muted ? "muted" : getRunning?.() === true ? "thinking" : "listening");
+          flushAnnouncement();
         }
       } finally {
         activeTranscribes.delete(ctl);

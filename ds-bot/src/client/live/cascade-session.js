@@ -208,8 +208,8 @@ export function createCascadeLiveSession({
   const flushAnnouncement = () => {
     // Allow verbal reminders while listening OR while waiting on a blocked/thinking turn
     // (for example, a tool approval card waiting for confirmation on screen), while
-    // keeping reminders queued until Read Aloud finishes when suspended.
-    if (!active || muted || suspendedByReadAloud || (phase !== 'listening' && phase !== 'thinking') || pendingAnnounce.length === 0) return
+    // keeping reminders queued until Read Aloud or active microphone recording finishes.
+    if (!active || muted || suspendedByReadAloud || recordingUtterance || (phase !== 'listening' && phase !== 'thinking') || pendingAnnounce.length === 0) return
     const next = pendingAnnounce.shift()
     if (!next) return
     const q = ensureQueue()
@@ -229,8 +229,9 @@ export function createCascadeLiveSession({
     const clean = String(text ?? '').trim()
     if (!clean || !active) return
     if (fromBargeIn && isLikelyEcho(clean, spokenWindow)) {
-      if (phase === 'transcribing' || phase === 'hearing') {
+      if (!recordingUtterance && (phase === 'transcribing' || phase === 'hearing')) {
         emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
+        flushAnnouncement()
       }
       return
     }
@@ -269,7 +270,7 @@ export function createCascadeLiveSession({
       activeReplyTurn = false
     }
     sawRunning = getRunning?.() === true
-    emitPhase('thinking')
+    if (!recordingUtterance) emitPhase('thinking')
     const running = getRunning?.() === true
     const liveContext = buildLiveContextPayload({
       attachWorkspace: getAttachWorkspace?.() === true,
@@ -280,12 +281,16 @@ export function createCascadeLiveSession({
         ...(running ? { mode: 'steer' } : {}),
         liveContext,
       })
+      if (active && !recordingUtterance) flushAnnouncement()
     } catch (error) {
       activeReplyTurn = false
       awaitingNewAttempt = false
       if (!active) return
       onNote?.(error?.message || 'Message could not be sent')
-      emitPhase(muted ? 'muted' : 'listening')
+      if (!recordingUtterance) {
+        emitPhase(muted ? 'muted' : 'listening')
+        flushAnnouncement()
+      }
     }
   }
 
@@ -684,7 +689,10 @@ export function createCascadeLiveSession({
     const maxSec = Math.max(1, (catalog.maxDurationSeconds ?? 120) - 1)
     const wave = capture.finishUtterance(maxSec)
     if (!wave || !active || own !== turnGen) {
-      if (active && own === turnGen && !recordingUtterance) emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
+      if (active && own === turnGen && !recordingUtterance) {
+        emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
+        flushAnnouncement()
+      }
       return
     }
     if (!recordingUtterance) emitPhase('transcribing')
@@ -705,6 +713,7 @@ export function createCascadeLiveSession({
           await submitSpoken(text, { fromBargeIn })
         } else if (!recordingUtterance && activeTranscribes.size <= 1) {
           emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
+          flushAnnouncement()
         }
       } catch (error) {
         if (!active || own !== turnGen || ctl.signal.aborted) return
@@ -712,6 +721,7 @@ export function createCascadeLiveSession({
         onNote?.(kind === 'too-long' ? 'That was too long to recognize' : "Couldn't reach the speech service")
         if (!recordingUtterance && activeTranscribes.size <= 1) {
           emitPhase(muted ? 'muted' : (getRunning?.() === true ? 'thinking' : 'listening'))
+          flushAnnouncement()
         }
       } finally {
         activeTranscribes.delete(ctl)

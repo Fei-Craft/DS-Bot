@@ -2335,6 +2335,94 @@ test('Cascade Live clears zero-text silence after user message commit and does n
     FakeAudio.all.at(-1).end()
     await tick()
 
+    // 3. Approval reminders arriving while recording a follow-up utterance MUST stay queued
+    //    even if an earlier utterance finishes transcribing during that recording, then drain
+    //    once the follow-up recording ends.
+    let resolveFirstAsr
+    let transcribeCalls = 0
+    const spokenAnn = []
+    const phasesAnn = []
+    let audioCbAnn = null
+    globalThis.AudioContext = class FakeAudioCtxAnn {
+      constructor() { this.sampleRate = 16000; this.destination = {} }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} } }
+      createScriptProcessor() {
+        const node = { connect() {}, disconnect() {} }
+        Object.defineProperty(node, 'onaudioprocess', {
+          set(fn) { audioCbAnn = fn },
+          get() { return audioCbAnn },
+        })
+        return node
+      }
+      close() { return Promise.resolve() }
+    }
+    globalThis.window = { AudioContext: globalThis.AudioContext }
+    const sAnn = createCascadeLiveSession({
+      sessionId: 'b-ann-rec',
+      actions: {
+        speech: () => ({
+          catalog: async () => ({
+            ok: true,
+            value: {
+              selection: { mode: 'auto', providerId: 'local' },
+              providers: [{ id: 'local', preparation: { phase: 'ready' } }],
+              maxDurationSeconds: 60,
+            },
+          }),
+          transcribe: () => {
+            transcribeCalls += 1
+            if (transcribeCalls === 1) return new Promise(r => { resolveFirstAsr = () => r({ ok: true, value: { text: 'Run build' } }) })
+            return Promise.resolve({ ok: true, value: { text: 'And run tests' } })
+          },
+        }),
+        send: async () => {},
+        synthesizeSpeech: async ({ text }) => { spokenAnn.push(text); return clip() },
+        watchStream: () => () => {},
+      },
+      getPrefs: () => ({ deepseekServices: { tts: 'deepseek', voice: 'stella', asr: false } }),
+      getRunning: () => true,
+      onState: p => phasesAnn.push(p),
+    })
+    await sAnn.start()
+    await tick()
+    const pushAnn = (amp) => {
+      const buf = new Float32Array(1024).fill(amp)
+      audioCbAnn({ inputBuffer: { getChannelData: () => buf } })
+    }
+    performance.now = () => fakeNow
+    try {
+      // Utterance 1 completes -> enters transcribing (ASR pending).
+      for (let i = 0; i < 6; i += 1) { fakeNow += 60; pushAnn(0.25) }
+      for (let i = 0; i < 25; i += 1) { fakeNow += 80; pushAnn(0.001) }
+      // User starts Utterance 2 while Utterance 1 is still transcribing.
+      for (let i = 0; i < 6; i += 1) { fakeNow += 60; pushAnn(0.25) }
+    } finally {
+      performance.now = prevPerfNow
+    }
+    assert.equal(phasesAnn.at(-1), 'hearing')
+    // Utterance 1 ASR finishes while Utterance 2 is STILL recording!
+    resolveFirstAsr()
+    await tick()
+    assert.equal(phasesAnn.at(-1), 'hearing')
+    // Approval reminder arrives during Utterance 2 recording -> MUST NOT speak over mic.
+    sAnn.notifyWorkEvent('Approval needed on screen.')
+    await tick()
+    assert.equal(spokenAnn.length, 0)
+    // Utterance 2 finishes -> submits -> queued approval reminder now plays cleanly!
+    performance.now = () => fakeNow
+    try {
+      for (let i = 0; i < 25; i += 1) { fakeNow += 80; pushAnn(0.001) }
+    } finally {
+      performance.now = prevPerfNow
+    }
+    await tick()
+    await tick()
+    assert.deepEqual(spokenAnn, ['Approval needed on screen.'])
+    FakeAudio.all.at(-1).end()
+    await tick()
+    sAnn.stop()
+
     session.stop()
   } finally {
     globalThis.window = prevWin
