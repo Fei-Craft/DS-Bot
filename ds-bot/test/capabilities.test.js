@@ -376,8 +376,8 @@ test('queued turns exclude consecutive dropped packs while the first disposal is
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'first' }] }))
   await agent.whenIdle()
   await disposing.promise
-  assert.deepEqual(rt.mountedMcpToolsOf('chief', agent).map(tool => tool.name), ['mcp__anchor__ping'])
-  assert.deepEqual(rt.mountedMcpToolsOf('chief', { session: agent.session }), [])
+  assert.deepEqual(rt.mountedMcpOf('chief', agent).tools.map(tool => tool.name), ['mcp__anchor__ping'])
+  assert.deepEqual(rt.mountedMcpOf('chief', { session: agent.session }), { tools: [], sections: [] })
   assert.equal(seen.length, 3)
   assert.deepEqual(seen[0].sort(), ['mcp__guide__ping', 'mcp__slow__ping'])
   assert.deepEqual(seen[1], ['mcp__guide__ping'])
@@ -977,9 +977,65 @@ test('a malformed attached pack does not prevent healthy capabilities from mount
   const { mounts, rt, skills } = env
   await rt.capabilitySave({ ...mcp('healthy'), transport: 'streamable-http', url: 'https://example.test/mcp' }, { ui: true })
   rt.state.capabilities.items.broken = { name: 'broken', kind: 'pack', items: ['missing'] }
-  rt.state.bots.chief.capabilities = ['broken', 'healthy']
+  rt.state.capabilities.items.damaged = { name: 'damaged', kind: 'pack', items: {} }
+  rt.state.bots.chief.capabilities = ['broken', 'damaged', 'healthy']
   await created(env)({ agent: testAgent('chief', mounts, skills) })
   assert.deepEqual(mounts.filter(record => record.config?.serverName).map(record => record.config.serverName), ['healthy'])
+  assert.deepEqual(rt.capabilityLibraryView().find(item => item.name === 'damaged').items, [])
+  assert.equal(rt.capabilityStatusesView().chief.healthy.state, 'ready')
+})
+
+test('local CLI tools and prompt ignore same-named global registrations after a failed capability mount', async t => {
+  const root = new Context()
+  await mountAgentLoopTestDependencies(root)
+  await mountAgentLoopTestHarness(root)
+  const state = team()
+  state.bots.chief.model = 'local-codex-cli/default'
+  const tool = (name, description) => ({
+    name: `mcp__${name}__ping`, description, parameters: { type: 'object', properties: {} },
+    output: { schema: { type: 'string' }, render: () => [] }, execute: async () => 'pong',
+  })
+  const env = await setup({ state, beforeLoad: ({ ctx, mcpPlugin }) => {
+    const get = ctx.get
+    ctx.get = name => name === 'agents' ? root.agents : get(name)
+    ctx.tools = root.tools
+    mcpPlugin.inject = ['tools', 'systemPrompt']
+    mcpPlugin.apply = (c, config) => {
+      if (config.serverName === 'failed') throw new Error('test mount failure')
+      c.tools.register(tool(config.serverName, 'owned tool'))
+      c.systemPrompt.section({ name: `mcp:${config.serverName}`, order: 4, text: 'owned instructions', interpolate: false })
+    }
+  } })
+  t.after(async () => {
+    await env.dispose()
+    await root.fiber.dispose()
+  })
+  const { rt, ctx } = env
+  rt.contextRuntime.isLocal = () => true
+  const assembleHook = ctx.listeners.get('system-prompt/assemble').find(listener => listener.name === 'scopeTeamTools')
+  root.on('system-prompt/assemble', assembleHook)
+  for (const name of ['owned', 'failed', 'foreign']) {
+    root.tools.register(tool(name, 'global tool'))
+    root.systemPrompt.section({ name: `mcp:${name}`, order: 4, text: 'global instructions', interpolate: false })
+  }
+  for (const name of ['owned', 'failed']) {
+    await rt.capabilitySave({ ...mcp(name), transport: 'streamable-http', url: 'https://example.test/mcp' }, { ui: true })
+  }
+  rt.state.bots.chief.capabilities = ['owned', 'failed']
+  const chief = await root.agentLoop.create(SessionId('chief'))
+  const worker = await root.agentLoop.create(SessionId('worker'))
+  await created(env)({ agent: chief })
+  await created(env)({ agent: worker })
+  const sectionsOf = async agent => (await root.systemPrompt.assemble({ agent, scope: agent })).sections
+    .filter(section => section.name.startsWith('mcp:'))
+  assert.deepEqual(await sectionsOf(chief), [{ name: 'mcp:owned', text: 'owned instructions', interpolate: false }])
+  assert.deepEqual(await sectionsOf(worker), [])
+  const adapter = ctx.adapters.at(-1).adapter
+  const mcpToolsOf = agent => adapter.deps.toolsFor({ sessionId: agent.id, tools: root.tools.schemas(agent) })
+    .filter(tool => tool.name.startsWith('mcp__'))
+    .map(({ name, description }) => ({ name, description }))
+  assert.deepEqual(mcpToolsOf(chief), [{ name: 'mcp__owned__ping', description: 'owned tool' }])
+  assert.deepEqual(mcpToolsOf(worker), [])
 })
 
 test('mounts agent-only MCP and skills, remounts changed config, resolves scoped secrets and reports missing secrets', async t => {

@@ -59,6 +59,7 @@ export function expandCapabilityNames(capabilities, library) {
     const item = own(library, name)
     if (!item) throw new Error(`No capability named ${name}.`)
     if (item.kind === 'pack') {
+      if (item.items != null && !Array.isArray(item.items)) throw new Error(`Pack ${name} has invalid items.`)
       for (const childName of item.items ?? []) {
         const child = own(library, childName)
         if (!child || !['mcp', 'skill'].includes(child.kind)) throw new Error(`Pack ${name} refers to an unavailable capability ${childName}.`)
@@ -994,7 +995,8 @@ export function install(rt) {
           if (status) statuses[name] = status
           continue
         }
-        const children = (item.items ?? []).map(child => statusFor(bot.id, child, allowedSessions)).filter(Boolean)
+        if (!Array.isArray(item.items)) continue
+        const children = item.items.map(child => statusFor(bot.id, child, allowedSessions)).filter(Boolean)
         const status = children.find(status => status.state === 'error')
           ?? children.find(status => status.state === 'needs-approval')
           ?? children.find(status => status.state === 'connecting')
@@ -1051,7 +1053,7 @@ export function install(rt) {
     ...item,
     ...(item.env ? { env: { ...item.env } } : {}),
     ...(item.headers ? { headers: { ...item.headers } } : {}),
-    ...(item.items ? { items: [...item.items] } : {}),
+    ...(Array.isArray(item.items) ? { items: [...item.items] } : item.kind === 'pack' ? { items: [] } : {}),
     ...(item.ownedSecrets ? { ownedSecrets: [...item.ownedSecrets] } : {}),
   }))
 
@@ -1233,8 +1235,10 @@ export function install(rt) {
           connectionKey: entry.connectionKey,
           snapshotKey: entry.snapshotKey,
           active: true,
+          ready: false,
           registrations: new Set(),
           toolDefinitions: new Map(),
+          promptSections: new Map(),
           name,
           sessionId,
           attempt,
@@ -1245,18 +1249,16 @@ export function install(rt) {
         }
         agentMounts.set(name, mounted)
         try {
-          const register = (create, definition) => {
+          const register = (create, owned, value) => {
             if (!mounted.active) return () => {}
             const unregister = create()
             const remove = () => {
               mounted.registrations.delete(remove)
-              mounted.toolDefinitions.delete(remove)
+              owned?.delete(remove)
               return unregister()
             }
             mounted.registrations.add(remove)
-            if (typeof definition?.name === 'string' && definition.name.startsWith(`mcp__${name}__`)) {
-              mounted.toolDefinitions.set(remove, definition)
-            }
+            owned?.set(remove, value)
             return remove
           }
           const plugin = activeItem.kind === 'skill'
@@ -1281,8 +1283,17 @@ export function install(rt) {
           if (activeItem.kind === 'mcp') {
             const tools = agent.ctx.tools
             const scopedTools = Object.create(tools ?? null)
-            scopedTools.register = (...args) => register(() => tools.register(...args), args[0])
-            mountContext = agent.ctx.extend({ tools: scopedTools })
+            scopedTools.register = (definition, ...args) => register(() => tools.register(definition, ...args),
+              typeof definition?.name === 'string' && definition.name.startsWith(`mcp__${name}__`) ? mounted.toolDefinitions : undefined, definition)
+            const systemPrompt = agent.ctx.systemPrompt
+            if (systemPrompt) {
+              const scopedPrompt = Object.create(systemPrompt)
+              scopedPrompt.section = section => register(() => systemPrompt.section(section),
+                section?.name === `mcp:${config.serverName}` ? mounted.promptSections : undefined, section)
+              mountContext = agent.ctx.extend({ tools: scopedTools, systemPrompt: scopedPrompt })
+            } else {
+              mountContext = agent.ctx.extend({ tools: scopedTools })
+            }
           }
           const fiber = activeItem.kind === 'skill' ? mountContext.plugin(plugin) : mountContext.plugin(plugin, config)
           mounted.fiber = fiber
@@ -1292,7 +1303,9 @@ export function install(rt) {
             if (mounted.active) await disposeMount(mounted)
             return
           }
+          mounted.ready = true
           statusSet(bot.id, name, sessionId, { state: 'ready' })
+          if (mounted.toolDefinitions.size > 0) rt.notifyLocalAgentToolsChanged?.(sessionId)
         } catch (error) {
           if (isStale() || agentMounts.get(name) !== mounted) {
             if (agentMounts.get(name) === mounted) agentMounts.delete(name)
@@ -2376,7 +2389,8 @@ export function install(rt) {
     const lines = [...(bot.packs ?? [])].sort().flatMap(name => {
       const item = own(library(), name)
       if (!item) return []
-      const summary = String(item.description || (item.kind === 'mcp' ? 'MCP server' : item.kind === 'skill' ? 'Skill instructions' : `Includes ${(item.items ?? []).join(', ') || 'no items'}`)).replace(/\s+/g, ' ').trim().slice(0, 120)
+      const items = Array.isArray(item.items) ? item.items.join(', ') : ''
+      const summary = String(item.description || (item.kind === 'mcp' ? 'MCP server' : item.kind === 'skill' ? 'Skill instructions' : `Includes ${items || 'no items'}`)).replace(/\s+/g, ' ').trim().slice(0, 120)
       return [`- ${name}: ${summary}`]
     })
     return lines.length ? ['# Feature packs', ...lines, 'Call use_pack when a task needs one of these packs.'].join('\n') : ''
@@ -2590,14 +2604,18 @@ export function install(rt) {
     }
     return result
   }
-  const mountedMcpToolsOf = (sessionId, agent) => {
+  const mountedMcpOf = (sessionId, agent) => {
     const tracked = agents.get(sessionId)?.deref()
-    if (!tracked || (agent !== undefined && agent !== tracked)) return []
-    const definitions = []
+    const tools = []
+    const sections = []
+    if (!tracked || (agent !== undefined && agent !== tracked)) return { tools, sections }
     for (const mount of mounts.get(tracked)?.values() ?? []) {
-      if (mount.active) definitions.push(...mount.toolDefinitions.values())
+      if (mount.active && mount.ready) {
+        tools.push(...mount.toolDefinitions.values())
+        sections.push(...mount.promptSections.values())
+      }
     }
-    return definitions
+    return { tools, sections }
   }
   Object.assign(rt, {
     capabilitySave,
@@ -2620,6 +2638,6 @@ export function install(rt) {
     hasLoadedPacks: sessionId => (loaded.get(sessionId)?.size ?? 0) > 0,
     loadedPacksOf: sessionId => new Set(loaded.get(sessionId)?.keys() ?? []),
     loadedPackStatusesOf,
-    mountedMcpToolsOf,
+    mountedMcpOf,
   })
 }

@@ -23,7 +23,6 @@ import { expandHome, within } from './folders.js'
 import { missingFileRefs } from './claims.js'
 import { absoluteLinks } from './links.js'
 import { isLocalAgentRoute, splitProfileRoute } from './local-agents/engines.js'
-import { userMcpPrefixes } from './local-agents/bridged-mcp.js'
 import { NAME_MAX } from './requests.js'
 import { serviceOf } from './services.js'
 import { roomNote, roomRequest, waitsOnMember } from './room-message.js'
@@ -164,7 +163,7 @@ export function toolNamesOf(ctx, agent) {
 // bindings a PTC root's programs call, inherited scheduling tools included —
 // resolve through `registered(name, scope)` (#2624 P1). Up to 0.2.2, `get` is
 // itself the registration lookup, so it stays the fallback.
-export function toolSchemasByName(ctx, agent, names) {
+export function toolSchemasByName(ctx, agent, names, accepts = () => true) {
   const lookup = (tools) => typeof tools?.registered === 'function' ? name => tools.registered(name, agent)
     : typeof tools?.get === 'function' ? name => tools.get(name, agent)
       : undefined
@@ -179,7 +178,7 @@ export function toolSchemasByName(ctx, agent, names) {
     } catch {
       return undefined
     }
-    const schema = projectToolSchemaEntry(entry)
+    const schema = accepts(entry) ? projectToolSchemaEntry(entry) : undefined
     if (schema !== undefined) projected.push(schema)
   }
   return projected
@@ -3632,13 +3631,9 @@ export function install(rt) {
     const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id)])
     const localCli = rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true
     const bridged = localCli ? new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action']) : undefined
-    const mcpPrefixes = localCli ? userMcpPrefixes(rt, id) : []
-    const isUserMcp = name => {
-      for (let i = 0; i < mcpPrefixes.length; i += 1) {
-        if (typeof name === 'string' && name.startsWith(mcpPrefixes[i])) return true
-      }
-      return false
-    }
+    const mounted = localCli ? rt.mountedMcpOf?.(id, agent) : undefined
+    const mcpTools = new Set(mounted?.tools.map(tool => tool.name))
+    const mcpSections = new Set(mounted?.sections.map(section => section.name))
     const scopedTools = scoped.get(id)?.added
     const hasBridgedTool = name => bridged?.has(name) && !hidden.has(name) && scopedTools?.has(name) === true
     const dropTool = tool => hidden.has(tool?.name) || isConnectorDeniedTool(rt.selfOf(id), tool?.name)
@@ -3647,8 +3642,9 @@ export function install(rt) {
       if (HIDDEN_SECTIONS.has(name)) return true
       if (typeof name === 'string' && name.startsWith('tool:')) {
         const toolName = name.slice(5)
-        return hidden.has(toolName) || (bridged !== undefined && !bridged.has(toolName) && !isUserMcp(toolName))
+        return hidden.has(toolName) || (localCli && !bridged.has(toolName) && !mcpTools.has(toolName))
       }
+      if (localCli && typeof name === 'string' && name.startsWith('mcp:')) return !mcpSections.has(name)
       // Plugins can contribute tool instructions outside the tool: namespace.
       // Local CLIs need only DS Bot context and prose for bridged tools.
       return localCli && !LOCAL_CLI_SECTIONS.has(name) && !rt.isBridgedPluginPromptSection?.(name, hasBridgedTool)

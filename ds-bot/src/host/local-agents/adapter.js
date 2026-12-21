@@ -2039,6 +2039,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         // and any HTTP request captured in an older admission epoch is refused.
         const gated = this.loopbackGateError(live, admissionEpoch)
         if (gated !== undefined) return gated
+        if (typeof name === 'string' && name.startsWith('mcp__') && !live.tools?.()?.some(tool => tool.name === name)) {
+          return { isError: true, text: `Tool "${name}" is not available in this session.` }
+        }
         const argsKey = stableCallArgs(args)
         if (argsKey !== undefined) {
           for (const entry of live.pending.values()) {

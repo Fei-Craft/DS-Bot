@@ -3916,12 +3916,6 @@ test('the loopback bridge carries the DSH schedule tools alongside the team tool
 test('the loopback bridge carries MCP capabilities attached to that Bot', async (t) => {
   const agents = new Map()
   const ctx = fakeContext({ services: { agents } })
-  const library = {
-    'layerfs-admin': { name: 'layerfs-admin', kind: 'mcp' },
-    notes: { name: 'notes', kind: 'skill' },
-    ops: { name: 'ops', kind: 'pack', items: ['layerfs-admin', 'notes'] },
-    broken: { name: 'broken', kind: 'pack', items: ['missing'] },
-  }
   const bots = {
     n: { id: 'n', capabilities: ['broken', 'layerfs-admin', 'notes'] },
     other: { id: 'other', capabilities: [] },
@@ -3935,26 +3929,7 @@ test('the loopback bridge carries MCP capabilities attached to that Bot', async 
     save: async () => {},
     botOf: id => bots[id],
     selfOf: sessionId => sessionId === 's-other' ? 'other' : sessionId === 's-pack' ? 'pack' : 'n',
-    capabilityLibraryView: () => Object.values(library),
-    expandCapabilities(names) {
-      const expanded = new Set()
-      for (const name of names) {
-        const item = library[name]
-        if (!item) throw new Error(`No capability named ${name}.`)
-        if (item.kind === 'pack') {
-          for (const childName of item.items ?? []) {
-            const child = library[childName]
-            if (!child || !['mcp', 'skill'].includes(child.kind)) throw new Error(`Pack ${name} refers to an unavailable capability ${childName}.`)
-            expanded.add(childName)
-          }
-        } else if (item.kind === 'mcp' || item.kind === 'skill') {
-          expanded.add(name)
-        } else {
-          throw new Error(`Capability ${name} has an unknown kind.`)
-        }
-      }
-      return expanded
-    },
+    capabilityLibraryView: () => { throw new TypeError('pack items are not iterable') },
     loadedPacksOf: sessionId => sessionId === 's-pack' ? new Set(['broken', 'ops']) : new Set(),
   }
   installLocalAgents(rt)
@@ -3962,6 +3937,12 @@ test('the loopback bridge carries MCP capabilities attached to that Bot', async 
   const adapter = ctx.adapters?.[0]?.adapter
   const given = ['message_bot', 'bash', 'mcp__layerfs-admin__store_list', 'mcp__notes__read', 'mcp__other-mcp__ping', 'schedule_create']
     .map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
+  const [teamTool, , mcpTool, , foreignTool, scheduleTool] = given
+  let mounted = [mcpTool]
+  rt.mountedMcpOf = (id, scope) => {
+    assert.equal(scope, agents.get(id))
+    return { tools: id === 's-n' || id === 's-pack' ? mounted : [], sections: [] }
+  }
   const namesOf = sessionId => adapter.deps.toolsFor({ tools: given, sessionId }, sessionId).map(tool => tool.name)
   const own = namesOf('s-n')
   assert.ok(own.includes('mcp__layerfs-admin__store_list'), 'an attached MCP capability crosses')
@@ -3974,7 +3955,6 @@ test('the loopback bridge carries MCP capabilities attached to that Bot', async 
   assert.ok(namesOf('s-pack').includes('mcp__layerfs-admin__store_list'), 'a pack loaded in this session crosses')
   assert.ok(!adapter.deps.toolsFor({ tools: given }).some(tool => tool.name === 'mcp__layerfs-admin__store_list'), 'a call with no session does not guess')
 
-  const [teamTool, , mcpTool, , foreignTool, scheduleTool] = given
   const expected = [teamTool.name, scheduleTool.name, mcpTool.name]
   const agent = ctx.scopeAgent('s-pack')
   agents.set('s-pack', agent)
@@ -3986,6 +3966,8 @@ test('the loopback bridge carries MCP capabilities attached to that Bot', async 
     return given
   }
   assert.deepEqual(bridged(ptcOptions), [teamTool.name, mcpTool.name, scheduleTool.name])
+  mounted = []
+  assert.deepEqual(bridged(ptcOptions), [teamTool.name, scheduleTool.name], 'a same-named connector stays out when the mount fails')
 
   ctx.tools.getAll = () => ptcOptions.tools
   const registrations = new Map([teamTool, scheduleTool, mcpTool, foreignTool].map(tool => [tool.name, tool]))
@@ -3995,15 +3977,12 @@ test('the loopback bridge carries MCP capabilities attached to that Bot', async 
     probes.push(name)
     return registrations.get(name)
   }
-  let mounted = [mcpTool, mcpTool, foreignTool]
-  rt.mountedMcpToolsOf = (id, scope) => {
-    assert.equal(id, 's-pack')
-    assert.equal(scope, agent)
-    return mounted
-  }
+  mounted = [mcpTool, mcpTool]
   assert.deepEqual(bridged(ptcOptions), expected)
   assert.equal(probes.filter(name => name === mcpTool.name).length, 1)
   assert.ok(!probes.includes(foreignTool.name))
+  registrations.set(mcpTool.name, { ...mcpTool, description: 'same-named custom connector' })
+  assert.deepEqual(bridged(ptcOptions), [teamTool.name, scheduleTool.name], 'a probe cannot substitute a different registration')
 
   const secondTool = { ...mcpTool, name: 'mcp__layerfs-admin__store_get' }
   mounted = [secondTool]

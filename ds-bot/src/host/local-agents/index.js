@@ -10,7 +10,6 @@ import { satisfies } from 'semver'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
 import { output, projectToolSchemaEntry, toolSchemasByName, toolSchemasOf } from '../tools.js'
-import { bridgeAllows, userMcpPrefixes } from './bridged-mcp.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
 import { CodexEngine } from './codex.js'
@@ -576,27 +575,31 @@ export function install(rt, {
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
       const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_HARNESS_TOOLS])
-      const prefixes = userMcpPrefixes(rt, sessionId)
-      const allow = tool => bridgeAllows(names, prefixes, tool)
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
+      const mounted = rt.mountedMcpOf?.(sessionId, liveAgent)?.tools ?? []
+      const owned = new Set(mounted)
+      const capabilityNames = new Set(mounted.map(tool => tool.name))
+      const accepts = definition => names.has(definition?.name) || owned.has(definition)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
-      if (live !== undefined) return live.filter(allow)
+      if (live !== undefined) {
+        const probed = capabilityNames.size === 0 ? [] : toolSchemasByName(ctx, liveAgent, capabilityNames, accepts)
+        const capabilities = new Map((probed ?? mounted.map(projectToolSchemaEntry)).map(tool => [tool.name, tool]))
+        return live.flatMap(tool => names.has(tool.name) ? [tool] : capabilities.has(tool.name) ? [capabilities.get(tool.name)] : [])
+      }
       // Under a PTC root whose bulk enumeration returns only `run_code` (or throws),
       // probe the registry per bridged tool name so Agent-scoped registrations and
       // restrictions remain authoritative (#2553).
-      const mounted = prefixes.length === 0 ? undefined : rt.mountedMcpToolsOf?.(sessionId, liveAgent)?.filter(allow)
       const probed = liveAgent === undefined ? undefined
-        : toolSchemasByName(ctx, liveAgent, new Set([...names, ...(mounted ?? []).map(tool => tool.name)]))
-      if (probed?.length > 0) return probed.filter(allow)
+        : toolSchemasByName(ctx, liveAgent, new Set([...names, ...capabilityNames]), accepts)
+      if (probed?.length > 0) return probed
 
       // Refresh mounted MCP schemas even when the host cannot probe; the options
       // list belongs to the turn that opened the bridge, not the current tool set.
-      const fromOptions = (options?.tools ?? [])
-        .filter(probed === undefined && mounted === undefined ? allow : tool => names.has(tool?.name))
+      const fromOptions = (options?.tools ?? []).filter(tool => names.has(tool?.name))
       const ptcOnly = Array.isArray(options?.tools) && options.tools.some(tool => tool?.name === 'run_code')
       const fallback = fromOptions.length === 0 && ptcOnly && sessionId !== undefined
-        ? (rt.scopedToolsOf?.(sessionId) ?? []).filter(allow) : fromOptions
-      if (probed !== undefined || !mounted?.length) return fallback
+        ? (rt.scopedToolsOf?.(sessionId) ?? []).filter(tool => names.has(tool?.name)) : fromOptions
+      if (probed !== undefined || mounted.length === 0) return fallback
       const schemas = new Map(fallback.map(tool => [tool.name, tool]))
       for (const tool of mounted) {
         const schema = projectToolSchemaEntry(tool)
