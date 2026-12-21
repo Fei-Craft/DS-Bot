@@ -4,7 +4,7 @@ import { createElement as h, useCallback, useEffect, useRef, useState } from 're
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { CheckIcon, CloseIcon, CopyIcon } from '../../../ds-bot/src/client/icons.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
-import { accountBus, suppressAttempt, trackAttemptId } from './deepseek-account-bus.js'
+import { accountBus, hasNewerStart, suppressAttempt, trackAttemptId } from './deepseek-account-bus.js'
 import {
   authorizeUrlWithTheme,
   claimDesktopAttemptAutoOpen,
@@ -46,7 +46,7 @@ async function copyTextToClipboard(text) {
   return ok
 }
 
-export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, cancelSignIn, complete, useApiKey, leaving = false }) {
+export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, cancelSignIn, complete, useApiKey: openApiKey, leaving = false }) {
   const state = useAccount(value => value)
   const view = state?.view ?? null
   const attempt = view?.attempt ?? null
@@ -78,7 +78,7 @@ export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, c
     const liveAttempt = busView?.attempt ?? null
     const liveActive = Boolean(liveAttempt?.id && busView?.status !== 'credential-stored' && isActivePhase(liveAttempt.phase))
     const ownId = ownAttemptIdRef.current
-    const stillOwns = ownStartSeqRef.current !== 0 && ownStartSeqRef.current === accountBus.startSeq
+    const stillOwns = ownStartSeqRef.current !== 0 && !hasNewerStart(ownStartSeqRef.current)
     ownAttemptIdRef.current = null
     ownStartSeqRef.current = 0
     if (ownId && stillOwns) clearPendingDesktopAutoOpen(ownId)
@@ -106,7 +106,7 @@ export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, c
   const dismiss = useCallback(() => {
     if (committing) return
     intentGenRef.current += 1
-    const takenOver = accountBus.startSeq !== seenStartSeqRef.current
+    const takenOver = hasNewerStart(seenStartSeqRef.current)
     abandonAttempt(!takenOver && signingIn && attempt?.id ? attempt.id : null)
     complete()
   }, [committing, signingIn, attempt?.id, abandonAttempt, complete])
@@ -145,18 +145,8 @@ export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, c
     if (starting || cancelling || leavingRef.current) return
     const gen = ++intentGenRef.current
     const isIntentValid = () => mountedRef.current && !leavingRef.current && gen === intentGenRef.current
-    setStarting(true)
-    setError('')
-    ownAttemptIdRef.current = null
-    ownStartSeqRef.current = 0
-    try {
-      const startPromise = startSignIn({ isIntentValid })
-      const startSeq = accountBus.startSeq
-      ownStartSeqRef.current = startSeq
-      seenStartSeqRef.current = startSeq
-      const next = await startPromise
+    const applyStartReply = (next, startSeq) => {
       if (!isIntentValid()) return
-      if (next?.stale || next?.superseded) return
       if (next?.available === false) {
         setError(t('Account management is not available on this host.'))
         return
@@ -173,6 +163,24 @@ export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, c
       } else if (nextAttempt.id && (nextAttempt.phase === 'initializing' || nextAttempt.phase === 'waiting-browser')) {
         setPendingDesktopAutoOpen(nextAttempt.id)
       }
+    }
+    setStarting(true)
+    setError('')
+    ownAttemptIdRef.current = null
+    ownStartSeqRef.current = 0
+    try {
+      let startSeq = 0
+      const startPromise = startSignIn({
+        isIntentValid,
+        onPromote: promoted => applyStartReply(promoted, startSeq),
+      })
+      startSeq = accountBus.startSeq
+      ownStartSeqRef.current = startSeq
+      seenStartSeqRef.current = startSeq
+      const next = await startPromise
+      if (!isIntentValid()) return
+      if (next?.stale || next?.superseded) return
+      applyStartReply(next, startSeq)
     } catch (failure) {
       if (isIntentValid()) {
         setError(hostText(failure?.message ?? String(failure)))
@@ -187,7 +195,7 @@ export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, c
     intentGenRef.current += 1
     const attemptId = attempt?.id
     if (starting || !attemptId) {
-      const stillOwns = ownStartSeqRef.current !== 0 && ownStartSeqRef.current === accountBus.startSeq
+      const stillOwns = ownStartSeqRef.current !== 0 && !hasNewerStart(ownStartSeqRef.current)
       abandonAttempt(signingIn && attemptId && (stillOwns || !starting) ? attemptId : null)
       complete()
       return
@@ -209,12 +217,12 @@ export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, c
   }, [attempt?.id, signingIn, starting, cancelling, committing, abandonAttempt, cancelSignIn, complete])
 
   const switchToApiKey = useCallback(() => {
-    if (committing || typeof useApiKey !== 'function') return
+    if (committing || typeof openApiKey !== 'function') return
     intentGenRef.current += 1
-    const takenOver = accountBus.startSeq !== seenStartSeqRef.current
+    const takenOver = hasNewerStart(seenStartSeqRef.current)
     abandonAttempt(!takenOver && signingIn && attempt?.id ? attempt.id : null)
-    useApiKey()
-  }, [committing, signingIn, attempt?.id, abandonAttempt, useApiKey])
+    openApiKey()
+  }, [committing, signingIn, attempt?.id, abandonAttempt, openApiKey])
 
   const copyLink = useCallback(async () => {
     if (!authorizeUrl) return
@@ -280,7 +288,7 @@ export function DesktopDeepSeekSignInModal({ useAccount, refresh, startSignIn, c
       ? h('p', { className: 'bt-error', role: 'alert' }, failureMessage)
       : null),
   h('div', { className: 'dsb-signin-foot' },
-    typeof useApiKey === 'function'
+    typeof openApiKey === 'function'
       ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: committing, onClick: switchToApiKey }, t('Enter a DeepSeek API key'))
       : null,
     h('div', { className: 'dsb-signin-actions' },

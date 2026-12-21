@@ -7,8 +7,14 @@ import { createSource } from '../../../ds-bot/src/client/sources.js'
 import {
   accountBus,
   beginSignInStart,
+  didStartProduce,
+  hasLiveStart,
+  hasNewerStart,
+  holdSignInStart,
+  isStartReplaced,
   isTerminalPhase,
   publishDesktopAccountState,
+  settleSignInStart,
   subscribeDesktopAccountState,
   suppressAttempt,
   trackAttemptId,
@@ -43,22 +49,23 @@ export function createDesktopAccountBridge({ call, after, work, refreshModels, l
   const runFetch = (slot, details, onReply) => {
     if (slots[slot]) return slots[slot]
     const startedAt = rev
+    const startedSeq = accountBus.startSeq
     const pending = Promise.resolve(call('engine-account-state', { details, ...accountPayload() }))
-      .then(r => (startedAt === rev ? onReply(r) : snap()))
+      .then(r => (startedAt === rev && (startedSeq === accountBus.startSeq || !hasLiveStart() || r?.view?.status === CRED) ? onReply(r) : snap()))
       .catch(snap)
       .finally(() => { if (slots[slot] === pending) slots[slot] = null })
     return (slots[slot] = pending)
   }
 
-  const applyReply = (reply, { broadcast = true, skipDetails = false, mutation = false, cancelId } = {}) => {
+  const applyReply = (reply, { broadcast = true, skipDetails = false, mutation = false, cancelId, startSeq } = {}) => {
     if (!reply || typeof reply !== 'object') return snap()
     const next = { available: reply.available !== false, view: reply.view ?? null }
     const prev = snap()
     const changed = prev.available !== next.available || JSON.stringify(prev.view) !== JSON.stringify(next.view)
     const becameIn = prev.view?.status !== CRED && next.view?.status === CRED
     if (changed) account.set(next)
-    if (broadcast && (changed || mutation || cancelId || !accountBus.state)) {
-      publishDesktopAccountState(reply, { source: bridgeId, mutation, cancelId })
+    if (broadcast && (changed || mutation || cancelId || startSeq || !accountBus.state)) {
+      publishDesktopAccountState(reply, { source: bridgeId, mutation, cancelId, startSeq })
     }
     if (becameIn) {
       syncModels()
@@ -77,17 +84,19 @@ export function createDesktopAccountBridge({ call, after, work, refreshModels, l
     applyReply(reply, { broadcast: false })
   })
 
-  const startSignIn = async ({ isIntentValid } = {}) => {
+  const startSignIn = async ({ isIntentValid, onPromote } = {}) => {
     const tok = beginSignInStart()
+    bump()
     const origin = typeof window !== 'undefined' && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(window.location?.origin ?? '') ? window.location.origin : undefined
-    const reply = await call('engine-account-signin', { ...(origin && { callbackOrigin: origin }), loginSource: 'desktop', ...accountPayload() })
-    const att = reply?.view?.attempt
-    const id = att?.id
-    const curId = accountBus.state?.view?.attempt?.id
-    const replacedOnBus = Boolean(curId && curId !== tok.preId && curId !== id)
-    const replaced = reply?.superseded === true || accountBus.epoch !== tok.epoch || accountBus.startSeq !== tok.seq || replacedOnBus
-    if (isIntentValid && !isIntentValid()) {
-      if (!replaced && id && reply.view.status !== CRED && !isTerminalPhase(att.phase) && !accountBus.can.has(id)) {
+    let reply
+    try {
+      reply = await call('engine-account-signin', { ...(origin && { callbackOrigin: origin }), loginSource: 'desktop', ...accountPayload() })
+    } catch (error) {
+      settleSignInStart(tok, false)
+      throw error
+    }
+    const cancelOrphan = (att, id) => {
+      if (id && reply.view?.status !== CRED && !isTerminalPhase(att.phase) && !accountBus.can.has(id)) {
         markCancel(id)
         void Promise.resolve(call('engine-account-cancel', { attemptId: id })).then((res) => {
           const cur = accountBus.state?.view?.attempt
@@ -97,20 +106,57 @@ export function createDesktopAccountBridge({ call, after, work, refreshModels, l
             applyReply(res, { cancelId: id })
           }
         }).catch(() => {})
-      } else if (id && id !== curId && (reply?.superseded === true || replacedOnBus)) suppressAttempt(id)
-      return { ...reply, stale: true }
-    }
-    if (replaced || (id && accountBus.sup.has(id))) {
-      if (reply?.superseded === true || replacedOnBus) {
-        if (id && id !== curId) suppressAttempt(id)
-        bump()
-        void refresh()
       }
-      return { ...reply, stale: true }
     }
-    bump()
-    applyReply(reply)
-    return reply
+    const finish = (promoted = false) => {
+      const att = reply?.view?.attempt
+      const id = att?.id
+      const curId = accountBus.state?.view?.attempt?.id
+      const produced = didStartProduce(tok, reply)
+      const replacedOnBus = isStartReplaced(tok, reply)
+      if (isIntentValid && !isIntentValid()) {
+        if (!replacedOnBus && !hasNewerStart(tok.seq)) {
+          settleSignInStart(tok, produced)
+          cancelOrphan(att, id)
+        } else {
+          settleSignInStart(tok, false)
+          if (id && id !== curId && replacedOnBus) suppressAttempt(id)
+        }
+        return true
+      }
+      if (!produced) {
+        const didPromote = settleSignInStart(tok, false)
+        if (!didPromote && !hasLiveStart() && !replacedOnBus && accountBus.epoch === tok.epoch) {
+          bump()
+          applyReply(reply)
+        }
+        return false
+      }
+      if (replacedOnBus || accountBus.epoch !== tok.epoch || (id && accountBus.sup.has(id))) {
+        settleSignInStart(tok, reply?.superseded === true)
+        if (replacedOnBus) {
+          if (id && id !== curId) suppressAttempt(id)
+          bump()
+          void refresh()
+        }
+        return true
+      }
+      if (!promoted && hasNewerStart(tok.seq)) {
+        holdSignInStart(tok, () => {
+          if (!finish(true)) {
+            onPromote?.(reply)
+            return true
+          }
+          return false
+        })
+        return true
+      }
+      settleSignInStart(tok, true)
+      bump()
+      applyReply(reply, { startSeq: tok.seq })
+      return false
+    }
+    return finish(false) ? { ...reply, stale: true } : reply
   }
 
   const runMutation = async (endpoint, payload, startEpoch, targetId, applyMeta) => {

@@ -7,7 +7,13 @@ import { Dialog } from '../../../../ds-bot/src/client/ui/dialog.js'
 import {
   accountBus,
   beginSignInStart,
+  didStartProduce,
+  hasLiveStart,
+  hasNewerStart,
+  holdSignInStart,
+  isStartReplaced,
   publishDesktopAccountState,
+  settleSignInStart,
   subscribeDesktopAccountState,
   suppressAttempt,
   trackAttemptId,
@@ -19,7 +25,6 @@ import {
   getDesktopAccountState,
   isEligibleAutoOpenView,
   isMutationObsolete,
-  isStartObsolete,
   setPendingDesktopAutoOpen,
   syncPendingDesktopAutoOpen,
 } from '../deepseek-account-open.js'
@@ -145,6 +150,7 @@ export function AccountSettingsPage({ readOnly = false, openModels }) {
   const [loading, setLoading] = useState(() => !(accountCache ?? getDesktopAccountState()))
   const [refreshing, setRefreshing] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [starting, setStarting] = useState(false)
   const [error, setError] = useState('')
   const [copyState, setCopyState] = useState('')
   const [avatarFailedUrl, setAvatarFailedUrl] = useState('')
@@ -170,6 +176,7 @@ export function AccountSettingsPage({ readOnly = false, openModels }) {
   const load = useCallback(async ({ manual = false, poll = false } = {}) => {
     if (poll && inflightLoadSeq.current === loadSeq.current && inflightLoadSeq.current !== 0) return
     const seq = ++loadSeq.current
+    const startSeqAtRead = accountBus.startSeq
     inflightLoadSeq.current = seq
     if (!accountCache) setLoading(true)
     if (manual) {
@@ -183,6 +190,7 @@ export function AccountSettingsPage({ readOnly = false, openModels }) {
         timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
       })
       if (!mounted.current || seq !== loadSeq.current) return
+      if (accountCache && startSeqAtRead !== accountBus.startSeq && hasLiveStart() && next?.view?.status !== 'credential-stored') return
       accountCache = next
       publishDesktopAccountState(next, { source: instanceId, detailed: true })
       if (poll) setError('')
@@ -259,7 +267,13 @@ export function AccountSettingsPage({ readOnly = false, openModels }) {
     if (busy || readOnly) return
     const gen = ++intentGenRef.current
     const startToken = beginSignInStart()
+    loadSeq.current += 1
+    if (manualRefreshSeq.current !== 0) {
+      manualRefreshSeq.current = 0
+      if (mounted.current) setRefreshing(false)
+    }
     setBusy(true)
+    setStarting(true)
     setError('')
     try {
       const loopback = typeof window !== 'undefined' && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(window.location.origin)
@@ -271,51 +285,86 @@ export function AccountSettingsPage({ readOnly = false, openModels }) {
         locale: language(),
         timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
       })
-      const nextView = result?.view ?? null
-      const nextAttempt = nextView?.attempt ?? null
-      const replyAttemptId = nextAttempt?.id ?? null
-      const curAttemptId = getDesktopAccountState()?.view?.attempt?.id ?? null
-      const obsolete = gen !== intentGenRef.current || isStartObsolete(startToken, result)
-      if (obsolete) {
-        const replacedOnBus = Boolean(curAttemptId && curAttemptId !== startToken.preId && curAttemptId !== replyAttemptId)
-        if (result?.superseded === true || replacedOnBus) {
-          if (replyAttemptId && replyAttemptId !== curAttemptId) {
-            suppressAttempt(replyAttemptId)
+      const commit = (promoted = false) => {
+        const nextView = result?.view ?? null
+        const nextAttempt = nextView?.attempt ?? null
+        const replyAttemptId = nextAttempt?.id ?? null
+        const curAttemptId = getDesktopAccountState()?.view?.attempt?.id ?? null
+        const produced = didStartProduce(startToken, result)
+        const replacedOnBus = isStartReplaced(startToken, result)
+        if (!produced) {
+          if (gen !== intentGenRef.current) {
+            settleSignInStart(startToken, false)
+            return false
           }
-          if (mounted.current) {
-            loadSeq.current += 1
-            void load()
+          const didPromote = settleSignInStart(startToken, false)
+          if (!didPromote && !hasLiveStart() && !replacedOnBus && accountBus.epoch === startToken.epoch) {
+            if (mounted.current) loadSeq.current += 1
+            if (result && typeof result === 'object') {
+              const nextData = mergeAccountState(accountCache, result)
+              accountCache = nextData
+              publishDesktopAccountState(nextData, { source: instanceId })
+              if (mounted.current) setData(nextData)
+            }
+            if (result?.available === false && mounted.current) {
+              setError(t('Account management is not available on this host.'))
+            }
           }
+          return false
         }
-        return
+        const hardObsolete = gen !== intentGenRef.current
+          || replacedOnBus
+          || accountBus.epoch !== startToken.epoch
+          || Boolean(replyAttemptId && accountBus.sup.has(replyAttemptId))
+        if (hardObsolete) {
+          settleSignInStart(startToken, result?.superseded === true)
+          if (replacedOnBus) {
+            if (replyAttemptId && replyAttemptId !== curAttemptId) {
+              suppressAttempt(replyAttemptId)
+            }
+            if (mounted.current) {
+              loadSeq.current += 1
+              void load()
+            }
+          }
+          return false
+        }
+        if (!promoted && hasNewerStart(startToken.seq)) {
+          holdSignInStart(startToken, () => commit(true))
+          return false
+        }
+        settleSignInStart(startToken, true)
+        if (mounted.current) loadSeq.current += 1
+        if (result && typeof result === 'object') {
+          const nextData = mergeAccountState(accountCache, result)
+          accountCache = nextData
+          publishDesktopAccountState(nextData, { source: instanceId, startSeq: startToken.seq })
+          if (mounted.current) setData(nextData)
+        }
+        if (isEligibleAutoOpenView(nextView, replyAttemptId)) {
+          claimDesktopAttemptAutoOpen(replyAttemptId, nextAttempt.authorizeUrl)
+        } else if (
+          nextView?.status !== 'credential-stored'
+          && replyAttemptId
+          && (nextAttempt.phase === 'initializing' || nextAttempt.phase === 'waiting-browser')
+        ) {
+          setPendingDesktopAutoOpen(replyAttemptId)
+        }
+        if (mounted.current && (!nextView || nextView.status === 'credential-stored')) {
+          if (promoted) void load()
+          else return 'load'
+        }
+        return true
       }
-      if (mounted.current) loadSeq.current += 1
-      if (result && typeof result === 'object') {
-        const nextData = mergeAccountState(accountCache, result)
-        accountCache = nextData
-        publishDesktopAccountState(nextData, { source: instanceId })
-        if (mounted.current) setData(nextData)
-      }
-      if (result?.available === false) {
-        if (mounted.current) setError(t('Account management is not available on this host.'))
-        return
-      }
-      if (isEligibleAutoOpenView(nextView, replyAttemptId)) {
-        claimDesktopAttemptAutoOpen(replyAttemptId, nextAttempt.authorizeUrl)
-      } else if (
-        nextView?.status !== 'credential-stored'
-        && replyAttemptId
-        && (nextAttempt.phase === 'initializing' || nextAttempt.phase === 'waiting-browser')
-      ) {
-        setPendingDesktopAutoOpen(replyAttemptId)
-      }
-      if (mounted.current && (!nextView || nextView.status === 'credential-stored')) {
-        await load()
-      }
+      if (commit(false) === 'load') await load()
     } catch (failure) {
+      settleSignInStart(startToken, false)
       if (mounted.current && gen === intentGenRef.current) setError(hostText(failure?.message ?? String(failure)))
     } finally {
-      if (mounted.current) setBusy(false)
+      if (mounted.current) {
+        setStarting(false)
+        setBusy(false)
+      }
     }
   }
 
@@ -504,7 +553,7 @@ export function AccountSettingsPage({ readOnly = false, openModels }) {
               themedAuthorizeUrl ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', 'data-copy-signin-link': '', onClick: () => { void copySignInLink() } }, copyState === 'copied' ? h(CheckIcon) : h(CopyIcon), copyLabel) : null,
               themedAuthorizeUrl ? h('a', { className: 'bt-soft bt-soft-sm dsb-engine-link', href: themedAuthorizeUrl, target: '_blank', rel: 'noopener noreferrer' }, t('Open sign-in')) : null,
               h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy || readOnly || committing, onClick: () => { void cancelSignIn() } }, t('Cancel')))
-            : h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly, onClick: () => { void startSignIn() } }, busy ? t('Starting sign in…') : t('Sign in')))),
+            : h('button', { type: 'button', className: 'bt-send bt-soft-sm', disabled: busy || readOnly, onClick: () => { void startSignIn() } }, starting ? t('Starting sign in…') : t('Sign in')))),
     signedIn && signOutPrompt
       ? h(Dialog, {
         variant: 'inline',

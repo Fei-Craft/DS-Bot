@@ -1,7 +1,7 @@
 // Lazy-shared desktop DeepSeek sign-in URL, reconciliation, and single-open helpers.
 // Imported only by lazy sign-in surfaces (Settings → Account, DesktopDeepSeekSignInModal)
 // and loaded on demand by desktop account mutations so cold start stays minimal.
-import { accountBus, isTerminalPhase, trackAttemptId } from './deepseek-account-bus.js'
+import { accountBus, isStartObsolete, isTerminalPhase, trackAttemptId } from './deepseek-account-bus.js'
 
 const SAFE_EXTERNAL_URL = /^https?:\/\//i
 const safeExternalUrl = value => (typeof value === 'string' && SAFE_EXTERNAL_URL.test(value.trim()) ? value.trim() : null)
@@ -9,16 +9,7 @@ const ACTIVE = /^(initializing|waiting-browser|exchanging|committing)$/
 
 export const getDesktopAccountState = () => accountBus.state
 export const isActivePhase = phase => ACTIVE.test(phase ?? '')
-
-export function isStartObsolete(tok, reply) {
-  const repId = reply?.view?.attempt?.id ?? null
-  const curId = accountBus.state?.view?.attempt?.id ?? null
-  return reply?.superseded === true
-    || accountBus.epoch !== tok.epoch
-    || accountBus.startSeq !== tok.seq
-    || Boolean(repId && accountBus.sup.has(repId))
-    || Boolean(curId && curId !== tok.preId && curId !== repId)
-}
+export { isStartObsolete }
 
 export function isMutationObsolete(epoch, targetId, reply) {
   if (accountBus.epoch !== epoch) return true
