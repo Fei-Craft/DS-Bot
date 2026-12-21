@@ -252,6 +252,7 @@ const FAILOVER_ORIGIN_EPOCH = Symbol('failover origin epoch')
 const FAILOVER_ORIGIN_GATED = Symbol('failover origin gated')
 const QUOTA_REPORTED = Symbol('quota reported')
 const MODEL_MISMATCH_RETRIED = Symbol('model mismatch retried')
+const SWITCH_HANDED_OFF = Symbol('switch handed off')
 const STREAM_START_INDEX = Symbol('stream start index')
 const STREAM_PRIOR_USAGE = Symbol('stream prior usage')
 const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
@@ -2984,6 +2985,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         }
         if (
           !yieldedFromDrain
+          && llmError[SWITCH_HANDED_OFF] !== true
           && (live?.pending?.size ?? 0) === 0
           && live?.closeFailure === undefined
           && !options.signal?.aborted
@@ -4192,6 +4194,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             }
             if (needsRouteSwitch) {
               if (head.ownerStream !== undefined && head.ownerStream !== ownerStream) {
+                llmError[SWITCH_HANDED_OFF] = true
                 if (live.waiters.length > 0) live.waiters.shift()({ type: 'done' })
               } else {
                 yield* closeBlocks()

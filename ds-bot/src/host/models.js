@@ -2089,7 +2089,15 @@ export function install(rt) {
       const ref = await desiredModel(bot).catch(() => undefined)
       if (ref === undefined || !stillCurrent()) return
       const owner = rt.groupOwners?.get(sessionId)
-      const fallback = owner === undefined ? { cwd: bot.workDir } : { cwd: rt.workDirOf?.(owner) }
+      const task = owner === undefined ? taskOfSession(bot, sessionId) : undefined
+      const taskRoomId = owner === undefined ? (rt.taskOwners?.get(sessionId)?.roomId ?? task?.roomId) : undefined
+      const fallback = owner !== undefined
+        ? { cwd: rt.workDirOf?.(owner) }
+        : task?.workDir !== undefined
+          ? { cwd: task.workDir ?? undefined }
+          : taskRoomId !== undefined
+            ? { cwd: rt.workDirOf?.({ botId: bot.id, roomId: taskRoomId }) }
+            : { cwd: bot.workDir }
       let sessionForced = record.force === true
       try {
         const picked = await botSessionRoute(bot, ref, sessionId, fallback)
@@ -2120,8 +2128,14 @@ export function install(rt) {
         if (!stillCurrent()) return
         if (isMissingSessionError(error)) {
           sessionRetry.delete(sessionId)
-          goneParts.add(sessionId)
-          rt.warn('ds-bot: group member Session %s for %s no longer exists; stopped retrying model selection: %s', sessionId, bot.name, error)
+          if (sessionId === rt.chatOf?.(bot.id)) {
+            bot.sessionMissing = sessionId
+            rt.warn('ds-bot: the Session of %s is gone; a new session can replace it: %s', bot.name, sessionId)
+            if (!readOnly()) await rt.save().catch(() => {})
+          } else {
+            goneParts.add(sessionId)
+            rt.warn('ds-bot: Session %s for %s no longer exists; stopped retrying model selection: %s', sessionId, bot.name, error)
+          }
           return
         }
         noteSessionRetry(bot.id, sessionId, sessionForced)
