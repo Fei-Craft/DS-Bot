@@ -2,8 +2,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   boundedFetch, createChatQueue, detectImageMediaType, fileExtension,
-  isHttpUrl, readCappedBytes,
+  isHttpUrl, isPreConnectError, readCappedBytes, sanitizeFilename,
 } from '../src/host/im/platforms/media.js'
+import {
+  MAX_TIMER_MS, parseRetryAfter, parseRetryAfterMs, RETRY_DELAYS_MS,
+  retryDelay, retryWait,
+} from '../src/host/im/platforms/retry.js'
 
 test('detectImageMediaType strictly matches DSH-accepted image magic bytes only', () => {
   assert.equal(detectImageMediaType(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), 'image/png')
@@ -118,4 +122,103 @@ test('boundedFetch keeps a signal the caller set', async () => {
   const own = new AbortController().signal
   await boundedFetch(async (url, init) => { seen.push(init.signal); return new Response('') }, 20)('https://example.test', { signal: own })
   assert.equal(seen[0], own)
+})
+
+test('sanitizeFilename strips CR/LF/NUL and path separators and rejects dot segments', () => {
+  assert.equal(sanitizeFilename('report.pdf'), 'report.pdf')
+  assert.equal(sanitizeFilename('../../etc/passwd'), 'passwd')
+  assert.equal(sanitizeFilename('C:\\Users\\evil\\..\\secret.txt'), 'secret.txt')
+  assert.equal(sanitizeFilename('a\r\nb\0c.png'), 'abc.png')
+  assert.equal(sanitizeFilename('.'), 'file')
+  assert.equal(sanitizeFilename('..'), 'file')
+  assert.equal(sanitizeFilename('../..'), 'file')
+  assert.equal(sanitizeFilename('dir/'), 'file')
+  assert.equal(sanitizeFilename('   ', 'fallback.bin'), 'fallback.bin')
+  assert.equal(sanitizeFilename(undefined, 'photo'), 'photo')
+})
+
+test('readCappedBytes aborts hung stream reads and arrayBuffer reads via signal', async () => {
+  let cancelled = false
+  const stalledStream = new ReadableStream({
+    pull() { return new Promise(() => {}) },
+    cancel() { cancelled = true },
+  })
+  const ac1 = new AbortController()
+  const err1 = Object.assign(new Error('timed out'), { name: 'TimeoutError' })
+  const pending1 = readCappedBytes({ headers: new Headers(), body: stalledStream }, 1024, ac1.signal)
+  setTimeout(() => ac1.abort(err1), 20)
+  await assert.rejects(pending1, error => error === err1)
+  assert.equal(cancelled, true, 'stream reader is cancelled when signal aborts')
+
+  const ac2 = new AbortController()
+  const err2 = Object.assign(new Error('aborted'), { name: 'AbortError' })
+  const pending2 = readCappedBytes({ headers: new Headers(), body: null, arrayBuffer: () => new Promise(() => {}) }, 1024, ac2.signal)
+  setTimeout(() => ac2.abort(err2), 20)
+  await assert.rejects(pending2, error => error === err2)
+
+  let discarded = false
+  const ac3 = new AbortController()
+  ac3.abort(err2)
+  await assert.rejects(
+    readCappedBytes({ headers: new Headers(), body: { cancel: async () => { discarded = true } } }, 1024, ac3.signal),
+    error => error === err2,
+  )
+  assert.equal(discarded, true, 'pre-aborted signal discards response body')
+})
+
+test('retryDelay guards non-finite/NaN attempts, retryWait clamps MAX_TIMER_MS and aborts via signal', async () => {
+  assert.equal(MAX_TIMER_MS, 2_147_483_647)
+  assert.equal(retryDelay(NaN), RETRY_DELAYS_MS[0])
+  assert.equal(retryDelay(Infinity), RETRY_DELAYS_MS[0])
+  assert.equal(retryDelay(-Infinity), RETRY_DELAYS_MS[0])
+  assert.equal(retryDelay(undefined), RETRY_DELAYS_MS[0])
+  assert.equal(retryDelay(-5), RETRY_DELAYS_MS[0])
+  assert.equal(retryDelay(999), RETRY_DELAYS_MS.at(-1))
+
+  // Aborting a huge wait (beyond 32-bit signed int) resolves immediately and does NOT spin at 1ms.
+  const ac = new AbortController()
+  let settled = false
+  const waiting = retryWait(MAX_TIMER_MS * 10, ac.signal).then(() => { settled = true })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(settled, false, 'huge delay clamped to MAX_TIMER_MS must not overflow into a 1ms timeout')
+  const abortAt = Date.now()
+  ac.abort()
+  await waiting
+  assert.equal(settled, true)
+  assert.ok(Date.now() - abortAt < 200, 'retryWait resolves promptly on abort')
+
+  // Pre-aborted signal resolves immediately.
+  const pre = new AbortController()
+  pre.abort()
+  await retryWait(60_000, pre.signal)
+})
+
+test('parseRetryAfter* rejects hex/scientific strings and honors maxMs / maxSeconds caps', () => {
+  const now = Date.UTC(2026, 9, 21, 7, 28, 0, 0)
+  assert.equal(parseRetryAfterMs('0x10', { now }), undefined)
+  assert.equal(parseRetryAfterMs('1e5', { now }), undefined)
+  assert.equal(parseRetryAfterMs('1e2', { now }), undefined)
+  assert.equal(parseRetryAfterMs('+5', { now }), undefined)
+  assert.equal(parseRetryAfter(new Headers({ 'retry-after': '0x10' }), now), undefined)
+  assert.equal(parseRetryAfter(new Headers({ 'retry-after': '1e5' }), now), undefined)
+  assert.equal(parseRetryAfterMs('600', { now, maxMs: 30_000 }), 30_000)
+  assert.equal(parseRetryAfterMs(600, { now, maxMs: 30_000 }), 30_000)
+  assert.equal(parseRetryAfterMs('Wed, 21 Oct 2026 07:38:00 GMT', { now, maxMs: 30_000 }), 30_000)
+  assert.equal(parseRetryAfter(new Headers({ 'retry-after': '600' }), { now, maxSeconds: 30 }), 30)
+  assert.equal(parseRetryAfter(new Headers({ 'retry-after': 'Wed, 21 Oct 2026 07:38:00 GMT' }), { now, maxSeconds: 30 }), 30)
+})
+
+test('isPreConnectError distinguishes pre-connect failures from post-connect resets', () => {
+  assert.equal(isPreConnectError(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('dns'), { code: 'ENOTFOUND' }) })), true)
+  assert.equal(isPreConnectError(Object.assign(new TypeError('fetch failed'), {
+    cause: new AggregateError([
+      Object.assign(new Error('v6'), { code: 'ECONNREFUSED' }),
+      Object.assign(new Error('v4'), { code: 'ECONNREFUSED' }),
+    ]),
+  })), true)
+  assert.equal(isPreConnectError(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('tls'), { code: 'ERR_SSL_WRONG_VERSION_NUMBER' }) })), true)
+  assert.equal(isPreConnectError(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) })), false)
+  assert.equal(isPreConnectError(Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('closed'), { code: 'UND_ERR_SOCKET' }) })), false)
+  assert.equal(isPreConnectError(new TypeError('fetch failed')), false)
+  assert.equal(isPreConnectError(null), false)
 })

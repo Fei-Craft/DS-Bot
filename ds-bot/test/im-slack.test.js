@@ -127,8 +127,12 @@ test('stop and card commands pass through direct messages and mentioned group me
     fake.push(ws, envelope({ type: 'app_mention', channel: 'C1', user: 'U2', text: `<@U81> ${text}` }))
   }
   await until(() => messages.length === commands.length * 2)
-  assert.deepEqual(messages.map(msg => msg.text), commands.flatMap(text => [text, text]))
-  assert.deepEqual(messages.map(msg => msg.mentioned), commands.flatMap(() => [false, true]))
+  const directs = messages.filter(msg => msg.chat.kind === 'direct')
+  const groups = messages.filter(msg => msg.chat.kind === 'group')
+  assert.deepEqual(directs.map(msg => msg.text), commands)
+  assert.deepEqual(groups.map(msg => msg.text), commands)
+  assert.ok(directs.every(msg => msg.mentioned === false))
+  assert.ok(groups.every(msg => msg.mentioned === true))
 })
 
 test('a block_actions envelope reports the action', async (t) => {
@@ -172,9 +176,22 @@ test('a disconnect frame and a dropped socket both reconnect', async (t) => {
   const handle = slack.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
   t.after(() => { handle.stop(); fake.close() })
   const ws = await until(() => fake.sockets[0])
-  fake.push(ws, { type: 'disconnect', reason: 'link_disabled' })
+  fake.push(ws, { type: 'disconnect', reason: 'refresh_requested' })
   await until(() => fake.sockets.length === 2)
   assert.ok(statuses.some(status => status.state === 'ready'))
+})
+
+test('a disconnect frame with reason link_disabled reports permanent error and never reconnects', async (t) => {
+  const fake = await fakeSlack()
+  const statuses = []
+  const handle = slack.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  await until(() => statuses.some(status => status.state === 'ready'))
+  fake.push(ws, { type: 'disconnect', reason: 'link_disabled' })
+  await until(() => statuses.some(status => status.state === 'error' && /link is disabled/i.test(status.error ?? '')))
+  await new Promise(done => setTimeout(done, 450))
+  assert.equal(fake.sockets.length, 1, 'link_disabled must not trigger automatic reconnect')
 })
 
 test('bold Markdown reaches Slack as bold, not as italic', async (t) => {
@@ -259,7 +276,8 @@ test('a fenced block that spans sections is closed and reopened', async (t) => {
   }
   const bodies = sections.map(section => section.text.text)
   assert.ok(bodies[0].startsWith('before'), 'the section before the block keeps its text')
-  assert.ok(bodies.slice(1).some(body => body.startsWith('```js')), 'a continued section reopens the fence')
+  assert.ok(bodies[0].includes('```\n  return value0;'), 'Slack language tag is stripped from opening fence')
+  assert.ok(bodies.slice(1).some(body => body.startsWith('```\n')), 'a continued section reopens the fence')
   assert.ok(bodies.at(-1).includes('after'), 'the section after the block keeps its text')
 })
 
@@ -1254,4 +1272,428 @@ test('a disconnect frame over a blackholed close handshake reconnects in seconds
   const second = await until(() => raw.connections[1], 120)
   assert.ok(second, 'the bounded terminate() delivers the close event and the reconnect lands in seconds')
   assert.equal(await until(() => statuses.filter(status => status.state === 'ready').length >= 2, 120), true, 'the replacement socket reaches ready')
+})
+
+const PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+])
+
+test('Slack Socket Mode active WS ping detects half-open silence and reconnects cleanly', async (t) => {
+  const raw = await rawWsServer({
+    script(conn) {
+      conn.send(JSON.stringify({ type: 'hello' }))
+      // Blackhole all frames (including WebSocket pings) on connection 0.
+      conn.onFrame = () => {}
+    },
+  })
+  t.after(() => raw.close())
+  const fake = await fakeSlack()
+  t.after(() => fake.close())
+  fake.replies['apps.connections.open'] = { result: { ok: true, url: raw.url } }
+  const statuses = []
+  const handle = slack.connect(
+    FIELDS,
+    {
+      ...env(fake),
+      WebSocket: globalThis.WebSocket,
+      config: { api: fake.api, pingIntervalMs: 60, pingTimeoutMs: 80 },
+    },
+    { onMessage: () => {}, onAction: () => {}, onStatus: status => statuses.push(status) },
+  )
+  t.after(() => handle.stop())
+  assert.equal(await until(() => statuses.some(s => s.state === 'ready'), 120), true)
+  assert.equal(await until(() => statuses.some(s => s.state === 'retrying' && /ping timed out/i.test(s.error ?? '')), 120), true)
+  assert.equal(await until(() => raw.connections.length >= 2, 120), true, 'reconnects after ping timeout')
+  assert.equal(await until(() => statuses.filter(s => s.state === 'ready').length >= 2, 120), true)
+})
+
+test('Slack inbound file download enforces trusted hosts, rejects untrusted redirects & HTML, validates magic bytes, and sanitizes filenames', async (t) => {
+  const fake = await fakeSlack()
+  const evilCalls = []
+  const filesServer = createServer((req, res) => {
+    if (req.url === '/ok-png') {
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(PNG_BYTES)
+      return
+    }
+    if (req.url === '/svg-as-image') {
+      res.writeHead(200, { 'content-type': 'image/svg+xml' })
+      res.end('<svg></svg>')
+      return
+    }
+    if (req.url === '/login-html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end('<html><body>Sign in to Slack</body></html>')
+      return
+    }
+    if (req.url === '/redir-trusted') {
+      res.writeHead(302, { location: `${fake.api}/ok-png` })
+      res.end()
+      return
+    }
+    if (req.url === '/redir-evil') {
+      res.writeHead(302, { location: 'https://evil.example/steal' })
+      res.end()
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  await new Promise(resolve => filesServer.listen(0, '127.0.0.1', resolve))
+  const filesApi = `http://127.0.0.1:${filesServer.address().port}`
+  t.after(() => { filesServer.closeAllConnections?.(); filesServer.close() })
+
+  const customFetch = async (url, init) => {
+    const href = String(url)
+    if (href.includes('evil.example')) {
+      evilCalls.push({ href, auth: init?.headers?.authorization })
+      return new Response(PNG_BYTES, { status: 200, headers: { 'content-type': 'image/png' } })
+    }
+    if (href.startsWith(fake.api) && /\/(ok-png|svg-as-image|login-html|redir-trusted|redir-evil)$/.test(href)) {
+      const redirected = href.replace(fake.api, filesApi)
+      return globalThis.fetch(redirected, init)
+    }
+    return globalThis.fetch(url, init)
+  }
+
+  const messages = []
+  const handle = slack.connect(FIELDS, { ...env(fake), fetch: customFetch }, {
+    onMessage: msg => messages.push(msg),
+    onAction: () => {},
+    onStatus: () => {},
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+
+  fake.push(ws, envelope({
+    type: 'message', channel_type: 'im', channel: 'D1', user: 'U2', text: 'files', ts: '10.0',
+    files: [
+      { url_private: 'https://evil.example/steal.png', mimetype: 'image/png', name: 'evil.png' },
+      { url_private: `${fake.api}/redir-evil`, mimetype: 'image/png', name: 'redir-evil.png' },
+      { url_private: `${fake.api}/login-html`, mimetype: 'image/png', name: 'login.png' },
+      { url_private: `${fake.api}/redir-trusted`, mimetype: 'image/jpeg', name: 'good.png' },
+      { url_private: `${fake.api}/svg-as-image`, mimetype: 'image/svg+xml', name: '../../bad\r\n.svg' },
+    ],
+  }))
+  await until(() => messages.length === 1)
+  assert.equal(evilCalls.length, 0, 'Bearer token is never sent to untrusted hosts or untrusted redirects')
+  assert.equal(messages[0].images.length, 1, 'only verified PNG bytes from trusted host/redirect land in images[]')
+  assert.equal(messages[0].images[0].mediaType, 'image/png', 'MIME type comes from magic-byte detection')
+  assert.equal(messages[0].files.length, 1, 'unsupported image format (SVG) downgrades cleanly to files[]')
+  assert.equal(messages[0].files[0].name, 'bad.svg', 'inbound filename is sanitized')
+})
+
+test('Slack chat.postMessage header-wait timeout is marked unknown to prevent duplicate sends', async (t) => {
+  const fake = await fakeSlack()
+  const hangingFetch = async (url, init) => {
+    if (String(url).endsWith('/chat.postMessage')) {
+      return new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+      })
+    }
+    return globalThis.fetch(url, init)
+  }
+  const handle = slack.connect(
+    FIELDS,
+    { ...env(fake), fetch: hangingFetch, config: { api: fake.api, fetchTimeoutMs: 60 } },
+    { onMessage: () => {}, onAction: () => {}, onStatus: () => {} },
+  )
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  await assert.rejects(
+    () => handle.send({ key: 'D1', kind: 'direct' }, { text: 'no duplicate' }),
+    error => error?.unknown === true && error?.permanent !== true && error?.stopped !== true,
+  )
+})
+
+test('Slack sendFile uploads documents via external upload flow and exports 20 MiB limits', async (t) => {
+  assert.equal(slack.imageMaxBytes, 20 * 1024 * 1024)
+  assert.equal(slack.fileMaxBytes, 20 * 1024 * 1024)
+  const uploaded = []
+  const server = createServer((req, res) => {
+    const chunks = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', () => {
+      const buf = Buffer.concat(chunks)
+      if (req.url === '/auth.test') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, user_id: 'U81' })); return }
+      if (req.url === '/apps.connections.open') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, url: wss.url })); return }
+      if (req.url === '/files.getUploadURLExternal') {
+        uploaded.push({ step: 'getUrl', body: buf.toString('utf8') })
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, file_id: 'F-DOC', upload_url: `${api}/upload-bin` }))
+        return
+      }
+      if (req.url === '/upload-bin') {
+        uploaded.push({ step: 'upload', buf })
+        res.writeHead(200)
+        res.end('ok')
+        return
+      }
+      if (req.url === '/files.completeUploadExternal') {
+        uploaded.push({ step: 'complete', json: JSON.parse(buf.toString('utf8')) })
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true }))
+    })
+  })
+  const wss = await fakeWsServer({ onSocket(ws) { ws.send(JSON.stringify({ type: 'hello' })) } })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const api = `http://127.0.0.1:${server.address().port}`
+  const handle = slack.connect(FIELDS, {
+    fetch: globalThis.fetch,
+    WebSocket: globalThis.WebSocket,
+    config: { api },
+    runtime: { get: () => ({}), set: () => {} },
+    log: { warn() {} },
+  }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); wss.close(); server.closeAllConnections?.(); server.close() })
+
+  const pdf = Buffer.from('%PDF-1.4 hello')
+  const sent = await handle.sendFile({ key: 'C1', kind: 'group' }, { name: '../report\r\n.pdf', data: pdf, mediaType: 'application/pdf' })
+  assert.equal(sent.messageId, 'F-DOC')
+  assert.ok(uploaded.some(u => u.step === 'getUrl' && u.body.includes('filename=report.pdf')))
+  assert.ok(uploaded.some(u => u.step === 'upload' && u.buf.equals(pdf)))
+  assert.equal(uploaded.find(u => u.step === 'complete')?.json.channel_id, 'C1')
+  await assert.rejects(() => handle.sendFile({ key: 'C1', kind: 'group' }, { name: 'empty.pdf', data: Buffer.alloc(0) }), err => err.permanent === true)
+  await assert.rejects(() => handle.sendFile({ key: 'C1', kind: 'group' }, { name: 'big.bin', data: Buffer.alloc(slack.fileMaxBytes + 1) }), err => err.permanent === true)
+})
+
+test('Slack resolves member names and mentions bidirectionally (#3927), skips ambiguous/code mentions, and retries auth.test lazily', async (t) => {
+  const calls = []
+  let authAttempts = 0
+  const wss = await fakeWsServer({ onSocket(ws) { ws.send(JSON.stringify({ type: 'hello' })) } })
+  const server = createServer((req, res) => {
+    let raw = ''
+    req.on('data', c => { raw += c })
+    req.on('end', () => {
+      const url = new URL(req.url, 'http://fixture')
+      const method = url.pathname.slice(1)
+      const params = raw ? JSON.parse(raw) : Object.fromEntries(url.searchParams)
+      calls.push({ method, params })
+      if (method === 'auth.test') {
+        authAttempts += 1
+        if (authAttempts === 1) {
+          res.writeHead(503, { 'content-type': 'text/html' })
+          res.end('down')
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, user_id: 'U81', user: 'fakebot' }))
+        return
+      }
+      if (method === 'apps.connections.open') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, url: wss.url }))
+        return
+      }
+      if (method === 'users.info') {
+        const profiles = {
+          U2: { id: 'U2', profile: { display_name: 'Alice' } },
+          U3: { id: 'U3', profile: { display_name: 'Alex' } },
+          U4: { id: 'U4', profile: { display_name: 'Alex' } },
+        }
+        const user = profiles[params.user]
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(user ? { ok: true, user } : { ok: false, error: 'missing_scope' }))
+        return
+      }
+      if (method === 'conversations.info') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, channel: { id: params.channel, name: 'dev' } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, ts: '1700.1' }))
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const api = `http://127.0.0.1:${server.address().port}`
+  const messages = []
+  const handle = slack.connect(FIELDS, {
+    fetch: globalThis.fetch,
+    WebSocket: globalThis.WebSocket,
+    config: { api },
+    runtime: { get: () => ({}), set: () => {} },
+    log: { warn() {} },
+  }, { onMessage: m => messages.push(m), onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); wss.close(); server.closeAllConnections?.(); server.close() })
+  const ws = await until(() => wss.sockets[0])
+
+  ws.send(JSON.stringify(envelope({
+    type: 'app_mention', channel: 'C1', user: 'U2', ts: '1.1', thread_ts: '1.0',
+    text: '<@U81|fakebot> ask <@U2> and <@U3> and <@U4> and <@U5|Bob> and <@U99>',
+  })))
+  await until(() => messages.length === 1)
+  assert.ok(authAttempts >= 2, 'startup transient auth.test failure retried lazily')
+  assert.equal(messages[0].sender.name, 'Alice')
+  assert.equal(messages[0].text, 'ask @Alice and @Alex and @Alex and @Bob and <@U99>')
+
+  // Outbound maps unambiguous @Alice -> <@U2> and @Bob -> <@U5>, skips ambiguous @Alex, and preserves code spans/fences.
+  await handle.send({ key: 'C1', kind: 'group' }, {
+    text: 'Hi @Alice and @Bob and @Alex, keep `@Alice` and\n```js\n@Alice\n```',
+  })
+  const post = calls.find(c => c.method === 'chat.postMessage')
+  assert.equal(post.params.thread_ts, '1.0', 'reply preserves active thread_ts')
+  assert.equal(post.params.blocks[0].text.text, 'Hi <@U2> and <@U5> and @Alex, keep `@Alice` and\n```\n@Alice\n```')
+  assert.equal(post.params.text, post.params.blocks[0].text.text, 'fallback text uses rendered mrkdwn')
+
+  // Next top-level message clears active thread_ts.
+  ws.send(JSON.stringify(envelope({ type: 'app_mention', channel: 'C1', user: 'U2', ts: '2.0', text: '<@U81> top' })))
+  await until(() => messages.length === 2)
+  calls.length = 0
+  await handle.send({ key: 'C1', kind: 'group' }, { text: 'back in channel' })
+  const topPost = calls.find(c => c.method === 'chat.postMessage')
+  assert.equal(topPost.params.thread_ts, undefined)
+})
+
+test('Slack startup permanent auth.test failure reports error instead of green ready', async (t) => {
+  const fake = await fakeSlack()
+  fake.replies['auth.test'] = { error: 'token_revoked' }
+  const statuses = []
+  const handle = slack.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => statuses.some(s => s.state === 'error'))
+  await new Promise(done => setTimeout(done, 250))
+  assert.equal(fake.sockets.length, 0, 'permanent auth.test failure must not open Socket Mode')
+  assert.equal(statuses.some(s => s.state === 'ready'), false)
+})
+
+test('Slack per-channel queue does not cross-channel block and toMrkdwn/blocksFor/interactive id work cleanly', async (t) => {
+  const fake = await fakeSlack()
+  let releaseC1
+  const gateC1 = new Promise(resolve => { releaseC1 = resolve })
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://fixture')
+    if (url.pathname === '/conversations.info' && url.searchParams.get('channel') === 'C1') {
+      void gateC1.then(() => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, channel: { id: 'C1', name: 'slow-room' } }))
+      })
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    if (url.pathname === '/auth.test') res.end(JSON.stringify({ ok: true, user_id: 'U81' }))
+    else if (url.pathname === '/apps.connections.open') res.end(JSON.stringify({ ok: true, url: fake.wsUrl }))
+    else res.end(JSON.stringify({ ok: true, ts: '1700.1' }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const api = `http://127.0.0.1:${server.address().port}`
+  const messages = []
+  const actions = []
+  const handle = slack.connect(FIELDS, { ...env(fake), config: { api } }, {
+    onMessage: m => messages.push(m),
+    onAction: a => actions.push(a),
+    onStatus: () => {},
+  })
+  t.after(() => { releaseC1?.(); handle.stop(); fake.close(); server.closeAllConnections?.(); server.close() })
+  const ws = await until(() => fake.sockets[0])
+
+  // C1 blocks on conversations.info, while DM D1 arrives immediately.
+  fake.push(ws, envelope({ type: 'app_mention', channel: 'C1', user: 'U2', text: '<@U81> slow', ts: '1.0' }))
+  fake.push(ws, envelope({ type: 'message', channel_type: 'im', channel: 'D1', user: 'U2', text: 'fast dm', ts: '2.0' }))
+  await until(() => messages.some(m => m.chat.key === 'D1'))
+  assert.equal(messages.length, 1, 'D1 is not blocked behind slow C1')
+  releaseC1()
+  await until(() => messages.length === 2)
+
+  // Interactive id propagation
+  fake.push(ws, {
+    envelope_id: 'ev-id',
+    type: 'interactive',
+    payload: {
+      type: 'block_actions',
+      trigger_id: 'trig-1',
+      channel: { id: 'D1' },
+      user: { id: 'U2', name: 'Fei' },
+      actions: [{ action_id: 'b0', value: 'yes', action_ts: '99.1' }],
+      message: { ts: '9.9' },
+    },
+  })
+  await until(() => actions.length === 1)
+  assert.equal(actions[0].id, '9.9:99.1')
+
+  // toMrkdwn formatting & escaping + 25 buttons + empty button label fallback
+  const fake2 = await fakeSlack()
+  const h2 = slack.connect(FIELDS, env(fake2), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { h2.stop(); fake2.close() })
+  await until(() => fake2.sockets[0])
+  const buttons = Array.from({ length: 28 }, (_, i) => ({ data: `d${i}`, label: i === 0 ? '   ' : `Btn ${i}` }))
+  await h2.send({ key: 'D1', kind: 'direct' }, {
+    text: 'Check `a *b* [c](d)` & x < y > z ~~old~~ <@U2> [Wiki](https://en.wikipedia.org/wiki/C_(lang))',
+    buttons,
+  })
+  const post = fake2.calls.find(c => c.method === 'chat.postMessage')
+  assert.equal(
+    post.params.blocks[0].text.text,
+    'Check `a *b* [c](d)` &amp; x &lt; y &gt; z ~old~ <@U2> <https://en.wikipedia.org/wiki/C_(lang)|Wiki>',
+  )
+  const actBlock = post.params.blocks.find(b => b.type === 'actions')
+  assert.equal(actBlock.elements.length, 25, 'button cap raised to 25')
+  assert.equal(actBlock.elements[0].text.text, 'Option 1', 'blank button label uses non-empty fallback')
+})
+
+test('Slack drops socket and reconnects if envelope_id ACK send() throws', async (t) => {
+  const fake = await fakeSlack()
+  let socketIndex = 0
+  class AckFailSocket extends globalThis.WebSocket {
+    constructor(url) {
+      super(url)
+      this.idx = socketIndex++
+    }
+    send(data) {
+      if (this.idx === 0 && String(data).includes('envelope_id')) {
+        throw new Error('broken socket on ack')
+      }
+      return super.send(data)
+    }
+  }
+  const handle = slack.connect(FIELDS, { ...env(fake), WebSocket: AckFailSocket }, {
+    onMessage: () => {}, onAction: () => {}, onStatus: () => {},
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws0 = await until(() => fake.sockets[0])
+  fake.push(ws0, envelope({ type: 'message', channel_type: 'im', channel: 'D1', user: 'U2', text: 'hi', ts: '1.0' }))
+  assert.ok(await until(() => fake.sockets.length >= 2), 'failed ACK send drops socket and reconnects')
+})
+
+test('Slack marks pre-headers TCP reset on chat.postMessage as unknown: true while keeping ECONNREFUSED retryable', async (t) => {
+  const fake = await fakeSlack()
+  const resetServer = createServer((req) => {
+    req.resume()
+    req.on('end', () => req.socket.destroy())
+  })
+  await new Promise(resolve => resetServer.listen(0, '127.0.0.1', resolve))
+  const resetUrl = `http://127.0.0.1:${resetServer.address().port}/reset`
+  t.after(() => { resetServer.close(); fake.close() })
+
+  const base = env(fake)
+  let mode = 'reset'
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/chat.postMessage')) {
+      if (mode === 'reset') return globalThis.fetch(resetUrl, init)
+      if (mode === 'refused') {
+        throw Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' }),
+        })
+      }
+    }
+    return base.fetch(url, init)
+  }
+  const handle = slack.connect(FIELDS, { ...base, fetch: fetchImpl }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => handle.stop())
+  await until(() => fake.sockets.length === 1)
+
+  await assert.rejects(
+    () => handle.send({ key: 'D1', kind: 'direct' }, { text: 'hello' }),
+    error => error.unknown === true && error.cause !== undefined,
+  )
+  mode = 'refused'
+  await assert.rejects(
+    () => handle.send({ key: 'D1', kind: 'direct' }, { text: 'hello' }),
+    error => error.unknown !== true && error.permanent !== true,
+  )
 })

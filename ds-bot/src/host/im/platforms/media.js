@@ -151,6 +151,22 @@ export function fileExtension(name) {
   return match ? match[1].toLowerCase() : ''
 }
 
+// Strips CR/LF/NUL and path separators from inbound/outbound attachment names
+// and rejects dot-directory names (`.` / `..`) so neither multipart headers nor
+// upload stores ever receive control bytes or path traversal segments.
+export function sanitizeFilename(raw, fallback = 'file') {
+  const base = String(raw ?? '').split(/[\\/]/).pop() ?? ''
+  const cleaned = base
+    .replaceAll('\r', '')
+    .replaceAll('\n', '')
+    .replaceAll('\0', '')
+    .replaceAll('/', '')
+    .replaceAll('\\', '')
+    .trim()
+  if (cleaned === '' || cleaned === '.' || cleaned === '..') return fallback
+  return cleaned
+}
+
 // Strict magic-byte check returning only the four image types accepted by DSH
 // AttachmentStore (`image/png`, `image/jpeg`, `image/gif`, `image/webp`).
 // Unknown, empty, or unsupported formats (e.g. BMP/HEIC/SVG) return undefined
@@ -169,14 +185,19 @@ export async function discardBody(response) {
   await response?.body?.cancel?.().catch(() => {})
 }
 
-export async function readCappedBytes(response, limit) {
+export async function readCappedBytes(response, limit, signal) {
+  if (signal?.aborted) {
+    await discardBody(response)
+    throw signal.reason
+  }
   const declared = Number(response.headers?.get?.('content-length'))
   if (Number.isFinite(declared) && declared > limit) {
     await discardBody(response)
     return { overLimit: true }
   }
   if (!response.body || typeof response.body.getReader !== 'function') {
-    const buf = Buffer.from(await response.arrayBuffer())
+    const buf = Buffer.from(await raceSignal(response.arrayBuffer(), signal))
+    if (signal?.aborted) throw signal.reason
     return buf.length > limit ? { overLimit: true } : { bytes: buf }
   }
   const reader = response.body.getReader()
@@ -184,7 +205,7 @@ export async function readCappedBytes(response, limit) {
   let total = 0
   try {
     for (;;) {
-      const { done, value } = await reader.read()
+      const { done, value } = await raceSignal(reader.read(), signal)
       if (done) break
       const chunk = Buffer.isBuffer(value)
         ? value
@@ -197,12 +218,41 @@ export async function readCappedBytes(response, limit) {
       chunks.push(chunk)
     }
   } catch (error) {
-    await reader.cancel().catch(() => {})
+    const cancelling = reader.cancel().catch(() => {})
+    if (!signal?.aborted) await cancelling
     throw error
   } finally {
-    reader.releaseLock?.()
+    try { reader.releaseLock?.() } catch { /* pending cancel */ }
   }
   return { bytes: Buffer.concat(chunks, total) }
+}
+
+// Error codes that prove a fetch failed before any HTTP request bytes could
+// reach the peer (DNS, refused/unreachable connect, TLS handshake, invalid URL).
+// Non-idempotent delivery sends may safely retry these; any other pre-headers
+// transport break (e.g. ECONNRESET, EPIPE, UND_ERR_SOCKET, TimeoutError) leaves
+// delivery outcome unknown so the queue never double-posts.
+const PRE_CONNECT_ERROR_CODES = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'EAI_FAIL', 'EAI_NODATA', 'EAI_ADDRFAMILY',
+  'ECONNREFUSED', 'EHOSTUNREACH', 'EHOSTDOWN', 'ENETUNREACH', 'ENETDOWN',
+  'EADDRNOTAVAIL', 'EACCES', 'EPERM',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'ERR_INVALID_URL', 'ERR_HTTP_INVALID_HEADER_VALUE',
+])
+
+export function isPreConnectError(error, depth = 0) {
+  if (error === null || error === undefined || typeof error !== 'object' || depth > 5) return false
+  const code = typeof error.code === 'string' ? error.code.trim().toUpperCase() : ''
+  if (code !== '') return PRE_CONNECT_ERROR_CODES.has(code) || code.startsWith('ERR_SSL_')
+  if (Array.isArray(error.errors) && error.errors.length > 0) {
+    return error.errors.every(item => isPreConnectError(item, depth + 1))
+  }
+  if (error.cause !== undefined) return isPreConnectError(error.cause, depth + 1)
+  return false
 }
 
 // Serializes async handlers per chat key without creating an orphan `.finally()`
