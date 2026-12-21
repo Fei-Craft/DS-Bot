@@ -208,7 +208,7 @@ export function useComposerClassicControls(rt, chat, io, classic, dr) {
       return
     }
     const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact')
-    triggerBtn?.focus?.()
+    triggerBtn?.focus?.({ preventScroll: true })
     triggerBtn?.click?.()
   }, [disabled, field])
 
@@ -219,7 +219,7 @@ export function useComposerClassicControls(rt, chat, io, classic, dr) {
       return
     }
     const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn')
-    triggerBtn?.focus?.()
+    triggerBtn?.focus?.({ preventScroll: true })
     triggerBtn?.click?.()
   }, [disabled, field])
 

@@ -336,7 +336,7 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persis
       const restore = () => {
         const node = field.current
         if (!node) return
-        node.focus?.()
+        node.focus?.({ preventScroll: true })
         node.setSelectionRange?.(nextCaret, nextCaret)
       }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
@@ -357,7 +357,7 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persis
       const restore = () => {
         const node = field.current
         if (!node) return
-        node.focus?.()
+        node.focus?.({ preventScroll: true })
         node.setSelectionRange?.(nextCaret, nextCaret)
       }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
@@ -484,7 +484,7 @@ export function useComposerDrafts(rt, chat, io, rescued, draftRefs, att) {
     const focusComposer = () => {
       const node = field.current
       if (!node) return
-      node.focus?.()
+      node.focus?.({ preventScroll: true })
       const pos = (textRef.current ?? '').length
       node.setSelectionRange?.(pos, pos)
     }
