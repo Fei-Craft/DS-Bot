@@ -3768,6 +3768,14 @@ function oversizedConsentMessage(hashError) {
         rt.warn?.('ds-bot: failed to disable inactive slot bundle %s: %s', pkgName, res.error?.diagnostic || res.error?.code || 'unknown error')
         return false
       }
+      if (res?.application === 'overridden') {
+        const refreshed = (await refreshBundles()).get(pkgName)
+        if (stopped) return false
+        if (refreshed?.enabled !== false) {
+          rt.warn?.('ds-bot: inactive slot bundle %s stayed enabled after overridden disable.', pkgName)
+          return false
+        }
+      }
       enforcementDisabled.delete(pkgName)
       if (warnOnStartup && !inactiveSlotWarned.has(pkgName)) {
         inactiveSlotWarned.add(pkgName)
@@ -5482,12 +5490,14 @@ function oversizedConsentMessage(hashError) {
     }
     const currentProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
     const installUntrusted = await installedFromUntrustedRegistry(effectiveRegistry, result, pm, { packageName: actualPkg, profileDir: currentProfileDir })
-    // Never promote a no-op install (`changed: false`) into `trustedOfficialBundles`:
-    // pnpm may report attempted `registries` even when the existing bytes on disk were
-    // left untouched, which would launder pre-existing out-of-band code into host trust.
+    // Never promote a no-op install (`changed: false`) or a non-registry installSpec
+    // (local path, tarball, git, alias) into `trustedOfficialBundles`: pnpm may report
+    // attempted `registries` even when existing bytes were left untouched, and a
+    // pluginManager that omits `bundle.source` must never launder local/git installs.
     const installVerifiedDownload = !installUntrusted
       && (result?.application === 'applied' || result?.application === 'overridden' || result?.application === 'restart-required')
       && result?.changed !== false
+      && isPlainOfficialRegistrySpec(installSpec, actualPkg)
     if (installUntrusted) {
       recordOfficialRegistryProvenance(store, actualPkg, installedBundleNow, true)
     } else if (installVerifiedDownload) {
@@ -5952,8 +5962,17 @@ function oversizedConsentMessage(hashError) {
     const wasEnabled = bundle.enabled === true
     if (wasEnabled && typeof pm.setBundleEnabled === 'function') {
       const pre = await pm.setBundleEnabled(bundle.name, false)
-      if (pre?.application === 'failed' || pre?.application === 'cancelled') {
-        throw Object.assign(new Error(formatBundleError(pre.error) || 'Could not prepare the plugin for a safe update.'), { code: 'bot/refused' })
+      if (pre?.application === 'failed' || pre?.application === 'cancelled' || pre?.application === 'overridden') {
+        throw Object.assign(
+          new Error(pre?.application === 'overridden'
+            ? 'Plugin is locked enabled by host configuration and cannot be safely updated.'
+            : (formatBundleError(pre.error) || 'Could not prepare the plugin for a safe update.')),
+          { code: 'bot/refused' },
+        )
+      }
+      const afterPre = (await refreshBundles()).get(bundle.name)
+      if (afterPre?.enabled === true) {
+        throw Object.assign(new Error('Could not disable the plugin before updating; refusing to activate unverified bytes.'), { code: 'bot/refused' })
       }
     }
 
@@ -7011,7 +7030,7 @@ function oversizedConsentMessage(hashError) {
         throw Object.assign(new Error(lateBlock.error), { code: 'bot/refused' })
       }
 
-      const res = await pm.setBundleEnabled(cleanPkg, true)
+      const res = await withReconcilePmMutation(() => pm.setBundleEnabled(cleanPkg, true))
       if (res?.application === 'applied' || res?.application === 'overridden' || res?.application === 'restart-required') {
         const shouldRecordOwnership = !hostTrusted && (manage === true || isDsBotManagedBundle(bundle, catalogEntries))
         if (gate && shouldRecordOwnership) {

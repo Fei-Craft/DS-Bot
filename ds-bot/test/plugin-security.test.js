@@ -8256,4 +8256,58 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
     assert.deepEqual(toggles, [['ext-unmanaged-kill', false]], 'reconcile must NOT auto-re-enable unmanaged external bundle in shared DSH host after kill condition clears')
     assert.equal(bundle.enabled, false)
   }
+
+  // 5. R6-P1 & P2: pre-update disable returning `overridden` (or leaving bundle enabled) refuses
+  //    before calling updateBundle; non-registry installSpec never enters trustedOfficialBundles even
+  //    when bundle.source is omitted.
+  {
+    const pkg = '@deepseek-ai/dsh-subagent-codex'
+    const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-r6-p1-update-override-'))
+    mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+    writeFileSync(join(profileDir, 'node_modules', '.modules.yaml'), 'registries:\n  default: https://registry.npmjs.org/\n')
+    t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+    const bundle = {
+      name: pkg,
+      version: '0.3.0-rc.1',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      official: true,
+    }
+    let updateCalls = 0
+    const { rt, call, stop } = startRuntime({
+      config: { ownWindow: true },
+      services: {
+        pluginManager: {
+          async listBundles() { return [{ ...bundle }] },
+          async registries() { return { resolved: 'https://registry.npmjs.org/' } },
+          async installBundle() {
+            return { application: 'applied', changed: true, bundle: pkg, registries: ['https://registry.npmjs.org/'] }
+          },
+          async setBundleEnabled(name, enabled) {
+            // Host override refuses to disable: bundle stays enabled=true.
+            return { changed: false, application: 'overridden', target: name, enabled }
+          },
+          async updateBundle() {
+            updateCalls += 1
+            return { result: { changed: true, application: 'applied' } }
+          },
+        },
+        profileContext: { name: 'ds-bot', dir: profileDir },
+      },
+    })
+    t.after(stop)
+    await rt.load()
+
+    const localInstall = await call('plugins-install', { spec: `file:${profileDir}`, enableAfterInstall: false })
+    assert.equal(localInstall.ok, true, JSON.stringify(localInstall.error))
+    assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'non-registry file: installSpec must NEVER populate trustedOfficialBundles even when bundle.source is omitted')
+
+    const updateRes = await call('plugins-update', { id: `dsh:${pkg}`, version: '0.3.0-rc.2' })
+    assert.equal(updateRes.ok, false, 'pre-update disable returning overridden must refuse before updateBundle')
+    assert.equal(updateRes.error?.code, 'bot/refused')
+    assert.equal(updateCalls, 0, 'updateBundle must NEVER run when pre-update disable was overridden')
+  }
 })
