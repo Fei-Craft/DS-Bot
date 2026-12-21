@@ -267,7 +267,7 @@ function sameAcpUsageBaseline(sample, baseline) {
     && sample.selected === baseline.selected && sample.size === baseline.size
 }
 
-function trackAcpUsage(live, used, size, acpModel) {
+function trackAcpUsage(live, used, size, { acpModel, acpPrompt }) {
   const baseline = acpUsageBaseline(live, size, acpModel)
   const previous = live.acpUsage
   const comparable = sameAcpUsageBaseline(previous, baseline) && live.context?.stale !== true
@@ -276,8 +276,9 @@ function trackAcpUsage(live, used, size, acpModel) {
   const drop = comparable ? previous.used - used : 0
   const inferred = drop >= 100_000 && drop >= previous.used / 2
   // An explicit completion can arrive after the post-compaction usage notice.
-  const inferredPeak = inferred ? previous.used : comparable && used < previous.inferredPeak ? previous.inferredPeak : undefined
-  live.acpUsage = { ...baseline, used, inferredPeak }
+  const awaitingCompletion = inferred || (comparable && previous.awaitingCompletion
+    && previous.acpPrompt === acpPrompt && used <= previous.used)
+  live.acpUsage = { ...baseline, used, acpPrompt, awaitingCompletion }
   return inferred
 }
 
@@ -1020,7 +1021,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       arm(deadlineMs)
     }
     live.push = (event) => {
-      if (live.dead) return
+      if (live.dead || event?.acpPrompt?.cancelled === true) return
       const canConfirm = hasWireAttempt(live)
       if (canConfirm && TURN_CONFIRMING_EVENTS.has(event?.type)) {
         live.preDispatchAbort = undefined
@@ -1321,7 +1322,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       const reported = positiveInt(event.size)
       const size = reported ?? live.context?.size
       const used = nonNegativeInt(event.used)
-      const inferred = trackAcpUsage(live, used, size, event.acpModel)
+      const inferred = trackAcpUsage(live, used, size, event)
       live.context = used !== undefined
         ? { used, ...(size === undefined ? {} : { size }) }
         : { ...live.context, ...(size === undefined ? {} : { size }) }
@@ -1354,7 +1355,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (during !== undefined && live.context?.stale === true) live.context = during.before
       return
     }
-    if (during === undefined && sample?.inferredPeak !== undefined
+    if (during === undefined && sample?.awaitingCompletion && sample.acpPrompt === event.acpPrompt
       && sameAcpUsageBaseline(sample, acpUsageBaseline(live, live.context?.size, event.acpModel))) return
     if (during === undefined) live.context = { ...live.context, stale: true }
     this.recordCompletedCompaction(live)
@@ -1609,6 +1610,11 @@ export class LocalAgentAdapter extends LlmAdapter {
   stopTurn(live, reason) {
     live.state = 'idle'
     live.stopped = true
+    if (live.spec.kind === 'acp') {
+      if (live.compacting !== undefined && live.context?.stale === true) live.context = live.compacting.before
+      live.compacting = undefined
+      live.acpUsage = undefined
+    }
     if (live.preDispatchAbort !== undefined) {
       const preDispatch = live.preDispatchAbort
       live.preDispatchAbort = undefined

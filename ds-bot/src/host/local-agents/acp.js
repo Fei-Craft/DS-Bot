@@ -901,7 +901,7 @@ export class AcpEngine {
     // Devin CLI 3000.12 reports its compaction this way, not as compaction_update.
     if (method === '_cognition.ai/compaction') {
       if (session.running) session.promptTurn?.onProgress?.()
-      session.push({ type: 'compaction', status: compactionStatus(params?.status), acpModel: modelSnapshotOf(session) })
+      session.push({ type: 'compaction', status: compactionStatus(params?.status), ...contextEventScope(session) })
       return
     }
     if (method !== 'session/update') return
@@ -1018,7 +1018,7 @@ export class AcpEngine {
         // subagent's context is not the session's.
         if (update._meta?.['cognition.ai/subagent_context'] !== undefined) break
         if (typeof update.used === 'number') {
-          session.push({ type: 'context', used: update.used, ...(typeof update.size === 'number' ? { size: update.size } : {}), acpModel: modelSnapshotOf(session) })
+          session.push({ type: 'context', used: update.used, ...(typeof update.size === 'number' ? { size: update.size } : {}), ...contextEventScope(session) })
           // Count internal LLM steps during an active prompt turn (ignoring session/load
           // replays, zero-token placeholders, and back-to-back duplicate snapshots).
           const turn = session.promptTurn
@@ -1042,6 +1042,9 @@ export class AcpEngine {
             const merged = mergeConfigOptions(prevConfig, update.configOptions, { complete })
             session.configOptions = merged
             session.modes = update.modes?.availableModes ?? configOptionsOf(update.configOptions, 'mode')?.options ?? session.modes
+            if (modelChanged) {
+              session.modelChangeGeneration = (session.modelChangeGeneration ?? 0) + 1
+            }
             // A complete notification carries the CLI's full state as of now
             // and supersedes every in-flight config request on this session; a
             // partial notification (such as a mode-only update) advances only
@@ -1063,9 +1066,6 @@ export class AcpEngine {
                   bumped.add(key)
                   session.configGenerations.set(key, (session.configGenerations.get(key) ?? 0) + 1)
                 }
-              }
-              if (modelChanged) {
-                session.modelChangeGeneration = (session.modelChangeGeneration ?? 0) + 1
               }
               if (bumped.has('thought_level')) {
                 session.thoughtGenerationsByModel ??= new Map()
@@ -1096,7 +1096,7 @@ export class AcpEngine {
         }
         break
       }
-      case 'compaction_update': session.push({ type: 'compaction', status: compactionStatus(update.status), acpModel: modelSnapshotOf(session) }); break
+      case 'compaction_update': session.push({ type: 'compaction', status: compactionStatus(update.status), ...contextEventScope(session) }); break
       default: break
     }
   }
@@ -3457,7 +3457,10 @@ const currentModelOf = (options) => {
   const id = scalarValueOf(value).trim()
   return id === '' ? undefined : id
 }
-const modelSnapshotOf = session => ({ selected: currentModelOf(session.configOptions), generation: session.modelChangeGeneration })
+const contextEventScope = session => ({
+  acpModel: { selected: currentModelOf(session.configOptions), generation: session.modelChangeGeneration },
+  acpPrompt: session.promptTurn,
+})
 const isCompleteConfigSnapshot = options => Array.isArray(options)
   && configOptionsOf(options, 'model') !== undefined
   && configOptionsOf(options, 'mode') !== undefined

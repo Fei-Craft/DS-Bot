@@ -39,7 +39,7 @@ test('Devin CLI 3000.12.43, as recorded: context, prompt usage, commands, and it
   session.acpSessionId = id
   const { queue } = drained(session)
   for (const message of messages) if (message.method !== undefined) engine.onNotice(message.method, message.params)
-  const contexts = queue.filter(event => event.type === 'context').map(({ acpModel, ...context }) => context)
+  const contexts = queue.filter(event => event.type === 'context').map(({ acpModel, acpPrompt, ...context }) => context)
   // One per answer: the copy marked as a subagent's is not the session's.
   assert.deepEqual(contexts, [{ type: 'context', used: 14493, size: 262000 }, { type: 'context', used: 14542, size: 262000 }, { type: 'context', used: 14833, size: 262000 }])
   assert.deepEqual(queue.filter(event => event.type === 'compaction').map(event => event.status), ['started', 'completed'])
@@ -154,6 +154,16 @@ test('silent ACP compactions clear stale memory and re-inject team instructions 
   usageUpdate(30_000)
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(notices, [])
+  usageUpdate(510_000)
+  for (const model of ['default', 'other']) engines[0].onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [
+      { category: 'model', currentValue: model },
+      { category: 'mode', currentValue: 'default' },
+    ] },
+  })
+  usageUpdate(30_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(notices, [])
   const memory = { kind: OWN_MEMORY_SOURCE, text: 'old memory' }
   const handoff = { kind: 'handoff', text: 'keep me' }
   live.pendingContext = [memory, handoff]
@@ -174,6 +184,30 @@ test('silent ACP compactions clear stale memory and re-inject team instructions 
   assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
   history.push(user('m3', 'once more'))
   assert.doesNotMatch((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+})
+
+test('an explicit completion in a later ACP prompt is not a duplicate of a silent compaction', async t => {
+  const records = {}
+  const adapter = makeAdapter({ records })
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'team rules'), user('m1', 'hello')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const sessionId = live.engineSession.acpSessionId
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 1)
+  history.push(user('m2', 'again'))
+  assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+  assert.ok(records.s1.promptHash)
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 2)
+  assert.equal(records.s1.promptHash, undefined)
 })
 
 test('ACP usage skips cold samples, small drops and model or window changes, and honors explicit compaction', () => {
@@ -206,9 +240,15 @@ test('ACP usage skips cold samples, small drops and model or window changes, and
   adapter.observe(live, { type: 'compaction', status: 'completed' })
   usage(30_000)
   assert.equal(live.compactions, 2)
+
+  usage(510_000)
+  usage(30_000)
+  usage(40_000)
+  adapter.observe(live, { type: 'compaction', status: 'completed' })
+  assert.equal(live.compactions, 4)
 })
 
-test('cancelling an ACP compaction after its prompt ended still cancels the native work', async t => {
+test('cancelling an ACP compaction after its prompt ended still cancels native work and re-arms detection', async t => {
   const adapter = makeAdapter()
   t.after(() => adapter.dispose())
   await turn(adapter, 's1', [user('m1', 'hello')])
@@ -217,11 +257,17 @@ test('cancelling an ACP compaction after its prompt ended still cancels the nati
   const completed = Promise.withResolvers()
   const notice = live.engine.onNotice.bind(live.engine)
   const cancel = live.engine.cancel.bind(live.engine)
+  const session = live.engineSession
+  const before = adapter.contextOf('s1')
   let cancellations = 0
+  let started
   live.engine.onNotice = (method, params) => {
     notice(method, params)
     if (method !== '_cognition.ai/compaction') return
-    if (params.status === 'started') controller.abort(new Error('stopped during compaction'))
+    if (params.status === 'started') setImmediate(() => {
+      started = live.compacting !== undefined
+      controller.abort(new Error('stopped during compaction'))
+    })
     if (params.status === 'completed') completed.resolve()
   }
   live.engine.cancel = session => { cancellations += 1; return cancel(session) }
@@ -230,6 +276,15 @@ test('cancelling an ACP compaction after its prompt ended still cancels the nati
   assert.equal(live.state, 'idle')
   assert.equal(live.waiters.length, 0)
   await completed.promise
+  assert.equal(started, true)
+  assert.deepEqual(adapter.contextOf('s1'), before)
+  await turn(adapter, 's1', [user('m1', 'hello'), user('m2', 'next')])
+  assert.equal(live.engineSession, session)
+  for (const used of [220_000, 30_000]) notice('session/update', {
+    sessionId: session.acpSessionId, update: { sessionUpdate: 'usage_update', used, size: before.size },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(adapter.contextOf('s1').compactions, 1)
 })
 
 test('Codex compaction cancellation uses the compaction item turn, including cancellation before it starts', async () => {
@@ -740,7 +795,7 @@ test('Antigravity 1.5.9, as recorded: models with per-model thinking levels, con
 
   for (const message of fixture.messages) engine.onNotice(message.method, message.params)
   assert.ok(engine.commands.get(id).includes('compact'))
-  assert.deepEqual(queue.filter(event => event.type === 'context').map(({ acpModel, ...context }) => context), [
+  assert.deepEqual(queue.filter(event => event.type === 'context').map(({ acpModel, acpPrompt, ...context }) => context), [
     { type: 'context', used: 0, size: 1048576 },
     { type: 'context', used: 12701, size: 1048576 },
     { type: 'context', used: 12984, size: 1048576 },
