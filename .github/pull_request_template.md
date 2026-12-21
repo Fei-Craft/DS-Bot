@@ -22,7 +22,7 @@ Agent: <Agent> (<Model>)
 
 | Before / 改前 | After / 改后 |
 | --- | --- |
-| <!-- ![before](...) --> | <!-- ![after](...) --> |
+| <!-- ![before](<url>) --> | <!-- ![after](<url>) --> |
 
 ## Changelog
 
