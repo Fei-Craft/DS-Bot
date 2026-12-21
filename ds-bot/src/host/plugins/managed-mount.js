@@ -22,6 +22,19 @@ function grantFor(record, component, botId, operation) {
     g.subject.id === botId && g.operation === operation)
 }
 
+function bindingFor(request) {
+  if (!request || request.purpose === 'anonymous') return undefined
+  const [kind, id, field, purpose] = JSON.parse(request.purpose)
+  if (kind !== 'secret') throw unavailable()
+  return { kind, id, field, purpose }
+}
+
+export function managedSecretName(managed, item, botId) {
+  const { sourceId, component } = item.managed
+  const record = managed.records().find(r => r.sourceId === sourceId)
+  return bindingFor(grantFor(record, component, botId, 'connect'))?.id
+}
+
 export function canSelectManaged(managed, item, botId) {
   const { sourceId, component } = item.managed
   const record = managed.records().find(r => r.sourceId === sourceId)
@@ -111,18 +124,14 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
         restricted: true, scriptExecutionAllowed: scripts })
       return
     }
-    if (request.purpose !== 'anonymous') {
-      const [kind, id, field, purpose] = JSON.parse(request.purpose)
-      if (kind !== 'secret') throw unavailable()
-      binding = { kind, id, field, purpose }
-    }
+    binding = bindingFor(request)
     const connect = createManagedMcpAdapter({ ctx: agent.ctx, store, facts, approve, load, onFatal,
       credential: ({ id }) => rt.canUseSecret(id, botId) ? rt.secretValue(id) : undefined })
     handle = await connect({ request, binding, dataDirectory: managed.dataDirectory(record, botId) }, signal)
     const allowed = op => grantFor(record, component, botId, op)
-    const tools = await handle.listTools()
+    const tools = (await handle.listTools()).filter(tool =>
+      allowed('tools/call:' + tool.name) && /^[a-zA-Z0-9_-]+$/.test(tool.name))
     for (const tool of tools) {
-      if (!allowed('tools/call:' + tool.name) || !/^[a-zA-Z0-9_-]+$/.test(tool.name)) continue
       register(tool.name, tool.description, tool.inputSchema, (args, active) => handle.call(tool.name, args, active))
     }
     const resources = record.grants.filter(g => g.subject.kind === 'bot' && g.subject.id === botId &&

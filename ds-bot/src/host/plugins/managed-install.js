@@ -197,7 +197,12 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     const records = await list()
     const record = records.find(item => item.sourceId === sourceId)
     checkGeneration(record, expectedGeneration)
-    if (grants.length) await verify(record, signal)
+    const scope = ({ subject, component, operation, target, purpose }) =>
+      JSON.stringify([subject.kind, subject.id, component, operation, target, purpose])
+    const stored = new Set(record.grants.map(scope))
+    const next = { ...record, grants, generation: record.generation + 1 }
+    validateRecords([next])
+    if (grants.some(grant => !stored.has(scope(grant)))) await verify(record, signal)
     record.grants = grants
     record.generation++
     await commit(records, signal)

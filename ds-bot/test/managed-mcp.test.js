@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -111,6 +111,23 @@ test('real DSH stdio handles separate arguments, private environment, resources 
   await handle.release()
   await assert.rejects(handle.call('echo', {}))
   assert.throws(() => process.kill(pid, 0))
+})
+
+test('stdio creates a missing data working directory only after approval and rejects linked ancestors', async t => {
+  const f = await fixture(t, { type: 'stdio', command: 'node', cwd: '${PLUGIN_DATA}/work/deep' })
+  const work = join(f.input.dataDirectory, 'work')
+  await assert.rejects(f.open({ approve: () => false }))
+  await assert.rejects(stat(work), { code: 'ENOENT' })
+  await symlink(f.directory, work, 'junction')
+  await assert.rejects(f.open())
+  await rm(work)
+  let launched
+  const Config = Object.assign(config => { launched = config.cwd; return config }, {
+    '~standard': { validate: value => ({ value }) },
+  })
+  await f.open({ load: async () => ({ Config, apply() {} }) })
+  assert.equal(launched, join(work, 'deep'))
+  assert.ok((await stat(launched)).isDirectory())
 })
 
 test('Streamable HTTP injects only selected account, leaves templates literal, denies ungranted resource', async t => {

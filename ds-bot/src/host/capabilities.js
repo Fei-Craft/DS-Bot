@@ -1,4 +1,4 @@
-import { addManagedCapabilities, canSelectManaged, startManagedMount } from './plugins/managed-mount.js'
+import { addManagedCapabilities, canSelectManaged, managedSecretName, startManagedMount } from './plugins/managed-mount.js'
 import { createHash } from 'node:crypto'
 import { BUILTIN_CAPABILITIES, mergeCapabilityLibrary } from './catalog-skills.js'
 export { mergeCapabilityLibrary }
@@ -1078,7 +1078,7 @@ export function install(rt) {
   const resolveUrl = (url, botId, item) => replaceSecretReferences(url, name => encodeUrlComponent(secretFor(name, botId, item)))
   const resolveList = (list, botId, item) => (list ?? []).map(raw => replaceSecretReferences(raw, name => secretFor(name, botId, item)))
   const configFor = (item, botId) => {
-    if (item.managed) return { ...item.managed, botId }
+    if (item.managed) return { ...item.managed, botId, secrets: secretSnapshotFor(item, botId) }
     if (item.kind === 'skill') return { name: item.name, description: item.description, content: item.content }
     if (item.transport === 'stdio') return { transport: 'stdio', serverName: item.name, command: item.command, args: resolveList(item.args, botId, item), env: resolveValues(item.env, botId, item), failOnStartupError: true }
     return { transport: 'streamable-http', serverName: item.name, url: resolveUrl(item.url, botId, item), headers: resolveValues(item.headers, botId, item), failOnStartupError: true }
@@ -1193,7 +1193,7 @@ export function install(rt) {
           return
         }
         if (activeItem.kind === 'mcp' && typeof rt.resolveExternalForBot === 'function') {
-          const secretNames = referencedSecretNames(activeItem)
+          const secretNames = mountSecretNames(activeItem, bot.id)
           if (secretNames.size > 0) {
             await rt.resolveExternalForBot(bot.id, { names: secretNames }).catch(() => {})
             if (isSuperseded()) return
@@ -1687,8 +1687,19 @@ export function install(rt) {
       release()
     }
   }
+  const mountSecretNames = (item, botId) => {
+    if (item?.managed && item.kind === 'mcp') {
+      try {
+        const name = managedSecretName(rt.plugins.managed, item, botId)
+        return new Set(name ? [name] : [])
+      } catch {
+        return new Set()
+      }
+    }
+    return referencedSecretNames(item)
+  }
   const secretSnapshotFor = (item, botId, viewCache) => {
-    const names = [...referencedSecretNames(item)].sort()
+    const names = [...mountSecretNames(item, botId)].sort()
     if (names.length === 0) return null
     const cache = viewCache ?? { map: undefined }
     const secretViewOf = (secretName) => {

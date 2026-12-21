@@ -173,6 +173,23 @@ test('grants bind a live component and revision and concurrent decisions cannot 
   assert.deepEqual((await store.install(await candidate('a'))).grants, [])
 })
 
+test('revoking one grant persists even when the snapshot cannot be verified', async t => {
+  const { root, candidate, store, open } = await fixture(t)
+  const first = await store.install(await candidate('a'))
+  const reader = grant(first)
+  const other = { ...reader, subject: { kind: 'bot', id: 'other' } }
+  const approved = await store.setGrants({ ...current(first), grants: [reader, other] })
+  const path = join(root, first.snapshot, 'mcp.json')
+  const original = await readFile(path)
+  await writeFile(path, '{}')
+  const retained = { ...other, generation: approved.generation + 1 }
+  await assert.rejects(store.setGrants({ ...current(approved), grants: [{ ...retained, operation: 'new' }] }), /snapshot changed/)
+  const revoked = await store.setGrants({ ...current(approved), grants: [retained] })
+  await writeFile(path, original)
+  assert.deepEqual(await open().recover(), [revoked])
+  assert.deepEqual(revoked.grants, [retained])
+})
+
 test('a second preview after staging detects a resource changed during the transaction', async t => {
   const { root, candidate, open } = await fixture(t)
   const input = await candidate('a')

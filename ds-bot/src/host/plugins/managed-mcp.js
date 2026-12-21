@@ -86,7 +86,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       return closing
     }
     signal.addEventListener('abort', release, { once: true })
-    async function check(operation, active = controller.signal) {
+    async function check(operation, active = controller.signal, options) {
       active.throwIfAborted()
       let resolved, config, target, record
       try {
@@ -114,7 +114,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         }
       }
       active.throwIfAborted()
-      return config
+      return options ? resolveManagedMcp(resolved, dataDirectory, options) : config
     }
     async function authorize(operation, payload, active = controller.signal) {
       await check(operation, active)
@@ -172,7 +172,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         value = await credential(structuredClone(binding), structuredClone(request), controller.signal)
         if (!text(value) || value.includes('\0')) throw denied()
       }
-      const config = await check('connect')
+      const config = await check('connect', controller.signal, { createDataCwd: true })
       if (binding) assertBindingField(config, binding.field)
       if (gateway) {
         if (binding) {

@@ -18,9 +18,10 @@ async function setup(t, hooks = {}) {
   const host = new Context()
   const calls = [], closed = []
   const client = {
-    name: 'fixture-mcp', Config: Object.assign(config => config, { '~standard': { validate: value => ({ value }) } }), inject: ['tools'],
+    name: 'fixture-mcp', Config: Object.assign(config => config, { '~standard': { validate: value => ({ value }) } }), inject: ['tools', 'mcpResources'],
     apply(ctx, config) {
       const data = config.env.PLUGIN_DATA
+      hooks.connected?.(config.env.FIXTURE_TOKEN)
       ctx.tools.register({
         name: 'mcp__managed__echo', description: 'Echo', parameters: { type: 'object' },
         async execute(args, { signal }) {
@@ -29,6 +30,10 @@ async function setup(t, hooks = {}) {
           return { content: [{ type: 'text', text: args.message }] }
         },
       })
+      if (hooks.resources) {
+        ctx.tools.register({ name: 'mcp__managed__list_resources', parameters: {}, execute() { assert.fail('Tool is not granted') } })
+        ctx.mcpResources.register('managed', { request: query => query })
+      }
       ctx.effect(() => async () => {
         await new Promise(resolve => setImmediate(resolve))
         closed.push(data)
@@ -64,8 +69,8 @@ async function setup(t, hooks = {}) {
       operation: 'skill.read', target: skill.key, purpose: 'skill.read' })
     const data = dataDirectory(record, id)
     await mkdir(data, { recursive: true })
-    const summary = await describeManagedMcp(store, server.key, data)
-    for (const operation of ['connect', 'tools/list', 'tools/call:echo']) {
+    const summary = await describeManagedMcp(store, server.key, data, hooks.binding)
+    for (const operation of ['connect', 'tools/list', 'tools/call:echo', ...(hooks.resources ? ['resources/list'] : [])]) {
       grants.push({ ...summary, subject, generation, operation })
     }
   }
@@ -113,6 +118,8 @@ async function setup(t, hooks = {}) {
     roomOf: id => rooms[id], chatOf: id => id, groupSessionsOf: () => [], resolveAgent: async id => agents[id],
     readOnly: () => undefined, async load() {}, async loadSecrets() {}, warn: (...args) => t.diagnostic(args.join(' ')),
     requestActionApproval: async () => 'allowed-once',
+    canUseSecret: () => !!hooks.binding, secretValue: () => hooks.secret?.(),
+    onSecretsChanged: listener => { hooks.listen?.(listener) },
   }
   install(rt)
   return { rt, ...agents, bots, calls, closed, revoke, data: id => dataDirectory(record, id),
@@ -199,6 +206,30 @@ test('mount approves discovery once and retains tools after a call is cancelled,
   assert.equal(alice.tools.get(echo), tool)
   assert.deepEqual(closed, [])
   assert.deepEqual(calls.map(([, args]) => args.message), ['cancel', 'error', 'ok'])
+})
+
+test('a rotated managed secret replaces the existing MCP connection', async t => {
+  const connected = []
+  let secret = 'before', changed
+  const { rt, alice, demo, echo } = await setup(t, {
+    binding: { kind: 'secret', id: 'token', field: 'FIXTURE_TOKEN', purpose: 'lookup' },
+    secret: () => secret, connected: value => connected.push(value), listen: listener => { changed = listener },
+  })
+  await rt.usePack('alice', demo)
+  const old = alice.tools.get(echo)
+  secret = 'after'
+  changed()
+  await rt.scheduleCapabilitiesReconcile()
+  assert.deepEqual(connected, ['before', 'after'])
+  assert.notEqual(alice.tools.get(echo), old)
+  await assert.rejects(old.execute({}, { agent: alice }))
+})
+
+test('an ungranted MCP tool does not hide a granted resource action', async t => {
+  const { rt, alice, demo } = await setup(t, { resources: true })
+  await rt.usePack('alice', demo)
+  const list = alice.tools.get('mcp__' + demo + '__list_resources')
+  assert.deepEqual(await list.execute({ cursor: 'next' }, { agent: alice }), { method: 'resources/list', cursor: 'next' })
 })
 
 test('both capability attachment routes wait for managed records at startup', async t => {

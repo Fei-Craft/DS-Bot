@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { access, realpath, stat } from 'node:fs/promises'
+import { access, lstat, mkdir, realpath, stat } from 'node:fs/promises'
 import { validateHeaderName } from 'node:http'
 import { delimiter, extname, isAbsolute, join, relative } from 'node:path'
 import { SENSITIVE_ENV_PATTERN } from './env.js'
@@ -58,7 +58,22 @@ async function executable(root, command) {
   throw new Error('MCP executable unavailable')
 }
 
-export async function resolveManagedMcp({ component, directory, revision }, dataDirectory) {
+async function dataWorkingDirectory(data, cwd, create) {
+  let path = data
+  for (const part of cwd.split('/').filter(Boolean)) {
+    path = join(path, part)
+    if (create) await mkdir(path, { mode: 0o700 }).catch(error => {
+      if (error.code !== 'EEXIST') throw error
+    })
+    const info = await lstat(path).catch(error => {
+      if (error.code !== 'ENOENT' || create) throw error
+    })
+    if (info && (!info.isDirectory() || relative(path, await realpath(path)))) throw new Error('Unsafe MCP path')
+  }
+  return path
+}
+
+export async function resolveManagedMcp({ component, directory, revision }, dataDirectory, { createDataCwd = false } = {}) {
   if (component.type !== 'mcp') throw new Error('Expected MCP component')
   let server
   const preview = await previewPluginDirectory(directory, undefined, (id, entry) => {
@@ -78,7 +93,9 @@ export async function resolveManagedMcp({ component, directory, revision }, data
     return value.replace(/\$\{PLUGIN_(ROOT|DATA)\}/gu, (_, name) => name === 'ROOT' ? root : data)
   }
   const cwd = server.cwd ?? './'
-  const working = await checkedPath(cwd.startsWith('./') ? join(root, cwd) : expand(cwd), true)
+  const dataCwd = /^\$\{PLUGIN_DATA\}(?:\/(.*))?$/u.exec(cwd)
+  const working = dataCwd ? await dataWorkingDirectory(data, dataCwd[1] ?? '', createDataCwd)
+    : await checkedPath(cwd.startsWith('./') ? join(root, cwd) : expand(cwd), true)
   const command = await executable(root, server.command)
   // DSH merges its parent environment first. Shadow every other ambient name, including unknown ones.
   const env = Object.fromEntries(Object.entries(process.env).map(([key, value]) => [key, inherited.test(key) ? value : '']))
