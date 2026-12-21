@@ -890,3 +890,15 @@ test('unclosed blockquote and list container fences close on container exit so l
     text: '- ```js\n  # inside list\nprint(2)',
   }])
 })
+
+test('container fence scanning stays linear on pathological repeated quote and list prefixes', () => {
+  const started = Date.now()
+  const badQuotes = `${'> '.repeat(120)}\``
+  const badLists = `${'- '.repeat(120)}\``
+  const insideOpen = `> \`\`\`js\n${'> '.repeat(120)}\`\n> \`\`\``
+  for (const sample of [badQuotes, badLists, insideOpen]) {
+    assert.ok(chunkTelegram(sample).length >= 1)
+    assert.ok(toPlain(sample).length >= 1)
+  }
+  assert.ok(Date.now() - started < 500, `container fence scanning must stay linear (took ${Date.now() - started}ms)`)
+})

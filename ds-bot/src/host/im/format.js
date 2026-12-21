@@ -154,31 +154,62 @@ function containerQuoteDepth(line, listIndent = 0) {
   return depth
 }
 
-function parseContainerPrefix(prefix) {
-  let rest = prefix
+// Linear O(n) container-prefix scanner for blockquotes (`>`) and list markers
+// (`-`, `+`, `*`, `1.`, `1)`). Avoids nested-quantifier regex backtracking on
+// pathological lines like `"> ".repeat(100) + "`"`.
+function scanContainerPrefix(line) {
+  let pos = 0
   let listIndent = 0
   let quoteDepth = 0
-  while (rest.length > 0) {
-    const quote = /^[ \t]*>([ \t]*)/.exec(rest)
-    if (quote !== null) {
+  let matched = false
+  const len = line.length
+  const skipWs = (from) => {
+    let i = from
+    while (i < len && (line[i] === ' ' || line[i] === '\t')) i += 1
+    return i
+  }
+  while (pos < len) {
+    const afterWs = skipWs(pos)
+    if (afterWs >= len) break
+    const ch = line[afterWs]
+    if (ch === '>') {
+      matched = true
       quoteDepth += 1
-      rest = rest.slice(quote[0].length)
+      pos = skipWs(afterWs + 1)
       continue
     }
-    const item = /^([ \t]*)((?:[-+*]|\d+[.)]))([ \t]+)/.exec(rest)
-    if (item !== null) {
-      if (quoteDepth === 0) {
-        const markerEnd = advanceCols(advanceCols(listIndent, item[1]), item[2])
-        const padEnd = advanceCols(markerEnd, item[3])
-        const padCols = padEnd - markerEnd
-        listIndent = markerEnd + (padCols >= 5 ? 1 : padCols)
+    let markerEnd = -1
+    if (ch === '-' || ch === '+' || ch === '*') {
+      markerEnd = afterWs + 1
+    } else if (ch >= '0' && ch <= '9') {
+      let d = afterWs
+      while (d < len && line[d] >= '0' && line[d] <= '9') d += 1
+      if (d < len && (line[d] === '.' || line[d] === ')')) markerEnd = d + 1
+    }
+    if (markerEnd !== -1) {
+      const afterPad = skipWs(markerEnd)
+      if (afterPad > markerEnd) {
+        matched = true
+        if (quoteDepth === 0) {
+          const startCols = advanceCols(listIndent, line.slice(pos, markerEnd))
+          const padCols = advanceCols(startCols, line.slice(markerEnd, afterPad)) - startCols
+          listIndent = startCols + (padCols >= 5 ? 1 : padCols)
+        }
+        pos = afterPad
+        continue
       }
-      rest = rest.slice(item[0].length)
-      continue
     }
     break
   }
-  return { listIndent, quoteDepth }
+  return { matched, pos, listIndent, quoteDepth }
+}
+
+function matchContainerFenceClose(line) {
+  const scan = scanContainerPrefix(line)
+  let pos = scan.pos
+  while (pos < line.length && (line[pos] === ' ' || line[pos] === '\t')) pos += 1
+  const close = /^(`{3,}|~{3,})[ \t]*$/.exec(line.slice(pos))
+  return close === null ? null : { ch: close[1][0], len: close[1].length }
 }
 
 // One Markdown document as blocks: fenced code stays a block of its own so chunking
@@ -220,8 +251,8 @@ function blocks(markdown) {
       } else {
         containerFence.sawBlank = false
         buffer.push(line)
-        const close = CONTAINER_FENCE_CLOSE.exec(line)
-        if (close !== null && close[1][0] === containerFence.ch && close[1].length >= containerFence.len) {
+        const close = matchContainerFenceClose(line)
+        if (close !== null && close.ch === containerFence.ch && close.len >= containerFence.len) {
           containerFence = null
         }
         at += 1
@@ -284,10 +315,9 @@ function blocks(markdown) {
           listIndents.push(nextIndent)
         }
       }
-      const openedContainer = CONTAINER_FENCE_OPEN.exec(line)
-      if (openedContainer !== null && (openedContainer[3][0] === '~' || !openedContainer[4].includes('`'))) {
-        const { listIndent, quoteDepth } = parseContainerPrefix(openedContainer[1])
-        containerFence = { ch: openedContainer[3][0], len: openedContainer[3].length, listIndent, quoteDepth, sawBlank: false }
+      const openedContainer = matchContainerFenceOpen(line, { includeIndented: false })
+      if (openedContainer !== null) {
+        containerFence = openedContainer
       }
       buffer.push(line)
     }
@@ -305,9 +335,7 @@ const renderPlain = block => (block.kind === 'code' ? block.lines.join('\n') : b
 const ATX_HEADING = /^ {0,3}#{1,6}[ \t]+(.+?)\s*$/
 const LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/
 const TABLE_DELIMITER = /^:?-+:?$/
-const CONTAINER_FENCE_OPEN = /^((?:\s*(?:(?:[-+*]|\d+[.)])\s+|>\s*))+)([ \t]*)(`{3,}|~{3,})(.*)$/
 const INDENTED_FENCE_OPEN = /^( {4,}|\t+)(`{3,}|~{3,})(.*)$/
-const CONTAINER_FENCE_CLOSE = /^(?:\s*(?:(?:[-+*]|\d+[.)])\s+|>\s*))*\s*(`{3,}|~{3,})[ \t]*$/
 
 function tableCells(line) {
   if (/^ {0,3}[\t>]|^ {4}/.test(line) || ATX_HEADING.test(line)) return undefined
@@ -910,15 +938,24 @@ function unitsWithin(text, limit) {
   return at
 }
 
-function matchContainerFenceOpen(line) {
-  const container = CONTAINER_FENCE_OPEN.exec(line)
-  if (container !== null) {
-    const marker = container[3]
-    const info = container[4]
-    if (marker[0] === '`' && info.includes('`')) return null
-    const { listIndent, quoteDepth } = parseContainerPrefix(container[1])
-    return { ch: marker[0], len: marker.length, container: true, listIndent, quoteDepth, sawBlank: false }
+function matchContainerFenceOpen(line, { includeIndented = true } = {}) {
+  const scan = scanContainerPrefix(line)
+  if (scan.matched) {
+    const tail = line.slice(scan.pos)
+    const fence = /^(`{3,}|~{3,})(.*)$/.exec(tail)
+    if (fence !== null && (fence[1][0] === '~' || !fence[2].includes('`'))) {
+      return {
+        ch: fence[1][0],
+        len: fence[1].length,
+        container: true,
+        listIndent: scan.listIndent,
+        quoteDepth: scan.quoteDepth,
+        sawBlank: false,
+      }
+    }
+    return null
   }
+  if (!includeIndented) return null
   const indented = INDENTED_FENCE_OPEN.exec(line)
   if (indented !== null) {
     const marker = indented[2]
@@ -971,8 +1008,8 @@ export function chunkTelegram(markdown, limit = 4096) {
           } else {
             containerFence.sawBlank = false
             formattable[i] = false
-            const close = CONTAINER_FENCE_CLOSE.exec(line)
-            if (close !== null && close[1][0] === containerFence.ch && close[1].length >= containerFence.len) {
+            const close = matchContainerFenceClose(line)
+            if (close !== null && close.ch === containerFence.ch && close.len >= containerFence.len) {
               containerFence = null
             }
             continue
@@ -984,8 +1021,8 @@ export function chunkTelegram(markdown, limit = 4096) {
           // Only track a multi-line fence for list/blockquote containers; a bare
           // 4-space indented fence line is CommonMark indented code (not a fence).
           if (opened.container || block.lines.slice(i + 1).some(later => {
-            const close = CONTAINER_FENCE_CLOSE.exec(later)
-            return close !== null && close[1][0] === opened.ch && close[1].length >= opened.len
+            const close = matchContainerFenceClose(later)
+            return close !== null && close.ch === opened.ch && close.len >= opened.len
           })) {
             containerFence = opened
           }

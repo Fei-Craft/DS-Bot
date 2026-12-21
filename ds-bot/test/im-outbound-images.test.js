@@ -1269,3 +1269,13 @@ test('an image-only reply over the QQ upload cap leaves an unavailable notice in
   await until(() => events.length === 1)
   assert.deepEqual(events, [['text', 'Pass\n\n(done)']])
 })
+
+test('prepareOutboundReply cleanRewrittenText stays linear on repeated blockquote prefixes', async () => {
+  const started = Date.now()
+  const md = `${'> '.repeat(120)}\`\n\n![ok](./ok.png)`
+  const res = await prepareOutboundReply(md, {
+    resolveImage: async () => ({ mime: 'image/png', bytes: 'iVBORw0KGgo=' }),
+  })
+  assert.equal(res.images.length, 1)
+  assert.ok(Date.now() - started < 500, `cleanRewrittenText must stay linear (took ${Date.now() - started}ms)`)
+})

@@ -460,7 +460,18 @@ export function install(rt) {
         if (runtimeWritesClosed || !hasWriteLease()) {
           // read-only or shutting down: nothing is ever written, publish as-is.
         } else {
-          await queueRuntimeWrite(id, held)
+          try {
+            await queueRuntimeWrite(id, held, { required: true })
+          } catch (error) {
+            if (error?.code === 'ELOCKLOST') {
+              if (stopped || !runtimeOwnsFile(id)) {
+                clear()
+                return held
+              }
+              if (runtimeEpoch !== epoch) continue
+            }
+            throw error
+          }
         }
       }
       if (runtimeEpoch !== epoch) {

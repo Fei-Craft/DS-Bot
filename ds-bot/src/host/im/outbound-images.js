@@ -483,24 +483,41 @@ const safeFilename = (rawPath, mediaType, index) => {
   return /\.[a-z0-9]+$/i.test(base) ? base : `${base}.${ext}`
 }
 
+const stripBlockquotePrefix = (line) => {
+  let pos = 0
+  const len = line.length
+  while (pos < len) {
+    let i = pos
+    while (i < len && (line[i] === ' ' || line[i] === '\t')) i += 1
+    if (i < len && line[i] === '>') {
+      pos = i + 1
+      if (pos < len && (line[pos] === ' ' || line[pos] === '\t')) pos += 1
+      continue
+    }
+    break
+  }
+  return line.slice(pos)
+}
+
 const cleanRewrittenText = (text) => {
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
   const out = []
   let fence = null
   let blankRun = 0
   for (const rawLine of lines) {
+    const unquoted = stripBlockquotePrefix(rawLine)
     if (fence !== null) {
       // Preserve code inside fenced blocks verbatim: indentation, trailing
       // whitespace, and intentional multi-blank-line spacing (e.g. PEP 8).
       out.push(rawLine)
-      const close = /^(?:[ \t]*>[ \t]?)* {0,3}(`{3,}|~{3,})[ \t]*$/.exec(rawLine)
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(unquoted)
       if (close !== null && close[1][0] === fence.ch && close[1].length >= fence.len) {
         fence = null
         blankRun = 0
       }
       continue
     }
-    const open = /^(?:[ \t]*>[ \t]?)* {0,3}(`{3,}|~{3,})(.*)$/.exec(rawLine)
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(unquoted)
     if (open !== null && (open[1][0] === '~' || !open[2].includes('`'))) {
       fence = { ch: open[1][0], len: open[1].length }
       blankRun = 0
