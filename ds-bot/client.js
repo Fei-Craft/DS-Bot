@@ -78,7 +78,7 @@ var init_zh = __esm({
       "Screen sharing frame is not ready. Pause screen sharing to send your message.": "屏幕共享画面尚未就绪。暂停屏幕共享后即可发送消息。",
       "Could not capture the screen. Pause screen sharing to send your message.": "无法截取屏幕。暂停屏幕共享后即可发送消息。",
       "Screen share too large. Pause sharing.": "屏幕共享图片过大。暂停屏幕共享后即可发送消息。",
-      "Message not sent because the draft changed. Send it again.": "草稿已更改，消息未发送。请重新发送。",
+      "Message not sent because the draft changed. Send it again.": "消息内容已更改，未发送。请重新发送。",
       "Message not sent because screen sharing changed. Send it again.": "屏幕共享状态已更改，消息未发送。",
       "Now {value}": "现在：{value}",
       "What would you like to change?": "想改什么？",
