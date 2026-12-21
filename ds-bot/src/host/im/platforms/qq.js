@@ -785,15 +785,21 @@ export default {
         const done = prev?.text === text && prev?.chatKey === chat.key ? prev : undefined
         let usePlain = done?.plain === true || markdownUnsupported
         let count = done?.count ?? 0
+        const toPlainChunks = (sourceText, fallback) => {
+          const plainChunks = chunkMarkdown(toPlain(sourceText), TEXT_LIMIT)
+          if (plainChunks.length > 0) return plainChunks
+          const trimmed = String(fallback ?? sourceText ?? '').trim()
+          return trimmed !== '' ? [trimmed] : []
+        }
         let chunks
         if (done?.chunks !== undefined) {
           chunks = [...done.chunks]
           if (!done.plain && usePlain) {
             if (count === 0) {
-              chunks = chunkMarkdown(toPlain(text), TEXT_LIMIT)
+              chunks = toPlainChunks(text, chunks[0])
             } else if (count < chunks.length) {
-              const tailPlain = chunkMarkdown(toPlain(chunks.slice(count).join('\n\n')), TEXT_LIMIT)
-              chunks = [...chunks.slice(0, count), ...(tailPlain.length > 0 ? tailPlain : [toPlain(chunks[count]) || chunks[count]])]
+              const tailPlain = toPlainChunks(chunks.slice(count).join('\n\n'), chunks[count])
+              chunks = [...chunks.slice(0, count), ...tailPlain]
             }
             if (typeof message === 'object' && message !== null) {
               delivered.set(message, {
@@ -804,7 +810,7 @@ export default {
           }
         } else {
           chunks = usePlain
-            ? chunkMarkdown(toPlain(text), TEXT_LIMIT)
+            ? toPlainChunks(text)
             : chunkMarkdown(toQqMarkdown(text), TEXT_LIMIT)
         }
         let messageId = done?.messageId

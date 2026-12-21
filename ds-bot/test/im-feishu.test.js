@@ -2074,6 +2074,22 @@ test('Feishu tenantToken treats HTTP 200 transient business codes without token 
     }),
     error => error.permanent === false && error.retryAfter === 2 && /rate limit/.test(error.message),
   )
+  // HTTP 400 carrying an explicit transient rate-limit business code also stays retryable with Retry-After intact.
+  await assert.rejects(
+    () => feishu.check(FIELDS, {
+      ...base,
+      fetch: async (url, init) => {
+        if (String(url).endsWith('/open-apis/auth/v3/tenant_access_token/internal')) {
+          return new Response(JSON.stringify({ code: 99991403, msg: 'qps limit' }), {
+            status: 400,
+            headers: { 'content-type': 'application/json', 'retry-after': '3' },
+          })
+        }
+        return base.fetch(url, init)
+      },
+    }),
+    error => error.permanent === false && error.retryAfter === 3 && /qps limit/.test(error.message),
+  )
 })
 
 test('Feishu connect() preserves domain: lark for startup and refresh tenantToken requests without env.config.api', async (t) => {

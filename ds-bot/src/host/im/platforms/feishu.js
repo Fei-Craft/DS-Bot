@@ -1027,8 +1027,9 @@ async function tenantToken(fields, env, { signal } = {}) {
           throw error
         }
         const error = apiError(response, body)
-        // Credential-exchange 4xx (including 401) are permanent credential refusals.
-        if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+        // Credential-exchange 4xx (including 401) are permanent credential refusals,
+        // except explicit transient rate-limit / system-busy business codes.
+        if (response.status >= 400 && response.status < 500 && response.status !== 429 && !TRANSIENT_API_CODES.has(Number(body?.code))) {
           error.permanent = true
           delete error.retryAfter
         }

@@ -1783,6 +1783,31 @@ test('QQ multi-chunk retry preserves undelivered tail after markdown-to-plain fa
     assert.doesNotMatch(g1PlainPosts[0].params.content, /\*\*a\*\*/)
     assert.equal(g1MdCalls, 2, 'chunk 0 was never duplicated')
   }
+
+  // Case 3: count === 0 retry after markdownUnsupported flips when toPlain(text) strips to empty still sends a non-empty fallback.
+  {
+    const fake = await fakeQq()
+    t.after(() => fake.close())
+    const handle = qq.connect(FIELDS, env(fake), { onMessage() {}, onStatus() {} })
+    t.after(() => handle.stop())
+    await until(() => fake.packets.some(p => p.op === 2))
+    let g3First = true
+    fake.replies['/v2/groups/g3/messages'] = (params) => {
+      if (params.msg_type === 2 && g3First) {
+        g3First = false
+        return { status: 500, result: { message: 'transient error' } }
+      }
+      return { result: { id: 'g3-fallback' } }
+    }
+    fake.replies['/v2/groups/g4/messages'] = (params) => (params.msg_type === 2
+      ? { result: { err_code: 40034090, message: 'markdown unsupported' } }
+      : { result: { id: 'g4-plain' } })
+    const emptyPlainMsg = { text: '```\n```' }
+    await assert.rejects(() => handle.send({ key: 'g3', kind: 'group' }, emptyPlainMsg), err => err.status === 500)
+    await handle.send({ key: 'g4', kind: 'group' }, { text: '**flip**' })
+    const res = await handle.send({ key: 'g3', kind: 'group' }, emptyPlainMsg)
+    assert.equal(res.messageId, 'g3-fallback', 'count === 0 plain fallback must still send instead of silently dropping')
+  }
 })
 
 test('QQ marks pre-headers TCP reset on delivery as unknown: true while keeping ECONNREFUSED retryable', async (t) => {

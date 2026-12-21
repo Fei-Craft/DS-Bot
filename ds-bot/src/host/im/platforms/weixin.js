@@ -686,14 +686,13 @@ export default {
             continue
           }
           const pollCursor = runtime().cursor ?? ''
-          // A poll answer whose msgs field is missing or not an array is a
-          // malformed transport frame (unlike `check()`, which only uses
-          // `isUpdatesAnswer` to confirm iLink reachability): treating an omitted
-          // msgs field as an empty batch would advance the cursor past messages
-          // the frame may actually carry. Only an explicit array confirms a batch.
+          // Existing durability invariant (see test/im-cursor-durability.test.js):
+          // poll() requires an explicit `msgs` array so a truncated/partial frame
+          // carrying only `get_updates_buf` never confirms or advances the cursor
+          // past unreadable messages; `check()` separately uses `isUpdatesAnswer`
+          // only to probe iLink reachability.
           if (!Array.isArray(answer.msgs)) {
             warnTransient('malformed-msgs', 'ds-bot im: weixin getupdates answered a malformed message list')
-            if (isReady) emitStatus({ state: 'connecting' })
             await sleep(nextRetryWait(), stopping.signal)
             continue
           }
