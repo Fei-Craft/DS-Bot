@@ -4514,8 +4514,13 @@ export function install(rt) {
         throw saveError
       }
       createdNewSession = true
-      if (initialModelFailed || member.model !== initialModel || member.effort !== initialEffort) {
+      const modelDrifted = member.model !== initialModel || member.effort !== initialEffort
+      if (initialModelFailed || modelDrifted) {
         rt.noteSessionModelRetry?.(member.id, id, true)
+      }
+      if (modelDrifted) {
+        await rt.retryModel?.(member.id, id)
+        if (isGone()) return undefined
       }
       await rt.resolveAgent(id)
         .catch(error => rt.warn('ds-bot: scoped tools for %s in %s not applied: %s', member.name, room.name, error))

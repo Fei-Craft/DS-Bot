@@ -2313,6 +2313,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     let live
     let handedAtAttemptStart
     let promptHashAtAttemptStart
+    let markedHandedInAttempt = false
     let yieldedFromDrain = false
     const consumedPending = new Map()
     const deferredInterruptPending = []
@@ -2581,6 +2582,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         delete live.handedBefore
         delete live.promptHashBefore
       }
+      let sentFreshPrompt = false
       if (settledText !== '' && (!canSteer || live.state === 'idle')) {
         // The turn this answer belongs to is over: it needs a turn of its own, in the same
         // prompt as whatever else this call brought — runtime context, a further user
@@ -2588,13 +2590,14 @@ export class LocalAgentAdapter extends LlmAdapter {
         settleDeferredInterruptPending('interrupted by user')
         const blocks = mergeTextBlocks([{ type: 'text', text: settledText }, ...promptBlocks])
         this.discardTurnOutput(live)
-        if (sentInstructions) nextPromptHash = promptHash
+        if (sentInstructions || (live.spec.kind === 'acp' && startedFreshCli)) nextPromptHash = promptHash
         promptBlocks = []
         if (flushedContext !== undefined && flushedContext.length > 0) {
           live.flushedContext = flushedContext
           handedFlushedContext = true
         }
         await this.startTurn(live, blocks, options.signal, options.reasoningEffort, { preserveReadOnlyRetry: live.readOnlyContinued === true })
+        sentFreshPrompt = true
       } else if (settledText !== '') {
         // The turn still looks alive; keep any staged context in `live.pendingContext`
         // until either the fallback continuation actually starts in drain() or a later
@@ -2621,7 +2624,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           entry.pending.resolve({ text: entry.text, isError: entry.isError })
         }
       }
-      if (live.spec.kind === 'acp' && startedFreshCli && promptBlocks.length === 0 && instructions !== undefined) {
+      if (live.spec.kind === 'acp' && startedFreshCli && !sentFreshPrompt && promptBlocks.length === 0 && instructions !== undefined) {
         await this.sendInput(live, `Follow these instructions from the user's team for everything you do here. They sit on top of your own; when they conflict, these win.\n\n${instructions}`, options.signal, options.reasoningEffort)
         nextPromptHash = promptHash
       }
@@ -2641,6 +2644,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         const handedOnWire = hasWireAttempt(live) || live.turnConfirmed
         if (last !== undefined && live.closeFailure === undefined && (!options.signal?.aborted || handedOnWire)) {
           this.markHanded(live, last.id, nextPromptHash ?? promptHash, prevPromptHash)
+          markedHandedInAttempt = true
         }
       }
     } catch (error) {
@@ -2785,7 +2789,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             && live?.closeFailure === undefined
             && !options.signal?.aborted
           ) {
-            if (live !== undefined && live.handed !== handedAtAttemptStart) {
+            if (live !== undefined && markedHandedInAttempt && live.handedRolledBack !== true && live.handed !== handedAtAttemptStart) {
               live.handed = handedAtAttemptStart
               live.promptHash = promptHashAtAttemptStart
               live.handedRolledBack = true

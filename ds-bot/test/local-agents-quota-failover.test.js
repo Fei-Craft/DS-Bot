@@ -1374,6 +1374,7 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
     const profiles = [{ id: 'default', route: 'local-antigravity', engine: 'antigravity', name: 'Antigravity', home }]
     const records = new Map()
     const openedModels = []
+    const receivedPrompts = []
     let activeOldSession
     let firstPromptStarted
     const waitFirstPrompt = new Promise(resolve => { firstPromptStarted = resolve })
@@ -1385,9 +1386,13 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
       customAgents: () => [],
       findExecutable: () => '/usr/bin/agy',
       spawnEngine: (_kind, route) => {
-        const eng = fakeEngine(route, async (session) => {
+        const eng = fakeEngine(route, async (session, blocks) => {
           const model = eng.opens.at(-1)?.opts?.model
           openedModels.push(model)
+          const text = Array.isArray(blocks)
+            ? blocks.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n')
+            : String(blocks ?? '')
+          receivedPrompts.push({ model, text })
           if (model === 'gemini-4-neon') {
             activeOldSession = session
             firstPromptStarted?.()
@@ -1434,6 +1439,13 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
       const busyLive = adapter.live.get('busy-abort-sess')
       assert.equal(busyLive?.model, 'gemini-4-neon')
       busyLive.state = 'running'
+      // Simulate unconfirmed m1 (handed='m1', handedBefore=undefined, turnConfirmed=false):
+      // rollbackUnread must rewind to handedBefore=undefined and MODEL_MISMATCH_RETRIED
+      // must NOT overwrite it forward back to 'm1'.
+      busyLive.handed = 'm1'
+      busyLive.handedBefore = undefined
+      busyLive.turnConfirmed = false
+      busyLive.handedRolledBack = false
 
       // Old CLI now reports quota exhaustion as Turn 2 arrives on claude-opus-4-6-thinking.
       activeOldSession.push({ type: 'error', error: { message: '⚠ Individual quota reached. Resets in 20m.' } })
@@ -1451,6 +1463,10 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
       assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true, 'old running model must be cooled down')
       assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false, 'newly requested model must NOT be poisoned')
       assert.ok(openedModels.includes('claude-opus-4-6-thinking'))
+      const retriedPrompt = receivedPrompts.find(entry => entry.model === 'claude-opus-4-6-thinking')
+      assert.ok(retriedPrompt, 'new model CLI must receive prompt')
+      assert.match(retriedPrompt.text, /first/, 'unconfirmed m1 rolled back by rollbackUnread must not be dropped on model-mismatch retry')
+      assert.match(retriedPrompt.text, /switched/)
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
@@ -1533,10 +1549,13 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
       })
 
       // User switches Bot to claude-opus-4-6-thinking and answers the tool call.
+      // Pass team instructions so we also prove fresh ACP settled-continuation replay does
+      // not dispatch a duplicate standalone instructions-only prompt.
       const resumedChunks = await collectStream(adapter.stream({
         sessionId: 'busy-tool-sess',
         provider: 'local-antigravity',
         model: 'claude-opus-4-6-thinking',
+        system: 'Be concise and helpful.',
         messages: [
           { id: 'm1', role: 'user', content: [{ type: 'text', text: 'start' }] },
           { id: 'm2', role: 'tool', toolCallId: 'call-1', content: [{ type: 'text', text: 'approved by user' }] },
@@ -1546,9 +1565,9 @@ test('busy live on old model attributes LOCAL_AGENT_QUOTA to live.model and reco
       assert.equal(resumedText, 'continued-on-claude-opus-4-6-thinking')
       assert.equal(pool.isCoolingDown('local-antigravity', { model: 'gemini-4-neon' }), true)
       assert.equal(pool.isCoolingDown('local-antigravity', { model: 'claude-opus-4-6-thinking' }), false)
-      const replacementPrompt = receivedPrompts.find(entry => entry.model === 'claude-opus-4-6-thinking')
-      assert.ok(replacementPrompt, 'replacement CLI must be prompted after rewinding handed cursor')
-      assert.match(replacementPrompt.text, /approved by user/, 'replacement CLI must receive the settled tool continuation')
+      const replacementPrompts = receivedPrompts.filter(entry => entry.model === 'claude-opus-4-6-thinking')
+      assert.equal(replacementPrompts.length, 1, 'fresh ACP settled-continuation must not send a duplicate standalone instructions turn')
+      assert.match(replacementPrompts[0].text, /approved by user/, 'replacement CLI must receive the settled tool continuation')
     } finally {
       await adapter.dispose()
       rmSync(home, { recursive: true, force: true })
