@@ -1898,14 +1898,19 @@ test('late Target.detachedFromTarget carrying a removed childSessionId does not 
   dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'nested-s2', targetInfo: { targetId: 'f2', type: 'iframe' } }, 'parent-s1')
   dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'parent-s1', targetId: 'f1' }, '')
 
-  // Out-of-order/late detach and non-detach events carrying already-removed parent-s1 must not resurrect it.
+  // Out-of-order/late detach, attach, and non-detach events carrying already-removed sessions must not resurrect them.
   dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'nested-s2', targetId: 'f2' }, 'parent-s1')
   dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f1', url: 'https://other.example/' } }, 'parent-s1')
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'parent-s1', targetInfo: { targetId: 'f1', type: 'iframe' } }, '')
+  dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'race-s3', targetId: 'f3' }, '')
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'race-s3', targetInfo: { targetId: 'f3', type: 'iframe' } }, '')
 
   const staleParent = await request(socket, 2, 'Runtime.evaluate', { expression: '1' }, 'parent-s1')
   assert.match(staleParent.error?.message ?? '', /Unknown target session/u)
   const staleChild = await request(socket, 3, 'Runtime.evaluate', { expression: '1' }, 'nested-s2')
   assert.match(staleChild.error?.message ?? '', /Unknown target session/u)
+  const staleRace = await request(socket, 4, 'Runtime.evaluate', { expression: '1' }, 'race-s3')
+  assert.match(staleRace.error?.message ?? '', /Unknown target session/u)
 })
 
 test('redactDiagnosticUrl strips credentials, queries, fragments, and non-http payloads', () => {
@@ -1939,6 +1944,8 @@ test('diagnosticViews captures attached, visible, failed-navigation, and torn-do
   // Simulate main-frame ERR_HTTP2_PROTOCOL_ERROR leaving webContents on chrome-error://chromewebdata/.
   views[1].webContents.url = 'chrome-error://chromewebdata/'
   views[1].webContents.emit('did-fail-load', {}, -337, 'ERR_HTTP2_PROTOCOL_ERROR', 'https://www.mckinsey.com/article?utm=secret#frag', true)
+  // Aborted superseded navigation (code === -3) must not clobber lastNavigatedUrl.
+  views[1].webContents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'https://superseded.example/old', true)
   // Simulate torn-down webContents on the other view.
   views[0].webContents = undefined
 

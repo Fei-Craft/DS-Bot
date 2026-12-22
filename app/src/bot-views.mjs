@@ -302,8 +302,12 @@ export class BotViews {
       this.#scheduleConsolePublish(entry)
     })
     contents.on('did-fail-load', (_event, code, description, failedUrl, isMainFrame) => {
-      if (isMainFrame && typeof failedUrl === 'string' && failedUrl) entry.lastNavigatedUrl = failedUrl
-      if (isMainFrame && code !== -3) { entry.initialLoading = false; entry.error = description; this.#publish(entry) }
+      if (isMainFrame && code !== -3) {
+        if (typeof failedUrl === 'string' && failedUrl) entry.lastNavigatedUrl = failedUrl
+        entry.initialLoading = false
+        entry.error = description
+        this.#publish(entry)
+      }
     })
     contents.on('did-start-loading', () => this.#publish(entry))
     contents.on('did-stop-loading', () => { entry.initialLoading = false; this.#publish(entry) })
@@ -1151,11 +1155,11 @@ export class BotViews {
       debuggerApi.on('message', (_event, method, params, childSessionId) => {
         if (entry.sessions.size === 0) return
         if (method === 'Target.attachedToTarget' && params?.sessionId) {
-          const parentDetached = Boolean(childSessionId && entry.detachedChildSessions.has(childSessionId))
-          if (parentDetached) {
+          const alreadyDetached = entry.detachedChildSessions.has(params.sessionId)
+            || Boolean(childSessionId && entry.detachedChildSessions.has(childSessionId))
+          if (alreadyDetached) {
             entry.detachedChildSessions.add(params.sessionId)
           } else {
-            entry.detachedChildSessions.delete(params.sessionId)
             const parentNativeId = childSessionId && childSessionId !== params.sessionId ? childSessionId : undefined
             for (const [socket, sessionMap] of entry.sessionMaps) {
               if (params.sessionId !== entry.sessions.get(socket)) {
