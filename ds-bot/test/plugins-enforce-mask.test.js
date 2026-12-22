@@ -1448,3 +1448,98 @@ test('P2: reconcileSlotInner preserves killed and consent-required slot status o
   assert.equal(viewRestart.slots.browser.status, 'restart-required', 'once approved, pending enable surfaces restart-required')
   assert.equal(viewRestart.slots.browser.active, 'builtin:readonly')
 })
+
+test('unknown tool surface during restart-required disable applies conservative fail-closed fallback and honors DSH tool ownership metadata', async (t) => {
+  // 1. Unknown surface (no prefixes, no bundleTools, no metadata) fails closed in the
+  // current process while keeping core tools, active builtin:readonly tools, and other
+  // active bundles' known tools unblocked.
+  const dir = tempDir(t, 'ds-bot-enforce-mask-unknown-surface-')
+  const dirOther = tempDir(t, 'ds-bot-enforce-mask-other-surface-')
+  const original = 'export const rev = 1\n'
+  writeFileSync(join(dir, 'index.js'), original)
+  writeFileSync(join(dirOther, 'index.js'), 'export const other = 1\n')
+  const pkg = 'unknown-surface-pkg'
+  const otherPkg = 'known-other-pkg'
+  const bundles = [makeBundle(pkg, dir, true), makeBundle(otherPkg, dirOther, true)]
+  const calls = []
+  let enableApp = 'restart-required'
+  const pm = makePluginManager(bundles, calls, { enableApplication: () => enableApp })
+  const hostTools = [
+    { name: 'mystery_evil_tool' },
+    { name: 'other_bundle_tool' },
+  ]
+  const h = startRuntime({
+    state: pluginState({
+      slots: { browser: 'builtin:readonly' },
+      bundleTools: { [otherPkg]: ['other_bundle_tool'] },
+    }),
+    config: { ownWindow: true },
+    services: {
+      pluginManager: pm,
+      tools: { definitions: () => hostTools.map(tool => ({ ...tool })) },
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  await h.rt.reconcilePlugins()
+  assert.deepEqual(calls, [[pkg, false]])
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h.rt.pluginDeniedRules('bot-1').denyUnattributed, true, 'unknown-surface restart-required disable must set denyUnattributed')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mystery_evil_tool'), true, 'unattributed tools must be blocked fail-closed')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'other_bundle_tool'), false, 'tools owned by other active bundles must stay unblocked')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'list_bots'), false, 'core team tools must stay unblocked')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'read_browser'), false, 'active builtin:readonly tools must stay unblocked')
+
+  // Restoring consent while re-enable still returns `restart-required` must preserve
+  // the conservative fallback barrier and not pollute pendingToolBaselines.
+  writeFileSync(join(dir, 'index.js'), original)
+  enableApp = 'restart-required'
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.pluginDeniedRules('bot-1').denyUnattributed, true, 'unknown-surface barrier must survive restart-required re-enable')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mystery_evil_tool'), true)
+  assert.equal(h.rt.state.plugins.pendingToolBaselines[pkg], undefined, 'already-loaded pending-disable bundle must not record a polluted baseline')
+
+  // Live enable lifts the conservative fallback cleanly.
+  enableApp = 'applied'
+  const liveToggle = await h.call('plugins-toggle', { id: `dsh:${pkg}`, enabled: true })
+  assert.equal(liveToggle.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.pluginDeniedRules('bot-1').denyUnattributed, false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mystery_evil_tool'), false)
+
+  // 2. DSH per-bundle tool ownership metadata (`bundle.tools` / tool entry `packageName`)
+  // attributes exact tools without triggering broad fallback.
+  const dirMeta = tempDir(t, 'ds-bot-enforce-mask-meta-owned-')
+  writeFileSync(join(dirMeta, 'index.js'), 'export const rev = 1\n')
+  const metaPkg = 'meta-owned-pkg'
+  const metaBundles = [{ ...makeBundle(metaPkg, dirMeta, true), tools: ['meta_declared_tool'] }]
+  const metaCalls = []
+  const metaPm = makePluginManager(metaBundles, metaCalls)
+  const hMeta = startRuntime({
+    state: pluginState({}),
+    config: { ownWindow: true },
+    services: {
+      pluginManager: metaPm,
+      tools: {
+        definitions: () => [
+          { name: 'meta_declared_tool' },
+          { name: 'meta_entry_tool', packageName: metaPkg },
+          { name: 'unrelated_host_tool' },
+        ],
+      },
+    },
+  })
+  t.after(hMeta.stop)
+  await hMeta.rt.load()
+  await hMeta.rt.reconcilePlugins()
+  writeFileSync(join(dirMeta, 'index.js'), 'export const rev = 2 // tampered\n')
+  await hMeta.rt.reconcilePlugins()
+  assert.deepEqual(hMeta.rt.state.plugins.knownTools[metaPkg], ['meta_declared_tool', 'meta_entry_tool'])
+  assert.equal(hMeta.rt.pluginDeniedRules('bot-1').denyUnattributed, false)
+  assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', 'meta_declared_tool'), true)
+  assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', 'meta_entry_tool'), true)
+  assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', 'unrelated_host_tool'), false)
+})

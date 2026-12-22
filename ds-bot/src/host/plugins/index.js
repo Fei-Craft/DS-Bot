@@ -700,7 +700,7 @@ export function install(rt) {
     return new Set(rt.teamTools.map(tool => tool?.name).filter(name => name && !pluginOwned.has(name)))
   }
 
-  function snapshotHostToolNames() {
+  function snapshotHostToolEntries() {
     let tools = null
     try {
       tools = typeof ctx.get === 'function' ? ctx.get('tools') : null
@@ -726,6 +726,12 @@ export function install(rt) {
     }
     if (!Array.isArray(entries)) return null
     if (entries.length === 1 && entries[0] && typeof entries[0] === 'object' && entries[0].name === 'run_code') return null
+    return entries
+  }
+
+  function snapshotHostToolNames() {
+    const entries = snapshotHostToolEntries()
+    if (!entries) return null
     const names = new Set()
     for (const item of entries) {
       if (item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim()) {
@@ -735,12 +741,55 @@ export function install(rt) {
     return names
   }
 
-  function recordDiscoveredBundleTools(pkgName, beforeTools) {
-    if (!pkgName || !beforeTools) return false
-    const afterTools = snapshotHostToolNames()
-    if (!afterTools) return false
+  function toolEntryOwnerPackage(item) {
+    if (!item || typeof item !== 'object') return null
+    const candidates = [
+      item.packageName,
+      item.bundleName,
+      typeof item.bundle === 'string' ? item.bundle : null,
+      item.source?.packageName,
+      item.source?.bundleName,
+      item.meta?.packageName,
+      item.meta?.bundleName,
+    ]
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
+    }
+    return null
+  }
+
+  function extractOwnedToolsFromHostMetadata(pkgName, bundle = null) {
+    if (!pkgName) return []
     const protectedCore = coreToolsSnapshot()
-    const added = [...afterTools].filter(name => !beforeTools.has(name) && !protectedCore.has(name))
+    const owned = new Set()
+    if (Array.isArray(bundle?.tools)) {
+      for (const item of bundle.tools) {
+        const name = typeof item === 'string'
+          ? item.trim()
+          : (item && typeof item === 'object' && typeof item.name === 'string' ? item.name.trim() : '')
+        if (name && !protectedCore.has(name)) owned.add(name)
+      }
+    }
+    const entries = snapshotHostToolEntries()
+    if (entries) {
+      for (const item of entries) {
+        if (toolEntryOwnerPackage(item) !== pkgName) continue
+        const name = typeof item.name === 'string' ? item.name.trim() : ''
+        if (name && !protectedCore.has(name)) owned.add(name)
+      }
+    }
+    return [...owned]
+  }
+
+  function recordDiscoveredBundleTools(pkgName, beforeTools) {
+    if (!pkgName) return false
+    const protectedCore = coreToolsSnapshot()
+    const metaOwned = extractOwnedToolsFromHostMetadata(pkgName, cachedBundles.get(pkgName) ?? null)
+    const afterTools = beforeTools ? snapshotHostToolNames() : null
+    const diffAdded = afterTools
+      ? [...afterTools].filter(name => !beforeTools.has(name) && !protectedCore.has(name))
+      : []
+    const added = [...new Set([...metaOwned, ...diffAdded])]
     if (added.length === 0) return false
     const store = pluginStore()
     const prev = Array.isArray(store.bundleTools[pkgName]) ? store.bundleTools[pkgName] : []
@@ -763,16 +812,26 @@ export function install(rt) {
 
   function recordPendingToolBaseline(pkgName, beforeTools) {
     if (!pkgName || !(beforeTools instanceof Set)) return false
+    const pendingAction = pendingRestartPackages.get(pkgName)?.action
+    if (pendingAction === 'disable' || pendingAction === 'remove') return false
     const store = pluginStore()
+    if (Array.isArray(own(store.pendingToolBaselines, pkgName))) return false
     const normalized = [...new Set(
       [...beforeTools].filter(name => typeof name === 'string' && name.trim()).map(name => name.trim()),
     )].sort()
-    const prev = own(store.pendingToolBaselines, pkgName)
-    if (Array.isArray(prev) && prev.length === normalized.length && prev.every((v, i) => v === normalized[i])) {
-      return false
-    }
     store.pendingToolBaselines[pkgName] = normalized
     return true
+  }
+
+  // Update `pendingRestartPackages` for non-disable transitions while preserving any
+  // active `unknownSurfaceMask` barrier until a confirmed live enable or host restart.
+  function setPendingRestartPackage(pkgName, entry) {
+    if (!pkgName) return
+    const prev = pendingRestartPackages.get(pkgName)
+    pendingRestartPackages.set(pkgName, {
+      ...entry,
+      ...(prev?.unknownSurfaceMask ? { unknownSurfaceMask: true } : {}),
+    })
   }
 
   function clearPendingToolBaseline(pkgName) {
@@ -806,6 +865,17 @@ export function install(rt) {
         continue
       }
       if (!Array.isArray(rawBaseline)) {
+        delete store.pendingToolBaselines[pkg]
+        mutated = true
+        continue
+      }
+      const metaOwned = extractOwnedToolsFromHostMetadata(pkg, bundle)
+      if (metaOwned.length > 0) {
+        const prev = Array.isArray(store.bundleTools[pkg]) ? store.bundleTools[pkg] : []
+        const merged = [...new Set([...prev, ...metaOwned])]
+        if (merged.length !== prev.length || merged.some((v, i) => v !== prev[i])) {
+          store.bundleTools[pkg] = merged
+        }
         delete store.pendingToolBaselines[pkg]
         mutated = true
         continue
@@ -2746,8 +2816,9 @@ function oversizedConsentMessage(hashError) {
         }
         if (res?.application === 'restart-required') {
           enforcementDisabled.delete(backing.pkgName)
-          pendingRestartPackages.set(backing.pkgName, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
-          if (recordPendingToolBaseline(backing.pkgName, beforeTools)) {
+          const baselineSaved = recordPendingToolBaseline(backing.pkgName, beforeTools)
+          setPendingRestartPackage(backing.pkgName, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+          if (baselineSaved) {
             lastSyncSignature = fingerprint(pluginStore())
             if (!stopped && !isReadOnly()) await rt.save()
           }
@@ -3040,8 +3111,9 @@ function oversizedConsentMessage(hashError) {
         }
         if (res?.application === 'restart-required') {
           enforcementDisabled.delete(actualPkg)
-          pendingRestartPackages.set(actualPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
-          if (recordPendingToolBaseline(actualPkg, beforeTools)) {
+          const baselineSaved = recordPendingToolBaseline(actualPkg, beforeTools)
+          setPendingRestartPackage(actualPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+          if (baselineSaved) {
             lastSyncSignature = fingerprint(pluginStore())
             if (!stopped && !isReadOnly()) await rt.save()
           }
@@ -3495,21 +3567,24 @@ function oversizedConsentMessage(hashError) {
 
   // Tool-surface knowledge persisted while a revoke/disable waits for a host restart:
   // the bundle's catalog/custom/snapshot tool prefixes plus its runtime-captured exact
-  // tool names. Mirrors what disableDshSlotBundle/togglePluginInternal record.
-  function knownToolSurfaceForBundle(bundleName, catalogEntries, store) {
+  // tool names (and DSH per-bundle ownership metadata if available).
+  function knownToolSurfaceForBundle(bundleName, catalogEntries, store, extraPrefixes = []) {
     const entries = [
       ...catalogEntries,
       ...Object.values(store.custom),
       ...Object.values(store.snapshots),
     ].filter(entry => entry?.kind === 'dsh' && bundleMatchesCatalog(bundleName, entry))
     const prefixes = cleanPrefixes([
+      ...extraPrefixes,
       ...entries.flatMap(entry => Array.isArray(entry.toolPrefixes) ? entry.toolPrefixes : []),
       ...(findRetiredSlotBundle(bundleName)?.toolPrefixes ?? []),
       ...nativeIdsForPackage(bundleName).flatMap(id => nativePlugins.get(id)?.toolPrefixes ?? []),
     ])
-    const tools = Array.isArray(store.bundleTools[bundleName])
-      ? [...new Set(store.bundleTools[bundleName].filter(name => typeof name === 'string' && name.trim()))]
+    const captured = Array.isArray(store.bundleTools[bundleName])
+      ? store.bundleTools[bundleName].filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
       : []
+    const metaOwned = extractOwnedToolsFromHostMetadata(bundleName, cachedBundles.get(bundleName) ?? null)
+    const tools = [...new Set([...captured, ...metaOwned])]
     return { prefixes, tools }
   }
 
@@ -3533,12 +3608,40 @@ function oversizedConsentMessage(hashError) {
     return changed
   }
 
+  function recordRestartRequiredDisableMaskState(pkgName, {
+    action = 'disable',
+    reason = 'no-hmr',
+    catalogEntries = peekCatalog().entries,
+    store = pluginStore(),
+    extraPrefixes = [],
+  } = {}) {
+    if (!pkgName) return { storeMutated: false, hasKnownSurface: false }
+    let storeMutated = clearPendingToolBaseline(pkgName)
+    const { prefixes, tools } = knownToolSurfaceForBundle(pkgName, catalogEntries, store, extraPrefixes)
+    const hasKnownSurface = prefixes.length > 0 || tools.length > 0
+    pendingRestartPackages.set(pkgName, {
+      action,
+      reason: reason ?? 'no-hmr',
+      ...(hasKnownSurface ? {} : { unknownSurfaceMask: true }),
+    })
+    if (prefixes.length > 0 && JSON.stringify(store.knownPrefixes[pkgName] ?? null) !== JSON.stringify(prefixes)) {
+      store.knownPrefixes[pkgName] = prefixes
+      storeMutated = true
+    }
+    if (tools.length > 0 && JSON.stringify(store.knownTools[pkgName] ?? null) !== JSON.stringify(tools)) {
+      store.knownTools[pkgName] = tools
+      storeMutated = true
+    }
+    return { storeMutated, hasKnownSurface }
+  }
+
   async function applyRestartRequiredDisableMask(pkgName, reason, catalogEntries, store) {
-    clearPendingToolBaseline(pkgName)
-    pendingRestartPackages.set(pkgName, { action: 'disable', reason: reason ?? 'no-hmr' })
-    const { prefixes, tools } = knownToolSurfaceForBundle(pkgName, catalogEntries, store)
-    if (prefixes.length > 0) store.knownPrefixes[pkgName] = prefixes
-    if (tools.length > 0) store.knownTools[pkgName] = tools
+    recordRestartRequiredDisableMaskState(pkgName, {
+      action: 'disable',
+      reason,
+      catalogEntries,
+      store,
+    })
     // Reapply masks immediately from in-memory denial state so a transient
     // save failure cannot leave active Bot sessions unmasked.
     rt.reapplyToolMasks?.()
@@ -3802,8 +3905,8 @@ function oversizedConsentMessage(hashError) {
               if (res?.application === 'restart-required') {
                 enforcementDisabled.delete(bundle.name)
                 clearBlockedStatusForKeys(matchedKeys)
-                pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
                 if (recordPendingToolBaseline(bundle.name, beforeTools)) discoveredChanged = true
+                setPendingRestartPackage(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
                 await refreshBundles()
                 if (stopped || isReadOnly()) return
               } else if (res?.application === 'applied') {
@@ -4053,8 +4156,8 @@ function oversizedConsentMessage(hashError) {
               clearBlockedStatusForKeys(keysToClear)
               // Still waiting on a host restart to load the re-enabled bundle: keep
               // the current masked state until then instead of unmasking early.
-              pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
               if (recordPendingToolBaseline(bundle.name, beforeTools)) discoveredChanged = true
+              setPendingRestartPackage(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
               await refreshBundles()
               if (stopped || isReadOnly()) return
             } else if (res?.application === 'applied') {
@@ -4252,24 +4355,14 @@ function oversizedConsentMessage(hashError) {
         mutatedStore = true
       }
       if (res?.application === 'restart-required') {
-        pendingRestartPackages.set(pkgName, { action: 'disable', reason: res.restartReason ?? 'no-hmr' })
-        if (prefixes.length > 0) {
-          const prev = store.knownPrefixes[pkgName]
-          if (JSON.stringify(prev ?? null) !== JSON.stringify(prefixes)) {
-            store.knownPrefixes[pkgName] = prefixes
-            mutatedStore = true
-          }
-        }
-        const capturedTools = Array.isArray(store.bundleTools[pkgName])
-          ? [...new Set(store.bundleTools[pkgName].filter(name => typeof name === 'string' && name.trim()))]
-          : []
-        if (capturedTools.length > 0) {
-          const prevTools = store.knownTools[pkgName]
-          if (JSON.stringify(prevTools ?? null) !== JSON.stringify(capturedTools)) {
-            store.knownTools[pkgName] = capturedTools
-            mutatedStore = true
-          }
-        }
+        const { storeMutated: maskMutated } = recordRestartRequiredDisableMaskState(pkgName, {
+          action: 'disable',
+          reason: res.restartReason,
+          catalogEntries,
+          store,
+          extraPrefixes: prefixes,
+        })
+        if (maskMutated) mutatedStore = true
       } else if (res?.application === 'applied' || res?.application === 'overridden') {
         pendingRestartPackages.delete(pkgName)
       }
@@ -4540,6 +4633,49 @@ function oversizedConsentMessage(hashError) {
       }
     }
 
+    // 3b. Conservative fail-closed fallback when a restart-required disable has no known
+    // tool surface (neither declared prefixes nor captured/metadata exact tool names):
+    // mask unattributed host tools in the current process while keeping core team tools,
+    // active mounted plugin tools/prefixes, and tools attributed to other enabled bundles.
+    const unknownSurfacePackages = new Set()
+    for (const [pkg, pending] of pendingRestartPackages.entries()) {
+      if (pending?.unknownSurfaceMask === true && !activeSlotPackages.has(pkg)) {
+        unknownSurfacePackages.add(pkg)
+      }
+    }
+    const denyUnattributed = unknownSurfacePackages.size > 0
+    const otherActivePrefixes = new Set()
+    const otherActiveTools = new Set()
+    if (denyUnattributed) {
+      for (const [mountKey, mount] of activeMounts.entries()) {
+        if (mountKey.startsWith('plugin:') && disabledPluginIds.has(mountKey.slice('plugin:'.length))) continue
+        const mountPkg = mount.packageName ?? mount.descriptor?.packageName ?? null
+        if (mountPkg && (unknownSurfacePackages.has(mountPkg) || pendingRestartPackages.has(mountPkg))) continue
+        for (const p of cleanPrefixes(mount.descriptor?.toolPrefixes)) otherActivePrefixes.add(p)
+      }
+      for (const [otherPkg, otherBundle] of cachedBundles.entries()) {
+        if (!otherBundle?.enabled || unknownSurfacePackages.has(otherPkg) || pendingRestartPackages.has(otherPkg)) continue
+        const otherSurface = knownToolSurfaceForBundle(otherPkg, catalogEntries, store)
+        for (const p of otherSurface.prefixes) otherActivePrefixes.add(p)
+        for (const toolName of otherSurface.tools) otherActiveTools.add(toolName)
+      }
+      const hostEntries = snapshotHostToolEntries()
+      if (hostEntries) {
+        const otherPrefixesArr = [...otherActivePrefixes]
+        for (const item of hostEntries) {
+          const name = item && typeof item === 'object' && typeof item.name === 'string' ? item.name.trim() : ''
+          if (!name || protectedCore.has(name) || activeOwnedTools.has(name)) continue
+          const ownerPkg = toolEntryOwnerPackage(item)
+          if (ownerPkg && !unknownSurfacePackages.has(ownerPkg) && !pendingRestartPackages.has(ownerPkg) && cachedBundles.get(ownerPkg)?.enabled === true) {
+            otherActiveTools.add(name)
+            continue
+          }
+          if (otherActiveTools.has(name) || otherPrefixesArr.some(p => p && name.startsWith(p))) continue
+          exact.add(name)
+        }
+      }
+    }
+
     // 4. Per-Bot off switches (`state.plugins.offFor[pluginId]`) for non-slot plugins.
     if (botId) {
       for (const pluginId of disabledPluginIds) {
@@ -4572,6 +4708,9 @@ function oversizedConsentMessage(hashError) {
       scopedDenied,
       activeOwnedTools,
       protectedTools: protectedCore,
+      denyUnattributed,
+      otherActivePrefixes: [...otherActivePrefixes],
+      otherActiveTools,
     }
   }
 
@@ -4580,7 +4719,13 @@ function oversizedConsentMessage(hashError) {
     const rules = pluginDeniedRules(botId)
     if (rules.scopedDenied.has(toolName) || rules.exact.includes(toolName)) return true
     if (rules.protectedTools.has(toolName) || rules.activeOwnedTools.has(toolName)) return false
-    return rules.prefixes.some(prefix => prefix && toolName.startsWith(prefix))
+    if (rules.prefixes.some(prefix => prefix && toolName.startsWith(prefix))) return true
+    if (rules.denyUnattributed) {
+      if (rules.otherActiveTools?.has(toolName)) return false
+      if (rules.otherActivePrefixes?.some(prefix => prefix && toolName.startsWith(prefix))) return false
+      return true
+    }
+    return false
   }
 
   function browserSurfaceFor(id, controlsPane) {
@@ -5282,8 +5427,8 @@ function oversizedConsentMessage(hashError) {
           }
           if (res?.application === 'restart-required') {
             enforcementDisabled.delete(bundle.name)
-            pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
             recordPendingToolBaseline(bundle.name, beforeTools)
+            setPendingRestartPackage(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
           }
           // First-time activation consent baselines here too (idempotent with the
           // reconcile-path recording) so a crash between enable and reconcile never
@@ -5812,7 +5957,10 @@ function oversizedConsentMessage(hashError) {
     // bundle whose disable is waiting for host restart must stay masked until a
     // confirmed live enable (`clearLiveEnableMaskState`) runs below.
     if (result?.application === 'restart-required') {
-      pendingRestartPackages.set(actualPkg, { action: 'install', reason: result.restartReason ?? 'no-hmr', spec: installSpec })
+      if (enableAfterInstall !== false) {
+        recordPendingToolBaseline(actualPkg, beforeInstallTools)
+      }
+      setPendingRestartPackage(actualPkg, { action: 'install', reason: result.restartReason ?? 'no-hmr', spec: installSpec })
     }
     if (enableAfterInstall === false) {
       enforcementDisabled.delete(actualPkg)
@@ -6069,8 +6217,9 @@ function oversizedConsentMessage(hashError) {
                 if (gate) recordConsentBaseline(gateTargetId, gate.fingerprint, gate.consentState, gate.inputs?.packageName ?? actualPkg)
                 clearBlockedStatusForKeys([gateTargetId, ...consentKeysForBundle(actualPkg, peekCatalog().entries)])
                 enforcementDisabled.delete(actualPkg)
-                pendingRestartPackages.set(actualPkg, { action: 'enable', reason: enableRes.restartReason ?? 'no-hmr' })
-                if (recordPendingToolBaseline(actualPkg, beforeTools)) {
+                const baselineSaved = recordPendingToolBaseline(actualPkg, beforeTools ?? beforeInstallTools)
+                setPendingRestartPackage(actualPkg, { action: 'enable', reason: enableRes.restartReason ?? 'no-hmr' })
+                if (baselineSaved) {
                   lastSyncSignature = fingerprint(store)
                   await rt.save()
                 }
@@ -6231,31 +6380,28 @@ function oversizedConsentMessage(hashError) {
         // Explicit user disable must clear any session enforcement-disable marker so
         // subsequent reconciles never implicitly re-enable the bundle.
         enforcementDisabled.delete(pkgName)
-        const baselineCleared = clearPendingToolBaseline(pkgName)
         if (res?.application === 'restart-required') {
-          pendingRestartPackages.set(pkgName, { action: 'disable', reason: res.restartReason ?? 'no-hmr' })
-          const { prefixes, tools } = knownToolSurfaceForBundle(pkgName, peekCatalog().entries, store)
-          let storeMutated = baselineCleared
-          if (prefixes.length > 0) {
-            store.knownPrefixes[pkgName] = prefixes
-            storeMutated = true
-          }
-          if (tools.length > 0) {
-            store.knownTools[pkgName] = tools
-            storeMutated = true
-          }
+          const { storeMutated } = recordRestartRequiredDisableMaskState(pkgName, {
+            action: 'disable',
+            reason: res.restartReason,
+            catalogEntries: peekCatalog().entries,
+            store,
+            extraPrefixes: cleanPrefixes(entry?.toolPrefixes),
+          })
+          rt.reapplyToolMasks?.()
           if (storeMutated) {
             lastSyncSignature = fingerprint(store)
             await rt.save()
           }
-        } else if (baselineCleared) {
+        } else if (clearPendingToolBaseline(pkgName)) {
           lastSyncSignature = fingerprint(store)
           await rt.save()
         }
       } else if (res?.application === 'restart-required') {
         enforcementDisabled.delete(pkgName)
-        pendingRestartPackages.set(pkgName, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
-        if (recordPendingToolBaseline(pkgName, beforeTools)) {
+        const baselineSaved = recordPendingToolBaseline(pkgName, beforeTools)
+        setPendingRestartPackage(pkgName, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+        if (baselineSaved) {
           lastSyncSignature = fingerprint(store)
           await rt.save()
         }
@@ -6340,7 +6486,13 @@ function oversizedConsentMessage(hashError) {
               throw Object.assign(new Error(formatBundleError(removalResult.error) || 'Could not remove plugin.'), { code: 'bot/refused' })
             }
             if (removalResult?.application === 'restart-required') {
-              pendingRestartPackages.set(pkgName, { action: 'remove', reason: removalResult.restartReason ?? 'no-hmr' })
+              recordRestartRequiredDisableMaskState(pkgName, {
+                action: 'remove',
+                reason: removalResult.restartReason,
+                catalogEntries: peekCatalog().entries,
+                store,
+                extraPrefixes: prefixes,
+              })
             } else if (removalResult?.application === 'applied' || removalResult?.application === 'overridden') {
               await refreshBundles()
               const remaining = cachedBundles.get(pkgName)
@@ -6361,7 +6513,13 @@ function oversizedConsentMessage(hashError) {
               throw Object.assign(new Error(formatBundleError(removalResult.error) || 'Could not disable plugin.'), { code: 'bot/refused' })
             }
             if (removalResult?.application === 'restart-required') {
-              pendingRestartPackages.set(pkgName, { action: 'disable', reason: removalResult.restartReason ?? 'no-hmr' })
+              recordRestartRequiredDisableMaskState(pkgName, {
+                action: 'disable',
+                reason: removalResult.restartReason,
+                catalogEntries: peekCatalog().entries,
+                store,
+                extraPrefixes: prefixes,
+              })
             }
           }
         }
@@ -6414,7 +6572,10 @@ function oversizedConsentMessage(hashError) {
       const capturedTools = removedPkg && Array.isArray(store.bundleTools[removedPkg])
         ? store.bundleTools[removedPkg].filter(name => typeof name === 'string' && name.trim())
         : []
-      if (removedPkg && removedPkg !== RESERVED_CUA_BUNDLE && (removalResult?.application === 'restart-required' || (!removalResult && cachedBundles.has(removedPkg)))) {
+      if (removedPkg && removedPkg !== RESERVED_CUA_BUNDLE && removalResult?.application === 'restart-required') {
+        // `recordRestartRequiredDisableMaskState` already captured full prefixes/tools
+        // (or engaged `unknownSurfaceMask`) before snapshot/custom entries were removed.
+      } else if (removedPkg && removedPkg !== RESERVED_CUA_BUNDLE && !removalResult && cachedBundles.has(removedPkg)) {
         if (prefixes.length > 0) store.knownPrefixes[removedPkg] = prefixes
         if (capturedTools.length > 0) store.knownTools[removedPkg] = [...new Set(capturedTools)]
       } else if (removedPkg) {
@@ -6511,7 +6672,7 @@ function oversizedConsentMessage(hashError) {
     const app = res?.result?.application
     if (app === 'failed' || app === 'cancelled') {
       if (res?.restore?.application === 'restart-required') {
-        pendingRestartPackages.set(bundle.name, { action: 'restore', reason: res.restore.restartReason ?? 'no-hmr' })
+        setPendingRestartPackage(bundle.name, { action: 'restore', reason: res.restore.restartReason ?? 'no-hmr' })
       }
       if (res?.restore) {
         const rollbackProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
@@ -6560,8 +6721,9 @@ function oversizedConsentMessage(hashError) {
             const restoreEnable = await pm.setBundleEnabled(bundle.name, true)
             if (restoreEnable?.application === 'restart-required') {
               enforcementDisabled.delete(bundle.name)
-              pendingRestartPackages.set(bundle.name, { action: 'enable', reason: restoreEnable.restartReason ?? 'no-hmr' })
-              if (recordPendingToolBaseline(bundle.name, beforeTools)) {
+              const baselineSaved = recordPendingToolBaseline(bundle.name, beforeTools)
+              setPendingRestartPackage(bundle.name, { action: 'enable', reason: restoreEnable.restartReason ?? 'no-hmr' })
+              if (baselineSaved) {
                 const store = pluginStore()
                 lastSyncSignature = fingerprint(store)
                 if (!stopped && !isReadOnly()) await rt.save()
@@ -6609,8 +6771,8 @@ function oversizedConsentMessage(hashError) {
       throw Object.assign(new Error(formatBundleError(res.result?.error) || 'Plugin update failed.'), { code: 'bot/refused' })
     }
     if (app === 'restart-required') {
-      pendingRestartPackages.set(bundle.name, { action: 'update', reason: res.result.restartReason ?? 'no-hmr' })
-    } else if (app === 'applied' && !preDisableRestartRequired && pendingRestartPackages.get(bundle.name)?.action !== 'disable') {
+      setPendingRestartPackage(bundle.name, { action: 'update', reason: res.result.restartReason ?? 'no-hmr' })
+    } else if (app === 'applied' && !preDisableRestartRequired && !pendingRestartPackages.has(bundle.name)) {
       pendingRestartPackages.delete(bundle.name)
     }
     await refreshBundles()
@@ -6659,8 +6821,9 @@ function oversizedConsentMessage(hashError) {
           const enableRes = await pm.setBundleEnabled(bundle.name, true)
           if (enableRes?.application === 'restart-required') {
             enforcementDisabled.delete(bundle.name)
-            pendingRestartPackages.set(bundle.name, { action: 'enable', reason: enableRes.restartReason ?? 'no-hmr' })
-            if (recordPendingToolBaseline(bundle.name, beforeTools)) {
+            const baselineSaved = recordPendingToolBaseline(bundle.name, beforeTools)
+            setPendingRestartPackage(bundle.name, { action: 'enable', reason: enableRes.restartReason ?? 'no-hmr' })
+            if (baselineSaved) {
               const store = pluginStore()
               lastSyncSignature = fingerprint(store)
               if (!stopped && !isReadOnly()) await rt.save()
@@ -6971,8 +7134,9 @@ function oversizedConsentMessage(hashError) {
             const res = await pm.setBundleEnabled(pkg, true)
             if (res?.application === 'restart-required') {
               enforcementDisabled.delete(pkg)
-              pendingRestartPackages.set(pkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
-              if (recordPendingToolBaseline(pkg, beforeTools)) {
+              const baselineSaved = recordPendingToolBaseline(pkg, beforeTools)
+              setPendingRestartPackage(pkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+              if (baselineSaved) {
                 lastSyncSignature = fingerprint(store)
                 if (!stopped && !isReadOnly()) await rt.save()
               }
@@ -7119,8 +7283,9 @@ function oversizedConsentMessage(hashError) {
             const res = await pm.setBundleEnabled(bundle.name, true)
             if (res?.application === 'restart-required') {
               enforcementDisabled.delete(bundle.name)
-              pendingRestartPackages.set(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
-              if (recordPendingToolBaseline(bundle.name, beforeTools)) {
+              const baselineSaved = recordPendingToolBaseline(bundle.name, beforeTools)
+              setPendingRestartPackage(bundle.name, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+              if (baselineSaved) {
                 lastSyncSignature = fingerprint(store)
                 if (!stopped && !isReadOnly()) await rt.save()
               }
@@ -7530,6 +7695,7 @@ function oversizedConsentMessage(hashError) {
       const store = pluginStore()
       return (Array.isArray(store.knownPrefixes[clean]) && store.knownPrefixes[clean].length > 0)
         || (Array.isArray(store.knownTools[clean]) && store.knownTools[clean].length > 0)
+        || pendingRestartPackages.get(clean)?.unknownSurfaceMask === true
     },
     resolveCatalogIdForPackage: pkg => findCatalogDshByPackage(String(pkg ?? '').trim(), peekCatalog().entries)?.id ?? null,
     packageNameForSpec: spec => registrySpecPackageName(String(spec ?? '').trim()) ?? null,
@@ -7693,8 +7859,8 @@ function oversizedConsentMessage(hashError) {
           let storeMutated = false
           if (res.application === 'restart-required') {
             enforcementDisabled.delete(cleanPkg)
-            pendingRestartPackages.set(cleanPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
             if (recordPendingToolBaseline(cleanPkg, beforeTools)) storeMutated = true
+            setPendingRestartPackage(cleanPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
           } else if (res.application === 'applied') {
             const current = (await refreshBundles()).get(cleanPkg)
             if (current?.enabled === true) {
@@ -7908,8 +8074,9 @@ function oversizedConsentMessage(hashError) {
           if (pkgName) {
             if (app === 'restart-required') {
               enforcementDisabled.delete(pkgName)
-              pendingRestartPackages.set(pkgName, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
-              if (recordPendingToolBaseline(pkgName, beforeTools)) {
+              const baselineSaved = recordPendingToolBaseline(pkgName, beforeTools)
+              setPendingRestartPackage(pkgName, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+              if (baselineSaved) {
                 const store = pluginStore()
                 lastSyncSignature = fingerprint(store)
                 await rt.save()
