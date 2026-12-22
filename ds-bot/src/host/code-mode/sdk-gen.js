@@ -833,6 +833,12 @@ export function renderScriptSdk(tools, { mode = 'script', includeGuidance = true
   return parts.join('\n\n')
 }
 
+// The locked prompt keeps its first tool list, so tools that arrive later are listed apart.
+export function renderAddedTools(tools) {
+  const indexText = renderCompactNamespaceIndex((Array.isArray(tools) ? tools : []).filter(tool => classifyToolTier(tool) === 'long-tail'))
+  return indexText ? `More tools are now available inside \`run_code\`. Get their parameters with \`tool_search\`:\n${indexText}` : ''
+}
+
 export function renderDeltaBindings(newTools, mode = 'script', explicitBindings) {
   if (mode === 'off') return ''
   const list = Array.isArray(newTools) ? newTools : []

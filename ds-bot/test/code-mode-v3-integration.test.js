@@ -19,6 +19,7 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { mountAgentLoopTestDependencies, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as codeMode from '../code-mode.js'
+import { isCoreMutablePromptSection } from '../src/host/cache-prefix.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
 
 async function bootLayered(t, config = {}, options = {}) {
@@ -130,6 +131,9 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
   assert.doesNotMatch(sdkBefore, /list_issues\(input/, 'long-tail MCP schema NOT dumped into static SDK')
   assert.match(sdkBefore, /mcp\.github/, 'compact namespace index present')
 
+  const addedNote = defs => executor.sections[1].text(defs)
+  assert.equal(addedNote(defsBefore), '', 'nothing to announce when the prompt is first locked')
+
   // Late-arriving MCP server must NOT mutate locked top-level schemas or static SDK prefix.
   register({
     name: 'mcp__sentry__list_errors',
@@ -144,6 +148,9 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
   const sdkAfter = executor.sections[0].text(defsAfter)
   assert.deepEqual(descAfter.schemas.map(s => s.name).sort(), topNamesBefore, 'top-level schemas stay prefix-stable on late MCP arrival')
   assert.equal(sdkAfter, sdkBefore, 'static SDK prefix stays byte-for-byte identical on late MCP arrival')
+  assert.match(addedNote(defsAfter), /mcp\.sentry \(1 tool\): list_errors/, 'the Bot hears of the late server')
+  assert.doesNotMatch(addedNote(defsAfter), /mcp\.github/, 'and of nothing it already knew')
+  assert.equal(isCoreMutablePromptSection(executor.sections[1].name), false, 'the pinner sends it after the history instead of changing the cached prompt')
 
   // Mid-session control-plane tool addition (e.g. use_pack enabling browser_handoff) MUST appear immediately!
   register({
@@ -170,6 +177,7 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
   executor.invalidatePrefixLock('sess-layered-1', 'compaction/summary')
   const sdkRebuilt = executor.sections[0].text(defsWithControl)
   assert.match(sdkRebuilt, /mcp\.sentry/)
+  assert.equal(addedNote(defsWithControl), '', 'the rebuilt prompt lists it itself')
 })
 
 test('run_code executes fenced TypeScript, flat MCP calls, job_output polling, ALL_TOOLS, and transactional store/load with rollback', async (t) => {

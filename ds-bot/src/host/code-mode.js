@@ -29,6 +29,7 @@ import {
   dotPathForToolName,
   isDirectTool,
   isProgramTool,
+  renderAddedTools,
   renderDeltaBindings,
   renderScriptSdk,
 } from './code-mode/sdk-gen.js'
@@ -245,6 +246,7 @@ export class CodeModeExecutor {
     this.ownsSessionStore = options.sessionStore === undefined
     this.catalogLock = new SessionCatalogLock()
     this._lockedPolicyFingerprint = null
+    this._lockedToolNames = null
     this.policyFingerprintOf = typeof options.policyFingerprint === 'function' ? options.policyFingerprint : null
     this.liveApprovalHooks = new Set()
     this.activeApprovalHooks = new Map()
@@ -371,11 +373,12 @@ export class CodeModeExecutor {
       })
     }
 
+    const sectionOrder = typeof ctx.systemPrompt?.getSectionOrder === 'function'
+      ? ctx.systemPrompt.getSectionOrder('TOOLS_SDK')
+      : 5000
     this.sections = [{
       name: 'tools:code-mode',
-      order: typeof ctx.systemPrompt?.getSectionOrder === 'function'
-        ? ctx.systemPrompt.getSectionOrder('TOOLS_SDK')
-        : 5000,
+      order: sectionOrder,
       interpolate: false,
       text: tools => {
         const visible = filterVisibleTools(this, tools)
@@ -394,6 +397,7 @@ export class CodeModeExecutor {
               .filter(tool => isDirectTool(tool, this.config.mode, { foldMcpInHybrid: this.config.foldMcpInHybrid }))
               .map(tool => (typeof tool === 'string' ? tool : tool?.name))
               .filter(Boolean)
+            this._lockedToolNames = new Set(visible.map(tool => (typeof tool === 'string' ? tool : tool?.name)))
             return { mode: this.config.mode, topLevelNames, staticSdkText }
           })
           this._lockedPolicyFingerprint = policyFp
@@ -406,6 +410,19 @@ export class CodeModeExecutor {
         })
       },
     }]
+    if (this.config.mode === 'layered' && this.config.lockPrefixInLayered) {
+      // Without this a Bot would not hear of an MCP server attached mid-chat until the next
+      // summary. The text is empty at first. createSystemPromptPinner() keeps `mcp:` sections as
+      // they were and sends a later change after the history, so the cached prompt stays valid.
+      this.sections.push({
+        name: 'mcp:__dsbot_added_tools__',
+        order: sectionOrder + 1,
+        interpolate: false,
+        text: tools => renderAddedTools(filterVisibleTools(this, tools).filter(tool => {
+          return this._lockedToolNames?.has(typeof tool === 'string' ? tool : tool?.name) === false
+        })),
+      })
+    }
   }
 
   #computeSectionPolicyFingerprint(visibleTools) {
@@ -425,6 +442,7 @@ export class CodeModeExecutor {
 
   invalidatePrefixLock(sessionId = 'section', reason = 'boundary') {
     this._lockedPolicyFingerprint = null
+    this._lockedToolNames = null
     this.catalogLock.invalidateOnBoundary('section', reason)
     if (sessionId && sessionId !== 'section') {
       this.catalogLock.invalidateOnBoundary(sessionId, reason)
@@ -1298,6 +1316,7 @@ export class CodeModeExecutor {
       this._sessionStores.clear()
     }
     this._lockedPolicyFingerprint = null
+    this._lockedToolNames = null
     this.catalogLock.clear()
   }
 }
