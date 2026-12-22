@@ -401,7 +401,16 @@ export { engineSwitchPatch }
 function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
   const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions)
   const scopedRoute = route => workDir !== undefined && (splitProfileRoute(route)?.baseRoute ?? route) === 'local-opencode'
-  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options)
+  // The roster key a workspace read was issued under. A list answered while its
+  // own key was already the current one cannot predate that key, so a route that
+  // first appears after a change needs no extra read; one issued under an older
+  // key may predate the change and is read once more.
+  const modelsKey = roster?.modelsKey
+  const readKeysRef = useRef({})
+  const readModels = (route, options) => {
+    if (modelsKey !== undefined) readKeysRef.current[route] = modelsKey
+    return readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options)
+  }
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
   const current = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : undefined)
   const currentEngine = botEngineOf(bot)
@@ -424,8 +433,12 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   // only the scoped routes this picker already loaded for this workspace, so a
   // menu with OpenCode expanded under another engine receives its new choices
   // without probing groups that were never opened, and nothing refreshes after
-  // the menu closed.
-  const modelsKey = roster?.modelsKey
+  // the menu closed. The loaded routes belong to the dependencies: a list that
+  // lands after the key change would otherwise never be revisited.
+  const loadedWorkspaceKey = Object.keys(workspaceModels)
+    .filter(route => scopedRoute(route) && workspaceModels[route]?.workDir === workDir)
+    .sort()
+    .join(',')
   const workspaceKeysRef = useRef({})
   const workspaceScopeRef = useRef(workDir)
   useEffect(() => {
@@ -441,13 +454,17 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
         const entry = workspaceModels[route]
         if (!entry || entry.workDir !== workDir || !scopedRoute(route)) continue
         const revision = keys[route] ?? 0
-        if (revision === 0 || workspaceKeysRef.current[route] === revision) continue
+        if (revision === 0) continue
+        const known = workspaceKeysRef.current[route]
         workspaceKeysRef.current[route] = revision
+        // The same revision, or a first sighting whose read already ran under the
+        // current key: the list on screen is not older than that revision.
+        if (known === revision || (known === undefined && readKeysRef.current[route] === modelsKey)) continue
         void readModels(route, { clearWorkspace: true })
       }
     }).catch(() => {})
     return () => { live = false }
-  }, [modelsKey, isOpen, workDir])
+  }, [modelsKey, isOpen, workDir, loadedWorkspaceKey])
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
   const reasoning = useEfforts(served, withEfforts && (!scoped || (scopedResultFor(currentRoute) === undefined ? current !== `${currentRoute}/default` : served !== undefined)) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.

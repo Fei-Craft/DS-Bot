@@ -666,7 +666,7 @@ test('local-agent-models returns only choices from the requested OpenCode folder
   assert.deepEqual(seen, [['/work/team', false], ['/work/other', true], ['/work/team', true]])
 })
 
-test('workspace-only OpenCode snapshots are invalidated by both single-route and settings expiry', async (t) => {
+test('workspace-only OpenCode snapshots keep their last good list on both single-route and settings expiry', async (t) => {
   const route = 'local-opencode'
   const cwd = '/workspace'
   let model = 'first'
@@ -676,19 +676,93 @@ test('workspace-only OpenCode snapshots are invalidated by both single-route and
       return [{ id: model }]
     } },
   })
+  const listing = () => adapter.workspaceModelProbes.get(route).get(`${cwd}\u0000`)
   const choices = async () => (await adapter.selectableModelsInWorkspace(route, cwd)).map(entry => entry.id)
+  const settled = async (id) => {
+    await until(() => listing()?.choices?.some(entry => entry.id === id) === true, `the ${id} list`)
+    return choices()
+  }
+
   assert.deepEqual(await choices(), ['default', 'first'])
   assert.equal(adapter.modelCache.has(route), false)
   adapter.expireModelCache(route)
-  assert.equal(adapter.workspaceModelProbes.get(route).size, 0)
+  assert.deepEqual(listing().choices.map(entry => entry.id), ['default', 'first'], 'a soft expiry keeps the list on screen')
+  assert.equal(listing().at, undefined, 'and marks it stale')
+  assert.equal(adapter.workspaceModelProbes.get(route).has(`${cwd}\u0000first`), false, 'its per-model thought levels go')
   assert.equal(calls.length, 1, 'invalidation does not start the CLI')
   model = 'second'
-  assert.deepEqual(await choices(), ['default', 'second'])
+  assert.deepEqual(await choices(), ['default', 'first'], 'a stale list answers at once')
+  assert.deepEqual(await settled('second'), ['default', 'second'])
   adapter.expireModelCaches()
-  assert.equal(adapter.workspaceModelProbes.get(route).size, 0)
+  assert.deepEqual(listing().choices.map(entry => entry.id), ['default', 'second'])
+  assert.equal(listing().at, undefined)
   assert.equal(calls.length, 2)
   model = 'third'
-  assert.deepEqual(await choices(), ['default', 'third'])
+  assert.deepEqual(await choices(), ['default', 'second'])
+  assert.deepEqual(await settled('third'), ['default', 'third'])
+})
+
+test('a soft expiry inside an in-flight workspace revalidation keeps one probe and its list', async (t) => {
+  const route = 'local-opencode'
+  const cwd = '/workspace'
+  let reply = [{ id: 'old', name: 'Old' }]
+  let hold
+  const { adapter, calls } = makeAdapter(t, {
+    engines: { [route]: async () => {
+      if (hold !== undefined) await hold.promise
+      return reply
+    } },
+  })
+  const listing = () => adapter.workspaceModelProbes.get(route).get(`${cwd}\u0000`)
+  await adapter.selectableModelsInWorkspace(route, cwd)
+  hold = deferred()
+  reply = [{ id: 'new', name: 'New' }]
+  const refreshing = adapter.selectableModelsInWorkspace(route, cwd, {
+    refresh: true,
+    // A CLI version change expires the route while its own listing probe waits.
+    beforeRefresh: async () => adapter.expireModelCache(route),
+  })
+  await until(() => calls.length === 2, 'the refresh probe')
+  assert.notEqual(listing().pending, undefined, 'the in-flight probe stays on the map')
+  const joined = adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
+  assert.equal(calls.length, 2, 'the expiry starts no second CLI probe')
+  hold.resolve()
+  assert.deepEqual((await refreshing).map(entry => entry.id), ['default', 'new'])
+  assert.deepEqual((await joined).map(entry => entry.id), ['default', 'new'], 'the joined read shares that probe')
+  assert.equal(calls.length, 2)
+  assert.deepEqual(listing().choices.map(entry => entry.id), ['default', 'new'])
+})
+
+test('a workspace probe cut short by a gate or a new identity reports busy without a cooldown', async (t) => {
+  const route = 'local-opencode'
+  const cwd = '/workspace'
+  let hold
+  const { adapter, calls } = makeAdapter(t, {
+    engines: { [route]: async () => {
+      if (hold !== undefined) await hold.promise
+      return [{ id: 'm', name: 'M' }]
+    } },
+  })
+  await adapter.selectableModelsInWorkspace(route, cwd)
+  const listing = () => adapter.workspaceModelProbes.get(route).get(`${cwd}\u0000`)
+
+  hold = deferred()
+  const gated = adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
+  await until(() => calls.length === 2, 'the gated refresh probe')
+  const release = adapter.gateRoute(route)
+  hold.resolve()
+  await assert.rejects(gated, { code: 'LOCAL_AGENT_BUSY' })
+  assert.equal(listing().failedAt, undefined, 'a gate mid-probe starts no failure cooldown')
+  release()
+  assert.deepEqual((await adapter.selectableModelsInWorkspace(route, cwd)).map(entry => entry.id), ['default', 'm'])
+
+  hold = deferred()
+  const bumped = adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
+  await until(() => calls.length === 3, 'the re-identified refresh probe')
+  adapter.bumpModelEpoch(route)
+  hold.resolve()
+  await assert.rejects(bumped, { code: 'LOCAL_AGENT_BUSY' })
+  assert.equal(listing().failedAt, undefined, 'a new identity mid-probe starts no failure cooldown')
 })
 
 test('a passive OpenCode picker reopen preserves the last good choices when the CLI is unavailable', async (t) => {

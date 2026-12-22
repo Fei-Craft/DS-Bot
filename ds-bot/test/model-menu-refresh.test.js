@@ -755,11 +755,13 @@ test('a host workspace key change re-reads an open scoped picker', async () => {
   const route = 'local-opencode'
   const current = `${route}/current`
   let list = [{ id: 'default' }, { id: 'current' }]
+  // The host bumps a route's workspace revision when it pushes a new models key.
+  let revision = 1
   const calls = []
   const actions = {
     agentModels: async (route, options) => { calls.push([route, options]); return list },
     efforts: async () => ({ efforts: [] }),
-    workspaceModelKeys: async () => ({ [route]: 1 }),
+    workspaceModelKeys: async () => ({ [route]: revision }),
   }
   const roster = {
     models: [{ ref: current, provider: route, id: 'current', name: 'Current' }],
@@ -774,11 +776,99 @@ test('a host workspace key change re-reads an open scoped picker', async () => {
   await settle()
   assert.deepEqual(plain(calls.at(-1)), [route, { workDir: '/repo-a' }])
   list = [{ id: 'default' }, { id: 'current' }, { id: 'new' }]
+  revision = 2
   view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
   await settle()
   assert.ok(calls.length >= 2, 'the changed host workspace key asks the route again')
   const local = nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
   assert.ok(local.props.rosterModels.some(model => model.ref === `${route}/new`))
+  view.unmount()
+})
+
+test('a workspace key that lands before the first list still refreshes that list once', async () => {
+  const codex = 'local-codex-cli'
+  const opencode = 'local-opencode'
+  const firstList = deferred()
+  let reads = 0
+  const actions = {
+    agentModels: (route) => {
+      if (route !== opencode) return Promise.resolve([{ id: 'default' }])
+      reads += 1
+      return reads === 1 ? firstList.promise : Promise.resolve([{ id: 'default' }, { id: 'new' }])
+    },
+    efforts: async () => ({ efforts: [] }),
+    workspaceModelKeys: async () => ({ [opencode]: 1 }),
+  }
+  const roster = {
+    models: [
+      { ref: `${codex}/default`, provider: codex, providerName: 'Codex CLI', id: 'default', name: 'CLI default' },
+      { ref: `${opencode}/current`, provider: opencode, providerName: 'OpenCode', id: 'current', name: 'Current' },
+    ],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${codex}/default`, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  void local().props.onExpand(opencode)
+  await settle()
+  // The background notification arrives while that first list is still out: the
+  // route has nothing loaded yet, so the notification alone starts nothing.
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.equal(reads, 1)
+  firstList.resolve([{ id: 'default' }, { id: 'old' }])
+  await settle()
+  assert.equal(reads, 2, 'the list that lands late is read once more')
+  assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/new`), 'the menu shows the newer choices')
+  assert.equal(local().props.rosterModels.some(model => model.ref === `${opencode}/old`), false, 'the older list does not survive')
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.equal(reads, 2, 'the same key does not read again')
+  view.unmount()
+})
+
+test('a revision already seen before the first read costs no extra read', async () => {
+  const codex = 'local-codex-cli'
+  const opencode = 'local-opencode'
+  let reads = 0
+  const actions = {
+    agentModels: async (route) => {
+      if (route !== opencode) return [{ id: 'default' }]
+      reads += 1
+      return [{ id: 'default' }, { id: 'only' }]
+    },
+    efforts: async () => ({ efforts: [] }),
+    workspaceModelKeys: async () => ({ [opencode]: 1 }),
+  }
+  const roster = {
+    models: [
+      { ref: `${codex}/default`, provider: codex, providerName: 'Codex CLI', id: 'default', name: 'CLI default' },
+      { ref: `${opencode}/current`, provider: opencode, providerName: 'OpenCode', id: 'current', name: 'Current' },
+    ],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${codex}/default`, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  await local().props.onExpand(opencode)
+  await settle()
+  assert.equal(reads, 1)
+  // An unrelated key change: the route's revision did not move, so its list
+  // already carries it and no second read is needed.
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.equal(reads, 1, 'a revision already seen before the read costs no extra read')
+  assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/only`))
   view.unmount()
 })
 
@@ -900,13 +990,14 @@ test('a failed workspace re-read after invalidation removes the old choices', as
   const codex = 'local-codex-cli'
   const opencode = 'local-opencode'
   let fail = false
+  let revision = 1
   const actions = {
     agentModels: async (route) => {
       if (route === opencode && fail) throw new Error('the new identity is not ready')
       return route === opencode ? [{ id: 'default' }, { id: 'old' }] : [{ id: 'default' }]
     },
     efforts: async () => ({ efforts: [] }),
-    workspaceModelKeys: async () => ({ [opencode]: 1 }),
+    workspaceModelKeys: async () => ({ [opencode]: revision }),
   }
   const roster = {
     models: [
@@ -927,6 +1018,7 @@ test('a failed workspace re-read after invalidation removes the old choices', as
   await settle()
   assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/old`))
   fail = true
+  revision = 2
   view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
   await settle()
   assert.equal(local().props.rosterModels.some(model => model.ref === `${opencode}/old`), false, 'a failed re-read must not keep the old identity choices')
@@ -937,9 +1029,10 @@ test('a fulfilled undefined invalidation re-read drops old workspace choices', a
   const codex = 'local-codex-cli'
   const opencode = 'local-opencode'
   let fail = false
+  let revision = 1
   const actions = teamActions({
     call: async (endpoint, payload) => {
-      if (endpoint === 'local-agent-workspace-keys') return { [opencode]: 1 }
+      if (endpoint === 'local-agent-workspace-keys') return { [opencode]: revision }
       if (endpoint === 'local-agent-models') {
         if (payload.route === opencode && fail) throw new Error('the new identity is not ready')
         return payload.route === opencode ? [{ id: 'default' }, { id: 'old' }] : [{ id: 'default' }]
@@ -971,6 +1064,7 @@ test('a fulfilled undefined invalidation re-read drops old workspace choices', a
   await settle()
   assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/old`))
   fail = true
+  revision = 2
   view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
   await settle()
   assert.equal(local().props.rosterModels.some(model => model.ref === `${opencode}/old`), false, 'a fulfilled undefined from the normal action must drop the old choices')

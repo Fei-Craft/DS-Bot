@@ -71058,7 +71058,12 @@ function useAgentModels(actions) {
 function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
   const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions);
   const scopedRoute = (route) => workDir !== void 0 && (splitProfileRoute(route)?.baseRoute ?? route) === "local-opencode";
-  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options);
+  const modelsKey = roster?.modelsKey;
+  const readKeysRef = (0, import_react45.useRef)({});
+  const readModels = (route, options) => {
+    if (modelsKey !== void 0) readKeysRef.current[route] = modelsKey;
+    return readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options);
+  };
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some((model) => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref));
   const current2 = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : void 0);
   const currentEngine = botEngineOf(bot);
@@ -71079,7 +71084,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const [query, setQuery] = (0, import_react45.useState)("");
   const [tab, setTab] = (0, import_react45.useState)(() => local ? "local" : "model");
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === "local");
-  const modelsKey = roster?.modelsKey;
+  const loadedWorkspaceKey = Object.keys(workspaceModels).filter((route) => scopedRoute(route) && workspaceModels[route]?.workDir === workDir).sort().join(",");
   const workspaceKeysRef = (0, import_react45.useRef)({});
   const workspaceScopeRef = (0, import_react45.useRef)(workDir);
   (0, import_react45.useEffect)(() => {
@@ -71095,8 +71100,10 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
         const entry = workspaceModels[route];
         if (!entry || entry.workDir !== workDir || !scopedRoute(route)) continue;
         const revision = keys[route] ?? 0;
-        if (revision === 0 || workspaceKeysRef.current[route] === revision) continue;
+        if (revision === 0) continue;
+        const known = workspaceKeysRef.current[route];
         workspaceKeysRef.current[route] = revision;
+        if (known === revision || known === void 0 && readKeysRef.current[route] === modelsKey) continue;
         void readModels(route, { clearWorkspace: true });
       }
     }).catch(() => {
@@ -71104,7 +71111,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     return () => {
       live2 = false;
     };
-  }, [modelsKey, isOpen, workDir]);
+  }, [modelsKey, isOpen, workDir, loadedWorkspaceKey]);
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`;
   const reasoning = useEfforts(served, withEfforts && (!scoped2 || (scopedResultFor(currentRoute) === void 0 ? current2 !== `${currentRoute}/default` : served !== void 0)) ? current2 : void 0, actions, effortVersion, scoped2 ? workDir : void 0);
   const picked = reasoning?.efforts?.some((effort) => effort.id === bot.effort) ? bot.effort : void 0;

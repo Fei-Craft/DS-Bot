@@ -597,7 +597,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (!this.modelCache.has(route) && !this.workspaceModelProbes.has(route) && ![...this.activeProbes].some(probe => probe.route === route)) return
     this.bumpModelEpoch(route)
     this.engines.get(route)?.invalidateListed?.()
-    this.invalidateWorkspaceModelProbes(route)
+    this.staleWorkspaceModelProbes(route)
     const { listed } = this.modelFreshness.get(route) ?? {}
     this.modelFreshness.set(route, { listed })
   }
@@ -616,6 +616,26 @@ export class LocalAgentAdapter extends LlmAdapter {
     const prefix = `${workspace}\u0000`
     for (const key of probes.keys()) {
       if (key.startsWith(prefix)) probes.delete(key)
+    }
+  }
+
+  // A soft expiry keeps what the menu is showing. Each workspace keeps its last
+  // good list and its in-flight probe, so another read joins that probe instead
+  // of starting a second CLI, and a failed re-probe still answers with the list
+  // already on screen. Per-model thought-option entries go, because a newer
+  // catalog may carry other levels. An identity change is not a soft expiry:
+  // that one drops the cache outright so no list survives it.
+  staleWorkspaceModelProbes(route) {
+    const probes = this.workspaceModelProbes.get(route)
+    if (probes === undefined) return
+    for (const [key, entry] of probes) {
+      if (!key.endsWith('\u0000')) {
+        probes.delete(key)
+        continue
+      }
+      if (entry === undefined) continue
+      delete entry.at
+      delete entry.failedAt
     }
   }
 
@@ -686,12 +706,18 @@ export class LocalAgentAdapter extends LlmAdapter {
     return probes
   }
 
+  // A listing is stale once its age passed the TTL, or as soon as a soft expiry
+  // cleared its stamp. A recent failure holds it until that cooldown ends: the
+  // last good list keeps answering without starting another CLI.
+  isWorkspaceModelCacheExpired(cached, now = this.nowMs()) {
+    if (typeof cached?.at === 'number' && now - cached.at < MODEL_CACHE_TTL_MS) return false
+    return cached?.failedAt === undefined || now - cached.failedAt >= MODEL_CACHE_FAILURE_RETRY_MS
+  }
+
   isWorkspaceModelCacheStale(route, cwd) {
     const cached = this.workspaceProbesFor(route).get(`${cwd}\u0000`)
-    if (cached?.choices === undefined || typeof cached.at !== 'number') return false
-    const now = this.nowMs()
-    return now - cached.at >= MODEL_CACHE_TTL_MS
-      && (cached.failedAt === undefined || now - cached.failedAt >= MODEL_CACHE_FAILURE_RETRY_MS)
+    if (cached?.choices === undefined) return false
+    return this.isWorkspaceModelCacheExpired(cached)
   }
 
   async selectableModelsInWorkspace(route, cwd, { refresh = false, beforeRefresh } = {}) {
@@ -703,10 +729,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       return cached.choices ?? [{ id: 'default', name: 'CLI default' }]
     }
     if (!refresh && cached.choices !== undefined) {
-      const now = this.nowMs()
-      if (cached.pending === undefined
-        && now - cached.at >= MODEL_CACHE_TTL_MS
-        && (cached.failedAt === undefined || now - cached.failedAt >= MODEL_CACHE_FAILURE_RETRY_MS)) {
+      if (cached.pending === undefined && this.isWorkspaceModelCacheExpired(cached)) {
         void this.selectableModelsInWorkspace(route, cwd, { refresh: true, beforeRefresh }).catch(() => {})
       }
       return cached.choices
@@ -720,12 +743,15 @@ export class LocalAgentAdapter extends LlmAdapter {
       return cached.pending.catch(() => [{ id: 'default', name: 'CLI default' }])
     }
     cached.refresh = refresh
-    const pending = cached.pending = this.probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh, beforeRefresh)
+    // The probe reports a gate, a close or a new identity through this holder:
+    // none of them reached a running CLI, so none may start a failure cooldown.
+    const state = { blocked: false }
+    const pending = cached.pending = this.probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh, beforeRefresh, state)
     probes.set(listingKey, cached)
     try {
       return await pending
     } catch (error) {
-      if (cached.choices !== undefined) cached.failedAt = this.nowMs()
+      if (cached.choices !== undefined && !state.blocked) cached.failedAt = this.nowMs()
       throw error
     } finally {
       delete cached.pending
@@ -733,7 +759,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
-  async probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh, beforeRefresh) {
+  async probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh, beforeRefresh, state = { blocked: false }) {
     // Keep the last displayed list as the change baseline: a version re-check
     // may expire the cached probes before the new probe runs.
     const previousChoices = this.workspaceProbesFor(route).get(listingKey)?.choices
@@ -741,10 +767,16 @@ export class LocalAgentAdapter extends LlmAdapter {
     const epoch = this.modelEpochOf(route)
     let inspected
     const models = await this.askModels(route, epoch, cwd, undefined, { refresh, publishWorkspaceModels: options => { inspected = options } })
-    const available = this.modelEpochOf(route) === epoch && !this.disposed && !this.hasRouteGate(route) && !this.closingRoutes.has(route)
-      ? models.filter(model => model.id !== 'default')
-      : []
+    // The route may have been gated, closed or re-identified while the probe ran.
+    // That is a transient state, not an empty CLI, so it reports busy and leaves
+    // the workspace's own retry timing alone.
+    const blocked = this.modelEpochOf(route) !== epoch || this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)
+    const available = blocked ? [] : models.filter(model => model.id !== 'default')
     if (refresh && available.length === 0) {
+      if (blocked) {
+        state.blocked = true
+        throw new LlmError('The local agent is not available right now; try again once it settles.', 'LOCAL_AGENT_BUSY')
+      }
       throw new LlmError('Could not refresh the models of this local agent.', 'LOCAL_AGENT_MODELS_UNAVAILABLE')
     }
     const choices = [
