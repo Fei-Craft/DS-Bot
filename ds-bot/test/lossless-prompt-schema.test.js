@@ -165,6 +165,76 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     const codeModeTools = [{ name: 'run_code' }, { name: 'read' }, { name: 'wait_for_script' }]
     assert.equal(orderToolsByStability(codeModeTools, { teamToolNames, mainToolNames }), codeModeTools)
   })
+
+  test('scopeTeamTools invalidates cachedTeamToolNames on equal-count removeTeamTool + addTeamTool swap', async (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-team-tools-ver-'))
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      mainBotIds: ['m1'],
+      revision: 1,
+      bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', instructions: '', createdAt: 1 } },
+      rooms: {},
+      exchanges: [],
+      exchangeTurns: {},
+      questions: {},
+    }))
+    const ctx = fakeContext()
+    const rt = createRuntime(ctx, { home, browserExecutablePath: process.execPath })
+    t.after(async () => {
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    })
+
+    const scopeListener = ctx.listeners.get('system-prompt/assemble')
+      ?.find(fn => /scopeTeamTools/.test(String(fn)))
+    assert.ok(scopeListener, 'scopeTeamTools listener must be registered')
+    const agent = {
+      id: 'm1',
+      session: { id: 'm1', header: { cwd: home }, requestHeader: () => undefined, deriveMessages: () => [] },
+      ctx: {
+        tools: { register: () => () => {}, restrict: () => () => {} },
+        effect: fn => (typeof fn === 'function' ? fn() : undefined),
+        on: () => () => {},
+      },
+    }
+
+    rt.addTeamTool({ name: 'alpha_shared_tool', description: 'alpha', parameters: { type: 'object', properties: {} }, execute: async () => 'ok' })
+    const countAfterAdd = rt.teamTools.length
+    const firstAssembly = {
+      tools: [
+        { name: 'custom_tail_tool' },
+        { name: 'create_bot' },
+        { name: 'alpha_shared_tool' },
+        { name: 'read' },
+      ],
+      sections: [],
+    }
+    const firstOut = await scopeListener(firstAssembly, { agent }, async () => firstAssembly)
+    assert.deepEqual(firstOut.tools.map(tool => tool.name), ['read', 'alpha_shared_tool', 'create_bot', 'custom_tail_tool'])
+
+    // Equal-count replacement: remove alpha_shared_tool and add beta_shared_tool.
+    rt.removeTeamTool('alpha_shared_tool')
+    rt.addTeamTool({ name: 'beta_shared_tool', description: 'beta', parameters: { type: 'object', properties: {} }, execute: async () => 'ok' })
+    assert.equal(rt.teamTools.length, countAfterAdd, 'teamTools.length must stay equal across remove + add')
+
+    const secondAssembly = {
+      tools: [
+        { name: 'custom_tail_tool' },
+        { name: 'create_bot' },
+        { name: 'beta_shared_tool' },
+        { name: 'alpha_shared_tool' },
+        { name: 'read' },
+      ],
+      sections: [],
+    }
+    const secondOut = await scopeListener(secondAssembly, { agent }, async () => secondAssembly)
+    // beta_shared_tool is now a Bucket 2 team tool (before Main-only create_bot in Bucket 3),
+    // while removed alpha_shared_tool drops to tail Bucket 4 after create_bot.
+    assert.deepEqual(
+      secondOut.tools.map(tool => tool.name),
+      ['read', 'beta_shared_tool', 'create_bot', 'custom_tail_tool', 'alpha_shared_tool'],
+    )
+  })
 })
 
 describe('show_view compact schema & self-correcting error reference', () => {
@@ -400,6 +470,21 @@ describe('show_view compact schema & self-correcting error reference', () => {
     assert.ok(typeof nonArrayErr.error === 'string' && nonArrayErr.error.length > 0)
     const nonArrayHint = deepViewErrorHint(nonArrayErr.error, nonArrayWrapped)
     assert.ok(!(nonArrayHint.split('Component spec reference:\n')[1] ?? '').startsWith('- chart:'), `non-array { item: chart } must not lead with chart: ${nonArrayHint}`)
+
+    // English contractions/possessives (`can't`, `user's`, `users'`) in error messages,
+    // comments in deepui-lang, and unclosed quotes on earlier lines must NOT swallow subsequent constructors.
+    const apostropheErrHint = deepViewErrorHint(
+      "can't parse user's Chart(kind: 'line') input; don't omit categories",
+      'root = Stack([Text("ok")])',
+    )
+    assert.ok((apostropheErrHint.split('Component spec reference:\n')[1] ?? '').startsWith('- chart: { type: "chart"'), `apostrophe in error prose must not hide Chart(): ${apostropheErrHint}`)
+
+    const commentAndUnclosedHint = deepViewErrorHint(
+      'unexpected end of line in view',
+      "# user's comment: don't use Table(fake)\n// another can't comment\nt = Text(\"unclosed string\nc = Chart({ kind: 'line' })\nroot = Stack([t, c])",
+    )
+    assert.ok(commentAndUnclosedHint.includes('chart: { type: "chart"'), `comment apostrophes and prior unclosed quote must not hide Chart(): ${commentAndUnclosedHint}`)
+    assert.ok(!commentAndUnclosedHint.includes('table: { type: "table"'), `commented-out Table() must not pollute hint: ${commentAndUnclosedHint}`)
   })
 
   test('compactToolSchema preserves multiline Markdown, indented code examples, and __proto__ property keys', () => {

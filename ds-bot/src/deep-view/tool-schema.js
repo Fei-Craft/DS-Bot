@@ -39,14 +39,20 @@ const DSL_CONSTRUCTOR_RE = /\b(Stack|Row|Tabs|Text|Callout|Badge|Metric|Progress
 const EXPLICIT_TYPE_ERROR_RE = /\b(?:unknown\s+)?(?:component\s+)?type\s+["'`]?([a-z]+)["'`]?/gi
 const FORMULA_ERROR_RE = /\b(?:formula|expression)\b/i
 
-function stripQuotedLiterals(text) {
+const WORD_CHAR_RE = /[A-Za-z0-9_]/
+
+function stripQuotedLiterals(text, { stripComments = false } = {}) {
   let out = ''
   let quote = ''
   let escaped = false
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]
     if (quote !== '') {
-      if (escaped) {
+      if (ch === '\n' || ch === '\r') {
+        quote = ''
+        escaped = false
+        out += ch
+      } else if (escaped) {
         escaped = false
       } else if (ch === '\\') {
         escaped = true
@@ -55,7 +61,23 @@ function stripQuotedLiterals(text) {
       }
       continue
     }
-    if (ch === '"' || ch === "'") {
+    if (stripComments && (ch === '#' || (ch === '/' && text[i + 1] === '/'))) {
+      while (i < text.length && text[i] !== '\n' && text[i] !== '\r') i += 1
+      if (i < text.length) out += text[i]
+      continue
+    }
+    if (ch === '"') {
+      quote = ch
+      out += ' '
+      continue
+    }
+    if (ch === "'") {
+      // Avoid treating English contractions/possessives (`can't`, `user's`, `users'`)
+      // as opening a single-quoted string literal.
+      if (i > 0 && WORD_CHAR_RE.test(text[i - 1])) {
+        out += ch
+        continue
+      }
       quote = ch
       out += ' '
       continue
@@ -65,9 +87,9 @@ function stripQuotedLiterals(text) {
   return out
 }
 
-function collectDslConstructors(text, into) {
+function collectDslConstructors(text, into, options) {
   if (typeof text !== 'string' || text === '') return
-  const cleaned = stripQuotedLiterals(text)
+  const cleaned = stripQuotedLiterals(text, options)
   DSL_CONSTRUCTOR_RE.lastIndex = 0
   let match
   while ((match = DSL_CONSTRUCTOR_RE.exec(cleaned)) !== null) {
@@ -250,7 +272,7 @@ function collectMentionedTypes(rawView, errorText, existingView) {
   if (objectView !== undefined) {
     scan(objectView, fromView)
   } else if (typeof rawView === 'string') {
-    collectDslConstructors(rawView, fromView)
+    collectDslConstructors(rawView, fromView, { stripComments: true })
     if (existingView !== null && typeof existingView === 'object') scan(existingView, fromFallback)
   }
 
