@@ -28,6 +28,7 @@ const scrollStubs = {
     export const AgentActivityRow = () => null
     export const EarlierParts = () => null
     export const PartLine = () => null
+    export const ReadAloudButton = () => null
     export const NewDivider = () => null
     export const unseenSince = () => false
     export const ChatRows = () => null

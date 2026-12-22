@@ -1625,3 +1625,51 @@ test('desktop classic adapter archiveAgentSession and removeAgent clear retained
     stop()
   }
 })
+
+test('desktop watchStream isolates interleaved steer attempt buffers and index.html CSP allows blob: media playback', async () => {
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'app/ui/index.html'), 'utf8')
+  assert.match(html, /\bmedia-src\s+[^;"]*\bblob:/, 'Desktop CSP must allow media-src blob: for DeepSeek TTS playback')
+
+  const { team, emitFeed } = await createDesktopHarness({
+    callHandler: async (endpoint) => {
+      if (endpoint === 'state') {
+        return {
+          revision: 1,
+          modelsKey: 'm1',
+          bots: [{ id: 'bot-a', sessionId: 'sess-a', name: 'Alpha' }],
+          rooms: [],
+        }
+      }
+      return {}
+    },
+  })
+  const stop = team.start()
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    const events = []
+    const off = team.actions.watchStream('sess-a', (event, data) => events.push({ event, data }))
+
+    emitFeed('stream', { sessionId: 'sess-a', attemptId: 'A', phase: 'start' })
+    emitFeed('stream', { sessionId: 'sess-a', attemptId: 'A', text: 'Old one. ' })
+    // Mid-work steer begins attempt B before attempt A finishes.
+    emitFeed('stream', { sessionId: 'sess-a', attemptId: 'B', phase: 'start' })
+    emitFeed('stream', { sessionId: 'sess-a', attemptId: 'B', text: 'New prefix. ' })
+    // Late interleaved chunk from attempt A must NOT clobber attempt B's accumulated buffer!
+    emitFeed('stream', { sessionId: 'sess-a', attemptId: 'A', text: 'Old tail.' })
+    emitFeed('stream', { sessionId: 'sess-a', attemptId: 'B', text: 'New suffix.' })
+    emitFeed('stream', { sessionId: 'sess-a', attemptId: 'A', phase: 'end' })
+    emitFeed('stream', { sessionId: 'sess-a', attemptId: 'B', phase: 'end' })
+
+    const bTextEvents = events.filter(e => e.event === 'stream' && e.data.attemptId === 'B' && e.data.text)
+    assert.deepEqual(
+      bTextEvents.map(e => ({ text: e.data.text, cumulative: e.data.cumulative })),
+      [
+        { text: 'New prefix. ', cumulative: true },
+        { text: 'New prefix. New suffix.', cumulative: true },
+      ],
+    )
+    off()
+  } finally {
+    stop()
+  }
+})
