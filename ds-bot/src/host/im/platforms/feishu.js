@@ -1141,7 +1141,10 @@ async function api(env, base, token, path, { method = 'GET', body, signal, deliv
 }
 
 async function resource(env, base, token, messageId, key, type, limit = FILE_LIMIT, signal) {
-  const response = await env.fetch(`${base}/open-apis/im/v1/messages/${messageId}/resources/${key}?type=${type}`, {
+  const safeMsgId = encodeURIComponent(String(messageId ?? ''))
+  const safeKey = encodeURIComponent(String(key ?? ''))
+  const safeType = encodeURIComponent(String(type ?? ''))
+  const response = await env.fetch(`${base}/open-apis/im/v1/messages/${safeMsgId}/resources/${safeKey}?type=${safeType}`, {
     headers: { authorization: `Bearer ${token}` },
     signal: mediaSignal(signal),
   })

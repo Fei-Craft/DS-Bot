@@ -299,12 +299,14 @@ export default {
         if (lost === undefined) return
         stopHeartbeat()
         // Sends from here on reject as not connected — retryable — instead of
-        // going into the dead socket and timing out as unknown delivery. Reject
-        // any in-flight sends synchronously too so a sendTimeoutMs expiring in
-        // the same timers tick cannot turn a dead socket into an unknown drop.
+        // going into the dead socket. Any frame ALREADY written to the socket
+        // before heartbeat loss may have reached the gateway on an asymmetric
+        // drop (only receipts/pongs lost), so reject pending sends with
+        // unknown: true (consistent with timeout, peer close, disconnected_event
+        // and stop) rather than risking duplicate replies or approval cards.
         subscribed = false
         clearSessionReqIds()
-        rejectPending(new Error('WeCom socket closed before send was acknowledged'))
+        rejectPending(Object.assign(new Error('WeCom socket closed before send was acknowledged'), { unknown: true }))
         env.log?.warn?.('ds-bot im: wecom %s, reconnecting', lost)
         terminateSocket(target, 4000, 'heartbeat lost')
       }, heartbeatIntervalMs)
