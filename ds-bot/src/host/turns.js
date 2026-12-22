@@ -3186,6 +3186,9 @@ export function install(rt) {
         break
       }
       case 'user/message': {
+        // In-place surface replacements (e.g. cold-cache skill/catalog archiving) rewrite
+        // an already-recorded slot and must not trigger new-message delivery or guard resets.
+        if (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') break
         const source = event.data?.source
         // Forward every user/message (including silent notes with coordNoteSeq) to dsh-adapter
         // before filtering pure context notices so SQLite inbox acks happen at durable commit time.

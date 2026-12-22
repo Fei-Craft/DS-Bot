@@ -31,10 +31,11 @@ const EXACT_TEXT_TOOLS = new Set([
 
 const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
 const ANSI_PROGRESS_CTRL_RE = /\x1b(?:\[\d*[KJGABCD]|\[\?\d+[hl])/
-const PROGRESS_FRAME_RE = /(?:\d+\s*%|\b\d+(?:\.\d+)?\s*(?:[KMG]?B|it|files?|items?|pkgs?|steps?)\/s\b|\bETA\b|[\u2800-\u28ff]|\[[=#\-.\s>]{3,}\]|\(\d+\/\d+\)|\b\d+\/\d+\b)/i
-// Skip JSON.parse on payloads containing 16+ digit integers so 64-bit snowflake
-// IDs cannot lose precision through IEEE-754 double round-tripping.
-const LARGE_INT_RE = /(?<![\w"])-?\d{16,}(?![\w."])/
+// Only treat bare `\r` sequences as terminal progress bars when clear progress
+// signals are present (percentages, transfer rates, ETA, braille spinners, or
+// bracketed progress bars). Bare dates (`2024/01/01`) or counts (`1/10`) are
+// intentionally excluded so CR-delimited logs/records stay verbatim in archives.
+const PROGRESS_FRAME_RE = /(?:\d+\s*%|\b\d+(?:\.\d+)?\s*(?:[KMGT]?i?B|it|files?|items?|pkgs?|steps?)\/s\b|\bETA\b|[\u2800-\u28ff]|\[[=#\-.\s>]{3,}\])/i
 const MIN_JSON_CHARS = 256
 const MIN_SAVED_CHARS = 64
 const MIN_REPEAT_RUN = 5
@@ -96,6 +97,38 @@ export function collapseRepeatedLines(text, { minRepeats = MIN_REPEAT_RUN } = {}
   return out.join('\n')
 }
 
+// Strip ONLY RFC 8259 insignificant whitespace outside JSON string literals.
+// Never re-serializes via JSON.stringify, so every 64-bit integer, arbitrary-
+// precision decimal, large exponent (`1e400`), duplicate key, and string escape
+// sequence is preserved byte-for-byte verbatim.
+function stripJsonWhitespace(json) {
+  let out = ''
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < json.length; i += 1) {
+    const ch = json[i]
+    if (inString) {
+      out += ch
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      out += ch
+      continue
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') continue
+    out += ch
+  }
+  return out
+}
+
 export function compactPrettyJson(text) {
   if (typeof text !== 'string' || text.length < MIN_JSON_CHARS || !text.includes('\n')) return null
   const trimmed = text.trim()
@@ -103,7 +136,6 @@ export function compactPrettyJson(text) {
   const first = trimmed[0]
   const last = trimmed[trimmed.length - 1]
   if (!((first === '{' && last === '}') || (first === '[' && last === ']'))) return null
-  if (LARGE_INT_RE.test(trimmed)) return null
   let parsed
   try {
     parsed = JSON.parse(trimmed)
@@ -111,7 +143,7 @@ export function compactPrettyJson(text) {
     return null
   }
   if (parsed === null || typeof parsed !== 'object') return null
-  const compact = JSON.stringify(parsed)
+  const compact = stripJsonWhitespace(trimmed)
   if (compact.length > text.length * 0.9) return null
   return compact
 }

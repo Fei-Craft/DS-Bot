@@ -9,6 +9,7 @@
 //   4. Earlier `skill-catalog` snapshots strictly superseded by a newer complete catalog.
 import { resolve as resolvePath } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { isBaselineCompleteCatalog, readSkillCatalogEntries } from './skill-catalog-diff.js'
 import { estimateTokens, textOf } from './text.js'
 
 export const DEFAULT_MIN_COLD_SAVINGS_TOKENS = 1_500
@@ -25,18 +26,56 @@ const EXPLORE_TOOLS = new Set(['glob', 'grep', 'list_bots', 'web_search'])
 // edits (`edit`, `apply_patch`) leave untouched lines needed in working context.
 const FULL_OVERWRITE_TOOLS = new Set(['write'])
 const SKILL_CONTENT_RE = /<skill_content\s+name="([^"]+)">/
-const SKILL_CLOSE_TAG = '</skill_content>'
+const SKILL_TAG_RE = /<skill_content(?:\s+name="([^"]+)")?\s*>|<\/skill_content>/g
 
-// Locate the outer `<skill_content name="...">...</skill_content>` span even if
-// the skill body itself quotes an example `</skill_content>` tag.
-function findSkillContentBlock(text) {
-  const openMatch = SKILL_CONTENT_RE.exec(text)
-  if (!openMatch) return null
-  const start = openMatch.index
-  const closeIdx = text.lastIndexOf(SKILL_CLOSE_TAG)
-  if (closeIdx <= start) return null
-  const end = closeIdx + SKILL_CLOSE_TAG.length
-  return { start, end, length: end - start, name: openMatch[1], raw: text.slice(start, end) }
+// Locate each top-level `<skill_content name="...">...</skill_content>` block
+// using balanced tag nesting so trailing user instructions (even if they mention
+// literal `</skill_content>`) and sibling skill blocks are never swallowed.
+function findSkillContentBlocks(text) {
+  const blocks = []
+  SKILL_TAG_RE.lastIndex = 0
+  let depth = 0
+  let openStart = -1
+  let openName
+  let match
+  while ((match = SKILL_TAG_RE.exec(text)) !== null) {
+    const token = match[0]
+    if (token === '</skill_content>') {
+      if (depth === 0) continue
+      depth -= 1
+      if (depth === 0 && openStart >= 0) {
+        const end = match.index + token.length
+        blocks.push({
+          start: openStart,
+          end,
+          length: end - openStart,
+          name: openName,
+          raw: text.slice(openStart, end),
+        })
+        openStart = -1
+        openName = undefined
+      }
+    } else {
+      if (depth === 0) {
+        openStart = match.index
+        openName = match[1]
+      }
+      depth += 1
+    }
+  }
+  return blocks
+}
+
+function formatReadOwnChatCall(callId, recallScope) {
+  if (typeof callId !== 'string' || callId === '') return ''
+  const parts = []
+  if (typeof recallScope?.taskId === 'string' && recallScope.taskId !== '') {
+    parts.push(`task: ${JSON.stringify(recallScope.taskId)}`)
+  } else if (typeof recallScope?.groupName === 'string' && recallScope.groupName !== '') {
+    parts.push(`group: ${JSON.stringify(recallScope.groupName)}`)
+  }
+  parts.push(`call_id: ${JSON.stringify(callId)}`)
+  return `read_own_chat({ ${parts.join(', ')} })`
 }
 
 function isAlreadyCompactedRead(text) {
@@ -119,10 +158,16 @@ export function protectedColdCutoff(session, beforeSeq, { protectedTurns = PROTE
   if (typeof session?.eventAt !== 'function' || !Number.isInteger(session.seq) || session.seq <= 0) {
     return beforeSeq
   }
+  const baseSeq = Number.isInteger(session.baseSeq) && session.baseSeq >= 0 ? session.baseSeq : 0
   let turnsSeen = 0
   let earliestTurnSeq
-  for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
-    const event = session.eventAt(seq)
+  for (let seq = session.seq - 1; seq >= baseSeq; seq -= 1) {
+    let event
+    try {
+      event = session.eventAt(seq)
+    } catch {
+      break
+    }
     if (event?.type !== 'turn/start') continue
     turnsSeen += 1
     earliestTurnSeq = seq
@@ -138,7 +183,12 @@ function collectToolCalls(session) {
   if (typeof session?.eventAt !== 'function' || !Number.isInteger(session.seq)) return callsById
   const baseSeq = Number.isInteger(session.baseSeq) && session.baseSeq >= 0 ? session.baseSeq : 0
   for (let seq = baseSeq; seq < session.seq; seq += 1) {
-    const event = session.eventAt(seq)
+    let event
+    try {
+      event = session.eventAt(seq)
+    } catch {
+      continue
+    }
     if (event?.type !== 'tool/call') continue
     const callId = event.data?.callId
     if (typeof callId !== 'string' || callId === '') continue
@@ -156,6 +206,7 @@ export function planColdCacheCompaction(session, {
   meter,
   fallbackMessageTokens = message => estimateTokens(textOf(message?.content ?? [])),
   protectedTurns = PROTECTED_TURNS,
+  recallScope,
 } = {}) {
   const nodes = session?.surface?.nodes
   if (!Array.isArray(nodes) || nodes.length === 0 || typeof session?.eventAt !== 'function') {
@@ -176,15 +227,22 @@ export function planColdCacheCompaction(session, {
     return fallbackMessageTokens(message)
   }
 
-  // Pass 1: collect surface facts (latest reads/mutations per path & latest complete skill catalog).
+  // Pass 1: collect surface facts ordered by surface index (not raw event seq,
+  // because in-place `surfaceOp: replace` writes replacement events at the log tail).
   const surfaceRecords = []
-  // Map pathKey -> array of { seq, kind: 'read' | 'write' | 'edit' | 'apply_patch', range, callId }
+  // Map pathKey -> array of { index, seq, kind: 'read' | 'write', range, callId }
   const fileOpsByPath = new Map()
-  let latestCompleteCatalogSeq = -1
+  let latestCompleteCatalogIndex = -1
+  let latestCatalogSkillNames
 
   for (let index = 0; index < nodes.length; index += 1) {
     const seq = nodes[index]
-    const event = session.eventAt(seq)
+    let event
+    try {
+      event = session.eventAt(seq)
+    } catch {
+      continue
+    }
     if (event === undefined || event === null) continue
     let message
     try {
@@ -198,12 +256,16 @@ export function planColdCacheCompaction(session, {
     surfaceRecords.push({ index, seq, event, message })
 
     if (event.type === 'user/message' && event.data?.source?.kind === 'skill-catalog') {
-      if (
-        event.data.source.compactDiff !== true
-        && event.data.source.archived !== true
-        && event.data.source.incomplete !== true
-      ) {
-        latestCompleteCatalogSeq = seq
+      const source = event.data.source
+      if (source.archived === true) continue
+      const entries = readSkillCatalogEntries(source)
+      if (isBaselineCompleteCatalog(source) && entries !== undefined) {
+        latestCompleteCatalogIndex = index
+        latestCatalogSkillNames = new Set(entries.map(entry => entry.name))
+      } else if (source.compactDiff === true && entries !== undefined) {
+        latestCatalogSkillNames = new Set(entries.map(entry => entry.name))
+      } else {
+        latestCatalogSkillNames = undefined
       }
       continue
     }
@@ -215,14 +277,15 @@ export function planColdCacheCompaction(session, {
       const call = typeof callId === 'string' ? callsById.get(callId) : undefined
       if (!call) continue
       if (call.name === 'read') {
-        const readText = isTextOnlyContent(message.content) ? textOf(message.content) : ''
-        if (!isAlreadyCompactedRead(readText)) {
+        const textOnly = isTextOnlyContent(message.content)
+        const readText = textOnly ? textOf(message.content) : ''
+        if (textOnly && readText.length > 0 && !isAlreadyCompactedRead(readText)) {
           const rawPath = extractTargetPath(call.args)
           const pathKey = normalizePathKey(rawPath, cwd)
           if (pathKey !== undefined) {
             let list = fileOpsByPath.get(pathKey)
             if (!list) fileOpsByPath.set(pathKey, list = [])
-            list.push({ seq, kind: 'read', range: readRangeOf(call.args), callId, displayPath: rawPath })
+            list.push({ index, seq, kind: 'read', range: readRangeOf(call.args), callId, displayPath: rawPath })
           }
         }
       } else if (FULL_OVERWRITE_TOOLS.has(call.name)) {
@@ -231,7 +294,7 @@ export function planColdCacheCompaction(session, {
         if (pathKey !== undefined) {
           let list = fileOpsByPath.get(pathKey)
           if (!list) fileOpsByPath.set(pathKey, list = [])
-          list.push({ seq, kind: call.name, range: { full: true, key: 'write' }, callId, displayPath: rawPath })
+          list.push({ index, seq, kind: call.name, range: { full: true, key: 'write' }, callId, displayPath: rawPath })
         }
       }
     }
@@ -255,21 +318,38 @@ export function planColdCacheCompaction(session, {
     if (event.type === 'user/message') {
       const source = event.data?.source
       if (source?.kind === 'skill-invocation' && source.archived !== true && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
-        const block = findSkillContentBlock(rawText)
-        if (block && block.length >= MIN_SKILL_ARCHIVE_CHARS) {
-          const skillName = extractSkillName(block.raw, undefined, source)
-          if (skillName) {
-            const stub = `[Skill "${skillName}" archived from working context (${block.length} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
-            // Replace only the `<skill_content ...>...</skill_content>` block so
-            // any surrounding user prompt or arguments stay verbatim.
-            replacementText = rawText.slice(0, block.start) + stub + rawText.slice(block.end)
+        // Only archive slash-invoked skill blocks whose skill is confirmed present
+        // in the active model-invocable skill catalog so user-only skills
+        // (`disable-model-invocation`) are never replaced with an uncallable stub.
+        const blocks = findSkillContentBlocks(rawText)
+        if (blocks.length > 0 && latestCatalogSkillNames !== undefined) {
+          let cursor = 0
+          let rebuilt = ''
+          let replacedAny = false
+          for (const block of blocks) {
+            const skillName = block.name || (blocks.length === 1 ? extractSkillName(block.raw, undefined, source) : undefined)
+            if (
+              block.length >= MIN_SKILL_ARCHIVE_CHARS
+              && typeof skillName === 'string'
+              && skillName !== ''
+              && latestCatalogSkillNames.has(skillName)
+            ) {
+              const stub = `[Skill "${skillName}" archived from working context (${block.length} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
+              rebuilt += rawText.slice(cursor, block.start) + stub
+              cursor = block.end
+              replacedAny = true
+            }
+          }
+          if (replacedAny) {
+            rebuilt += rawText.slice(cursor)
+            replacementText = rebuilt
             reason = 'skill-invocation'
           }
         }
       } else if (
         source?.kind === 'skill-catalog'
         && source.archived !== true
-        && latestCompleteCatalogSeq > seq
+        && latestCompleteCatalogIndex > index
         && rawChars >= MIN_SUPERSEDED_CATALOG_CHARS
       ) {
         replacementText = '[Earlier skill catalog superseded by a later complete catalog.]'
@@ -282,7 +362,7 @@ export function planColdCacheCompaction(session, {
 
       if (!isError && call?.name === 'skill' && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
         const skillName = extractSkillName(rawText, call?.args, undefined)
-        if (skillName) {
+        if (skillName && (latestCatalogSkillNames === undefined || latestCatalogSkillNames.has(skillName))) {
           replacementText = `[Skill "${skillName}" archived from working context (${rawChars} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
           reason = 'skill-result'
         }
@@ -293,7 +373,7 @@ export function planColdCacheCompaction(session, {
         if (ops !== undefined) {
           const myRange = readRangeOf(call.args)
           const superseder = ops.findLast(op =>
-            op.seq > seq && (
+            op.index > index && (
               op.kind !== 'read'
               || op.range.full === true
               || op.range.key === myRange.key
@@ -301,7 +381,8 @@ export function planColdCacheCompaction(session, {
           )
           if (superseder !== undefined) {
             const byRef = superseder.callId ? ` (call_id: ${superseder.callId})` : ''
-            const recallHint = callId ? ` Call read_own_chat({ call_id: "${callId}" }) if you need the earlier snapshot.` : ''
+            const recallCall = formatReadOwnChatCall(callId, recallScope)
+            const recallHint = recallCall ? ` Call ${recallCall} if you need the earlier snapshot.` : ''
             replacementText = `[Superseded read of ${rawPath} (${rawChars} chars) — superseded by later ${superseder.kind}${byRef}.${recallHint}]`
             reason = 'superseded-read'
           }
@@ -309,7 +390,8 @@ export function planColdCacheCompaction(session, {
       } else if (!isError && call !== undefined && EXPLORE_TOOLS.has(call.name) && rawChars >= MIN_EXPLORE_FOLD_CHARS) {
         if (!rawText.includes('archived from earlier') && !rawText.includes('[... tool result middle pruned ...]')) {
           const { preview, totalLines } = buildExplorePreview(rawText)
-          const recallHint = callId ? ` Call read_own_chat({ call_id: "${callId}" }) for the full output.` : ''
+          const recallCall = formatReadOwnChatCall(callId, recallScope)
+          const recallHint = recallCall ? ` Call ${recallCall} for the full output.` : ''
           replacementText = `${preview}\n[... ${totalLines} lines / ${rawChars} chars archived from earlier ${call.name}.${recallHint}]`
           reason = 'stale-explore'
         }
@@ -348,6 +430,7 @@ export function compactColdCacheSurface(session, {
   fallbackMessageTokens = message => estimateTokens(textOf(message?.content ?? [])),
   minSavingsTokens = DEFAULT_MIN_COLD_SAVINGS_TOKENS,
   protectedTurns = PROTECTED_TURNS,
+  recallScope,
   turnIsOpen = () => true,
   signal,
 } = {}) {
@@ -356,6 +439,7 @@ export function compactColdCacheSurface(session, {
     meter,
     fallbackMessageTokens,
     protectedTurns,
+    recallScope,
   })
   if (plan.items.length === 0 || plan.savedTokens < minSavingsTokens) {
     return { replaced: [], savedTokens: 0, savedChars: 0 }
@@ -389,7 +473,6 @@ export function compactColdCacheSurface(session, {
         ? { kind: 'skill-catalog', form: 'catalog', archived: true }
         : { ...baseSource, archived: true }
       const message = createUserMessage({
-        ...(event.data?.id !== undefined ? { id: event.data.id } : {}),
         content: [{ type: 'text', text: replacementText }],
         source: nextSource,
       })

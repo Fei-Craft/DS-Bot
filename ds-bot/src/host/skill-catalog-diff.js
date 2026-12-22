@@ -11,7 +11,7 @@ function escapeText(value) {
   return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
 
-function readEntries(source) {
+export function readSkillCatalogEntries(source) {
   const entries = source?.entries
   if (!Array.isArray(entries)) return undefined
   const out = []
@@ -23,7 +23,7 @@ function readEntries(source) {
   return out
 }
 
-function isBaselineCompleteCatalog(source) {
+export function isBaselineCompleteCatalog(source) {
   return source?.kind === 'skill-catalog'
     && source.archived !== true
     && source.incomplete !== true
@@ -43,7 +43,7 @@ export function scanSurfaceCatalogState(session) {
     if (event?.type !== 'user/message' || event.data?.source?.kind !== 'skill-catalog') continue
     const source = event.data.source
     if (source.archived === true) continue
-    const entries = readEntries(source)
+    const entries = readSkillCatalogEntries(source)
     if (isBaselineCompleteCatalog(source) && entries !== undefined) {
       hasBaseline = true
       latestEntries = entries
@@ -134,7 +134,7 @@ export function compactSkillCatalogMessage(message, prevEntries) {
     return null
   }
   if (message.source.incomplete === true || message.source.compactDiff === true) return null
-  const nextEntries = readEntries(message.source)
+  const nextEntries = readSkillCatalogEntries(message.source)
   if (nextEntries === undefined) return null
   if (!Array.isArray(message.content) || message.content.length !== 1 || message.content[0]?.type !== 'text') return null
   const originalText = message.content[0].text

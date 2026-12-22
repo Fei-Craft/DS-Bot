@@ -6475,10 +6475,13 @@ export function install(rt) {
       try {
         const cutoff = protectedPruneCutoff(agent.session)
         if (config.losslessTokenCompaction !== false && cutoff !== undefined) {
+          const groupName = place.roomId !== undefined ? rt.roomOf(place.roomId)?.name : undefined
+          const taskId = rt.taskOwners?.get(agent.id)?.taskId
           const semantic = compactColdCacheSurface(agent.session, {
             beforeSeq: cutoff,
             meter: ctx.get?.('tokenMeter'),
             fallbackMessageTokens,
+            recallScope: { groupName, taskId },
             turnIsOpen: () => turnIsOpen(agent.session, { allowSyntheticInTurn: true }),
             signal: payload.signal,
           })
