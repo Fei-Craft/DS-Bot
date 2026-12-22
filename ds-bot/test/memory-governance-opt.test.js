@@ -181,7 +181,7 @@ test('teamRepoNoiseProblem rejects single-repo volatile details while sparing st
 })
 
 test('memory-review injects Bot instructions and AGENTS.md, gates team repo noise, and keeps sidebar-hidden Bots on catch-up', async (t) => {
-  // Make the former collision deterministic even on hosts with a plain temp root.
+  // Keep the old p4 marker to verify it no longer makes a public project private.
   const project = mkdtempSync(join(tmpdir(), 'ds-bot-p4-proj-rev-'))
   t.after(() => rmSync(project, { recursive: true, force: true, maxRetries: 5 }))
   writeFileSync(join(project, 'AGENTS.md'), '# Project Rules\n- Never commit build artifacts.\n')

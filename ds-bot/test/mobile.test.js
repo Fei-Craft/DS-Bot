@@ -1499,7 +1499,7 @@ test('markdown-image blocks images nested in a private Bot folder inside a share
   const { call, rt, stop } = start()
   t.after(stop)
   const { chief, writer, room } = await team(call)
-  // Include the old writer ID in the path to exercise the collision on any machine.
+  // Keep the old s2 marker to verify it no longer hides a shared image.
   const shared = await rt.real(mkdtempSync(join(tmpdir(), 'ds-bot-md-shared-s2-')))
   t.after(() => rmSync(shared, { recursive: true, force: true }))
   const nestedPrivate = join(shared, 'writer-notes')
