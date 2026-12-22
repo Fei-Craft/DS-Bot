@@ -1681,12 +1681,15 @@ export function install(rt) {
     if (held !== undefined && isHeldLeaseStale(connId, held)) return false
     return true
   }
-  const assertInboundWriteLease = (connId, expectedEpoch) => {
+  const assertInboundWriteLease = (connId, expectedEpoch, expectedConn) => {
     const runner = runners.get(connId)
     const held = runtimes.get(connId)
+    const current = connections()[connId]
     if (stopped
       || runner === undefined
       || runner.stopped === true
+      || current === undefined
+      || (expectedConn !== undefined && current !== expectedConn)
       || (expectedEpoch !== undefined && runtimeEpoch !== expectedEpoch)
       || !hasWriteLease()
       || (held !== undefined && isHeldLeaseStale(connId, held))) {
@@ -1792,11 +1795,7 @@ export function install(rt) {
                   return
                 }
                 if (stopped || runner.stopped || queue.removed || runners.get(conn.id) !== runner) return
-                if (!hasWriteLease() || isHeldLeaseStale(conn.id, runtimes.get(conn.id)) || (runner.epoch !== undefined && runner.epoch !== runtimeEpoch)) {
-                  void resetForLockChange().catch(() => {})
-                } else {
-                  void sync().catch(() => {})
-                }
+                void sync().catch(() => {})
               }, asked)
               timer.unref?.()
               queue.retry = { timer, resolve: retry.resolve }
@@ -2318,7 +2317,8 @@ export function install(rt) {
     return 'answered'
   }
 
-  const answerViewCard = async (conn, chat, cardKey, index, senderId, actionId, accountPin, proofRef) => {
+  const answerViewCard = async (conn, chat, cardKey, index, senderId, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn)
     if (openCard(conn, chat.key, cardKey, { requireDelivered: true }) === undefined) return false
     const found = viewById(cardKey.slice(2))
     if (found === undefined) {
@@ -2327,16 +2327,17 @@ export function install(rt) {
       // decides: only a durably confirmed answer may no-op, an unconfirmed
       // one must hold the cursor, and only a truly absent receipt is stale.
       const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, proofRef)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn)
       if (consumed === 'answered') return 'answered'
       await sendCardReply(conn, chat, text('stale'))
       return 'stale'
     }
     const choice = imViewChoices(found.view.view)[index]
     if (choice === undefined || found.view.issueDraft !== undefined) return false
-    return submitViewCard(conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef)
+    return submitViewCard(conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef, expectedEpoch)
   }
-  const submitViewCard = async (conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef) => {
-    const inboundEpoch = runtimeEpoch
+  const submitViewCard = async (conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn)
     if (openCard(conn, chat.key, cardKey, { requireDelivered: true }) === undefined || found.view.issueDraft !== undefined) return false
     if (!canAnswerCard(found.sessionId, found.view, conn, chat)) return false
     const deterministic = typeof actionId === 'string' && actionId.trim() !== ''
@@ -2346,6 +2347,7 @@ export function install(rt) {
       // receipt already reached the session: a redelivery after a flush error
       // or a crash confirms the flush instead of appending the answer again.
       const prior = await confirmActionAdmission(found.sessionId, requestId)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn)
       if (prior.status === 'confirmed') {
         await settleCard(conn.id, cardKey, choice.label)
         await settledEdits(conn)
@@ -2355,7 +2357,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    assertInboundWriteLease(conn.id, inboundEpoch)
+    assertInboundWriteLease(conn.id, expectedEpoch, conn)
     rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
@@ -2384,11 +2386,13 @@ export function install(rt) {
     }
     return 'answered'
   }
-  const answerViewCode = async (conn, chat, body, senderId, actionId, accountPin, proofRef) => {
+  const answerViewCode = async (conn, chat, body, senderId, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn)
     if (!/^[!/]card\b/i.test(body)) {
       const legacy = /^(V([1-9]\d*))(?=\s|$)/i.exec(body)
       if (legacy === null || !isLegacyImViewFormAnswer(body.slice(legacy[0].length))) return false
       const data = await dataOf(conn.id)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn)
       if (Number(legacy[2]) > data.legacyViewCodeCutoff) return false
       await sendCardReply(conn, chat, `Card replies now start with !card — use !card ${legacy[1].toUpperCase()} … on the refreshed card.`)
       return true
@@ -2413,12 +2417,14 @@ export function install(rt) {
     // receipt is genuinely stale.
     if (held === undefined) {
       const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn)
       if (consumed !== 'answered') await sendCardReply(conn, chat, 'This card is no longer answerable in this chat.')
       return true
     }
     const delivery = held[1].find(entry => entry.code === code && entry.chatKey === chat.key)
     if (binding === undefined || delivery.binding !== binding || (delivery.answer === undefined && !isCardDelivered(delivery))) {
       const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn)
       if (consumed !== 'answered') await sendCardReply(conn, chat, 'This card is no longer answerable in this chat.')
       return true
     }
@@ -2426,6 +2432,7 @@ export function install(rt) {
     if (found === undefined || openCard(conn, chat.key, held[0], { requireDelivered: true }) === undefined
       || found.view.issueDraft !== undefined || !canAnswerCard(found.sessionId, found.view, conn, chat)) {
       const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn)
       if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       return true
     }
@@ -2435,9 +2442,10 @@ export function install(rt) {
       return true
     }
     try {
-      const answered = await submitViewCard(conn, chat, held[0], found, parsed, senderId, actionId, accountPin, proofRef)
+      const answered = await submitViewCard(conn, chat, held[0], found, parsed, senderId, actionId, accountPin, proofRef, expectedEpoch)
       if (answered === false) {
         const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef)
+        assertInboundWriteLease(conn.id, expectedEpoch, conn)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
     } catch (error) {
@@ -2449,8 +2457,8 @@ export function install(rt) {
   // 'answered': the answer continued the turn the chat claimed. 'stale': the card was
   // gone and only the stale text was sent, so this chat claims nothing. false: the pick
   // was not an answer to this card at all.
-  const answerQuestionCard = async (conn, chat, cardKey, labels, senderId, actionId, accountPin, proofRef) => {
-    const inboundEpoch = runtimeEpoch
+  const answerQuestionCard = async (conn, chat, cardKey, labels, senderId, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn)
     const held = openCard(conn, chat.key, cardKey)
     if (held === undefined) return false
     const found = questionById(held.cardKey.slice(2))
@@ -2463,6 +2471,7 @@ export function install(rt) {
       // advance past it — and only a receipt that is truly absent reads
       // 'stale'.
       const consumed = await consumedCardAction(conn, chat, held.cardKey, actionId, accountPin, proofRef)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn)
       if (consumed === 'answered') return 'answered'
       await sendCardReply(conn, chat, text('stale'))
       return 'stale'
@@ -2474,6 +2483,7 @@ export function install(rt) {
     const requestId = cardAnswerRequestId(conn, actionId, accountPin)
     if (deterministic) {
       const prior = await confirmActionAdmission(found.sessionId, requestId)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn)
       if (prior.status === 'confirmed') {
         await settleCard(conn.id, held.cardKey, valid.join(', '))
         await settledEdits(conn)
@@ -2483,7 +2493,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
-    assertInboundWriteLease(conn.id, inboundEpoch)
+    assertInboundWriteLease(conn.id, expectedEpoch, conn)
     rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
@@ -2509,8 +2519,8 @@ export function install(rt) {
     }
     return 'answered'
   }
-  const answerApprovalCard = async (conn, chat, cardKey, choice) => {
-    assertInboundWriteLease(conn.id)
+  const answerApprovalCard = async (conn, chat, cardKey, choice, expectedEpoch = runtimeEpoch) => {
+    assertInboundWriteLease(conn.id, expectedEpoch, conn)
     const id = cardKey.slice(2)
     if (isLocalOnlyApprovalId(id)) {
       await sendCardReply(conn, chat, refusedApprovalText(id))
@@ -2519,7 +2529,7 @@ export function install(rt) {
     const held = openCard(conn, chat.key, cardKey)
     if (held === undefined) return false
     try {
-      assertInboundWriteLease(conn.id)
+      assertInboundWriteLease(conn.id, expectedEpoch, conn)
       rt.answerApproval(held.cardKey.slice(2), choice, { channel: 'im' })
       await settleCard(conn.id, held.cardKey, choice === 'allow' ? text('allow') : text('reject'))
       await settledEdits(conn)
@@ -2648,11 +2658,12 @@ export function install(rt) {
   }
   const processInboundInner = async (conn, msg, inboundKey, legacyKey = '', accountPin) => {
     const inboundEpoch = runtimeEpoch
-    assertInboundWriteLease(conn.id, inboundEpoch)
+    assertInboundWriteLease(conn.id, inboundEpoch, conn)
     if (!paired(conn, msg.sender.id)) {
       if (msg.chat.kind === 'group' && !msg.mentioned) return
       if (!requested(conn, msg)) return
       await rt.save()
+      assertInboundWriteLease(conn.id, inboundEpoch, conn)
       await sendText(conn, msg.chat, text('requested'))
       return
     }
@@ -2661,11 +2672,13 @@ export function install(rt) {
     if (conn.chats[msg.chat.key] === undefined) {
       conn.chats[msg.chat.key] = { kind: msg.chat.kind, title: msg.chat.title, at: Date.now() }
       await rt.save()
+      assertInboundWriteLease(conn.id, inboundEpoch, conn)
     } else if (typeof msg.chat.title === 'string' && msg.chat.title !== '' && conn.chats[msg.chat.key].title !== msg.chat.title) {
       // A group rename (or a first title after the chat was recorded by an older
       // build): keep the stored name fresh so the settings page shows the real one.
       conn.chats[msg.chat.key].title = msg.chat.title
       await rt.save()
+      assertInboundWriteLease(conn.id, inboundEpoch, conn)
     }
     const raw = String(msg.text ?? '')
     const body = raw.trim()
@@ -2682,6 +2695,7 @@ export function install(rt) {
     const typedActionId = inboundKey !== '' ? `inbound:${inboundKey}` : undefined
     const persistInboundSeen = async () => {
       if (inboundKey === '') return
+      if (stopped || runtimeEpoch !== inboundEpoch || connections()[conn.id] !== conn || !hasWriteLease()) return
       const seen = Array.isArray(conn.seenInbound) ? conn.seenInbound : (conn.seenInbound = [])
       if (!seen.includes(inboundKey)) {
         seen.push(inboundKey)
@@ -2807,10 +2821,12 @@ export function install(rt) {
       // so let them reach `answerViewCode` directly without scanning unrelated cold histories.
       // Only guard ambiguous legacy `V<n>` view replies before `answerViewCode`.
       if (!isReservedCardCommand && /^V[1-9]\d*(?=\s|$)/i.test(trimmedStart)) {
-        if (await checkPriorImAdmission()) return
+        const prior = await checkPriorImAdmission()
+        assertInboundWriteLease(conn.id, inboundEpoch, conn)
+        if (prior) return
       }
       const viewCodeProof = {}
-      if (await answerViewCode(conn, msg.chat, trimmedStart, msg.sender.id, typedActionId, accountPin, viewCodeProof)) {
+      if (await answerViewCode(conn, msg.chat, trimmedStart, msg.sender.id, typedActionId, accountPin, viewCodeProof, inboundEpoch)) {
         assertDurableProof(viewCodeProof.proof)
         await persistInboundSeen()
         return
@@ -2822,6 +2838,7 @@ export function install(rt) {
         return
       }
       if (/^\/stop(?:@\S+)?\s*$/.test(body)) {
+        assertInboundWriteLease(conn.id, inboundEpoch, conn)
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
           await persistInboundSeen()
@@ -2870,7 +2887,11 @@ export function install(rt) {
         // Before letting a bare numeric message answer an open card, suppress redelivered
         // ordinary messages already admitted into DSH (even if `conn.seenInbound` was lost
         // across restart) so a redelivered "1" never answers a newly opened card (#2077).
-        if ((held !== undefined || localOnlyKind !== null) && await checkPriorImAdmission()) return
+        if (held !== undefined || localOnlyKind !== null) {
+          const prior = await checkPriorImAdmission()
+          assertInboundWriteLease(conn.id, inboundEpoch, conn)
+          if (prior) return
+        }
         if (localOnlyKind !== null) {
           await sendCardReply(conn, msg.chat, text(localOnlyKind === 'privacy' ? 'privacyApprovalRefused' : 'localApprovalRefused'))
           await persistInboundSeen()
@@ -2887,7 +2908,7 @@ export function install(rt) {
               && picked.every(index => options[index - 1] !== undefined)
             if (inRange) {
               const qProof = {}
-              const answered = await answerQuestionCard(conn, msg.chat, held.cardKey, picked.map(index => options[index - 1].label), msg.sender.id, typedActionId, accountPin, qProof)
+              const answered = await answerQuestionCard(conn, msg.chat, held.cardKey, picked.map(index => options[index - 1].label), msg.sender.id, typedActionId, accountPin, qProof, inboundEpoch)
               if (answered !== false) { assertDurableProof(qProof.proof); await persistInboundSeen(); return }
             }
           }
@@ -2895,14 +2916,14 @@ export function install(rt) {
           const found = viewById(held.cardKey.slice(2))
           if (found !== undefined && imViewChoices(found.view.view)[picked[0] - 1] !== undefined) {
             const vProof = {}
-            const answered = await answerViewCard(conn, msg.chat, held.cardKey, picked[0] - 1, msg.sender.id, typedActionId, accountPin, vProof)
+            const answered = await answerViewCard(conn, msg.chat, held.cardKey, picked[0] - 1, msg.sender.id, typedActionId, accountPin, vProof, inboundEpoch)
             if (answered !== false) { assertDurableProof(vProof.proof); await persistInboundSeen(); return }
           }
         } else if (held !== undefined && held.cardKey.startsWith('a:')
           && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)) {
           const entry = rt.approvalsView().find(item => `a:${item.id}` === held.cardKey)
           if (entry !== undefined && !isLocalOnlyApprovalEntry(entry)) {
-            const answered = await answerApprovalCard(conn, msg.chat, held.cardKey, picked[0] === 1 ? 'allow' : 'reject')
+            const answered = await answerApprovalCard(conn, msg.chat, held.cardKey, picked[0] === 1 ? 'allow' : 'reject', inboundEpoch)
             if (answered === 'answered' && shouldClaimApprovalChat(conn, msg.chat, entry)) claimChat(conn, msg.chat, msg.sender.id)
             if (answered !== false) { await persistInboundSeen(); return }
           }
@@ -2926,7 +2947,9 @@ export function install(rt) {
       // when the flush failed — without the scan that redelivery would be
       // enqueued as a DUPLICATE ordinary message, the exact leak the
       // deterministic typed receipt exists to close.
-      if (await checkPriorImAdmission()) return
+      const priorOrdinary = await checkPriorImAdmission()
+      assertInboundWriteLease(conn.id, inboundEpoch, conn)
+      if (priorOrdinary) return
       if (target === undefined) {
         await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
         return
@@ -2966,10 +2989,10 @@ export function install(rt) {
           ? `im:${conn.platform}:${inboundKey}`
           : `im:${conn.platform}:${randomUUID()}`
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
-        assertInboundWriteLease(conn.id, inboundEpoch)
+        assertInboundWriteLease(conn.id, inboundEpoch, conn)
         if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id, attribution)
         else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id, { attribution })
-        assertInboundWriteLease(conn.id, inboundEpoch)
+        assertInboundWriteLease(conn.id, inboundEpoch, conn)
         const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
         if (!waitingForUser(target)) pulseTyping(conn, msg.chat.key, chat)
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
@@ -3088,6 +3111,8 @@ export function install(rt) {
   }
 
   const processAction = async (conn, action, actionId, accountPin) => {
+    const actionEpoch = runtimeEpoch
+    assertInboundWriteLease(conn.id, actionEpoch, conn)
     if (!paired(conn, action.sender.id)) return
     const data = String(action.data ?? '')
     const chat = { key: action.chat.key, kind: action.chat.kind, title: action.chat.title }
@@ -3106,20 +3131,23 @@ export function install(rt) {
         // an answer that was never durably confirmed must keep the cursor
         // back instead of being acked as consumed.
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
+        assertInboundWriteLease(conn.id, actionEpoch, conn)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
         return
       }
-      const answered = await answerQuestionCard(conn, chat, cardKey, [label], action.sender.id, actionId, accountPin)
+      const answered = await answerQuestionCard(conn, chat, cardKey, [label], action.sender.id, actionId, accountPin, undefined, actionEpoch)
       if (answered === false) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
+        assertInboundWriteLease(conn.id, actionEpoch, conn)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
       return
     }
     if (data.startsWith('v:') && cut > 2) {
-      const answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin)
+      const answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin, undefined, actionEpoch)
       if (answered === false) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin)
+        assertInboundWriteLease(conn.id, actionEpoch, conn)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
       }
       return
@@ -3127,7 +3155,7 @@ export function install(rt) {
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
         const entry = rt.approvalsView?.().find(item => `a:${item.id}` === cardKey)
-        const answered = await answerApprovalCard(conn, chat, cardKey, choice)
+        const answered = await answerApprovalCard(conn, chat, cardKey, choice, actionEpoch)
         if (answered === 'answered' && shouldClaimApprovalChat(conn, chat, entry)) claimChat(conn, chat, action.sender.id)
         else if (answered === false) await sendCardReply(conn, chat, text('stale'))
       }
@@ -3170,6 +3198,7 @@ export function install(rt) {
     const pending = targets.filter(({ chatKey }) => !recorded.has(chatKey))
     if (pending.length === 0) return
     // Reserve pending chats synchronously before enqueueing so concurrent diffs cannot double-send.
+    const reserved = new Map()
     for (const { chatKey } of pending) {
       const interrupted = entries.find(entry => entry.chatKey === chatKey && resendCards.has(entry))
       if (interrupted !== undefined) {
@@ -3184,11 +3213,21 @@ export function install(rt) {
           interrupted.numbered = numbered
           interrupted.text = body
         }
+        reserved.set(chatKey, interrupted)
         continue
       }
       const code = tokenView === undefined ? undefined : `V${++data.viewCodeSeq}`
       const message = code === undefined ? body : `${body}\n${imViewFormText(tokenView, code)}`
-      entries.push({ chatKey, binding: bindingOf(conn, chatKey), numbered, messageId: undefined, text: message, delivered: false, ...(code === undefined ? {} : { code, replyVersion: VIEW_REPLY_VERSION }) })
+      const created = { chatKey, binding: bindingOf(conn, chatKey), numbered, messageId: undefined, text: message, delivered: false, ...(code === undefined ? {} : { code, replyVersion: VIEW_REPLY_VERSION }) }
+      entries.push(created)
+      reserved.set(chatKey, created)
+    }
+    const releaseUnsentReservations = () => {
+      if (cardEpoch !== runtimeEpoch || runtimes.get(conn.id) !== cardHeld || isHeldLeaseStale(conn.id, cardHeld) || !hasWriteLease()) return
+      for (const entry of reserved.values()) {
+        if (entry.delivered !== true && entry.answer === undefined) resendCards.add(entry)
+      }
+      reserved.clear()
     }
     scheduleWrite(conn.id)
     if (tokenView !== undefined) {
@@ -3198,19 +3237,30 @@ export function install(rt) {
         await Promise.all(pending.map(({ chatKey }) => unmarkCard(conn.id, cardKey, chatKey, cardEpoch)))
         throw error
       }
-      if (!cardEpochStillLive()) return
+      if (!cardEpochStillLive()) {
+        releaseUnsentReservations()
+        return
+      }
     }
     for (const { chatKey, chat, senderId } of pending) {
-      if (!cardEpochStillLive()) return
+      if (!cardEpochStillLive()) {
+        releaseUnsentReservations()
+        return
+      }
       if (tokenView !== undefined) {
         const found = viewById(cardKey.slice(2))
         const origin = found === undefined ? undefined : cardOrigin(found.sessionId, found.view)
         if (origin?.conn.id !== conn.id || origin.chatKey !== chatKey || openCard(conn, chatKey, cardKey) === undefined) {
+          reserved.delete(chatKey)
           await unmarkCard(conn.id, cardKey, chatKey, cardEpoch)
           continue
         }
       }
-      if (!cardEpochStillLive()) return
+      if (!cardEpochStillLive()) {
+        releaseUnsentReservations()
+        return
+      }
+      reserved.delete(chatKey)
       const message = entries.find(entry => entry.chatKey === chatKey).text
       const flightKey = inFlightCardKey(conn.id, cardKey, chatKey)
       const cardAliveBeforeSend = () => {
@@ -3989,12 +4039,22 @@ export function install(rt) {
           lockResetNeedsSync = true
         }
       } else {
+        let needsReset = false
         for (const [id, held] of runtimes.entries()) {
           if (isHeldLeaseStale(id, held)) {
-            await resetForLockChangeLocked()
+            needsReset = true
             break
           }
         }
+        if (!needsReset) {
+          for (const runner of runners.values()) {
+            if (runner.epoch !== undefined && runner.epoch !== runtimeEpoch) {
+              needsReset = true
+              break
+            }
+          }
+        }
+        if (needsReset) await resetForLockChangeLocked()
       }
       if (stopped) return
       if (hasWriteLease()) lockResetNeedsSync = false
@@ -5710,6 +5770,7 @@ export function install(rt) {
   const offAdopted = rt.onAdopted?.(() => {
     if (stopped) return
     const hadActive = runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
+    runtimeEpoch += 1
     fenceRunnersForAdoptSync()
     clearRuntimeCacheSync()
     if (hadActive) {

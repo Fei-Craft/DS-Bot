@@ -1019,3 +1019,241 @@ test('R2-P1-3: drainQueue refuses to send through a runner whose cached runtime 
     'drainQueue must not send through a runner whose cached runtime lease is already stale',
   )
 })
+
+test('R3-P1: typed numeric approval suspended across checkPriorImAdmission rejects after adoption/reset and never approves with stale conn', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'open approval')
+  s.imTurn('a')
+  const approvalPromise = s.rt.requestActionApproval(
+    { agent: s.agentOf('a'), toolName: 'bash', reason: 'stale conn approval' },
+    { kind: 'tool', arguments: { command: 'echo dangerous' } },
+  )
+  await waitFor(() => s.fake.sent.some(m => /stale conn approval/.test(String(m.text ?? ''))), { label: 'approval card delivered' })
+  const approvalId = s.rt.approvalsView()[0].id
+
+  // Suspend checkPriorImAdmission() on a typed numeric approval '1'.
+  const origFindAdmitted = s.rt.findAdmittedForSend
+  let scanEntered
+  const atScan = new Promise(resolve => { scanEntered = resolve })
+  let releaseScan
+  const scanGate = new Promise(resolve => { releaseScan = resolve })
+  let armed = true
+  s.rt.findAdmittedForSend = async (...args) => {
+    if (armed) {
+      armed = false
+      scanEntered()
+      await scanGate
+      return { admitted: false }
+    }
+    return origFindAdmitted?.(...args) ?? { admitted: false }
+  }
+  t.after(() => {
+    releaseScan?.()
+    s.rt.findAdmittedForSend = origFindAdmitted
+  })
+
+  const typedApproval = s.dm('u1', '1', { messageId: 'msg-approve-r3' })
+  await atScan
+
+  // While suspended, Host B adopts state.json that UNPAIRS u1, releases lock, and Host A refreshes + starts a fresh runner.
+  stealLock(s.home)
+  const stateFile = join(s.home, 'state.json')
+  const diskState = JSON.parse(readFileSync(stateFile, 'utf8'))
+  diskState.im.connections[conn.id].paired = []
+  diskState.updatedAt = (diskState.updatedAt ?? 0) + 1
+  writeFileSync(stateFile, JSON.stringify(diskState))
+  rmSync(join(s.home, 'state.lock'), { force: true })
+
+  await s.rt.refresh()
+  await waitFor(() => s.fake.connects >= 2, { label: 'replacement runner is live under new epoch' })
+  assert.equal(s.rt.state.im.connections[conn.id].paired.length, 0, 'u1 is unpaired in adopted state')
+  assert.equal(s.fake.connects >= 2, true, 'replacement runner is live under new epoch')
+
+  // Resume the pre-adoption numeric approval delivery: must reject retryably and MUST NOT approve the tool.
+  releaseScan()
+  await assert.rejects(
+    () => typedApproval,
+    err => err?.staleRunner === true,
+    'pre-adoption typed approval resuming after reset must reject retryably',
+  )
+  assert.equal(s.rt.approvalsView().length, 1, 'stale pre-adoption delivery must NOT settle pending approval')
+
+  s.rt.answerApproval(approvalId, 'reject', { channel: 'local' })
+  await approvalPromise
+})
+
+test('R3-P2: /stop on a new chat rejects retryably without calling rt.stopChat if lock is lost during initial rt.save()', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  let stopChatCalls = 0
+  const origStopChat = s.rt.stopChat
+  s.rt.stopChat = async (...args) => {
+    stopChatCalls += 1
+    return origStopChat(...args)
+  }
+  t.after(() => { s.rt.stopChat = origStopChat })
+
+  // Lose disk lock right as processInboundInner saves the newly seen chat dm-u1.
+  const origSave = s.rt.save
+  let stealOnNextSave = true
+  s.rt.save = async (...args) => {
+    if (stealOnNextSave) {
+      stealOnNextSave = false
+      stealLock(s.home)
+    }
+    return origSave(...args)
+  }
+  t.after(() => { s.rt.save = origSave })
+
+  await assert.rejects(
+    () => s.dm('u1', '/stop'),
+    err => err?.staleRunner === true,
+    'lock loss during initial chat save must reject /stop retryably instead of acking cursor',
+  )
+  assert.equal(stopChatCalls, 0, 'lock-lost host must NOT execute rt.stopChat')
+})
+
+test('R3-Devin1: disabling a connection while form reservation write is in flight releases resend eligibility so re-enabling delivers the form once', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'open reconnect form')
+  s.imTurn('a')
+
+  let barrierHit
+  const atBarrier = new Promise(resolve => { barrierHit = resolve })
+  let releaseBarrier
+  const gate = new Promise(resolve => { releaseBarrier = resolve })
+  let armed = true
+  s.rt.imRuntimeWriteBarrier = async () => {
+    if (!armed) return
+    armed = false
+    barrierHit()
+    await gate
+  }
+  t.after(() => {
+    releaseBarrier?.()
+    s.rt.imRuntimeWriteBarrier = undefined
+  })
+
+  const showTool = s.rt.teamTools.find(tool => tool.name === 'show_view')
+  const showPromise = showTool.execute({
+    title: 'Reconnect Form',
+    view: {
+      type: 'stack',
+      children: [
+        { type: 'number', id: 'n', label: 'Count', min: 1, max: 5, value: 1 },
+        { type: 'submit', id: 'ok' },
+      ],
+    },
+  }, { agent: { id: 'a' }, concludeTurn() {} })
+  await atBarrier
+
+  // Disable connection cleanly (stops runner without clearing cached runtime) while reservation write is parked.
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+  releaseBarrier()
+  s.rt.imRuntimeWriteBarrier = undefined
+  await Promise.allSettled([showPromise])
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.filter(m => /Reconnect Form/.test(String(m.text ?? ''))).length, 0, 'disabled connection must not send form')
+
+  // Re-enabling the connection must deliver the form once rather than leaving it stranded in cached runtimes.
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await s.rt.imWhenIdle()
+  await waitFor(
+    () => s.fake.sent.filter(m => /Reconnect Form/.test(String(m.text ?? ''))).length === 1,
+    { label: 're-enabled connection delivers Reconnect Form once' },
+  )
+  assert.equal(s.fake.sent.filter(m => /Reconnect Form/.test(String(m.text ?? ''))).length, 1)
+})
+
+test('R3-Devin2: send retry expiring behind a queued lease-reclaim sync does not tear down replacement runners or drop their replies', async (t) => {
+  let retryArmed = false
+  let secondConnConnectingResolve
+  const secondConnConnecting = new Promise(resolve => { secondConnConnectingResolve = resolve })
+  let releaseSecondConnect
+  let s
+  const adapter = makeFakeAdapter({
+    onConnect: (connIndex) => {
+      // As soon as conn1's replacement runner (connIndex === 2) connects during saveReclaim's sync(),
+      // emit a reply on it so any trailing resetForLockChange() would tear it down and drop the reply.
+      if (connIndex === 2) {
+        queueMicrotask(() => {
+          s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'post-recovery reply' }] } })
+        })
+      }
+    },
+    onSend: async (record, connIndex) => {
+      if (record.text === 'old-epoch-retry' && connIndex === 1) {
+        retryArmed = true
+        throw Object.assign(new Error('429 rate limited'), { status: 429, retryAfter: 0.12 })
+      }
+      if (record.text === 'post-recovery reply') {
+        await delay(30)
+      }
+      return { messageId: record.messageId }
+    },
+  })
+
+  s = await startHarness({ adapter })
+  t.after(s.stop)
+  t.after(() => releaseSecondConnect?.())
+  const conn1 = await s.addConn()
+  const one = s.rt.state.im.connections[conn1.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'hi')
+  s.imTurn('a')
+
+  // Park syncing on a second connection so both offSaved's reconciliation sync and the retry timer queue behind it.
+  s.rt.imRuntimeWriteBarrier = async (id) => {
+    if (id === conn1.id) return
+    secondConnConnectingResolve()
+    await new Promise(resolve => { releaseSecondConnect = resolve })
+  }
+  const addConn2 = s.addConn()
+  await secondConnConnecting
+
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'old-epoch-retry' }] } })
+  await waitFor(() => retryArmed === true, { label: 'conn1 retry timer armed' })
+
+  // Reclaim the disk lock via rt.save(), which queues a reconciliation sync() behind addConn2.
+  stealLock(s.home)
+  rmSync(join(s.home, 'state.lock'), { force: true })
+  const saveReclaim = s.rt.save()
+
+  // Let conn1's 120ms retry timer expire BEFORE addConn2 finishes and BEFORE saveReclaim's sync() runs.
+  await delay(170)
+
+  // Release addConn2 so saveReclaim's sync() resets stale runners and starts replacements, followed by the timer's follow-up.
+  releaseSecondConnect()
+  s.rt.imRuntimeWriteBarrier = undefined
+  await Promise.all([addConn2, saveReclaim])
+  await s.rt.imWhenIdle()
+
+  // Only the original stale conn1 runner should have been stopped (1 stop total);
+  // the trailing timer callback must NOT tear down the freshly recovered replacement runners!
+  assert.equal(s.fake.stopped, 1, 'trailing retry callback must NOT tear down replacement runners started by queued reconciliation')
+  assert.equal(s.rt.imStatusView()[conn1.id]?.state, 'ready', 'recovered replacement runner must stay ready after trailing retry callback')
+  assert.equal(
+    s.fake.sent.some(m => m.text === 'post-recovery reply'),
+    true,
+    'reply queued on the replacement runner must be delivered instead of dropped by a trailing reset',
+  )
+})
