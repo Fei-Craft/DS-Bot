@@ -6484,11 +6484,32 @@ export function install(rt) {
               : partsOfThread(place.botId, agent.id)
           const partIndex = scopeParts.findIndex(part => part?.sessionId === agent.id)
           const partNumber = partIndex >= 0 ? partIndex + 1 : (scopeParts.length > 0 ? scopeParts.length : undefined)
+          // Query the live skill registry before archiving so skills unloaded while the
+          // session was idle (before `dsh-tool-skill` publishes its updated catalog) are
+          // never replaced with an uncallable `skill("...")` stub.
+          let activeSkillNames
+          if (typeof ctx.tools?.get === 'function' && ctx.tools.get('skill', agent) === undefined) {
+            activeSkillNames = new Set()
+          } else if (typeof ctx.skills?.snapshot === 'function') {
+            try {
+              const cwd = typeof ctx.workingDirectory?.ensure === 'function'
+                ? await ctx.workingDirectory.ensure(agent, payload.signal)
+                : (agent.session.requestHeader?.()?.cwd ?? agent.session.header?.cwd)
+              const snap = await ctx.skills.snapshot({ cwd, signal: payload.signal, scope: agent })
+              activeSkillNames = snap?.complete === true && Array.isArray(snap.skills)
+                ? new Set(snap.skills.filter(s => s?.invocation?.modelInvocable === true && typeof s.name === 'string').map(s => s.name))
+                : new Set()
+            } catch (err) {
+              if (payload.signal?.aborted) throw err
+              activeSkillNames = new Set()
+            }
+          }
           const semantic = compactColdCacheSurface(agent.session, {
             beforeSeq: cutoff,
             meter: ctx.get?.('tokenMeter'),
             fallbackMessageTokens,
             recallScope: { groupName, taskId, partNumber },
+            activeSkillNames,
             turnIsOpen: () => turnIsOpen(agent.session, { allowSyntheticInTurn: true }),
             signal: payload.signal,
           })

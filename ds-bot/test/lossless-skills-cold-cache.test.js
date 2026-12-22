@@ -1212,5 +1212,42 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       'Upload: 80MB [00:08, 10.0MB/s]',
     ].join('\r')
     assert.equal(stripAnsiAndProgress(sameLabelResetTransfers), sameLabelResetTransfers)
+
+    // Byte-scaled tqdm (`999B` -> `1.00kB`) MUST collapse cleanly!
+    const unitScaledTqdm = [
+      'Fetching: 512B [00:01, 512B/s]',
+      'Fetching: 999B [00:02, 500B/s]',
+      'Fetching: 1.00kB [00:03, 1.00kB/s]',
+    ].join('\r')
+    assert.equal(stripAnsiAndProgress(unitScaledTqdm), 'Fetching: 1.00kB [00:03, 1.00kB/s]')
+
+    // Non-progress bare-CR CSV/table lines containing percentages MUST NOT collapse!
+    const pctRecords = 'svcA,99%\rsvcB,42%\rsvcC,100%'
+    assert.equal(stripAnsiAndProgress(pctRecords), pctRecords)
+
+    // Live activeSkillNames prevents archiving a skill that was removed while idle even if stale catalog still lists it!
+    const { session: staleSkillSess } = createFakeSession({ cwd: '/repo' })
+    staleSkillSess.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    staleSkillSess.append('turn/start', { turn: 1 })
+    staleSkillSess.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'catalog' }],
+      source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'removed-skill', description: 'Was loaded' }, { name: 'kept-skill', description: 'Still loaded' }] },
+    }), { surfaceOp: 'append' })
+    const removedInvoc = staleSkillSess.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: `<skill_content name="removed-skill">\n${'Rule body. '.repeat(140)}\n</skill_content>` }],
+      source: { kind: 'skill-invocation', name: 'removed-skill' },
+    }), { surfaceOp: 'append' })
+    const keptInvoc = staleSkillSess.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: `<skill_content name="kept-skill">\n${'Kept body. '.repeat(140)}\n</skill_content>` }],
+      source: { kind: 'skill-invocation', name: 'kept-skill' },
+    }), { surfaceOp: 'append' })
+    staleSkillSess.append('turn/start', { turn: 2 })
+    const staleTurn3 = staleSkillSess.append('turn/start', { turn: 3 })
+    const livePlan = planColdCacheCompaction(staleSkillSess, {
+      beforeSeq: staleTurn3.seq,
+      activeSkillNames: new Set(['kept-skill']),
+    })
+    assert.equal(livePlan.items.some(i => i.seq === removedInvoc.seq), false, 'removed skill must NOT be archived into an uncallable stub')
+    assert.equal(livePlan.items.some(i => i.seq === keptInvoc.seq), true, 'still-active skill should still be archived')
   })
 })

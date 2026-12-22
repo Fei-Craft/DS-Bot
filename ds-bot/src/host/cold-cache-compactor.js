@@ -301,6 +301,7 @@ export function planColdCacheCompaction(session, {
   fallbackMessageTokens = message => estimateTokens(textOf(message?.content ?? [])),
   protectedTurns = PROTECTED_TURNS,
   recallScope,
+  activeSkillNames,
 } = {}) {
   const nodes = session?.surface?.nodes
   if (!Array.isArray(nodes) || nodes.length === 0 || typeof session?.eventAt !== 'function') {
@@ -404,6 +405,15 @@ export function planColdCacheCompaction(session, {
     }
   }
 
+  // When the caller supplies live model-invocable skill names from `ctx.skills.snapshot`,
+  // intersect with the surface catalog (or use live names directly) so a skill removed while
+  // the session was idle is never archived into an uncallable `skill("...")` stub.
+  const canReloadSkill = (skillName) => {
+    if (typeof skillName !== 'string' || skillName === '') return false
+    if (activeSkillNames !== undefined) return activeSkillNames.has(skillName)
+    return latestCatalogSkillNames !== undefined && latestCatalogSkillNames.has(skillName)
+  }
+
   // Pass 2: select strictly lossless replacements for nodes before cutoff (never node 0).
   const items = []
   let savedTokens = 0
@@ -422,22 +432,17 @@ export function planColdCacheCompaction(session, {
     if (event.type === 'user/message') {
       const source = event.data?.source
       if (source?.kind === 'skill-invocation' && source.archived !== true && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
-        // Only archive slash-invoked skill blocks whose skill is confirmed present
-        // in the active model-invocable skill catalog so user-only skills
-        // (`disable-model-invocation`) are never replaced with an uncallable stub.
+        // Only archive slash-invoked skill blocks whose skill is confirmed currently
+        // model-invocable so removed or user-only (`disable-model-invocation`) skills
+        // are never replaced with an uncallable stub.
         const blocks = findSkillContentBlocks(rawText)
-        if (blocks.length > 0 && latestCatalogSkillNames !== undefined) {
+        if (blocks.length > 0 && (activeSkillNames !== undefined || latestCatalogSkillNames !== undefined)) {
           let cursor = 0
           let rebuilt = ''
           let replacedAny = false
           for (const block of blocks) {
             const skillName = block.name || (blocks.length === 1 ? extractSkillName(block.raw, undefined, source) : undefined)
-            if (
-              block.length >= MIN_SKILL_ARCHIVE_CHARS
-              && typeof skillName === 'string'
-              && skillName !== ''
-              && latestCatalogSkillNames.has(skillName)
-            ) {
+            if (block.length >= MIN_SKILL_ARCHIVE_CHARS && canReloadSkill(skillName)) {
               const stub = `[Skill "${skillName}" archived from working context (${block.length} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
               rebuilt += rawText.slice(cursor, block.start) + stub
               cursor = block.end
@@ -466,7 +471,7 @@ export function planColdCacheCompaction(session, {
 
       if (!isError && call?.name === 'skill' && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
         const skillName = extractSkillName(rawText, call?.args, undefined)
-        if (skillName && latestCatalogSkillNames !== undefined && latestCatalogSkillNames.has(skillName)) {
+        if (canReloadSkill(skillName)) {
           replacementText = `[Skill "${skillName}" archived from working context (${rawChars} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
           reason = 'skill-result'
         }

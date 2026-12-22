@@ -39,12 +39,40 @@ const ANSI_PROGRESS_CTRL_RE = /\x1b\[\d*[KJG]/
 // progress bars, or whole-line tqdm counters with identical templates across
 // frames). Distinct CR-delimited records (dates, fractions, transfer logs) are
 // preserved verbatim in durable archives.
-const PROGRESS_FRAME_RE = /(?:\d+\s*%|[\u2800-\u28ff]|\[[=#\-.\s>]{3,}\])/
+const UNAMBIGUOUS_PROGRESS_RE = /(?:[\u2800-\u28ff]|\[[=#\-.\s>]{3,}\])/
+const PERCENT_RE = /(\d+(?:\.\d+)?)\s*%/
 const TQDM_FRAME_RE = /^([^[\r\n]*?:\s*)?(\d+(?:\.\d+)?)([a-zA-Z]*)\s*\[(\d{1,2}:\d{2}(?::\d{2})?)(?:<\d{1,2}:\d{2}(?::\d{2})?)?,\s*\d+(?:\.\d+)?\s*(?:([a-zA-Z]+)\/s|s\/([a-zA-Z]+))\]\s*$/
 const MIN_JSON_CHARS = 256
 const MIN_SAVED_CHARS = 64
 const MIN_REPEAT_RUN = 5
 const BLANK_FLOOD_THRESHOLD = 6
+
+const BYTE_UNIT_SCALE = {
+  B: 1,
+  kB: 1e3,
+  KB: 1e3,
+  KiB: 1024,
+  MB: 1e6,
+  MiB: 1024 ** 2,
+  GB: 1e9,
+  GiB: 1024 ** 3,
+  TB: 1e12,
+  TiB: 1024 ** 4,
+}
+const SI_COUNT_SCALE = { k: 1e3, M: 1e6, G: 1e9, T: 1e12 }
+
+function normalizeTqdmUnit(value, unit) {
+  if (Object.hasOwn(BYTE_UNIT_SCALE, unit)) return { family: 'bytes', scaled: value * BYTE_UNIT_SCALE[unit] }
+  if (Object.hasOwn(SI_COUNT_SCALE, unit)) return { family: 'count', scaled: value * SI_COUNT_SCALE[unit] }
+  if (unit === '') return { family: 'count', scaled: value }
+  return { family: unit, scaled: value }
+}
+
+function normalizeRateFamily(unit) {
+  if (Object.hasOwn(BYTE_UNIT_SCALE, unit)) return 'bytes'
+  if (Object.hasOwn(SI_COUNT_SCALE, unit)) return 'count'
+  return unit
+}
 
 function parseElapsedSeconds(clock) {
   const parts = clock.split(':').map(Number)
@@ -58,31 +86,56 @@ function parseTqdmFrame(frame) {
   if (!match) return undefined
   const label = (match[1] ?? '').trim()
   const count = Number(match[2])
-  const countUnit = match[3] ?? ''
+  const { family: countFamily, scaled } = normalizeTqdmUnit(count, match[3] ?? '')
   const elapsedSec = parseElapsedSeconds(match[4])
-  const rateUnit = match[5] ?? match[6] ?? ''
-  if (!Number.isFinite(count) || !Number.isFinite(elapsedSec)) return undefined
-  return { key: `${label}\0${countUnit}\0${rateUnit}`, count, elapsedSec }
+  const rateFamily = normalizeRateFamily(match[5] ?? match[6] ?? '')
+  if (!Number.isFinite(scaled) || !Number.isFinite(elapsedSec)) return undefined
+  return { key: `${label}\0${countFamily}\0${rateFamily}`, scaled, elapsedSec }
+}
+
+function percentFrameTemplate(frame) {
+  return frame.trim().replace(/\d+(?:\.\d+)?/g, '#').replace(/[=#\-.\u2800-\u28ff>]+/g, '#').replace(/\s+/g, ' ')
+}
+
+function looksLikeCoherentPercentProgress(nonEmptyFrames) {
+  const earlier = nonEmptyFrames.slice(0, -1)
+  const parsed = earlier.map((frame) => {
+    const m = PERCENT_RE.exec(frame)
+    return m ? { pct: Number(m[1]), tpl: percentFrameTemplate(frame) } : undefined
+  })
+  if (parsed.some(item => item === undefined)) return false
+  const firstTpl = parsed[0].tpl
+  for (let i = 1; i < parsed.length; i += 1) {
+    if (parsed[i].tpl !== firstTpl || parsed[i].pct < parsed[i - 1].pct) return false
+  }
+  const lastMatch = PERCENT_RE.exec(nonEmptyFrames.at(-1))
+  if (lastMatch) {
+    const lastPct = Number(lastMatch[1])
+    const lastTpl = percentFrameTemplate(nonEmptyFrames.at(-1))
+    if (!lastTpl.startsWith(firstTpl) || lastPct < parsed.at(-1).pct) return false
+  }
+  return true
 }
 
 function looksLikeProgressFrames(nonEmptyFrames) {
   if (nonEmptyFrames.length < 3) return false
   const earlier = nonEmptyFrames.slice(0, -1)
-  if (earlier.every(frame => PROGRESS_FRAME_RE.test(frame))) return true
+  if (earlier.every(frame => UNAMBIGUOUS_PROGRESS_RE.test(frame))) return true
+  if (looksLikeCoherentPercentProgress(nonEmptyFrames)) return true
   const parsedEarlier = earlier.map(parseTqdmFrame)
   if (parsedEarlier.every(item => item !== undefined)) {
     const firstKey = parsedEarlier[0].key
     for (let i = 1; i < parsedEarlier.length; i += 1) {
       const prev = parsedEarlier[i - 1]
       const cur = parsedEarlier[i]
-      if (cur.key !== firstKey || cur.count < prev.count || cur.elapsedSec < prev.elapsedSec) return false
+      if (cur.key !== firstKey || cur.scaled < prev.scaled || cur.elapsedSec < prev.elapsedSec) return false
     }
     // If the final frame is also a tqdm-shaped record, verify it continues the same
     // monotonic stream rather than resetting for a separate transfer record.
     const last = parseTqdmFrame(nonEmptyFrames.at(-1))
     if (last !== undefined) {
       const prev = parsedEarlier.at(-1)
-      if (last.key !== firstKey || last.count < prev.count || last.elapsedSec < prev.elapsedSec) return false
+      if (last.key !== firstKey || last.scaled < prev.scaled || last.elapsedSec < prev.elapsedSec) return false
     }
     return true
   }
