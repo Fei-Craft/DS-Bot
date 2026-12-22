@@ -10,7 +10,7 @@ import { Agent, createServer, request as httpRequest } from 'node:http'
 import { connect as netConnect, isIP } from 'node:net'
 import { connect as tlsConnect } from 'node:tls'
 import { promisify } from 'node:util'
-import { isMetadataBrowserHost } from '../browser.js'
+import { isMetadataBrowserHost } from './url-safety.js'
 
 const execFileAsync = promisify(execFile)
 
