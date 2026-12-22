@@ -420,14 +420,18 @@ test('Android native notification channels and live activity support all 8 local
   const liveContentKt = readFileSync(join(__dirname, 'android-native/DsBotLiveContent.kt'), 'utf8')
   const liveActivityKt = readFileSync(join(__dirname, 'android-native/DsBotLiveActivity.kt'), 'utf8')
   const bridgeTs = readFileSync(join(__dirname, '../src/team/live-activity-bridge.ts'), 'utf8')
+  const appTsx = readFileSync(join(__dirname, '../App.tsx'), 'utf8')
   for (const locale of ['"zh"', '"zh-TW"', '"ja"', '"ko"', '"es"', '"fr"', '"de"']) {
     assert.ok(notifyKt.includes(locale), `DsBotNotifyHelper.kt missing locale ${locale}`)
     assert.ok(liveContentKt.includes(locale), `DsBotLiveContent.kt missing locale ${locale}`)
   }
   assert.match(notifyKt, /fun normalizeLocale\(/, 'DsBotNotifyHelper.kt must expose normalizeLocale()')
   assert.match(notifyKt, /trimmed == "auto" \|\| trimmed == "system"/, 'DsBotNotifyHelper.kt must treat auto and system as follow-system')
+  assert.match(notifyKt, /KEY_LOCALE_SCHEMA_VERSION/, 'DsBotNotifyHelper.kt must migrate legacy v1 KEY_LOCALE on upgrade')
+  assert.match(notifyKt, /migrateLegacyLocaleIfNeeded\(p\)/, 'DsBotNotifyHelper.kt must run legacy locale migration before reading or updating channels')
   assert.match(liveContentKt, /DsBotNotifyHelper\.normalizeLocale\(/, 'DsBotLiveContent.kt must use DsBotNotifyHelper.normalizeLocale()')
   assert.doesNotMatch(liveActivityKt, /DsBotNotifyHelper\.ensureChannels\(ctx,\s*(?:locale|content\.locale)\)/, 'DsBotLiveActivity.kt must not overwrite persisted KEY_LOCALE with resolved payload locale')
   assert.match(bridgeTs, /pref === 'system' \? 'auto' : pref/, 'refreshNativeLocaleChannels must pass auto in follow-system mode')
+  assert.match(appTsx, /applyBackgroundDeliveryPrefs\(computer\?\.name\)[\s\S]*?\},\s*\[computer,\s*lang\]\)/, 'App.tsx must re-sync background delivery subtitle when lang changes')
 })
 

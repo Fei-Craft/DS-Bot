@@ -37,6 +37,8 @@ object DsBotNotifyHelper {
   const val KEY_BG_SUBTITLE = "bg_subtitle"
   const val KEY_LIVE_ENABLED = "live_enabled"
   const val KEY_LOCALE = "locale"
+  private const val KEY_LOCALE_SCHEMA_VERSION = "locale_schema_version"
+  private const val LOCALE_SCHEMA_VERSION = 2
   const val KEY_UP_DISTRIBUTOR = "up_distributor"
   const val KEY_UP_TOKEN = "up_token"
   const val KEY_UP_ENDPOINT = "up_endpoint"
@@ -93,8 +95,21 @@ object DsBotNotifyHelper {
     return normalizeLocale(lang) ?: "en"
   }
 
+  private fun migrateLegacyLocaleIfNeeded(p: SharedPreferences) {
+    if (p.getInt(KEY_LOCALE_SCHEMA_VERSION, 0) >= LOCALE_SCHEMA_VERSION) return
+    // v1 persisted resolved locales ("zh"/"en") even in follow-system mode.
+    // Clear stale KEY_LOCALE once on upgrade so boot/notification/Live Activity
+    // paths follow the system locale until JS syncs an explicit preference.
+    p.edit()
+      .remove(KEY_LOCALE)
+      .putInt(KEY_LOCALE_SCHEMA_VERSION, LOCALE_SCHEMA_VERSION)
+      .apply()
+  }
+
   fun resolveEffectiveLocale(context: Context): String {
-    val stored = normalizeLocale(prefs(context).getString(KEY_LOCALE, null))
+    val p = prefs(context)
+    migrateLegacyLocaleIfNeeded(p)
+    val stored = normalizeLocale(p.getString(KEY_LOCALE, null))
     return stored ?: resolveSystemLocale()
   }
 
@@ -196,6 +211,7 @@ object DsBotNotifyHelper {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
     val p = prefs(context)
+    migrateLegacyLocaleIfNeeded(p)
     if (localeOverride != null) {
       val trimmed = localeOverride.trim()
       val normalized = normalizeLocale(trimmed)

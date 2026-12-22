@@ -293,10 +293,10 @@ function Boot({ lang }: { lang?: string }) {
 
   useEffect(() => {
     if (Platform.OS !== 'android') return
-    if (DEMO || computer !== undefined) {
+    if (lang !== undefined && (DEMO || computer !== undefined)) {
       void uiReadyRef.current.then(() => applyBackgroundDeliveryPrefs(computer?.name))
     }
-  }, [computer])
+  }, [computer, lang])
 
   const actions = useMemo<ComputerActions>(() => ({
     add: () => setAdding(true),
