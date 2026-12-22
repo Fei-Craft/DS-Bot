@@ -1398,7 +1398,6 @@ export const Transcript = memo(function Transcript({
       && visibleCount <= tracker.lastFillVisibleCount
       && hasEarlierBridge === tracker.lastFillHasEarlierBridge
     if (!isRoom && (isEmpty || stalledUnderfilled)) tracker.emptyScanActive = true
-    else if (!underfilled) tracker.emptyScanActive = false
     const useEmptyPageSize = !isRoom && (isEmpty || (tracker.emptyScanActive && underfilled))
     tracker.fillCount += 1
     tracker.tried.add(earlierCursorKey)

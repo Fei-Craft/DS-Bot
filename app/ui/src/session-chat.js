@@ -2087,6 +2087,24 @@ function isVisibleSessionRow(row, { classic, showThinking, roster, sessionId, ro
   return true
 }
 
+function countVisibleRows(rows, ctx) {
+  let count = 0
+  for (const row of rows) if (isVisibleSessionRow(row, ctx)) count += 1
+  return count
+}
+
+function countClassicVisibleRows(rows, ctx) {
+  let count = 0
+  for (const seg of groupClassicTurnRows(rows)) {
+    if (seg.kind === 'turn-process') {
+      if (seg.rows.some(row => isVisibleSessionRow(row, ctx))) count += 1
+    } else if (isVisibleSessionRow(seg.row, ctx)) {
+      count += 1
+    }
+  }
+  return count
+}
+
 export function SessionTranscript({
   log, sessionId, parent, mode, ancestors, bot, roster, actions, classic = false, feed, readOnly = false, onOpenSubagent,
   useUi, useRoster, useWork, useTurnClock, useHeldCards,
@@ -2815,12 +2833,17 @@ export function SessionTranscript({
   // When virtualizing a session whose opening committed row is `part-start`, hoist it into this
   // same persistent top slot so sliding `virtualLayout.start > 0` never unmounts loaded pages.
   const visibleRowCount = useMemo(() => {
-    let count = 0
-    for (const list of [rowParts.committed, rowParts.live, rowParts.pendingInbox]) {
-      for (const row of list) if (isVisibleSessionRow(row, { classic, showThinking, roster, sessionId, rooms: roster?.rooms })) count += 1
+    const ctx = { classic, showThinking, roster, sessionId, rooms: roster?.rooms }
+    if (!classic) {
+      return countVisibleRows(displayCommitted, ctx)
+        + countVisibleRows(rowParts.live, ctx)
+        + countVisibleRows(rowParts.pendingInbox, ctx)
     }
-    return count
-  }, [rowParts.committed, rowParts.live, rowParts.pendingInbox, classic, showThinking, roster, sessionId])
+    const { settled, trailing } = splitClassicTrailingOpenTurn(displayCommitted, rowParts.live)
+    return countClassicVisibleRows(settled, ctx)
+      + (trailing.length === 0 && rowParts.live.length === 0 ? 0 : countClassicVisibleRows([...trailing, ...rowParts.live], ctx))
+      + countVisibleRows(rowParts.pendingInbox, ctx)
+  }, [displayCommitted, rowParts.live, rowParts.pendingInbox, classic, showThinking, roster, sessionId])
   const canShowTopEarlier = log?.header !== null && !hasMore && canLoadEarlierParts
     && (hoistLeadingPartStart || (!hasPartStart && (bot?.parts?.length ?? 0) > 0))
   const atVirtualStart = !canVirtualize || (virtualActive && virtualLayout.start === 0) || visibleRowCount === 0

@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { pageByMessageBudget } from './helpers/page-by-message-budget.mjs'
 
 const assistantStream = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-llm/assistant-stream'))
 const utilValues = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-util-values'))
@@ -1119,22 +1120,6 @@ test('DM empty auto-fill uses larger EMPTY_AUTO_FILL_PAGE_SIZE to recover past l
   fullRecords.push({ type: 'event', event: { seq: seq++, time: 998, type: 'assistant/message', data: { turn: 1, step: 252, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'rgc-live', name: 'read_group_chat', arguments: { group: 'Fullstack' } }] } } } })
   fullRecords.push({ type: 'event', event: { seq: seq++, time: 999, type: 'tool/call', data: { turn: 1, step: 252, callId: 'rgc-live', name: 'read_group_chat', arguments: { group: 'Fullstack' } } } })
 
-  // Match DSH sessionController.page contract: count append-origin user/assistant messages toward `maxMessages`,
-  // returning interleaved tool/call and tool/result records alongside them.
-  const pageByMessageBudget = (records, maxMessages) => {
-    let counted = 0
-    let startIdx = records.length
-    for (let i = records.length - 1; i >= 0; i -= 1) {
-      startIdx = i
-      const type = records[i].event.type
-      if (type === 'user/message' || type === 'assistant/message') {
-        counted += 1
-        if (counted >= maxMessages) break
-      }
-    }
-    return { records: records.slice(startIdx), hasMore: startIdx > 0 }
-  }
-
   sandbox.__testCall = async (endpoint, body) => {
     assert.equal(endpoint, 'session-page')
     pageCalls.push(plain(body))
@@ -1691,7 +1676,7 @@ test('empty-room full refresh failure with a resumable cursor surfaces Retry ins
   }
 })
 
-test('non-empty underfilled DM escalates to EMPTY_AUTO_FILL_PAGE_SIZE after a stalled page and crosses >320 hidden events', async () => {
+test('non-empty underfilled DM escalates to EMPTY_AUTO_FILL_PAGE_SIZE after a stalled page and crosses >320 counted messages', async () => {
   sse.reset()
   const scroller = { ...makeField(), clientHeight: 800, scrollHeight: 220, scrollTop: 0 }
   defaultField = scroller
@@ -1703,16 +1688,16 @@ test('non-empty underfilled DM escalates to EMPTY_AUTO_FILL_PAGE_SIZE after a st
   push('user/message', { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'older prompt' }] })
   push('assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'older reply' }] } })
   push('turn/end', { turn: 1, reason: { kind: 'completed' } })
-  // 180 hidden tool calls = 540 invisible events directly above the opening reply.
+  // 420 hidden tool-call assistant messages (>320 remaining after the 40-message opening tail).
   push('turn/start', { turn: 2 })
-  for (let i = 0; i < 180; i += 1) {
+  for (let i = 0; i < 420; i += 1) {
     const callId = `tc-${i}`
     push('assistant/message', { turn: 2, step: i + 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: callId, name: 'edit_file', arguments: { path: `f${i}.js` } }] } })
     push('tool/call', { turn: 2, step: i + 1, callId, name: 'edit_file', arguments: { path: `f${i}.js` } })
     push('tool/result', { turn: 2, step: i + 1, callId, message: { source: { callId }, content: [{ type: 'text', text: 'ok' }] } })
   }
-  push('assistant/message', { turn: 2, step: 181, message: { role: 'assistant', content: [{ type: 'text', text: 'opening reply' }] } })
-  const openingTail = allRecords.slice(-40)
+  push('assistant/message', { turn: 2, step: 421, message: { role: 'assistant', content: [{ type: 'text', text: 'opening reply' }] } })
+  const openingTail = pageByMessageBudget(allRecords, 40).records
   const pageCalls = []
   let filledOnce = false
   sandbox.__testCall = async (endpoint, body) => {
@@ -1721,13 +1706,12 @@ test('non-empty underfilled DM escalates to EMPTY_AUTO_FILL_PAGE_SIZE after a st
     const beforeSeq = body.beforeSeq ?? Infinity
     const maxMessages = body.maxMessages ?? 40
     const older = allRecords.filter(r => r.event.seq < beforeSeq)
-    const start = Math.max(0, older.length - maxMessages)
-    const slice = older.slice(start)
-    if (!filledOnce && slice.some(r => r.event.data?.turn === 1)) {
+    const page = pageByMessageBudget(older, maxMessages)
+    if (!filledOnce && page.records.some(r => r.event.data?.turn === 1)) {
       filledOnce = true
       scroller.scrollHeight = 1200
     }
-    return { records: slice, hasMore: start > 0 }
+    return page
   }
   const bot = { id: 'b-uf', name: 'Chief', color: 'blue', sessionId: 'b-uf', parts: [] }
   const roster = {
@@ -1765,10 +1749,98 @@ test('non-empty underfilled DM escalates to EMPTY_AUTO_FILL_PAGE_SIZE after a st
       inst.render()
       if (filledOnce) break
     }
-    assert.equal(filledOnce, true, 'must cross 540 hidden tool events and load older turn within MAX_AUTO_FILL_PAGES')
+    assert.equal(filledOnce, true, 'must cross >320 counted hidden tool messages and load older turn within MAX_AUTO_FILL_PAGES')
     assert.equal(pageCalls[0].maxMessages, 40, 'first underfilled non-empty page keeps default page size')
     assert.ok(pageCalls.length >= 2 && pageCalls.length <= MAX_AUTO_FILL_PAGES)
     assert.ok(pageCalls.slice(1).every(c => c.maxMessages === EMPTY_AUTO_FILL_PAGE_SIZE), `subsequent stalled pages must escalate to 200 (got ${JSON.stringify(pageCalls.map(c => c.maxMessages))})`)
+  } finally {
+    inst.unmount()
+    sse.reset()
+  }
+})
+
+test('completed classic turn with collapsed TurnProcessBar and text progress rows escalates to EMPTY_AUTO_FILL_PAGE_SIZE', async () => {
+  sse.reset()
+  const scroller = { ...makeField(), clientHeight: 800, scrollHeight: 240, scrollTop: 0 }
+  defaultField = scroller
+  const allRecords = []
+  let seq = 1
+  const push = (type, data) => allRecords.push({ type: 'event', event: { seq: seq++, time: seq * 1000, type, data } })
+  push('turn/start', { turn: 1 })
+  push('user/message', { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'older classic prompt' }] })
+  push('assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'older classic reply' }] } })
+  push('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  push('turn/start', { turn: 2 })
+  for (let i = 0; i < 420; i += 1) {
+    if (i > 0 && i % 10 === 0) {
+      push('assistant/message', { turn: 2, step: i + 1, message: { role: 'assistant', content: [{ type: 'text', text: `progress update ${i}` }] } })
+    }
+    const callId = `cl-tc-${i}`
+    push('assistant/message', { turn: 2, step: i + 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: callId, name: 'edit_file', arguments: { path: `c${i}.js` } }] } })
+    push('tool/call', { turn: 2, step: i + 1, callId, name: 'edit_file', arguments: { path: `c${i}.js` } })
+    push('tool/result', { turn: 2, step: i + 1, callId, message: { source: { callId }, content: [{ type: 'text', text: 'ok' }] } })
+  }
+  push('assistant/message', { turn: 2, step: 421, message: { role: 'assistant', content: [{ type: 'text', text: 'closing classic reply' }] } })
+  push('turn/end', { turn: 2, reason: { kind: 'completed' } })
+  const openingTail = pageByMessageBudget(allRecords, 40).records
+  const pageCalls = []
+  let filledOnce = false
+  sandbox.__testCall = async (endpoint, body) => {
+    assert.equal(endpoint, 'session-page')
+    pageCalls.push(plain(body))
+    const beforeSeq = body.beforeSeq ?? Infinity
+    const maxMessages = body.maxMessages ?? 40
+    const older = allRecords.filter(r => r.event.seq < beforeSeq)
+    const page = pageByMessageBudget(older, maxMessages)
+    if (!filledOnce && page.records.some(r => r.event.data?.turn === 1)) {
+      filledOnce = true
+      scroller.scrollHeight = 1200
+    }
+    return page
+  }
+  const bot = { id: 'b-classic-uf', name: 'Agent', color: 'blue', sessionId: 'b-classic-uf', parts: [] }
+  const roster = {
+    ready: true,
+    prefs: { showThinking: false },
+    bots: [bot],
+    byId: { 'b-classic-uf': bot },
+    rooms: [],
+    roomsById: {},
+    questions: {},
+    exchangeTurns: {},
+  }
+  const team = {
+    actions: { canReferenceChat: () => false, speech: () => undefined },
+    hooks: {
+      useRoster: s => s(roster),
+      useUi: s => s({}),
+      useTurnClock: s => s({}),
+      useSessionStatus: s => s(new Map()),
+    },
+  }
+  const inst = mount({ sessionId: 'b-classic-uf', team, classic: true })
+  try {
+    inst.render()
+    await tick()
+    sse.get('b-classic-uf').push('frame', {
+      type: 'snapshot',
+      header: { id: 'b-classic-uf' },
+      cursor: allRecords.at(-1).event.seq,
+      hasMore: true,
+      records: openingTail,
+    })
+    let tree
+    for (let i = 0; i < MAX_AUTO_FILL_PAGES + 2; i += 1) {
+      await tick()
+      tree = inst.render()
+      if (filledOnce) break
+    }
+    const procBars = all(tree, n => n.props?.['data-turn-process'] === '2')
+    assert.ok(procBars.some(p => !p.props['data-running'] && !p.props['data-errored'] && !p.props['data-open']), 'turn 2 process bar must stay completed and collapsed')
+    assert.equal(filledOnce, true, `collapsed turn-process text progress rows must not block escalation to 200/page (pages=${JSON.stringify(pageCalls.map(c => c.maxMessages))})`)
+    assert.equal(pageCalls[0].maxMessages, 40, 'first underfilled page keeps default page size')
+    assert.ok(pageCalls.length >= 2 && pageCalls.length <= MAX_AUTO_FILL_PAGES, `expected <= ${MAX_AUTO_FILL_PAGES} pages, got ${pageCalls.length}`)
+    assert.ok(pageCalls.slice(1).every(c => c.maxMessages === EMPTY_AUTO_FILL_PAGE_SIZE), `stalled pages must escalate to 200 (got ${JSON.stringify(pageCalls.map(c => c.maxMessages))})`)
   } finally {
     inst.unmount()
     sse.reset()
