@@ -918,6 +918,13 @@ export function install(rt) {
       if (ensureForeground) return ensureForegroundWorkForBot(ownChatBotId)
       return undefined
     }
+    // A user-invited room turn can share its session and logical address
+    // with several unfinished callers. Only the current exchange owns it.
+    if (groupOwner && liveInfo?.role === 'room' && liveInfo.askedBy === undefined && liveInfo.exchangeId) {
+      const workId = rt.activeRoomBatchKey?.(sessionId, liveInfo)
+      const work = workId ? db.getWork(workId) : undefined
+      return work && !TERMINAL_STATUSES.has(work.status) ? work : undefined
+    }
     const bySession = db.getWorkBySessionId(sessionId)
     if (bySession !== undefined && !TERMINAL_STATUSES.has(bySession.status)) return bySession
     if (groupOwner?.roomId && groupOwner?.botId) {

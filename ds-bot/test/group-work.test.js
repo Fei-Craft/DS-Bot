@@ -4753,6 +4753,70 @@ test('a member\'s reply to the user that asks for a confirmation does not call t
 // Parallel fan-in barrier: when Chief delegates to Writer and Tester in one turn and both go
 // past the 15s grace, Writer's early result logs at once without waking Chief, and
 // Tester's final result wakes Chief once with both results.
+for (const stale of [false, true]) {
+  test(`a new group turn wakes its own caller with ${stale ? 'a stale relay parent' : 'a slow earlier child'} (#4498)`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const host = await start(t)
+    const first = host.round('slow', host.say('@Chief check the draft'))
+    await settle(() => host.agentOf('ga').calls.length === 1)
+    const slow = host.begin('ga')
+    await host.tool('delegate_work', { to: 'Writer', goal: 'check the draft' }, 'ga')
+    const prior = rt.activeRoomBatchKey('ga', rt.live.get('ga').info)
+    assert.ok(prior)
+    host.finish('ga', '[PASS]')
+    await settle(() => host.agentOf('gb').calls.length === 1)
+    host.begin('gb')
+    host.emit('gb', 'tool/call', { callId: 'reading', name: 'read', arguments: '{}' })
+    t.mock.timers.tick(ROOM_WORK_GRACE_MS)
+    await waitRound(first)
+    assert.equal(rt.resolveWorkForSession('ga', { ensureForeground: false })?.workId, prior, 'idle lookup still works')
+
+    const second = host.round('fast', host.say('@Chief check tests'))
+    await settle(() => host.agentOf('ga').calls.length === 2)
+    const fast = host.begin('ga')
+    assert.notEqual(fast.source.exchangeId, slow.source.exchangeId)
+    const info = rt.live.get('ga').info
+    assert.equal(rt.activeRoomBatchKey('ga', info), undefined)
+    assert.notEqual(rt.resolveWorkForSession('ga', { ensureForeground: false })?.workId, prior)
+    if (stale) {
+      // A persisted relay from an older host may still name the previous parent.
+      const post = rt.postToRoom
+      t.mock.method(rt, 'postToRoom', (room, bot, body, extra) =>
+        post(room, bot, body, { ...extra, parentWorkId: prior }), { times: 1 })
+    }
+    await host.tool('delegate_work', { to: 'Tester', goal: 'check tests' }, 'ga')
+    const current = rt.activeRoomBatchKey('ga', info)
+    assert.ok(current && current !== prior)
+    assert.equal(rt.resolveWorkForSession('ga', { ensureForeground: false })?.workId, current)
+    assert.equal(rt.coordDb.getWork(current).meta.callerExchangeId, fast.source.exchangeId)
+    host.finish('ga', '[PASS]')
+    await settle(() => host.agentOf('gc').calls.length === 1)
+    host.begin('gc')
+    host.emit('gc', 'tool/call', { callId: 'testing', name: 'read', arguments: '{}' })
+    t.mock.timers.tick(ROOM_WORK_GRACE_MS)
+    await waitRound(second)
+    host.emit('gc', 'tool/result', { callId: 'testing' })
+    host.finish('gc', 'Tests passed.')
+    await settle(() => host.agentOf('r1').calls.length === 1)
+    const wake = host.round('wake', host.takePost())
+    await settle(() => host.agentOf('ga').calls.length === 3)
+    assert.match(text(host.begin('ga')), /Tests passed/)
+    assert.equal(rt.coordDb.getWork(prior).status, 'waiting')
+    host.finish('ga', 'All tests passed.')
+    await waitRound(wake)
+
+    host.emit('gb', 'tool/result', { callId: 'reading' })
+    host.finish('gb', 'Draft ready.')
+    await settle(() => host.agentOf('r1').calls.length === 1)
+    const last = host.round('last', host.takePost())
+    await settle(() => host.agentOf('ga').calls.length === 4)
+    assert.match(text(host.begin('ga')), /Draft ready/)
+    host.finish('ga', 'The draft is ready.')
+    await waitRound(last)
+    assert.deepEqual(host.agentOf('r1').calls, [])
+  })
+}
+
 test('parallel batch barrier posts each late reply at once and wakes the caller once when all finish', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const host = await start(t)
