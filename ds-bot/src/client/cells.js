@@ -1,7 +1,7 @@
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
-import { inkText } from './inks.js'
+import { inkText } from '../shared/inks.js'
 import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, messageClock } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon } from './icons.js'
@@ -1748,10 +1748,18 @@ export function NewDivider() {
 
 export function TurnProcessCell({ node, sessionId, turnProcess, useRoster, useUi, useTurnClock, actions }) {
   const open = turnProcess === undefined || !turnProcess.foldable || turnProcess.open
-  useEffect(() => {
-    if (!open) turnProcess.setOpen(true)
-  }, [open, turnProcess])
   const turn = node?.location?.turn?.turn ?? node?.data?.turn
+  const turnKey = `${sessionId ?? ''}:${turn ?? node?.key ?? ''}`
+  const openedKeyRef = useRef(null)
+  useEffect(() => {
+    if (open) {
+      if (openedKeyRef.current === turnKey) openedKeyRef.current = null
+      return
+    }
+    if (openedKeyRef.current === turnKey) return
+    openedKeyRef.current = turnKey
+    turnProcess.setOpen(true)
+  }, [open, turnProcess, turnKey])
   const start = node?.location?.turn?.start?.time
   const hidden = useRoster(roster => isHiddenTurn(roster, sessionId, turn))
   // Exchange turns hide their replies but still show their trigger chip, so their start

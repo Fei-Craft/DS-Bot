@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, isWorkTool, SOURCE_KIND, STEER_CUT } from './constants.js'
+import { secretWaitTargetOf } from './coordination-db.js'
 import { textOf } from './text.js'
 import { isActiveTask } from './threads.js'
 import { terminalWorkResultText } from './work-result.js'
@@ -568,8 +569,13 @@ export function install(rt) {
         // caller wakes through the normal required-wait path instead of hanging forever.
         // Whether it fired is read from the work itself, never from its return value (a
         // parentless work settles just the same while returning undefined).
-        rt.closeWork?.(legacyId, rt.botOf?.(work.botId)?.name ?? 'The other Bot', text,
-          resultMeta === undefined ? {} : { resultMeta })
+        if (typeof rt.closeWorkAsync === 'function') {
+          await rt.closeWorkAsync(legacyId, rt.botOf?.(work.botId)?.name ?? 'The other Bot', text,
+            resultMeta === undefined ? {} : { resultMeta })
+        } else {
+          rt.closeWork?.(legacyId, rt.botOf?.(work.botId)?.name ?? 'The other Bot', text,
+            resultMeta === undefined ? {} : { resultMeta })
+        }
         settled = isTerminal(work.workId)
         if (!settled) {
           const res = coordDb.settleWork({
@@ -979,7 +985,8 @@ export function install(rt) {
           const current = coordDb.getWork(work.workId)
           if (!current || current.status !== work.status
             || current.claimToken !== work.claimToken
-            || current.activeDeliveryKey !== work.activeDeliveryKey) {
+            || current.activeDeliveryKey !== work.activeDeliveryKey
+            || rt.isPendingAttachWork?.(work.workId) === true) {
             return { action: 'stale_snapshot', work: current ?? work }
           }
           let reconcileResultMeta
@@ -1273,7 +1280,16 @@ export function install(rt) {
             busySessionIds.add(sid)
           }
         }
-        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds })
+        const pendingSecretTargetIds = new Set()
+        for (const requests of Object.values(rt.state.secretRequests ?? {})) {
+          if (!Array.isArray(requests)) continue
+          for (const req of requests) {
+            if (!req || (req.status !== 'pending' && req.answerPending !== true)) continue
+            const target = secretWaitTargetOf(req)
+            if (target !== undefined) pendingSecretTargetIds.add(target.targetId)
+          }
+        }
+        coordDb.sweepStarvedWaitingWorks?.({ busySessionIds, pendingSecretTargetIds })
       } catch (error) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }

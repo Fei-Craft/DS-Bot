@@ -67,7 +67,7 @@
 .dsb-risk-check input{accent-color:var(--bt-accent);width:15px;height:15px;margin:0}
 .dsb-risk-error{margin:0;font-size:12px;line-height:16px;color:var(--bt-danger)}
 .dsb-risk-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:4px}
-.dsb-risk-danger-btn{background:var(--bt-danger)!important;color:var(--bt-accent-ink,#fff)!important}
+.dsb-risk-danger-btn{background:var(--bt-danger)!important;color:var(--bt-danger-ink)!important}
 
 /* Classic DSH question card & plan review card (inside DeepView in transcript tail). */
 .dsb-cq-pager{display:flex;align-items:center;gap:8px;margin-bottom:4px}
@@ -117,8 +117,8 @@
 .dsb-plan-card-note[data-tone=error]{background:var(--bt-danger-soft);color:var(--bt-danger)}
 
 /* Desktop Queue Dock alignment for both Bot and Classic composers. */
-.dsb-queue-dock{width:100%!important;max-width:min(992px,100%)!important;margin:0 auto 8px!important;padding:0!important}
-.dsb-queue-dock.dsb-queue-classic{max-width:min(780px,100%)!important}
+.dsb-queue-dock{width:100%!important;max-width:var(--dsb-composer-w,min(812px,100%))!important;margin:0 auto 8px!important;padding:0!important}
+.dsb-queue-dock.dsb-queue-classic{--dsb-composer-w:min(780px,100%)}
 .dsb-queue-dock .bt-queue-panel{border-radius:16px;border-bottom:1px solid var(--bt-line);background:var(--bt-card)}
 .dsb-queue-dock .bt-queue-panel:before{display:none}
 .dsb-queue-actions{gap:4px!important}
