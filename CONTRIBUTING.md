@@ -168,6 +168,8 @@ node scripts/build-link.mjs --check    # checks link.js
 npm run lint                           # oxlint
 ```
 
+For faster local feedback, run `npm run test:changed` to run only the top-level unit tests affected by your current git changes (staged, unstaged and untracked files; use `--base <ref>` to compare from a merge base, `--list` to print the selection). It follows static imports to find affected `test/*.test.js` files and falls back to the full top-level suite for shared test infrastructure changes. This is a local helper only: it does not replace `npm test`, and CI never runs it.
+
 Run checks for any other package you touch:
 
 ```sh
