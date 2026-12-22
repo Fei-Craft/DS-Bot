@@ -12886,7 +12886,14 @@ export function install(rt) {
       // and re-statting `state.lock`.
       initialRecords = cachedCleanLedgerRef
     } else {
-      const hasInitialBook = await hasBookAsync(bookForInitial)
+      let hasInitialBook = await hasBookAsync(bookForInitial)
+      if (!hasInitialBook) {
+        // A concurrent `rt.ledger.append()` may have created the book in memory while
+        // `hasBookAsync`'s async `stat()` was in flight.
+        hasInitialBook = typeof rt.ledger?.isCached === 'function'
+          ? rt.ledger.isCached(bookForInitial)
+          : (typeof rt.ledger?.hasBook === 'function' && rt.ledger.hasBook(bookForInitial))
+      }
       if (hasInitialBook && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookForInitial)
       initialRecords = !hasInitialBook ? null : (rt.ledger?.records?.(bookForInitial) ?? null)
     }
@@ -12900,8 +12907,7 @@ export function install(rt) {
     const recordsLenAfterInitial = !initialHasOpenPending
       ? recordsLenBeforeInitial
       : (!(await hasBookAsync(bookForInitial)) ? 0 : (rt.ledger?.records?.(bookForInitial)?.length ?? 0))
-    const flushedInitialWrites = recordsLenAfterInitial > recordsLenBeforeInitial
-    if (flushedInitialWrites) {
+    if (recordsLenAfterInitial > recordsLenBeforeInitial) {
       try {
         await rt.ledger.written?.(bookForInitial)
       } catch (error) {
@@ -12914,14 +12920,18 @@ export function install(rt) {
     }
     const hadUnpersistedSupersedes = hasUnpersistedRoomSupersedes(room.id)
     if (initial.length === 0 && !hadUnpersistedSupersedes) {
-      const hasPendingWork = flushedInitialWrites
-        ? hasPendingRoomLedgerWork(room)
-        : (failedRoomLedgerHandovers.has(room.id) || pendingColdRoomReconstructions.has(room.id))
+      // Only skip the post-scan `hasPendingRoomLedgerWork` re-check when zero awaits
+      // elapsed since `ledgerSignature()` AND there were no open pending seqs (so no
+      // masked pending record could become runnable or be appended mid-await).
+      const zeroAwaitCleanNoPending = cachedCleanLedgerRef !== undefined && !initialHasOpenPending
+      const hasPendingWork = zeroAwaitCleanNoPending
+        ? (failedRoomLedgerHandovers.has(room.id) || pendingColdRoomReconstructions.has(room.id))
+        : hasPendingRoomLedgerWork(room)
       if (hasPendingWork) {
         schedulePendingRoomLedgerRetry(room.id)
       } else if (!inFlightRecoveredDispatches.has(room.id)) {
         clearPendingRoomLedgerRetry(room.id)
-        return drainIdleLaterPostsIfUnblocked({ knownNoPendingDispatches: !flushedInitialWrites })
+        return drainIdleLaterPostsIfUnblocked({ knownNoPendingDispatches: zeroAwaitCleanNoPending })
       }
       return 0
     }

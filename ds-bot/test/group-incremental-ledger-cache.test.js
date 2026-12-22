@@ -902,3 +902,116 @@ test('recoverPendingRoomLedgerDispatches does not stamp cleanLiveRoomScans when 
   assert.ok(reconstructed, 'mid-await orphan turn rpc-2 must be reconstructed on next recovery')
   assert.equal(reconstructed.text, 'landed mid-await')
 })
+
+test('recoverPendingRoomLedgerDispatches preserves retry when an unpersisted open pending record finishes persisting during post-initial hasBookAsync', async (t) => {
+  const { ctx, rt } = await startHost(t)
+  const roomId = 'r-p1-toctou'
+  const { room } = installRoom(rt, roomId, { sessionId: 'sess-p1-toctou' })
+  const book = `group-${roomId}`
+  const delivered = []
+  attachDurableMemberDelivery(ctx, rt, delivered)
+
+  const session = { id: room.sessionId, seq: 0, snapshotEvents: () => [] }
+  const agent = { id: room.sessionId, status: 'idle', session, inbox: { nextStep: [], nextTurn: [] } }
+  const agentsMap = new Map([[room.sessionId, agent]])
+  const origGet = ctx.get?.bind(ctx)
+  ctx.get = name => (name === 'agents' ? agentsMap : origGet?.(name))
+  ctx.sessions = { ...ctx.sessions, get: sid => (sid === room.sessionId ? session : undefined), flush: async () => true }
+
+  // Append a pending record without awaiting `written(book)` yet so `openPendingBySeq.size === 1`
+  // while `persisted(record)` is still `false` during the initial `pendingRoomLedgerDispatches` scan.
+  room.seq = 1
+  rt.ledger.append(book, {
+    seq: 1,
+    who: 'User',
+    text: 'Pending unpersisted before hasBookAsync yield',
+    dispatch: 'pending',
+    rpcId: 'rpc-p1-toctou',
+    messageId: 'msg-p1-toctou',
+    time: Date.now(),
+  })
+
+  // Hold the post-initial `hasBookAsync` check until the in-flight append finishes fsyncing
+  // (`unpersisted.delete(record)` runs without changing `records.length`).
+  const origHasBookAsync = rt.ledger.hasBookAsync
+  let hasBookCalls = 0
+  rt.ledger.hasBookAsync = async function hasBookAsync(requested) {
+    const res = await origHasBookAsync.call(this, requested)
+    if (requested === book) {
+      hasBookCalls += 1
+      if (hasBookCalls === 2) {
+        await rt.ledger.written(book)
+      }
+    }
+    return res
+  }
+  t.after(() => { rt.ledger.hasBookAsync = origHasBookAsync })
+
+  assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id, agent), 0)
+  assert.equal(hasBookCalls, 2, 'test fixture must exercise the post-initial hasBookAsync yield')
+
+  // Because `initialHasOpenPending` was true and an await elapsed, recovery MUST re-check
+  // `hasPendingRoomLedgerWork(room)` and arm the retry timer instead of clearing it and
+  // permanently stranding the newly persisted pending record.
+  const deadline = Date.now() + 3_000
+  while (delivered.length === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  await Promise.all(rt.roomRounds(room.id))
+  await rt.ledger.written(book)
+  assert.ok(
+    delivered.some(d => d.text.includes('Pending unpersisted before hasBookAsync yield')),
+    `expected scheduled recovery retry to deliver rpc-p1-toctou, got ${JSON.stringify(delivered.map(d => d.text))}`,
+  )
+})
+
+test('recoverPendingRoomLedgerDispatches detects a room book appended concurrently while hasBookAsync async stat is in flight', async (t) => {
+  const { ctx, rt } = await startHost(t)
+  const roomId = 'r-p2-concurrent-book'
+  const { room } = installRoom(rt, roomId, { sessionId: 'sess-p2-concurrent' })
+  const book = `group-${roomId}`
+  const delivered = []
+  attachDurableMemberDelivery(ctx, rt, delivered)
+
+  const session = { id: room.sessionId, seq: 0, snapshotEvents: () => [] }
+  const agent = { id: room.sessionId, status: 'idle', session, inbox: { nextStep: [], nextTurn: [] } }
+  const agentsMap = new Map([[room.sessionId, agent]])
+  const origGet = ctx.get?.bind(ctx)
+  ctx.get = name => (name === 'agents' ? agentsMap : origGet?.(name))
+  ctx.sessions = { ...ctx.sessions, get: sid => (sid === room.sessionId ? session : undefined), flush: async () => true }
+
+  // Book does not exist on disk when `hasBookAsync`'s async stat runs (`exists === false`),
+  // but a concurrent `rt.ledger.append()` creates it in memory before `hasBookAsync` returns.
+  const origHasBookAsync = rt.ledger.hasBookAsync
+  let racedOnce = false
+  rt.ledger.hasBookAsync = async function hasBookAsync(requested) {
+    const exists = await origHasBookAsync.call(this, requested)
+    if (requested === book && !racedOnce) {
+      racedOnce = true
+      assert.equal(exists, false, 'fixture precondition: book must be absent when initial stat runs')
+      room.seq = 1
+      rt.ledger.append(book, {
+        seq: 1,
+        who: 'User',
+        text: 'Created during async stat',
+        dispatch: 'pending',
+        rpcId: 'rpc-p2-concurrent',
+        messageId: 'msg-p2-concurrent',
+        time: Date.now(),
+      })
+      await rt.ledger.written(book)
+    }
+    return exists
+  }
+  t.after(() => { rt.ledger.hasBookAsync = origHasBookAsync })
+
+  const recovered = await rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+  await Promise.all(rt.roomRounds(room.id))
+  await rt.ledger.written(book)
+  assert.equal(racedOnce, true)
+  assert.equal(recovered, 1, 'must recover the concurrently appended pending record instead of ignoring the book')
+  assert.ok(
+    delivered.some(d => d.text.includes('Created during async stat')),
+    `expected delivery of concurrently created pending record, got ${JSON.stringify(delivered.map(d => d.text))}`,
+  )
+})
