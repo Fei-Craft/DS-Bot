@@ -11,6 +11,7 @@ import { DeepViewButton, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import { Markdown, registerDeepViewFenceRenderer } from './markdown.tsx'
 import { fenceDraftKey, fenceInputs, type FenceEdits } from './deep-view-fence.ts'
+import { sliderValue } from './view-slider.ts'
 import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
 import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
@@ -302,9 +303,9 @@ function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, se
       )
     case 'slider': {
       const id = String(n.id)
-      const min = Number(n.min ?? 0), max = Number(n.max ?? 100), step = Number(n.step ?? 1)
+      const min = Number(n.min ?? 0), max = Number(n.max ?? 100), step = n.step === undefined || n.step === null ? undefined : Number(n.step)
       const value = Number(inputs.get(id) ?? n.value ?? min)
-      const snap = (v: number) => Math.min(max, Math.max(min, Math.round((min + (v / 100) * (max - min)) / step) * step))
+      const snap = (v: number) => sliderValue(v, min, max, step)
       const set = (v: number) => { if (!readOnly) setInputs(prev => new Map(prev).set(id, snap(v))) }
       return (
         <View style={{ gap: 2 }}>
@@ -333,7 +334,9 @@ function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, se
       )
     }
     case 'choice':
-      return <ChoiceNode n={n} val={val} p={p} readOnly={readOnly} inputs={inputs} setInputs={setInputs} />
+      // A tab panel reuses its child slot, so the field must remount with its own control id
+      // instead of showing the text typed for the panel it replaced.
+      return <ChoiceNode key={String(n.id)} n={n} val={val} p={p} readOnly={readOnly} inputs={inputs} setInputs={setInputs} />
     case 'input': {
       const id = String(n.id)
       const value = String(inputs.get(id) ?? n.value ?? '')
