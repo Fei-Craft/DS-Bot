@@ -22,6 +22,7 @@ const stubs = {
     export const AgentActivityRow = ({ items, live, viewKey }) => ({ type: 'agent-activity', props: { items, live, viewKey, children: items ?? [] } })
     export const EarlierParts = ({ sessionId }) => ({ type: 'earlier-parts', props: { sessionId, children: ['earlier-parts:' + sessionId] } })
     export const PartLine = ({ time }) => ({ type: 'part-line', props: { time, children: [] } })
+    export const ReadAloudButton = () => null
     export const NewDivider = () => ({ type: 'new-divider', props: { className: 'bt-new-sep', children: [] } })
     export const unseenSince = (visit, time) => typeof visit?.seen === 'number' && Number.isFinite(time) && time > visit.seen && time <= visit.entered
     export const ChatRows = (props) => ({ type: 'chat-rows', props: { ...props, children: [] } })

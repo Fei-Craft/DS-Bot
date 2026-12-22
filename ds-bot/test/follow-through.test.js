@@ -430,6 +430,64 @@ test('a watched turn cut off after writing text is passed on marked unfinished',
 // #3682/#3685: the numbers tell a cap set too low from an answer that is simply long. They are
 // optional and must be positive: a stream that never reports its final usage leaves 0 (or null
 // through Number()), and "0 of 6553" would mislead more than no number at all.
+// #3685 review: a cut-off step that reports no usage must not inherit the previous step's
+// count. Only the step that hit the limit can name its own output tokens; otherwise the
+// plain sentence stands (and a later step's real usage replaces an earlier step's).
+test('a multi-step cut-off does not report an earlier step usage (#3685 review)', async (t) => {
+  const home = freshHome(t)
+  const host = await start(home)
+  await askWriter(host)
+  host.agentOf('b').session.requestHeader = () => ({ config: { provider: 'gateway', model: 'step-5', maxTokens: 6553 } })
+  host.emit('b', 'assistant/message', {
+    message: { content: [{ type: 'text', text: 'Checking the file.' }, { type: 'tool-call', id: 'call-1', name: 'read', arguments: '{}' }] },
+    usage: { inputTokens: 2000, outputTokens: 85 },
+  })
+  host.emit('b', 'assistant/message', { message: { content: [{ type: 'text', text: 'Half.' }] } })
+  host.emit('b', 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
+  await settle(() => host.agentOf('a').calls.length === 1)
+  const reply = text(host.agentOf('a').calls[0])
+  assert.match(reply, /Half\./)
+  assert.match(reply, /\[cut off at the model's output limit; the answer is not complete\]$/)
+  assert.doesNotMatch(reply, /85 of/)
+})
+
+test('a multi-step cut-off names the final step usage when it reports one (#3685 review)', async (t) => {
+  const home = freshHome(t)
+  const host = await start(home)
+  await askWriter(host)
+  host.agentOf('b').session.requestHeader = () => ({ config: { provider: 'gateway', model: 'step-5', maxTokens: 6553 } })
+  host.emit('b', 'assistant/message', {
+    message: { content: [{ type: 'text', text: 'Checking the file.' }, { type: 'tool-call', id: 'call-1', name: 'read', arguments: '{}' }] },
+    usage: { inputTokens: 2000, outputTokens: 85 },
+  })
+  host.emit('b', 'assistant/message', {
+    message: { content: [{ type: 'text', text: 'Half.' }] },
+    usage: { inputTokens: 3000, outputTokens: 6012 },
+  })
+  host.emit('b', 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
+  await settle(() => host.agentOf('a').calls.length === 1)
+  const reply = text(host.agentOf('a').calls[0])
+  assert.match(reply, /6012 of 6553 output tokens/)
+  assert.doesNotMatch(reply, /85 of/)
+})
+
+test('a new step clears the previous step usage before the turn ends (#3685 review)', async (t) => {
+  const home = freshHome(t)
+  const host = await start(home)
+  await askWriter(host)
+  host.agentOf('b').session.requestHeader = () => ({ config: { provider: 'gateway', model: 'step-5', maxTokens: 6553 } })
+  host.emit('b', 'assistant/message', {
+    message: { content: [{ type: 'text', text: 'Checking the file.' }, { type: 'tool-call', id: 'call-1', name: 'read', arguments: '{}' }] },
+    usage: { inputTokens: 2000, outputTokens: 85 },
+  })
+  host.emit('b', 'step/start', { turn: 1, step: 2 })
+  host.emit('b', 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
+  await settle(() => host.agentOf('a').calls.length === 1)
+  const reply = text(host.agentOf('a').calls[0])
+  assert.match(reply, /\[cut off at the model's output limit; the answer is not complete\]$/)
+  assert.doesNotMatch(reply, /85 of/)
+})
+
 test('a cut-off note carries the output tokens only when they are real (#3685)', () => {
   const withNumbers = cutOffText('Half an answer.', { used: 6012, cap: 6553 })
   assert.match(withNumbers, /Half an answer\./)

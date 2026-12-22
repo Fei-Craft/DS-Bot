@@ -3100,6 +3100,12 @@ export function install(rt) {
         }
         break
       }
+      case 'step/start': {
+        // Usage belongs to the step that reported it: a step that reports none must not
+        // inherit the previous step's counts at turn/end (#3685 review).
+        entry.usage = undefined
+        break
+      }
       case 'step/end': {
         // Any step-scoped tool/PTC sub-call that did not emit a matching completion
         // record must never leak into the next step's model phase and block STEER_CUT.
@@ -3544,7 +3550,9 @@ export function install(rt) {
         const reply = roomParts === undefined ? absoluteLinks(text, folder) : roomParts.join('\n\n').trim()
         const called = blocks.some(block => block?.type === 'tool-call')
         const messageUsage = event.data?.usage ?? usageChunk(event.data?.stream)
-        if (messageUsage !== undefined) entry.usage = messageUsage
+        // Every message replaces the turn's usage, including a message that reports none:
+        // otherwise a cut-off step without usage would be blamed for the previous step's count.
+        entry.usage = messageUsage
         if (reply !== '' && reply !== HANDOFF_ACK) {
           ;(entry.texts ??= []).push(reply)
           if (entry.turn !== undefined) showSteps(id, entry, called ? entry.texts.length : entry.texts.length - 1, roomParts)
