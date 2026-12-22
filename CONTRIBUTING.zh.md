@@ -125,8 +125,8 @@ npm ci --prefix ../link
 # 单元测试和 lint 要加载的 DSH 包，按 dev/harness/package-lock.json 可复现安装。
 npm run harness
 
-# 在仓库根目录启用版本化的 pre-commit 钩子（.githooks/pre-commit）。
-cd .. && node scripts/setup-hooks.mjs
+# 启用仓库版本化的 pre-commit 钩子（.githooks/pre-commit）。
+node ../scripts/setup-hooks.mjs
 ```
 
 测试台需要把 DeepSeek Harness 源码放在插件目录旁边（这个目录被 Git 忽略）：

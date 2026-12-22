@@ -27,12 +27,27 @@ if command -v cygpath >/dev/null 2>&1; then
   SCAN_DIR="$(cygpath -m "$WORK/tree")"
 fi
 
-# Export only staged added/copied/modified/renamed files plus the root/package
-# metadata files that scripts/scan.mjs requires, avoiding a full-tree copy on
-# every commit and keeping pre-commit strictly isolated to the staged index.
+# Export only staged added/copied/modified/renamed/typechanged regular files
+# (skipping symlinks 120000 and gitlinks 160000 so sparse checkout never creates
+# dangling links for scan.mjs) plus the root/package metadata files that
+# scripts/scan.mjs requires, avoiding a full-tree copy on every commit and
+# keeping pre-commit strictly isolated to the staged index.
 # Heavy working-tree checks (oxlint, bundle --check) remain in dev/check.sh and CI.
 {
-  git diff --cached --name-only -z --diff-filter=ACMR
+  git diff --cached --raw -z --diff-filter=ACMRT | node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    const parts = readFileSync(0, "utf8").split("\0");
+    for (let i = 0; i < parts.length; ) {
+      const h = parts[i];
+      if (!h || !h.startsWith(":")) { i += 1; continue; }
+      const f = h.slice(1).split(" ");
+      const mode = f[1], st = f[4] || "";
+      const isRC = st.startsWith("R") || st.startsWith("C");
+      const p = isRC ? parts[i + 2] : parts[i + 1];
+      i += isRC ? 3 : 2;
+      if (p && mode !== "120000" && mode !== "160000") process.stdout.write(p + "\0");
+    }
+  '
   git ls-files -z -- \
     LICENSE \
     ds-bot/package.json \

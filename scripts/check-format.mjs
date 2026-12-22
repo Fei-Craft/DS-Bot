@@ -46,9 +46,9 @@ export function shouldExclude(relPath) {
   return EXCLUDED_PATTERNS.some((re) => re.test(normalized))
 }
 
-export function checkBuffer(relPath, buf, { staged = false } = {}) {
+export function checkBuffer(relPath, buf, { staged = false, allowCrlf = false } = {}) {
   const normalized = relPath.replaceAll('\\', '/')
-  if (buf.length === 0 || buf.includes(0)) return []
+  if (buf.includes(0)) return []
 
   const violations = []
   if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
@@ -79,6 +79,15 @@ export function checkBuffer(relPath, buf, { staged = false } = {}) {
         const lfLine = text.slice(0, bareLf).split('\n').length
         violations.push({ file: normalized, line: lfLine, rule: 'end_of_line', message: 'LF line ending found (end_of_line = crlf)' })
       }
+    }
+  } else if (allowCrlf) {
+    // Working-tree mode under core.autocrlf=true: Git converts LF blobs to CRLF
+    // on checkout for text files without an explicit eol=lf attribute. Still reject
+    // bare CR line endings.
+    const bareCr = text.search(/\r(?!\n)/)
+    if (bareCr !== -1) {
+      const crLine = text.slice(0, bareCr).split('\n').length
+      violations.push({ file: normalized, line: crLine, rule: 'end_of_line', message: 'bare CR line ending found (end_of_line = lf)' })
     }
   } else if (text.includes('\r')) {
     const crLine = text.slice(0, text.indexOf('\r')).split('\n').length
@@ -114,7 +123,7 @@ function gitRoot(cwd) {
 }
 
 function getStagedEntries(root) {
-  const out = execFileSync('git', ['diff', '--cached', '--raw', '-z', '--diff-filter=ACMR'], {
+  const out = execFileSync('git', ['diff', '--cached', '--raw', '-z', '--diff-filter=ACMRT'], {
     cwd: root,
     maxBuffer: 64 * 1024 * 1024,
   })
@@ -153,12 +162,37 @@ function getStagedEntries(root) {
   return entries
 }
 
-function getTrackedFiles(root) {
-  const out = execFileSync('git', ['ls-files', '-z'], {
+function isAutoCrlfEnabled(root) {
+  try {
+    const val = execFileSync('git', ['config', '--get', 'core.autocrlf'], {
+      cwd: root,
+      encoding: 'utf8',
+    }).trim().toLowerCase()
+    return val === 'true'
+  } catch {
+    return false
+  }
+}
+
+function getTrackedEntries(root) {
+  const out = execFileSync('git', ['ls-files', '--eol', '-z'], {
     cwd: root,
     maxBuffer: 64 * 1024 * 1024,
   })
-  return out.toString('utf8').split('\0').filter(Boolean)
+  const entries = []
+  for (const record of out.toString('utf8').split('\0')) {
+    if (!record) continue
+    const tabIdx = record.indexOf('\t')
+    if (tabIdx === -1) continue
+    const meta = record.slice(0, tabIdx)
+    const path = record.slice(tabIdx + 1)
+    if (!path) continue
+    const indexEol = /\bi\/(\S+)/.exec(meta)?.[1] || ''
+    const attrIdx = meta.indexOf('attr/')
+    const attrs = attrIdx !== -1 ? meta.slice(attrIdx + 5).trim() : ''
+    entries.push({ path, indexEol, attrs })
+  }
+  return entries
 }
 
 function main() {
@@ -199,8 +233,9 @@ function main() {
       allViolations.push(...checkBuffer(relPath, buf, { staged: true }))
     }
   } else {
-    const files = getTrackedFiles(root)
-    for (const relPath of files) {
+    const autoCrlf = isAutoCrlfEnabled(root)
+    const entries = getTrackedEntries(root)
+    for (const { path: relPath, indexEol, attrs } of entries) {
       if (shouldExclude(relPath)) continue
       const absPath = join(root, relPath)
       let st
@@ -213,7 +248,12 @@ function main() {
       const buf = readFileSync(absPath)
       if (buf.includes(0)) continue
       checkedCount += 1
-      allViolations.push(...checkBuffer(relPath, buf, { staged: false }))
+      const allowCrlf = autoCrlf
+        && !/\beol=lf\b/.test(attrs)
+        && !/(^|\s)-text(\s|$)/.test(attrs)
+        && indexEol !== 'crlf'
+        && indexEol !== 'mixed'
+      allViolations.push(...checkBuffer(relPath, buf, { staged: false, allowCrlf }))
     }
   }
 

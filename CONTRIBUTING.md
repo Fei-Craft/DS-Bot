@@ -125,8 +125,8 @@ npm ci --prefix ../link
 # The DSH packages that the unit tests and the linter load, reproducibly from dev/harness/package-lock.json.
 npm run harness
 
-# Enable the repository's versioned pre-commit hooks (.githooks/pre-commit) from the repo root.
-cd .. && node scripts/setup-hooks.mjs
+# Enable the repository's versioned pre-commit hooks (.githooks/pre-commit).
+node ../scripts/setup-hooks.mjs
 ```
 
 For the test bench, add the DeepSeek Harness checkout next to the plugin folder (this folder is ignored by Git):

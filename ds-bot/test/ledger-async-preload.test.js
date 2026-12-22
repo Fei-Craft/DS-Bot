@@ -564,7 +564,16 @@ test('activeLedgerBooks() caps at 32 books and preload() keeps hottest books at 
   }
   installStore(rt)
   await rt.load()
-  await preloadStarted
+  let preloadStartTimer
+  await Promise.race([
+    preloadStarted,
+    new Promise((_, reject) => {
+      preloadStartTimer = setTimeout(
+        () => reject(new Error('store.load() did not schedule rt.ledger.preload() within 5000ms')),
+        5000,
+      )
+    }),
+  ]).finally(() => clearTimeout(preloadStartTimer))
   await Promise.all(preloadPromises)
 
   assert.ok(preloadCalls.length >= 1, 'store.load() must schedule preload')

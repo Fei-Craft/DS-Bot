@@ -28,12 +28,12 @@ function syntheticToken() {
   return ['gh', 'p_'].join('') + '7K9mN2pQ4rS6tU8vW0xY1zA3bC5dE7fG9hJ1'
 }
 
-function runGit(cwd, args) {
-  return spawnSync('git', args, { cwd, encoding: 'utf8' })
+function runGit(cwd, args, input) {
+  return spawnSync('git', args, { cwd, encoding: 'utf8', ...(input !== undefined ? { input } : {}) })
 }
 
-function gitOk(cwd, args) {
-  const res = runGit(cwd, args)
+function gitOk(cwd, args, input) {
+  const res = runGit(cwd, args, input)
   assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}\n${res.stdout}`)
   return res.stdout
 }
@@ -112,6 +112,13 @@ test('checkBuffer enforces .editorconfig rules, *.md/*.cmd modes, and Makefile/*
 
   const noNewline = checkBuffer('src/eof.js', Buffer.from('const x = 1'))
   assert.ok(noNewline.some((v) => v.rule === 'insert_final_newline'))
+
+  const emptyFile = checkBuffer('src/empty.js', Buffer.alloc(0))
+  assert.ok(emptyFile.some((v) => v.rule === 'insert_final_newline'))
+
+  assert.deepEqual(checkBuffer('src/win-autocrlf.js', Buffer.from('const x = 1\r\n'), { allowCrlf: true }), [])
+  const autoCrlfBareCr = checkBuffer('src/win-autocrlf.js', Buffer.from('const x = 1\rconst y = 2\r\n'), { allowCrlf: true })
+  assert.ok(autoCrlfBareCr.some((v) => v.rule === 'end_of_line'))
 
   const tabIndent = checkBuffer('src/tab.js', Buffer.from('\tconst x = 1\n'))
   assert.ok(tabIndent.some((v) => v.rule === 'indent_style'))
@@ -218,6 +225,71 @@ test('pre-commit hook strictly checks staged snapshot for format and leak-scan v
   gitOk(repo, ['add', 'space file.js'])
   const spaceOkCommit = runGit(repo, ['commit', '-m', 'space path clean'])
   assert.equal(spaceOkCommit.status, 0, `clean commit with spaces in path failed: ${spaceOkCommit.stderr}\n${spaceOkCommit.stdout}`)
+
+  // 9. Typechange (T): symlink replaced by regular file is checked by both --staged format and leak scan;
+  //    regular file replaced by a dangling symlink does not crash sparse scan.mjs.
+  const targetSha = gitOk(repo, ['hash-object', '-w', '--stdin'], 'nonexistent-target\n').trim()
+  gitOk(repo, ['update-index', '--add', '--cacheinfo', `120000,${targetSha},scripts/run`])
+  const addLinkCommit = runGit(repo, ['commit', '-m', 'add symlink entry'])
+  assert.equal(addLinkCommit.status, 0, `commit adding symlink failed: ${addLinkCommit.stderr}\n${addLinkCommit.stdout}`)
+
+  writeFileSync(join(repo, 'scripts', 'run'), 'export const ok = 1   \n')
+  gitOk(repo, ['add', 'scripts/run'])
+  const typechangeWsCommit = runGit(repo, ['commit', '-m', 'typechange with trailing ws'])
+  assert.notEqual(typechangeWsCommit.status, 0, 'typechange symlink->file with trailing whitespace must fail')
+  assert.match(`${typechangeWsCommit.stdout}\n${typechangeWsCommit.stderr}`, /trim_trailing_whitespace/)
+
+  writeFileSync(join(repo, 'scripts', 'run'), `export const k = '${syntheticToken()}'\n`)
+  gitOk(repo, ['add', 'scripts/run'])
+  const typechangeLeakCommit = runGit(repo, ['commit', '-m', 'typechange with secret'])
+  assert.notEqual(typechangeLeakCommit.status, 0, 'typechange symlink->file with secret must fail')
+  assert.match(`${typechangeLeakCommit.stdout}\n${typechangeLeakCommit.stderr}`, /secret-github/)
+
+  writeFileSync(join(repo, 'scripts', 'run'), 'export const ok = 1\n')
+  gitOk(repo, ['add', 'scripts/run'])
+  const typechangeCleanCommit = runGit(repo, ['commit', '-m', 'typechange clean regular file'])
+  assert.equal(typechangeCleanCommit.status, 0, `clean typechange commit failed: ${typechangeCleanCommit.stderr}\n${typechangeCleanCommit.stdout}`)
+
+  gitOk(repo, ['update-index', '--replace', '--cacheinfo', `120000,${targetSha},scripts/run`])
+  const reverseTypechangeCommit = runGit(repo, ['commit', '-m', 'typechange regular file back to dangling symlink'])
+  assert.equal(reverseTypechangeCommit.status, 0, `file->symlink typechange failed: ${reverseTypechangeCommit.stderr}\n${reverseTypechangeCommit.stdout}`)
+})
+
+test('full-tree check-format.mjs respects core.autocrlf=true without relaxing eol=lf or other rules', () => {
+  const repo = createHookTestRepo()
+  writeFileSync(join(repo, '.gitattributes'), '*.sh text eol=lf\n')
+  writeFileSync(join(repo, 'src.js'), 'export const v = 1\n')
+  writeFileSync(join(repo, 'run.sh'), '#!/bin/sh\necho ok\n')
+  gitOk(repo, ['add', '.gitattributes', 'src.js', 'run.sh'])
+  const baseCommit = runGit(repo, ['commit', '-m', 'add files'])
+  assert.equal(baseCommit.status, 0, baseCommit.stderr)
+
+  // Simulate Windows core.autocrlf=true checkout where tracked LF .js files have CRLF in working tree.
+  gitOk(repo, ['config', 'core.autocrlf', 'true'])
+  writeFileSync(join(repo, 'src.js'), 'export const v = 1\r\n')
+  const okRes = spawnSync(process.execPath, ['scripts/check-format.mjs'], { cwd: repo, encoding: 'utf8' })
+  assert.equal(okRes.status, 0, `check-format should pass under core.autocrlf=true for LF-indexed CRLF worktree: ${okRes.stderr}\n${okRes.stdout}`)
+
+  // Trailing whitespace is still caught even under core.autocrlf=true.
+  writeFileSync(join(repo, 'src.js'), 'export const v = 1   \r\n')
+  const wsRes = spawnSync(process.execPath, ['scripts/check-format.mjs'], { cwd: repo, encoding: 'utf8' })
+  assert.notEqual(wsRes.status, 0, 'trailing whitespace must still fail under core.autocrlf=true')
+  assert.match(`${wsRes.stdout}\n${wsRes.stderr}`, /trim_trailing_whitespace/)
+  writeFileSync(join(repo, 'src.js'), 'export const v = 1\r\n')
+
+  // Files with explicit eol=lf in .gitattributes (*.sh) still reject CRLF.
+  writeFileSync(join(repo, 'run.sh'), '#!/bin/sh\r\necho ok\r\n')
+  const shRes = spawnSync(process.execPath, ['scripts/check-format.mjs'], { cwd: repo, encoding: 'utf8' })
+  assert.notEqual(shRes.status, 0, '*.sh (eol=lf) must still fail on CRLF even under core.autocrlf=true')
+  assert.match(`${shRes.stdout}\n${shRes.stderr}`, /end_of_line/)
+  writeFileSync(join(repo, 'run.sh'), '#!/bin/sh\necho ok\n')
+
+  // Files whose index blob actually contains CRLF (i/crlf) still fail.
+  const crlfSha = gitOk(repo, ['hash-object', '-w', '--stdin'], 'export const bad = 1\r\n').trim()
+  gitOk(repo, ['update-index', '--cacheinfo', `100644,${crlfSha},src.js`])
+  const idxCrlfRes = spawnSync(process.execPath, ['scripts/check-format.mjs'], { cwd: repo, encoding: 'utf8' })
+  assert.notEqual(idxCrlfRes.status, 0, 'CRLF stored in index (i/crlf) must still fail under core.autocrlf=true')
+  assert.match(`${idxCrlfRes.stdout}\n${idxCrlfRes.stderr}`, /end_of_line/)
 })
 
 test('check.sh and test.yml include format, build-link, and scan checks', () => {
