@@ -52,6 +52,7 @@ runInNewContext(outputFiles[0].text, {
   setTimeout,
   clearTimeout,
   btoa,
+  TextEncoder,
   unescape,
   encodeURIComponent,
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: tree => tree } : {}),
