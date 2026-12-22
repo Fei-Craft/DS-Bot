@@ -285,6 +285,15 @@ test('what nobody asked for runs on review where the Bot has Full access', async
   })
 })
 
+test('what takes long to prepare is not taken for lost', async (t) => {
+  const host = await start(t, { times: { lostMs: 20 } })
+  const save = host.rt.save
+  host.rt.save = async () => { await delay(150); return save() }
+  host.worked()
+  await host.until(() => host.started('own-time').length === 1, 'own time')
+  await host.until(() => host.bot().pace.turn === undefined, 'given up once it was sent and did not run')
+})
+
 test('work the Bot began by itself stays its own when it goes on later', async (t) => {
   const jobEnds = { content: textBlock('The command ended.'), source: { kind: 'tool-jobs' } }
   await t.test('a command that ends wakes it on review, and its return is its own', async (t) => {

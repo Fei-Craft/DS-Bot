@@ -220,6 +220,9 @@ export function install(rt) {
     return OWN_TIME
   }
 
+  // Turns not sent yet. Only one that was sent can be lost.
+  const preparing = new Set()
+
   async function start(bot, kind) {
     const pace = bot.pace
     const back = kind === COME_BACK ? pace.next : undefined
@@ -230,6 +233,7 @@ export function install(rt) {
       ...(back === undefined ? {} : { back }),
     }
     pace.turn = turn
+    preparing.add(turn)
     if (back === undefined) delete pace.owed
     else delete pace.next
     let delivered = false
@@ -262,6 +266,9 @@ export function install(rt) {
       // Enqueued before it failed: the turn runs.
       delivered = error?.delivered === true
       rt.warn('ds-bot: %s of %s not delivered: %s', kind, bot.name, error?.message ?? error)
+    } finally {
+      preparing.delete(turn)
+      turn.at = Date.now()
     }
     if (delivered) return
     if (pace.alone === true && !wasAlone) {
@@ -296,7 +303,7 @@ export function install(rt) {
       if (pace === undefined) continue
       const busy = () => (working ??= rt.workView?.() ?? {})[bot.id] !== undefined || rt.live?.get(rt.chatOf(bot.id))?.turn !== undefined
       if (pace.turn !== undefined) {
-        if (now - pace.turn.at < settings.lostMs || busy()) continue
+        if (preparing.has(pace.turn) || now - pace.turn.at < settings.lostMs || busy()) continue
         // It ran in a part of the chat that has moved on since, or it never ran. One that
         // starts later all the same is still marked as the Bot's own.
         delete pace.turn
