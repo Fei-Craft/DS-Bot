@@ -29308,6 +29308,16 @@ function runStatsOf(values) {
   }
   return shown;
 }
+function mainViewSessionOf(list) {
+  const byId = list?.byId;
+  if (!byId || typeof byId !== "object") return void 0;
+  for (const key in byId) {
+    if (!Object.hasOwn(byId, key)) continue;
+    const session = byId[key];
+    if ((session?.retainedBy?.mainView ?? 0) > 0) return session;
+  }
+  return void 0;
+}
 var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
 var init_text = __esm({
   "src/client/text.js"() {
@@ -41407,7 +41417,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     noteLive: (sessionId, id, entry) => {
       if (sessionId === void 0) return;
-      live2.set((state) => {
+      const update = live2.setBatched ?? live2.set;
+      update((state) => {
         const own = state[sessionId] ?? {};
         const prev = own[id];
         if (entry === null ? prev === void 0 : prev !== void 0 && JSON.stringify({ ...prev, at: 0 }) === JSON.stringify({ ...entry, at: 0 })) return state;
@@ -41418,10 +41429,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       });
     },
     noteCards: (sessionId, callIds, delta) => {
-      if (sessionId !== void 0) cards.set((state) => countCards(state, sessionId, callIds, delta));
+      if (sessionId === void 0) return;
+      const update = cards.setBatched ?? cards.set;
+      update((state) => countCards(state, sessionId, callIds, delta));
     },
     noteHeldCard: (sessionId, kind, requestId, delta) => {
-      if (sessionId !== void 0) heldCards.set((state) => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta));
+      if (sessionId === void 0) return;
+      const update = heldCards.setBatched ?? heldCards.set;
+      update((state) => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta));
     },
     readQuestionDraft: (kind, id, subId) => questionDrafts?.readDraft(kind, id, subId) ?? "",
     noteQuestionDraft: (entry) => {
@@ -51861,6 +51876,31 @@ var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primit
 
 // src/client/sidebar-order.js
 init_text();
+function teamActivityStampsJson(roster, list) {
+  const byId = list?.byId;
+  if (!byId || typeof byId !== "object") return "{}";
+  const stamps = {};
+  for (const bot of roster.bots ?? []) {
+    if (bot.id === roster.mainBotId) continue;
+    const id = currentPart(bot);
+    const at3 = activityTime(byId[id]?.updatedAt);
+    if (at3 > 0) stamps[id] = at3;
+  }
+  for (const room2 of roster.rooms ?? []) {
+    const id = currentPart(room2);
+    const at3 = activityTime(byId[id]?.updatedAt);
+    if (at3 > 0) stamps[id] = at3;
+  }
+  for (const agent of roster.agents ?? []) {
+    const ids = Array.isArray(agent.sessions) ? agent.sessions : [];
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
+      const at3 = activityTime(byId[id]?.updatedAt);
+      if (at3 > 0) stamps[id] = at3;
+    }
+  }
+  return JSON.stringify(stamps);
+}
 function orderedTeamEntries(roster, updatedAtOf) {
   const entries3 = [
     ...(roster.bots ?? []).filter((bot) => bot.id !== roster.mainBotId).map((item) => ({ kind: "bot", item })),
@@ -86730,10 +86770,18 @@ function NewDivider() {
 }
 function TurnProcessCell({ node, sessionId, turnProcess, useRoster, useUi, useTurnClock, actions }) {
   const open = turnProcess === void 0 || !turnProcess.foldable || turnProcess.open;
-  (0, import_react68.useEffect)(() => {
-    if (!open) turnProcess.setOpen(true);
-  }, [open, turnProcess]);
   const turn = node?.location?.turn?.turn ?? node?.data?.turn;
+  const turnKey = `${sessionId ?? ""}:${turn ?? node?.key ?? ""}`;
+  const openedKeyRef = (0, import_react68.useRef)(null);
+  (0, import_react68.useEffect)(() => {
+    if (open) {
+      if (openedKeyRef.current === turnKey) openedKeyRef.current = null;
+      return;
+    }
+    if (openedKeyRef.current === turnKey) return;
+    openedKeyRef.current = turnKey;
+    turnProcess.setOpen(true);
+  }, [open, turnProcess, turnKey]);
   const start = node?.location?.turn?.start?.time;
   const hidden = useRoster((roster) => isHiddenTurn(roster, sessionId, turn));
   (0, import_react68.useEffect)(() => {
@@ -88496,14 +88544,7 @@ function TeamSidebar(props) {
   const shown = mode !== "hidden" ? mode : heldMode ?? "hidden";
   const leaving = mode === "hidden" && heldMode !== null;
   const wideContent = shown !== "rail";
-  const updated = useSessions((list) => {
-    const stamps = {};
-    for (const id of list.ids) {
-      const at3 = activityTime(list.byId[id]?.updatedAt);
-      if (at3 > 0) stamps[id] = at3;
-    }
-    return JSON.stringify(stamps);
-  });
+  const updated = useSessions((list) => teamActivityStampsJson(roster, list));
   const order = (0, import_react72.useMemo)(() => {
     const stamps = JSON.parse(updated);
     return orderedTeamEntries(roster, (id) => stamps[id]);
@@ -89736,7 +89777,7 @@ function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last }
 }
 function useLandOnMainBot(roster, useSessions, actions) {
   const mainView = useSessions((list) => {
-    const row = Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0);
+    const row = mainViewSessionOf(list);
     return row ? `${row.id}|${row.blank ? 1 : 0}` : "";
   });
   const lastChat = (0, import_react72.useRef)(null);
@@ -112488,6 +112529,7 @@ function trayLabels() {
 // src/client/notification-watcher.js
 var import_react111 = require("react");
 init_i18n();
+init_text();
 var EMPTY_OBJ = Object.freeze({});
 var useEmptyObj = () => EMPTY_OBJ;
 var useEmptyStr = () => "";
@@ -112534,7 +112576,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   const statuses = useSessionStatus((map) => map);
   const completions = (useBotCompletions ?? useEmptyObj)((value) => value);
   const registryRev = (useRegistry ?? useZero)((value) => value);
-  const viewing = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
+  const viewing = useSessions((list) => mainViewSessionOf(list)?.id ?? null);
   const recentOrderKey = useSessions((list) => botRecentOrderKey(roster, list?.byId));
   const workKey = (useWork ?? useEmptyStr)(workSummaryKey);
   const [systemDark, setSystemDark] = (0, import_react111.useState)(readSystemDark);
@@ -130066,6 +130108,7 @@ var OPENING_CSS = `
 
 // src/client/side-app-opens.js
 var import_react150 = require("react");
+init_text();
 function opensToClaim({ opens, current: current2, hidden, claimed }) {
   if (hidden || current2 === null || opens === null || typeof opens !== "object") return [];
   const entry = opens[current2];
@@ -130077,7 +130120,7 @@ var stillInFront = ({ sessionId, current: current2, hidden }) => hidden !== true
 var WINDOW_CLAIMANT = `w-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
 function SideAppOpens({ useRoster, useSessions, actions }) {
   const opens = useRoster((state) => state.sideAppOpens ?? null);
-  const current2 = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
+  const current2 = useSessions((list) => mainViewSessionOf(list)?.id ?? null);
   const [visibleTick, setVisibleTick] = (0, import_react150.useState)(0);
   const claimed = (0, import_react150.useRef)(/* @__PURE__ */ new Set());
   const retryTimers = (0, import_react150.useRef)(/* @__PURE__ */ new Map());
@@ -130140,6 +130183,7 @@ function SideAppOpens({ useRoster, useSessions, actions }) {
 // src/client/overlays.js
 var import_react151 = require("react");
 var import_react_dom26 = require("react-dom");
+init_text();
 var DIALOG_EXIT_MS2 = 160;
 var MENU_EXIT_MS4 = 120;
 var useDefaultFrame = () => ({ viewport: typeof window === "undefined" ? 0 : window.innerWidth, sidebarWidth: FALLBACK_SIDEBAR_WIDTH, collapsedWidth: 0 });
@@ -130162,7 +130206,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   const frameSnap = useReadFrame((value) => value);
   const pref = useReadSidebarPref((value) => value);
   const updateNotesUrl = useReadUpdate((value) => value?.notesUrl ?? null);
-  const current2 = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
+  const current2 = useSessions((list) => mainViewSessionOf(list)?.id ?? null);
   const previous = (0, import_react151.useRef)(current2);
   (0, import_react151.useEffect)(() => {
     if (previous.current === current2) return;
@@ -132700,7 +132744,7 @@ ${rules.join("\n")}` : rules.join("\n");
       style.remove();
     };
   };
-  const shownSessionId = () => Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
+  const shownSessionId = () => mainViewSessionOf(ctx.sessions.list.getSnapshot())?.id;
   const installTheme = () => {
     const style = installStyles("", "theme");
     const look = installStyles("", "appearance");
@@ -132740,12 +132784,14 @@ ${rules.join("\n")}` : rules.join("\n");
       observer2.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
       observer2.observe(document.head, { childList: true, subtree: true, characterData: true });
     }
+    let lastShown;
     const render = () => {
       const snapshot = roster.getSnapshot();
       const prefs = snapshot.ready ? snapshot.prefs ?? {} : savedPrefs;
       const themes = themesOf(prefs);
       const id = themes[prefs.theme] ? prefs.theme : "deepseek";
       const open = shownSessionId();
+      lastShown = open;
       const chat = open === void 0 ? void 0 : snapshot.byId?.[open] ?? snapshot.roomsById?.[open];
       const safe2 = safeAppearance();
       const shownBackground = effectiveBackground(prefs.appearance, chat?.background, safe2);
@@ -132786,7 +132832,12 @@ ${rules.join("\n")}` : rules.join("\n");
     render();
     const offRoster = roster.subscribe(render);
     const offRegistry = registry2.subscribe(render);
-    const offShown = ctx.sessions.list.subscribe(render);
+    const offShown = ctx.sessions.list.subscribe(() => {
+      const nextShown = shownSessionId();
+      if (nextShown === lastShown) return;
+      lastShown = nextShown;
+      render();
+    });
     const offSafe = onSafeAppearance((on2) => {
       render();
       if (on2) actions.notice?.(t("Safe appearance: the background and your stylesheet are off in this window. Turn them back on in Settings → Appearance."));
@@ -132897,7 +132948,7 @@ ${rules.join("\n")}` : rules.join("\n");
     return ids;
   };
   const latestAgentSession = (agentId, list) => agentSessions(agentId).sort((a, b2) => (list.byId[b2]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0))[0];
-  const mainView = () => Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
+  const mainView = () => mainViewSessionOf(ctx.sessions.list.getSnapshot())?.id;
   const ownerOfSession2 = (sessionId) => ownerOfSession(roster.getSnapshot(), sessionId);
   const openingWait = bindOpeningWait(ui, {
     onSlow: () => {
@@ -133762,7 +133813,7 @@ ${rules.join("\n")}` : rules.join("\n");
     let previous;
     const sync2 = () => {
       const list = ctx.sessions.list.getSnapshot();
-      const main = Object.values(list.byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
+      const main = mainViewSessionOf(list)?.id;
       const plain2 = isAgentSessionId(main);
       setPlain(plain2);
       if (plain2) dropPanels();
