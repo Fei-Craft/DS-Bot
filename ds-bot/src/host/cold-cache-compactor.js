@@ -490,7 +490,8 @@ export function planColdCacheCompaction(session, {
           )
           if (superseder !== undefined) {
             const byRef = superseder.callId ? ` (call_id: ${superseder.callId})` : ''
-            const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq: callIdReused ? originSeq : undefined })
+            const pinSeq = (callIdReused || recallScope?.partNumber !== undefined) ? originSeq : undefined
+            const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq })
             const recallHint = recallCall ? ` Call ${recallCall} if you need the earlier snapshot.` : ''
             replacementText = `[Superseded read of ${rawPath} (${rawChars} chars) — superseded by later ${superseder.kind}${byRef}.${recallHint}]`
             reason = 'superseded-read'
@@ -499,7 +500,8 @@ export function planColdCacheCompaction(session, {
       } else if (!isError && call !== undefined && EXPLORE_TOOLS.has(call.name) && rawChars >= MIN_EXPLORE_FOLD_CHARS) {
         if (!rawText.includes('archived from earlier') && !rawText.includes('[... tool result middle pruned ...]')) {
           const { preview, totalLines } = buildExplorePreview(rawText)
-          const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq: callIdReused ? originSeq : undefined })
+          const pinSeq = (callIdReused || recallScope?.partNumber !== undefined) ? originSeq : undefined
+          const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq })
           const recallHint = recallCall ? ` Call ${recallCall} for the full output.` : ''
           replacementText = `${preview}\n[... ${totalLines} lines / ${rawChars} chars archived from earlier ${call.name}.${recallHint}]`
           reason = 'stale-explore'
@@ -540,6 +542,7 @@ export function compactColdCacheSurface(session, {
   minSavingsTokens = DEFAULT_MIN_COLD_SAVINGS_TOKENS,
   protectedTurns = PROTECTED_TURNS,
   recallScope,
+  activeSkillNames,
   turnIsOpen = () => true,
   signal,
 } = {}) {
@@ -549,6 +552,7 @@ export function compactColdCacheSurface(session, {
     fallbackMessageTokens,
     protectedTurns,
     recallScope,
+    activeSkillNames,
   })
   if (plan.items.length === 0 || plan.savedTokens < minSavingsTokens) {
     return { replaced: [], savedTokens: 0, savedChars: 0 }
@@ -578,9 +582,13 @@ export function compactColdCacheSurface(session, {
       })
     } else {
       const baseSource = event.data?.source ?? { kind: 'context' }
-      const nextSource = reason === 'superseded-skill-catalog'
-        ? { kind: 'skill-catalog', form: 'catalog', archived: true }
-        : { ...baseSource, archived: true }
+      let nextSource
+      if (reason === 'superseded-skill-catalog') {
+        nextSource = { kind: 'skill-catalog', form: 'catalog', archived: true }
+      } else {
+        const { idempotencyKey: _ik, deliveryId: _did, turnId: _tid, ...cleanSource } = baseSource
+        nextSource = { ...cleanSource, archived: true }
+      }
       const message = createUserMessage({
         content: [{ type: 'text', text: replacementText }],
         source: nextSource,

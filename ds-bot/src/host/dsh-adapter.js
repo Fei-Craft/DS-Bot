@@ -210,6 +210,7 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
     }
 
     if (event.type === 'user/message') {
+      if (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') continue
       const src = event.data?.source
       if (wantedKey !== undefined && matchesIdempotency(src, wantedKey)) {
         consumed = true

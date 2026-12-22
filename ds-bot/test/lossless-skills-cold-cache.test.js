@@ -1221,11 +1221,19 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     ].join('\r')
     assert.equal(stripAnsiAndProgress(unitScaledTqdm), 'Fetching: 1.00kB [00:03, 1.00kB/s]')
 
+    // Mixed decimal (MB) and binary (MiB) byte records MUST NOT merge as one tqdm stream!
+    const mixedDecBin = [
+      'Upload: 10MB [00:01, 10MB/s]',
+      'Upload: 20MiB [00:02, 10MiB/s]',
+      'Upload: 30MB [00:03, 10MB/s]',
+    ].join('\r')
+    assert.equal(stripAnsiAndProgress(mixedDecBin), mixedDecBin)
+
     // Non-progress bare-CR CSV/table lines containing percentages MUST NOT collapse!
     const pctRecords = 'svcA,99%\rsvcB,42%\rsvcC,100%'
     assert.equal(stripAnsiAndProgress(pctRecords), pctRecords)
 
-    // Live activeSkillNames prevents archiving a skill that was removed while idle even if stale catalog still lists it!
+    // Live activeSkillNames forwarded through compactColdCacheSurface prevents archiving a removed skill!
     const { session: staleSkillSess } = createFakeSession({ cwd: '/repo' })
     staleSkillSess.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
     staleSkillSess.append('turn/start', { turn: 1 })
@@ -1243,11 +1251,12 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     }), { surfaceOp: 'append' })
     staleSkillSess.append('turn/start', { turn: 2 })
     const staleTurn3 = staleSkillSess.append('turn/start', { turn: 3 })
-    const livePlan = planColdCacheCompaction(staleSkillSess, {
+    const liveCompact = compactColdCacheSurface(staleSkillSess, {
       beforeSeq: staleTurn3.seq,
+      minSavingsTokens: 100,
       activeSkillNames: new Set(['kept-skill']),
     })
-    assert.equal(livePlan.items.some(i => i.seq === removedInvoc.seq), false, 'removed skill must NOT be archived into an uncallable stub')
-    assert.equal(livePlan.items.some(i => i.seq === keptInvoc.seq), true, 'still-active skill should still be archived')
+    assert.equal(liveCompact.replaced.some(r => r.originalSeq === removedInvoc.seq), false, 'compactColdCacheSurface must forward activeSkillNames and NOT archive removed skill')
+    assert.equal(liveCompact.replaced.some(r => r.originalSeq === keptInvoc.seq), true, 'compactColdCacheSurface should still archive currently active skill')
   })
 })

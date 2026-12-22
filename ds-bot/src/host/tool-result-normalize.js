@@ -47,31 +47,37 @@ const MIN_SAVED_CHARS = 64
 const MIN_REPEAT_RUN = 5
 const BLANK_FLOOD_THRESHOLD = 6
 
-const BYTE_UNIT_SCALE = {
-  B: 1,
-  kB: 1e3,
-  KB: 1e3,
-  KiB: 1024,
-  MB: 1e6,
-  MiB: 1024 ** 2,
-  GB: 1e9,
-  GiB: 1024 ** 3,
-  TB: 1e12,
-  TiB: 1024 ** 4,
-}
+const DEC_BYTE_SCALE = { B: 1, kB: 1e3, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 }
+const BIN_BYTE_SCALE = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4 }
 const SI_COUNT_SCALE = { k: 1e3, M: 1e6, G: 1e9, T: 1e12 }
 
 function normalizeTqdmUnit(value, unit) {
-  if (Object.hasOwn(BYTE_UNIT_SCALE, unit)) return { family: 'bytes', scaled: value * BYTE_UNIT_SCALE[unit] }
+  if (unit === 'B') return { family: 'bytes-any', scaled: value }
+  if (Object.hasOwn(DEC_BYTE_SCALE, unit)) return { family: 'bytes-dec', scaled: value * DEC_BYTE_SCALE[unit] }
+  if (Object.hasOwn(BIN_BYTE_SCALE, unit)) return { family: 'bytes-bin', scaled: value * BIN_BYTE_SCALE[unit] }
   if (Object.hasOwn(SI_COUNT_SCALE, unit)) return { family: 'count', scaled: value * SI_COUNT_SCALE[unit] }
   if (unit === '') return { family: 'count', scaled: value }
   return { family: unit, scaled: value }
 }
 
 function normalizeRateFamily(unit) {
-  if (Object.hasOwn(BYTE_UNIT_SCALE, unit)) return 'bytes'
+  if (unit === 'B') return 'bytes-any'
+  if (Object.hasOwn(DEC_BYTE_SCALE, unit)) return 'bytes-dec'
+  if (Object.hasOwn(BIN_BYTE_SCALE, unit)) return 'bytes-bin'
   if (Object.hasOwn(SI_COUNT_SCALE, unit)) return 'count'
   return unit
+}
+
+function compatibleUnitFamilies(a, b) {
+  if (a === b) return true
+  if (a === 'bytes-any' && (b === 'bytes-dec' || b === 'bytes-bin')) return true
+  if (b === 'bytes-any' && (a === 'bytes-dec' || a === 'bytes-bin')) return true
+  return false
+}
+
+function mergeUnitFamilies(a, b) {
+  if (a === 'bytes-any') return b
+  return a
 }
 
 function parseElapsedSeconds(clock) {
@@ -90,7 +96,7 @@ function parseTqdmFrame(frame) {
   const elapsedSec = parseElapsedSeconds(match[4])
   const rateFamily = normalizeRateFamily(match[5] ?? match[6] ?? '')
   if (!Number.isFinite(scaled) || !Number.isFinite(elapsedSec)) return undefined
-  return { key: `${label}\0${countFamily}\0${rateFamily}`, scaled, elapsedSec }
+  return { label, countFamily, rateFamily, scaled, elapsedSec }
 }
 
 function percentFrameTemplate(frame) {
@@ -124,18 +130,34 @@ function looksLikeProgressFrames(nonEmptyFrames) {
   if (looksLikeCoherentPercentProgress(nonEmptyFrames)) return true
   const parsedEarlier = earlier.map(parseTqdmFrame)
   if (parsedEarlier.every(item => item !== undefined)) {
-    const firstKey = parsedEarlier[0].key
+    const label = parsedEarlier[0].label
+    let countFamily = parsedEarlier[0].countFamily
+    let rateFamily = parsedEarlier[0].rateFamily
     for (let i = 1; i < parsedEarlier.length; i += 1) {
       const prev = parsedEarlier[i - 1]
       const cur = parsedEarlier[i]
-      if (cur.key !== firstKey || cur.scaled < prev.scaled || cur.elapsedSec < prev.elapsedSec) return false
+      if (
+        cur.label !== label
+        || !compatibleUnitFamilies(countFamily, cur.countFamily)
+        || !compatibleUnitFamilies(rateFamily, cur.rateFamily)
+        || cur.scaled < prev.scaled
+        || cur.elapsedSec < prev.elapsedSec
+      ) return false
+      countFamily = mergeUnitFamilies(countFamily, cur.countFamily)
+      rateFamily = mergeUnitFamilies(rateFamily, cur.rateFamily)
     }
     // If the final frame is also a tqdm-shaped record, verify it continues the same
-    // monotonic stream rather than resetting for a separate transfer record.
+    // monotonic stream rather than resetting or switching unit systems for a separate transfer.
     const last = parseTqdmFrame(nonEmptyFrames.at(-1))
     if (last !== undefined) {
       const prev = parsedEarlier.at(-1)
-      if (last.key !== firstKey || last.scaled < prev.scaled || last.elapsedSec < prev.elapsedSec) return false
+      if (
+        last.label !== label
+        || !compatibleUnitFamilies(countFamily, last.countFamily)
+        || !compatibleUnitFamilies(rateFamily, last.rateFamily)
+        || last.scaled < prev.scaled
+        || last.elapsedSec < prev.elapsedSec
+      ) return false
     }
     return true
   }
