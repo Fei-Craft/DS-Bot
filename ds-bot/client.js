@@ -72308,13 +72308,17 @@ ${summary}`).normalize("NFKC");
 function evaluateAutonomyBoundary(actionRequest, {
   autonomy = DEFAULT_AUTONOMY,
   protectedBranches = PROTECTED_GIT_BRANCHES,
+  proposalApproved = false,
+  actionApproved = false,
   approvedByHuman = false
 } = {}) {
   const req = actionRequest && typeof actionRequest === "object" ? actionRequest : {};
   const action = String(req.action ?? "").trim().toLowerCase();
   const level = isAutonomyLevel(autonomy) ? autonomy : DEFAULT_AUTONOMY;
+  const l3ActionApproved = actionApproved === true || approvedByHuman === true;
+  const canAdmitProposal = proposalApproved === true || l3ActionApproved;
   if (action === "public_message" || action === "public_comment" || action === "external_send") {
-    if (!approvedByHuman) {
+    if (!l3ActionApproved) {
       if (req.reason === "autonomy_delegation_or_config_mutation") {
         return {
           allowed: false,
@@ -72332,8 +72336,8 @@ function evaluateAutonomyBoundary(actionRequest, {
     }
   }
   if (action === "delete_user_data" || action === "destructive_overwrite") {
-    if (!approvedByHuman) {
-      if (req.reason === "git_hook_capable_subcommand" || req.reason === "git_config_override" || req.reason === "git_unsafe_global_flag" || req.reason === "git_unsafe_repo_config" || req.reason === "git_unverified_subcommand" || req.reason === "git_grep_pager_exec" || req.reason === "git_unsafe_subcommand_flag") {
+    if (!l3ActionApproved) {
+      if (req.reason === "git_hook_capable_subcommand" || req.reason === "git_config_override" || req.reason === "git_unsafe_global_flag" || req.reason === "git_unsafe_repo_config" || req.reason === "git_unverified_subcommand" || req.reason === "git_grep_pager_exec" || req.reason === "git_unsafe_subcommand_flag" || req.reason === "git_branch_mutation") {
         return {
           allowed: false,
           riskTier: "L3",
@@ -72341,7 +72345,7 @@ function evaluateAutonomyBoundary(actionRequest, {
           reason: "Mutating or hook-capable Git commands are blocked in raw shell during autonomous turns; edit workspace files directly and ask the user for Git branch/commit/push actions."
         };
       }
-      if (req.reason === "unverified_shell_executable" || req.reason === "unverified_interpreter_exec" || req.reason === "unverified_code_execution" || req.reason === "nested_shell_eval" || req.reason === "unverified_write_flag" || req.reason === "unverified_pwsh_flag" || req.reason === "pwsh_unverified_syntax" || req.reason === "dynamic_shell_expansion" || req.reason === "compound_shell_syntax" || req.reason === "unclosed_shell_quote" || req.reason === "shell_heredoc_blocked" || req.reason === "unsafe_env_override" || req.reason === "wrapper_flags_blocked" || req.reason === "shell_function_indirection" || req.reason === "fd_exec_blocked" || req.reason === "sort_exec_blocked") {
+      if (req.reason === "unverified_shell_executable" || req.reason === "unverified_interpreter_exec" || req.reason === "unverified_code_execution" || req.reason === "nested_shell_eval" || req.reason === "unverified_write_flag" || req.reason === "unverified_pwsh_flag" || req.reason === "pwsh_unverified_syntax" || req.reason === "dynamic_shell_expansion" || req.reason === "compound_shell_syntax" || req.reason === "unclosed_shell_quote" || req.reason === "shell_heredoc_blocked" || req.reason === "unsafe_env_override" || req.reason === "wrapper_flags_blocked" || req.reason === "shell_function_indirection" || req.reason === "fd_exec_blocked" || req.reason === "sort_exec_blocked" || req.reason === "shell_cd_unsafe_operator") {
         return {
           allowed: false,
           riskTier: "L3",
@@ -72358,7 +72362,7 @@ function evaluateAutonomyBoundary(actionRequest, {
     }
   }
   if (action === "spend_money" || action === "billing_action") {
-    if (!approvedByHuman) {
+    if (!l3ActionApproved) {
       return {
         allowed: false,
         riskTier: "L3",
@@ -72370,7 +72374,7 @@ function evaluateAutonomyBoundary(actionRequest, {
   if (action === "git_push") {
     const branch = String(req.targetBranch ?? "").trim().replace(/^refs\/heads\//, "");
     const blocked = new Set(protectedBranches.map((b2) => String(b2).trim()));
-    if (branch !== "" && blocked.has(branch) && !approvedByHuman) {
+    if (branch !== "" && blocked.has(branch) && !l3ActionApproved) {
       return {
         allowed: false,
         riskTier: "L3",
@@ -72381,7 +72385,7 @@ function evaluateAutonomyBoundary(actionRequest, {
   }
   if (action === "merge_pr") {
     const target = String(req.targetBranch ?? "").trim().replace(/^refs\/heads\//, "");
-    if ((target === "main" || target === "master") && !approvedByHuman) {
+    if ((target === "main" || target === "master") && !l3ActionApproved) {
       return {
         allowed: false,
         riskTier: "L3",
@@ -72401,7 +72405,7 @@ function evaluateAutonomyBoundary(actionRequest, {
       };
     }
   }
-  if (req.riskTier === "L2" && !approvedByHuman) {
+  if (req.riskTier === "L2" && !canAdmitProposal) {
     return {
       allowed: false,
       riskTier: "L2",
@@ -72409,7 +72413,7 @@ function evaluateAutonomyBoundary(actionRequest, {
       reason: "High-impact or ambiguous trade-offs require user confirmation before execution."
     };
   }
-  if (req.unprompted === true && level === "controlled" && !approvedByHuman) {
+  if (req.unprompted === true && level === "controlled" && !canAdmitProposal) {
     return {
       allowed: false,
       riskTier: req.riskTier ?? "L1",
@@ -72424,6 +72428,7 @@ function splitShellSegments(command, { powerShell = false } = {}) {
   let current2 = "";
   let quote2 = 0;
   let escaped = false;
+  let prevOp = null;
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i];
     if (escaped) {
@@ -72469,13 +72474,23 @@ function splitShellSegments(command, { powerShell = false } = {}) {
       continue;
     }
     if (ch === ";" || ch === "\n" || ch === "\r" || ch === "|" || ch === "&") {
-      if (current2.trim() !== "") segments.push(current2.trim());
+      let op = ch;
+      if ((ch === "&" || ch === "|") && command[i + 1] === ch) {
+        op = ch + ch;
+        i += 1;
+      }
+      if (current2.trim() !== "") {
+        segments.push({ text: current2.trim(), prevOp, nextOp: op });
+      } else if (segments.length > 0 && segments.at(-1).nextOp === null) {
+        segments.at(-1).nextOp = op;
+      }
       current2 = "";
+      prevOp = op;
       continue;
     }
     current2 += ch;
   }
-  if (current2.trim() !== "") segments.push(current2.trim());
+  if (current2.trim() !== "") segments.push({ text: current2.trim(), prevOp, nextOp: null });
   return { segments, unclosedQuote: quote2 !== 0 || escaped };
 }
 function tokenizeShellSegment(segment, { powerShell = false } = {}) {
@@ -72538,7 +72553,7 @@ var NESTED_SHELL_NAMES = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "
 var INLINE_INTERPRETER_NAMES = /* @__PURE__ */ new Set(["python", "python3", "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "osascript", "awk", "gawk", "lua", "rscript"]);
 var SHELL_WRITE_TARGET_TOOLS = /* @__PURE__ */ new Set(["cp", "mv", "tee", "mkdir", "touch"]);
 var SHELL_DELETE_TOOL_NAMES = /* @__PURE__ */ new Set(["rm", "rm.exe", "unlink", "shred", "truncate", "del", "erase", "rmdir", "rmdir.exe", "remove-item", "ri", "rd"]);
-var SHELL_CD_TOOL_NAMES = /* @__PURE__ */ new Set(["cd", "pushd", "set-location", "sl"]);
+var SHELL_CD_TOOL_NAMES = /* @__PURE__ */ new Set(["cd", "chdir", "pushd", "set-location", "sl"]);
 var SAFE_ENV_VAR_NAMES = /* @__PURE__ */ new Set([
   "CI",
   "NO_COLOR",
@@ -73270,7 +73285,7 @@ function inspectShellRedlinesAll(command, {
     requests.push({ action: "delete_user_data", reason: "compound_shell_syntax" });
     return requests;
   }
-  const pushWriteTarget = (rawTarget, reason = null, { fullOverwrite = false, directoryOverwrite = false } = {}) => {
+  const pushWriteTarget = (rawTarget, reason = null, { fullOverwrite = false, directoryOverwrite = false, createsDir = false } = {}) => {
     const target = String(rawTarget ?? "").trim();
     if (target === "") return;
     const resolvedTarget = resolveWithCwd(target, currentCwd);
@@ -73278,9 +73293,11 @@ function inspectShellRedlinesAll(command, {
     if (reason) req.reason = reason;
     if (fullOverwrite) req.fullOverwrite = true;
     if (directoryOverwrite) req.directoryOverwrite = true;
+    if (createsDir) req.createsDir = true;
     requests.push(req);
   };
-  for (const seg of segments) {
+  for (const segObj of segments) {
+    const seg = segObj.text;
     if (SHELL_FUNCTION_DEF_RE.test(seg)) {
       requests.push({ action: "delete_user_data", reason: "shell_function_indirection" });
       continue;
@@ -73358,6 +73375,11 @@ function inspectShellRedlinesAll(command, {
     const headBase = basenameLower(tokens[headIdx] ?? "");
     const segTokens = tokens.slice(headIdx);
     if (SHELL_CD_TOOL_NAMES.has(headBase)) {
+      const unsafeCdOp = segObj.prevOp === "|" || segObj.prevOp === "||" || segObj.prevOp === "&" || segObj.nextOp === "|" || segObj.nextOp === "||" || segObj.nextOp === "&";
+      if (unsafeCdOp) {
+        requests.push({ action: "delete_user_data", reason: "shell_cd_unsafe_operator" });
+        continue;
+      }
       const args = segTokens.slice(1).filter((t2) => t2 !== "--" && t2 !== "-L" && t2 !== "-P");
       const dirArg = args[0] ?? "";
       if (args.length !== 1 || dirArg === "" || dirArg === "-" || dirArg.startsWith("~") || /[$*?]/.test(dirArg)) {
@@ -73443,7 +73465,7 @@ function inspectShellRedlinesAll(command, {
         } else {
           const isUnpack = officeCmd === "unpack";
           for (const outPath of officeFiles.slice(1)) {
-            pushWriteTarget(outPath, null, { fullOverwrite: true, directoryOverwrite: isUnpack });
+            pushWriteTarget(outPath, null, { fullOverwrite: true, directoryOverwrite: isUnpack, createsDir: isUnpack });
           }
         }
       } else if (officeInPlace) {
@@ -73777,11 +73799,81 @@ function inspectShellRedlinesAll(command, {
           requests.push({ action: "delete_user_data", reason: "git_clean" });
         }
       } else if (subcmd === "branch") {
-        const hasMutateFlag = gitRest.some((t2) => t2 === "-D" || t2 === "-d" || t2 === "--delete" || t2 === "-f" || t2 === "--force" || t2 === "-m" || t2 === "-M" || t2 === "--move" || t2 === "-c" || t2 === "-C" || t2 === "--copy" || t2 === "--edit-description" || t2 === "-u" || t2 === "--set-upstream-to" || t2 === "--unset-upstream");
-        const hasListFlag = gitRest.some((t2) => t2 === "-l" || t2 === "--list" || t2 === "-a" || t2 === "--all" || t2 === "-r" || t2 === "--remotes" || t2 === "--show-current" || t2 === "--contains" || t2 === "--merged" || t2 === "--no-merged");
-        const pos = gitRest.filter((t2) => !t2.startsWith("-"));
-        if (hasMutateFlag || !hasListFlag && pos.length > 0) {
-          requests.push({ action: "delete_user_data", reason: "git_branch_delete" });
+        const GIT_BRANCH_READONLY_BOOL_FLAGS = /* @__PURE__ */ new Set([
+          "-a",
+          "--all",
+          "-r",
+          "--remotes",
+          "-l",
+          "--list",
+          "-v",
+          "-vv",
+          "--verbose",
+          "--show-current",
+          "--merged",
+          "--no-merged",
+          "--abbrev",
+          "--no-abbrev",
+          "--color",
+          "--no-color",
+          "--column",
+          "--no-column",
+          "-i",
+          "--ignore-case"
+        ]);
+        const GIT_BRANCH_READONLY_VALUE_FLAGS = /* @__PURE__ */ new Set([
+          "--contains",
+          "--no-contains",
+          "--merged",
+          "--no-merged",
+          "--points-at",
+          "--sort",
+          "--format",
+          "--abbrev",
+          "--color",
+          "--column"
+        ]);
+        let hasPatternListFlag = false;
+        let blockedBranch = false;
+        const branchPos = [];
+        for (let k = 0; k < gitRest.length; k += 1) {
+          const t2 = gitRest[k];
+          if (t2 === "--") {
+            branchPos.push(...gitRest.slice(k + 1));
+            break;
+          }
+          if (t2 === "-l" || t2 === "--list") {
+            hasPatternListFlag = true;
+            continue;
+          }
+          if (t2.startsWith("-")) {
+            const eqIdx = t2.indexOf("=");
+            if (eqIdx > 2) {
+              const flagName = t2.slice(0, eqIdx);
+              if (!GIT_BRANCH_READONLY_VALUE_FLAGS.has(flagName)) {
+                blockedBranch = true;
+                break;
+              }
+              continue;
+            }
+            if (GIT_BRANCH_READONLY_VALUE_FLAGS.has(t2)) {
+              if (k + 1 < gitRest.length && !gitRest[k + 1].startsWith("-")) k += 1;
+              else if (!GIT_BRANCH_READONLY_BOOL_FLAGS.has(t2)) {
+                blockedBranch = true;
+                break;
+              }
+              continue;
+            }
+            if (!GIT_BRANCH_READONLY_BOOL_FLAGS.has(t2)) {
+              blockedBranch = true;
+              break;
+            }
+            continue;
+          }
+          branchPos.push(t2);
+        }
+        if (blockedBranch || !hasPatternListFlag && branchPos.length > 0) {
+          requests.push({ action: "delete_user_data", reason: "git_branch_mutation" });
         }
       } else if (subcmd === "remote") {
         const remotePos = gitRest.filter((t2) => !t2.startsWith("-"));
@@ -73904,8 +73996,15 @@ function inspectShellRedlinesAll(command, {
       continue;
     }
     const writeTargets = [];
-    const addWriteTarget = (path2, fullOverwrite = false, directoryOverwrite = false) => {
-      if (path2) writeTargets.push({ path: path2, fullOverwrite: fullOverwrite === true, directoryOverwrite: directoryOverwrite === true });
+    const addWriteTarget = (path2, fullOverwrite = false, directoryOverwrite = false, createsDir = false) => {
+      if (path2) {
+        writeTargets.push({
+          path: path2,
+          fullOverwrite: fullOverwrite === true,
+          directoryOverwrite: directoryOverwrite === true,
+          createsDir: createsDir === true
+        });
+      }
     };
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
       if (headBase === "tee") {
@@ -73938,7 +74037,7 @@ function inspectShellRedlinesAll(command, {
         for (let k = 0; k < mkdirArgs.length; k += 1) {
           const t2 = mkdirArgs[k];
           if (t2 === "--") {
-            for (const d of mkdirArgs.slice(k + 1)) addWriteTarget(d, false);
+            for (const d of mkdirArgs.slice(k + 1)) addWriteTarget(d, false, false, true);
             break;
           }
           if (t2.startsWith("-")) {
@@ -73956,7 +74055,7 @@ function inspectShellRedlinesAll(command, {
             requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
             break;
           }
-          addWriteTarget(t2, false);
+          addWriteTarget(t2, false, false, true);
         }
       } else if (headBase === "touch") {
         const touchArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TOUCH_VALUE_SHORT_FLAGS, powerShell });
@@ -74381,7 +74480,8 @@ function inspectShellRedlinesAll(command, {
     for (const target of writeTargets) {
       pushWriteTarget(target.path, null, {
         fullOverwrite: target.fullOverwrite === true,
-        directoryOverwrite: target.directoryOverwrite === true
+        directoryOverwrite: target.directoryOverwrite === true,
+        createsDir: target.createsDir === true
       });
     }
   }

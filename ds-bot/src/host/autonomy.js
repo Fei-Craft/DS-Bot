@@ -3,8 +3,8 @@
 // adaptive idle heartbeat, reversible preference learning, and stepped non-auto
 // trust recommendations.
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, resolve, sep } from 'node:path'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { classify as classifyComputerCall } from './computer/catalog.js'
 import { cliPath as officeCliPath } from './office-skills.js'
@@ -94,12 +94,24 @@ const SCHEMA_SQL = `
     exchange_id TEXT,
     session_id TEXT,
     created_files_json TEXT,
+    created_dirs_json TEXT,
     workspace_baseline_json TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_autonomy_opp_bot_status ON opportunities(bot_id, status, updated_at DESC);
   CREATE INDEX IF NOT EXISTS idx_autonomy_opp_bot_fp ON opportunities(bot_id, fingerprint);
+
+  CREATE TABLE IF NOT EXISTS autonomy_artifacts (
+    workspace_root TEXT NOT NULL,
+    rel_path TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    opp_id TEXT,
+    file_stat TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (workspace_root, rel_path)
+  );
+  CREATE INDEX IF NOT EXISTS idx_autonomy_artifacts_ws ON autonomy_artifacts(workspace_root);
 
   CREATE TABLE IF NOT EXISTS dismissals (
     bot_id TEXT NOT NULL,
@@ -191,8 +203,8 @@ const SCHEMA_SQL = `
   );
 `
 
-function buildInitiativePrompt(signal, { tier, approvedByHuman, receiptShortTag }) {
-  const modeNote = approvedByHuman
+function buildInitiativePrompt(signal, { tier, proposalApproved, receiptShortTag }) {
+  const modeNote = proposalApproved
     ? 'User explicitly approved this autonomous initiative.'
     : tier === 'autonomous'
       ? 'Autonomous initiative (Very proactive): complete end-to-end verification and produce a ready deliverable.'
@@ -285,7 +297,7 @@ export function install(rt) {
   const lastUserActivityByBot = new Map() // botId -> timestampMs
   // FIFO queue of active/queued autonomy turns per Bot (strictly matched by sessionId so
   // unrelated group/task/subagent turns never finalize or strip the L3 firewall of an own-chat turn).
-  const activeTurnsByBot = new Map() // botId -> Array<{ oppId, botId, sessionId, exchangeId, started, dispatching, turnId, retriedFromTurnId, fingerprint, title, category, tier, approvedByHuman, startedAt }>
+  const activeTurnsByBot = new Map() // botId -> Array<{ oppId, botId, sessionId, exchangeId, started, dispatching, turnId, retriedFromTurnId, fingerprint, title, category, tier, proposalApproved, startedAt }>
   const activeTurnBySession = new Map() // sessionId -> current DSH turn number (set on turn/start, cleared on turn/end)
   const sessionCwdBySession = new Map() // sessionId -> absolute cwd updated by allowed working_directory calls
   const inFlightScanByBot = new Map() // botId -> Promise (serializes concurrent scans per Bot)
@@ -628,7 +640,7 @@ export function install(rt) {
         for (const item of evicted) {
           if (!item.oppId) continue
           const reason = item.interruptedByCrash ? 'host_restarted' : 'turn_orphaned'
-          if (item.approvedByHuman === true) reopenStmt.run(reason, nowMs, item.oppId)
+          if (item.proposalApproved === true) reopenStmt.run(reason, nowMs, item.oppId)
           else stopStmt.run(reason, nowMs, item.oppId)
         }
         rt.inboxChanged?.()
@@ -734,11 +746,113 @@ export function install(rt) {
       if (!cols.some(c => c.name === 'created_files_json')) {
         db.exec('ALTER TABLE opportunities ADD COLUMN created_files_json TEXT;')
       }
+      if (!cols.some(c => c.name === 'created_dirs_json')) {
+        db.exec('ALTER TABLE opportunities ADD COLUMN created_dirs_json TEXT;')
+      }
       if (!cols.some(c => c.name === 'workspace_baseline_json')) {
         db.exec('ALTER TABLE opportunities ADD COLUMN workspace_baseline_json TEXT;')
       }
     }
     return db
+  }
+
+  function normalizeWorkspaceRoot(dir) {
+    if (typeof dir !== 'string' || dir.trim() === '') return null
+    try {
+      return realpathSync(dir.trim())
+    } catch {
+      return resolve(dir.trim())
+    }
+  }
+
+  function isPathOwnedByTurn(absPath, createdFiles, createdDirs) {
+    if (!absPath) return false
+    const norm = normalizeComparePath(absPath)
+    if (createdFiles instanceof Set && createdFiles.has(norm)) return true
+    if (createdDirs instanceof Set) {
+      for (const dir of createdDirs) {
+        if (!dir) continue
+        if (norm === dir) return true
+        const prefix = dir.endsWith(sep) ? dir : dir + sep
+        if (norm.startsWith(prefix)) return true
+      }
+    }
+    return false
+  }
+
+  function recordAutonomyArtifacts(conn, { botId, oppId, workspaceDir, createdFiles, createdDirs, nowMs }) {
+    if (!conn || !workspaceDir) return
+    const wsRoot = normalizeWorkspaceRoot(workspaceDir)
+    if (!wsRoot) return
+    const wsRootKey = normalizeComparePath(wsRoot)
+    const upsert = conn.prepare(`
+      INSERT INTO autonomy_artifacts (workspace_root, rel_path, bot_id, opp_id, file_stat, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(workspace_root, rel_path) DO UPDATE SET
+        bot_id = excluded.bot_id,
+        opp_id = excluded.opp_id,
+        file_stat = excluded.file_stat,
+        updated_at = excluded.updated_at
+    `)
+    const recordFileAbs = (absFile) => {
+      let st
+      try { st = lstatSync(absFile) } catch { return }
+      if (st.isSymbolicLink() || !st.isFile()) return
+      let realAbs = absFile
+      try { realAbs = realpathSync(absFile) } catch {}
+      const rel = relative(wsRoot, realAbs).replace(/\\/g, '/')
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) return
+      const token = `${st.size}:${Math.trunc(st.mtimeMs)}`
+      upsert.run(wsRootKey, rel, botId, oppId ?? null, token, nowMs)
+    }
+    if (createdFiles instanceof Set) {
+      for (const p of createdFiles) recordFileAbs(p)
+    }
+    if (createdDirs instanceof Set) {
+      let visited = 0
+      const maxFiles = 256
+      for (const dirPath of createdDirs) {
+        const stack = [dirPath]
+        while (stack.length > 0 && visited < maxFiles) {
+          const cur = stack.pop()
+          let entries
+          try { entries = readdirSync(cur, { withFileTypes: true }) } catch { continue }
+          for (const entry of entries) {
+            if (visited >= maxFiles) break
+            if (entry.isSymbolicLink() || entry.name === '.git' || entry.name === '.DS_Store') continue
+            const full = join(cur, entry.name)
+            if (entry.isDirectory()) stack.push(full)
+            else if (entry.isFile()) {
+              visited += 1
+              recordFileAbs(full)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function loadAutonomyArtifactsMap(conn, workspaceDir) {
+    const out = new Map()
+    if (!conn || !workspaceDir) return out
+    const wsRoot = normalizeWorkspaceRoot(workspaceDir)
+    if (!wsRoot) return out
+    try {
+      const rows = conn.prepare('SELECT rel_path, file_stat FROM autonomy_artifacts WHERE workspace_root = ?').all(normalizeComparePath(wsRoot))
+      for (const row of rows) {
+        if (typeof row.rel_path === 'string' && typeof row.file_stat === 'string') {
+          out.set(row.rel_path, row.file_stat)
+        }
+      }
+    } catch {}
+    return out
+  }
+
+  function isUntouchedAutonomyArtifact(relPath, liveFileStats, artifactsMap) {
+    if (!relPath || !(artifactsMap instanceof Map) || !artifactsMap.has(relPath)) return false
+    const recordedStat = artifactsMap.get(relPath)
+    if (!recordedStat) return false
+    return liveFileStats?.[relPath] === recordedStat
   }
 
   function serializeWorkspaceBaseline(baseline) {
@@ -785,7 +899,7 @@ export function install(rt) {
     return new Set(Array.isArray(parsed) ? parsed.filter(p => typeof p === 'string' && p !== '') : [])
   }
 
-  function persistTurnRuntimeState(oppId, { createdFiles, workspaceBaseline } = {}) {
+  function persistTurnRuntimeState(oppId, { createdFiles, createdDirs, workspaceBaseline } = {}) {
     if (!oppId || disposed || !existsSync(dbPath) || rt.readOnly?.() !== undefined) return
     try {
       assertWriteLease('autonomy-turn-state')
@@ -795,6 +909,10 @@ export function install(rt) {
       if (createdFiles !== undefined) {
         sets.push('created_files_json = ?')
         params.push(JSON.stringify(createdFiles instanceof Set ? [...createdFiles] : []))
+      }
+      if (createdDirs !== undefined) {
+        sets.push('created_dirs_json = ?')
+        params.push(JSON.stringify(createdDirs instanceof Set ? [...createdDirs] : []))
       }
       if (workspaceBaseline !== undefined) {
         sets.push('workspace_baseline_json = ?')
@@ -898,7 +1016,7 @@ export function install(rt) {
       }
 
       const nowMs = now()
-      const approvedByHuman = row.delivery_type === 'human_approved'
+      const proposalApproved = row.delivery_type === 'human_approved'
       const liveInProcess = Boolean(rt.workView?.()?.[row.bot_id])
       const entryShape = {
         oppId: row.id,
@@ -914,11 +1032,12 @@ export function install(rt) {
         title: row.title,
         category: row.category,
         tier,
-        approvedByHuman,
+        proposalApproved,
         durableAdopted: true,
         startedAt: nowMs,
         evidence: createTurnEvidence(),
         createdFiles: deserializeCreatedFiles(row.created_files_json),
+        createdDirs: deserializeCreatedFiles(row.created_dirs_json),
         workspaceBaseline: deserializeWorkspaceBaseline(row.workspace_baseline_json, effectiveBotWorkDir(bot)),
       }
 
@@ -931,7 +1050,7 @@ export function install(rt) {
         // in memory, so settle cleanly instead of hijacking the next user turn or wedging scans.
         if (liveInProcess) {
           enqueueActiveTurn(entryShape)
-        } else if (approvedByHuman) {
+        } else if (proposalApproved) {
           conn.prepare("UPDATE opportunities SET status = 'pending', deferred_reason = 'host_restarted', exchange_id = NULL, updated_at = ? WHERE id = ?")
             .run(nowMs, row.id)
         } else {
@@ -958,7 +1077,7 @@ export function install(rt) {
         // Unclean host crash / process interruption (`cancelCause: 'interrupted'` in `dsh-adapter.js`)
         // MUST NOT be misclassified as user-initiated terminal `cancelled`: reopen human-approved
         // proposals to Inbox and mark unprompted rows `stopped` (`host_restarted`) so work is not lost.
-        if (approvedByHuman) {
+        if (proposalApproved) {
           conn.prepare("UPDATE opportunities SET status = 'pending', deferred_reason = 'host_restarted', exchange_id = NULL, updated_at = ? WHERE id = ?")
             .run(nowMs, row.id)
         } else {
@@ -976,7 +1095,7 @@ export function install(rt) {
       } else if (delivery.status === 'not_found') {
         // Confirmed missing from durable DSH delivery state (`not_found`): safe to restore
         // human-approved proposals to Inbox (even during quiet hours) and stop unprompted rows.
-        if (approvedByHuman) {
+        if (proposalApproved) {
           conn.prepare("UPDATE opportunities SET status = 'pending', deferred_reason = 'host_restarted', exchange_id = NULL, updated_at = ? WHERE id = ?")
             .run(nowMs, row.id)
         } else {
@@ -1318,25 +1437,34 @@ export function install(rt) {
         // resolved cleanly before `evaluateAutonomyBoundary` inspects `targetPath`.
         const canonicalTarget = resolvePathThroughSymlinks(req.targetPath, { baseDir: baseDir ?? roots[0] })
         if (canonicalTarget) req.targetPath = canonicalTarget
-        if (req.reason === 'git_workdir_check' || req.reason === 'git_cd_check') {
+        if (req.reason === 'shell_cd_target') {
+          // Verify `cd` targets an actual existing directory so `cd existing.txt; ...` or
+          // `cd nonexistent; ...` can NEVER desync static `currentCwd` from real shell execution.
+          let isExistingDir = false
+          if (canonicalTarget) {
+            try { isExistingDir = statSync(canonicalTarget).isDirectory() } catch {}
+          }
+          if (!isExistingDir) {
+            req.outsideWorkspace = true
+            req.reason = 'shell_cd_not_a_directory'
+          }
+        } else if (req.reason === 'git_workdir_check' || req.reason === 'git_cd_check') {
           const resolvedGitTarget = canonicalTarget ?? resolveAgainstCwd(req.targetPath, baseDir)
           if (resolvedGitTarget && !isGitRepoConfigSafe(resolvedGitTarget)) {
             return evaluateAutonomyBoundary(
               { action: 'delete_user_data', tool: req.tool, reason: 'git_unsafe_repo_config' },
-              { autonomy, approvedByHuman: false },
+              { autonomy, actionApproved: false, approvedByHuman: false },
             )
           }
         } else if (!CHECK_ONLY_WRITE_REASONS.has(req.reason)) {
           // Strict non-destructive existing-file fence across ALL workspaces and ALL write tools
           // (`write`, `edit`, `str_replace_editor`, `multi_edit`, `apply_patch`, `>`, `>>`, `tee`,
           // `cp`, `mv`, `touch`, `sort -o`, `tree -o`, `uniq`, `curl -o/-O`, `wget -O`, `git --output`,
-          // `office.js`): autonomous turns may create NEW draft files and refine files created during
-          // THIS turn (`options.createdFiles`), but in-place mutation of any PRE-EXISTING user file is
-          // blocked at L3 as `destructive_overwrite`.
+          // `office.js`): autonomous turns may create NEW draft files and refine files/dirs created
+          // during THIS turn (`options.createdFiles`/`options.createdDirs`), but in-place mutation of
+          // any PRE-EXISTING user file or directory is blocked at L3 as `destructive_overwrite`.
           const absTarget = canonicalTarget
-          const createdByThisTurn = options?.createdFiles instanceof Set
-            && absTarget
-            && options.createdFiles.has(normalizeComparePath(absTarget))
+          const createdByThisTurn = isPathOwnedByTurn(absTarget, options?.createdFiles, options?.createdDirs)
           if (absTarget && !createdByThisTurn && existsSync(absTarget)) {
             try {
               const st = lstatSync(absTarget)
@@ -1352,8 +1480,10 @@ export function install(rt) {
         }
       }
     }
+    const proposalApproved = options?.proposalApproved === true || req.proposalApproved === true
+    const actionApproved = options?.actionApproved === true || req.actionApproved === true
     const approvedByHuman = options?.approvedByHuman === true || req.approvedByHuman === true
-    return evaluateAutonomyBoundary(req, { autonomy, approvedByHuman })
+    return evaluateAutonomyBoundary(req, { autonomy, proposalApproved, actionApproved, approvedByHuman })
   }
 
   function extractToolActionRequests(toolName, args, { sessionCwd = null, blockNetworkEgress = false } = {}) {
@@ -1604,11 +1734,22 @@ export function install(rt) {
     try {
       const conn = ensureDb({ write: true })
       const finishedAt = now()
+      // Record final `size:mtimeMs` stats for files/dirs created during this autonomy turn so
+      // untouched autonomy drafts do not self-lock subsequent scans as dirty human work, while
+      // any later human edit to those drafts immediately changes their stat and triggers yield.
+      recordAutonomyArtifacts(conn, {
+        botId,
+        oppId: active.oppId,
+        workspaceDir: effectiveBotWorkDir(rt.botOf(botId)),
+        createdFiles: active.createdFiles,
+        createdDirs: active.createdDirs,
+        nowMs: finishedAt,
+      })
       if (status === 'delivered') {
         const ev = active.evidence ?? createTurnEvidence()
         const completionReceipt = signAndStoreReceipt(conn, {
           botId,
-          kind: active.approvedByHuman
+          kind: active.proposalApproved
             ? 'human_approved_completed'
             : active.tier === 'autonomous'
               ? 'autonomous_completed'
@@ -1636,7 +1777,7 @@ export function install(rt) {
         `).run(
           `tr_${randomUUID().slice(0, 12)}`,
           botId,
-          active.approvedByHuman ? 'accepted' : 'completed_unreviewed',
+          active.proposalApproved ? 'accepted' : 'completed_unreviewed',
           active.tier,
           JSON.stringify({ id: active.oppId, fingerprint: active.fingerprint }),
           finishedAt,
@@ -1671,13 +1812,13 @@ export function install(rt) {
     }
   }
 
-  async function dispatchInitiativeToBot(bot, signal, { oppId, tier, approvedByHuman, receipt, exchangeId: providedExchangeId = null, workspaceBaseline = null }) {
+  async function dispatchInitiativeToBot(bot, signal, { oppId, tier, proposalApproved = false, receipt, exchangeId: providedExchangeId = null, workspaceBaseline = null }) {
     const promptText = buildInitiativePrompt(signal, {
       tier,
-      approvedByHuman,
+      proposalApproved,
       receiptShortTag: receipt?.shortTag ?? '',
     })
-    const role = approvedByHuman ? 'autonomy-approved' : 'autonomy'
+    const role = proposalApproved ? 'autonomy-approved' : 'autonomy'
     const sessionId = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
     const exchangeId = typeof providedExchangeId === 'string' && providedExchangeId !== ''
       ? providedExchangeId
@@ -1696,15 +1837,16 @@ export function install(rt) {
       title: signal.title,
       category: signal.category,
       tier,
-      approvedByHuman,
+      proposalApproved,
       startedAt: now(),
       evidence: createTurnEvidence(),
       createdFiles: new Set(),
+      createdDirs: new Set(),
       workspaceBaseline,
     }
-    persistTurnRuntimeState(oppId, { createdFiles: entry.createdFiles, workspaceBaseline })
+    persistTurnRuntimeState(oppId, { createdFiles: entry.createdFiles, createdDirs: entry.createdDirs, workspaceBaseline })
     if (typeof rt.config?.autonomyDispatcher === 'function') {
-      const res = await rt.config.autonomyDispatcher({ bot, signal, tier, approvedByHuman, prompt: promptText, receipt, exchangeId })
+      const res = await rt.config.autonomyDispatcher({ bot, signal, tier, proposalApproved, approvedByHuman: proposalApproved, prompt: promptText, receipt, exchangeId })
       if (res && res.async === true) {
         if (typeof res.exchangeId === 'string' && res.exchangeId !== '') {
           entry.exchangeId = res.exchangeId
@@ -1973,38 +2115,44 @@ export function install(rt) {
       }
     }
 
-    // Re-verify Bot existence, human presence, busy state, and quiet hours after all async awaits
-    // before writing to SQLite or dispatching, so deleted Bots never resurrect and live turns never race.
-    if (isBotGone(bot.id)) {
-      return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
+    // Re-verify Bot existence, human presence, busy state, and quiet hours after ALL async awaits
+    // (including the fresh `inspectWorkspacePresence` below) before writing to SQLite or dispatching,
+    // closing any TOCTOU window where a user message or proposal approval arrives mid-scan.
+    const checkPostAwaitPause = (checkNowMs) => {
+      if (isBotGone(bot.id)) {
+        return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
+      }
+      const postActiveSid = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
+      const postBusy = Boolean(rt.workView?.()?.[bot.id])
+        || queueOfBot(bot.id).length > 0
+        || (rt.unreadOf?.(postActiveSid) ?? []).length > 0
+      const postPendingWait = hasPendingUserWaitForBot(bot)
+      const postLastUserAt = lastUserActivityByBot.get(bot.id) ?? 0
+      const postRecentlyActive = postLastUserAt > 0 && (checkNowMs - postLastUserAt) < policy.humanIdleMs
+      const postSiblingBusy = autonomy !== 'controlled' && hasSiblingBotBusyInWorkspace(bot.id, workspaceDir)
+      if (postBusy || postPendingWait || postRecentlyActive || postSiblingBusy) {
+        const pauseCode = (!postBusy && !postPendingWait && !postRecentlyActive && postSiblingBusy) ? 'workspace_busy' : 'human_active'
+        meta.pausedReason = pauseCode
+        runtimeBotState.set(bot.id, meta)
+        return { botId: bot.id, autonomy, pausedReason: pauseCode, yieldedToHuman: true, zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
+      }
+      if (isQuietHoursEffective(ensureDb({ write: false }), policy.quietHours, checkNowMs, bot.id)) {
+        meta.pausedReason = 'quiet_hours'
+        runtimeBotState.set(bot.id, meta)
+        return { botId: bot.id, autonomy, pausedReason: 'quiet_hours', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
+      }
+      return null
     }
-    const postNowMs = now()
-    const postActiveSid = rt.chatOf?.(bot.id) ?? bot.sessionId ?? bot.id
-    const postBusy = Boolean(rt.workView?.()?.[bot.id])
-      || queueOfBot(bot.id).length > 0
-      || (rt.unreadOf?.(postActiveSid) ?? []).length > 0
-    const postPendingWait = hasPendingUserWaitForBot(bot)
-    const postLastUserAt = lastUserActivityByBot.get(bot.id) ?? 0
-    const postRecentlyActive = postLastUserAt > 0 && (postNowMs - postLastUserAt) < policy.humanIdleMs
-    const postSiblingBusy = autonomy !== 'controlled' && hasSiblingBotBusyInWorkspace(bot.id, workspaceDir)
-    if (postBusy || postPendingWait || postRecentlyActive || postSiblingBusy) {
-      const pauseCode = (!postBusy && !postPendingWait && !postRecentlyActive && postSiblingBusy) ? 'workspace_busy' : 'human_active'
-      meta.pausedReason = pauseCode
-      runtimeBotState.set(bot.id, meta)
-      return { botId: bot.id, autonomy, pausedReason: pauseCode, yieldedToHuman: true, zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
-    }
-    if (isQuietHoursEffective(ensureDb({ write: false }), policy.quietHours, postNowMs, bot.id)) {
-      meta.pausedReason = 'quiet_hours'
-      runtimeBotState.set(bot.id, meta)
-      return { botId: bot.id, autonomy, pausedReason: 'quiet_hours', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
-    }
+    let postNowMs = now()
+    const preFreshPause = checkPostAwaitPause(postNowMs)
+    if (preFreshPause) return preFreshPause
     // Re-evaluate workspace presence FRESH after all async handoff/external awaits so human
     // file edits arriving mid-scan ALWAYS abort auto-dispatch (zero stale-snapshot race!).
     if (autonomy !== 'controlled' && workspaceDir) {
       const freshWorkspace = await inspectWorkspacePresence(workspaceDir, { nowMs: postNowMs, recentEditWindowMs: policy.humanIdleMs })
-      if (isBotGone(bot.id)) {
-        return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
-      }
+      postNowMs = now()
+      const postFreshPause = checkPostAwaitPause(postNowMs)
+      if (postFreshPause) return postFreshPause
       workspace = freshWorkspace
       meta.dirtyFiles = freshWorkspace.dirtyFiles
       if (freshWorkspace.digest !== initialWorkspaceDigest) {
@@ -2133,7 +2281,9 @@ export function install(rt) {
           } catch {}
         }
       }
+      const artifactsMap = workspace.root ? loadAutonomyArtifactsMap(conn, workspace.root) : new Map()
       const dirtyPaths = [...new Set([...workspace.dirtyFiles, ...workspace.recentFiles, ...liveRecentTargets])]
+        .filter(relPath => !isUntouchedAutonomyArtifact(relPath, workspace.fileStats, artifactsMap))
       if (dirtyPaths.length > 0 && autonomy !== 'controlled') {
         yieldedToHuman = true
         meta.pausedReason = 'dirty_workspace'
@@ -2150,8 +2300,9 @@ export function install(rt) {
       const catPref = getCategoryPref(conn, bot.id, signal.category)
       const effectiveTier = (isLocalCliBot || catPref?.demoted_to === 'controlled') ? 'controlled' : autonomy
 
-      // Route A: `controlled` mode OR L2 high-impact/ambiguous trade-off -> surface proposal card only!
-      if (effectiveTier === 'controlled' || signal.riskTier === 'L2') {
+      // Route A: `controlled` mode, L2 high-impact/ambiguous trade-off, OR unconfirmed Bot-authored
+      // memory TODO (`requiresConfirmation`) -> surface proposal card only (never auto-wake)!
+      if (effectiveTier === 'controlled' || signal.riskTier === 'L2' || signal.requiresConfirmation === true) {
         const oppId = existing?.id ?? `auto_${randomUUID().slice(0, 12)}`
         const receipt = signAndStoreReceipt(conn, {
           botId: bot.id,
@@ -2288,7 +2439,7 @@ export function install(rt) {
         const dispatchRes = await dispatchInitiativeToBot(bot, signal, {
           oppId,
           tier: effectiveTier,
-          approvedByHuman: false,
+          proposalApproved: false,
           receipt,
           exchangeId,
           workspaceBaseline: dispatchBaseline,
@@ -2663,8 +2814,7 @@ export function install(rt) {
       }
     }
 
-    const queuedBehindActive = Boolean(rt.workView?.()?.[bot.id]) || queueOfBot(bot.id).length > 0
-    if (approvalWorkspace === null && approvalWorkspaceDir && !queuedBehindActive) {
+    if (approvalWorkspace === null && approvalWorkspaceDir) {
       approvalWorkspace = await inspectWorkspacePresence(approvalWorkspaceDir, {
         nowMs,
         recentEditWindowMs: currentPolicy().humanIdleMs,
@@ -2729,29 +2879,23 @@ export function install(rt) {
 
     let dispatchRes
     try {
-      const approvalBaseline = approvalWorkspaceDir
-        ? (queuedBehindActive || !approvalWorkspace
-          ? {
-            dir: approvalWorkspaceDir,
-            pendingCapture: true,
-            digest: null,
-            baselineDirty: new Set(),
-            fileStats: null,
-            capturedAt: 0,
-          }
-          : {
-            dir: approvalWorkspaceDir,
-            pendingCapture: false,
-            digest: approvalWorkspace.digest,
-            baselineDirty: new Set([...approvalWorkspace.dirtyFiles, ...approvalWorkspace.recentFiles]),
-            fileStats: { ...(approvalWorkspace.fileStats ?? {}) },
-            capturedAt: now(),
-          })
+      // ALWAYS capture a real approval-time baseline (even when queued behind an active turn) so
+      // human edits arriving while queued are NEVER swallowed; earlier autonomy turns' untouched
+      // drafts are recognized via `autonomy_artifacts` instead of deferring baseline capture.
+      const approvalBaseline = approvalWorkspaceDir && approvalWorkspace
+        ? {
+          dir: approvalWorkspaceDir,
+          pendingCapture: false,
+          digest: approvalWorkspace.digest,
+          baselineDirty: new Set([...approvalWorkspace.dirtyFiles, ...approvalWorkspace.recentFiles]),
+          fileStats: { ...(approvalWorkspace.fileStats ?? {}) },
+          capturedAt: now(),
+        }
         : null
       dispatchRes = await dispatchInitiativeToBot(bot, signal, {
         oppId: row.id,
         tier: autonomy,
-        approvedByHuman: true,
+        proposalApproved: true,
         receipt,
         exchangeId,
         workspaceBaseline: approvalBaseline,
@@ -3057,7 +3201,7 @@ export function install(rt) {
     try {
       const conn = ensureDb({ write: true })
       for (const table of [
-        'opportunities', 'dismissals', 'budget_events', 'receipts',
+        'opportunities', 'autonomy_artifacts', 'dismissals', 'budget_events', 'receipts',
         'category_preferences', 'oscillation_state', 'trust_events',
         'trust_dismissed', 'clean_scan_cache', 'guard_counters',
       ]) {
@@ -3237,16 +3381,22 @@ export function install(rt) {
     const activeTurnNo = activeTurnBySession.get(effectiveSid) ?? null
     const activeTargets = activeStartedTurnsForSession(botId, effectiveSid, activeTurnNo)
     const evidenceTargets = activeTargets.length > 0 ? activeTargets : [active]
-    const isUnpromptedTurn = evidenceTargets.some(t => t.approvedByHuman !== true)
+    const isUnpromptedTurn = evidenceTargets.some(t => t.proposalApproved !== true)
     const sessionCwd = resolveLiveSessionCwd(exec, bot)
     const reqs = extractToolActionRequests(exec.name, exec.arguments, {
       sessionCwd,
       blockNetworkEgress: isUnpromptedTurn,
     })
     const createdFilesSet = active.createdFiles instanceof Set ? active.createdFiles : new Set()
+    const createdDirsSet = active.createdDirs instanceof Set ? active.createdDirs : new Set()
     for (const req of reqs) {
-      // Evaluate L3 redlines strictly (`approvedByHuman: false`): proposal-level approval is not action-level L3 approval.
-      const verdict = evaluateBotBoundary(botId, { ...req, approvedByHuman: false }, { createdFiles: createdFilesSet })
+      // Evaluate L3 redlines strictly (`actionApproved: false`, `approvedByHuman: false`):
+      // turn-level proposal approval is NEVER action-level L3 confirmation.
+      const verdict = evaluateBotBoundary(
+        botId,
+        { ...req, proposalApproved: active.proposalApproved === true, actionApproved: false, approvedByHuman: false },
+        { createdFiles: createdFilesSet, createdDirs: createdDirsSet, proposalApproved: active.proposalApproved === true, actionApproved: false, approvedByHuman: false },
+      )
       if (!verdict.allowed) {
         for (const target of evidenceTargets) {
           target.evidence = target.evidence ?? createTurnEvidence()
@@ -3278,16 +3428,18 @@ export function install(rt) {
         nowMs: now(),
         recentEditWindowMs: currentPolicy().humanIdleMs,
       })
+      let artifactsMap = new Map()
+      try { artifactsMap = loadAutonomyArtifactsMap(ensureDb({ write: false }), wsDir) } catch {}
       let humanEditedDuringTurn = liveWs.gitStatusIndeterminate === true
         || (!liveWs.isGitRepo && liveWs.scanTruncated === true)
       if (!humanEditedDuringTurn && active.workspaceBaseline.pendingCapture === true) {
-        // Queued back-to-back approved turn or restarted turn without a persisted snapshot:
-        // for unprompted turns, fail closed if any non-turn dirty/recent edits are already present;
-        // otherwise capture the fresh baseline at activation/first write and persist it to SQLite.
-        if (active.approvedByHuman !== true) {
+        // Fallback for adopted rows from older DBs lacking a persisted baseline: for unprompted
+        // turns, fail closed if any non-turn, non-autonomy-artifact dirty/recent edits exist.
+        if (active.proposalApproved !== true) {
           for (const relPath of new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])) {
             const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
-            if (absP && createdFilesSet.has(normalizeComparePath(absP))) continue
+            if (isPathOwnedByTurn(absP, createdFilesSet, createdDirsSet)) continue
+            if (isUntouchedAutonomyArtifact(relPath, liveWs.fileStats, artifactsMap)) continue
             humanEditedDuringTurn = true
             break
           }
@@ -3305,8 +3457,9 @@ export function install(rt) {
         const capturedAt = active.workspaceBaseline.capturedAt ?? 0
         for (const relPath of new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])) {
           const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
-          if (absP && createdFilesSet.has(normalizeComparePath(absP))) continue
-          if (active.approvedByHuman === true && baselineDirty.has(relPath)) {
+          if (isPathOwnedByTurn(absP, createdFilesSet, createdDirsSet)) continue
+          if (isUntouchedAutonomyArtifact(relPath, liveWs.fileStats, artifactsMap)) continue
+          if (active.proposalApproved === true && baselineDirty.has(relPath)) {
             let editedAfterCapture = false
             try {
               if (absP && lstatSync(absP).mtimeMs > capturedAt) editedAfterCapture = true
@@ -3323,7 +3476,8 @@ export function install(rt) {
         for (const relPath of new Set([...Object.keys(baseStats), ...Object.keys(liveStats)])) {
           if (baseStats[relPath] === liveStats[relPath]) continue
           const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
-          if (absP && createdFilesSet.has(normalizeComparePath(absP))) continue
+          if (isPathOwnedByTurn(absP, createdFilesSet, createdDirsSet)) continue
+          if (isUntouchedAutonomyArtifact(relPath, liveStats, artifactsMap)) continue
           humanEditedDuringTurn = true
           break
         }
@@ -3347,28 +3501,43 @@ export function install(rt) {
         return { kind: 'deny', reason: 'Paused autonomous file write because human edits were detected in the workspace.' }
       }
     }
-    // Collect newly created target file paths (not pre-existing before `next()`) so subsequent
-    // edits/refinements to THIS turn's own newly created draft files remain allowed.
+    // Collect newly created target file & directory paths (not pre-existing before `next()`) so
+    // subsequent edits/refinements to THIS turn's own newly created draft files and unpacked dirs
+    // (`office.js unpack` / `mkdir`) remain allowed while pre-existing user files stay immutable.
     const candidateNewFiles = []
+    const candidateNewDirs = []
     if (isVerifiedWrite) {
       const botDir = effectiveBotWorkDir(bot)
       for (const req of realWriteReqs) {
         if (typeof req.targetPath !== 'string' || req.targetPath.trim() === '') continue
         const absP = resolvePathThroughSymlinks(req.targetPath, { baseDir: req.cwd ?? sessionCwd ?? botDir })
-        if (absP && !existsSync(absP)) candidateNewFiles.push(normalizeComparePath(absP))
+        if (absP && !existsSync(absP)) {
+          const normP = normalizeComparePath(absP)
+          if (req.createsDir === true) candidateNewDirs.push(normP)
+          else candidateNewFiles.push(normP)
+        }
       }
     }
     const decision = await next()
     if (decision?.kind !== 'allow') return decision
-    // Record verified tool execution evidence, newly created files, and tracked session cwd ONLY after allow.
+    // Record verified tool execution evidence, newly created files/dirs, and tracked session cwd ONLY after allow.
     for (const target of evidenceTargets) {
       target.evidence = target.evidence ?? createTurnEvidence()
       target.evidence.allowedToolCalls += 1
       if (isVerifiedWrite) target.evidence.writeToolCalls += 1
+      let runtimeChanged = false
       if (candidateNewFiles.length > 0) {
         target.createdFiles = target.createdFiles instanceof Set ? target.createdFiles : new Set()
         for (const createdPath of candidateNewFiles) target.createdFiles.add(createdPath)
-        persistTurnRuntimeState(target.oppId, { createdFiles: target.createdFiles })
+        runtimeChanged = true
+      }
+      if (candidateNewDirs.length > 0) {
+        target.createdDirs = target.createdDirs instanceof Set ? target.createdDirs : new Set()
+        for (const createdDir of candidateNewDirs) target.createdDirs.add(createdDir)
+        runtimeChanged = true
+      }
+      if (runtimeChanged) {
+        persistTurnRuntimeState(target.oppId, { createdFiles: target.createdFiles, createdDirs: target.createdDirs })
       }
     }
     if (WORKING_DIR_TOOL_NAMES.has(toolNameLower) && typeof reqs[0]?.targetPath === 'string' && reqs[0].targetPath !== '') {
@@ -3452,10 +3621,11 @@ export function install(rt) {
           title: oppRow?.title ?? '',
           category: oppRow?.category ?? 'autonomy',
           tier: effectiveAutonomy(bot, state.prefs),
-          approvedByHuman: src.role === 'autonomy-approved',
+          proposalApproved: src.role === 'autonomy-approved',
           startedAt: now(),
           evidence: createTurnEvidence(),
           createdFiles: deserializeCreatedFiles(oppRow?.created_files_json),
+          createdDirs: deserializeCreatedFiles(oppRow?.created_dirs_json),
           workspaceBaseline: deserializeWorkspaceBaseline(oppRow?.workspace_baseline_json, effectiveBotWorkDir(bot)),
         })
       }
@@ -3474,10 +3644,10 @@ export function install(rt) {
         active.evidence.assistantChars += txt.length
         if (event.type === 'assistant/message') {
           if (txt !== '' && active.evidence.assistantMessages.length < 32) {
-            active.evidence.assistantMessages.push(txt.slice(0, 4096))
+            active.evidence.assistantMessages.push(txt.slice(0, 65536))
           }
-        } else if (rawTxt !== '' && active.evidence.assistantDeltaText.length < 16384) {
-          active.evidence.assistantDeltaText += rawTxt.slice(0, 16384 - active.evidence.assistantDeltaText.length)
+        } else if (rawTxt !== '' && active.evidence.assistantDeltaText.length < 65536) {
+          active.evidence.assistantDeltaText += rawTxt.slice(0, 65536 - active.evidence.assistantDeltaText.length)
         }
       }
       return

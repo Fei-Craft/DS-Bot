@@ -150,6 +150,7 @@ export function resolvePathThroughSymlinks(targetPath, { baseDir = null, maxHops
       } catch {
         return null
       }
+      if (hasUnsafeColonPath(linkTarget)) return null
       const expandedRaw = joinRawPath(dirname(candidate), linkTarget)
       const splitLink = splitRawPath(expandedRaw)
       root = splitLink.root
@@ -366,7 +367,13 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
             }
           }
         }
-        dirtyFiles = [...new Set(normalizedDirty)].slice(0, 64)
+        const uniqueDirty = [...new Set(normalizedDirty)]
+        if (uniqueDirty.length > 256) {
+          gitStatusIndeterminate = true
+          dirtyFiles = uniqueDirty.slice(0, 256)
+        } else {
+          dirtyFiles = uniqueDirty
+        }
       } catch {
         dirtyFiles = []
         gitStatusIndeterminate = true
@@ -533,6 +540,17 @@ export function scanBotMemoryCommitments({ home, botId, nowMs = Date.now() }) {
       const fingerprint = `memory:${botId}:${id}:${sha256Short(cleanText, 12)}`
       if (seenFingerprints.has(fingerprint)) continue
       seenFingerprints.add(fingerprint)
+      // Distinguish explicit user-authored / user-confirmed commitments from Bot self-written
+      // `bot_remember` entries (`source: "part N #seq"` / `"task ..."` or non-user `by:`).
+      // Unconfirmed Bot-authored TODOs MUST surface as reviewable proposal cards (never auto-wake).
+      const explicitUserConfirmed = meta.confirmed === true
+        || String(meta.confirmed ?? '').toLowerCase() === 'true'
+        || meta.user_confirmed === true
+        || String(meta.user_confirmed ?? '').toLowerCase() === 'true'
+        || String(meta.by ?? '').trim().toLowerCase() === 'user'
+      const isBotAuthored = /^(?:part|task|auto|bot)\b/i.test(String(meta.source ?? '').trim())
+        || (typeof meta.by === 'string' && meta.by.trim() !== '' && meta.by.trim().toLowerCase() !== 'user')
+      const userConfirmed = explicitUserConfirmed || !isBotAuthored
       const title = cleanText.length > 96 ? `${cleanText.slice(0, 93)}...` : cleanText
       const riskTier = classifySignalRisk({ title, summary: cleanText })
       signals.push({
@@ -543,6 +561,7 @@ export function scanBotMemoryCommitments({ home, botId, nowMs = Date.now() }) {
         title,
         summary: cleanText.slice(0, MAX_SIGNAL_SUMMARY),
         riskTier,
+        requiresConfirmation: !userConfirmed,
         deliverableKind: 'draft_deliverable',
         provenance: {
           kind: 'memory_commitment',
@@ -550,6 +569,8 @@ export function scanBotMemoryCommitments({ home, botId, nowMs = Date.now() }) {
           sourceFile: fileName,
           added: meta.added ?? null,
           by: meta.by ?? null,
+          source: meta.source ?? null,
+          userConfirmed,
         },
         targetPaths: [],
         untrusted: true,

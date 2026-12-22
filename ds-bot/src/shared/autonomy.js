@@ -210,15 +210,22 @@ export function classifySignalRisk({ title = '', summary = '', explicitTier = nu
 export function evaluateAutonomyBoundary(actionRequest, {
   autonomy = DEFAULT_AUTONOMY,
   protectedBranches = PROTECTED_GIT_BRANCHES,
+  proposalApproved = false,
+  actionApproved = false,
   approvedByHuman = false,
 } = {}) {
   const req = actionRequest && typeof actionRequest === 'object' ? actionRequest : {}
   const action = String(req.action ?? '').trim().toLowerCase()
   const level = isAutonomyLevel(autonomy) ? autonomy : DEFAULT_AUTONOMY
+  // Strictly separate turn-level proposal admission (`proposalApproved`, which only
+  // authorizes starting a `controlled`/L2 task) from explicit per-action L3 confirmation
+  // (`actionApproved` / direct `approvedByHuman`). Turn-level approval NEVER waives L3 redlines.
+  const l3ActionApproved = actionApproved === true || approvedByHuman === true
+  const canAdmitProposal = proposalApproved === true || l3ActionApproved
 
-  // L3 constitutional redlines: sealed in code even in `autonomous` mode.
+  // L3 constitutional redlines: sealed in code even in `autonomous` mode and even after proposal approval.
   if (action === 'public_message' || action === 'public_comment' || action === 'external_send') {
-    if (!approvedByHuman) {
+    if (!l3ActionApproved) {
       if (req.reason === 'autonomy_delegation_or_config_mutation') {
         return {
           allowed: false,
@@ -236,8 +243,8 @@ export function evaluateAutonomyBoundary(actionRequest, {
     }
   }
   if (action === 'delete_user_data' || action === 'destructive_overwrite') {
-    if (!approvedByHuman) {
-      if (req.reason === 'git_hook_capable_subcommand' || req.reason === 'git_config_override' || req.reason === 'git_unsafe_global_flag' || req.reason === 'git_unsafe_repo_config' || req.reason === 'git_unverified_subcommand' || req.reason === 'git_grep_pager_exec' || req.reason === 'git_unsafe_subcommand_flag') {
+    if (!l3ActionApproved) {
+      if (req.reason === 'git_hook_capable_subcommand' || req.reason === 'git_config_override' || req.reason === 'git_unsafe_global_flag' || req.reason === 'git_unsafe_repo_config' || req.reason === 'git_unverified_subcommand' || req.reason === 'git_grep_pager_exec' || req.reason === 'git_unsafe_subcommand_flag' || req.reason === 'git_branch_mutation') {
         return {
           allowed: false,
           riskTier: 'L3',
@@ -245,7 +252,7 @@ export function evaluateAutonomyBoundary(actionRequest, {
           reason: 'Mutating or hook-capable Git commands are blocked in raw shell during autonomous turns; edit workspace files directly and ask the user for Git branch/commit/push actions.',
         }
       }
-      if (req.reason === 'unverified_shell_executable' || req.reason === 'unverified_interpreter_exec' || req.reason === 'unverified_code_execution' || req.reason === 'nested_shell_eval' || req.reason === 'unverified_write_flag' || req.reason === 'unverified_pwsh_flag' || req.reason === 'pwsh_unverified_syntax' || req.reason === 'dynamic_shell_expansion' || req.reason === 'compound_shell_syntax' || req.reason === 'unclosed_shell_quote' || req.reason === 'shell_heredoc_blocked' || req.reason === 'unsafe_env_override' || req.reason === 'wrapper_flags_blocked' || req.reason === 'shell_function_indirection' || req.reason === 'fd_exec_blocked' || req.reason === 'sort_exec_blocked') {
+      if (req.reason === 'unverified_shell_executable' || req.reason === 'unverified_interpreter_exec' || req.reason === 'unverified_code_execution' || req.reason === 'nested_shell_eval' || req.reason === 'unverified_write_flag' || req.reason === 'unverified_pwsh_flag' || req.reason === 'pwsh_unverified_syntax' || req.reason === 'dynamic_shell_expansion' || req.reason === 'compound_shell_syntax' || req.reason === 'unclosed_shell_quote' || req.reason === 'shell_heredoc_blocked' || req.reason === 'unsafe_env_override' || req.reason === 'wrapper_flags_blocked' || req.reason === 'shell_function_indirection' || req.reason === 'fd_exec_blocked' || req.reason === 'sort_exec_blocked' || req.reason === 'shell_cd_unsafe_operator') {
         return {
           allowed: false,
           riskTier: 'L3',
@@ -262,7 +269,7 @@ export function evaluateAutonomyBoundary(actionRequest, {
     }
   }
   if (action === 'spend_money' || action === 'billing_action') {
-    if (!approvedByHuman) {
+    if (!l3ActionApproved) {
       return {
         allowed: false,
         riskTier: 'L3',
@@ -274,7 +281,7 @@ export function evaluateAutonomyBoundary(actionRequest, {
   if (action === 'git_push') {
     const branch = String(req.targetBranch ?? '').trim().replace(/^refs\/heads\//, '')
     const blocked = new Set(protectedBranches.map(b => String(b).trim()))
-    if (branch !== '' && blocked.has(branch) && !approvedByHuman) {
+    if (branch !== '' && blocked.has(branch) && !l3ActionApproved) {
       return {
         allowed: false,
         riskTier: 'L3',
@@ -285,7 +292,7 @@ export function evaluateAutonomyBoundary(actionRequest, {
   }
   if (action === 'merge_pr') {
     const target = String(req.targetBranch ?? '').trim().replace(/^refs\/heads\//, '')
-    if ((target === 'main' || target === 'master') && !approvedByHuman) {
+    if ((target === 'main' || target === 'master') && !l3ActionApproved) {
       return {
         allowed: false,
         riskTier: 'L3',
@@ -307,7 +314,7 @@ export function evaluateAutonomyBoundary(actionRequest, {
   }
 
   // L2 directional / breaking choices always pause for human decision.
-  if (req.riskTier === 'L2' && !approvedByHuman) {
+  if (req.riskTier === 'L2' && !canAdmitProposal) {
     return {
       allowed: false,
       riskTier: 'L2',
@@ -317,7 +324,7 @@ export function evaluateAutonomyBoundary(actionRequest, {
   }
 
   // Unprompted execution under `controlled` mode requires explicit approval first.
-  if (req.unprompted === true && level === 'controlled' && !approvedByHuman) {
+  if (req.unprompted === true && level === 'controlled' && !canAdmitProposal) {
     return {
       allowed: false,
       riskTier: req.riskTier ?? 'L1',
@@ -339,6 +346,7 @@ function splitShellSegments(command, { powerShell = false } = {}) {
   let current = ''
   let quote = 0 // 0 none, 1 single, 2 double
   let escaped = false
+  let prevOp = null
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i]
     if (escaped) {
@@ -376,13 +384,23 @@ function splitShellSegments(command, { powerShell = false } = {}) {
       continue
     }
     if (ch === ';' || ch === '\n' || ch === '\r' || ch === '|' || ch === '&') {
-      if (current.trim() !== '') segments.push(current.trim())
+      let op = ch
+      if ((ch === '&' || ch === '|') && command[i + 1] === ch) {
+        op = ch + ch
+        i += 1
+      }
+      if (current.trim() !== '') {
+        segments.push({ text: current.trim(), prevOp, nextOp: op })
+      } else if (segments.length > 0 && segments.at(-1).nextOp === null) {
+        segments.at(-1).nextOp = op
+      }
       current = ''
+      prevOp = op
       continue
     }
     current += ch
   }
-  if (current.trim() !== '') segments.push(current.trim())
+  if (current.trim() !== '') segments.push({ text: current.trim(), prevOp, nextOp: null })
   return { segments, unclosedQuote: quote !== 0 || escaped }
 }
 
@@ -435,7 +453,7 @@ const NESTED_SHELL_NAMES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'csh', '
 const INLINE_INTERPRETER_NAMES = new Set(['python', 'python3', 'py', 'node', 'nodejs', 'deno', 'bun', 'perl', 'ruby', 'php', 'osascript', 'awk', 'gawk', 'lua', 'rscript'])
 const SHELL_WRITE_TARGET_TOOLS = new Set(['cp', 'mv', 'tee', 'mkdir', 'touch'])
 const SHELL_DELETE_TOOL_NAMES = new Set(['rm', 'rm.exe', 'unlink', 'shred', 'truncate', 'del', 'erase', 'rmdir', 'rmdir.exe', 'remove-item', 'ri', 'rd'])
-const SHELL_CD_TOOL_NAMES = new Set(['cd', 'pushd', 'set-location', 'sl'])
+const SHELL_CD_TOOL_NAMES = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl'])
 const SAFE_ENV_VAR_NAMES = new Set([
   'CI', 'NO_COLOR', 'FORCE_COLOR', 'CLICOLOR', 'CLICOLOR_FORCE',
   'LANG', 'LC_ALL', 'LC_CTYPE', 'LC_COLLATE', 'TZ', 'TERM', 'COLUMNS', 'LINES',
@@ -879,7 +897,7 @@ export function inspectShellRedlinesAll(command, {
     return requests
   }
 
-  const pushWriteTarget = (rawTarget, reason = null, { fullOverwrite = false, directoryOverwrite = false } = {}) => {
+  const pushWriteTarget = (rawTarget, reason = null, { fullOverwrite = false, directoryOverwrite = false, createsDir = false } = {}) => {
     const target = String(rawTarget ?? '').trim()
     if (target === '') return
     const resolvedTarget = resolveWithCwd(target, currentCwd)
@@ -889,10 +907,12 @@ export function inspectShellRedlinesAll(command, {
     if (reason) req.reason = reason
     if (fullOverwrite) req.fullOverwrite = true
     if (directoryOverwrite) req.directoryOverwrite = true
+    if (createsDir) req.createsDir = true
     requests.push(req)
   }
 
-  for (const seg of segments) {
+  for (const segObj of segments) {
+    const seg = segObj.text
     if (SHELL_FUNCTION_DEF_RE.test(seg)) {
       requests.push({ action: 'delete_user_data', reason: 'shell_function_indirection' })
       continue
@@ -975,8 +995,16 @@ export function inspectShellRedlinesAll(command, {
     const headBase = basenameLower(tokens[headIdx] ?? '')
     const segTokens = tokens.slice(headIdx)
 
-    // 0. Directory switches (`cd`, `pushd`, `Set-Location`): track effective cwd and verify it stays inside workspace.
+    // 0. Directory switches (`cd`, `chdir`, `pushd`, `Set-Location`): track effective cwd and verify
+    //    it stays inside workspace. Fail closed if combined with `|`, `||`, or `&` where the shell runs
+    //    `cd` in a pipeline subshell / background job or skips on failure and desynchronizes `currentCwd`.
     if (SHELL_CD_TOOL_NAMES.has(headBase)) {
+      const unsafeCdOp = segObj.prevOp === '|' || segObj.prevOp === '||' || segObj.prevOp === '&'
+        || segObj.nextOp === '|' || segObj.nextOp === '||' || segObj.nextOp === '&'
+      if (unsafeCdOp) {
+        requests.push({ action: 'delete_user_data', reason: 'shell_cd_unsafe_operator' })
+        continue
+      }
       const args = segTokens.slice(1).filter(t => t !== '--' && t !== '-L' && t !== '-P')
       const dirArg = args[0] ?? ''
       if (args.length !== 1 || dirArg === '' || dirArg === '-' || dirArg.startsWith('~') || /[$*?]/.test(dirArg)) {
@@ -1057,7 +1085,7 @@ export function inspectShellRedlinesAll(command, {
         } else {
           const isUnpack = officeCmd === 'unpack'
           for (const outPath of officeFiles.slice(1)) {
-            pushWriteTarget(outPath, null, { fullOverwrite: true, directoryOverwrite: isUnpack })
+            pushWriteTarget(outPath, null, { fullOverwrite: true, directoryOverwrite: isUnpack, createsDir: isUnpack })
           }
         }
       } else if (officeInPlace) {
@@ -1411,16 +1439,53 @@ export function inspectShellRedlinesAll(command, {
           requests.push({ action: 'delete_user_data', reason: 'git_clean' })
         }
       } else if (subcmd === 'branch') {
-        // Strictly read-only listing (`git branch`, `-a`, `-r`, `--list`, `--show-current`, `-v`);
-        // block branch deletion/rename/creation in raw shell.
-        const hasMutateFlag = gitRest.some(t => t === '-D' || t === '-d' || t === '--delete' || t === '-f' || t === '--force'
-          || t === '-m' || t === '-M' || t === '--move' || t === '-c' || t === '-C' || t === '--copy'
-          || t === '--edit-description' || t === '-u' || t === '--set-upstream-to' || t === '--unset-upstream')
-        const hasListFlag = gitRest.some(t => t === '-l' || t === '--list' || t === '-a' || t === '--all'
-          || t === '-r' || t === '--remotes' || t === '--show-current' || t === '--contains' || t === '--merged' || t === '--no-merged')
-        const pos = gitRest.filter(t => !t.startsWith('-'))
-        if (hasMutateFlag || (!hasListFlag && pos.length > 0)) {
-          requests.push({ action: 'delete_user_data', reason: 'git_branch_delete' })
+        // Explicit fail-closed read-only flag allowlist for `git branch`: permits listing/inspection
+        // (`-a`, `-r`, `-l`, `-v`/`-vv`, `--show-current`, `--merged`, `--contains`, `--sort`, `--format`)
+        // and blocks ALL mutations including `--set-upstream-to=<ref>`, `-u`, `-d`/`-D`, `-m`/`-M`,
+        // `-c`/`-C`, `--unset-upstream`, `--edit-description`, branch creation, and unknown flags.
+        const GIT_BRANCH_READONLY_BOOL_FLAGS = new Set([
+          '-a', '--all', '-r', '--remotes', '-l', '--list',
+          '-v', '-vv', '--verbose', '--show-current',
+          '--merged', '--no-merged', '--abbrev', '--no-abbrev',
+          '--color', '--no-color', '--column', '--no-column',
+          '-i', '--ignore-case',
+        ])
+        const GIT_BRANCH_READONLY_VALUE_FLAGS = new Set([
+          '--contains', '--no-contains', '--merged', '--no-merged',
+          '--points-at', '--sort', '--format', '--abbrev', '--color', '--column',
+        ])
+        let hasPatternListFlag = false
+        let blockedBranch = false
+        const branchPos = []
+        for (let k = 0; k < gitRest.length; k += 1) {
+          const t = gitRest[k]
+          if (t === '--') { branchPos.push(...gitRest.slice(k + 1)); break }
+          if (t === '-l' || t === '--list') { hasPatternListFlag = true; continue }
+          if (t.startsWith('-')) {
+            const eqIdx = t.indexOf('=')
+            if (eqIdx > 2) {
+              const flagName = t.slice(0, eqIdx)
+              if (!GIT_BRANCH_READONLY_VALUE_FLAGS.has(flagName)) {
+                blockedBranch = true
+                break
+              }
+              continue
+            }
+            if (GIT_BRANCH_READONLY_VALUE_FLAGS.has(t)) {
+              if (k + 1 < gitRest.length && !gitRest[k + 1].startsWith('-')) k += 1
+              else if (!GIT_BRANCH_READONLY_BOOL_FLAGS.has(t)) { blockedBranch = true; break }
+              continue
+            }
+            if (!GIT_BRANCH_READONLY_BOOL_FLAGS.has(t)) {
+              blockedBranch = true
+              break
+            }
+            continue
+          }
+          branchPos.push(t)
+        }
+        if (blockedBranch || (!hasPatternListFlag && branchPos.length > 0)) {
+          requests.push({ action: 'delete_user_data', reason: 'git_branch_mutation' })
         }
       } else if (subcmd === 'remote') {
         const remotePos = gitRest.filter(t => !t.startsWith('-'))
@@ -1556,8 +1621,15 @@ export function inspectShellRedlinesAll(command, {
     //    and strictly flag-allowlisted read-only `curl`/`wget` with output verification.
     //    (`sed` is intentionally excluded — Bots use the path-checked `edit` / `apply_patch` tools.)
     const writeTargets = []
-    const addWriteTarget = (path, fullOverwrite = false, directoryOverwrite = false) => {
-      if (path) writeTargets.push({ path, fullOverwrite: fullOverwrite === true, directoryOverwrite: directoryOverwrite === true })
+    const addWriteTarget = (path, fullOverwrite = false, directoryOverwrite = false, createsDir = false) => {
+      if (path) {
+        writeTargets.push({
+          path,
+          fullOverwrite: fullOverwrite === true,
+          directoryOverwrite: directoryOverwrite === true,
+          createsDir: createsDir === true,
+        })
+      }
     }
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
       if (headBase === 'tee') {
@@ -1586,7 +1658,7 @@ export function inspectShellRedlinesAll(command, {
         const mkdirArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: MKDIR_VALUE_SHORT_FLAGS, powerShell })
         for (let k = 0; k < mkdirArgs.length; k += 1) {
           const t = mkdirArgs[k]
-          if (t === '--') { for (const d of mkdirArgs.slice(k + 1)) addWriteTarget(d, false); break }
+          if (t === '--') { for (const d of mkdirArgs.slice(k + 1)) addWriteTarget(d, false, false, true); break }
           if (t.startsWith('-')) {
             if (powerShell) {
               requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
@@ -1599,7 +1671,7 @@ export function inspectShellRedlinesAll(command, {
             requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
             break
           }
-          addWriteTarget(t, false)
+          addWriteTarget(t, false, false, true)
         }
       } else if (headBase === 'touch') {
         const touchArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TOUCH_VALUE_SHORT_FLAGS, powerShell })
@@ -2028,6 +2100,7 @@ export function inspectShellRedlinesAll(command, {
       pushWriteTarget(target.path, null, {
         fullOverwrite: target.fullOverwrite === true,
         directoryOverwrite: target.directoryOverwrite === true,
+        createsDir: target.createsDir === true,
       })
     }
   }
