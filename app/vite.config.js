@@ -154,6 +154,7 @@ const EAGER_IMPORTERS = new Set([
   'app/ui/src/team.js',
 ])
 const SCOPED_LAZY_ALIASES = new Map([
+  ['activity-row.js', lazyTarget('activity-row-lazy.js')],
   ['avatar/live.js', lazyTarget('avatar-live-lazy.js')],
   ['agent-badge.js', lazyTarget('agent-badge-lazy.js')],
   ['bot-browsers.js', lazyTarget('bot-browsers-lazy.js')],
@@ -183,6 +184,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['speech.js', lazyTarget('speech-lazy.js')],
   ['text-annotation.js', lazyTarget('text-annotation-lazy.js')],
   ['todo-island.js', lazyTarget('todo-island-lazy.js')],
+  ['voice.js', lazyTarget('voice-lazy.js')],
   ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],
   ['turn-error.js', lazyTarget('turn-error-lazy.js')],
 ])
