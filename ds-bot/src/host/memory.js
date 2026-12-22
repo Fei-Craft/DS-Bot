@@ -3369,18 +3369,19 @@ export function install(rt) {
 
   const auxiliaryShot = async (bot, system, text, tag, options = {}) => {
     const auxRoute = auxiliaryModelRoute(bot)
-    const { validate, ...shotOpts } = options
-    if (auxRoute === undefined) return botShot(bot, system, text, tag, shotOpts)
+    const { validate, fallbackText, ...shotOpts } = options
+    const resolveFallback = async () => (typeof fallbackText === 'function' ? await fallbackText() : (fallbackText ?? text))
+    if (auxRoute === undefined) return botShot(bot, system, await resolveFallback(), tag, shotOpts)
     // Compare against the Bot's fully resolved effective route (including catalog
     // default when bot.model/appliedModel/defaultBotModel are all unset) so an
     // inherited-default Bot never invokes the exact same failing route twice, and
     // local-agent / Private-Bot guards hold even when ownRef was inherited.
     const ownResolved = bot === undefined ? undefined : (await resolveShotRoute(bot).catch(() => undefined))?.route
     if (ownResolved !== undefined) {
-      if (rt.isLocalAgentRoute?.(ownResolved.provider) === true) return botShot(bot, system, text, tag, shotOpts)
-      if (rt.isPrivate?.(bot.id) === true && ownResolved.provider !== auxRoute.provider) return botShot(bot, system, text, tag, shotOpts)
+      if (rt.isLocalAgentRoute?.(ownResolved.provider) === true) return botShot(bot, system, await resolveFallback(), tag, shotOpts)
+      if (rt.isPrivate?.(bot.id) === true && ownResolved.provider !== auxRoute.provider) return botShot(bot, system, await resolveFallback(), tag, shotOpts)
       if (ownResolved.provider === auxRoute.provider && ownResolved.model === auxRoute.model) {
-        return botShot(bot, system, text, tag, shotOpts)
+        return botShot(bot, system, await resolveFallback(), tag, shotOpts)
       }
     }
     try {
@@ -3391,7 +3392,7 @@ export function install(rt) {
       if (shotOpts.signal?.aborted) throw error
       rt.warn?.('ds-bot: auxiliary model %s/%s failed for memory task, falling back to Bot model: %s', auxRoute.provider, auxRoute.model, error?.message ?? error)
     }
-    return botShot(bot, system, text, tag, shotOpts)
+    return botShot(bot, system, await resolveFallback(), tag, shotOpts)
   }
 
   const reviewShot = (bot, system, text, tag, signal, options = {}) => {
@@ -3422,10 +3423,10 @@ export function install(rt) {
   const formatSummaryLine = entry => `- ${entry.file.topic ? `[[${entry.file.topic}]] ` : ''}${entry.text}`
   const activeLinesFor = (files, day) => allEntries(files).filter(entry => !isExpired(entry, day)).map(formatSummaryLine)
 
-  async function panelBudget(keeper) {
+  async function panelBudget(keeper, { includeAuxiliary = true } = {}) {
     if (keeper !== undefined) await noteWindow(keeper).catch(() => {})
     let usable = keeper === undefined ? undefined : windowUsable(keeper)
-    const auxRoute = keeper === undefined ? undefined : auxiliaryModelRoute(keeper)
+    const auxRoute = includeAuxiliary && keeper !== undefined ? auxiliaryModelRoute(keeper) : undefined
     if (auxRoute !== undefined) {
       const sid = rt.chatOf?.(keeper.id) ?? keeper.id
       const resolved = await contextRuntime.resolveWindow(sid, { route: auxRoute, cacheMs: WINDOW_ASK_MS }).catch(() => undefined)
@@ -3526,16 +3527,19 @@ export function install(rt) {
     const model = summaryModelKeyOf(keeper)
     const job = (async () => {
       const budget = await panelBudget(keeper)
+      const fullBudget = await panelBudget(keeper, { includeAuxiliary: false })
       if (panel.group && rt.groupVaultUnavailable?.()) return
-      const request = panel.group
-        ? groupSummaryRequest({ name: panel.name, lines: boundedSummaryLines(loaded.group, budget, day), language })
+      const buildSummaryPrompt = (limit) => projectMemory(panel.group ? panel.id : undefined, panel.group
+        ? groupSummaryRequest({ name: panel.name, lines: boundedSummaryLines(loaded.group, limit, day), language })
         : summaryRequest({
             name: panel.name,
-            own: boundedSummaryLines(loaded.own, Math.ceil(budget * 0.7), day),
-            team: boundedSummaryLines(loaded.team, Math.floor(budget * 0.3), day),
+            own: boundedSummaryLines(loaded.own, Math.ceil(limit * 0.7), day),
+            team: boundedSummaryLines(loaded.team, Math.floor(limit * 0.3), day),
             language,
-          })
-      const raw = await auxiliaryShot(keeper, SUMMARY_SYSTEM, projectMemory(panel.group ? panel.id : undefined, request), panel.tag)
+          }))
+      const request = buildSummaryPrompt(budget)
+      const fallbackText = fullBudget > budget ? () => buildSummaryPrompt(fullBudget) : undefined
+      const raw = await auxiliaryShot(keeper, SUMMARY_SYSTEM, request, panel.tag, { fallbackText })
       if (panel.group && rt.groupVaultUnavailable?.()) return
       const text = panel.group ? rt.redactGroupVault?.(panel.tag.sessionId, raw) ?? raw : raw
       const value = { hash, text: text.slice(0, SUMMARY_TEXT_MAX), at: Date.now() }
@@ -3597,25 +3601,33 @@ export function install(rt) {
     if (panel.group) await rt.loadSecrets?.()
     if (panel.group && rt.groupVaultUnavailable?.()) throw Object.assign(new Error('Unlock the vault before asking about group memory.'), { code: REFUSED })
     const budget = await panelBudget(panel.keeper)
+    const fullBudget = await panelBudget(panel.keeper, { includeAuxiliary: false })
     const loadedScopes = await settled(async () => Promise.all(Object.entries(panel.scopes).map(async ([tag, scope]) => [tag, await loadScopeAsync(scope)])))
-    const { numbered, left } = boundedAskEntries(loadedScopes, text, budget)
-    const request = askRequest({ name: panel.name, group: panel.group, numbered, left, language: languageNow(), text })
-    const attemptedAskJson = (text) => text.startsWith('{')
-      || /```json\b/i.test(text)
-      || /```[ \t]*\r?\n[ \t]*\{/.test(text)
+    let { numbered, left } = boundedAskEntries(loadedScopes, text, budget)
+    const buildAskPrompt = (entries, omitted) => projectMemory(panel.group ? panel.id : undefined, askRequest({ name: panel.name, group: panel.group, numbered: entries, left: omitted, language: languageNow(), text }))
+    const request = buildAskPrompt(numbered, left)
+    const fallbackText = fullBudget > budget ? () => {
+      const expanded = boundedAskEntries(loadedScopes, text, fullBudget)
+      numbered = expanded.numbered
+      left = expanded.left
+      return buildAskPrompt(numbered, left)
+    } : undefined
+    const attemptedAskJson = (rawText) => rawText.startsWith('{')
+      || /```json\b/i.test(rawText)
+      || /```[a-zA-Z0-9_-]*[ \t]*\r?\n[ \t]*\{/.test(rawText)
     const isUsableAskReply = (raw) => {
       const trimmed = String(raw ?? '').trim()
       if (trimmed === '') return false
       const parsed = parseAsk(trimmed)
       if (parsed.changes.length > 0) return true
       // If the auxiliary model attempted JSON (raw `{...`, labeled ```json fence, or
-      // unlabeled fence whose body starts with `{`, including after a prose preamble)
+      // any fenced block whose body starts with `{`, including after a prose preamble)
       // and parseAsk fell back to echoing the raw broken text as `reply`, reject it so
       // the Bot's own model can answer cleanly.
       if (attemptedAskJson(trimmed) && parsed.reply === trimmed) return false
       return parsed.reply !== ''
     }
-    const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), projectMemory(panel.group ? panel.id : undefined, request), panel.tag, { validate: isUsableAskReply }))
+    const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), request, panel.tag, { validate: isUsableAskReply, fallbackText }))
     const meta = { source: 'memory panel', by: 'user', added: today() }
     const home = panel.group ? 'group' : 'own'
     const changes = []

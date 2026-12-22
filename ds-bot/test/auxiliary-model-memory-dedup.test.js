@@ -221,6 +221,9 @@ test('memory-ask, summary, and memory review fallback transparently fall back on
     // 3c. Auxiliary model returns prose preamble + broken ```json fence -> falls back to Bot own model!
     'Here is the answer:\n```json\n{"reply": "broken", "changes": [\n```',
     JSON.stringify({ reply: 'Recovered from preamble fenced JSON.', changes: [] }),
+    // 3d. Auxiliary model wraps broken JSON in a ```javascript fence -> falls back to Bot own model!
+    '```javascript\n{"reply": "broken js fence", "changes": [}\n```',
+    JSON.stringify({ reply: 'Recovered from javascript fenced JSON.', changes: [] }),
     // 4. Auxiliary model returns unparseable non-JSON on automatic memory review -> falls back to Bot own model!
     'Sorry, I cannot format JSON right now.',
     JSON.stringify({ changes: [{ op: 'add', text: 'Prefers concise release checklists' }] }),
@@ -240,7 +243,7 @@ test('memory-ask, summary, and memory review fallback transparently fall back on
   assert.equal(res.ok, true)
   assert.equal(res.value.reply, 'Recovered via own model.')
 
-  // Unparseable JSON fallback on memory-ask (raw, unlabeled fence, and preamble + labeled fence)
+  // Unparseable JSON fallback on memory-ask (raw, unlabeled fence, preamble + labeled fence, and ```javascript fence)
   const res2 = await call('memory-ask', { botId: 'b2', text: 'What editor again?' })
   assert.equal(res2.ok, true)
   assert.equal(res2.value.reply, 'Recovered from broken ask JSON.')
@@ -253,9 +256,13 @@ test('memory-ask, summary, and memory review fallback transparently fall back on
   assert.equal(res2c.ok, true)
   assert.equal(res2c.value.reply, 'Recovered from preamble fenced JSON.')
 
+  const res2d = await call('memory-ask', { botId: 'b2', text: 'What editor javascript fence?' })
+  assert.equal(res2d.ok, true)
+  assert.equal(res2d.value.reply, 'Recovered from javascript fenced JSON.')
+
   // Unparseable reply fallback on automatic memory review actually persists the fallback review's entry!
   ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
-  await waitFor(() => requests.length >= 10)
+  await waitFor(() => requests.length >= 12)
   await waitFor(async () => (await call('memory-view', { botId: 'b2' })).value.entries.some(e => e.text.includes('concise release checklists')))
 
   // Same-route guard: when auxiliaryModel === Bot own model (deepseek/v4), a failure must NOT call deepseek/v4 twice!
@@ -275,6 +282,7 @@ test('memory-ask, summary, and memory review fallback transparently fall back on
   assert.deepEqual(
     requests.map(r => `${r.provider}/${r.model}`),
     [
+      'deepseek/flash', 'deepseek/v4',
       'deepseek/flash', 'deepseek/v4',
       'deepseek/flash', 'deepseek/v4',
       'deepseek/flash', 'deepseek/v4',
