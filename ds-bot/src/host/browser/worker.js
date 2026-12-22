@@ -1,5 +1,6 @@
 // Runs one Bot's Playwright browser session in a dedicated restartable child process
 // so internal Playwright/CDP assertions or unhandled rejections cannot crash the DSH Host.
+import { spawnSync } from 'node:child_process'
 import { gateScope } from './gate.js'
 import { openBotBrowser } from './session.js'
 import { redactBrowserDiagnosticUrl } from './url-safety.js'
@@ -119,6 +120,11 @@ function handleFatal(kind, error) {
     const closeTask = session ? Promise.resolve(session.close()).catch(() => {}) : Promise.resolve()
     const closeTimer = setTimeout(() => {
       try { if (process.connected) process.disconnect() } catch {}
+      if (process.platform === 'win32') {
+        // Kill the worker tree while this PID is still alive so wedged standalone Chromium
+        // grandchildren are reaped together and do not stay orphaned locking userDataDir.
+        try { spawnSync('taskkill', ['/PID', String(process.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch {}
+      }
       process.exit(1)
     }, FATAL_CLOSE_TIMEOUT_MS)
     closeTimer.unref?.()
@@ -227,6 +233,10 @@ async function handleOpen(message) {
 async function handleCall(message) {
   const { id, method, args = [], hasGate = false, currentHold } = message
   if (currentHold !== undefined) syncedHold = currentHold
+  if (fatalHandling || shuttingDown) {
+    send({ type: 'reply', id, ok: false, error: serializeError(new Error('The browser session is closing.')), url: '' })
+    return
+  }
   if (!session) {
     send({ type: 'reply', id, ok: false, error: serializeError(new Error('The browser session is closed.')) })
     return

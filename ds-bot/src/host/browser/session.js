@@ -2155,7 +2155,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         inScriptDepth -= 1
       }
       if (answer !== null) return answer
-      const currentHold = getHold?.() ?? hold
+      const externalHold = getHold?.()
+      if (hold && getHold && externalHold == null) hold = null
+      const currentHold = getHold ? externalHold : hold
       if (lastHandoffText && currentHold) return lastHandoffText
       if (capturedScreenshot && lastImage) return 'Screenshot captured. Inspect the attached image.'
       const target = activePage()

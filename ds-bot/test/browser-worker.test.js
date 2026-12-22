@@ -670,9 +670,7 @@ export const chromium = {
     profileRoot: join(dir, 'profiles'),
     playwrightUrl: pwUrl,
     connect: async () => 'http://127.0.0.1:9999/ser',
-    // Simulate non-desktop mode where browserChannel is absent (getHold always returns null, onHold is a no-op).
-    getHold: () => null,
-    onHold: () => {},
+    // Non-desktop mode: browserChannel is absent so getHold/onHold are omitted.
     logger: { warn: () => {} },
   })
   t.after(() => session.close())
@@ -682,7 +680,7 @@ export const chromium = {
   await assert.rejects(() => session.frame(), /cannot be serialized over IPC/u)
 
   // 2. Worker stays healthy and subsequent calls continue cleanly; non-returning handoff()
-  // in non-desktop mode (getHold -> null) still returns handoff guidance even with concurrent frame() calls.
+  // in non-desktop mode (no external browserChannel) preserves handoff guidance even with concurrent frame() calls.
   const scriptPromise = session.runScript('await handoff("login", "Sign in please"); await new Promise(r => setTimeout(r, 60))', { callId: 'c1', sessionId: 's1' })
   // Concurrent frame() call must not reset syncedHold to null in worker.
   await session.frame().catch(() => {})
@@ -690,4 +688,23 @@ export const chromium = {
   assert.match(handoffText, /Waiting for the user \(login\)/u)
   assert.match(handoffText, /Sign in please/u)
   session.resume()
+
+  // 3. With an authoritative external getHold (without subscribeHolds), clearing the external hold
+  // must clear stale local hold on the next RPC instead of locking out the session.
+  let externalHold = null
+  const extSession = await openIsolatedBotBrowser({
+    botId: 'b-ext-hold',
+    profileRoot: join(dir, 'profiles'),
+    playwrightUrl: pwUrl,
+    connect: async () => 'http://127.0.0.1:9999/ext-hold',
+    getHold: () => externalHold,
+    onHold: next => { externalHold = next },
+    logger: { warn: () => {} },
+  })
+  t.after(() => extSession.close())
+  extSession.handoff('login', 'Sign in', { callId: 'c2', sessionId: 's2' })
+  assert.ok(externalHold)
+  externalHold = null
+  const shotAfterClear = await extSession.shot()
+  assert.match(shotAfterClear.text, /Screenshot of https:\/\/example\.test\/page/u)
 })
