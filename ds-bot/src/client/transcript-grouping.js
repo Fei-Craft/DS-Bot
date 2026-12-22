@@ -76,8 +76,8 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
   const batchEntries = []
   const batchBotKeys = new Set()
   const recordBatch = (tool, target, key, detail = '') => {
-    const botKey = target?.id || target?.name
-    if (!homogeneous || !BATCH_ACTIONS[tool] || !botKey) { homogeneous = false; return }
+    if (!homogeneous || !BATCH_ACTIONS[tool] || !target?.id) { homogeneous = false; return }
+    const botKey = target.id
     if (batchTool === null) batchTool = tool
     else if (batchTool !== tool) { homogeneous = false; return }
     if (batchBotKeys.has(botKey)) { homogeneous = false; return }
@@ -281,7 +281,12 @@ function revealExpandedGroup(root) {
     if (overflow <= 1) return
     const maxShift = Math.max(0, cRect.top - topSafe)
     const shift = Math.min(overflow, maxShift)
-    if (shift > 0.5) scroller.scrollTop += shift
+    if (shift <= 0.5) return
+    if (typeof CustomEvent === 'function' && typeof scroller.dispatchEvent === 'function') {
+      const ev = new CustomEvent('bt:reveal-group', { cancelable: true, detail: { shift, overflow, el: root } })
+      if (!scroller.dispatchEvent(ev)) return
+    }
+    scroller.scrollTop += shift
   }
   let stopped = false
   let ro = null

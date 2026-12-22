@@ -66,6 +66,12 @@ export function clearScrollPositionCache() {
 }
 
 const scrollEnd = node => Math.max(0, node.scrollHeight - node.clientHeight)
+const readComposerInset = (cs) => {
+  const inset = Number.parseFloat(cs?.getPropertyValue?.('--bt-composer-inset'))
+  if (Number.isFinite(inset) && inset >= 0) return inset
+  const legacy = Number.parseFloat(cs?.getPropertyValue?.('--bt-composer-h'))
+  return Number.isFinite(legacy) && legacy >= 0 ? legacy : 88
+}
 
 function normalizeScrollAnchor(value) {
   if (!value || typeof value !== 'object') return null
@@ -1385,13 +1391,15 @@ export const Transcript = memo(function Transcript({
               && typeof node.getBoundingClientRect === 'function' && typeof reveal.el.getBoundingClientRect === 'function') {
               const sRect = node.getBoundingClientRect()
               const cRect = reveal.el.getBoundingClientRect()
-              const padTop = typeof getComputedStyle === 'function' ? Number.parseFloat(getComputedStyle(node).scrollPaddingTop) : NaN
+              const cs = typeof getComputedStyle === 'function' ? getComputedStyle(node) : null
+              const padTop = Number.parseFloat(cs?.scrollPaddingTop)
               const topSafe = sRect.top + (Number.isFinite(padTop) && padTop > 0 ? padTop : 68)
+              const bottomSafe = sRect.bottom - readComposerInset(cs) - 14
+              const overflow = cRect.bottom - bottomSafe
               const maxShift = Math.max(0, cRect.top - topSafe)
-              const shift = Math.min(dist, maxShift)
+              const shift = overflow > 1 ? Math.min(overflow, dist, maxShift) : 0
               if (shift > 0.5) {
-                node.scrollTop = Math.min(end, top + shift)
-                noteScrollTop(node)
+                writeScrollTop(node, Math.min(end, top + shift))
                 top = node.scrollTop ?? 0
                 dist = end - top
               }
@@ -1482,9 +1490,19 @@ export const Transcript = memo(function Transcript({
         }
       }
     })
+    const onRevealGroup = (event) => {
+      event.preventDefault()
+      if (keep.current !== null || stopJumpCentering.current || pendingRestoreRef.current !== null || messageJumpRef.current) return
+      const shift = Number(event.detail?.shift) || 0
+      if (shift > 0.5) writeScrollTop(node, Math.min(scrollEnd(node), (node.scrollTop ?? 0) + shift))
+    }
+    node.addEventListener?.('bt:reveal-group', onRevealGroup)
     observer.observe(column)
     observer.observe(node)
-    return () => observer.disconnect()
+    return () => {
+      node.removeEventListener?.('bt:reveal-group', onRevealGroup)
+      observer.disconnect()
+    }
   }, [messageJump, scrollerRef, pinTail])
 
   const onScroll = () => {

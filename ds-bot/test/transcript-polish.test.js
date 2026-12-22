@@ -544,4 +544,12 @@ test('PR #4486 review fixes: readComposerInset honors explicit 0px and update_bo
   assert.equal(summary.headline, 'Updated 2 Bots')
   assert.deepEqual([...summary.batchChips.map(c => c.bot.id)], ['self', 'b2'], 'update_bot without bot must attribute to self even if an unsupported id is present')
   assert.match(summary.batchChips[0].title, /Lead/)
+
+  const unresolvedBatch = [
+    { kind: 'tool', key: 'm1', block: { kind: 'tool-result', callId: 'mc1', name: 'message_bot', argsRaw: JSON.stringify({ to: 'Deleted-A' }), content: [{ type: 'text', text: 'Sent' }] } },
+    { kind: 'tool', key: 'm2', block: { kind: 'tool-result', callId: 'mc2', name: 'message_bot', argsRaw: JSON.stringify({ to: 'Coder' }), content: [{ type: 'text', text: 'Sent' }] } },
+  ]
+  const unresolvedSummary = summarizeEventGroup(unresolvedBatch, { roster, sessionId: 'self' })
+  assert.equal(unresolvedSummary.headline, null, 'unresolved targets without roster id must fall back to list mode instead of dead chips')
+  assert.equal(unresolvedSummary.batchChips, null)
 })
