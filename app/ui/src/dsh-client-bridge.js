@@ -11,7 +11,7 @@ import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { getAppLocale } from './locale.js'
 import * as OwnPrimitives from './primitives.js'
 import { INKS } from '../../../ds-bot/src/shared/inks.js'
-import { BUILT_IN_THEMES, DANGER_DARK, derivePaletteTokens, rgba } from '../../../ds-bot/src/shared/theme-palette.js'
+import { BUILT_IN_THEMES, DANGER_DARK, derivePaletteTokens, rgba } from '../../../ds-bot/src/client/themes.js'
 
 const CLIENT_CHUNK_RE = /^client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js$/
 const CHANNEL_RE = /^\/[A-Za-z0-9._~-]+$/
