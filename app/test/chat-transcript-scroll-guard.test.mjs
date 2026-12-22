@@ -17,3 +17,20 @@ test('PR #3859 R11b: programmatic scrollTop writes sync tracked refs and ignore 
   assert.match(helper, /lastScrollEndRef\.current = scrollEnd\(node\)/, 'tracked scroll end must be synced before the write')
   assert.match(src, /if \(programmaticScrollRef\.current\) return/, 'onScroll must ignore synchronous events from programmatic writes')
 })
+
+test('PR #4486 review fixes: EventGroup disclosure guard, stale reveal reset, and scroll chaining', () => {
+  const noteBlock = src.slice(src.indexOf('const noteFlowInteraction'), src.indexOf('const onFlowPointerDownCapture'))
+  assert.match(
+    noteBlock,
+    /if \(compactGroup && follow\.current\) \{[\s\S]*if \(committed && !compactGroup\.hasAttribute\?\.\('data-open'\)\) \{\s*localDisclosureUntilRef\.current = until/,
+    'expanding EventGroup while following must set localDisclosureUntilRef on commit'
+  )
+
+  const tailStart = src.indexOf('if (tailActivityChanged)')
+  const tailBlock = src.slice(tailStart, src.indexOf('const node = scrollerRef.current', tailStart))
+  assert.match(tailBlock, /compactRevealRef\.current = null/, 'tailActivityChanged must clear stale compactRevealRef')
+
+  const nestedBlock = src.slice(src.indexOf('const isInsideNestedScrollable'), src.indexOf('const deferHeadRef'))
+  assert.match(nestedBlock, /direction === 'down' \? st \+ ch < sh - 1 : st > 0/, 'nested scroll check must respect scroll direction room')
+  assert.match(nestedBlock, /oby === 'contain' \|\| oby === 'none'/, 'nested scrollers at their boundary must chain unless CSS blocks overscroll')
+})

@@ -64,7 +64,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
     const { text: arg } = toolArgs(c)
     const res = contentText(c.content)
     if (n === 'create_bot') { if (findBot(roster, arg('name'))) vis += 1 }
-    else if (n === 'update_bot') { if (!res.startsWith('Updated ')) return false; if (findBot(roster, arg('name')) || findBot(roster, arg('bot')) || findBot(roster, arg('id')) || (!arg('bot') && !arg('id') && roster?.byId?.[sid])) vis += 1 }
+    else if (n === 'update_bot') { if (!res.startsWith('Updated ')) return false; if (findBot(roster, arg('name')) || findBot(roster, arg('bot')) || (!arg('bot') && roster?.byId?.[sid])) vis += 1 }
     else if (n === 'read_group_chat') { if (roster?.rooms?.some(r => r?.name === arg('group'))) vis += 1 }
     else if (n.endsWith('_group') || n === 'post_to_group') { if (!GRP_OK.test(res)) return false; vis += 1 }
     else if (n.includes('remember') || n.includes('forget')) { if (!MEM_OK.test(res)) return false; vis += 1 }

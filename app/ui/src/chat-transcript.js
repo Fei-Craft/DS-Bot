@@ -954,18 +954,22 @@ export const Transcript = memo(function Transcript({
     lastScrollTopRef.current = node.scrollTop
   }, [])
 
-  const isInsideNestedScrollable = (target, root) => {
+  const isInsideNestedScrollable = (target, root, direction = 'up') => {
     let el = target
     while (el && el !== root && el.nodeType === 1) {
-      if ((el.scrollHeight ?? 0) > (el.clientHeight ?? 0) + 1) {
+      const sh = el.scrollHeight ?? 0
+      const ch = el.clientHeight ?? 0
+      if (sh > ch + 1) {
         const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : el.style
         const oy = style?.overflowY || ''
         if (oy === 'auto' || oy === 'scroll' || oy === 'overlay' || oy === '') {
           // Only treat `<pre>` / scrollable elements with overflow as nested scrollers;
           // elements with explicit `overflowY: visible` or `hidden` pass through.
           if (oy !== '' || el.tagName === 'PRE' || el.tagName === 'TEXTAREA') {
-            if ((el.scrollTop ?? 0) > 0) return true
-            if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return true
+            const st = el.scrollTop ?? 0
+            if (direction === 'down' ? st + ch < sh - 1 : st > 0) return true
+            const oby = style?.overscrollBehaviorY || style?.overscrollBehavior || ''
+            if (oby === 'contain' || oby === 'none') return true
           }
         }
       }
@@ -1327,6 +1331,7 @@ export const Transcript = memo(function Transcript({
     tailActivityRef.current = { activeSessionId, viewedSessionId, contentRevision, pending, running, question }
     if (tailActivityChanged) {
       localInteractUntilRef.current = 0
+      compactRevealRef.current = null
       if (sessionOrSendChanged) localDisclosureUntilRef.current = 0
       suppressColumnPinRef.current = false
     }
@@ -1559,6 +1564,9 @@ export const Transcript = memo(function Transcript({
       const until = Date.now() + LOCAL_INTERACT_MS
       compactRevealRef.current = { el: compactGroup, until }
       localInteractUntilRef.current = until
+      if (committed && !compactGroup.hasAttribute?.('data-open')) {
+        localDisclosureUntilRef.current = until
+      }
       return
     }
     if (running) {
@@ -1584,7 +1592,7 @@ export const Transcript = memo(function Transcript({
     } else if (
       event.deltaY > 0
       && pendingRestoreRef.current?.sessionId === activeSessionId
-      && !isInsideNestedScrollable(event.target, scrollerRef.current)
+      && !isInsideNestedScrollable(event.target, scrollerRef.current, 'down')
     ) {
       clearPendingRestore()
     }
@@ -1603,7 +1611,7 @@ export const Transcript = memo(function Transcript({
     } else if (
       dy < -4
       && pendingRestoreRef.current?.sessionId === activeSessionId
-      && !isInsideNestedScrollable(event.target, scrollerRef.current)
+      && !isInsideNestedScrollable(event.target, scrollerRef.current, 'down')
     ) {
       clearPendingRestore()
     }
@@ -1623,7 +1631,7 @@ export const Transcript = memo(function Transcript({
     } else if (
       (event.key === 'PageDown' || event.key === 'End' || event.key === 'ArrowDown')
       && pendingRestoreRef.current?.sessionId === activeSessionId
-      && !isInsideNestedScrollable(event.target, scrollerRef.current)
+      && !isInsideNestedScrollable(event.target, scrollerRef.current, 'down')
     ) {
       clearPendingRestore()
     }

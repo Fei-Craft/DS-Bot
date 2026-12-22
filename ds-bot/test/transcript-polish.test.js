@@ -9,7 +9,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: [
       "import './src/client/locales/all.js'",
-      "export { EventGroup, compactChatRows, compactGroupReplies, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
+      "export { EventGroup, compactChatRows, compactGroupReplies, readComposerInset, summarizeEventGroup, turnErrorSignature } from './src/client/transcript-grouping.js'",
       "export { ChangesCard, CHANGES_CSS } from './src/client/changes-card.js'",
       "export { FailureCell, GroupFailureEvent, TURN_ERROR_CSS } from './src/client/turn-error.js'",
       "export { CONVERSATION_CSS } from './src/client/styles.js'",
@@ -79,6 +79,7 @@ const {
   EventGroup,
   compactChatRows,
   compactGroupReplies,
+  readComposerInset,
   summarizeEventGroup,
   turnErrorSignature,
   ChangesCard,
@@ -501,7 +502,46 @@ test('top DynamicIsland fade mask, tightened wide-screen measure, softened New d
   assert.match(CONVERSATION_CSS, /\.bt-event-group\{[^}]*border-radius:12px/)
   assert.match(CONVERSATION_CSS, /\.bt-event-group\[data-align=start\]\{align-self:flex-start;margin:4px 0\}/)
   assert.match(CONVERSATION_CSS, /\.bt-event-group-collapse\{display:grid;grid-template-rows:0fr/)
-  assert.match(CONVERSATION_CSS, /\.bt-event-group-list\{[^}]*max-height:min\(240px,38vh\);overflow-y:auto/)
+  assert.match(CONVERSATION_CSS, /\.bt-event-group-list\{[^}]*max-height:min\(240px,38vh\);overflow-y:auto;overscroll-behavior-y:auto/)
+  assert.doesNotMatch(CONVERSATION_CSS, /\.bt-event-group-list\{[^}]*overscroll-behavior:contain/)
   assert.match(CONVERSATION_CSS, /\.bt-event-group-list\[data-fade=both\]/)
   assert.match(CONVERSATION_CSS, /\.bt-event-chip\{[^}]*height:28px/)
+})
+
+test('PR #4486 review fixes: readComposerInset honors explicit 0px and update_bot ignores unknown id', () => {
+  const styleOf = (map) => ({ getPropertyValue: (k) => map[k] ?? '' })
+  assert.equal(readComposerInset(styleOf({ '--bt-composer-inset': '0px', '--bt-composer-h': '140px' })), 0)
+  assert.equal(readComposerInset(styleOf({ '--bt-composer-inset': '152px' })), 152)
+  assert.equal(readComposerInset(styleOf({ '--bt-composer-inset': '', '--bt-composer-h': '120px' })), 120)
+  assert.equal(readComposerInset(styleOf({})), 88)
+  assert.equal(readComposerInset(null), 88)
+
+  const selfUpdateWithUnknownId = [
+    {
+      kind: 'tool',
+      key: 'u:self-1',
+      block: {
+        kind: 'tool-result',
+        callId: 'c1',
+        name: 'update_bot',
+        argsRaw: JSON.stringify({ id: 'b2', instructions: 'self edit' }),
+        content: [{ type: 'text', text: 'Updated Lead.' }],
+      },
+    },
+    {
+      kind: 'tool',
+      key: 'u:b1',
+      block: {
+        kind: 'tool-result',
+        callId: 'c2',
+        name: 'update_bot',
+        argsRaw: JSON.stringify({ bot: 'Coder', instructions: 'coder edit' }),
+        content: [{ type: 'text', text: 'Updated Coder.' }],
+      },
+    },
+  ]
+  const summary = summarizeEventGroup(selfUpdateWithUnknownId, { roster, sessionId: 'self' })
+  assert.equal(summary.headline, 'Updated 2 Bots')
+  assert.deepEqual([...summary.batchChips.map(c => c.bot.id)], ['self', 'b2'], 'update_bot without bot must attribute to self even if an unsupported id is present')
+  assert.match(summary.batchChips[0].title, /Lead/)
 })

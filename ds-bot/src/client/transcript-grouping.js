@@ -182,7 +182,7 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
             break
           }
           case 'update_bot': {
-            const target = findRosterBot(roster, arg('name')) ?? findRosterBot(roster, arg('bot')) ?? findRosterBot(roster, arg('id')) ?? (!arg('bot') && !arg('id') ? self : undefined)
+            const target = findRosterBot(roster, arg('name')) ?? findRosterBot(roster, arg('bot')) ?? (!arg('bot') ? self : undefined)
             if (target) {
               addBot(target); preview = joinLabel(t('Updated'), target.name)
               recordBatch(tool, target, entryKey, changedBotFields(argValue))
@@ -253,6 +253,14 @@ export function summarizeEventGroup(items, { roster = null, sessionId = '' } = {
 const MAX_EXPANDED_GROUPS = 200
 const expandedEventGroups = new Set()
 
+export function readComposerInset(cs) {
+  const inset = Number.parseFloat(cs?.getPropertyValue?.('--bt-composer-inset'))
+  if (Number.isFinite(inset) && inset >= 0) return inset
+  const legacy = Number.parseFloat(cs?.getPropertyValue?.('--bt-composer-h'))
+  if (Number.isFinite(legacy) && legacy >= 0) return legacy
+  return 88
+}
+
 function revealExpandedGroup(root) {
   if (!root || typeof root.closest !== 'function' || typeof root.getBoundingClientRect !== 'function') return () => {}
   const scroller = root.closest('[data-bt-scroll]')
@@ -267,7 +275,7 @@ function revealExpandedGroup(root) {
     if (!sRect || !cRect || sRect.height <= 0) return
     const cs = typeof getComputedStyle === 'function' ? getComputedStyle(scroller) : null
     const topSafe = sRect.top + readPx(cs?.scrollPaddingTop, 68)
-    const composerInset = readPx(cs?.getPropertyValue('--bt-composer-inset') || cs?.getPropertyValue('--bt-composer-h'), 88)
+    const composerInset = readComposerInset(cs)
     const bottomSafe = sRect.bottom - composerInset - 14
     const overflow = cRect.bottom - bottomSafe
     if (overflow <= 1) return

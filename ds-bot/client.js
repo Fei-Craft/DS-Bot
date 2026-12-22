@@ -46638,7 +46638,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-event-group-collapse[data-open]{grid-template-rows:1fr;opacity:1}
 .bt-event-group-collapse:not([data-open]){pointer-events:none}
 .bt-event-group-collapse-in{min-height:0;overflow:hidden}
-.bt-event-group-list{display:flex;flex-direction:column;align-items:stretch;gap:1px;padding:6px 8px 8px;border-top:.5px solid var(--bt-line);max-height:min(240px,38vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;box-sizing:border-box}
+.bt-event-group-list{display:flex;flex-direction:column;align-items:stretch;gap:1px;padding:6px 8px 8px;border-top:.5px solid var(--bt-line);max-height:min(240px,38vh);overflow-y:auto;overscroll-behavior-y:auto;scrollbar-width:thin;box-sizing:border-box}
 .bt-event-group-list[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
 .bt-event-group-list[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
 .bt-event-group-list[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
@@ -80550,7 +80550,7 @@ function isEventOnlyTool(block, roster, sid, turn) {
       if (findBot(roster, arg("name"))) vis += 1;
     } else if (n === "update_bot") {
       if (!res.startsWith("Updated ")) return false;
-      if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || findBot(roster, arg("id")) || !arg("bot") && !arg("id") && roster?.byId?.[sid]) vis += 1;
+      if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
     } else if (n === "read_group_chat") {
       if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
     } else if (n.endsWith("_group") || n === "post_to_group") {
@@ -81556,7 +81556,7 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
             break;
           }
           case "update_bot": {
-            const target = findRosterBot(roster, arg("name")) ?? findRosterBot(roster, arg("bot")) ?? findRosterBot(roster, arg("id")) ?? (!arg("bot") && !arg("id") ? self : void 0);
+            const target = findRosterBot(roster, arg("name")) ?? findRosterBot(roster, arg("bot")) ?? (!arg("bot") ? self : void 0);
             if (target) {
               addBot(target);
               preview = joinLabel(t("Updated"), target.name);
@@ -81628,6 +81628,13 @@ function summarizeEventGroup(items, { roster = null, sessionId = "" } = {}) {
 }
 var MAX_EXPANDED_GROUPS = 200;
 var expandedEventGroups = /* @__PURE__ */ new Set();
+function readComposerInset(cs) {
+  const inset = Number.parseFloat(cs?.getPropertyValue?.("--bt-composer-inset"));
+  if (Number.isFinite(inset) && inset >= 0) return inset;
+  const legacy = Number.parseFloat(cs?.getPropertyValue?.("--bt-composer-h"));
+  if (Number.isFinite(legacy) && legacy >= 0) return legacy;
+  return 88;
+}
 function revealExpandedGroup(root) {
   if (!root || typeof root.closest !== "function" || typeof root.getBoundingClientRect !== "function") return () => {
   };
@@ -81644,7 +81651,7 @@ function revealExpandedGroup(root) {
     if (!sRect || !cRect || sRect.height <= 0) return;
     const cs = typeof getComputedStyle === "function" ? getComputedStyle(scroller) : null;
     const topSafe = sRect.top + readPx(cs?.scrollPaddingTop, 68);
-    const composerInset = readPx(cs?.getPropertyValue("--bt-composer-inset") || cs?.getPropertyValue("--bt-composer-h"), 88);
+    const composerInset = readComposerInset(cs);
     const bottomSafe = sRect.bottom - composerInset - 14;
     const overflow = cRect.bottom - bottomSafe;
     if (overflow <= 1) return;
@@ -84948,7 +84955,7 @@ function toolActivity(name, arg, findBot2, self) {
     case "create_bot":
       return { label: t("Creating {name}", { name: arg("name") ?? t("a Bot") }), state: "sending" };
     case "update_bot": {
-      const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? findBot2(arg("id")) ?? (!arg("bot") && !arg("id") ? self : void 0);
+      const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
     }
     case "list_bots":
@@ -85109,7 +85116,7 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
       if (call2.isError || !result.startsWith("Updated ")) {
         return (0, import_react67.createElement)("div", { className: "bt-event", title: result }, t("Couldn't update the Bot"));
       }
-      const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? findBot2(arg("id")) ?? (!arg("bot") && !arg("id") ? self : void 0);
+      const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return target ? (0, import_react67.createElement)(EventLine, { prefix: t("Updated"), bots: [target], onOpen: (bot) => actions.openSession(bot.id) }) : (0, import_react67.createElement)(CellEmpty);
     }
     case "group_relay":
