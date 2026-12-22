@@ -7606,3 +7606,79 @@ test('R19-P2: disk write failure in pushNotifyAlert and enqueueContext leaves in
   assert.ok(injected, 'recovered context item must inject cleanly in agent/pre-step')
   assert.match(injected.content[0].text, /Context surviving transient disk error/)
 })
+
+test('R20-P1: recordDecision preserves explicit target:null so read_event redacts user-only notify decisions and authorizes creator Bot', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // User creates a user-only notify push Watch (target: null)
+  const userNotify = (await h.call('events-watch-save', {
+    watch: {
+      name: 'User Only Notify',
+      kind: 'push',
+      mode: 'notify',
+      target: null,
+      config: { match: { sourceId: 'r20-shared' } },
+    },
+  })).value.watch
+
+  // Bot b1 creates a wake push Watch targeting itself for the same source
+  const b1Wake = await h.rt.events.saveWatch({
+    name: 'B1 Wake',
+    kind: 'push',
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { match: { sourceId: 'r20-shared' } },
+  }, { isUser: false, callerBotId: 'b1' })
+
+  // Bot b2 creates its own notify push Watch (target: null) for a separate unscoped source
+  const b2Notify = await h.rt.events.saveWatch({
+    name: 'B2 Own Notify',
+    kind: 'push',
+    mode: 'notify',
+    target: null,
+    config: { match: { sourceId: 'r20-b2-only' } },
+  }, { isUser: false, callerBotId: 'b2' })
+
+  // 1) Shared event matches BOTH userNotify (target: null) and b1Wake (bot:b1)
+  const sharedRes = await h.rt.events.acceptEvent({
+    trust: 'external',
+    source: { kind: 'webhook', id: 'r20-shared', name: 'R20Shared' },
+    eventType: 'deploy',
+    title: 'Shared deploy',
+    summary: 'Shared deploy',
+  })
+  const storedShared = h.rt.events.ledger.readEvent(sharedRes.event.id)
+  const userDecision = storedShared.decisions.find(d => d.watchId === userNotify.id)
+  assert.ok(userDecision, 'user notify decision must be recorded')
+  assert.strictEqual(userDecision.target, null, 'recordDecision must persist explicit target: null')
+
+  const readEventTool = h.rt.teamTools.find(tool => tool.name === 'read_event')
+  assert.ok(readEventTool)
+  const b1Read = await readEventTool.execute({ id: sharedRes.event.id }, { agent: { id: 'b1' } })
+  assert.equal(b1Read.event.decisions.some(d => d.watchId === b1Wake.id), true)
+  assert.equal(
+    b1Read.event.decisions.some(d => d.watchId === userNotify.id),
+    false,
+    'read_event must redact user-only notify (target: null) decisions from other Bots',
+  )
+
+  // 2) Unscoped event matching b2Notify (target: null) must be readable by creator Bot b2 and refused for b1
+  const b2Res = await h.rt.events.acceptEvent({
+    trust: 'external',
+    source: { kind: 'webhook', id: 'r20-b2-only', name: 'R20B2' },
+    eventType: 'alert',
+    title: 'B2 alert',
+    summary: 'B2 alert',
+  })
+  const storedB2 = h.rt.events.ledger.readEvent(b2Res.event.id)
+  const b2Decision = storedB2.decisions.find(d => d.watchId === b2Notify.id)
+  assert.strictEqual(b2Decision?.target, null)
+
+  const b2Read = await readEventTool.execute({ id: b2Res.event.id }, { agent: { id: 'b2' } })
+  assert.equal(b2Read.event.id, b2Res.event.id, 'creator Bot b2 must be allowed to read unscoped event matched by its notify Watch')
+  await assert.rejects(
+    () => readEventTool.execute({ id: b2Res.event.id }, { agent: { id: 'b1' } }),
+    /Cannot read unscoped external event/i,
+  )
+})

@@ -337,7 +337,7 @@ export function canBotReadEvent(rt, botId, event) {
         const room = rt?.roomOf?.(d.target.roomId)
         return Boolean(room && room.members.includes(botId))
       }
-      if (d.target === null && d.watchId) {
+      if (d.target == null && d.watchId) {
         const w = rt?.events?.router?.getWatch?.(d.watchId)
         return Boolean(w && w.createdBy === botId)
       }

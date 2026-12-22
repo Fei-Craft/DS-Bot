@@ -151,8 +151,8 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
             if (d?.target?.kind === 'bot' && d.target.botId !== botId) {
               return false
             }
-            if (d?.target === null) {
-              const w = d.watchId ? router.getWatch(d.watchId) : null
+            if (d?.target == null) {
+              const w = d?.watchId ? router.getWatch(d.watchId) : null
               if (!w || w.createdBy !== botId) return false
             }
             if (d?.target?.kind === 'room') {

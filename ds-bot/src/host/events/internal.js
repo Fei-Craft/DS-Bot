@@ -917,9 +917,21 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     await checkWorkWatches({ nowMs })
   }
 
+  const runningPolls = new Set()
+
   async function pollWorkWatch(watchObj, { nowMs = Date.now(), token: explicitToken } = {}) {
     const token = tryCaptureToken(explicitToken)
     if (token === undefined || (leaseFence && !token) || !watchObj.enabled || watchObj.status !== 'active') return 0
+    if (runningPolls.has(watchObj.id)) return 0
+    runningPolls.add(watchObj.id)
+    try {
+      return await pollWorkWatchInner(watchObj, { nowMs, token })
+    } finally {
+      runningPolls.delete(watchObj.id)
+    }
+  }
+
+  async function pollWorkWatchInner(watchObj, { nowMs = Date.now(), token } = {}) {
     const startVersion = watchObj.version
     const work = lookupWorkRecord(watchObj.config)
     const rtState = readRuntime(watchObj.id)
@@ -1039,6 +1051,16 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
   async function pollWatchdog(watchObj, { nowMs = Date.now(), token: explicitToken } = {}) {
     const token = tryCaptureToken(explicitToken)
     if (token === undefined || (leaseFence && !token) || !watchObj.enabled || watchObj.status !== 'active') return 0
+    if (runningPolls.has(watchObj.id)) return 0
+    runningPolls.add(watchObj.id)
+    try {
+      return await pollWatchdogInner(watchObj, { nowMs, token })
+    } finally {
+      runningPolls.delete(watchObj.id)
+    }
+  }
+
+  async function pollWatchdogInner(watchObj, { nowMs = Date.now(), token } = {}) {
     const startVersion = watchObj.version
     const cfg = watchObj.config ?? {}
     const staleAfterMs = (cfg.staleAfterSec ?? DEFAULT_STALE_AFTER_SEC) * 1000

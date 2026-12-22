@@ -266,7 +266,7 @@ export function createEventLedger(rt) {
       ...(decision.subId ? { subId: String(decision.subId) } : {}),
       outcome: String(decision.outcome),
       ...(decision.reason ? { reason: String(decision.reason) } : {}),
-      ...(decision.target ? { target: decision.target } : {}),
+      ...(decision.target !== undefined ? { target: decision.target } : {}),
       ...(decision.sessionId ? { sessionId: String(decision.sessionId) } : {}),
       ...(Number.isInteger(decision.coalescedCount) ? { coalescedCount: decision.coalescedCount } : {}),
       ...(foldedDeliveryKeys.length > 0 ? { foldedDeliveryKeys } : {}),
