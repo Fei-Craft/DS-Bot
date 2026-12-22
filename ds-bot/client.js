@@ -62231,6 +62231,86 @@ Answer: ${actionSummary(answer, view.view)}`;
   }).join("\n\n");
 }
 
+// src/deep-view/tool-schema.js
+var DEEP_VIEW_COMPONENT_SPECS = Object.freeze({
+  stack: 'stack: { type: "stack", children: [...], let?: { var: val } } (1-16 children; outermost may define let)',
+  row: 'row: { type: "row", children: [...], let?: { var: val } } (1-16 children)',
+  tabs: 'tabs: { type: "tabs", tabs: [{ label, content: stack|row }] } (2-8 panels)',
+  text: 'text: { type: "text", text }',
+  callout: 'callout: { type: "callout", title?, text, tone?: "neutral"|"good"|"warn"|"bad"|"accent" }',
+  badge: 'badge: { type: "badge", label, tone?: "neutral"|"good"|"warn"|"bad"|"accent" } (also valid in table cells)',
+  metric: 'metric: { type: "metric", label, value, unit?, tone?, caption?, delta?, deltaLabel?, deltaTone?, trend?, target? }',
+  progress: 'progress: { type: "progress", label?, percent | (value + max) | segments, valueLabel?, tone?, variant?: "bar"|"ring" }',
+  table: 'table: { type: "table", columns: [{ key, label, format?, currency? }], rows, caption?, sortable?, highlightRows?, freezeFirstColumn? }',
+  chart: 'chart: { type: "chart", kind?: "bar"|"hbar"|"line"|"area"|"donut"|"scatter"|"sparkline"|"histogram"|"waterfall", categories, series, unit?, caption?, stacked?, target?, annotations? } or scatter { id, data, xKey, yKey, colorKey?, select? }',
+  steps: 'steps: { type: "steps", items: [{ label, status?: "done"|"active"|"pending"|"blocked", detail?, time? }], collapsible? }',
+  sources: 'sources: { type: "sources", items: [{ label, url }], numbered? }',
+  image: 'image: { type: "image", src, alt, caption? }',
+  html: 'html: { type: "html", html, summary, height? }',
+  flow: 'flow: { type: "flow", id, nodes, edges?, direction?, groups?, caption? }',
+  math: 'math: { type: "math", id, mathPoints, curves?, domain?, range?, panZoom?, vectors?, intervals?, caption? }',
+  map: 'map: { type: "map", id, locations, center?, zoom?, routes?, caption? }',
+  slider: 'slider: { type: "slider", id, label, min, max, step?, value? }',
+  number: 'number: { type: "number", id, label, value?, min?, max?, step? }',
+  choice: 'choice: { type: "choice", id, label, options, value?, multi?, allowCustom? }',
+  toggle: 'toggle: { type: "toggle", id, label, value? }',
+  input: 'input: { type: "input", id, label, placeholder?, value?, multiline?, readOnly?, maxLength? }',
+  options: 'options: { type: "options", id, options, multi?, allowCustom? } (ends turn)',
+  confirm: 'confirm: { type: "confirm", id, confirmLabel?, cancelLabel? } (ends turn)',
+  form: 'form: { type: "form", id, fields, submitLabel?, cancelLabel? } (ends turn)',
+  submit: 'submit: { type: "submit", id, label? } (ends turn)',
+  formula: 'Formulas ({ "=": "expr" } or inline DSL): + - * / % ** ^, comparisons, && || !, ? :, PI, E, min max abs floor ceil sqrt pow round clamp fixed format percent count sum mean avg join contains length sin cos tan exp ln log log2'
+});
+function collectMentionedTypes(rawView, errorText) {
+  const found = /* @__PURE__ */ new Set();
+  const scan = (node, depth = 0) => {
+    if (depth > 8 || node === null || typeof node !== "object") return;
+    if (typeof node.type === "string" && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, node.type)) {
+      found.add(node.type);
+    }
+    if (Object.hasOwn(node, "=")) found.add("formula");
+    for (const val of Object.values(node)) {
+      if (Array.isArray(val)) for (const item of val) scan(item, depth + 1);
+      else if (val !== null && typeof val === "object") scan(val, depth + 1);
+    }
+  };
+  scan(rawView);
+  const text = `${typeof rawView === "string" ? rawView : ""} ${String(errorText ?? "")}`.toLowerCase();
+  for (const key of Object.keys(DEEP_VIEW_COMPONENT_SPECS)) {
+    if (new RegExp(`\\b${key}\\b`, "i").test(text)) found.add(key);
+  }
+  return [...found].slice(0, 4);
+}
+var NON_SCHEMA_ERROR_RE = /\b(?:the limit is \d+|cannot be an id|too deep|too many)\b/i;
+function deepViewErrorHint(errorMessage, rawView) {
+  const base = String(errorMessage ?? "Invalid view.");
+  if (NON_SCHEMA_ERROR_RE.test(base)) return base;
+  const types = collectMentionedTypes(rawView, base);
+  if (types.length === 0) return base;
+  const specs = types.map((name) => `- ${DEEP_VIEW_COMPONENT_SPECS[name]}`).join("\n");
+  return `${base}
+
+Component spec reference:
+${specs}`;
+}
+var showViewParameters = {
+  title: { type: "string", description: "Optional short heading above the view" },
+  view: {
+    oneOf: [
+      { type: "object", additionalProperties: true, description: "Component { type, ...props } following Deep View." },
+      { type: "string", description: "deepui-lang lines (root = Stack([...]), one statement per line); with view_id, only changed statements." }
+    ],
+    required: true,
+    description: 'Deep View JSON { type, ...props } or deepui-lang string (<=8 KB). Layout: stack, row (1-16 children; outermost supports let), tabs (2-8 panels). Display: text, callout, badge, metric, progress, table ({ columns, rows }), chart (bar|hbar|line|area|donut|scatter|sparkline|histogram|waterfall), steps, sources, image, html. Interactive/diagrams: flow, math, map, slider, number, choice, toggle, input, plus live formulas ({ "=": "expr" }). Answer controls (end turn): options, confirm, form, submit.'
+  },
+  await_reply: { type: "boolean", description: "Wait for submission; answer controls always wait, display-only views cannot." },
+  view_id: { type: "string", description: "Existing viewId to patch in place (deepui-lang); omit for a new card." },
+  base_revision: { type: "integer", description: "Positive revision being replaced; required with view_id." }
+};
+function showViewDescription({ where = "the chat", placement = "Text before/after the call shows around it." } = {}) {
+  return `Render an interactive or visual view in ${where} (charts, metrics, tables, flows, math, maps, calculators, or choices/confirmations/forms). ${placement} Accepts JSON or deepui-lang (plus view_id/base_revision patches; for display-only Markdown panels you may also emit a \`\`\`deepui or \`\`\`deepui-html fence). Never invent data or collect secrets. Answer controls end your turn. Keep view under 8 KB.`;
+}
+
 // src/deep-view/contracts.js
 var PLUGIN_NAME = "@klarkxy/dsh-deep-view";
 var RPC_CHANNEL = "/dsh-deep-view";
