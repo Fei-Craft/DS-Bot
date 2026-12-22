@@ -82,6 +82,17 @@ function canonicalSpecType(rawType) {
   return Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, key) ? key : undefined
 }
 
+// Mirror `views.js` `normalizeNode` which unwraps `{ item: ... }` wrappers around collections.
+function unwrapItemWrapper(value) {
+  let cur = value
+  for (let hops = 0; hops < 8 && cur !== null && typeof cur === 'object' && !Array.isArray(cur); hops += 1) {
+    const keys = Object.keys(cur)
+    if (keys.length === 1 && Object.hasOwn(cur, 'item')) cur = cur.item
+    else break
+  }
+  return cur
+}
+
 // Follow validator error paths like `root.children[4].categories`, `view.children[1].label`,
 // or bare root-level errors like `root: tabs needs at least 2 panels` back to the exact
 // failing component in `rawView` so its spec is always placed first. Only real component
@@ -130,6 +141,9 @@ function resolveFailingPathTypes(rawView, errorText) {
 
     if (Object.hasOwn(cur, key)) {
       cur = cur[key]
+      if (nextPosition === 'children-collection' || nextPosition === 'table-rows') {
+        cur = unwrapItemWrapper(cur)
+      }
     } else if (isIndex && key === 0 && !Array.isArray(cur)) {
       // `normalizeComponent` wraps singleton collection objects (e.g. `children: { type: ... }`)
       // into `[obj]`, so normalized index `[0]` refers directly to the unwrapped object.
@@ -215,10 +229,12 @@ function collectMentionedTypes(rawView, errorText, existingView) {
     for (const [key, val] of Object.entries(node)) {
       if (val === null || typeof val !== 'object') continue
       if (isContainer && key === 'children') {
-        if (Array.isArray(val)) for (const item of val) scan(item, target, depth + 1)
-        else scan(val, target, depth + 1)
+        const unwrapped = unwrapItemWrapper(val)
+        if (Array.isArray(unwrapped)) for (const item of unwrapped) scan(item, target, depth + 1)
+        else scan(unwrapped, target, depth + 1)
       } else if (specType === 'table' && key === 'rows') {
-        const rows = Array.isArray(val) ? val : [val]
+        const unwrapped = unwrapItemWrapper(val)
+        const rows = Array.isArray(unwrapped) ? unwrapped : [unwrapped]
         for (const row of rows) {
           if (Array.isArray(row)) for (const cell of row) scanTableCell(cell, target, depth + 1)
           else if (row !== null && typeof row === 'object') {

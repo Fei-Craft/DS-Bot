@@ -375,6 +375,21 @@ describe('show_view compact schema & self-correcting error reference', () => {
     const scatterSpecSection = scatterHint.split('Component spec reference:\n')[1] ?? ''
     assert.ok(scatterSpecSection.startsWith('- chart: { type: "chart"'), `expected chart FIRST for scatter data error "${scatterErr.error}", got: ${scatterHint}`)
     assert.ok(!scatterSpecSection.includes('- image:'), `data point type:"Image" must NOT be mistaken for an image component: ${scatterHint}`)
+
+    // `{ item: [...] }` collection wrapper unwrapped by `views.js` `normalizeNode` must still resolve the failing child spec!
+    const wrappedChildrenView = {
+      type: 'stack',
+      children: {
+        item: [
+          { type: 'text', text: 'Intro' },
+          { type: 'chart', kind: 'line', categories: [], series: [] },
+        ],
+      },
+    }
+    const wrappedErr = resolveViewInput('Wrapped', wrappedChildrenView)
+    assert.ok(typeof wrappedErr.error === 'string' && wrappedErr.error.length > 0)
+    const wrappedHint = deepViewErrorHint(wrappedErr.error, wrappedChildrenView)
+    assert.ok((wrappedHint.split('Component spec reference:\n')[1] ?? '').startsWith('- chart: { type: "chart"'), `expected chart FIRST for { item: [...] } wrapped children "${wrappedErr.error}", got: ${wrappedHint}`)
   })
 
   test('compactToolSchema preserves multiline Markdown, indented code examples, and __proto__ property keys', () => {
