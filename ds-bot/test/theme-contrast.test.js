@@ -29,6 +29,13 @@ const compositeOver = (top, under) => {
   return `#${[1, 3, 5].map(i => Math.round(ch(hex, i) * alpha + ch(bg, i) * (1 - alpha)).toString(16).padStart(2, '0')).join('')}`
 }
 
+const mixOver = (fg, bg, alpha) => {
+  const fgHex = parseColor(fg).hex
+  const bgHex = parseColor(bg).hex
+  const ch = (c, i) => parseInt(c.slice(i, i + 2), 16)
+  return `#${[1, 3, 5].map(i => Math.round(ch(fgHex, i) * alpha + ch(bgHex, i) * (1 - alpha)).toString(16).padStart(2, '0')).join('')}`
+}
+
 const pairContrast = (fg, bg) => contrast(compositeOver(fg, bg), parseColor(bg).hex)
 
 const parseDeclarations = (body) => Object.fromEntries(
@@ -54,6 +61,14 @@ test('every built-in theme mode passes WCAG 2.2 AA contrast for semantic status 
           const ratio = pairContrast(tokens[statusKey], surface)
           assert.ok(ratio >= TEXT_MIN, `${label} ${statusKey} on ${name}: ${ratio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
           assert.ok(ratio >= UI_MIN, `${label} ${statusKey} on ${name}: ${ratio.toFixed(2)}:1 < ${UI_MIN}:1`)
+        }
+
+        // SC 1.4.3: danger text on tinted danger surfaces (10% color-mix banners and light 14% --bt-danger-soft).
+        const tints = dark ? [['10% mix', 0.1]] : [['10% mix', 0.1], ['14% --bt-danger-soft', 0.14]]
+        for (const [tintLabel, alpha] of tints) {
+          const tinted = mixOver(tokens.danger, surface, alpha)
+          const ratio = pairContrast(tokens.danger, tinted)
+          assert.ok(ratio >= TEXT_MIN, `${label} danger on ${tintLabel} over ${name}: ${ratio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
         }
       }
 

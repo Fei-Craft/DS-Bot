@@ -83,7 +83,7 @@ export function resolveInkColor(color, dark, fallback = 'gray') {
  * @param {string} [accent] - the accent override; the mode's own accent by default
  */
 export function derivePaletteTokens(mode, dark, accent = mode.accent) {
-  const danger = dark ? DANGER_DARK : '#d41c30'
+  const danger = dark ? DANGER_DARK : '#c01427'
   return {
     ink: mode.text, ink2: rgba(mode.text, 0.6), ink3: rgba(mode.text, 0.36),
     bubble: mode.bubble, sidebar: mode.sidebar, main: mode.bg, card: mode.card,
