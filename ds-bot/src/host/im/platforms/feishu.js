@@ -766,6 +766,7 @@ export default {
             const sent = await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
               body: {
                 receive_id: chat.key,
+                ...(message?.deliveryKey ? { uuid: `${message.deliveryKey}-${index}` } : {}),
                 msg_type: interactive ? 'interactive' : 'text',
                 content: interactive ? card(chunk, buttons) : JSON.stringify({ text: chunk }),
               },

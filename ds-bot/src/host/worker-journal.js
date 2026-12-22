@@ -226,7 +226,15 @@ export function workerJournal(db, transaction) {
     })
   }
   const pendingRooms = () => db.prepare('SELECT body FROM worker_room_receipts ORDER BY rowid').all().map(read)
-  const nextRoom = id => read(db.prepare('SELECT body FROM worker_room_receipts WHERE worker_id=? ORDER BY rowid LIMIT 1').get(id))
+  // The same durable row moves from local publication to outbound IM. A
+  // disconnected adapter must not hold up later lines in the room transcript.
+  const nextRoom = id => read(db.prepare(`SELECT body FROM worker_room_receipts
+    WHERE worker_id=? AND json_extract(body, '$.imText') IS NULL ORDER BY rowid LIMIT 1`).get(id))
+  const stageRoomIm = (runId, text) => db.prepare(`UPDATE worker_room_receipts
+    SET body=json_set(body, '$.imText', ?) WHERE run_id=?`).run(text, runId)
+  const pendingRoomIm = () => available ? db.prepare(`SELECT body FROM worker_room_receipts
+    WHERE json_extract(body, '$.imText') IS NOT NULL ORDER BY rowid`).all().map(read) : []
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
-  return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, forget, pendingRooms, nextRoom, ackRoom }
+  return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, forget,
+    pendingRooms, nextRoom, stageRoomIm, pendingRoomIm, ackRoom }
 }

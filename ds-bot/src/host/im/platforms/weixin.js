@@ -1040,7 +1040,9 @@ export default {
           }
           const chunkText = chunks[index]
           const contextToken = contextTokens()[chat.key]
-          const clientId = `ds-bot-${randomBytes(8).toString('hex')}`
+          const clientId = message?.deliveryKey
+            ? `ds-bot-${message.deliveryKey}-${index}`
+            : `ds-bot-${randomBytes(8).toString('hex')}`
           let answer
           try {
             answer = await call('sendmessage', {

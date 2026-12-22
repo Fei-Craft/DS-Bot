@@ -4234,7 +4234,7 @@ export function install(rt) {
       return isRoomIdentityCancelled(resolvedId, identity)
     },
     logRoom: (room, line) => say(room, line),
-    async postWorkerReceipt(room, bot, runId, text, imOrigin) {
+    async postWorkerReceipt(room, bot, runId, text) {
       const book = bookOf(room.id)
       const cached = rt.ledger.records(book).find(line => line.workerRun === runId)
       const record = cached ?? appendLine(room, {
@@ -4253,10 +4253,11 @@ export function install(rt) {
       if (!rt.ledger.isPersisted(book, record)) throw new Error('Worker receipt is not durable')
       if (rt.roomOf(room.id) !== room || !room.members.includes(bot.id)) return
       ensureRoomLog(room)
-      if (room.log.some(line => line.workerRun === runId || line.seq === record.seq)
-        || (room.log.length >= ROOM_LOG_MAX && room.log[0].seq > record.seq)) return
-      drawLine(room, record)
-      if (imOrigin) rt.sendWorkerToIm?.(imOrigin, `**${bot.name}**: ${record.text}`, { roomId: room.id, botId: bot.id })
+      const inLog = room.log.some(line => line.workerRun === runId || line.seq === record.seq)
+      const evicted = room.log.length >= ROOM_LOG_MAX && room.log[0].seq > record.seq
+      if (!inLog && !evicted) drawLine(room, record)
+      // Recovered and evicted rows still have an independent IM destination.
+      return `**${record.who}**: ${record.text}`
     },
     roomsMatchingVault: mask => Object.values(rt.state.rooms).filter(room => {
       // The matches may occur only past the preview, in immutable attachment bytes.

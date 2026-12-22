@@ -145,12 +145,16 @@ export function install(rt) {
         if (!w) return
         const room = rt.roomOf(w.roomId)
         const bot = rt.botOf(w.botId)
+        let imText
         if (room?.members.includes(w.botId) && bot && !rt.deletingRooms?.has(w.roomId) && !rt.deletingBots?.has(w.botId)) {
-          await rt.postWorkerReceipt(room, bot, w.runId, receiptText(w), w.imOrigin)
+          imText = await rt.postWorkerReceipt(room, bot, w.runId, receiptText(w))
           await rt.save()
         }
         if (disposed || rt.readOnly() !== undefined || journal() !== outbox) return
-        outbox.ackRoom(w.runId)
+        if (w.imOrigin && imText) {
+          outbox.stageRoomIm(w.runId, imText)
+          rt.flushWorkerIm?.()
+        } else outbox.ackRoom(w.runId)
       }
     } catch (error) {
       rt.warn('ds-bot: pending Worker group receipt: %s', error.message)
@@ -412,6 +416,7 @@ export function install(rt) {
   }
   async function reconcileWorkers() {
     for (const id of new Set(journal()?.pendingRooms().map(w => w.id))) await postRoom(id)
+    rt.flushWorkerIm?.()
     for (const w of journal()?.list() ?? []) {
       if (!activeWorker(w) || !current(w) || launching.has(w.runId)) continue
       if (w.status === 'stopping' && waitingWorker(w.report)) {

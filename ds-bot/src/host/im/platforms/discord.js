@@ -599,7 +599,7 @@ export default {
     })()
 
     return {
-      send: async (chat, { text, buttons }) => {
+      send: async (chat, { text, buttons, deliveryKey }) => {
         const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT, { unit: 'utf16' })
         let messageId
         for (const [index, chunk] of chunks.entries()) {
@@ -608,7 +608,11 @@ export default {
             : []
           let sent
           try {
-            sent = await rest(`/channels/${chat.key}/messages`, { body: { content: chunk, components } })
+            // Discord accepts at most 25 characters in a nonce.
+            const nonce = deliveryKey ? `${deliveryKey.replaceAll('-', '').slice(0, 20)}-${index}` : undefined
+            sent = await rest(`/channels/${chat.key}/messages`, {
+              body: { content: chunk, components, ...(nonce ? { nonce, enforce_nonce: true } : {}) },
+            })
           } catch (error) {
             throw unknownTimeout(error)
           }

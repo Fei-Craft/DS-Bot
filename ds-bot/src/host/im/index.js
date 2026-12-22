@@ -1218,7 +1218,9 @@ export function install(rt) {
       const sid = rt.sessionOfRoom(room)
       if (nonImTurn.has(sessionId) || mixed.has(sid) || apiOrigins.has(sid) || nonImTurn.has(sid)
         || (origins.has(sid) && !sameImChat(origins.get(sid), round.origin))) return undefined
-      return normalizeImOrigin(round.origin)
+      const origin = normalizeImOrigin(round.origin)
+      const accountEpoch = connections()[origin?.connId]?.accountEpoch
+      return accountEpoch ? { ...origin, accountEpoch } : origin
     }
     return normalizeImOrigin(origins.get(sessionId))
   }
@@ -1227,6 +1229,7 @@ export function install(rt) {
     if (entry?.connId === undefined || entry?.chatKey === undefined) return undefined
     const conn = Object.values(connections()).find(item => item.id === entry.connId)
     if (conn === undefined || !runners.has(conn.id)) return undefined
+    if (entry.accountEpoch !== undefined && entry.accountEpoch !== (conn.accountEpoch ?? 0)) return undefined
     if (entry.senderId !== undefined && !paired(conn, entry.senderId)) return undefined
     const chat = conn.chats?.[entry.chatKey]
     if (chat === undefined) return undefined
@@ -1803,11 +1806,77 @@ export function install(rt) {
     })
   }
   const sendText = (conn, chat, body, buttons, after) => enqueueAfterStage(conn, chat.key, { chat, text: body, buttons, after })
-  rt.sendWorkerToIm = (saved, body, { botId, roomId }) => {
-    if (saved?.binding !== (roomId ? `room:${roomId}` : `bot:${botId}`)) return
+  rt.sendWorkerToIm = (saved, body, { botId, runId }) => {
+    if (saved?.binding !== `bot:${botId}`) return
     const origin = originFromSaved(saved)
     if (!origin || stopped) return
-    sendText(origin.conn, { ...origin.chat, key: origin.chatKey }, body)
+    enqueueAfterStage(origin.conn, origin.chatKey, {
+      chat: { ...origin.chat, key: origin.chatKey }, text: body, deliveryKey: runId,
+      beforeSend: () => Boolean(originFromSaved(saved)) && Boolean(rt.botOf(botId)),
+    })
+  }
+
+  // Local ledger recovery and IM delivery have different commit points.
+  // Keep the row through connection startup, backoff and manual retry. Only
+  // one job per Worker may enter the adapter queue until its predecessor settles.
+  const workerSends = new Map()
+  const workerTarget = ({ imOrigin: saved, roomId, botId }) => {
+    const conn = connections()[saved.connId]
+    if (!conn || saved.mixed || saved.binding !== `room:${roomId}`
+      || bindingOf(conn, saved.chatKey) !== saved.binding
+      || (conn.accountEpoch ?? 0) !== (saved.accountEpoch ?? 0)
+      || (saved.senderId !== undefined && !paired(conn, saved.senderId))
+      || !rt.botOf(botId) || !rt.roomOf(roomId)?.members.includes(botId)
+      || rt.deletingRooms?.has(roomId) || rt.deletingBots?.has(botId)) return
+    return conn
+  }
+  function flushWorkerIm() {
+    if (stopped || !hasWriteLease()) return
+    try {
+      const outbox = readableCoordDb()?.workers
+      if (!outbox) return
+      const seen = new Set()
+      for (const w of outbox.pendingRoomIm()) {
+        const { id, runId, imOrigin: saved } = w
+        if (seen.has(id)) continue
+        const conn = workerTarget(w)
+        if (!conn || workerSends.get(runId) === 'settled') {
+          outbox.ackRoom(runId)
+          workerSends.delete(runId)
+          continue
+        }
+        seen.add(id)
+        if (workerSends.has(runId) || conn.enabled === false || !runners.get(conn.id)?.handle) continue
+        const epoch = runtimeEpoch
+        const lease = captureWriteLease()
+        const current = () => !stopped && epoch === runtimeEpoch && verifyWriteLease(lease, conn.id, false)
+          && readableCoordDb()?.workers === outbox
+        const finish = () => {
+          if (!current()) return
+          // Retry only the SQLite acknowledgement if that write fails.
+          workerSends.set(runId, 'settled')
+          flushWorkerIm()
+        }
+        workerSends.set(runId, 'queued')
+        enqueueAfterStage(conn, saved.chatKey, {
+          chat: { ...conn.chats[saved.chatKey], key: saved.chatKey },
+          text: w.imText, deliveryKey: runId,
+          beforeSend: () => {
+            if (!current() || workerSends.get(runId) !== 'queued') return false
+            const live = workerTarget(w)
+            return live !== undefined && live.enabled !== false
+          },
+          after: finish,
+          onDrop: () => {
+            if (!current()) return
+            rt.warn('ds-bot: Worker IM receipt not confirmed; delivery dropped for run %s', runId)
+            finish()
+          },
+        })
+      }
+    } catch (error) {
+      rt.warn('ds-bot: pending Worker IM delivery: %s', error.message)
+    }
   }
   const sendTo = (conn, chatKey, chat, body, buttons, after) => enqueueAfterStage(conn, chatKey, { chat, text: body, buttons, after })
   const originStillValid = (connId, chatKey, runner, senderId, binding) => {
@@ -3894,6 +3963,7 @@ export function install(rt) {
           if (statuses.get(conn.id)?.state !== 'error') setStatus(conn.id, { state: 'off', at: Date.now() })
         }
       }
+      flushWorkerIm()
       await diffCards()
     })
     syncing = run.catch(() => {})
@@ -5502,6 +5572,7 @@ export function install(rt) {
 
   const clearRuntimeCacheSync = () => {
     runtimeEpoch += 1
+    workerSends.clear()
     const pendingWrites = [...runtimeWriteChains.values()]
     for (const held of runtimes.values()) {
       if (held.timer !== undefined) {
@@ -5623,7 +5694,7 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imWhenIdle, stopIm, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imWhenIdle, stopIm, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource, flushWorkerIm,
     taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
   })
 }

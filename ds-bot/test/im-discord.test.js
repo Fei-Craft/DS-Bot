@@ -173,6 +173,21 @@ test('send chunks long text, buttons go on the last chunk, edit patches', async 
   assert.ok(fake.calls.some(call => call.method === 'PATCH' && /messages\/55$/.test(call.path)))
 })
 
+test('replayed Worker deliveries use the same Discord nonce for each distinct chunk', async t => {
+  const fake = await fakeDiscord()
+  const handle = discord.connect({ token: 'tok' }, env(fake), { onMessage() {}, onAction() {}, onStatus() {} })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  for (let i = 0; i < 2; i++) {
+    await handle.send({ key: 'g1', kind: 'group' }, { text: 'x'.repeat(3000), deliveryKey: '7bfa0446-cfb9-4d09-ab2b-3a49984a8e05' })
+  }
+  const bodies = fake.calls.filter(call => call.path.endsWith('/messages')).map(call => call.params)
+  assert.equal(bodies.length, 4)
+  assert.ok(bodies.every(body => body.enforce_nonce && body.nonce.length <= 25))
+  assert.notEqual(bodies[0].nonce, bodies[1].nonce)
+  assert.deepEqual(bodies.slice(0, 2), bodies.slice(2))
+})
+
 test('a chunk of emoji fits Discord\'s 2000-unit limit', async (t) => {
   // The cut is measured in code points, but Discord counts UTF-16 units and a 400 there is
   // permanent: a chunk of 2000 code points holding astral characters is longer than 2000
