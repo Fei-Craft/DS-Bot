@@ -544,7 +544,10 @@ test('mode: context persists across restart and silently injects into agent/pre-
 
   assert.equal(h2.rt.events.router.listPendingContext('bot:b1').length, 1)
   const decision = await h2.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Hi' }] }])
-  assert.ok(decision.messages.some(m => m.content?.some?.(part => part.type === 'text' && part.text.includes('All 400 tests passed'))))
+  const injectedCtx = decision.messages.find(m => m.content?.some?.(part => part.type === 'text' && part.text.includes('All 400 tests passed')))
+  assert.ok(injectedCtx)
+  // Simulate DSH committing the handed-off user/message to the session log.
+  h2.emitSessionEvent('b1', 'user/message', { source: injectedCtx.source, content: injectedCtx.content })
   // Queue is drained after consumption.
   assert.equal(h2.rt.events.router.listPendingContext('bot:b1').length, 0)
   const nextDecision = await h2.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Next' }] }])

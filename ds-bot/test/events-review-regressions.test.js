@@ -5919,3 +5919,392 @@ test('R14-P2: DLQ record and replay preserve mandate scope and speculative guard
   assert.match(replayed, /read-only PR triage/, 'replayed external event must retain Mandate scope')
   assert.match(replayed, /Speculative mode: read-only research only/, 'replayed external event must retain Speculative guardrail')
 })
+
+// =============================================================================
+// R15: Auto-Review blockers @ f56203b9 (2 P1 + 2 P2)
+// =============================================================================
+test('R15-P1-1: durable rate-hits.json pre-charge is idempotent by deliveryKey across crash recovery', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r15-rate-'))
+  const wRoot = mkdtempSync(join(tmpdir(), 'dsb-r15-rate-ws-'))
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(wRoot)
+  const clean = { ...team }
+  delete clean._dirs
+  writeFileSync(join(home, 'state.json'), JSON.stringify(clean))
+
+  const h1 = createHost(t, { home, workRoot: wRoot, seed: team })
+  await h1.rt.load()
+
+  const w = (await h1.call('events-watch-save', {
+    watch: {
+      name: 'Rate-limited watch (1/hr)',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'r15-rate-src' },
+        fastPath: { maxPerHour: 1, coalesceMs: 0 },
+      },
+    },
+  })).value.watch
+
+  // Simulate crash AFTER Step 4 persisted rate-hits.json and pending-deliveries.json,
+  // BEFORE deliverToTarget accepted the event at the target boundary.
+  let resolveHit = null
+  let releaseCrash = null
+  const crashGate = new Promise((resolve) => { releaseCrash = resolve })
+  const reachedTarget = new Promise((resolve) => { resolveHit = resolve })
+  const origDeliver = h1.rt.deliver
+  h1.rt.deliver = async (...args) => {
+    resolveHit?.()
+    await crashGate
+    return await origDeliver(...args)
+  }
+
+  const inFlight = h1.rt.events.acceptEvent({
+    trust: 'internal',
+    source: { kind: 'webhook', id: 'r15-rate-src', name: 'Hook' },
+    eventType: 'deploy.ready',
+    entityKey: 'deploy-1',
+    title: 'Deploy #1',
+    summary: 'Deploy #1 ready',
+    body: 'First event',
+  })
+  await reachedTarget
+
+  // Confirm durable rate-hits.json already holds the pre-charged slot WITH deliveryKey
+  const rateHitsPath = join(home, 'events', 'rate-hits.json')
+  assert.equal(existsSync(rateHitsPath), true, 'rate-hits.json must be persisted before deliverToTarget')
+  const rawRateHits = JSON.parse(readFileSync(rateHitsPath, 'utf8'))
+  const watchSlots = rawRateHits.hits?.[w.id] ?? []
+  assert.equal(watchSlots.length, 1, 'rate-hits.json must contain exactly 1 pre-charged slot')
+  assert.equal(typeof watchSlots[0].deliveryKey, 'string')
+  assert.ok(watchSlots[0].deliveryKey.includes(w.id), 'pre-charged slot must record deliveryKey')
+  assert.equal(h1.followups.length, 0, 'target must not have accepted the event yet before simulated crash')
+
+  // Freeze h1 as if killed (revoke write lease before releasing hung promise, then dispose lock)
+  h1.rt.readOnly = () => 'Crashed host'
+  h1.rt.teamWriteLease = () => null
+  releaseCrash()
+  await inFlight.catch(() => {})
+  await h1.dispose()
+
+  // Cold restart a fresh host h2 against the exact same home directory
+  const h2 = createHost(t, { home, workRoot: wRoot, seed: team })
+  await h2.rt.load()
+  h2.rt.events.syncLease()
+  await h2.rt.events.recoverPending()
+
+  assert.equal(h2.followups.length, 1, 'crash recovery must deliver the pending event cleanly instead of tripping paused_rate_limit')
+  const recoveredWatch = h2.rt.events.router.getWatch(w.id)
+  assert.equal(recoveredWatch.status, 'active', 'Watch must stay active after recovering its own pre-charged deliveryKey')
+  assert.equal(recoveredWatch.enabled, true)
+  assert.equal(h2.rt.events.router.listDeadLetters().length, 0, 'undelivered event must not be moved to DLQ on recovery')
+
+  // Verify no phantom quota leak: still exactly 1 slot in rate-hits.json
+  const afterRateHits = JSON.parse(readFileSync(rateHitsPath, 'utf8'))
+  assert.equal((afterRateHits.hits?.[w.id] ?? []).length, 1, 'reusing deliveryKey slot must not add a second phantom hit')
+
+  // A genuinely distinct second event within the same hour MUST still trip maxPerHour: 1
+  const second = await h2.rt.events.acceptEvent({
+    trust: 'internal',
+    source: { kind: 'webhook', id: 'r15-rate-src', name: 'Hook' },
+    eventType: 'deploy.ready',
+    entityKey: 'deploy-2',
+    title: 'Deploy #2',
+    summary: 'Deploy #2 ready',
+    body: 'Second event',
+  })
+  assert.equal(second.decisions[0]?.outcome, 'paused_rate_limit')
+  assert.equal(h2.rt.events.router.getWatch(w.id).status, 'paused')
+  assert.equal(h2.rt.events.router.listDeadLetters().length, 1)
+})
+
+test('R15-P1-2: handed-off context claims reconcile at runtime on idle/turn-end and next pre-step (including part switch) without host restart', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'Silent context watch',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'r15-ctx-src' },
+        fastPath: { maxPerHour: 20, coalesceMs: 0 },
+      },
+    },
+  })
+
+  // --- Case A: outer pre-step/DSH aborts after markContextHandedOff, then agent/status idle reconciles ---
+  await h.rt.events.acceptEvent({
+    trust: 'internal',
+    source: { kind: 'webhook', id: 'r15-ctx-src', name: 'Ctx' },
+    eventType: 'note.1',
+    entityKey: 'ctx-1',
+    title: 'Context Item 1',
+    summary: 'Context item 1',
+    body: 'alpha',
+  })
+
+  const d1 = await h.rt.eventsPreStep(
+    { agent: { id: 'b1', session: { id: 'b1' } }, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [] }),
+  )
+  assert.equal(d1.messages.length, 1, 'first eventsPreStep must hand off ctx-1')
+  // Outer listener/DSH aborts without rollbackEventsPreStep and without session/event user/message.
+  // Before idle reconciliation, handed_off claim hides ctx-1 from listPendingContext.
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1').length, 0)
+
+  // Emit agent/status idle -> runtime reconciliation verifies session log has no user/message and releases claim
+  for (const listener of h.ctx.listeners.get('agent/status') ?? []) {
+    listener({ agent: { id: 'b1' }, status: 'idle' })
+  }
+  await delay(30)
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1').length, 1, 'idle reconciliation must release uncommitted handed_off claim')
+
+  // Next pre-step delivers ctx-1 cleanly
+  const d2 = await h.rt.eventsPreStep(
+    { agent: { id: 'b1', session: { id: 'b1' } }, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [] }),
+  )
+  assert.equal(d2.messages.length, 1, 'next turn must receive released ctx-1')
+
+  // --- Case B: outer abort + Bot part switch (b1 -> b1_part2) WITHOUT idle event ---
+  // Leave d2 handed_off on old part 'b1' without committing user/message, then switch Bot b1 to 'b1_part2'
+  h.rt.chatOwners.delete('b1')
+  h.rt.chatOwners.set('b1_part2', 'b1')
+  h.rt.state.bots.b1.sessionId = 'b1_part2'
+  h.rt.state.bots.b1.segments = [{ sessionId: 'b1', endedAt: Date.now() }]
+
+  const d3 = await h.rt.eventsPreStep(
+    { agent: { id: 'b1_part2', session: { id: 'b1_part2' } }, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [] }),
+  )
+  assert.equal(d3.messages.length, 1, 'eventsPreStep on part-switched session must reconcile stale handed_off claim on prior part and inject item')
+
+  // --- Case C: if user/message WAS committed in session log (even if session/event missed), reconcile confirms instead of duplicating ---
+  const injectedSource = d3.messages[0].source
+  const part2Agent = (await h.ctx.sessionController.resolveAgent('b1_part2')).agent
+  part2Agent.session.snapshotEvents = () => [{
+    type: 'user/message',
+    data: { source: injectedSource, content: d3.messages[0].content },
+  }]
+  const d4 = await h.rt.eventsPreStep(
+    { agent: { id: 'b1_part2', session: { id: 'b1_part2' } }, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [] }),
+  )
+  assert.equal(d4.messages.length, 0, 'reconcile must confirm committed context message and never duplicate-inject it')
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1').length, 0)
+})
+
+test('R15-P2-1: events-watch-toggle, events-watch-resume, and events-probe-toggle await rt.loadSecrets() before verifying secret-backed watches', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  let secretsLoaded = false
+  let loadSecretsCalls = 0
+  h.rt.loadSecrets = async () => {
+    loadSecretsCalls += 1
+    secretsLoaded = true
+  }
+  h.rt.canUseSecret = (name, botId) => secretsLoaded && botId === 'b1' && name === 'GH_CUSTOM_PAT'
+  h.rt.secretValue = (name) => (secretsLoaded && name === 'GH_CUSTOM_PAT' ? 'ghp_secret_value' : undefined)
+
+  // Save a Bot-created authenticated GitHub Watch (validateConfig loads secrets)
+  const created = await h.rt.events.saveWatch({
+    name: 'Bot GitHub Watch',
+    kind: 'github',
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    config: {
+      repo: 'owner/repo',
+      watch: ['pr_review'],
+      tokenSecret: 'GH_CUSTOM_PAT',
+    },
+  }, { isUser: false, callerBotId: 'b1' })
+  assert.equal(created.enabled, true)
+
+  // 1. Disable then re-enable via events-watch-toggle on a simulated freshly started host (secretsLoaded = false)
+  await h.call('events-watch-toggle', { id: created.id, enabled: false })
+  secretsLoaded = false
+  const callsBeforeToggle = loadSecretsCalls
+  const toggled = await h.call('events-watch-toggle', { id: created.id, enabled: true })
+  assert.equal(toggled.ok, true, `events-watch-toggle must succeed after loading secrets: ${JSON.stringify(toggled)}`)
+  assert.equal(toggled.value.watch.enabled, true)
+  assert.ok(loadSecretsCalls > callsBeforeToggle, 'events-watch-toggle must await rt.loadSecrets()')
+
+  // 2. Pause then resume via events-watch-resume with unloaded secrets
+  h.rt.events.router.pauseWatch(created.id, 'rate_limit', { lastError: 'paused for test' })
+  secretsLoaded = false
+  const callsBeforeResume = loadSecretsCalls
+  const resumed = await h.call('events-watch-resume', { id: created.id })
+  assert.equal(resumed.ok, true, `events-watch-resume must succeed after loading secrets: ${JSON.stringify(resumed)}`)
+  assert.equal(resumed.value.watch.status, 'active')
+  assert.ok(loadSecretsCalls > callsBeforeResume, 'events-watch-resume must await rt.loadSecrets()')
+
+  // 3. Disable then re-enable via legacy alias events-probe-toggle with unloaded secrets
+  await h.call('events-probe-toggle', { id: created.id, enabled: false })
+  secretsLoaded = false
+  const callsBeforeProbeToggle = loadSecretsCalls
+  const probeToggled = await h.call('events-probe-toggle', { id: created.id, enabled: true })
+  assert.equal(probeToggled.ok, true, `events-probe-toggle must succeed after loading secrets: ${JSON.stringify(probeToggled)}`)
+  assert.equal(probeToggled.value.enabled, true)
+  assert.ok(loadSecretsCalls > callsBeforeProbeToggle, 'events-probe-toggle must await rt.loadSecrets()')
+})
+
+test('R15-P2-2: coalesced folded events defer terminal coalesced_into until flush so stale/revoked flushes record accurate audit decisions', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // --- Subcase A: Watch modified before coalesce flush records skipped_stale_watch for folded event ---
+  const wA = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Coalesce Stale Direct',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'r15-coal-stale' },
+        fastPath: { maxPerHour: 20, coalesceMs: 5_000 },
+      },
+    },
+  })).value.watch
+  const eS1 = (await h.rt.events.acceptEvent({
+    trust: 'internal',
+    source: { kind: 'webhook', id: 'r15-coal-stale', name: 'CoalStale' },
+    eventType: 'update',
+    entityKey: 'ent-s',
+    title: 'S1',
+    summary: 'S1',
+    body: 'first',
+  })).event
+  const eS2 = (await h.rt.events.acceptEvent({
+    trust: 'internal',
+    source: { kind: 'webhook', id: 'r15-coal-stale', name: 'CoalStale' },
+    eventType: 'update',
+    entityKey: 'ent-s',
+    title: 'S2',
+    summary: 'S2',
+    body: 'second',
+  })).event
+
+  // While still buffered, E1 must NOT have an eager terminal coalesced_into decision
+  const preFlushS1 = h.rt.events.ledger.readEvent(eS1.id)
+  assert.equal(
+    preFlushS1.decisions.some(d => d.outcome === 'coalesced_into'),
+    false,
+    'folded event must not eagerly record terminal coalesced_into before flush',
+  )
+
+  // Modify watch (keeping enabled) so watch.version increments while coalesce entry awaits flush
+  const beforeFollowupsA = h.followups.length
+  const liveS = h.rt.events.router.getWatch(wA.id)
+  await h.rt.events.saveWatch({ ...liveS, name: 'Modified before flush' }, { isUser: true })
+  await h.rt.events.router.flushCoalesced(`${wA.id}\u0000ent-s`)
+  assert.equal(h.followups.length, beforeFollowupsA, 'stale watch must not deliver')
+  const readS1 = h.rt.events.ledger.readEvent(eS1.id)
+  const readS2 = h.rt.events.ledger.readEvent(eS2.id)
+  assert.equal(readS1.decisions.some(d => d.outcome === 'skipped_stale_watch'), true, 'folded E1 must record skipped_stale_watch')
+  assert.equal(readS1.decisions.some(d => d.outcome === 'coalesced_into'), false, 'folded E1 must not record misleading coalesced_into')
+  assert.equal(readS2.decisions.some(d => d.outcome === 'skipped_stale_watch'), true, 'leader E2 must record skipped_stale_watch')
+
+  // --- Subcase B: API principal revoked before coalesce flush records denied_source_scope for folded event ---
+  const wB = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Coalesce Revoked Principal Watch',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'r15-coal-api' },
+        fastPath: { maxPerHour: 20, coalesceMs: 5_000 },
+      },
+    },
+  })).value.watch
+
+  let keyActive = true
+  const principal = {
+    keyId: 'key_r15_coal',
+    scopes: ['event:ingest'],
+    canAccessTarget: () => keyActive,
+    canAccessBot: () => keyActive,
+    canAccessRoom: () => keyActive,
+  }
+  h.rt.apiPrincipalByKeyId = (kid) => (kid === 'key_r15_coal' && keyActive ? principal : null)
+
+  const eB1 = (await h.rt.events.acceptEvent({
+    trust: 'external_untrusted',
+    source: { kind: 'api', id: 'r15-coal-api', name: 'API' },
+    eventType: 'ping',
+    entityKey: 'ent-b',
+    title: 'B1',
+    summary: 'B1',
+    body: 'first',
+    meta: { keyId: 'key_r15_coal', principalScoped: true },
+  }, { principal })).event
+  const eB2 = (await h.rt.events.acceptEvent({
+    trust: 'external_untrusted',
+    source: { kind: 'api', id: 'r15-coal-api', name: 'API' },
+    eventType: 'ping',
+    entityKey: 'ent-b',
+    title: 'B2',
+    summary: 'B2',
+    body: 'second',
+    meta: { keyId: 'key_r15_coal', principalScoped: true },
+  }, { principal })).event
+
+  // Revoke principal before flush
+  keyActive = false
+  const beforeFollowupsB = h.followups.length
+  await h.rt.events.router.flushCoalesced(`${wB.id}\u0000ent-b`)
+  assert.equal(h.followups.length, beforeFollowupsB, 'revoked principal must not deliver')
+  const readB1 = h.rt.events.ledger.readEvent(eB1.id)
+  const readB2 = h.rt.events.ledger.readEvent(eB2.id)
+  assert.equal(readB1.decisions.some(d => d.outcome === 'denied_source_scope'), true, 'folded E1 must record denied_source_scope')
+  assert.equal(readB1.decisions.some(d => d.outcome === 'coalesced_into'), false, 'folded E1 must not record misleading coalesced_into')
+  assert.equal(readB2.decisions.some(d => d.outcome === 'denied_source_scope'), true, 'leader E2 must record denied_source_scope')
+
+  // --- Subcase C: Successful flush records coalesced_into for folded event and delivered for leader ---
+  const wC = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Coalesce Success Watch',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'r15-coal-ok' },
+        fastPath: { maxPerHour: 20, coalesceMs: 5_000 },
+      },
+    },
+  })).value.watch
+  const eC1 = (await h.rt.events.acceptEvent({
+    trust: 'internal',
+    source: { kind: 'webhook', id: 'r15-coal-ok', name: 'CoalOk' },
+    eventType: 'update',
+    entityKey: 'ent-c',
+    title: 'C1',
+    summary: 'C1',
+    body: 'first',
+  })).event
+  const eC2 = (await h.rt.events.acceptEvent({
+    trust: 'internal',
+    source: { kind: 'webhook', id: 'r15-coal-ok', name: 'CoalOk' },
+    eventType: 'update',
+    entityKey: 'ent-c',
+    title: 'C2',
+    summary: 'C2',
+    body: 'second',
+  })).event
+  const beforeFollowupsC = h.followups.length
+  await h.rt.events.router.flushCoalesced(`${wC.id}\u0000ent-c`)
+  assert.equal(h.followups.length, beforeFollowupsC + 1, 'successful flush must deliver leader once')
+  const readC1 = h.rt.events.ledger.readEvent(eC1.id)
+  const readC2 = h.rt.events.ledger.readEvent(eC2.id)
+  assert.equal(readC1.decisions.some(d => d.outcome === 'coalesced_into'), true, 'folded E1 must record coalesced_into after successful flush')
+  assert.equal(readC2.decisions.some(d => d.outcome === 'delivered'), true, 'leader E2 must record delivered')
+})

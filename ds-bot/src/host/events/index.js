@@ -820,13 +820,32 @@ export function install(rt) {
   //     reconciliation): confirm removal / `consumedBy` if committed, else release.
   // Invoked from time-context.js's agent/pre-step hook so parts.js stays the outermost
   // pre-step listener in real Cordis (same pattern as browser-plugins.js & im/index.js).
+  const scheduleSessionContextReconcile = (sessionId) => {
+    if (!sessionId || !router.hasReconcilableContextClaims?.(sessionId)) return
+    void router.reconcileContextClaims({ sessionId }).catch((err) => {
+      if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only') return
+      rt.warn?.('ds-bot: runtime context claim reconciliation failed for %s: %s', sessionId, err)
+    })
+  }
+
   rt.eventsPreStep = async ({ agent, signal }, next) => {
     const sid = agent?.id
+    if (sid && router.hasReconcilableContextClaims?.(sid)) {
+      try {
+        await router.reconcileContextClaims({ sessionId: sid })
+      } catch (err) {
+        if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only') {
+          rt.warn?.('ds-bot: pre-step context claim reconciliation failed for %s: %s', sid, err)
+        }
+      }
+    }
     let claim = { claimId: null, sessionId: sid ?? null, items: [] }
-    try {
-      claim = router.claimContextForSession(sid)
-    } catch {
-      claim = { claimId: null, sessionId: sid ?? null, items: [] }
+    if (!signal?.aborted) {
+      try {
+        claim = router.claimContextForSession(sid)
+      } catch {
+        claim = { claimId: null, sessionId: sid ?? null, items: [] }
+      }
     }
     const stagedIds = claim.items.map(item => item.id)
     const releaseStaged = () => {
@@ -925,10 +944,15 @@ export function install(rt) {
           })
         } catch { /* best effort; cold restart reconciliation will settle */ }
       }
+    } else if ((event?.type === 'turn/end' || event?.type === 'turn_end') && session?.id) {
+      scheduleSessionContextReconcile(session.id)
     }
     internal.onSessionEvent({ session, event })
   })
   ctx.on('agent/status', ({ agent, status } = {}) => {
+    if (agent?.id && (status === 'idle' || status === 'error' || status === 'aborted' || status === 'stopped')) {
+      scheduleSessionContextReconcile(agent.id)
+    }
     internal.onAgentStatus({ agent, status })
   })
   ctx.on('agent/assistant-stream', ({ agent } = {}) => {
@@ -952,6 +976,13 @@ export function install(rt) {
   const requireLocal = (remote) => {
     if (remote) {
       throw Object.assign(new Error('Events management is available on the host desktop only'), { code: 'bot/refused' })
+    }
+  }
+
+  const loadSecretsForWatch = async (id) => {
+    const existing = router.getWatch?.(id)
+    if (existing && (existing.kind === 'github' || existing.kind === 'http')) {
+      await rt.loadSecrets?.()
     }
   }
 
@@ -997,7 +1028,10 @@ export function install(rt) {
       handler: async ({ body, remote }) => {
         requireLocal(remote)
         await rt.load?.()
-        const watch = router.toggleWatch(String(body?.id ?? ''), Boolean(body?.enabled), { isUser: true })
+        const id = String(body?.id ?? '')
+        const enabled = Boolean(body?.enabled)
+        if (enabled) await loadSecretsForWatch(id)
+        const watch = router.toggleWatch(id, enabled, { isUser: true })
         return { watch }
       },
     },
@@ -1006,7 +1040,9 @@ export function install(rt) {
       handler: async ({ body, remote }) => {
         requireLocal(remote)
         await rt.load?.()
-        const watch = router.resumeWatch(String(body?.id ?? ''), { isUser: true })
+        const id = String(body?.id ?? '')
+        await loadSecretsForWatch(id)
+        const watch = router.resumeWatch(id, { isUser: true })
         return { watch }
       },
     },
@@ -1101,7 +1137,10 @@ export function install(rt) {
       handler: async ({ body, remote }) => {
         requireLocal(remote)
         await rt.load?.()
-        const watch = router.toggleWatch(String(body?.id ?? ''), Boolean(body?.enabled), { isUser: true })
+        const id = String(body?.id ?? '')
+        const enabled = Boolean(body?.enabled)
+        if (enabled) await loadSecretsForWatch(id)
+        const watch = router.toggleWatch(id, enabled, { isUser: true })
         return { ...watch, runtime: probes.readRuntime(watch.id) }
       },
     },
