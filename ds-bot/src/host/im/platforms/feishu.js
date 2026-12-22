@@ -1106,10 +1106,11 @@ async function api(env, base, token, path, { method = 'GET', body, signal, deliv
         const parsed = await readApiJson(response, deadlineSignal, {
           unknownOnOkError: delivery ? 'Feishu accepted the send but did not finish the response body' : undefined,
         })
-        if (!response.ok) throw apiError(response, parsed.value)
-        if (!parsed.ok) {
-          // An HTTP 2xx whose body is not valid JSON proves neither success
-          // nor refusal. For a delivery that uncertainty is exactly the
+        const isPlainObject = parsed.value !== null && typeof parsed.value === 'object' && !Array.isArray(parsed.value)
+        if (!response.ok) throw apiError(response, isPlainObject ? parsed.value : undefined)
+        if (!parsed.ok || !isPlainObject) {
+          // An HTTP 2xx whose body is not a valid JSON object proves neither
+          // success nor refusal. For a delivery that uncertainty is exactly the
           // unknown verdict; anywhere else the answer is simply broken and
           // the call retries.
           if (delivery) {
@@ -1117,7 +1118,7 @@ async function api(env, base, token, path, { method = 'GET', body, signal, deliv
           }
           throw new Error(`Feishu returned an invalid JSON response (HTTP ${response.status})`)
         }
-        const json = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
+        const json = parsed.value
         if (json.code !== undefined && json.code !== 0) throw apiError(response, json)
         return json
       },

@@ -940,11 +940,11 @@ export default {
           if (!response.ok) {
             const error = fail(`WeChat ${kind} upload failed (HTTP ${response.status})`)
             error.status = response.status
-            if (response.status === 429) {
+            error.permanent = response.status >= 400 && response.status < 500 && response.status !== 429
+            if (!error.permanent) {
               const retryAfter = parseRetryAfter(response.headers)
               if (retryAfter !== undefined) error.retryAfter = retryAfter
             }
-            error.permanent = response.status >= 400 && response.status < 500 && response.status !== 429
             throw error
           }
           return response.headers.get('x-encrypted-param')
@@ -1316,13 +1316,19 @@ async function request(env, baseUrl, token, endpoint, body, timeoutMs = POLL_TIM
         headersReceived = true
         if (response.status === 429) {
           const retryAfter = parseRetryAfter(response.headers)
-          throw fail('WeChat rate limited the request', retryAfter !== undefined ? { retryAfter } : {})
+          throw fail('WeChat rate limited the request', { status: 429, ...(retryAfter !== undefined ? { retryAfter } : {}) })
         }
         if (response.status === 401 || response.status === 403) {
-          throw fail('WeChat refused the token', { permanent: true })
+          throw fail('WeChat refused the token', { status: response.status, permanent: true })
         }
         if (!response.ok) {
-          throw fail(`WeChat answered ${response.status}`)
+          const permanent = response.status >= 400 && response.status < 500 && response.status !== 429
+          const retryAfter = permanent ? undefined : parseRetryAfter(response.headers)
+          throw fail(`WeChat answered ${response.status}`, {
+            status: response.status,
+            permanent,
+            ...(retryAfter !== undefined ? { retryAfter } : {}),
+          })
         }
         let text
         try {

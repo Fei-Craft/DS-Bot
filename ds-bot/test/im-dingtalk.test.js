@@ -902,6 +902,42 @@ test('DingTalk sendFile, upload error classification, audio/video inbound, unmen
   assert.equal(filePost.params.msgKey, 'sampleFile')
   assert.deepEqual(JSON.parse(filePost.params.msgParam), { mediaId: '@file_media_1', fileName: 'report.pdf', fileType: 'pdf' })
 
+  // Unsupported DingTalk sampleFile extensions (.md, extensionless) are wrapped into a valid stored ZIP (fileType: 'zip').
+  let uploadedZipBytes
+  let uploadedZipName
+  const origCustomFetch = customFetch
+  const zipCaptureHandle = dingtalk.connect(FIELDS, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).includes('/media/upload') && init?.body instanceof FormData) {
+        const mediaEntry = init.body.get('media')
+        uploadedZipName = mediaEntry?.name
+        uploadedZipBytes = Buffer.from(await mediaEntry.arrayBuffer())
+      }
+      return origCustomFetch(url, init)
+    },
+  }, { onMessage() {}, onAction() {}, onStatus() {} })
+  t.after(() => zipCaptureHandle.stop())
+  await until(() => fake.sockets.length >= 2)
+  const mdPayload = Buffer.from('# 报告\nhello world\n', 'utf8')
+  await zipCaptureHandle.sendFile({ key: 'u1', kind: 'direct' }, { name: 'notes.md', data: mdPayload })
+  const mdPost = fake.calls.findLast(c => c.path === '/v1.0/robot/oToMessages/batchSend')
+  assert.equal(mdPost.params.msgKey, 'sampleFile')
+  assert.deepEqual(JSON.parse(mdPost.params.msgParam), { mediaId: '@file_media_1', fileName: 'notes.md.zip', fileType: 'zip' })
+  assert.equal(uploadedZipName, 'notes.md.zip')
+  assert.equal(uploadedZipBytes.readUInt32LE(0), 0x04034b50, 'valid PKZIP local file header signature')
+  assert.equal(uploadedZipBytes.readUInt16LE(6), 0x0800, 'UTF-8 filename flag set')
+  const nameLen = uploadedZipBytes.readUInt16LE(26)
+  const storedName = uploadedZipBytes.subarray(30, 30 + nameLen).toString('utf8')
+  const storedData = uploadedZipBytes.subarray(30 + nameLen, 30 + nameLen + mdPayload.byteLength)
+  assert.equal(storedName, 'notes.md', 'original filename preserved inside ZIP')
+  assert.deepEqual(storedData, mdPayload, 'exact file bytes preserved inside ZIP')
+  assert.equal(uploadedZipBytes.readUInt32LE(uploadedZipBytes.byteLength - 22), 0x06054b50, 'valid PKZIP EOCD signature')
+
+  await zipCaptureHandle.sendFile({ key: 'u1', kind: 'direct' }, { name: 'Makefile', data: Buffer.from('all:\n\techo hi\n') })
+  const makePost = fake.calls.findLast(c => c.path === '/v1.0/robot/oToMessages/batchSend')
+  assert.deepEqual(JSON.parse(makePost.params.msgParam), { mediaId: '@file_media_1', fileName: 'Makefile.zip', fileType: 'zip' })
+
   // Other HTTP 200 non-zero upload errcode is permanent.
   uploadMode = 'perm200'
   await assert.rejects(

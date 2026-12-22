@@ -1000,7 +1000,8 @@ async function api(env, token, path, { method = 'GET', body, signal, delivery = 
           }
           throw error
         }
-        const json = parsed.value && typeof parsed.value === 'object' ? parsed.value : {}
+        const isPlainObject = parsed.value !== null && typeof parsed.value === 'object' && !Array.isArray(parsed.value)
+        const json = isPlainObject ? parsed.value : {}
         const bizCode = [json.err_code, json.code].find(code => code !== undefined && Number(code) !== 0)
         // Awaiting audit is accepted, not a refusal; retrying could duplicate delivery.
         if ([304023, 304024].includes(Number(bizCode))) return json
@@ -1030,7 +1031,7 @@ async function api(env, token, path, { method = 'GET', body, signal, delivery = 
           }
           throw error
         }
-        if (!parsed.ok) {
+        if (!parsed.ok || !isPlainObject) {
           const error = new Error(`QQ returned an invalid JSON response (HTTP ${response.status})`)
           if (delivery) error.unknown = true
           throw error

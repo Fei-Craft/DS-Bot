@@ -5,6 +5,7 @@
 // batchSend/groupMessages path answers instead. No buttons — the core
 // numbers choices. Wire details ported from dingtalk-stream (MIT, see
 // NOTICE).
+import * as zlib from 'node:zlib'
 import { chunkMarkdown, toPlain } from '../format.js'
 import {
   createChatQueue, detectImageMediaType, discardBody, fetchTimeoutOf, fetchWithDeadline,
@@ -34,7 +35,81 @@ const SESSION_WEBHOOK_DEAD_ERRCODE = 300001
 const TRANSIENT_WEBHOOK_ERRCODES = new Set([130101, -1, 88, 429])
 const TOKEN_EXPIRED_UPLOAD_ERRCODES = new Set([40014, 42001])
 const TRANSIENT_UPLOAD_ERRCODES = new Set([...TOKEN_EXPIRED_UPLOAD_ERRCODES, -1, 429])
+// Official DingTalk robot `sampleFile` template whitelist: unsupported extensions
+// (such as .txt, .md, source code, or extensionless files) are rejected by the
+// robot API, so we wrap them into a standard stored ZIP archive (fileType='zip').
+const DINGTALK_SAMPLE_FILE_TYPES = new Set(['xlsx', 'pdf', 'zip', 'rar', 'doc', 'docx'])
 const delivered = new WeakMap()
+
+const computeCrc32 = (bytes) => {
+  if (typeof zlib.crc32 === 'function') return zlib.crc32(bytes) >>> 0
+  let crc = 0xffffffff
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    crc ^= bytes[i]
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
+  }
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+const sanitizeZipEntryName = (rawName) => {
+  const leaf = String(rawName ?? '').split(/[\\/]/).pop()?.trim() ?? ''
+  const cleaned = leaf.replace(/[\0:*?"<>|]/g, '_').replace(/^\.+/, '')
+  return cleaned !== '' ? cleaned : 'file'
+}
+
+const wrapStoredZip = (rawName, data) => {
+  const entryName = sanitizeZipEntryName(rawName)
+  const nameBuf = Buffer.from(entryName, 'utf8')
+  const crc = computeCrc32(data)
+  const size = data.byteLength
+
+  const local = Buffer.alloc(30 + nameBuf.byteLength)
+  local.writeUInt32LE(0x04034b50, 0)
+  local.writeUInt16LE(20, 4) // version needed 2.0
+  local.writeUInt16LE(0x0800, 6) // UTF-8 filename flag
+  local.writeUInt16LE(0, 8) // method: STORE
+  local.writeUInt16LE(0, 10) // mod time
+  local.writeUInt16LE(0x0021, 12) // mod date (1980-01-01)
+  local.writeUInt32LE(crc, 14)
+  local.writeUInt32LE(size, 18)
+  local.writeUInt32LE(size, 22)
+  local.writeUInt16LE(nameBuf.byteLength, 26)
+  local.writeUInt16LE(0, 28)
+  nameBuf.copy(local, 30)
+
+  const cdOffset = local.byteLength + size
+  const central = Buffer.alloc(46 + nameBuf.byteLength)
+  central.writeUInt32LE(0x02014b50, 0)
+  central.writeUInt16LE(20, 4) // version made by
+  central.writeUInt16LE(20, 6) // version needed
+  central.writeUInt16LE(0x0800, 8) // UTF-8 filename flag
+  central.writeUInt16LE(0, 10) // method: STORE
+  central.writeUInt16LE(0, 12)
+  central.writeUInt16LE(0x0021, 14)
+  central.writeUInt32LE(crc, 16)
+  central.writeUInt32LE(size, 20)
+  central.writeUInt32LE(size, 24)
+  central.writeUInt16LE(nameBuf.byteLength, 28)
+  central.writeUInt16LE(0, 30)
+  central.writeUInt16LE(0, 32)
+  central.writeUInt16LE(0, 34)
+  central.writeUInt16LE(0, 36)
+  central.writeUInt32LE(0, 38)
+  central.writeUInt32LE(0, 42)
+  nameBuf.copy(central, 46)
+
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(0, 4)
+  eocd.writeUInt16LE(0, 6)
+  eocd.writeUInt16LE(1, 8)
+  eocd.writeUInt16LE(1, 10)
+  eocd.writeUInt32LE(central.byteLength, 12)
+  eocd.writeUInt32LE(cdOffset, 16)
+  eocd.writeUInt16LE(0, 20)
+
+  return { entryName, bytes: Buffer.concat([local, data, central, eocd]) }
+}
 
 const gatewayBase = env => String(env.config?.gateway ?? env.config?.api ?? GATEWAY).replace(/\/+$/, '')
 const oapiBase = env => String(env.config?.oapi ?? env.config?.api ?? OAPI).replace(/\/+$/, '')
@@ -673,9 +748,23 @@ export default {
         if (bytes.byteLength === 0) throw Object.assign(new Error('Empty file'), { permanent: true })
         if (bytes.byteLength > FILE_MAX_BYTES) throw Object.assign(new Error('File too large for DingTalk'), { permanent: true })
         try {
-          const fileName = file.name || 'file'
-          const fileType = fileExtension(fileName) || 'file'
-          const mediaId = await uploadDingTalkMedia('file', bytes, fileName, file.mediaType || 'application/octet-stream', 'file')
+          const rawName = file.name || 'file'
+          const ext = fileExtension(rawName).toLowerCase()
+          let uploadBytes = bytes
+          let fileName = rawName
+          let fileType = ext
+          let mediaType = file.mediaType || 'application/octet-stream'
+          if (!DINGTALK_SAMPLE_FILE_TYPES.has(ext)) {
+            const wrapped = wrapStoredZip(rawName, bytes)
+            if (wrapped.bytes.byteLength > FILE_MAX_BYTES) {
+              throw Object.assign(new Error('File too large for DingTalk'), { permanent: true })
+            }
+            uploadBytes = wrapped.bytes
+            fileName = `${wrapped.entryName}.zip`
+            fileType = 'zip'
+            mediaType = 'application/zip'
+          }
+          const mediaId = await uploadDingTalkMedia('file', uploadBytes, fileName, mediaType, 'file')
           return await sendRobotMessage(chat, 'sampleFile', JSON.stringify({ mediaId, fileName, fileType }))
         } catch (error) {
           if ((stopped || stopping.signal.aborted) && error?.permanent !== true && error?.unknown !== true) throw interruptedByStopError()
