@@ -387,13 +387,18 @@ export function isHiddenTurn(roster, sessionId, turn) {
 export const toolName = root => root.name || root.call?.name
 
 export function toolArgs(root) {
-  if (typeof root.args?.text === 'function') {
-    return { text: key => root.args.text(key) ?? undefined, value: key => (typeof root.args.value === 'function' ? root.args.value(key) : undefined) }
+  const args = root?.args
+  if (typeof args?.text === 'function') {
+    return {
+      text: k => args.text(k) ?? undefined,
+      // DSH PartialArguments.value() returns undefined for strings; fall back to text().
+      value: (k) => { const v = args.value?.(k); return v !== undefined ? v : args.text(k) ?? undefined },
+    }
   }
   let parsed
   const object = () => {
     if (parsed === undefined) {
-      try { parsed = JSON.parse(root.argsRaw ?? root.call?.argsRaw ?? '') } catch { parsed = null }
+      try { parsed = JSON.parse(root?.argsRaw ?? root?.call?.argsRaw ?? '') } catch { parsed = null }
       if (typeof parsed !== 'object' || Array.isArray(parsed)) parsed = null
     }
     return parsed
@@ -549,4 +554,17 @@ export function runStatsOf(values) {
     })
   }
   return shown
+}
+
+// Find the session currently retained by the main view without allocating an
+// `Object.values(list.byId)` array on every session-list subscriber tick.
+export function mainViewSessionOf(list) {
+  const byId = list?.byId
+  if (!byId || typeof byId !== 'object') return undefined
+  for (const key in byId) {
+    if (!Object.hasOwn(byId, key)) continue
+    const session = byId[key]
+    if ((session?.retainedBy?.mainView ?? 0) > 0) return session
+  }
+  return undefined
 }

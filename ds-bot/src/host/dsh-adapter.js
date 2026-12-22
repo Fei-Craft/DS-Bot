@@ -8,6 +8,7 @@ import { DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, 
 import { boundedDispatchStage, dispatchStageTimeout, positiveTimeoutMs, safeDispatchErrorCode } from './dispatch-stage.js'
 import { isTransientTurnFailure, TERMINAL_WORK_STATUSES } from './coordination-db.js'
 import { isContextOnlySource } from './context-messages.js'
+import { isWriteLeaseLossError, warnPersistenceError } from './errors.js'
 import { headOf, textOf } from './text.js'
 import { serviceOf } from './services.js'
 import { isMissingSessionError, threadOfPart } from './threads.js'
@@ -31,15 +32,6 @@ const isNotFoundSessionError = (error) => (
   || error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
   || error?.name === 'WorkspaceUnknownSessionError'
 )
-
-const WRITE_LEASE_LOSS_CODES = new Set([
-  'ELOCKLOST',
-  'bot/read-only',
-  'coordination/readonly',
-  'coordination/closed',
-  'plugin/disposed',
-])
-const isWriteLeaseLossError = error => WRITE_LEASE_LOSS_CODES.has(error?.code)
 
 const INTERRUPTED_TOOL_ERROR_CODES = new Set(['TOOL_OUTCOME_UNKNOWN', 'TOOL_NOT_STARTED'])
 const TRANSIENT_RETRY_MAX_ATTEMPTS = 3
@@ -816,7 +808,17 @@ export function install(rt) {
     || event?.verifiedDeliveryKey === deliveryKey
   )
 
-  const deliveryAckThroughSeq = active => active?.consumesInbox === false ? undefined : active?.throughSeq
+  const deliveryAckThroughSeq = active => (active?.consumesInbox === false || Number.isInteger(active?.exactSeq))
+    ? undefined
+    : active?.throughSeq
+  const ackExactDeliveryIfNeeded = (coordDb, active, turn) => {
+    if (!Number.isInteger(active?.exactSeq)) return
+    try {
+      coordDb.ackInboxSeq(active.workId, active.exactSeq, Number.isInteger(turn) ? { turn } : undefined)
+    } catch (error) {
+      warnPersistenceError(rt, `acknowledging exact delivery seq ${active.exactSeq} for ${active.workId}`, error, { disposed })
+    }
+  }
   const preStepContinuationKey = (sessionId, source) => [
     sessionId,
     source?.coordWorkId ?? '',
@@ -905,7 +907,9 @@ export function install(rt) {
       if (decision.kind !== 'pass') return decision
       const targetSid = payload?.request?.sessionId
       if (typeof targetSid === 'string' && targetSid !== '') {
-        await drainPendingNotes(targetSid).catch(() => {})
+        await drainPendingNotes(targetSid).catch((error) => {
+          warnPersistenceError(rt, `draining pending notes for ${targetSid}`, error, { disposed })
+        })
       }
       return next()
     })
@@ -1308,6 +1312,152 @@ export function install(rt) {
     return srcEx !== undefined && noteEx !== undefined && srcEx === noteEx
   }
 
+  // Incremental per-session cursor cache for `collectAlreadyPresentNoteIdentities`:
+  // avoids O(N) synchronous event-log scans on every `agent/pre-step`, `dispatchNote`,
+  // and `appendStoredNotesToAgent` call on long sessions. Automatically resets on new
+  // session objects (part rollover/reload), event truncation/reset, `snapshotEvents`
+  // replacement, or explicit session release/archive.
+  const sessionNoteEventCache = new WeakMap()
+  const sessionNoteCacheById = new Map()
+  const invalidateSessionNoteEventCache = (sessionOrId) => {
+    if (typeof sessionOrId === 'string' && sessionOrId !== '') {
+      const ref = sessionNoteCacheById.get(sessionOrId)
+      sessionNoteCacheById.delete(sessionOrId)
+      const cachedSession = ref?.deref()
+      if (cachedSession !== undefined) sessionNoteEventCache.delete(cachedSession)
+    } else if (sessionOrId !== null && typeof sessionOrId === 'object') {
+      sessionNoteEventCache.delete(sessionOrId)
+    }
+  }
+  const offNoteCacheReleased = rt.onSessionReleased?.((sessionId) => {
+    invalidateSessionNoteEventCache(sessionId)
+  })
+  const offNoteCacheArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
+    invalidateSessionNoteEventCache(sessionId)
+  })
+
+  const scanSessionNoteEvents = (session) => {
+    if (!session || typeof session !== 'object') return undefined
+    const canUseSeqCursor = Number.isInteger(session.seq) && session.seq >= 0
+      && typeof session.eventAt === 'function'
+      && (typeof session.snapshotEvents !== 'function' || !Object.hasOwn(session, 'snapshotEvents'))
+    let length
+    let getAt
+    let snapshotFn
+    if (canUseSeqCursor) {
+      length = session.seq
+      getAt = index => session.eventAt(index)
+      snapshotFn = null
+    } else if (typeof session.snapshotEvents === 'function') {
+      snapshotFn = session.snapshotEvents
+      const events = snapshotFn.call(session)
+      if (!Array.isArray(events)) return undefined
+      length = events.length
+      getAt = index => events[index]
+    } else {
+      return undefined
+    }
+    let cache = sessionNoteEventCache.get(session)
+    let valid = cache !== undefined
+      && cache.snapshotFn === snapshotFn
+      && length >= cache.cursor
+    if (valid && cache.cursor > 0) {
+      const prevLast = getAt(cache.cursor - 1)
+      valid = getAt(0) === cache.firstEvent
+        && prevLast === cache.lastEvent
+        && prevLast?.seq === cache.lastSeq
+    }
+    if (!valid) {
+      cache = {
+        snapshotFn,
+        cursor: 0,
+        firstEvent: undefined,
+        lastEvent: undefined,
+        lastSeq: undefined,
+        queues: { 'next-step': [], 'next-turn': [], note: [] },
+        currentTurn: undefined,
+        claimedInCurrentTurn: [],
+        committed: { keys: new Set(), weakExchangeIds: new Set(), seqKeys: new Set() },
+        legacyCommittedByKey: new Map(),
+      }
+      sessionNoteEventCache.set(session, cache)
+      if (typeof session.id === 'string' && session.id !== '') {
+        if (sessionNoteCacheById.size >= 512) {
+          for (const [sid, ref] of sessionNoteCacheById) {
+            if (ref.deref() === undefined) sessionNoteCacheById.delete(sid)
+          }
+        }
+        sessionNoteCacheById.set(session.id, new WeakRef(session))
+      }
+    }
+    for (let i = cache.cursor; i < length; i += 1) {
+      const ev = getAt(i)
+      if (!ev || typeof ev !== 'object') continue
+      if (ev.type === 'session/end-seed' && ev.data?.inherited === true) {
+        cache.queues.note.length = 0
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'turn/start') {
+        cache.currentTurn = ev.data?.turn
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'turn/end') {
+        cache.currentTurn = undefined
+        cache.claimedInCurrentTurn.length = 0
+        continue
+      }
+      if (ev.type === 'user/message') {
+        const src = ev.data?.source
+        if (!isNoteMessageSource(src)) continue
+        const sk = noteSeqKey(src.coordWorkId, src.coordNoteSeq)
+        if (sk !== undefined) cache.committed.seqKeys.add(sk)
+        if (src.coordSyntheticKey !== true && typeof src.idempotencyKey === 'string' && src.idempotencyKey !== '') {
+          if (src.coordExplicitKey !== true && isLegacySyntheticSourceKey(src)) {
+            let list = cache.legacyCommittedByKey.get(src.idempotencyKey)
+            if (list === undefined) cache.legacyCommittedByKey.set(src.idempotencyKey, list = [])
+            list.push(src)
+          } else {
+            cache.committed.keys.add(src.idempotencyKey)
+          }
+        } else if (sk === undefined && typeof src.exchangeId === 'string' && src.exchangeId !== '') {
+          cache.committed.weakExchangeIds.add(src.exchangeId)
+        }
+        continue
+      }
+      if (ev.type === 'agent/inbox/spliced' || ev.type === 'agent/inbox/note-spliced') {
+        const targetName = ev.type === 'agent/inbox/note-spliced' ? 'note' : ev.data?.target
+        const queue = cache.queues[targetName]
+        const inserted = Array.isArray(ev.data?.inserted) ? ev.data.inserted : []
+        let removed = []
+        if (queue !== undefined) {
+          const start = Number.isInteger(ev.data?.start) && ev.data.start >= 0 ? ev.data.start : 0
+          const removedCount = Number.isInteger(ev.data?.removedCount) && ev.data.removedCount >= 0 ? ev.data.removedCount : 0
+          removed = queue.splice(start, removedCount, ...inserted)
+        }
+        if (cache.currentTurn !== undefined && ev.data?.outcome !== 'canceled' && ev.data?.outcome !== 'cancelled') {
+          for (const msg of removed) {
+            if (targetName === 'note' || isNoteMessageSource(msg?.source)) cache.claimedInCurrentTurn.push(msg)
+          }
+        }
+      }
+    }
+    if (length !== cache.cursor) {
+      cache.cursor = length
+      if (length > 0) {
+        if (cache.firstEvent === undefined) cache.firstEvent = getAt(0)
+        cache.lastEvent = getAt(length - 1)
+        cache.lastSeq = cache.lastEvent?.seq
+      } else {
+        cache.firstEvent = undefined
+        cache.lastEvent = undefined
+        cache.lastSeq = undefined
+      }
+    }
+    return cache
+  }
+
   const collectAlreadyPresentNoteIdentities = (agent, extraMessages = [], { sessionId, includePendingPreStep = false, neededKeys } = {}) => {
     const keys = new Set()
     const weakExchangeIds = new Set()
@@ -1367,57 +1517,29 @@ export function install(rt) {
       }
     }
 
-    const events = typeof agent?.session?.snapshotEvents === 'function' ? agent.session.snapshotEvents() : undefined
-    if (Array.isArray(events) && events.length > 0) {
-      const queues = { 'next-step': [], 'next-turn': [], note: [] }
-      let currentTurn
-      const claimedInCurrentTurn = []
-      for (const ev of events) {
-        if (!ev || typeof ev !== 'object') continue
-        if (ev.type === 'session/end-seed' && ev.data?.inherited === true) {
-          queues.note.length = 0
-          claimedInCurrentTurn.length = 0
-          continue
-        }
-        if (ev.type === 'turn/start') {
-          currentTurn = ev.data?.turn
-          claimedInCurrentTurn.length = 0
-          continue
-        }
-        if (ev.type === 'turn/end') {
-          currentTurn = undefined
-          claimedInCurrentTurn.length = 0
-          continue
-        }
-        if (ev.type === 'user/message') {
-          if (isNoteMessageSource(ev.data?.source)) addSource(ev.data.source, { committed: true })
-          continue
-        }
-        if (ev.type === 'agent/inbox/spliced' || ev.type === 'agent/inbox/note-spliced') {
-          const targetName = ev.type === 'agent/inbox/note-spliced' ? 'note' : ev.data?.target
-          const queue = queues[targetName]
-          const inserted = Array.isArray(ev.data?.inserted) ? ev.data.inserted : []
-          let removed = []
-          if (queue !== undefined) {
-            const start = Number.isInteger(ev.data?.start) && ev.data.start >= 0 ? ev.data.start : 0
-            const removedCount = Number.isInteger(ev.data?.removedCount) && ev.data.removedCount >= 0 ? ev.data.removedCount : 0
-            removed = queue.splice(start, removedCount, ...inserted)
+    const scanned = scanSessionNoteEvents(agent?.session)
+    if (scanned !== undefined) {
+      if (scanned.legacyCommittedByKey.size > 0) {
+        if (neededKeys !== undefined) {
+          for (const key of neededKeys) {
+            const sources = scanned.legacyCommittedByKey.get(key)
+            if (sources === undefined) continue
+            for (const src of sources) addSource(src, { committed: true })
           }
-          if (currentTurn !== undefined && ev.data?.outcome !== 'canceled' && ev.data?.outcome !== 'cancelled') {
-            for (const msg of removed) {
-              if (targetName === 'note' || isNoteMessageSource(msg?.source)) claimedInCurrentTurn.push(msg)
-            }
+        } else {
+          for (const sources of scanned.legacyCommittedByKey.values()) {
+            for (const src of sources) addSource(src, { committed: true })
           }
         }
       }
-      for (const msg of queues.note) addSource(msg?.source)
-      for (const queue of [queues['next-step'], queues['next-turn']]) {
+      for (const msg of scanned.queues.note) addSource(msg?.source)
+      for (const queue of [scanned.queues['next-step'], scanned.queues['next-turn']]) {
         for (const msg of queue) {
           if (isNoteMessageSource(msg?.source)) addSource(msg.source)
         }
       }
       if (agent?.status === 'running') {
-        for (const msg of claimedInCurrentTurn) addSource(msg?.source)
+        for (const msg of scanned.claimedInCurrentTurn) addSource(msg?.source)
       }
     }
 
@@ -1428,6 +1550,7 @@ export function install(rt) {
       committedKeys,
       committedWeakExchangeIds,
       committedSeqKeys,
+      cachedCommitted: scanned?.committed,
     }
   }
 
@@ -1443,20 +1566,21 @@ export function install(rt) {
     return false
   }
 
+  const matchesCachedCommitted = (already, workId, note, key, exchangeId) => (
+    already.cachedCommitted !== undefined && matchesNoteIdentitySets(
+      already.cachedCommitted.keys, already.cachedCommitted.weakExchangeIds, already.cachedCommitted.seqKeys,
+      workId, note, key, exchangeId,
+    )
+  )
+
   const isNoteAlreadyPresent = (already, workId, note, key, exchangeId) => (
     matchesNoteIdentitySets(already.keys, already.weakExchangeIds, already.seqKeys, workId, note, key, exchangeId)
+    || matchesCachedCommitted(already, workId, note, key, exchangeId)
   )
 
   const isNoteCommitted = (already, workId, note, key, exchangeId) => (
-    matchesNoteIdentitySets(
-      already.committedKeys,
-      already.committedWeakExchangeIds,
-      already.committedSeqKeys,
-      workId,
-      note,
-      key,
-      exchangeId,
-    )
+    matchesNoteIdentitySets(already.committedKeys, already.committedWeakExchangeIds, already.committedSeqKeys, workId, note, key, exchangeId)
+    || matchesCachedCommitted(already, workId, note, key, exchangeId)
   )
 
   const buildCommittedNoteIndex = (events, { legacyKeyCache, neededKeys } = {}) => {
@@ -1521,7 +1645,7 @@ export function install(rt) {
       if (target === activeHandle) activeHandle = undefined
       if (closedHandles.has(target)) return
       closedHandles.add(target)
-      try { void Promise.resolve(target.close?.()).catch(() => {}) } catch {}
+      try { void Promise.resolve(target.close?.()).catch(() => {}) } catch { /* best-effort handle cleanup */ }
     }
     const disposeObsOnce = (obs) => {
       const target = obs ?? activeObs
@@ -1529,7 +1653,7 @@ export function install(rt) {
       if (target === activeObs) activeObs = undefined
       if (disposedObservations.has(target)) return
       disposedObservations.add(target)
-      try { target?.[Symbol.dispose]?.() } catch {}
+      try { target?.[Symbol.dispose]?.() } catch { /* best-effort observer disposal */ }
     }
     const abortAndRelease = () => {
       if (!ac.signal.aborted) ac.abort()
@@ -2724,6 +2848,43 @@ export function install(rt) {
     return { status: 'not_found', consumed: false, toolCalls: 0, interruptedTools: [] }
   }
 
+  // A card receipt re-delivered through the coordination queue (a secret card
+  // answer waking a suspended work) carries the call it answers. It must reach
+  // the Bot as a message of its own: folding it into a mixed batch would both
+  // drop its call identity behind the batch's metadata and bury unrelated
+  // content inside the tool result the suspended call receives.
+  // Only card-receipt roles count (the same roles whose receipts the local-agent
+  // bridge folds into a suspended card call): a delegated request also names
+  // its coordination call in `payload.callId`, and that is not a card call.
+  const CARD_RECEIPT_ROLES = new Set(['secret', 'connector', 'mail', 'answer'])
+  const isCardReceiptInboxMessage = msg => CARD_RECEIPT_ROLES.has(msg?.payload?.role)
+    && ((typeof msg.payload.callId === 'string' && msg.payload.callId !== '')
+      || (typeof msg.payload.rootCallId === 'string' && msg.payload.rootCallId !== ''))
+
+  // Split the unread set into delivery parts in input order: card receipts
+  // ride as singletons, everything else batches as before.
+  function partitionInboxParts(unreadMessages) {
+    const parts = []
+    let batch = []
+    const flushBatch = () => {
+      if (batch.length > 0) parts.push({ messages: batch.splice(0), receipt: false })
+    }
+    for (const msg of unreadMessages) {
+      if (isCardReceiptInboxMessage(msg)) {
+        flushBatch()
+        parts.push({ messages: [msg], receipt: true })
+      } else {
+        batch.push(msg)
+      }
+    }
+    flushBatch()
+    // A resumed work can re-dispatch with its input already committed (the
+    // transient-retry path rewinds no unread rows): the turn still needs its
+    // '(continue work)' nudge, exactly as the unpartitioned batch sent one.
+    if (parts.length === 0) parts.push({ messages: [], receipt: false })
+    return parts
+  }
+
   function formatInboxBatch(work, unreadMessages) {
     const parts = []
     for (const msg of unreadMessages) {
@@ -2757,8 +2918,16 @@ export function install(rt) {
   let pendingPumpAll = false
   const pendingBotIds = new Set()
   const pendingWorkIds = new Set()
-  /** @type {Set<string>} workIds currently awaiting async `attachLong` before SQLite settlement */
-  const pendingAttachWorks = new Set()
+  /** @type {Map<string, number>} workIds -> refcount currently awaiting async `attachLong`/pre-staging before SQLite settlement */
+  const pendingAttachWorks = new Map()
+  const retainPendingAttach = (workId) => {
+    pendingAttachWorks.set(workId, (pendingAttachWorks.get(workId) ?? 0) + 1)
+  }
+  const releasePendingAttach = (workId) => {
+    const next = (pendingAttachWorks.get(workId) ?? 0) - 1
+    if (next <= 0) pendingAttachWorks.delete(workId)
+    else pendingAttachWorks.set(workId, next)
+  }
   /** @type {Map<string, number>} workId -> refcount of in-flight dispatches (scheduler, direct continuation, adopt) */
   const dispatchingWorkCounts = new Map()
   const beginWorkDispatch = (workId) => {
@@ -2943,7 +3112,9 @@ export function install(rt) {
       if (transientRetryCountOf(work) > 0) {
         coordDb.updateApiMeta?.(workId, current => ({ ...current, transientRetryCount: 0 }))
       }
-    } catch {}
+    } catch (error) {
+      warnPersistenceError(rt, `resetting transient retry count for ${workId}`, error, { disposed })
+    }
   }
 
   const armTransientRetryTimer = (workId, retryId, delayMs) => {
@@ -3011,6 +3182,7 @@ export function install(rt) {
     let yielded
     const ackThroughSeq = deliveryAckThroughSeq(active)
     coordDb.transaction(() => {
+      if (hadUserMessage === true) ackExactDeliveryIfNeeded(coordDb, active)
       yielded = coordDb.yieldWork({
         workId: work.workId,
         ...auth,
@@ -3828,7 +4000,9 @@ export function install(rt) {
         const retryKey = rescanKey
         queueMicrotask(() => {
           if (disposed) return
-          void pumpDirectContinuation(workId, retryKey).catch(() => {})
+          void pumpDirectContinuation(workId, retryKey).catch((error) => {
+            warnPersistenceError(rt, `pumping direct continuation for ${workId}`, error, { disposed })
+          })
         })
       }
     })
@@ -3860,7 +4034,9 @@ export function install(rt) {
           // Pumps synchronously claim their Session before their first await. Starting
           // them without awaiting keeps one cold activation from blocking every other
           // ready work behind the singleton scheduler pump.
-          void pumpDirectContinuation(work.workId, item.idempotencyKey).catch(() => {})
+          void pumpDirectContinuation(work.workId, item.idempotencyKey).catch((error) => {
+            warnPersistenceError(rt, `pumping direct continuation for ${work.workId}`, error, { disposed })
+          })
         }
       }
     })().finally(() => { pendingContinuationScan = null })
@@ -4126,7 +4302,7 @@ export function install(rt) {
   }
 
   const ownSessionCard = (map, sessionId) => (
-    map && typeof map === 'object' && Object.prototype.hasOwnProperty.call(map, sessionId)
+    map && typeof map === 'object' && Object.hasOwn(map, sessionId)
       ? map[sessionId]
       : undefined
   )
@@ -4695,11 +4871,12 @@ export function install(rt) {
 
       let preAttachedLong
       let preAttachText
+      let preStagedResultRef
+      let preStagedResultText
       if (status?.status === 'completed'
         && status.yielded !== true
         && latest.kind !== 'foreground'
-        && !hasPendingOtherContinuation(latest)
-        && typeof rt.attachLong === 'function') {
+        && !hasPendingOtherContinuation(latest)) {
         const preOpenReqWaits = latestDb.listWaits({ workId, status: 'open' }).some(w => w.required)
         const preRevisionChanged = latest.claimedRevision != null && latest.revision !== latest.claimedRevision
         const preSenderName = rt.botOf?.(latest.botId)?.name ?? 'The other Bot'
@@ -4707,26 +4884,58 @@ export function install(rt) {
         const candidateFullText = !preOpenReqWaits && !preRevisionChanged
           ? (rt.answerText?.(workId, preRawText, preSenderName, { consume: false }) ?? preRawText)
           : ''
-        if (candidateFullText.length > MESSAGE_INLINE_MAX) {
-          preAttachText = candidateFullText
-          pendingAttachWorks.add(workId)
+        const preParentWork = latest.parentWorkId ? latestDb.getWork(latest.parentWorkId) : undefined
+        const preNeedsResultFile = preParentWork !== undefined && preParentWork.kind !== 'foreground'
+        const needsAttach = candidateFullText.length > MESSAGE_INLINE_MAX && typeof rt.attachLong === 'function'
+        const needsResultStage = preNeedsResultFile
+          && candidateFullText.length > TEXT_KEPT
+          && (typeof rt.keepResultAsync === 'function' || typeof rt.keepResultFile === 'function')
+        if (needsAttach || needsResultStage) {
+          retainPendingAttach(workId)
           try {
-            preAttachedLong = await rt.attachLong(candidateFullText, `Answer from ${preSenderName}.txt`)
-          } catch (error) {
-            rt.warn?.('ds-bot: attaching long recovered answer for %s failed: %s', workId, error?.message ?? error)
+            const [attached, stagedRef] = await Promise.all([
+              needsAttach
+                ? rt.attachLong(candidateFullText, `Answer from ${preSenderName}.txt`).catch((error) => {
+                    rt.warn?.('ds-bot: attaching long recovered answer for %s failed: %s', workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+              needsResultStage
+                ? (typeof rt.keepResultAsync === 'function'
+                    ? rt.keepResultAsync(workId, candidateFullText, { stage: true })
+                    : Promise.resolve().then(() => rt.keepResultFile(workId, candidateFullText))
+                  ).catch((error) => {
+                    rt.warn?.('ds-bot: staging recovered result file for %s failed: %s', workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+            ])
+            if (attached !== undefined) {
+              preAttachedLong = attached
+              preAttachText = candidateFullText
+            }
+            if (stagedRef !== undefined) {
+              preStagedResultRef = stagedRef
+              preStagedResultText = candidateFullText
+            }
           } finally {
-            pendingAttachWorks.delete(workId)
+            releasePendingAttach(workId)
           }
           if (disposed || isStopped(latestDb) || rt.readOnly?.() !== undefined || !hasDispatchLease(latestDb, dispatchLease)) {
+            if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
             return { requeued: false, reason: 'stopped' }
           }
           if (isWorkDispatching(workId) || adoptionRecoveryProtects(workId, latestDb) || rt.isAdoptingLiveWork?.() === true || pendingAttachWorks.has(workId) || pendingTurnVerifications.has(workId) || stoppingWorkIds.has(workId)) {
+            if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
             return { requeued: false, reason: 'in_flight' }
           }
         }
       }
 
       let reconciled
+      let reconciledUsedStagedRef = false
+      let reconciledNeedsResultFile = false
+      let reconciledFullText
       try {
         reconciled = latestDb.transaction(() => {
           const current = latestDb.getWork(workId)
@@ -4748,8 +4957,10 @@ export function install(rt) {
             : status
           let reconcileDelivery = effectiveStatus
           let reconcileResultMeta
-          let reconcileResolveResultRef
+          let reconcileResultRef
           let reconcileOrigLength
+          let reconcileNeedsResultFile = false
+          let reconcileFullText
           if (current.kind !== 'foreground' && (effectiveStatus.status === 'completed' || effectiveStatus.status === 'failed')) {
             if (effectiveStatus.status === 'completed') {
               const openReqWaits = latestDb.listWaits({ workId, status: 'open' }).some(w => w.required)
@@ -4761,7 +4972,13 @@ export function install(rt) {
               const activeDelivery = current.meta?.activeDelivery && typeof current.meta.activeDelivery === 'object'
                 ? current.meta.activeDelivery
                 : undefined
+              const resolvedExactSeq = activeDelivery?.idempotencyKey === deliveryKey
+                && Number.isInteger(activeDelivery.exactSeq)
+                && activeDelivery.exactSeq > 0
+                ? activeDelivery.exactSeq
+                : null
               const consumesBatch = hasKeyedRows
+                || resolvedExactSeq !== null
                 || (activeDelivery?.idempotencyKey === deliveryKey
                   ? activeDelivery.consumesInbox === true
                   : (typeof deliveryKey === 'string' && deliveryKey.startsWith('coord:') && !deliveryKey.startsWith('coord-direct:')))
@@ -4769,7 +4986,9 @@ export function install(rt) {
               const hasUnreadOutsideBatch = unreadInbox.some(row => (
                 hasKeyedRows
                   ? row.dshIdempotencyKey !== deliveryKey
-                  : (!consumesBatch || row.seq > batchBound)
+                  : (resolvedExactSeq !== null
+                      ? row.seq !== resolvedExactSeq
+                      : (!consumesBatch || row.seq > batchBound))
               ))
               const willSettleDone = effectiveStatus.yielded !== true && !openReqWaits && !revisionChanged && !hasUnreadOutsideBatch
               if (willSettleDone) {
@@ -4778,14 +4997,16 @@ export function install(rt) {
                 const fullText = rt.answerText?.(workId, rawAssistantText, senderName, { consume: false }) ?? rawAssistantText
                 const parentWork = current.parentWorkId ? latestDb.getWork(current.parentWorkId) : undefined
                 const needsResultFile = parentWork !== undefined && parentWork.kind !== 'foreground'
+                reconcileNeedsResultFile = needsResultFile && fullText.length > TEXT_KEPT
+                reconcileFullText = fullText
                 reconcileOrigLength = fullText.length > TEXT_KEPT ? fullText.length : undefined
                 const longForResult = preAttachedLong !== undefined && fullText === preAttachText ? preAttachedLong : undefined
                 const summaryText = fullText !== '' ? headOf(fullText, TEXT_KEPT) : undefined
                 reconcileDelivery = summaryText !== undefined
                   ? { ...effectiveStatus, assistantText: summaryText }
                   : effectiveStatus
-                if (needsResultFile && typeof rt.keepResultFile === 'function') {
-                  reconcileResolveResultRef = () => rt.keepResultFile(workId, fullText)
+                if (needsResultFile && preStagedResultRef !== undefined && fullText === preStagedResultText) {
+                  reconcileResultRef = preStagedResultRef
                 }
                 reconcileResultMeta = {
                   ...buildTerminalResultMeta(latestDb, current, 'done', fullText, undefined, longForResult),
@@ -4804,13 +5025,20 @@ export function install(rt) {
             autoSettle: true,
             expectedClaimToken: snapshot.claimToken,
             expectedDeliveryKey: snapshot.activeDeliveryKey,
-            ...(reconcileResolveResultRef !== undefined ? { resolveResultRef: reconcileResolveResultRef } : {}),
+            ...(reconcileResultRef !== undefined ? { resultRef: reconcileResultRef } : {}),
             ...(reconcileResultMeta !== undefined ? { resultMeta: reconcileResultMeta } : {}),
           })
           if (result?.settled) {
+            reconciledUsedStagedRef = reconcileResultRef !== undefined
+            reconciledNeedsResultFile = reconcileNeedsResultFile
+            reconciledFullText = reconcileFullText
             rt.answerText?.(workId, '', '', { consume: true })
             if (reconcileOrigLength !== undefined) {
-              try { latestDb.updateApiMeta?.(workId, { resultLength: reconcileOrigLength }) } catch {}
+              try {
+                latestDb.updateApiMeta?.(workId, { resultLength: reconcileOrigLength })
+              } catch (error) {
+                warnPersistenceError(rt, `updating apiMeta resultLength for ${workId}`, error, { disposed })
+              }
             }
           }
           if ((status?.consumed === true || status?.status === 'completed')
@@ -4825,8 +5053,19 @@ export function install(rt) {
           return result
         })
       } catch (error) {
+        if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
         if (isStopped(latestDb) || isWriteLeaseLossError(error)) return { requeued: false, reason: 'stopped' }
         throw error
+      }
+      if (reconciled?.settled === true && reconciledUsedStagedRef && preStagedResultRef !== undefined) {
+        rt.commitStagedResultFile?.(workId, preStagedResultRef, preStagedResultText)
+      } else {
+        if (preStagedResultRef !== undefined) {
+          void rt.discardStagedResultFile?.(workId, preStagedResultRef)
+        }
+        if (reconciled?.settled === true && reconciledNeedsResultFile && reconciledFullText !== undefined) {
+          rt.commitStagedResultFile?.(workId, undefined, reconciledFullText)
+        }
       }
 
       if (!reconciled || reconciled.action === 'stale_snapshot') {
@@ -4841,7 +5080,23 @@ export function install(rt) {
       }
 
       if (status?.consumed === true || status?.status === 'completed') {
-        markWorkDeliveredPairs(latest, latest.lastDeliveredSeq ?? latest.claimedInboxSeq ?? 0, querySid)
+        const activeDelivery = latest.meta?.activeDelivery && typeof latest.meta.activeDelivery === 'object'
+          && typeof latest.activeDeliveryKey === 'string' && latest.activeDeliveryKey !== ''
+          && latest.meta.activeDelivery.idempotencyKey === latest.activeDeliveryKey
+          ? latest.meta.activeDelivery
+          : undefined
+        const activeExactSeq = Number.isInteger(activeDelivery?.exactSeq) && activeDelivery.exactSeq > 0
+          ? activeDelivery.exactSeq
+          : null
+        markWorkDeliveredPairs(
+          latest,
+          activeExactSeq !== null ? 0 : (latest.lastDeliveredSeq ?? latest.claimedInboxSeq ?? 0),
+          querySid,
+          {
+            ...(activeDelivery?.consumesInbox !== undefined ? { consumesInbox: activeDelivery.consumesInbox === true } : {}),
+            ...(activeExactSeq !== null ? { exactSeq: activeExactSeq } : {}),
+          },
+        )
       }
       releaseAllWorkClaims(workId, currentSids)
 
@@ -4920,7 +5175,9 @@ export function install(rt) {
             const hasHeldCheck = typeof rt.hasHeldPartDelivery === 'function'
               && hasPendingHeldPartForTargets(heldPartTargetsForWork(work, claimSid))
             if (hasStatusBackend || hasHeldCheck) {
-              void recoverStrandedRunningWorkAsync(work.workId, { reason, kick }).catch(() => {})
+              void recoverStrandedRunningWorkAsync(work.workId, { reason, kick }).catch((error) => {
+                warnPersistenceError(rt, `recovering stranded running work ${work.workId}`, error, { disposed })
+              })
             }
           }
         }
@@ -5046,7 +5303,7 @@ export function install(rt) {
 
   // Reconciles durable pair-ledger `delivered` marks for inbox rows already committed to a
   // DSH Session (`turn/user-message`, `adoptActiveDelivery`, or post-crash D2 recovery).
-  const markWorkDeliveredPairs = (workOrId, throughSeq, sessionId, { consumesInbox } = {}) => {
+  const markWorkDeliveredPairs = (workOrId, throughSeq, sessionId, { consumesInbox, exactSeq } = {}) => {
     if (typeof rt.markPairExchangeDelivered !== 'function') return
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.isClosed?.() || isStopped(coordDb)) return
@@ -5056,7 +5313,26 @@ export function install(rt) {
     const activeDelivery = work.meta?.activeDelivery && typeof work.meta.activeDelivery === 'object'
       ? work.meta.activeDelivery
       : undefined
-    if (activeDelivery?.idempotencyKey === work.activeDeliveryKey && activeDelivery.consumesInbox === false) return
+    const matchesActiveDelivery = typeof work.activeDeliveryKey === 'string'
+      && work.activeDeliveryKey !== ''
+      && activeDelivery?.idempotencyKey === work.activeDeliveryKey
+    if (matchesActiveDelivery && activeDelivery.consumesInbox === false) return
+    const resolvedExactSeq = Number.isInteger(exactSeq) && exactSeq > 0
+      ? exactSeq
+      : (exactSeq === undefined
+          && matchesActiveDelivery
+          && Number.isInteger(activeDelivery.exactSeq)
+          && activeDelivery.exactSeq > 0
+          ? activeDelivery.exactSeq
+          : null)
+    if (resolvedExactSeq !== null) {
+      try {
+        const rows = coordDb.listInbox(work.workId, { unreadOnly: false, includeNotes: false, limit: 500 })
+          .filter(row => row.seq === resolvedExactSeq)
+        markBatchPairExchangesDelivered(work, rows, sessionId ?? work.sessionId)
+      } catch { /* best-effort */ }
+      return
+    }
     const bound = Number.isInteger(throughSeq) && throughSeq > 0
       ? throughSeq
       : Math.max(work.lastDeliveredSeq ?? 0, work.claimedInboxSeq ?? 0)
@@ -5096,10 +5372,30 @@ export function install(rt) {
       })
       return 'yielded'
     }
+    // Card receipts re-delivered through coordination must run as their own
+    // single-message turn ahead of mixed plain batches: DSH ReactLoopInbox
+    // claims only one next-turn message per turn, so dispatching a card
+    // receipt first with an exact-seq ack ensures it immediately answers a
+    // suspended bridged call while leaving earlier/later plain rows unread
+    // for the next turn.
+    const inboxParts = partitionInboxParts(unreadMessages)
+    const isPartialDelivery = inboxParts.length > 1
+    const selectedPart = isPartialDelivery
+      ? (inboxParts.find(part => part.receipt) ?? inboxParts[0])
+      : inboxParts[0]
+    const partMessages = selectedPart.messages
+    const exactSeq = isPartialDelivery && partMessages.length === 1 && Number.isInteger(partMessages[0]?.seq)
+      ? partMessages[0].seq
+      : null
+
+    // When delivering a single partitioned receipt ahead of mixed unread rows,
+    // read explicit session targeting strictly from `partMessages` so an
+    // unselected plain message's older `payload.sessionId` never misroutes it.
     const explicitSessionId = work.kind === 'foreground'
-      ? unreadMessages.find(m => typeof m.payload?.sessionId === 'string' && m.payload.sessionId !== '')?.payload?.sessionId
+      ? (partMessages.find(m => typeof m.payload?.sessionId === 'string' && m.payload.sessionId !== '')?.payload?.sessionId
+        ?? (isPartialDelivery ? undefined : unreadMessages.find(m => typeof m.payload?.sessionId === 'string' && m.payload.sessionId !== '')?.payload?.sessionId))
       : undefined
-    const sessionId = explicitSessionId ?? rt.resolveLogicalSession?.(work.logicalAddress) ?? work.sessionId
+    const sessionId = explicitSessionId || rt.resolveLogicalSession?.(work.logicalAddress) || work.sessionId
     if (!sessionId) {
       const unresolvableErr = Object.assign(
         new Error(`No active session for ${work.logicalAddress}`),
@@ -5144,11 +5440,13 @@ export function install(rt) {
       coordDb.rebindSession(work.workId, sessionId)
     }
 
-    const throughSeq = claimedInboxSeq
+    const throughSeq = exactSeq !== null ? 0 : claimedInboxSeq
+    const effectiveClaimedInboxSeq = exactSeq !== null ? (work.lastConsumedSeq ?? 0) : claimedInboxSeq
     const { deliveryKey } = coordDb.beginDeliveryAttempt({
       workId: work.workId,
       claimToken,
       throughSeq,
+      ...(exactSeq !== null ? { exactSeq } : {}),
       sessionId,
     })
 
@@ -5156,9 +5454,10 @@ export function install(rt) {
       workId: work.workId,
       claimToken,
       claimedRevision,
-      claimedInboxSeq,
+      claimedInboxSeq: effectiveClaimedInboxSeq,
       deliveryKey,
       throughSeq,
+      exactSeq,
       logicalAddress: work.logicalAddress,
     }
     activeClaims.set(sessionId, claimRecord)
@@ -5207,64 +5506,76 @@ export function install(rt) {
         }
       }
 
-      const body = formatInboxBatch(work, unreadMessages)
-      const lastMsg = unreadMessages.at(-1)
-      const msgPayload = lastMsg?.payload ?? {}
-      const extraSource = msgPayload.source && typeof msgPayload.source === 'object' ? msgPayload.source : {}
-      const images = unreadMessages.flatMap(m => (Array.isArray(m.payload?.images) ? m.payload.images : []))
-      const files = unreadMessages.flatMap(m => [
-        ...(Array.isArray(m.payload?.files) ? m.payload.files : []),
-        ...(Array.isArray(m.payload?.workMeta?.files) && !Array.isArray(m.payload?.files) ? m.payload.workMeta.files : []),
-      ])
-      const resolvedRole = msgPayload.role
-        ?? msgPayload.callMeta?.role
-        ?? msgPayload.workMeta?.role
-        ?? (lastMsg?.kind === 'ask' ? 'ask_back' : lastMsg?.kind === 'answer' ? 'answer' : lastMsg?.kind === 'result' ? 'reply' : 'request')
-      const resolvedRoomId = msgPayload.roomId ?? msgPayload.workMeta?.roomId ?? work.roomId
-      const resolvedImOrigin = msgPayload.imOrigin ?? msgPayload.workMeta?.imOrigin ?? work.imOrigin
-      const resolvedWorkRef = msgPayload.workRef ?? msgPayload.source?.workRef ?? work.workRef
-      const resolvedReplyTo = msgPayload.replyTo ?? msgPayload.source?.replyTo
-      const resolvedSenderName = msgPayload.senderName ?? msgPayload.source?.senderName ?? rt.botOf?.(lastMsg?.senderBotId)?.name
-      const resolvedLength = typeof msgPayload.length === 'number'
-        ? msgPayload.length
-        : (typeof msgPayload.workMeta?.length === 'number' ? msgPayload.workMeta.length : undefined)
-      const resolvedDisplayLength = typeof msgPayload.displayLength === 'number'
-        ? msgPayload.displayLength
-        : (typeof msgPayload.workMeta?.displayLength === 'number' ? msgPayload.workMeta.displayLength : undefined)
-      const resolvedWorkField = work.kind !== 'foreground'
-        ? work.workId
-        : (typeof msgPayload.work === 'string' && !msgPayload.work.startsWith('fg:') ? msgPayload.work : undefined)
-      const exchangeId = msgPayload.exchangeId ?? deliveryKey
-      const message = createUserMessage({
-        content: [
-          { type: 'text', text: body || '(continue work)' },
-          ...images.map(attachment => ({ type: 'image', attachment })),
-          ...files.map(attachment => ({ type: 'file', attachment })),
-        ],
-        source: {
-          ...extraSource,
-          kind: SOURCE_KIND,
-          form: 'relay',
-          role: resolvedRole,
-          exchangeId,
-          transferId: msgPayload.transferId ?? extraSource.transferId ?? deliveryKey,
-          idempotencyKey: deliveryKey,
-          coordWorkId: work.workId,
-          coordThroughSeq: throughSeq,
-          coordRevision: claimedRevision,
-          coordClaimToken: claimToken,
-          coordDeliveryKey: deliveryKey,
-          ...(resolvedWorkField ? { work: resolvedWorkField } : {}),
-          ...(resolvedRoomId ? { roomId: resolvedRoomId } : {}),
-          ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
-          ...(resolvedReplyTo ? { replyTo: resolvedReplyTo } : {}),
-          ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}),
-          ...(resolvedImOrigin ? { imOrigin: resolvedImOrigin } : {}),
-          ...(resolvedLength !== undefined ? { length: resolvedLength } : {}),
-          ...(resolvedDisplayLength !== undefined ? { displayLength: resolvedDisplayLength } : {}),
-          ...(lastMsg?.senderBotId ? { senderSessionId: lastMsg.senderBotId } : {}),
-        },
-      })
+      // Collect attachments strictly from the part being delivered so plain-message
+      // images/files never leak onto a secret card receipt (which would disqualify
+      // the receipt from card-answer folding).
+      const buildPartMessage = (part) => {
+        const msgs = part.messages
+        const body = formatInboxBatch(work, msgs)
+        const partImages = msgs.flatMap(m => (Array.isArray(m.payload?.images) ? m.payload.images : []))
+        const partFiles = msgs.flatMap(m => [
+          ...(Array.isArray(m.payload?.files) ? m.payload.files : []),
+          ...(Array.isArray(m.payload?.workMeta?.files) && !Array.isArray(m.payload?.files) ? m.payload.workMeta.files : []),
+        ])
+        const lastMsg = msgs.at(-1)
+        const msgPayload = lastMsg?.payload ?? {}
+        const extraSource = msgPayload.source && typeof msgPayload.source === 'object' ? msgPayload.source : {}
+        const resolvedRole = msgPayload.role
+          ?? msgPayload.callMeta?.role
+          ?? msgPayload.workMeta?.role
+          ?? (lastMsg?.kind === 'ask' ? 'ask_back' : lastMsg?.kind === 'answer' ? 'answer' : lastMsg?.kind === 'result' ? 'reply' : 'request')
+        const resolvedRoomId = msgPayload.roomId ?? msgPayload.workMeta?.roomId ?? work.roomId
+        const resolvedImOrigin = msgPayload.imOrigin ?? msgPayload.workMeta?.imOrigin ?? work.imOrigin
+        const resolvedWorkRef = msgPayload.workRef ?? msgPayload.source?.workRef ?? work.workRef
+        const resolvedReplyTo = msgPayload.replyTo ?? msgPayload.source?.replyTo
+        const resolvedSenderName = msgPayload.senderName ?? msgPayload.source?.senderName ?? rt.botOf?.(lastMsg?.senderBotId)?.name
+        const resolvedLength = typeof msgPayload.length === 'number'
+          ? msgPayload.length
+          : (typeof msgPayload.workMeta?.length === 'number' ? msgPayload.workMeta.length : undefined)
+        const resolvedDisplayLength = typeof msgPayload.displayLength === 'number'
+          ? msgPayload.displayLength
+          : (typeof msgPayload.workMeta?.displayLength === 'number' ? msgPayload.workMeta.displayLength : undefined)
+        const resolvedWorkField = work.kind !== 'foreground'
+          ? work.workId
+          : (typeof msgPayload.work === 'string' && !msgPayload.work.startsWith('fg:') ? msgPayload.work : undefined)
+        const exchangeId = msgPayload.exchangeId ?? deliveryKey
+        const resolvedCallId = typeof msgPayload.callId === 'string' && msgPayload.callId !== '' ? msgPayload.callId : undefined
+        const resolvedRootCallId = typeof msgPayload.rootCallId === 'string' && msgPayload.rootCallId !== '' ? msgPayload.rootCallId : undefined
+        return createUserMessage({
+          content: [
+            { type: 'text', text: body || '(continue work)' },
+            ...partImages.map(attachment => ({ type: 'image', attachment })),
+            ...partFiles.map(attachment => ({ type: 'file', attachment })),
+          ],
+          source: {
+            ...extraSource,
+            kind: SOURCE_KIND,
+            form: 'relay',
+            role: resolvedRole,
+            exchangeId,
+            transferId: msgPayload.transferId ?? extraSource.transferId ?? deliveryKey,
+            idempotencyKey: deliveryKey,
+            coordWorkId: work.workId,
+            ...(exactSeq !== null ? { coordExactSeq: exactSeq } : { coordThroughSeq: throughSeq }),
+            coordRevision: claimedRevision,
+            coordClaimToken: claimToken,
+            coordDeliveryKey: deliveryKey,
+            ...(resolvedCallId !== undefined ? { callId: resolvedCallId } : {}),
+            ...(resolvedRootCallId !== undefined ? { rootCallId: resolvedRootCallId } : {}),
+            ...(resolvedWorkField ? { work: resolvedWorkField } : {}),
+            ...(resolvedRoomId ? { roomId: resolvedRoomId } : {}),
+            ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
+            ...(resolvedReplyTo ? { replyTo: resolvedReplyTo } : {}),
+            ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}),
+            ...(resolvedImOrigin ? { imOrigin: resolvedImOrigin } : {}),
+            ...(resolvedLength !== undefined ? { length: resolvedLength } : {}),
+            ...(resolvedDisplayLength !== undefined ? { displayLength: resolvedDisplayLength } : {}),
+            ...(lastMsg?.senderBotId ? { senderSessionId: lastMsg.senderBotId } : {}),
+          },
+        })
+      }
+      const partMessage = buildPartMessage(selectedPart)
+      const useSteer = (partMessages.at(-1)?.payload ?? {}).steer === true && cliCap?.supportsSteer !== false
 
       const latestBeforeSend = coordDb.getWork(work.workId)
       const stillOwnsClaim = latestBeforeSend?.status === 'running'
@@ -5283,7 +5594,9 @@ export function install(rt) {
                 coordDb.reconcileDeliveryStatus({ workId: work.workId, deliveryStatus: { status: 'not_found' } })
               }
             })
-          } catch {}
+          } catch (error) {
+            warnPersistenceError(rt, `reconciling delivery status for ${work.workId}`, error, { disposed })
+          }
         }
         return latestBeforeSend === undefined || ['done', 'failed', 'stopped'].includes(latestBeforeSend.status) ? 'stopped' : 'deferred'
       }
@@ -5292,12 +5605,11 @@ export function install(rt) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
       }
-      const useSteer = msgPayload.steer === true && cliCap?.supportsSteer !== false
       sendAttempted = true
       if (useSteer && typeof agent.steer === 'function') {
-        agent.steer(message, { idempotencyKey: deliveryKey })
+        agent.steer(partMessage, { idempotencyKey: deliveryKey })
       } else {
-        agent.followup(message, { idempotencyKey: deliveryKey })
+        agent.followup(partMessage, { idempotencyKey: deliveryKey })
       }
       enqueued = true
       await boundedDispatchStage(
@@ -5310,7 +5622,7 @@ export function install(rt) {
         releaseClaimRecord(sessionId, claimRecord)
         return 'stopped'
       }
-      markBatchPairExchangesDelivered(work, unreadMessages, sessionId)
+      markBatchPairExchangesDelivered(work, partMessages, sessionId)
       return 'dispatched'
     } catch (error) {
       if (enqueued) {
@@ -5320,7 +5632,7 @@ export function install(rt) {
         }
         // Message was already enqueued into DSH live inbox before flush threw:
         // keep activeClaims & coordDb delivery intact (never drop or double-deliver).
-        markBatchPairExchangesDelivered(work, unreadMessages, sessionId)
+        markBatchPairExchangesDelivered(work, partMessages, sessionId)
         if (error && typeof error === 'object') error.delivered = true
         rt.warn?.('ds-bot: post-enqueue flush for work %s on %s failed: %s', work.workId, sessionId, error?.message ?? error)
         onError?.(work.workId, error)
@@ -5399,7 +5711,7 @@ export function install(rt) {
       if (status.status === 'running' || status.status === 'queued') {
         activeClaims.set(sessionId, claimRecord)
         activeWorkClaims.set(work.workId, sessionId)
-        markBatchPairExchangesDelivered(work, unreadMessages, sessionId)
+        markBatchPairExchangesDelivered(work, partMessages, sessionId)
         if (error && typeof error === 'object') {
           error.delivered = true
           error.adoptedLive = true
@@ -5571,7 +5883,11 @@ export function install(rt) {
       recordTurnDeliveryEvidence(sessionId, event.turn, src)
       const directClaim = adoptDirectContinuation(sessionId, src)
       if (directClaim !== undefined && Number.isInteger(event.turn)) {
-        try { coordDb.recordActiveTurn(directClaim.workId, event.turn, { claimToken: directClaim.claimToken }) } catch {}
+        try {
+          coordDb.recordActiveTurn(directClaim.workId, event.turn, { claimToken: directClaim.claimToken })
+        } catch (error) {
+          warnPersistenceError(rt, `recording active turn for ${directClaim.workId}`, error, { disposed })
+        }
       }
       if (src?.coordDirectContinuation === true && typeof src.coordWorkId === 'string' && typeof src.idempotencyKey === 'string') {
         retirePendingContinuationAfterFlush(coordDb, sessionId, src)
@@ -5580,7 +5896,14 @@ export function install(rt) {
       if (src?.coordWorkId && Number.isInteger(src.coordExactSeq)) {
         // Single-row exact direct-message ack (e.g. `deliverToTask` follow-up):
         // NEVER marks earlier unread `result`/`answer`/`note` messages read.
-        try { coordDb.ackInboxSeq(src.coordWorkId, src.coordExactSeq, { turn: event.turn }) } catch {}
+        let acked = false
+        try {
+          coordDb.ackInboxSeq(src.coordWorkId, src.coordExactSeq, { turn: event.turn })
+          acked = true
+        } catch (error) {
+          warnPersistenceError(rt, `acknowledging exact inbox seq ${src.coordExactSeq} for ${src.coordWorkId}`, error, { disposed })
+        }
+        if (acked) markWorkDeliveredPairs(src.coordWorkId, 0, sessionId, { exactSeq: src.coordExactSeq })
       }
       if (src?.coordWorkId && Number.isInteger(src.coordThroughSeq)) {
         const ackWork = coordDb.getWork(src.coordWorkId)
@@ -5590,14 +5913,18 @@ export function install(rt) {
           && threadOfPart(rt.botOf?.(ackWork.botId), sessionId)?.thread !== 'current'
         // Waking batches never carry `note` rows (notes are delivered and acked individually
         // after their own durable persistence checkpoint), so always exclude notes here.
+        let acked = false
         try {
           coordDb.ackInbox(
             src.coordWorkId,
             src.coordThroughSeq,
             nonForegroundTarget ? { includeNotes: false } : { turn: event.turn, includeNotes: false },
           )
-        } catch {}
-        markWorkDeliveredPairs(src.coordWorkId, src.coordThroughSeq, sessionId)
+          acked = true
+        } catch (error) {
+          warnPersistenceError(rt, `acknowledging inbox through seq ${src.coordThroughSeq} for ${src.coordWorkId}`, error, { disposed })
+        }
+        if (acked) markWorkDeliveredPairs(src.coordWorkId, src.coordThroughSeq, sessionId)
       }
       const pendingAck = pendingFallbackNoteAcks.get(sessionId)
       if (pendingAck && src?.coordNoteSeq !== undefined && Array.isArray(pendingAck.entries)) {
@@ -5641,7 +5968,11 @@ export function install(rt) {
       // Record active_turn only — NEVER mark inbox rows read before `user/message` commits!
       const active = activeClaims.get(sessionId)
       if (active && Number.isInteger(event.turn)) {
-        try { coordDb.recordActiveTurn(active.workId, event.turn, { claimToken: active.claimToken }) } catch {}
+        try {
+          coordDb.recordActiveTurn(active.workId, event.turn, { claimToken: active.claimToken })
+        } catch (error) {
+          warnPersistenceError(rt, `recording active turn for ${active.workId}`, error, { disposed })
+        }
       }
       return
     }
@@ -5809,19 +6140,25 @@ export function install(rt) {
           // `activeClaims` was hydrated. `info` naming this exact work is proof on its own:
           // it is the message that opened the turn, and the work may have been requeued in
           // the meantime (clearing its durable key) by a sweep that falsely found no delivery.
+          const infoExactSeq = Number.isInteger(event.info?.coordExactSeq) && !Number.isInteger(event.info?.coordThroughSeq)
+            ? event.info.coordExactSeq
+            : null
           const resolvedClaimedRevision = matchesRequeuedClaim && Number.isInteger(requeuedClaim?.claimedRevision)
             ? requeuedClaim.claimedRevision
             : (dbWork.claimedRevision ?? dbWork.revision)
-          const resolvedClaimedInboxSeq = matchesRequeuedClaim && Number.isInteger(requeuedClaim?.claimedInboxSeq)
-            ? requeuedClaim.claimedInboxSeq
-            : (dbWork.claimedInboxSeq ?? dbWork.lastDeliveredSeq ?? 0)
+          const resolvedClaimedInboxSeq = infoExactSeq !== null
+            ? (dbWork.lastConsumedSeq ?? 0)
+            : (matchesRequeuedClaim && Number.isInteger(requeuedClaim?.claimedInboxSeq)
+                ? requeuedClaim.claimedInboxSeq
+                : (dbWork.claimedInboxSeq ?? dbWork.lastDeliveredSeq ?? 0))
           active = {
             workId: dbWork.workId,
             claimToken: dbWork.claimToken,
             claimedRevision: resolvedClaimedRevision,
             claimedInboxSeq: resolvedClaimedInboxSeq,
             deliveryKey: dbWork.activeDeliveryKey,
-            throughSeq: event.verifiedThroughSeq ?? event.info?.coordThroughSeq ?? resolvedClaimedInboxSeq,
+            throughSeq: infoExactSeq !== null ? 0 : (event.verifiedThroughSeq ?? event.info?.coordThroughSeq ?? resolvedClaimedInboxSeq),
+            exactSeq: infoExactSeq,
             logicalAddress: dbWork.logicalAddress,
             forceSettle: true,
             forceSettleStatus: dbWork.status,
@@ -5943,6 +6280,7 @@ export function install(rt) {
             })
           }
         } else if (activeAuth) {
+          if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
           coordDb.yieldWork({
             workId: active.workId,
             ...activeAuth,
@@ -5966,6 +6304,7 @@ export function install(rt) {
             // blindly re-enter or fall through to conflict-requeuing failure settlement, even
             // after earlier zero-tool retries: always pause for explicit verification instead.
             if (activeAuth) {
+              if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
               const yielded = coordDb.yieldWork({
                 workId: active.workId,
                 ...activeAuth,
@@ -5991,6 +6330,7 @@ export function install(rt) {
             const hasDurableWake = openWaits.some(wait => wait.required === true || wait.kind === 'approval' || wait.kind === 'subagent')
             if (hasDurableWake) {
               if (activeAuth) {
+                if (deliveryCommitted) ackExactDeliveryIfNeeded(coordDb, active, event.turn)
                 const yielded = coordDb.yieldWork({
                   workId: active.workId,
                   ...activeAuth,
@@ -6095,6 +6435,7 @@ export function install(rt) {
         const hasActiveSubagents = rt.hasSubagents?.(sessionId) === true
         if (openReqWaits.length > 0 || hasRunningJobs || hasPendingApproval || hasActiveSubagents) {
           if (activeAuth) {
+            ackExactDeliveryIfNeeded(coordDb, active, event.turn)
             coordDb.yieldWork({
               workId: active.workId,
               ...activeAuth,
@@ -6110,8 +6451,11 @@ export function install(rt) {
           const parentWork = work.parentWorkId ? coordDb.getWork(work.parentWorkId) : undefined
           const needsResultFile = parentWork !== undefined && parentWork.kind !== 'foreground'
           const origLength = fullText.length > TEXT_KEPT ? fullText.length : undefined
-          const finalizeDone = (long) => {
-            if (isStopped(rt.coordDb)) return
+          const finalizeDone = (long, stagedResultRef) => {
+            if (isStopped(rt.coordDb)) {
+              if (stagedResultRef !== undefined) void rt.discardStagedResultFile?.(active.workId, stagedResultRef)
+              return
+            }
             const forceSettleSnapshotValid = () => {
               const latest = rt.coordDb.getWork(active.workId)
               if (!latest || ['done', 'failed', 'stopped', 'paused', 'needs_verification'].includes(latest.status)) return false
@@ -6144,47 +6488,87 @@ export function install(rt) {
                       expectedInboxSeq: active.claimedInboxSeq,
                     }
                   : { force: true })
-            const res = rt.coordDb.transaction(() => {
-              if (active.forceSettle ? !forceSettleSnapshotValid() : !activeClaimOwnsWork(rt.coordDb, active)) {
-                return { settled: false }
-              }
-              const settled = rt.coordDb.settleWork({
-                workId: active.workId,
-                outcome: 'done',
-                ...settleAuth,
-                ...(deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
-                summary: headOf(fullText, TEXT_KEPT),
-                ...(needsResultFile && typeof rt.keepResultFile === 'function'
-                  ? { resolveResultRef: () => rt.keepResultFile(active.workId, fullText) }
-                  : {}),
-                resultMeta: {
-                  ...buildResultMeta('done', fullText, undefined, long),
-                  ...(origLength !== undefined ? { resultLength: origLength } : {}),
-                },
+            let res
+            try {
+              res = rt.coordDb.transaction(() => {
+                if (active.forceSettle ? !forceSettleSnapshotValid() : !activeClaimOwnsWork(rt.coordDb, active)) {
+                  return { settled: false }
+                }
+                ackExactDeliveryIfNeeded(rt.coordDb, active, event.turn)
+                const settled = rt.coordDb.settleWork({
+                  workId: active.workId,
+                  outcome: 'done',
+                  ...settleAuth,
+                  ...(deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
+                  summary: headOf(fullText, TEXT_KEPT),
+                  ...(stagedResultRef !== undefined ? { resultRef: stagedResultRef } : {}),
+                  resultMeta: {
+                    ...buildResultMeta('done', fullText, undefined, long),
+                    ...(origLength !== undefined ? { resultLength: origLength } : {}),
+                  },
+                })
+                if (settled.settled && origLength !== undefined) {
+                  try {
+                    rt.coordDb.updateApiMeta?.(active.workId, { resultLength: origLength })
+                  } catch (error) {
+                    warnPersistenceError(rt, `updating apiMeta resultLength for ${active.workId}`, error, { disposed })
+                  }
+                }
+                return settled
               })
-              if (settled.settled && origLength !== undefined) {
-                try { rt.coordDb.updateApiMeta?.(active.workId, { resultLength: origLength }) } catch {}
+            } catch (error) {
+              if (stagedResultRef !== undefined) void rt.discardStagedResultFile?.(active.workId, stagedResultRef)
+              if (isStopped(rt.coordDb) || isWriteLeaseLossError(error)) return
+              throw error
+            }
+            if (res.settled) {
+              if (stagedResultRef !== undefined || needsStageResult) {
+                rt.commitStagedResultFile?.(active.workId, stagedResultRef, fullText)
               }
-              return settled
-            })
-            if (res.settled) emitWorkSettled({ outcome: 'done', ...res })
+              emitWorkSettled({ outcome: 'done', ...res })
+            } else if (stagedResultRef !== undefined) {
+              void rt.discardStagedResultFile?.(active.workId, stagedResultRef)
+            }
             queueMicrotask(() => void kickScheduler())
           }
-          if (fullText.length > MESSAGE_INLINE_MAX && typeof rt.attachLong === 'function') {
-            pendingAttachWorks.add(active.workId)
-            void rt.attachLong(fullText, `Answer from ${senderName}.txt`)
-              .then((long) => {
-                pendingAttachWorks.delete(active.workId)
-                finalizeDone(long)
-              })
-              .catch((error) => {
-                pendingAttachWorks.delete(active.workId)
-                rt.warn?.('ds-bot: attaching long answer for %s failed: %s', active.workId, error?.message ?? error)
-                finalizeDone(undefined)
-              })
+          const needsAttachLong = fullText.length > MESSAGE_INLINE_MAX && typeof rt.attachLong === 'function'
+          const needsStageResult = needsResultFile
+            && fullText.length > TEXT_KEPT
+            && (typeof rt.keepResultAsync === 'function' || typeof rt.keepResultFile === 'function')
+          if (needsAttachLong || needsStageResult) {
+            retainPendingAttach(active.workId)
+            let released = false
+            const releaseOnce = () => {
+              if (released) return
+              released = true
+              releasePendingAttach(active.workId)
+            }
+            void Promise.all([
+              needsAttachLong
+                ? rt.attachLong(fullText, `Answer from ${senderName}.txt`).catch((error) => {
+                    rt.warn?.('ds-bot: attaching long answer for %s failed: %s', active.workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+              needsStageResult
+                ? (typeof rt.keepResultAsync === 'function'
+                    ? rt.keepResultAsync(active.workId, fullText, { stage: true })
+                    : Promise.resolve().then(() => rt.keepResultFile(active.workId, fullText))
+                  ).catch((error) => {
+                    rt.warn?.('ds-bot: staging result file for %s failed: %s', active.workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+            ]).then(([long, stagedResultRef]) => {
+              releaseOnce()
+              finalizeDone(long, stagedResultRef)
+            }).catch((error) => {
+              releaseOnce()
+              rt.warn?.('ds-bot: settling long answer for %s failed: %s', active.workId, error?.message ?? error)
+            })
             return
           }
-          finalizeDone(undefined)
+          finalizeDone(undefined, undefined)
           return
         }
       }
@@ -6241,19 +6625,20 @@ export function install(rt) {
       ? work.meta.activeDirectContinuation
       : undefined
     const nonConsumingDelivery = activeDelivery?.consumesInbox === false
+    const exactSeq = nonConsumingDelivery ? null : (Number.isInteger(activeDelivery?.exactSeq) ? activeDelivery.exactSeq : null)
     return {
       workId: work.workId,
       claimToken: work.claimToken,
       claimedRevision: work.claimedRevision ?? work.revision,
-      claimedInboxSeq: work.claimedInboxSeq ?? work.lastDeliveredSeq ?? 0,
+      claimedInboxSeq: exactSeq !== null ? (work.lastConsumedSeq ?? 0) : (work.claimedInboxSeq ?? work.lastDeliveredSeq ?? 0),
       deliveryKey: work.activeDeliveryKey,
       ...(typeof activeContinuation?.continuationToken === 'string' && activeContinuation.continuationToken !== ''
         ? { continuationToken: activeContinuation.continuationToken }
         : {}),
-      throughSeq: nonConsumingDelivery
+      throughSeq: nonConsumingDelivery || exactSeq !== null
         ? 0
         : (Number.isInteger(activeDelivery?.throughSeq) ? activeDelivery.throughSeq : (work.lastDeliveredSeq ?? work.claimedInboxSeq ?? 0)),
-      exactSeq: nonConsumingDelivery ? null : (Number.isInteger(activeDelivery?.exactSeq) ? activeDelivery.exactSeq : null),
+      exactSeq,
       ...(activeDelivery?.consumesInbox !== undefined ? { consumesInbox: activeDelivery.consumesInbox === true } : {}),
       logicalAddress: work.logicalAddress,
     }
@@ -6340,7 +6725,7 @@ export function install(rt) {
     seedAdoptedLiveTurnEvidence(sessionId, work.activeDeliveryKey, deliveryStatus, work.activeTurn)
 
     if (deliveryStatus?.status !== 'queued') {
-      markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+      markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
       return { adopted: true, woken: false }
     }
 
@@ -6372,7 +6757,7 @@ export function install(rt) {
           releaseClaimRecord(sessionId, claimRecord)
           return { adopted: false, woken: false, reconciled: { action: 'stale_snapshot' } }
         }
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
         return { adopted: true, woken: false }
       }
 
@@ -6410,7 +6795,7 @@ export function install(rt) {
           releaseClaimRecord(sessionId, claimRecord)
           return { adopted: false, woken: false }
         }
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
         return { adopted: true, woken: true }
       }
 
@@ -6425,7 +6810,7 @@ export function install(rt) {
       // (duplicate delivery): fail closed to `needs_verification` and unblock waiting parents (#2808).
       if (rechecked?.status === 'queued' && agent.status !== 'running') {
         const paused = coordDb.transaction(() => {
-          if (!snapshotStillMatches()) return undefined
+          if (!snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return undefined
           return coordDb.pauseWork(work.workId, {
             status: 'needs_verification',
             reason: 'parked_delivery_missing_from_inbox',
@@ -6443,7 +6828,7 @@ export function install(rt) {
         return { adopted: false, woken: false, paused }
       }
       const reconciled = coordDb.transaction(() => {
-        if (!snapshotStillMatches()) return { action: 'stale_snapshot' }
+        if (!snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return { action: 'stale_snapshot' }
         return coordDb.reconcileDeliveryStatus({
           workId: work.workId,
           deliveryStatus: rechecked,
@@ -6456,7 +6841,7 @@ export function install(rt) {
         return { adopted: false, woken: false, reconciled }
       }
       if (rechecked?.consumed === true || rechecked?.status === 'running' || rechecked?.status === 'completed') {
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
       }
       if (reconciled.action === 'adopt_live') {
         const occupying = pruneStaleActiveClaim(sessionId)
@@ -6487,7 +6872,7 @@ export function install(rt) {
         // The parked input has already been re-admitted to the live Agent. A flush
         // timeout is a durability signal, not a wake failure: the running turn keeps
         // the exact claim it needs for settlement instead of being paused blind.
-        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox })
+        markWorkDeliveredPairs(work, claimRecord.throughSeq, sessionId, { consumesInbox: claimRecord.consumesInbox, exactSeq: claimRecord.exactSeq })
         rt.warn?.('ds-bot: post-wake flush for adopted delivery %s on %s failed: %s', work.workId, sessionId, error?.message ?? error)
         return { adopted: true, woken: true, flushError: error }
       }
@@ -6656,13 +7041,17 @@ export function install(rt) {
         // helpers belonging to another turn are never interrupted.
         const preAuthorized = directAuthority || ownsLiveCommittedTurn()
         if (preAuthorized) {
-          await rt.stopSubagents?.(sessionId).catch(() => {})
+          await rt.stopSubagents?.(sessionId).catch((error) => {
+            warnPersistenceError(rt, `stopping subagents for ${sessionId}`, error, { disposed })
+          })
         } else if (workId) {
           for (const childId of rt.subagentsForWork?.(sessionId, workId) ?? []) {
             ownedSubagentChildIds.add(childId)
           }
           if (ownedSubagentChildIds.size > 0) {
-            await rt.stopSubagents?.(sessionId, { workId, childIds: [...ownedSubagentChildIds] }).catch(() => {})
+            await rt.stopSubagents?.(sessionId, { workId, childIds: [...ownedSubagentChildIds] }).catch((error) => {
+              warnPersistenceError(rt, `stopping subagents for ${sessionId} (${workId})`, error, { disposed })
+            })
           }
         }
         const matchesWorkInput = msg => workId && (
@@ -6694,21 +7083,31 @@ export function install(rt) {
               agent.cancel({ kind: 'hook', reason: 'ds-bot/stopped' }, { keepInbox: true })
               cancelledAgent = true
               if (Number.isInteger(turn)) cancelledTurns.push({ sessionId, turn })
-            } catch {}
+            } catch (error) {
+              warnPersistenceError(rt, `cancelling running agent for ${sessionId}`, error, { disposed })
+            }
           }
           try {
             let removed = false
             for (const msg of [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])]) {
               if (!matchesWorkInput(msg)) continue
-              try { removed = agent.inbox?.remove?.(msg.id) === true || removed } catch {}
+              try {
+                removed = agent.inbox?.remove?.(msg.id) === true || removed
+              } catch (error) {
+                warnPersistenceError(rt, `removing queued inbox message ${msg.id} for ${sessionId}`, error, { disposed })
+              }
             }
             if (hydrated && removed) await ctx.sessions?.flush?.(agent.session)
-          } catch {}
+          } catch (error) {
+            warnPersistenceError(rt, `sweeping queued inbox for ${sessionId}`, error, { disposed })
+          }
           if (cancelledAgent && typeof rt.redriveInbox === 'function'
             && !(typeof by === 'string' && by.startsWith('roster:'))
             && ((agent.inbox?.nextTurn?.length ?? 0) > 0 || (agent.inbox?.nextStep?.length ?? 0) > 0)) {
             const redrive = rt.redriveInbox
-            void agent.whenIdle?.().then(() => { redrive(agent) }).catch(() => {})
+            void agent.whenIdle?.().then(() => { redrive(agent) }).catch((error) => {
+              warnPersistenceError(rt, `redriving inbox for ${sessionId}`, error, { disposed })
+            })
           }
         }
       }
@@ -6722,7 +7121,9 @@ export function install(rt) {
             activeWorkClaims.delete(workId)
             if (activeClaims.get(currentMappedSession)?.workId === workId) activeClaims.delete(currentMappedSession)
           }
-        } catch {}
+        } catch (error) {
+          warnPersistenceError(rt, `releasing active claim for ${workId}`, error, { disposed })
+        }
         const holds = (stoppingWorkIds.get(workId) ?? 1) - 1
         if (holds > 0) stoppingWorkIds.set(workId, holds)
         else stoppingWorkIds.delete(workId)
@@ -6737,9 +7138,18 @@ export function install(rt) {
     return { stopped: Boolean(settledResult?.settled || sessionId), work: settledResult?.work, cancelledTurns }
   }
 
+  // Single-flight coalescing for cold `sessionQuery.observeSession` reads. DSH's
+  // `SessionObservationReader` has a small LRU cache (5 entries) and does not coalesce
+  // concurrent cold misses; sharing an in-flight read avoids parallel full-log parses of
+  // the same cold `.jsonl` file while still honoring each caller's independent AbortSignal.
+  const inFlightColdObservations = new Map() // sessionId -> { query, controller, waiters, done, promise }
+
   ctx.effect?.(() => () => {
     disposed = true
     offAdopted?.()
+    offNoteCacheReleased?.()
+    offNoteCacheArchived?.()
+    sessionNoteCacheById.clear()
     clearRetryTimer()
     clearReconcileTimer()
     idleWatchers.clear()
@@ -6768,11 +7178,55 @@ export function install(rt) {
     pendingTurnVerifications.clear()
     for (const workId of transientRetryTimers.keys()) clearTransientRetryTimer(workId)
     for (const off of coordDbUnsubscribers.splice(0)) {
-      try { off() } catch {}
+      try { off() } catch { /* best-effort listener cleanup during disposal */ }
     }
     dispatchErrorListeners.clear()
     workSettledListeners.clear()
+    for (const flight of inFlightColdObservations.values()) {
+      flight.done = true
+      try { flight.controller.abort() } catch { /* ignore abort errors during plugin dispose */ }
+    }
+    inFlightColdObservations.clear()
   }, 'ds-bot: dsh adapter')
+
+  function abortedObservationResult(signal) {
+    return {
+      status: 'error',
+      error: Object.assign(new Error('session observation was aborted'), {
+        code: 'SESSION_QUERY_ABORTED',
+        cause: signal?.reason,
+      }),
+    }
+  }
+
+  function awaitColdObservationFlight(sessionId, flight, signal) {
+    if (signal?.aborted) return Promise.resolve(abortedObservationResult(signal))
+    flight.waiters += 1
+    return new Promise((resolve) => {
+      let settled = false
+      const release = () => {
+        if (settled) return
+        settled = true
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+        flight.waiters -= 1
+        if (flight.waiters <= 0 && !flight.done) {
+          flight.done = true
+          if (inFlightColdObservations.get(sessionId) === flight) inFlightColdObservations.delete(sessionId)
+          try { flight.controller.abort(signal?.reason) } catch { /* ignore abort errors when last waiter cancels */ }
+        }
+      }
+      const onAbort = signal ? () => {
+        release()
+        resolve(abortedObservationResult(signal))
+      } : null
+      if (signal && onAbort) signal.addEventListener('abort', onAbort, { once: true })
+      flight.promise.then((result) => {
+        if (settled) return
+        release()
+        resolve(result)
+      })
+    })
+  }
 
   // Shared durable session evidence reader used by `bot-tasks.js` and `channel.js`.
   // Works on official DSH (`sessionQuery.observeSession` / `inspectSession` / `readSession`,
@@ -6810,6 +7264,44 @@ export function install(rt) {
     // `obs.source` ('prepared' vs 'live') so durability callers never mistake a mid-read
     // live-preferred switch for persisted disk evidence.
     if (typeof query?.observeSession === 'function') {
+      if (getLiveSession() === undefined && !signal?.aborted) {
+        let flight = inFlightColdObservations.get(sessionId)
+        if (flight === undefined || flight.query !== query || flight.done) {
+          const controller = new AbortController()
+          flight = { query, controller, waiters: 0, done: false, promise: null }
+          inFlightColdObservations.set(sessionId, flight)
+          const currentFlight = flight
+          currentFlight.promise = (async () => {
+            let obs
+            try {
+              obs = await query.observeSession(sessionId, { projectionMode: 'none', signal: controller.signal })
+              const events = Array.isArray(obs?.events) ? [...obs.events] : []
+              const isPrepared = obs?.source === 'prepared'
+              const source = isPrepared ? 'persisted' : (obs?.source === 'live' ? 'live' : 'unknown')
+              return { status: 'ok', events, persisted: isPrepared, source }
+            } catch (error) {
+              if (isMissingSessionError(error) || isNotFoundSessionError(error)) {
+                return { status: 'not_found', events: [], persisted: true, source: 'persisted' }
+              }
+              return { status: 'error', error }
+            } finally {
+              currentFlight.done = true
+              if (inFlightColdObservations.get(sessionId) === currentFlight) {
+                inFlightColdObservations.delete(sessionId)
+              }
+              try { obs?.[Symbol.dispose]?.() } catch { /* best-effort dispose of cold observation handle */ }
+            }
+          })()
+        }
+        const shared = await awaitColdObservationFlight(sessionId, flight, signal)
+        if (shared.status === 'ok') {
+          return preferLiveIfNewer({ ...shared, events: [...shared.events] })
+        }
+        if (shared.status === 'not_found') {
+          return preferLiveIfNewer({ ...shared, events: [] })
+        }
+        return shared
+      }
       let obs
       try {
         obs = await query.observeSession(sessionId, { projectionMode: 'none', signal })
@@ -6823,7 +7315,7 @@ export function install(rt) {
         }
         return { status: 'error', error }
       } finally {
-        try { obs?.[Symbol.dispose]?.() } catch {}
+        try { obs?.[Symbol.dispose]?.() } catch { /* best-effort observer disposal */ }
       }
     }
     const persistence = serviceOf(ctx, 'sessionPersistence')
@@ -6846,7 +7338,7 @@ export function install(rt) {
         }
         return { status: 'error', error }
       } finally {
-        try { await handle?.close?.() } catch {}
+        try { await handle?.close?.() } catch { /* best-effort handle cleanup */ }
       }
     }
     if (typeof query?.inspectSession === 'function') {
@@ -6912,6 +7404,8 @@ export function install(rt) {
   // zero-wake notes survive part switches and missing-session recovery (#2004).
   const moveSilentNotes = async (fromSessionId, toSessionId) => {
     if (typeof fromSessionId !== 'string' || fromSessionId === '' || typeof toSessionId !== 'string' || toSessionId === '' || fromSessionId === toSessionId) return
+    invalidateSessionNoteEventCache(fromSessionId)
+    invalidateSessionNoteEventCache(toSessionId)
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
     try {
@@ -6925,6 +7419,7 @@ export function install(rt) {
   }
 
   function retireForegroundNotes(botId, freshId) {
+    invalidateSessionNoteEventCache(freshId)
     const coordDb = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!coordDb || coordDb.readonly || coordDb.isClosed()) return
     const work = coordDb.getForegroundWork(botId)

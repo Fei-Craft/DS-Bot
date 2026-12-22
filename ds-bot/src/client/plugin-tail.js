@@ -25,6 +25,7 @@ import {
   makeTailContext,
 } from './request-registry.js'
 import { SecretTail } from './secret-card.js'
+import { SessionRecoveryTail } from './session-recovery-card.js'
 import { IntoTranscript, RequestTail } from './transcript-tail.js'
 import { ViewTail } from './widget-cell.js'
 
@@ -71,6 +72,12 @@ export function InteractionTail({ ctx }) {
 
 export const PLUGIN_REQUEST_KINDS = defineRequestKinds([
   {
+    kind: 'session-recovery',
+    order: TAIL_ORDER.SESSION_RECOVERY,
+    scope: 'any',
+    render: ctx => h(SessionRecoveryTail, { ctx }),
+  },
+  {
     kind: 'model-choice',
     order: TAIL_ORDER.MODEL_CHOICE,
     scope: 'any',
@@ -86,7 +93,7 @@ export const PLUGIN_REQUEST_KINDS = defineRequestKinds([
     kind: 'ask_user',
     order: TAIL_ORDER.ASK_USER,
     scope: 'any',
-    render: ctx => h(QuestionTail, { ctx }),
+    render: ctx => h(QuestionTail, { ctx, inlineCards: !ctx.isClassic }),
   },
   {
     kind: 'show_view',
@@ -144,6 +151,8 @@ export const PLUGIN_REQUEST_KINDS = defineRequestKinds([
   },
 ])
 
+const CLASSIC_REQUEST_KINDS = PLUGIN_REQUEST_KINDS.filter(entry => entry.kind === 'ask_user')
+
 const DSH_COLUMN_SELECTORS = Object.freeze({
   center: '[data-bt-center], [data-conversation-content], [class*="_centerCol"], .dshDesktopConversationSurface',
   flow: '[data-bt-flow], [data-chat-flow]',
@@ -162,18 +171,24 @@ export function PluginTail({
   useBrowserPages,
   useWork,
   useUi,
+  useSurface,
   useSessionStatus,
   usePendingInteractions,
   useSessions,
+  useSession,
   pendingInteraction = null,
 }) {
+  const { mode, plain } = useSurface?.(value => value) ?? {}
   const isRoom = useRoster?.(value => value.roomsById?.[sessionId] !== undefined) === true
   const readOnly = useRoster?.(value => Boolean(value.readOnly)) === true
   const botId = useRoster?.(value => value.byId?.[sessionId]?.id)
+  const isClassic = mode === 'agent'
+  if (isClassic ? botId === undefined && !isRoom : plain) return null
   const ctx = makeTailContext({
     sessionId,
     botId,
     isRoom,
+    isClassic,
     readOnly,
     actions,
     pendingInteraction,
@@ -190,8 +205,9 @@ export function PluginTail({
       useSessionStatus,
       usePendingInteractions,
       useSessions,
+      useSession,
     },
   })
   return h(IntoTranscript, { key: sessionId, blank: true, selectors: DSH_COLUMN_SELECTORS },
-    h(RequestTail, { ctx, entries: PLUGIN_REQUEST_KINDS }))
+    h(RequestTail, { ctx, entries: isClassic ? CLASSIC_REQUEST_KINDS : PLUGIN_REQUEST_KINDS }))
 }
