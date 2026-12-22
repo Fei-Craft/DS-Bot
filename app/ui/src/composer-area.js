@@ -1,5 +1,6 @@
 import { setDeepViewDraftSnapshot, setDeepViewInputActions } from './lazy-client/deep-view-host-bridge.js'
 import { memo } from './memo.js'
+import { createChunkLoader } from './retryable-lazy.js'
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ComposerPlus, ComposerVoice } from '../../../ds-bot/src/client/composer.js'
@@ -64,7 +65,6 @@ import { DesktopQueueDock } from './queue-dock.js'
 import { CardErrorBoundary } from './error-boundary.js'
 import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } from './slots.js'
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
-import { stageAttachmentItems, stageSingleAttachment, stageSingleAttachmentWithRetry } from './upload.js'
 
 const STAGED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const IMAGE_MIME_BY_EXT = Object.freeze({
@@ -74,6 +74,7 @@ const IMAGE_MIME_BY_EXT = Object.freeze({
   webp: 'image/webp',
   gif: 'image/gif',
 })
+const UPLOAD_TRANSIENT_RETRY_DELAY_MS = 250
 
 function normalizeAttachmentMediaType(file) {
   const raw = typeof file?.type === 'string' ? file.type.split(';')[0].trim().toLowerCase() : ''
@@ -85,6 +86,29 @@ function normalizeAttachmentMediaType(file) {
     if (Object.hasOwn(IMAGE_MIME_BY_EXT, ext)) return IMAGE_MIME_BY_EXT[ext]
   }
   return ''
+}
+
+function isTransientUploadFailure(error, signal) {
+  if (!error || signal?.aborted) return false
+  if (error.name === 'AbortError') return true
+  if (error.transport === true) return true
+  return error.code === 'bot/network' || error.code === 'bot/unavailable'
+}
+
+function waitAbortable(ms, signal) {
+  if (signal?.aborted) return Promise.reject(makeUploadAbortError())
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(makeUploadAbortError())
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolve()
+    }, ms)
+    timer?.unref?.()
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
 }
 
 const FALLBACK_MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
@@ -261,7 +285,89 @@ export function withdrawQueuedText({ chatId, chatKey, sessionId, text }) {
   keepDraftText({ chatId, part: sessionId, text: merged })
 }
 
-export { stageAttachmentItems, stageSingleAttachment }
+function makeUploadAbortError() {
+  const err = new Error('Upload aborted')
+  err.name = 'AbortError'
+  return err
+}
+
+function markPreSendFailure(error) {
+  if (!error || typeof error !== 'object' || error.name === 'AbortError') return error
+  if (error.phase === DELIVERY_PHASE.NOT_DELIVERED) return error
+  try {
+    error.phase = DELIVERY_PHASE.NOT_DELIVERED
+    return error
+  } catch {
+    return Object.assign(new Error(error.message ?? String(error)), {
+      ...(error.code !== undefined ? { code: error.code } : {}),
+      ...(error.status !== undefined ? { status: error.status } : {}),
+      ...(error.transport !== undefined ? { transport: error.transport } : {}),
+      ...(error.details !== undefined ? { details: error.details } : {}),
+      cause: error,
+      phase: DELIVERY_PHASE.NOT_DELIVERED,
+    })
+  }
+}
+
+const loadComposerUpload = createChunkLoader(
+  () => import('./composer-upload.js'),
+  /\/composer-upload(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+let composerUploadPromise = null
+let composerUploadAttempt = 0
+function ensureComposerUpload() {
+  if (!composerUploadPromise) {
+    const attempt = composerUploadAttempt
+    composerUploadPromise = loadComposerUpload(attempt).catch((error) => {
+      composerUploadPromise = null
+      composerUploadAttempt += 1
+      throw markPreSendFailure(error)
+    })
+  }
+  return composerUploadPromise
+}
+const uploadHelpers = () => ({
+  bytesToBase64,
+  makeUploadAbortError,
+  markPreSendFailure,
+  stagedByteCost,
+  fallbackMaxBatchBytes: FALLBACK_MAX_BATCH_BYTES,
+})
+
+export async function stageSingleAttachment(item, actions, opts = {}) {
+  if (opts?.signal?.aborted) throw makeUploadAbortError()
+  const mod = await ensureComposerUpload().catch((error) => {
+    if (opts?.signal?.aborted) throw makeUploadAbortError()
+    throw error
+  })
+  if (opts?.signal?.aborted) throw makeUploadAbortError()
+  return mod.stageSingleAttachment(item, actions, opts, uploadHelpers())
+}
+
+export async function stageAttachmentItems(items, actions, opts = {}) {
+  if (!Array.isArray(items) || items.length === 0) return { images: [], files: [], hadPreStaged: false, stagedById: new Map() }
+  if (!opts.forceReupload && items.every(item => typeof item?.stagedId === 'string' && item.stagedId !== '')) {
+    const maxBatch = opts.limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES
+    const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
+    const imageItems = items.filter(item => item.isImage)
+    const tooManyImages = Number.isFinite(opts.limits?.maxImagesPerMessage) && imageItems.length > opts.limits.maxImagesPerMessage
+    const totalImgBytes = imageItems.reduce((sum, item) => sum + (Number.isFinite(item.size) ? item.size : 0), 0)
+    const imagesTooLarge = Number.isFinite(opts.limits?.maxMessageImageBytes) && totalImgBytes > opts.limits.maxMessageImageBytes
+    if (batchCost <= maxBatch && !tooManyImages && !imagesTooLarge) {
+      const images = []
+      const files = []
+      const stagedById = new Map()
+      for (const item of items) {
+        if (item?.id) stagedById.set(item.id, item.stagedId)
+        if (item.isImage) images.push(item.stagedId)
+        else files.push(item.stagedId)
+      }
+      return { images, files, hadPreStaged: true, stagedById }
+    }
+  }
+  const mod = await ensureComposerUpload()
+  return mod.stageAttachmentItems(items, actions, opts, uploadHelpers())
+}
 
 export function bytesToBase64(bytes) {
   if (typeof globalThis.btoa === 'function') {
@@ -1426,18 +1532,30 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
       && draftViewRef.current === uploadView
     )
     const idempotencyKey = newSendRequestId()
+    const runAttempt = async () => {
+      const stageOnce = () => stageSingleAttachment(item, actions, {
+        sessionId: sessionIdRef.current ?? '',
+        idempotencyKey,
+        signal: controller?.signal,
+        onProgress: (progress) => {
+          if (!isCurrentAttempt()) return
+          patchAttachment(item.id, { status: 'uploading', progress })
+        },
+      })
+      try {
+        return await stageOnce()
+      } catch (firstError) {
+        if (!isCurrentAttempt() || !isTransientUploadFailure(firstError, controller?.signal)) {
+          throw firstError
+        }
+        await waitAbortable(UPLOAD_TRANSIENT_RETRY_DELAY_MS, controller?.signal)
+        if (!isCurrentAttempt()) throw makeUploadAbortError()
+        patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null })
+        return await stageOnce()
+      }
+    }
     let promise
-    promise = stageSingleAttachmentWithRetry(item, actions, {
-      sessionId: sessionIdRef.current ?? '',
-      idempotencyKey,
-      signal: controller?.signal,
-      isCurrentAttempt,
-      onProgress: (progress) => {
-        if (!isCurrentAttempt()) return
-        patchAttachment(item.id, { status: 'uploading', progress })
-      },
-      onRetry: () => patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null }),
-    })
+    promise = runAttempt()
       .then((stagedId) => {
         if (!isCurrentAttempt()) return stagedId
         const settled = { status: 'ready', progress: 100, stagedId, uploadError: null }
