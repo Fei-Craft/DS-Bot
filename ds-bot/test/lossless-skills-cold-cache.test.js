@@ -339,6 +339,91 @@ describe('skill-catalog-diff (incremental updates)', () => {
     assert.equal(decisionFresh.messages.length, 1, 'self-heal must not append stale restoredBaseline when a fresh catalog is already being injected')
     assert.equal(decisionFresh.messages[0], freshBaseline)
   })
+
+  test('orphaned compactDiff self-heal skips when skill tool is restricted and filters unloaded or non-model-invocable skills', async () => {
+    const { session } = createFakeSession({ cwd: '/ws/app' })
+    session.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '<system-reminder>\nAdded skills:\n- `skill-0`: Zero\n</system-reminder>' }],
+      source: {
+        kind: 'skill-catalog',
+        form: 'catalog',
+        update: true,
+        compactDiff: true,
+        entries: baseEntries.slice(0, 3),
+      },
+    }), { surfaceOp: 'append' })
+
+    const runWith = async ({ skillTool, snapshot }) => {
+      let listener
+      let snapshotCalls = 0
+      const rt = {
+        ctx: {
+          on(event, fn) { if (event === 'agent/pre-step') listener = fn; return () => {} },
+          tools: { get: (name) => (name === 'skill' ? skillTool : undefined) },
+          workingDirectory: { get: () => '/ws/app' },
+          skills: snapshot === undefined ? undefined : {
+            snapshot: async () => {
+              snapshotCalls += 1
+              return snapshot
+            },
+          },
+        },
+        isBotSession: id => id === session.id,
+        contextRuntime: { isLocal: () => false },
+      }
+      installSkillCatalogDiff(rt)
+      const decision = await listener(
+        { agent: { id: session.id, session }, signal: new AbortController().signal },
+        async () => ({ kind: 'allow' }),
+      )
+      return { decision, snapshotCalls }
+    }
+
+    // 1. Restricted/removed `skill` tool -> must NOT re-inject skill tool guidance or query skills.
+    const restricted = await runWith({
+      skillTool: undefined,
+      snapshot: { complete: true, skills: [{ name: 'skill-0', invocation: { modelInvocable: true } }] },
+    })
+    assert.equal(restricted.decision.messages, undefined, 'restricted skill tool must suppress orphaned self-heal')
+    assert.equal(restricted.snapshotCalls, 0, 'restricted skill tool should short-circuit before snapshotting skills')
+
+    // 2. All skills unloaded (empty snapshot) -> must NOT emit restoredBaseline.
+    const unloaded = await runWith({
+      skillTool: { name: 'skill' },
+      snapshot: { complete: true, skills: [] },
+    })
+    assert.equal(unloaded.decision.messages, undefined, 'unloaded skills must suppress orphaned self-heal')
+
+    // 3. Partial unload + user-only (`modelInvocable: false`) -> restore ONLY currently model-invocable skills.
+    const filtered = await runWith({
+      skillTool: { name: 'skill' },
+      snapshot: {
+        complete: true,
+        skills: [
+          { name: 'skill-0', invocation: { modelInvocable: true } },
+          { name: 'skill-1', invocation: { modelInvocable: false } },
+          // skill-2 unloaded
+        ],
+      },
+    })
+    assert.equal(filtered.decision.messages?.length, 1)
+    assert.equal(filtered.decision.messages[0].source.restoredBaseline, true)
+    assert.deepEqual(filtered.decision.messages[0].source.entries, [baseEntries[0]])
+    assert.ok(filtered.decision.messages[0].content[0].text.includes('`skill-0`'))
+    assert.ok(!filtered.decision.messages[0].content[0].text.includes('`skill-1`'))
+    assert.ok(!filtered.decision.messages[0].content[0].text.includes('`skill-2`'))
+
+    // 4. Incomplete snapshot -> fail safe and skip emitting a complete restoredBaseline.
+    const incomplete = await runWith({
+      skillTool: { name: 'skill' },
+      snapshot: {
+        complete: false,
+        skills: [{ name: 'skill-0', invocation: { modelInvocable: true } }],
+      },
+    })
+    assert.equal(incomplete.decision.messages, undefined, 'incomplete skill snapshot must not emit complete restoredBaseline')
+  })
 })
 
 describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
@@ -1362,5 +1447,128 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     assert.ok(readRep && grepRep, 'superseded read and stale explore should both be compacted')
     assert.match(session.eventAt(readRep.replacementSeq).data.message.content[0].text, new RegExp(`read_own_chat\\(\\{ call_id: "call_0", around: "part 1 #${read1.seq}" \\}\\)`))
     assert.match(session.eventAt(grepRep.replacementSeq).data.message.content[0].text, new RegExp(`read_own_chat\\(\\{ call_id: "call_1", around: "part 1 #${grep1.seq}" \\}\\)`))
+  })
+
+  test('tracks working-directory/change per event seq so relative paths never falsely supersede across directories or ambiguous boundaries', () => {
+    const { session } = createFakeSession({ cwd: '/ws/project-a' })
+    // Mirror real DSH `canonicalHeader()` which never carries `cwd`.
+    session.requestHeader = () => ({ config: {} })
+    session.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+
+    const bigBody = 'export const data = "payload";\n'.repeat(120)
+
+    // Turn 1 in /ws/project-a (eligible for compaction when Turn 3 & 4 are protected)
+    session.append('turn/start', { turn: 1 })
+    session.append('tool/call', { callId: 'a-pkg', name: 'read', arguments: JSON.stringify({ path: 'package.json' }) })
+    const pkgA = session.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'a-pkg', content: [{ type: 'text', text: bigBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    session.append('tool/call', { callId: 'a-same-1', name: 'read', arguments: JSON.stringify({ path: 'same.js' }) })
+    const sameA1 = session.append('tool/result', {
+      turn: 1,
+      step: 2,
+      message: createToolResultMessage({ callId: 'a-same-1', content: [{ type: 'text', text: bigBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('tool/call', { callId: 'a-same-2', name: 'read', arguments: JSON.stringify({ path: './same.js' }) })
+    session.append('tool/result', {
+      turn: 1,
+      step: 3,
+      message: createToolResultMessage({ callId: 'a-same-2', content: [{ type: 'text', text: `${bigBody}\n// v2` }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    session.append('tool/call', { callId: 'a-abs-1', name: 'read', arguments: JSON.stringify({ path: 'abs-target.js' }) })
+    const absTargetA = session.append('tool/result', {
+      turn: 1,
+      step: 4,
+      message: createToolResultMessage({ callId: 'a-abs-1', content: [{ type: 'text', text: bigBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    // Turn 2 switches working directory to /ws/project-b (still before cutoff = Turn 3)
+    session.append('turn/start', { turn: 2 })
+    session.append('working-directory/change', { cwd: '/ws/project-b' })
+    session.append('tool/call', { callId: 'b-pkg-read', name: 'read', arguments: JSON.stringify({ path: 'package.json' }) })
+    const pkgBRead = session.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: 'b-pkg-read', content: [{ type: 'text', text: bigBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    session.append('tool/call', { callId: 'b-ambig-1', name: 'read', arguments: JSON.stringify({ path: 'ambig.js' }) })
+    const ambigB = session.append('tool/result', {
+      turn: 2,
+      step: 2,
+      message: createToolResultMessage({ callId: 'b-ambig-1', content: [{ type: 'text', text: bigBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    // Turn 3 (protected): write package.json in /ws/project-b, then hit an ambiguous working-directory/change
+    session.append('turn/start', { turn: 3 })
+    session.append('tool/call', { callId: 'b-pkg-write', name: 'write', arguments: JSON.stringify({ path: 'package.json', content: '{}' }) })
+    session.append('tool/result', {
+      turn: 3,
+      step: 1,
+      message: createToolResultMessage({ callId: 'b-pkg-write', content: [{ type: 'text', text: 'Wrote package.json' }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    // Ambiguous/missing directory event clears effective cwd to undefined!
+    session.append('working-directory/change', {})
+    session.append('tool/call', { callId: 'ambig-read-2', name: 'read', arguments: JSON.stringify({ path: 'ambig.js' }) })
+    session.append('tool/result', {
+      turn: 3,
+      step: 2,
+      message: createToolResultMessage({ callId: 'ambig-read-2', content: [{ type: 'text', text: `${bigBody}\n// unknown dir` }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    // Explicit absolute path after ambiguous cwd still resolves unambiguously.
+    session.append('tool/call', { callId: 'a-abs-2', name: 'read', arguments: JSON.stringify({ path: '/ws/project-a/abs-target.js' }) })
+    session.append('tool/result', {
+      turn: 3,
+      step: 3,
+      message: createToolResultMessage({ callId: 'a-abs-2', content: [{ type: 'text', text: `${bigBody}\n// abs v2` }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    // Turn 4 (current waking turn, protected)
+    const turn4 = session.append('turn/start', { turn: 4 })
+    const plan = planColdCacheCompaction(session, { beforeSeq: turn4.seq })
+
+    assert.equal(plan.items.some(i => i.seq === pkgA.seq), false, '/ws/project-b read/write of package.json must NOT supersede /ws/project-a/package.json')
+    assert.equal(plan.items.some(i => i.seq === ambigB.seq), false, 'relative read after ambiguous working-directory/change must NOT supersede earlier relative read')
+
+    const sameAItem = plan.items.find(i => i.seq === sameA1.seq)
+    assert.ok(sameAItem && sameAItem.reason === 'superseded-read', 'same-directory relative read must still supersede properly')
+    assert.ok(sameAItem.replacementText.includes('a-same-2'))
+
+    const pkgBItem = plan.items.find(i => i.seq === pkgBRead.seq)
+    assert.ok(pkgBItem && pkgBItem.reason === 'superseded-read', 'later write of package.json in the SAME /ws/project-b directory must supersede earlier /ws/project-b read')
+    assert.ok(pkgBItem.replacementText.includes('b-pkg-write'))
+
+    const absItem = plan.items.find(i => i.seq === absTargetA.seq)
+    assert.ok(absItem && absItem.reason === 'superseded-read', 'explicit absolute path read must still supersede matching file after ambiguous cwd')
+    assert.ok(absItem.replacementText.includes('a-abs-2'))
+
+    // Relative reads AFTER an ambiguous working-directory/change must also never falsely match each other.
+    const { session: sAmbig } = createFakeSession({ cwd: '/ws/project-a' })
+    sAmbig.requestHeader = () => ({ config: {} })
+    sAmbig.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    sAmbig.append('turn/start', { turn: 1 })
+    sAmbig.append('working-directory/change', { cwd: '' })
+    sAmbig.append('tool/call', { callId: 'u-1', name: 'read', arguments: JSON.stringify({ path: 'package.json' }) })
+    const u1 = sAmbig.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'u-1', content: [{ type: 'text', text: bigBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+    sAmbig.append('turn/start', { turn: 2 })
+    sAmbig.append('tool/call', { callId: 'u-2', name: 'read', arguments: JSON.stringify({ path: 'package.json' }) })
+    sAmbig.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: 'u-2', content: [{ type: 'text', text: `${bigBody}\n// u2` }], isError: false }),
+    }, { surfaceOp: 'append' })
+    const sAmbigTurn3 = sAmbig.append('turn/start', { turn: 3 })
+    const ambigPlan = planColdCacheCompaction(sAmbig, { beforeSeq: sAmbigTurn3.seq })
+    assert.equal(ambigPlan.items.some(i => i.seq === u1.seq), false, 'relative reads with unknown cwd must never falsely match each other')
   })
 })

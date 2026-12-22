@@ -183,9 +183,36 @@ export function installSkillCatalogDiff(rt) {
       // Self-heal: if earlier compaction shadowed the baseline full catalog while a
       // compactDiff message remained in the tail, re-emit the complete catalog text
       // so baseline skills stay visible to the model — unless a fresh baseline
-      // `skill-catalog` is already being injected in this same step.
+      // `skill-catalog` is already being injected in this same step, the `skill`
+      // tool is currently unavailable/restricted, or no listed skills remain invocable.
       if (!hasAnyCatalog && state.orphanedCompactDiffEntries !== undefined && state.orphanedCompactDiffEntries.length > 0) {
-        const fullText = buildFullSkillCatalogText(state.orphanedCompactDiffEntries)
+        if (typeof ctx.tools?.get === 'function' && ctx.tools.get('skill', agent) === undefined) {
+          return decision
+        }
+        let entriesToRestore = state.orphanedCompactDiffEntries
+        if (typeof ctx.skills?.snapshot === 'function') {
+          try {
+            const cwd = typeof ctx.workingDirectory?.ensure === 'function'
+              ? await ctx.workingDirectory.ensure(agent, signal)
+              : (typeof ctx.workingDirectory?.get === 'function'
+                  ? ctx.workingDirectory.get(agent?.session)
+                  : agent?.session?.header?.cwd)
+            const snap = await ctx.skills.snapshot({ cwd, signal, scope: agent })
+            if (signal?.aborted) return decision
+            if (snap?.complete !== true || !Array.isArray(snap.skills)) return decision
+            const activeNames = new Set(
+              snap.skills
+                .filter(s => s?.invocation?.modelInvocable === true && typeof s.name === 'string')
+                .map(s => s.name),
+            )
+            entriesToRestore = entriesToRestore.filter(entry => activeNames.has(entry.name))
+          } catch (err) {
+            if (signal?.aborted) throw err
+            return decision
+          }
+        }
+        if (entriesToRestore.length === 0) return decision
+        const fullText = buildFullSkillCatalogText(entriesToRestore)
         if (fullText !== null) {
           const restored = createUserMessage({
             content: [{ type: 'text', text: fullText }],
@@ -194,7 +221,7 @@ export function installSkillCatalogDiff(rt) {
               form: 'catalog',
               update: true,
               restoredBaseline: true,
-              entries: state.orphanedCompactDiffEntries,
+              entries: entriesToRestore,
             },
           })
           return { ...(decision ?? { kind: 'allow' }), messages: [...existingMessages, restored] }

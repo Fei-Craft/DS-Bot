@@ -7,7 +7,7 @@
 //   2. Superseded duplicate `read` outputs for files later re-read or mutated.
 //   3. Stale oversized read-only exploration lists (`glob`, `grep`, `list_bots`, `web_search`).
 //   4. Earlier `skill-catalog` snapshots strictly superseded by a newer complete catalog.
-import { resolve as resolvePath } from 'node:path'
+import { isAbsolute, resolve as resolvePath } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { isBaselineCompleteCatalog, readSkillCatalogEntries } from './skill-catalog-diff.js'
 import { estimateTokens, textOf } from './text.js'
@@ -132,18 +132,36 @@ function parseToolArgs(raw) {
   }
 }
 
+function normalizeCwd(value) {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || !isAbsolute(trimmed)) return undefined
+  try {
+    return resolvePath(trimmed)
+  } catch {
+    return undefined
+  }
+}
+
 function normalizePathKey(rawPath, cwd) {
   if (typeof rawPath !== 'string') return undefined
   const trimmed = rawPath.trim()
   if (trimmed === '') return undefined
-  if (typeof cwd === 'string' && cwd !== '') {
+  if (isAbsolute(trimmed)) {
     try {
-      return resolvePath(cwd, trimmed)
+      return resolvePath(trimmed)
     } catch {
       return trimmed
     }
   }
-  return trimmed
+  if (typeof cwd === 'string' && cwd !== '') {
+    try {
+      return resolvePath(cwd, trimmed)
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
 }
 
 function extractTargetPath(args) {
@@ -239,14 +257,35 @@ export function protectedColdCutoff(session, beforeSeq, { protectedTurns = PROTE
 function collectToolCalls(session) {
   // Store calls per callId in ascending seq order so providers that reuse short
   // callIds (e.g. `call_0`) across turns never overwrite an earlier turn's metadata.
+  // Also track the effective working directory per event sequence so relative
+  // `read`/`write` paths resolve against the directory active at that call's seq.
   const callsById = new Map()
-  if (typeof session?.eventAt !== 'function' || !Number.isInteger(session.seq)) return callsById
+  const wdChanges = []
+  if (typeof session?.eventAt !== 'function' || !Number.isInteger(session.seq)) {
+    return { callsById, wdChanges }
+  }
   const baseSeq = Number.isInteger(session.baseSeq) && session.baseSeq >= 0 ? session.baseSeq : 0
+  // When the session window starts after seq 0, earlier `working-directory/change`
+  // events may have been truncated, so treat cwd as unknown until observed in-window.
+  let currentCwd = baseSeq === 0
+    ? normalizeCwd(session.header?.cwd ?? session.header?.meta?.cwd)
+    : undefined
+
   for (let seq = baseSeq; seq < session.seq; seq += 1) {
     let event
     try {
       event = session.eventAt(seq)
     } catch {
+      currentCwd = undefined
+      wdChanges.push(seq)
+      continue
+    }
+    if (event?.type === 'working-directory/change') {
+      const nextCwd = normalizeCwd(event.data?.cwd)
+      if (nextCwd === undefined || nextCwd !== currentCwd) {
+        currentCwd = nextCwd
+        wdChanges.push(seq)
+      }
       continue
     }
     if (event?.type !== 'tool/call') continue
@@ -258,9 +297,21 @@ function collectToolCalls(session) {
       seq,
       name: event.data.name,
       args: parseToolArgs(event.data.arguments),
+      cwd: currentCwd,
     })
   }
-  return callsById
+  return { callsById, wdChanges }
+}
+
+function effectiveCallCwd(call, resultSeq, wdChanges) {
+  if (call?.cwd === undefined) return undefined
+  // If a `working-directory/change` (or unreadable gap) occurred between the
+  // tool call and its result (e.g. concurrent `cd` in the same step), refuse to
+  // assume a relative path's base directory.
+  if (wdChanges.some(changeSeq => changeSeq > call.seq && changeSeq < resultSeq)) {
+    return undefined
+  }
+  return call.cwd
 }
 
 function resolveToolCallForResult(callsById, callId, resultSeq) {
@@ -310,8 +361,7 @@ export function planColdCacheCompaction(session, {
   const cutoff = protectedColdCutoff(session, beforeSeq, { protectedTurns })
   if (cutoff === undefined) return { items: [], savedTokens: 0, savedChars: 0 }
 
-  const cwd = session.requestHeader?.()?.cwd ?? session.header?.cwd ?? session.header?.meta?.cwd
-  const callsById = collectToolCalls(session)
+  const { callsById, wdChanges } = collectToolCalls(session)
   const priceOf = (message) => {
     if (typeof meter?.estimateMessage === 'function') {
       try {
@@ -386,7 +436,7 @@ export function planColdCacheCompaction(session, {
         const completeForRange = !looksCappedRead(readText) && !(range.full && looksPartialFileContinuation(readText))
         if (textOnly && readText.length > 0 && !isAlreadyCompactedRead(readText) && completeForRange) {
           const rawPath = extractTargetPath(call.args)
-          const pathKey = normalizePathKey(rawPath, cwd)
+          const pathKey = normalizePathKey(rawPath, effectiveCallCwd(call, originSeq, wdChanges))
           if (pathKey !== undefined) {
             let list = fileOpsByPath.get(pathKey)
             if (!list) fileOpsByPath.set(pathKey, list = [])
@@ -395,7 +445,7 @@ export function planColdCacheCompaction(session, {
         }
       } else if (FULL_OVERWRITE_TOOLS.has(call.name)) {
         const rawPath = extractTargetPath(call.args)
-        const pathKey = normalizePathKey(rawPath, cwd)
+        const pathKey = normalizePathKey(rawPath, effectiveCallCwd(call, originSeq, wdChanges))
         if (pathKey !== undefined) {
           let list = fileOpsByPath.get(pathKey)
           if (!list) fileOpsByPath.set(pathKey, list = [])
@@ -477,7 +527,7 @@ export function planColdCacheCompaction(session, {
         }
       } else if (!isError && call?.name === 'read' && rawChars >= MIN_SUPERSEDED_READ_CHARS && !isAlreadyCompactedRead(rawText)) {
         const rawPath = extractTargetPath(call.args)
-        const pathKey = normalizePathKey(rawPath, cwd)
+        const pathKey = normalizePathKey(rawPath, effectiveCallCwd(call, originSeq, wdChanges))
         const ops = pathKey === undefined ? undefined : fileOpsByPath.get(pathKey)
         if (ops !== undefined) {
           const myRange = readRangeOf(call.args)

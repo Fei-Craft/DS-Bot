@@ -6494,7 +6494,9 @@ export function install(rt) {
             try {
               const cwd = typeof ctx.workingDirectory?.ensure === 'function'
                 ? await ctx.workingDirectory.ensure(agent, payload.signal)
-                : (agent.session.requestHeader?.()?.cwd ?? agent.session.header?.cwd)
+                : (typeof ctx.workingDirectory?.get === 'function'
+                    ? ctx.workingDirectory.get(agent.session)
+                    : agent.session.header?.cwd)
               const snap = await ctx.skills.snapshot({ cwd, signal: payload.signal, scope: agent })
               activeSkillNames = snap?.complete === true && Array.isArray(snap.skills)
                 ? new Set(snap.skills.filter(s => s?.invocation?.modelInvocable === true && typeof s.name === 'string').map(s => s.name))
