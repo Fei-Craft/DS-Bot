@@ -385,23 +385,26 @@ export function StandaloneIsland({ useConnection, onReconnect, sessionId = null,
     }))
 }
 
-function hasActiveDomModal(doc = typeof document === 'undefined' ? null : document) {
+const COVERING_DOM_SELECTOR = '[aria-modal="true"], .bt-opening, .bt-panel[data-overlay]'
+
+function hasActiveDomCover(doc = typeof document === 'undefined' ? null : document) {
   if (!doc) return false
   if (typeof doc.querySelectorAll === 'function') {
-    for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
-      if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
+    for (const cover of doc.querySelectorAll(COVERING_DOM_SELECTOR)) {
+      if (typeof cover.closest === 'function' && cover.closest('[data-leaving]')) continue
+      if (typeof cover.getAttribute === 'function' && cover.getAttribute('aria-hidden') === 'true') continue
       return true
     }
     return false
   }
-  return Boolean(typeof doc.querySelector === 'function' && doc.querySelector('[aria-modal="true"], [role="alertdialog"]'))
+  return Boolean(typeof doc.querySelector === 'function' && doc.querySelector(COVERING_DOM_SELECTOR))
 }
 
-function useDomModalOpen() {
-  const [open, setOpen] = useState(() => hasActiveDomModal())
+function useDomCoverOpen() {
+  const [open, setOpen] = useState(() => hasActiveDomCover())
   useEffect(() => {
     if (typeof document === 'undefined' || !document.body) return undefined
-    const sync = () => setOpen(hasActiveDomModal(document))
+    const sync = () => setOpen(hasActiveDomCover(document))
     sync()
     if (typeof MutationObserver !== 'function') return undefined
     const observer = new MutationObserver(sync)
@@ -409,7 +412,7 @@ function useDomModalOpen() {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['aria-modal', 'role', 'data-leaving'],
+      attributeFilter: ['aria-modal', 'data-overlay', 'data-leaving', 'aria-hidden', 'class'],
     })
     return () => observer.disconnect()
   }, [])
@@ -428,8 +431,7 @@ function hasCoveringUiOverlay(state, overlaysChunkFailed) {
     || state.exchange
     || state.groupActivity
     || state.memory
-    || state.releaseNotes
-    || state.voice,
+    || state.releaseNotes,
   )
 }
 
@@ -452,9 +454,9 @@ export function App({ initialTeam } = {}) {
   const panelOpen = hooks.useUi(state => Boolean(state.details))
   const overlaysChunkFailed = useOverlaysChunkFailed()
   const conversationCovered = hooks.useUi(coversConversation) && !overlaysChunkFailed
-  const domModalOpen = useDomModalOpen()
+  const domCoverOpen = useDomCoverOpen()
   const uiOverlayCovered = hooks.useUi(state => hasCoveringUiOverlay(state, overlaysChunkFailed))
-  const skipLinkCovered = conversationCovered || uiOverlayCovered || domModalOpen
+  const skipLinkCovered = conversationCovered || uiOverlayCovered || domCoverOpen
   const mainRef = useRef(null)
   useInert(mainRef, conversationCovered)
   const rightPanel = hooks.useUi(state => state.rightPanel)
@@ -1221,7 +1223,7 @@ export function App({ initialTeam } = {}) {
     'aria-hidden': skipLinkCovered || undefined,
     onClick: (event) => {
       event.preventDefault()
-      if (skipLinkCovered || hasActiveDomModal() || mainRef.current?.inert || mainRef.current?.getAttribute?.('aria-hidden') === 'true') return
+      if (skipLinkCovered || hasActiveDomCover() || mainRef.current?.inert || mainRef.current?.getAttribute?.('aria-hidden') === 'true') return
       mainRef.current?.focus?.()
     },
   }, t('Skip to main content')),
