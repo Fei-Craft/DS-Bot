@@ -2381,33 +2381,42 @@ export function install(rt) {
     if (!Array.isArray(content)) return ''
     return content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
   }
+  const FEATURE_PACKS_HEADER = '# Feature packs'
+  const FEATURE_PACKS_FOOTER = 'Call use_pack when a task needs one of these packs.'
+  const FEATURE_PACKS_OVERFLOW_FOOTER = 'Call use_pack when a task needs one of these packs, or list_capabilities for full descriptions.'
+  const FEATURE_PACK_LINE_RE = /^- ([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?::\s*(.*))?$/
   const parseFeaturePackBlock = (raw) => {
     const entries = new Map()
     if (typeof raw !== 'string' || raw === '') return { text: '', entries }
     const lines = raw.split('\n')
-    // Scan from the end for a `# Feature packs` block terminated by `Call use_pack `
-    // so an earlier user-authored `# Feature packs` heading in identity/memory cannot
-    // shadow the trailing feature-packs section in flattened DSH system prompts.
+    // Scan from the end for a well-formed `# Feature packs` block (strictly pack
+    // bullet lines terminated by one of the exact `Call use_pack ...` footers) so
+    // an earlier user-authored heading in identity/notes cannot shadow the section.
     let startIdx = -1
+    let endIdx = -1
     for (let i = lines.length - 1; i >= 0; i -= 1) {
-      if (lines[i].trim() !== '# Feature packs') continue
+      if (lines[i].trim() !== FEATURE_PACKS_HEADER) continue
+      let itemCount = 0
+      let matchedEnd = -1
       for (let j = i + 1; j < lines.length; j += 1) {
-        if (/^#\s/.test(lines[j])) break
-        if (lines[j].startsWith('Call use_pack ')) {
-          startIdx = i
+        const line = lines[j]
+        if (line === FEATURE_PACKS_FOOTER || line === FEATURE_PACKS_OVERFLOW_FOOTER) {
+          if (itemCount > 0) matchedEnd = j
           break
         }
+        if (!FEATURE_PACK_LINE_RE.test(line)) break
+        itemCount += 1
       }
-      if (startIdx >= 0) break
+      if (matchedEnd >= 0) {
+        startIdx = i
+        endIdx = matchedEnd
+        break
+      }
     }
     if (startIdx < 0) return { text: '', entries }
-    const block = [lines[startIdx]]
-    for (let i = startIdx + 1; i < lines.length; i += 1) {
-      const line = lines[i]
-      if (/^#\s/.test(line)) break
-      block.push(line)
-      if (line.startsWith('Call use_pack ')) break
-      const match = /^- ([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?::\s*(.*))?$/.exec(line)
+    const block = lines.slice(startIdx, endIdx + 1)
+    for (let i = startIdx + 1; i < endIdx; i += 1) {
+      const match = FEATURE_PACK_LINE_RE.exec(lines[i])
       if (match) entries.set(match[1], match[2] === undefined ? null : match[2])
     }
     return { text: block.join('\n'), entries }
@@ -2415,7 +2424,7 @@ export function install(rt) {
   const parseCommittedFeaturePacks = (target) => {
     const nodes = target?.surface?.nodes
     if (!Array.isArray(nodes) || nodes.length === 0 || typeof target?.eventAt !== 'function') {
-      return { text: '', deliveredEntries: new Map() }
+      return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false }
     }
     try {
       let hasSystem = false
@@ -2542,9 +2551,9 @@ export function install(rt) {
       }]
     })
     if (rows.length === 0) return { text: '', entries, collapsedNames: new Set() }
-    const header = '# Feature packs'
-    const footer = 'Call use_pack when a task needs one of these packs.'
-    const overflowFooter = 'Call use_pack when a task needs one of these packs, or list_capabilities for full descriptions.'
+    const header = FEATURE_PACKS_HEADER
+    const footer = FEATURE_PACKS_FOOTER
+    const overflowFooter = FEATURE_PACKS_OVERFLOW_FOOTER
     const budget = catalogBudgetTokens()
     const footerDelta = Math.max(0, estimateTokens(overflowFooter) - estimateTokens(footer))
     let totalTokens = estimateTokens(header) + estimateTokens(footer) + rows.reduce((sum, row) => sum + row.fullTokens, 0)
