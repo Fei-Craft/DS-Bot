@@ -238,7 +238,47 @@ const GIT_CONFIG_FALSE_RE = /^(?:false|0|no|off|none)$/i
 const GIT_LFS_CLEAN_RE = /^git-lfs\s+clean(?:\s+--\s+%f)?$/i
 const GIT_LFS_SMUDGE_RE = /^git-lfs\s+smudge(?:\s+--\s+%f)?$/i
 const GIT_LFS_PROCESS_RE = /^git-lfs\s+filter-process$/i
-const SAFE_GIT_PAGER_RE = /^(?:false|0|no|off|cat|less|more|delta|bat|diff-so-fancy)(?:\s+[-A-Za-z0-9_=.,:/+]+)*$/i
+const SAFE_LESS_SHORT_FLAG_RE = /^-[FRXMSiKmeEqQN]+$/
+const SAFE_DELTA_FLAGS = new Set([
+  '--side-by-side', '-s',
+  '--line-numbers', '-n',
+  '--dark', '--light',
+  '--navigate',
+  '--color-only',
+  '--paging=never', '--paging=auto', '--paging=always',
+])
+const SAFE_BAT_FLAGS = new Set([
+  '--plain', '-p',
+  '--number', '-n',
+  '--paging=never', '--paging=auto', '--paging=always',
+  '--style=plain', '--style=numbers', '--style=grid', '--style=header', '--style=changes', '--style=full',
+])
+
+// Strictly validate `[core] pager` and `[pager] <cmd>` values so an untrusted `.git/config`
+// can NEVER invoke arbitrary execution flags (e.g. `delta --pager=./pwn.sh`, `bat --pager=...`,
+// `less -k evil.lesskey`, `less -o /outside/file`, or shell metacharacters).
+function isSafeGitPagerValue(raw) {
+  const val = String(raw ?? '').trim()
+  if (val === '' || GIT_CONFIG_FALSE_RE.test(val)) return true
+  if (/[;&|`$<>\\'"()\n\r\t]/.test(val)) return false
+  const parts = val.split(/\s+/).filter(Boolean)
+  if (parts.length === 0) return true
+  const cmd = parts[0].toLowerCase()
+  const args = parts.slice(1)
+  if (cmd === 'cat' || cmd === 'more' || cmd === 'diff-so-fancy') {
+    return args.length === 0
+  }
+  if (cmd === 'less') {
+    return args.every(arg => SAFE_LESS_SHORT_FLAG_RE.test(arg))
+  }
+  if (cmd === 'delta') {
+    return args.every(arg => SAFE_DELTA_FLAGS.has(arg))
+  }
+  if (cmd === 'bat') {
+    return args.every(arg => SAFE_BAT_FLAGS.has(arg))
+  }
+  return false
+}
 
 // Strip trailing inline comments outside double quotes and unquote simple INI string values.
 // Reports `unclosed: true` on unterminated quotes so callers fail closed instead of misparsing.
@@ -398,14 +438,14 @@ function isGitConfigTextSafe(cfgText, cfgDir, visited, depth = 0) {
           continue
         }
         if (key === 'pager') {
-          if (val !== '' && !SAFE_GIT_PAGER_RE.test(val)) return false
+          if (val !== '' && !isSafeGitPagerValue(val)) return false
           continue
         }
         continue
       }
 
       if (section === 'pager') {
-        if (val !== '' && !GIT_CONFIG_FALSE_RE.test(val) && !/^(?:true|1|yes|on)$/i.test(val) && !SAFE_GIT_PAGER_RE.test(val)) {
+        if (val !== '' && !GIT_CONFIG_FALSE_RE.test(val) && !/^(?:true|1|yes|on)$/i.test(val) && !isSafeGitPagerValue(val)) {
           return false
         }
         continue
@@ -685,6 +725,27 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
     }
   }
 
+  // Ensure every dirty Git path has a stat token in `fileStats` even when the BFS walk hit
+  // `MAX_SCAN_DIR_ENTRIES` / `MAX_SCAN_MS`, so mid-scan and mid-turn stat checks never miss edits.
+  if (dirtyFiles.length > 0) {
+    const recentSet = new Set(recentFiles)
+    for (const rel of dirtyFiles) {
+      if (typeof fileStats[rel] === 'string') continue
+      try {
+        const st = await lstatAsync(resolve(root, rel))
+        if (!st.isSymbolicLink() && st.isFile()) {
+          const token = `${st.size}:${Math.trunc(st.mtimeMs)}`
+          fileStats[rel] = token
+          statTokens.push(`${rel}:${token}`)
+          if (!recentSet.has(rel) && nowMs - st.mtimeMs >= 0 && nowMs - st.mtimeMs <= recentEditWindowMs) {
+            recentFiles.push(rel)
+            recentSet.add(rel)
+          }
+        }
+      } catch {}
+    }
+  }
+
   const digest = sha256Short({
     root,
     isGitRepo,
@@ -706,6 +767,67 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
     fileStats,
     digest,
   }
+}
+
+function statTokenForExistingFile(absPath) {
+  if (typeof absPath !== 'string' || absPath === '') return null
+  try {
+    const st = lstatSync(absPath)
+    if (st.isSymbolicLink() || !st.isFile()) return null
+    return `${st.size}:${Math.trunc(st.mtimeMs)}`
+  } catch {
+    return null
+  }
+}
+
+// Compare two multi-root workspace scan bundles for genuine mid-scan human activity without
+// falsely tripping when cold vs warm OS caches hit `MAX_SCAN_MS` / `MAX_SCAN_DIR_ENTRIES` at
+// different truncation counts on clean >600-file repositories.
+export function didWorkspaceChangeBetweenScans(beforeBundle, afterBundle) {
+  if (!beforeBundle || !afterBundle) return true
+  const beforeEntries = Array.isArray(beforeBundle.entries) ? beforeBundle.entries : []
+  const afterEntries = Array.isArray(afterBundle.entries) ? afterBundle.entries : []
+  if (beforeEntries.length !== afterEntries.length) return true
+  for (let i = 0; i < beforeEntries.length; i += 1) {
+    const b = beforeEntries[i]
+    const a = afterEntries[i]
+    if (!b || !a || b.dir !== a.dir || !b.snapshot || !a.snapshot) return true
+    const bs = b.snapshot
+    const as = a.snapshot
+    if (bs.digest === as.digest) continue
+    if (bs.scanTruncated !== true && as.scanTruncated !== true) return true
+    if (Boolean(bs.isGitRepo) !== Boolean(as.isGitRepo)) return true
+    if (bs.headSha !== as.headSha) return true
+    if (Boolean(bs.gitStatusIndeterminate) !== Boolean(as.gitStatusIndeterminate)) return true
+    const bDirty = new Set(Array.isArray(bs.dirtyFiles) ? bs.dirtyFiles : [])
+    const aDirty = new Set(Array.isArray(as.dirtyFiles) ? as.dirtyFiles : [])
+    if (bDirty.size !== aDirty.size) return true
+    for (const f of aDirty) {
+      if (!bDirty.has(f)) return true
+    }
+    const bRecent = new Set(Array.isArray(bs.recentFiles) ? bs.recentFiles : [])
+    const aRecent = new Set(Array.isArray(as.recentFiles) ? as.recentFiles : [])
+    if (bRecent.size !== aRecent.size) return true
+    for (const f of aRecent) {
+      if (!bRecent.has(f)) return true
+    }
+    const bStats = bs.fileStats && typeof bs.fileStats === 'object' ? bs.fileStats : {}
+    const aStats = as.fileStats && typeof as.fileStats === 'object' ? as.fileStats : {}
+    for (const k of Object.keys(aStats)) {
+      if (bStats[k] !== undefined) {
+        if (bStats[k] !== aStats[k]) return true
+      } else if (bs.scanTruncated !== true) {
+        return true
+      }
+    }
+    for (const k of Object.keys(bStats)) {
+      if (aStats[k] !== undefined) continue
+      if (as.scanTruncated !== true) return true
+      const liveTok = statTokenForExistingFile(resolve(a.dir, k))
+      if (liveTok === null || liveTok !== bStats[k]) return true
+    }
+  }
+  return false
 }
 
 // Source 1 (Universal): Unresolved, user-aligned commitments across a Bot's MEMORY.md

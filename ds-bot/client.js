@@ -73085,8 +73085,6 @@ var SHELL_FUNCTION_DEF_RE = /^(?:function\s+[A-Za-z_][A-Za-z0-9_-]*|[A-Za-z_][A-
 var COMPOUND_CONTROL_KEYWORDS = /* @__PURE__ */ new Set(["if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "select", "coproc"]);
 var UNSAFE_WRAPPER_TOOLS = /* @__PURE__ */ new Set(["sudo", "su", "doas", "timeout", "nice", "stdbuf", "ionice", "chrt", "setsid", "strace", "ltrace"]);
 var SAFE_GIT_GLOBAL_FLAGS = /* @__PURE__ */ new Set([
-  "-p",
-  "--paginate",
   "--no-pager",
   "--bare",
   "--no-replace-objects",

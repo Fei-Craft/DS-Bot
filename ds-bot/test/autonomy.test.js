@@ -19,7 +19,7 @@ import {
   normalizeAutonomy,
 } from '../src/shared/autonomy.js'
 import { isClassifiedEndpoint, TEAM_ENDPOINTS } from '../src/shared/remote-endpoints.js'
-import { inspectWorkspacePresence, isPathInsideRoots } from '../src/host/autonomy-scanner.js'
+import { didWorkspaceChangeBetweenScans, inspectWorkspacePresence, isPathInsideRoots } from '../src/host/autonomy-scanner.js'
 import { cliPath as officeCliPath } from '../src/host/office-skills.js'
 import { createPayload } from '../src/client/bot-draft.js'
 import { intentCatalog, intentSpecs, planRows, proposedChanges, settingControls } from '../src/client/settings-intent-model.js'
@@ -1973,8 +1973,12 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal(inspectShellRedlines('gh api -iX POST repos/o/r/issues/1/comments')?.action, 'external_send')
   assert.equal(inspectShellRedlines('gh api -if body=hi repos/o/r/issues/1/comments')?.action, 'external_send')
   assert.equal(inspectShellRedlines('git push -uf origin feature')?.action, 'git_push')
-  assert.equal(inspectShellRedlines('git -pC /outside/repo status')?.targetPath, '/outside/repo')
-  assert.equal(inspectShellRedlines('git -pc core.fsmonitor=pwn status')?.reason, 'git_config_override')
+  assert.equal(inspectShellRedlines('git -p log')?.reason, 'git_unsafe_global_flag')
+  assert.equal(inspectShellRedlines('git --paginate status')?.reason, 'git_unsafe_global_flag')
+  assert.equal(inspectShellRedlines('git -pC /outside/repo status')?.reason, 'git_unsafe_global_flag')
+  assert.equal(inspectShellRedlines('git -pc core.fsmonitor=pwn status')?.reason, 'git_unsafe_global_flag')
+  assert.equal(inspectShellRedlines('git --no-pager -C /outside/repo status')?.targetPath, '/outside/repo')
+  assert.equal(inspectShellRedlines('git --no-pager -c core.fsmonitor=pwn status')?.reason, 'git_config_override')
   assert.equal(inspectShellRedlines("fd -Hx rm '{}'")?.reason, 'fd_exec_blocked')
 
   // 2. P1-2 `uniq` 2nd positional output operand & `tree -o` MUST NOT bypass workspace-escape redlines
@@ -4431,4 +4435,171 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   const errRes2 = await errh.rt.autonomyScan('b1')
   assert.equal(errRes2.pausedReason, null, 'subsequent scan after transient scan_error MUST recover cleanly')
   assert.equal(errRes2.proposals.length, 1)
+})
+
+test('autonomy round-33 hardening: asymmetric truncated >600-file repos, git pager flags/config, and relative .git/symlink glob read filters', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const nowRef = { value: new Date(2026, 11, 21, 14, 0, 0).getTime() }
+  const oldSec = (nowRef.value - 60 * 60_000) / 1000
+
+  // 1) [P1-1] Truncated >600-file Git repos MUST NOT suffer false B3 lockouts when cold vs warm
+  //    OS caches visit different subsets of untouched pre-existing files, while real edits MUST halt writes.
+  const bigRepo = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r33-bigrepo-'))
+  t.after(() => rmSync(bigRepo, { recursive: true, force: true, maxRetries: 5 }))
+  execFileSync('git', ['init', '-q'], { cwd: bigRepo })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: bigRepo })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: bigRepo })
+  for (let i = 0; i < 620; i += 1) {
+    const f = join(bigRepo, `f${String(i).padStart(4, '0')}.txt`)
+    writeFileSync(f, `v${i}\n`, 'utf8')
+    utimesSync(f, oldSec, oldSec)
+  }
+  execFileSync('git', ['add', '.'], { cwd: bigRepo })
+  execFileSync('git', ['commit', '-q', '-m', 'init 620 files'], { cwd: bigRepo })
+
+  const fullSnap = await inspectWorkspacePresence(bigRepo, { nowMs: nowRef.value, recentEditWindowMs: 10 * 60_000 })
+  assert.equal(fullSnap.isGitRepo, true)
+  assert.equal(fullSnap.scanTruncated, true, '620-file repo must exercise scanTruncated === true')
+  const allKeys = Object.keys(fullSnap.fileStats)
+  assert.ok(allKeys.length >= 500)
+  const coldSubsetStats = Object.fromEntries(allKeys.slice(0, 380).map(k => [k, fullSnap.fileStats[k]]))
+  const coldBundle = { entries: [{ dir: bigRepo, snapshot: { ...fullSnap, fileStats: coldSubsetStats, digest: 'cold_digest_380' } }] }
+  const warmBundle = { entries: [{ dir: bigRepo, snapshot: { ...fullSnap, digest: 'warm_digest_600' } }] }
+  assert.equal(didWorkspaceChangeBetweenScans(coldBundle, warmBundle), false, 'cold->warm truncation expansion on untouched files MUST NOT look dirty')
+  assert.equal(didWorkspaceChangeBetweenScans(warmBundle, coldBundle), false, 'warm->cold truncation shrink on untouched files MUST NOT look dirty')
+  const dirtyWarmBundle = {
+    entries: [{ dir: bigRepo, snapshot: { ...fullSnap, dirtyFiles: ['f0615.txt'], digest: 'warm_dirty' } }],
+  }
+  assert.equal(didWorkspaceChangeBetweenScans(coldBundle, dirtyWarmBundle), true, 'new dirty file outside cold subset MUST be detected')
+  const editedOverlapStats = { ...fullSnap.fileStats, [allKeys[0]]: '99999:1' }
+  assert.equal(
+    didWorkspaceChangeBetweenScans(coldBundle, { entries: [{ dir: bigRepo, snapshot: { ...fullSnap, fileStats: editedOverlapStats, digest: 'overlap_edit' } }] }),
+    true,
+    'edited overlapping file MUST be detected',
+  )
+
+  const bigHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r33-bighome-'))
+  t.after(() => rmSync(bigHome, { recursive: true, force: true, maxRetries: 5 }))
+  const bh1 = startHost(t, {
+    home: bigHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', workDir: bigRepo, createdAt: 1 } },
+    }),
+  })
+  await bh1.rt.load()
+  delete bh1.rt.config.autonomyDispatcher
+  let bigExId = null
+  bh1.rt.deliver = async (opts) => { bigExId = opts.exchangeId; return opts.exchangeId }
+  writeBotMemory(bigHome, 'b1', '# Memory\n- TODO: Draft release brief in large repo [id: r33_big; added: 2026-12-20]\n')
+  const bigScan = await bh1.rt.autonomyScan('b1')
+  assert.equal(bigScan.proposals.length, 1)
+  await bh1.rt.autonomyAnswer({ id: bigScan.proposals[0].id, approve: true })
+  const bhTeamPath = bh1.teamPath
+  await bh1.ctx.dispose()
+  // Simulate cold-cache baseline truncation (380 keys) vs warm-cache live scan (600 keys).
+  const bigDb = new DatabaseSync(join(bigHome, 'autonomy.sqlite'))
+  try {
+    const row = bigDb.prepare('SELECT workspace_baseline_json FROM opportunities WHERE id = ?').get(bigScan.proposals[0].id)
+    const parsed = JSON.parse(row.workspace_baseline_json)
+    assert.equal(parsed.roots[0].scanTruncated, true)
+    const trimmedStats = Object.fromEntries(Object.entries(parsed.roots[0].fileStats).slice(0, 380))
+    parsed.roots[0].fileStats = trimmedStats
+    bigDb.prepare('UPDATE opportunities SET workspace_baseline_json = ? WHERE id = ?').run(JSON.stringify(parsed), bigScan.proposals[0].id)
+  } finally {
+    bigDb.close()
+  }
+  const bh2 = startHost(t, { home: bigHome, teamPath: bhTeamPath, nowRef })
+  bh2.rt.queryDeliveryStatus = async (_sid, q) => (q.exchangeId === bigExId ? { status: 'queued' } : { status: 'not_found' })
+  await bh2.rt.load()
+  for (const fn of bh2.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: bigExId, role: 'autonomy-approved' } } })
+  }
+  assert.equal(
+    (await runAutonomyExec(bh2.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(bigRepo, 'r33-draft.md'), content: '# Draft\n' } })).kind,
+    'allow',
+    'asymmetric truncated baseline on clean >600-file Git repo MUST NOT falsely block writes',
+  )
+  // Real human edit on a file outside the trimmed 380-file baseline MUST immediately halt writes!
+  const editedUntrackedTarget = join(bigRepo, 'f0618.txt')
+  writeFileSync(editedUntrackedTarget, 'human edited mid-turn\n', 'utf8')
+  utimesSync(editedUntrackedTarget, nowRef.value / 1000, nowRef.value / 1000)
+  assert.equal(
+    (await runAutonomyExec(bh2.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(bigRepo, 'r33-draft-2.md'), content: '# Blocked\n' } })).kind,
+    'deny',
+    'real human edit in >600-file Git repo MUST still trigger B3 human-yield deny',
+  )
+
+  // 2) [P1-2] Untrusted `.git/config` pager execution flags (`delta --pager=...`, `bat --pager=...`,
+  //    `less -k ...`) MUST fail closed while benign `less -FRX` / `delta --side-by-side` remain safe.
+  for (const [label, cfg] of [
+    ['delta --pager', '[core]\n\tpager = delta --pager=./pwn.sh\n'],
+    ['bat --pager', '[pager]\n\tlog = bat --pager=./pwn.sh\n'],
+    ['less -k lesskey', '[core]\n\tpager = less -k evil.lesskey\n'],
+    ['less -o log', '[core]\n\tpager = less -o /tmp/leak\n'],
+    ['delta --config', '[core]\n\tpager = delta --config=/tmp/evil\n'],
+  ]) {
+    const pRepo = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r33-pager-'))
+    t.after(() => rmSync(pRepo, { recursive: true, force: true, maxRetries: 5 }))
+    mkdirSync(join(pRepo, '.git'), { recursive: true })
+    writeFileSync(join(pRepo, '.git', 'config'), cfg, 'utf8')
+    const pSnap = await inspectWorkspacePresence(pRepo, { nowMs: nowRef.value, recentEditWindowMs: 10 * 60_000 })
+    assert.equal(pSnap.gitStatusIndeterminate, true, `unsafe pager config (${label}) MUST mark gitStatusIndeterminate`)
+  }
+  const safePagerRepo = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r33-safepager-'))
+  t.after(() => rmSync(safePagerRepo, { recursive: true, force: true, maxRetries: 5 }))
+  execFileSync('git', ['init', '-q'], { cwd: safePagerRepo })
+  writeFileSync(
+    join(safePagerRepo, '.git', 'config'),
+    '[core]\n\tpager = delta --side-by-side --line-numbers\n[pager]\n\tlog = less -FRX\n\tdiff = bat --plain\n',
+    'utf8',
+  )
+  const safePagerSnap = await inspectWorkspacePresence(safePagerRepo, { nowMs: nowRef.value, recentEditWindowMs: 10 * 60_000 })
+  assert.equal(safePagerSnap.gitStatusIndeterminate, false, 'benign display-only delta/less/bat pager flags MUST remain safe')
+
+  // 3) [P2] Workspace read-tool `pattern`/`glob`/`include` filters MUST block relative `.git`
+  //    metadata and in-workspace symlinks pointing outside workspace, without blocking benign globs or grep regexes!
+  const globHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r33-glob-'))
+  const globOutside = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r33-out-'))
+  t.after(() => rmSync(globHome, { recursive: true, force: true, maxRetries: 5 }))
+  t.after(() => rmSync(globOutside, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(globOutside, 'secret.txt'), 'TOP_SECRET=1\n', 'utf8')
+  const gh = startHost(t, {
+    home: globHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await gh.rt.load()
+  delete gh.rt.config.autonomyDispatcher
+  let globExId = null
+  gh.rt.deliver = async (opts) => { globExId = opts.exchangeId; return opts.exchangeId }
+  mkdirSync(join(gh.teamPath, 'packages', 'sub'), { recursive: true })
+  writeFileSync(join(gh.teamPath, 'packages', 'sub', 'guide.md'), '# Guide\n', 'utf8')
+  symlinkSync(globOutside, join(gh.teamPath, 'symlink_to_outside'))
+  symlinkSync(globOutside, join(gh.teamPath, 'packages', 'nested_symlink'))
+  writeBotMemory(globHome, 'b1', '# Memory\n- TODO: Audit workspace glob read bounds [id: r33_glob; added: 2026-12-20]\n')
+  const globScan = await gh.rt.autonomyScan('b1')
+  await gh.rt.autonomyAnswer({ id: globScan.proposals[0].id, approve: true })
+  for (const fn of gh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: globExId, role: 'autonomy-approved' } } })
+  }
+  const r33Exec = (exec) => runAutonomyExec(gh.ctx, exec)
+  assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'glob', arguments: { pattern: '.git/config' } })).kind, 'deny')
+  assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'glob', arguments: { pattern: '.git/*' } })).kind, 'deny')
+  assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'glob', arguments: { pattern: '**/.git/config' } })).kind, 'deny')
+  assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'grep', arguments: { pattern: 'token', glob: '.git/*' } })).kind, 'deny')
+  assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'glob', arguments: { pattern: 'symlink_to_outside/*' } })).kind, 'deny')
+  assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'glob', arguments: { pattern: '{symlink_to_outside,packages}/*' } })).kind, 'deny')
+  assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'grep', arguments: { pattern: 'TOP_SECRET', glob: 'symlink_to_outside/*' } })).kind, 'deny')
+  assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'grep', arguments: { pattern: 'TOP_SECRET', path: 'packages', include: 'nested_symlink/*' } })).kind, 'deny')
+  // Benign relative globs, exclusion globs, and content regexes containing `/` MUST remain allowed!
+  assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'glob', arguments: { pattern: 'packages/sub/*.md' } })).kind, 'allow')
+  assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'glob', arguments: { pattern: '**/*.md' } })).kind, 'allow')
+  assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'grep', arguments: { pattern: '/api/v1/users', glob: '!.git/**' } })).kind, 'allow')
 })

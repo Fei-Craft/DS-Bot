@@ -753,7 +753,7 @@ const SHELL_FUNCTION_DEF_RE = /^(?:function\s+[A-Za-z_][A-Za-z0-9_-]*|[A-Za-z_][
 const COMPOUND_CONTROL_KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'fi', 'for', 'while', 'until', 'do', 'done', 'case', 'select', 'coproc'])
 const UNSAFE_WRAPPER_TOOLS = new Set(['sudo', 'su', 'doas', 'timeout', 'nice', 'stdbuf', 'ionice', 'chrt', 'setsid', 'strace', 'ltrace'])
 const SAFE_GIT_GLOBAL_FLAGS = new Set([
-  '-p', '--paginate', '--no-pager', '--bare', '--no-replace-objects',
+  '--no-pager', '--bare', '--no-replace-objects',
   '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs',
   '--version', '-v', '--help', '-h',
 ])

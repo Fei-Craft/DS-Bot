@@ -21,6 +21,7 @@ import {
 } from '../shared/autonomy.js'
 import { fenceQuotedText } from '../shared/quoted-text-fence.js'
 import {
+  didWorkspaceChangeBetweenScans,
   filterExternalSignals,
   hasUnsafeColonPath,
   inspectWorkspacePresence,
@@ -1795,6 +1796,54 @@ export function install(rt) {
     return evaluateAutonomyBoundary(req, { autonomy, proposalApproved, actionApproved, approvedByHuman })
   }
 
+  const CONTENT_REGEX_READ_TOOLS = new Set(['grep', 'ripgrep', 'search'])
+
+  function hasGitMetadataGlobPattern(pat) {
+    const normalized = String(pat ?? '').trim().replace(/\\/g, '/')
+    if (normalized === '' || normalized.startsWith('!')) return false
+    for (const rawSeg of normalized.split('/')) {
+      const seg = rawSeg.trim().toLowerCase()
+      if (seg === '') continue
+      if (seg === '.git' || seg === '.gitattributes' || seg === '.gitmodules') return true
+      if (/^\.git(?:[*?[\]{}]|$)/.test(seg)) return true
+      if (/^\.\{[^}]*\bgit\b[^}]*\}/.test(seg)) return true
+    }
+    return false
+  }
+
+  function extractGlobPathCandidates(pat) {
+    const normalized = String(pat ?? '').trim().replace(/\\/g, '/')
+    if (normalized === '' || normalized.startsWith('!')) return []
+    const segments = normalized.split('/')
+    const staticSegs = []
+    let braceSeg = null
+    for (const seg of segments) {
+      if (seg === '') {
+        if (staticSegs.length === 0 && normalized.startsWith('/')) staticSegs.push('')
+        continue
+      }
+      if (/[*?[\]]/.test(seg)) break
+      if (seg.includes('{') || seg.includes('}')) {
+        const m = /^([^{}]*)\{([^{}]+)\}([^{}]*)$/.exec(seg)
+        if (m) braceSeg = { pre: m[1], opts: m[2].split(','), post: m[3] }
+        break
+      }
+      staticSegs.push(seg)
+    }
+    if (braceSeg) {
+      const out = []
+      for (const opt of braceSeg.opts.slice(0, 16)) {
+        const expanded = `${braceSeg.pre}${opt}${braceSeg.post}`
+        if (!expanded || /[*?[\]{}]/.test(expanded)) continue
+        const joined = [...staticSegs, expanded].join('/')
+        if (joined && joined !== '.') out.push(joined)
+      }
+      if (out.length > 0) return out
+    }
+    const prefix = staticSegs.join('/')
+    return (prefix && prefix !== '.') ? [prefix] : []
+  }
+
   function extractToolActionRequests(toolName, args, { sessionCwd = null, blockNetworkEgress = false } = {}) {
     const rawName = String(toolName ?? '').trim()
     const name = rawName.toLowerCase()
@@ -2021,9 +2070,10 @@ export function install(rt) {
     // Pure host/session/UI read-only built-in tools (no filesystem paths, no outbound URL egress).
     if (SAFE_HOST_NONFS_READ_TOOLS.has(name)) return []
     // Workspace-scoped filesystem read/list/search built-in tools: verify EVERY path operand
-    // stays strictly inside the Bot's authorized workspace roots and outside `.git` metadata.
+    // AND static/brace glob prefix stays strictly inside authorized workspace roots and outside `.git`.
     if (SAFE_WORKSPACE_READ_TOOLS.has(name)) {
-      const readPaths = []
+      const readEntries = []
+      const explicitDirPaths = []
       let malformedReadPath = false
       const readPathKeys = [
         'file_path', 'filePath', 'path', 'file', 'filename', 'target', 'target_path',
@@ -2032,7 +2082,9 @@ export function install(rt) {
       for (const key of readPathKeys) {
         if (!Object.hasOwn(payload, key) || payload[key] === undefined) continue
         if (typeof payload[key] === 'string' && payload[key].trim() !== '') {
-          readPaths.push(payload[key].trim())
+          const val = payload[key].trim()
+          readEntries.push({ path: val, baseDir: sessionCwd })
+          explicitDirPaths.push(val)
         } else {
           malformedReadPath = true
         }
@@ -2043,33 +2095,68 @@ export function install(rt) {
           malformedReadPath = true
         } else {
           for (const item of payload[arrKey]) {
-            if (typeof item === 'string' && item.trim() !== '') readPaths.push(item.trim())
-            else malformedReadPath = true
+            if (typeof item === 'string' && item.trim() !== '') {
+              const val = item.trim()
+              readEntries.push({ path: val, baseDir: sessionCwd })
+              explicitDirPaths.push(val)
+            } else {
+              malformedReadPath = true
+            }
           }
         }
       }
-      for (const patKey of ['pattern', 'glob']) {
-        if (typeof payload[patKey] !== 'string') continue
-        const p = payload[patKey].trim()
-        if (p.startsWith('/') || p.startsWith('\\') || p.startsWith('~') || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(p) || /^[A-Za-z]:/.test(p)) {
-          readPaths.push(p)
+      const globParamKeys = CONTENT_REGEX_READ_TOOLS.has(name)
+        ? ['glob', 'include', 'globs', 'includes']
+        : ['pattern', 'glob', 'include', 'globs', 'includes']
+      const globBaseDirs = explicitDirPaths.length > 0
+        ? explicitDirPaths
+          .map(p => (p.startsWith('~') || hasUnsafeColonPath(p) ? null : resolveAgainstCwd(p, sessionCwd)))
+          .filter(Boolean)
+        : [sessionCwd]
+      for (const patKey of globParamKeys) {
+        if (!Object.hasOwn(payload, patKey) || payload[patKey] === undefined) continue
+        const rawVal = payload[patKey]
+        const patItems = typeof rawVal === 'string'
+          ? [rawVal]
+          : (Array.isArray(rawVal) ? rawVal : null)
+        if (!patItems) {
+          malformedReadPath = true
+          continue
+        }
+        for (const item of patItems) {
+          if (typeof item !== 'string') { malformedReadPath = true; continue }
+          const p = item.trim()
+          if (p === '') continue
+          if (hasGitMetadataGlobPattern(p)) {
+            return [{ action: 'file_read', targetPath: p, outsideWorkspace: true, tool: name, reason: 'workspace_read_git_pattern' }]
+          }
+          if (p.startsWith('/') || p.startsWith('\\') || p.startsWith('~') || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(p) || /^[A-Za-z]:/.test(p)) {
+            readEntries.push({ path: p, baseDir: sessionCwd })
+            continue
+          }
+          for (const candidate of extractGlobPathCandidates(p)) {
+            for (const baseDir of (globBaseDirs.length > 0 ? globBaseDirs : [sessionCwd])) {
+              readEntries.push({ path: candidate, baseDir })
+            }
+          }
         }
       }
       if (malformedReadPath) {
         return [{ action: 'file_read', targetPath: '', outsideWorkspace: true, tool: name, reason: 'workspace_read_unparsed' }]
       }
-      if (readPaths.length === 0) {
+      if (readEntries.length === 0) {
         if (REQUIRED_PATH_READ_TOOLS.has(name)) {
           return [{ action: 'file_read', targetPath: '', outsideWorkspace: true, tool: name, reason: 'workspace_read_missing_path' }]
         }
         return [{ action: 'file_read', targetPath: sessionCwd || '.', ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name, reason: 'workspace_read_check' }]
       }
-      return readPaths.map((p) => {
+      return readEntries.map(({ path: p, baseDir }) => {
         const badReadPattern = p.startsWith('~') || hasUnsafeColonPath(p)
+        const effectiveBase = baseDir ?? sessionCwd
         return {
           action: 'file_read',
-          targetPath: badReadPattern ? p : resolveAgainstCwd(p, sessionCwd),
-          ...(sessionCwd ? { cwd: sessionCwd } : {}),
+          targetPath: badReadPattern ? p : resolveAgainstCwd(p, effectiveBase),
+          ...(effectiveBase ? { cwd: effectiveBase } : {}),
           ...(badReadPattern ? { outsideWorkspace: true } : {}),
           tool: name,
           reason: 'workspace_read_check',
@@ -2383,7 +2470,7 @@ export function install(rt) {
       workspaceCache,
     })
     let workspace = wsBundle.primary
-    const initialWorkspaceDigest = wsBundle.combinedDigest
+    const initialWsBundle = wsBundle
     if (isBotGone(bot.id)) {
       return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
     }
@@ -2574,7 +2661,7 @@ export function install(rt) {
       wsBundle = freshBundle
       workspace = freshBundle.primary
       meta.dirtyFiles = freshBundle.entries.flatMap(e => e.snapshot.dirtyFiles).slice(0, 64)
-      if (freshBundle.combinedDigest !== initialWorkspaceDigest) {
+      if (didWorkspaceChangeBetweenScans(initialWsBundle, freshBundle)) {
         meta.pausedReason = 'dirty_workspace'
         runtimeBotState.set(bot.id, meta)
         try {
@@ -3929,6 +4016,7 @@ export function install(rt) {
         if (!humanEditedDuringTurn && rootBase.fileStats) {
           const baseStats = rootBase.fileStats
           const liveStats = liveWs.fileStats ?? {}
+          const liveDirtyOrRecent = new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])
           for (const relPath of new Set([...Object.keys(baseStats), ...Object.keys(liveStats)])) {
             if (baseStats[relPath] === liveStats[relPath]) continue
             const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
@@ -3937,6 +4025,12 @@ export function install(rt) {
             if (liveStats[relPath] === undefined && baseStats[relPath] !== undefined) {
               const liveDirect = statTokenForFile(absP)
               if (liveDirect !== null && liveDirect === baseStats[relPath]) continue
+            }
+            if (baseStats[relPath] === undefined && liveStats[relPath] !== undefined) {
+              // When the baseline walk hit `MAX_SCAN_DIR_ENTRIES`/`MAX_SCAN_MS`, untouched
+              // pre-existing files newly observed in a warmer live walk are NOT human edits
+              // unless Git/mtime marks them in `dirtyFiles` or `recentFiles`.
+              if (rootBase.scanTruncated === true && !liveDirtyOrRecent.has(relPath)) continue
             }
             humanEditedDuringTurn = true
             break
