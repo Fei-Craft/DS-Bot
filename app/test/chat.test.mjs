@@ -2896,6 +2896,58 @@ test('ChatTranscript keeps role="feed" on .dsb-flow and announces completed DM r
     await tick()
     tree()
     assert.equal(liveText(tree()), 'New reply from Bot', 'announces once assistant/message lands after writing=false')
+
+    // Multi-step tool-calling turn (turn 3): step 1 is a tool-call, step 2 is the final text reply.
+    // Neither step 1's stream end nor step 2's pre-commit stream end may announce early or repeat.
+    pushFrame({ type: 'event', event: { type: 'turn/start', seq: 5, time: 300, data: { turn: 3 } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a3-1', revision: 10, turn: 3, step: 1, startedAfterSeq: 5 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'turn 3 step 1 clears previous announcement')
+
+    pushFrame({
+      type: 'event',
+      event: {
+        type: 'assistant/message',
+        seq: 6,
+        time: 310,
+        data: {
+          turn: 3,
+          step: 1,
+          message: {
+            content: [
+              { type: 'text', text: 'Checking files...' },
+              { type: 'tool-call', id: 'call-3-1', name: 'bash', input: { command: 'ls' } },
+            ],
+          },
+        },
+      },
+    })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a3-1', revision: 11, index: 0 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'tool-calling step must not announce as a completed reply')
+
+    // Step 2 streams the actual reply; stream ends before step 2's assistant/message commits.
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a3-2', revision: 12, turn: 3, step: 2, startedAfterSeq: 6 } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a3-2', revision: 13, index: 0, time: 320, chunk: { type: 'block-start', index: 0, blockType: 'text' } } })
+    pushFrame({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a3-2', revision: 14, index: 1, time: 321, chunk: { type: 'text-delta', index: 0, text: 'All done.' } } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a3-2', revision: 15, index: 2 } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), '', 'step 2 stream end must not match step 1 assistant/message on the same turn')
+
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 7, time: 330, data: { turn: 3, step: 2, message: { content: [{ type: 'text', text: 'All done.' }] } } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(liveText(tree()), 'New reply from Bot', 'announces once when final text step commits')
   } finally {
     unmount()
   }
@@ -2942,6 +2994,18 @@ test('ChatTranscript announces newly arrived room bot replies without announcing
     room.rowsOf()
     await tick()
     assert.equal(liveText(room.rowsOf().tree), 'New reply from Beta')
+
+    // Multiple bot replies arriving within the same incremental batch announce all senders in arrival order.
+    pageItems = [
+      ...pageItems,
+      { id: '4', sessionId: 'r1', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'First in batch', time: 4000 },
+      { id: '5', sessionId: 'r1', kind: 'bot', botId: 'b2', name: 'Beta', text: 'Second in batch', time: 4050 },
+    ]
+    room.emit('room', { roomId: 'r1' })
+    await tick()
+    room.rowsOf()
+    await tick()
+    assert.equal(liveText(room.rowsOf().tree), 'New reply from Alpha, Beta')
   } finally {
     room.unmount()
   }

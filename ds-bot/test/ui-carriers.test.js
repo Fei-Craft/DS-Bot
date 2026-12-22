@@ -412,6 +412,28 @@ test('IslandNotice pre-mounts a polite status node, keeps visual text aria-hidde
   assert.equal(findAll(quiet, n => n.props?.className === 'bt-sr').length, 0)
   const quietPill = findAll(quiet, n => String(n.props?.className ?? '').includes('bt-pill-mem'))[0]
   assert.equal(quietPill.props['aria-hidden'], undefined, 'live="off" exposes shown notice text directly')
+
+  // Inside IslandLiveProvider (e.g. MemoryNotice inside .bt-pill <button>), IslandNotice routes
+  // announcements to the pre-mounted IslandLiveNodes outside the button instead of rendering
+  // role="status" inside the button.
+  const NoticeInButton = ({ shown }) => h(ui.IslandLiveProvider, null,
+    h('button', { type: 'button', className: 'bt-pill' },
+      h(ui.IslandNotice, { shown, icon: h('svg'), label: 'Memory updated' })))
+  render(NoticeInButton, { shown: false })
+  let hosted = render(NoticeInButton, { shown: false })
+  const pillBtn = findAll(hosted, n => n.type === 'button' && n.props?.className === 'bt-pill')[0]
+  assert.equal(findAll(pillBtn, n => n.props?.role === 'status' || n.props?.['aria-live']).length, 0, 'no live region rendered inside <button>')
+  assert.equal(textOf(findAll(hosted, n => n.props?.['data-bt-island-live'] === 'polite')[0]), '')
+
+  render(NoticeInButton, { shown: true })
+  hosted = render(NoticeInButton, { shown: true })
+  const pillBtnShown = findAll(hosted, n => n.type === 'button' && n.props?.className === 'bt-pill')[0]
+  assert.equal(findAll(pillBtnShown, n => n.props?.role === 'status' || n.props?.['aria-live']).length, 0, 'no live region rendered inside <button> when shown')
+  assert.equal(textOf(findAll(hosted, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Memory updated')
+
+  render(NoticeInButton, { shown: false })
+  hosted = render(NoticeInButton, { shown: false })
+  assert.equal(textOf(findAll(hosted, n => n.props?.['data-bt-island-live'] === 'polite')[0]), '', 'hiding IslandNotice clears the pre-mounted live region')
 })
 
 test('DynamicIsland and IslandLiveProvider pre-mount empty live regions and route IslandPod announcements through them', () => {

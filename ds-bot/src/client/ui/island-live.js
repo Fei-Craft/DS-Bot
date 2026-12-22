@@ -1,7 +1,7 @@
 // Persistent pre-mounted live-region primitives and transient capsule notice for DynamicIsland.
 // Kept in a lightweight module so desktop cold-start can pre-mount IslandLiveProvider /
 // IslandLiveNodes and IslandNotice eagerly while lazily loading DynamicIsland / IslandPod.
-import { createContext, createElement as h, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, createElement as h, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 export const IslandLiveContext = /* @__PURE__ */ createContext(null)
 const POLITE_THROTTLE_MS = 1000
@@ -18,25 +18,45 @@ function pickLiveEntry(entries, politeness) {
 
 // Transient horizontal stretch notice inside the main capsule (e.g. "Memory updated").
 // Measures its real scrollWidth so the capsule's SPRING_STRETCH runs between true widths.
-export function IslandNotice({ shown, icon = null, label, live = 'polite', className = '' }) {
+export function IslandNotice({ shown, icon = null, label, live = 'polite', livePriority = 2, liveChannel = null, className = '' }) {
   const inner = useRef(null)
   const [width, setWidth] = useState(0)
   useLayoutEffect(() => {
     if (shown) setWidth(inner.current?.scrollWidth ?? 0)
   }, [label, shown])
   const liveRole = live === 'assertive' ? 'alert' : live === 'polite' ? 'status' : undefined
+  const ctxChannel = useContext(IslandLiveContext)
+  const channel = liveChannel ?? ctxChannel
+  const noticeTokenRef = useRef(null)
+  if (!noticeTokenRef.current) noticeTokenRef.current = Symbol('island-notice')
+  const liveText = shown ? String(label ?? '') : ''
+  useEffect(() => {
+    if (!channel) return undefined
+    const token = noticeTokenRef.current
+    if (!liveRole || !liveText) {
+      channel.clear(token)
+      return undefined
+    }
+    channel.report(token, live, liveText, livePriority)
+    return undefined
+  }, [channel, liveRole, live, liveText, livePriority])
+  useEffect(() => () => {
+    channel?.clear(noticeTokenRef.current)
+  }, [channel])
+  const pill = h('span', {
+    className: className ? `bt-pill-mem ${className}` : 'bt-pill-mem',
+    'aria-hidden': liveRole || !shown ? true : undefined,
+    style: { '--bt-mem-w': `${width}px` },
+  },
+  h('span', { className: 'bt-pill-mem-in', ref: inner },
+    icon ? h('span', { className: 'bt-pill-mem-ico', 'aria-hidden': true }, icon) : null,
+    label))
+  // When a pre-mounted IslandLiveNodes channel is available, route announcements there
+  // instead of mounting a role="status" node inside an interactive <button>.
+  if (channel || !liveRole) return pill
   return h(Fragment, null,
-    h('span', {
-      className: className ? `bt-pill-mem ${className}` : 'bt-pill-mem',
-      'aria-hidden': liveRole || !shown ? true : undefined,
-      style: { '--bt-mem-w': `${width}px` },
-    },
-    h('span', { className: 'bt-pill-mem-in', ref: inner },
-      icon ? h('span', { className: 'bt-pill-mem-ico', 'aria-hidden': true }, icon) : null,
-      label)),
-    liveRole
-      ? h('span', { className: 'bt-sr', role: liveRole, 'aria-live': live, 'aria-atomic': 'true' }, shown ? label : '')
-      : null)
+    pill,
+    h('span', { className: 'bt-sr', role: liveRole, 'aria-live': live, 'aria-atomic': 'true' }, liveText))
 }
 
 export function useIslandLiveRegion() {

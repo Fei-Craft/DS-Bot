@@ -49995,31 +49995,51 @@ function pickLiveEntry(entries3, politeness) {
   }
   return best;
 }
-function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite", className = "" }) {
+function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite", livePriority = 2, liveChannel = null, className = "" }) {
   const inner = (0, import_react12.useRef)(null);
   const [width, setWidth] = (0, import_react12.useState)(0);
   (0, import_react12.useLayoutEffect)(() => {
     if (shown) setWidth(inner.current?.scrollWidth ?? 0);
   }, [label, shown]);
   const liveRole = live2 === "assertive" ? "alert" : live2 === "polite" ? "status" : void 0;
+  const ctxChannel = (0, import_react12.useContext)(IslandLiveContext);
+  const channel3 = liveChannel ?? ctxChannel;
+  const noticeTokenRef = (0, import_react12.useRef)(null);
+  if (!noticeTokenRef.current) noticeTokenRef.current = /* @__PURE__ */ Symbol("island-notice");
+  const liveText = shown ? String(label ?? "") : "";
+  (0, import_react12.useEffect)(() => {
+    if (!channel3) return void 0;
+    const token = noticeTokenRef.current;
+    if (!liveRole || !liveText) {
+      channel3.clear(token);
+      return void 0;
+    }
+    channel3.report(token, live2, liveText, livePriority);
+    return void 0;
+  }, [channel3, liveRole, live2, liveText, livePriority]);
+  (0, import_react12.useEffect)(() => () => {
+    channel3?.clear(noticeTokenRef.current);
+  }, [channel3]);
+  const pill = (0, import_react12.createElement)(
+    "span",
+    {
+      className: className ? `bt-pill-mem ${className}` : "bt-pill-mem",
+      "aria-hidden": liveRole || !shown ? true : void 0,
+      style: { "--bt-mem-w": `${width}px` }
+    },
+    (0, import_react12.createElement)(
+      "span",
+      { className: "bt-pill-mem-in", ref: inner },
+      icon4 ? (0, import_react12.createElement)("span", { className: "bt-pill-mem-ico", "aria-hidden": true }, icon4) : null,
+      label
+    )
+  );
+  if (channel3 || !liveRole) return pill;
   return (0, import_react12.createElement)(
     import_react12.Fragment,
     null,
-    (0, import_react12.createElement)(
-      "span",
-      {
-        className: className ? `bt-pill-mem ${className}` : "bt-pill-mem",
-        "aria-hidden": liveRole || !shown ? true : void 0,
-        style: { "--bt-mem-w": `${width}px` }
-      },
-      (0, import_react12.createElement)(
-        "span",
-        { className: "bt-pill-mem-in", ref: inner },
-        icon4 ? (0, import_react12.createElement)("span", { className: "bt-pill-mem-ico", "aria-hidden": true }, icon4) : null,
-        label
-      )
-    ),
-    liveRole ? (0, import_react12.createElement)("span", { className: "bt-sr", role: liveRole, "aria-live": live2, "aria-atomic": "true" }, shown ? label : "") : null
+    pill,
+    (0, import_react12.createElement)("span", { className: "bt-sr", role: liveRole, "aria-live": live2, "aria-atomic": "true" }, liveText)
   );
 }
 function useIslandLiveRegion() {
@@ -119146,8 +119166,8 @@ function useMemoryNotice(ids, useMemoryNews) {
   }, [seen]);
   return shown;
 }
-function MemoryNotice({ shown }) {
-  return (0, import_react126.createElement)(IslandNotice, { shown, icon: (0, import_react126.createElement)(MemoryIcon), label: t("Memory updated") });
+function MemoryNotice({ shown, liveChannel }) {
+  return (0, import_react126.createElement)(IslandNotice, { shown, icon: (0, import_react126.createElement)(MemoryIcon), label: t("Memory updated"), liveChannel });
 }
 function ConnectionIslandPod({ status, onReconnect }) {
   if (!status || status === "connected") return null;
@@ -119510,6 +119530,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       delete document.body.dataset.btGoal;
     };
   }, [podRows]);
+  const headRef = (0, import_react126.useRef)(null);
+  const islandLive = useIslandLiveRegion();
   const pill = (0, import_react126.createElement)(
     "button",
     {
@@ -119530,12 +119552,10 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       (0, import_react126.createElement)("span", { className: "bt-pill-name" }, name)
     ) : (0, import_react126.createElement)("span", { className: "bt-pill-name" }, away ? t("Back to chat") : bot?.name ?? room2?.name ?? (title || t("New chat")), !away && bot?.engine ? (0, import_react126.createElement)(AgentBadge, { engine: bot.engine }) : null),
     goalShown && view?.number !== void 0 ? (0, import_react126.createElement)("span", { className: "bt-pill-count" }, `${view.number}/${view.count}`) : null,
-    (0, import_react126.createElement)(MemoryNotice, { shown: memoryNotice }),
+    (0, import_react126.createElement)(MemoryNotice, { shown: memoryNotice, liveChannel: islandLive.channel }),
     (0, import_react126.createElement)("span", { className: "bt-pill-go", "aria-hidden": true }, (0, import_react126.createElement)(GoArrow))
   );
   const approvalPod = showApprovals ? (0, import_react126.createElement)(ApprovalIslandPod, { approvals, open: approvalOpen, room: room2, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null;
-  const headRef = (0, import_react126.useRef)(null);
-  const islandLive = useIslandLiveRegion();
   const goalIsland = showIsland ? (0, import_react126.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : null;
   const islandSlot = showIsland ? (0, import_react126.createElement)(IslandLiveScope, { channel: islandLive.channel }, goalIsland) : pill;
   return (0, import_react126.createElement)(

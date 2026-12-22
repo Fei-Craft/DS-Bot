@@ -48,8 +48,8 @@ function useMemoryNotice(ids, useMemoryNews) {
 }
 
 // The notice the pill stretches to show via the canonical `IslandNotice` carrier.
-function MemoryNotice({ shown }) {
-  return h(IslandNotice, { shown, icon: h(MemoryIcon), label: t('Memory updated') })
+function MemoryNotice({ shown, liveChannel }) {
+  return h(IslandNotice, { shown, icon: h(MemoryIcon), label: t('Memory updated'), liveChannel })
 }
 
 export function ConnectionIslandPod({ status, onReconnect }) {
@@ -445,6 +445,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     document.body.dataset.btGoal = podRows > 1 ? '2' : ''
     return () => { delete document.body.dataset.btGoal }
   }, [podRows])
+  const headRef = useRef(null)
+  const islandLive = useIslandLiveRegion()
   const pill = h('button', {
     type: 'button', className: 'bt-pill', 'data-panel-opener': '', 'aria-expanded': away ? undefined : detailsOpen, 'data-memory': memoryNotice ? 'updated' : undefined,
     'aria-label': away ? t('Back to chat') : memoryNotice ? t('Memory updated. Open {name}\'s memory', { name: roster.byId[changed]?.name ?? name }) : t('View conversation details'),
@@ -459,11 +461,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         h('span', { className: 'bt-pill-name' }, name))
       : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
     goalShown && view?.number !== undefined ? h('span', { className: 'bt-pill-count' }, `${view.number}/${view.count}`) : null,
-    h(MemoryNotice, { shown: memoryNotice }),
+    h(MemoryNotice, { shown: memoryNotice, liveChannel: islandLive.channel }),
     h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
-  const headRef = useRef(null)
-  const islandLive = useIslandLiveRegion()
   const goalIsland = showIsland
     ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill })
     : null
