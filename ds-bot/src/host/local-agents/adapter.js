@@ -636,12 +636,16 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (entry === undefined) continue
       delete entry.at
       delete entry.failedAt
-      // A probe in flight captured the epoch this expiry just left behind, so it
-      // can never publish its answer. Detach it: a read that starts now must
-      // probe at the new epoch instead of joining a probe already doomed to
-      // report busy. The list it would have refreshed stays on screen.
-      delete entry.pending
-      delete entry.refresh
+      // Only a probe that already captured an epoch is left behind by this
+      // expiry, and can never publish its answer: detach it so a read that starts
+      // now probes at the new epoch instead of joining a probe doomed to report
+      // busy. A probe still checking the CLI version has captured nothing, will
+      // capture the new epoch, and keeps answering the reads that join it.
+      if (entry.epoch !== undefined) {
+        delete entry.epoch
+        delete entry.pending
+        delete entry.refresh
+      }
     }
   }
 
@@ -751,7 +755,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     cached.refresh = refresh
     // The probe reports a gate, a close or a new identity through this holder:
     // none of them reached a running CLI, so none may start a failure cooldown.
-    const state = { blocked: false }
+    const state = { blocked: false, entry: cached }
     const pending = cached.pending = this.probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh, beforeRefresh, state)
     probes.set(listingKey, cached)
     try {
@@ -761,7 +765,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       throw error
     } finally {
       // A soft expiry or a newer probe may own this slot by now.
-      if (cached.pending === pending) delete cached.pending
+      if (cached.pending === pending) {
+        delete cached.pending
+        delete cached.epoch
+      }
       if (cached.choices === undefined && probes.get(listingKey) === cached) probes.delete(listingKey)
     }
   }
@@ -772,6 +779,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     const previousChoices = this.workspaceProbesFor(route).get(listingKey)?.choices
     if (beforeRefresh !== undefined) await beforeRefresh()
     const epoch = this.modelEpochOf(route)
+    // From here this probe answers for this epoch: an expiry that leaves it
+    // behind detaches it, while one that lands during the version check above
+    // leaves it alone because it has captured nothing yet.
+    state.entry.epoch = epoch
     let inspected
     const models = await this.askModels(route, epoch, cwd, undefined, { refresh, publishWorkspaceModels: options => { inspected = options } })
     // The route may have been gated, closed or re-identified while the probe ran.

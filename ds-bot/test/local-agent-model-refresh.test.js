@@ -732,6 +732,41 @@ test('an expiry during an in-flight probe detaches it so the next read probes th
   assert.deepEqual(listing().choices.map(entry => entry.id), ['default', 'new'])
 })
 
+test('a version check that expires the route keeps its own probe joinable', async (t) => {
+  const route = 'local-opencode'
+  const cwd = '/workspace'
+  let reply = [{ id: 'old', name: 'Old' }]
+  let hold
+  const versionCheck = deferred()
+  const { adapter, calls } = makeAdapter(t, {
+    engines: { [route]: async () => {
+      if (hold !== undefined) await hold.promise
+      return reply
+    } },
+  })
+  const listing = () => adapter.workspaceModelProbes.get(route).get(`${cwd}\u0000`)
+  await adapter.selectableModelsInWorkspace(route, cwd)
+  hold = deferred()
+  reply = [{ id: 'new', name: 'New' }]
+  const background = adapter.selectableModelsInWorkspace(route, cwd, {
+    refresh: true,
+    // The CLI upgrade is found before this probe captures its epoch.
+    beforeRefresh: async () => {
+      await versionCheck.promise
+      adapter.expireModelCache(route)
+    },
+  })
+  versionCheck.resolve()
+  await until(() => calls.length === 2, 'the background probe')
+  assert.notEqual(listing().pending, undefined, 'a probe that captured no epoch keeps its slot')
+  const manual = adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
+  assert.equal(calls.length, 2, 'a manual refresh joins it instead of starting another probe')
+  hold.resolve()
+  assert.deepEqual((await background).map(entry => entry.id), ['default', 'new'])
+  assert.deepEqual((await manual).map(entry => entry.id), ['default', 'new'])
+  assert.equal(calls.length, 2)
+})
+
 test('a workspace probe cut short by a gate or a new identity reports busy without a cooldown', async (t) => {
   const route = 'local-opencode'
   const cwd = '/workspace'
