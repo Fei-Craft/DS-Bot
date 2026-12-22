@@ -65,11 +65,11 @@ function hasGlob(value) {
   return value.includes('*') || value.includes('?') || value.includes('[')
 }
 
-function takePath(paths, value, { posix = false } = {}) {
+function takePath(paths, value, { posix = false, activeGlob } = {}) {
   if (typeof value !== 'string' || value.trim() === '' || value === '-') return 'a delete is missing a path'
   if (posix && /(?:^|\/)\.{1,2}\/*$/.test(value)) return 'cannot remove a path ending in . or ..'
   if (value.startsWith('~') && value !== '~' && !/^~[\\/]/.test(value)) return `cannot expand ${value}`
-  if (hasGlob(value)) return 'wildcards are not moved; pass one explicit path at a time'
+  if (activeGlob ?? hasGlob(value)) return 'wildcards are not moved; pass one explicit path at a time'
   if (/[$`]/.test(value)) return 'a delete path is not literal'
   paths.push(value)
   return undefined
@@ -108,7 +108,7 @@ function parseUnix(verb, rest) {
       continue
     }
     if (value.startsWith('~') && !token.homePrefix) return refuse('a quoted or escaped home path is ambiguous')
-    const problem = takePath(paths, value, { posix: true })
+    const problem = takePath(paths, value, { posix: true, activeGlob: token.activeGlob === true })
     if (problem) return refuse(problem)
   }
   return { action: 'trash', ops: [{ paths, recursive: verb === 'unlink' ? false : recursive, force, dirOnly, ...(allowEmptyDir ? { allowEmptyDir } : {}) }] }
@@ -534,6 +534,7 @@ function scanCommand(command, tool = 'bash') {
         const skipped = skipBreak(i)
         tokenSingleQuoted = false
         if (skipped !== undefined) { i = skipped; continue }
+        if (/[0abefnrtuv]/.test(command[i + 1] ?? '')) tokenOpaque = true
         escapedFrom = quote
         quote = null
         continue
@@ -629,6 +630,7 @@ function scanCommand(command, tool = 'bash') {
       const skipped = skipBreak(i)
       tokenSingleQuoted = false
       if (skipped !== undefined) { i = skipped; continue }
+      if (/[0abefnrtuv]/.test(command[i + 1] ?? '')) tokenOpaque = true
       tokenEscaped = true
       i += 1
       if (i < command.length) token += command[i]
@@ -949,10 +951,20 @@ const PORTABLE_OPTIONS = new Set(['allexport', 'errexit', 'ignoreeof', 'monitor'
 const BASH_OPTIONS = new Set(['braceexpand', 'emacs', 'errtrace', 'functrace', 'hashall', 'histexpand', 'history', 'keyword', 'physical', 'pipefail', 'posix', 'privileged'])
 const BASH_SHOPT = new Set(['extglob', 'globstar', 'nullglob', 'failglob', 'dotglob', 'nocaseglob', 'expand_aliases'])
 
-function nestedScriptSource(name, rest) {
+function nestedScriptSource(name, rest, outerTool) {
   if (name === 'cmd') {
     const at = rest.findIndex(token => /^\/[ck]/i.test(token.text))
     if (at === -1) return {}
+    if (rest.slice(at).some(token => token.substitution || token.opaque || token.open)) {
+      return { problem: 'cmd arguments must be literal' }
+    }
+    // PowerShell forwards wildcard arguments to cmd; Bash may expand them first.
+    if ((outerTool === 'pwsh' || outerTool === 'powershell') && /^\/[ck]$/i.test(rest[at].text)
+      && at === 0 && /^dir$/i.test(rest[at + 1]?.text ?? '') && rest.length === at + 3) {
+      const pattern = rest[at + 2]
+      if (pattern.activeGlob
+        && /^[\w.*?[\]\\:/ -]+$/.test(pattern.text)) return {}
+    }
     if (rest.slice(at).some(token => token.activeGlob || token.braceExpansion)) {
       return { problem: 'cmd arguments can expand before the command is parsed' }
     }
@@ -960,8 +972,7 @@ function nestedScriptSource(name, rest) {
     if (rest[at].text.length > 2) parts.unshift({ ...rest[at], text: rest[at].text.slice(2) })
     if (parts.length > 1 && parts.some(part => /\s/.test(part.text))) {
       // Inspect argv directly. Joining decoded arguments would split a quoted filename.
-      if (/^type$/i.test(parts[0].text) && parts.every(part => !part.open && !part.opaque && !part.substitution
-        && !/[&|<>^%!"()\r\n]/.test(part.text))) return {}
+      if (/^type$/i.test(parts[0].text) && parts.every(part => !/[&|<>^%!"()\r\n]/.test(part.text))) return {}
       return { problem: 'cmd argument boundaries cannot be preserved' }
     }
     return { token: joinedScript(parts) }
@@ -2014,7 +2025,7 @@ function classifySegment(segment, tool, depth) {
   }
   if (NESTED_SHELLS.has(name)) {
     const nestedTool = name === 'pwsh' || name === 'powershell' ? 'pwsh' : name === 'cmd' ? 'cmd' : name
-    const source = nestedScriptSource(name, rest)
+    const source = nestedScriptSource(name, rest, tool)
     if (source.problem) return refuse(source.problem)
     if (source.process || (source.stdin && stdin?.opaqueInput)) return refuse('nested shell code from a pipe or file could not be checked, so it was not run')
     const hidden = refuseSubstitutions(segmentParts(segment), tool, depth)

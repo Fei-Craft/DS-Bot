@@ -2041,3 +2041,29 @@ test('cmd filename boundaries reject active outer expansion before inspecting re
     assert.equal(classifyCommand(`cmd.exe /c type ${arg}`).action, 'passthrough', arg)
   }
 })
+
+test('shell literal boundary: PowerShell forwards dir wildcards but Bash expands them', () => {
+  for (const tool of ['pwsh', 'powershell']) {
+    assert.equal(classifyCommand('cmd.exe /c dir *.txt', { tool }).action, 'passthrough')
+    assert.equal(classifyCommand('cmd /c del *.txt', { tool }).action, 'refuse')
+    assert.equal(classifyCommand('cmd /c dir $pattern', { tool }).action, 'refuse')
+  }
+  assert.equal(classifyCommand('cmd.exe /c dir *.txt').action, 'refuse')
+})
+
+test('shell literal boundary: ambiguous PowerShell control escapes never become script text', () => {
+  for (const script of ['echo hi`nRemove-Item notes.txt', 'Remove-Item`tnotes.txt', 'echo hi`u{0a}Remove-Item notes.txt']) {
+    assert.equal(classifyCommand(`pwsh -Command "${script}"`, { tool: 'pwsh' }).action, 'refuse', script)
+  }
+  assert.equal(classifyCommand('pwsh -Command "Write-Output hello"', { tool: 'pwsh' }).action, 'passthrough')
+})
+
+test('shell literal boundary: POSIX quoted glob characters denote one filename', () => {
+  for (const path of ['report [2026].txt', 'file?.txt', '*.txt']) {
+    assert.deepEqual(classifyCommand(`rm -- '${path}'`).ops?.[0].paths, [path])
+  }
+  for (const path of ['*.txt', '"report"[12]', "'literal*'?", '"literal"*']) {
+    assert.equal(classifyCommand(`rm -- ${path}`).action, 'refuse', path)
+  }
+  assert.equal(classifyCommand("Remove-Item '*.txt'", { tool: 'pwsh' }).action, 'refuse')
+})
