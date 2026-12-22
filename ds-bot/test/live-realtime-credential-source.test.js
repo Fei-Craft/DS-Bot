@@ -30,9 +30,14 @@ const PROVIDERS = {
   },
 }
 
-function makeRoutes(provider, { source, configured = true, writable, settingsBase = 'default', layers } = {}) {
+function makeRoutes(provider, { source, configured = true, writable, settingsBase = 'default', layers, keyRef, apiKeyEnv } = {}) {
   const cfg = PROVIDERS[provider]
   const base = settingsBase === 'default' ? cfg.officialBase : settingsBase
+  const credentialRef = keyRef ?? cfg.keyRef
+  const settingsNode = {
+    ...(base ? { baseURL: base } : {}),
+    ...(apiKeyEnv ? { apiKeyEnv } : {}),
+  }
   const launchEnvironment = createLaunchEnvironmentSnapshot([
     { source: 'process', values: layers?.process ?? (layers === undefined ? { [cfg.envName]: GATEWAY_BASE } : {}) },
     { source: 'project-env', values: layers?.project ?? {} },
@@ -47,17 +52,19 @@ function makeRoutes(provider, { source, configured = true, writable, settingsBas
       get: (name) => {
         if (name === 'credentials') {
           return {
-            describe: async ref => (ref === cfg.keyRef && configured
+            describe: async ref => (ref === credentialRef && configured
               ? { configured: true, ...sourceField, ...writableField }
               : { configured: false }),
-            resolve: async ref => (ref === cfg.keyRef && configured
-              ? { value: cfg.credentialValue, ...sourceField, ...writableField }
+            // Real DSH credentials.resolve() returns only { value, source }; the
+            // writable/source metadata comes from describe().
+            resolve: async ref => (ref === credentialRef && configured
+              ? { value: cfg.credentialValue, ...sourceField }
               : undefined),
           }
         }
         if (name === 'settings') {
           return {
-            describe: () => [{ ns: 'llm', value: { [cfg.settingsKey]: base ? { baseURL: base } : {} } }],
+            describe: () => [{ ns: 'llm', value: { [cfg.settingsKey]: settingsNode } }],
           }
         }
         if (name === 'launchEnvironment') return launchEnvironment
@@ -173,5 +180,34 @@ test('liveVoiceRoutes rejects whitespace-only credential sources and non-writabl
       error => error?.code === 'bot/unavailable',
     )
     assert.equal(readonly.fetchCalls.length, 0)
+  }
+})
+
+test('an official project-env base URL does not mask a lower user-env gateway URL for an explicit apiKeyEnv without profile baseURL', async () => {
+  for (const provider of ['openai', 'gemini']) {
+    const cfg = PROVIDERS[provider]
+    const apiKeyEnv = provider === 'openai' ? 'CORP_OPENAI_KEY' : 'CORP_GEMINI_KEY'
+    const layers = {
+      project: { [cfg.envName]: cfg.officialBase },
+      user: { [cfg.envName]: GATEWAY_BASE, [apiKeyEnv]: 'corp-gateway-key' },
+    }
+    const { routes, fetchCalls } = makeRoutes(provider, {
+      keyRef: apiKeyEnv,
+      apiKeyEnv,
+      settingsBase: null,
+      source: 'user-env',
+      layers,
+    })
+    const status = await routes['live-realtime-status'].handler({})
+    assert.equal(
+      status.providers[provider].configured,
+      false,
+      `${provider} explicit apiKeyEnv resolved from an env base URL must be blocked when any layer has a gateway URL`,
+    )
+    await assert.rejects(
+      routes['live-realtime-session'].handler({ body: { provider } }),
+      error => error?.code === 'bot/unavailable',
+    )
+    assert.equal(fetchCalls.length, 0)
   }
 })

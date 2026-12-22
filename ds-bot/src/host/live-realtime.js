@@ -97,6 +97,7 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
   const matched = entries.filter(item => item && providerIds.includes(item.provider))
   const blockedRefs = new Set()
   const explicitOfficialRefs = []
+  const explicitEnvBaseRefs = []
   let sawDefaultOfficialProfile = false
   let blockReason = ''
 
@@ -135,6 +136,12 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     }
     if (explicitKeyRef) {
       if (!explicitOfficialRefs.includes(explicitKeyRef)) explicitOfficialRefs.push(explicitKeyRef)
+      // The official origin here came from the (highest) env layer, not from an
+      // explicit profile.baseURL. A lower env layer may hold a gateway URL for the
+      // same route, so this named ref must also be scoped by the env-layer gate.
+      if (profileBase === undefined && envBase !== undefined && !explicitEnvBaseRefs.includes(explicitKeyRef)) {
+        explicitEnvBaseRefs.push(explicitKeyRef)
+      }
     } else {
       sawDefaultOfficialProfile = true
     }
@@ -187,7 +194,7 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
       const origin = originOf(value)
       return origin !== undefined && origin !== officialOrigin
     }))
-  const blockedEnvRefs = new Set(envGatewayActive ? defaultRefs : [])
+  const blockedEnvRefs = new Set(envGatewayActive ? [...defaultRefs, ...explicitEnvBaseRefs] : [])
   const explicitUsesDefault = explicitOfficialRefs.some(ref => defaultRefs.includes(ref))
   if (envGatewayActive && !sawDefaultOfficialProfile && !explicitUsesDefault) {
     for (const ref of defaultRefs) blockedRefs.add(ref)
@@ -263,8 +270,25 @@ async function resolveCredential(ctx, refs, blockedEnvRefs = new Set()) {
     try {
       if (typeof credentials?.resolve === 'function') {
         const resolved = await credentials.resolve(ref)
-        if (typeof resolved?.value === 'string' && resolved.value.trim() !== '' && isAllowedCredentialSource(ref, resolved?.source, blockedEnvRefs, resolved?.writable)) {
-          return { ref, value: resolved.value.trim() }
+        if (typeof resolved?.value === 'string' && resolved.value.trim() !== '') {
+          let source = resolved?.source
+          let writable = resolved?.writable
+          if (blockedEnvRefs.has(ref) && writable === undefined && typeof credentials?.describe === 'function') {
+            // `credentials.resolve()` returns only { value, source } on the DSH
+            // CredentialProvider contract; `writable`/source metadata lives on
+            // `describe()`. Fetch it so the session route applies the same
+            // writable === false / source gate the status route already applied.
+            try {
+              const info = await credentials.describe(ref)
+              if (info?.configured === true) source = info.source ?? source
+              writable = info?.writable
+            } catch {
+              writable = false
+            }
+          }
+          if (isAllowedCredentialSource(ref, source, blockedEnvRefs, writable)) {
+            return { ref, value: resolved.value.trim() }
+          }
         }
       } else if (typeof credentials?.get === 'function' && !blockedEnvRefs.has(ref)) {
         const value = await credentials.get(ref)
