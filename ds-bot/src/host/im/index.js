@@ -3029,6 +3029,7 @@ export function install(rt) {
       if (slash?.name === 'status') {
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
           return
         }
         await sendText(conn, msg.chat, await buildImStatusReply(conn, msg.chat, target))
@@ -3038,6 +3039,7 @@ export function install(rt) {
       if (slash?.name === 'new') {
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
           return
         }
         await handleNewPartCommand(conn, msg.chat, target, persistInboundSeen)
@@ -3046,6 +3048,7 @@ export function install(rt) {
       if (slash?.name === 'stop') {
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
           return
         }
         const stopped = target.botId !== undefined ? await rt.stopChat(target.botId) : await rt.stopRoomWork(target.roomId)
@@ -3056,6 +3059,7 @@ export function install(rt) {
       if (slash?.name === 'background') {
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
           return
         }
         await persistInboundSeen()
@@ -3083,6 +3087,7 @@ export function install(rt) {
       if (slash?.name === 'queue') {
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
           return
         }
         if (slash.arg === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0) {
@@ -3095,6 +3100,7 @@ export function install(rt) {
       } else if (slash?.name === 'steer') {
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
           return
         }
         if (slash.arg === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0) {

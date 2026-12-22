@@ -76,10 +76,15 @@ export function sanitizeImReason(raw, { redact, maxLen = 160 } = {}) {
   let cleaned = typeof redact === 'function' ? String(redact(str) ?? '') : str
   if (HTML_LOOKING.test(cleaned)) {
     const title = /<title[^>]*>([^<]{1,120})<\/title>/i.exec(cleaned)?.[1]
-    cleaned = title !== undefined ? title : cleaned.replace(/<[^>]+>/g, ' ')
+    cleaned = title !== undefined
+      ? title
+      : cleaned
+        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+  } else {
+    // Drop stack trace frames after the first message line.
+    cleaned = cleaned.split(/\r?\n/)[0] ?? ''
   }
-  // Drop stack trace frames after the first message line.
-  cleaned = cleaned.split(/\r?\n/)[0] ?? ''
   cleaned = cleaned.replace(SECRET_PATTERN, '[redacted]')
   cleaned = cleaned.replace(/\s+/g, ' ').trim()
   if (cleaned.length > maxLen) cleaned = `${cleaned.slice(0, maxLen - 1).trimEnd()}…`

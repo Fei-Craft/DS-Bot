@@ -210,9 +210,11 @@ test('turn-notice pure helpers: slash command parsing, usage extraction, redacti
   assert.deepEqual(extractTurnUsage({ message: { usage: { output_tokens: 4096 } } }), { outputTokens: 4096 })
   assert.deepEqual(extractTurnUsage({ stream: [{ type: 'chunk', chunk: { type: 'usage', usage: { outputTokens: 1234 } } }] }), { outputTokens: 1234 })
 
-  // Sanitization strips HTML pages, stack frames, and secret-like tokens.
+  // Sanitization strips HTML pages (with or without <title>, ignoring <style>/<script>), stack frames, and secret-like tokens.
   const htmlErr = '<html><head><title>502 Bad Gateway</title></head><body><h1>502</h1></body></html>'
   assert.equal(sanitizeImReason(htmlErr), '502 Bad Gateway')
+  const titlelessHtmlErr = '<!DOCTYPE html>\n<html>\n<style>body{color:red}</style>\n<body><h1>503 Service Unavailable</h1></body>\n</html>'
+  assert.equal(sanitizeImReason(titlelessHtmlErr), '503 Service Unavailable')
   assert.equal(sanitizeImReason('Authorization failed with Bearer secret_token_123456\n    at foo.js:12'), 'Authorization failed with [redacted]')
   assert.equal(sanitizeImReason('key sk-proj-abcdefgh12345678 invalid'), 'key [redacted] invalid')
 
@@ -390,6 +392,24 @@ test('IM slash commands /help, /status, /new (and /new-part) across Bot DM, Grou
   await s.gm('u1', '/new', { messageId: 'g-new-failed' })
   assert.match(s.fake.sent.at(-1).text, /Could not start.*Writer/i)
   assert.doesNotMatch(s.fake.sent.at(-1).text, /\/stop/)
+
+  // 6. Unbound slash commands persist `conn.seenInbound` so redelivery after later binding never executes retroactively.
+  const unboundChat = { key: 'g-unbound', kind: 'group', title: 'New Group' }
+  await s.gm('u1', '/queue deploy tomorrow', { chat: unboundChat, messageId: 'g-unbound-queue-1' })
+  assert.match(s.fake.sent.at(-1).text, /not bound/i)
+  await s.gm('u1', '/new', { chat: unboundChat, messageId: 'g-unbound-new-1' })
+  assert.match(s.fake.sent.at(-1).text, /not bound/i)
+  assert.ok(conn.seenInbound?.some(key => key.endsWith(':g-unbound:g-unbound-queue-1')), 'unbound /queue persists seenInbound receipt')
+  assert.ok(conn.seenInbound?.some(key => key.endsWith(':g-unbound:g-unbound-new-1')), 'unbound /new persists seenInbound receipt')
+  // Now bind that group and replay the exact same messageIds — neither may execute!
+  await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g-unbound', target: { roomId: 'r1' } })
+  const promptsBeforeReplay = s.prompts.length
+  let replayNewCalled = 0
+  s.rt.recoverGroupNewPart = async () => { replayNewCalled += 1; return { switched: [], alreadyClean: [], skipped: [] } }
+  await s.gm('u1', '/queue deploy tomorrow', { chat: unboundChat, messageId: 'g-unbound-queue-1' })
+  await s.gm('u1', '/new', { chat: unboundChat, messageId: 'g-unbound-new-1' })
+  assert.equal(s.prompts.length, promptsBeforeReplay, 'redelivered unbound /queue must not enqueue after chat is bound')
+  assert.equal(replayNewCalled, 0, 'redelivered unbound /new must not rotate parts after chat is bound')
 })
 
 test('IM turn error and output-token truncation notices: Bot DM, Group, redaction, and non-IM/abort/auto-switch suppression', async (t) => {
