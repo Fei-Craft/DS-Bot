@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
@@ -9,6 +9,8 @@ import { createToolResultMessage, createUserMessage, ToolCallId } from '@deepsee
 import { SessionId } from '@deepseek-ai/dsh-session'
 import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
+import { createRuntime } from '../index.js'
+import { fakeContext } from './fake-ctx.js'
 import {
   collapseRepeatedLines,
   compactPrettyJson,
@@ -322,6 +324,19 @@ describe('skill-catalog-diff (incremental updates)', () => {
       async () => ({ kind: 'allow', messages: [updateMsg] }),
     )
     assert.equal(decisionAfterIncomplete.messages[0].source.compactDiff, undefined, 'must emit full catalog after an incomplete replacement')
+
+    // Case 4: If a fresh non-update baseline `skill-catalog` is already in decision.messages,
+    // orphaned compactDiff self-heal must NOT append stale entries after it!
+    const freshBaseline = createUserMessage({
+      content: [{ type: 'text', text: 'fresh non-update baseline' }],
+      source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'fresh-only', description: 'New' }] },
+    })
+    const decisionFresh = await listener(
+      { agent: { id: session.id, session }, signal: new AbortController().signal },
+      async () => ({ kind: 'allow', messages: [freshBaseline] }),
+    )
+    assert.equal(decisionFresh.messages.length, 1, 'self-heal must not append stale restoredBaseline when a fresh catalog is already being injected')
+    assert.equal(decisionFresh.messages[0], freshBaseline)
   })
 })
 
@@ -937,5 +952,195 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     const repTurn4 = sRep.append('turn/start', { turn: 4 })
     const repPlan = planColdCacheCompaction(sRep, { beforeSeq: repTurn4.seq })
     assert.equal(repPlan.items.some(i => i.seq === readB.seq), false, 'replaced earlier call_0 must NOT bind to later failed write(src/b.js) and evict readB')
+
+    // Truncated ranged read (same offset/limit) AND event.data.error write must NOT supersede intact reads.
+    const { session: sTrunc } = createFakeSession({ cwd: '/repo' })
+    sTrunc.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    sTrunc.append('turn/start', { turn: 1 })
+    sTrunc.append('tool/call', { callId: 'c-r1', name: 'read', arguments: JSON.stringify({ path: 'src/big.js', offset: 1, limit: 500 }) })
+    const intactRanged = sTrunc.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'c-r1', content: [{ type: 'text', text: specBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+    sTrunc.append('tool/call', { callId: 'c-w1', name: 'read', arguments: JSON.stringify({ path: 'src/err.js' }) })
+    const intactErrFile = sTrunc.append('tool/result', {
+      turn: 1,
+      step: 2,
+      message: createToolResultMessage({ callId: 'c-w1', content: [{ type: 'text', text: specBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+    sTrunc.append('turn/start', { turn: 2 })
+    // Same offset/limit, but byte-truncated!
+    sTrunc.append('tool/call', { callId: 'c-r2', name: 'read', arguments: JSON.stringify({ path: 'src/big.js', offset: 1, limit: 500 }) })
+    sTrunc.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: 'c-r2', content: [{ type: 'text', text: 'partial...\n(output truncated; use offset)' }], isError: false }),
+    }, { surfaceOp: 'append' })
+    // Failed write carrying error only on event.data.error (not message.isError)
+    sTrunc.append('tool/call', { callId: 'c-w2', name: 'write', arguments: JSON.stringify({ path: 'src/err.js' }) })
+    sTrunc.append('tool/result', {
+      turn: 2,
+      step: 2,
+      error: 'EPERM',
+      message: createToolResultMessage({ callId: 'c-w2', content: [{ type: 'text', text: 'permission denied' }], isError: false }),
+    }, { surfaceOp: 'append' })
+    const truncTurn3 = sTrunc.append('turn/start', { turn: 3 })
+    const truncPlan = planColdCacheCompaction(sTrunc, { beforeSeq: truncTurn3.seq })
+    assert.equal(truncPlan.items.some(i => i.seq === intactRanged.seq), false, 'byte-truncated ranged read must not supersede intact read of same range')
+    assert.equal(truncPlan.items.some(i => i.seq === intactErrFile.seq), false, 'write with event.data.error must not supersede intact read')
+  })
+
+  test('end-to-end real createRuntime + chat-index + read_own_chat executes emitted cross-part and group recall hints verbatim', async (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-cold-recall-e2e-'))
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      mainBotIds: ['b1'],
+      revision: 1,
+      bots: {
+        b1: {
+          id: 'b1',
+          name: 'Builder',
+          sessionId: 'dm-part-2',
+          createdAt: 1,
+          segments: [{ sessionId: 'dm-part-1', endedAt: 500, note: 'Part 1 done' }],
+        },
+      },
+      rooms: {
+        r1: {
+          id: 'r1',
+          name: 'CoreTeam',
+          named: true,
+          sessionId: 'room-r1',
+          members: ['b1'],
+          admin: 'b1',
+          sessions: { b1: 'grp-r1-part-1' },
+          segments: {},
+          log: [],
+        },
+      },
+      exchanges: [],
+      exchangeTurns: {},
+      questions: {},
+    }))
+
+    // Build real event logs for Part 1 (with reused call_0!), Part 2 (reusing call_0!), and Group CoreTeam!
+    const { session: part1Sess, events: part1Events } = createFakeSession({ cwd: '/repo' })
+    part1Sess.id = 'dm-part-1'
+    part1Sess.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    part1Sess.append('turn/start', { turn: 1 })
+    const part1GrepOutput = Array.from({ length: 140 }, (_, i) => `src/part1-module-${i}.js:${i + 1}: UNIQUE_PART1_MARKER_${i}`).join('\n')
+    part1Sess.append('tool/call', { callId: 'call_0', name: 'grep', arguments: JSON.stringify({ pattern: 'UNIQUE_PART1_MARKER' }) })
+    const part1GrepRes = part1Sess.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call_0', content: [{ type: 'text', text: part1GrepOutput }], isError: false }),
+    }, { surfaceOp: 'append' })
+    part1Sess.append('turn/start', { turn: 2 })
+    // Reused call_0 in Part 1 Turn 2
+    part1Sess.append('tool/call', { callId: 'call_0', name: 'bash', arguments: JSON.stringify({ command: 'echo part1-turn2' }) })
+    part1Sess.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call_0', content: [{ type: 'text', text: 'PART1_TURN2_OTHER' }], isError: false }),
+    }, { surfaceOp: 'append' })
+    const p1Turn3 = part1Sess.append('turn/start', { turn: 3 })
+
+    // Run real cold-cache compaction on Part 1 with partNumber: 1!
+    const p1Compacted = compactColdCacheSurface(part1Sess, {
+      beforeSeq: p1Turn3.seq,
+      minSavingsTokens: 100,
+      recallScope: { partNumber: 1 },
+    })
+    assert.equal(p1Compacted.replaced.length, 1)
+    const p1Stub = part1Sess.deriveEventMessage(part1Sess.eventAt(p1Compacted.replaced[0].replacementSeq)).content[0].text
+    const p1Match = /read_own_chat\((\{[^)]+\})\)/.exec(p1Stub)
+    assert.ok(p1Match, `expected emitted read_own_chat hint in stub, got: ${p1Stub}`)
+    // Parse the literal JS object syntax emitted by formatReadOwnChatCall into real tool args!
+    const parseHintArgs = raw => JSON.parse(raw.replace(/([{,]\s*)([a-z_]+)\s*:/g, '$1"$2":'))
+    const p1RecallArgs = parseHintArgs(p1Match[1])
+    assert.equal(p1RecallArgs.call_id, 'call_0')
+    assert.equal(p1RecallArgs.around, `part 1 #${part1GrepRes.seq}`)
+
+    // Part 2 ALSO reuses call_0! Without `around: "part 1 #<seq>"`, recall would return Part 2's wrong output!
+    const part2Events = [
+      { seq: 0, time: 1_800_000_000_000, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, time: 1_800_000_001_000, type: 'tool/call', data: { callId: 'call_0', name: 'bash', arguments: JSON.stringify({ command: 'echo part2' }) } },
+      { seq: 2, time: 1_800_000_002_000, type: 'tool/result', data: { message: createToolResultMessage({ callId: 'call_0', content: [{ type: 'text', text: 'PART2_WRONG_SHADOW' }], isError: false }) } },
+    ]
+
+    // Group chat CoreTeam with a superseded read!
+    const { session: grpSess, events: grpEvents } = createFakeSession({ cwd: '/repo' })
+    grpSess.id = 'grp-r1-part-1'
+    grpSess.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    grpSess.append('turn/start', { turn: 1 })
+    const grpOriginalFile = 'GROUP_SECRET_SNAPSHOT_LINE\n'.repeat(100)
+    grpSess.append('tool/call', { callId: 'grp-call-1', name: 'read', arguments: JSON.stringify({ path: 'src/group.js' }) })
+    grpSess.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'grp-call-1', content: [{ type: 'text', text: grpOriginalFile }], isError: false }),
+    }, { surfaceOp: 'append' })
+    grpSess.append('turn/start', { turn: 2 })
+    grpSess.append('tool/call', { callId: 'grp-call-2', name: 'read', arguments: JSON.stringify({ path: 'src/group.js' }) })
+    grpSess.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: 'grp-call-2', content: [{ type: 'text', text: `${grpOriginalFile}\n// v2` }], isError: false }),
+    }, { surfaceOp: 'append' })
+    const grpTurn3 = grpSess.append('turn/start', { turn: 3 })
+    const grpCompacted = compactColdCacheSurface(grpSess, {
+      beforeSeq: grpTurn3.seq,
+      minSavingsTokens: 100,
+      recallScope: { groupName: 'CoreTeam', partNumber: 1 },
+    })
+    assert.equal(grpCompacted.replaced.length, 1)
+    const grpStub = grpSess.deriveEventMessage(grpSess.eventAt(grpCompacted.replaced[0].replacementSeq)).content[0].text
+    const grpMatch = /read_own_chat\((\{[^)]+\})\)/.exec(grpStub)
+    assert.ok(grpMatch, `expected emitted group read_own_chat hint, got: ${grpStub}`)
+    const grpRecallArgs = parseHintArgs(grpMatch[1])
+    assert.equal(grpRecallArgs.group, 'CoreTeam')
+    assert.equal(grpRecallArgs.call_id, 'grp-call-1')
+
+    const eventLogs = new Map([
+      ['dm-part-1', part1Events],
+      ['dm-part-2', part2Events],
+      ['grp-r1-part-1', grpEvents],
+    ])
+    const ctx = fakeContext()
+    ctx.sessionController = {
+      resolveAgent: async () => undefined,
+      selectModel: async () => {},
+      page: async ({ address, sessionId, throughSeq, beforeSeq, maxMessages }) => {
+        const sid = address?.sessionId ?? sessionId
+        const all = (eventLogs.get(sid) ?? [])
+          .filter(event => (throughSeq === undefined || event.seq <= throughSeq) && (beforeSeq === undefined || event.seq < beforeSeq))
+          .map(event => ({ event }))
+        const records = maxMessages === undefined ? all : all.slice(-maxMessages)
+        return { records, hasMore: records.length < all.length }
+      },
+    }
+    const rt = createRuntime(ctx, { home })
+    t.after(async () => {
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    })
+    await rt.load()
+
+    const readOwnChat = rt.teamTools.find(def => def.name === 'read_own_chat')
+    assert.ok(readOwnChat, 'real read_own_chat tool must be registered')
+
+    // 1) Execute emitted Part 1 recall hint FROM Part 2: MUST recover Part 1's exact full grep output (NOT Part 2's reused call_0)!
+    const p1Recalled = await readOwnChat.execute(p1RecallArgs, { agent: { id: 'dm-part-2' } })
+    assert.match(p1Recalled, /UNIQUE_PART1_MARKER_0/)
+    assert.match(p1Recalled, /UNIQUE_PART1_MARKER_139/)
+    assert.doesNotMatch(p1Recalled, /PART2_WRONG_SHADOW/)
+    assert.doesNotMatch(p1Recalled, /PART1_TURN2_OTHER/)
+
+    // 2) Execute emitted group recall hint FROM inside the CoreTeam group session:
+    // MUST recover the exact original group file snapshot AND emit ZERO out-of-group `lookup` notices!
+    const grpRecalled = await readOwnChat.execute(grpRecallArgs, { agent: { id: 'grp-r1-part-1' } })
+    assert.match(grpRecalled, /GROUP_SECRET_SNAPSHOT_LINE/)
+    assert.equal(rt.state.rooms.r1.log.some(row => row.kind === 'lookup'), false, 'in-group recall with emitted group selector must NOT broadcast a cross-scope lookup notice')
   })
 })

@@ -171,6 +171,9 @@ export function installSkillCatalogDiff(rt) {
       return decision
     }
     const existingMessages = Array.isArray(decision?.messages) ? decision.messages : []
+    const hasAnyCatalog = existingMessages.some(
+      msg => msg?.role === 'user' && msg.source?.kind === 'skill-catalog',
+    )
     const hasUpdate = existingMessages.some(
       msg => msg?.role === 'user' && msg.source?.kind === 'skill-catalog' && msg.source?.update === true,
     )
@@ -179,8 +182,9 @@ export function installSkillCatalogDiff(rt) {
     if (!hasUpdate) {
       // Self-heal: if earlier compaction shadowed the baseline full catalog while a
       // compactDiff message remained in the tail, re-emit the complete catalog text
-      // so baseline skills stay visible to the model.
-      if (state.orphanedCompactDiffEntries !== undefined && state.orphanedCompactDiffEntries.length > 0) {
+      // so baseline skills stay visible to the model — unless a fresh baseline
+      // `skill-catalog` is already being injected in this same step.
+      if (!hasAnyCatalog && state.orphanedCompactDiffEntries !== undefined && state.orphanedCompactDiffEntries.length > 0) {
         const fullText = buildFullSkillCatalogText(state.orphanedCompactDiffEntries)
         if (fullText !== null) {
           const restored = createUserMessage({

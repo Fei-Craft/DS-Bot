@@ -4626,6 +4626,9 @@ export function install(rt) {
       if (origin !== undefined) turnWork.get(session.id)?.children.set(event.data.childId, { origin, mode: event.data.mode })
     }
     if (event.type === 'user/message') {
+      // In-place surface replacements (e.g. cold-cache skill/catalog archiving) rewrite
+      // an earlier slot and are not new user input for the active turn's IM origin.
+      if (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') return
       const source = event.data?.source
       if (typeof source?.rpcId === 'string' && consumedRequests.has(source.rpcId)) return
       const savedRequest = weixinRequestOf(source, session.id)

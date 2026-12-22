@@ -6477,11 +6477,18 @@ export function install(rt) {
         if (config.losslessTokenCompaction !== false && cutoff !== undefined) {
           const groupName = place.roomId !== undefined ? rt.roomOf(place.roomId)?.name : undefined
           const taskId = rt.taskOwners?.get(agent.id)?.taskId
+          const scopeParts = taskId !== undefined
+            ? (rt.partsOfTask?.(place.botId, taskId) ?? [])
+            : place.roomId !== undefined
+              ? rt.partsOf(place.botId, place.roomId)
+              : partsOfThread(place.botId, agent.id)
+          const partIndex = scopeParts.findIndex(part => part?.sessionId === agent.id)
+          const partNumber = partIndex >= 0 ? partIndex + 1 : (scopeParts.length > 0 ? scopeParts.length : undefined)
           const semantic = compactColdCacheSurface(agent.session, {
             beforeSeq: cutoff,
             meter: ctx.get?.('tokenMeter'),
             fallbackMessageTokens,
-            recallScope: { groupName, taskId },
+            recallScope: { groupName, taskId, partNumber },
             turnIsOpen: () => turnIsOpen(agent.session, { allowSyntheticInTurn: true }),
             signal: payload.signal,
           })

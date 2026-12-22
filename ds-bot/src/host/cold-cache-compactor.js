@@ -107,7 +107,10 @@ function formatReadOwnChatCall(callId, recallScope, { pinSeq } = {}) {
   }
   parts.push(`call_id: ${JSON.stringify(callId)}`)
   if (Number.isInteger(pinSeq) && pinSeq >= 0) {
-    parts.push(`around: ${JSON.stringify(`#${pinSeq}`)}`)
+    const around = Number.isInteger(recallScope?.partNumber) && recallScope.partNumber > 0
+      ? `part ${recallScope.partNumber} #${pinSeq}`
+      : `#${pinSeq}`
+    parts.push(`around: ${JSON.stringify(around)}`)
   }
   return `read_own_chat({ ${parts.join(', ')} })`
 }
@@ -354,7 +357,7 @@ export function planColdCacheCompaction(session, {
     if (event.type === 'tool/result') {
       const isReplacement = event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
       if (isReplacement) continue
-      const isError = message.isError === true || message.ok === false
+      const isError = message.isError === true || message.ok === false || event.data?.isError === true || event.data?.error !== undefined
       if (isError) continue
       const callId = message.toolCallId ?? event.data?.message?.source?.callId
       const { call } = resolveToolCallForResult(callsById, callId, originSeq)
@@ -362,17 +365,15 @@ export function planColdCacheCompaction(session, {
       if (call.name === 'read') {
         const textOnly = isTextOnlyContent(message.content)
         const readText = textOnly ? textOf(message.content) : ''
-        if (textOnly && readText.length > 0 && !isAlreadyCompactedRead(readText)) {
+        // Never allow empty, non-text, already-pruned, or byte-truncated reads (full OR ranged)
+        // to supersede an earlier intact snapshot of the file/slice.
+        if (textOnly && readText.length > 0 && !isAlreadyCompactedRead(readText) && !looksTruncatedRead(readText)) {
           const rawPath = extractTargetPath(call.args)
           const pathKey = normalizePathKey(rawPath, cwd)
           if (pathKey !== undefined) {
             let list = fileOpsByPath.get(pathKey)
             if (!list) fileOpsByPath.set(pathKey, list = [])
-            const baseRange = readRangeOf(call.args)
-            const range = baseRange.full && looksTruncatedRead(readText)
-              ? { full: false, key: 'head-truncated' }
-              : baseRange
-            list.push({ index, seq, kind: 'read', range, callId, displayPath: rawPath })
+            list.push({ index, seq, kind: 'read', range: readRangeOf(call.args), callId, displayPath: rawPath })
           }
         }
       } else if (FULL_OVERWRITE_TOOLS.has(call.name)) {
@@ -445,7 +446,7 @@ export function planColdCacheCompaction(session, {
     } else if (event.type === 'tool/result') {
       const callId = message.toolCallId ?? event.data?.message?.source?.callId
       const { call, reused: callIdReused } = resolveToolCallForResult(callsById, callId, originSeq)
-      const isError = message.isError === true || message.ok === false
+      const isError = message.isError === true || message.ok === false || event.data?.isError === true || event.data?.error !== undefined
 
       if (!isError && call?.name === 'skill' && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
         const skillName = extractSkillName(rawText, call?.args, undefined)
