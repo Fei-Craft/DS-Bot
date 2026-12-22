@@ -582,10 +582,12 @@ async function installNavigationGuard(context, dnsLookup) {
 /**
  * @param {{ botId: string, profileRoot: string, headless?: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, downloadDir?: string | (() => Promise<string | undefined>), uploadRoots?: () => Promise<string[]>, connect?: (botId: string) => Promise<string>, getHold?: () => any, onHold?: (hold: any) => void, onActivity?: () => void, dnsLookup?: Function, detectSystemProxy?: () => Promise<any>, upstreamResolver?: (url: string) => Promise<string | null> }} options
  */
-export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, dnsLookup, detectSystemProxy = detectOsSystemProxy, upstreamResolver }) {
+export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, dnsLookup, detectSystemProxy = detectOsSystemProxy, upstreamResolver, signal }) {
   const getDownloadDir = typeof downloadDir === 'function' ? downloadDir : async () => downloadDir
   const userDataDir = join(profileRoot, botId)
+  if (signal?.aborted) throw new Error('The browser startup was aborted.')
   const chromium = await loadChromium(playwrightUrl)
+  if (signal?.aborted) throw new Error('The browser startup was aborted.')
   let launchExecutablePath = executablePath
   let launchHeadless = headless
   if (!connect && !playwrightUrl) {
@@ -606,20 +608,24 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
     browser?.off?.('disconnected', onEarlyClose)
   }
   const assertAlive = () => {
+    if (signal?.aborted) throw new Error('The browser startup was aborted.')
     if (closedDuringInit || (browser && typeof browser.isConnected === 'function' && !browser.isConnected())) {
       throw new Error('The browser closed during initialization.')
     }
   }
   try {
+    assertAlive()
     browser = connect
       ? await chromium.connectOverCDP(await connect(botId))
       : undefined
+    assertAlive()
     if (!connect) {
       await mkdir(userDataDir, { recursive: true })
       const envHasProxy = hasEnvProxy(process.env)
       const osProxy = (!envHasProxy && !upstreamResolver)
         ? await detectSystemProxy().catch(() => ({ kind: 'none' }))
         : null
+      assertAlive()
       // When an enterprise machine configures ONLY an explicit OS PAC URL (and no env or
       // static OS proxy), let Chromium evaluate the PAC natively in its own sandboxed V8
       // resolver rather than forcing `--proxy-server` without a PAC engine; CDP navigation
@@ -631,6 +637,7 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
           ...(envHasProxy || upstreamResolver ? {} : { detectSystemProxy }),
         })
       }
+      assertAlive()
     }
     context = browser
       ? browser.contexts()[0]

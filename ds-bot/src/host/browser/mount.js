@@ -431,7 +431,20 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
                   uploadRoots: uploadRoots ? () => uploadRoots(botId) : undefined,
                   logger: ctx?.logger,
                 })
-                opened.signal?.throwIfAborted()
+                if (opened.signal?.aborted) {
+                  if (sessions.get(botId) === opening) {
+                    sessions.delete(botId)
+                    openedSessions.delete(botId)
+                    clearIdle(botId)
+                    lastUsed.delete(botId)
+                    lastActiveAt.delete(botId)
+                    overflowProtectedUntil.delete(botId)
+                    void trackClosing(botId, opened)
+                  } else {
+                    await Promise.resolve(opened.close()).catch(() => {})
+                  }
+                  opened.signal.throwIfAborted()
+                }
                 if (sessions.get(botId) === opening) {
                   const actualHeadless = opened.headless ?? (headless !== false)
                   if (getHold?.(botId)?.by === 'user' && (connect || actualHeadless)) {

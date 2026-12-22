@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -707,4 +707,143 @@ export const chromium = {
   externalHold = null
   const shotAfterClear = await extSession.shot()
   assert.match(shotAfterClear.text, /Screenshot of https:\/\/example\.test\/page/u)
+})
+
+test('SIGTERM during in-flight openBotBrowser closes launched context and mount tracks early-aborted sessions', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-inflight-open-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const markerPath = join(dir, 'open-marker.json')
+  const stubFile = join(dir, 'stub-inflight.mjs')
+  writeFileSync(stubFile, `
+import { EventEmitter } from 'node:events'
+import { writeFileSync } from 'node:fs'
+const markerPath = ${JSON.stringify(markerPath)}
+export const chromium = {
+  async launchPersistentContext() {
+    const page = Object.assign(new EventEmitter(), {
+      url: () => 'about:blank',
+      isClosed: () => false,
+      title: async () => 'Slow Open',
+      setDefaultTimeout() {},
+      setDefaultNavigationTimeout() {},
+      close: async () => {},
+    })
+    const context = Object.assign(new EventEmitter(), {
+      pages: () => [page],
+      newPage: async () => page,
+      routeWebSocket: async () => {},
+      newCDPSession: async () => ({
+        send: async () => {},
+        on() {},
+        off() {},
+        detach: async () => {},
+      }),
+      cookies: async () => [],
+      addCookies: async () => {},
+      close: async () => {
+        writeFileSync(markerPath, JSON.stringify({ pid: process.pid, closed: true }))
+      },
+    })
+    // Record worker PID once persistent context exists, then pause before returning
+    // so the test can send SIGTERM while openBotBrowser is still in flight.
+    writeFileSync(markerPath, JSON.stringify({ pid: process.pid, closed: false }))
+    await new Promise(resolve => setTimeout(resolve, 180))
+    return context
+  },
+}
+`)
+  const pwUrl = pathToFileURL(stubFile).href
+  const openPromise = openIsolatedBotBrowser({
+    botId: 'b-inflight',
+    profileRoot: join(dir, 'profiles'),
+    playwrightUrl: pwUrl,
+    logger: { warn: () => {} },
+  })
+  // Wait until launchPersistentContext has created the context inside the worker.
+  const waitStart = Date.now() + 5_000
+  let workerPid = null
+  while (Date.now() < waitStart) {
+    if (existsSync(markerPath)) {
+      workerPid = JSON.parse(readFileSync(markerPath, 'utf8')).pid
+      break
+    }
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(workerPid, 'worker should have started launchPersistentContext')
+  process.kill(workerPid, 'SIGTERM')
+  await assert.rejects(() => openPromise)
+  // Worker must have waited for in-flight openBotBrowser to finish/abort and closed context before exiting.
+  const closeDeadline = Date.now() + 3_000
+  let marker = JSON.parse(readFileSync(markerPath, 'utf8'))
+  while (Date.now() < closeDeadline && !marker.closed) {
+    await new Promise(resolve => setTimeout(resolve, 25))
+    marker = JSON.parse(readFileSync(markerPath, 'utf8'))
+  }
+  assert.equal(marker.closed, true, 'in-flight launched context must be closed before worker exits on SIGTERM')
+
+  // Verify mountBrowserPlugin tracks early-aborted openSession() results in closingSessions
+  // so the next tool call waits for teardown before launching a replacement session.
+  let openCount = 0
+  let firstClosed = false
+  let releaseFirstClose
+  const tools = new Map()
+  const disposers = []
+  const ctx = {
+    tools: { register: tool => tools.set(tool.name, tool) },
+    effect: fn => {
+      const dispose = fn()
+      disposers.push(dispose)
+      return () => {}
+    },
+    logger: { warn: () => {}, info: () => {} },
+    get: () => undefined,
+  }
+  t.after(async () => {
+    for (const dispose of disposers) await dispose?.()
+  })
+  mountBrowserPlugin(ctx, {
+    defineTool: spec => spec,
+    toolDefs: [
+      {
+        name: 'browser_tabs',
+        description: 'List tabs',
+        needsBrowser: true,
+        execute: async (_args, { session }) => JSON.stringify(await session.tabs()),
+      },
+    ],
+    profileRoot: join(dir, 'mount-profiles'),
+    keyOf: async () => 'bot-early-abort',
+    openSession: async () => {
+      openCount += 1
+      if (openCount === 1) {
+        const ac = new AbortController()
+        ac.abort(new Error('already closed'))
+        return {
+          botId: 'bot-early-abort',
+          signal: ac.signal,
+          close: () => new Promise(resolve => {
+            releaseFirstClose = () => { firstClosed = true; resolve() }
+          }),
+        }
+      }
+      assert.equal(firstClosed, true, 'second openSession must wait for early-aborted session close()')
+      const ac = new AbortController()
+      return {
+        botId: 'bot-early-abort',
+        signal: ac.signal,
+        tabs: async () => [{ index: 0, url: 'about:blank', title: '', active: true }],
+        close: async () => { ac.abort() },
+      }
+    },
+  })
+  const tabsTool = tools.get('browser_tabs')
+  await assert.rejects(() => tabsTool.execute({}, {}))
+  let secondResolved = false
+  const secondCall = tabsTool.execute({}, {}).then(res => { secondResolved = true; return res })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(secondResolved, false, 'second call must wait until early-aborted session finishes closing')
+  assert.equal(typeof releaseFirstClose, 'function')
+  releaseFirstClose()
+  const secondText = await secondCall
+  assert.match(String(secondText), /about:blank/u)
 })

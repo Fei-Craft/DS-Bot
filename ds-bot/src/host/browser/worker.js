@@ -16,6 +16,9 @@ const ALLOWED_METHODS = new Set([
 ])
 
 let session = null
+let openingPromise = null
+let openAbortController = null
+let sessionClosePromise = null
 let syncedHold = null
 let lastRequestedUrl = ''
 let fatalHandling = false
@@ -105,9 +108,36 @@ function invokeHostCallback(name, args, callId) {
   })
 }
 
+function closeSessionOnce(target) {
+  if (!target) return Promise.resolve()
+  if (!sessionClosePromise) {
+    sessionClosePromise = Promise.resolve().then(() => target.close())
+    sessionClosePromise.catch(() => {})
+  }
+  return sessionClosePromise
+}
+
+function closeActiveOrOpeningSession() {
+  if (session) return closeSessionOnce(session).catch(() => {})
+  if (openingPromise) {
+    return openingPromise
+      .then(opened => closeSessionOnce(opened))
+      .catch(() => {})
+  }
+  return Promise.resolve()
+}
+
+function killWindowsTreeBeforeExit() {
+  if (process.platform !== 'win32') return
+  // Kill the worker tree while this PID is still alive so wedged standalone Chromium
+  // grandchildren are reaped together and do not stay orphaned locking userDataDir.
+  try { spawnSync('taskkill', ['/PID', String(process.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch {}
+}
+
 function handleFatal(kind, error) {
   if (fatalHandling) return
   fatalHandling = true
+  openAbortController?.abort(new Error(`Browser worker ${kind}.`))
   const serialized = serializeError(error)
   const urls = collectDiagnosticUrls()
   const urlPart = urls.length > 0 ? ` [urls: ${urls.join(', ')}]` : ''
@@ -117,14 +147,10 @@ function handleFatal(kind, error) {
   for (const controller of callAborts.values()) controller.abort(new Error(`Browser worker ${kind}.`))
   callAborts.clear()
   const finishExit = () => {
-    const closeTask = session ? Promise.resolve(session.close()).catch(() => {}) : Promise.resolve()
+    const closeTask = closeActiveOrOpeningSession()
     const closeTimer = setTimeout(() => {
       try { if (process.connected) process.disconnect() } catch {}
-      if (process.platform === 'win32') {
-        // Kill the worker tree while this PID is still alive so wedged standalone Chromium
-        // grandchildren are reaped together and do not stay orphaned locking userDataDir.
-        try { spawnSync('taskkill', ['/PID', String(process.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch {}
-      }
+      killWindowsTreeBeforeExit()
       process.exit(1)
     }, FATAL_CLOSE_TIMEOUT_MS)
     closeTimer.unref?.()
@@ -148,14 +174,19 @@ process.on('uncaughtException', error => handleFatal('uncaughtException', error)
 function shutdownAndExit(timeoutMs = DISCONNECT_CLOSE_TIMEOUT_MS) {
   if (shuttingDown || fatalHandling) return
   shuttingDown = true
+  openAbortController?.abort(new Error('The browser host disconnected.'))
   for (const pending of pendingCallbacks.values()) {
     pending.reject(new Error('The browser host channel disconnected.'))
   }
   pendingCallbacks.clear()
   for (const controller of callAborts.values()) controller.abort(new Error('The browser host disconnected.'))
   callAborts.clear()
-  const closeTask = session ? Promise.resolve(session.close()).catch(() => {}) : Promise.resolve()
-  const timer = setTimeout(() => { process.exit(0) }, timeoutMs)
+  const closeTask = closeActiveOrOpeningSession()
+  const timer = setTimeout(() => {
+    try { if (process.connected) process.disconnect() } catch {}
+    killWindowsTreeBeforeExit()
+    process.exit(0)
+  }, timeoutMs)
   timer.unref?.()
   void closeTask.finally(() => {
     clearTimeout(timer)
@@ -168,48 +199,61 @@ process.once('SIGTERM', () => shutdownAndExit(1_500))
 
 async function handleOpen(message) {
   const { id, options = {} } = message
-  if (session !== null) {
+  if (fatalHandling || shuttingDown) {
+    send({ type: 'reply', id, ok: false, error: serializeError(new Error('The browser session is closing.')) })
+    return
+  }
+  if (session !== null || openingPromise !== null) {
     send({ type: 'reply', id, ok: false, error: serializeError(new Error('Browser worker session is already open.')) })
     return
   }
   syncedHold = options.initialHold ?? null
+  const controller = new AbortController()
+  openAbortController = controller
+  const openTask = openBotBrowser({
+    botId: options.botId,
+    profileRoot: options.profileRoot,
+    downloadDir: options.hasDownloadDirFn
+      ? () => invokeHostCallback('downloadDir', [], id)
+      : options.staticDownloadDir,
+    headless: options.headless,
+    playwrightUrl: options.playwrightUrl,
+    executablePath: options.executablePath,
+    actionTimeout: options.actionTimeout,
+    downloadGraceMs: options.downloadGraceMs,
+    connect: typeof options.cdpEndpoint === 'string' && options.cdpEndpoint !== ''
+      ? async () => options.cdpEndpoint
+      : undefined,
+    getHold: () => syncedHold,
+    onHold: hold => {
+      syncedHold = hold ?? null
+      send({ type: 'event', name: 'hold', hold: hold ?? null })
+    },
+    onActivity: options.hasOnActivity
+      ? () => send({ type: 'event', name: 'activity' })
+      : undefined,
+    onScriptHandoff: async (reason, note, origin) => {
+      const result = await invokeHostCallback('handoff', [reason, note, origin], activeCallId)
+      syncedHold = result?.hold ?? syncedHold
+      return result?.message ?? ''
+    },
+    onScriptResume: async () => {
+      const result = await invokeHostCallback('resume', [], activeCallId)
+      syncedHold = null
+      return result?.message ?? ''
+    },
+    uploadRoots: options.hasUploadRootsFn
+      ? () => invokeHostCallback('uploadRoots', [], id)
+      : undefined,
+    signal: controller.signal,
+  })
+  openingPromise = openTask
   try {
-    const opened = await openBotBrowser({
-      botId: options.botId,
-      profileRoot: options.profileRoot,
-      downloadDir: options.hasDownloadDirFn
-        ? () => invokeHostCallback('downloadDir', [], id)
-        : options.staticDownloadDir,
-      headless: options.headless,
-      playwrightUrl: options.playwrightUrl,
-      executablePath: options.executablePath,
-      actionTimeout: options.actionTimeout,
-      downloadGraceMs: options.downloadGraceMs,
-      connect: typeof options.cdpEndpoint === 'string' && options.cdpEndpoint !== ''
-        ? async () => options.cdpEndpoint
-        : undefined,
-      getHold: () => syncedHold,
-      onHold: hold => {
-        syncedHold = hold ?? null
-        send({ type: 'event', name: 'hold', hold: hold ?? null })
-      },
-      onActivity: options.hasOnActivity
-        ? () => send({ type: 'event', name: 'activity' })
-        : undefined,
-      onScriptHandoff: async (reason, note, origin) => {
-        const result = await invokeHostCallback('handoff', [reason, note, origin], activeCallId)
-        syncedHold = result?.hold ?? syncedHold
-        return result?.message ?? ''
-      },
-      onScriptResume: async () => {
-        const result = await invokeHostCallback('resume', [], activeCallId)
-        syncedHold = null
-        return result?.message ?? ''
-      },
-      uploadRoots: options.hasUploadRootsFn
-        ? () => invokeHostCallback('uploadRoots', [], id)
-        : undefined,
-    })
+    const opened = await openTask
+    if (fatalHandling || shuttingDown) {
+      await closeSessionOnce(opened).catch(() => {})
+      return
+    }
     session = opened
     opened.signal?.addEventListener('abort', () => {
       if (closingByRpc || shuttingDown || fatalHandling) return
@@ -226,7 +270,12 @@ async function handleOpen(message) {
       },
     })
   } catch (error) {
-    send({ type: 'reply', id, ok: false, error: serializeError(error) })
+    if (!fatalHandling && !shuttingDown) {
+      send({ type: 'reply', id, ok: false, error: serializeError(error) })
+    }
+  } finally {
+    if (openingPromise === openTask) openingPromise = null
+    if (openAbortController === controller) openAbortController = null
   }
 }
 
@@ -251,7 +300,7 @@ async function handleCall(message) {
   if (method === 'close') {
     closingByRpc = true
     try {
-      await session.close()
+      await closeSessionOnce(session)
       const exitFallback = setTimeout(() => { process.exit(0) }, FATAL_EXIT_FALLBACK_MS)
       exitFallback.unref?.()
       send({ type: 'reply', id, ok: true, value: undefined, url: '' }, () => {
