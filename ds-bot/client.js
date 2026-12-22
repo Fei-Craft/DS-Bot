@@ -111271,18 +111271,24 @@ var EMPTY_CATALOG = Object.freeze({
   searchIndex: null,
   models: []
 });
-var styledDocs = /* @__PURE__ */ new WeakSet();
+var styledDocs = /* @__PURE__ */ new WeakMap();
 function ensureIntentStyles() {
   if (typeof document === "undefined" || !document.head) return;
-  if (styledDocs.has(document)) return;
-  styledDocs.add(document);
-  if (document.head.querySelector('style[data-ds-bot="settings-intent"]')) return;
-  const style = document.createElement("style");
-  style.dataset.dsBot = "settings-intent";
-  style.textContent = LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS;
-  const userSheet = document.head.querySelector('style[data-dsh-bot="user-stylesheet"]');
-  if (userSheet) document.head.insertBefore(style, userSheet);
-  else document.head.appendChild(style);
+  let style = styledDocs.get(document);
+  if (!style) {
+    style = document.head.querySelector('style[data-ds-bot="settings-intent"]');
+    if (!style) {
+      style = document.createElement("style");
+      style.dataset.dsBot = "settings-intent";
+      style.textContent = LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS;
+    }
+    styledDocs.set(document, style);
+  }
+  if (!style.isConnected) {
+    const userSheet = document.head.querySelector('style[data-dsh-bot="user-stylesheet"]');
+    if (userSheet) document.head.insertBefore(style, userSheet);
+    else document.head.appendChild(style);
+  }
 }
 var isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
 var hasKeyboard = () => typeof window.matchMedia !== "function" || !window.matchMedia("(pointer: coarse)").matches;
@@ -111303,13 +111309,19 @@ function pagesBox({ width, height }) {
   const tall = Math.min(820, height - 2 * Math.max(32, read("--bt-overlay-top")));
   return { width: Math.min(1100, width - 48), height: tall, y: Math.round((height - read("--bt-chrome-top") - tall) / 2), radius: 26 };
 }
-function useHeld(read, epoch, deps) {
+var sameFlat = (prev, next) => {
+  if (prev === next) return true;
+  if (!prev || !next || typeof prev !== "object" || typeof next !== "object") return false;
+  const keys = Object.keys(next);
+  return keys.length === Object.keys(prev).length && keys.every((key) => prev[key] === next[key]);
+};
+function useHeld(read, epoch, deps, equals = Object.is) {
   const [value, setValue] = (0, import_react111.useState)(null);
   (0, import_react111.useEffect)(() => {
     if (epoch === 0) return void 0;
     let live2 = true;
     void Promise.resolve().then(read).then((next) => {
-      if (live2 && next) setValue(next);
+      if (live2 && next) setValue((prev) => equals(prev, next) ? prev : next);
     }, () => {
     });
     return () => {
@@ -111319,15 +111331,15 @@ function useHeld(read, epoch, deps) {
   return [value, setValue];
 }
 var proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? "system", url: info?.url ?? before.url ?? "", bypass: info?.bypass ?? before.bypass ?? "" });
-function useDevice({ actions, ownWindow, useUpdate, asking, eager, onSaved }) {
+function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
   const bridge3 = globalThis.dsBotApp;
   const askState = (0, import_react111.useRef)({ was: false, count: 0 });
   if (asking && !askState.current.was) askState.current.count += 1;
   askState.current.was = asking;
   const askEpoch = askState.current.count;
-  const deviceEpoch = askEpoch === 0 ? eager ? 1 : 0 : askEpoch + (eager ? 1 : 0);
-  const [proxy, setProxy] = useHeld(() => bridge3?.proxy?.get().then(proxyOf), deviceEpoch, [bridge3]);
-  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus]);
+  const deviceEpoch = 1 + askEpoch;
+  const [proxy, setProxy] = useHeld(() => bridge3?.proxy?.get().then(proxyOf), deviceEpoch, [bridge3], sameFlat);
+  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus], sameFlat);
   const [plugins] = useHeld(() => actions.pluginsList?.(false), askEpoch, [actions.pluginsList]);
   const notify2 = useNotifyPrefs();
   const update = useUpdate?.((value) => value);
@@ -111446,7 +111458,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const [done, setDone] = (0, import_react111.useState)(null);
   const [folds, setFolds] = (0, import_react111.useState)({});
   const catalogNeeded = !paged || text !== "" || phase !== "idle" || rows2.length > 0;
-  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, asking: text !== "", eager: !paged, onSaved: onDeviceSaved });
+  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, asking: text !== "", onSaved: onDeviceSaved });
   const context = (0, import_react111.useMemo)(() => ({ ...base, device, dark }), [base, device, dark]);
   const catalog = (0, import_react111.useMemo)(() => catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG, [catalogNeeded, context]);
   const screen = useWindowSize();
@@ -111530,7 +111542,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       show2(hits.length > 0 ? "preview" : "idle", hits);
     }, PREVIEW_DELAY);
     return () => clearTimeout(timer3);
-  }, [text, device.plugins]);
+  }, [text, device.plugins, device.proxy, device.telemetry]);
   (0, import_react111.useEffect)(() => {
     if (phase !== "done") return void 0;
     const timer3 = setTimeout(() => {

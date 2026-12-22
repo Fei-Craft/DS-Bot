@@ -50,18 +50,24 @@ const EMPTY_CATALOG = Object.freeze({
   models: [],
 })
 
-const styledDocs = new WeakSet()
+const styledDocs = new WeakMap()
 function ensureIntentStyles() {
   if (typeof document === 'undefined' || !document.head) return
-  if (styledDocs.has(document)) return
-  styledDocs.add(document)
-  if (document.head.querySelector('style[data-ds-bot="settings-intent"]')) return
-  const style = document.createElement('style')
-  style.dataset.dsBot = 'settings-intent'
-  style.textContent = LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS
-  const userSheet = document.head.querySelector('style[data-dsh-bot="user-stylesheet"]')
-  if (userSheet) document.head.insertBefore(style, userSheet)
-  else document.head.appendChild(style)
+  let style = styledDocs.get(document)
+  if (!style) {
+    style = document.head.querySelector('style[data-ds-bot="settings-intent"]')
+    if (!style) {
+      style = document.createElement('style')
+      style.dataset.dsBot = 'settings-intent'
+      style.textContent = LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS
+    }
+    styledDocs.set(document, style)
+  }
+  if (!style.isConnected) {
+    const userSheet = document.head.querySelector('style[data-dsh-bot="user-stylesheet"]')
+    if (userSheet) document.head.insertBefore(style, userSheet)
+    else document.head.appendChild(style)
+  }
 }
 
 const isMac = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? '')
@@ -89,14 +95,25 @@ function pagesBox({ width, height }) {
   return { width: Math.min(1100, width - 48), height: tall, y: Math.round((height - read('--bt-chrome-top') - tall) / 2), radius: 26 }
 }
 
+// Shallow equality for small flat device snapshots (proxy / telemetry) so a re-read on
+// typing that returns identical values skips redundant SettingsIntent re-renders.
+const sameFlat = (prev, next) => {
+  if (prev === next) return true
+  if (!prev || !next || typeof prev !== 'object' || typeof next !== 'object') return false
+  const keys = Object.keys(next)
+  return keys.length === Object.keys(prev).length && keys.every(key => prev[key] === next[key])
+}
+
 // A value that lives outside the team's settings, kept as saved. The page below has its own
 // copy, so it is read again each time the user turns to the input.
-function useHeld(read, epoch, deps) {
+function useHeld(read, epoch, deps, equals = Object.is) {
   const [value, setValue] = useState(null)
   useEffect(() => {
     if (epoch === 0) return undefined
     let live = true
-    void Promise.resolve().then(read).then((next) => { if (live && next) setValue(next) }, () => {})
+    void Promise.resolve().then(read).then((next) => {
+      if (live && next) setValue(prev => (equals(prev, next) ? prev : next))
+    }, () => {})
     return () => { live = false }
   }, [epoch, ...deps])
   return [value, setValue]
@@ -106,18 +123,19 @@ const proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? 'sy
 /**
  * The computer's proxy and notifications, the app's updates, what it may report, and the
  * plugins there are.
- * `asking` is whether the input holds words; `eager` reads on mount (compact input entry);
- * `onSaved` tells the page below to read again.
+ * `asking` is whether the input holds words; `onSaved` tells the page below to read again.
  */
-function useDevice({ actions, ownWindow, useUpdate, asking, eager, onSaved }) {
+function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
   const bridge = globalThis.dsBotApp
   const askState = useRef({ was: false, count: 0 })
   if (asking && !askState.current.was) askState.current.count += 1
   askState.current.was = asking
   const askEpoch = askState.current.count
-  const deviceEpoch = askEpoch === 0 ? (eager ? 1 : 0) : askEpoch + (eager ? 1 : 0)
-  const [proxy, setProxy] = useHeld(() => bridge?.proxy?.get().then(proxyOf), deviceEpoch, [bridge])
-  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus])
+  // Read proxy & telemetry immediately on mount so fast paste-and-Enter in full Settings
+  // always sees their controls, and refresh monotonically each time typing begins.
+  const deviceEpoch = 1 + askEpoch
+  const [proxy, setProxy] = useHeld(() => bridge?.proxy?.get().then(proxyOf), deviceEpoch, [bridge], sameFlat)
+  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus], sameFlat)
   const [plugins] = useHeld(() => actions.pluginsList?.(false), askEpoch, [actions.pluginsList])
   const notify = useNotifyPrefs()
   const update = useUpdate?.(value => value)
@@ -239,7 +257,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   // Pages the user opened or closed by hand among the rows, by row.
   const [folds, setFolds] = useState({})
   const catalogNeeded = !paged || text !== '' || phase !== 'idle' || rows.length > 0
-  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? (dsh === undefined), useUpdate, asking: text !== '', eager: !paged, onSaved: onDeviceSaved })
+  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? (dsh === undefined), useUpdate, asking: text !== '', onSaved: onDeviceSaved })
   const context = useMemo(() => ({ ...base, device, dark }), [base, device, dark])
   const catalog = useMemo(() => (catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG), [catalogNeeded, context])
   const screen = useWindowSize()
@@ -321,8 +339,8 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       show(hits.length > 0 ? 'preview' : 'idle', hits)
     }, PREVIEW_DELAY)
     return () => clearTimeout(timer)
-    // Plugins are read once the first letter is typed: their rows join when the list is there.
-  }, [text, device.plugins])
+    // Plugins, proxy, and telemetry may resolve after typing starts: refresh hits when they arrive.
+  }, [text, device.plugins, device.proxy, device.telemetry])
   useEffect(() => {
     if (phase !== 'done') return undefined
     const timer = setTimeout(() => { if (latest.current.phase === 'done') { setDone(null); show('idle') } }, DONE_MS)

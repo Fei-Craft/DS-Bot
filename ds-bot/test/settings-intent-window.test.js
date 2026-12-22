@@ -705,12 +705,48 @@ test('full settings keeps a fixed console height across pages and never uses SVG
     assert.equal(sheet.style.height, initialHeight)
     await ui.escape()
     assert.equal(sheet.style.height, initialHeight)
-    // Stylesheet is installed once in document.head rather than remounted per open.
+    // Stylesheet is installed once in document.head rather than remounted per open, and
+    // re-attaches cleanly if detached externally (e.g. plugin unload / DOM cleanup).
     assert.equal(window.document.head.querySelectorAll('style[data-ds-bot="settings-intent"]').length, 1)
+    window.document.head.querySelector('style[data-ds-bot="settings-intent"]').remove()
+    assert.equal(window.document.head.querySelector('style[data-ds-bot="settings-intent"]'), null)
+    const reopened = await open({ page: 'appearance' })
+    assert.equal(window.document.head.querySelectorAll('style[data-ds-bot="settings-intent"]').length, 1)
+    await reopened.close()
   } finally {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })
   }
+})
+
+test('full Settings loads proxy/telemetry on mount so slow IPC still refreshes preview and clearing input avoids extra fetches', async (t) => {
+  let getCalls = 0
+  const resolvers = []
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: {
+      get: () => {
+        getCalls += 1
+        return new Promise((resolve) => { resolvers.push(() => resolve({ mode: 'system', url: '', bypass: '' })) })
+      },
+      set: async next => next,
+    },
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+  // Appearance page does not mount NetworkSection, isolating SettingsIntent's own useDevice reads.
+  const ui = await open({ page: 'appearance' })
+  assert.equal(getCalls, 1)
+  await ui.type('proxy')
+  await ui.wait(200)
+  // Resolve after PREVIEW_DELAY (140ms): preview must refresh with the real control.
+  await act(async () => { for (const done of resolvers.splice(0)) done() })
+  await ui.wait(200)
+  assert.ok(ui.$('.bt-intent-cover .bt-intent-item .bt-seg'), 'late-resolving proxy refreshes preview rows')
+  const callsAfterTyping = getCalls
+  // Clearing input must not re-fetch proxy.
+  await ui.escape()
+  await ui.wait(50)
+  assert.equal(getCalls, callsAfterTyping)
 })
 
 test('intentCatalog builds a reusable searchIndex shared by previewRows', () => {
