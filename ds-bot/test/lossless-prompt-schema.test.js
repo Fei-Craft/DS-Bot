@@ -102,34 +102,51 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     const orderedB = orderToolsByStability(botB, { teamToolNames, mainToolNames }).map(t => t.name)
 
     assert.deepEqual(orderedA, [
+      'run_code',
       'bash', 'read',
-      'list_bots', 'run_code', 'show_view',
+      'list_bots', 'show_view',
       'browser_open', 'mcp__airtable__list_records', 'mcp__github__create_issue',
     ])
     assert.deepEqual(orderedB, [
+      'run_code',
       'bash', 'read',
-      'list_bots', 'run_code', 'show_view',
+      'list_bots', 'show_view',
       'create_bot',
       'mcp__notion__search',
     ])
     // Both Bots share an identical 5-tool prefix despite Bot A having mcp__airtable__* (alphabetically ahead of `bash`!).
     assert.deepEqual(orderedA.slice(0, 5), orderedB.slice(0, 5))
-    assert.equal(stabilityBucketOf('mcp__alpha__z', { teamToolNames, mainToolNames }), 3)
-    // Optional / capability-pack tools without known prefixes also land in tail bucket 3.
-    assert.equal(stabilityBucketOf('cua', { teamToolNames, mainToolNames }), 3)
-    assert.equal(stabilityBucketOf('document_render', { teamToolNames, mainToolNames }), 3)
-    assert.equal(stabilityBucketOf('read', { teamToolNames, mainToolNames }), 0)
+    assert.equal(stabilityBucketOf('run_code', { teamToolNames, mainToolNames }), 0)
+    assert.equal(stabilityBucketOf('read', { teamToolNames, mainToolNames }), 1)
+    assert.equal(stabilityBucketOf('list_bots', { teamToolNames, mainToolNames }), 2)
+    assert.equal(stabilityBucketOf('create_bot', { teamToolNames, mainToolNames }), 3)
+    assert.equal(stabilityBucketOf('mcp__alpha__z', { teamToolNames, mainToolNames }), 4)
+    // Optional / capability-pack tools without known prefixes also land in tail bucket 4.
+    assert.equal(stabilityBucketOf('cua', { teamToolNames, mainToolNames }), 4)
+    assert.equal(stabilityBucketOf('document_render', { teamToolNames, mainToolNames }), 4)
+
+    // Code Mode entrypoint order ['run_code', 'read', 'wait_for_script'] must stay untouched (same reference!).
+    const codeModeTools = [{ name: 'run_code' }, { name: 'read' }, { name: 'wait_for_script' }]
+    assert.equal(orderToolsByStability(codeModeTools, { teamToolNames, mainToolNames }), codeModeTools)
   })
 })
 
 describe('show_view compact schema & self-correcting error reference', () => {
   test('keeps show_view schema concise while exposing full component specs on validation error', () => {
-    const schemaBytes = JSON.stringify(showViewParameters).length + showViewDescription().length
-    assert.ok(schemaBytes < 1_800, `expected concise show_view schema (<1800 chars), got ${schemaBytes}`)
+    // Measure full assembled show_view tool definition (including production IM suffix and report_issue param).
+    const assembledDesc = `${showViewDescription({ where: 'your own chat or an IM-origin group' })} IM forms and multi-select views show instructions for replying with !card <code> and typed values. Group replies must mention the Bot. Bare codes never answer cards.`
+    const assembledParams = {
+      ...showViewParameters,
+      report_issue: { type: 'string', description: 'Only for DS Bot issue approval: use the exact arguments from prepare_ds_bot_issue' },
+    }
+    const schemaBytes = JSON.stringify(assembledParams).length + assembledDesc.length
+    assert.ok(schemaBytes < 2_500, `expected concise assembled show_view schema (<2500 chars), got ${schemaBytes}`)
+    assert.ok(showViewParameters.view.description.includes('mathPoints'))
+    assert.ok(showViewParameters.view.description.includes('locations'))
     assert.ok(DEEP_VIEW_COMPONENT_SPECS.chart.includes('waterfall'))
     assert.ok(DEEP_VIEW_COMPONENT_SPECS.formula.includes('clamp'))
 
-    const hint = deepViewErrorHint('chart requires categories and series', {
+    const hint = deepViewErrorHint('view.children[0].categories: expected a non-empty array', {
       type: 'stack',
       children: [{ type: 'chart', kind: 'line' }, { type: 'metric', label: 'A', value: { '=': '1+1' } }],
     })
@@ -155,6 +172,37 @@ describe('show_view compact schema & self-correcting error reference', () => {
     assert.ok(typeof realValidation.error === 'string' && realValidation.error.length > 0)
     const deepHint = deepViewErrorHint(realValidation.error, complexView)
     assert.ok(deepHint.includes('chart: { type: "chart"'), `expected chart spec for real error "${realValidation.error}", got: ${deepHint}`)
+
+    // Tab panel missing label with 3+ leaf component types inside: tabs spec MUST be placed first!
+    const badTabsView = {
+      type: 'tabs',
+      children: [
+        {
+          type: 'stack',
+          children: [
+            { type: 'text', text: 'Overview' },
+            { type: 'badge', text: 'Live' },
+            { type: 'metric', label: 'Users', value: 42 },
+            { type: 'callout', text: 'Note' },
+          ],
+        },
+        { type: 'stack', label: 'Second', children: [{ type: 'text', text: 'B' }] },
+      ],
+    }
+    const tabsErr = resolveViewInput('Tabs', badTabsView)
+    assert.ok(typeof tabsErr.error === 'string' && tabsErr.error.length > 0)
+    const tabsHint = deepViewErrorHint(tabsErr.error, badTabsView)
+    assert.ok(tabsHint.includes('tabs: { type: "tabs"'), `expected tabs spec for missing panel label "${tabsErr.error}", got: ${tabsHint}`)
+
+    // deepui-lang string with English words ("number", "input", "form") in error/string literals
+    // must NOT crowd out actual failing DSL constructor (`Chart`).
+    const dslErrHint = deepViewErrorHint(
+      'expected a finite number for invalid input in Chart',
+      'c = Chart({ kind: "line" })\nmsg = Text("Enter a valid number in the form input")\nroot = Stack([c, msg])',
+    )
+    assert.ok(dslErrHint.includes('chart: { type: "chart"'), `expected chart spec from DSL constructor, got: ${dslErrHint}`)
+    assert.ok(!dslErrHint.includes('number: { type: "number"'), `must not match English word "number": ${dslErrHint}`)
+    assert.ok(!dslErrHint.includes('form: { type: "form"'), `must not match English word "form": ${dslErrHint}`)
 
     // Verify corrected specs for tabs, badge, callout, slider, number match real validator.
     const validRes = resolveViewInput('Tabs Demo', {

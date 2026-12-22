@@ -35,7 +35,48 @@ export const DEEP_VIEW_COMPONENT_SPECS = /* @__PURE__ */ Object.freeze({
 
 const LAYOUT_TYPES = /* @__PURE__ */ new Set(['stack', 'row', 'tabs'])
 
-// Follow validator error paths like `root.children[4].categories` or `view.children[1]`
+const DSL_CONSTRUCTOR_RE = /\b(Stack|Row|Tabs|Text|Callout|Badge|Metric|Progress|Table|Chart|Steps|Sources|Image|Html|Flow|Math|Map|Slider|Number|Choice|Toggle|Input|Options|Confirm|Form|Submit)\s*\(/g
+const EXPLICIT_TYPE_ERROR_RE = /\b(?:unknown\s+)?(?:component\s+)?type\s+["'`]?([a-z]+)["'`]?/gi
+const FORMULA_ERROR_RE = /\b(?:formula|expression)\b/i
+
+function stripQuotedLiterals(text) {
+  let out = ''
+  let quote = ''
+  let escaped = false
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote !== '') {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === quote) {
+        quote = ''
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ' '
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+function collectDslConstructors(text, into) {
+  if (typeof text !== 'string' || text === '') return
+  const cleaned = stripQuotedLiterals(text)
+  DSL_CONSTRUCTOR_RE.lastIndex = 0
+  let match
+  while ((match = DSL_CONSTRUCTOR_RE.exec(cleaned)) !== null) {
+    const key = match[1].toLowerCase()
+    if (Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, key)) into.add(key)
+  }
+}
+
+// Follow validator error paths like `root.children[4].categories` or `view.children[1].label`
 // back to the exact failing component in `rawView` so its spec is always placed first.
 function resolveFailingPathTypes(rawView, errorText) {
   const types = new Set()
@@ -44,27 +85,42 @@ function resolveFailingPathTypes(rawView, errorText) {
   if (!pathMatch) return types
   let cur = rawView
   let lastType = typeof cur?.type === 'string' && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, cur.type) ? cur.type : undefined
+  let parentType
   const segments = [...pathMatch[1].matchAll(/\.([a-zA-Z0-9_]+)|\[(\d+)\]/g)]
+  const lastSeg = segments[segments.length - 1]
+  const lastKey = lastSeg ? (lastSeg[1] !== undefined ? lastSeg[1] : Number(lastSeg[2])) : undefined
   for (const seg of segments) {
     if (cur === null || typeof cur !== 'object') break
     const key = seg[1] !== undefined ? seg[1] : Number(seg[2])
     if (!Object.hasOwn(cur, key)) break
     cur = cur[key]
     if (cur !== null && typeof cur === 'object' && typeof cur.type === 'string' && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, cur.type)) {
+      parentType = lastType
       lastType = cur.type
     }
+  }
+  // Tab panel labels are required by `tabs` (`checkPanels`), whereas standalone
+  // `stack`/`row` specs mark `label?` as optional. Put `tabs` first on `.label` errors.
+  if (lastKey === 'label' && parentType === 'tabs') {
+    types.add('tabs')
   }
   if (lastType !== undefined) types.add(lastType)
   return types
 }
 
-function collectMentionedTypes(rawView, errorText) {
-  const fromPath = resolveFailingPathTypes(rawView, errorText)
+function collectMentionedTypes(rawView, errorText, existingView) {
+  const pathTarget = rawView !== null && typeof rawView === 'object' ? rawView : existingView
+  const fromPath = resolveFailingPathTypes(pathTarget, errorText)
   const fromError = new Set()
-  const errLower = String(errorText ?? '').toLowerCase()
-  for (const key of Object.keys(DEEP_VIEW_COMPONENT_SPECS)) {
-    if (new RegExp(`\\b${key}\\b`, 'i').test(errLower)) fromError.add(key)
+  const errStr = String(errorText ?? '')
+  EXPLICIT_TYPE_ERROR_RE.lastIndex = 0
+  let m
+  while ((m = EXPLICIT_TYPE_ERROR_RE.exec(errStr)) !== null) {
+    const key = m[1].toLowerCase()
+    if (Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, key)) fromError.add(key)
   }
+  collectDslConstructors(errStr, fromError)
+  if (FORMULA_ERROR_RE.test(errStr)) fromError.add('formula')
 
   const fromView = new Set()
   const scan = (node, depth = 0) => {
@@ -78,17 +134,16 @@ function collectMentionedTypes(rawView, errorText) {
       else if (val !== null && typeof val === 'object') scan(val, depth + 1)
     }
   }
-  scan(rawView)
-  if (typeof rawView === 'string') {
-    const viewLower = rawView.toLowerCase()
-    for (const key of Object.keys(DEEP_VIEW_COMPONENT_SPECS)) {
-      if (new RegExp(`\\b${key}\\b`, 'i').test(viewLower)) fromView.add(key)
-    }
+  if (rawView !== null && typeof rawView === 'object') {
+    scan(rawView)
+  } else if (typeof rawView === 'string') {
+    collectDslConstructors(rawView, fromView)
+    if (existingView !== null && typeof existingView === 'object') scan(existingView)
   }
 
   // Prioritize: (1) exact failing node resolved from validator path, (2) non-layout
-  // types named in the error, (3) layout types named in the error, (4) non-layout
-  // leaf types from the view, (5) layout containers.
+  // types explicitly named in the error, (3) layout types explicitly named in the error,
+  // (4) non-layout leaf types from the view, (5) layout containers.
   const ordered = [
     ...fromPath,
     ...[...fromError].filter(t => !fromPath.has(t) && !LAYOUT_TYPES.has(t)),
@@ -101,10 +156,10 @@ function collectMentionedTypes(rawView, errorText) {
 
 const NON_SCHEMA_ERROR_RE = /\b(?:the limit is \d+|cannot be an id|too deep|too many)\b/i
 
-export function deepViewErrorHint(errorMessage, rawView) {
+export function deepViewErrorHint(errorMessage, rawView, existingView) {
   const base = String(errorMessage ?? 'Invalid view.')
   if (NON_SCHEMA_ERROR_RE.test(base)) return base
-  const types = collectMentionedTypes(rawView, base)
+  const types = collectMentionedTypes(rawView, base, existingView)
   if (types.length === 0) return base
   const specs = types.map(name => `- ${DEEP_VIEW_COMPONENT_SPECS[name]}`).join('\n')
   return `${base}\n\nComponent spec reference:\n${specs}`
@@ -118,7 +173,7 @@ export const showViewParameters = {
       { type: 'string', description: 'deepui-lang lines (root = Stack([...]), one statement per line); with view_id, only changed statements.' },
     ],
     required: true,
-    description: 'Deep View JSON { type, ...props } or deepui-lang string (<=8 KB). Layout: stack, row (1-16 children; outermost supports let), tabs (2-8 panels). Display: text, callout, badge, metric, progress, table ({ columns, rows }), chart (bar|hbar|line|area|donut|scatter|sparkline|histogram|waterfall), steps, sources, image, html. Interactive/diagrams: flow, math, map, slider, number, choice, toggle, input, plus live formulas ({ "=": "expr" }). Answer controls (end turn): options, confirm, form, submit.',
+    description: 'Deep View JSON { type, ...props } or deepui-lang string (<=8 KB). Layout: stack/row ({ children, let?, label? }, 1-16), tabs ({ children: [stack|row with label] }, 2-8). Display: text ({ text, tone?: "muted" }), callout ({ text, tone? }), badge ({ text, tone? }), metric ({ label, value, unit?, delta?, trend? }), progress ({ percent|(value,max)|segments }), table ({ columns: [{ key, label }], rows }), chart ({ kind?, categories, series } or scatter { data, xKey, yKey }), steps ({ items: [{ label, status? }] }), sources ({ items: [{ label, url }] }), image ({ src, alt }), html ({ html, summary }). Interactive/diagrams: flow ({ nodes, edges? }), math ({ mathPoints, curves? }), map ({ locations, routes? }), slider ({ min, max, value }), number ({ value, min?, max? }), choice ({ options }), toggle ({ value? }), input ({ label }), formulas ({ "=": "expr" }). Answer controls (end turn): options ({ options }), confirm, form ({ fields }), submit.',
   },
   await_reply: { type: 'boolean', description: 'Wait for submission; answer controls always wait, display-only views cannot.' },
   view_id: { type: 'string', description: 'Existing viewId to patch in place (deepui-lang); omit for a new card.' },

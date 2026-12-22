@@ -5,8 +5,14 @@
 // cached tool prefix. Grouping by stability places universal tools first and
 // per-Bot tail tools last while remaining 100% deterministic.
 
-// Universal core tools shared by every Bot on the same model/engine.
-// (`ask_user` and `show_view` are registered via `rt.teamTools` and land in bucket 1.)
+// Bucket 0: Code Mode primary entrypoint. Keeping `run_code` ahead of `read`
+// preserves Code Mode's assembled order `['run_code', 'read', 'wait_for_script']`.
+const CODE_MODE_ENTRYPOINT_TOOLS = new Set([
+  'run_code',
+])
+
+// Bucket 1: Universal core tools shared by every Bot on the same model/engine.
+// (`ask_user` and `show_view` are registered via `rt.teamTools` and land in bucket 2.)
 const UNIVERSAL_BASE_TOOLS = new Set([
   'apply_patch',
   'bash',
@@ -19,20 +25,21 @@ const UNIVERSAL_BASE_TOOLS = new Set([
   'skill',
   'terminal_read',
   'terminal_send',
+  'wait_for_script',
   'web_fetch',
   'web_search',
   'write',
 ])
 
+// Bucket 2: Shared meta + team tools available to all Bots.
 const SHARED_META_TOOLS = new Set([
-  'run_code',
-  'wait_for_script',
   'tool_search',
   'mcp_search',
   'mcp_call',
   'mcp_invoke',
 ])
 
+// Bucket 3: Role / group / Main-Bot tools.
 const ROLE_OR_GROUP_TOOLS = new Set([
   'create_bot',
   'stop_bot',
@@ -49,6 +56,7 @@ const ROLE_OR_GROUP_TOOLS = new Set([
   'vault_shell',
 ])
 
+// Bucket 4: Per-Bot tail tools (MCP connectors, browser, computer, mail, x, optional packs).
 const PER_BOT_TAIL_PREFIXES = [
   'mcp__',
   'browser_',
@@ -62,14 +70,15 @@ function cmpCodeUnit(a, b) {
 }
 
 export function stabilityBucketOf(name, { teamToolNames, mainToolNames } = {}) {
-  if (typeof name !== 'string' || name === '') return 3
-  if (PER_BOT_TAIL_PREFIXES.some(prefix => name.startsWith(prefix))) return 3
-  if (ROLE_OR_GROUP_TOOLS.has(name) || mainToolNames?.has(name)) return 2
-  if (SHARED_META_TOOLS.has(name) || teamToolNames?.has(name)) return 1
-  if (UNIVERSAL_BASE_TOOLS.has(name)) return 0
+  if (typeof name !== 'string' || name === '') return 4
+  if (PER_BOT_TAIL_PREFIXES.some(prefix => name.startsWith(prefix))) return 4
+  if (CODE_MODE_ENTRYPOINT_TOOLS.has(name)) return 0
+  if (UNIVERSAL_BASE_TOOLS.has(name)) return 1
+  if (ROLE_OR_GROUP_TOOLS.has(name) || mainToolNames?.has(name)) return 3
+  if (SHARED_META_TOOLS.has(name) || teamToolNames?.has(name)) return 2
   // Unknown optional / capability-pack tools (e.g. `cua`, `document_render`, custom
   // plugin tools) belong in the tail bucket so they never shift shared prefixes.
-  return 3
+  return 4
 }
 
 export function orderToolsByStability(tools, options = {}) {

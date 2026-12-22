@@ -2195,7 +2195,7 @@ export function install(rt) {
         if (baseRevision !== existing.revision) return `View "${viewId}" is at revision ${existing.revision}, not ${baseRevision}.`
       }
       const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
-      if (resolved.error !== undefined) return deepViewErrorHint(resolved.error, args.view)
+      if (resolved.error !== undefined) return deepViewErrorHint(resolved.error, args.view, baseRevision !== undefined ? existing?.view : undefined)
       const checked = resolved.shown
       const title = checked.title
       const view = checked.view
@@ -3659,6 +3659,10 @@ export function install(rt) {
     }
   }
 
+  const mainOnlyToolSet = new Set(MAIN_ONLY_TOOLS)
+  let cachedTeamToolNames = null
+  let cachedTeamToolCount = -1
+
   ctx.on('system-prompt/assemble', async function scopeTeamTools(_assembly, context, next) {
     flushPendingToolMasks()
     const agent = context?.agent
@@ -3706,15 +3710,18 @@ export function install(rt) {
     }
     const filtered = filterAssembled(agent, id, assembled)
     if (!rt.isBotSession(id) || rt.contextRuntime?.isLocal?.(agent?.session ?? id) === true) return filtered
-    const ordered = Array.isArray(filtered?.tools) && filtered.tools.length > 1
-      ? {
-        ...filtered,
-        tools: orderToolsByStability(filtered.tools, {
-          teamToolNames: new Set(rt.teamTools.map(def => def.name)),
-          mainToolNames: new Set(MAIN_ONLY_TOOLS),
-        }),
+    let ordered = filtered
+    if (Array.isArray(filtered?.tools) && filtered.tools.length > 1) {
+      if (cachedTeamToolNames === null || cachedTeamToolCount !== rt.teamTools.length) {
+        cachedTeamToolNames = new Set(rt.teamTools.map(def => def.name))
+        cachedTeamToolCount = rt.teamTools.length
       }
-      : filtered
+      const orderedTools = orderToolsByStability(filtered.tools, {
+        teamToolNames: cachedTeamToolNames,
+        mainToolNames: mainOnlyToolSet,
+      })
+      if (orderedTools !== filtered.tools) ordered = { ...filtered, tools: orderedTools }
+    }
     return systemPromptPinner.stabilize(agent, id, ordered)
   })
 

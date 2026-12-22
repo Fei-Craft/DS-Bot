@@ -214,7 +214,8 @@ test('a Bot assembly can omit sections and tools without per-Agent hooks', async
   const mainResult = await listener({}, { agent: host.agentOf('a') }, async () => sample())
   assert.deepEqual(mainResult, {
     sections: [{ name: 'tool:create_bot' }, { name: 'keep' }],
-    tools: [{ name: 'create_bot' }, { name: 'list_bots' }],
+    // Shared team tools (`list_bots`) are stability-ordered ahead of Main-only tools (`create_bot`).
+    tools: [{ name: 'list_bots' }, { name: 'create_bot' }],
   })
   const botResult = await listener({}, { agent: host.agentOf('b') }, async () => sample())
   assert.deepEqual(botResult, {
@@ -733,7 +734,6 @@ test('a connector tool schema reaches the model without unions, and other tools 
     type: 'string',
     enum: ['ASC', 'DESC'],
     description: 'Sort Order',
-    title: 'Sort Order',
   })
   assert.equal(connector.parameters.type, 'object')
   // Another tool's schema is the same object: it was already plain.
