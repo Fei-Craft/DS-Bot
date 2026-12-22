@@ -2005,7 +2005,7 @@ export function install(rt) {
         case 'local-agent-profile-update':
         case 'local-agent-profile-remove':
           await rt.load()
-          return ok(await rt.localAgentsEndpoint(endpoint, body))
+          return ok(await rt.localAgentsEndpoint(endpoint, body, { remote }))
         case 'bot-move-to-background': {
           return fail('Moving a live turn to a background task has been retired. Queue your message or delegate to another Bot.', 'bot/unsupported')
         }

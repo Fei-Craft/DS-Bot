@@ -887,6 +887,8 @@ export interface HostRuntime {
   /** @owner src/host/local-agents/index.js */
   isLocalAgentAvailable: any
   /** @owner src/host/local-agents/index.js */
+  isLocalAgentEnabled: any
+  /** @owner src/host/local-agents/index.js */
   isLocalAgentInstalled: any
   /** @owner src/host/local-agents/index.js */
   isLocalAgentRef: any
@@ -1174,6 +1176,8 @@ export interface HostRuntime {
   onLoad: any
   /** @owner src/host/extra-folders.js */
   onLocalAgent: any
+  /** @owner src/host/local-agents/index.js */
+  onLocalAgentsStoreSync: any
   /** @owner src/host/feed.js */
   onLocalFeedClients: any
   /** @owner src/host/session-controls.js */
@@ -1782,6 +1786,8 @@ export interface HostRuntime {
   stopBlockedPartRuns: any
   /** @owner src/host/turns.js */
   stopChat: any
+  /** @owner src/host/local-agents/index.js */
+  stopLocalAgentAccounts: any
   /** @owner src/host/bot-tasks.js */
   stopMemberRoomTasks: any
   /** @owner src/host/groups.js */

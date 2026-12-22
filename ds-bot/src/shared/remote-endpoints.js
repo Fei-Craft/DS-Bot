@@ -29,8 +29,8 @@ export const TEAM_ENDPOINTS = new Set([
   'hello', 'im-add', 'im-chat', 'im-login-start',
   'im-login-wait', 'im-pair', 'im-remove', 'im-retry',
   'im-unpair', 'im-update', 'image', 'learning-answer',
-  'local-agent-add', 'local-agent-models', 'local-agent-profile-add', 'local-agent-profile-remove',
-  'local-agent-profile-update', 'local-agent-refresh', 'local-agent-remove', 'local-agent-update',
+  'local-agent-add', 'local-agent-global-update', 'local-agent-models', 'local-agent-profile-add', 'local-agent-profile-remove',
+  'local-agent-profile-reorder', 'local-agent-profile-update', 'local-agent-refresh', 'local-agent-remove', 'local-agent-update',
   'local-agents', 'mail-account-add', 'mail-account-remove', 'mail-rule-set',
   'mail-send-answer', 'mail-sign-in-code', 'markdown-image', 'memory-add',
   'memory-ask', 'memory-edit', 'memory-forget', 'memory-history',
@@ -93,6 +93,8 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // The CLI account center exposes this computer's config directories and runs
   // the official CLIs' login flows; neither may leak to a paired device.
   'local-agent-accounts',
+  'local-agent-account-refresh',
+  'local-agent-cooldown-clear',
   'local-agent-login-begin',
   'local-agent-login-status',
   'local-agent-login-submit',
@@ -157,7 +159,7 @@ export function computerOnlyError(endpoint) {
   if (endpoint.startsWith('speech-')) return { code: 'bot/refused', message: 'Voice input settings and transcription are available on the computer', details: {} }
   if (endpoint.startsWith('telemetry-')) return { code: 'bot/refused', message: 'Privacy and telemetry settings are managed on the computer', details: {} }
   if (endpoint === 'folder-pick') return { code: 'bot/refused', message: 'Folders are chosen in a window on the computer', details: {} }
-  if (endpoint === 'local-agent-accounts' || endpoint.startsWith('local-agent-login-') || endpoint === 'local-agent-logout') return { code: 'bot/refused', message: 'Local agent accounts and sign-in are managed on the computer', details: {} }
+  if (endpoint === 'local-agent-accounts' || endpoint === 'local-agent-account-refresh' || endpoint === 'local-agent-cooldown-clear' || endpoint.startsWith('local-agent-login-') || endpoint === 'local-agent-logout') return { code: 'bot/refused', message: 'Local agent accounts and sign-in are managed on the computer', details: {} }
   if (endpoint.startsWith('computer-')) return { code: 'bot/refused', message: 'Computer use is controlled on the computer', details: {} }
   if (endpoint === 'connector-import-scan' || endpoint === 'connector-import') return { code: 'bot/refused', message: 'Connector imports read apps on this computer', details: {} }
   return { code: 'bot/refused', message: 'This action is available in the window on the computer', details: {} }

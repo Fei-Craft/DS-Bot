@@ -16,15 +16,19 @@ export const PROFILE_SEPARATOR = '@'
 const PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const BLOCKED_PROFILE_ENV = new Set([
-  'PATH', 'NODE_OPTIONS', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
-  'ACP_BACKEND', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
-  'CLAUDE_CODE_OAUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY', 'ELECTRON_RUN_AS_NODE',
+  'PATH', 'NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
+  'BASH_ENV', 'ENV', 'CDPATH', 'ZDOTDIR', 'PERL5OPT', 'RUBYOPT',
+  'GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_EXEC_PATH', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TEMPLATE_DIR',
+  'ACP_BACKEND', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_API_BASE',
+  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
+  'CLAUDE_CODE_OAUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY',
+  'CURSOR_API_KEY', 'WINDSURF_API_KEY', 'ELECTRON_RUN_AS_NODE',
   // GROK_AUTH_PATH points Grok at one file anywhere on disk; inside an isolated
   // profile it would let two profiles share one auth store. GROK_HOME alone
   // decides where a profile's auth.json lives.
   'GROK_AUTH_PATH',
 ])
-const BLOCKED_PROFILE_ENV_PREFIX = ['DS_BOT_', 'DSH_', 'ANTIGRAVITY_', 'AGY_', 'DEEPSEEK_', 'DYLD_']
+const BLOCKED_PROFILE_ENV_PREFIX = ['DS_BOT_', 'DSH_', 'ANTIGRAVITY_', 'AGY_', 'DEEPSEEK_', 'DYLD_', 'PYTHON']
 
 // `args` run verbatim (no shell). `env` merges over the sanitized environment.
 // `signedIn` checks a CLI status command, a credential file (in the home
@@ -662,7 +666,23 @@ export function slugifyProfileId(name, existingIds = new Set()) {
   }
 }
 
-export function validateProfile({ id, baseRoute, name, configDir, env }, {
+export function validateGlobalConfig(baseRoute, raw = {}) {
+  const cleanBase = String(baseRoute ?? '').trim()
+  if (ENGINES[cleanBase] === undefined) throw new Error('Choose a built-in local agent')
+  if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Global account settings must be an object')
+  }
+  const out = {}
+  if (raw.name !== undefined && raw.name !== null) {
+    const cleanName = String(raw.name).trim().slice(0, 32)
+    if (cleanName !== '') out.name = cleanName
+  }
+  if (raw.enabled === false) out.enabled = false
+  if (raw.autoFailover === false) out.autoFailover = false
+  return out
+}
+
+export function validateProfile({ id, baseRoute, name, configDir, env, enabled, autoFailover }, {
   existingIds,
   existingProfiles,
   home,
@@ -718,6 +738,8 @@ export function validateProfile({ id, baseRoute, name, configDir, env }, {
     name: cleanName,
     ...(cleanDir !== undefined ? { configDir: cleanDir } : {}),
     ...(Object.keys(cleanEnv).length > 0 ? { env: cleanEnv } : {}),
+    ...(enabled === false ? { enabled: false } : {}),
+    ...(autoFailover === false ? { autoFailover: false } : {}),
   }
 }
 
@@ -782,8 +804,24 @@ export function grokSocketIsolationAvailable(version) {
   return compareVersions(version, MIN_GROK_SOCKET_VERSION) >= 0
 }
 
-export function engineOf(route, custom = [], profiles = [], { home, platform = process.platform } = {}) {
-  if (ENGINES[route] !== undefined) return ENGINES[route]
+export function engineOf(route, custom = [], profiles = [], { home, platform = process.platform, globals } = {}) {
+  if (ENGINES[route] !== undefined) {
+    const base = ENGINES[route]
+    const globalCfg = globals && typeof globals === 'object' && Object.hasOwn(globals, route) ? globals[route] : undefined
+    const alias = typeof globalCfg?.name === 'string' && globalCfg.name.trim() !== '' ? globalCfg.name.trim() : undefined
+    const enabled = globalCfg?.enabled !== false
+    const autoFailover = globalCfg?.autoFailover !== false
+    if (alias !== undefined || !enabled || !autoFailover) {
+      return {
+        ...base,
+        ...(alias !== undefined ? { name: `${base.name} (${alias})`, alias } : {}),
+        baseName: base.name,
+        enabled,
+        autoFailover,
+      }
+    }
+    return base
+  }
   if (route.startsWith(CUSTOM_PREFIX)) {
     const entry = custom.find(agent => agent.id === route.slice(CUSTOM_PREFIX.length))
     if (entry !== undefined) {
@@ -809,12 +847,15 @@ export function engineOf(route, custom = [], profiles = [], { home, platform = p
       const spec = {
         ...base,
         name: `${base.name} (${entry.name})`,
+        baseName: base.name,
         baseRoute: split.baseRoute,
         profileId: split.profileId,
         profileName: entry.name,
         profileDir,
         profileEnvKey,
         env,
+        enabled: entry.enabled !== false,
+        autoFailover: entry.autoFailover !== false,
         profile: true,
       }
       if (base.id === 'grok-cli') {

@@ -35,25 +35,48 @@ let lastQuotaWarmAt = 0
 let quotaWarmDisabled = false
 const routeMinSeq = new Map() // route -> min valid seq
 const routeInvalidatedAt = new Map() // route -> timestamp of last explicit invalidation
-const quotaCache = new Map() // route -> { result, updatedAt }
-const quotaInFlight = new Map() // route -> { promise, refresh, seq }
+const routeConfigGens = new Map() // route -> last observed host configGen
+const quotaCache = new Map() // route -> { result, updatedAt, configGen }
+const quotaInFlight = new Map() // route -> { promise, refresh, seq, configGen }
 const quotaListeners = new Set()
 
 const minSeqFor = route => Math.max(globalMinSeq, routeMinSeq.get(route) ?? 0)
+
+export function syncClientQuotaConfigGens(entries) {
+  const changed = []
+  for (const entry of entries ?? []) {
+    if (typeof entry?.route !== 'string' || entry.route === '') continue
+    if (typeof entry.configGen !== 'number') continue
+    const prev = routeConfigGens.get(entry.route)
+    const cached = quotaCache.get(entry.route)
+    const inFlight = quotaInFlight.get(entry.route)
+    const stale = (prev !== undefined && prev !== entry.configGen)
+      || (cached !== undefined && cached.configGen !== entry.configGen)
+      || (inFlight !== undefined && inFlight.configGen !== entry.configGen)
+    if (stale) changed.push(entry.route)
+    routeConfigGens.set(entry.route, entry.configGen)
+  }
+  if (changed.length > 0) invalidateClientQuotas(changed)
+  return changed
+}
 
 const notifyQuotaListeners = () => {
   for (const listener of [...quotaListeners]) listener()
 }
 
-function seedQuotaEntry(route, value) {
+function seedQuotaEntry(route, value, entryConfigGen = routeConfigGens.get(route)) {
   if (!route || value === null || value === undefined) return false
   const invalidatedAt = Math.max(globalInvalidatedAt, routeInvalidatedAt.get(route) ?? 0)
   if (invalidatedAt > 0 && (typeof value.fetchedAt !== 'number' || value.fetchedAt < invalidatedAt)) {
     return false
   }
-  const existing = quotaCache.get(route)?.result
-  if (existing === undefined || existing === null || ((value.fetchedAt ?? 0) > (existing.fetchedAt ?? 0))) {
-    quotaCache.set(route, { result: value, updatedAt: value.fetchedAt ?? Date.now() })
+  const existingEntry = quotaCache.get(route)
+  const existing = existingEntry?.result
+  const existingGenMismatch = existingEntry !== undefined
+    && entryConfigGen !== undefined
+    && existingEntry.configGen !== entryConfigGen
+  if (existingGenMismatch || existing === undefined || existing === null || ((value.fetchedAt ?? 0) > (existing.fetchedAt ?? 0))) {
+    quotaCache.set(route, { result: value, updatedAt: value.fetchedAt ?? Date.now(), configGen: entryConfigGen })
     return true
   }
   return false
@@ -61,21 +84,33 @@ function seedQuotaEntry(route, value) {
 
 function readSharedQuota(route, { refresh = false } = {}) {
   if (!route) return Promise.resolve(null)
+  const expectedConfigGen = routeConfigGens.get(route)
   const existingFlight = quotaInFlight.get(route)
-  // Reuse an in-flight probe unless a forced refresh needs to supersede a background prefetch.
-  if (existingFlight !== undefined && (!refresh || existingFlight.refresh)) {
+  // Reuse an in-flight probe unless a forced refresh needs to supersede a background prefetch
+  // or the route's configGen advanced since the probe started.
+  if (
+    existingFlight !== undefined
+    && (!refresh || existingFlight.refresh)
+    && (expectedConfigGen === undefined || existingFlight.configGen === expectedConfigGen)
+  ) {
     return existingFlight.promise
   }
   const cached = quotaCache.get(route)
-  if (!refresh && cached !== undefined && (Date.now() - cached.updatedAt) < CLIENT_CACHE_TTL_MS) {
+  if (
+    !refresh
+    && cached !== undefined
+    && (Date.now() - cached.updatedAt) < CLIENT_CACHE_TTL_MS
+    && (expectedConfigGen === undefined || cached.configGen === expectedConfigGen)
+  ) {
     return Promise.resolve(cached.result)
   }
   if (refresh) routeMinSeq.set(route, nextQuotaSeq++)
   const seq = nextQuotaSeq++
+  const configGenMatches = () => routeConfigGens.get(route) === expectedConfigGen
   const promise = call('local-agent-quota', { route, ...(refresh ? { refresh: true } : {}) })
     .then((result) => {
-      if (seq >= minSeqFor(route)) {
-        quotaCache.set(route, { result, updatedAt: Date.now() })
+      if (seq >= minSeqFor(route) && configGenMatches()) {
+        quotaCache.set(route, { result, updatedAt: Date.now(), configGen: expectedConfigGen })
       }
       return result
     }, () => {
@@ -83,8 +118,8 @@ function readSharedQuota(route, { refresh = false } = {}) {
       const next = prev?.status === 'ok'
         ? { ...prev, stale: true, staleError: 'probe-failed' }
         : { status: 'error', fetchedAt: null, groups: [], unsupportedReason: null, error: 'probe-failed' }
-      if (seq >= minSeqFor(route)) {
-        quotaCache.set(route, { result: next, updatedAt: Date.now() })
+      if (seq >= minSeqFor(route) && configGenMatches()) {
+        quotaCache.set(route, { result: next, updatedAt: Date.now(), configGen: expectedConfigGen })
       }
       return next
     })
@@ -92,7 +127,7 @@ function readSharedQuota(route, { refresh = false } = {}) {
       if (quotaInFlight.get(route)?.promise === promise) quotaInFlight.delete(route)
       notifyQuotaListeners()
     })
-  quotaInFlight.set(route, { promise, refresh, seq })
+  quotaInFlight.set(route, { promise, refresh, seq, configGen: expectedConfigGen })
   notifyQuotaListeners()
   return promise
 }
@@ -131,11 +166,15 @@ export function warmClientQuotas() {
   void call('local-agent-quotas').then((response) => {
     const entries = response?.quotas
     if (!entries || typeof entries !== 'object') return
+    const responseGens = response?.configGens && typeof response.configGens === 'object' ? response.configGens : null
     let changed = false
     for (const [route, value] of Object.entries(entries)) {
       if (!route || value === null || value === undefined) continue
       if (seq < minSeqFor(route)) continue
-      if (seedQuotaEntry(route, value)) changed = true
+      const valueConfigGen = typeof responseGens?.[route] === 'number' ? responseGens[route] : undefined
+      const knownGen = routeConfigGens.get(route)
+      if (knownGen !== undefined && valueConfigGen !== knownGen) continue
+      if (seedQuotaEntry(route, value, valueConfigGen)) changed = true
     }
     if (changed) notifyQuotaListeners()
   }, (failure) => {
@@ -228,7 +267,7 @@ export function useAutoQuotas(routes, initialByRoute = {}) {
   }, [])
 
   const refreshOne = useCallback((route) => {
-    void fetchRoutes([route], { refresh: true })
+    return fetchRoutes([route], { refresh: true })
   }, [fetchRoutes])
 
   const refreshRoutes = useCallback((targetRoutes, force = true) => {
@@ -454,7 +493,7 @@ export function collectQuotaTargets(view, accountsView = null) {
       if (!isSignedOutState(extra?.loginState ?? agent.signedIn)) {
         items.push({
           route: agent.route,
-          name: agent.name,
+          name: agent.displayName ?? agent.name,
           accountLabel: typeof extra?.accountLabel === 'string' && extra.accountLabel.trim() !== '' ? extra.accountLabel.trim() : null,
           quota: agent.quota ?? null,
         })
@@ -818,8 +857,9 @@ export function QuotaHoverRow({
 
 // Top-level Quotas overview card for Settings → Usage (mirrors T3 Code's Usage → Limits).
 // Renders nothing when no quota-capable signed-in local agents or accounts are present.
-export function UsageQuotasCard() {
+export function UsageQuotasCard({ invalidationKey = '' } = {}) {
   const [agents, setAgents] = useState(null)
+  const refreshRoutesRef = useRef(null)
 
   useEffect(() => {
     let active = true
@@ -830,11 +870,18 @@ export function UsageQuotasCard() {
     ])
       .then(([view, accountsView]) => {
         if (!active || !view || view.available === false) return
-        setAgents(collectQuotaTargets(view, accountsView))
+        const changedRoutes = syncClientQuotaConfigGens([...(view.detected ?? []), ...(view.profiles ?? [])])
+        const nextTargets = collectQuotaTargets(view, accountsView)
+        setAgents(nextTargets)
+        if (changedRoutes.length > 0) {
+          const targetSet = new Set(nextTargets.map(item => item.route))
+          const refetch = changedRoutes.filter(route => targetSet.has(route))
+          if (refetch.length > 0) refreshRoutesRef.current?.(refetch, false)
+        }
       })
       .catch(() => {})
     return () => { active = false }
-  }, [])
+  }, [invalidationKey])
 
   const routes = useMemo(() => (agents ?? []).map(a => a.route), [agents])
   const initialByRoute = useMemo(() => {
@@ -844,7 +891,8 @@ export function UsageQuotasCard() {
     }
     return map
   }, [agents])
-  const { quotas, loadingByRoute, refreshAll } = useAutoQuotas(routes, initialByRoute)
+  const { quotas, loadingByRoute, refreshAll, refreshRoutes } = useAutoQuotas(routes, initialByRoute)
+  refreshRoutesRef.current = refreshRoutes
 
   if (!agents || agents.length === 0) return null
 

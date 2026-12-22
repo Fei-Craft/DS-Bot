@@ -82,8 +82,9 @@ export function makeStatefulReact() {
     useLayoutEffect: scheduleEffect,
   }
   const resolveType = type => (type && typeof type === 'object' && type.$$typeof === Symbol.for('react.memo') ? type.type : type)
+  const childSlot = (child, i) => (child && typeof child === 'object' && child.props?.key !== undefined ? `k:${child.props.key}` : String(i))
   function renderNode(node, path, seen, effects) {
-    if (Array.isArray(node)) return node.map((child, i) => renderNode(child, `${path}[${i}]`, seen, effects))
+    if (Array.isArray(node)) return node.map((child, i) => renderNode(child, `${path}[${childSlot(child, i)}]`, seen, effects))
     if (!node || typeof node !== 'object') return node
     const fn = resolveType(node.type)
     if (typeof fn === 'function') {
@@ -116,7 +117,7 @@ export function makeStatefulReact() {
     }
     return {
       ...node,
-      children: (node.children ?? []).map((child, i) => renderNode(child, `${path}/${i}`, seen, effects)),
+      children: (node.children ?? []).map((child, i) => renderNode(child, `${path}/${childSlot(child, i)}`, seen, effects)),
     }
   }
   function render(element, attachRefs) {

@@ -1,4 +1,4 @@
-import { createElement as h, useRef, useState } from 'react'
+import { createElement as h, useEffect, useRef, useState } from 'react'
 import { BotMark } from './mark.js'
 import { CharacterGrid } from './bot-settings.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
@@ -11,7 +11,7 @@ import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { defaultPreset, presetState } from './agent-preset.js'
 import { FolderMenu } from './folder-menu.js'
 import { ModelMenu, useAgentModels } from './model-menu.js'
-import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-cards.js'
+import { CliList, ReadingModels, RunModeSwitch, localAgentsInvalidationKey, useLocalAgents } from './agent-cards.js'
 import { agentAvatar, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { hostText, t } from './i18n.js'
 import { nameProblem } from '../shared/mentions.js'
@@ -46,13 +46,21 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const fileRef = useRef(null)
   const dialogRef = useRef(null)
   const portalRef = inline ? undefined : dialogRef
-  const localAgents = useLocalAgents(mode === 'local')
+  const localAgents = useLocalAgents(mode === 'local', localAgentsInvalidationKey(roster))
   const [reading, readModels] = useAgentModels(actions)
   const [role, setRole] = useState('')
   const [instructions, setInstructions] = useState('')
   const [workDir, setWorkDir] = useState('')
   const [extraDirs, setExtraDirs] = useState([])
   const local = mode === 'local'
+  useEffect(() => {
+    if (!local || !localAgents.known || localAgents.scanning || agentModel === '') return
+    const selectedRoute = routeOf(agentModel)
+    if (!localAgents.agents.some(agent => agent.route === selectedRoute)) {
+      setAgentModel('')
+      setAgentEffort(undefined)
+    }
+  }, [local, localAgents.known, localAgents.scanning, localAgents.agents, agentModel])
   const chosen = local ? agentModel : model
   const chosenEffort = local ? agentEffort : effort
   useEscape(onBack)

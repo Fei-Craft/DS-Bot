@@ -421,7 +421,7 @@ test('LocalAgentAdapter does NOT replay mid-stream after partial output on LOCAL
           partialChunks.push(chunk)
         }
       },
-      err => err.code === 'LOCAL_AGENT_QUOTA',
+      err => err.code === 'LOCAL_AGENT_FAILOVER_ARMED' && err.causeCode === 'LOCAL_AGENT_QUOTA',
     )
     assert.equal(partialChunks.some(c => c.type === 'text-delta' && c.text === 'partial answer '), true)
     assert.equal(backupPrompts, 0, 'must not silently re-run prompt on backup after partial output')

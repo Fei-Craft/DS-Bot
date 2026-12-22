@@ -408,6 +408,7 @@ export function install(rt) {
   let stuck
   let warnedReadOnly = false
   let stopped = false
+  let lockReleased = false
   // mtime and size of the state.json this host last read or wrote.
   let seen = ''
   // Bumped each time the in-memory state is replaced from the file, so a queued
@@ -1005,6 +1006,7 @@ export function install(rt) {
   const notifyStoreSync = () => {
     rt.refreshCoordDb?.()
     rt.onStoreSync?.()
+    rt.onLocalAgentsStoreSync?.()
     rt.syncDeepseekTools?.()
     rt.onApiStoreSync?.()
     void rt.onPluginsStoreSync?.()
@@ -1404,10 +1406,10 @@ export function install(rt) {
   )
 
   let queued
-  const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false, requireDurable = false } = {}) => {
-    if (stopped) return required || lease !== undefined ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
+  const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false, requireDurable = false, allowWhileStopping = false } = {}) => {
+    if (lockReleased || (stopped && !allowWhileStopping)) return required || lease !== undefined ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
     if (lease !== undefined) {
-      try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
+      try { assertTeamWriteLease(lease, undefined, { allowWhileStopping }) } catch (error) { return Promise.reject(error) }
     }
     indexSessions()
     // A reading host keeps the file's revision, so its window does not skip the next change.
@@ -1442,6 +1444,7 @@ export function install(rt) {
         beforeCommit,
         syncRename,
         requireDurable,
+        allowWhileStopping,
         expectedEpoch: required ? epoch : undefined,
         expectedSerial: required && !lockBroken ? serial : undefined,
         lease,
@@ -1463,7 +1466,7 @@ export function install(rt) {
       return queued.then(settle)
     })
   }
-  const queueWrite = ({ stage, commit, beforeCommit, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
+  const queueWrite = ({ stage, commit, beforeCommit, syncRename = false, requireDurable = false, allowWhileStopping = false, expectedEpoch, expectedSerial, lease } = {}) => {
     const run = writing.then(async () => {
       if (queued === job) queued = undefined
       // Re-check writability once the queued write runs: an adopt queued before
@@ -1472,7 +1475,7 @@ export function install(rt) {
         warnReadOnly()
         return { skipped: readOnly(), epoch: lockEpoch, durable: false }
       }
-      if (lease !== undefined) assertTeamWriteLease(lease)
+      if (lease !== undefined) assertTeamWriteLease(lease, undefined, { allowWhileStopping })
       if (expectedEpoch !== undefined && lockEpoch !== expectedEpoch) {
         throw adoptedSaveError()
       }
@@ -1507,7 +1510,7 @@ export function install(rt) {
       try {
         await mkdir(home, { recursive: true })
         const ensureLock = () => {
-          if (lease !== undefined) assertTeamWriteLease(lease)
+          if (lease !== undefined) assertTeamWriteLease(lease, undefined, { allowWhileStopping })
           if (lockEpoch !== epoch) throw adoptedSaveError()
           if (expectedSerial !== undefined && !lockBroken && lockLeaseSerial !== expectedSerial) {
             throw leaseLockLostError()
@@ -1636,14 +1639,14 @@ export function install(rt) {
     return job
   }
 
-  const teamWriteAccess = () => {
-    if (stopped || readOnly() !== undefined) return undefined
+  const teamWriteAccess = ({ allowWhileStopping = false } = {}) => {
+    if (lockReleased || (stopped && !allowWhileStopping) || readOnly() !== undefined) return undefined
     if (lockBroken) return 'unlocked'
     return ownsLock() ? 'locked' : undefined
   }
 
-  const teamWriteLease = () => {
-    const access = teamWriteAccess()
+  const teamWriteLease = (options = {}) => {
+    const access = teamWriteAccess(options)
     if (access === undefined) return undefined
     return Object.freeze({
       epoch: lockEpoch,
@@ -1662,9 +1665,9 @@ export function install(rt) {
   // state epoch and continuous lock ownership it was captured under; on filesystems where
   // the lock itself is unusable, the state epoch is still enforced and the existing unlocked
   // fallback remains.
-  const assertTeamWriteLease = (lease, context) => {
+  const assertTeamWriteLease = (lease, context, { allowWhileStopping = false } = {}) => {
     const suffix = typeof context === 'string' && context !== '' ? ` (${context})` : ''
-    if (stopped) {
+    if (lockReleased || (stopped && !allowWhileStopping)) {
       throw Object.assign(new Error(`The Bot team cannot be written after this host stopped${suffix}.`), { code: 'ELOCKLOST' })
     }
     const reason = readOnly()
@@ -1696,7 +1699,17 @@ export function install(rt) {
     loadHooks.clear()
     refreshHooks.clear()
     clearTimeout(waitingForSchedules)
-    return Promise.allSettled([writing, retiring, sweeping, rt.stopRetiringTasks?.(), ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
+    return Promise.allSettled([
+      writing,
+      retiring,
+      sweeping,
+      rt.stopRetiringTasks?.(),
+      rt.stopLocalAgentAccounts?.(),
+      ...noteOps.values(),
+      ...activePreloads,
+      ...noteReads.values(),
+    ]).then(() => Promise.allSettled([writing])).finally(() => {
+      lockReleased = true
       lockOwned = false
       lock.release()
     })

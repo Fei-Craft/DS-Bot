@@ -238,6 +238,15 @@ export class QuotaFailoverPool {
     return false
   }
 
+  // Resets runtime cooldown state without erasing active warm-failover session
+  // affinity (used by manual cooldown reset and refresh probes so an in-progress
+  // conversation stays on its warm backup CLI until the session closes).
+  clearCooldown(route) {
+    if (typeof route !== 'string' || route === '') return
+    this.cooldowns.delete(route)
+    this.history.delete(route)
+  }
+
   clear(route) {
     if (typeof route !== 'string' || route === '') return
     this.cooldowns.delete(route)
@@ -324,7 +333,9 @@ export class QuotaFailoverPool {
     candidates = [],
     exclude,
     warmRoute,
+    ephemeral = false,
     hasRouteGate = () => false,
+    isRouteParked = () => false,
     signInState = () => null,
     peekQuota = () => null,
   } = {}) {
@@ -359,12 +370,14 @@ export class QuotaFailoverPool {
       const quotaView = peekQuota(route)
       const signedIn = signInState(route)
       const gated = hasRouteGate(route) === true
+      const parked = isRouteParked(route) === true
       const cooldown = this.cooldownOf(route, { quotaView })
       return {
         route,
         order,
         signedIn,
         gated,
+        parked,
         excluded: excluded.has(route),
         cooldown,
         minRemaining: minRemainingFractionOf(quotaView),
@@ -372,41 +385,110 @@ export class QuotaFailoverPool {
       }
     })
 
-    const eligible = poolEntries.filter(entry => !entry.excluded && !entry.gated && entry.signedIn !== false)
+    const eligible = poolEntries.filter(entry => !entry.excluded && !entry.gated && !entry.parked && entry.signedIn !== false)
     const healthy = eligible.filter(entry => entry.cooldown === null)
     const requestedEntry = poolEntries.find(entry => entry.route === requestedRoute)
 
+    if (requestedEntry?.parked === true) {
+      const signedInPool = poolEntries.filter(entry => entry.signedIn !== false).map(entry => entry.route)
+      return {
+        route: null,
+        switched: false,
+        allExhausted: false,
+        parkedPrimary: true,
+        parkedRoutes: [requestedRoute],
+        poolSize: unique.length,
+        signedInPool,
+        earliestResetAt: null,
+        fromCooldown: requestedEntry.cooldown ?? null,
+      }
+    }
+
     if (healthy.length === 0) {
+      // Any non-excluded candidate currently under a transient route gate (e.g. an
+      // in-progress login finishing or a config save completing) may become usable
+      // when its gate releases. Parked failed-invalidation gates wait on manual
+      // recovery, so exclude them from gatedPending to prevent stalling the pool.
+      const gatedPending = poolEntries.filter(entry => !entry.excluded && entry.gated && !entry.parked)
+      const parkedRoutes = poolEntries.filter(entry => !entry.excluded && entry.parked).map(entry => entry.route)
+      const signedInPool = poolEntries.filter(entry => entry.signedIn !== false).map(entry => entry.route)
+      if (gatedPending.length > 0) {
+        return {
+          route: null,
+          switched: false,
+          allExhausted: false,
+          gatedRoutes: gatedPending.map(entry => entry.route),
+          parkedRoutes,
+          poolSize: unique.length,
+          signedInPool,
+          earliestResetAt: null,
+          fromCooldown: requestedEntry?.cooldown ?? null,
+        }
+      }
       let earliestResetAt = null
       for (const entry of poolEntries) {
+        if (entry.signedIn === false || entry.parked === true) continue
         if (entry.cooldown?.cooldownUntil !== undefined && entry.cooldown.cooldownUntil !== null) {
           if (earliestResetAt === null || entry.cooldown.cooldownUntil < earliestResetAt) {
             earliestResetAt = entry.cooldown.cooldownUntil
           }
         }
       }
+      const fromCooldown = requestedEntry?.signedIn === false || requestedEntry?.parked === true
+        ? null
+        : (requestedEntry?.cooldown ?? null)
+      const hasQuotaEvidence = fromCooldown !== null || earliestResetAt !== null
+      if (!hasQuotaEvidence && (requestedEntry?.signedIn === false || signedInPool.length === 0) && parkedRoutes.length === 0) {
+        return {
+          route: null,
+          switched: false,
+          allExhausted: false,
+          signInRequired: true,
+          parkedRoutes,
+          poolSize: unique.length,
+          signedInPool,
+          earliestResetAt: null,
+          fromCooldown: null,
+        }
+      }
       // Signed-in members of the same-engine pool only: an account that was never
       // signed in is not a usable pool member and must not inflate the pool count
       // in the error the caller shows.
-      const signedInPool = poolEntries.filter(entry => entry.signedIn !== false).map(entry => entry.route)
       return {
         route: null,
         switched: false,
         allExhausted: true,
+        parkedRoutes,
         poolSize: unique.length,
         signedInPool,
         earliestResetAt,
-        fromCooldown: requestedEntry?.cooldown ?? null,
+        fromCooldown,
       }
     }
+
+    // Only honor sticky/warm failover affinity when it was actually recorded for
+    // the CURRENT `requestedRoute`. Rebinding a Bot to a different account of the
+    // same CLI must never keep routing turns or auxiliary asks to the old account.
+    const hasSessionId = typeof sessionId === 'string' && sessionId !== ''
+    const sessionFailover = hasSessionId ? this.sessionRoutes.get(sessionId) : undefined
+    if (sessionFailover !== undefined && sessionFailover.requestedRoute !== requestedRoute && !ephemeral) {
+      this.sessionRoutes.delete(sessionId)
+    }
+    const activeSessionFailover = sessionFailover !== undefined && sessionFailover.requestedRoute === requestedRoute
+      ? sessionFailover
+      : undefined
+    const validatedWarmRoute = typeof warmRoute === 'string' && warmRoute !== requestedRoute
+      && (!hasSessionId || activeSessionFailover?.activeRoute === warmRoute)
+      ? warmRoute
+      : undefined
 
     // Preferred route is healthy: use it directly unless the session already holds a
     // live warm failover session on another healthy sibling (avoids churning context
     // mid-conversation; cold/new turns immediately recover to the preferred account).
     const requestedHealthy = healthy.find(entry => entry.route === requestedRoute)
     if (requestedHealthy !== undefined) {
-      if (typeof warmRoute === 'string' && warmRoute !== requestedRoute) {
-        const warmHealthy = healthy.find(entry => entry.route === warmRoute)
+      if (validatedWarmRoute !== undefined) {
+        const warmHealthy = healthy.find(entry => entry.route === validatedWarmRoute)
         if (warmHealthy !== undefined) {
           return {
             route: warmHealthy.route,
@@ -419,7 +501,7 @@ export class QuotaFailoverPool {
           }
         }
       }
-      if (typeof sessionId === 'string' && sessionId !== '') this.sessionRoutes.delete(sessionId)
+      if (hasSessionId && !ephemeral) this.sessionRoutes.delete(sessionId)
       return {
         route: requestedRoute,
         switched: false,
@@ -431,10 +513,13 @@ export class QuotaFailoverPool {
     }
 
     // Requested route is cooling down or excluded. Keep sticky affinity on an active
-    // healthy failover sibling if one exists.
-    const stickyRoute = typeof warmRoute === 'string' && warmRoute !== requestedRoute
-      ? warmRoute
-      : (typeof sessionId === 'string' ? this.sessionRoutes.get(sessionId)?.activeRoute : undefined)
+    // healthy failover sibling if one exists for the current requested route.
+    const stickyRoute = validatedWarmRoute ?? activeSessionFailover?.activeRoute
+    const switchReason = requestedEntry?.signedIn === false
+      ? 'sign-in'
+      : (requestedEntry?.parked === true || requestedEntry?.gated === true
+          ? 'unavailable'
+          : 'quota')
     if (stickyRoute !== undefined && stickyRoute !== requestedRoute) {
       const stickyEntry = healthy.find(entry => entry.route === stickyRoute)
       if (stickyEntry !== undefined) {
@@ -442,6 +527,7 @@ export class QuotaFailoverPool {
           route: stickyEntry.route,
           switched: true,
           sticky: true,
+          reason: switchReason,
           allExhausted: false,
           poolSize: unique.length,
           earliestResetAt: null,
@@ -452,17 +538,11 @@ export class QuotaFailoverPool {
 
     // Rank healthy siblings deterministically:
     // 1. Confirmed signed-in before unknown sign-in state
-    // 2. Higher known remaining quota fraction (when metered)
-    // 3. Least-recently exhausted (never-exhausted first)
-    // 4. Stable account order
+    // 2. User-configured account priority order (respects Move up / Move down)
     healthy.sort((a, b) => {
       const aSigned = a.signedIn === true ? 1 : 0
       const bSigned = b.signedIn === true ? 1 : 0
       if (aSigned !== bSigned) return bSigned - aSigned
-      const aRem = a.minRemaining ?? -1
-      const bRem = b.minRemaining ?? -1
-      if (aRem !== bRem) return bRem - aRem
-      if (a.lastExhaustedAt !== b.lastExhaustedAt) return a.lastExhaustedAt - b.lastExhaustedAt
       return a.order - b.order
     })
 
@@ -471,6 +551,7 @@ export class QuotaFailoverPool {
       route: picked.route,
       switched: picked.route !== requestedRoute,
       sticky: false,
+      ...(picked.route !== requestedRoute ? { reason: switchReason } : {}),
       allExhausted: false,
       poolSize: unique.length,
       earliestResetAt: null,

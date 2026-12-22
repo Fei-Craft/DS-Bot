@@ -999,7 +999,7 @@ class ClaudeSession {
     signal?.throwIfAborted()
   }
 
-  async prompt(blocks, { signal, onBeforeSend, onDispatch, beforeDispatch } = {}) {
+  async prompt(blocks, { signal, onBeforeSend, onDispatch, beforeSend, beforeDispatch } = {}) {
     signal?.throwIfAborted()
     beforeDispatch?.()
     await this.waitForCancel(signal)
@@ -1011,6 +1011,7 @@ class ClaudeSession {
     }
     signal?.throwIfAborted()
     beforeDispatch?.(true)
+    beforeSend?.()
     if (this.pendingPrompts === 0) {
       this.resetTurnState()
     } else {
@@ -1034,8 +1035,8 @@ class ClaudeSession {
   }
 
   // `/compact` in stream-json runs the CLI's own compaction and ends with a result.
-  compact({ signal, beforeDispatch, onDispatch } = {}) {
-    void this.prompt([{ type: 'text', text: '/compact' }], { signal, beforeDispatch, onDispatch }).catch((error) => {
+  compact({ signal, beforeSend, beforeDispatch, onDispatch } = {}) {
+    void this.prompt([{ type: 'text', text: '/compact' }], { signal, beforeSend, beforeDispatch, onDispatch }).catch((error) => {
       this.emit({ type: 'error', error })
     })
     return true
