@@ -118349,13 +118349,13 @@ function installBotConversationActive({ uiConversation, sessions: sessions2, ros
       }
       return;
     }
-    const unsettled = snap?.openState === "cold" || snap?.openState === "loading";
+    const unsettled = snap?.openState === "cold" || snap?.openState === "loading" || snap?.openState === "error";
     if (unsettled && typeof binding.session?.subscribe === "function" && !sessionUnsubs.has(sessionId)) {
       const off = binding.session.subscribe(() => {
         if (disposed) return;
         if (sessionUnsubs.get(sessionId)?.binding !== binding) return;
         const latest = binding.session?.getSnapshot?.();
-        if (latest?.openState !== "cold" && latest?.openState !== "loading") {
+        if (latest?.openState === "open") {
           stopWatchingSession(sessionId);
         }
         sync2();

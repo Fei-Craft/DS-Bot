@@ -92,16 +92,18 @@ export function installBotConversationActive({ uiConversation, sessions, roster 
       }
       return
     }
-    // While a team session is still `cold` (just retained before `open()` runs) or
-    // `loading`, watch its session binding until it settles so a stale-summary blank
-    // session activates as soon as it lands in `open`.
-    const unsettled = snap?.openState === 'cold' || snap?.openState === 'loading'
+    // While a team session is still `cold` (just retained before `open()` runs),
+    // `loading`, or `error` (may retry `open()` / `resync()` on the same binding
+    // without re-emitting `sessions.list`), watch its session binding until it
+    // settles in `open` so a stale-summary blank session activates as soon as it
+    // opens.
+    const unsettled = snap?.openState === 'cold' || snap?.openState === 'loading' || snap?.openState === 'error'
     if (unsettled && typeof binding.session?.subscribe === 'function' && !sessionUnsubs.has(sessionId)) {
       const off = binding.session.subscribe(() => {
         if (disposed) return
         if (sessionUnsubs.get(sessionId)?.binding !== binding) return
         const latest = binding.session?.getSnapshot?.()
-        if (latest?.openState !== 'cold' && latest?.openState !== 'loading') {
+        if (latest?.openState === 'open') {
           stopWatchingSession(sessionId)
         }
         sync()

@@ -4,18 +4,25 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import * as cordis from '@deepseek-ai/cordis'
+import * as React from 'react'
+import * as ReactJsxRuntime from 'react/jsx-runtime'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { createSource } from '../src/client/team-core/roster.js'
 import { BOT_ACTIVE_VIEW_TARGET, installBotConversationActive } from '../src/client/bot-conversation-active.js'
 
 const { Context } = cordis
 
-// Bundle real DSH `UiConversation` and `conversationPhase` from `dev/harness/node_modules`
-// (keeping `@deepseek-ai/cordis` external so test `Context` shares the exact same runtime).
+// Bundle real DSH `UiConversation`, `conversationPhase`, `ConversationMainPanel`,
+// `ConversationContent`, and `DefaultConversationViews` directly from `dev/harness/node_modules`
+// so tests assert against DSH's actual TSX phase / hero / inert derivation rather than a mirror.
 const dshBundle = await build({
   stdin: {
     contents: `
       export { UiConversation } from './dev/harness/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/conversation/assembly.ts'
       export { conversationPhase } from './dev/harness/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/contract/snapshot.ts'
+      export { ConversationMainPanel } from './dev/harness/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationMainPanel.tsx'
+      export { ConversationContent } from './dev/harness/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationContent.tsx'
+      export { DefaultConversationViews } from './dev/harness/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/DefaultConversationViews.tsx'
     `,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
     loader: 'js',
@@ -23,11 +30,12 @@ const dshBundle = await build({
   bundle: true,
   format: 'cjs',
   platform: 'node',
+  jsx: 'automatic',
   write: false,
   logLevel: 'silent',
-  external: ['@deepseek-ai/cordis'],
+  external: ['@deepseek-ai/cordis', 'react', 'react/jsx-runtime'],
   plugins: [{
-    name: 'dsh-client-store-shim',
+    name: 'dsh-test-shims',
     setup(bundler) {
       bundler.onResolve({ filter: /^@deepseek-ai\/dsh-client-store$/ }, () => ({ path: 'store', namespace: 'dsh-store' }))
       bundler.onLoad({ filter: /.*/, namespace: 'dsh-store' }, () => ({
@@ -52,6 +60,28 @@ const dshBundle = await build({
         `,
         loader: 'js',
       }))
+      bundler.onResolve({ filter: /\.module\.css$/ }, args => ({ path: args.path, namespace: 'css-module' }))
+      bundler.onLoad({ filter: /.*/, namespace: 'css-module' }, () => ({
+        contents: 'export default new Proxy({}, { get: (_t, key) => String(key) })',
+        loader: 'js',
+      }))
+      bundler.onResolve({ filter: /^clsx$/ }, () => ({ path: 'clsx', namespace: 'clsx-shim' }))
+      bundler.onLoad({ filter: /.*/, namespace: 'clsx-shim' }, () => ({
+        contents: 'export default (...args) => args.filter(Boolean).join(" ")',
+        loader: 'js',
+      }))
+      bundler.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'primitives', namespace: 'dsh-primitives' }))
+      bundler.onLoad({ filter: /.*/, namespace: 'dsh-primitives' }, () => ({
+        contents: `
+          import { createElement as h } from 'react'
+          export const FISH_LOGO_PATH = 'M0 0'
+          export const FISH_LOGO_VIEWBOX = '0 0 24 24'
+          export const IconChevronDownOutlineRegular = () => h('svg')
+          export const IconFolderCloseRegular = () => h('svg')
+          export const IconFolderOpenRegular = () => h('svg')
+        `,
+        loader: 'js',
+      }))
     },
   }],
 })
@@ -61,6 +91,8 @@ runInNewContext(dshBundle.outputFiles[0].text, {
   exports: dshModule.exports,
   require: (id) => {
     if (id === '@deepseek-ai/cordis') return cordis
+    if (id === 'react') return React
+    if (id === 'react/jsx-runtime') return ReactJsxRuntime
     throw new Error(`unexpected require: ${id}`)
   },
   queueMicrotask,
@@ -68,29 +100,118 @@ runInNewContext(dshBundle.outputFiles[0].text, {
   setTimeout,
   clearTimeout,
 })
-const { UiConversation, conversationPhase } = dshModule.exports
+const {
+  UiConversation,
+  conversationPhase,
+  ConversationMainPanel,
+  ConversationContent,
+  DefaultConversationViews,
+} = dshModule.exports
 
 const flushMicrotasks = () => new Promise(resolve => queueMicrotask(resolve))
 
-// Mirrors DSH's `ConversationMainPanel.tsx:31-35` and `ConversationContent.tsx:69-144`
-// to verify the exact `hero` / `inert` derivation against real `UiConversation` snapshots.
-function dshComposerPosture({ sessionId, session, conversation, summaryBlank, workspaces }) {
+// Renders DSH's real `ConversationMainPanel`, `ConversationContent`, and `DefaultConversationViews`
+// to read the exact `phase`, `hero`, `inert` (`disabled` + `onRequestWorkspace`), and mounted chat view.
+function renderDshComposerPosture({ sessionId, session, conversation, summaryBlank, workspaces, cwd = '/tmp/custom-work-dir' }) {
   const shellPhase = session === undefined || conversation === undefined
     ? 'blank'
     : conversationPhase(session, conversation)
-  const openState = session?.openState
-  const settling = sessionId !== undefined && shellPhase === 'blank' && openState === 'loading' && summaryBlank !== true
-  const hero = sessionId === undefined
-    || (shellPhase === 'blank' && (openState === 'open' || summaryBlank === true))
-  const phase = settling ? 'settling' : hero ? 'hero' : 'active'
-  const sessionWorkspace = sessionId === undefined
-    ? undefined
-    : workspaces.items.find(ws => ws.sessionIds.includes(sessionId))
-  const chipTitle = sessionId === undefined
-    ? undefined
-    : sessionWorkspace?.title ?? (workspaces.phase === 'ready' ? undefined : 'fallback')
-  const inert = sessionId === undefined || (hero && chipTitle === undefined)
-  return { shellPhase, settling, hero, phase, inert }
+  const sessionsState = {
+    ids: sessionId ? [sessionId] : [],
+    byId: sessionId ? { [sessionId]: { id: sessionId, cwd, blank: summaryBlank } } : {},
+  }
+  const useSession = sel => sel(session)
+  const useSessions = sel => sel(sessionsState)
+  const useConversation = sel => sel(conversation)
+  const useSessionStatus = sel => sel(new Map())
+  const useWorkspaces = sel => sel(workspaces)
+  const useInput = sel => sel({ draft: '', attachmentIds: [], phase: 'plain', occurrences: [], queue: [] })
+  const useComposerBlock = sel => sel(undefined)
+  const useConversationViews = sel => sel([{ id: 'chat', label: 'Chat' }])
+  const useInspectCall = sel => sel(undefined)
+  const useStore = sel => sel({ view: 'chat', viewRequest: null })
+
+  let capturedContentProps = null
+  let capturedBarProps = null
+  let chatViewRendered = false
+
+  const renderContentSlot = (name, ownerProps, opts) => {
+    if (name === 'conversation.composer.bar') {
+      capturedBarProps = ownerProps
+      return React.createElement('div', { 'data-test-bar': '', 'data-disabled': String(Boolean(ownerProps.disabled)) })
+    }
+    if (name === 'conversation.hero.frame') {
+      return opts?.children ?? null
+    }
+    if (name === 'conversation.session') {
+      return React.createElement(DefaultConversationViews, {
+        view: undefined,
+        useSession,
+        useConversation,
+        useConversationViews,
+        inputActions: { persistDraft: () => {} },
+        useStore,
+        actions: { setDraft: () => {}, completeViewRequest: () => {} },
+        bindDraftPersistence: () => () => {},
+        openView: () => {},
+        useInspectCall,
+        renderSlot: (childName, _props, childOpts) => {
+          if (childName === 'conversation.view' && childOpts?.only === 'chat') {
+            chatViewRendered = true
+            return React.createElement('div', { 'data-chat-flow': '' })
+          }
+          return null
+        },
+      })
+    }
+    return null
+  }
+
+  const html = renderToStaticMarkup(
+    React.createElement(ConversationMainPanel, {
+      sessionId,
+      useSession,
+      useSessions,
+      useConversation,
+      renderSlot: () => null,
+      renderFactorySlot: (name, ownerProps) => {
+        if (name !== 'conversation.content') return null
+        capturedContentProps = ownerProps
+        return React.createElement(ConversationContent, {
+          ...ownerProps,
+          sessionId,
+          useSession,
+          useSessions,
+          useSessionStatus,
+          useWorkspaces,
+          useInput,
+          useComposerBlock,
+          renderSlot: renderContentSlot,
+          renderSlotChain: (_chainName, _owner, chainOpts) => chainOpts?.fallback ?? null,
+          selectWorkspace: async () => {},
+          t: key => key,
+          useFactorySlot: (_slotName, fallback) => props => React.createElement(fallback, { ...props, renderSlot: renderContentSlot }),
+        })
+      },
+    }),
+  )
+
+  const phaseMatch = /data-phase="([^"]+)"/.exec(html)
+  const contentPhaseMatch = /data-content-phase="([^"]+)"/.exec(html)
+  const phase = phaseMatch?.[1]
+  assert.equal(phase, contentPhaseMatch?.[1], 'ConversationMainPanel and ConversationContent phases match')
+  assert.ok(capturedContentProps, 'ConversationContent rendered')
+  assert.ok(capturedBarProps, 'conversation.composer.bar rendered')
+  const inert = capturedBarProps.disabled === true && typeof capturedBarProps.onRequestWorkspace === 'function'
+  return {
+    shellPhase,
+    phase,
+    hero: capturedContentProps.hero,
+    inert,
+    barVariant: capturedBarProps.variant,
+    barDisabled: Boolean(capturedBarProps.disabled),
+    chatViewRendered,
+  }
 }
 
 function makeFakeSessions(rootCtx) {
@@ -175,7 +296,7 @@ function registerDummyChatView(uiConversation) {
   })
 }
 
-test('blank Bot session with custom workDir (no DSH workspace) stays active and non-inert after /new-part', async (t) => {
+test('blank Bot session with custom workDir (no DSH workspace) stays active, mounts chat view, and stays non-inert after /new-part', async (t) => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const { sessions, addSession } = makeFakeSessions(ctx)
@@ -196,11 +317,12 @@ test('blank Bot session with custom workDir (no DSH workspace) stays active and 
     agentOf: {},
   })
 
-  // Without the fix, a blank custom-workDir part is forced into inert workspace-picker mode.
+  // Without the fix, real DSH ConversationMainPanel + ConversationContent lock the blank
+  // custom-workDir part into inert workspace-picker mode and skip mounting ChatView.
   const { binding: part2 } = addSession('part-2', { blank: true, summaryBlank: true, openState: 'open' })
   const convBefore = uiConversation.binding(part2)
   convBefore.activate('chat')
-  const before = dshComposerPosture({
+  const before = renderDshComposerPosture({
     sessionId: 'part-2',
     session: part2.session.getSnapshot(),
     conversation: convBefore.snapshot.getSnapshot(),
@@ -209,12 +331,13 @@ test('blank Bot session with custom workDir (no DSH workspace) stays active and 
   })
   assert.equal(before.phase, 'hero')
   assert.equal(before.inert, true, 'baseline reproduces the DSH inert workspace-trigger lock')
+  assert.equal(before.chatViewRendered, false, 'hero blank posture skips mounting ChatView')
 
   // Installing bot-conversation-active immediately transitions the blank Bot part to active / non-inert.
   const dispose = installBotConversationActive({ uiConversation, sessions, roster })
   await flushMicrotasks()
 
-  const after = dshComposerPosture({
+  const after = renderDshComposerPosture({
     sessionId: 'part-2',
     session: part2.session.getSnapshot(),
     conversation: convBefore.snapshot.getSnapshot(),
@@ -226,12 +349,14 @@ test('blank Bot session with custom workDir (no DSH workspace) stays active and 
   assert.equal(after.hero, false)
   assert.equal(after.phase, 'active')
   assert.equal(after.inert, false)
+  assert.equal(after.barVariant, 'composer')
+  assert.equal(after.chatViewRendered, true, 'active posture mounts ChatView so InlineCleanHistory has its transcript flow')
 
   // Leaving Bot mode (disposing the conversation group) restores native DSH blank/hero behavior.
   dispose()
   await flushMicrotasks()
 
-  const afterAgentMode = dshComposerPosture({
+  const afterAgentMode = renderDshComposerPosture({
     sessionId: 'part-2',
     session: part2.session.getSnapshot(),
     conversation: convBefore.snapshot.getSnapshot(),
@@ -272,7 +397,7 @@ test('activates newly retained blank Bot and group parts synchronously, while ne
 
   // 1. Blank Bot new part opened AFTER install activates synchronously on the retain tick.
   const { binding: botBinding } = addSession('bot-a-p2', { blank: true, summaryBlank: true, openState: 'cold' })
-  const botPosture = dshComposerPosture({
+  const botPosture = renderDshComposerPosture({
     sessionId: 'bot-a-p2',
     session: botBinding.session.getSnapshot(),
     conversation: uiConversation.binding(botBinding).snapshot.getSnapshot(),
@@ -284,7 +409,7 @@ test('activates newly retained blank Bot and group parts synchronously, while ne
 
   // 2. Blank Group part is also kept active and non-inert.
   const { binding: roomBinding } = addSession('room-1-p2', { blank: true, summaryBlank: true, openState: 'open' })
-  const roomPosture = dshComposerPosture({
+  const roomPosture = renderDshComposerPosture({
     sessionId: 'room-1-p2',
     session: roomBinding.session.getSnapshot(),
     conversation: uiConversation.binding(roomBinding).snapshot.getSnapshot(),
@@ -296,7 +421,7 @@ test('activates newly retained blank Bot and group parts synchronously, while ne
 
   // 3. Classic Agent blank session without a workspace stays untouched as a workspace trigger.
   const { binding: agentBinding } = addSession('agent-blank', { blank: true, summaryBlank: true, openState: 'open' })
-  const agentPosture = dshComposerPosture({
+  const agentPosture = renderDshComposerPosture({
     sessionId: 'agent-blank',
     session: agentBinding.session.getSnapshot(),
     conversation: uiConversation.binding(agentBinding).snapshot.getSnapshot(),
@@ -355,7 +480,7 @@ test('cold-reload ordering: activates once roster hydrates, and preserves settli
 
   // Blank session is active immediately.
   assert.equal(
-    dshComposerPosture({
+    renderDshComposerPosture({
       sessionId: 'bot-reload',
       session: blankPart.session.getSnapshot(),
       conversation: uiConversation.binding(blankPart).snapshot.getSnapshot(),
@@ -366,7 +491,7 @@ test('cold-reload ordering: activates once roster hydrates, and preserves settli
   )
 
   // Non-blank loading session keeps DSH's `settling` phase while loading.
-  const loadingPosture = dshComposerPosture({
+  const loadingPosture = renderDshComposerPosture({
     sessionId: 'bot-history',
     session: historyPart.session.getSnapshot(),
     conversation: uiConversation.binding(historyPart).snapshot.getSnapshot(),
@@ -383,7 +508,7 @@ test('cold-reload ordering: activates once roster hydrates, and preserves settli
   staleSession.set(prev => ({ ...prev, openState: 'open', blank: true }))
   assert.equal(uiConversation.binding(stalePart).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
   assert.equal(
-    dshComposerPosture({
+    renderDshComposerPosture({
       sessionId: 'bot-stale',
       session: stalePart.session.getSnapshot(),
       conversation: uiConversation.binding(stalePart).snapshot.getSnapshot(),
@@ -400,7 +525,7 @@ test('cold-reload ordering: activates once roster hydrates, and preserves settli
   assert.equal(uiConversation.binding(retainedAgain).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
 })
 
-test('cold retain race preserves settling for non-blank sessions, catches cold->loading->open blanks, and rebinds coalesced binding replacements', async (t) => {
+test('cold retain race preserves settling for non-blank sessions, catches cold->loading->error->open retries, and rebinds coalesced replacements', async (t) => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const { sessions, addSession, bindings } = makeFakeSessions(ctx)
@@ -413,12 +538,14 @@ test('cold retain race preserves settling for non-blank sessions, catches cold->
     bots: [
       { id: 'bot-cold-history', sessionId: 'bot-cold-history', name: 'ColdHistory' },
       { id: 'bot-cold-stale', sessionId: 'bot-cold-stale', name: 'ColdStale' },
+      { id: 'bot-error-retry', sessionId: 'bot-error-retry', name: 'ErrorRetry' },
       { id: 'bot-coalesced', sessionId: 'bot-coalesced', name: 'Coalesced' },
     ],
     rooms: [],
     byId: {
       'bot-cold-history': { id: 'bot-cold-history', sessionId: 'bot-cold-history', name: 'ColdHistory' },
       'bot-cold-stale': { id: 'bot-cold-stale', sessionId: 'bot-cold-stale', name: 'ColdStale' },
+      'bot-error-retry': { id: 'bot-error-retry', sessionId: 'bot-error-retry', name: 'ErrorRetry' },
       'bot-coalesced': { id: 'bot-coalesced', sessionId: 'bot-coalesced', name: 'Coalesced' },
     },
     roomsById: {},
@@ -438,7 +565,7 @@ test('cold retain race preserves settling for non-blank sessions, catches cold->
   })
   assert.equal(uiConversation.binding(coldHist).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), false)
   coldHistSession.set(prev => ({ ...prev, openState: 'loading', blank: true }))
-  const settlingPosture = dshComposerPosture({
+  const settlingPosture = renderDshComposerPosture({
     sessionId: 'bot-cold-history',
     session: coldHist.session.getSnapshot(),
     conversation: uiConversation.binding(coldHist).snapshot.getSnapshot(),
@@ -462,7 +589,7 @@ test('cold retain race preserves settling for non-blank sessions, catches cold->
   coldStaleSession.set(prev => ({ ...prev, openState: 'open', blank: true }))
   assert.equal(uiConversation.binding(coldStale).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
   assert.equal(
-    dshComposerPosture({
+    renderDshComposerPosture({
       sessionId: 'bot-cold-stale',
       session: coldStale.session.getSnapshot(),
       conversation: uiConversation.binding(coldStale).snapshot.getSnapshot(),
@@ -472,7 +599,31 @@ test('cold retain race preserves settling for non-blank sessions, catches cold->
     false,
   )
 
-  // 3. Coalesced binding replacement for the same sessionId unsubscribes the old binding
+  // 3. Transient open failure (`cold -> loading -> error -> loading -> open`) on the same
+  // binding keeps watching until `open` and activates once settled blank.
+  const { binding: retryBinding, sessionSource: retrySession } = addSession('bot-error-retry', {
+    blank: false,
+    summaryBlank: false,
+    openState: 'cold',
+  })
+  retrySession.set(prev => ({ ...prev, openState: 'loading', blank: true }))
+  retrySession.set(prev => ({ ...prev, openState: 'error', blank: true }))
+  assert.equal(uiConversation.binding(retryBinding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), false)
+  retrySession.set(prev => ({ ...prev, openState: 'loading', blank: true }))
+  retrySession.set(prev => ({ ...prev, openState: 'open', blank: true }))
+  assert.equal(uiConversation.binding(retryBinding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
+  assert.equal(
+    renderDshComposerPosture({
+      sessionId: 'bot-error-retry',
+      session: retryBinding.session.getSnapshot(),
+      conversation: uiConversation.binding(retryBinding).snapshot.getSnapshot(),
+      summaryBlank: false,
+      workspaces,
+    }).inert,
+    false,
+  )
+
+  // 4. Coalesced binding replacement for the same sessionId unsubscribes the old binding
   // and subscribes the replacement binding without an intervening `undefined` sync tick.
   let oldListenerCount = 0
   const oldSessionBase = createSource({
@@ -525,6 +676,49 @@ test('cold retain race preserves settling for non-blank sessions, catches cold->
   // Settling the replacement binding as blank activates the new binding cleanly.
   newSession.set(prev => ({ ...prev, openState: 'open', blank: true }))
   assert.equal(uiConversation.binding(newBinding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
+})
+
+test('synchronous dispose and re-install (surfaceGroups remount) succeeds without duplicate view registration', async (t) => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const { sessions, addSession } = makeFakeSessions(ctx)
+  const uiConversation = new UiConversation(ctx, sessions)
+  const disposeChat = registerDummyChatView(uiConversation)
+  t.after(() => disposeChat())
+
+  const roster = createSource({
+    ready: true,
+    bots: [{ id: 'bot-remount', sessionId: 'bot-remount-p2', parts: ['bot-remount'], name: 'Remount' }],
+    rooms: [],
+    byId: {
+      'bot-remount': { id: 'bot-remount', sessionId: 'bot-remount-p2', parts: ['bot-remount'], name: 'Remount' },
+      'bot-remount-p2': { id: 'bot-remount', sessionId: 'bot-remount-p2', parts: ['bot-remount'], name: 'Remount' },
+    },
+    roomsById: {},
+    agentOf: {},
+  })
+  const workspaces = { phase: 'ready', items: [] }
+  const { binding } = addSession('bot-remount-p2', { blank: true, summaryBlank: true, openState: 'open' })
+
+  const dispose1 = installBotConversationActive({ uiConversation, sessions, roster })
+  await flushMicrotasks()
+  assert.equal(uiConversation.binding(binding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
+
+  // Synchronously dispose and immediately re-install in the same tick (mirrors `groups.remount('shell')`).
+  dispose1()
+  const dispose2 = installBotConversationActive({ uiConversation, sessions, roster })
+  t.after(() => dispose2())
+  await flushMicrotasks()
+
+  const posture = renderDshComposerPosture({
+    sessionId: 'bot-remount-p2',
+    session: binding.session.getSnapshot(),
+    conversation: uiConversation.binding(binding).snapshot.getSnapshot(),
+    summaryBlank: true,
+    workspaces,
+  })
+  assert.equal(posture.phase, 'active')
+  assert.equal(posture.inert, false)
 })
 
 test('degrades cleanly to a no-op when uiConversation.views is unavailable', () => {
