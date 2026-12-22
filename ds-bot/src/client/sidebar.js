@@ -1699,6 +1699,7 @@ export function TeamSidebar(props) {
     shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content))
 }
 
+const UPDATE_BUTTON_RETRY_DELAYS = [1500, 5000, 15000, 30000]
 let updateButtonView = null
 let updateButtonPromise = null
 const loadUpdateButtonView = () => (
@@ -1712,20 +1713,59 @@ const loadUpdateButtonView = () => (
 // or a newer verified DSH — is available, then the install's progress and
 // result. Its card has one row each for the bot and DSH, with their versions,
 // the release notes link, and each row's own button.
-function UpdateButton({ useUpdate, actions }) {
+export function UpdateButton({
+  useUpdate,
+  actions,
+  loadView = loadUpdateButtonView,
+  retryDelays = UPDATE_BUTTON_RETRY_DELAYS,
+}) {
   const update = useUpdate(value => value)
   const phase = update?.phase ?? 'idle'
   const dsh = update?.dsh
   const dshPhase = dsh?.phase ?? 'idle'
   const dshRow = showsDshRow(dsh, update?.app)
   const active = Boolean(update?.available || dshRow || phase !== 'idle' || dshPhase !== 'idle')
-  const [View, setView] = useState(() => updateButtonView)
+  const [View, setView] = useState(() => (loadView === loadUpdateButtonView ? updateButtonView : null))
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
-    if (!active || View) return undefined
+    if (!active) {
+      if (attempt !== 0) setAttempt(0)
+      return undefined
+    }
+    if (View) return undefined
     let live = true
-    void loadUpdateButtonView().then(Loaded => { if (live && Loaded) setView(() => Loaded) })
-    return () => { live = false }
-  }, [active, View])
+    let failed = false
+    let timer = null
+    const scheduleRetry = () => {
+      if (!live) return
+      failed = true
+      const delay = retryDelays[attempt]
+      if (delay != null) timer = setTimeout(() => { if (live) setAttempt(n => n + 1) }, delay)
+    }
+    void Promise.resolve().then(() => loadView()).then(
+      Loaded => {
+        if (!live) return
+        if (Loaded) setView(() => Loaded)
+        else scheduleRetry()
+      },
+      scheduleRetry,
+    )
+    const onOnline = () => {
+      if (!live || !failed) return
+      if (timer != null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      setAttempt(n => n + 1)
+    }
+    const hasOnline = typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+    if (hasOnline) window.addEventListener('online', onOnline)
+    return () => {
+      live = false
+      if (timer != null) clearTimeout(timer)
+      if (hasOnline) window.removeEventListener('online', onOnline)
+    }
+  }, [active, View, attempt, loadView, retryDelays])
   if (!active || !View) return null
   return h(View, { update, phase, dsh, dshPhase, dshRow, actions })
 }

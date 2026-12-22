@@ -88189,6 +88189,7 @@ function TeamSidebar(props) {
     shown === "hidden" ? null : (0, import_react73.createElement)(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content)
   );
 }
+var UPDATE_BUTTON_RETRY_DELAYS = [1500, 5e3, 15e3, 3e4];
 var updateButtonView = null;
 var updateButtonPromise = null;
 var loadUpdateButtonView = () => updateButtonPromise ??= Promise.resolve().then(() => (init_update_button(), update_button_exports)).then(
@@ -88201,24 +88202,61 @@ var loadUpdateButtonView = () => updateButtonPromise ??= Promise.resolve().then(
     return null;
   }
 );
-function UpdateButton({ useUpdate, actions }) {
+function UpdateButton({
+  useUpdate,
+  actions,
+  loadView = loadUpdateButtonView,
+  retryDelays = UPDATE_BUTTON_RETRY_DELAYS
+}) {
   const update = useUpdate((value) => value);
   const phase = update?.phase ?? "idle";
   const dsh = update?.dsh;
   const dshPhase = dsh?.phase ?? "idle";
   const dshRow = showsDshRow(dsh, update?.app);
   const active = Boolean(update?.available || dshRow || phase !== "idle" || dshPhase !== "idle");
-  const [View, setView] = (0, import_react73.useState)(() => updateButtonView);
+  const [View, setView] = (0, import_react73.useState)(() => loadView === loadUpdateButtonView ? updateButtonView : null);
+  const [attempt, setAttempt] = (0, import_react73.useState)(0);
   (0, import_react73.useEffect)(() => {
-    if (!active || View) return void 0;
+    if (!active) {
+      if (attempt !== 0) setAttempt(0);
+      return void 0;
+    }
+    if (View) return void 0;
     let live2 = true;
-    void loadUpdateButtonView().then((Loaded) => {
-      if (live2 && Loaded) setView(() => Loaded);
-    });
+    let failed = false;
+    let timer3 = null;
+    const scheduleRetry = () => {
+      if (!live2) return;
+      failed = true;
+      const delay = retryDelays[attempt];
+      if (delay != null) timer3 = setTimeout(() => {
+        if (live2) setAttempt((n) => n + 1);
+      }, delay);
+    };
+    void Promise.resolve().then(() => loadView()).then(
+      (Loaded) => {
+        if (!live2) return;
+        if (Loaded) setView(() => Loaded);
+        else scheduleRetry();
+      },
+      scheduleRetry
+    );
+    const onOnline = () => {
+      if (!live2 || !failed) return;
+      if (timer3 != null) {
+        clearTimeout(timer3);
+        timer3 = null;
+      }
+      setAttempt((n) => n + 1);
+    };
+    const hasOnline = typeof window !== "undefined" && typeof window.addEventListener === "function";
+    if (hasOnline) window.addEventListener("online", onOnline);
     return () => {
       live2 = false;
+      if (timer3 != null) clearTimeout(timer3);
+      if (hasOnline) window.removeEventListener("online", onOnline);
     };
-  }, [active, View]);
+  }, [active, View, attempt, loadView, retryDelays]);
   if (!active || !View) return null;
   return (0, import_react73.createElement)(View, { update, phase, dsh, dshPhase, dshRow, actions });
 }

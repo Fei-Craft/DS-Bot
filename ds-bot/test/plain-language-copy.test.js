@@ -481,3 +481,230 @@ test('plain-language copy glossary avoids banned jargon while preserving /new-pa
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(JSON.parse(JSON.stringify(dispatched)), [{ id: 'q1', action: { kind: 'steer' } }])
 })
+
+test('UpdateButton lazily loads UpdateButtonView and recovers from dynamic import failures', async () => {
+  const { outputFiles: sidebarBundle } = await build({
+    stdin: {
+      contents: `
+        export { UpdateButton } from './sidebar.js'
+        export { UpdateButtonView } from './update-button.js'
+      `,
+      resolveDir: fileURLToPath(new URL('../src/client', import.meta.url)),
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  })
+
+  const createEffectHarness = () => {
+    const states = []
+    const effects = []
+    const listeners = new Map()
+    let cursor = 0
+    let effectCursor = 0
+    let pendingEffects = []
+    let onStateChange = null
+    const win = {
+      innerWidth: 1280,
+      addEventListener(type, fn) {
+        let set = listeners.get(type)
+        if (!set) { set = new Set(); listeners.set(type, set) }
+        set.add(fn)
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn)
+      },
+      dispatch(type) {
+        for (const fn of [...(listeners.get(type) ?? [])]) fn()
+      },
+    }
+    const depsChanged = (prev, next) => (
+      !prev || !next || prev.length !== next.length || next.some((v, i) => !Object.is(v, prev[i]))
+    )
+    const reactObj = {
+      Fragment: Symbol.for('react.fragment'),
+      createContext: (initial) => {
+        const ctx = { value: initial }
+        ctx.Provider = ({ value, children }) => { ctx.value = value; return children }
+        return ctx
+      },
+      useContext: ctx => ctx.value,
+      useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+      createElement(type, props, ...children) {
+        return {
+          type,
+          props: {
+            ...(props || {}),
+            children: children.length === 0 ? undefined : children.length === 1 ? children[0] : children,
+          },
+        }
+      },
+      forwardRef: fn => fn,
+      memo: fn => fn,
+      useId: () => ':u:',
+      useState(init) {
+        const idx = cursor++
+        if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init
+        return [states[idx], next => {
+          const val = typeof next === 'function' ? next(states[idx]) : next
+          if (!Object.is(states[idx], val)) {
+            states[idx] = val
+            onStateChange?.()
+          }
+        }]
+      },
+      useEffect(fn, deps) {
+        const idx = effectCursor++
+        const prev = effects[idx]
+        if (!prev || depsChanged(prev.deps, deps)) {
+          pendingEffects.push({ idx, fn, deps, cleanup: prev?.cleanup })
+        }
+      },
+      useLayoutEffect() {},
+      useMemo: fn => fn(),
+      useCallback: fn => fn,
+      useRef: val => ({ current: val }),
+    }
+    const expandNode = node => {
+      if (Array.isArray(node)) return node.map(expandNode)
+      if (!node || typeof node !== 'object') return node
+      if (typeof node.type === 'function') return expandNode(node.type(node.props || {}))
+      if (node.props?.children !== undefined) {
+        return { ...node, props: { ...node.props, children: expandNode(node.props.children) } }
+      }
+      return node
+    }
+    const mount = (Component, getProps) => {
+      let tree = null
+      const commit = () => {
+        cursor = 0
+        effectCursor = 0
+        pendingEffects = []
+        tree = expandNode(Component(getProps()))
+        const toRun = pendingEffects
+        pendingEffects = []
+        for (const item of toRun) {
+          item.cleanup?.()
+          const cleanup = item.fn()
+          effects[item.idx] = { deps: item.deps, cleanup: typeof cleanup === 'function' ? cleanup : null }
+        }
+        return tree
+      }
+      onStateChange = () => { commit() }
+      const unmount = () => {
+        onStateChange = null
+        for (const entry of effects) entry?.cleanup?.()
+        states.length = 0
+        effects.length = 0
+      }
+      return { commit, unmount, getTree: () => tree }
+    }
+    return { reactObj, win, mount }
+  }
+
+  const loadHarness = () => {
+    const harness = createEffectHarness()
+    const m = { exports: {} }
+    runInNewContext(sidebarBundle[0].text, {
+      module: m,
+      exports: m.exports,
+      require: name => (name === 'react' ? harness.reactObj : name === 'react-dom' ? { createPortal: tree => tree } : {}),
+      window: harness.win,
+      document: { addEventListener() {}, removeEventListener() {} },
+      setTimeout,
+      clearTimeout,
+      console,
+    })
+    return { ...harness, ...m.exports }
+  }
+
+  const activeUpdate = { available: true, latest: '2.0.0', current: '1.0.0', phase: 'idle' }
+  const noopActions = { installUpdate: async () => {}, installDshUpdate: async () => {}, openAppUpdates: async () => {} }
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+  // 1. Inactive update does not trigger dynamic load
+  {
+    const { UpdateButton, mount } = loadHarness()
+    let calls = 0
+    const view = mount(UpdateButton, () => ({
+      useUpdate: pick => pick({ available: false, phase: 'idle' }),
+      actions: noopActions,
+      loadView: async () => { calls += 1; return null },
+      retryDelays: [10],
+    }))
+    assert.equal(view.commit(), null)
+    await wait(25)
+    assert.equal(calls, 0, 'inactive UpdateButton must not load chunk')
+    view.unmount()
+  }
+
+  // 2. Transient load failures (null return + rejected promise) recover via bounded backoff retry without remounting
+  {
+    const { UpdateButton, UpdateButtonView, mount } = loadHarness()
+    let calls = 0
+    const view = mount(UpdateButton, () => ({
+      useUpdate: pick => pick(activeUpdate),
+      actions: noopActions,
+      loadView: async () => {
+        calls += 1
+        if (calls === 1) return null
+        if (calls === 2) throw new Error('chunk fetch failed')
+        return UpdateButtonView
+      },
+      retryDelays: [10, 10],
+    }))
+    assert.equal(view.commit(), null)
+    await wait(60)
+    assert.equal(calls, 3, 'UpdateButton should retry after failed dynamic imports while active')
+    const btn = allNodes(view.getTree(), n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
+    assert.ok(btn, 'UpdateButton should render the update cloud button after retry succeeds')
+    assert.equal(btn.props['aria-label'], 'DS Bot 2.0.0 is available')
+    view.unmount()
+  }
+
+  // 3. Exhausted bounded retries recover when window fires `online`
+  {
+    const { UpdateButton, UpdateButtonView, win, mount } = loadHarness()
+    let calls = 0
+    const view = mount(UpdateButton, () => ({
+      useUpdate: pick => pick(activeUpdate),
+      actions: noopActions,
+      loadView: async () => {
+        calls += 1
+        if (calls <= 2) return null
+        return UpdateButtonView
+      },
+      retryDelays: [10],
+    }))
+    assert.equal(view.commit(), null)
+    await wait(40)
+    assert.equal(calls, 2, 'bounded backoff should stop after configured retry delays')
+    assert.equal(view.getTree(), null)
+
+    win.dispatch('online')
+    await wait(20)
+    assert.equal(calls, 3, 'online event should trigger a fresh load attempt after retries are exhausted')
+    const btn = allNodes(view.getTree(), n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
+    assert.ok(btn, 'UpdateButton should render after online recovery succeeds')
+    view.unmount()
+  }
+
+  // 4. Default dynamic import path loads UpdateButtonView when active
+  {
+    const { UpdateButton, mount } = loadHarness()
+    const view = mount(UpdateButton, () => ({
+      useUpdate: pick => pick(activeUpdate),
+      actions: noopActions,
+    }))
+    assert.equal(view.commit(), null)
+    await wait(20)
+    const btn = allNodes(view.getTree(), n => n.type === 'button' && n.props.className?.includes('bt-update'))[0]
+    assert.ok(btn, 'default dynamic import should load and render UpdateButtonView')
+    assert.equal(btn.props['aria-label'], 'DS Bot 2.0.0 is available')
+    view.unmount()
+  }
+})
+
