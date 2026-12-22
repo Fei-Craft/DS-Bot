@@ -17,8 +17,9 @@ const INPUT_DIRECTIVE_PARSE_RE = /^[ \t]*\/\/\s*@input:\s*([^\s]+)\s+<<'([^'\n]+
 const WRAP_PREFIX = 'async function __script__() {'
 const WRAP_SUFFIX = '\n}'
 
-// Globals that scripts read values from and that never name a type.
-const VALUE_NAMESPACES = ['inputs', 'Math', 'Number', 'NaN', 'Infinity', 'undefined']
+// Globals that scripts read values from and that never name a type. `Number` does, unless a
+// member of it is read.
+const VALUE_NAMESPACES = ['inputs', 'Math', 'NaN', 'Infinity']
 
 function tryParse(source) {
   try {
@@ -202,12 +203,15 @@ function restoreComparisons(code, erased) {
     while (next < erased.length && /\s/.test(erased[next])) next++
     const text = code.slice(i, next).trimEnd()
     if (erased[next] !== '(' || !/^<[^<>"'`{}|&]*,[^<>"'`{}|&]*>$/.test(text)) continue
+    if (/\bnew\s+[\w$.]+\s*$/.test(code.slice(Math.max(0, i - 200), i))) continue
     if (!names) {
       const ast = tryParse(erased)
       if (!ast) return erased
       names = collectValueNames(ast, new Set(VALUE_NAMESPACES))
+      // A name the script also declares as a type is read as one.
+      for (const [, alias, face] of code.matchAll(/\btype\s+([\p{ID_Continue}$]+)\s*[=<]|\binterface\s+([\p{ID_Continue}$]+)/gu)) names.delete(alias ?? face)
     }
-    const roots = text.match(/(?<![\p{ID_Continue}$.])[\p{ID_Start}$_][\p{ID_Continue}$]*/gu) ?? []
+    const roots = text.replace(/\bNumber(?=\.)/g, 'Math').match(/(?<![\p{ID_Continue}$.])[\p{ID_Start}$_][\p{ID_Continue}$]*/gu) ?? []
     if (!roots.every(name => names.has(name))) continue
     out += erased.slice(from, i) + text
     from = i + text.length

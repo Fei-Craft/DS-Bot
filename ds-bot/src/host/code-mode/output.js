@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { compactStructuredValue } from './structured-truncate.js'
+import { compactStructuredValue, safeJsonEncode } from './structured-truncate.js'
 
 export const DEFAULT_SHARED_TEXT_BUDGET = 65536
 export const DEFAULT_TOOL_ECHO_BUDGET = 32768
@@ -47,13 +47,19 @@ export function cutHeadTailUtf8(text, budgetBytes, pointer) {
   if (totalBytes <= budget) return str
   if (budget === 0) return ''
 
+  // A small budget goes to the text itself, not to the path of the log.
+  const noticeFor = cut => {
+    const full = `[... ${cut} bytes cut from the middle of ${totalBytes} bytes; full output: ${pointer}]`
+    return Buffer.byteLength(full, 'utf8') * 2 <= budget ? full : `[... ${cut} of ${totalBytes} bytes cut]`
+  }
+
   let cutBytes = totalBytes
   let headEnd = 0
   let tailStart = totalBytes
   let notice = ''
 
   for (let pass = 0; pass < 4; pass += 1) {
-    notice = `[... ${cutBytes} bytes cut from the middle of ${totalBytes} bytes; full output: ${pointer}]`
+    notice = noticeFor(cutBytes)
     const noticeBytes = Buffer.byteLength(notice, 'utf8')
     const sepBytes = 4 // '\n\n' before and after notice
     if (budget <= noticeBytes + sepBytes) {
@@ -72,7 +78,7 @@ export function cutHeadTailUtf8(text, budgetBytes, pointer) {
     cutBytes = nextCut
   }
 
-  notice = `[... ${cutBytes} bytes cut from the middle of ${totalBytes} bytes; full output: ${pointer}]`
+  notice = noticeFor(cutBytes)
   const head = headEnd > 0 ? buf.subarray(0, headEnd).toString('utf8') : ''
   const tail = tailStart < totalBytes ? buf.subarray(tailStart).toString('utf8') : ''
   if (head && tail) return `${head}\n\n${notice}\n\n${tail}`
@@ -108,27 +114,6 @@ function collectStrings(value, out, seen) {
     for (const item of value) collectStrings(item, out, seen)
   } else {
     for (const entry of Object.values(value)) collectStrings(entry, out, seen)
-  }
-}
-
-function safeJsonEncode(value, pretty = false) {
-  const seen = new WeakSet()
-  try {
-    const encoded = JSON.stringify(
-      value,
-      (_key, item) => {
-        if (typeof item === 'bigint') return item.toString()
-        if (item && typeof item === 'object') {
-          if (seen.has(item)) return '[Circular]'
-          seen.add(item)
-        }
-        return item
-      },
-      pretty ? 2 : undefined,
-    )
-    return encoded ?? String(value)
-  } catch {
-    return String(value)
   }
 }
 

@@ -7,7 +7,7 @@ import {
   buildSoftDirectCallNudge,
   classifyToolTier,
 } from '../src/host/code-mode/catalog-lock.js'
-import { capDisplayOutput, compactStructuredValue } from '../src/host/code-mode/structured-truncate.js'
+import { capDisplayOutput, compactStructuredValue, safeJsonEncode } from '../src/host/code-mode/structured-truncate.js'
 import { createLayeredCodeModeVariant } from '../dev/code-mode-bench/variant-layered.mjs'
 
 test('structured-truncate stage 0 returns value unchanged when already within byte budget', () => {
@@ -179,6 +179,15 @@ test('structured-truncate handles circular references and BigInt safely', () => 
   const res = compactStructuredValue(obj, 200)
   assert.ok(res.finalBytes <= 200)
   assert.match(res.text, /Circular/)
+})
+
+test('structured-truncate writes an object that is used twice in full both times', () => {
+  const meta = { repo: 'DS-Bot' }
+  assert.equal(compactStructuredValue({ a: meta, b: meta }, 65536).text, '{"a":{"repo":"DS-Bot"},"b":{"repo":"DS-Bot"}}')
+
+  const loop = { when: new Date(0), a: meta, b: meta }
+  loop.self = loop
+  assert.deepEqual(JSON.parse(safeJsonEncode(loop)), { when: '1970-01-01T00:00:00.000Z', a: meta, b: meta, self: '[Circular]' })
 })
 
 test('capDisplayOutput leaves <= 32 KiB untouched and preserves 24 KiB head + 8 KiB tail safely across UTF-8', () => {

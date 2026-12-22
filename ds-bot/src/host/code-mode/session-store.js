@@ -147,7 +147,11 @@ export class ScriptSessionStore {
 
   /** Take the saved entries again, after another host may have written them. */
   reload() {
-    if (!this.filePath || !existsSync(this.filePath)) return
+    if (!this.filePath) return
+    if (!existsSync(this.filePath)) {
+      this._reset()
+      return
+    }
     try {
       const raw = readFileSync(this.filePath, 'utf8')
       if (raw.trim().length > 0) this.restore(JSON.parse(raw), { persist: false })
@@ -268,12 +272,16 @@ export class ScriptSessionStore {
   }
 
   clear() {
+    this._reset()
+    this._persist()
+  }
+
+  _reset() {
     for (const key of this._entries.keys()) {
       this._revisions.set(key, this.revisionOf(key) + 1)
     }
     this._entries.clear()
     this._totalBytes = 0
-    this._persist()
   }
 
   snapshot() {

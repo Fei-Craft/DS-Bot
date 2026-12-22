@@ -231,7 +231,9 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const storeFileName = key => `${sanitizeStoreKey(key)}.json`
   // Task and unowned Sessions lose their store when they are released, so it never reaches the disk.
   const isDurableStoreKey = key => key.startsWith('bot-') || key.startsWith('group-')
+  // Writes here are synchronous, so holding the lease when one starts is enough.
   const canWriteTeam = () => rt.readOnly?.() === undefined
+    && (typeof rt.teamWriteLease !== 'function' || rt.teamWriteLease() !== undefined)
 
   const evictEphemeralStoreFor = id => {
     const key = storeKeyFor(id)

@@ -82,27 +82,21 @@ function isOmissionMarkerObject(value) {
     && Object.hasOwn(value, '__omittedItems')
 }
 
-function safeJsonEncode(value, pretty = false) {
-  const seen = new WeakSet()
+export function safeJsonEncode(value, pretty = false) {
+  const encode = item => JSON.stringify(item, (_key, entry) => {
+    if (typeof entry === 'bigint') return entry.toString()
+    if (entry instanceof Error) return { name: entry.name, message: entry.message }
+    return entry
+  }, pretty ? 2 : undefined) ?? String(value)
   try {
-    const encoded = JSON.stringify(
-      value,
-      (_key, item) => {
-        if (typeof item === 'bigint') return item.toString()
-        if (item instanceof Error) {
-          return { name: item.name, message: item.message }
-        }
-        if (item && typeof item === 'object') {
-          if (seen.has(item)) return '[Circular]'
-          seen.add(item)
-        }
-        return item
-      },
-      pretty ? 2 : undefined,
-    )
-    return encoded ?? String(value)
+    return encode(value)
   } catch {
-    return String(value)
+    // Most likely a cycle. Only that is replaced: an object used twice is written out twice.
+    try {
+      return encode(normalizeClone(value))
+    } catch {
+      return String(value)
+    }
   }
 }
 
@@ -118,6 +112,8 @@ function normalizeClone(value, seen = new Set()) {
   if (seen.has(value)) return '[Circular]'
   seen.add(value)
   try {
+    const own = typeof value.toJSON === 'function' ? value.toJSON() : value
+    if (own !== value) return normalizeClone(own, seen)
     if (Array.isArray(value)) {
       return value.map(item => normalizeClone(item, seen))
     }

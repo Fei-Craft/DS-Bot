@@ -265,7 +265,9 @@ export class CodeModeExecutor {
         if (toolName === 'run_code') return this.runCodeTool
         if (toolName === 'wait_for_script') return this.waitForScriptTool
         if (toolName === 'tool_search') return this.toolSearchTool
-        return ctx.tools.executable(toolName, scope, toolSet)
+        const tool = ctx.tools.executable(toolName, scope, toolSet)
+        // A direct call sees the same tools as the prompt and scripts do.
+        return tool !== undefined && filterVisibleTools(this, [tool]).length === 0 ? undefined : tool
       },
       reject: (toolName, nested) => {
         if (nested) {

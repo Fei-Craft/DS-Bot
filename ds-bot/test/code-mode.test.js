@@ -572,8 +572,9 @@ test('program output and errors are capped before recording while intermediates 
   register('read', async () => 'x'.repeat(12000))
   assert.match(content(await run([program('const r = await tools.read({}); return r.length')])), /^12000\n\[Script completed/)
   const result = await run([program('return await tools.read({})')])
-  assert.equal(Array.from(content(result)).length, 256)
-  assert.match(content(result), /characters omitted/)
+  // The closing line names the log file, so how much of the limit is used depends on that path.
+  assert.ok(Array.from(content(result)).length <= 256)
+  assert.match(content(result), /^x{40,}\n+\[.*(?:bytes cut|characters omitted)/)
   const logged = events.filter(event => event.type === 'tool/result').at(-1)
   assert.equal(logged.data.message.content[0].text, content(result))
   const failure = await run([program('throw new Error("x".repeat(12000))')])
@@ -668,6 +669,24 @@ test('capResultText clamps tiny budgets, cleans nested descriptions, and code-on
     signal: new AbortController().signal,
   })
   assert.match(content(denied), /Unknown tool binding/)
+})
+
+test('a tool that is hidden from a Bot cannot be called directly either', async t => {
+  const hidden = new Set(['create_bot'])
+  for (const mode of ['layered', 'script', 'hybrid']) {
+    const { ctx, agent, register } = await boot(t)
+    const ran = []
+    register('read', async () => { ran.push('read'); return 'ok' })
+    register('create_bot', async () => { ran.push('create_bot'); return 'made' })
+    const executor = new CodeModeExecutor(ctx, { mode }, { filterTools: tools => tools.filter(tool => !hidden.has(tool.name)) })
+    t.after(() => executor.dispose())
+    const run = name => executor.execute({ calls: [call(name)], agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal })
+    const denied = await run('create_bot')
+    assert.equal(denied.results[0].result.isError, true, mode)
+    assert.match(content(denied), /create_bot/)
+    assert.match(content(await run('read')), /^ok/)
+    assert.deepEqual(ran, ['read'], mode)
+  }
 })
 
 test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation', async t => {

@@ -75,6 +75,20 @@ test('a host that only reads the team removes nothing', async (t) => {
   assert.deepEqual(list(), files)
 })
 
+test('a host whose lock was taken over removes nothing, even before it notices', async (t) => {
+  const { rt, list } = startHost(t, { files: ['bot-m1.json', 'bot-b2.json'] })
+  await rt.load()
+  const home = rt.home
+  writeFileSync(join(home, 'state.lock'), JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-owner', since: Date.now() }))
+  writeFileSync(join(home, 'script-stores', 'bot-new.json'), saved('new'))
+  assert.equal(rt.readOnly(), undefined)
+  assert.equal(rt.teamWriteLease(), undefined)
+
+  delete rt.state.bots.b2
+  await rt.save().catch(() => {})
+  assert.deepEqual(list(), ['bot-b2.json', 'bot-m1.json', 'bot-new.json'])
+})
+
 test('a store follows the write lease, reloads what another host saved, and stays gone once destroyed', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-store-unit-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -98,6 +112,11 @@ test('a store follows the write lease, reloads what another host saved, and stay
   put('mine')
   assert.match(readFileSync(filePath, 'utf8'), /mine/)
 
+  rmSync(filePath)
+  store.reload()
+  assert.equal(store.get('k'), undefined, 'the other host removed the file')
+
+  put('mine again')
   store.destroy()
   put('late script')
   assert.equal(existsSync(filePath), false)
