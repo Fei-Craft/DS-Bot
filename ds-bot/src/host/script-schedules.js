@@ -1838,6 +1838,9 @@ export function createScriptSchedules(rt) {
   // that read it is committed. A Bot with no check scripts leaves the store untouched.
   const stopBotSchedules = rt.onBotDelete?.(async (botId) => {
     if (disposed) return
+    if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
+      rt.assertTeamWriteLease(rt.teamWriteLease(), 'script-schedules')
+    }
     if (!loadStore().tasks.some(task => task.target?.kind === 'bot' && task.target.botId === botId)) return
     await mutateStore((draft) => {
       const before = draft.tasks.length

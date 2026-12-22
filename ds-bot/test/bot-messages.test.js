@@ -522,6 +522,18 @@ test('delete_bot re-checks the fences after the approval card comes back', async
   assert.match(await tool('delete_bot', { bot: 'Writer' }, 'a'), /^Writer was already deleted/)
 })
 
+test('create_bot surfaces delete_bot in the same turn when it creates the first deletable Bot', async (t) => {
+  const { rt, emit, tool, stop } = await start(team())
+  t.after(stop)
+  rt.state.bots.b.private = true
+  emit('a', 'turn/start', { turn: 1 })
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), true, 'the frozen turn scope hides delete_bot with no deletable Bot')
+  const out = await tool('create_bot', { name: 'Painter', role: 'Paint', instructions: 'Paint things.' }, 'a')
+  assert.match(out, /^Created Painter/)
+  assert.equal(rt.hiddenSessionTools('a').has('delete_bot'), false, 'the same turn can delete the Bot it just created')
+  emit('a', 'turn/end', { turn: 1 })
+})
+
 function turnsHost() {
   let listener
   const delivered = []
