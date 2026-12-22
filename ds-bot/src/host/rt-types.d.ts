@@ -845,6 +845,8 @@ export interface HostRuntime {
   /** @owner src/host/initiative.js */
   initiativeTurnEnded: any
   /** @owner src/host/initiative.js */
+  initiativeTurnRetried: any
+  /** @owner src/host/initiative.js */
   initiativeUserQueued: any
   /** @owner src/host/initiative.js */
   initiativeUserWrote: any
