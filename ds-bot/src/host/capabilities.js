@@ -2400,40 +2400,51 @@ export function install(rt) {
       return { text: '', deliveredEntries: new Map() }
     }
     try {
-      let latestSystemIdx = -1
-      let latestSystemParsed = { text: '', entries: new Map() }
-      for (let i = nodes.length - 1; i >= 0; i -= 1) {
+      let hasSystem = false
+      let activeBlockText = ''
+      let lastFeaturePacksChangeIdx = -1
+      for (let i = 0; i < nodes.length; i += 1) {
         const ev = target.eventAt(nodes[i])
-        if (ev?.type === 'system/message') {
-          latestSystemIdx = i
-          latestSystemParsed = parseFeaturePackBlock(textOfSessionEvent(ev))
-          break
-        }
-      }
-      if (latestSystemIdx < 0) return { text: '', deliveredEntries: new Map() }
-      const headText = latestSystemParsed.text
-      // Scan backward for the latest committed feature-pack delta in this compaction
-      // window. Stop at compaction/summary (which condenses prior user/message deltas)
-      // or at a system/message that actually changed the # Feature packs block itself;
-      // unrelated in-history system/message updates keep the same frozen block and
-      // must not mask committed source.entries deltas.
-      for (let i = nodes.length - 1; i >= 1; i -= 1) {
-        const ev = target.eventAt(nodes[i])
-        if (ev?.type === 'compaction/summary') break
-        if (ev?.type === 'system/message') {
-          const blockText = parseFeaturePackBlock(textOfSessionEvent(ev)).text
-          if (blockText !== headText) break
-          let prevSystemText
-          for (let j = i - 1; j >= 0; j -= 1) {
-            const prevEv = target.eventAt(nodes[j])
-            if (prevEv?.type === 'system/message') {
-              prevSystemText = parseFeaturePackBlock(textOfSessionEvent(prevEv)).text
-              break
+        if (ev?.type !== 'system/message') continue
+        hasSystem = true
+        const msg = ev?.data?.message ?? ev?.data
+        const sections = msg?.source?.sections
+        let nextBlockText = activeBlockText
+        if (Array.isArray(sections)) {
+          // Named-section patch (e.g. DSH 0.3.0): sections omitted here stay active;
+          // an entry for `feature-packs` without contentIndex/text retires it.
+          for (const sec of sections) {
+            if (sec?.name !== 'feature-packs') continue
+            if (typeof sec.contentIndex === 'number' && Array.isArray(msg?.content)) {
+              const block = msg.content[sec.contentIndex]
+              nextBlockText = parseFeaturePackBlock(typeof block?.text === 'string' ? block.text : '').text
+            } else if (typeof sec.text === 'string') {
+              nextBlockText = parseFeaturePackBlock(sec.text).text
+            } else {
+              nextBlockText = ''
             }
           }
-          if (prevSystemText !== undefined && prevSystemText !== blockText) break
-          continue
+        } else {
+          // Flattened full prompt snapshot (DSH 0.2.2 createSystemMessage).
+          nextBlockText = parseFeaturePackBlock(textOfSessionEvent(ev)).text
         }
+        if (nextBlockText !== activeBlockText) {
+          activeBlockText = nextBlockText
+          lastFeaturePacksChangeIdx = i
+        }
+      }
+      if (!hasSystem) return { text: '', deliveredEntries: new Map() }
+      const parsed = parseFeaturePackBlock(activeBlockText)
+      const headText = parsed.text
+      // Scan backward for the latest committed feature-pack delta in this compaction
+      // window. Stop at compaction/summary (which condenses prior user/message deltas)
+      // or at a later system/message that actually changed # Feature packs itself;
+      // unrelated in-history system/message snapshots or named-section patches keep
+      // the frozen catalog intact and must not mask committed source.entries deltas.
+      const stopIdx = lastFeaturePacksChangeIdx > 0 ? lastFeaturePacksChangeIdx : 0
+      for (let i = nodes.length - 1; i > stopIdx; i -= 1) {
+        const ev = target.eventAt(nodes[i])
+        if (ev?.type === 'compaction/summary') break
         const src = ev?.data?.source ?? ev?.data?.message?.source
         if (ev?.type === 'user/message' && src?.kind === FEATURE_PACKS_UPDATE_SOURCE_KIND && src.entries && typeof src.entries === 'object' && !Array.isArray(src.entries)) {
           const delivered = new Map()
@@ -2443,7 +2454,7 @@ export function install(rt) {
           return { text: headText, deliveredEntries: delivered }
         }
       }
-      return { text: headText, deliveredEntries: latestSystemParsed.entries }
+      return { text: headText, deliveredEntries: parsed.entries }
     } catch {
       return { text: '', deliveredEntries: new Map() }
     }
@@ -2491,6 +2502,7 @@ export function install(rt) {
     const footer = 'Call use_pack when a task needs one of these packs.'
     const overflowFooter = 'Call use_pack when a task needs one of these packs, or list_capabilities for full descriptions.'
     const budget = catalogBudgetTokens()
+    const footerDelta = Math.max(0, estimateTokens(overflowFooter) - estimateTokens(footer))
     let totalTokens = estimateTokens(header) + estimateTokens(footer) + rows.reduce((sum, row) => sum + row.fullTokens, 0)
     let anyCollapsed = false
     while (totalTokens > budget) {
@@ -2505,8 +2517,11 @@ export function install(rt) {
         }
       }
       if (victim === null) break
+      if (!anyCollapsed) {
+        anyCollapsed = true
+        totalTokens += footerDelta
+      }
       victim.collapsed = true
-      anyCollapsed = true
       totalTokens -= bestSaving
     }
     const text = [
@@ -2519,17 +2534,16 @@ export function install(rt) {
   const ensureFrozenCatalog = (sessionId, session, { allowEpochRefresh = false } = {}) => {
     const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
     const cached = frozenCatalogs.get(sessionId)
-    if (cached !== undefined && cached.epoch === epoch) return cached
-    const isEpochAdvance = allowEpochRefresh && ((cached !== undefined && cached.epoch !== epoch) || pendingCompactionRefresh.delete(sessionId))
+    const refreshPending = allowEpochRefresh && pendingCompactionRefresh.delete(sessionId)
+    if (!refreshPending && cached !== undefined && cached.epoch === epoch) return cached
+    const isEpochAdvance = allowEpochRefresh && (refreshPending || (cached !== undefined && cached.epoch !== epoch))
     const target = sessionTargetOf(sessionId, session)
     if (!isEpochAdvance && hasCommittedSystemHead(sessionId, target)) {
-      // Cold restart, reload, or in-place compaction where system/message was NOT
+      // Cold restart, reload, or mid-turn in-place compaction where system/message was NOT
       // rewritten by system-prompt/assemble: reconstruct frozen text and last
       // delivered entries from committed history instead of snapping live packs
-      // into `deliveredEntries`. For name-only collapsed rows without a prior delta,
-      // hydrate their summary once from the live catalog so unchanged rows stay quiet
-      // on restart while subsequent edits still emit Updated.
-      if (!allowEpochRefresh) pendingCompactionRefresh.delete(sessionId)
+      // into `deliveredEntries`. Keep `pendingCompactionRefresh` intact so the NEXT
+      // system-prompt/assemble still refreshes to the live catalog for the new window.
       const restored = parseCommittedFeaturePacks(target)
       let liveEntries
       for (const [name, summary] of restored.deliveredEntries) {

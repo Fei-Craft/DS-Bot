@@ -123,7 +123,7 @@ export function compactAriaSnapshot(yaml, { truncateUrls = typeof yaml === 'stri
       continue
     }
     let lineText = cur.text
-    if (lineText.endsWith(':') && i + 1 < nodes.length) {
+    if (lineText.endsWith(':') && i + 1 < nodes.length && nodes[i + 1].indent > cur.indent) {
       // Inline direct `/url:` children onto the parent line (even when sibling
       // children exist) and drop duplicate direct child text that merely repeats the parent label.
       // Track `blockedUntilIndent` so we never steal `/url:` or text from a nested child's subtree.

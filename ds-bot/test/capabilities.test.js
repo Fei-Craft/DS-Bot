@@ -2254,9 +2254,9 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   await commitDelta(delta1Retry)
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 
-  // 2b. In-place compaction replaces prior user/message deltas with compaction/summary
-  //     while keeping nodes[0] unchanged; calling consumeFeaturePackDelta without a
-  //     system-prompt/assemble refresh must re-emit beta rather than snapping to live packs.
+  // 2b. Mid-turn in-place compaction (assembly -> compaction/summary -> delta lookup -> next assembly):
+  //     the compacted step re-emits beta against retained nodes[0], AND the next prompt assembly
+  //     still honors pendingCompactionRefresh to refresh the catalog to live packs for the new window.
   const compactSeq = events.length
   events.push({ type: 'compaction/summary', data: { summary: 'compacted' } })
   committedSession.surface.nodes = [0, compactSeq]
@@ -2266,12 +2266,17 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   assert.match(postInPlaceCompactDelta.text, /Added.*beta/, 'in-place compaction with unchanged node-0 must re-emit packs dropped by summary')
   await commitDelta(postInPlaceCompactDelta)
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
+  const nextWindowPrompt = render()
+  assert.match(nextWindowPrompt, /- alpha: Echo service/)
+  assert.match(nextWindowPrompt, /- beta: Echo service/, 'next prompt assembly after mid-turn compaction must still refresh to live catalog')
+  commitHead(nextWindowPrompt)
+  assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 
   rt.state.bots.chief.packs = ['alpha']
   await finish(committedSession, { type: 'turn/start' })
-  assert.equal(render(), initial)
+  assert.equal(render(), nextWindowPrompt)
   const revertDelta = rt.consumeFeaturePackDelta('chief', committedSession)
-  assert.match(revertDelta.text, /Removed.*beta/, 'reverting to the frozen baseline after delivery must still announce removal')
+  assert.match(revertDelta.text, /Removed.*beta/, 'reverting after delivery must still announce removal')
   assert.deepEqual(revertDelta.entries, { alpha: 'Echo service' })
   await commitDelta(revertDelta)
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
@@ -2458,4 +2463,89 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   }
   assert.equal(coldEnv3.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionC } }), '', 'newer plain system/message without # Feature packs must supersede stale nodes[0]')
   assert.equal(coldEnv3.rt.consumeFeaturePackDelta('chief', coldSessionC), undefined)
+
+  // 5. Named-section patch (DSH 0.3.0) for another section keeps frozen feature-packs and
+  //    committed delta intact; explicit feature-packs retirement clears it.
+  const coldEnv4 = await setup({ state: coldState })
+  t.after(() => coldEnv4.dispose())
+  const coldSessionD = {
+    id: 'chief',
+    surface: { nodes: [0, 1, 2] },
+    eventAt: seq => {
+      if (seq === 0) {
+        return {
+          type: 'system/message',
+          data: {
+            message: {
+              role: 'system',
+              content: [{ type: 'text', text: '# Identity\nV1' }, { type: 'text', text: frozenHead }],
+              source: { sections: [{ name: 'identity', contentIndex: 0 }, { name: 'feature-packs', contentIndex: 1 }] },
+            },
+          },
+        }
+      }
+      if (seq === 1) {
+        return {
+          type: 'user/message',
+          data: {
+            role: 'user',
+            content: [{ type: 'text', text: '[Feature packs updated]' }],
+            source: { kind: 'ds-bot-feature-packs-update', form: 'snapshot', entries: { beta: 'Echo service', folded: 'Full description hidden by budget' } },
+          },
+        }
+      }
+      if (seq === 2) {
+        return {
+          type: 'system/message',
+          data: {
+            message: {
+              role: 'system',
+              content: [{ type: 'text', text: '# Identity\nV2' }],
+              source: { sections: [{ name: 'identity', contentIndex: 0 }] },
+            },
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  assert.equal(coldEnv4.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionD } }), frozenHead, 'identity-only named-section patch must preserve frozen feature-packs')
+  assert.equal(coldEnv4.rt.consumeFeaturePackDelta('chief', coldSessionD), undefined, 'identity-only named-section patch must preserve committed source.entries')
+
+  const coldEnv5 = await setup({ state: coldState })
+  t.after(() => coldEnv5.dispose())
+  coldEnv5.rt.state.bots.chief.packs = []
+  const coldSessionE = {
+    id: 'chief',
+    surface: { nodes: [0, 1] },
+    eventAt: seq => {
+      if (seq === 0) {
+        return {
+          type: 'system/message',
+          data: {
+            message: {
+              role: 'system',
+              content: [{ type: 'text', text: frozenHead }],
+              source: { sections: [{ name: 'feature-packs', contentIndex: 0 }] },
+            },
+          },
+        }
+      }
+      if (seq === 1) {
+        return {
+          type: 'system/message',
+          data: {
+            message: {
+              role: 'system',
+              content: [],
+              source: { sections: [{ name: 'feature-packs' }] },
+            },
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  assert.equal(coldEnv5.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionE } }), '', 'explicit named-section retirement must clear feature-packs')
+  assert.equal(coldEnv5.rt.consumeFeaturePackDelta('chief', coldSessionE), undefined)
 })

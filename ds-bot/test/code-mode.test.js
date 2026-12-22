@@ -756,3 +756,19 @@ test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation'
   assert.equal(blockedNested.results[0].result.isError, true)
   assert.match(content(blockedNested), /private Bot/)
 })
+
+test('code-only mode excludes browser_exec from program bindings and guides direct calls to browser_* helpers', async (t) => {
+  const { register, run } = await boot(t, { mode: 'code-only' })
+  register('browser_exec', async () => 'ran')
+  register('browser_snapshot', async () => 'snap')
+
+  const nested = await run([program('return JSON.stringify({ keys: Object.keys(tools), hasSnap: typeof tools.browser_snapshot })')])
+  assert.equal(nested.results[0].result.isError, false, content(nested))
+  assert.doesNotMatch(content(nested), /"browser_exec"/)
+  assert.match(content(nested), /"hasSnap":"function"/)
+
+  const direct = await run([call('browser_exec', { script: 'return 1' }, 'call-direct-exec')])
+  assert.equal(direct.results[0].result.isError, true)
+  assert.match(content(direct), /bound browser_\* tools/)
+  assert.doesNotMatch(content(direct), /tools\.browser_exec/)
+})
