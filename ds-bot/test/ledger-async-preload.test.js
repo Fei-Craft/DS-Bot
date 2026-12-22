@@ -540,6 +540,9 @@ test('activeLedgerBooks() caps at 32 books and preload() keeps hottest books at 
   const ctx = fakeContext()
   t.after(() => ctx.dispose?.())
   const preloadCalls = []
+  const preloadPromises = []
+  let resolvePreloadStarted
+  const preloadStarted = new Promise(resolve => { resolvePreloadStarted = resolve })
   const rt = {
     ctx,
     home,
@@ -552,13 +555,17 @@ test('activeLedgerBooks() caps at 32 books and preload() keeps hottest books at 
   }
   installLedger(rt)
   const origPreload = rt.ledger.preload
-  rt.ledger.preload = async (bookNames) => {
+  rt.ledger.preload = (bookNames) => {
     preloadCalls.push(bookNames)
-    return origPreload(bookNames)
+    const job = origPreload(bookNames)
+    preloadPromises.push(job)
+    resolvePreloadStarted()
+    return job
   }
   installStore(rt)
   await rt.load()
-  await delay(50)
+  await preloadStarted
+  await Promise.all(preloadPromises)
 
   assert.ok(preloadCalls.length >= 1, 'store.load() must schedule preload')
   const requested = preloadCalls[0]

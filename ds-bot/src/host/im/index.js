@@ -538,7 +538,6 @@ export function install(rt) {
       if (runtimeWritesClosed || !hasWriteLease()) return
       void writeRuntime(id).catch(error => rt.warn('ds-bot: im runtime %s not saved: %s', id, error))
     }, RUNTIME_SAVE_MS)
-    held.timer.unref?.()
   }
   const queueRuntimeWrite = (id, held, { force = false, clearRuntimeKeys = false, durable = false, required = false, lease = captureWriteLease() } = {}) => {
     const prev = runtimeWriteChains.get(id) ?? Promise.resolve()
@@ -1710,7 +1709,6 @@ export function install(rt) {
               setSendStatus(conn.id, chatKey, { state: 'retrying', error: failMessage(error) })
               const retry = Promise.withResolvers()
               const timer = setTimeout(() => { void drain(conn, chatKey) }, asked)
-              timer.unref?.()
               queue.retry = { timer, resolve: retry.resolve }
               trackOutbound(retry.promise)
               return
@@ -5531,7 +5529,6 @@ export function install(rt) {
       let timer
       const timeout = new Promise((resolve) => {
         timer = setTimeout(resolve, left)
-        timer.unref?.()
       })
       await Promise.race([Promise.allSettled([...outboundWork]), timeout])
       clearTimeout(timer)
