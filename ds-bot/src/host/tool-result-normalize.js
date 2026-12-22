@@ -40,28 +40,51 @@ const ANSI_PROGRESS_CTRL_RE = /\x1b\[\d*[KJG]/
 // frames). Distinct CR-delimited records (dates, fractions, transfer logs) are
 // preserved verbatim in durable archives.
 const PROGRESS_FRAME_RE = /(?:\d+\s*%|[\u2800-\u28ff]|\[[=#\-.\s>]{3,}\])/
-const TQDM_FRAME_RE = /^([^[\r\n]*?:\s*)?\d+(?:\.\d+)?([a-zA-Z]*)\s*\[\d{1,2}:\d{2}(?::\d{2})?(?:<\d{1,2}:\d{2}(?::\d{2})?)?,\s*\d+(?:\.\d+)?\s*(?:([a-zA-Z]+)\/s|s\/([a-zA-Z]+))\]\s*$/
+const TQDM_FRAME_RE = /^([^[\r\n]*?:\s*)?(\d+(?:\.\d+)?)([a-zA-Z]*)\s*\[(\d{1,2}:\d{2}(?::\d{2})?)(?:<\d{1,2}:\d{2}(?::\d{2})?)?,\s*\d+(?:\.\d+)?\s*(?:([a-zA-Z]+)\/s|s\/([a-zA-Z]+))\]\s*$/
 const MIN_JSON_CHARS = 256
 const MIN_SAVED_CHARS = 64
 const MIN_REPEAT_RUN = 5
 const BLANK_FLOOD_THRESHOLD = 6
 
-function tqdmStreamKey(frame) {
+function parseElapsedSeconds(clock) {
+  const parts = clock.split(':').map(Number)
+  if (parts.length === 2) return parts[0] * 60 + parts[1]
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2]
+  return Number.NaN
+}
+
+function parseTqdmFrame(frame) {
   const match = TQDM_FRAME_RE.exec(frame.trim())
   if (!match) return undefined
   const label = (match[1] ?? '').trim()
-  const countUnit = match[2] ?? ''
-  const rateUnit = match[3] ?? match[4] ?? ''
-  return `${label}\0${countUnit}\0${rateUnit}`
+  const count = Number(match[2])
+  const countUnit = match[3] ?? ''
+  const elapsedSec = parseElapsedSeconds(match[4])
+  const rateUnit = match[5] ?? match[6] ?? ''
+  if (!Number.isFinite(count) || !Number.isFinite(elapsedSec)) return undefined
+  return { key: `${label}\0${countUnit}\0${rateUnit}`, count, elapsedSec }
 }
 
 function looksLikeProgressFrames(nonEmptyFrames) {
   if (nonEmptyFrames.length < 3) return false
   const earlier = nonEmptyFrames.slice(0, -1)
   if (earlier.every(frame => PROGRESS_FRAME_RE.test(frame))) return true
-  const firstKey = tqdmStreamKey(earlier[0])
-  if (firstKey !== undefined) {
-    return earlier.every(frame => tqdmStreamKey(frame) === firstKey)
+  const parsedEarlier = earlier.map(parseTqdmFrame)
+  if (parsedEarlier.every(item => item !== undefined)) {
+    const firstKey = parsedEarlier[0].key
+    for (let i = 1; i < parsedEarlier.length; i += 1) {
+      const prev = parsedEarlier[i - 1]
+      const cur = parsedEarlier[i]
+      if (cur.key !== firstKey || cur.count < prev.count || cur.elapsedSec < prev.elapsedSec) return false
+    }
+    // If the final frame is also a tqdm-shaped record, verify it continues the same
+    // monotonic stream rather than resetting for a separate transfer record.
+    const last = parseTqdmFrame(nonEmptyFrames.at(-1))
+    if (last !== undefined) {
+      const prev = parsedEarlier.at(-1)
+      if (last.key !== firstKey || last.count < prev.count || last.elapsedSec < prev.elapsedSec) return false
+    }
+    return true
   }
   return false
 }

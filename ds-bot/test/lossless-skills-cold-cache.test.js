@@ -1204,5 +1204,13 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       'file-c.tar: 90MB [00:09, 10.0MB/s]',
     ].join('\r')
     assert.equal(stripAnsiAndProgress(distinctTransfers), distinctTransfers)
+
+    // Same-label transfer records with counter resets MUST NOT collapse!
+    const sameLabelResetTransfers = [
+      'Upload: 50MB [00:05, 10.0MB/s]',
+      'Upload: 20MB [00:02, 10.0MB/s]',
+      'Upload: 80MB [00:08, 10.0MB/s]',
+    ].join('\r')
+    assert.equal(stripAnsiAndProgress(sameLabelResetTransfers), sameLabelResetTransfers)
   })
 })
