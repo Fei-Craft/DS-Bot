@@ -1,7 +1,8 @@
 // Rarely-rendered transcript rows split out of eager session-chat.js so normal
 // cold start only pays for user/assistant rows and loads compaction, trigger, event,
 // context-injection, status, and model-retry rows on demand.
-import { createElement as h, memo, useEffect, useMemo, useState } from 'react'
+import { Fragment, createElement as h, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { groupClassicTurnRows, splitClassicTrailingOpenTurn } from './classic-turn-groups.js'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
 import { isAuthLikeFailure } from '../../../ds-bot/src/client/diagnostics.js'
@@ -446,4 +447,57 @@ export const TurnProcessBar = memo(function TurnProcessBar({ group, children }) 
   duration ? h('span', { className: 'dsb-turn-proc-time' }, duration) : null,
   h('span', { className: 'dsb-turn-proc-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
   open ? h('div', { className: 'dsb-turn-proc-body' }, children) : null)
+})
+
+function renderClassicGrouped(props, renderRows) {
+  const segments = groupClassicTurnRows(props.rows)
+  return segments.flatMap((seg) => {
+    if (seg.kind === 'turn-process') {
+      const inner = renderRows({ ...props, rows: seg.rows, inProcess: true })
+      if (inner.length === 0) return []
+      return [h(TurnProcessBar, { key: seg.key, group: seg }, inner)]
+    }
+    return renderRows({ ...props, rows: [seg.row] })
+  })
+}
+
+export const ClassicGroupedRows = memo(function ClassicGroupedRows({
+  visibleCommitted,
+  live,
+  baseRowProps,
+  rowProps,
+  sliceSpeakers,
+  slicePrevTime,
+  slicePrevWasUser,
+  committedSpeakers,
+  renderRows,
+}) {
+  const settledCacheRef = useRef({ source: null, len: -1, settled: null })
+  const split = useMemo(() => {
+    const next = splitClassicTrailingOpenTurn(visibleCommitted, live)
+    const cache = settledCacheRef.current
+    if (cache.source === visibleCommitted && cache.len === next.settled.length && cache.settled !== null) {
+      return { settled: cache.settled, trailing: next.trailing }
+    }
+    settledCacheRef.current = { source: visibleCommitted, len: next.settled.length, settled: next.settled }
+    return next
+  }, [visibleCommitted, live])
+  const committedElements = useMemo(() => renderClassicGrouped({
+    ...baseRowProps,
+    thinkingAt: undefined,
+    rows: split.settled,
+    initialSpeakers: sliceSpeakers,
+    initialPrevTime: slicePrevTime,
+    initialPrevWasUser: slicePrevWasUser,
+    wrapVirtualRow: null,
+    skipLeadingPartStartKey: null,
+  }, renderRows), [baseRowProps, split.settled, sliceSpeakers, slicePrevTime, slicePrevWasUser, renderRows])
+  const liveElements = split.trailing.length === 0 && live.length === 0
+    ? []
+    : renderClassicGrouped({
+      ...rowProps,
+      rows: [...split.trailing, ...live],
+      initialSpeakers: committedSpeakers,
+    }, renderRows)
+  return h(Fragment, null, ...committedElements, ...liveElements)
 })
