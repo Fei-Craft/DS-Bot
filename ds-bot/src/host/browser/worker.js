@@ -1,0 +1,270 @@
+// Runs one Bot's Playwright browser session in a dedicated restartable child process
+// so internal Playwright/CDP assertions or unhandled rejections cannot crash the DSH Host.
+import { gateScope } from './gate.js'
+import { openBotBrowser } from './session.js'
+import { redactBrowserDiagnosticUrl } from './url-safety.js'
+
+const DISCONNECT_CLOSE_TIMEOUT_MS = 3_000
+const FATAL_EXIT_FALLBACK_MS = 200
+
+const ALLOWED_METHODS = new Set([
+  'open', 'tabs', 'selectTab', 'closeTab', 'snapshotText', 'snapshotData',
+  'hover', 'click', 'clickWithOptions', 'type', 'fill', 'select', 'press',
+  'upload', 'scroll', 'back', 'shot', 'frame', 'runScript', 'close',
+])
+
+let session = null
+let syncedHold = null
+let lastRequestedUrl = ''
+let fatalHandling = false
+let shuttingDown = false
+let nextCbId = 0
+const pendingCallbacks = new Map()
+const callAborts = new Map()
+
+function decodeArgs(args) {
+  if (!Array.isArray(args)) return []
+  return args.map(item => (item && typeof item === 'object' && item.__dsbUndefined === true ? undefined : item))
+}
+
+function serializeError(error) {
+  if (error instanceof Error) {
+    return {
+      name: error.name || 'Error',
+      message: error.message || String(error),
+      ...(typeof error.code === 'string' ? { code: error.code } : {}),
+      ...(typeof error.stack === 'string' ? { stack: error.stack.slice(0, 4_000) } : {}),
+    }
+  }
+  return { name: 'Error', message: String(error ?? 'Unknown error') }
+}
+
+function deserializeError(payload) {
+  const err = new Error(payload?.message || 'Browser callback failed.')
+  if (typeof payload?.name === 'string' && payload.name) err.name = payload.name
+  if (typeof payload?.code === 'string') err.code = payload.code
+  return err
+}
+
+function send(message, callback) {
+  if (!process.connected || typeof process.send !== 'function') {
+    callback?.()
+    return
+  }
+  try {
+    process.send(message, callback)
+  } catch {
+    callback?.()
+  }
+}
+
+function safeSessionUrl() {
+  try {
+    return typeof session?.url === 'function' ? String(session.url() || '') : ''
+  } catch {
+    return ''
+  }
+}
+
+function collectDiagnosticUrls() {
+  const seen = new Set()
+  const add = raw => {
+    const clean = redactBrowserDiagnosticUrl(raw)
+    if (clean) seen.add(clean)
+  }
+  add(safeSessionUrl())
+  add(lastRequestedUrl)
+  return [...seen]
+}
+
+function invokeHostCallback(name, args, callId) {
+  if (!process.connected) return Promise.reject(new Error('The browser host channel is closed.'))
+  const cbId = `cb-${++nextCbId}`
+  return new Promise((resolve, reject) => {
+    pendingCallbacks.set(cbId, { resolve, reject })
+    send({ type: 'cb', cbId, callId, name, args }, error => {
+      if (!error) return
+      const pending = pendingCallbacks.get(cbId)
+      if (!pending) return
+      pendingCallbacks.delete(cbId)
+      pending.reject(error)
+    })
+  })
+}
+
+function handleFatal(kind, error) {
+  if (fatalHandling) return
+  fatalHandling = true
+  const serialized = serializeError(error)
+  const urls = collectDiagnosticUrls()
+  const urlPart = urls.length > 0 ? ` [urls: ${urls.join(', ')}]` : ''
+  try {
+    process.stderr.write(`ds-bot browser worker ${kind}${urlPart}: ${serialized.stack || `${serialized.name}: ${serialized.message}`}\n`)
+  } catch {}
+  const fallback = setTimeout(() => { process.exit(1) }, FATAL_EXIT_FALLBACK_MS)
+  fallback.unref?.()
+  send({ type: 'fatal', kind, error: serialized, urls }, () => {
+    clearTimeout(fallback)
+    process.exit(1)
+  })
+}
+
+process.on('unhandledRejection', error => handleFatal('unhandledRejection', error))
+process.on('uncaughtException', error => handleFatal('uncaughtException', error))
+
+function shutdownAndExit(timeoutMs = DISCONNECT_CLOSE_TIMEOUT_MS) {
+  if (shuttingDown || fatalHandling) return
+  shuttingDown = true
+  for (const pending of pendingCallbacks.values()) {
+    pending.reject(new Error('The browser host channel disconnected.'))
+  }
+  pendingCallbacks.clear()
+  for (const controller of callAborts.values()) controller.abort(new Error('The browser host disconnected.'))
+  callAborts.clear()
+  const closeTask = session ? Promise.resolve(session.close()).catch(() => {}) : Promise.resolve()
+  const timer = setTimeout(() => { process.exit(0) }, timeoutMs)
+  timer.unref?.()
+  void closeTask.finally(() => {
+    clearTimeout(timer)
+    process.exit(0)
+  })
+}
+
+process.on('disconnect', () => shutdownAndExit(DISCONNECT_CLOSE_TIMEOUT_MS))
+process.once('SIGTERM', () => shutdownAndExit(1_500))
+
+async function handleOpen(message) {
+  const { id, options = {} } = message
+  if (session !== null) {
+    send({ type: 'reply', id, ok: false, error: serializeError(new Error('Browser worker session is already open.')) })
+    return
+  }
+  syncedHold = options.initialHold ?? null
+  try {
+    const opened = await openBotBrowser({
+      botId: options.botId,
+      profileRoot: options.profileRoot,
+      downloadDir: options.hasDownloadDirFn
+        ? () => invokeHostCallback('downloadDir', [], id)
+        : options.staticDownloadDir,
+      headless: options.headless,
+      playwrightUrl: options.playwrightUrl,
+      executablePath: options.executablePath,
+      actionTimeout: options.actionTimeout,
+      downloadGraceMs: options.downloadGraceMs,
+      connect: typeof options.cdpEndpoint === 'string' && options.cdpEndpoint !== ''
+        ? async () => options.cdpEndpoint
+        : undefined,
+      getHold: () => syncedHold,
+      onHold: hold => {
+        syncedHold = hold ?? null
+        send({ type: 'event', name: 'hold', hold: hold ?? null })
+      },
+      onActivity: options.hasOnActivity
+        ? () => send({ type: 'event', name: 'activity' })
+        : undefined,
+      uploadRoots: options.hasUploadRootsFn
+        ? () => invokeHostCallback('uploadRoots', [], id)
+        : undefined,
+    })
+    session = opened
+    opened.signal?.addEventListener('abort', () => {
+      send({ type: 'event', name: 'closed' })
+    }, { once: true })
+    send({
+      type: 'opened',
+      id,
+      result: {
+        botId: opened.botId,
+        userDataDir: opened.userDataDir,
+        headless: Boolean(opened.headless),
+        url: safeSessionUrl(),
+      },
+    })
+  } catch (error) {
+    send({ type: 'reply', id, ok: false, error: serializeError(error) })
+  }
+}
+
+async function handleCall(message) {
+  const { id, method, args = [], hasGate = false, currentHold } = message
+  if (currentHold !== undefined) syncedHold = currentHold
+  if (!session) {
+    send({ type: 'reply', id, ok: false, error: serializeError(new Error('The browser session is closed.')) })
+    return
+  }
+  if (!ALLOWED_METHODS.has(method) || typeof session[method] !== 'function') {
+    send({ type: 'reply', id, ok: false, error: serializeError(new Error(`Unsupported browser session method: ${String(method)}`)) })
+    return
+  }
+  if (method === 'open' && typeof args[0] === 'string') {
+    lastRequestedUrl = args[0]
+  }
+  const remoteGate = hasGate
+    ? async action => invokeHostCallback('gate', [action], id)
+    : undefined
+  let abortController = null
+  const callArgs = decodeArgs(args)
+  if (method === 'runScript') {
+    abortController = new AbortController()
+    callAborts.set(id, abortController)
+    callArgs[2] = abortController.signal
+  }
+  try {
+    const value = await gateScope.run(remoteGate, () => session[method](...callArgs))
+    const reply = {
+      type: 'reply',
+      id,
+      ok: true,
+      value,
+      url: safeSessionUrl(),
+    }
+    if (method === 'shot' || method === 'runScript') {
+      reply.hasLastImage = true
+      reply.lastImage = session.lastImage || ''
+    }
+    send(reply)
+  } catch (error) {
+    send({
+      type: 'reply',
+      id,
+      ok: false,
+      error: serializeError(error),
+      url: safeSessionUrl(),
+    })
+  } finally {
+    if (abortController) callAborts.delete(id)
+  }
+}
+
+process.on('message', message => {
+  if (!message || typeof message !== 'object') return
+  if (message.type === 'cb-reply') {
+    const pending = pendingCallbacks.get(message.cbId)
+    if (!pending) return
+    pendingCallbacks.delete(message.cbId)
+    if (message.ok) pending.resolve(message.value)
+    else pending.reject(deserializeError(message.error))
+    return
+  }
+  if (message.type === 'hold-sync') {
+    syncedHold = message.hold ?? null
+    return
+  }
+  if (message.type === 'clear-last-image') {
+    try { session?.takeLastImage?.() } catch {}
+    return
+  }
+  if (message.type === 'abort') {
+    const controller = callAborts.get(message.id)
+    if (controller) controller.abort(deserializeError(message.error))
+    return
+  }
+  if (message.type === 'open') {
+    void handleOpen(message)
+    return
+  }
+  if (message.type === 'call') {
+    void handleCall(message)
+  }
+})

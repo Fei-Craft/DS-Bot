@@ -4,7 +4,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative as relativePath } from 'node:path'
-import { hostResolvesToMetadata, isMetadataBrowserHost, OPEN_BROWSER_BAD_URL, safeBrowserRequestUrl, safeOpenBrowserUrl } from '../browser.js'
+import { hostResolvesToMetadata, isMetadataBrowserHost, OPEN_BROWSER_BAD_URL, safeBrowserRequestUrl, safeOpenBrowserUrl } from './url-safety.js'
 import { replaceFile, writeFileFlushed } from '../files.js'
 import { resolveBrowserLaunch } from './executable.js'
 import { gateScope } from './gate.js'

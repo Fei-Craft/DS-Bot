@@ -319,6 +319,7 @@ test('browserDownloadGraceMs from the config reaches the browser session', async
       }],
     },
     browserDownloadGraceMs: 20,
+    browserWorkerIsolation: false,
     playwrightUrl: pathToFileURL(join(stub, 'fake-playwright.mjs')).href,
   })
   // The team folder is read lazily when the browser opens; the fake context only
