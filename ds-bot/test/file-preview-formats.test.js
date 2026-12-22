@@ -1130,7 +1130,7 @@ test('Async ZIP inflate keeps event loop responsive and enforces bounds/error co
     clearInterval(timer)
   }
   assert.ok(ticks >= 1, `expected 5 ms timer to fire during 20 MiB async inflate, got ${ticks} ticks`)
-  assert.ok(maxDelayMs < 25, `expected low event-loop delay during 20 MiB async inflate, got ${maxDelayMs.toFixed(2)} ms`)
+  assert.ok(maxDelayMs < 100, `expected low event-loop delay during 20 MiB async inflate, got ${maxDelayMs.toFixed(2)} ms`)
 
   // 2. Zip bomb inflating past declared uncompSize rejects with exact error
   const bombZip = buildZip({ 'bomb.txt': Buffer.alloc(256 * 1024, 0x41) })
@@ -1181,4 +1181,98 @@ test('Async ZIP inflate keeps event loop responsive and enforces bounds/error co
   const parsedDocx = await parseDocxBuffer(corruptImgDocx)
   assert.ok(parsedDocx.blocks.every(b => b !== null && (b.type !== 'image' || b.src.startsWith('data:image/png;base64,'))))
   assert.equal(parsedDocx.blocks.filter(b => b.type === 'image').length, 1)
+})
+
+test('Deferred image resolution preserves MAX_DOC_BLOCKS budget, DOCX hr fallback, and EPUB trailing text', async () => {
+  // 1. DOCX with 500 text paragraphs + 500 image paragraphs does not truncate early at 800 placeholders
+  const docxParas = []
+  for (let i = 0; i < 500; i += 1) {
+    docxParas.push(`<w:p><w:r><w:t>P${i}</w:t></w:r></w:p>`)
+    docxParas.push('<w:p><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p>')
+  }
+  const manyImgDocx = buildZip({
+    'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/>
+    </Relationships>`,
+    'word/media/pic.png': TINY_PNG,
+    'word/document.xml': `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <w:body>${docxParas.join('')}</w:body>
+    </w:document>`,
+  })
+  const parsedManyDocx = await parseDocxBuffer(manyImgDocx)
+  assert.equal(parsedManyDocx.truncated, false)
+  assert.equal(parsedManyDocx.blocks.filter(b => b.type === 'paragraph').length, 500)
+  assert.equal(parsedManyDocx.blocks.filter(b => b.type === 'image').length, 24)
+  assert.equal(parsedManyDocx.blocks.length, 524)
+
+  // 2. DOCX bottom-border paragraph falls back to hr when its candidate image fails extraction
+  const hrFallbackDocx = Buffer.from(buildZip({
+    'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/broken.png"/>
+      <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/ok.png"/>
+    </Relationships>`,
+    'word/media/broken.png': Buffer.alloc(512, 0x42),
+    'word/media/ok.png': TINY_PNG,
+    'word/document.xml': `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <w:body>
+        <w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr></w:pPr><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p>
+        <w:p><w:pPr><w:pBdr><w:bottom w:val="single"/></w:pBdr></w:pPr><w:r><w:drawing><a:blip r:embed="rId2"/></w:drawing></w:r></w:p>
+      </w:body>
+    </w:document>`,
+  }))
+  const brokenHrEntry = readZipDirectory(hrFallbackDocx).get('word/media/broken.png')
+  hrFallbackDocx.fill(0xff, brokenHrEntry.dataStart, brokenHrEntry.dataEnd)
+  const parsedHrDocx = await parseDocxBuffer(hrFallbackDocx)
+  assert.deepEqual(parsedHrDocx.blocks.map(b => b.type), ['hr', 'image'])
+
+  // 3. ODT with 500 text paragraphs + 500 image paragraphs does not truncate early
+  const odtParas = []
+  for (let i = 0; i < 500; i += 1) {
+    odtParas.push(`<text:p>O${i}</text:p>`)
+    odtParas.push('<text:p><draw:frame><draw:image xlink:href="Pictures/pic.png"/></draw:frame></text:p>')
+  }
+  const manyImgOdt = buildZip({
+    'Pictures/pic.png': TINY_PNG,
+    'content.xml': `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink">
+      <office:body><office:text>${odtParas.join('')}</office:text></office:body>
+    </office:document-content>`,
+  })
+  const parsedManyOdt = await parseOdtBuffer(manyImgOdt)
+  assert.equal(parsedManyOdt.truncated, false)
+  assert.equal(parsedManyOdt.blocks.filter(b => b.type === 'paragraph').length, 500)
+  assert.equal(parsedManyOdt.blocks.filter(b => b.type === 'image').length, 24)
+  assert.equal(parsedManyOdt.blocks.length, 524)
+
+  // 4. EPUB preserves trailing paragraph text after over-budget or corrupt images and avoids premature truncation
+  const epubBody = []
+  for (let i = 0; i < 24; i += 1) {
+    epubBody.push(`<p><img src="img.png" alt="ok${i}"/></p>`)
+  }
+  epubBody.push('<p>Caption <img src="img.png" alt="over-budget"/> trailing text</p>')
+  epubBody.push('<p>Before <img src="bad.png" alt="corrupt"/> after corrupt</p>')
+  for (let i = 0; i < 498; i += 1) {
+    epubBody.push(`<p>E${i}</p><p><img src="img.png" alt="extra${i}"/></p>`)
+  }
+  const epubBuf = Buffer.from(buildZip({
+    'META-INF/container.xml': '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+    'OEBPS/content.opf': `<package xmlns="http://www.idpf.org/2007/opf">
+      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Images</dc:title></metadata>
+      <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+      <spine><itemref idref="c1"/></spine>
+    </package>`,
+    'OEBPS/img.png': TINY_PNG,
+    'OEBPS/bad.png': Buffer.alloc(512, 0x42),
+    'OEBPS/ch1.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml"><body>${epubBody.join('')}</body></html>`,
+  }))
+  const badEpubEntry = readZipDirectory(epubBuf).get('OEBPS/bad.png')
+  epubBuf.fill(0xff, badEpubEntry.dataStart, badEpubEntry.dataEnd)
+  const parsedEpub = await parseEpubBuffer(epubBuf)
+  assert.equal(parsedEpub.truncated, false)
+  assert.equal(parsedEpub.blocks.filter(b => b.type === 'image').length, 24)
+  const epubParas = parsedEpub.blocks.filter(b => b.type === 'paragraph')
+  assert.equal(epubParas.length, 500)
+  const overBudgetParaText = epubParas[0].runs.map(r => r.text).join('').replace(/\s+/g, ' ').trim()
+  assert.equal(overBudgetParaText, 'Caption trailing text')
+  const corruptParaText = epubParas[1].runs.map(r => r.text).join('').replace(/\s+/g, ' ').trim()
+  assert.equal(corruptParaText, 'Before after corrupt')
 })

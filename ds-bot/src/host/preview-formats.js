@@ -252,10 +252,14 @@ function relsPathFor(partPath) {
   return dir === '.' ? `_rels/${base}.rels` : `${dir}/_rels/${base}.rels`
 }
 
-function canExtractRaster(entries, memberPath) {
+function canExtractRaster(entries, memberPath, imageBudget) {
   if (!memberPath) return false
+  if (imageBudget && (imageBudget.count >= imageBudget.maxCount || imageBudget.bytes >= imageBudget.maxBytes)) {
+    return false
+  }
   const entry = entries.get(memberPath)
   if (!entry || entry.isDir || entry.uncompSize <= 0 || entry.uncompSize > MAX_DOC_SINGLE_IMAGE_BYTES) return false
+  if (imageBudget && imageBudget.bytes + entry.uncompSize > imageBudget.maxBytes) return false
   return RASTER_MIMES.has(extname(memberPath).toLowerCase())
 }
 
@@ -508,6 +512,8 @@ export async function parseDocxBuffer(buf) {
 
   const blocks = []
   const pendingImages = []
+  const pendingHrs = []
+  let confirmedBlockCount = 0
   let inBody = false
   let skipDepth = 0
 
@@ -563,6 +569,7 @@ export async function parseDocxBuffer(buf) {
         curCell.text = curCell.text ? `${curCell.text}\n${plain}` : plain
       }
     } else if (tblDepth === 0) {
+      let hrGroup = null
       if (plain !== '') {
         const heading = headingLevelForStyle(paraStyleId, styles)
         const styleLabel = (styles.styleNames.get(paraStyleId) ?? paraStyleId ?? '').toLowerCase()
@@ -580,15 +587,23 @@ export async function parseDocxBuffer(buf) {
         } else {
           blocks.push({ type: 'paragraph', runs })
         }
-      } else if (paraHasBorderBottom && paraImages.length === 0) {
-        blocks.push({ type: 'hr' })
+        confirmedBlockCount += 1
+      } else if (paraHasBorderBottom) {
+        const hrBlock = { type: 'hr' }
+        blocks.push(hrBlock)
+        if (paraImages.length === 0) {
+          confirmedBlockCount += 1
+        } else {
+          hrGroup = { hrBlock, resolvedCount: 0 }
+          pendingHrs.push(hrGroup)
+        }
       }
       for (const img of paraImages) {
         const block = { type: 'image', src: '', alt: img.alt }
         blocks.push(block)
-        pendingImages.push({ block, member: img.member })
+        pendingImages.push({ block, member: img.member, hrGroup })
       }
-      if (blocks.length >= MAX_DOC_BLOCKS || textBudget.truncated) {
+      if (confirmedBlockCount >= MAX_DOC_BLOCKS || textBudget.truncated) {
         textBudget.truncated = true
         abort()
       }
@@ -720,7 +735,7 @@ export async function parseDocxBuffer(buf) {
       if (tag === 'blip' && tblDepth === 0) {
         const rId = relAttrOf(attrs, 'embed')
         const rel = rId ? rels.get(rId) : null
-        if (rel && rel.mode !== 'External' && rel.target && canExtractRaster(entries, rel.target)) {
+        if (rel && rel.mode !== 'External' && rel.target && canExtractRaster(entries, rel.target, imageBudget)) {
           paraImages.push({ member: rel.target, alt: posix.basename(rel.target) })
         }
       }
@@ -783,7 +798,8 @@ export async function parseDocxBuffer(buf) {
             rows: curTable.rows,
             ...(curTable.truncatedRows ? { truncated: true } : {}),
           })
-          if (blocks.length >= MAX_DOC_BLOCKS) {
+          confirmedBlockCount += 1
+          if (confirmedBlockCount >= MAX_DOC_BLOCKS) {
             textBudget.truncated = true
             abort()
           }
@@ -795,12 +811,25 @@ export async function parseDocxBuffer(buf) {
   })
 
   for (const slot of pendingImages) {
+    if (imageBudget.count >= imageBudget.maxCount || imageBudget.bytes >= imageBudget.maxBytes) break
     const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
-    if (src) slot.block.src = src
+    if (src) {
+      slot.block.src = src
+      if (slot.hrGroup) slot.hrGroup.resolvedCount += 1
+    }
   }
-  const resolvedBlocks = pendingImages.length > 0
-    ? blocks.filter(b => b.type !== 'image' || b.src !== '')
-    : blocks
+  let resolvedBlocks = blocks
+  if (pendingImages.length > 0 || pendingHrs.length > 0) {
+    const dropBlocks = new Set()
+    for (const hrGroup of pendingHrs) {
+      if (hrGroup.resolvedCount > 0) dropBlocks.add(hrGroup.hrBlock)
+    }
+    resolvedBlocks = blocks.filter(b => !dropBlocks.has(b) && (b.type !== 'image' || b.src !== ''))
+  }
+  if (resolvedBlocks.length > MAX_DOC_BLOCKS) {
+    resolvedBlocks.length = MAX_DOC_BLOCKS
+    textBudget.truncated = true
+  }
 
   const footnotesEntry = entries.get('word/footnotes.xml')
   const notes = footnotesEntry ? parseDocxNotesOrComments(await readZipEntryText(buf, footnotesEntry, zipBudget), 'footnote', textBudget) : []
@@ -840,6 +869,7 @@ export async function parseOdtBuffer(buf) {
 
   const blocks = []
   const pendingImages = []
+  let confirmedBlockCount = 0
   let inTextBody = false
   let listDepth = 0
   let inPara = false
@@ -915,7 +945,7 @@ export async function parseOdtBuffer(buf) {
       if (tag === 'image' && tblDepth === 0) {
         const href = attrLocalOf(attrs, 'href') ?? ''
         const member = resolveZipRelative('content.xml', href)
-        if (canExtractRaster(entries, member)) {
+        if (canExtractRaster(entries, member, imageBudget)) {
           paraImages.push({ member, alt: posix.basename(member) })
         }
       }
@@ -938,13 +968,14 @@ export async function parseOdtBuffer(buf) {
             if (paraKind === 'heading') blocks.push({ type: 'heading', level: headingLevel, runs })
             else if (paraKind === 'list-item') blocks.push({ type: 'list-item', ordered: false, level: Math.min(4, Math.max(0, listDepth - 1)), runs })
             else blocks.push({ type: 'paragraph', runs })
+            confirmedBlockCount += 1
           }
           for (const img of paraImages) {
             const block = { type: 'image', src: '', alt: img.alt }
             blocks.push(block)
             pendingImages.push({ block, member: img.member })
           }
-          if (blocks.length >= MAX_DOC_BLOCKS || textBudget.truncated) {
+          if (confirmedBlockCount >= MAX_DOC_BLOCKS || textBudget.truncated) {
             textBudget.truncated = true
             abort()
           }
@@ -963,6 +994,7 @@ export async function parseOdtBuffer(buf) {
       if (tag === 'table') {
         if (tblDepth === 1 && curTable && curTable.rows.length > 0) {
           blocks.push({ type: 'table', rows: curTable.rows, ...(curTable.truncatedRows ? { truncated: true } : {}) })
+          confirmedBlockCount += 1
         }
         if (tblDepth === 1) curTable = null
         tblDepth = Math.max(0, tblDepth - 1)
@@ -971,12 +1003,17 @@ export async function parseOdtBuffer(buf) {
   })
 
   for (const slot of pendingImages) {
+    if (imageBudget.count >= imageBudget.maxCount || imageBudget.bytes >= imageBudget.maxBytes) break
     const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
     if (src) slot.block.src = src
   }
   const resolvedBlocks = pendingImages.length > 0
     ? blocks.filter(b => b.type !== 'image' || b.src !== '')
     : blocks
+  if (resolvedBlocks.length > MAX_DOC_BLOCKS) {
+    resolvedBlocks.length = MAX_DOC_BLOCKS
+    textBudget.truncated = true
+  }
 
   return {
     kind: 'document',
@@ -1287,7 +1324,8 @@ export async function parseEpubBuffer(buf) {
       continue
     }
     chaptersRead += 1
-    const chapterPendingImages = []
+    const chapterItems = []
+    let confirmedBlockCount = blocks.length
 
     let inBody = false
     let skipDepth = 0
@@ -1299,18 +1337,36 @@ export async function parseEpubBuffer(buf) {
     let codeDepth = 0
     let href = ''
 
+    const makeTextBlock = (tag, level, mergedRuns) => {
+      if (tag === 'heading') return { type: 'heading', level, runs: mergedRuns }
+      if (tag === 'quote') return { type: 'quote', runs: mergedRuns }
+      if (tag === 'list-item') return { type: 'list-item', ordered: false, level: 0, runs: mergedRuns }
+      return { type: 'paragraph', runs: mergedRuns }
+    }
+
     const flush = (abort) => {
       if (!blockTag) return
-      const merged = mergeAdjacentRuns(runs)
-      const plain = merged.map(r => r.text).join('').replace(/\s+/g, ' ').trim()
-      if (plain !== '') {
-        if (blockTag === 'heading') blocks.push({ type: 'heading', level: headingLevel, runs: merged })
-        else if (blockTag === 'quote') blocks.push({ type: 'quote', runs: merged })
-        else if (blockTag === 'list-item') blocks.push({ type: 'list-item', ordered: false, level: 0, runs: merged })
-        else blocks.push({ type: 'paragraph', runs: merged })
-        if (blocks.length >= MAX_DOC_BLOCKS || textBudget.truncated) {
-          textBudget.truncated = true
-          abort()
+      const hasPendingImg = runs.some(r => r._pendingImage)
+      if (hasPendingImg) {
+        const hasText = runs.some(r => !r._pendingImage && r.text.replace(/\s+/g, ' ').trim() !== '')
+        chapterItems.push({ _deferredSplit: true, blockTag, headingLevel, rawRuns: runs })
+        if (hasText) {
+          confirmedBlockCount += 1
+          if (confirmedBlockCount >= MAX_DOC_BLOCKS || textBudget.truncated) {
+            textBudget.truncated = true
+            abort()
+          }
+        }
+      } else {
+        const merged = mergeAdjacentRuns(runs)
+        const plain = merged.map(r => r.text).join('').replace(/\s+/g, ' ').trim()
+        if (plain !== '') {
+          chapterItems.push(makeTextBlock(blockTag, headingLevel, merged))
+          confirmedBlockCount += 1
+          if (confirmedBlockCount >= MAX_DOC_BLOCKS || textBudget.truncated) {
+            textBudget.truncated = true
+            abort()
+          }
         }
       }
       blockTag = ''
@@ -1341,8 +1397,9 @@ export async function parseEpubBuffer(buf) {
             blockTag = 'list-item'
           } else if (lower === 'hr') {
             flush(abort)
-            blocks.push({ type: 'hr' })
-            if (blocks.length >= MAX_DOC_BLOCKS) { textBudget.truncated = true; abort() }
+            chapterItems.push({ type: 'hr' })
+            confirmedBlockCount += 1
+            if (confirmedBlockCount >= MAX_DOC_BLOCKS) { textBudget.truncated = true; abort() }
           } else if (lower === 'strong' || lower === 'b') { boldDepth += 1 }
           else if (lower === 'em' || lower === 'i') { italicDepth += 1 }
           else if (lower === 'code' || lower === 'tt') { codeDepth += 1 }
@@ -1352,12 +1409,13 @@ export async function parseEpubBuffer(buf) {
             const rawSrc = attrLocalOf(attrs, 'src') ?? attrLocalOf(attrs, 'href') ?? ''
             if (rawSrc !== '') {
               const imgPath = resolveZipRelative(item.path, rawSrc)
-              if (canExtractRaster(entries, imgPath)) {
-                flush(abort)
-                const imgBlock = { type: 'image', src: '', alt: attrLocalOf(attrs, 'alt') ?? '' }
-                blocks.push(imgBlock)
-                chapterPendingImages.push({ block: imgBlock, member: imgPath })
-                if (blocks.length >= MAX_DOC_BLOCKS) { textBudget.truncated = true; abort() }
+              if (canExtractRaster(entries, imgPath, imageBudget)) {
+                const alt = attrLocalOf(attrs, 'alt') ?? ''
+                if (blockTag) {
+                  runs.push({ _pendingImage: true, member: imgPath, alt })
+                } else {
+                  chapterItems.push({ _pendingImage: true, member: imgPath, alt })
+                }
               }
             }
           }
@@ -1393,17 +1451,49 @@ export async function parseEpubBuffer(buf) {
     } catch {
       // Skip malformed HTML chapter without failing the whole book.
     }
-    if (chapterPendingImages.length > 0) {
-      let dropped = false
-      for (const slot of chapterPendingImages) {
-        const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
-        if (src) slot.block.src = src
-        else dropped = true
+    const pushResolvedBlock = (blk) => {
+      if (blocks.length >= MAX_DOC_BLOCKS) {
+        textBudget.truncated = true
+        return false
       }
-      if (dropped) {
-        for (let idx = blocks.length - 1; idx >= 0; idx -= 1) {
-          if (blocks[idx].type === 'image' && blocks[idx].src === '') blocks.splice(idx, 1)
+      blocks.push(blk)
+      return true
+    }
+    for (const entryItem of chapterItems) {
+      if (blocks.length >= MAX_DOC_BLOCKS) {
+        textBudget.truncated = true
+        break
+      }
+      if (entryItem._pendingImage) {
+        const src = await extractRasterDataUrl(buf, entries, entryItem.member, zipBudget, imageBudget)
+        if (src) pushResolvedBlock({ type: 'image', src, alt: entryItem.alt })
+      } else if (entryItem._deferredSplit) {
+        let curRuns = []
+        const flushRuns = () => {
+          const merged = mergeAdjacentRuns(curRuns)
+          curRuns = []
+          const plain = merged.map(r => r.text).join('').replace(/\s+/g, ' ').trim()
+          if (plain !== '') {
+            return pushResolvedBlock(makeTextBlock(entryItem.blockTag, entryItem.headingLevel, merged))
+          }
+          return true
         }
+        for (const part of entryItem.rawRuns) {
+          if (part._pendingImage) {
+            const src = await extractRasterDataUrl(buf, entries, part.member, zipBudget, imageBudget)
+            if (src) {
+              if (!flushRuns()) break
+              if (!pushResolvedBlock({ type: 'image', src, alt: part.alt })) break
+            }
+          } else {
+            curRuns.push(part)
+          }
+        }
+        if (curRuns.length > 0 && blocks.length < MAX_DOC_BLOCKS) {
+          flushRuns()
+        }
+      } else {
+        pushResolvedBlock(entryItem)
       }
     }
   }
@@ -1548,7 +1638,7 @@ async function parsePptxSlide(xmlText, slidePath, rels, buf, entries, zipBudget,
       if (tag === 'blip') {
         const rId = relAttrOf(attrs, 'embed')
         const rel = rId ? rels.get(rId) : null
-        if (rel && rel.mode !== 'External' && rel.target && canExtractRaster(entries, rel.target)) {
+        if (rel && rel.mode !== 'External' && rel.target && canExtractRaster(entries, rel.target, imageBudget)) {
           pendingImages.push({ member: rel.target, alt: posix.basename(rel.target) })
         }
       }
@@ -1734,7 +1824,7 @@ export async function parseOdpBuffer(buf) {
       if (tag === 'image' && !inNotes) {
         const href = attrLocalOf(attrs, 'href') ?? ''
         const member = resolveZipRelative('content.xml', href)
-        if (canExtractRaster(entries, member)) {
+        if (canExtractRaster(entries, member, imageBudget)) {
           pendingImages.push({ slide: curSlide, member, alt: posix.basename(member) })
         }
       }
