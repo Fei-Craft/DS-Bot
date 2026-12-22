@@ -446,7 +446,7 @@ function scanCommand(command, tool = 'bash') {
     const built = {
       text: token,
       quoted: tokenQuoted,
-      substitution: tokenOpen || tokenOpaque || tokenCommands.length > 0 || (!tokenSingleQuoted && /[$`]|\$\(|\$\{|\$\w/.test(token)),
+      substitution: (tool === 'cmd' && /%[^%]+%|![^!]+!/.test(token)) || tokenOpen || tokenOpaque || tokenCommands.length > 0 || (!tokenSingleQuoted && /[$`]|\$\(|\$\{|\$\w/.test(token)),
       commands: tokenCommands,
       open: tokenOpen,
       opaque: tokenOpaque,
@@ -751,6 +751,22 @@ function assignmentPrefix(token) {
 
 const controlWord = token => !token.quoted && !token.escaped && CONTROL_PREFIXES.has(token.text)
 
+function timingOptionWidth(name, option) {
+  const timeout = name === 'timeout'
+  if (option.startsWith('--')) {
+    const [flag, value] = option.split('=', 2)
+    const switches = timeout ? ['--foreground', '--preserve-status', '--verbose'] : ['--append', '--portability', '--quiet', '--verbose']
+    const values = timeout ? ['--kill-after', '--signal'] : ['--format', '--output']
+    if (values.includes(flag)) return value === undefined ? 2 : 1
+    return value === undefined && switches.includes(flag) ? 1 : 0
+  }
+  for (let j = 1; j < option.length; j += 1) {
+    if ((timeout ? 'ks' : 'fo').includes(option[j])) return j + 1 === option.length ? 2 : 1
+    if (!(timeout ? 'v' : 'apqv').includes(option[j])) return 0
+  }
+  return 1
+}
+
 function peel(tokens, tool) {
   let i = 0
   while (i < tokens.length) {
@@ -798,7 +814,7 @@ function peel(tokens, tool) {
       const bareTime = name === 'time' && text === 'time' && !tokens[i].quoted && !tokens[i].escaped
         && tokens.slice(0, i).every(controlWord)
       i += 1
-      if (bareTime && ['sh', 'dash', 'ash', 'zsh', 'ksh'].includes(tool) && tokens[i]?.text.startsWith('-')) {
+      if (bareTime && ['sh', 'dash', 'ash', 'zsh', 'ksh'].includes(tool) && tokens[i]?.text.startsWith('-') && tokens[i].text !== '-p') {
         return { problem: 'time options depend on the shell; use an explicit executable path' }
       }
       if (bareTime && tool === 'bash') {
@@ -809,8 +825,9 @@ function peel(tokens, tool) {
       while (i < tokens.length && tokens[i].text.startsWith('-') && tokens[i].text !== '-') {
         const option = tokens[i].text
         if (option === '--') { i += 1; break }
-        const takesValue = name === 'nice' ? /^(-n|--adjustment)$/ : /^(-f|--format|-o|--output)$/
-        i += takesValue.test(option) ? 2 : 1
+        const width = name === 'nice' ? (/^(-n|--adjustment)$/.test(option) ? 2 : 1) : timingOptionWidth(name, option)
+        if (!width || i + width > tokens.length) return { problem: 'unsupported or incomplete timing option' }
+        i += width
       }
       continue
     }
@@ -818,7 +835,9 @@ function peel(tokens, tool) {
       i += 1
       while (i < tokens.length && tokens[i].text.startsWith('-') && tokens[i].text !== '-') {
         if (tokens[i].text === '--') { i += 1; break }
-        i += /^(-k|--kill-after|-s|--signal)$/.test(tokens[i].text) ? 2 : 1
+        const width = timingOptionWidth(name, tokens[i].text)
+        if (!width || i + width > tokens.length) return { problem: 'unsupported or incomplete timeout option' }
+        i += width
       }
       if (i >= tokens.length || !/^(?:\d|\.\d)/.test(tokens[i].text)) return { problem: 'a timeout duration is not literal' }
       i += 1
@@ -879,6 +898,10 @@ function joinedScript(parts) {
     opaque: parts.some(token => token.opaque === true),
   }
 }
+
+const PORTABLE_OPTIONS = new Set(['allexport', 'errexit', 'ignoreeof', 'monitor', 'noclobber', 'noexec', 'noglob', 'nounset', 'verbose', 'vi', 'xtrace'])
+const BASH_OPTIONS = new Set(['braceexpand', 'emacs', 'errtrace', 'functrace', 'hashall', 'histexpand', 'history', 'keyword', 'physical', 'pipefail', 'posix', 'privileged'])
+const BASH_SHOPT = new Set(['extglob', 'globstar', 'nullglob', 'failglob', 'dotglob', 'nocaseglob', 'expand_aliases'])
 
 function nestedScriptSource(name, rest) {
   if (name === 'cmd') {
@@ -962,10 +985,14 @@ function nestedScriptSource(name, rest) {
       if (flag === 'c' && enable) hasCommand = true
       if (flag === 's' && enable) stdin = true
       if (flag !== 'o' && flag !== 'O') continue
+      if (name === 'bash' && text === '-o' && i === rest.length - 1 && !hasCommand) break
       const value = rest[++i]
       if (!value || /^[+-]/.test(value.text) || value.opaque || value.open || value.substitution) {
         return { problem: 'missing or ambiguous nested shell option value' }
       }
+      const supported = flag === 'O' ? name === 'bash' && BASH_SHOPT.has(value.text)
+        : PORTABLE_OPTIONS.has(value.text) || (name === 'bash' && BASH_OPTIONS.has(value.text))
+      if (!supported) return { problem: 'unsupported nested shell option value' }
       if (flag === 'o' && value.text === 'noexec') noexec = enable
     }
   }
@@ -1806,7 +1833,7 @@ function passthroughOrSubstitution(segment, tool, depth) {
 }
 
 const XARGS_VALUE_FLAGS = new Set(['-a', '-d', '-E', '-I', '-L', '-n', '-P', '-s',
-  '--arg-file', '--delimiter', '--max-lines', '--max-args', '--max-procs', '--max-chars', '--process-slot-var'])
+  '--arg-file', '--delimiter', '--max-args', '--max-procs', '--max-chars', '--process-slot-var'])
 const XARGS_SWITCHES = new Set(['-0', '-o', '-p', '-r', '-t', '-x',
   '--null', '--open-tty', '--interactive', '--no-run-if-empty', '--verbose', '--exit', '--show-limits', '--help', '--version'])
 
@@ -1912,13 +1939,8 @@ function classifySegment(segment, tool, depth) {
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if (name === 'shred' || name === 'srm' || name === 'wipe') return refuse('a secure delete was not run')
-  if (name === 'eval' || name === 'invoke-expression' || name === 'iex') {
-    const expression = /^-(?:command|c)$/i.test(rest[0]?.text ?? '') && name !== 'eval' ? rest.slice(1) : rest
-    if (expression.some(token => token.substitution || token.open || token.opaque)
-      || classifyCommand(expression.map(token => token.text).join(' '), { tool }, depth + 1).action !== 'passthrough') {
-      return refuse('an evaluated command is not a literal non-delete, so it was not run')
-    }
-    return passthroughOrSubstitution(segment, tool, depth)
+  if (['alias', 'source', '.', 'eval', 'invoke-expression', 'iex'].includes(name)) {
+    return refuse('a command that changes or reinterprets shell input could not be checked')
   }
   const stdin = (INTERPRETERS.has(name) || NESTED_SHELLS.has(name)) ? stdinRedirect(segment) : undefined
   if (INTERPRETERS.has(name)) {
@@ -1953,7 +1975,7 @@ function classifySegment(segment, tool, depth) {
     if (scriptToken.open === true) return refuse('a command substitution was not closed, so it was not run')
     const inner = syntaxOnly(classifyCommand(scriptToken.text, { tool: nestedTool }, depth + 1))
     if (inner.action !== 'passthrough') return inner
-    if (nestedTool !== 'cmd' && !literalCommandWords(scriptToken.text, nestedTool)) {
+    if (!literalCommandWords(scriptToken.text, nestedTool)) {
       return refuse('a nested shell script is not literal, so it was not run')
     }
     return passthrough()
@@ -2013,6 +2035,7 @@ function refuseLoop(segments, tool, depth) {
 // What a shell command would delete. `passthrough` keeps the real tool.
 // `trash` is only explicit paths. `refuse` is a delete this module will not run.
 export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
+  if (tool === 'cmd' && /%[^%]+%|![^!]+!/.test(command)) return refuse('cmd variable expansion cannot be checked literally')
   if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
   if (typeof command !== 'string' || command.trim() === '') return passthrough()
   const segments = scanCommand(command, tool)
@@ -2294,7 +2317,7 @@ function insideRoot(entry, roots) {
   return roots.some(root => path !== resolve(root) && within(path, root))
 }
 
-function resultOf(text, { error = false, exitCode = error ? 1 : 0, tool, moved, sessionId } = {}) {
+function resultOf(text, { error = false, exitCode = error ? 1 : 0, tool, moved, cwd, timeoutMs = 0 } = {}) {
   const content = [{ type: 'text', text: error ? `Error: ${text}` : text }]
   const base = error ? { isError: true, error: { message: text }, content } : { isError: false, content }
   if (tool === 'vault_shell') return { ...base, value: text }
@@ -2312,20 +2335,13 @@ function resultOf(text, { error = false, exitCode = error ? 1 : 0, tool, moved, 
       },
     }
   }
-  if (tool === 'terminal_send') {
-    return {
-      ...base,
-      value: {
-        sessionId: typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined,
-        output: text,
-        ...(error ? {} : { status: { kind: 'running' } }),
-      },
-    }
-  }
-  if (tool === 'terminal_open') return base
+  if (tool === 'terminal_send' || tool === 'terminal_open' || error) return base
   return {
     ...base,
-    value: { kind: 'foreground', exitCode, stdout: { text: error ? '' : text }, stderr: { text: error ? text : '' } },
+    value: {
+      kind: 'foreground', cwd, exitCode, signal: null, timedOut: false, aborted: false, timeoutMs,
+      stdout: { text, truncated: false }, stderr: { text: '', truncated: false },
+    },
   }
 }
 
@@ -2493,10 +2509,8 @@ async function rollbackMoved(moved) {
 
 // Read-only windows of the host: a Session in read-only sandbox mode, the
 // read-only span of a scheduled check, or a host that does not hold state.lock.
-// In any of them a delete belongs to the real tool, which refuses it with the
-// original error instead of the recycle bin writing around the boundary.
+// Do not delegate a blocked delete. A native tool may accept an escalation.
 function writableNow(rt, exec) {
-  if (exec.arguments?.sandbox_permissions !== undefined) return false
   if (rt.readOnly?.() !== undefined) return false
   if (rt.inScheduledCheck?.() === true) return false
   try {
@@ -2584,7 +2598,9 @@ async function commitDelete(rt, exec, ops, trashRoot) {
   return resultOf(reportMoved(moved), {
     tool: exec.name,
     moved,
-    sessionId: exec.arguments?.sessionId ?? exec.arguments?.session_id,
+    cwd: context.cwd,
+    // Host-only moves have no executor deadline unless one was requested.
+    timeoutMs: exec.arguments?.timeoutMs,
   })
 }
 
@@ -2623,7 +2639,7 @@ export function install(rt, { platform = process.platform } = {}) {
     const name = exec?.name
     if (!recycleBinEnabled(rt.config) || !(await isBotExec(rt, exec))) return next()
     const terminalId = exec.arguments?.sessionId ?? exec.arguments?.session_id
-    const fail = text => resultOf(text, { error: true, tool: name, sessionId: terminalId })
+    const fail = text => resultOf(text, { error: true, tool: name })
     const terminalKey = typeof terminalId === 'string' && terminalId !== ''
       ? `${sessionIds(exec)[0] ?? ''}\0${terminalId}`
       : undefined
@@ -2681,12 +2697,13 @@ export function install(rt, { platform = process.platform } = {}) {
       }
       if (name === 'terminal_send') {
         if (!submit || pending !== '' || terminalInput.nextPendingInput !== '') {
-          return fail('The recycle bin is on, so this delete was not run. Clear pending terminal input and send the delete as one submitted command.')
+          return fail('The recycle bin is on, so this delete was not run. Clear pending terminal input and use bash, pwsh, or apply_patch.')
         }
         const relative = decision.ops.some(op => op.paths.some(token => !literalAbsolute(token, platform)))
         if (relative) {
-          return fail('The recycle bin is on, so this delete was not run. A terminal keeps its own current directory, so pass the delete path in full.')
+          return fail('The terminal current directory is unknown. Use bash, pwsh, or apply_patch instead.')
         }
+        return fail('A terminal delete cannot return a live viewport. Use bash, pwsh, or apply_patch instead.')
       }
       if (!writableNow(rt, exec)) return fail('The session is not writable, so the delete was not run.')
       return await commitDelete(rt, exec, decision.ops, trashRoot())
@@ -2695,7 +2712,6 @@ export function install(rt, { platform = process.platform } = {}) {
       return resultOf(`The recycle bin is on, so this delete was not run. ${message}`, {
         error: true,
         tool: name,
-        sessionId: exec.arguments?.sessionId ?? exec.arguments?.session_id,
       })
     }
   })

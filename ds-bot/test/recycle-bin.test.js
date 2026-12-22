@@ -7,6 +7,21 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { classifyCommand, install, literalAbsolute, parsePatchOperations, rootedDeleteEntry, splitPatchDeletes } from '../src/host/recycle-bin.js'
 
+import * as bashTool from '@deepseek-ai/dsh-tool-bash'
+import * as pwshTool from '@deepseek-ai/dsh-tool-pwsh'
+import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
+
+function assertShellOutput(plugin, value) {
+  let schema
+  plugin.apply({
+    shell: {}, get() {}, inject() {},
+    systemPrompt: { section() {}, getSectionOrder() {} },
+    tools: { register(tool) { schema = tool.output.schema } },
+  })
+  assert.ok(schema)
+  assert.deepEqual(validateJsonSchemaValue(schema, value), [])
+}
+
 function harness({ enabled = true, bot = true, extras = [], home, sessionFolder, approval, sandboxPolicy, readOnly, inScheduledCheck, outcome = 'allowed-once', localAgent = false, extraDirsOfSession, readSessionHeader, resolveAgent, isLocalAgentSession, platform, guarded, pastOwners, state } = {}) {
   if (home === undefined) home = mkdtempSync(join(tmpdir(), 'ds-bot-trash-'))
   const workspace = join(home, 'workspace')
@@ -278,12 +293,12 @@ test('an enabled recycle bin refuses a relative delete through terminal_send', a
   writeFileSync(file, 'hello')
   const relative = await env.run(execOf('terminal_send', env.workspace, { text: 'rm notes.txt' }), async () => { throw new Error('ran') })
   assert.equal(relative.isError, true)
-  assert.equal(relative.value.status, undefined)
+  assert.equal(relative.value, undefined)
   assert.equal(existsSync(file), true)
-  assert.match(String(relative.content?.[0]?.text ?? ''), /pass the delete path in full/)
+  assert.match(relative.error.message, /current directory/)
   const absolute = await env.run(execOf('terminal_send', env.workspace, { text: `rm ${file.replace(/\\/g, '/')}` }), async () => { throw new Error('ran') })
-  assert.equal(absolute.isError, false)
-  assert.equal(existsSync(file), false)
+  assert.equal(absolute.isError, true)
+  assert.equal(existsSync(file), true)
 })
 
 test('a turned-off recycle bin still deletes through the tool', async t => {
@@ -1498,11 +1513,12 @@ test('wrapper options and attached shell commands keep their actual command posi
 
 test('indirect command tails and evaluated expressions are checked recursively', () => {
   for (const command of [
-    'xargs -n 1 echo rm', 'find . -exec echo rm {} +', "eval 'echo hello'", 'eval',
+    'xargs -n 1 echo rm', 'find . -exec echo rm {} +',
   ]) {
     assert.equal(classifyCommand(command).action, 'passthrough', command)
   }
   for (const command of [
+    "eval 'echo hello'", 'eval', 'source script.sh', "shopt -s expand_aliases; alias d='rm victim'; eval d",
     "xargs -I{} sh -c 'rm notes.txt'", 'xargs --max-args=1 env rm notes.txt',
     'xargs python3 --version', 'find . -execdir env rm {} +', 'find . -exec nohup rm {} \\;',
     "find . -exec sh -c 'echo hello' \\;", "eval 'rm notes.txt'", 'eval "$expression"',
@@ -1510,7 +1526,7 @@ test('indirect command tails and evaluated expressions are checked recursively',
   ]) {
     assert.equal(classifyCommand(command).action, 'refuse', command)
   }
-  assert.equal(classifyCommand("Invoke-Expression -Command 'Write-Output hello'", { tool: 'pwsh' }).action, 'passthrough')
+  assert.equal(classifyCommand("Invoke-Expression -Command 'Write-Output hello'", { tool: 'pwsh' }).action, 'refuse')
   assert.equal(classifyCommand("iex 'Remove-Item notes.txt'", { tool: 'pwsh' }).action, 'refuse')
   assert.equal(classifyCommand('Invoke-Expression $expression', { tool: 'pwsh' }).action, 'refuse')
 })
@@ -1535,8 +1551,8 @@ test('terminal sends refuse deletes in pending input without consuming the pendi
   const ok = async () => ({ isError: false })
   const refused = async () => assert.fail('forwarded a terminal delete')
   const direct = await send({ text: `rm '${path}'`, submit: false }, refused)
-  assert.match(direct.error.message, /one submitted command/)
-  assert.equal(direct.value.status, undefined)
+  assert.match(direct.error.message, /pending terminal input/)
+  assert.equal(direct.value, undefined)
   assert.equal((await send({ text: 'r', submit: false }, ok)).isError, false)
   assert.equal((await send({ sessionId: 'two', text: `m '${path}'` }, ok)).isError, false)
   for (const submit of [false, true]) {
@@ -1546,9 +1562,8 @@ test('terminal sends refuse deletes in pending input without consuming the pendi
   assert.equal(existsSync(file), true)
   assert.equal((await env.run(execOf('terminal_signal', env.workspace, { sessionId: 'one', signal: 'SIGINT' }), ok)).isError, false)
   assert.equal((await send({ text: '', submit: true }, ok)).isError, false)
-  const moved = await send({ text: `rm '${path}'` }, refused)
-  assert.equal(moved.isError, false)
-  assert.equal(existsSync(file), false)
+  assert.equal((await send({ text: `rm '${path}'` }, refused)).isError, true)
+  assert.equal(existsSync(file), true)
 })
 
 test('nested shells skip + options and still classify a -c delete', async t => {
@@ -1558,7 +1573,7 @@ test('nested shells skip + options and still classify a -c delete', async t => {
   const plusO = classifyCommand("bash +o errexit -c 'rm important.txt'")
   assert.equal(plusO.action, 'trash')
   assert.deepEqual(plusO.ops[0].paths, ['important.txt'])
-  const plusShopt = classifyCommand("bash +O noclobber -c 'rm important.txt'")
+  const plusShopt = classifyCommand("bash +O extglob -c 'rm important.txt'")
   assert.equal(plusShopt.action, 'trash')
   assert.deepEqual(plusShopt.ops[0].paths, ['important.txt'])
   assert.equal(classifyCommand("bash +e +o errexit -c 'rm important.txt'").action, 'trash')
@@ -1809,8 +1824,13 @@ test('non-foreground tools return their own result schema, and terminal_open ref
 
   const bash = await env.run(execOf('bash', env.workspace, { command: 'rm bash.txt' }), async () => assert.fail('delegated'))
   assert.equal(bash.isError, false)
+  assertShellOutput(bashTool, bash.value)
   assert.equal(bash.value.kind, 'foreground')
   assert.equal(bash.value.exitCode, 0)
+  assert.deepEqual(bash.value, {
+    kind: 'foreground', cwd: env.workspace, exitCode: 0, signal: null, timedOut: false, aborted: false, timeoutMs: 0,
+    stdout: { text: bash.value.stdout.text, truncated: false }, stderr: { text: '', truncated: false },
+  })
   assert.match(bash.value.stdout.text, /Moved to the recycle bin/)
 
   const patch = await env.run(execOf('apply_patch', env.workspace, {
@@ -1836,12 +1856,9 @@ test('non-foreground tools return their own result schema, and terminal_open ref
     sessionId: 'pty-1',
     text: `rm ${sendFile.replace(/\\/g, '/')}`,
   }), async () => assert.fail('delegated'))
-  assert.equal(send.isError, false)
-  assert.notEqual(send.value?.kind, 'foreground')
-  assert.equal(send.value.sessionId, 'pty-1')
-  assert.match(send.value.output, /Moved to the recycle bin/)
-  assert.equal(send.value.status.kind, 'running')
-  assert.equal(existsSync(sendFile), false)
+  assert.equal(send.isError, true)
+  assert.equal(send.value, undefined)
+  assert.equal(readFileSync(sendFile, 'utf8'), 'hello')
 
   const opened = await env.run(execOf('terminal_open', env.workspace, { command: 'rm open.txt' }), async () => assert.fail('delegated'))
   assert.equal(opened.isError, true)
@@ -1881,4 +1898,32 @@ test('nested options preserve script operands and refuse uncertain execution', (
   assert.equal(classifyCommand('timeout 1 -- -- rm notes.txt').action, 'passthrough')
   assert.equal(classifyCommand('git rm -- --cached').action, 'refuse')
   assert.equal(classifyCommand('git --namespace foo clean -fd').action, 'refuse')
+})
+
+test('timing wrappers and nested scripts preserve the executable boundary', () => {
+  for (const prefix of ['timeout -vs 9 5', 'timeout -vk 2 5', 'timeout -vs9 5', '/usr/bin/time -po log', '/usr/bin/time -polog']) {
+    assert.deepEqual(classifyCommand(`${prefix} rm notes.txt`).ops?.[0].paths, ['notes.txt'], prefix)
+  }
+  for (const command of ['xargs --max-lines rm', 'echo notes.txt | xargs --max-lines=2 rm', 'timeout -vz 1 rm notes.txt',
+    '/usr/bin/time -pz rm notes.txt', "dash -Oc extglob 'rm notes.txt'", "bash -oc nonexisting 'rm notes.txt'",
+    'cmd /c "set d=del& call %d% notes.txt"', 'cmd /c "%COMSPEC%" /c del notes.txt', 'cmd /c "!verb! notes.txt"']) {
+    assert.equal(classifyCommand(command).action, 'refuse', command)
+  }
+  for (const command of ['bash -o', "dash -c 'time -p wc -l notes.txt'"]) {
+    assert.equal(classifyCommand(command).action, 'passthrough', command)
+  }
+})
+
+test('a writable escalated request still goes through recycle validation', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const file = join(env.workspace, 'notes.txt')
+  writeFileSync(file, 'hello')
+  const result = await env.run(execOf('pwsh', env.workspace, {
+    command: 'Remove-Item notes.txt', sandbox_permissions: 'danger-full-access', timeoutMs: 5000,
+  }), async () => assert.fail('delegated'))
+  assert.equal(result.isError, false)
+  assertShellOutput(pwshTool, result.value)
+  assert.equal(result.value.timeoutMs, 5000)
+  assert.equal(readFileSync(trashPayloads(env.home)[0].path, 'utf8'), 'hello')
 })
