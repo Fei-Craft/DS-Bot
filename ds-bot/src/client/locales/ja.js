@@ -1085,6 +1085,7 @@ export const JA = {
   "More options": "その他のオプション",
   "Configure a model": "モデルを設定",
   "Or pick a model in chat later.": "または後でチャット内でモデルを選択できます。",
+  "Select a local agent in More options.": "「その他のオプション」でローカルエージェントを選択してください。",
   "Replace photo": "写真を変更",
   "Upload photo": "写真をアップロード",
   "A Bot named {name} already exists": "{name} という名前の Bot はすでに存在します",

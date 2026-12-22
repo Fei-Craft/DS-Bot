@@ -1108,6 +1108,7 @@ export const ES = {
   'More options': 'Más opciones',
   'Configure a model': 'Configurar un modelo',
   'Or pick a model in chat later.': 'O elige un modelo en el chat más tarde.',
+  'Select a local agent in More options.': 'Selecciona un agente local en Más opciones.',
   'Replace photo': 'Reemplazar foto',
   'Upload photo': 'Subir foto',
   'A Bot named {name} already exists': 'Ya existe un Bot llamado {name}',

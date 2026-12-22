@@ -1036,6 +1036,7 @@ var init_zh = __esm({
       "More options": "更多选项",
       "Configure a model": "配置模型",
       "Or pick a model in chat later.": "也可以稍后在对话中选择模型。",
+      "Select a local agent in More options.": "请在“更多选项”中选择一个本地 Agent。",
       "Replace photo": "更换照片",
       "Upload photo": "上传照片",
       "A Bot named {name} already exists": "已经有叫 {name} 的 Bot 了",
@@ -5423,6 +5424,7 @@ var init_ja = __esm({
       "More options": "その他のオプション",
       "Configure a model": "モデルを設定",
       "Or pick a model in chat later.": "または後でチャット内でモデルを選択できます。",
+      "Select a local agent in More options.": "「その他のオプション」でローカルエージェントを選択してください。",
       "Replace photo": "写真を変更",
       "Upload photo": "写真をアップロード",
       "A Bot named {name} already exists": "{name} という名前の Bot はすでに存在します",
@@ -10126,6 +10128,7 @@ var init_ko = __esm({
       "More options": "추가 옵션",
       "Configure a model": "모델 구성",
       "Or pick a model in chat later.": "또는 나중에 채팅에서 모델을 선택할 수 있습니다.",
+      "Select a local agent in More options.": "추가 옵션에서 로컬 에이전트를 선택하세요.",
       "Replace photo": "사진 교체",
       "Upload photo": "사진 업로드",
       "A Bot named {name} already exists": "이름이 {name}인 Bot이 이미 있습니다",
@@ -14860,6 +14863,7 @@ var init_es = __esm({
       "More options": "Más opciones",
       "Configure a model": "Configurar un modelo",
       "Or pick a model in chat later.": "O elige un modelo en el chat más tarde.",
+      "Select a local agent in More options.": "Selecciona un agente local en Más opciones.",
       "Replace photo": "Reemplazar foto",
       "Upload photo": "Subir foto",
       "A Bot named {name} already exists": "Ya existe un Bot llamado {name}",
@@ -19580,6 +19584,7 @@ var init_fr = __esm({
       "More options": "Plus d’options",
       "Configure a model": "Configurer un modèle",
       "Or pick a model in chat later.": "Ou choisissez un modèle dans le chat plus tard.",
+      "Select a local agent in More options.": "Sélectionnez un agent local dans Plus d’options.",
       "Replace photo": "Remplacer la photo",
       "Upload photo": "Téléverser une photo",
       "A Bot named {name} already exists": "Un Bot nommé {name} existe déjà",
@@ -24283,6 +24288,7 @@ var init_de = __esm({
       "More options": "Weitere Optionen",
       "Configure a model": "Modell konfigurieren",
       "Or pick a model in chat later.": "Oder wähle später im Chat ein Modell.",
+      "Select a local agent in More options.": "Wähle unter „Weitere Optionen“ einen lokalen Agenten aus.",
       "Replace photo": "Foto ersetzen",
       "Upload photo": "Foto hochladen",
       "A Bot named {name} already exists": "Ein Bot namens {name} existiert bereits",
@@ -40569,8 +40575,15 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     ui.set((state) => ({ ...state, details: sessionId, view: "side", side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, "side") }));
   };
   const clearShortcutsPatch = (state) => state.shortcuts ? { shortcuts: false } : {};
-  const openSettings = (page = "overview", id = null) => {
-    ui.set((state) => ({ ...state, ...clearShortcutsPatch(state), settings: { page, id }, menu: null, palette: null, newChat: null }));
+  const openSettings = (page = "overview", id = null, options = null) => {
+    ui.set((state) => ({
+      ...state,
+      ...clearShortcutsPatch(state),
+      settings: { page, id },
+      menu: null,
+      palette: null,
+      ...options?.keepNewChat ? {} : { newChat: null }
+    }));
   };
   const MAX_TURN_CLOCK_SESSIONS = 40;
   const turnClockOrder = /* @__PURE__ */ new Set();
@@ -40732,7 +40745,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     openSettings,
     // DS Bot's own Models page: the providers DSH serves, their keys and models.
-    openModels: () => openSettings("models"),
+    openModels: (options) => openSettings("models", null, options),
     closeSettings: () => {
       ui.set((state) => state.settings ? { ...state, settings: null } : state);
     },
@@ -70249,6 +70262,19 @@ var SECRET_CSS = `
 
 // src/client/bot-draft.js
 init_i18n();
+var pendingCreateDraft = null;
+function stashCreateBotDraft(draft) {
+  pendingCreateDraft = draft ? { ...draft } : null;
+}
+function takeCreateBotDraft(inline = false) {
+  if (!pendingCreateDraft || pendingCreateDraft.inline !== Boolean(inline)) return null;
+  const draft = pendingCreateDraft;
+  pendingCreateDraft = null;
+  return draft;
+}
+function clearCreateBotDraft() {
+  pendingCreateDraft = null;
+}
 function freshBotName(roster, base = "New Bot") {
   const taken = new Set(roster.bots.map((bot) => bot.name.toLowerCase()));
   if (!taken.has(base.toLowerCase())) return base;
@@ -91765,20 +91791,21 @@ var randomLook = (avoid = {}) => {
   const colors = DEFAULT_COLORS.filter((color) => color !== avoid.color);
   return { shape: pick(shapes), color: pick(colors) };
 };
-function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCreated, inline = false }) {
-  const [look, setLook] = (0, import_react84.useState)(() => randomLook());
-  const [image, setImage] = (0, import_react84.useState)(null);
+function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCreated, inline = false, modal = true }) {
+  const [restored] = (0, import_react84.useState)(() => takeCreateBotDraft(inline));
+  const [look, setLook] = (0, import_react84.useState)(() => restored?.look ?? randomLook());
+  const [image, setImage] = (0, import_react84.useState)(() => restored?.image ?? null);
   const [library, setLibrary] = (0, import_react84.useState)(false);
-  const [moreOpen, setMoreOpen] = (0, import_react84.useState)(false);
+  const [moreOpen, setMoreOpen] = (0, import_react84.useState)(() => Boolean(restored?.moreOpen));
   const moreId = (0, import_react84.useId)();
-  const [name, setName] = (0, import_react84.useState)(start?.name ?? "");
-  const [mode, setMode] = (0, import_react84.useState)("model");
-  const [model, setModel] = (0, import_react84.useState)(() => startModel(roster));
-  const [agentModel, setAgentModel] = (0, import_react84.useState)("");
-  const [ownLook, setOwnLook] = (0, import_react84.useState)(false);
-  const [effort, setEffort] = (0, import_react84.useState)(void 0);
-  const [agentEffort, setAgentEffort] = (0, import_react84.useState)(void 0);
-  const [pickedPreset, setPickedPreset] = (0, import_react84.useState)(void 0);
+  const [name, setName] = (0, import_react84.useState)(() => restored?.name ?? start?.name ?? "");
+  const [mode, setMode] = (0, import_react84.useState)(() => restored?.mode ?? "model");
+  const [model, setModel] = (0, import_react84.useState)(() => restored?.model || startModel(roster));
+  const [agentModel, setAgentModel] = (0, import_react84.useState)(() => restored?.agentModel ?? "");
+  const [ownLook, setOwnLook] = (0, import_react84.useState)(() => Boolean(restored?.ownLook));
+  const [effort, setEffort] = (0, import_react84.useState)(() => restored?.effort);
+  const [agentEffort, setAgentEffort] = (0, import_react84.useState)(() => restored?.agentEffort);
+  const [pickedPreset, setPickedPreset] = (0, import_react84.useState)(() => restored?.pickedPreset);
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const inheritedPreset = presetState(roster.prefs?.defaultBotPreset, presets, dsBotDefault);
   const usableInheritedPreset = !inheritedPreset.pending && !inheritedPreset.missing && inheritedPreset.broken === void 0;
@@ -91790,15 +91817,23 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const portalRef = inline ? void 0 : dialogRef;
   const localAgents = useLocalAgents(mode === "local");
   const [reading, readModels] = useAgentModels(actions);
-  const [role, setRole] = (0, import_react84.useState)("");
-  const [instructions, setInstructions] = (0, import_react84.useState)("");
-  const [workDir, setWorkDir] = (0, import_react84.useState)("");
-  const [extraDirs, setExtraDirs] = (0, import_react84.useState)([]);
+  const [role, setRole] = (0, import_react84.useState)(() => restored?.role ?? "");
+  const [instructions, setInstructions] = (0, import_react84.useState)(() => restored?.instructions ?? "");
+  const [workDir, setWorkDir] = (0, import_react84.useState)(() => restored?.workDir ?? "");
+  const [extraDirs, setExtraDirs] = (0, import_react84.useState)(() => restored?.extraDirs ?? []);
   const local = mode === "local";
   const chosen = local ? agentModel : model;
   const chosenEffort = local ? agentEffort : effort;
-  useEscape(onBack);
-  useCloseLayer(onBack);
+  const cancel = () => {
+    clearCreateBotDraft();
+    onBack?.();
+  };
+  const closeSheet = () => {
+    clearCreateBotDraft();
+    actions.closeOverlay();
+  };
+  useEscape(cancel, inline || modal);
+  useCloseLayer(cancel, inline || modal);
   const fallbackName = freshBotName(roster, t("New Bot"));
   const finalName = name.trim() || fallbackName;
   const clash = roster.bots.some((bot) => bot.name.toLowerCase() === finalName.toLowerCase());
@@ -91814,6 +91849,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     setBusy(true);
     try {
       const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId }));
+      clearCreateBotDraft();
       onCreated(bot);
     } catch (failure) {
       setError(failure?.message ?? String(failure));
@@ -91847,6 +91883,38 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const hasApiModels = modelsFor(roster.models).length > 0;
   const openModels = manageModels(actions);
   const showConfigureModel = !local && !chosen && !hasApiModels && Boolean(openModels);
+  const configureModel = () => {
+    if (!openModels) return;
+    stashCreateBotDraft({
+      inline: Boolean(inline),
+      look,
+      image,
+      moreOpen,
+      name,
+      mode,
+      model,
+      agentModel,
+      ownLook,
+      effort,
+      agentEffort,
+      pickedPreset,
+      role,
+      instructions,
+      workDir,
+      extraDirs
+    });
+    if (inline) {
+      openModels();
+      return;
+    }
+    if (actions.openModels) {
+      actions.openModels({ keepNewChat: true });
+      return;
+    }
+    actions.openSettings?.("models", null, { keepNewChat: true });
+  };
+  const collapsedLocalScanning = !moreOpen && local && chosen === "" && (!localAgents.known || localAgents.scanning);
+  const collapsedLocalNote = !moreOpen && local && chosen === "" ? collapsedLocalScanning ? t("Looking for agent CLIs…") : localAgents.agents.length === 0 ? t("No agent CLIs found") : t("Select a local agent in More options.") : null;
   const presetSummary = pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : presetState(agentPreset, presets, dsBotDefault).name;
   const selectedAgent = local && chosen !== "" ? localAgents.agents.find((agent) => agent.route === routeOf(chosen))?.name ?? (roster.models ?? []).find((item) => routeOf(item.ref) === routeOf(chosen))?.providerName : void 0;
   const moreSummary = local ? selectedAgent ? `${t("Local agent")} · ${selectedAgent}` : t("Local agent") : `${t("Model API")} · ${presetSummary}`;
@@ -91887,7 +91955,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         "div",
         { className: "bt-create-preview-row" },
         (0, import_react84.createElement)("span", { className: "bt-create-name" }, finalName),
-        (0, import_react84.createElement)("button", {
+        !image ? (0, import_react84.createElement)("button", {
           type: "button",
           className: "bt-soft bt-soft-sm bt-create-shuffle",
           onClick: () => {
@@ -91895,7 +91963,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
             setOwnLook(true);
             setLook((current2) => randomLook(current2));
           }
-        }, t("Shuffle"))
+        }, t("Shuffle")) : null
       )
     ),
     (0, import_react84.createElement)(
@@ -91931,7 +91999,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
           "div",
           { className: "bt-create-model-row" },
           modelMenu,
-          (0, import_react84.createElement)("button", { type: "button", className: "bt-soft bt-create-model-configure", onClick: () => openModels() }, t("Configure a model"))
+          (0, import_react84.createElement)("button", { type: "button", className: "bt-soft bt-create-model-configure", onClick: configureModel }, t("Configure a model"))
         ) : modelMenu,
         !chosen ? (0, import_react84.createElement)("span", { className: "bt-note" }, hasApiModels ? t("Pick a model here, or the Bot asks for one in its chat.") : openModels ? t("Or pick a model in chat later.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.")) : null
       ) : null
@@ -92035,24 +92103,25 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
       ) : null
     ),
     !moreOpen && !local && createPresetError && createPresetNote ? (0, import_react84.createElement)("span", { className: "bt-note bt-danger", role: "alert" }, createPresetNote) : null,
+    collapsedLocalNote ? (0, import_react84.createElement)("span", { className: collapsedLocalScanning ? "bt-note" : "bt-note bt-danger", role: "alert" }, collapsedLocalNote) : null,
     error ? (0, import_react84.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : null,
     (0, import_react84.createElement)(
       "div",
       { className: "bt-create-foot" },
-      (0, import_react84.createElement)("button", { type: "button", className: "bt-soft", onClick: onBack }, canGoBack ? t("Back") : t("Cancel")),
+      (0, import_react84.createElement)("button", { type: "button", className: "bt-soft", onClick: cancel }, canGoBack ? t("Back") : t("Cancel")),
       (0, import_react84.createElement)("button", { type: "button", className: "bt-send bt-create-go", disabled: blocked, onClick: () => void create() }, busy ? t("Creating…") : t("Create"))
     )
   );
   if (inline) return (0, import_react84.createElement)("div", { className: "bt-create-inline", role: "group", "aria-label": t("Create Bot") }, card);
   return (0, import_react84.createElement)(
     Dialog,
-    { variant: "sheet", ariaModal: true, dismiss: "none", dialogRef, label: t("Create Bot"), className: "bt-create" },
+    { variant: "sheet", ariaModal: modal, dismiss: "none", dialogRef, label: t("Create Bot"), className: "bt-create" },
     (0, import_react84.createElement)(
       "div",
       { className: "bt-create-head" },
-      canGoBack ? (0, import_react84.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back to new chat"), onClick: onBack }, (0, import_react84.createElement)(ChevronLeftIcon)) : (0, import_react84.createElement)("span", { className: "bt-create-gap" }),
+      canGoBack ? (0, import_react84.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back to new chat"), onClick: cancel }, (0, import_react84.createElement)(ChevronLeftIcon)) : (0, import_react84.createElement)("span", { className: "bt-create-gap" }),
       (0, import_react84.createElement)("span", { className: "bt-create-title" }, t("Create Bot")),
-      (0, import_react84.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Close"), onClick: () => actions.closeOverlay() }, (0, import_react84.createElement)(CloseIcon))
+      (0, import_react84.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Close"), onClick: closeSheet }, (0, import_react84.createElement)(CloseIcon))
     ),
     (0, import_react84.createElement)("div", { className: "bt-create-body" }, card)
   );
@@ -108163,6 +108232,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     setTour(null);
   }, []);
   const close = (0, import_react109.useCallback)(() => {
+    clearCreateBotDraft();
     connectorStateRef.current.nav = null;
     connectorStateRef.current.scrollTop = null;
     dismissTour();
@@ -119177,7 +119247,7 @@ var PASTE_CSS = `
 // src/client/new-chat.js
 var import_react134 = require("react");
 init_i18n();
-function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
+function NewChat({ mode, sectionId = null, paneLeft, modal = true, roster, actions }) {
   const [query, setQuery] = (0, import_react134.useState)("");
   const [picked, setPicked] = (0, import_react134.useState)([]);
   const [group, setGroup] = (0, import_react134.useState)(mode === "group");
@@ -119258,8 +119328,8 @@ function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
     setDraft({ name: query.trim() !== "" && !exact ? query.trim() : "", fromList: true, sectionId });
   };
   const created = (bot) => {
-    close();
     actions.openSession(bot.id);
+    close();
   };
   const makeGroup = async () => {
     if (admin === null || picked.length === 0) return;
@@ -119334,6 +119404,7 @@ ${listed}`, { axis: "y", ...QUICK_EDGES });
         start: draft,
         brief: draftText().trim(),
         canGoBack: draft.fromList,
+        modal,
         onBack: draft.fromList ? () => {
           setDraft(null);
           setTimeout(() => inputRef.current?.focus());
@@ -119354,7 +119425,7 @@ ${listed}`, { axis: "y", ...QUICK_EDGES });
     { className: "bt-pane", style: { left: paneLeft } },
     (0, import_react134.createElement)(
       Dialog,
-      { variant: "sheet", ariaModal: true, label: mode === "search" ? t("Search") : t("New chat"), onClose: close, className: "bt-newchat" },
+      { variant: "sheet", ariaModal: modal, label: mode === "search" ? t("Search") : t("New chat"), onClose: close, className: "bt-newchat" },
       (0, import_react134.createElement)(
         "div",
         { className: "bt-to-wrap" },
@@ -126882,7 +126953,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       reset: `${ui.newChat}:${ui.newChatSection ?? ""}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(),
       actions
-    }, (0, import_react_dom26.createPortal)((0, import_react149.createElement)(NewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ""}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, roster, actions }), document.body)) : null,
+    }, (0, import_react_dom26.createPortal)((0, import_react149.createElement)(NewChat, { key: `${ui.newChat}:${ui.newChatSection ?? ""}`, mode: ui.newChat, sectionId: ui.newChatSection ?? null, paneLeft: layout.column, modal: !ui.settings && !settings, roster, actions }), document.body)) : null,
     ui.inbox === true && !ui.newChat ? (0, import_react149.createElement)(OverlayBoundary, {
       name: "inbox",
       reset: "inbox",

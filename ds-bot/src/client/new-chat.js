@@ -10,7 +10,7 @@ import { sendsOnEnter } from './enter-key.js'
 import { PasteCard, foldPastedText } from './paste-card.js'
 import { sendDraft } from './send-request.js'
 
-export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
+export function NewChat({ mode, sectionId = null, paneLeft, modal = true, roster, actions }) {
   const [query, setQuery] = useState('')
   const [picked, setPicked] = useState([])
   const [group, setGroup] = useState(mode === 'group')
@@ -81,10 +81,11 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
     setError('')
     setDraft({ name: query.trim() !== '' && !exact ? query.trim() : '', fromList: true, sectionId })
   }
-  // Close the new-chat sheet and open the new Bot conversation directly.
+  // Open the new Bot conversation first, then close the overlay so any open
+  // details drawer is cleared instead of following onto the new Bot.
   const created = (bot) => {
-    close()
     actions.openSession(bot.id)
+    close()
   }
   // The admin and at least one more Bot make a group; a message typed below goes with it,
   // else the admin opens by asking what the group is for.
@@ -147,7 +148,7 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
   if (draft) {
     return h('div', { className: 'bt-pane', style: { left: paneLeft } },
       h(CreateBot, {
-        roster, actions, start: draft, brief: draftText().trim(), canGoBack: draft.fromList,
+        roster, actions, start: draft, brief: draftText().trim(), canGoBack: draft.fromList, modal,
         onBack: draft.fromList ? () => { setDraft(null); setTimeout(() => inputRef.current?.focus()) } : close,
         onCreated: created,
       }))
@@ -160,7 +161,7 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
     else if (admin !== null) setAdmin(null)
   }
   return h('div', { className: 'bt-pane', style: { left: paneLeft } },
-    h(Dialog, { variant: 'sheet', ariaModal: true, label: mode === 'search' ? t('Search') : t('New chat'), onClose: close, className: 'bt-newchat' },
+    h(Dialog, { variant: 'sheet', ariaModal: modal, label: mode === 'search' ? t('Search') : t('New chat'), onClose: close, className: 'bt-newchat' },
       h('div', { className: 'bt-to-wrap' },
         h('div', { className: 'bt-to' },
           h('span', { className: 'bt-to-label' }, t('To:')),

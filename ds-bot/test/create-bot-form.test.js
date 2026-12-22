@@ -53,12 +53,14 @@ let modelMenuProps = null
 let presetMenuProps = null
 let folderMenuProps = null
 let cliListProps = null
+let avatarLibraryProps = null
 const react = {
   createElement: (type, p, ...children) => {
     if (typeof type === 'function' && type.name === 'ModelMenu') modelMenuProps = p
     if (typeof type === 'function' && type.name === 'AgentPresetMenu') presetMenuProps = p
     if (typeof type === 'function' && type.name === 'FolderMenu') folderMenuProps = p
     if (typeof type === 'function' && type.name === 'CliList') cliListProps = p
+    if (typeof type === 'function' && type.name === 'AvatarLibraryPanel') avatarLibraryProps = p
     return { type, props: { ...p, children } }
   },
   Fragment: 'fragment',
@@ -118,6 +120,7 @@ const render = (roster, extra = {}) => {
   presetMenuProps = null
   folderMenuProps = null
   cliListProps = null
+  avatarLibraryProps = null
   props = { roster: { bots: [], rooms: [], prefs: {}, ...roster }, actions: {}, onBack() {}, onCreated() {}, ...extra }
   rerender()
 }
@@ -184,25 +187,93 @@ test('expanding More options reveals Label, Working folder, Engine, and Agent pr
   assert.deepEqual(localOrder, ['Name', 'Instructions', 'Label', 'Working folder', 'Engine', 'Local agent'])
 })
 
-test('empty model catalog renders inline Configure a model button that opens Providers settings', () => {
-  let openedModels = 0
-  render({ models: [] }, { actions: { openModels: () => { openedModels += 1 } } })
+test('empty model catalog renders inline Configure a model button that keeps New Chat mounted and preserves inline drafts', () => {
+  const openedModels = []
+  render({ models: [] }, { actions: { openModels: opts => openedModels.push(opts) } })
   const configure = button('Configure a model')
   assert.ok(configure)
   configure.props.onClick()
-  assert.equal(openedModels, 1)
+  assert.equal(openedModels.length, 1)
+  assert.equal(openedModels[0]?.keepNewChat, true)
   assert.match(flatten(concrete).join(' '), /Or pick a model in chat later\./)
+  // Clear stashed draft via Cancel so the next test starts fresh.
+  button('Cancel').props.onClick()
 
   const settingsOpened = []
-  render({ models: [] }, { actions: { openSettings: page => settingsOpened.push(page) } })
+  render({ models: [] }, { actions: { openSettings: (page, id, opts) => settingsOpened.push([page, id, opts]) } })
   const viaSettings = button('Configure a model')
   assert.ok(viaSettings)
   viaSettings.props.onClick()
-  assert.deepEqual(settingsOpened, ['models'])
+  assert.equal(settingsOpened.length, 1)
+  assert.equal(settingsOpened[0][0], 'models')
+  assert.equal(settingsOpened[0][1], null)
+  assert.equal(settingsOpened[0][2]?.keepNewChat, true)
+  button('Cancel').props.onClick()
+
+  // Inline mode (Settings -> Team -> Bots -> New Bot) stashes the draft before navigating
+  // to Models and restores Name, Instructions, and More options when remounted.
+  let inlineOpened = 0
+  render({ models: [] }, { inline: true, actions: { openModels: () => { inlineOpened += 1 } } })
+  const field = label => collect(n => (n.type === 'input' || n.type === 'textarea') && n.props['aria-label'] === label)[0]
+  field('Name').props.onChange({ target: { value: 'DraftBot' } })
+  field('Instructions').props.onChange({ target: { value: 'Keep my draft.' } })
+  expandMore()
+  button('Configure a model').props.onClick()
+  assert.equal(inlineOpened, 1)
+
+  // Remount inline CreateBot after configuring a model: draft is restored and the new model is picked.
+  render({ models: MODELS }, { inline: true, actions: { openModels: () => {} } })
+  assert.equal(field('Name').props.value, 'DraftBot')
+  assert.equal(field('Instructions').props.value, 'Keep my draft.')
+  assert.equal(moreButton().props['aria-expanded'], true)
+  assert.equal(button('Configure a model'), undefined)
+  button('Cancel').props.onClick()
 
   // When a model is already configured, Configure a model is not shown.
   render({ models: MODELS }, { actions: { openSettings: page => settingsOpened.push(page) } })
   assert.equal(button('Configure a model'), undefined)
+})
+
+test('collapsing More options in Local agent mode without a picked CLI shows a role=alert explanation', () => {
+  render({ models: MODELS })
+  expandMore()
+  button('Local agent').props.onClick()
+  assert.equal(button('Create').props.disabled, true)
+  // While expanded, CliList already explains the state so there is no duplicate alert.
+  const alertsWhenOpen = collect(n => n.props?.role === 'alert')
+  assert.equal(alertsWhenOpen.length, 0)
+
+  // Collapse More options without selecting a CLI: Create remains disabled with an alert.
+  moreButton().props.onClick()
+  assert.equal(moreButton().props['aria-expanded'], false)
+  assert.equal(button('Create').props.disabled, true)
+  const alertsWhenClosed = collect(n => n.props?.role === 'alert')
+  assert.equal(alertsWhenClosed.length, 1)
+  assert.match(flatten(alertsWhenClosed[0]).join(' '), /Looking for agent CLIs…/)
+
+  // Picking a CLI clears the alert.
+  expandMore()
+  cliListProps.onPick({ route: 'local-codex-cli' })
+  moreButton().props.onClick()
+  assert.equal(collect(n => n.props?.role === 'alert').length, 0)
+  assert.equal(button('Create').props.disabled, false)
+})
+
+test('Shuffle beside the Bot name hides while a custom photo is set and returns when removed', () => {
+  render({ models: MODELS })
+  assert.ok(button('Shuffle'))
+  expandMore()
+  button('Library').props.onClick()
+  assert.ok(avatarLibraryProps, 'expected AvatarLibraryPanel')
+  avatarLibraryProps.onPick({ image: 'data:image/png;base64,AAAA' })
+  // With a custom photo active, Shuffle is hidden so collapsing More options cannot accidentally clear it.
+  assert.equal(button('Shuffle'), undefined)
+  moreButton().props.onClick()
+  assert.equal(button('Shuffle'), undefined)
+  // Removing the photo restores Shuffle.
+  expandMore()
+  button('Remove photo').props.onClick()
+  assert.ok(button('Shuffle'))
 })
 
 test('a name another Bot has blocks Create on both sides', () => {

@@ -996,6 +996,7 @@ export const ZH = {
   'More options': '更多选项',
   'Configure a model': '配置模型',
   'Or pick a model in chat later.': '也可以稍后在对话中选择模型。',
+  'Select a local agent in More options.': '请在“更多选项”中选择一个本地 Agent。',
   'Replace photo': '更换照片',
   'Upload photo': '上传照片',
   'A Bot named {name} already exists': '已经有叫 {name} 的 Bot 了',

@@ -1108,6 +1108,7 @@ export const DE = {
   'More options': 'Weitere Optionen',
   'Configure a model': 'Modell konfigurieren',
   'Or pick a model in chat later.': 'Oder wähle später im Chat ein Modell.',
+  'Select a local agent in More options.': 'Wähle unter „Weitere Optionen“ einen lokalen Agenten aus.',
   'Replace photo': 'Foto ersetzen',
   'Upload photo': 'Foto hochladen',
   'A Bot named {name} already exists': 'Ein Bot namens {name} existiert bereits',

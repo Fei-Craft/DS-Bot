@@ -14,6 +14,7 @@ import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
 import { OverviewPage, UsagePage } from './settings-pages.js'
 import { settingSelector } from './settings-live.js'
 import { FILLS } from './settings-look.js'
+import { clearCreateBotDraft } from './bot-draft.js'
 import { dshPages, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
 export { dshPages, GeneralPage, settingsPageAvailable } from './settings-part.js'
 
@@ -204,6 +205,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   }, [])
   // Closing Settings under a first walkthrough counts as having seen it.
   const close = useCallback(() => {
+    clearCreateBotDraft()
     connectorStateRef.current.nav = null
     connectorStateRef.current.scrollTop = null
     dismissTour()

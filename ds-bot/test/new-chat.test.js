@@ -225,7 +225,7 @@ test('recipient hover tracks real pointer movement and ignores stationary coordi
   assert.equal(selectedIndex(), 1)
 })
 
-test('creating a Bot from New Chat closes the overlay and opens the new Bot chat without opening settings details', () => {
+test('creating a Bot from New Chat opens the new Bot chat before closing the overlay without opening settings details', () => {
   const calls = []
   const roster = { ready: true, prefs: {}, bots: [], byId: {}, roomsById: {}, agents: [], models: [] }
   const actions = {
@@ -237,6 +237,6 @@ test('creating a Bot from New Chat closes the overlay and opens the new Bot chat
   const createBotEl = all(view.render(), child => typeof child.type === 'function' && child.type.name === 'CreateBot')[0]
   assert.ok(createBotEl, 'expected CreateBot in create mode')
   createBotEl.props.onCreated({ id: 'bot-42', name: 'Helper' })
-  assert.deepEqual(calls, [['close'], ['openSession', 'bot-42']])
+  assert.deepEqual(calls, [['openSession', 'bot-42'], ['close']])
 })
 

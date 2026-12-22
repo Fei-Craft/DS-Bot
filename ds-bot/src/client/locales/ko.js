@@ -1108,6 +1108,7 @@ export const KO = {
   'More options': '추가 옵션',
   'Configure a model': '모델 구성',
   'Or pick a model in chat later.': '또는 나중에 채팅에서 모델을 선택할 수 있습니다.',
+  'Select a local agent in More options.': '추가 옵션에서 로컬 에이전트를 선택하세요.',
   'Replace photo': '사진 교체',
   'Upload photo': '사진 업로드',
   'A Bot named {name} already exists': '이름이 {name}인 Bot이 이미 있습니다',

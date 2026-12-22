@@ -6,7 +6,7 @@ import { DEFAULT_SHAPES, DEFAULT_COLORS } from '../shared/characters.js'
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon } from './icons.js'
 import { useCloseLayer, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
-import { createPayload, freshBotName, startModel } from './bot-draft.js'
+import { clearCreateBotDraft, createPayload, freshBotName, stashCreateBotDraft, startModel, takeCreateBotDraft } from './bot-draft.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { defaultPreset, presetState } from './agent-preset.js'
 import { FolderMenu } from './folder-menu.js'
@@ -25,20 +25,21 @@ const randomLook = (avoid = {}) => {
 
 // The new-Bot form: look, identity, workspace, then engine and model. Nothing exists until Create.
 // `inline` drops the pane's header for a form shown inside Settings.
-export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBack, onCreated, inline = false }) {
-  const [look, setLook] = useState(() => randomLook())
-  const [image, setImage] = useState(null)
+export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBack, onCreated, inline = false, modal = true }) {
+  const [restored] = useState(() => takeCreateBotDraft(inline))
+  const [look, setLook] = useState(() => restored?.look ?? randomLook())
+  const [image, setImage] = useState(() => restored?.image ?? null)
   const [library, setLibrary] = useState(false)
-  const [moreOpen, setMoreOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(() => Boolean(restored?.moreOpen))
   const moreId = useId()
-  const [name, setName] = useState(start?.name ?? '')
-  const [mode, setMode] = useState('model')
-  const [model, setModel] = useState(() => startModel(roster))
-  const [agentModel, setAgentModel] = useState('')
-  const [ownLook, setOwnLook] = useState(false)
-  const [effort, setEffort] = useState(undefined)
-  const [agentEffort, setAgentEffort] = useState(undefined)
-  const [pickedPreset, setPickedPreset] = useState(undefined)
+  const [name, setName] = useState(() => restored?.name ?? start?.name ?? '')
+  const [mode, setMode] = useState(() => restored?.mode ?? 'model')
+  const [model, setModel] = useState(() => restored?.model || startModel(roster))
+  const [agentModel, setAgentModel] = useState(() => restored?.agentModel ?? '')
+  const [ownLook, setOwnLook] = useState(() => Boolean(restored?.ownLook))
+  const [effort, setEffort] = useState(() => restored?.effort)
+  const [agentEffort, setAgentEffort] = useState(() => restored?.agentEffort)
+  const [pickedPreset, setPickedPreset] = useState(() => restored?.pickedPreset)
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const inheritedPreset = presetState(roster.prefs?.defaultBotPreset, presets, dsBotDefault)
   const usableInheritedPreset = !inheritedPreset.pending && !inheritedPreset.missing && inheritedPreset.broken === undefined
@@ -50,15 +51,23 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const portalRef = inline ? undefined : dialogRef
   const localAgents = useLocalAgents(mode === 'local')
   const [reading, readModels] = useAgentModels(actions)
-  const [role, setRole] = useState('')
-  const [instructions, setInstructions] = useState('')
-  const [workDir, setWorkDir] = useState('')
-  const [extraDirs, setExtraDirs] = useState([])
+  const [role, setRole] = useState(() => restored?.role ?? '')
+  const [instructions, setInstructions] = useState(() => restored?.instructions ?? '')
+  const [workDir, setWorkDir] = useState(() => restored?.workDir ?? '')
+  const [extraDirs, setExtraDirs] = useState(() => restored?.extraDirs ?? [])
   const local = mode === 'local'
   const chosen = local ? agentModel : model
   const chosenEffort = local ? agentEffort : effort
-  useEscape(onBack)
-  useCloseLayer(onBack)
+  const cancel = () => {
+    clearCreateBotDraft()
+    onBack?.()
+  }
+  const closeSheet = () => {
+    clearCreateBotDraft()
+    actions.closeOverlay()
+  }
+  useEscape(cancel, inline || modal)
+  useCloseLayer(cancel, inline || modal)
   const fallbackName = freshBotName(roster, t('New Bot'))
   const finalName = name.trim() || fallbackName
   const clash = roster.bots.some(bot => bot.name.toLowerCase() === finalName.toLowerCase())
@@ -74,6 +83,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setBusy(true)
     try {
       const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId }))
+      clearCreateBotDraft()
       onCreated(bot)
     } catch (failure) {
       setError(failure?.message ?? String(failure))
@@ -108,6 +118,31 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const hasApiModels = modelsFor(roster.models).length > 0
   const openModels = manageModels(actions)
   const showConfigureModel = !local && !chosen && !hasApiModels && Boolean(openModels)
+  const configureModel = () => {
+    if (!openModels) return
+    stashCreateBotDraft({
+      inline: Boolean(inline),
+      look, image, moreOpen, name, mode, model, agentModel, ownLook,
+      effort, agentEffort, pickedPreset, role, instructions, workDir, extraDirs,
+    })
+    if (inline) {
+      openModels()
+      return
+    }
+    if (actions.openModels) {
+      actions.openModels({ keepNewChat: true })
+      return
+    }
+    actions.openSettings?.('models', null, { keepNewChat: true })
+  }
+  const collapsedLocalScanning = !moreOpen && local && chosen === '' && (!localAgents.known || localAgents.scanning)
+  const collapsedLocalNote = !moreOpen && local && chosen === ''
+    ? (collapsedLocalScanning
+        ? t('Looking for agent CLIs…')
+        : localAgents.agents.length === 0
+          ? t('No agent CLIs found')
+          : t('Select a local agent in More options.'))
+    : null
   const presetSummary = pickedPreset === undefined && inheritedPreset.pending
     ? t('Loading…')
     : presetState(agentPreset, presets, dsBotDefault).name
@@ -140,11 +175,11 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         h(BotMark, { look: previewLook, bot: { id: 'new-bot' }, size: 88, live: true, gaze: true, pokeable: true })),
       h('div', { className: 'bt-create-preview-row' },
         h('span', { className: 'bt-create-name' }, finalName),
-        h('button', {
+        !image ? h('button', {
           type: 'button',
           className: 'bt-soft bt-soft-sm bt-create-shuffle',
           onClick: () => { setImage(null); setOwnLook(true); setLook(current => randomLook(current)) },
-        }, t('Shuffle')))),
+        }, t('Shuffle')) : null)),
     h('div', { className: 'bt-create-section' },
       h('label', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Name')),
@@ -163,7 +198,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         showConfigureModel
           ? h('div', { className: 'bt-create-model-row' },
               modelMenu,
-              h('button', { type: 'button', className: 'bt-soft bt-create-model-configure', onClick: () => openModels() }, t('Configure a model')))
+              h('button', { type: 'button', className: 'bt-soft bt-create-model-configure', onClick: configureModel }, t('Configure a model')))
           : modelMenu,
         !chosen ? h('span', { className: 'bt-note' }, hasApiModels
           ? t('Pick a model here, or the Bot asks for one in its chat.')
@@ -222,15 +257,18 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     !moreOpen && !local && createPresetError && createPresetNote
       ? h('span', { className: 'bt-note bt-danger', role: 'alert' }, createPresetNote)
       : null,
+    collapsedLocalNote
+      ? h('span', { className: collapsedLocalScanning ? 'bt-note' : 'bt-note bt-danger', role: 'alert' }, collapsedLocalNote)
+      : null,
     error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null,
     h('div', { className: 'bt-create-foot' },
-      h('button', { type: 'button', className: 'bt-soft', onClick: onBack }, canGoBack ? t('Back') : t('Cancel')),
+      h('button', { type: 'button', className: 'bt-soft', onClick: cancel }, canGoBack ? t('Back') : t('Cancel')),
       h('button', { type: 'button', className: 'bt-send bt-create-go', disabled: blocked, onClick: () => void create() }, busy ? t('Creating…') : t('Create'))))
   if (inline) return h('div', { className: 'bt-create-inline', role: 'group', 'aria-label': t('Create Bot') }, card)
-  return h(Dialog, { variant: 'sheet', ariaModal: true, dismiss: 'none', dialogRef, label: t('Create Bot'), className: 'bt-create' },
+  return h(Dialog, { variant: 'sheet', ariaModal: modal, dismiss: 'none', dialogRef, label: t('Create Bot'), className: 'bt-create' },
     h('div', { className: 'bt-create-head' },
-      canGoBack ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back to new chat'), onClick: onBack }, h(ChevronLeftIcon)) : h('span', { className: 'bt-create-gap' }),
+      canGoBack ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back to new chat'), onClick: cancel }, h(ChevronLeftIcon)) : h('span', { className: 'bt-create-gap' }),
       h('span', { className: 'bt-create-title' }, t('Create Bot')),
-      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close'), onClick: () => actions.closeOverlay() }, h(CloseIcon))),
+      h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close'), onClick: closeSheet }, h(CloseIcon))),
     h('div', { className: 'bt-create-body' }, card))
 }
