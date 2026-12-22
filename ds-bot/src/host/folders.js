@@ -202,9 +202,8 @@ export function install(rt) {
     if (botId !== undefined) {
       const bot = rt.botOf(botId)
       const own = [...new Set([rt.chatOf(botId), ...ownChatSessions(bot)].filter(Boolean))]
-      const list = own.length === 0
-        ? [{ preset: rt.presetFor(bot) }]
-        : own.map(sessionId => ({ sessionId, preset: rt.presetFor(bot) }))
+      const preset = rt.presetFor?.(bot) ?? bot?.permission
+      const list = own.length === 0 ? [{ preset }] : own.map(sessionId => ({ sessionId, preset }))
       for (const entry of Object.values(state.rooms)) {
         if (!entry.members.includes(botId) || entry.workDir !== undefined || (!extra && Object.hasOwn(entry.memberDirs ?? {}, botId))) continue
         list.push({ sessionId: entry.sessions?.[botId], preset: entry.permission ?? bot?.permission })
