@@ -104,6 +104,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Opt-in proactive IM delivery rules are managed on the host computer only.
   'im-proactive-list',
   'im-proactive-set',
+  // Live Realtime voice mints short-lived tokens for local computer audio sessions.
+  'live-realtime-status',
+  'live-realtime-session',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*
