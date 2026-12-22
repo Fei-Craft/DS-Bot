@@ -298,6 +298,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
       dirtyFiles: [],
       gitStatusIndeterminate: false,
       recentFiles: [],
+      fileStats: {},
       digest: 'no-workspace',
     }
   }
@@ -352,6 +353,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
   // of non-Git workspaces without blocking the Node host event loop.
   const recentFiles = []
   const statTokens = []
+  const fileStats = Object.create(null)
   let visitedEntries = 0
   let scanTruncated = false
   const walkStartedAt = Date.now()
@@ -394,7 +396,9 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
         continue
       }
       if (st.isFile()) {
-        statTokens.push(`${rel}:${st.size}:${Math.trunc(st.mtimeMs)}`)
+        const token = `${st.size}:${Math.trunc(st.mtimeMs)}`
+        statTokens.push(`${rel}:${token}`)
+        fileStats[rel] = token
         if (nowMs - st.mtimeMs >= 0 && nowMs - st.mtimeMs <= recentEditWindowMs) {
           recentFiles.push(rel)
         }
@@ -420,6 +424,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
     gitStatusIndeterminate,
     recentFiles,
     scanTruncated,
+    fileStats,
     digest,
   }
 }

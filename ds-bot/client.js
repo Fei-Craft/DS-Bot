@@ -73794,15 +73794,25 @@ function inspectShellRedlinesAll(command, {
       continue;
     }
     if (headBase === "gh" || headBase === "gh.exe") {
+      if (blockNetworkEgress) {
+        requests.push({ action: "external_send", reason: "unprompted_network_egress_blocked" });
+        continue;
+      }
       const ghTopArgs = expandPosixShortFlags(segTokens.slice(1), {
         valueFlags: GH_TOP_VALUE_SHORT_FLAGS,
         stopAtPositional: true
       });
       let g = 0;
       const ghSubs = [];
+      let ghBlockedEgress = false;
       while (g < ghTopArgs.length && ghSubs.length < 2) {
         const tok = ghTopArgs[g];
-        if (tok === "-R" || tok === "--repo" || tok === "-H" || tok === "--hostname") {
+        if (tok === "--hostname" || tok.startsWith("--hostname=") || tok === "-H" || tok === "--header" || tok.startsWith("--header=")) {
+          requests.push({ action: "external_send", reason: "gh_custom_host_or_header_blocked" });
+          ghBlockedEgress = true;
+          break;
+        }
+        if (tok === "-R" || tok === "--repo") {
           g += 2;
           continue;
         }
@@ -73813,8 +73823,11 @@ function inspectShellRedlinesAll(command, {
         ghSubs.push(tok.toLowerCase());
         g += 1;
       }
+      if (ghBlockedEgress) continue;
       if (ghSubs[0] === "pr" && ghSubs[1] === "merge") {
         requests.push({ action: "merge_pr", targetBranch: "main" });
+      } else if (ghSubs[0] === "search") {
+        requests.push({ action: "external_send", reason: "gh_search_egress_blocked" });
       } else if (ghSubs[0] === "api") {
         const apiStartIdx = ghTopArgs.findIndex((t2) => t2.toLowerCase() === "api");
         const apiTokens = expandPosixShortFlags(
@@ -73824,10 +73837,16 @@ function inspectShellRedlinesAll(command, {
         let method = null;
         let hasBodyField = false;
         let endpoint = "";
+        let apiBlockedEgress = false;
         for (let k = 0; k < apiTokens.length; k += 1) {
           const t2 = apiTokens[k];
           if (t2 === "--") {
             if (!endpoint && apiTokens[k + 1]) endpoint = apiTokens[k + 1];
+            break;
+          }
+          if (t2 === "--hostname" || t2.startsWith("--hostname=") || t2 === "-H" || t2 === "--header" || t2.startsWith("--header=")) {
+            requests.push({ action: "external_send", reason: "gh_custom_host_or_header_blocked" });
+            apiBlockedEgress = true;
             break;
           }
           if (t2 === "-X" || t2 === "--method") {
@@ -73844,13 +73863,14 @@ function inspectShellRedlinesAll(command, {
             if (t2 === "-f" || t2 === "-F" || t2 === "--field" || t2 === "--raw-field" || t2 === "--input") k += 1;
             continue;
           }
-          if (t2 === "-H" || t2 === "--header" || t2 === "-q" || t2 === "--jq" || t2 === "-t" || t2 === "--template" || t2 === "--hostname") {
+          if (t2 === "-q" || t2 === "--jq" || t2 === "-t" || t2 === "--template") {
             k += 1;
             continue;
           }
           if (t2.startsWith("-")) continue;
           if (!endpoint) endpoint = t2;
         }
+        if (apiBlockedEgress) continue;
         const effectiveMethod = method || (hasBodyField ? "POST" : "GET");
         if (/\/pulls\/[^/]+\/merge(?:$|[?/#])|\/merges(?:$|[?/#])/i.test(endpoint)) {
           requests.push({ action: "merge_pr", targetBranch: "main", reason: "gh_api_merge" });
@@ -73858,7 +73878,7 @@ function inspectShellRedlinesAll(command, {
           requests.push({ action: "external_send", reason: "gh_api_mutation" });
         }
       } else {
-        const isReadOnlyGh = ghSubs.length === 0 || ghSubs[0] === "status" || ghSubs[0] === "search" || ghSubs[0] === "auth" && ghSubs[1] === "status" || ghSubs[1] !== void 0 && GH_READONLY_VERBS.has(ghSubs[1]);
+        const isReadOnlyGh = ghSubs.length === 0 || ghSubs[0] === "status" || ghSubs[0] === "auth" && ghSubs[1] === "status" || ghSubs[1] !== void 0 && GH_READONLY_VERBS.has(ghSubs[1]);
         if (!isReadOnlyGh) {
           requests.push({ action: "external_send", reason: "gh_public_mutation" });
         }

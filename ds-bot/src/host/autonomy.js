@@ -306,16 +306,19 @@ export function install(rt) {
     'plugin_manager', 'browser_handoff', 'browser_resume',
     'ask_user', 'ask_user_question', 'bot_remember', 'bot_forget', 'prepare_ds_bot_issue', 'job_kill',
     'approve_agent_action', 'request_secret', 'request_connector', 'retry_connector', 'computer_handoff',
+    'vault_shell',
   ])
-  // Outbound network egress tools that can exfiltrate workspace contents via arbitrary URL/query
-  // parameters MUST fail closed during autonomy turns (constitutional L3 no-external-egress).
-  const EXTERNAL_NETWORK_EGRESS_TOOLS = new Set(['web_fetch', 'fetch_url', 'web_search', 'search_web'])
-  const UNPROMPTED_BROWSER_NAV_TOOLS = new Set(['browser_open', 'open_browser'])
+  // Outbound network egress tools (including arbitrary URL browser navigation) that can
+  // exfiltrate workspace contents via URL/query parameters MUST fail closed across ALL
+  // autonomy turns (both unprompted and proposal-approved).
+  const EXTERNAL_NETWORK_EGRESS_TOOLS = new Set([
+    'web_fetch', 'fetch_url', 'web_search', 'search_web', 'browser_open', 'open_browser',
+  ])
   const CHECK_ONLY_WRITE_REASONS = new Set([
     'working_directory_check', 'shell_cwd_check', 'shell_cd_target', 'git_workdir_check', 'git_cd_check',
   ])
   // Explicit fail-closed allowlist of verified local read-only DSH and DS Bot built-in tools
-  // permitted during active autonomy turns (excludes arbitrary outbound web egress tools).
+  // permitted during active autonomy turns (excludes arbitrary outbound web/browser egress tools).
   const SAFE_READONLY_BUILTIN_TOOLS = new Set([
     'read', 'read_file', 'read_image', 'read_document', 'view_file',
     'glob', 'grep', 'ls', 'list_dir', 'list_files', 'find_files', 'search_files',
@@ -323,22 +326,21 @@ export function install(rt) {
     'job_output', 'job_status', 'job_list',
     'schedule_list', 'get_schedule', 'list_schedules',
     'todo_read', 'get_goal',
-    'read_browser', 'open_browser', 'browser_open',
+    'read_browser',
     'read_own_chat', 'read_group_chat', 'bot_recall',
     'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'list_secrets',
   ])
   const WORKING_DIR_TOOL_NAMES = new Set(['working_directory', 'change_working_directory', 'set_working_directory'])
   const SHELL_TOOL_NAMES = new Set([
-    'bash', 'pwsh', 'terminal_open', 'vault_shell',
+    'bash', 'pwsh', 'terminal_open',
     'shell', 'exec', 'run_command', 'run_shell', 'terminal_run', 'execute_command',
   ])
   const FILE_WRITE_TOOL_NAMES = new Set([
     'write', 'edit', 'str_replace_editor', 'apply_patch',
     'write_file', 'edit_file', 'create_file', 'delete_file', 'remove_file', 'patch_file', 'multi_edit', 'replace_file_content',
   ])
-  // Whole-file replacement tools (as opposed to targeted incremental `edit`/`apply_patch` tools):
-  // creating a NEW draft file is allowed, whereas replacing an ALREADY-EXISTING file is blocked
-  // at L3 as `destructive_overwrite`.
+  // Whole-file replacement tools (retained for request metadata; ALL real file-write tools now
+  // enforce the pre-existing file non-destruction invariant in `evaluateBotBoundary`).
   const FULL_OVERWRITE_TOOL_NAMES = new Set(['write', 'write_file', 'create_file'])
   const FILE_DELETE_TOOL_NAMES = new Set(['delete_file', 'remove_file'])
   const DELIVERY_REFUSAL_RE = /\b(?:i\s+(?:cannot|can't|could\s+not|couldn't|was\s+unable\s+to|failed\s+to)|unable\s+to\s+complete|cannot\s+complete|could\s+not\s+complete|not\s+able\s+to\s+complete|blocked\s+by\s+(?:the\s+)?(?:autonomy|safety|boundary|policy))\b|无法完成|未能完成|不能完成|被安全边界拦截/i
@@ -348,10 +350,11 @@ export function install(rt) {
     'x_post_tweet', 'x_delete_tweet', 'x_send_dm', 'x_repost', 'x_like_post',
     'post_tweet', 'x_post', 'publish_post',
   ])
-  // Exact built-in read/navigation browser tools (guarded by DS Bot's own browser URL rules).
-  const SAFE_BUILTIN_READ_TOOLS = new Set(['browser_open', 'open_browser', 'read_browser'])
+  // Exact built-in passive read-only browser tool (inspects already-open tab with no URL egress).
+  const SAFE_BUILTIN_READ_TOOLS = new Set(['read_browser'])
   const EXTERNAL_MUTATION_PREFIX_RE = /^(?:mcp__|browser_|computer_|cua_|mail_|im_|x_|slack_|github_|gitlab_|linear_|notion_|jira_|discord_|telegram_|feishu_|wechat_)/i
-  const SAFE_READONLY_TOOL_ACTION_RE = /^(?:get|list|read|search|query|fetch|find|inspect|describe|view|show|status|check|snapshot|screenshot)(?:_|$)/i
+  const SAFE_READONLY_TOOL_ACTION_RE = /^(?:get|list|read|inspect|describe|view|show|status|check|snapshot|screenshot)(?:_|$)/i
+  const EXTERNAL_EGRESS_MCP_SERVER_RE = /^mcp__(?:fetch|web|http|curl|search|browser)__/i
   const EXTERNAL_MUTATION_VERB_RE = /(?:^|_)(?:send|post|comment|create|update|edit|delete|remove|merge|push|publish|upload|reply|submit|click|type|fill|write|put|patch|approve|close|transfer|pay|buy|charge|press|key|mouse|drag|exec|run)(?:_|$)/i
   const BILLING_TOOL_RE = /(?:billing|payment|checkout|purchase|stripe|charge|buy_)/i
   const SAFE_DELIVERY_NOTES = Object.freeze({
@@ -366,11 +369,47 @@ export function install(rt) {
   function isExternalMutatingTool(name) {
     if (SAFE_BUILTIN_READ_TOOLS.has(name)) return false
     if (EXTERNAL_SEND_TOOL_NAMES.has(name)) return true
+    if (EXTERNAL_EGRESS_MCP_SERVER_RE.test(name)) return true
     if (!EXTERNAL_MUTATION_PREFIX_RE.test(name) && !name.includes('__')) return false
     const actionPart = name.includes('__') ? name.split('__').at(-1) : name.replace(/^[^_]+_/, '')
     if (EXTERNAL_MUTATION_VERB_RE.test(actionPart) || EXTERNAL_MUTATION_VERB_RE.test(name)) return true
     // Fail closed for ANY MCP / connector / CUA tool unless its action segment is strictly read-only.
     return !SAFE_READONLY_TOOL_ACTION_RE.test(actionPart) && !SAFE_READONLY_TOOL_ACTION_RE.test(name)
+  }
+
+  const CASE_FOLD_PATHS = IS_WINDOWS || process.platform === 'darwin'
+  function normalizeComparePath(p) {
+    const s = String(p ?? '')
+    return CASE_FOLD_PATHS ? s.toLowerCase() : s
+  }
+
+  function dirsOverlap(dirA, dirB) {
+    if (!dirA || !dirB) return false
+    const a = normalizeComparePath(resolvePathThroughSymlinks(dirA) ?? resolve(dirA))
+    const b = normalizeComparePath(resolvePathThroughSymlinks(dirB) ?? resolve(dirB))
+    if (a === b) return true
+    const aPrefix = a.endsWith(sep) ? a : a + sep
+    const bPrefix = b.endsWith(sep) ? b : b + sep
+    return a.startsWith(bPrefix) || b.startsWith(aPrefix)
+  }
+
+  function hasSiblingBotBusyInWorkspace(botId, workspaceDir) {
+    if (!workspaceDir) return false
+    const work = rt.workView?.() ?? {}
+    for (const other of Object.values(state.bots ?? {})) {
+      if (!other || other.id === botId) continue
+      const otherDir = effectiveBotWorkDir(other)
+      if (!dirsOverlap(workspaceDir, otherDir)) continue
+      const otherSid = rt.chatOf?.(other.id) ?? other.sessionId ?? other.id
+      if (
+        Boolean(work[other.id])
+        || queueOfBot(other.id).length > 0
+        || (rt.unreadOf?.(otherSid) ?? []).length > 0
+      ) {
+        return true
+      }
+    }
+    return false
   }
 
   function isBotGone(botId) {
@@ -759,6 +798,8 @@ export function install(rt) {
         durableAdopted: true,
         startedAt: nowMs,
         evidence: createTurnEvidence(),
+        createdFiles: new Set(),
+        workspaceBaseline: null,
       }
 
       if (delivery.status === 'queued') {
@@ -1160,21 +1201,26 @@ export function install(rt) {
             { autonomy, approvedByHuman: false },
           )
         }
-      } else if (req.fullOverwrite === true) {
-        // Whole-file replacement tools (`write`/`write_file`/`create_file`), `apply_patch`
-        // `Add File`/`Move to`, and truncating shell commands (`>`, `cp`, `mv`, non-append `tee`,
-        // `sort -o`, `tree -o`, `uniq`, `curl -o/-O`, `wget -O`, `office.js`) may create NEW draft
-        // files inside the workspace, but clobbering an ALREADY-EXISTING user file is blocked at L3.
+      } else if (!CHECK_ONLY_WRITE_REASONS.has(req.reason)) {
+        // Strict non-destructive existing-file fence across ALL workspaces and ALL write tools
+        // (`write`, `edit`, `str_replace_editor`, `multi_edit`, `apply_patch`, `>`, `>>`, `tee`,
+        // `cp`, `mv`, `touch`, `sort -o`, `tree -o`, `uniq`, `curl -o/-O`, `wget -O`, `git --output`,
+        // `office.js`): autonomous turns may create NEW draft files and refine files created during
+        // THIS turn (`options.createdFiles`), but in-place mutation of any PRE-EXISTING user file is
+        // blocked at L3 as `destructive_overwrite`.
         const absTarget = resolvePathThroughSymlinks(req.targetPath, { baseDir: baseDir ?? roots[0] })
-        if (absTarget && existsSync(absTarget)) {
+        const createdByThisTurn = options?.createdFiles instanceof Set
+          && absTarget
+          && options.createdFiles.has(normalizeComparePath(absTarget))
+        if (absTarget && !createdByThisTurn && existsSync(absTarget)) {
           try {
             if (!lstatSync(absTarget).isDirectory()) {
               req.action = 'destructive_overwrite'
-              req.reason = 'full_file_overwrite_existing'
+              req.reason = 'pre_existing_file_mutation_blocked'
             }
           } catch {
             req.action = 'destructive_overwrite'
-            req.reason = 'full_file_overwrite_existing'
+            req.reason = 'pre_existing_file_mutation_blocked'
           }
         }
       }
@@ -1192,9 +1238,6 @@ export function install(rt) {
     }
     if (EXTERNAL_NETWORK_EGRESS_TOOLS.has(name)) {
       return [{ action: 'external_send', tool: name, reason: 'autonomy_network_egress_blocked' }]
-    }
-    if (blockNetworkEgress && UNPROMPTED_BROWSER_NAV_TOOLS.has(name)) {
-      return [{ action: 'external_send', tool: name, reason: 'unprompted_network_egress_blocked' }]
     }
     if (CODE_EXEC_TOOL_NAMES.has(name)) {
       // Arbitrary Python/JS/CUA code and raw interactive terminal_send REPL input cannot be statically verified.
@@ -1360,11 +1403,17 @@ export function install(rt) {
       }
       return reqs
     }
-    // Explicit fail-closed read-only allowlist: permit ONLY verified read-only built-in tools
-    // and read-only MCP/connector tools already cleared by `isExternalMutatingTool` above.
-    // Unclassified or future mutating tools fail closed during active autonomy turns.
+    // Explicit fail-closed read-only allowlist: permit ONLY verified local read-only built-in
+    // tools, plus strictly read-only non-egress MCP/connector tools ONLY in approved turns
+    // (`!blockNetworkEgress`); unprompted turns block ALL external/MCP/connector network calls.
     if (SAFE_READONLY_BUILTIN_TOOLS.has(name)) return []
-    if ((name.includes('__') || EXTERNAL_MUTATION_PREFIX_RE.test(name)) && !isExternalMutatingTool(name)) return []
+    if (name.includes('__') || EXTERNAL_MUTATION_PREFIX_RE.test(name)) {
+      if (blockNetworkEgress) {
+        return [{ action: 'external_send', tool: name, reason: 'unprompted_network_egress_blocked' }]
+      }
+      if (!isExternalMutatingTool(name)) return []
+      return [{ action: 'external_send', tool: name, reason: 'external_or_mcp_mutation' }]
+    }
     return [{ action: 'delete_user_data', tool: name, reason: 'unverified_autonomy_tool' }]
   }
 
@@ -1444,7 +1493,7 @@ export function install(rt) {
     }
   }
 
-  async function dispatchInitiativeToBot(bot, signal, { oppId, tier, approvedByHuman, receipt, exchangeId: providedExchangeId = null }) {
+  async function dispatchInitiativeToBot(bot, signal, { oppId, tier, approvedByHuman, receipt, exchangeId: providedExchangeId = null, workspaceBaseline = null }) {
     const promptText = buildInitiativePrompt(signal, {
       tier,
       approvedByHuman,
@@ -1472,6 +1521,8 @@ export function install(rt) {
       approvedByHuman,
       startedAt: now(),
       evidence: createTurnEvidence(),
+      createdFiles: new Set(),
+      workspaceBaseline,
     }
     if (typeof rt.config?.autonomyDispatcher === 'function') {
       const res = await rt.config.autonomyDispatcher({ bot, signal, tier, approvedByHuman, prompt: promptText, receipt, exchangeId })
@@ -1583,6 +1634,7 @@ export function install(rt) {
     const lastUserAt = lastUserActivityByBot.get(bot.id) ?? 0
     const recentlyActive = lastUserAt > 0 && (nowMs - lastUserAt) < policy.humanIdleMs
     const workspaceDir = effectiveBotWorkDir(bot)
+    const siblingWorkspaceBusy = autonomy !== 'controlled' && hasSiblingBotBusyInWorkspace(bot.id, workspaceDir)
     const wsCacheKey = workspaceCache && workspaceDir ? `${workspaceDir}\0${policy.humanIdleMs}` : null
     let workspace
     if (wsCacheKey && workspaceCache.has(wsCacheKey)) {
@@ -1592,13 +1644,15 @@ export function install(rt) {
       if (wsCacheKey) workspaceCache.set(wsCacheKey, wsPromise)
       workspace = await wsPromise
     }
+    const initialWorkspaceDigest = workspace.digest
     if (isBotGone(bot.id)) {
       return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
     }
     meta.dirtyFiles = workspace.dirtyFiles
 
-    if (botBusy || pendingWait || recentlyActive) {
-      meta.pausedReason = 'human_active'
+    if (botBusy || pendingWait || recentlyActive || siblingWorkspaceBusy) {
+      const pauseCode = (!botBusy && !pendingWait && !recentlyActive && siblingWorkspaceBusy) ? 'workspace_busy' : 'human_active'
+      meta.pausedReason = pauseCode
       runtimeBotState.set(bot.id, meta)
       if (existsSync(dbPath) || force) {
         try {
@@ -1606,7 +1660,7 @@ export function install(rt) {
           incrementCounter(conn, bot.id, 'human_yields', 1)
         } catch {}
       }
-      return { botId: bot.id, autonomy, pausedReason: 'human_active', yieldedToHuman: true, zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
+      return { botId: bot.id, autonomy, pausedReason: pauseCode, yieldedToHuman: true, zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: [], injectionsBlocked: 0 }
     }
 
     // Zero-token passive signal discovery across universal sources
@@ -1753,15 +1807,47 @@ export function install(rt) {
     const postPendingWait = hasPendingUserWaitForBot(bot)
     const postLastUserAt = lastUserActivityByBot.get(bot.id) ?? 0
     const postRecentlyActive = postLastUserAt > 0 && (postNowMs - postLastUserAt) < policy.humanIdleMs
-    if (postBusy || postPendingWait || postRecentlyActive) {
-      meta.pausedReason = 'human_active'
+    const postSiblingBusy = autonomy !== 'controlled' && hasSiblingBotBusyInWorkspace(bot.id, workspaceDir)
+    if (postBusy || postPendingWait || postRecentlyActive || postSiblingBusy) {
+      const pauseCode = (!postBusy && !postPendingWait && !postRecentlyActive && postSiblingBusy) ? 'workspace_busy' : 'human_active'
+      meta.pausedReason = pauseCode
       runtimeBotState.set(bot.id, meta)
-      return { botId: bot.id, autonomy, pausedReason: 'human_active', yieldedToHuman: true, zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
+      return { botId: bot.id, autonomy, pausedReason: pauseCode, yieldedToHuman: true, zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
     }
     if (isQuietHoursEffective(ensureDb({ write: false }), policy.quietHours, postNowMs, bot.id)) {
       meta.pausedReason = 'quiet_hours'
       runtimeBotState.set(bot.id, meta)
       return { botId: bot.id, autonomy, pausedReason: 'quiet_hours', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
+    }
+    // Re-evaluate workspace presence FRESH after all async handoff/external awaits so human
+    // file edits arriving mid-scan ALWAYS abort auto-dispatch (zero stale-snapshot race!).
+    if (autonomy !== 'controlled' && workspaceDir) {
+      const freshWorkspace = await inspectWorkspacePresence(workspaceDir, { nowMs: postNowMs, recentEditWindowMs: policy.humanIdleMs })
+      if (isBotGone(bot.id)) {
+        return { botId: bot.id, autonomy, pausedReason: disposed ? 'disposed' : 'deleted', zeroTokenScan: true, actions: [], proposals: [], deferred: [], skipped: allSkipped, injectionsBlocked: 0 }
+      }
+      workspace = freshWorkspace
+      meta.dirtyFiles = freshWorkspace.dirtyFiles
+      if (freshWorkspace.digest !== initialWorkspaceDigest) {
+        meta.pausedReason = 'dirty_workspace'
+        runtimeBotState.set(bot.id, meta)
+        try {
+          const wConn = ensureDb({ write: true })
+          incrementCounter(wConn, bot.id, 'human_yields', 1)
+        } catch {}
+        return {
+          botId: bot.id,
+          autonomy,
+          pausedReason: 'dirty_workspace',
+          yieldedToHuman: true,
+          zeroTokenScan: true,
+          actions: [],
+          proposals: [],
+          deferred: allSignals.map(s => ({ fingerprint: s.fingerprint, reason: 'dirty_workspace_changed_mid_scan' })),
+          skipped: allSkipped,
+          injectionsBlocked: 0,
+        }
+      }
     }
 
     const conn = ensureDb({ write: true })
@@ -2010,7 +2096,24 @@ export function install(rt) {
       }
 
       try {
-        const dispatchRes = await dispatchInitiativeToBot(bot, signal, { oppId, tier: effectiveTier, approvedByHuman: false, receipt, exchangeId })
+        if (wsCacheKey && workspaceCache) workspaceCache.delete(wsCacheKey)
+        const dispatchBaseline = workspaceDir
+          ? {
+            dir: workspaceDir,
+            digest: workspace.digest,
+            baselineDirty: new Set([...workspace.dirtyFiles, ...workspace.recentFiles]),
+            fileStats: { ...(workspace.fileStats ?? {}) },
+            capturedAt: now(),
+          }
+          : null
+        const dispatchRes = await dispatchInitiativeToBot(bot, signal, {
+          oppId,
+          tier: effectiveTier,
+          approvedByHuman: false,
+          receipt,
+          exchangeId,
+          workspaceBaseline: dispatchBaseline,
+        })
         if (isBotGone(bot.id) || db !== conn) break
         try { assertWriteLease('autonomy-scan') } catch { break }
         if (dispatchRes.settled) {
@@ -2311,11 +2414,17 @@ export function install(rt) {
       throw refused('This Bot runs on a local CLI agent whose tools execute outside DS Bot\'s autonomy L3 firewall. Switch the Bot to a DSH model API or run the task directly in its chat.')
     }
 
-    // Revalidate memory & handoff provenance before executing so forgotten commitments,
-    // resolved threads in newer rollover notes, or `/new-part` clean boundaries never run.
+    // Fail-closed provenance revalidation before executing: positively confirm the source entry
+    // is still readable, authoritative, and matches `row.fingerprint` so deleted notes, removed
+    // memory commitments, or failing/unregistered external sources NEVER execute obsolete work.
+    const approvalWorkspaceDir = effectiveBotWorkDir(bot)
+    let approvalWorkspace = null
     if (row.source === 'memory') {
       const memCheck = scanBotMemoryCommitments({ home: rt.home, botId: bot.id, nowMs })
-      if (memCheck.readable === true && !memCheck.signals.some(s => s.fingerprint === row.fingerprint)) {
+      if (memCheck.readable !== true) {
+        throw refused('Could not verify that memory commitment is still active.')
+      }
+      if (!memCheck.signals.some(s => s.fingerprint === row.fingerprint)) {
         conn.prepare("UPDATE opportunities SET status = 'retired', deferred_reason = 'source_removed', updated_at = ? WHERE id = ? AND status = 'pending'")
           .run(nowMs, row.id)
         rt.inboxChanged?.()
@@ -2337,11 +2446,16 @@ export function install(rt) {
         rt.inboxChanged?.()
         throw refused('That handoff thread was resolved or cleared by a newer part.')
       }
-    } else if (externalSources.size > 0) {
+      if (handoffCheck.authoritative !== true || !handoffCheck.signals.some(s => s.fingerprint === row.fingerprint)) {
+        throw refused('Could not verify that handoff thread is still active.')
+      }
+    } else {
+      if (externalSources.size === 0) {
+        throw refused('Could not verify that external signal is still active because no external source is registered.')
+      }
       // Revalidate registered external sources with the SAME full `inspectWorkspacePresence`
       // snapshot contract used by `scanSingleBotInner` so Git/workspace-aware sources stay aligned.
-      const workspaceDir = effectiveBotWorkDir(bot)
-      const workspace = await inspectWorkspacePresence(workspaceDir, {
+      approvalWorkspace = await inspectWorkspacePresence(approvalWorkspaceDir, {
         nowMs,
         recentEditWindowMs: currentPolicy().humanIdleMs,
       })
@@ -2350,7 +2464,7 @@ export function install(rt) {
       let allHealthy = true
       for (const sourceFn of externalSources) {
         try {
-          const res = await sourceFn({ bot, workspace, nowMs })
+          const res = await sourceFn({ bot, workspace: approvalWorkspace, nowMs })
           if (Array.isArray(res)) rawExternal.push(...res)
         } catch {
           allHealthy = false
@@ -2358,15 +2472,24 @@ export function install(rt) {
       }
       if (disposed || db !== conn) throw stale('Host closed while validating proposal.')
       assertWriteLease('autonomy-answer')
-      if (allHealthy) {
-        const extCheck = filterExternalSignals(rawExternal, { botId: bot.id })
-        if (!extCheck.signals.some(s => s.fingerprint === row.fingerprint)) {
-          conn.prepare("UPDATE opportunities SET status = 'retired', deferred_reason = 'source_removed', updated_at = ? WHERE id = ? AND status = 'pending'")
-            .run(nowMs, row.id)
-          rt.inboxChanged?.()
-          throw refused('That external signal was resolved or is no longer actionable.')
-        }
+      if (!allHealthy) {
+        throw refused('Could not verify that external signal is still active because a source failed.')
       }
+      const extCheck = filterExternalSignals(rawExternal, { botId: bot.id })
+      if (!extCheck.signals.some(s => s.fingerprint === row.fingerprint)) {
+        conn.prepare("UPDATE opportunities SET status = 'retired', deferred_reason = 'source_removed', updated_at = ? WHERE id = ? AND status = 'pending'")
+          .run(nowMs, row.id)
+        rt.inboxChanged?.()
+        throw refused('That external signal was resolved or is no longer actionable.')
+      }
+    }
+
+    if (approvalWorkspace === null && approvalWorkspaceDir) {
+      approvalWorkspace = await inspectWorkspacePresence(approvalWorkspaceDir, {
+        nowMs,
+        recentEditWindowMs: currentPolicy().humanIdleMs,
+      })
+      if (disposed || db !== conn) throw stale('Host closed while validating proposal.')
     }
 
     // Re-verify Bot was not deleted, risk tier is non-L3, and write lease is still held.
@@ -2426,7 +2549,23 @@ export function install(rt) {
 
     let dispatchRes
     try {
-      dispatchRes = await dispatchInitiativeToBot(bot, signal, { oppId: row.id, tier: autonomy, approvedByHuman: true, receipt, exchangeId })
+      const approvalBaseline = approvalWorkspaceDir && approvalWorkspace
+        ? {
+          dir: approvalWorkspaceDir,
+          digest: approvalWorkspace.digest,
+          baselineDirty: new Set([...approvalWorkspace.dirtyFiles, ...approvalWorkspace.recentFiles]),
+          fileStats: { ...(approvalWorkspace.fileStats ?? {}) },
+          capturedAt: now(),
+        }
+        : null
+      dispatchRes = await dispatchInitiativeToBot(bot, signal, {
+        oppId: row.id,
+        tier: autonomy,
+        approvedByHuman: true,
+        receipt,
+        exchangeId,
+        workspaceBaseline: approvalBaseline,
+      })
     } catch (err) {
       if (isDeliveryEnqueuedError(err)) {
         // Prompt reached the Bot's queue; keep running and let turn completion settle idempotently.
@@ -2909,9 +3048,10 @@ export function install(rt) {
       sessionCwd,
       blockNetworkEgress: isUnpromptedTurn,
     })
+    const createdFilesSet = active.createdFiles instanceof Set ? active.createdFiles : new Set()
     for (const req of reqs) {
       // Evaluate L3 redlines strictly (`approvedByHuman: false`): proposal-level approval is not action-level L3 approval.
-      const verdict = evaluateBotBoundary(botId, { ...req, approvedByHuman: false })
+      const verdict = evaluateBotBoundary(botId, { ...req, approvedByHuman: false }, { createdFiles: createdFilesSet })
       if (!verdict.allowed) {
         for (const target of evidenceTargets) {
           target.evidence = target.evidence ?? createTurnEvidence()
@@ -2930,17 +3070,90 @@ export function install(rt) {
         return { kind: 'deny', reason: verdict.reason ?? 'Blocked by Bot autonomy safety boundary.' }
       }
     }
-    const decision = await next()
-    if (decision?.kind !== 'allow') return decision
-    // Record verified tool execution evidence and update tracked session cwd ONLY after allow.
     const toolNameLower = String(exec.name ?? '').trim().toLowerCase()
+    const realWriteReqs = reqs.filter(r => r.action === 'file_write' && !CHECK_ONLY_WRITE_REASONS.has(r.reason))
     const isVerifiedWrite = FILE_WRITE_TOOL_NAMES.has(toolNameLower)
       || toolNameLower === 'apply_patch'
-      || reqs.some(r => r.action === 'file_write' && !CHECK_ONLY_WRITE_REASONS.has(r.reason))
+      || realWriteReqs.length > 0
+    // Live runtime non-interference gate: before allowing ANY real file mutation, re-verify
+    // workspace presence so human file edits arriving AFTER scan/dispatch immediately halt writes!
+    if (isVerifiedWrite && active.workspaceBaseline?.dir) {
+      const wsDir = active.workspaceBaseline.dir
+      const liveWs = await inspectWorkspacePresence(wsDir, {
+        nowMs: now(),
+        recentEditWindowMs: currentPolicy().humanIdleMs,
+      })
+      let humanEditedDuringTurn = liveWs.gitStatusIndeterminate === true
+        || (!liveWs.isGitRepo && liveWs.scanTruncated === true)
+      if (!humanEditedDuringTurn) {
+        const baselineDirty = active.workspaceBaseline.baselineDirty ?? new Set()
+        const capturedAt = active.workspaceBaseline.capturedAt ?? 0
+        for (const relPath of new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])) {
+          const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
+          if (absP && createdFilesSet.has(normalizeComparePath(absP))) continue
+          if (active.approvedByHuman === true && baselineDirty.has(relPath)) {
+            let editedAfterCapture = false
+            try {
+              if (absP && lstatSync(absP).mtimeMs > capturedAt) editedAfterCapture = true
+            } catch {}
+            if (!editedAfterCapture) continue
+          }
+          humanEditedDuringTurn = true
+          break
+        }
+      }
+      if (!humanEditedDuringTurn && active.workspaceBaseline.fileStats) {
+        const baseStats = active.workspaceBaseline.fileStats
+        const liveStats = liveWs.fileStats ?? {}
+        for (const relPath of new Set([...Object.keys(baseStats), ...Object.keys(liveStats)])) {
+          if (baseStats[relPath] === liveStats[relPath]) continue
+          const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
+          if (absP && createdFilesSet.has(normalizeComparePath(absP))) continue
+          humanEditedDuringTurn = true
+          break
+        }
+      }
+      if (humanEditedDuringTurn) {
+        for (const target of evidenceTargets) {
+          target.evidence = target.evidence ?? createTurnEvidence()
+          target.evidence.blockedToolCalls += 1
+        }
+        try {
+          const conn = ensureDb({ write: true })
+          incrementCounter(conn, botId, 'human_yields', 1)
+          incrementCounter(conn, botId, 'boundary_blocks', 1)
+          signAndStoreReceipt(conn, {
+            botId,
+            kind: 'l3_runtime_blocked',
+            fingerprint: active.fingerprint,
+            payload: { tool: exec.name, code: 'boundary/b3-human-workspace-active', reason: 'human_workspace_activity_detected' },
+          })
+        } catch {}
+        return { kind: 'deny', reason: 'Paused autonomous file write because human edits were detected in the workspace.' }
+      }
+    }
+    // Collect newly created target file paths (not pre-existing before `next()`) so subsequent
+    // edits/refinements to THIS turn's own newly created draft files remain allowed.
+    const candidateNewFiles = []
+    if (isVerifiedWrite) {
+      const botDir = effectiveBotWorkDir(bot)
+      for (const req of realWriteReqs) {
+        if (typeof req.targetPath !== 'string' || req.targetPath.trim() === '') continue
+        const absP = resolvePathThroughSymlinks(req.targetPath, { baseDir: req.cwd ?? sessionCwd ?? botDir })
+        if (absP && !existsSync(absP)) candidateNewFiles.push(normalizeComparePath(absP))
+      }
+    }
+    const decision = await next()
+    if (decision?.kind !== 'allow') return decision
+    // Record verified tool execution evidence, newly created files, and tracked session cwd ONLY after allow.
     for (const target of evidenceTargets) {
       target.evidence = target.evidence ?? createTurnEvidence()
       target.evidence.allowedToolCalls += 1
       if (isVerifiedWrite) target.evidence.writeToolCalls += 1
+      if (candidateNewFiles.length > 0) {
+        target.createdFiles = target.createdFiles instanceof Set ? target.createdFiles : new Set()
+        for (const createdPath of candidateNewFiles) target.createdFiles.add(createdPath)
+      }
     }
     if (WORKING_DIR_TOOL_NAMES.has(toolNameLower) && typeof reqs[0]?.targetPath === 'string' && reqs[0].targetPath !== '') {
       sessionCwdBySession.set(callerSessionId, reqs[0].targetPath)
@@ -3025,6 +3238,8 @@ export function install(rt) {
           approvedByHuman: src.role === 'autonomy-approved',
           startedAt: now(),
           evidence: createTurnEvidence(),
+          createdFiles: new Set(),
+          workspaceBaseline: null,
         })
       }
       return

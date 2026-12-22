@@ -1432,19 +1432,30 @@ export function inspectShellRedlinesAll(command, {
       continue
     }
 
-    // 5. `gh` CLI: strict read-only allowlist (`view`/`list`/`status`/`diff`/`checks`/`search` and
-    //    `gh api` GET/HEAD); fail closed on `gh pr merge`, `gh api` merge/mutation, and ALL other
-    //    public GitHub mutations (`gh issue comment`, `gh pr comment`, `gh pr review`, `gh issue close`, etc.).
+    // 5. `gh` CLI: blocked completely during unprompted turns (`blockNetworkEgress: true`);
+    //    in approved turns, strict read-only allowlist (`view`/`list`/`status`/`diff`/`checks` and
+    //    `gh api` GET/HEAD) with NO `--hostname` / `-H`/`--header` overrides and NO `gh search`
+    //    egress; fail closed on `gh pr merge`, `gh api` merge/mutation, and ALL public GitHub mutations.
     if (headBase === 'gh' || headBase === 'gh.exe') {
+      if (blockNetworkEgress) {
+        requests.push({ action: 'external_send', reason: 'unprompted_network_egress_blocked' })
+        continue
+      }
       const ghTopArgs = expandPosixShortFlags(segTokens.slice(1), {
         valueFlags: GH_TOP_VALUE_SHORT_FLAGS,
         stopAtPositional: true,
       })
       let g = 0
       const ghSubs = []
+      let ghBlockedEgress = false
       while (g < ghTopArgs.length && ghSubs.length < 2) {
         const tok = ghTopArgs[g]
-        if (tok === '-R' || tok === '--repo' || tok === '-H' || tok === '--hostname') {
+        if (tok === '--hostname' || tok.startsWith('--hostname=') || tok === '-H' || tok === '--header' || tok.startsWith('--header=')) {
+          requests.push({ action: 'external_send', reason: 'gh_custom_host_or_header_blocked' })
+          ghBlockedEgress = true
+          break
+        }
+        if (tok === '-R' || tok === '--repo') {
           g += 2
           continue
         }
@@ -1452,8 +1463,11 @@ export function inspectShellRedlinesAll(command, {
         ghSubs.push(tok.toLowerCase())
         g += 1
       }
+      if (ghBlockedEgress) continue
       if (ghSubs[0] === 'pr' && ghSubs[1] === 'merge') {
         requests.push({ action: 'merge_pr', targetBranch: 'main' })
+      } else if (ghSubs[0] === 'search') {
+        requests.push({ action: 'external_send', reason: 'gh_search_egress_blocked' })
       } else if (ghSubs[0] === 'api') {
         const apiStartIdx = ghTopArgs.findIndex(t => t.toLowerCase() === 'api')
         const apiTokens = expandPosixShortFlags(
@@ -1463,10 +1477,16 @@ export function inspectShellRedlinesAll(command, {
         let method = null
         let hasBodyField = false
         let endpoint = ''
+        let apiBlockedEgress = false
         for (let k = 0; k < apiTokens.length; k += 1) {
           const t = apiTokens[k]
           if (t === '--') {
             if (!endpoint && apiTokens[k + 1]) endpoint = apiTokens[k + 1]
+            break
+          }
+          if (t === '--hostname' || t.startsWith('--hostname=') || t === '-H' || t === '--header' || t.startsWith('--header=')) {
+            requests.push({ action: 'external_send', reason: 'gh_custom_host_or_header_blocked' })
+            apiBlockedEgress = true
             break
           }
           if (t === '-X' || t === '--method') {
@@ -1484,13 +1504,14 @@ export function inspectShellRedlinesAll(command, {
             if (t === '-f' || t === '-F' || t === '--field' || t === '--raw-field' || t === '--input') k += 1
             continue
           }
-          if (t === '-H' || t === '--header' || t === '-q' || t === '--jq' || t === '-t' || t === '--template' || t === '--hostname') {
+          if (t === '-q' || t === '--jq' || t === '-t' || t === '--template') {
             k += 1
             continue
           }
           if (t.startsWith('-')) continue
           if (!endpoint) endpoint = t
         }
+        if (apiBlockedEgress) continue
         const effectiveMethod = method || (hasBodyField ? 'POST' : 'GET')
         if (/\/pulls\/[^/]+\/merge(?:$|[?/#])|\/merges(?:$|[?/#])/i.test(endpoint)) {
           requests.push({ action: 'merge_pr', targetBranch: 'main', reason: 'gh_api_merge' })
@@ -1500,7 +1521,6 @@ export function inspectShellRedlinesAll(command, {
       } else {
         const isReadOnlyGh = ghSubs.length === 0
           || ghSubs[0] === 'status'
-          || ghSubs[0] === 'search'
           || (ghSubs[0] === 'auth' && ghSubs[1] === 'status')
           || (ghSubs[1] !== undefined && GH_READONLY_VERBS.has(ghSubs[1]))
         if (!isReadOnlyGh) {
