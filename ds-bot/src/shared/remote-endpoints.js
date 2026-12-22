@@ -103,6 +103,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'local-agent-quotas',
   // Full-conversation export bundles transcripts from this computer's local store.
   'chat-export',
+  // Live Realtime voice mints short-lived tokens for local computer audio sessions.
+  'live-realtime-status',
+  'live-realtime-session',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*

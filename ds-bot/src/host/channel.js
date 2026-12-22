@@ -33,6 +33,7 @@ import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
 import { backupRoutes } from './backup-scheduler.js'
+import { formatLiveContextHeader, liveVoiceRoutes } from './live-realtime.js'
 
 // Remaining inline `switch (endpoint)` cases in `handle()` below. Kept in exact parity with
 // the AST of `switch (endpoint)` (guarded by `test/channel-registry.test.js`) and ratcheted
@@ -821,6 +822,8 @@ export function install(rt) {
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('backup', backupRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
+  const liveVoiceLifetime = new AbortController()
+  registerChannelRoutes('live-voice', liveVoiceRoutes(rt, { signal: liveVoiceLifetime.signal }))
 
   const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
@@ -1825,6 +1828,8 @@ export function install(rt) {
               ...(entry.name ? { name: entry.name } : {}),
             })))
             const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
+            const liveHeader = formatLiveContextHeader(body.liveContext)
+            const promptText = text === '' ? '' : (liveHeader ? `${liveHeader}${text}` : text)
             delivered = await rt.sendUser({
               sessionId: body.sessionId,
               requestId,
@@ -1834,7 +1839,7 @@ export function install(rt) {
               mode,
               ...(rawTimeZone !== '' ? { timeZone: rawTimeZone } : {}),
               content: [
-                ...(text === '' ? [] : [{ type: 'text', text }]),
+                ...(promptText === '' ? [] : [{ type: 'text', text: promptText }]),
                 ...imageBlocks,
               ],
               ...(files.length > 0 ? { files } : {}),
@@ -3629,6 +3634,7 @@ export function install(rt) {
     // next owner.
     return () => {
       disposed = true
+      liveVoiceLifetime.abort()
       for (const finish of Array.from(activeHandoffWaiters)) finish()
       stagedUploads.disposeSync()
       staged.clear()
