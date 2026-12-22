@@ -326,7 +326,9 @@ export default {
     // cursor the file holds, the file's tokens are consistent with it.
     const persistedTokens = () => runtime().contextTokens ?? {}
     const persistedTokenTimes = () => runtime().contextTokenTimes ?? {}
+    const persistedUntimedMsgIds = () => (Array.isArray(runtime().untimedTokenMsgIds) ? runtime().untimedTokenMsgIds : [])
     const persistedSeedTimes = { ...persistedTokenTimes() }
+    const deliveredUntimedIds = new Set(persistedUntimedMsgIds())
     const liveTokens = { ...persistedTokens() }
     // The newest per-user message timestamp whose token each tier holds. Tokens
     // of messages WITHOUT a timestamp are published unconditionally (nothing
@@ -412,7 +414,7 @@ export default {
     // with the cursor advance that covers them. The same monotonic timestamp
     // rule guards the merge itself, so a batch carrying nothing but stale
     // redeliveries writes nothing back over the newer persisted tier.
-    const persistTokens = (tokens) => {
+    const persistTokens = (tokens, untimedKeys = []) => {
       const next = { ...persistedTokens() }
       const nextTimes = { ...persistedTokenTimes() }
       for (const { userId, token, time } of tokens) {
@@ -441,6 +443,17 @@ export default {
           delete nextTimes[oldKey]
         }
       }
+      const prevUntimed = persistedUntimedMsgIds()
+      const untimedSet = new Set(prevUntimed)
+      for (const untimedKey of untimedKeys) {
+        if (typeof untimedKey !== 'string' || untimedKey === '') continue
+        untimedSet.delete(untimedKey)
+        untimedSet.add(untimedKey)
+      }
+      while (untimedSet.size > CONTEXT_TOKENS_MAX) {
+        untimedSet.delete(untimedSet.values().next().value)
+      }
+      const nextUntimed = [...untimedSet]
       // A merge that changed nothing — a batch re-persisting exactly the
       // tokens and times already on record — must not schedule a write: the
       // runtime state is byte-identical, and every write it would trigger is
@@ -451,8 +464,13 @@ export default {
         const kb = Object.keys(b)
         return ka.length === kb.length && ka.every(key => a[key] === b[key])
       }
-      if (unchanged(next, persistedTokens()) && unchanged(nextTimes, persistedTokenTimes())) return
-      setRuntime({ contextTokens: next, contextTokenTimes: nextTimes })
+      const tokensUnchanged = unchanged(next, persistedTokens()) && unchanged(nextTimes, persistedTokenTimes())
+      const untimedUnchanged = nextUntimed.length === prevUntimed.length && nextUntimed.every((k, i) => k === prevUntimed[i])
+      if (tokensUnchanged && untimedUnchanged) return
+      setRuntime({
+        ...(tokensUnchanged ? {} : { contextTokens: next, contextTokenTimes: nextTimes }),
+        ...(untimedUnchanged ? {} : { untimedTokenMsgIds: nextUntimed }),
+      })
     }
 
     // Media downloads that can succeed on a second attempt must retry the whole
@@ -542,12 +560,17 @@ export default {
           if (bytes !== undefined && bytes.length > 0) files.push({ name, data: bytes })
         }
       }
-      // A redelivery of a message already delivered in this process must not
-      // re-publish its (older) token over the newer one of a message that
-      // landed after it in the meantime.
-      const alreadyDelivered = deliveredMsgIds.has(messageId)
+      // A redelivery of a message already delivered in this process — or an
+      // untimed message already persisted in a prior process — must not
+      // re-publish its (older) token over a newer one that landed after it.
+      const token = msg.context_token
       const tokenTime = tokenTimeOf(msg)
-      const advanced = publishLive(userId, msg.context_token, tokenTime, alreadyDelivered)
+      const untimedKey = tokenTime === undefined && typeof token === 'string' && token !== ''
+        ? (explicitId !== undefined ? `${userId}\0id:${messageId}` : `${userId}\0tok:${token}`)
+        : undefined
+      const alreadyDelivered = deliveredMsgIds.has(messageId)
+        || (untimedKey !== undefined && deliveredUntimedIds.has(untimedKey))
+      const advanced = publishLive(userId, token, tokenTime, alreadyDelivered)
       await handlers.onMessage({
         chat: { key: userId, kind: 'direct', title: '' },
         sender: { id: userId, name: userId },
@@ -556,6 +579,13 @@ export default {
         quote: quotedOf(msg),
       })
       noteDeliveredMsg(messageId)
+      if (untimedKey !== undefined) {
+        deliveredUntimedIds.delete(untimedKey)
+        deliveredUntimedIds.add(untimedKey)
+        while (deliveredUntimedIds.size > CONTEXT_TOKENS_MAX) {
+          deliveredUntimedIds.delete(deliveredUntimedIds.values().next().value)
+        }
+      }
       // Only now — the host accepted the message — may the confirmed delivery
       // waterline move. A delivery that fails throws above and leaves it
       // untouched, so a retried batch's untimed message inherits the waterline
@@ -569,7 +599,6 @@ export default {
         deliveredTimes[userId] = nextDelivered
         capObjectMap(deliveredTimes)
       }
-      const token = msg.context_token
       if (typeof token !== 'string' || token === '') return undefined
       // The time a token contribution carries: the message's own timestamp,
       // or — for a message the frame left untimed — the confirmed delivery
@@ -578,6 +607,7 @@ export default {
       // batch (or after its retry) would otherwise persist at the stale time
       // and a later redelivery in between could overwrite it after a restart.
       const contributionTime = tokenTime ?? deliveredTimes[userId]
+      const untimedField = untimedKey !== undefined ? { untimedKey } : {}
       if (!advanced) {
         // The live tier never moved backwards for this user, so a redelivered
         // or strictly older message's token is never newer than the live one —
@@ -587,9 +617,9 @@ export default {
         // the rolled-back token. Forward-filling the identical live value is
         // the one exception: it cannot regress anything, only re-persist what
         // is already newest.
-        return liveTokens[userId] === token ? { userId, token, time: contributionTime } : undefined
+        return liveTokens[userId] === token ? { userId, token, time: contributionTime, ...untimedField } : undefined
       }
-      return { userId, token, time: contributionTime }
+      return { userId, token, time: contributionTime, ...untimedField }
     }
 
     const poll = async () => {
@@ -700,11 +730,15 @@ export default {
           const msgs = answer.msgs
           let deliveredAll = true
           const batchTokens = []
+          const batchUntimedKeys = []
           for (let msgIndex = 0; msgIndex < msgs.length; msgIndex += 1) {
             if (stopped || generation !== gen) return
             try {
               const token = await deliver(msgs[msgIndex], msgIndex, pollCursor)
-              if (token !== undefined) batchTokens.push(token)
+              if (token !== undefined) {
+                batchTokens.push(token)
+                if (token.untimedKey !== undefined) batchUntimedKeys.push(token.untimedKey)
+              }
             } catch (error) {
               if (stopping.signal.aborted || stopped || generation !== gen) return
               // A message the host refused is NOT delivered, so the cursor must
@@ -779,7 +813,7 @@ export default {
           // what is already persisted — must not schedule another runtime
           // write. Idle long polling would otherwise rewrite the unchanged
           // file forever, wearing the disk for no state change at all.
-          if (merged.size > 0) persistTokens(merged.values())
+          if (merged.size > 0 || batchUntimedKeys.length > 0) persistTokens(merged.values(), batchUntimedKeys)
           const nextCursor = [answer.get_updates_buf, answer.sync_buf].find(value => typeof value === 'string' && value.trim() !== '')
           if (nextCursor !== undefined && nextCursor !== runtime().cursor) {
             setRuntime({ cursor: nextCursor })

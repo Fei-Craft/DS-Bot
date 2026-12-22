@@ -1847,3 +1847,42 @@ test('QQ marks pre-headers TCP reset on delivery as unknown: true while keeping 
     error => error.unknown !== true && error.permanent !== true,
   )
 })
+
+test('QQ sendMedia reuses allocated passive msg_seq across retryable POST /messages failures', async (t) => {
+  const fake = await fakeQq()
+  t.after(() => fake.close())
+  const base = env(fake)
+  const messages = []
+  const handle = qq.connect(FIELDS, base, { onMessage: msg => messages.push(msg), onStatus() {} })
+  t.after(() => handle.stop())
+  const ws = await until(() => fake.sockets[0])
+  await until(() => fake.packets.some(p => p.op === 2))
+
+  // Deliver one inbound direct message to establish passive context (msg_id = 'in-1').
+  fake.push(ws, {
+    op: 0,
+    s: 1,
+    t: 'C2C_MESSAGE_CREATE',
+    d: { id: 'in-1', author: { user_openid: 'u1' }, content: 'send photo' },
+  })
+  await until(() => messages.length === 1)
+
+  fake.replies['/v2/users/u1/files'] = () => ({ result: { file_info: 'fi-1' } })
+  let postAttempt = 0
+  const postedSeqs = []
+  fake.replies['/v2/users/u1/messages'] = (params) => {
+    postAttempt += 1
+    postedSeqs.push({ msg_id: params.msg_id, msg_seq: params.msg_seq })
+    if (postAttempt === 1) return { status: 500, result: { message: 'transient 500' } }
+    return { result: { id: 'media-ok' } }
+  }
+
+  const photo = { name: 'pic.png', data: Buffer.from([0x89, 0x50, 0x4e, 0x47]) }
+  await assert.rejects(() => handle.sendImage({ key: 'u1', kind: 'direct' }, photo), err => err.status === 500)
+  const res = await handle.sendImage({ key: 'u1', kind: 'direct' }, photo)
+  assert.equal(res.messageId, 'media-ok')
+  assert.deepEqual(postedSeqs, [
+    { msg_id: 'in-1', msg_seq: 1 },
+    { msg_id: 'in-1', msg_seq: 1 },
+  ], 'retrying sendImage reuses the allocated msg_seq instead of burning another passive slot')
+})

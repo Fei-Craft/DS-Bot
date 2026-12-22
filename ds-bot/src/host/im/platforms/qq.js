@@ -40,6 +40,7 @@ const clampHeartbeatInterval = (raw) => {
 // Chunks QQ already took, by reply job: a retry of the same job (after a backoff
 // or from Try again) resumes after them instead of posting them a second time.
 const delivered = new WeakMap()
+const pendingMediaReplies = new WeakMap()
 
 // QQ hands out the same token until its last minute, so refresh inside that
 // window: half a minute before expiry covers clock drift without receiving the
@@ -768,11 +769,23 @@ export default {
         body: { file_type: fileType, file_name: item.name || fallbackName, file_data: bytes.toString('base64'), srv_send_msg: false },
       })
       if (typeof fileInfo !== 'string' || fileInfo === '') throw new Error(`QQ ${label} upload returned no file_info`)
+      const cachedReply = typeof item === 'object' && item !== null ? pendingMediaReplies.get(item) : undefined
+      const currentMsgId = passiveContext.get(chat.key)?.msgId
+      let reply
+      if (cachedReply !== undefined && cachedReply.chatKey === chat.key && cachedReply.msgId === currentMsgId) {
+        reply = { msg_id: cachedReply.msgId, msg_seq: cachedReply.seq }
+      } else {
+        reply = nextReply(chat.key)
+        if (typeof item === 'object' && item !== null && reply.msg_id !== undefined) {
+          pendingMediaReplies.set(item, { chatKey: chat.key, msgId: reply.msg_id, seq: reply.msg_seq })
+        }
+      }
       const sent = await authedApi(`${base}/messages`, {
         method: 'POST',
-        body: { msg_type: 7, media: { file_info: fileInfo }, ...nextReply(chat.key) },
+        body: { msg_type: 7, media: { file_info: fileInfo }, ...reply },
         delivery: true,
       })
+      if (typeof item === 'object' && item !== null) pendingMediaReplies.delete(item)
       return { messageId: String(sent?.id ?? '') }
     }
 

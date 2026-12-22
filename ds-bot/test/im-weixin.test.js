@@ -1617,3 +1617,62 @@ test('WeChat marks pre-headers TCP reset on sendmessage as unknown: true while p
     error => error.unknown !== true && error.permanent !== true,
   )
 })
+
+test('WeChat prevents a cross-restart redelivered untimed message from rolling back a newer persisted context_token', async (t) => {
+  const fake = await fakeIlink()
+  t.after(() => fake.close())
+  const runtime = {}
+
+  // Process 1: deliver an untimed message U (Tu), then a timed message M at t=200 (T2).
+  let p1 = 0
+  fake.replies.updates = () => {
+    p1 += 1
+    if (p1 === 1) {
+      return {
+        ret: 0,
+        get_updates_buf: 'c1',
+        msgs: [
+          { from_user_id: 'u1', client_id: 'untimed-old', context_token: 'ct-old-untimed', item_list: [{ type: 1, text_item: { text: 'untimed' } }] },
+        ],
+      }
+    }
+    if (p1 === 2) {
+      return {
+        ret: 0,
+        get_updates_buf: 'c2',
+        msgs: [
+          { from_user_id: 'u1', client_id: 'timed-new', create_time: 200, context_token: 'ct-new-200', item_list: [{ type: 1, text_item: { text: 'newer' } }] },
+        ],
+      }
+    }
+    return { ret: 0, msgs: [], get_updates_buf: 'c2' }
+  }
+  const h1 = weixin.connect(FIELDS, env(fake, runtime), { onMessage: async () => {}, onAction() {}, onStatus() {} })
+  await until(() => runtime.cursor === 'c2')
+  h1.stop()
+  assert.equal(runtime.contextTokens.u1, 'ct-new-200')
+  assert.equal(runtime.contextTokenTimes.u1, 200)
+
+  // Process 2 (fresh restart, empty in-memory deliveredMsgIds): platform redelivers old untimed U.
+  let p2 = 0
+  fake.replies.updates = () => {
+    p2 += 1
+    if (p2 === 1) {
+      return {
+        ret: 0,
+        get_updates_buf: 'c3',
+        msgs: [
+          { from_user_id: 'u1', client_id: 'untimed-old', context_token: 'ct-old-untimed', item_list: [{ type: 1, text_item: { text: 'untimed redelivery' } }] },
+        ],
+      }
+    }
+    return { ret: 0, msgs: [], get_updates_buf: 'c3' }
+  }
+  const h2 = weixin.connect(FIELDS, env(fake, runtime), { onMessage: async () => {}, onAction() {}, onStatus() {} })
+  t.after(() => h2.stop())
+  await until(() => runtime.cursor === 'c3')
+  assert.equal(runtime.contextTokens.u1, 'ct-new-200', 'redelivered untimed message after restart must not roll back persisted token')
+  await h2.send({ key: 'u1', kind: 'direct' }, { text: 'after redelivery' })
+  const lastSend = fake.calls.filter(c => c.path === '/ilink/bot/sendmessage').at(-1)
+  assert.equal(lastSend.params.msg.context_token, 'ct-new-200', 'live outbound send still uses the newer context_token')
+})
