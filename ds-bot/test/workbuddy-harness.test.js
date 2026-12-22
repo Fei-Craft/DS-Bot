@@ -1,8 +1,9 @@
 // Driver-level tests for the WorkBuddy harness engine against the fake
 // harness fixture: newline JSON-RPC lifecycle, session config, the v2 prompt
 // lifecycle (ACK-only response, terminal state_update idle), the permission
-// bridge and the fail-closed elicitation answer. The fake is calibrated
-// against the pinned beta's bundled ACP v2 schema and the 5.12.3 transcripts.
+// bridge and the fail-closed elicitation answer. The fake models the wire this
+// driver speaks; the real harness package is not pinned in this repo, so these
+// tests prove driver-to-fixture behaviour, not the package contract.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -823,7 +824,8 @@ test('detached sessionAttachment marks session dead and removes it from active r
 })
 
 test('cancel-ack timeout settles and rejects the original wedged prompt', async () => {
-  const engine = makeEngine({ fixtureArgs: ['--no-cancel-ack'], deps: { cancelAckTimeoutMs: 120 } })
+  const recordPath = join(tempDir('dsb-wb-rec-'), 'record.jsonl')
+  const engine = makeEngine({ fixtureArgs: ['--no-cancel-ack', '--record', recordPath], deps: { cancelAckTimeoutMs: 120 } })
   try {
     const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
@@ -837,6 +839,14 @@ test('cancel-ack timeout settles and rejects the original wedged prompt', async 
     await assert.rejects(wedged, error => error?.code === 'LOCAL_AGENT_EXIT')
     assert.equal(session.dead, true)
     assert.equal(engine.sessions.has('s1'), false)
+    assert.equal(session.remoteClosed, true, 'the dropped session is detached on its owning peer')
+    let record = []
+    for (let i = 0; i < 40; i++) {
+      await delay(25)
+      try { record = readFileSync(recordPath, 'utf8').trim().split('\n').map(line => JSON.parse(line)) } catch { continue }
+      if (record.some(entry => entry.method === 'session/close')) break
+    }
+    assert.ok(record.some(entry => entry.method === 'session/close'), 'the wedged turn is closed on the shared child before its entry is dropped')
   } finally {
     await closeEngine(engine)
   }
@@ -871,4 +881,69 @@ test('transient MCP fallback to none does not permanently cache caps.mcpMode as 
   } finally {
     await closeEngine(engine)
   }
+})
+test('closeSession reports unloaded only after the harness confirms the close', async () => {
+  const confirmed = makeEngine()
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await confirmed.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    assert.equal(await confirmed.closeSession(session), true)
+    assert.equal(session.remoteClosed, true, 'a confirmed close marks the attachment closed')
+  } finally {
+    await closeEngine(confirmed)
+  }
+
+  const failing = makeEngine({ fixtureArgs: ['--fail-session-close'] })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await failing.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    assert.equal(await failing.closeSession(session), false, 'a refused close is not an unload')
+    assert.notEqual(session.remoteClosed, true, 'an unconfirmed close keeps the attachment retryable')
+  } finally {
+    await closeEngine(failing)
+  }
+
+  const silent = makeEngine({ fixtureArgs: ['--no-session-close'], deps: { closeTimeoutMs: 100 } })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await silent.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    assert.equal(await silent.closeSession(session), false, 'a close that times out is not an unload')
+    assert.notEqual(session.remoteClosed, true, 'a timed-out close keeps the attachment retryable')
+  } finally {
+    await closeEngine(silent)
+  }
+})
+
+test('a first-turn usage snapshot reporting requests is counted as calls', () => {
+  const engine = makeEngine()
+  const events = []
+  const session = {
+    dshSessionId: 'usage-1',
+    usageBaseline: undefined,
+    toolCalls: new Map(),
+    promptTurn: { cancelled: false, settle: () => {} },
+    push: event => events.push(event),
+  }
+  engine.onStateUpdate(session, { state: 'idle', usage: { inputTokens: 120, outputTokens: 8, requests: 3 } })
+  const done = events.find(event => event.type === 'done')
+  assert.ok(done !== undefined)
+  assert.equal(done.usage.calls, 3, 'the first turn keeps the requests count as calls')
+})
+
+test('explicit false or null MCP capabilities never advertise http transport', async () => {
+  const engine = makeEngine()
+  const peerFor = mcp => ({
+    request: async method => (method === 'initialize'
+      ? { protocolVersion: 1, capabilities: { agent: { session: { mcp } } } }
+      : {}),
+    notify: () => {},
+  })
+  await engine.initializePeer(peerFor({ http: false, stdio: true }), { overlay: {} })
+  assert.equal(engine.caps.mcpMode, 'stdio')
+  await engine.initializePeer(peerFor({ http: null, stdio: {} }), { overlay: {} })
+  assert.equal(engine.caps.mcpMode, 'stdio')
+  await engine.initializePeer(peerFor({ http: false, stdio: false }), { overlay: {} })
+  assert.equal(engine.caps.mcpMode, 'none')
+  await engine.initializePeer(peerFor({ http: {}, stdio: false }), { overlay: {} })
+  assert.equal(engine.caps.mcpMode, 'http')
 })

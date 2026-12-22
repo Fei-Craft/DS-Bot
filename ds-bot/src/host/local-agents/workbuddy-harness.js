@@ -465,7 +465,9 @@ export class WorkbuddyHarnessEngine {
     this.caps.image = imgCap !== undefined && imgCap !== null && imgCap !== false
     this.caps.deleteSession = initialize?.capabilities?.agent?.session?.delete != null
     this.caps.mcp = initialize?.capabilities?.agent?.session?.mcp ?? {}
-    this.caps.mcpMode = this.caps.mcp.http !== undefined ? 'http' : this.caps.mcp.stdio !== undefined ? 'stdio' : 'none'
+    const hasHttp = this.caps.mcp.http != null && this.caps.mcp.http !== false
+    const hasStdio = this.caps.mcp.stdio != null && this.caps.mcp.stdio !== false
+    this.caps.mcpMode = hasHttp ? 'http' : hasStdio ? 'stdio' : 'none'
     this.authMethods = Array.isArray(initialize?.authMethods) ? initialize.authMethods : []
     peer.notify('initialized', {})
     const product = await peer.request('product/read', {}, { timeout: 30_000 }).catch(() => undefined)
@@ -627,8 +629,8 @@ export class WorkbuddyHarnessEngine {
       session.toolCalls.clear()
       if (turn !== undefined) {
         if (!turn.cancelled) {
-          const snapshot = usageOf(update.usage)
           const rawCalls = positiveInt(update.usage?.calls) ?? positiveInt(update.usage?.requests)
+          const snapshot = usageOf(update.usage, rawCalls)
           const usage = snapshot === undefined ? undefined : this.usageDelta(session, snapshot, rawCalls)
           const stopReason = update.stopReason ?? 'end_turn'
           const attachment = update._meta?.['codebuddy.ai/sessionAttachment']
@@ -886,12 +888,12 @@ export class WorkbuddyHarnessEngine {
       }
     } catch (error) {
       session.dead = true
-      this.sessions.delete(dshSessionId)
+      this.sessions.delete(String(dshSessionId))
       throw error
     }
     if (session.acpSessionId === undefined || session.acpSessionId === null) {
       session.dead = true
-      this.sessions.delete(dshSessionId)
+      this.sessions.delete(String(dshSessionId))
       throw Object.assign(new Error(`${this.name} did not return a session id`), { code: 'LOCAL_AGENT_PROTOCOL' })
     }
     session.mcpAttached = mcpAttached
@@ -1065,6 +1067,14 @@ export class WorkbuddyHarnessEngine {
     }
     if (timedOut) {
       const timeoutError = Object.assign(new Error('cancel acknowledgement timed out'), { code: 'LOCAL_AGENT_EXIT' })
+      // The registry entry goes away here, so a sibling session keeping the same
+      // child alive is the last chance to detach the wedged turn remotely: a
+      // later forget() finds no entry and would skip session/close.
+      const peer = session._peer ?? this.peer
+      if (session.acpSessionId !== undefined && !session.remoteClosed && peer !== undefined && peer.closeError === undefined) {
+        session.remoteClosed = true
+        peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs }).catch(() => {})
+      }
       session.dead = true
       if (this.sessions.get(String(session.dshSessionId)) === session) {
         this.sessions.delete(String(session.dshSessionId))
@@ -1255,22 +1265,28 @@ export class WorkbuddyHarnessEngine {
     this.endTurn(session)
     const peer = session._peer ?? this.peer
     if (peer === undefined || peer.closeError !== undefined || session.acpSessionId === undefined) {
+      session.remoteClosed = true
       if (forget) this.forget(session.dshSessionId, { expectedSession: session })
       this.rearmIdleClose()
       return true
     }
+    // The adapter reads this boolean as evidence that the remote attachment is
+    // really gone, so a close it could not confirm must not read as unloaded:
+    // remoteClosed is set only after the harness acknowledged it, and a peer
+    // that left or was replaced counts as gone.
+    let unloaded = true
     if (!session.remoteClosed) {
-      session.remoteClosed = true
       try {
         await peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs })
+        session.remoteClosed = true
       } catch {
-        // A wedged close still ends this attachment locally; the agent keeps its
-        // durable session and a later resume decides what became of it.
+        unloaded = peer.closeError !== undefined || this.peer !== peer
+        if (unloaded) session.remoteClosed = true
       }
     }
     if (forget) this.forget(session.dshSessionId, { expectedSession: session })
     this.rearmIdleClose()
-    return true
+    return unloaded
   }
 
   async closeRetainedSession() {

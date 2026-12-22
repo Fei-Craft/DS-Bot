@@ -1,12 +1,13 @@
-// A fake WorkBuddy Agent Harness (@tencent-ai/agent-harness 0.2.0-beta.16) for
-// tests: newline JSON-RPC over stdio. The outer protocol is Harness Protocol v1
-// (initialize answers protocolVersion 1, exactly like the real 5.12.3 transcript
-// in .stage-a/logs); the session layer it carries is ACP v2: session/new and
-// session/resume, prompt answered with a bare ACK ({messageId}), and every turn
-// outcome reported only through session/update state_update notifications.
-// Calibrated against the ACP v2 unstable schema bundled with the pinned beta
-// (sdk/schema/v2/schema.unstable.json); shapes the transcript cannot cover
-// (live sessions were never prompted in Stage A) follow the schema, not v1.
+// A fake WorkBuddy Agent Harness for tests: newline JSON-RPC over stdio. The
+// outer protocol is Harness Protocol v1 (initialize answers protocolVersion 1)
+// and the session layer it carries is ACP v2: session/new and session/resume,
+// prompt answered with a bare ACK ({messageId}), and every turn outcome
+// reported only through session/update state_update notifications. These are
+// the wire shapes this driver speaks, written from the public Harness v1 and
+// ACP v2 schema documentation plus observed transcripts. The real
+// @tencent-ai/agent-harness package is not a repository dependency, so these
+// tests prove driver-to-fixture consistency; a real install stays the
+// experimental route's acceptance step.
 //
 // Behavior knobs:
 //   --product=workbuddy|workbuddy-ai   product/read identity and authMethods
