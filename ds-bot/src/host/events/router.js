@@ -2034,6 +2034,8 @@ export function createEventRouter(rt, eventLedger, {
   // Phase 1 of two-phase context injection (before `await next()` in `agent/pre-step`):
   // durably records a per-session staged claim WITHOUT deleting the item or mutating `consumedBy`.
   // A crash during `await next()` leaves the item intact on disk for restart recovery.
+  // Transactionally stages a next queue snapshot and publishes to memory ONLY after
+  // `saveContextQueue` succeeds so a disk error or lease loss never leaves a phantom claim.
   function claimContextForSession(sessionId, { nowMs = Date.now(), token: explicitToken } = {}) {
     if (!sessionId || contextQueue.length === 0) {
       return { claimId: null, sessionId: sessionId ?? null, items: [] }
@@ -2044,33 +2046,51 @@ export function createEventRouter(rt, eventLedger, {
     if (!tKey) return { claimId: null, sessionId, items: [] }
 
     const batchClaimId = newCtxClaimId()
+    const nextQueue = []
     const staged = []
+    const addedFlightKeys = []
     let mutated = false
 
     for (const item of contextQueue) {
-      if (item.targetKey !== tKey) continue
+      if (item.targetKey !== tKey) {
+        nextQueue.push(item)
+        continue
+      }
       const claims = (item.claims && typeof item.claims === 'object' && !Array.isArray(item.claims))
         ? { ...item.claims }
         : {}
       if (tKey.startsWith('bot:')) {
-        if (Object.keys(claims).length > 0) continue
+        if (Object.keys(claims).length > 0) {
+          nextQueue.push(item)
+          continue
+        }
       } else {
         const seen = Array.isArray(item.consumedBy) ? item.consumedBy : []
-        if (seen.includes(sessionId) || claims[sessionId] !== undefined) continue
+        if (seen.includes(sessionId) || claims[sessionId] !== undefined) {
+          nextQueue.push(item)
+          continue
+        }
       }
       const itemClaimId = newCtxClaimId()
       const idempotencyKey = contextIdempotencyKey(item, sessionId)
       claims[sessionId] = { claimId: itemClaimId, batchClaimId, state: 'staged', idempotencyKey, at: nowMs }
-      item.claims = claims
-      activeInFlightContextClaims.add(contextClaimFlightKey(item.id, sessionId, itemClaimId))
-      staged.push({ ...item, claimId: itemClaimId, batchClaimId, idempotencyKey })
+      const nextItem = { ...item, claims }
+      nextQueue.push(nextItem)
+      addedFlightKeys.push(contextClaimFlightKey(item.id, sessionId, itemClaimId))
+      staged.push({ ...nextItem, claimId: itemClaimId, batchClaimId, idempotencyKey })
       mutated = true
     }
 
-    if (mutated && token !== undefined && (!leaseFence || token)) {
-      saveContextQueue(token)
+    if (!mutated || token === undefined || (leaseFence && !token)) {
+      return { claimId: null, sessionId, items: [] }
     }
-    return { claimId: staged.length > 0 ? batchClaimId : null, sessionId, items: staged }
+    const saved = saveContextQueue(token, { items: nextQueue, consumedKeys: contextConsumedKeys })
+    if (saved !== true) {
+      return { claimId: null, sessionId, items: [] }
+    }
+    contextQueue = nextQueue
+    for (const fk of addedFlightKeys) activeInFlightContextClaims.add(fk)
+    return { claimId: batchClaimId, sessionId, items: staged }
   }
 
   // Phase 2a (after `await next()` succeeds in `agent/pre-step`, before returning injected
@@ -2081,27 +2101,41 @@ export function createEventRouter(rt, eventLedger, {
     const token = tryCaptureToken(explicitToken)
     if (token === undefined || (leaseFence && !token)) return false
     const idSet = new Set(itemIds)
+    const nextQueue = []
+    const flightKeysToDelete = []
     let mutated = false
     for (const item of contextQueue) {
-      if (!idSet.has(item.id)) continue
+      if (!idSet.has(item.id)) {
+        nextQueue.push(item)
+        continue
+      }
       const existing = item.claims?.[sessionId]
       if (existing && (existing.claimId === claimId || existing.batchClaimId === claimId)) {
-        item.claims = {
-          ...item.claims,
-          [sessionId]: { ...existing, state: 'handed_off', handedOffAt: nowMs },
-        }
-        activeInFlightContextClaims.delete(contextClaimFlightKey(item.id, sessionId, existing.claimId))
+        nextQueue.push({
+          ...item,
+          claims: {
+            ...item.claims,
+            [sessionId]: { ...existing, state: 'handed_off', handedOffAt: nowMs },
+          },
+        })
+        flightKeysToDelete.push(contextClaimFlightKey(item.id, sessionId, existing.claimId))
         mutated = true
+      } else {
+        nextQueue.push(item)
       }
-      activeInFlightContextClaims.delete(contextClaimFlightKey(item.id, sessionId, claimId))
+      flightKeysToDelete.push(contextClaimFlightKey(item.id, sessionId, claimId))
     }
     if (mutated) {
+      let saved = false
       try {
-        saveContextQueue(token)
+        saved = saveContextQueue(token, { items: nextQueue, consumedKeys: contextConsumedKeys }) === true
       } catch {
         return false
       }
+      if (!saved) return false
+      contextQueue = nextQueue
     }
+    for (const fk of flightKeysToDelete) activeInFlightContextClaims.delete(fk)
     return true
   }
 
@@ -2111,22 +2145,38 @@ export function createEventRouter(rt, eventLedger, {
     if (!sessionId) return false
     const token = tryCaptureToken(explicitToken)
     const idSet = Array.isArray(itemIds) && itemIds.length > 0 ? new Set(itemIds) : null
+    const nextQueue = []
+    const flightKeysToDelete = []
     let mutated = false
     for (const item of contextQueue) {
-      if (idSet && !idSet.has(item.id)) continue
+      if (idSet && !idSet.has(item.id)) {
+        nextQueue.push(item)
+        continue
+      }
       const existing = item.claims?.[sessionId]
-      if (!existing) continue
-      if (claimId && existing.claimId !== claimId && existing.batchClaimId !== claimId) continue
+      if (!existing) {
+        nextQueue.push(item)
+        continue
+      }
+      if (claimId && existing.claimId !== claimId && existing.batchClaimId !== claimId) {
+        nextQueue.push(item)
+        continue
+      }
       const nextClaims = { ...item.claims }
       delete nextClaims[sessionId]
-      item.claims = nextClaims
-      activeInFlightContextClaims.delete(contextClaimFlightKey(item.id, sessionId, existing.claimId))
+      nextQueue.push({ ...item, claims: nextClaims })
+      flightKeysToDelete.push(contextClaimFlightKey(item.id, sessionId, existing.claimId))
       mutated = true
     }
-    if (mutated && token !== undefined && (!leaseFence || token)) {
-      saveContextQueue(token)
-    }
-    return mutated
+    if (!mutated) return false
+    // Clear in-flight tracking before disk write so a transient rollback write error
+    // does not shield the still-persisted claim from later reconciliation recovery.
+    for (const fk of flightKeysToDelete) activeInFlightContextClaims.delete(fk)
+    if (token === undefined || (leaseFence && !token)) return false
+    const saved = saveContextQueue(token, { items: nextQueue, consumedKeys: contextConsumedKeys })
+    if (saved !== true) return false
+    contextQueue = nextQueue
+    return true
   }
 
   // Phase 2b (on DSH `session/event` `user/message` commit, or cold-restart session-log verification):
@@ -2138,6 +2188,8 @@ export function createEventRouter(rt, eventLedger, {
     const { tKey, isRoomSession } = resolveSessionContextTarget(sessionId)
     const hasItemKey = Boolean(contextId || idempotencyKey || deliveryKey)
     const remaining = []
+    const nextConsumedKeys = new Set(contextConsumedKeys)
+    const flightKeysToDelete = []
     let mutated = false
 
     for (const item of contextQueue) {
@@ -2158,13 +2210,13 @@ export function createEventRouter(rt, eventLedger, {
       }
       mutated = true
       if (claim) {
-        activeInFlightContextClaims.delete(contextClaimFlightKey(item.id, sessionId, claim.claimId))
+        flightKeysToDelete.push(contextClaimFlightKey(item.id, sessionId, claim.claimId))
       }
       const nextClaims = item.claims && typeof item.claims === 'object' ? { ...item.claims } : {}
       delete nextClaims[sessionId]
       if (typeof item.targetKey === 'string' && item.targetKey.startsWith('bot:')) {
         // Bot DM context item is durably committed to the session log -> mark consumed & remove from queue.
-        if (item.deliveryKey) rememberBoundedKey(contextConsumedKeys, item.deliveryKey)
+        if (item.deliveryKey) rememberBoundedKey(nextConsumedKeys, item.deliveryKey)
         continue
       }
       // Room context item: mark this session as consumed; keep until room session or all active members consumed.
@@ -2177,15 +2229,17 @@ export function createEventRouter(rt, eventLedger, {
       if (!roomDone) {
         remaining.push({ ...item, consumedBy: nextSeen, claims: nextClaims })
       } else if (item.deliveryKey) {
-        rememberBoundedKey(contextConsumedKeys, item.deliveryKey)
+        rememberBoundedKey(nextConsumedKeys, item.deliveryKey)
       }
     }
 
-    if (mutated) {
-      contextQueue = remaining
-      saveContextQueue(token)
-    }
-    return mutated
+    if (!mutated) return false
+    for (const fk of flightKeysToDelete) activeInFlightContextClaims.delete(fk)
+    const saved = saveContextQueue(token, { items: remaining, consumedKeys: nextConsumedKeys })
+    if (saved !== true) return false
+    contextQueue = remaining
+    contextConsumedKeys = nextConsumedKeys
+    return true
   }
 
   function eventsContainContextMessage(events, { idempotencyKey, contextId, claimId }) {
@@ -2354,16 +2408,18 @@ export function createEventRouter(rt, eventLedger, {
         }
         if (!isTokenValid(activeToken)) break
         if (delivered === true) {
-          confirmContextDelivery(sid, {
+          if (confirmContextDelivery(sid, {
             contextId: item.id,
             claimId: claim?.claimId,
             deliveryKey: item.deliveryKey,
             idempotencyKey: claim?.idempotencyKey,
-          }, { token: activeToken })
-          confirmed += 1
+          }, { token: activeToken })) {
+            confirmed += 1
+          }
         } else if (delivered === false) {
-          releaseContextClaim(sid, claim?.claimId, [item.id], { token: activeToken })
-          released += 1
+          if (releaseContextClaim(sid, claim?.claimId, [item.id], { token: activeToken })) {
+            released += 1
+          }
         }
       }
     }
@@ -2518,9 +2574,13 @@ export function createEventRouter(rt, eventLedger, {
 
     if (watch.target && typeof rt.imDeliverProactiveNotify === 'function') {
       const binding = targetKey(watch.target)
+      const sourceRoomId = typeof event?.sourceScope?.roomId === 'string' && event.sourceScope.roomId !== ''
+        ? event.sourceScope.roomId
+        : (typeof event?.meta?.roomId === 'string' && event.meta.roomId !== '' ? event.meta.roomId : undefined)
       rt.imDeliverProactiveNotify(binding, text, {
         dedupeScope: deliveryKey ? `notify:${deliveryKey}` : `notify:${watch.id}:${event.id}`,
         ...(deliveryKey ? { deliveryKey } : {}),
+        ...(sourceRoomId ? { sourceRoomId } : {}),
       })
     }
     return { item, deduplicated: false }

@@ -7682,3 +7682,199 @@ test('R20-P1: recordDecision preserves explicit target:null so read_event redact
     /Cannot read unscoped external event/i,
   )
 })
+
+// =============================================================================
+// R21-P1-2: Transactional write-before-publish in claimContextForSession,
+//           markContextHandedOff, releaseContextClaim, and confirmContextDelivery
+// =============================================================================
+test('R21-P1-2: context claim lifecycle never mutates in-memory queue before saveContextQueue succeeds', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  await h.call('events-watch-save', {
+    watch: {
+      name: 'R21 Tx Context',
+      kind: 'push',
+      mode: 'context',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r21-tx-ctx' }, fastPath: { coalesceMs: 0 } },
+    },
+  })
+
+  const contextQueuePath = join(h.home, 'events', 'context-queue.json')
+
+  // 1) Enqueue item cleanly while disk is healthy
+  const acc1 = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r21-tx-ctx', name: 'R21Tx' },
+    eventType: 'ctx.note',
+    summary: 'First context surviving claim disk failure',
+    dedupeKey: 'r21-p1-2-item-1',
+  })
+  assert.equal(acc1.status, 'accepted')
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1').length, 1)
+
+  // Break context-queue.json with a directory so atomic renameSync fails with real OS EISDIR
+  rmSync(contextQueuePath, { recursive: true, force: true })
+  mkdirSync(contextQueuePath, { recursive: true })
+
+  // Pre-step during disk error must NOT inject AND must NOT leave a phantom in-memory claim
+  const failedPre = await h.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Turn during disk error' }] }])
+  assert.equal(
+    failedPre.messages.some(m => m?.source?.role === 'event' && m?.source?.silent === true),
+    false,
+    'pre-step must not inject when claimContextForSession cannot persist to disk',
+  )
+  const afterFailedPre = h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true })
+  assert.equal(afterFailedPre.length, 1)
+  assert.deepEqual(afterFailedPre[0].claims ?? {}, {}, 'failed claimContextForSession must leave item.claims empty in memory')
+
+  // Direct claimContextForSession throws cleanly without mutating in-memory claims
+  assert.throws(() => h.rt.events.router.claimContextForSession('b1'))
+  assert.deepEqual(
+    h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true })[0].claims ?? {},
+    {},
+    'direct throwing claimContextForSession must not leave phantom claims',
+  )
+
+  // Recover disk -> next pre-step MUST NOT be blocked by a phantom claim and injects cleanly
+  rmSync(contextQueuePath, { recursive: true, force: true })
+  const recoveredPre = await h.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Turn after disk recovery' }] }])
+  const injected1 = recoveredPre.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injected1, 'item must claim and inject cleanly after disk recovers')
+  assert.match(injected1.content[0].text, /First context surviving claim disk failure/)
+  // Confirm delivery of item 1 cleanly
+  assert.equal(
+    h.rt.events.router.confirmContextDelivery('b1', {
+      contextId: injected1.source.contextId,
+      claimId: injected1.source.contextClaimId,
+    }),
+    true,
+  )
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true }).length, 0)
+
+  // 2) Stage a second item cleanly, then break disk to verify markContextHandedOff,
+  //    confirmContextDelivery, and releaseContextClaim all fail without mutating contextQueue
+  await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r21-tx-ctx', name: 'R21Tx' },
+    eventType: 'ctx.note',
+    summary: 'Second context for phase-2 disk failure',
+    dedupeKey: 'r21-p1-2-item-2',
+  })
+  const claim2 = h.rt.events.router.claimContextForSession('b1')
+  assert.equal(claim2.items.length, 1)
+  const item2Id = claim2.items[0].id
+
+  rmSync(contextQueuePath, { recursive: true, force: true })
+  mkdirSync(contextQueuePath, { recursive: true })
+
+  // markContextHandedOff returns false without mutating state to 'handed_off'
+  assert.equal(h.rt.events.router.markContextHandedOff('b1', claim2.claimId, [item2Id]), false)
+  assert.equal(
+    h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true })[0].claims.b1.state,
+    'staged',
+    'failed markContextHandedOff must leave claim state as staged in memory',
+  )
+
+  // confirmContextDelivery throws without deleting item from in-memory queue
+  assert.throws(() => h.rt.events.router.confirmContextDelivery('b1', { contextId: item2Id, claimId: claim2.claimId }))
+  assert.equal(
+    h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true }).length,
+    1,
+    'failed confirmContextDelivery must keep item in memory',
+  )
+
+  // releaseContextClaim throws without clearing in-memory claim, while unshielding it for reconciliation
+  assert.throws(() => h.rt.events.router.releaseContextClaim('b1', claim2.claimId, [item2Id]))
+  assert.ok(
+    h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true })[0].claims.b1,
+    'failed releaseContextClaim must not mutate in-memory claim before disk write',
+  )
+  assert.equal(
+    h.rt.events.router.hasReconcilableContextClaims('b1'),
+    true,
+    'failed releaseContextClaim must clear in-flight shield so reconciliation can recover once disk heals',
+  )
+
+  // Recover disk -> release succeeds and next pre-step delivers item 2
+  rmSync(contextQueuePath, { recursive: true, force: true })
+  assert.equal(h.rt.events.router.releaseContextClaim('b1', claim2.claimId, [item2Id]), true)
+  assert.deepEqual(h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true })[0].claims ?? {}, {})
+  const pre2 = await h.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Deliver item 2' }] }])
+  const injected2 = pre2.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injected2, 'item 2 must inject cleanly after rollback and disk recovery')
+  assert.match(injected2.content[0].text, /Second context for phase-2 disk failure/)
+})
+
+// =============================================================================
+// R21-P2-1: GitHub watch apiBase rejects query/fragment/credentials and
+//           non-root paths on the official GitHub host or for Bot-created watches
+// =============================================================================
+test('R21-P2-1: GitHub watch apiBase rejects fragment, query, credentials, and unauthorized path injection', async (t) => {
+  const h = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  await h.rt.load()
+
+  // Authorize b1 for GITHUB_TOKEN on official GitHub host
+  await h.rt.secretEndpoint('secret-set', { name: 'GITHUB_TOKEN', value: 'ghp_test_token_r21', purpose: 'github', scope: 'all' })
+  h.rt.state.connectors = { ...h.rt.state.connectors, github: { connected: true, login: 'testbot', offFor: [] } }
+
+  const badUrls = [
+    'https://api.github.com/user/emails#',
+    'https://api.github.com#',
+    'https://api.github.com/repos?foo=bar',
+    'https://api.github.com?foo=bar',
+    'https://user:pass@api.github.com',
+    'https://api.github.com/user/emails',
+  ]
+
+  for (const apiBase of badUrls) {
+    await assert.rejects(
+      () => h.rt.events.saveWatch({
+        name: `Bot bad apiBase ${apiBase}`,
+        kind: 'github',
+        target: { kind: 'bot', botId: 'b1' },
+        config: { repo: 'acme/public', apiBase, tokenSecret: 'GITHUB_TOKEN', watch: ['issues'] },
+      }, { isUser: false, callerBotId: 'b1' }),
+      err => err?.code === 'bot/invalid',
+      `Bot saveWatch must reject apiBase "${apiBase}" with bot/invalid`,
+    )
+    await assert.rejects(
+      () => h.rt.events.saveWatch({
+        name: `User bad apiBase ${apiBase}`,
+        kind: 'github',
+        target: { kind: 'bot', botId: 'b1' },
+        config: { repo: 'acme/public', apiBase, tokenSecret: '', watch: ['issues'] },
+      }, { isUser: true }),
+      err => err?.code === 'bot/invalid',
+      `User saveWatch must reject official-host/injected apiBase "${apiBase}" with bot/invalid`,
+    )
+  }
+
+  // Bot cannot attach a non-root path even on a non-official host without secrets
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Bot custom path',
+      kind: 'github',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { repo: 'acme/public', apiBase: 'http://127.0.0.1:18080/api/v3', tokenSecret: '', watch: ['issues'] },
+    }, { isUser: false, callerBotId: 'b1' }),
+    err => err?.code === 'bot/invalid',
+  )
+
+  // Official host with trailing slash normalizes cleanly to origin without trailing slash
+  const officialTrailing = await h.rt.events.saveWatch({
+    name: 'Bot official trailing slash',
+    kind: 'github',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { repo: 'acme/public', apiBase: 'https://api.github.com/', tokenSecret: 'GITHUB_TOKEN', watch: ['issues'] },
+  }, { isUser: false, callerBotId: 'b1' })
+  assert.equal(officialTrailing.config.apiBase, 'https://api.github.com')
+
+  // User-created GHES watch with clean path prefix is still allowed and normalized
+  const ghesWatch = await h.rt.events.saveWatch({
+    name: 'User GHES custom path',
+    kind: 'github',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { repo: 'acme/internal', apiBase: 'http://127.0.0.1:18080/api/v3/', tokenSecret: '', watch: ['issues'] },
+  }, { isUser: true })
+  assert.equal(ghesWatch.config.apiBase, 'http://127.0.0.1:18080/api/v3')
+})

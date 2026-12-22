@@ -1166,21 +1166,23 @@ export function install(rt) {
     }
     return out
   }
-  const deliverProactive = (sessionId, expectedBinding, triggerKind, rawText, { botId, prefix = '', dedupeScope = '' } = {}) => {
+  const deliverProactive = (sessionId, expectedBinding, triggerKind, rawText, { botId, prefix = '', dedupeScope = '', sourceRoomId } = {}) => {
     if (stopped || typeof rawText !== 'string' || rawText.trim() === '' || isSilentTurnText(rawText)) return 0
     if (sessionId && (proactiveTainted.has(sessionId) || mixed.has(sessionId) || apiOrigins.has(sessionId))) return 0
     const targets = resolveProactiveTargets(expectedBinding, triggerKind)
     if (targets.length === 0) return 0
     let safeText = rawText
-    if (expectedBinding.startsWith('room:')) {
+    const effectiveRoomId = expectedBinding.startsWith('room:')
+      ? expectedBinding.slice(5)
+      : (typeof sourceRoomId === 'string' && sourceRoomId !== '' ? sourceRoomId : undefined)
+    if (effectiveRoomId) {
       if (rt.groupVaultUnavailable?.() === true) {
         rt.warn('ds-bot: proactive IM push skipped for %s (vault locked)', expectedBinding)
         return 0
       }
-      const roomId = expectedBinding.slice(5)
       safeText = typeof rt.redactGroupVaultScope === 'function'
-        ? (rt.redactGroupVaultScope({ sessionId, botId, roomId }, safeText) ?? safeText)
-        : (rt.redactGroupVault?.(sessionId ?? rt.sessionOfRoom?.(rt.roomOf?.(roomId)), safeText) ?? safeText)
+        ? (rt.redactGroupVaultScope({ sessionId, botId, roomId: effectiveRoomId }, safeText) ?? safeText)
+        : (rt.redactGroupVault?.(sessionId ?? rt.sessionOfRoom?.(rt.roomOf?.(effectiveRoomId)), safeText) ?? safeText)
     }
     if (rt.secretStoreStatus?.().locked === true) {
       rt.warn('ds-bot: proactive IM push skipped for %s (vault locked)', expectedBinding)
@@ -1203,12 +1205,16 @@ export function install(rt) {
     }
     return delivered
   }
-  const imDeliverProactiveNotify = (expectedBinding, rawText, { dedupeScope = '', deliveryKey } = {}) => {
+  const imDeliverProactiveNotify = (expectedBinding, rawText, { dedupeScope = '', deliveryKey, sourceRoomId } = {}) => {
     const botId = typeof expectedBinding === 'string' && expectedBinding.startsWith('bot:')
       ? expectedBinding.slice(4)
       : undefined
     const effectiveScope = dedupeScope || (typeof deliveryKey === 'string' && deliveryKey !== '' ? `notify:${deliveryKey}` : '')
-    return deliverProactive(undefined, expectedBinding, 'event', rawText, { botId, dedupeScope: effectiveScope })
+    return deliverProactive(undefined, expectedBinding, 'event', rawText, {
+      botId,
+      dedupeScope: effectiveScope,
+      ...(typeof sourceRoomId === 'string' && sourceRoomId !== '' ? { sourceRoomId } : {}),
+    })
   }
   const jobImageBytes = (job) => {
     const data = job?.image?.data ?? job?.file?.data

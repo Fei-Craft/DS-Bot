@@ -318,6 +318,34 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     return originOf(rt.config?.github?.api || 'https://api.github.com') || 'https://api.github.com'
   }
 
+  function parseGithubApiBase(raw) {
+    const candidate = typeof raw === 'string' && raw.trim() !== ''
+      ? raw.trim()
+      : 'https://api.github.com'
+    let parsed
+    try {
+      parsed = new URL(candidate)
+    } catch {
+      throw invalid('GitHub watch apiBase must be a valid http(s) URL')
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
+      throw invalid('GitHub watch apiBase must not include URL credentials')
+    }
+    if (parsed.search !== '' || candidate.includes('?')) {
+      throw invalid('GitHub watch apiBase must not include a query string')
+    }
+    if (parsed.hash !== '' || candidate.includes('#')) {
+      throw invalid('GitHub watch apiBase must not include a URL fragment')
+    }
+    const strippedPath = parsed.pathname.replace(/\/+$/, '')
+    return {
+      parsed,
+      normalized: strippedPath ? `${parsed.origin}${strippedPath}` : parsed.origin,
+      isOfficial: parsed.origin === officialGithubOrigin(),
+      hasNonRootPath: parsed.pathname !== '/',
+    }
+  }
+
   function isGithubConnectorAuthorizedForBot(botId) {
     if (!botId || rt.config?.github === false) return false
     const gh = rt.state?.connectors?.github
@@ -679,9 +707,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       }
       const rawMaxPrs = Number(cfg.maxPrs ?? DEFAULT_MAX_PRS)
       const maxPrs = Math.max(1, Math.min(MAX_PRS_CAP, Number.isFinite(rawMaxPrs) ? Math.round(rawMaxPrs) : DEFAULT_MAX_PRS))
-      const rawBase = typeof cfg.apiBase === 'string' && cfg.apiBase.trim() !== ''
-        ? cfg.apiBase.trim().replace(/\/+$/, '')
-        : 'https://api.github.com'
+      const parsedBase = parseGithubApiBase(cfg.apiBase)
+      const rawBase = parsedBase.normalized
       try {
         await assertSafeProbeUrl(rawBase, {
           lookup: lookupImpl(),
@@ -696,13 +723,17 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         ? cfg.tokenSecret.trim().slice(0, 80)
         : ''
       if (tokenSecret !== '') await rt.loadSecrets?.()
+      const isUser = ctx.isUser !== false
       const { approvedOrigin, secretApprovedBy } = authorizeSecretAtSave({
         kind: 'github',
         secretName: tokenSecret,
         urlOrigin: originOf(rawBase),
-        isUser: ctx.isUser !== false,
+        isUser,
         callerBotId: ctx.callerBotId,
       })
+      if ((parsedBase.isOfficial || !isUser) && parsedBase.hasNonRootPath) {
+        throw invalid('GitHub watch apiBase must not include a path on the official GitHub host or for Bot-created watches')
+      }
       const ignoreActors = Array.isArray(cfg.ignoreActors)
         ? [...new Set(cfg.ignoreActors.map(a => String(a ?? '').trim().toLowerCase()).filter(Boolean))].slice(0, 50)
         : []
@@ -932,6 +963,12 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     if (Number.isFinite(rtState.backoffUntilMs) && rtState.backoffUntilMs > nowMs) {
       return { events: [], changed: false, rateLimited: true }
     }
+    const parsedBase = parseGithubApiBase(cfg.apiBase)
+    const isUser = watchObj.createdBy === 'user'
+    if ((parsedBase.isOfficial || !isUser) && parsedBase.hasNonRootPath) {
+      throw invalid('GitHub watch apiBase must not include a path on the official GitHub host or for Bot-created watches')
+    }
+    const apiBase = parsedBase.normalized
     let token = ''
     if (cfg.tokenSecret) {
       await rt.loadSecrets?.()
@@ -970,7 +1007,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         rtState.selfActor = eventsCfg().githubSelfLogin.toLowerCase()
       } else if (!rtState.selfActor && token !== '') {
         try {
-          const me = await githubGetJson(`${cfg.apiBase}/user`, { headers, nowMs })
+          const me = await githubGetJson(`${apiBase}/user`, { headers, nowMs })
           if (typeof me.data?.login === 'string' && me.data.login !== '') {
             rtState.selfActor = me.data.login.toLowerCase()
           }
@@ -992,7 +1029,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           const key = `pr:${num}`
           activeEtagKeys.add(key)
           const prevPr = trackedPrs[String(num)]
-          const res = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/pulls/${num}`, {
+          const res = await githubGetJson(`${apiBase}/repos/${cfg.repo}/pulls/${num}`, {
             headers,
             etag: etags[key],
             nowMs,
@@ -1022,7 +1059,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       } else {
         activeEtagKeys.add('pulls')
         const prevTracked = { ...trackedPrs }
-        const res = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/pulls?state=open&sort=updated&direction=desc&per_page=${cfg.maxPrs}`, {
+        const res = await githubGetJson(`${apiBase}/repos/${cfg.repo}/pulls?state=open&sort=updated&direction=desc&per_page=${cfg.maxPrs}`, {
           headers,
           etag: etags.pulls,
           nowMs,
@@ -1061,7 +1098,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
               if (nextTracked[numKey] || !prevPr) continue
               if (isBaselined && prevPr.state === 'open') {
                 try {
-                  const detail = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/pulls/${numKey}`, { headers, nowMs })
+                  const detail = await githubGetJson(`${apiBase}/repos/${cfg.repo}/pulls/${numKey}`, { headers, nowMs })
                   if (!detail.notModified && detail.data) {
                     const currPr = {
                       number: Number(detail.data.number ?? numKey),
@@ -1116,7 +1153,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         if (!pr.headSha) continue
         const checksKey = `checks:${pr.headSha}`
         activeEtagKeys.add(checksKey)
-        const checkRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/commits/${pr.headSha}/check-runs?per_page=100`, {
+        const checkRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/commits/${pr.headSha}/check-runs?per_page=100`, {
           headers,
           etag: etags[checksKey],
           nowMs,
@@ -1129,7 +1166,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           if (rollup.total === 0 && cfg.includeCommitStatus !== false) {
             const statusKey = `status:${pr.headSha}`
             activeEtagKeys.add(statusKey)
-            const statusRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/commits/${pr.headSha}/status`, {
+            const statusRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/commits/${pr.headSha}/status`, {
               headers,
               etag: etags[statusKey],
               nowMs,
@@ -1140,7 +1177,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         } else if (prCi[String(pr.number)]?.source !== 'check_runs' && cfg.includeCommitStatus !== false) {
           const statusKey = `status:${pr.headSha}`
           activeEtagKeys.add(statusKey)
-          const statusRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/commits/${pr.headSha}/status`, {
+          const statusRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/commits/${pr.headSha}/status`, {
             headers,
             etag: etags[statusKey],
             nowMs,
@@ -1200,7 +1237,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       for (const pr of activePrs) {
         const revKey = `reviews:${pr.number}`
         activeEtagKeys.add(revKey)
-        const revRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/pulls/${pr.number}/reviews?per_page=50`, {
+        const revRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/pulls/${pr.number}/reviews?per_page=50`, {
           headers,
           etag: etags[revKey],
           nowMs,
@@ -1249,7 +1286,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     // 4. New Issues
     if (signals.has('issues')) {
       activeEtagKeys.add('issues')
-      const issRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/issues?state=open&sort=created&direction=desc&per_page=30`, {
+      const issRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/issues?state=open&sort=created&direction=desc&per_page=30`, {
         headers,
         etag: etags.issues,
         nowMs,
@@ -1292,7 +1329,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     // 5. Optional raw repo events stream
     if (signals.has('events')) {
       activeEtagKeys.add('events')
-      const evRes = await githubGetJson(`${cfg.apiBase}/repos/${cfg.repo}/events?per_page=30`, {
+      const evRes = await githubGetJson(`${apiBase}/repos/${cfg.repo}/events?per_page=30`, {
         headers,
         etag: etags.events,
         nowMs,
