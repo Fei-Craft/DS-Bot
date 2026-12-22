@@ -79,6 +79,26 @@ test('a host that only reads the team removes nothing', async (t) => {
   assert.deepEqual(list(), files)
 })
 
+test('a host that takes the team over removes the stores of Bots the other host deleted', async (t) => {
+  const { rt, list } = startHost(t, {
+    files: ['bot-b2.json', 'bot-m1.json', 'group-r1-b2.json'],
+    lockHolder: { pid: process.ppid, host: hostname(), token: 'other-owner', since: Date.now() },
+  })
+  await rt.load()
+  assert.equal(list().length, 3)
+
+  // The other host deletes b2 and closes before it cleans up.
+  const next = team()
+  delete next.bots.b2
+  next.rooms.r1.members = ['m1']
+  next.revision = 2
+  writeFileSync(join(rt.home, 'state.json'), JSON.stringify(next))
+  rmSync(join(rt.home, 'state.lock'))
+  await rt.refresh()
+  assert.equal(rt.readOnly(), undefined)
+  assert.deepEqual(list(), ['bot-m1.json'])
+})
+
 test('a host whose lock was taken over removes nothing, even before it notices', async (t) => {
   const { rt, list } = startHost(t, { files: ['bot-m1.json', 'bot-b2.json'] })
   await rt.load()

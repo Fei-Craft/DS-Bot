@@ -514,6 +514,9 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const offLoaded = rt.onLoad?.(pruneDeletedOwnerStores)
   // The host that held the team until now may have written these stores after they were read here.
   const offAdopted = rt.onAdopted?.(() => {
+    // The host that wrote before may have deleted a Bot and closed before it removed the store.
+    prunedOwners = undefined
+    pruneDeletedOwnerStores()
     for (const store of sessionStores.values()) store.reload()
   })
   const offReleased = rt.onSessionReleased?.((id, { agent } = {}) => {
