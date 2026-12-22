@@ -2482,18 +2482,43 @@ export function install(rt) {
     const removed = []
     const updated = []
     for (const [name, summary] of nextEntries) {
-      if (!prevEntries.has(name)) added.push(`${name}: ${summary}`)
-      else if (prevEntries.get(name) !== summary) updated.push(`${name}: ${summary}`)
+      if (!prevEntries.has(name)) added.push({ name, full: `${name}: ${summary}` })
+      else if (prevEntries.get(name) !== summary) updated.push({ name, full: `${name}: ${summary}` })
     }
     for (const name of prevEntries.keys()) {
       if (!nextEntries.has(name)) removed.push(name)
     }
     if (added.length === 0 && removed.length === 0 && updated.length === 0) return null
-    const lines = ['[Feature packs updated in this session — prefix catalog stays frozen until next compaction]']
-    if (added.length > 0) lines.push(`- Added (callable via use_pack): ${added.join('; ')}`)
-    if (updated.length > 0) lines.push(`- Updated: ${updated.join('; ')}`)
-    if (removed.length > 0) lines.push(`- Removed: ${removed.join(', ')}`)
-    return lines.join('\n')
+    const header = '[Feature packs updated in this session — prefix catalog stays frozen until next compaction]'
+    const buildLines = (withSummaries) => {
+      const lines = [header]
+      if (added.length > 0) lines.push(`- Added (callable via use_pack): ${added.map(e => (withSummaries ? e.full : e.name)).join(withSummaries ? '; ' : ', ')}`)
+      if (updated.length > 0) lines.push(`- Updated: ${updated.map(e => (withSummaries ? e.full : e.name)).join(withSummaries ? '; ' : ', ')}`)
+      if (removed.length > 0) lines.push(`- Removed: ${removed.join(', ')}`)
+      if (!withSummaries && (added.length > 0 || updated.length > 0)) {
+        lines.push('Call list_capabilities for full descriptions.')
+      }
+      return lines.join('\n')
+    }
+    const budget = catalogBudgetTokens()
+    const fullText = buildLines(true)
+    if (estimateTokens(fullText) <= budget) return fullText
+    const compactText = buildLines(false)
+    if (estimateTokens(compactText) <= budget) return compactText
+    // Extreme bulk change exceeding budget even with names only: cap each list cleanly.
+    const capNames = (label, names, maxItems) => {
+      if (names.length === 0) return null
+      if (names.length <= maxItems) return `- ${label}: ${names.join(', ')}`
+      return `- ${label}: ${names.slice(0, maxItems).join(', ')} (+${names.length - maxItems} more)`
+    }
+    const perBucket = Math.max(4, Math.floor((budget - estimateTokens(header) - 24) / 12))
+    return [
+      header,
+      capNames('Added (callable via use_pack)', added.map(e => e.name), perBucket),
+      capNames('Updated', updated.map(e => e.name), perBucket),
+      capNames('Removed', removed, perBucket),
+      'Call list_capabilities for the complete updated catalog and descriptions.',
+    ].filter(Boolean).join('\n')
   }
   const renderCatalogData = sessionId => {
     const bot = botOfSession(sessionId)

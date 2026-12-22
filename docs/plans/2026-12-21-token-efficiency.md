@@ -22,8 +22,8 @@
   - 原地压缩（`compaction/summary` 保留原 `nodes[0]`）若尚未触发 `system-prompt/assemble` 刷新，则从保留的 `nodes[0]` 基线重新发出增量，避免被摘要折叠的增量丢失；发生 `system-prompt/assemble` 换窗刷新时再刷新冻结基线；
   - 未投递前「先加后删」自动抵消，不产生幽灵通知；
   - 已投递后再回滚到冻结基线，仍准确发出 `Removed` 通知；
-  - 目录超预算被折叠成仅包名后修改描述（含冷重启后修改），仍准确发出 `Updated` 通知。
-- 目录总估算 Token 受 `featurePacksCatalogBudgetTokens`（默认 `3_000`）约束：超预算时优先折叠最长描述并保留全部包名，提示模型调用 `list_capabilities` 查完整说明，绝不静默隐藏功能包。
+  - 目录超预算被折叠成仅包名后修改描述仍准确发出 `Updated` 通知（冷重启且此前无任何 `source.entries` 增量时，以重启时刻的实时描述初始化折叠行基线避免误报，重启后的后续描述修改继续正常发出 `Updated`）；
+- 目录总估算 Token 与单条增量通知文本均受 `featurePacksCatalogBudgetTokens`（默认 `3_000`）约束：超预算时优先折叠描述并保留包名（极端批量变更按数量截断并显式标注 `+N more`），提示模型调用 `list_capabilities` 查完整说明，绝不静默隐藏功能包。
 
 ### 2. Bot Browser 开放 `browser_exec` 批处理与紧凑 ARIA 快照（`browser-plugins.js`、`browser/mount.js`、`browser/session.js`、`script-schedules.js`、`code-mode/sdk-gen.js`）
 

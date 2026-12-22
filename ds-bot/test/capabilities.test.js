@@ -2377,6 +2377,20 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   assert.match(refreshedAfterCheckpoint, /- checkpoint-new/, 'next prompt assembly after non-summary epoch bump must refresh to live catalog')
   commitHead(refreshedAfterCheckpoint)
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
+
+  // 4f. Bulk delta notice stays bounded under featurePacksCatalogBudgetTokens by folding
+  //     descriptions / capping extreme bursts while preserving full machine source.entries.
+  const bulkNames = []
+  for (let i = 0; i < 30; i += 1) {
+    const name = `bulk-${String(i).padStart(2, '0')}`
+    await rt.capabilitySave({ name, kind: 'skill', content: 'body', description: `Bulk description ${'b'.repeat(90)}` }, { ui: true })
+    bulkNames.push(name)
+  }
+  rt.state.bots.chief.packs = [...many, 'checkpoint-new', ...bulkNames]
+  const bulkDelta = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(bulkDelta.text, /list_capabilities/)
+  assert.ok(bulkDelta.text.length < 1_000, `bulk delta notice must stay compact under budget, got ${bulkDelta.text.length} chars`)
+  assert.equal(Object.keys(bulkDelta.entries).length, many.length + 1 + bulkNames.length)
 })
 
 test('feature catalog invalidates pre-commit budget-folded edits and recovers committed baseline across cold restarts', async t => {

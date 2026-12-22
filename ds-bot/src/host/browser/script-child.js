@@ -134,6 +134,24 @@ let ctx = null
 let ended = false
 let disposed = false
 let oomTriggered = false
+let cpuLimitTriggered = false
+let guestCpuMs = 0
+let guestDepth = 0
+let activeSliceStart = null
+
+function withGuestCpu(fn) {
+  if (guestDepth === 0) activeSliceStart = Date.now()
+  guestDepth += 1
+  try {
+    return fn()
+  } finally {
+    guestDepth -= 1
+    if (guestDepth === 0 && activeSliceStart !== null) {
+      guestCpuMs += Date.now() - activeSliceStart
+      activeSliceStart = null
+    }
+  }
+}
 
 const send = message => {
   try { process.send(message) } catch {}
@@ -203,6 +221,7 @@ function readStringOrNull(handle) {
 
 function readGuestError(errHandle) {
   if (oomTriggered) return 'out of memory'
+  if (cpuLimitTriggered) return `Script ran longer than ${(Number.isFinite(waitLimit) && waitLimit > 0 ? waitLimit : 45_000) / 1000} seconds (CPU time limit).`
   if (!ctx || !qjsRuntime || !errHandle) return 'Script failed.'
   try { qjsRuntime.removeInterruptHandler() } catch {}
   try { qjsRuntime.setMemoryLimit(-1) } catch {}
@@ -230,12 +249,17 @@ function pumpJobs() {
     if (ended) disposeRuntime()
     return
   }
-  const jobRes = qjsRuntime.executePendingJobs()
+  const jobRes = withGuestCpu(() => qjsRuntime.executePendingJobs())
   if (jobRes.error) {
     const errH = jobRes.error
     const msg = readGuestError(errH)
     if (errH.alive) errH.dispose()
     sendDone(null, msg)
+    disposeRuntime()
+    return
+  }
+  if (cpuLimitTriggered && !ended) {
+    sendDone(null, readGuestError(null))
     disposeRuntime()
     return
   }
@@ -259,10 +283,10 @@ function invokeGuestCallback(fnHandle, value) {
       argH = ctx.newString(String(value))
       ownsArg = true
     }
-    const res = ctx.callFunction(fnHandle, ctx.undefined, argH)
+    const res = withGuestCpu(() => ctx.callFunction(fnHandle, ctx.undefined, argH))
     if (res.error) {
       const errH = res.error
-      if (oomTriggered) {
+      if (oomTriggered || cpuLimitTriggered) {
         const msg = readGuestError(errH)
         if (errH.alive) errH.dispose()
         sendDone(null, msg)
@@ -274,8 +298,8 @@ function invokeGuestCallback(fnHandle, value) {
       res.value.dispose()
     }
   } catch {
-    if (oomTriggered && !ended) {
-      sendDone(null, 'out of memory')
+    if ((oomTriggered || cpuLimitTriggered) && !ended) {
+      sendDone(null, readGuestError(null))
       disposeRuntime()
     }
   } finally {
@@ -292,12 +316,20 @@ const start = async ({ body, names, wait }) => {
     qjsRuntime.setMaxStackSize(STACK_LIMIT_BYTES)
     ctx = qjsRuntime.newContext()
 
+    const cpuLimitMs = Number.isFinite(waitLimit) && waitLimit > 0 ? waitLimit : 45_000
     let nextMemCheckAt = 0
     // QuickJS-ng WASM lacks malloc_usable_size, so qjsRuntime.setMemoryLimit() only caps single
     // allocations; time-throttled dumpMemoryUsage() enforces cumulative heap limits.
+    // Active guest CPU time is also capped independently of the host wall-clock timer so a
+    // script firing an unawaited approval-gated write cannot spin indefinitely while paused.
     qjsRuntime.setInterruptHandler(() => {
       if (ended) return true
       const now = Date.now()
+      const elapsedCpuMs = guestCpuMs + (activeSliceStart !== null ? now - activeSliceStart : 0)
+      if (elapsedCpuMs >= cpuLimitMs) {
+        cpuLimitTriggered = true
+        return true
+      }
       if (now >= nextMemCheckAt) {
         nextMemCheckAt = now + MEM_CHECK_INTERVAL_MS
         if (readMemoryUsedBytes(qjsRuntime) > HEAP_LIMIT_BYTES) {
@@ -407,7 +439,7 @@ const start = async ({ body, names, wait }) => {
     ctx.setProp(bridgeObj, 'cancelTimer', cancelTimerFn)
     cancelTimerFn.dispose()
 
-    const evalRes = ctx.evalCode(PRELUDE, 'browser_exec')
+    const evalRes = withGuestCpu(() => ctx.evalCode(PRELUDE, 'browser_exec'))
     if (evalRes.error) {
       bridgeObj.dispose()
       const errH = evalRes.error
@@ -423,7 +455,7 @@ const start = async ({ body, names, wait }) => {
     const bodyH = ctx.newString(body)
     let callRes
     try {
-      callRes = ctx.callFunction(installFn, ctx.undefined, bridgeObj, namesH, bodyH)
+      callRes = withGuestCpu(() => ctx.callFunction(installFn, ctx.undefined, bridgeObj, namesH, bodyH))
     } finally {
       installFn.dispose()
       bridgeObj.dispose()

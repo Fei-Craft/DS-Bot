@@ -562,6 +562,19 @@ test('runScript pauses wall-clock timeout during write-approval waits and aborts
   outer.abort(new Error('user stopped turn'))
   await assert.rejects(abortedRun, /user stopped turn/)
   assert.equal(seenGateSignal.aborted, true, 'gateSignal must abort when script terminates so no approval card lingers')
+
+  // 3. Unawaited write action followed by an infinite spin loop must still be killed by the
+  //    QuickJS guest CPU interrupt handler even while the host wall-clock timer is paused on approval,
+  //    and must abort gateSignal so no approval card lingers.
+  let spinGateSignal = null
+  const spinRun = gateScope.run(async (_action, gateSignal) => {
+    spinGateSignal = gateSignal
+    await new Promise((_resolve, reject) => {
+      gateSignal.addEventListener('abort', () => reject(new Error('approval cancelled')), { once: true })
+    })
+  }, () => session.runScript('click("e1"); while (true) {}', { sessionId: 'main-1' }, undefined, { timeout: 350 }))
+  await assert.rejects(spinRun, /longer than 0\.35 seconds/)
+  assert.ok(spinGateSignal === null || spinGateSignal.aborted === true, 'aborted spin loop must never leave a dangling approval gate')
   await session.close()
 })
 
