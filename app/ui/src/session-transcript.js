@@ -609,6 +609,30 @@ export function hasUserInputTurn(log, turn) {
   return Number.isInteger(target) && state.userTurns.has(target)
 }
 
+export function hasVisibleAssistantReply(ev, { events, roster, sessionId, classic = false } = {}) {
+  if (ev?.type !== 'assistant/message') return false
+  const content = ev.data?.message?.content
+  if (!Array.isArray(content)) return false
+  if (content.some(block => block?.type === 'tool-call')) return false
+  const turn = ev.data?.turn
+  const turnState = cachedBareHandoffState(events)
+  if (Array.isArray(events)) {
+    const eventIndex = events.indexOf(ev)
+    if (!rowVisibleAt(turnState, roster, sessionId, turn, eventIndex >= 0 ? eventIndex : undefined)) {
+      return false
+    }
+  }
+  if (extractImageBlocks(content).length > 0) return true
+  const rawTexts = content
+    .filter(block => block?.type === 'text' && typeof block.text === 'string')
+    .map(block => stripToolCallTags(block.text))
+    .filter(text => text.trim() !== '')
+  if (rawTexts.length === 0) return false
+  if (classic) return true
+  const botTrig = Number.isInteger(turn) && turnState.botTurns.has(turn)
+  return rawTexts.some(text => !hideText(text.trim(), botTrig))
+}
+
 // Committed rows of one events array never change afterwards: a stream chunk only grows
 // the reply being written, it never touches the events the window already holds. They
 // are cached on the events array alone (`WeakMap<events, Map<rosterVersion, entry>>`),

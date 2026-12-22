@@ -12,7 +12,7 @@ import { pageBefore, writingBlocks } from '../../../ds-bot/src/client/session-lo
 import { mentionableBots } from '../../../ds-bot/src/client/user-message.js'
 import { AgentEmptyHero } from './classic-sidebar.js'
 import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, useSessionFollow } from './session-chat.js'
-import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
+import { hasUserInputTurn, hasVisibleAssistantReply, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
 import { UserMessageText } from './user-text.js'
@@ -1638,28 +1638,25 @@ export const Transcript = memo(function Transcript({
   const dmWritingTurn = dmWriting ? (dmChat.log.writing?.turn ?? null) : null
   const dmWritingStep = dmWriting ? (dmChat.log.writing?.step ?? null) : null
   const dmWritingStartedAfterSeq = dmWriting ? (dmChat.log.writing?.startedAfterSeq ?? null) : null
-  const hasVisibleAssistantReply = (ev) => {
-    if (ev?.type !== 'assistant/message') return false
-    const content = ev.data?.message?.content
-    if (!Array.isArray(content)) return false
-    if (content.some(block => block?.type === 'tool-call')) return false
-    return content.some(block =>
-      (block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '')
-      || block?.type === 'image')
-  }
+  const isVisibleDmReply = (ev) => hasVisibleAssistantReply(ev, {
+    events: dmChat.log?.events,
+    roster,
+    sessionId: dmDisplaySessionId,
+    classic: Boolean(isClassic),
+  })
   const dmAssistantMeta = useMemo(() => {
     let count = 0
     let maxSeq = -1
     if (!isRoom && Array.isArray(dmChat.log?.events)) {
       for (const ev of dmChat.log.events) {
-        if (hasVisibleAssistantReply(ev)) {
+        if (hasVisibleAssistantReply(ev, { events: dmChat.log.events, roster, sessionId: dmDisplaySessionId, classic: Boolean(isClassic) })) {
           count += 1
           if (typeof ev.seq === 'number' && ev.seq > maxSeq) maxSeq = ev.seq
         }
       }
     }
     return { count, maxSeq }
-  }, [isRoom, dmChat.log?.events])
+  }, [isRoom, dmChat.log?.events, roster, dmDisplaySessionId, isClassic])
   const dmReplyRef = useRef({ sessionId: viewedSessionId, writing: dmWriting, turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count: dmAssistantMeta.count, maxSeq: dmAssistantMeta.maxSeq, pending: null })
   useEffect(() => {
     if (isRoom) {
@@ -1684,7 +1681,7 @@ export const Transcript = memo(function Transcript({
       }
       if (pending && !dmChat.loading && !dmChat.terminalError) {
         const matchesPendingStep = (ev) => {
-          if (!hasVisibleAssistantReply(ev)) return false
+          if (!isVisibleDmReply(ev)) return false
           if (pending.turn !== null && pending.step !== null) {
             return ev.data?.turn === pending.turn
               && (typeof ev.data?.step !== 'number' || ev.data.step >= pending.step)
@@ -1714,7 +1711,7 @@ export const Transcript = memo(function Transcript({
       maxSeq: baseSeq,
       pending,
     }
-  }, [isRoom, viewedSessionId, dmWriting, dmWritingTurn, dmWritingStep, dmWritingStartedAfterSeq, dmAssistantMeta, dmChat.loading, dmChat.paging, dmChat.terminalError, dmChat.log?.events, bot?.name, name])
+  }, [isRoom, viewedSessionId, dmDisplaySessionId, dmWriting, dmWritingTurn, dmWritingStep, dmWritingStartedAfterSeq, dmAssistantMeta, dmChat.loading, dmChat.paging, dmChat.terminalError, dmChat.log?.events, roster, isClassic, bot?.name, name])
 
   const roomReplyRef = useRef({ roomId: null, seeded: false, seen: new Set() })
   useEffect(() => {
