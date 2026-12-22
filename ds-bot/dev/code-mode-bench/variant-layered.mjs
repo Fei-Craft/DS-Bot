@@ -8,6 +8,7 @@ import {
   classifyToolTier,
   computeCatalogPrefixHash,
 } from '../../src/host/code-mode/catalog-lock.js'
+import { runCodeSchema, toolSearchSchema, waitForScriptSchema } from '../../src/host/code-mode/meta-tools.js'
 import { parseScriptCall } from '../../src/host/code-mode/parser.js'
 import { preflightScript } from '../../src/host/code-mode/preflight.js'
 import { buildBindings, renderDeltaBindings, renderScriptSdk, safeIdent, toolFingerprint } from '../../src/host/code-mode/sdk-gen.js'
@@ -21,87 +22,6 @@ const VARIANT_LABEL = 'Variant D: DS-Bot Layered Concurrent Code Mode v3'
 
 const CONCURRENCY_RE = /\bPromise\.(?:all|allSettled|race|any)\s*\(/
 const STORE_LOAD_RE = /\b(?:store|load)\s*\(/
-
-// Exact production meta-tool schemas mirrored from ds-bot/src/host/code-mode.js
-const REAL_RUN_CODE_SCHEMA = {
-  name: 'run_code',
-  description: [
-    'Execute JavaScript/TypeScript with top-level `await` in an isolated sandbox to orchestrate multiple tool calls, loops, branches, and parallel reads in one turn.',
-    'Only values passed to `text()`, `console.*`, `image()`, `notify()`, or returned from the script reach you; intermediate tool outputs stay inside the script.',
-    'Use `store(key, value, desc?)` / `load(key)` / `storeKeys()` for cross-turn state, and `ALL_TOOLS` / `searchTools(q)` / `describeTool(name)` for in-script tool introspection.',
-    'Pass multiline file bodies, patches, or scripts via the `inputs` object or leading/interleaved `// @input: name <<\'TAG\'` blocks and read them as `inputs.<name>`.',
-    'Prefix `// @script: {"startInBackground": true}` to launch a long job immediately and inspect or stop it later with `wait_for_script`.',
-  ].join(' '),
-  parameters: {
-    type: 'object',
-    properties: {
-      code: {
-        type: 'string',
-        description: 'JavaScript program with top-level await. Optional leading `// @script: {"startInBackground": true}` and leading/interleaved `// @input: name <<\'TAG\'` blocks are supported.',
-      },
-      inputs: {
-        type: 'object',
-        additionalProperties: { type: 'string' },
-        description: 'Optional named raw strings exposed as read-only `inputs.<name>` inside `code` to avoid JS string escaping for multiline patches, file bodies, or commands.',
-      },
-      description: {
-        type: 'string',
-        description: 'Optional short one-line summary of what this script does.',
-      },
-    },
-    required: ['code'],
-    additionalProperties: false,
-  },
-}
-
-const REAL_WAIT_FOR_SCRIPT_SCHEMA = {
-  name: 'wait_for_script',
-  description: 'Observe, check status of, or stop a running `run_code` script by its `toolCallId` (supports unambiguous ID prefixes). Use `action: "wait"` (default) to wait for completion or progress, `"status"` for an immediate snapshot, or `"kill"` to cancel the script and its active calls.',
-  parameters: {
-    type: 'object',
-    properties: {
-      toolCallId: {
-        type: 'string',
-        description: 'The toolCallId of the running run_code call (exact ID or unambiguous prefix).',
-      },
-      action: {
-        type: 'string',
-        enum: ['wait', 'status', 'kill'],
-        description: '"wait" (default) waits up to the foreground window, "status" returns immediately, "kill" stops the script and its active calls.',
-      },
-    },
-    required: ['toolCallId'],
-    additionalProperties: false,
-  },
-}
-
-const REAL_TOOL_SEARCH_SCHEMA = {
-  name: 'tool_search',
-  description: 'Search and inspect long-tail MCP, browser, office, document, computer, or connector tools for use inside `run_code` without changing the cached prompt prefix. Returns exact TypeScript signatures ready to call via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`.',
-  parameters: {
-    type: 'object',
-    properties: {
-      query: {
-        type: 'string',
-        description: 'Keyword, tool name, or namespace (e.g. "mcp.github", "browser", "issue", "sql").',
-      },
-      namespace: {
-        type: 'string',
-        description: 'Optional namespace filter such as "mcp.github", "browser", or "office".',
-      },
-      unlock: {
-        type: 'boolean',
-        description: 'When true (default), include full TypeScript signatures for matched tools so you can call them immediately inside run_code.',
-      },
-      limit: {
-        type: 'integer',
-        description: 'Maximum number of matching tools to return (default 10, max 25).',
-      },
-    },
-    required: ['query'],
-    additionalProperties: false,
-  },
-}
 
 function toolNameOf(tool) {
   return typeof tool === 'string' ? tool : (typeof tool?.name === 'string' ? tool.name : '')
@@ -133,9 +53,9 @@ function dotPathForTool(toolName) {
 function ensureControlMetaTools(controlTools) {
   const names = new Set(controlTools.map(toolNameOf))
   const out = controlTools.slice()
-  if (!names.has('run_code')) out.push(REAL_RUN_CODE_SCHEMA)
-  if (!names.has('wait_for_script')) out.push(REAL_WAIT_FOR_SCRIPT_SCHEMA)
-  if (!names.has('tool_search')) out.push(REAL_TOOL_SEARCH_SCHEMA)
+  if (!names.has('run_code')) out.push(runCodeSchema())
+  if (!names.has('wait_for_script')) out.push(waitForScriptSchema())
+  if (!names.has('tool_search')) out.push(toolSearchSchema())
   out.sort((a, b) => cmpCodeUnit(toolNameOf(a), toolNameOf(b)))
   return out
 }

@@ -11,6 +11,7 @@ import {
   isDirectTool,
   renderScriptSdk,
 } from '../../src/host/code-mode/sdk-gen.js'
+import { isMcpToolName, renderLazyMcpCatalog } from '../../src/host/mcp-lazy.js'
 
 const V2_DIRECTIVE_RE = /^[ \t]*\/\/\s*@(?:script|input)\b/
 const V2_HEREDOC_START_RE = /^[ \t]*\/\/\s*@input:\s*([A-Za-z_$][\w$]*)\s*<<\s*(['"]?)([A-Za-z0-9_-]+)\2[ \t]*$/
@@ -177,6 +178,23 @@ export function createNativeBaseline() {
     },
     describeDirectCall(toolName) {
       return { allowed: true, topLevel: true, softFallback: false, toolName }
+    },
+  }
+}
+
+// What `dev` sends with Code Mode off: MCP schemas are left out for a catalog of names and two
+// tools to look them up and call them.
+export function createLazyMcpBaseline(lazyMcpTools) {
+  return {
+    ...createNativeBaseline(),
+    id: 'native-lazy-mcp',
+    label: 'Baseline 1: Native Tools, MCP on demand (Code Mode Off)',
+    buildPromptAndSchemas(tools) {
+      const mcp = tools.filter(t => isMcpToolName(t.name))
+      const schemas = [...tools.filter(t => !isMcpToolName(t.name)), ...mcp.length > 0 ? lazyMcpTools : []]
+        .map(t => ({ name: t.name, description: t.description, parameters: t.parameters }))
+      const sdkText = renderLazyMcpCatalog(mcp)
+      return { schemas, sdkText, prefixHash: hashPrefix(schemas, sdkText) }
     },
   }
 }

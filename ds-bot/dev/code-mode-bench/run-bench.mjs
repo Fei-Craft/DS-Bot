@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Honest, Executable Head-to-Head Benchmark for DS-Bot Code Mode Architectures:
 //   Baseline 0: Native Tools (Code Mode Off)
+//   Baseline 1: Native Tools with MCP on demand, what dev sends (Code Mode Off)
 //   Variant A1: Unmodified DS-Bot v2 (hybrid)
 //   Variant A2: Unmodified DS-Bot v2 (script)
 //   Variant B:  DSH-style PTC (single entry + full static TS SDK + TS strip)
@@ -10,7 +11,7 @@
 // Rules enforced by this benchmark:
 //   1. ZERO hardcoded capability scores by variant ID: every test executes real variant code.
 //   2. ZERO fabricated multi-turn workload constants (no guessed turn counts or synthetic history tokens).
-//   3. Real DS-Bot + DSH tool catalogs (realChief default vs realTeamWithMcp vs explicitly-labeled syntheticPowerMcp).
+//   3. Built-in tools are captured from a real host; MCP servers are made up (see fixtures.mjs).
 
 import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -18,7 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { ERGONOMICS_CASES, LATE_MCP_TOOLS, PROFILES } from './fixtures.mjs'
-import { createNativeBaseline, createV2BaselineVariant } from './variant-v2-baseline.mjs'
+import { createLazyMcpBaseline, createNativeBaseline, createV2BaselineVariant } from './variant-v2-baseline.mjs'
 import { createDshPtcVariant } from './variant-dsh-ptc.mjs'
 import { createPiCodeModeVariant } from './variant-pi.mjs'
 import { createLayeredCodeModeVariant } from './variant-layered.mjs'
@@ -30,6 +31,9 @@ import { compactStructuredValue } from '../../src/host/code-mode/structured-trun
 import { ScriptWorkerPool } from '../../src/host/code-mode/sandbox-host.js'
 import { ScriptOutputLedger } from '../../src/host/code-mode/output.js'
 import { CONTROL_PLANE_TOOLS } from '../../src/host/code-mode/catalog-lock.js'
+import { LAZY_MCP_TOOLS } from '../../src/host/constants.js'
+import { createRuntime } from '../../index.js'
+import { fakeContext } from '../../test/fake-ctx.js'
 
 const approxTokens = bytes => Math.ceil(bytes / 3.8)
 const sha = str => createHash('sha256').update(str).digest('hex').slice(0, 12)
@@ -101,7 +105,7 @@ function attachExecutableCapabilities(variants) {
 }
 
 function evaluateScriptCase(variant, tc, tools) {
-  if (variant.id === 'native') return false
+  if (variant.id.startsWith('native')) return false
 
   if (variant.id === 'v2-hybrid' || variant.id === 'v2-script' || variant.id === 'layered-v3') {
     const res = variant.prepareCode(tc.code, {}, tools)
@@ -205,6 +209,8 @@ function evaluatePrefixCacheStability(variants, baseTools) {
   const withLateMcp = [...baseTools, ...LATE_MCP_TOOLS]
   const out = {}
   for (const v of variants) {
+    // The host pins the on-demand catalog in a warm Session, which this comparison does not run.
+    if (v.id === 'native-lazy-mcp') continue
     const sid = `bench-cache-${v.id}`
     const before = normalizePromptResult(v.id, v.buildPromptAndSchemas(baseTools, { sessionId: sid }))
     const after = normalizePromptResult(v.id, v.buildPromptAndSchemas(withLateMcp, { sessionId: sid }))
@@ -363,9 +369,22 @@ async function runLiveSandboxBench() {
   }
 }
 
+// The two on-demand MCP tools as the plugin defines them.
+async function lazyMcpTools() {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-bench-host-'))
+  const ctx = fakeContext()
+  try {
+    return createRuntime(ctx, { home, memoryReview: false }).teamTools.filter(tool => LAZY_MCP_TOOLS.includes(tool.name))
+  } finally {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
 async function main() {
   const variants = [
     createNativeBaseline(),
+    createLazyMcpBaseline(await lazyMcpTools()),
     createV2BaselineVariant('hybrid'),
     createV2BaselineVariant('script'),
     createDshPtcVariant(),
@@ -374,7 +393,7 @@ async function main() {
   ]
   attachExecutableCapabilities(variants)
 
-  // 1. Prompt & schema overhead across real Chief, Coding+2MCP, and Synthetic Heavy Multi-MCP profiles
+  // 1. Prompt and schema bytes per profile
   const overhead = {}
   for (const [profileKey, profile] of Object.entries(PROFILES)) {
     overhead[profileKey] = {}
@@ -384,11 +403,11 @@ async function main() {
     }
   }
 
-  // 2. Prefix cache stability on Real Coding Bot + 2 MCPs (+8 late Sentry MCP tools)
-  const cacheStability = evaluatePrefixCacheStability(variants, PROFILES.realTeamWithMcp.tools)
+  // 2. Prefix stability when 8 tools of a third MCP server arrive late
+  const cacheStability = evaluatePrefixCacheStability(variants, PROFILES.coderTwoMcp.tools)
 
-  // 3. 16-case Executable Ergonomics & Capability Matrix (Real Coding Bot + GitHub & Postgres MCP)
-  const ergonomics = evaluateErgonomics(variants, PROFILES.realTeamWithMcp.tools)
+  // 3. Accepted ways of writing a script
+  const ergonomics = evaluateErgonomics(variants, PROFILES.coderTwoMcp.tools)
 
   // 4. Real QuickJS-ng sandbox, budget-adaptive compaction & durable store micro-benchmark
   const sandbox = await runLiveSandboxBench()
