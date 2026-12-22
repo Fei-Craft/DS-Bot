@@ -258,16 +258,17 @@ export function createLayeredCodeModeVariant(options = {}) {
       try {
         const { code: unfenced } = unwrapCodeFences(rawCode)
         const parsed = parseScriptCall(unfenced, explicitInputs)
-        const { code: jsCode } = stripTypeScriptSyntax(parsed.code)
+        const erased = stripTypeScriptSyntax(parsed.code)
+        const jsCode = erased.code
         if (Array.isArray(tools) && tools.length > 0) {
           const bindings = buildBindings(tools, 'layered')
           const schemaByName = new Map(tools.map(t => [toolNameOf(t), t]))
           const check = preflightScript({
-            code: jsCode,
+            code: parsed.code,
+            erased,
             bindings,
             toolSchemas: schemaByName,
             topLevelTools: CONTROL_PLANE_TOOLS,
-            alreadyStripped: true,
           })
           if (!check.ok) {
             return { ok: false, reason: check.message, code: jsCode, inputs: parsed.inputs }

@@ -183,7 +183,7 @@ export function preflightScript({
   toolSchemas,
   topLevelTools,
   unloadedPacks = [],
-  alreadyStripped = false,
+  erased,
 } = {}) {
   const source = typeof code === 'string' ? code : ''
   const lines = source.replace(/\r\n/g, '\n').split('\n')
@@ -195,7 +195,7 @@ export function preflightScript({
     return { line, column, message, lineText }
   }
 
-  const jsCode = alreadyStripped ? source : stripTypeScriptSyntax(source).code
+  const { code: jsCode, error: stripError } = erased ?? stripTypeScriptSyntax(source)
 
   let ast
   try {
@@ -206,7 +206,9 @@ export function preflightScript({
       allowReturnOutsideFunction: true,
       locations: true,
     })
-  } catch (error) {
+  } catch (parseError) {
+    // acorn stops at the first type annotation, so the stripper's error is the real one.
+    const error = stripError?.loc ? stripError : parseError
     const rawMsg = String(error?.message ?? 'Syntax error').replace(ACORN_LOC_SUFFIX_RE, '').trim()
     const diagMsg = MODULE_SYNTAX_RE.test(rawMsg)
       ? 'Module import/export syntax is not available in run_code scripts; use declared tools.* bindings instead.'

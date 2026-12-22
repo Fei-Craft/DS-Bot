@@ -113,7 +113,7 @@ const RUN_CODE_DESCRIPTION = [
 
 const WAIT_FOR_SCRIPT_DESCRIPTION = 'Observe, check status of, or stop a running `run_code` script by its `toolCallId` (supports unambiguous ID prefixes). Use `action: "wait"` (default) to wait for completion or progress, `"status"` for an immediate snapshot, or `"kill"` to cancel the script and its active calls.'
 
-const TOOL_SEARCH_DESCRIPTION = 'Search and inspect long-tail MCP, browser, office, document, computer, or connector tools for use inside `run_code` without changing the cached prompt prefix. Returns exact TypeScript signatures ready to call via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`.'
+const TOOL_SEARCH_DESCRIPTION = 'Search and inspect the tools that are only listed by name (Bot, group, capability, connector and schedule management, MCP servers, browser, office, computer) for use inside `run_code`. Returns exact TypeScript signatures ready to call via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`.'
 
 function formatFailureMessage(err, statementAt) {
   let message = err?.message || String(err ?? 'Script execution failed')
@@ -753,14 +753,15 @@ export class CodeModeExecutor {
           : self.config.mode === 'layered'
             ? CONTROL_PLANE_TOOLS
             : TOP_LEVEL_ONLY_TOOLS
-        const { code: execCode } = stripTypeScriptSyntax(parsed.code)
+        const erased = stripTypeScriptSyntax(parsed.code)
+        const execCode = erased.code
         const check = preflightScript({
-          code: execCode,
+          code: parsed.code,
+          erased,
           bindings,
           toolSchemas: schemaByName,
           topLevelTools,
           unloadedPacks,
-          alreadyStripped: true,
         })
         if (!check.ok) {
           throw new Error(check.message)

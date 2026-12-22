@@ -342,6 +342,59 @@ describe('stripTypeScriptSyntax', () => {
   })
 })
 
+// Every case runs: a wrong erasure usually still parses and only shows in the result.
+describe('erased scripts compute what TypeScript would', () => {
+  const run = async (code, globals = {}) => {
+    const { code: js, error } = stripTypeScriptSyntax(code)
+    assert.equal(error, undefined, error?.message)
+    return new Function(...Object.keys(globals), `return (async () => {${js}\n})()`)(...Object.values(globals))
+  }
+  const cases = [
+    ['cast before arithmetic', 'const count = 5; return count as number - 1', 4],
+    ['cast before a comparison', 'const n = 3; return n as number > 2', true],
+    ['cast to a qualified type', "const v = { Item: 'WRONG', ok: true }; const w = v as API.Item; return w.ok", true],
+    ['cast to an indexed type', "const v = { id: 7 }; const w = v as Rows[number]['item']; return w.id", 7],
+    ['cast to a function type', 'const f = (() => 2) as () => number; return f() + 1', 3],
+    ['cast at a line end before a bracket', 'const a = [1, 2] as number[]\n;[3].forEach(n => a.push(n)); return a.length', 3],
+    ['generic call as the only type', "return (await Promise.all<string>(['a', 'b'])).join('')", 'ab'],
+    ['generic constructor as the only type', 'return new Set<string>(["a", "a"]).size', 1],
+    ['generic method as the only type', 'return [1, 2, 3].reduce<number>((a, b) => a + b, 0)', 6],
+    ['two type arguments inside a call', 'return Array.from(new Map<string, number>([["a", 1]]))[0][1]', 1],
+    ['type predicate', "const isS = (x: unknown): x is string => typeof x === 'string'; return ['a', 1].filter(isS).length", 1],
+    ['ternary with arrow branches', 'const f = (on: boolean) => on ? (a: number) => a : (b: number) => -b; return f(false)(4)', -4],
+    ['non-ASCII names and types', 'const 数量: 类型 = 3 as 类型; return 数量 + 1', 4],
+    ['comparisons that look like type arguments', 'const [a, b, c, d] = [1, 2, 4, 3]; const f = (x, y) => [x, y]; return f(a < b, c > (d)).join()', 'true,true'],
+    ['the same beside real types', 'const n: number = 1; const f = (x, y) => x && y; return f(n < 2, 4 > (3))', true],
+  ]
+  for (const [name, code, expected] of cases) {
+    test(name, async () => assert.deepEqual(await run(code), expected))
+  }
+
+  test('a call before a generic call does not run twice or fail after its effect', async () => {
+    const written = []
+    const result = await run("await write('a'); return Promise.all<string>([Promise.resolve('b')])", { write: async x => { written.push(x) } })
+    assert.deepEqual([written, result], [['a'], ['b']])
+  })
+
+  test('valid JavaScript stays untouched, including what TypeScript refuses', () => {
+    for (const js of ['let a = 010; return a', 'with (inputs) { text(x) }', 'const as = 1; return as', 'label: for (;;) { break label }', 'if (i < n) x > (y)']) {
+      assert.deepEqual(stripTypeScriptSyntax(js), { code: js, stripped: false })
+    }
+  })
+})
+
+test('preflight names the real error and line in a script with types', () => {
+  const at = code => preflightScript({ code }).diagnostics?.[0]
+  const unsupported = at('const a: number = 1\nenum Color { Red }')
+  assert.match(unsupported.message, /enum is not supported in run_code/)
+  assert.deepEqual([unsupported.line, unsupported.lineText], [2, 'enum Color { Red }'])
+  // acorn alone would blame the annotation on line 1.
+  assert.equal(at('const a: number = 1\nconst b = [1,,}').line, 2)
+  assert.equal(at('const a: number = 1\nfoo(').line, 2)
+  assert.match(at("const a: number = 1\nimport x from 'y'").message, /import\/export syntax is not available/)
+  assert.equal(preflightScript({ code: '} function escape() {' }).ok, false)
+})
+
 describe('createDshPtcVariant', () => {
   test('exposes DSH-style PTC interface with fence unwrap, TS strip, dual MCP proxy, catalog diff, and retained vars', async () => {
     const variant = createDshPtcVariant()
