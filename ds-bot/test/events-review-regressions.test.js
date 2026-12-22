@@ -5738,4 +5738,34 @@ test('R13-P2-4/5: multi-account mail searchUnread preserves account.address as a
   assert.equal(p5.emitted, 2, 'remaining unseen arrivals must not be dropped and must deliver on next poll')
   const allUids = rt.events.ledger.listEvents({ includeShared: true }).filter(e => e.watchId === mailWatch.id).map(e => e.meta.uid).sort()
   assert.deepEqual(allUids, ['a-new-1', 'a-new-2', 'a-new-3', 'a-new-4', 'b-new-1', 'b-new-2'])
+
+  // Scenario 4: One-shot multi-account Mail Watch with unequal timestamps across accounts
+  // MUST emit oldest-first so the earliest arrival (10:01 in m2) triggers the one-shot watch,
+  // not an interleaved later message (10:02 in m1).
+  const oneShotMail = await rt.events.saveWatch({
+    name: 'One-shot multi-account chronological',
+    kind: 'mail',
+    mode: 'wake',
+    once: true,
+    target: { kind: 'bot', botId: 'b1' },
+    config: { folder: 'INBOX', limit: 10, fastPath: { coalesceMs: 0 } },
+  }, { isUser: true })
+  rowsByAccount = { m1: [], m2: [] }
+  assert.equal((await rt.events.pollWatch(oneShotMail.id)).emitted, 0) // empty baseline
+  rowsByAccount = {
+    m1: [
+      { uid: 'os-a-1003', date: '2026-12-21T10:03:00.000Z', from: 'a@corp.test', subject: 'At 10:03' },
+      { uid: 'os-a-1002', date: '2026-12-21T10:02:00.000Z', from: 'a@corp.test', subject: 'At 10:02' },
+    ],
+    m2: [
+      { uid: 'os-b-1001', date: '2026-12-21T10:01:00.000Z', from: 'b@corp.test', subject: 'At 10:01 (oldest)' },
+    ],
+  }
+  const osPoll = await rt.events.pollWatch(oneShotMail.id)
+  assert.equal(osPoll.ok, true)
+  assert.equal(osPoll.emitted, 1)
+  const osEvents = rt.events.ledger.listEvents({ includeShared: true }).filter(e => e.watchId === oneShotMail.id)
+  assert.equal(osEvents.length, 1)
+  assert.equal(osEvents[0].meta.uid, 'os-b-1001', 'one-shot multi-account watch must trigger on the oldest arrival (10:01)')
+  assert.equal(rt.events.router.getWatch(oneShotMail.id).status, 'completed')
 })

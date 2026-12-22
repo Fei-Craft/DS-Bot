@@ -1899,7 +1899,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     // and excess unseen arrivals remain unmarked for delivery on subsequent polls.
     const unseenByAccount = new Map()
     const seenInBatch = new Set()
-    for (const msg of messages) {
+    for (let order = 0; order < messages.length; order += 1) {
+      const msg = messages[order]
       const uid = String(msg?.uid ?? msg?.id ?? '')
       if (!uid) continue
       const msgAccount = String(cfg.account || msg?.accountId || msg?.accountEmail || '')
@@ -1911,7 +1912,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         bucket = []
         unseenByAccount.set(msgAccount, bucket)
       }
-      bucket.push({ msg, uid, msgAccount, key })
+      bucket.push({ msg, uid, msgAccount, key, order })
     }
 
     const selected = []
@@ -1933,7 +1934,10 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       }
     }
 
-    for (const { msg, uid, msgAccount, key } of [...selected].reverse()) {
+    // Restore oldest-first emission order from the newest-first input order so multi-account
+    // round-robin interleaving never causes out-of-order alerts (e.g., one-shot watches).
+    selected.sort((a, b) => b.order - a.order)
+    for (const { msg, uid, msgAccount, key } of selected) {
       seenUids.add(key)
       const from = String(msg.from ?? '')
       const subject = String(msg.subject ?? '(no subject)')
