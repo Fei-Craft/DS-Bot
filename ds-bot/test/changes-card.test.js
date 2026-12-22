@@ -13,8 +13,9 @@ const react = {
   useState: initial => [initial, () => {}], useEffect: () => {}, useRef: current => ({ current }),
   useLayoutEffect: () => {}, useMemo: make => make(), useCallback: fn => fn, Fragment: 'fragment',
 }
+const markdown = []
 const require = (name) => {
-  const platform = { react, 'react-dom': { createPortal: node => node }, '@deepseek-ai/dsh-client-ui-primitives': { MarkdownText: () => null } }
+  const platform = { react, 'react-dom': { createPortal: node => node }, '@deepseek-ai/dsh-client-ui-primitives': { MarkdownText: props => { markdown.push(props); return null } } }
   if (!(name in platform)) throw new Error(`no platform module ${name}`)
   return platform[name]
 }
@@ -106,4 +107,27 @@ test('a stacked block keeps the last change line of the turn it shows', () => {
   assert.equal(second.length, 2)
   assert.equal(second[0].changes.seq, 7)
   assert.equal(second[1].changes.seq, 9)
+})
+
+test('each group bubble passes only its own file evidence to the desktop renderer (#4455)', () => {
+  const bot = { id: 'b1', name: 'Flint' }
+  const opened = []
+  const props = {
+    bot, texts: ['See `a.js`'], sessionId: 'r1', time: 1,
+    roster: { prefs: {}, byId: { b1: bot }, roomsById: {} },
+    actions: { openFile: target => opened.push(target) },
+  }
+  const files = [{ path: 'out/artifact.md' }]
+  markdown.length = 0
+  all(GroupMessage({ ...props, changes: row, files }), 'bt-changes')
+  all(GroupMessage(props), 'bt-changes')
+  assert.equal(markdown.length, 2)
+  assert.equal(markdown[0].groupFiles.changes, row)
+  assert.equal(markdown[0].groupFiles.files, files)
+  assert.equal(markdown[1].groupFiles.changes, undefined)
+  assert.equal(markdown[1].groupFiles.files?.length ?? 0, 0)
+  markdown[0].onOpenFile({ path: 'src/a.js', line: 2 })
+  assert.equal(opened[0].sessionId, 'r1')
+  assert.equal(opened[0].botId, 'b1')
+  assert.equal(opened[0].line, 2)
 })

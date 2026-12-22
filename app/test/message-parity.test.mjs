@@ -2082,3 +2082,32 @@ test('desktop GFM terminates URL tokens and fallback links at full-width punctua
     }
   }
 })
+
+test('group inline filenames resolve only against this reply, preserving line ranges (#4455)', async () => {
+  const opened = []
+  const render = groupFiles => mountDom(React.createElement(MarkdownText, {
+    text: '`Panel.test.js:12` `report.md#L3-L7` `shared.js` `unknown.js` `src/explicit.js`',
+    groupFiles,
+    onOpenFile: target => opened.push(target),
+  }))
+  const view = render({
+    changes: { total: 3, files: [{ path: 'src/Panel.test.js' }, { path: 'a/shared.js' }, { path: 'b/shared.js' }] },
+    files: [{ path: 'src/Panel.test.js' }, { path: 'C:\\docs\\report.md' }],
+  })
+  try {
+    const chips = Array.from(view.host.querySelectorAll('.dsb-file-ref'))
+    assert.deepEqual(chips.map(el => el.getAttribute('data-file-ref')), ['src/Panel.test.js', 'C:\\docs\\report.md', 'src/explicit.js'])
+    for (const chip of chips) await React.act(async () => { clickEl(chip) })
+    assert.deepEqual(plain(opened), [
+      { path: 'src/Panel.test.js', line: 12 },
+      { path: 'C:\\docs\\report.md', line: 3, endLine: 7 },
+      { path: 'src/explicit.js' },
+    ])
+  } finally { view.unmount() }
+  for (const groupFiles of [{}, { changes: { total: 9, files: [{ path: 'other/Panel.test.js' }] } }]) {
+    const other = render(groupFiles)
+    try {
+      assert.deepEqual(Array.from(other.host.querySelectorAll('.dsb-file-ref'), el => el.getAttribute('data-file-ref')), ['src/explicit.js'])
+    } finally { other.unmount() }
+  }
+})

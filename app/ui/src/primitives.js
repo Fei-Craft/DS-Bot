@@ -18,7 +18,7 @@ import { MENTION_ORIGIN } from '../../../ds-bot/src/client/text.js'
 import { ArchiveIcon, CloseIcon, DownloadIcon, GearIcon, PersonIcon, SlidersIcon, SpinnerIcon, StackIcon } from '../../../ds-bot/src/client/icons.js'
 import { remarkCjkAutolink } from './cjk-autolink.js'
 import { renderHighlightedBlock, useHighlightedCode } from './code-highlight.js'
-import { FileRefChip, isInlineCodeFilePath, matchFileMention, parseLocalFileHref, remarkFileReferences } from './file-references.js'
+import { FileRefChip, groupFileMentions, isInlineCodeFilePath, matchFileMention, parseLocalFileHref, remarkFileReferences } from './file-references.js'
 import { fileSizeText } from './image-cache.js'
 import { MarkdownImage, MarkdownImageSession, isLocalMarkdownImage, normalizeMarkdownImageContext } from './markdown-image.js'
 import { MathExpression, escapeCurrencyDollars, normalizeMathDelimiters, remarkCjkFriendlyStrong, remarkGuardCurrencyMath, serializeMathCopySelection } from './math-render.js'
@@ -512,7 +512,7 @@ const linkBehavior = (openP, href) => {
     : { target: '_blank', rel: 'noopener noreferrer' }
 }
 
-function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMentions, onOpenPreview: openP, ...rest }) {
+function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMentions, groupNames, onOpenPreview: openP, ...rest }) {
   const inPre = useContext(InPreContext)
   const inLink = useContext(InLinkContext)
   const text = plainChildrenText(children)
@@ -527,7 +527,7 @@ function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMenti
     }
   }
   if (!inPre && !inLink && (typeof onOpenFile === 'function' || typeof onRevealFolder === 'function')) {
-    const mention = matchFileMention(text, fileMentions)
+    const mention = matchFileMention(text, groupNames ?? fileMentions)
     if (mention) {
       return h(FileRefChip, {
         target: { path: mention.path, line: mention.line ?? null, endLine: mention.endLine ?? null, isDir: mention.isDir === true, display: mention.display ?? mention.path },
@@ -539,7 +539,7 @@ function InlineCode({ className, children, onOpenFile, onRevealFolder, fileMenti
       })
     }
     const parsed = isInlineCodeFilePath(text)
-    if (parsed) {
+    if (parsed && (!groupNames || parsed.isDir || parsed.path.includes('/'))) {
       return h(FileRefChip, {
         target: parsed,
         label: text,
@@ -560,7 +560,7 @@ function MarkdownImg(props) {
 // External http(s) links open outside the window; in-page hash anchors (including GFM
 // footnotes), mailto: links, and Bot mention links stay in-page; local file/folder links
 // open in the workspace right panel.
-const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions, onOpenPreview: openP }) => ({
+const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions, groupNames, onOpenPreview: openP }) => ({
   img: MarkdownImg,
   a: ({ node: _node, children, ...props }) => {
     const href = typeof props.href === 'string' ? props.href.trim() : ''
@@ -588,7 +588,7 @@ const elements = ({ labels, onOpenFile, onRevealFolder, fileMentions, onOpenPrev
   },
   table: ({ node: _node, children, ...props }) => h('div', { className: 'md-table-wrap', tabIndex: 0 }, h('table', props, children)),
   pre: ({ node, children }) => h(CodeBlock, { labels, startLine: node?.position?.start?.line, preNode: node }, children),
-  code: ({ node: _node, ...props }) => h(InlineCode, { ...props, onOpenFile, onRevealFolder, fileMentions, onOpenPreview: openP }),
+  code: ({ node: _node, ...props }) => h(InlineCode, { ...props, onOpenFile, onRevealFolder, fileMentions, groupNames, onOpenPreview: openP }),
 })
 
 const SAFE_URL_PROTOCOL_RE = /^(https?|ircs?|mailto|xmpp)$/i
@@ -674,7 +674,8 @@ const STREAM_SPLIT_MIN = 512
 const DESKTOP_SPLIT_OPTIONS = { allowDuplicateHeadings: true }
 
 // The class keeps the `_markdown` stem that the Bot views' styles give DSH's Markdown.
-export const MarkdownText = memo(function MarkdownText({ text, labels, variant, streaming = false, onOpenFile, onRevealFolder, fileMentions, onOpenPreview: openP, sessionId, botId, imageBaseDir }) {
+export const MarkdownText = memo(function MarkdownText({ text, labels, variant, streaming = false, onOpenFile, onRevealFolder, fileMentions, groupFiles, onOpenPreview: openP, sessionId, botId, imageBaseDir }) {
+  const groupNames = useMemo(() => groupFiles && groupFileMentions(groupFiles), [groupFiles])
   const linkFiles = typeof onOpenFile === 'function' || typeof onRevealFolder === 'function'
   const outerImageCtx = normalizeMarkdownImageContext(useContext(MarkdownImageSession))
   const resolvedSessionId = outerImageCtx?.sessionId ?? (typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId.trim() : null)
@@ -694,8 +695,8 @@ export const MarkdownText = memo(function MarkdownText({ text, labels, variant, 
     : (linkFiles ? markdownUrlTransform : defaultSafeUrlTransform)
   // New element types on every render would remount each code block as a reply streams in.
   const components = useMemo(
-    () => elements({ labels, onOpenFile, onRevealFolder, fileMentions, onOpenPreview: openP }),
-    [labels?.code?.copyLabel, labels?.code?.copiedLabel, onOpenFile, onRevealFolder, fileMentions, openP],
+    () => elements({ labels, onOpenFile, onRevealFolder, fileMentions, groupNames, onOpenPreview: openP }),
+    [labels?.code?.copyLabel, labels?.code?.copiedLabel, onOpenFile, onRevealFolder, fileMentions, groupNames, openP],
   )
   const onCopy = useCallback((event) => {
     const selection = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null

@@ -122,6 +122,7 @@ const { outputFiles } = await build({
           return {
             contents: `
               export const FileRefChip = () => null
+              export const groupFileMentions = () => new Map()
               export const isInlineCodeFilePath = () => null
               export const matchFileMention = () => null
               export const parseLocalFileHref = () => null

@@ -248,6 +248,25 @@ export function isInlineCodeFilePath(raw) {
   return null
 }
 
+// A group reply can describe a different workspace from the room. Resolve
+// shorthand only from that reply, never from another Bot or a previous post.
+export function groupFileMentions({ changes, files }) {
+  const names = new Map()
+  const changed = Array.isArray(changes?.files) ? changes.files : []
+  // The host caps change summaries. An omitted file might have the same name.
+  if (changes?.total > changed.length) return names
+  for (const file of [...changed, ...(Array.isArray(files) ? files : [])]) {
+    const path = file?.path
+    if (typeof path !== 'string' || !path.trim()) continue
+    const base = basenameOf(path)
+    if (!base) continue
+    const prior = names.get(base)
+    if (prior === undefined) names.set(base, { path })
+    else if (prior?.path !== path) names.set(base, null)
+  }
+  return names
+}
+
 /**
  * Matches a candidate string inside a turn's `fileMentions` map (produced/delivered files).
  */
