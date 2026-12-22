@@ -2400,19 +2400,22 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   assert.match(reemittedDirectNonSummary.text, /Updated.*pack-00: Direct-render non-summary edit/, 'non-summary epoch advance followed directly by render() must re-emit folded pack update against headEntries')
   await commitDelta(reemittedDirectNonSummary)
 
-  // 4f. Bulk delta notice stays bounded under featurePacksCatalogBudgetTokens by folding
-  //     descriptions / capping extreme bursts while preserving full machine source.entries.
+  // 4f. Bulk delta notice stays strictly within featurePacksCatalogBudgetTokens even
+  //     at the minimum budget (120) with long 32-char names across all 3 buckets.
+  rt.config.featurePacksCatalogBudgetTokens = 120
   const bulkNames = []
-  for (let i = 0; i < 30; i += 1) {
-    const name = `bulk-${String(i).padStart(2, '0')}`
+  for (let i = 0; i < 24; i += 1) {
+    const name = `very-long-bulk-pack-name-item-${String(i).padStart(2, '0')}`
     await rt.capabilitySave({ name, kind: 'skill', content: 'body', description: `Bulk description ${'b'.repeat(90)}` }, { ui: true })
     bulkNames.push(name)
   }
-  rt.state.bots.chief.packs = [...many, 'checkpoint-new', ...bulkNames]
+  await rt.capabilitySave({ name: 'pack-01', kind: 'skill', content: 'body', description: 'Updated in bulk burst' }, { ui: true })
+  await rt.capabilitySave({ name: 'pack-02', kind: 'skill', content: 'body', description: 'Updated in bulk burst 2' }, { ui: true })
+  rt.state.bots.chief.packs = [...many.slice(0, 12), 'checkpoint-new', ...bulkNames]
   const bulkDelta = rt.consumeFeaturePackDelta('chief', committedSession)
   assert.match(bulkDelta.text, /list_capabilities/)
-  assert.ok(bulkDelta.text.length < 1_000, `bulk delta notice must stay compact under budget, got ${bulkDelta.text.length} chars`)
-  assert.equal(Object.keys(bulkDelta.entries).length, many.length + 1 + bulkNames.length)
+  assert.ok(bulkDelta.text.length <= 480, `bulk delta notice must stay strictly within 120-token budget, got ${bulkDelta.text.length} chars`)
+  assert.equal(Object.keys(bulkDelta.entries).length, 12 + 1 + bulkNames.length)
 })
 
 test('feature catalog invalidates pre-commit budget-folded edits and recovers committed baseline across cold restarts', async t => {
@@ -2691,6 +2694,62 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   assert.equal(coldEnv5b.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionE2 } }), '', 'named-section retirement must not resurrect # Feature packs from another section')
   assert.equal(coldEnv5b.rt.consumeFeaturePackDelta('chief', coldSessionE2), undefined)
 
+  // 5c. Named-section feature-packs re-assertion matching node-0 text advances stopIdx so
+  //     earlier pre-patch user/message deltas are superseded after cold restart.
+  const coldStateReassert = team()
+  coldStateReassert.capabilities = {
+    items: {
+      alpha: { ...mcp('alpha'), approved: true },
+      beta: { ...mcp('beta'), approved: true },
+    },
+  }
+  coldStateReassert.bots.chief.packs = ['alpha']
+  const coldEnv5c = await setup({ state: coldStateReassert })
+  t.after(() => coldEnv5c.dispose())
+  const alphaOnlyHead = '# Feature packs\n- alpha: Echo service\nCall use_pack when a task needs one of these packs.'
+  const coldSessionReassert = {
+    id: 'chief',
+    surface: { nodes: [0, 1, 2] },
+    eventAt: seq => {
+      if (seq === 0) {
+        return {
+          type: 'system/message',
+          data: {
+            message: {
+              role: 'system',
+              content: [{ type: 'text', text: alphaOnlyHead }],
+              source: { sections: [{ name: 'feature-packs', contentIndex: 0 }] },
+            },
+          },
+        }
+      }
+      if (seq === 1) {
+        return {
+          type: 'user/message',
+          data: {
+            role: 'user',
+            content: [{ type: 'text', text: '[Feature packs updated]' }],
+            source: { kind: 'ds-bot-feature-packs-update', form: 'snapshot', entries: { alpha: 'Echo service', beta: 'Echo service' } },
+          },
+        }
+      }
+      if (seq === 2) {
+        return {
+          type: 'system/message',
+          data: {
+            message: {
+              role: 'system',
+              content: [{ type: 'text', text: alphaOnlyHead }],
+              source: { sections: [{ name: 'feature-packs', contentIndex: 0 }] },
+            },
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  assert.equal(coldEnv5c.rt.consumeFeaturePackDelta('chief', coldSessionReassert), undefined, 'explicit named-section feature-packs re-assertion must supersede earlier user/message delta')
+
   // 6. Cold restart with a collapsed pack updated via committed user/message delta,
   //    followed by in-place compaction/summary wiping that delta: headEntries must NOT
   //    be polluted with the delta's description, so post-compaction consumeFeaturePackDelta
@@ -2774,11 +2833,14 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   t.after(() => restartEnv1.dispose())
   const restartEvents = []
   const restartSession = { id: 'chief', surface: { nodes: [] }, eventAt: seq => restartEvents[seq] }
+  const restartFinish1 = restartEnv1.ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
   const epoch0Head = restartEnv1.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: restartSession } })
   assert.match(epoch0Head, /- alpha: Echo service/)
-  assert.equal(persistedParts.chief?.featurePacksEpoch, 0)
+  assert.equal(persistedParts.chief?.featurePacksEpoch, undefined, 'featurePacksEpoch must not persist before system/message commits')
   restartEvents[0] = { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: epoch0Head }], source: { kind: 'system-prompt' } } } }
   restartSession.surface.nodes = [0]
+  await restartFinish1(restartSession, restartEvents[0])
+  assert.equal(persistedParts.chief?.featurePacksEpoch, 0)
 
   // Owner adds beta, compaction bumps epoch 0 -> 1, then process restarts before next assemble.
   restartEnv1.rt.contextRuntime.bumpEpoch('chief', 'dsh-compaction')
@@ -2796,15 +2858,25 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   const restartEnv2 = await setup({ state: restartState2, beforeLoad: ({ rt }) => makePersistedRt(rt) })
   t.after(() => restartEnv2.dispose())
   // Even if consumeFeaturePackDelta runs before assemble after restart, persisted epoch
-  // must stay at 0 until assemble refreshes the catalog.
+  // must stay at 0 until assemble refreshes and commits the catalog.
   const preAssembleRestartDelta = restartEnv2.rt.consumeFeaturePackDelta('chief', restartSession)
   assert.match(preAssembleRestartDelta.text, /Added.*beta: Echo service/)
   assert.equal(persistedParts.chief?.featurePacksEpoch, 0)
-  const epoch1Refreshed = restartEnv2.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: restartSession } })
+  // An aborted/uncommitted assemble must NOT advance persisted featurePacksEpoch, so a
+  // subsequent restart still refreshes to live instead of freezing old epoch-0 node-0.
+  const abortedEpoch1Render = restartEnv2.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: restartSession } })
+  assert.match(abortedEpoch1Render, /- beta: Echo service/)
+  assert.equal(persistedParts.chief?.featurePacksEpoch, 0, 'uncommitted assemble must not advance persisted featurePacksEpoch')
+
+  const restartEnv2b = await setup({ state: restartState2, beforeLoad: ({ rt }) => makePersistedRt(rt) })
+  t.after(() => restartEnv2b.dispose())
+  const restartFinish2b = restartEnv2b.ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
+  const epoch1Refreshed = restartEnv2b.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: restartSession } })
   assert.match(epoch1Refreshed, /- alpha: Echo service/)
-  assert.match(epoch1Refreshed, /- beta: Echo service/, 'compaction + restart before assemble must refresh to live catalog')
-  assert.equal(persistedParts.chief?.featurePacksEpoch, 1)
+  assert.match(epoch1Refreshed, /- beta: Echo service/, 'compaction + aborted assemble + restart must still refresh to live catalog')
   restartEvents[0] = { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: epoch1Refreshed }], source: { kind: 'system-prompt' } } } }
+  await restartFinish2b(restartSession, restartEvents[0])
+  assert.equal(persistedParts.chief?.featurePacksEpoch, 1)
 
   // Same-epoch restart (epoch === featurePacksEpoch === 1) must keep node-0 frozen.
   const restartState3 = team()

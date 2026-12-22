@@ -13,6 +13,20 @@ const HEAP_LIMIT_BYTES = 128 * 1024 * 1024
 const STACK_LIMIT_BYTES = 1024 * 1024
 const MEM_CHECK_INTERVAL_MS = 10
 const MEM_USED_RE = /^memory used\s+\d+\s+(\d+)/m
+const MAX_ANSWER_CHARS = 45_000
+const MAX_ERROR_CHARS = 8_000
+
+function boundAnswer(text) {
+  if (typeof text !== 'string' || text.length <= MAX_ANSWER_CHARS) return text
+  const suffix = `\n[truncated: browser_exec returned ${text.length} chars; capped at ${MAX_ANSWER_CHARS}. Narrow your script output.]`
+  return `${text.slice(0, Math.max(0, MAX_ANSWER_CHARS - suffix.length))}${suffix}`
+}
+
+function boundError(text) {
+  if (typeof text !== 'string' || text.length <= MAX_ERROR_CHARS) return text
+  const suffix = '... [truncated]'
+  return `${text.slice(0, Math.max(0, MAX_ERROR_CHARS - suffix.length))}${suffix}`
+}
 
 const quickjsPromise = newQuickJSWASMModuleFromVariant(variant)
 
@@ -101,13 +115,23 @@ const PRELUDE = `'use strict';
       logChars += line.length + 1
     }
   }
+  const MAX_ANSWER_CHARS = 45_000
+  const MAX_ERROR_CHARS = 8_000
+  const boundText = (value, limit, isAnswer) => {
+    if (typeof value !== 'string' || value.length <= limit) return value
+    const suffix = isAnswer
+      ? '\\n[truncated: browser_exec returned ' + value.length + ' chars; capped at ' + limit + '. Narrow your script output.]'
+      : '... [truncated]'
+    const keep = limit > suffix.length ? limit - suffix.length : 0
+    return StringSlice.call(value, 0, keep) + suffix
+  }
   const console = { log: recordLog, info: recordLog, warn: recordLog, error: recordLog, debug: noop }
   const settle = value => {
     let text = null
     try {
       const resolved = value === undefined ? (logs.length > 0 ? ArrayJoin.call(logs, '\\n') : undefined) : value
-      text = resolved === undefined ? null : serialize(resolved)
-    } catch (error) { finish(null, describe(error)); return }
+      text = resolved === undefined ? null : boundText(serialize(resolved), MAX_ANSWER_CHARS, true)
+    } catch (error) { finish(null, boundText(describe(error), MAX_ERROR_CHARS, false)); return }
     finish(text, null)
   }
   let run
@@ -115,13 +139,13 @@ const PRELUDE = `'use strict';
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
     run = new AsyncFunction(...names, 'done', 'setTimeout', 'clearTimeout', 'console', '"use strict";\\n' + body)
   } catch (error) {
-    finish(null, describe(error))
+    finish(null, boundText(describe(error), MAX_ERROR_CHARS, false))
     return
   }
   PromiseThen.call(
     run(...helpers, done, setTimeout, clearTimeout, console),
     value => settle(answer ?? value),
-    error => finish(null, describe(error)),
+    error => finish(null, boundText(describe(error), MAX_ERROR_CHARS, false)),
   )
 })`
 
@@ -140,14 +164,14 @@ let guestDepth = 0
 let activeSliceStart = null
 
 function withGuestCpu(fn) {
-  if (guestDepth === 0) activeSliceStart = Date.now()
+  if (guestDepth === 0) activeSliceStart = performance.now()
   guestDepth += 1
   try {
     return fn()
   } finally {
     guestDepth -= 1
     if (guestDepth === 0 && activeSliceStart !== null) {
-      guestCpuMs += Date.now() - activeSliceStart
+      guestCpuMs += Math.max(0, performance.now() - activeSliceStart)
       activeSliceStart = null
     }
   }
@@ -208,7 +232,9 @@ function sendDone(answer, error) {
   ended = true
   clearAllTimers()
   const valid = (typeof answer === 'string' || answer === null) && (typeof error === 'string' || error === null)
-  send(valid ? { type: 'done', answer, error } : { type: 'done', answer: null, error: 'Script produced an answer that is not text.' })
+  send(valid
+    ? { type: 'done', answer: boundAnswer(answer), error: boundError(error) }
+    : { type: 'done', answer: null, error: 'Script produced an answer that is not text.' })
 }
 
 function readStringOrNull(handle) {
@@ -324,8 +350,8 @@ const start = async ({ body, names, wait }) => {
     // script firing an unawaited approval-gated write cannot spin indefinitely while paused.
     qjsRuntime.setInterruptHandler(() => {
       if (ended) return true
-      const now = Date.now()
-      const elapsedCpuMs = guestCpuMs + (activeSliceStart !== null ? now - activeSliceStart : 0)
+      const now = performance.now()
+      const elapsedCpuMs = guestCpuMs + (activeSliceStart !== null ? Math.max(0, now - activeSliceStart) : 0)
       if (elapsedCpuMs >= cpuLimitMs) {
         cpuLimitTriggered = true
         return true

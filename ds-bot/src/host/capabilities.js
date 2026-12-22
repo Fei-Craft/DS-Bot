@@ -2437,11 +2437,13 @@ export function install(rt) {
         const msg = ev?.data?.message ?? ev?.data
         const sections = msg?.source?.sections
         let nextBlockText = activeBlockText
+        let explicitFeaturePacksPatch = false
         if (Array.isArray(sections)) {
           // Named-section patch (e.g. DSH 0.3.0): sections omitted here stay active;
           // an entry for `feature-packs` without contentIndex/text retires it.
           for (const sec of sections) {
             if (sec?.name !== 'feature-packs') continue
+            explicitFeaturePacksPatch = true
             if (typeof sec.contentIndex === 'number' && Array.isArray(msg?.content)) {
               const block = msg.content[sec.contentIndex]
               nextBlockText = parseFeaturePackBlock(typeof block?.text === 'string' ? block.text : '').text
@@ -2456,7 +2458,7 @@ export function install(rt) {
           // Flattened full prompt snapshot (DSH 0.2.2 createSystemMessage).
           nextBlockText = parseFeaturePackBlock(textOfSessionEvent(ev)).text
         }
-        if (nextBlockText !== activeBlockText) {
+        if (explicitFeaturePacksPatch || nextBlockText !== activeBlockText) {
           activeBlockText = nextBlockText
           lastFeaturePacksChangeIdx = i
         }
@@ -2515,20 +2517,40 @@ export function install(rt) {
     if (estimateTokens(fullText) <= budget) return fullText
     const compactText = buildLines(false)
     if (estimateTokens(compactText) <= budget) return compactText
-    // Extreme bulk change exceeding budget even with names only: cap each list cleanly.
-    const capNames = (label, names, maxItems) => {
-      if (names.length === 0) return null
-      if (names.length <= maxItems) return `- ${label}: ${names.join(', ')}`
-      return `- ${label}: ${names.slice(0, maxItems).join(', ')} (+${names.length - maxItems} more)`
-    }
-    const perBucket = Math.max(4, Math.floor((budget - estimateTokens(header) - 24) / 12))
-    return [
+    // Extreme bulk change exceeding budget even with names only: trim the largest
+    // buckets iteratively until the rendered notice strictly fits within `budget`.
+    const buckets = [
+      { label: 'Added (callable via use_pack)', names: added.map(e => e.name) },
+      { label: 'Updated', names: updated.map(e => e.name) },
+      { label: 'Removed', names: removed },
+    ].filter(bucket => bucket.names.length > 0)
+    const limits = buckets.map(bucket => bucket.names.length)
+    const noticeFooter = 'Call list_capabilities for the complete updated catalog and descriptions.'
+    const renderCapped = () => [
       header,
-      capNames('Added (callable via use_pack)', added.map(e => e.name), perBucket),
-      capNames('Updated', updated.map(e => e.name), perBucket),
-      capNames('Removed', removed, perBucket),
-      'Call list_capabilities for the complete updated catalog and descriptions.',
-    ].filter(Boolean).join('\n')
+      ...buckets.map((bucket, idx) => {
+        const cap = limits[idx]
+        if (cap <= 0) return `- ${bucket.label}: (+${bucket.names.length} items)`
+        if (bucket.names.length <= cap) return `- ${bucket.label}: ${bucket.names.join(', ')}`
+        return `- ${bucket.label}: ${bucket.names.slice(0, cap).join(', ')} (+${bucket.names.length - cap} more)`
+      }),
+      noticeFooter,
+    ].join('\n')
+    let capped = renderCapped()
+    while (estimateTokens(capped) > budget) {
+      let bestIdx = -1
+      let bestCap = 0
+      for (let i = 0; i < limits.length; i += 1) {
+        if (limits[i] > bestCap) {
+          bestCap = limits[i]
+          bestIdx = i
+        }
+      }
+      if (bestIdx < 0) break
+      limits[bestIdx] -= 1
+      capped = renderCapped()
+    }
+    return capped
   }
   const renderCatalogData = sessionId => {
     const bot = botOfSession(sessionId)
@@ -2594,8 +2616,8 @@ export function install(rt) {
   const ensureFrozenCatalog = (sessionId, session, { allowEpochRefresh = false } = {}) => {
     const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
     const persistedEpoch = rt.contextRuntime?.featurePacksEpochOf?.(sessionId)
-    const persistedRefresh = persistedEpoch !== undefined && persistedEpoch !== epoch
     const cached = frozenCatalogs.get(sessionId)
+    const persistedRefresh = cached === undefined && persistedEpoch !== undefined && persistedEpoch !== epoch
     const refreshPending = allowEpochRefresh && (pendingCompactionRefresh.delete(sessionId) || persistedRefresh)
     if (!refreshPending && cached !== undefined && cached.epoch === epoch) return cached
     const isEpochAdvance = allowEpochRefresh && (refreshPending || (cached !== undefined && cached.epoch !== epoch))
@@ -2607,6 +2629,10 @@ export function install(rt) {
         // node-0 head baseline for collapsed rows and keep a refresh queued for the
         // next system-prompt/assemble.
         priorDeliveredBySession.set(sessionId, cached.headEntries ?? cached.deliveredEntries)
+        pendingCompactionRefresh.add(sessionId)
+      } else if (persistedRefresh) {
+        // Compaction + restart observed inside consumeFeaturePackDelta before
+        // system-prompt/assemble: queue refresh for the next system-prompt/assemble.
         pendingCompactionRefresh.add(sessionId)
       }
       // Cold restart, reload, or mid-turn in-place compaction where system/message was NOT
@@ -2644,9 +2670,9 @@ export function install(rt) {
         text: restored.text,
         headEntries: restored.headEntries,
         deliveredEntries: restored.deliveredEntries,
+        needsEpochPersist: allowEpochRefresh && persistedEpoch !== epoch,
       }
       frozenCatalogs.set(sessionId, entry)
-      if (allowEpochRefresh) rt.contextRuntime?.setFeaturePacksEpoch?.(sessionId, epoch)
       return entry
     }
     const data = renderCatalogData(sessionId)
@@ -2671,9 +2697,9 @@ export function install(rt) {
       text: data.text,
       headEntries,
       deliveredEntries,
+      needsEpochPersist: allowEpochRefresh && persistedEpoch !== epoch,
     }
     frozenCatalogs.set(sessionId, entry)
-    if (allowEpochRefresh) rt.contextRuntime?.setFeaturePacksEpoch?.(sessionId, epoch)
     return entry
   }
   const catalogFor = (sessionId, session) => {
@@ -2748,6 +2774,14 @@ export function install(rt) {
       }
       return
     }
+    if (event.type === 'system/message' || event.type === 'assistant/message') {
+      const cached = frozenCatalogs.get(sessionId)
+      if (cached?.needsEpochPersist && (rt.contextRuntime?.epochOf?.(sessionId) ?? 0) === cached.epoch) {
+        rt.contextRuntime?.setFeaturePacksEpoch?.(sessionId, cached.epoch)
+        cached.needsEpochPersist = false
+      }
+      return
+    }
     if (event.type === 'compaction/summary') {
       const prev = frozenCatalogs.get(sessionId)
       if (prev !== undefined) priorDeliveredBySession.set(sessionId, prev.headEntries ?? prev.deliveredEntries)
@@ -2765,6 +2799,9 @@ export function install(rt) {
         pendingCompactionRefresh.add(sessionId)
       } else if (!hasCommittedSystemHead(sessionId, session)) {
         frozenCatalogs.delete(sessionId)
+      } else if (event.type === 'turn/end' && cached.needsEpochPersist) {
+        rt.contextRuntime?.setFeaturePacksEpoch?.(sessionId, cached.epoch)
+        cached.needsEpochPersist = false
       }
     }
     if (event.type !== 'turn/end') return
