@@ -44,7 +44,7 @@ const UNSUPPORTED_NONE_ERROR = {
   },
 }
 
-async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initialModels, liveSelections, holdModels, userData: sharedUserData, skipSignIn = false } = {}) {
+async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initialModels, liveSelections, holdModels, holdRoute, extraRoutes, extraBots, userData: sharedUserData, skipSignIn = false } = {}) {
   const ownUserData = sharedUserData === undefined
   const userData = sharedUserData ?? await fs.mkdtemp(join(tmpdir(), 'ds-bot-3846-'))
   let authorization
@@ -159,6 +159,7 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initia
       models: initialModels ? structuredClone(initialModels) : [{ id: 'gpt-5.4', name: 'GPT-5.4' }],
       compat: { supportsDeveloperRole: true },
     },
+    ...(extraRoutes ? structuredClone(extraRoutes) : {}),
   }
   let revision = 0
   const piAiFiber = ctx.plugin(dshPiAi, { providers: structuredClone(routes) })
@@ -223,6 +224,7 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initia
           model: 'openai-chatgpt/gpt-6.3-astra',
           ...(selections ? { appliedModel: 'openai-chatgpt/gpt-6.3-astra' } : {}),
         },
+        ...(extraBots ? structuredClone(extraBots) : {}),
       },
       rooms: {},
       prefs: {},
@@ -240,7 +242,10 @@ async function createChatGPTStack(t, { catalogModels, onResponsesRequest, initia
   installProviders(rt)
   const request = async (method) => {
     if (method === 'chatgpt:status') return signIn.status()
-    if (method === 'chatgpt:route') return relay.route()
+    if (method === 'chatgpt:route') {
+      if (holdRoute?.next !== undefined) await holdRoute.next
+      return relay.route()
+    }
     if (method === 'chatgpt:models') {
       if (holdModels?.next !== undefined) await holdModels.next
       return signIn.listModels()
@@ -824,4 +829,221 @@ test('PR #3861 R2: a restarted host keeps the learned unsupported effort and nev
   const secondTurn = await stack2.runTurn('gpt-6.3-astra', undefined)
   assert.equal(secondTurn.finish.reason.kind, 'stop')
   assert.equal(secondNoneRequests, 0, 'a restarted process sends no reasoning.effort=none request')
+})
+
+test('PR #3861 R3-1: concurrent synchronize paused on chatgpt:route does not write stale off back after dropOffLocally', async (t) => {
+  const holdRoute = {}
+  const holdModels = {}
+  let releaseRoute
+  let releaseModels
+  const stack = await createChatGPTStack(t, {
+    catalogModels: astraCatalog,
+    initialModels: [{ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', reasoningEfforts: { off: 'none', low: 'low', high: 'high' } }],
+    holdRoute,
+    holdModels,
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      astraSuccess(res, 'msg_3861_r3_stale_sync')
+    },
+  })
+  await stack.rt.chatgptModels()
+
+  // Hold both chatgpt:route and chatgpt:models so the initial synchronize write is exposed.
+  holdRoute.next = new Promise(resolve => { releaseRoute = resolve })
+  holdModels.next = new Promise(resolve => { releaseModels = resolve })
+  const refresh = stack.rt.chatgptModels()
+  await new Promise(resolve => setImmediate(resolve))
+
+  // While synchronize is paused before write(), a 400 drops off from settings.
+  const turn = await stack.runTurn('gpt-6.3-astra', 'off')
+  assert.equal(turn.finish.reason.kind, 'stop')
+  assert.equal(stack.routes['openai-chatgpt'].models.find(m => m.id === 'gpt-6.3-astra')?.reasoningEfforts?.off, undefined)
+
+  // Release chatgpt:route while chatgpt:models is STILL paused; stale snapshot must not restore off.
+  holdRoute.next = undefined
+  releaseRoute()
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(
+    stack.routes['openai-chatgpt'].models.find(m => m.id === 'gpt-6.3-astra')?.reasoningEfforts?.off,
+    undefined,
+    'initial synchronize write must re-read latest models and not write back dropped off',
+  )
+
+  holdModels.next = undefined
+  releaseModels()
+  await refresh
+  assert.equal(stack.routes['openai-chatgpt'].models.find(m => m.id === 'gpt-6.3-astra')?.reasoningEfforts?.off, undefined)
+})
+
+test('PR #3861 R3-2: restarted host strips stored off when /v1/models omits supported_reasoning_levels and clears live session effort', async (t) => {
+  const userData = await fs.mkdtemp(join(tmpdir(), 'ds-bot-3861-restart-omit-'))
+  t.after(() => fs.rm(userData, { recursive: true, force: true }))
+
+  const stack1 = await createChatGPTStack(t, {
+    userData,
+    catalogModels: astraCatalog,
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      astraSuccess(res, 'msg_3861_r3_omit_1')
+    },
+  })
+  await stack1.rt.chatgptModels()
+  await stack1.runTurn('gpt-6.3-astra', 'off')
+
+  const persisted = async () => {
+    try {
+      const raw = await fs.readFile(join(userData, 'chatgpt-signin.enc'))
+      return JSON.parse(safeStorage.decryptString(raw)).unsupportedEfforts?.['gpt-6.3-astra'] ?? []
+    } catch { return [] }
+  }
+  const until = Date.now() + 5_000
+  while (!(await persisted()).includes('none') && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok((await persisted()).includes('none'))
+
+  // Restart with settings still containing off='none', live session stuck on 'off', and /v1/models omitting levels.
+  const stack2 = await createChatGPTStack(t, {
+    userData,
+    skipSignIn: true,
+    initialModels: [{ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', reasoningEfforts: { off: 'none', low: 'low', high: 'high' } }],
+    catalogModels: [{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list' }],
+    liveSelections: [['b1', { provider: 'openai-chatgpt', model: 'gpt-6.3-astra', reasoningEffort: 'off' }]],
+    onResponsesRequest: (_body, res) => astraSuccess(res, 'msg_3861_r3_omit_2'),
+  })
+  await stack2.rt.chatgptModels()
+  const stored = stack2.routes['openai-chatgpt'].models.find(m => m.id === 'gpt-6.3-astra')
+  assert.equal(stored?.reasoningEfforts?.off, undefined, 'restarted host must strip stale off=none even when catalog omits levels')
+  assert.equal(Object.hasOwn(stored ?? {}, 'unsupportedOff'), false, 'transient unsupportedOff marker must not leak into saved provider models')
+  assert.deepEqual(
+    (await stack2.rt.reasoningOf('openai-chatgpt/gpt-6.3-astra'))?.efforts?.map(e => e.id),
+    ['low', 'high'],
+  )
+  assert.deepEqual(
+    stack2.selections.get('b1'),
+    { provider: 'openai-chatgpt', model: 'gpt-6.3-astra' },
+    'restarted sync must clear stale live session reasoningEffort=off',
+  )
+})
+
+test('PR #3861 R3-3: non-local HTTP routes keep user reasoningEffort when resolveModelInfo fails or omits reasoning during team syncModels', async (t) => {
+  const stack = await createChatGPTStack(t, {
+    catalogModels: astraCatalog,
+    initialModels: [{ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', reasoningEfforts: { off: 'none', low: 'low', high: 'high' } }],
+    extraRoutes: {
+      deepseek: {
+        displayName: 'DeepSeek',
+        api: 'openai-responses',
+        baseURL: 'http://127.0.0.1:1/v1',
+        apiKeyEnv: 'OPENAI_CHATGPT_API_KEY',
+        models: [{ id: 'v4-pro', name: 'V4 Pro' }],
+      },
+    },
+    extraBots: {
+      bDeep: {
+        id: 'bDeep',
+        name: 'Deep',
+        sessionId: 'bDeep',
+        model: 'deepseek/v4-pro',
+        appliedModel: 'deepseek/v4-pro',
+      },
+    },
+    liveSelections: [
+      ['b1', { provider: 'openai-chatgpt', model: 'gpt-6.3-astra', reasoningEffort: 'off' }],
+      ['bDeep', { provider: 'deepseek', model: 'v4-pro', reasoningEffort: 'high' }],
+    ],
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      astraSuccess(res, 'msg_3861_r3_deepseek')
+    },
+  })
+  const origResolve = stack.ctx.llm.resolveModelInfo.bind(stack.ctx.llm)
+  stack.ctx.llm.resolveModelInfo = async (provider, model) => {
+    if (provider === 'deepseek') throw new Error('transient model metadata failure')
+    return origResolve(provider, model)
+  }
+
+  await stack.rt.chatgptModels()
+  const turn = await stack.runTurn('gpt-6.3-astra', 'off')
+  assert.equal(turn.finish.reason.kind, 'stop')
+
+  assert.deepEqual(
+    stack.selections.get('b1'),
+    { provider: 'openai-chatgpt', model: 'gpt-6.3-astra' },
+    'ChatGPT session still drops unsupported off',
+  )
+  assert.deepEqual(
+    stack.selections.get('bDeep'),
+    { provider: 'deepseek', model: 'v4-pro', reasoningEffort: 'high' },
+    'unrelated non-local provider session must keep user-selected reasoningEffort=high when resolveModelInfo fails',
+  )
+})
+
+test('PR #3861 R3-4: concurrent ChatGPT stream on another model is not blocked by pending 400 syncModels while affected stream still waits', async (t) => {
+  let releaseSync
+  let syncStarted
+  const syncStartedPromise = new Promise(resolve => { syncStarted = resolve })
+  const holdSync = new Promise(resolve => { releaseSync = resolve })
+  let holdOnce = true
+  const stack = await createChatGPTStack(t, {
+    catalogModels: [
+      ...astraCatalog,
+      {
+        slug: 'gpt-5.4',
+        display_name: 'GPT-5.4',
+        visibility: 'list',
+        default_reasoning_level: 'none',
+        supported_reasoning_levels: ['none', 'low', 'medium', 'high'],
+      },
+    ],
+    onResponsesRequest: (body, res) => {
+      if (body.model === 'gpt-6.3-astra' && body.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(UNSUPPORTED_NONE_ERROR))
+        return
+      }
+      astraSuccess(res, `msg_${body.model.replace(/[^a-z0-9]/gi, '_')}`)
+    },
+  })
+  await stack.rt.chatgptModels()
+
+  const origSyncModels = stack.rt.syncModels
+  stack.rt.syncModels = async () => {
+    if (holdOnce) {
+      holdOnce = false
+      syncStarted()
+      await holdSync
+    }
+    return origSyncModels?.()
+  }
+
+  let turnAFinished = false
+  const turnA = stack.runTurn('gpt-6.3-astra', 'off').then((res) => {
+    turnAFinished = true
+    return res
+  })
+  await syncStartedPromise
+
+  // While Bot A's 400-triggered syncModels is stalled, Bot B on gpt-5.4 finishes immediately.
+  const turnBOutcome = await Promise.race([
+    stack.runTurn('gpt-5.4', 'off'),
+    new Promise(resolve => setTimeout(() => resolve('timeout'), 1_000)),
+  ])
+  assert.notEqual(turnBOutcome, 'timeout', 'concurrent stream on gpt-5.4 must not wait for gpt-6.3-astra convergence')
+  assert.equal(turnBOutcome.finish.reason.kind, 'stop')
+  assert.equal(turnAFinished, false, 'affected gpt-6.3-astra stream must still wait for its own convergence')
+
+  releaseSync()
+  const turnAOutcome = await turnA
+  assert.equal(turnAOutcome.finish.reason.kind, 'stop')
 })

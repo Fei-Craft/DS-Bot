@@ -950,3 +950,49 @@ test('a stored record with malformed learned efforts fails closed', async t => {
     assert.deepEqual(broken.status(), { state: 'temporarily-unavailable' }, 'a malformed learned-effort record must fail closed')
   }
 })
+
+test('recordUnsupportedEffort rejects slugs over 128 chars, guards queued store writes by authEpoch, and flags unsupportedOff on listModels', async t => {
+  const f = await fixture(t, {
+    models: [{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list' }],
+  })
+  await f.login()
+
+  assert.equal(f.client.recordUnsupportedEffort('x'.repeat(129), 'none'), false, 'over-length slug must be refused before persisting')
+  assert.equal('unsupportedEfforts' in await f.stored(), false)
+
+  assert.equal(f.client.recordUnsupportedEffort('gpt-6.3-astra', 'none'), true)
+  const listed = await f.client.listModels()
+  assert.equal(listed[0].unsupportedOff, true, 'listModels exposes unsupportedOff=true when none was learned even if levels are omitted')
+
+  const until = Date.now() + 3_000
+  while (!((await f.stored()).unsupportedEfforts?.['gpt-6.3-astra'] ?? []).includes('none') && Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.deepEqual((await f.stored()).unsupportedEfforts?.['gpt-6.3-astra'], ['none'])
+
+  // Ensure a queued write from before authEpoch changed cannot resurrect learned efforts after sign-out.
+  let releaseWrite
+  const holdWrite = new Promise(resolve => { releaseWrite = resolve })
+  let delayOnce = true
+  const origWrite = fs.rename
+  const f2 = await fixture(t, {
+    models: [{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list' }],
+    fs: {
+      ...fs,
+      async rename(a, b) {
+        if (delayOnce && String(b).endsWith('chatgpt-signin.enc')) {
+          delayOnce = false
+          await holdWrite
+        }
+        return origWrite(a, b)
+      },
+    },
+  })
+  await f2.login()
+  assert.equal(f2.client.recordUnsupportedEffort('gpt-6.3-astra', 'none'), true)
+  const outPromise = f2.client.signOut()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  releaseWrite()
+  await outPromise
+  assert.equal('unsupportedEfforts' in await f2.stored(), false, 'sign-out must not retain unsupportedEfforts from an earlier write')
+})

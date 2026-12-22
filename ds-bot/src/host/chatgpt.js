@@ -31,9 +31,10 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   const enabled = env.DS_BOT_APP === '1'
   const call = (method, body) => enabled ? request(method, body) : Promise.resolve(unsupported())
   let pending = Promise.resolve()
-  // 400 / unsupported-effort convergence has its own chain: a finished stream waits for
-  // it, never for an unrelated model-catalog refresh that may be slow or stuck.
-  let effortPending = Promise.resolve()
+  // 400 / unsupported-effort convergence is tracked per model slug so a finished stream
+  // only waits for convergence affecting its own model and never for unrelated models or
+  // catalog refreshes that may be slow or stuck.
+  const effortPendingByModel = new Map()
   // Settings mutations from either chain still run one at a time.
   let writes = Promise.resolve()
   const withWrites = (work) => {
@@ -42,7 +43,12 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     return result
   }
   const droppedOffModels = new Set()
+  let accountEpoch = 0
   let lastAccountKey
+  const clearDroppedOff = () => {
+    accountEpoch += 1
+    droppedOffModels.clear()
+  }
   const accountKeyOf = (status) => {
     const email = typeof status?.account?.email === 'string' ? status.account.email.trim().toLowerCase() : ''
     const name = typeof status?.account?.name === 'string' ? status.account.name.trim().toLowerCase() : ''
@@ -52,10 +58,10 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
     if (!status || typeof status !== 'object') return
     const nextKey = accountKeyOf(status)
     if (status.state === 'signed-out' || status.state === 'needs-sign-in' || status.state === 'signing-in') {
-      droppedOffModels.clear()
+      clearDroppedOff()
       if (status.state === 'signed-out') lastAccountKey = undefined
     } else if (lastAccountKey !== undefined && nextKey !== undefined && nextKey !== lastAccountKey) {
-      droppedOffModels.clear()
+      clearDroppedOff()
     }
     if (nextKey !== undefined) lastAccountKey = nextKey
   }
@@ -123,13 +129,19 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       }
       await rt.syncModels?.()
     }
-    const result = effortPending.then(() => withWrites(work))
-    effortPending = result.catch(() => {})
+    const prev = effortPendingByModel.get(modelSlug) ?? Promise.resolve()
+    const result = prev.then(() => withWrites(work))
+    const settled = result.catch(() => {})
+    effortPendingByModel.set(modelSlug, settled)
+    void settled.finally(() => {
+      if (effortPendingByModel.get(modelSlug) === settled) effortPendingByModel.delete(modelSlug)
+    })
     return result
   }
   const synchronize = (status, refreshModels = false) => {
     const work = async () => {
       trackAccount(status)
+      const syncEpoch = accountEpoch
       const settings = serviceOf(rt.ctx, 'settings')
       const credentials = serviceOf(rt.ctx, 'credentials')
       if (!settings || !credentials) throw unavailable()
@@ -152,27 +164,59 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       await credentials.set(KEY_REF, route.secret)
       const write = list => withWrites(async () => {
         // The sync owns the route's connection and models; what the provider page set
-        // beside them (its retry policy) stays.
-        const stored = section(settings)?.user?.providers?.[CHATGPT_PROVIDER]
+        // beside them (its retry policy) stays. Always re-read live models inside the
+        // write lock so a concurrent dropOffLocally is never overwritten by an old snapshot.
+        const latestSection = section(settings)
+        const stored = latestSection?.user?.providers?.[CHATGPT_PROVIDER]
         const { displayName: _name, api: _api, baseURL: _url, apiKeyEnv: _ref, models: _models, compat: _compat, ...kept } = stored && typeof stored === 'object' ? stored : {}
+        const latestStored = Array.isArray(latestSection?.value?.providers?.[CHATGPT_PROVIDER]?.models)
+          ? latestSection.value.providers[CHATGPT_PROVIDER].models
+          : []
+        const latestModels = list !== undefined
+          ? stripDroppedOffFromModels(list, latestStored)
+          : stripDroppedOffFromModels(latestStored)
         const profile = { ...kept, displayName: 'ChatGPT Plan', api: 'openai-responses', baseURL: route.baseURL,
-          apiKeyEnv: KEY_REF, models: list, compat: { supportsDeveloperRole: true },
+          apiKeyEnv: KEY_REF, models: latestModels, compat: { supportsDeveloperRole: true },
         }
-        await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', CHATGPT_PROVIDER], value: profile }], section(settings)?.revision)
+        await settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', CHATGPT_PROVIDER], value: profile }], latestSection?.revision)
         rt.dropCatalog()
       })
-      if (previous) await write(models)
+      if (previous) await write(undefined)
       if (refreshModels || status.state === 'connected') models = await call('chatgpt:models')
+      let hydratedAny = false
+      if (Array.isArray(models) && syncEpoch === accountEpoch) {
+        for (const item of models) {
+          if (item?.unsupportedOff === true && typeof item?.id === 'string') {
+            if (recordDroppedOff(item.id)) hydratedAny = true
+          }
+        }
+      }
+      const cleanModels = Array.isArray(models)
+        ? models.map((item) => {
+          if (!item || typeof item !== 'object' || !Object.prototype.hasOwnProperty.call(item, 'unsupportedOff')) return item
+          const { unsupportedOff: _unsupportedOff, ...rest } = item
+          return rest
+        })
+        : []
       // Seed the route with bare ids/names so saveProviderModels writes the normalized
       // pi-ai fields (input, contextWindow, reasoningEfforts) without leaving extra keys.
-      if (!previous && models.length) {
-        await write(models.map(({ id, name }) => ({ id, ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}) })))
+      if (!previous && cleanModels.length) {
+        await write(cleanModels.map(({ id, name }) => ({ id, ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}) })))
       }
-      if (models.length) {
-        const sanitized = stripDroppedOffFromModels(models, previous?.models)
-        await withWrites(() => rt.saveProviderModels({ provider: CHATGPT_PROVIDER, models: sanitized }))
+      if (cleanModels.length) {
+        let strippedOff = false
+        await withWrites(() => {
+          const latestModels = section(settings)?.value?.providers?.[CHATGPT_PROVIDER]?.models
+          const sanitized = stripDroppedOffFromModels(cleanModels, latestModels)
+          if (Array.isArray(latestModels) && latestModels.some((entry) => {
+            const id = typeof entry?.id === 'string' ? entry.id.trim().toLowerCase() : ''
+            return id && droppedOffModels.has(id) && entry?.reasoningEfforts && Object.prototype.hasOwnProperty.call(entry.reasoningEfforts, 'off')
+          })) strippedOff = true
+          return rt.saveProviderModels({ provider: CHATGPT_PROVIDER, models: sanitized })
+        })
+        if (hydratedAny || strippedOff) await rt.syncModels?.()
       }
-      return models
+      return cleanModels
     }
     const result = pending.then(work)
     pending = result.catch(() => {})
@@ -207,33 +251,38 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
   // A finished ChatGPT stream waits only for its own 400 / unsupported-effort local
   // convergence; an unrelated startup sync or "Refresh models" (up to 30s) never holds
   // the turn open.
-  const waitEffortPending = (signal) => {
-    if (signal?.aborted) return Promise.resolve()
-    if (!signal) return effortPending.catch(() => {})
+  const waitEffortPending = (modelSlug, signal) => {
+    if (!modelSlug || signal?.aborted) return Promise.resolve()
+    const pendingForModel = effortPendingByModel.get(modelSlug)
+    if (!pendingForModel) return Promise.resolve()
+    if (!signal) return pendingForModel.catch(() => {})
     return new Promise((resolve) => {
       const onAbort = () => resolve()
       signal.addEventListener('abort', onAbort, { once: true })
-      void effortPending.catch(() => {}).finally(() => {
+      void pendingForModel.catch(() => {}).finally(() => {
         signal.removeEventListener('abort', onAbort)
         resolve()
       })
     })
   }
-  const wrapChatGPTStream = (options, stream) => {
+  const wrapChatGPTStream = (options, stream, originalEffort = options?.reasoningEffort) => {
     if (!enabled || options?.provider !== CHATGPT_PROVIDER || !stream || typeof stream[Symbol.asyncIterator] !== 'function') return stream
+    const modelSlug = typeof options?.model === 'string' ? options.model.trim().toLowerCase() : ''
+    const maySendNone = originalEffort === undefined || originalEffort === 'off'
     return (async function* () {
       try {
         yield* stream
       } finally {
-        await waitEffortPending(options.signal)
+        if (maySendNone) await waitEffortPending(modelSlug, options.signal)
       }
     })()
   }
   rt.ctx.on?.('llm/stream', function cacheAffinitySession(options, next) {
     if (affinityOriginal.has(options)) return next()
+    const incomingEffort = options?.reasoningEffort
     const stripOff = enabled
       && options?.provider === CHATGPT_PROVIDER
-      && options?.reasoningEffort === 'off'
+      && incomingEffort === 'off'
       && typeof options?.model === 'string'
       && droppedOffModels.has(options.model.trim().toLowerCase())
     let cacheSessionId
@@ -255,21 +304,21 @@ export function install(rt, { env = process.env, request = appChatGPTRequest, ip
       }
     }
     const rewriteSession = cacheSessionId !== undefined && cacheSessionId !== options.sessionId
-    if (!rewriteSession && !stripOff) return wrapChatGPTStream(options, next())
+    if (!rewriteSession && !stripOff) return wrapChatGPTStream(options, next(), incomingEffort)
     if (!Object.isFrozen(options)) {
       if (rewriteSession) {
         affinityOriginal.set(options, options.sessionId)
         options.sessionId = cacheSessionId
       }
       if (stripOff) delete options.reasoningEffort
-      return wrapChatGPTStream(options, next())
+      return wrapChatGPTStream(options, next(), incomingEffort)
     }
     const { reasoningEffort: _droppedEffort, ...baseOptions } = options
     const nextOptions = stripOff ? baseOptions : { ...options }
     if (rewriteSession) nextOptions.sessionId = cacheSessionId
     const rewritten = Object.freeze(nextOptions)
     affinityOriginal.set(rewritten, options.sessionId)
-    return wrapChatGPTStream(options, rt.ctx.llm.stream(rewritten))
+    return wrapChatGPTStream(options, rt.ctx.llm.stream(rewritten), incomingEffort)
   })
   // Contribute standard session-affinity routing headers (`x-session-affinity`,
   // `x-session-id`) through DSH's official `llm-pi-ai/request-headers` waterfall

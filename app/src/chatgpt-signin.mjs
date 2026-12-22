@@ -75,12 +75,14 @@ function modelSummary(model, unsupportedSet) {
     ? [...new Set(model.input_modalities.filter(kind => INPUT_MODALITIES.has(kind)))]
     : []
   const reasoningEfforts = reasoningEffortsOf(model, unsupportedSet)
+  const unsupportedOff = Boolean(unsupportedSet?.has('none'))
   return {
     id: model.slug,
     name: model.display_name,
     ...(contextWindow ? { contextWindow } : {}),
     ...(inputModalities.length > 0 ? { inputModalities } : {}),
     ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
+    ...(unsupportedOff ? { unsupportedOff: true } : {}),
   }
 }
 
@@ -522,7 +524,7 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
     if (epoch !== undefined && epoch !== authEpoch) return false
     const slug = typeof id === 'string' ? id.trim().toLowerCase() : ''
     const level = typeof effort === 'string' ? effort.trim().toLowerCase() : ''
-    if (!slug || !level || !Object.prototype.hasOwnProperty.call(REASONING_LEVELS, level)) return false
+    if (!slug || slug.length > 128 || !level || !Object.prototype.hasOwnProperty.call(REASONING_LEVELS, level)) return false
     let levels = unsupportedEfforts.get(slug)
     if (levels?.has(level)) return false
     if (!levels) {
@@ -536,9 +538,10 @@ export async function createChatGPTSignIn({ userData, safeStorage, fs, platform 
     levels.add(level)
     // Persist the learned capability beside the account's credentials (encrypted store,
     // bounded non-secret data). Failure to persist must not break the live request.
+    const capturedEpoch = authEpoch
     const snapshot = serializeEfforts()
     void exclusive(async () => {
-      if (state !== 'connected' || !record) return
+      if (capturedEpoch !== authEpoch || signingOutCount > 0 || state !== 'connected' || !record) return
       const next = { ...record }
       if (snapshot === undefined) delete next.unsupportedEfforts
       else next.unsupportedEfforts = snapshot

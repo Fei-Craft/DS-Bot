@@ -1353,6 +1353,8 @@ export function install(rt) {
   }
 
   async function needsEffortReset(sessionId, ref, modelScope) {
+    const isChatGPT = splitRef(ref)?.provider === 'openai-chatgpt'
+    if (!isLocal(ref) && !isChatGPT) return false
     const agent = serviceOf(ctx, 'agents')?.get?.(sessionId)
     let current = agent?.model?.current?.()
     if (current === undefined) {
@@ -1363,6 +1365,7 @@ export function install(rt) {
     }
     if (current?.reasoningEffort === undefined) return false
     const reasoning = await reasoningOf(ref, modelScope)
+    if (isChatGPT && (!Array.isArray(reasoning?.efforts) || reasoning.efforts.length === 0)) return false
     return !reasoning?.efforts?.some(effort => effort.id === current.reasoningEffort)
   }
 
