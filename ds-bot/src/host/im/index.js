@@ -2802,11 +2802,22 @@ export function install(rt) {
     approval: (id) => [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }],
   }
 
+  // Reservations prevent duplicate sends but can be dropped while staging the preceding message.
+  // Only an adapter acknowledgement or a delivered record survives a route change.
+  const rememberQuestionDelivery = id => {
+    sentQuestions.add(id)
+    withheldQuestions.delete(id)
+  }
+
   const sendCard = async (conn, cardKey, targets, body, buttons, numbered = false, tokenView) => {
     const data = await dataOf(conn.id)
     if (!runners.has(conn.id)) return
     const entries = data.cards[cardKey] = (data.cards[cardKey] ?? []).filter(entry => entry.binding !== undefined && (tokenView === undefined || entry.code !== undefined))
     const recorded = new Set(entries.filter(entry => !resendCards.has(entry)).map(entry => entry.chatKey))
+    if (cardKey.startsWith('q:') && entries.some(entry => entry.delivered === true
+      && targets.some(target => target.chatKey === entry.chatKey))) {
+      rememberQuestionDelivery(cardKey.slice(2))
+    }
     const pending = targets.filter(({ chatKey }) => !recorded.has(chatKey))
     if (pending.length === 0) return
     // Reserve pending chats synchronously before enqueueing so concurrent diffs cannot double-send.
@@ -2861,7 +2872,6 @@ export function install(rt) {
               if (found === undefined) return false
               const origin = cardOrigin(found.sessionId, found.question)
               if (origin?.conn.id === conn.id && origin.chatKey === chatKey) return true
-              sentQuestions.delete(questionId)
               revoked = revokeQuestionRoute(found.sessionId, found.question)
               if (!rt.groupOwners.has(found.sessionId) && !questionImWithheld(found.sessionId, found.question)) {
                 withheldQuestions.set(questionId, { reason: 'unroutable', platform: conn.platform })
@@ -2874,7 +2884,10 @@ export function install(rt) {
             return liveOrigin?.conn.id === conn.id && liveOrigin.chatKey === chatKey
           },
         }),
-        after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message),
+        after: (sent) => {
+          if (questionId !== undefined) rememberQuestionDelivery(questionId)
+          return markCard(conn.id, cardKey, chatKey, sent?.messageId, message)
+        },
         onDrop: async () => {
           await unmarkCard(conn.id, cardKey, chatKey)
           if (revoked) await rt.save()
@@ -2889,9 +2902,7 @@ export function install(rt) {
     // send queue, and may have been restored by the next dispatch.
     let revoked = false
     for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
-      const saved = question.imOrigin
-      if (sentQuestions.has(question.id)
-        && !inFlightCards.has(inFlightCardKey(saved?.connId, `q:${question.id}`, saved?.chatKey))) continue
+      if (sentQuestions.has(question.id)) continue
       if (revokeQuestionRoute(sessionId, question)) revoked = true
     }
     if (revoked) await rt.save()
@@ -2909,8 +2920,6 @@ export function install(rt) {
         // A card follows its own turn: only the chat that asked for it gets one.
         const origin = cardOrigin(sessionId, question)
         if (origin === undefined || origin.conn.id !== conn.id) continue
-        sentQuestions.add(question.id)
-        withheldQuestions.delete(question.id)
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
         await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.question(bot.name, question), buttons, true)
       }

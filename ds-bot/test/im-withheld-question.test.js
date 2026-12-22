@@ -28,6 +28,7 @@ const fakeAdapter = () => {
           return { messageId }
         },
         edit: async () => {},
+        sendImage: async () => {},
         typing: async () => {},
         stop: () => {},
       }
@@ -468,4 +469,40 @@ test('unpairing while a private question waits behind another send cancels its d
   await s.flush()
   assert.equal(s.fake.sent.length, 2)
   assert.match(s.fake.sent[1].text, /A new question/)
+})
+
+test('a dropped question behind image staging cannot be delivered after unpair and reconnect (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await s.addAndPair()
+  await s.dm('u1', 'ask me')
+  s.imTurn()
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  s.rt.mobileEndpoint = async endpoint => {
+    assert.equal(endpoint, 'markdown-image')
+    started.resolve()
+    await gate.promise
+    return { error: 'image unavailable' }
+  }
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Preview ![A](./output/a.png)' }] } })
+  await started.promise
+  try {
+    await s.ask('a', 'Question behind the image')
+    await s.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+  } finally {
+    gate.resolve()
+  }
+  await s.flush()
+  assert.equal(s.rt.state.questions.a.imOrigin?.chatKey, 'dm-u1', 'stopping alone preserves the route')
+  await s.rt.imEndpoint('im-unpair', { id: conn.id, senderId: 'u1' })
+  await s.flush()
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await s.dm('u1', 'pair again')
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+  await s.flush()
+  assert.ok(!s.fake.sent.some(entry => entry.text.includes('Question behind the image')),
+    'an unsent question cannot cross a pairing change')
+  assert.deepEqual((await s.questions()).a.imWithheld, { reason: 'unroutable', platform: 'feishu' })
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, null)
 })
