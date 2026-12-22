@@ -29720,6 +29720,16 @@ function runStatsOf(values) {
   }
   return shown;
 }
+function mainViewSessionOf(list) {
+  const byId = list?.byId;
+  if (!byId || typeof byId !== "object") return void 0;
+  for (const key in byId) {
+    if (!Object.hasOwn(byId, key)) continue;
+    const session = byId[key];
+    if ((session?.retainedBy?.mainView ?? 0) > 0) return session;
+  }
+  return void 0;
+}
 var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
 var init_text = __esm({
   "src/client/text.js"() {
@@ -41811,7 +41821,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     noteLive: (sessionId, id, entry) => {
       if (sessionId === void 0) return;
-      live2.set((state) => {
+      const update = live2.setBatched ?? live2.set;
+      update((state) => {
         const own = state[sessionId] ?? {};
         const prev = own[id];
         if (entry === null ? prev === void 0 : prev !== void 0 && JSON.stringify({ ...prev, at: 0 }) === JSON.stringify({ ...entry, at: 0 })) return state;
@@ -41822,10 +41833,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       });
     },
     noteCards: (sessionId, callIds, delta) => {
-      if (sessionId !== void 0) cards.set((state) => countCards(state, sessionId, callIds, delta));
+      if (sessionId === void 0) return;
+      const update = cards.setBatched ?? cards.set;
+      update((state) => countCards(state, sessionId, callIds, delta));
     },
     noteHeldCard: (sessionId, kind, requestId, delta) => {
-      if (sessionId !== void 0) heldCards.set((state) => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta));
+      if (sessionId === void 0) return;
+      const update = heldCards.setBatched ?? heldCards.set;
+      update((state) => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta));
     },
     readQuestionDraft: (kind, id, subId) => questionDrafts?.readDraft(kind, id, subId) ?? "",
     noteQuestionDraft: (entry) => {
@@ -45207,13 +45222,15 @@ function installCompiledStyles(source, tag) {
 
 // src/client/styles.js
 init_text();
-var SHELL_CSS = `
-body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-danger-ink:#ffffff;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-accent-ink:#ffffff;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
-body{--bt-tap-scale-transition:${spring(SPRING_TAP, "scale")}}
+var BOT_BASE_TOKENS = `
+body{--bt-im-telegram:#229ed9;--bt-im-weixin:#07c160;--bt-im-feishu:#3370ff;--bt-im-dingtalk:#1e88e5;--bt-im-wecom:#0082ef;--bt-im-qq:#e03e3e;--bt-im-discord:#5865f2;--bt-im-slack:#4a154b;--bt-im-mark-ink:#ffffff;--bt-qr-paper:#ffffff;--bt-qr-ink:#141414;--bt-ink:#141414;--bt-danger:#e02135;--bt-danger-ink:#ffffff;--bt-warn:#8a5a00;--bt-ink-2:rgba(20,20,20,.6);--bt-ink-3:rgba(20,20,20,.36);--bt-bubble:#eeeeee;--bt-sidebar:#f7f7f7;--bt-main:#fcfcfc;--bt-solid-main:#fcfcfc;--bt-line:rgba(20,20,20,.08);--bt-line-2:rgba(20,20,20,.15);--bt-line-weak:rgba(20,20,20,.1);--bt-hover:rgba(119,119,119,.09);--bt-active:rgba(119,119,119,.17);--bt-card:#ffffff;--bt-accent:#4d6bfe;--bt-accent-ink:#ffffff;--bt-green:#00c972;--bt-star:#ff9800;--bt-user:#070707;--bt-user-ink:#fcfcfc;--bt-tag-bg:rgba(20,20,20,.06);--bt-tag-ink:rgba(20,20,20,.56);--bt-knob:#ffffff;--bt-seg-track:var(--bt-hover);--bt-seg-thumb:var(--bt-card);--bt-seg-shadow:0 1px 3px rgba(0,0,0,.08);--bt-palette-scrim:rgba(0,0,0,.28);--bt-cli-tile:#ffffff;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 78%,transparent);--bt-glass-border:rgba(255,255,255,.72);--bt-glass-rim:rgba(20,20,20,.09);--bt-glass-shadow:0 8px 28px -6px rgba(0,0,0,.08),0 2px 6px -1px rgba(0,0,0,.04),inset 0 1px 0 rgba(255,255,255,.82);--bt-island-rim:rgba(255,255,255,.92);--bt-island-shadow:0 22px 54px -16px rgba(15,23,42,.15),0 6px 20px -6px rgba(15,23,42,.07),0 0 0 .5px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,1),inset 0 -1px 0 rgba(15,23,42,.04);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.06) 34%,transparent 60%);--bt-island-well:rgba(20,20,20,.045);--bt-island-well-focus:rgba(255,255,255,.92);--bt-island-btn:rgba(255,255,255,.75);--bt-island-btn-hover:rgba(20,20,20,.07);--bt-island-btn-shadow:0 2px 8px -2px rgba(0,0,0,.22);--bt-dialog-shadow:0 28px 90px -12px rgba(0,0,0,.22),0 8px 24px -4px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.78);--bt-card-shadow:0 1px 2px rgba(20,20,20,.03),inset 0 1px 0 rgba(255,255,255,.65);--bt-btn-shadow:0 1px 2px rgba(20,20,20,.04);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 10%,var(--bt-card));--bt-nav-thumb-shadow:0 1px 2px rgba(20,20,20,.07),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 22%,var(--bt-line-2));--bt-select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 4.5 3 3 3-3'/%3E%3C/svg%3E");--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 14%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 14%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 24%,transparent);--bt-font:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);--bt-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
+body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger-ink:#141414;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a;--bt-danger:${DANGER_DARK}}
+`;
+var SHELL_CSS = `${BOT_BASE_TOKENS}
+body{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;--bt-tap-scale-transition:${spring(SPRING_TAP, "scale")}}
 /* iOS waits out a double-tap zoom on buttons; the plugin's own controls never zoom. */
 :is(.bt-row,.bt-tile,.bt-sec-head,.bt-sec-act,.bt-agent-sub-row,.bt-tool,.bt-menu button,.bt-icon-btn,.bt-round,.bt-pill,.bt-account,.bt-set-row,.bt-settings-item,.bt-react-strip button,.bt-palette-row,.bt-palette-clear,.bt-tab,.bt-ptab,.bt-ptab-x,.bt-bcard-x,.bt-plus,.bt-q-btn,.bt-q-fold,.bt-q-x,.bt-x,.bt-nc-send,.bt-send,.bt-soft,.bt-mini,.bt-typing-bg,.bt-typing-task,.bt-side-send,.bt-shape,.bt-swatch,.bt-color,.bt-newchat,.bt-task-day,.bt-task-remove,.bt-sel){touch-action:manipulation}
 :is(.bt-round,.bt-you,.bt-account,.bt-color,.bt-color span,.bt-swatch,.bt-icon-btn,.bt-avatar-trigger,.bt-avatar-pencil,.bt-plus,.bt-mic,.bt-voice,.bt-task-day,.bt-task-off-mark,.bt-mark-img,.bt-cluster-more,.bt-cluster-you,.bt-unread,.bt-dot,.bt-typing-dot,.bt-option-icon,.bt-nc-plus,.bt-nc-send,.bt-pile-face,.bt-dropzone img,.bt-settings-close,.bt-voice-ring,.bt-voice-btn,.bt-react-strip button,.bt-palette-cmd,.bt-palette-agent,.bt-mem-empty-mark,.bt-mem-send,.bt-mem-spin){corner-shape:round}
-body[data-ds-dark-theme]{--bt-im-telegram:#2ea8de;--bt-im-weixin:#17c96a;--bt-im-feishu:#4d84ff;--bt-im-dingtalk:#3d99ed;--bt-im-wecom:#2898f2;--bt-im-qq:#e85555;--bt-im-discord:#6e7bf2;--bt-im-slack:#7c4380;--bt-im-mark-ink:#ffffff;--bt-ink:#f2f2f2;--bt-danger-ink:#141414;--bt-ink-2:rgba(242,242,242,.6);--bt-ink-3:rgba(242,242,242,.36);--bt-bubble:#262626;--bt-sidebar:#1b1b1b;--bt-main:#141414;--bt-solid-main:#141414;--bt-line:rgba(255,255,255,.08);--bt-line-2:rgba(255,255,255,.15);--bt-line-weak:rgba(255,255,255,.1);--bt-hover:rgba(160,160,160,.12);--bt-active:rgba(160,160,160,.2);--bt-card:#1f1f1f;--bt-user:#f2f2f2;--bt-user-ink:#141414;--bt-tag-bg:rgba(255,255,255,.09);--bt-tag-ink:rgba(242,242,242,.62);--bt-seg-track:rgba(0,0,0,.32);--bt-seg-thumb:color-mix(in srgb,var(--bt-ink) 12%,var(--bt-card));--bt-seg-shadow:0 1px 3px rgba(0,0,0,.32),inset 0 .5px 0 rgba(255,255,255,.1);--bt-palette-scrim:rgba(0,0,0,.64);--bt-cli-tile:#f0f0f2;--bt-glass-bg:color-mix(in srgb,var(--bt-main) 74%,transparent);--bt-glass-border:rgba(255,255,255,.13);--bt-glass-rim:rgba(255,255,255,.11);--bt-glass-shadow:0 12px 32px -6px rgba(0,0,0,.42),0 2px 8px -1px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.12);--bt-island-rim:rgba(255,255,255,.14);--bt-island-shadow:0 26px 64px -14px rgba(0,0,0,.68),0 8px 24px -6px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18),inset 0 -1px 0 rgba(0,0,0,.35);--bt-island-sheen:linear-gradient(180deg,rgba(255,255,255,.09) 0%,rgba(255,255,255,.015) 32%,transparent 56%);--bt-island-well:rgba(0,0,0,.28);--bt-island-well-focus:rgba(0,0,0,.36);--bt-island-btn:rgba(255,255,255,.07);--bt-island-btn-hover:rgba(255,255,255,.14);--bt-island-btn-shadow:0 2px 10px -2px rgba(0,0,0,.45);--bt-dialog-shadow:0 32px 96px -12px rgba(0,0,0,.62),0 10px 28px -4px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.1);--bt-card-shadow:0 1px 3px rgba(0,0,0,.22),inset 0 .5px 0 rgba(255,255,255,.07);--bt-btn-shadow:0 1px 2px rgba(0,0,0,.2);--bt-nav-thumb-bg:color-mix(in srgb,var(--bt-accent) 18%,rgba(255,255,255,.07));--bt-nav-thumb-shadow:0 1px 3px rgba(0,0,0,.28),inset 0 0 0 .5px color-mix(in srgb,var(--bt-accent) 30%,rgba(255,255,255,.12));--bt-accent-soft:color-mix(in srgb,var(--bt-accent) 18%,transparent);--bt-danger-soft:color-mix(in srgb,var(--bt-danger) 18%,transparent);--bt-danger-glow:color-mix(in srgb,var(--bt-danger) 28%,transparent);--bt-warn:#f0b84a;--bt-danger:${DANGER_DARK}}
 ${Object.entries(INKS).map(([name, [light]]) => `body{--bt-ink-${name}:${light}}`).join("")}
 ${Object.entries(INKS).map(([name, [, dark]]) => `body[data-ds-dark-theme]{--bt-ink-${name}:${dark}}`).join("")}
 .bt-mark{display:inline-block;flex:none;position:relative;line-height:0}
@@ -51677,7 +51694,7 @@ html.dsh-native-mobile-active header[class*="_header"]:has(.bt-head)::before,hea
 html.dsh-native-mobile-active header[class*="_header"]:has(.bt-head)>[class*="_headerLeading"],header[class*="_header"][data-dsh-mobile-header]:has(.bt-head)>[class*="_headerLeading"]{top:calc(10px + env(safe-area-inset-top,0px))}
 html[data-platform=darwin] header[class*="_header"]:has(.bt-head) .bt-head{pointer-events:auto;-webkit-app-region:drag}
 html[data-platform=darwin] header[class*="_header"]:has(.bt-head) :is(a,button,input,textarea,select,[role=button],[role=menuitem],[role=menu],[contenteditable=true]){-webkit-app-region:no-drag}
-[data-slot="main.conversation"]>[class*="_root"]>[class*="_body"],[data-slot="main.conversation"]>[data-slot-factory="conversation.content"]>[class*="_root"]>[class*="_body"],[data-slot="main.conversation"]>[data-slot-item]>[class*="_root"]>[class*="_body"]{--dsh-chat-content-width:min(780px,100%);--bt-chat-w:min(780px,100%)}
+[data-slot="main.conversation"]>[class*="_root"]>[class*="_body"],[data-slot="main.conversation"]>[data-slot-factory="conversation.content"]>[class*="_root"]>[class*="_body"],[data-slot="main.conversation"]>[data-slot-item]>[class*="_root"]>[class*="_body"]{--dsh-chat-content-width:min(780px,100%);--bt-chat-w:min(780px,100%);--dsh-composer-card-max-width:min(812px,100%);--bt-composer-max-w:min(812px,100%)}
 @property --dsh-conversation-column-width{syntax:"*";inherits:false}
 @property --dsh-chat-user-width{syntax:"*";inherits:false}
 [data-turn-tail]>:not([data-slot="conversation.chat.turnTail"]){display:none!important}
@@ -51691,8 +51708,9 @@ body[data-bt-goal] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc
 body[data-bt-goal="2"] [class*="_scroll"]:has(> [class*="_column"]){padding-top:calc(120px + env(safe-area-inset-top,0px))!important;scroll-padding-top:calc(124px + env(safe-area-inset-top,0px));--bt-top-fade-a:80px;--bt-top-fade-b:96px;--bt-top-fade-c:110px;--bt-top-fade-d:120px}
 html.dsh-native-mobile-active [class*="_scroll"]:has(> [class*="_column"]),body:has([data-dsh-mobile-header]) [class*="_scroll"]:has(> [class*="_column"]){-webkit-mask-image:none;mask-image:none}
 [data-composer-card]:has(> [data-slot="conversation.input.attachments"] :not([data-slot-item])),[data-composer-card]:has([data-composer-input] br + *),[data-composer-card]:has([data-composer-input] > :nth-child(2)){border-radius:18px!important}
+[class*="_composerStack"]:has([data-composer-card]){--bt-composer-max-w:min(812px,100%)}
 [class*="_root"]:has(> [data-composer-card]){padding:0 11px 13px 16px!important}
-[class*="_root"]:has(> [data-composer-card])>[data-composer-card]{max-width:min(812px,100%)!important}
+[class*="_root"]:has(> [data-composer-card])>[data-composer-card]{max-width:var(--bt-composer-max-w,min(812px,100%))!important}
 @media (max-width:${DSH_NARROW - 1}px) and (pointer:coarse){
 [class*="_root"]:has(> [data-composer-card]){padding-left:max(16px,env(safe-area-inset-left,0px))!important;padding-right:max(16px,env(safe-area-inset-right,0px))!important;padding-bottom:max(24px,env(safe-area-inset-bottom,0px))!important}
 }
@@ -52262,6 +52280,31 @@ var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primit
 
 // src/client/sidebar-order.js
 init_text();
+function teamActivityStampsJson(roster, list) {
+  const byId = list?.byId;
+  if (!byId || typeof byId !== "object") return "{}";
+  const stamps = {};
+  for (const bot of roster.bots ?? []) {
+    if (bot.id === roster.mainBotId) continue;
+    const id = currentPart(bot);
+    const at3 = activityTime(byId[id]?.updatedAt);
+    if (at3 > 0) stamps[id] = at3;
+  }
+  for (const room2 of roster.rooms ?? []) {
+    const id = currentPart(room2);
+    const at3 = activityTime(byId[id]?.updatedAt);
+    if (at3 > 0) stamps[id] = at3;
+  }
+  for (const agent of roster.agents ?? []) {
+    const ids = Array.isArray(agent.sessions) ? agent.sessions : [];
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
+      const at3 = activityTime(byId[id]?.updatedAt);
+      if (at3 > 0) stamps[id] = at3;
+    }
+  }
+  return JSON.stringify(stamps);
+}
 function orderedTeamEntries(roster, updatedAtOf) {
   const entries3 = [
     ...(roster.bots ?? []).filter((bot) => bot.id !== roster.mainBotId).map((item) => ({ kind: "bot", item })),
@@ -53417,14 +53460,14 @@ function AskUserCell({ sessionId, callId, arg, argValue, roster, actions, heldCa
   const asked = { question: arg("question") ?? "", detail: arg("detail"), options: Array.isArray(rawOptions) ? rawOptions : [], multiSelect: argValue("multiSelect") === true };
   return (0, import_react23.createElement)("div", { ref: cellRef, className: "bt-q-inline" }, (0, import_react23.createElement)(SettledQuestion, { question: asked, closed }));
 }
-function QuestionTail({ ctx }) {
+function QuestionTail({ ctx, inlineCards = true }) {
   const { sessionId, actions, use } = ctx;
   const question = use.roster((value) => value.questions?.[sessionId]);
   const enterToSend = use.roster((value) => sendsOnEnter(value.prefs));
   const drawn = ctx.useDrawn(question?.callId);
   const held = ctx.useHeld("question", question?.id);
   const inPart = (question?.callSessionId ?? sessionId) === sessionId;
-  const handedOff = inPart && Boolean(question?.callId) && drawn && !held;
+  const handedOff = inlineCards && inPart && Boolean(question?.callId) && drawn && !held;
   const visible = question !== void 0 && !handedOff;
   const [exiting, setExiting] = (0, import_react23.useState)(null);
   const prevRef = (0, import_react23.useRef)({ sessionId, question: void 0, handedOff: false });
@@ -83964,10 +84007,18 @@ function NewDivider() {
 }
 function TurnProcessCell({ node, sessionId, turnProcess, useRoster, useUi, useTurnClock, actions }) {
   const open = turnProcess === void 0 || !turnProcess.foldable || turnProcess.open;
-  (0, import_react67.useEffect)(() => {
-    if (!open) turnProcess.setOpen(true);
-  }, [open, turnProcess]);
   const turn = node?.location?.turn?.turn ?? node?.data?.turn;
+  const turnKey = `${sessionId ?? ""}:${turn ?? node?.key ?? ""}`;
+  const openedKeyRef = (0, import_react67.useRef)(null);
+  (0, import_react67.useEffect)(() => {
+    if (open) {
+      if (openedKeyRef.current === turnKey) openedKeyRef.current = null;
+      return;
+    }
+    if (openedKeyRef.current === turnKey) return;
+    openedKeyRef.current = turnKey;
+    turnProcess.setOpen(true);
+  }, [open, turnProcess, turnKey]);
   const start = node?.location?.turn?.start?.time;
   const hidden = useRoster((roster) => isHiddenTurn(roster, sessionId, turn));
   (0, import_react67.useEffect)(() => {
@@ -85730,14 +85781,7 @@ function TeamSidebar(props) {
   const shown = mode !== "hidden" ? mode : heldMode ?? "hidden";
   const leaving = mode === "hidden" && heldMode !== null;
   const wideContent = shown !== "rail";
-  const updated = useSessions((list) => {
-    const stamps = {};
-    for (const id of list.ids) {
-      const at3 = activityTime(list.byId[id]?.updatedAt);
-      if (at3 > 0) stamps[id] = at3;
-    }
-    return JSON.stringify(stamps);
-  });
+  const updated = useSessions((list) => teamActivityStampsJson(roster, list));
   const order = (0, import_react71.useMemo)(() => {
     const stamps = JSON.parse(updated);
     return orderedTeamEntries(roster, (id) => stamps[id]);
@@ -86970,7 +87014,7 @@ function landingPlan({ mainView, roster, isAgentSession: isAgentSession2, last }
 }
 function useLandOnMainBot(roster, useSessions, actions) {
   const mainView = useSessions((list) => {
-    const row = Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0);
+    const row = mainViewSessionOf(list);
     return row ? `${row.id}|${row.blank ? 1 : 0}` : "";
   });
   const lastChat = (0, import_react71.useRef)(null);
@@ -109680,6 +109724,7 @@ function trayLabels() {
 // src/client/notification-watcher.js
 var import_react110 = require("react");
 init_i18n();
+init_text();
 var EMPTY_OBJ = Object.freeze({});
 var useEmptyObj = () => EMPTY_OBJ;
 var useEmptyStr = () => "";
@@ -109726,7 +109771,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   const statuses = useSessionStatus((map) => map);
   const completions = (useBotCompletions ?? useEmptyObj)((value) => value);
   const registryRev = (useRegistry ?? useZero)((value) => value);
-  const viewing = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
+  const viewing = useSessions((list) => mainViewSessionOf(list)?.id ?? null);
   const recentOrderKey = useSessions((list) => botRecentOrderKey(roster, list?.byId));
   const workKey = (useWork ?? useEmptyStr)(workSummaryKey);
   const [systemDark, setSystemDark] = (0, import_react110.useState)(readSystemDark);
@@ -118638,7 +118683,7 @@ var PLUGIN_REQUEST_KINDS = defineRequestKinds([
     kind: "ask_user",
     order: TAIL_ORDER.ASK_USER,
     scope: "any",
-    render: (ctx) => (0, import_react128.createElement)(QuestionTail, { ctx })
+    render: (ctx) => (0, import_react128.createElement)(QuestionTail, { ctx, inlineCards: !ctx.isClassic })
   },
   {
     kind: "show_view",
@@ -118695,6 +118740,7 @@ var PLUGIN_REQUEST_KINDS = defineRequestKinds([
     render: (ctx) => (0, import_react128.createElement)(LearningTail, { ctx })
   }
 ]);
+var CLASSIC_REQUEST_KINDS = PLUGIN_REQUEST_KINDS.filter((entry) => entry.kind === "ask_user");
 var DSH_COLUMN_SELECTORS = Object.freeze({
   center: '[data-bt-center], [data-conversation-content], [class*="_centerCol"], .dshDesktopConversationSurface',
   flow: "[data-bt-flow], [data-chat-flow]",
@@ -118712,19 +118758,24 @@ function PluginTail({
   useBrowserPages,
   useWork,
   useUi,
+  useSurface,
   useSessionStatus,
   usePendingInteractions,
   useSessions,
   useSession,
   pendingInteraction = null
 }) {
+  const { mode, plain: plain2 } = useSurface?.((value) => value) ?? {};
   const isRoom = useRoster?.((value) => value.roomsById?.[sessionId] !== void 0) === true;
   const readOnly = useRoster?.((value) => Boolean(value.readOnly)) === true;
   const botId = useRoster?.((value) => value.byId?.[sessionId]?.id);
+  const isClassic = mode === "agent";
+  if (isClassic ? botId === void 0 && !isRoom : plain2) return null;
   const ctx = makeTailContext({
     sessionId,
     botId,
     isRoom,
+    isClassic,
     readOnly,
     actions,
     pendingInteraction,
@@ -118747,7 +118798,7 @@ function PluginTail({
   return (0, import_react128.createElement)(
     IntoTranscript,
     { key: sessionId, blank: true, selectors: DSH_COLUMN_SELECTORS },
-    (0, import_react128.createElement)(RequestTail, { ctx, entries: PLUGIN_REQUEST_KINDS })
+    (0, import_react128.createElement)(RequestTail, { ctx, entries: isClassic ? CLASSIC_REQUEST_KINDS : PLUGIN_REQUEST_KINDS })
   );
 }
 
@@ -127030,6 +127081,7 @@ var OPENING_CSS = `
 
 // src/client/side-app-opens.js
 var import_react148 = require("react");
+init_text();
 function opensToClaim({ opens, current: current2, hidden, claimed }) {
   if (hidden || current2 === null || opens === null || typeof opens !== "object") return [];
   const entry = opens[current2];
@@ -127041,7 +127093,7 @@ var stillInFront = ({ sessionId, current: current2, hidden }) => hidden !== true
 var WINDOW_CLAIMANT = `w-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
 function SideAppOpens({ useRoster, useSessions, actions }) {
   const opens = useRoster((state) => state.sideAppOpens ?? null);
-  const current2 = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
+  const current2 = useSessions((list) => mainViewSessionOf(list)?.id ?? null);
   const [visibleTick, setVisibleTick] = (0, import_react148.useState)(0);
   const claimed = (0, import_react148.useRef)(/* @__PURE__ */ new Set());
   const retryTimers = (0, import_react148.useRef)(/* @__PURE__ */ new Map());
@@ -127104,6 +127156,7 @@ function SideAppOpens({ useRoster, useSessions, actions }) {
 // src/client/overlays.js
 var import_react149 = require("react");
 var import_react_dom26 = require("react-dom");
+init_text();
 var DIALOG_EXIT_MS2 = 160;
 var MENU_EXIT_MS4 = 120;
 var useDefaultFrame = () => ({ viewport: typeof window === "undefined" ? 0 : window.innerWidth, sidebarWidth: FALLBACK_SIDEBAR_WIDTH, collapsedWidth: 0 });
@@ -127126,7 +127179,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
   const frameSnap = useReadFrame((value) => value);
   const pref = useReadSidebarPref((value) => value);
   const updateNotesUrl = useReadUpdate((value) => value?.notesUrl ?? null);
-  const current2 = useSessions((list) => Object.values(list.byId).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null);
+  const current2 = useSessions((list) => mainViewSessionOf(list)?.id ?? null);
   const previous = (0, import_react149.useRef)(current2);
   (0, import_react149.useEffect)(() => {
     if (previous.current === current2) return;
@@ -129664,7 +129717,7 @@ ${rules.join("\n")}` : rules.join("\n");
       style.remove();
     };
   };
-  const shownSessionId = () => Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
+  const shownSessionId = () => mainViewSessionOf(ctx.sessions.list.getSnapshot())?.id;
   const installTheme = () => {
     const style = installStyles("", "theme");
     const look = installStyles("", "appearance");
@@ -129704,12 +129757,14 @@ ${rules.join("\n")}` : rules.join("\n");
       observer2.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
       observer2.observe(document.head, { childList: true, subtree: true, characterData: true });
     }
+    let lastShown;
     const render = () => {
       const snapshot = roster.getSnapshot();
       const prefs = snapshot.ready ? snapshot.prefs ?? {} : savedPrefs;
       const themes = themesOf(prefs);
       const id = themes[prefs.theme] ? prefs.theme : "deepseek";
       const open = shownSessionId();
+      lastShown = open;
       const chat = open === void 0 ? void 0 : snapshot.byId?.[open] ?? snapshot.roomsById?.[open];
       const safe2 = safeAppearance();
       const shownBackground = effectiveBackground(prefs.appearance, chat?.background, safe2);
@@ -129750,7 +129805,12 @@ ${rules.join("\n")}` : rules.join("\n");
     render();
     const offRoster = roster.subscribe(render);
     const offRegistry = registry2.subscribe(render);
-    const offShown = ctx.sessions.list.subscribe(render);
+    const offShown = ctx.sessions.list.subscribe(() => {
+      const nextShown = shownSessionId();
+      if (nextShown === lastShown) return;
+      lastShown = nextShown;
+      render();
+    });
     const offSafe = onSafeAppearance((on2) => {
       render();
       if (on2) actions.notice?.(t("Safe appearance: the background and your stylesheet are off in this window. Turn them back on in Settings → Appearance."));
@@ -129861,7 +129921,7 @@ ${rules.join("\n")}` : rules.join("\n");
     return ids;
   };
   const latestAgentSession = (agentId, list) => agentSessions(agentId).sort((a, b2) => (list.byId[b2]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0))[0];
-  const mainView = () => Object.values(ctx.sessions.list.getSnapshot().byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
+  const mainView = () => mainViewSessionOf(ctx.sessions.list.getSnapshot())?.id;
   const ownerOfSession2 = (sessionId) => ownerOfSession(roster.getSnapshot(), sessionId);
   const openingWait = bindOpeningWait(ui, {
     onSlow: () => {
@@ -130654,12 +130714,12 @@ ${rules.join("\n")}` : rules.join("\n");
       priority: BOT_PRIORITY,
       select: (owner) => owner.pendingInteraction?.kind === "question" || owner.pendingInteraction?.kind === "approval" ? owner.pendingInteraction : null
     }, SuppressTakeover),
-    () => shadow("conversation.input.dock", { id: "bot-tail", order: -100, priority: BOT_PRIORITY, inject: face2 }, PluginTail),
     // The shell's own queue dock lists every queued inbox row as the user's
     // drafts — including the team's relayed mail. Reusing its id puts ours in
     // its cell; it lists only the sends the user authored (#663).
     () => shadow("conversation.input.dock", { id: "queue", order: 20, priority: BOT_PRIORITY, inject: queueFace }, SessionQueueDock)
   ];
+  shadow("conversation.input.dock", { id: "bot-tail", order: -100, priority: BOT_PRIORITY, inject: face2 }, PluginTail);
   ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS, "return"), "ds-bot: return styles");
   ctx.effect(() => installCompiledStyles(COMPUTER_CSS, "computer"), "ds-bot: computer styles");
   shadow("sidebar.footer.action", { id: "bot-return", order: -300, inject: face2 }, BotReturn);
@@ -130726,7 +130786,7 @@ ${rules.join("\n")}` : rules.join("\n");
     let previous;
     const sync2 = () => {
       const list = ctx.sessions.list.getSnapshot();
-      const main = Object.values(list.byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
+      const main = mainViewSessionOf(list)?.id;
       const plain2 = isAgentSessionId(main);
       setPlain(plain2);
       if (plain2) dropPanels();
@@ -130840,6 +130900,7 @@ ${rules.join("\n")}` : rules.join("\n");
   }, "ds-bot: mouse navigation history");
   ctx.effect(() => {
     const offPluginSurface = watchPluginSurface(surface, call, (error) => actions.reportError(error, "surface"));
+    let offClassicCards;
     const groups = surfaceGroups({ shell: installShell, conversation: installConversation }, {
       onError: (_group, error) => actions.reportError(new Error(t("Bot mode could not be set up here: {error}", { error: error?.message ?? String(error) })), "surface")
     });
@@ -130871,7 +130932,14 @@ ${rules.join("\n")}` : rules.join("\n");
       verifyTimer = setTimeout(verifySidebar, 250);
     };
     const reconcile = () => {
-      groups.reconcile(groupsFor(surface.getSnapshot()));
+      const snapshot = surface.getSnapshot();
+      groups.reconcile(groupsFor(snapshot));
+      if (snapshot.mode === "agent") {
+        offClassicCards ??= installCompiledStyles(BOT_BASE_TOKENS + DEEP_VIEW_CSS + DEEP_VIEW_BLOCKS_CSS, "classic-cards");
+      } else {
+        offClassicCards?.();
+        offClassicCards = void 0;
+      }
       clearTimeout(verifyTimer);
       verifyAttempts = 0;
       verifyTimer = setTimeout(verifySidebar, 250);
@@ -130884,6 +130952,7 @@ ${rules.join("\n")}` : rules.join("\n");
       unsub();
       clearTimeout(verifyTimer);
       groups.dispose();
+      offClassicCards?.();
     };
   }, "ds-bot: surface");
 }
