@@ -1,5 +1,6 @@
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ApiIcon, BlocksIcon, ChevronLeftIcon, ClockIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, OverviewIcon, PaletteIcon, PersonIcon, PhoneIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon, SETTINGS_ICONS } from './icons.js'
+import { BlocksIcon, ChevronLeftIcon, ClockIcon, CompassIcon, ConnectorIcon, GlobeIcon, InfoIcon, KeyboardIcon, LayersIcon, MonitorIcon, PaletteIcon, PersonIcon, PuzzleIcon, SearchIcon, SendIcon, ShieldIcon, SlidersIcon, TerminalIcon, WaveIcon } from './icons.js'
+import { ApiIcon, OverviewIcon, PhoneIcon, SETTINGS_ICONS } from './icons-lazy.js'
 import { IconAgentPresetOutlineMedium, IconArchiveOutlineMedium, IconSettingsOutlineMedium, IconUserOutlineMedium } from './dsh-primitives.js'
 export { settingsOwnsKeyboard } from './overlay-hooks.js'
 import { StatusIndicator } from './ui/controls.js'

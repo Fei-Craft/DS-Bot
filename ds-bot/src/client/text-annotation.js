@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { t } from './i18n.js'
-import { CheckIcon, CopyIcon, PencilIcon, QuoteIcon } from './icons.js'
+import { CheckIcon, CopyIcon, PencilIcon } from './icons.js'
+import { QuoteIcon } from './icons-lazy.js'
 import { reducedMotion, SPRING_TAP } from './motion.js'
 import { sendDraft } from './send-request.js'
 

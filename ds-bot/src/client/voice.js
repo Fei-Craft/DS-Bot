@@ -2,7 +2,8 @@
 // Replaces the legacy full-pane voice overlay so the user can see and use
 // chat, code previews, terminal, and built-in browser while speaking naturally.
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
-import { CloseIcon, MicIcon, MicOffIcon, MonitorIcon, StopIcon } from './icons.js'
+import { CloseIcon, MicIcon, MonitorIcon, StopIcon } from './icons.js'
+import { MicOffIcon } from './icons-lazy.js'
 import { Shimmer } from './cells.js'
 import { hostText, t } from './i18n.js'
 import { Segmented } from './ui/controls.js'

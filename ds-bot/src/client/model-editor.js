@@ -3,7 +3,8 @@
 // to add, and a picker over what the endpoint (or the installed catalog) offers. The
 // list is a draft; the page saves it with everything else.
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { BoltIcon, CheckIcon, ChevronDownIcon, CloseIcon, GripIcon, ImageIcon, PlusIcon, RefreshIcon, SearchIcon, SpinnerIcon, TextIcon, TrashIcon } from './icons.js'
+import { BoltIcon, CheckIcon, ChevronDownIcon, CloseIcon, ImageIcon, PlusIcon, RefreshIcon, SearchIcon, SpinnerIcon, TextIcon, TrashIcon } from './icons.js'
+import { GripIcon } from './icons-lazy.js'
 import { SPRING_SHAPE, reducedMotion, useFlip, useMorph } from './motion.js'
 import { t } from './i18n.js'
 import { SelectMenu, Switch } from './ui/controls.js'
