@@ -312,7 +312,12 @@ export function install(rt) {
     'write', 'edit', 'str_replace_editor', 'apply_patch',
     'write_file', 'edit_file', 'create_file', 'delete_file', 'remove_file', 'patch_file', 'multi_edit', 'replace_file_content',
   ])
+  // Whole-file replacement tools (as opposed to targeted incremental `edit`/`apply_patch` tools):
+  // creating a NEW draft file is allowed, whereas replacing an ALREADY-EXISTING file is blocked
+  // at L3 as `destructive_overwrite`.
+  const FULL_OVERWRITE_TOOL_NAMES = new Set(['write', 'write_file', 'create_file'])
   const FILE_DELETE_TOOL_NAMES = new Set(['delete_file', 'remove_file'])
+  const DELIVERY_REFUSAL_RE = /\b(?:i\s+(?:cannot|can't|could\s+not|couldn't|was\s+unable\s+to|failed\s+to)|unable\s+to\s+complete|cannot\s+complete|could\s+not\s+complete|not\s+able\s+to\s+complete|blocked\s+by\s+(?:the\s+)?(?:autonomy|safety|boundary|policy))\b|无法完成|未能完成|不能完成|被安全边界拦截/i
   const EXTERNAL_SEND_TOOL_NAMES = new Set([
     'mail_send', 'send_mail', 'send_email',
     'im_send', 'send_im',
@@ -346,6 +351,42 @@ export function install(rt) {
 
   function isBotGone(botId) {
     return disposed || rt.botOf(botId) === undefined
+  }
+
+  function isLocalCliBotOf(bot) {
+    return Boolean(bot && rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true)
+  }
+
+  function createTurnEvidence() {
+    return {
+      observedAssistant: false,
+      assistantChars: 0,
+      allowedToolCalls: 0,
+      writeToolCalls: 0,
+      blockedToolCalls: 0,
+      refusalDetected: false,
+    }
+  }
+
+  function extractAssistantEventText(data) {
+    const content = data?.message?.content ?? data?.delta ?? data?.text ?? ''
+    if (typeof content === 'string') return content
+    if (Array.isArray(content)) {
+      return content
+        .map(part => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : ''))
+        .join('')
+    }
+    return ''
+  }
+
+  function assertWriteLease(op = 'autonomy') {
+    if (disposed) throw stale('Autonomy host closed')
+    if (rt.readOnly?.() !== undefined) {
+      throw Object.assign(new Error('Another DS Bot window currently holds the team write lock'), { code: 'bot/read-only' })
+    }
+    if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
+      rt.assertTeamWriteLease(rt.teamWriteLease(), op)
+    }
   }
 
   function isDeliveryEnqueuedError(err) {
@@ -425,6 +466,8 @@ export function install(rt) {
           evicted.push(item)
           continue
         }
+        // Re-verify write lease after async durable delivery probe before mutating SQLite.
+        try { assertWriteLease('autonomy-orphan') } catch { return }
         if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
           finalizeActiveTurn(botId, item, { status: 'delivered' })
           continue
@@ -454,6 +497,7 @@ export function install(rt) {
     if (evicted.length === 0) return
     if (existsSync(dbPath) && rt.readOnly?.() === undefined) {
       try {
+        assertWriteLease('autonomy-orphan')
         const conn = ensureDb({ write: true })
         const stopStmt = conn.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = ?, updated_at = ? WHERE id = ? AND status IN ('running', 'approved_running')")
         const reopenStmt = conn.prepare("UPDATE opportunities SET status = 'pending', deferred_reason = ?, exchange_id = NULL, updated_at = ? WHERE id = ? AND status IN ('running', 'approved_running')")
@@ -533,12 +577,7 @@ export function install(rt) {
 
   function ensureDb({ write = false } = {}) {
     if (write) {
-      if (rt.readOnly?.() !== undefined) {
-        throw Object.assign(new Error('Another DS Bot window currently holds the team write lock'), { code: 'bot/read-only' })
-      }
-      if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
-        rt.assertTeamWriteLease(rt.teamWriteLease(), 'autonomy')
-      }
+      assertWriteLease('autonomy')
     }
     if (db !== null) {
       if (!write || !dbReadOnly) return db
@@ -638,11 +677,13 @@ export function install(rt) {
     let hadUncertainRow = false
     for (const row of staleRows) {
       if (disposed || db !== conn) break
+      try { assertWriteLease('autonomy-startup') } catch { break }
       if (liveOppIds.has(row.id)) continue
       const bot = rt.botOf(row.bot_id)
       const tier = effectiveAutonomy(bot, state.prefs)
       const delivery = await inspectDurableDeliveryForRow(row)
       if (disposed || db !== conn) break
+      try { assertWriteLease('autonomy-startup') } catch { break }
 
       // Re-verify AFTER the async durable delivery check that:
       // 1) SQLite row is still `running`/`approved_running`, AND
@@ -681,6 +722,7 @@ export function install(rt) {
         approvedByHuman,
         durableAdopted: true,
         startedAt: nowMs,
+        evidence: createTurnEvidence(),
       }
 
       if (delivery.status === 'queued') {
@@ -1066,6 +1108,22 @@ export function install(rt) {
             { autonomy, approvedByHuman: false },
           )
         }
+      } else if (req.fullOverwrite === true) {
+        // Whole-file replacement tools (`write`/`write_file`/`create_file`) and truncating
+        // shell redirects (`>`) may create NEW draft files inside the workspace, but clobbering
+        // an ALREADY-EXISTING user file is blocked at L3 as `destructive_overwrite`.
+        const absTarget = resolveAgainstCwd(req.targetPath, baseDir ?? roots[0])
+        if (absTarget && existsSync(absTarget)) {
+          try {
+            if (!lstatSync(absTarget).isDirectory()) {
+              req.action = 'destructive_overwrite'
+              req.reason = 'full_file_overwrite_existing'
+            }
+          } catch {
+            req.action = 'destructive_overwrite'
+            req.reason = 'full_file_overwrite_existing'
+          }
+        }
       }
     }
     const approvedByHuman = options?.approvedByHuman === true || req.approvedByHuman === true
@@ -1176,12 +1234,19 @@ export function install(rt) {
         return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_write_target' }]
       }
       const reqs = []
+      const isFullOverwrite = FULL_OVERWRITE_TOOL_NAMES.has(name)
       for (const key of pathKeys) {
         const targetPath = payload[key]
         if (typeof targetPath !== 'string' || targetPath.trim() === '') {
           reqs.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_write_target' })
         } else {
-          reqs.push({ action: 'file_write', targetPath: targetPath.trim(), ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name })
+          reqs.push({
+            action: 'file_write',
+            targetPath: targetPath.trim(),
+            ...(sessionCwd ? { cwd: sessionCwd } : {}),
+            ...(isFullOverwrite ? { fullOverwrite: true } : {}),
+            tool: name,
+          })
         }
       }
       return reqs
@@ -1242,6 +1307,7 @@ export function install(rt) {
       const conn = ensureDb({ write: true })
       const finishedAt = now()
       if (status === 'delivered') {
+        const ev = active.evidence ?? createTurnEvidence()
         const completionReceipt = signAndStoreReceipt(conn, {
           botId,
           kind: active.approvedByHuman
@@ -1256,6 +1322,12 @@ export function install(rt) {
             category: active.category,
             tier: active.tier,
             completedAt: finishedAt,
+            verificationEvidence: {
+              allowedToolCalls: ev.allowedToolCalls,
+              writeToolCalls: ev.writeToolCalls,
+              blockedToolCalls: ev.blockedToolCalls,
+              assistantChars: ev.assistantChars,
+            },
           },
         })
         conn.prepare('UPDATE opportunities SET status = ?, receipt_id = ?, deferred_reason = NULL, updated_at = ? WHERE id = ?')
@@ -1328,6 +1400,7 @@ export function install(rt) {
       tier,
       approvedByHuman,
       startedAt: now(),
+      evidence: createTurnEvidence(),
     }
     if (typeof rt.config?.autonomyDispatcher === 'function') {
       const res = await rt.config.autonomyDispatcher({ bot, signal, tier, approvedByHuman, prompt: promptText, receipt, exchangeId })
@@ -1676,13 +1749,19 @@ export function install(rt) {
       }
 
       // Boundary B3: Dirty workspace non-interference (conservative yield when `git status`
-      // timed out/failed or human has dirty/recent edits, including live lstat check on
-      // explicit targetPaths if a deep workspace walk hit its cap).
+      // timed out/failed, non-Git deep scan hit truncation cap, or human has dirty/recent edits).
       if (workspace.gitStatusIndeterminate === true && autonomy !== 'controlled') {
         yieldedToHuman = true
         meta.pausedReason = 'dirty_workspace'
         incrementCounter(conn, bot.id, 'human_yields', 1)
         deferred.push({ fingerprint: signal.fingerprint, reason: 'git_status_indeterminate' })
+        continue
+      }
+      if (!workspace.isGitRepo && workspace.scanTruncated === true && autonomy !== 'controlled') {
+        yieldedToHuman = true
+        meta.pausedReason = 'dirty_workspace'
+        incrementCounter(conn, bot.id, 'human_yields', 1)
+        deferred.push({ fingerprint: signal.fingerprint, reason: 'workspace_scan_truncated' })
         continue
       }
       const liveRecentTargets = []
@@ -1714,7 +1793,7 @@ export function install(rt) {
       // enforcement boundary: local CLI Bots (Claude Code / Codex / OpenCode) execute tools
       // outside DSH's `tools/pre-execute` (`autonomyGate`), so unprompted work ALWAYS surfaces
       // as an explicit proposal card (`controlled`) for user confirmation instead of auto-waking!
-      const isLocalCliBot = rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true
+      const isLocalCliBot = isLocalCliBotOf(bot)
       const catPref = getCategoryPref(conn, bot.id, signal.category)
       const effectiveTier = (isLocalCliBot || catPref?.demoted_to === 'controlled') ? 'controlled' : autonomy
 
@@ -1845,6 +1924,7 @@ export function install(rt) {
       try {
         const dispatchRes = await dispatchInitiativeToBot(bot, signal, { oppId, tier: effectiveTier, approvedByHuman: false, receipt, exchangeId })
         if (isBotGone(bot.id) || db !== conn) break
+        try { assertWriteLease('autonomy-scan') } catch { break }
         if (dispatchRes.settled) {
           conn.prepare('UPDATE opportunities SET status = ?, updated_at = ? WHERE id = ?').run('delivered', now(), oppId)
           conn.prepare(`
@@ -1889,6 +1969,7 @@ export function install(rt) {
           })
           break
         } else {
+          try { assertWriteLease('autonomy-scan-rollback') } catch { break }
           const msg = String(err?.message ?? err).slice(0, 240)
           const failNow = now()
           const nextFails = (osc?.consecutive_failures ?? 0) + 1
@@ -2135,6 +2216,13 @@ export function install(rt) {
       throw stale('This autonomy proposal was already handled.')
     }
 
+    // Local CLI agents (Claude Code / Codex / OpenCode) execute their shell/file/Git tools
+    // outside DSH's `tools/pre-execute` (`autonomyGate`), so DS Bot cannot enforce per-action
+    // L3 boundaries after approval. Refuse autonomous dispatch cleanly until CLI-side L3 enforcement exists.
+    if (isLocalCliBotOf(bot)) {
+      throw refused('This Bot runs on a local CLI agent whose tools execute outside DS Bot\'s autonomy L3 firewall. Switch the Bot to a DSH model API or run the task directly in its chat.')
+    }
+
     // Revalidate memory & handoff provenance before executing so forgotten commitments,
     // resolved threads in newer rollover notes, or `/new-part` clean boundaries never run.
     if (row.source === 'memory') {
@@ -2154,6 +2242,7 @@ export function install(rt) {
         idleThresholdMs: 0,
       })
       if (disposed || db !== conn) throw stale('Host closed while validating proposal.')
+      assertWriteLease('autonomy-answer')
       if (handoffCheck.authoritative === true && !handoffCheck.signals.some(s => s.fingerprint === row.fingerprint)) {
         conn.prepare("UPDATE opportunities SET status = 'retired', deferred_reason = 'source_removed', updated_at = ? WHERE id = ? AND status = 'pending'")
           .run(nowMs, row.id)
@@ -2175,6 +2264,7 @@ export function install(rt) {
         }
       }
       if (disposed || db !== conn) throw stale('Host closed while validating proposal.')
+      assertWriteLease('autonomy-answer')
       if (allHealthy) {
         const extCheck = filterExternalSignals(rawExternal, { botId: bot.id })
         if (!extCheck.signals.some(s => s.fingerprint === row.fingerprint)) {
@@ -2186,8 +2276,9 @@ export function install(rt) {
       }
     }
 
-    // Re-verify Bot was not deleted during async source revalidation before inserting a receipt.
+    // Re-verify Bot was not deleted and write lease is still held after async source revalidation.
     if (isBotGone(bot.id)) throw notFound('Bot not found')
+    assertWriteLease('autonomy-answer')
 
     // Explicit human approval: NEVER blocked by or deducted from `maxUnpromptedPerDay`!
     const signal = {
@@ -2248,26 +2339,42 @@ export function install(rt) {
         // Failed before enqueue: atomically restore retryable proposal state and delete the
         // uncommitted `human_approved_admission` receipt so zero phantom receipts remain.
         if (!isBotGone(bot.id) && db === conn) {
-          conn.exec('BEGIN IMMEDIATE')
           try {
-            conn.prepare(`
-              UPDATE opportunities
-              SET status = 'pending', deferred_reason = ?, receipt_id = ?, delivery_type = ?, exchange_id = ?, session_id = ?, updated_at = ?
-              WHERE id = ? AND status = 'running'
-            `).run(prevDeferredReason, prevReceiptId, prevDeliveryType, prevExchangeId, prevSessionId, now(), row.id)
-            conn.prepare('DELETE FROM receipts WHERE id = ?').run(receipt.id)
-            conn.exec('COMMIT')
-          } catch {
-            try { conn.exec('ROLLBACK') } catch {}
-          }
-          rt.inboxChanged?.()
+            assertWriteLease('autonomy-answer-rollback')
+            conn.exec('BEGIN IMMEDIATE')
+            try {
+              conn.prepare(`
+                UPDATE opportunities
+                SET status = 'pending', deferred_reason = ?, receipt_id = ?, delivery_type = ?, exchange_id = ?, session_id = ?, updated_at = ?
+                WHERE id = ? AND status = 'running'
+              `).run(prevDeferredReason, prevReceiptId, prevDeliveryType, prevExchangeId, prevSessionId, now(), row.id)
+              conn.prepare('DELETE FROM receipts WHERE id = ?').run(receipt.id)
+              conn.exec('COMMIT')
+            } catch {
+              try { conn.exec('ROLLBACK') } catch {}
+            }
+            rt.inboxChanged?.()
+          } catch {}
         }
         throw err
       }
     }
 
     if (isBotGone(bot.id) || db !== conn) {
-      return { ok: true, status: 'running', deliveryType: 'human_approved', id: row.id, receiptId: receipt.id, shortTag: receipt.shortTag }
+      return { ok: true, status: dispatchRes.settled ? 'delivered' : 'running', deliveryType: 'human_approved', id: row.id, receiptId: receipt.id, shortTag: receipt.shortTag }
+    }
+    try {
+      assertWriteLease('autonomy-answer-post-dispatch')
+    } catch {
+      return {
+        ok: true,
+        status: dispatchRes.settled ? 'delivered' : 'running',
+        deliveryType: 'human_approved',
+        ...(dispatchRes.enqueued === true ? { enqueued: true } : {}),
+        id: row.id,
+        receiptId: receipt.id,
+        shortTag: receipt.shortTag,
+      }
     }
 
     conn.prepare(`
@@ -2592,8 +2699,10 @@ export function install(rt) {
     entry.turnId = null
     entry.retriedFromTurnId = currentTurnNo
     entry.startedAt = now()
+    if (entry.evidence) entry.evidence.refusalDetected = false
     if (existsSync(dbPath) && rt.readOnly?.() === undefined) {
       try {
+        assertWriteLease('autonomy-orphan')
         const conn = ensureDb({ write: true })
         conn.prepare('UPDATE opportunities SET exchange_id = ?, updated_at = ? WHERE id = ?')
           .run(newExchangeId, now(), entry.oppId)
@@ -2696,12 +2805,18 @@ export function install(rt) {
       return decision
     }
     const bot = rt.botOf(botId)
+    const activeTargets = activeStartedTurnsForSession(botId, effectiveSid)
+    const evidenceTargets = activeTargets.length > 0 ? activeTargets : [active]
     const sessionCwd = resolveLiveSessionCwd(exec, bot)
     const reqs = extractToolActionRequests(exec.name, exec.arguments, { sessionCwd })
     for (const req of reqs) {
       // Evaluate L3 redlines strictly (`approvedByHuman: false`): proposal-level approval is not action-level L3 approval.
       const verdict = evaluateBotBoundary(botId, { ...req, approvedByHuman: false })
       if (!verdict.allowed) {
+        for (const target of evidenceTargets) {
+          target.evidence = target.evidence ?? createTurnEvidence()
+          target.evidence.blockedToolCalls += 1
+        }
         try {
           const conn = ensureDb({ write: true })
           incrementCounter(conn, botId, 'boundary_blocks', 1)
@@ -2717,8 +2832,16 @@ export function install(rt) {
     }
     const decision = await next()
     if (decision?.kind !== 'allow') return decision
-    // Update tracked session cwd ONLY after downstream middleware/approvals also allow execution.
+    // Record verified tool execution evidence and update tracked session cwd ONLY after allow.
     const toolNameLower = String(exec.name ?? '').trim().toLowerCase()
+    const isVerifiedWrite = FILE_WRITE_TOOL_NAMES.has(toolNameLower)
+      || toolNameLower === 'apply_patch'
+      || reqs.some(r => r.action === 'file_write')
+    for (const target of evidenceTargets) {
+      target.evidence = target.evidence ?? createTurnEvidence()
+      target.evidence.allowedToolCalls += 1
+      if (isVerifiedWrite) target.evidence.writeToolCalls += 1
+    }
     if (WORKING_DIR_TOOL_NAMES.has(toolNameLower) && typeof reqs[0]?.targetPath === 'string' && reqs[0].targetPath !== '') {
       sessionCwdBySession.set(callerSessionId, reqs[0].targetPath)
     }
@@ -2801,7 +2924,24 @@ export function install(rt) {
           tier: effectiveAutonomy(bot, state.prefs),
           approvedByHuman: src.role === 'autonomy-approved',
           startedAt: now(),
+          evidence: createTurnEvidence(),
         })
+      }
+      return
+    }
+
+    if (event.type === 'assistant/message' || event.type === 'text/delta') {
+      const turnNo = activeTurnBySession.get(sid) ?? null
+      const activeList = activeStartedTurnsForSession(botId, sid, turnNo)
+      if (activeList.length === 0) return
+      const txt = extractAssistantEventText(event.data).trim()
+      for (const active of activeList) {
+        active.evidence = active.evidence ?? createTurnEvidence()
+        active.evidence.observedAssistant = true
+        active.evidence.assistantChars += txt.length
+        if (txt !== '' && DELIVERY_REFUSAL_RE.test(txt)) {
+          active.evidence.refusalDetected = true
+        }
       }
       return
     }
@@ -2815,10 +2955,9 @@ export function install(rt) {
       const nested = event.data?.reason
       const reasonKind = nested?.kind ?? event.reason
       // Only explicit full completion (`completed`, or synthetic stubs omitting reason with
-      // aborted!==true) counts as `delivered`; `error`, `blocked`, `max-tokens` (truncated),
-      // and `yielded` (paused/incomplete handoff) settle as `failed` so incomplete output NEVER
-      // mints a completion receipt or inflates trust; user Stop (`canceled`/`cancelled`/`aborted`)
-      // settles as terminal `cancelled` so stopped work never re-dispatches on the next tick.
+      // aborted!==true) AND verified non-refusal/non-empty execution evidence counts as
+      // `delivered`; `error`, `blocked`, `max-tokens`, `yielded`, blocked-without-deliverable,
+      // and refusal/empty turns settle as `failed` (never minting false completion receipts).
       const isError = reasonKind === 'error'
         || reasonKind === 'blocked'
         || reasonKind === 'max-tokens'
@@ -2834,7 +2973,16 @@ export function install(rt) {
           const errText = nested?.error?.message ?? nested?.error ?? nested?.failure?.message ?? nested?.failure ?? reasonKind ?? event.error ?? 'turn_error'
           finalizeActiveTurn(botId, active, { status: 'failed', error: String(errText) })
         } else if (isCompleted) {
-          finalizeActiveTurn(botId, active, { status: 'delivered' })
+          const ev = active.evidence ?? createTurnEvidence()
+          if (ev.blockedToolCalls > 0 && ev.writeToolCalls === 0) {
+            finalizeActiveTurn(botId, active, { status: 'failed', error: 'blocked_without_deliverable' })
+          } else if (ev.refusalDetected === true && ev.writeToolCalls === 0) {
+            finalizeActiveTurn(botId, active, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
+          } else if (ev.observedAssistant === true && ev.assistantChars === 0 && ev.writeToolCalls === 0) {
+            finalizeActiveTurn(botId, active, { status: 'failed', error: 'empty_delivery' })
+          } else {
+            finalizeActiveTurn(botId, active, { status: 'delivered' })
+          }
         } else {
           finalizeActiveTurn(botId, active, { status: 'cancelled', error: typeof reasonKind === 'string' ? reasonKind : 'aborted' })
         }

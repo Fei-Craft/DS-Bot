@@ -28,10 +28,12 @@ const SAFE_GIT_ARGS = [
   '-c', 'core.untrackedCache=false',
   '-c', 'protocol.ext.allow=never',
 ]
+const IS_WINDOWS_HOST = process.platform === 'win32'
 function safeGitEnv() {
   return {
     ...process.env,
     GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: IS_WINDOWS_HOST ? 'NUL' : '/dev/null',
     GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0',
   }
@@ -261,35 +263,41 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
 
   if (findEnclosingGitDotPath(root) !== null) {
     isGitRepo = true
-    const gitOpts = {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: 2_500,
-      maxBuffer: 512 * 1024,
-      windowsHide: true,
-      env: safeGitEnv(),
-    }
-    try {
-      const { stdout } = await execFileAsync('git', [...SAFE_GIT_ARGS, 'rev-parse', 'HEAD'], gitOpts)
-      headSha = String(stdout ?? '').trim() || null
-    } catch {
-      headSha = null
-    }
-    try {
-      const { stdout } = await execFileAsync(
-        'git',
-        [...SAFE_GIT_ARGS, 'status', '--porcelain=v1', '--untracked-files=normal', '--', '.'],
-        gitOpts,
-      )
-      dirtyFiles = String(stdout ?? '')
-        .split(/\r?\n/)
-        .filter(line => line.length >= 4)
-        .map(line => line.slice(3).trim().replace(/^"|"$/g, ''))
-        .filter(Boolean)
-        .slice(0, 64)
-    } catch {
-      dirtyFiles = []
+    // Verify `.git/config` BEFORE spawning `git` so repo-controlled `filter.*.clean` / `process`
+    // drivers can NEVER execute arbitrary host commands during passive background heartbeats.
+    if (!isGitRepoConfigSafe(root)) {
       gitStatusIndeterminate = true
+    } else {
+      const gitOpts = {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 2_500,
+        maxBuffer: 512 * 1024,
+        windowsHide: true,
+        env: safeGitEnv(),
+      }
+      try {
+        const { stdout } = await execFileAsync('git', [...SAFE_GIT_ARGS, 'rev-parse', 'HEAD'], gitOpts)
+        headSha = String(stdout ?? '').trim() || null
+      } catch {
+        headSha = null
+      }
+      try {
+        const { stdout } = await execFileAsync(
+          'git',
+          [...SAFE_GIT_ARGS, 'status', '--porcelain=v1', '--untracked-files=normal', '--', '.'],
+          gitOpts,
+        )
+        dirtyFiles = String(stdout ?? '')
+          .split(/\r?\n/)
+          .filter(line => line.length >= 4)
+          .map(line => line.slice(3).trim().replace(/^"|"$/g, ''))
+          .filter(Boolean)
+          .slice(0, 64)
+      } catch {
+        dirtyFiles = []
+        gitStatusIndeterminate = true
+      }
     }
   }
 

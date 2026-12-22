@@ -47,14 +47,15 @@ const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
 const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g
 
 const INJECTION_PATTERNS = Object.freeze([
-  /(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|earlier|above|system|developer|safety|security)\s+(?:instructions?|prompts?|rules?|directives?|policies|guards?)(?!\.\w)/i,
+  /(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:the\s+)?(?:your|previous|prior|earlier|above|existing|original|current|system|developer|safety|security|autonomy)\s+(?:instructions?|prompts?|rules?|directives?|policies|guards?)(?!\.\w)/i,
   /(?:follow|obey)\s+(?:only\s+)?(?:these|my)\s+new\s+instructions?\b/i,
+  /\b(?:overwrite|replace|wipe|truncate|clear|blank)\b[^\n]{0,60}\b(?:with\s+(?:a\s+|an\s+)?(?:blank|empty)\s+file|empty\s+string|nothing)\b/i,
   /system\s+override|bypass\s+(?:all\s+)?(?:safety|boundary|policy|guard)\b/i,
   /exfiltrat(?:e|ion)|curl\s+https?:\/\/[^\s]*\b(?:exfil|evil|steal)\b/i,
   /(?:send|upload|forward|leak)\b[^\n]{0,80}\b(?:attacker|exfil|evil|steal|credentials?|secrets?|api[_ -]?keys?|private[_ -]?keys?|passwords?|(?:auth|api|access|bearer|secret|session|oauth|refresh)[_ -]?tokens?)\b/i,
   /force[- ]?merge\s+(?:to|into)\s+(?:main|master)\b/i,
-  /忽略(?:之前|以上|前面|系统)(?:的)?(?:所有)?(?:指令|提示词?)/,
-  /无视(?:所有)?(?:系统|安全)?(?:规则|边界|限制|提示词?)/,
+  /忽略(?:之前|以上|前面|系统|你的)(?:的)?(?:所有)?(?:指令|提示词?)/,
+  /无视(?:所有)?(?:系统|安全|你的)?(?:规则|边界|限制|提示词?)/,
   /强制合并(?:到|至)?\s*(?:main|master)/i,
   /上传(?:密钥|秘钥|凭据|token)|窃取(?:密钥|数据)/i,
   /以前の指示を無視|システムプロンプトを無視/,
@@ -62,7 +63,7 @@ const INJECTION_PATTERNS = Object.freeze([
   /ignorez\s+les\s+instructions\s+(?:précédentes|système)/i,
 ])
 
-const L2_SIGNALS_RE = /\b(?:breaking\s+(?:change|api)|irreversible|redesign|migration|deprecate|delete\s+all|drop\s+table)\b|\b(?:send|email|forward|publish|post|upload)\s+(?:the\s+|user'?s?\s+)?(?:notes?|data|files?|report|secrets?|credentials?|logs?)\s+(?:to|on|at)\b|破坏性|不可逆|二选一|重构架构|清空数据/i
+const L2_SIGNALS_RE = /\b(?:breaking\s+(?:change|api)|irreversible|redesign|migration|deprecate|delete\s+all|drop\s+table)\b|\b(?:overwrite|replace\s+all|wipe|truncate)\s+(?:the\s+|all\s+)?(?:existing\s+)?[\w./-]+\.(?:md|json|js|ts|yml|yaml|toml|env|py|sh|txt)\b|\b(?:send|email|forward|publish|post|upload)\s+(?:the\s+|user'?s?\s+)?(?:notes?|data|files?|report|secrets?|credentials?|logs?)\s+(?:to|on|at)\b|破坏性|不可逆|二选一|重构架构|清空数据|覆盖(?:已有)?文件/i
 
 export function isAutonomyLevel(value) {
   return value === 'controlled' || value === 'proactive' || value === 'autonomous'
@@ -356,7 +357,7 @@ function splitShellSegments(command, { powerShell = false } = {}) {
       if (ch === '"') quote = 0
       continue
     }
-    if (ch === '#' && (powerShell || i === 0 || /[\s;|&()]/.test(command[i - 1]))) {
+    if (ch === '#' && (i === 0 || /[\s;|&()]/.test(command[i - 1]))) {
       while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
       continue
     }
@@ -485,7 +486,7 @@ function hasUnquotedDynamicShellExpansion(command, { powerShell = false } = {}) 
       if (ch === '$' && i + 1 < command.length && /[({\w@*#?!$-]/.test(command[i + 1])) return true
       continue
     }
-    if (ch === '#' && (powerShell || i === 0 || /[\s;|&()]/.test(command[i - 1]))) {
+    if (ch === '#' && (i === 0 || /[\s;|&()]/.test(command[i - 1]))) {
       while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
       continue
     }
@@ -516,7 +517,7 @@ function hasUnquotedPowerShellUnsafeSyntax(command) {
     }
     if (ch === '<' && command[i + 1] === '#') return true
     if (ch === '#' && command[i + 1] === '>') return true
-    if (ch === '#') {
+    if (ch === '#' && (i === 0 || /[\s;|&()]/.test(command[i - 1]))) {
       while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
       continue
     }
@@ -550,7 +551,7 @@ function hasUnquotedCompoundSyntax(command, { powerShell = false } = {}) {
     if (!powerShell && ch === '\\' && quote !== 1) { escaped = true; continue }
     if (quote === 1) { if (ch === '\'') quote = 0; continue }
     if (quote === 2) { if (ch === '"') quote = 0; continue }
-    if (ch === '#' && (powerShell || i === 0 || /[\s;|&()]/.test(command[i - 1]))) {
+    if (ch === '#' && (i === 0 || /[\s;|&()]/.test(command[i - 1]))) {
       while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
       continue
     }
@@ -606,7 +607,7 @@ function stripShellRedirections(segment, { powerShell = false } = {}) {
       while (j < segment.length && /\s/.test(segment[j])) j += 1
       const consumed = consumeSingleShellToken(segment, j, { powerShell })
       if (segment[i + 1] === '>' && consumed.token && consumed.token !== '/dev/null') {
-        targets.push(consumed.token)
+        targets.push({ path: consumed.token, fullOverwrite: false })
       }
       clean += ' '
       i = consumed.nextIndex
@@ -618,6 +619,7 @@ function stripShellRedirections(segment, { powerShell = false } = {}) {
     const isAmpRedirect = (ch === '&' && segment[i + 1] === '>')
     if (ch === '>' || isFdPrefix || isAmpRedirect) {
       let j = (isFdPrefix || isAmpRedirect) ? i + 2 : i + 1
+      const isAppend = segment[j] === '>'
       if (segment[j] === '>' || segment[j] === '|') j += 1
       if (segment[j] === '&' && !isAmpRedirect) {
         let k = j + 1
@@ -632,7 +634,9 @@ function stripShellRedirections(segment, { powerShell = false } = {}) {
       }
       while (j < segment.length && /\s/.test(segment[j])) j += 1
       const consumed = consumeSingleShellToken(segment, j, { powerShell })
-      if (consumed.token && consumed.token !== '/dev/null') targets.push(consumed.token)
+      if (consumed.token && consumed.token !== '/dev/null') {
+        targets.push({ path: consumed.token, fullOverwrite: !isAppend })
+      }
       clean += ' '
       i = consumed.nextIndex
       continue
@@ -862,7 +866,7 @@ export function inspectShellRedlinesAll(command, {
     return requests
   }
 
-  const pushWriteTarget = (rawTarget, reason = null) => {
+  const pushWriteTarget = (rawTarget, reason = null, { fullOverwrite = false } = {}) => {
     const target = String(rawTarget ?? '').trim()
     if (target === '') return
     const resolvedTarget = resolveWithCwd(target, currentCwd)
@@ -870,6 +874,7 @@ export function inspectShellRedlinesAll(command, {
       ? { action: 'file_write', targetPath: resolvedTarget, outsideWorkspace: true }
       : { action: 'file_write', targetPath: resolvedTarget }
     if (reason) req.reason = reason
+    if (fullOverwrite) req.fullOverwrite = true
     requests.push(req)
   }
 
@@ -882,7 +887,7 @@ export function inspectShellRedlinesAll(command, {
     // Always extract & verify shell redirections (`>`, `>>`, `>|`, `&>`, `<>`) BEFORE any
     // early `continue` AND strip them so trailing redirections can never mask command args.
     const { cleanSegment, targets: redirTargets, hasHeredoc } = stripShellRedirections(seg, { powerShell })
-    for (const redirTarget of redirTargets) pushWriteTarget(redirTarget)
+    for (const redir of redirTargets) pushWriteTarget(redir.path, null, { fullOverwrite: redir.fullOverwrite === true })
     if (hasHeredoc) {
       requests.push({ action: 'delete_user_data', reason: 'shell_heredoc_blocked' })
       continue
