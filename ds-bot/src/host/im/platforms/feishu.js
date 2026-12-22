@@ -6,15 +6,26 @@
 // access token: interactive cards with a markdown element and buttons, edited
 // by PATCH. The tiny protobuf codec below implements only this frame shape.
 // Protocol ported from @larksuiteoapi/node-sdk (MIT, see NOTICE).
+import { splitMarkdownCode } from '../../markdown-code.js'
 import { chunkMarkdown } from '../format.js'
 import { createChatQueue, discardBody, fetchTimeoutOf, fetchWithDeadline, FILE_LIMIT, IMAGE_LIMIT, mediaSignal, readCappedBytes, readJson } from './media.js'
 import { parseRetryAfter, retryDelay, retryWait } from './retry.js'
 import { closeOrTerminate, socketClass } from './socket.js'
 
 const TEXT_LIMIT = 4000
-const markdownSyntax = /(?:^\s*(?:#{1,6}\s|[-*+>]\s|\d+[.)]\s|\|.*\|)|\*\*|__|~~|\x60|\[[^\]\n]+\]\(|\*[^*\n]+\*)/m
+const markdownSyntax = /(?:^[ \t]*(?:#{1,6}\s|[-*+>]\s|\d+[.)]\s|\|.*\|)|\*\*|__|~~|\x60|\[[^\]\n]+\]\(|(?<!\d)\*(?!\s)[^*\n]+(?<!\s)\*)/m
 // Avoid turning model-generated mentions or embedded images into active markup.
 const unsafePost = /<(?:at|person|img)\b|!\[/i
+function usePost(chunk) {
+  if (!markdownSyntax.test(chunk)) return false
+  if (!unsafePost.test(chunk)) return true
+  // Feishu supports code spans and fences, but not indented code blocks.
+  return splitMarkdownCode(chunk).every((part, i) => {
+    if (!unsafePost.test(part)) return true
+    return i % 2 === 1 && /^ {0,3}(?:`|~{3,})/.test(part) && openFence(part) === null
+  })
+}
+
 // The shared outbound reply caps all files in one reply at 20 MiB; Feishu's
 // own upload endpoint accepts up to 30 MiB per file.
 const FILE_MAX_BYTES = 20 * 1024 * 1024
@@ -619,8 +630,7 @@ export default {
     return {
       send: async (chat, { text, buttons }) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
-        const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT)
-        const markdown = markdownSyntax.test(text) && !unsafePost.test(text)
+        const chunks = replyChunks(String(text ?? ''))
         let messageId
         try {
           for (const [index, chunk] of chunks.entries()) {
@@ -633,9 +643,10 @@ export default {
             let sent
             if (interactive) {
               sent = await sendPart('interactive', card(chunk, buttons))
-            } else if (markdown) {
+            } else if (usePost(chunk)) {
+              const post = { title: '', content: [[{ tag: 'md', text: chunk }]] }
               try {
-                sent = await sendPart('post', { zh_cn: { title: '', content: [[{ tag: 'md', text: chunk }]] } })
+                sent = await sendPart('post', { zh_cn: post, en_us: post })
               } catch (error) {
                 // Only resend after a definite content rejection. A timeout may have delivered the post.
                 if (error?.unknown || stopped || stopping.signal.aborted ||
@@ -966,6 +977,62 @@ async function resource(env, base, token, messageId, key, type, limit = FILE_LIM
   return got.bytes === undefined ? undefined : new Uint8Array(got.bytes.buffer, got.bytes.byteOffset, got.bytes.byteLength)
 }
 
+// The two locales share the 30 KB request budget. The content string is itself
+// JSON inside JSON. Reserve space for the envelope and split only heavy chunks.
+function replyChunks(text) {
+  return fencedChunks(text, TEXT_LIMIT).flatMap(chunk => {
+    if (Buffer.byteLength(JSON.stringify(JSON.stringify(chunk))) <= 14_000 || !usePost(chunk)) return [chunk]
+    // Even an escaped control character takes at most seven bytes per locale.
+    return fencedChunks(chunk, 2000)
+  })
+}
+
+// A post is a standalone Markdown document. Keep the usual cuts unless one
+// crosses a fence, then give each piece of code its own opener and closer.
+function fencedChunks(text, limit) {
+  const chunks = chunkMarkdown(text, limit)
+  if (!chunks.slice(0, -1).some(chunk => openFence(chunk) !== null)) return chunks
+  const out = []
+  let pending = ''
+  let used = 0
+  for (const [i, part] of splitMarkdownCode(text).entries()) {
+    // Pack consecutive small blocks together even if a different fence had to split.
+    const size = Array.from(part).length
+    if (used + size > limit) {
+      out.push(...chunkMarkdown(pending, limit))
+      pending = ''
+      used = 0
+    }
+    const fence = i % 2 === 1 && /^ {0,3}(`{3,}|~{3,})[^\r\n]*\r?\n/.exec(part)
+    if (!fence || size <= limit) {
+      pending += part
+      used += size
+      continue
+    }
+    const block = part.replace(/\r?\n$/, '')
+    const open = fence[0]
+    const close = '\n' + fence[1]
+    const room = limit - Array.from(open + close).length
+    // Do not amplify a pathological info string into thousands of near-empty posts.
+    if (Array.from(block).length <= limit || room < limit / 2) {
+      out.push(...chunkMarkdown(block, limit))
+      continue
+    }
+    const body = openFence(block) === null ? block.slice(0, block.lastIndexOf('\n')).replace(/\r$/, '') : block
+    const code = Array.from(body.slice(open.length))
+    for (let at = 0; at < code.length;) {
+      let end = Math.min(at + room, code.length)
+      if (end < code.length) {
+        const newline = code.slice(at, end).lastIndexOf('\n')
+        if (newline > room / 2) end = at + newline + 1
+      }
+      out.push(open + code.slice(at, end).join('') + close)
+      at = end
+    }
+  }
+  return out.concat(chunkMarkdown(pending, limit))
+}
+
 // The body an edit has to write. `send` spreads a long reply over several messages and
 // answers with the last one, so the edit belongs to that message's own chunk. A settled
 // card arrives as the card plus `\n— <answer>`: cutting the combined text again moves
@@ -974,12 +1041,12 @@ async function resource(env, base, token, messageId, key, type, limit = FILE_LIM
 // the card only when the answer needs the room.
 function editedBody(text, sentLength) {
   const whole = String(text ?? '')
-  if (sentLength === undefined || sentLength >= whole.length) return chunkMarkdown(whole, TEXT_LIMIT).at(-1) ?? ''
+  if (sentLength === undefined || sentLength >= whole.length) return replyChunks(whole).at(-1) ?? ''
   const sent = whole.slice(0, Math.max(0, sentLength))
   const tail = whole.slice(Math.max(0, sentLength))
   const room = TEXT_LIMIT - Array.from(tail).length
   if (room <= 0) return Array.from(tail).slice(-TEXT_LIMIT).join('')
-  const head = chunkMarkdown(sent, TEXT_LIMIT).at(-1) ?? ''
+  const head = replyChunks(sent).at(-1) ?? ''
   let kept = Array.from(head).slice(0, room).join('')
   // Reserving room for the answer can cut away the closing fence of a card that ends in a
   // code block. Only that case is repaired: the block has to be closed in `head` and left
