@@ -787,6 +787,7 @@ export default {
       sendImage: async (chat, image) => {
         const bytes = Buffer.isBuffer(image?.data) ? image.data : Buffer.from(image?.data ?? [])
         if (bytes.byteLength === 0) throw Object.assign(new Error('Empty image'), { permanent: true })
+        // Feishu POST /open-apis/im/v1/images enforces a 10 MB image cap (IMAGE_MAX_BYTES = 10 MiB).
         if (bytes.byteLength > IMAGE_MAX_BYTES) throw Object.assign(new Error('Image too large for Feishu'), { permanent: true })
         if (stopped || stopping.signal.aborted) throw stoppedError()
         try {

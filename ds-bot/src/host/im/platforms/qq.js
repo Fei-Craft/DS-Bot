@@ -815,7 +815,7 @@ export default {
             if (count === 0) {
               chunks = toPlainChunks(text, chunks[0])
             } else if (count < chunks.length) {
-              const tailPlain = toPlainChunks(chunks.slice(count).join('\n\n'), chunks[count])
+              const tailPlain = chunks.slice(count).flatMap(part => toPlainChunks(part, part))
               chunks = [...chunks.slice(0, count), ...tailPlain]
             }
             if (typeof message === 'object' && message !== null) {
@@ -885,7 +885,7 @@ export default {
                   delivery: true,
                 })
               } else {
-                const tailPlain = toPlainChunks(chunks.slice(index).join('\n\n'), chunk)
+                const tailPlain = chunks.slice(index).flatMap(part => toPlainChunks(part, part))
                 chunks = [...chunks.slice(0, index), ...tailPlain]
                 if (typeof message === 'object' && message !== null) {
                   delivered.set(message, {

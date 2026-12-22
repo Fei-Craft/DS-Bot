@@ -17,6 +17,8 @@ import { boundPeerClose, closeOrTerminate, socketClass } from './socket.js'
 const GATEWAY = 'https://api.dingtalk.com'
 const OAPI = 'https://oapi.dingtalk.com'
 const TEXT_LIMIT = 5000
+// Official DingTalk Open Platform POST /media/upload limits (open.dingtalk.com):
+// image (jpg/gif/png/bmp) <= 20 MB; file <= 20 MB.
 const IMAGE_MAX_BYTES = 20 * 1024 * 1024
 const FILE_MAX_BYTES = 20 * 1024 * 1024
 const SOCKET_TIMEOUT = 30_000
@@ -747,6 +749,7 @@ export default {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const bytes = Buffer.isBuffer(image?.data) ? image.data : Buffer.from(image?.data ?? [])
         if (bytes.byteLength === 0) throw Object.assign(new Error('Empty image'), { permanent: true })
+        // DingTalk POST /media/upload?type=image supports up to 20 MB per official docs.
         if (bytes.byteLength > IMAGE_MAX_BYTES) throw Object.assign(new Error('Image too large for DingTalk'), { permanent: true })
         try {
           const mediaId = await uploadDingTalkMedia('image', bytes, image.name || 'image.png', image.mediaType || 'image/png', 'image')
