@@ -92,6 +92,7 @@ test('ds-bot-mcp rejects missing or empty --url values with exit code 2', async 
     ['--url=   '],
     ['--url', ''],
     ['--url', '--token-file', 'some-file'],
+    ['--url=--token-file'],
   ]) {
     const res = await runShim(args)
     assert.equal(res.code, 2, `args=${JSON.stringify(args)} stdout=${res.stdout} stderr=${res.stderr}`)

@@ -20,7 +20,7 @@ for (let i = 0; i < args.length; i += 1) {
   }
   if (arg.startsWith('--url=')) {
     const value = arg.slice('--url='.length)
-    if (value.trim() === '') {
+    if (value.trim() === '' || value.trim().startsWith('--')) {
       console.error('ds-bot-mcp: --url needs a value.')
       process.exit(2)
     }
