@@ -47,6 +47,7 @@ import { HANDOFF_CSS } from './handoff-card.js'
 import { COMPUTER_CSS } from './computer.js'
 import { PluginTail } from './plugin-tail.js'
 import { installHeaderNavigation } from './header-navigation.js'
+import { installBotConversationActive } from './bot-conversation-active.js'
 import { AssistantCell, TriggerCell, ProfileUpdateCell, TurnProcessCell, Nothing, CellEmpty, TurnTailCell, ToolCell } from './cells.js'
 import { SaveFileAction } from './file-save.js'
 import { fileMentionSource } from './mention-source.js'
@@ -1331,6 +1332,7 @@ export function apply(ctx) {
     () => installCompiledStyles(ANNOTATION_CSS, 'text-annotation'),
     () => installMentions(),
     () => installAtMenu(),
+    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, roster }),
     installHeader,
     () => shadow('conversation.chat.text-interaction', { key: 'quote', priority: BOT_PRIORITY, locale: 'messageQuotes', inject: face }, TextSelectionAction),
     () => shadow('conversation.chat.node', { key: 'assistant-step', priority: BOT_PRIORITY, locale: 'chat', inject: assistantFace }, AssistantCell),

@@ -5,7 +5,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
 import { viewCardImText } from '../parts.js'
@@ -14,7 +14,7 @@ import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
 import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
-import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
+import { extractLocalMarkdownFiles, extractLocalMarkdownImages, MAX_OUTBOUND_FILE_BYTES, MAX_OUTBOUND_FILES, prepareOutboundReply } from './outbound-images.js'
 import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
@@ -24,7 +24,7 @@ import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './vie
 const RECONCILE_MS = 15_000
 const RUNTIME_SAVE_MS = 400
 const RECENT_VIEW_CODES_KEEP = 100
-const VIEW_REPLY_VERSION = 2
+const VIEW_REPLY_VERSION = 3
 const RETRY_MS = 5_000
 // A send that keeps failing is given up on, with a bounded backoff, so one broken
 // message cannot hold every later message in the same chat forever (#1417).
@@ -35,6 +35,10 @@ const CONSUMED_REQUESTS_KEEP = 200
 const WEIXIN_REQUESTS_KEEP = 200
 const FAILED_SENDS_MAX_PER_CHAT = 10
 const FAILED_IMAGE_BYTES_MAX = 20 * 1024 * 1024
+const REMOVED_CHAT_TARGETS_MAX = 256
+const SETTLED_EDIT_MAX_ATTEMPTS = 3
+const PRESENTED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
+const PRESENTED_RASTER_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 const REQUESTS_MAX = 1_000
 const RESUMED_ORIGINS_MAX = 200
 const WITHHELD_ORIGINS_MAX = 500
@@ -120,6 +124,7 @@ export function install(rt) {
         privacyApprovalRefused: 'Privacy approvals must be completed on your computer or phone.',
         localApprovalRefused: 'This approval must be completed on your computer or phone.',
         secretAsk: `${values.bot} needs the key ${values.name} — fill it on the computer or the phone app.`,
+        viewCard: `${values.bot} shared a card:`,
         viewShow: `${values.bot} shared a card — answer it on the computer or the phone app.`,
         answered: 'answered',
         numbers: 'reply with the number',
@@ -147,6 +152,7 @@ export function install(rt) {
         privacyApprovalRefused: '隐私审批必须在电脑或手机 App 上完成。',
         localApprovalRefused: '此审批必须在电脑或手机 App 上完成。',
         secretAsk: `${values.bot} 要密钥 ${values.name}，请在电脑或手机 App 上填。`,
+        viewCard: `${values.bot} 发了一个卡片：`,
         viewShow: `${values.bot} 发了一个卡片，请在电脑或手机 App 上回复。`,
         answered: '已答',
         numbers: '回复编号',
@@ -174,6 +180,7 @@ export function install(rt) {
         privacyApprovalRefused: '隱私審批必須在電腦或手機 App 上完成。',
         localApprovalRefused: '此審批必須在電腦或手機 App 上完成。',
         secretAsk: `${values.bot} 要金鑰 ${values.name}，請在電腦或手機 App 上填。`,
+        viewCard: `${values.bot} 發了一個卡片：`,
         viewShow: `${values.bot} 發了一個卡片，請在電腦或手機 App 上回覆。`,
         answered: '已答',
         numbers: '回覆編號',
@@ -201,6 +208,7 @@ export function install(rt) {
         privacyApprovalRefused: 'プライバシー承認は PC またはスマホアプリで完了してください。',
         localApprovalRefused: 'この承認は PC またはスマホアプリで完了してください。',
         secretAsk: `${values.bot} がシークレット ${values.name} を必要としています。PC またはスマホアプリで入力してください。`,
+        viewCard: `${values.bot} がカードを共有しました：`,
         viewShow: `${values.bot} がカードを共有しました。PC またはスマホアプリで回答してください。`,
         answered: '回答済み',
         numbers: '番号を返信',
@@ -228,6 +236,7 @@ export function install(rt) {
         privacyApprovalRefused: '프라이버시 승인은 컴퓨터나 휴대폰 앱에서 완료해야 합니다.',
         localApprovalRefused: '이 승인은 컴퓨터나 휴대폰 앱에서 완료해야 합니다.',
         secretAsk: `${values.bot}에서 시크릿 ${values.name}이(가) 필요합니다. 컴퓨터나 휴대폰 앱에서 입력해 주세요.`,
+        viewCard: `${values.bot}에서 카드를 보냈습니다:`,
         viewShow: `${values.bot}에서 카드를 보냈습니다. 컴퓨터나 휴대폰 앱에서 응답해 주세요.`,
         answered: '응답함',
         numbers: '번호로 답장',
@@ -255,6 +264,7 @@ export function install(rt) {
         privacyApprovalRefused: 'Las aprobaciones de privacidad deben completarse en tu ordenador o teléfono.',
         localApprovalRefused: 'Esta aprobación debe completarse en tu ordenador o teléfono.',
         secretAsk: `${values.bot} necesita la clave ${values.name} — rellénala en el ordenador o en la app móvil.`,
+        viewCard: `${values.bot} compartió una tarjeta:`,
         viewShow: `${values.bot} compartió una tarjeta — respóndela en el ordenador o en la app móvil.`,
         answered: 'respondido',
         numbers: 'responde con el número',
@@ -282,6 +292,7 @@ export function install(rt) {
         privacyApprovalRefused: 'Les approbations de confidentialité doivent être effectuées sur votre ordinateur ou votre téléphone.',
         localApprovalRefused: 'Cette approbation doit être effectuée sur votre ordinateur ou votre téléphone.',
         secretAsk: `${values.bot} a besoin de la clé ${values.name} — renseignez-la sur l’ordinateur ou l’application mobile.`,
+        viewCard: `${values.bot} a partagé une carte :`,
         viewShow: `${values.bot} a partagé une carte — répondez-y sur l’ordinateur ou l’application mobile.`,
         answered: 'répondu',
         numbers: 'répondez avec le numéro',
@@ -309,6 +320,7 @@ export function install(rt) {
         privacyApprovalRefused: 'Datenschutz-Freigaben müssen am Computer oder auf dem Smartphone abgeschlossen werden.',
         localApprovalRefused: 'Diese Freigabe muss am Computer oder auf dem Smartphone abgeschlossen werden.',
         secretAsk: `${values.bot} benötigt den Schlüssel ${values.name} — gib ihn am Computer oder in der Smartphone-App ein.`,
+        viewCard: `${values.bot} hat eine Karte geteilt:`,
         viewShow: `${values.bot} hat eine Karte geteilt — beantworte sie am Computer oder in der Smartphone-App.`,
         answered: 'beantwortet',
         numbers: 'mit der Nummer antworten',
@@ -323,10 +335,49 @@ export function install(rt) {
   }
 
   // ---------------------------------------------------------------- runtime file
-  const runtimes = new Map() // id → { data: {runtime, cards, sent}, timer }
+  const runtimes = new Map() // id → { data: {runtime, cards, sent}, timer, epoch }
+  const runtimeWriteChains = new Map() // id → Promise (serializes all writes per connection across epochs/migrations)
+  let runtimeEpoch = 0
+  const hasWriteLease = () => rt.readOnly?.() === undefined
+    && !(rt.hasLoaded?.() === true && typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess({ allowDisposing: stopped }) === undefined)
+  const captureWriteLease = () => {
+    if (rt.readOnly?.() !== undefined) return undefined
+    if (rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function') {
+      return rt.teamWriteLease({ allowDisposing: stopped })
+    }
+    return hasWriteLease() ? { fallback: true } : undefined
+  }
+  const verifyWriteLease = (lease, id, strict) => {
+    if (rt.readOnly?.() !== undefined) {
+      if (strict) throw Object.assign(new Error(`This host cannot write IM runtime (im/${id}.json): read-only`), { code: 'ELOCKLOST' })
+      return false
+    }
+    if (rt.hasLoaded?.() === true && typeof rt.assertTeamWriteLease === 'function') {
+      try {
+        rt.assertTeamWriteLease(lease, `im/${id}.json`, { allowDisposing: stopped })
+        return true
+      } catch (error) {
+        if (strict) {
+          if (error?.code !== 'ELOCKLOST') error.code = 'ELOCKLOST'
+          throw error
+        }
+        return false
+      }
+    }
+    if (!hasWriteLease()) {
+      if (strict) throw Object.assign(new Error('This host cannot write IM runtime: read-only or lock lost'), { code: 'ELOCKLOST' })
+      return false
+    }
+    return true
+  }
   const resendCards = new WeakSet()
   const inFlightCards = new Set()
   const inFlightCardKey = (connId, cardKey, chatKey) => `${connId}\0${cardKey}\0${chatKey}`
+  const inFlightEdits = new Set()
+  const inFlightEditKey = (connId, cardKey, chatKey, messageId) => `${connId}\0${cardKey}\0${chatKey}\0${messageId}`
+  const editAttempts = new WeakMap()
+  const isPermanentEditError = (error) => error?.permanent === true
+    || /message is not modified|not found/i.test(String(error?.message ?? error ?? ''))
   const MAX_SEEN_INBOUND_IDS = 1000
   const seenInboundIds = new Set()
   const markInboundSeen = (key) => {
@@ -347,85 +398,131 @@ export function install(rt) {
     if (held !== undefined) return Promise.resolve(held)
     const loading = runtimeLoads.get(id)
     if (loading !== undefined) return loading
-    const load = loadRuntime(id)
+    let load
+    const clear = () => { if (runtimeLoads.get(id) === load) runtimeLoads.delete(id) }
+    load = loadRuntime(id, clear)
     runtimeLoads.set(id, load)
-    const cleanup = () => { if (runtimeLoads.get(id) === load) runtimeLoads.delete(id) }
-    load.then(cleanup, cleanup)
+    load.then(clear, clear)
     return load
   }
-  const loadRuntime = async (id) => {
-    let held = runtimes.get(id)
-    if (held !== undefined) return held
-    let data
-    try {
-      data = JSON.parse(await readFile(join(imDir, `${id}.json`), 'utf8'))
-    } catch (error) {
-      // Only a genuinely missing file starts an empty runtime. A read error,
-      // a permission problem or corrupt JSON must surface instead of being
-      // overwritten with empty state — that would silently drop the adapter's
-      // cursor and every card record the connection had.
-      if (error?.code !== 'ENOENT') {
-        rt.warn('ds-bot: im runtime %s could not be read (%s); leaving the file untouched', id, error?.message ?? error)
-        throw error
+  const loadRuntime = async (id, clear = () => {}) => {
+    for (;;) {
+      let held = runtimes.get(id)
+      if (held !== undefined) {
+        clear()
+        return held
       }
-      data = undefined
-    }
-    const cards = data?.cards !== null && typeof data?.cards === 'object' ? data.cards : {}
-    let viewCodeSeq = Number.isSafeInteger(data?.viewCodeSeq) && data.viewCodeSeq > 0 ? data.viewCodeSeq : 0
-    const previousCodes = Object.values(data?.viewCodes ?? {}).flat().concat(Object.values(data?.viewCodeHighWater ?? {}))
-    for (const number of previousCodes) {
-      if (!Number.isSafeInteger(number) || number < 1) continue
-      viewCodeSeq = Math.max(viewCodeSeq, number)
-    }
-    const hasPrivacyScrub = data?.privacyCardsScrubbed === true
-    let scrubbedLegacyPrivacy = false
-    for (const [cardKey, entries] of Object.entries(cards)) {
-      for (const entry of entries) {
-        // One-time migration on upgrade: scrub `entry.text` from ALL pre-existing `a:` cards
-        // (including v0.4.2 SQLite-less cards where the Bot may later have disabled private mode)
-        // so legacy private approval text can never be re-transmitted on settle/edit.
-        // Post-upgrade normal approvals on Private Bots stay intact; only verified privacy
-        // approval IDs under legacy `a:` keys are scrubbed after migration completes.
-        const shouldScrub = (!hasPrivacyScrub && cardKey.startsWith('a:')) || isLegacyPrivacyCard(cardKey)
-        if (shouldScrub && entry.text !== undefined) {
-          entry.text = undefined
-          scrubbedLegacyPrivacy = true
+      const epoch = runtimeEpoch
+      const loadLease = (rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function')
+        ? rt.teamWriteLease({ allowDisposing: stopped })
+        : undefined
+      let data
+      try {
+        data = JSON.parse(await readFile(join(imDir, `${id}.json`), 'utf8'))
+      } catch (error) {
+        // Only a genuinely missing file starts an empty runtime. A read error,
+        // a permission problem or corrupt JSON must surface instead of being
+        // overwritten with empty state — that would silently drop the adapter's
+        // cursor and every card record the connection had.
+        if (error?.code !== 'ENOENT') {
+          rt.warn('ds-bot: im runtime %s could not be read (%s); leaving the file untouched', id, error?.message ?? error)
+          throw error
         }
-        const code = /^V([1-9]\d*)$/.exec(entry.code ?? '')
-        const number = code === null ? 0 : Number(code[1])
-        if (code !== null && Number.isSafeInteger(number)) {
-          viewCodeSeq = Math.max(viewCodeSeq, number)
+        data = undefined
+      }
+      const cards = data?.cards !== null && typeof data?.cards === 'object' ? data.cards : {}
+      let viewCodeSeq = Number.isSafeInteger(data?.viewCodeSeq) && data.viewCodeSeq > 0 ? data.viewCodeSeq : 0
+      const previousCodes = Object.values(data?.viewCodes ?? {}).flat().concat(Object.values(data?.viewCodeHighWater ?? {}))
+      for (const number of previousCodes) {
+        if (!Number.isSafeInteger(number) || number < 1) continue
+        viewCodeSeq = Math.max(viewCodeSeq, number)
+      }
+      const hasPrivacyScrub = data?.privacyCardsScrubbed === true
+      let scrubbedLegacyPrivacy = false
+      for (const [cardKey, entries] of Object.entries(cards)) {
+        for (const entry of entries) {
+          // One-time migration on upgrade: scrub `entry.text` from ALL pre-existing `a:` cards
+          // (including v0.4.2 SQLite-less cards where the Bot may later have disabled private mode)
+          // so legacy private approval text can never be re-transmitted on settle/edit.
+          // Post-upgrade normal approvals on Private Bots stay intact; only verified privacy
+          // approval IDs under legacy `a:` keys are scrubbed after migration completes.
+          const shouldScrub = (!hasPrivacyScrub && cardKey.startsWith('a:')) || isLegacyPrivacyCard(cardKey)
+          if (shouldScrub && entry.text !== undefined) {
+            entry.text = undefined
+            scrubbedLegacyPrivacy = true
+          }
+          const code = /^V([1-9]\d*)$/.exec(entry.code ?? '')
+          const number = code === null ? 0 : Number(code[1])
+          if (code !== null && Number.isSafeInteger(number)) {
+            viewCodeSeq = Math.max(viewCodeSeq, number)
+          }
+          const incomplete = entry.delivered === false || entry.delivered !== true && entry.messageId === undefined
+          if (code !== null && entry.answer === undefined && (entry.replyVersion !== VIEW_REPLY_VERSION || incomplete)) resendCards.add(entry)
         }
-        const incomplete = entry.delivered === false || entry.delivered !== true && entry.messageId === undefined
-        if (code !== null && entry.answer === undefined && (entry.replyVersion !== VIEW_REPLY_VERSION || incomplete)) resendCards.add(entry)
       }
-    }
-    const hasLegacyCutoff = Number.isSafeInteger(data?.legacyViewCodeCutoff) && data.legacyViewCodeCutoff >= 0
-    held = {
-      data: {
-        runtime: data?.runtime !== null && typeof data?.runtime === 'object' ? data.runtime : {},
-        cards,
-        sent: data?.sent !== null && typeof data?.sent === 'object' ? data.sent : {},
-        viewCodeSeq,
-        legacyViewCodeCutoff: hasLegacyCutoff ? data.legacyViewCodeCutoff : viewCodeSeq,
-        privacyCardsScrubbed: true,
-      },
-      timer: undefined,
-    }
-    if (!hasLegacyCutoff || !hasPrivacyScrub || scrubbedLegacyPrivacy) {
-      // The migration write must land BEFORE the held entry is published:
-      // publishing it first would let every later call treat the in-memory
-      // object as durably backed even when the write failed, and the migration
-      // loss would never surface again. A failure here rejects the load, so
-      // `runtimeLoads` stays clean and the next access retries the whole load.
-      if (runtimeWritesClosed || rt.readOnly() !== undefined) {
-        // read-only or shutting down: nothing is ever written, publish as-is.
-      } else {
-        await queueRuntimeWrite(id, held)
+      const hasLegacyCutoff = Number.isSafeInteger(data?.legacyViewCodeCutoff) && data.legacyViewCodeCutoff >= 0
+      held = {
+        data: {
+          runtime: data?.runtime !== null && typeof data?.runtime === 'object' ? data.runtime : {},
+          cards,
+          sent: data?.sent !== null && typeof data?.sent === 'object' ? data.sent : {},
+          viewCodeSeq,
+          legacyViewCodeCutoff: hasLegacyCutoff ? data.legacyViewCodeCutoff : viewCodeSeq,
+          privacyCardsScrubbed: true,
+        },
+        timer: undefined,
+        epoch,
+        lease: loadLease,
       }
+      if (runtimeEpoch !== epoch) {
+        if (stopped || !runtimeOwnsFile(id)) {
+          clear()
+          return held
+        }
+        continue
+      }
+      if (stopped || !runtimeOwnsFile(id)) {
+        clear()
+        return held
+      }
+      if (!hasLegacyCutoff || !hasPrivacyScrub || scrubbedLegacyPrivacy) {
+        // The migration write must land BEFORE the held entry is published:
+        // publishing it first would let every later call treat the in-memory
+        // object as durably backed even when the write failed, and the migration
+        // loss would never surface again. A failure here rejects the load, so
+        // `runtimeLoads` stays clean and the next access retries the whole load.
+        if (runtimeWritesClosed || !hasWriteLease()) {
+          // read-only or shutting down: nothing is ever written, publish as-is.
+        } else {
+          try {
+            await queueRuntimeWrite(id, held, { required: true })
+          } catch (error) {
+            if (error?.code === 'ELOCKLOST') {
+              if (stopped || !runtimeOwnsFile(id)) {
+                clear()
+                return held
+              }
+              if (runtimeEpoch !== epoch) continue
+            }
+            throw error
+          }
+        }
+      }
+      if (runtimeEpoch !== epoch) {
+        if (stopped || !runtimeOwnsFile(id)) {
+          clear()
+          return held
+        }
+        continue
+      }
+      if (stopped || !runtimeOwnsFile(id)) {
+        clear()
+        return held
+      }
+      runtimes.set(id, held)
+      clear()
+      return held
     }
-    runtimes.set(id, held)
-    return held
   }
   // A connection deleted from state no longer owns a runtime file: nothing a
   // queued write still carries may resurrect it after `im-remove`.
@@ -433,30 +530,61 @@ export function install(rt) {
   const DISPOSE_DRAIN_MS = 2_000
   let runtimeWritesClosed = false
   const scheduleWrite = (id) => {
-    if (stopped || runtimeWritesClosed) return
+    if (stopped || runtimeWritesClosed || !hasWriteLease()) return
     const held = runtimes.get(id)
     if (held === undefined || held.timer !== undefined) return
     held.timer = setTimeout(() => {
       held.timer = undefined
-      if (runtimeWritesClosed) return
+      if (runtimeWritesClosed || !hasWriteLease()) return
       void writeRuntime(id).catch(error => rt.warn('ds-bot: im runtime %s not saved: %s', id, error))
     }, RUNTIME_SAVE_MS)
     held.timer.unref?.()
   }
-  const queueRuntimeWrite = (id, held, { force = false, clearRuntimeKeys = false, durable = false } = {}) => {
-    held.write = (held.write ?? Promise.resolve()).catch(() => {}).then(() => persistRuntime(id, held, { force, clearRuntimeKeys, durable }))
-    return held.write
+  const queueRuntimeWrite = (id, held, { force = false, clearRuntimeKeys = false, durable = false, required = false, lease = captureWriteLease() } = {}) => {
+    const prev = runtimeWriteChains.get(id) ?? Promise.resolve()
+    const next = prev.catch(() => {}).then(() => persistRuntime(id, held, { force, clearRuntimeKeys, durable, required, lease }))
+    runtimeWriteChains.set(id, next)
+    const cleanup = () => { if (runtimeWriteChains.get(id) === next) runtimeWriteChains.delete(id) }
+    next.then(cleanup, cleanup)
+    held.write = next
+    return next
   }
-  const writeRuntime = (id) => {
+  const writeRuntime = (id, { required = false, durable = false } = {}) => {
     const held = runtimes.get(id)
-    if (held === undefined || runtimeWritesClosed || rt.readOnly() !== undefined) return Promise.resolve()
-    return queueRuntimeWrite(id, held)
+    const lease = captureWriteLease()
+    if (held === undefined || runtimeWritesClosed || lease === undefined) {
+      if (required || durable) {
+        return Promise.reject(Object.assign(new Error('This host cannot write IM runtime: read-only or lock lost'), { code: 'ELOCKLOST' }))
+      }
+      return Promise.resolve()
+    }
+    return queueRuntimeWrite(id, held, { required, durable, lease })
   }
-  const persistRuntime = async (id, held, { force = false, clearRuntimeKeys = false, durable = false } = {}) => {
-    if (!force && runtimeWritesClosed) return
-    if (!runtimeOwnsFile(id)) return
+  const persistRuntime = async (id, held, { force = false, clearRuntimeKeys = false, durable = false, required = false, lease } = {}) => {
+    const strict = durable || required
+    const activeLease = lease !== undefined ? lease : captureWriteLease()
+    if (!force && runtimeWritesClosed) {
+      if (strict) throw Object.assign(new Error('This host cannot write IM runtime: writes closed'), { code: 'ELOCKLOST' })
+      return
+    }
+    if (!runtimeOwnsFile(id)) {
+      if (strict) throw Object.assign(new Error('This host cannot write IM runtime: connection removed'), { code: 'ELOCKLOST' })
+      return
+    }
+    const checkWritable = () => {
+      const staleEpoch = held.epoch !== undefined && held.epoch !== runtimeEpoch
+      if (staleEpoch) {
+        if (strict) {
+          throw Object.assign(new Error('This host cannot write IM runtime: read-only or lock lost'), { code: 'ELOCKLOST' })
+        }
+        return false
+      }
+      if (held.lease !== undefined && !verifyWriteLease(held.lease, id, strict)) return false
+      return verifyWriteLease(activeLease, id, strict)
+    }
+    if (!checkWritable()) return
     await mkdir(imDir, { recursive: true })
-    const temp = join(imDir, `${id}.${process.pid}.tmp`)
+    const temp = join(imDir, `${id}.${process.pid}.${randomUUID()}.tmp`)
     // `sent` only exists for platforms that can quote (weixin): a runtime file
     // with no recorded messages is written exactly like an older one, without
     // the empty object. Reading still defaults a missing `sent` to {}.
@@ -488,6 +616,17 @@ export function install(rt) {
       // im-remove/im-update with an in-flight write instead of racing a
       // filesystem poll. Production never sets it.
       if (typeof rt.imRuntimeWriteBarrier === 'function') await rt.imRuntimeWriteBarrier(id, temp)
+      // Re-verify write lease, epoch, and ownership right before atomic rename so a
+      // write queued before lock loss (or during dispose/remove) never clobbers disk.
+      if (!runtimeOwnsFile(id)) {
+        await rm(temp, { force: true }).catch(() => {})
+        if (strict) throw Object.assign(new Error('This host cannot write IM runtime: connection removed'), { code: 'ELOCKLOST' })
+        return
+      }
+      if (!checkWritable()) {
+        await rm(temp, { force: true }).catch(() => {})
+        return
+      }
       await replaceFile(temp, join(imDir, `${id}.json`))
       // The durable barrier's ordering guarantee: the rename's directory entry
       // must be proven flushed before the caller may treat the reset as done
@@ -554,6 +693,7 @@ export function install(rt) {
   }
   const unmarkCard = async (id, cardKey, chatKey) => {
     inFlightCards.delete(inFlightCardKey(id, cardKey, chatKey))
+    if (!hasWriteLease() && !runtimes.has(id)) return
     const data = await dataOf(id)
     const entries = data.cards[cardKey]
     if (entries === undefined) return
@@ -1465,6 +1605,9 @@ export function install(rt) {
   }
   const failMessage = error => String(error?.message ?? error).slice(0, 300)
   const retainFailed = (id, chatKey, job, errorText, insertBefore) => {
+    // Once parked in failedSends, a card send is no longer in flight: clearing
+    // `inFlightCards` lets `settleGone` prune it if answered elsewhere.
+    if (job?.inFlightCard !== undefined) inFlightCards.delete(job.inFlightCard)
     const list = failedFor(id, chatKey)
     const idx = insertBefore !== undefined ? list.indexOf(insertBefore) : -1
     if (idx !== -1) list.splice(idx, 0, job)
@@ -1492,7 +1635,7 @@ export function install(rt) {
     clearSendRetry(queue)
     queue.draining = true
     try {
-      while (!runner.stopped && queue.jobs.length > 0) {
+      while (!runner.stopped && !queue.removed && queue.jobs.length > 0) {
         const prior = pendingSends.get(conn.id)?.get(chatKey)
         if (prior !== undefined) {
           await prior.promise
@@ -1502,6 +1645,7 @@ export function install(rt) {
         if (typeof job.beforeSend === 'function' && !job.beforeSend()) {
           queue.jobs.shift()
           await Promise.resolve(job.onDrop?.()).catch(() => {})
+          clearSettledSendStatus(conn.id, chatKey, runner, undefined)
           continue
         }
         queue.sending = true
@@ -1531,11 +1675,11 @@ export function install(rt) {
           const settled = queue.stoppedSend
           queue.stoppedSend = undefined
           const how = failClass(error)
-          if (runner.stopped || connections()[conn.id] === undefined) {
+          if (runner.stopped || queue.removed || connections()[conn.id] === undefined) {
             queue.jobs.shift()
             const waiter = settled?.waiter
             const replay = waiter !== undefined && !waiter.runner.stopped && runners.get(conn.id) === waiter.runner ? waiter : undefined
-            if (connections()[conn.id] === undefined || stopped || how === 'drop') {
+            if (queue.removed || connections()[conn.id] === undefined || stopped || how === 'drop') {
               await Promise.resolve(job.onDrop?.()).catch(() => {})
               clearSettledSendStatus(conn.id, chatKey, runner, settled)
               clearPendingSend(conn.id, chatKey, settled)
@@ -1556,7 +1700,13 @@ export function install(rt) {
             job.attempts += 1
             if (job.attempts < SEND_ATTEMPTS) {
               const backoff = Math.min(RETRY_MS * 2 ** (job.attempts - 1), RETRY_MAX_MS)
-              const asked = Number(error?.retryAfter) > 0 ? Math.min(error.retryAfter * 1000, RETRY_MAX_MS) : backoff
+              const rawRetryAfter = error?.retryAfter
+              const retryAfterSec = rawRetryAfter !== undefined && rawRetryAfter !== null && rawRetryAfter !== '' && typeof rawRetryAfter !== 'boolean'
+                ? Number(rawRetryAfter)
+                : Number.NaN
+              const asked = Number.isFinite(retryAfterSec) && retryAfterSec >= 0
+                ? Math.min(retryAfterSec * 1000, RETRY_MAX_MS)
+                : backoff
               setSendStatus(conn.id, chatKey, { state: 'retrying', error: failMessage(error) })
               const retry = Promise.withResolvers()
               const timer = setTimeout(() => { void drain(conn, chatKey) }, asked)
@@ -1591,12 +1741,14 @@ export function install(rt) {
         }
         const settled = queue.stoppedSend
         queue.stoppedSend = undefined
-        if (connections()[conn.id] !== undefined) {
+        if (connections()[conn.id] !== undefined && !queue.removed) {
           await Promise.resolve(job.after?.(sent)).catch(error => rt.warn('ds-bot: im card delivery not remembered: %s', error))
+        } else if (job.inFlightCard !== undefined) {
+          inFlightCards.delete(job.inFlightCard)
         }
         clearSettledSendStatus(conn.id, chatKey, runner, settled)
         clearPendingSend(conn.id, chatKey, settled)
-        if (runner.stopped || runners.get(conn.id) !== runner) break
+        if (runner.stopped || queue.removed || runners.get(conn.id) !== runner) break
       }
     } finally {
       queue.sending = false
@@ -1659,6 +1811,9 @@ export function install(rt) {
       return
     }
     afterStage(conn, chatKey, async () => {
+      if (runner !== undefined && runner.handle === undefined && runner.ready !== undefined) {
+        await runner.ready
+      }
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
       if (before === undefined) return
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
@@ -1691,6 +1846,105 @@ export function install(rt) {
       if (fullText !== '') enqueue(liveConn, chatKey, { chat: where, text: fullText })
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
+    })
+  }
+  const isPresentedImagePath = (rawPath) => {
+    const cleaned = String(rawPath ?? '').trim().replace(/\\/g, '/')
+    return PRESENTED_IMAGE_EXTS.has(extname(cleaned).toLowerCase())
+  }
+  const sendPresented = (origin, files, { sessionId, botId, prefix = '' } = {}) => {
+    if (!Array.isArray(files) || files.length === 0) return
+    const { conn, chatKey, chat, senderId, binding } = origin
+    const where = { key: chatKey, kind: chat.kind, title: chat.title }
+    const runner = runners.get(conn.id)
+    afterStage(conn, chatKey, async () => {
+      if (runner !== undefined && runner.handle === undefined && runner.ready !== undefined) {
+        await runner.ready
+      }
+      const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
+      if (before === undefined) return
+      const canImages = typeof rt.mobileEndpoint === 'function' && typeof runner?.handle?.sendImage === 'function'
+      const canFiles = typeof runner?.handle?.sendFile === 'function'
+      if (!canImages && !canFiles) return
+      const maxImageBytes = adapters[conn.platform]?.imageMaxBytes
+      const maxFileBytes = adapters[conn.platform]?.fileMaxBytes
+      const seenPaths = new Set()
+      const outImages = []
+      const outFiles = []
+      let totalFileBytes = 0
+      for (const entry of files) {
+        const rawPath = typeof entry?.path === 'string' ? entry.path.trim() : ''
+        if (rawPath === '' || seenPaths.has(rawPath)) continue
+        seenPaths.add(rawPath)
+        const alt = typeof entry?.description === 'string' ? entry.description.trim() : ''
+        if (isPresentedImagePath(rawPath)) {
+          if (!canImages) continue
+          try {
+            const got = await rt.mobileEndpoint('markdown-image', {
+              sessionId,
+              path: rawPath,
+            }, { allowAgentArtifacts: true, trustedAuthorId: botId })
+            const mediaType = String(got?.mime ?? '').toLowerCase()
+            const data = typeof got?.bytes === 'string' ? Buffer.from(got.bytes, 'base64') : undefined
+            if (!PRESENTED_RASTER_MIMES.has(mediaType)) {
+              rt.warn('ds-bot: im presented image %s skipped: Unsupported IM image format (%s)', rawPath, mediaType || 'unknown')
+              continue
+            }
+            if (data === undefined || data.byteLength === 0) {
+              rt.warn('ds-bot: im presented image %s skipped: Empty image', rawPath)
+              continue
+            }
+            if (maxImageBytes !== undefined && data.byteLength > maxImageBytes) {
+              rt.warn('ds-bot: im presented image %s skipped: Image over the IM platform\'s %d-byte limit', rawPath, maxImageBytes)
+              continue
+            }
+            const safeName = basename(rawPath.replace(/\\/g, '/')).replace(/[\r\n\0/\\]/g, '') || `image-${outImages.length + 1}.png`
+            outImages.push({ data, mediaType, name: safeName, alt })
+          } catch (error) {
+            rt.warn('ds-bot: im presented image %s skipped: %s', rawPath, String(error?.message ?? error))
+          }
+          continue
+        }
+        if (!canFiles) continue
+        if (outFiles.length >= MAX_OUTBOUND_FILES) {
+          rt.warn('ds-bot: im presented file %s skipped: Too many files in one reply (limit %d)', rawPath, MAX_OUTBOUND_FILES)
+          continue
+        }
+        try {
+          const got = await resolveOutboundFile(rt, {
+            sessionId,
+            path: rawPath,
+            trustedAuthorId: botId,
+            maxBytes: maxFileBytes,
+          })
+          const data = typeof got?.bytes === 'string' ? Buffer.from(got.bytes, 'base64') : Buffer.isBuffer(got?.bytes) ? got.bytes : undefined
+          if (data === undefined || data.byteLength === 0) {
+            rt.warn('ds-bot: im presented file %s skipped: Empty file', rawPath)
+            continue
+          }
+          if (maxFileBytes !== undefined && data.byteLength > maxFileBytes) {
+            rt.warn('ds-bot: im presented file %s skipped: File over the IM platform\'s %d-byte limit', rawPath, maxFileBytes)
+            continue
+          }
+          if (totalFileBytes + data.byteLength > MAX_OUTBOUND_FILE_BYTES) {
+            rt.warn('ds-bot: im presented file %s skipped: Files over the reply\'s %d-byte total limit', rawPath, MAX_OUTBOUND_FILE_BYTES)
+            continue
+          }
+          const safeName = typeof got?.name === 'string' && got.name !== ''
+            ? got.name
+            : (basename(rawPath.replace(/\\/g, '/')).replace(/[\r\n\0/\\]/g, '') || `file-${outFiles.length + 1}`)
+          outFiles.push({ data, mediaType: typeof got?.mime === 'string' ? got.mime : undefined, name: safeName, alt })
+          totalFileBytes += data.byteLength
+        } catch (error) {
+          rt.warn('ds-bot: im presented file %s skipped: %s', rawPath, String(error?.message ?? error))
+        }
+      }
+      const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
+      if (liveConn === undefined) return
+      if (outImages.length === 0 && outFiles.length === 0) return
+      if (prefix !== '') enqueue(liveConn, chatKey, { chat: where, text: prefix.trimEnd() })
+      for (const image of outImages) enqueue(liveConn, chatKey, { chat: where, image })
+      for (const file of outFiles) enqueue(liveConn, chatKey, { chat: where, file })
     })
   }
 
@@ -1762,14 +2016,22 @@ export function install(rt) {
   const isLocalOnlyApprovalEntry = entry => isPrivacyApprovalEntry(entry) || isLocalOnlyApprovalId(entry?.id)
   const refusedApprovalText = id => text(isPrivacyApprovalId(id) ? 'privacyApprovalRefused' : 'localApprovalRefused')
 
+  // Pre-registered token-gated view cards (`code !== undefined`) stay
+  // unanswerable until the platform send confirms (`delivered === true`, or
+  // legacy pre-flag records carrying a `messageId`) so nobody can guess
+  // sequential `!card V<n>` codes before the card is actually visible.
+  const isCardDelivered = (entry) => entry !== undefined
+    && (entry.code === undefined ? true : (entry.delivered === true || (entry.delivered !== false && entry.messageId !== undefined)))
+
   // One card this chat was sent and has not answered yet. A button names its own
   // card, so it must never fall through to a newer card of the same kind.
-  const openCard = (conn, chatKey, cardKey) => {
+  const openCard = (conn, chatKey, cardKey, { requireDelivered = false } = {}) => {
     if (cardKey.startsWith('a:') && isLocalOnlyApprovalId(cardKey.slice(2))) return undefined
     const binding = bindingOf(conn, chatKey)
     if (binding === undefined) return undefined
     const entries = runtimes.get(conn.id)?.data?.cards[cardKey]
     const entry = entries?.find(item => item.chatKey === chatKey && item.answer === undefined
+      && (!requireDelivered || isCardDelivered(item))
       && (item.binding ?? legacyCardBinding(cardKey)) === binding)
     return entry === undefined ? undefined : { cardKey, entry }
   }
@@ -1969,7 +2231,7 @@ export function install(rt) {
   }
 
   const answerViewCard = async (conn, chat, cardKey, index, senderId, actionId, accountPin, proofRef) => {
-    if (openCard(conn, chat.key, cardKey) === undefined) return false
+    if (openCard(conn, chat.key, cardKey, { requireDelivered: true }) === undefined) return false
     const found = viewById(cardKey.slice(2))
     if (found === undefined) {
       // The view left the state — possibly BECAUSE this action's answer
@@ -1986,7 +2248,7 @@ export function install(rt) {
     return submitViewCard(conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef)
   }
   const submitViewCard = async (conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef) => {
-    if (openCard(conn, chat.key, cardKey) === undefined || found.view.issueDraft !== undefined) return false
+    if (openCard(conn, chat.key, cardKey, { requireDelivered: true }) === undefined || found.view.issueDraft !== undefined) return false
     if (!canAnswerCard(found.sessionId, found.view, conn, chat)) return false
     const deterministic = typeof actionId === 'string' && actionId.trim() !== ''
     const requestId = cardAnswerRequestId(conn, actionId, accountPin)
@@ -2065,13 +2327,13 @@ export function install(rt) {
       return true
     }
     const delivery = held[1].find(entry => entry.code === code && entry.chatKey === chat.key)
-    if (binding === undefined || delivery.binding !== binding) {
+    if (binding === undefined || delivery.binding !== binding || (delivery.answer === undefined && !isCardDelivered(delivery))) {
       const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef)
       if (consumed !== 'answered') await sendCardReply(conn, chat, 'This card is no longer answerable in this chat.')
       return true
     }
     const found = viewById(held[0].slice(2))
-    if (found === undefined || openCard(conn, chat.key, held[0]) === undefined
+    if (found === undefined || openCard(conn, chat.key, held[0], { requireDelivered: true }) === undefined
       || found.view.issueDraft !== undefined || !canAnswerCard(found.sessionId, found.view, conn, chat)) {
       const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef)
       if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
@@ -2173,7 +2435,9 @@ export function install(rt) {
         return 'refused'
       }
       if (error?.code === 'bot/stale') {
+        await settleCard(conn.id, held.cardKey, text('answered'))
         await sendCardReply(conn, chat, text('stale'))
+        await settledEdits(conn)
         return 'stale'
       }
       throw error
@@ -2190,7 +2454,7 @@ export function install(rt) {
     for (const cardKey of Object.keys(data.cards).reverse()) {
       if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('v:')) continue
       if (cardKey.startsWith('a:') && isLocalOnlyApprovalId(cardKey.slice(2))) continue
-      const entry = openCard(conn, chatKey, cardKey)?.entry
+      const entry = openCard(conn, chatKey, cardKey, { requireDelivered: true })?.entry
       if (entry === undefined) continue
       if (entry.numbered ?? !cardKey.startsWith('v:')) return { cardKey, entry }
     }
@@ -2464,8 +2728,10 @@ export function install(rt) {
       if (/^\/stop(?:@\S+)?\s*$/.test(body)) {
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
           return
         }
+        stopTypingFor(conn, msg.chat.key, chat)
         const stopped = target.botId !== undefined ? await rt.stopChat(target.botId) : await rt.stopRoomWork(target.roomId)
         await persistInboundSeen()
         await sendText(conn, msg.chat, text(stopped ? 'stopped' : 'idle'))
@@ -2474,6 +2740,7 @@ export function install(rt) {
       if (/^\/(?:background|bg)(?:@\S+)?\s*$/.test(body)) {
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
           return
         }
         await persistInboundSeen()
@@ -2486,6 +2753,7 @@ export function install(rt) {
       if (steerCommand !== null) {
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
           return
         }
         const steerText = (steerCommand[1] ?? '').trim()
@@ -2497,7 +2765,7 @@ export function install(rt) {
         effectiveBody = steerText
         if (target.botId !== undefined) promptMode = 'steer'
       }
-      if (NUMBERS.test(body)) {
+      if (NUMBERS.test(body) && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
         const picked = body.trim().split(/\s+/).map(Number)
         const held = newestOpenCard(conn, msg.chat.key)
         const localOnlyKind = held === undefined && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)
@@ -2605,6 +2873,7 @@ export function install(rt) {
         if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id, attribution)
         else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id, { attribution })
         const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
+        if (!waitingForUser(target)) pulseTyping(conn, msg.chat.key, chat)
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
         // resolving the logical Bot/room id whose foreground may have moved since prompt admission.
@@ -2813,16 +3082,17 @@ export function install(rt) {
       const message = code === undefined ? body : `${body}\n${imViewFormText(tokenView, code)}`
       entries.push({ chatKey, binding: bindingOf(conn, chatKey), numbered, messageId: undefined, text: message, ...(code === undefined ? {} : { code, delivered: false, replyVersion: VIEW_REPLY_VERSION }) })
     }
+    const cardEpoch = runtimeEpoch
     scheduleWrite(conn.id)
     if (tokenView !== undefined) {
       try {
-        await writeRuntime(conn.id)
+        await writeRuntime(conn.id, { required: true })
       } catch (error) {
         await Promise.all(pending.map(({ chatKey }) => unmarkCard(conn.id, cardKey, chatKey)))
         throw error
       }
     }
-    for (const { chatKey, chat } of pending) {
+    for (const { chatKey, chat, senderId } of pending) {
       if (tokenView !== undefined) {
         const found = viewById(cardKey.slice(2))
         const origin = found === undefined ? undefined : cardOrigin(found.sessionId, found.view)
@@ -2832,20 +3102,65 @@ export function install(rt) {
         }
       }
       const message = entries.find(entry => entry.chatKey === chatKey).text
-      const approvalId = (cardKey.startsWith('a:') || cardKey.startsWith('p:')) ? cardKey.slice(2) : undefined
-      inFlightCards.add(inFlightCardKey(conn.id, cardKey, chatKey))
+      const flightKey = inFlightCardKey(conn.id, cardKey, chatKey)
+      const cardAliveBeforeSend = () => {
+        if (!hasWriteLease() || runtimeEpoch !== cardEpoch) return false
+        const liveConn = fresh(conn.id)
+        if (liveConn === undefined || liveConn.chats?.[chatKey] === undefined) return false
+        if (senderId !== undefined && !paired(liveConn, senderId)) return false
+        if (cardKey.startsWith('a:') || cardKey.startsWith('p:')) {
+          const approvalId = cardKey.slice(2)
+          const current = (rt.approvalsView?.() ?? []).find(entry => entry.id === approvalId)
+          if (current === undefined) return false
+          const liveOrigin = approvalOrigin(current)
+          return liveOrigin?.conn.id === conn.id && liveOrigin.chatKey === chatKey
+        }
+        if (cardKey.startsWith('q:')) {
+          const found = questionById(cardKey.slice(2))
+          if (found === undefined) return false
+          if (openCard(liveConn, chatKey, cardKey) === undefined) return false
+          if (found.question.imOrigin !== undefined || rt.groupOwners.has(found.sessionId) || origins.has(found.sessionId)) {
+            const liveOrigin = cardOrigin(found.sessionId, found.question)
+            return liveOrigin?.conn.id === conn.id && liveOrigin.chatKey === chatKey
+          }
+          return !mixed.has(found.sessionId)
+        }
+        if (cardKey.startsWith('v:')) {
+          const found = viewById(cardKey.slice(2))
+          if (found === undefined) return false
+          if (openCard(liveConn, chatKey, cardKey) === undefined) return false
+          if (found.view.imOrigin !== undefined || rt.groupOwners.has(found.sessionId) || origins.has(found.sessionId)) {
+            const liveOrigin = cardOrigin(found.sessionId, found.view)
+            return liveOrigin?.conn.id === conn.id && liveOrigin.chatKey === chatKey
+          }
+          return !mixed.has(found.sessionId)
+        }
+        if (cardKey.startsWith('s:')) {
+          const secretId = cardKey.slice(2)
+          for (const [botId, list] of Object.entries(state.secretRequests ?? {})) {
+            const request = Array.isArray(list) ? list.find(entry => entry.id === secretId) : undefined
+            if (request === undefined) continue
+            if (request.status !== 'pending' || request.roomId !== undefined) return false
+            if (bindingOf(liveConn, chatKey) !== `bot:${botId}`) return false
+            const sid = chatOfBot(botId)
+            if (origins.has(sid)) {
+              const liveOrigin = originOf(sid)
+              return liveOrigin?.conn.id === conn.id && liveOrigin.chatKey === chatKey
+            }
+            return !mixed.has(sid)
+          }
+          return false
+        }
+        return true
+      }
+      stopTypingFor(conn, chatKey, chat)
+      inFlightCards.add(flightKey)
       enqueueAfterStage(conn, chatKey, {
         chat: { key: chatKey, kind: chat.kind, title: chat.title },
         text: message,
         buttons,
-        ...(approvalId === undefined ? {} : {
-          beforeSend: () => {
-            const current = (rt.approvalsView?.() ?? []).find(entry => entry.id === approvalId)
-            if (current === undefined) return false
-            const liveOrigin = approvalOrigin(current)
-            return liveOrigin?.conn.id === conn.id && liveOrigin.chatKey === chatKey
-          },
-        }),
+        inFlightCard: flightKey,
+        beforeSend: cardAliveBeforeSend,
         after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message),
         onDrop: () => unmarkCard(conn.id, cardKey, chatKey),
       })
@@ -2871,7 +3186,7 @@ export function install(rt) {
         sentQuestions.add(question.id)
         withheldQuestions.delete(question.id)
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
-        await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.question(bot.name, question), buttons, true)
+        await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
       // Privacy and local-only approvals send a buttonless notice (like secret requests),
@@ -2882,7 +3197,7 @@ export function install(rt) {
         const bot = rt.botOf(entry.botId)
         const origin = approvalOrigin(entry)
         if (origin === undefined || origin.conn.id !== conn.id) continue
-        const targets = [{ chatKey: origin.chatKey, chat: origin.chat }]
+        const targets = [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }]
         if (localOnly || isLocalOnlyApprovalEntry(entry)) {
           await sendCard(conn, `p:${entry.id}`, targets, text('privacyApproval', { bot: bot?.name ?? '?' }))
           continue
@@ -2892,6 +3207,10 @@ export function install(rt) {
         await sendCard(conn, cardKey, targets, cardText.approval(bot?.name ?? '?', entry), buttons, true)
       }
       // Secret requests: text only — the key is typed on the computer or phone.
+      // Group secret requests (`request.roomId !== undefined`) are intentionally skipped
+      // here: secrets.js already posts a generic privacy-safe waiting line to the group
+      // room log without exposing the secret name or purpose, and the private card stays
+      // exclusively in the owner's Inbox.
       for (const [botId, list] of Object.entries(state.secretRequests ?? {})) {
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
@@ -2900,25 +3219,26 @@ export function install(rt) {
           if (request.status !== 'pending' || request.roomId !== undefined) continue
           const origin = originOf(chatOfBot(botId))
           if (origin === undefined || origin.conn.id !== conn.id) continue
-          await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], text('secretAsk', { bot: bot.name, name: request.name }))
+          await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], text('secretAsk', { bot: bot.name, name: request.name }))
         }
       }
       // Simple views use buttons or numbers; forms use an explicit delivery code.
       for (const [sessionId, view] of Object.entries(state.views ?? {})) {
         const cardKey = `v:${view.id}`
         const owner = rt.groupOwners.get(sessionId)
-        const botId = owner?.botId ?? rt.chatOwners.get(sessionId)
+        const botId = owner?.botId ?? rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
         const origin = cardOrigin(sessionId, view)
         if (origin === undefined || origin.conn.id !== conn.id) continue
         const form = viewCardImText({ title: view.title, view: view.view })
         const choices = view.issueDraft === undefined ? imViewChoices(view.view) : []
+        const tokenView = view.issueDraft === undefined && choices.length === 0 ? view.view : undefined
+        const header = text(choices.length > 0 || tokenView !== undefined ? 'viewCard' : 'viewShow', { bot: bot.name })
         const picks = choices.length === 0 ? '' : `\n${choices.map((choice, index) => `${index + 1}. ${choice.label}`).join('\n')}\n(${text('numbers')})`
         const buttons = imPlatform(conn.platform)?.buttons === true && choices.length > 0
           ? choices.map((choice, index) => ({ data: `v:${view.id}:${index}`, label: choice.label })) : undefined
-        await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], `${text('viewShow', { bot: bot.name })}${form !== '' ? `\n${form}` : view.title ? `\n${view.title}` : ''}${picks}`, buttons, choices.length > 0,
-          view.issueDraft === undefined && choices.length === 0 ? view.view : undefined)
+        await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], `${header}${form !== '' ? `\n${form}` : view.title ? `\n${view.title}` : ''}${picks}`, buttons, choices.length > 0, tokenView)
       }
     }
   }
@@ -2928,7 +3248,8 @@ export function install(rt) {
   const settledEdits = async (conn) => {
     const runner = runners.get(conn.id)
     const data = runtimes.get(conn.id)?.data
-    if (runner?.handle.edit === undefined || data === undefined) return
+    if (runner?.handle?.edit === undefined || data === undefined) return
+    const pending = []
     for (const [cardKey, entries] of Object.entries(data.cards)) {
       for (const entry of entries) {
         const legacyPrivacy = isLegacyPrivacyCard(cardKey)
@@ -2941,15 +3262,42 @@ export function install(rt) {
         if (entry.answer === undefined || entry.messageId === undefined || entry.edited === true) continue
         const chat = conn.chats?.[entry.chatKey]
         if (chat === undefined) continue
-        entry.edited = true
+        const editKey = inFlightEditKey(conn.id, cardKey, entry.chatKey, entry.messageId)
+        if (inFlightEdits.has(editKey)) continue
+        const attempts = editAttempts.get(entry) ?? 0
+        if (attempts >= SETTLED_EDIT_MAX_ATTEMPTS) continue
+        inFlightEdits.add(editKey)
+        editAttempts.set(entry, attempts + 1)
         const body = !legacyPrivacy && entry.text !== undefined ? `${entry.text}\n— ${entry.answer}` : `(${text('answered')})`
         // The platform sent the card as its own final chunk; tell the adapter how much of
         // `body` was already on screen so an edit rewrites that chunk instead of the head
-        // of the card.
-        runner.handle.edit({ key: entry.chatKey, kind: chat.kind, title: chat.title }, entry.messageId, { text: body, sentLength: legacyPrivacy ? undefined : entry.text?.length }).catch(() => {})
-        scheduleWrite(conn.id)
+        // of the card. Mark `entry.edited = true` only once edit() resolves or fails
+        // permanently; a transient error (e.g. 429) leaves `entry.edited` unset for retry.
+        let editPromise
+        try {
+          editPromise = Promise.resolve(runner.handle.edit(
+            { key: entry.chatKey, kind: chat.kind, title: chat.title },
+            entry.messageId,
+            { text: body, sentLength: legacyPrivacy ? undefined : entry.text?.length },
+          ))
+        } catch (error) {
+          editPromise = Promise.reject(error)
+        }
+        const tracked = trackOutbound(editPromise.then(() => {
+          entry.edited = true
+          scheduleWrite(conn.id)
+        }, (error) => {
+          if (isPermanentEditError(error)) {
+            entry.edited = true
+            scheduleWrite(conn.id)
+          }
+        }).finally(() => {
+          inFlightEdits.delete(editKey)
+        }))
+        pending.push(tracked)
       }
     }
+    if (pending.length > 0) await Promise.allSettled(pending)
   }
   // A card answered on the computer leaves the state; its IM copy settles too.
   const settleGone = async () => {
@@ -2957,6 +3305,7 @@ export function install(rt) {
       const data = runtimes.get(conn.id)?.data
       if (data === undefined) continue
       let touched = false
+      let needsEdit = false
       const openIds = new Set(Object.values(state.questions ?? {}).map(question => `q:${question.id}`))
       const openSecret = new Set(Object.values(state.secretRequests ?? {}).flat().filter(entry => entry.status === 'pending').map(entry => `s:${entry.id}`))
       const openViews = new Set(Object.values(state.views ?? {}).map(view => `v:${view.id}`))
@@ -2979,12 +3328,13 @@ export function install(rt) {
             entry.answer = text('answered')
             touched = true
           }
+          if (entry.messageId !== undefined && entry.edited !== true && (editAttempts.get(entry) ?? 0) < SETTLED_EDIT_MAX_ATTEMPTS) {
+            needsEdit = true
+          }
         }
       }
-      if (touched) {
-        scheduleWrite(conn.id)
-        await settledEdits(conn)
-      }
+      if (touched) scheduleWrite(conn.id)
+      if (touched || needsEdit) await settledEdits(conn)
       // A card whose source is gone stays only until its copies are settled and
       // edited where the platform can edit; keeping it forever grows the file.
       const editable = runners.get(conn.id)?.handle?.edit !== undefined
@@ -2993,7 +3343,8 @@ export function install(rt) {
         if (openCard(cardKey)) continue
         const droppable = entries.length === 0 || entries.every(entry => entry.answer !== undefined
           && !inFlightCards.has(inFlightCardKey(conn.id, cardKey, entry.chatKey))
-          && (entry.edited === true || entry.messageId === undefined || !editable || conn.chats?.[entry.chatKey] === undefined))
+          && !inFlightEdits.has(inFlightEditKey(conn.id, cardKey, entry.chatKey, entry.messageId))
+          && (entry.edited === true || (editAttempts.get(entry) ?? 0) >= SETTLED_EDIT_MAX_ATTEMPTS || entry.messageId === undefined || !editable || conn.chats?.[entry.chatKey] === undefined))
         const recentCode = entries.some(entry => entry.code !== undefined && Number(entry.code.slice(1)) > data.viewCodeSeq - RECENT_VIEW_CODES_KEEP)
         if (droppable && !recentCode) {
           delete data.cards[cardKey]
@@ -3017,10 +3368,84 @@ export function install(rt) {
     }
   }
 
-  const busyOf = (target) => {
-    if (target?.botId !== undefined) return rt.live.get(rt.chatOf(target.botId))?.turn !== undefined
-    if (target?.roomId !== undefined) return (rt.roomWorkView?.()[target.roomId] ?? []).length > 0
+  const waitingForUser = (target) => {
+    if (target?.botId !== undefined) {
+      const sid = rt.chatOf(target.botId)
+      if (sid === undefined) return false
+      if (rt.own?.(state.questions, sid) !== undefined) return true
+      if (rt.own?.(state.views, sid) !== undefined) return true
+      if ((rt.approvalsView?.() ?? []).some(entry => entry.botId === target.botId && entry.roomId === undefined && entry.taskId === undefined)) return true
+      return false
+    }
+    if (target?.roomId !== undefined) {
+      const room = rt.roomOf(target.roomId)
+      if (room === undefined) return false
+      const memberSids = new Set(Object.values(room.sessions ?? {}))
+      for (const [sid, owner] of rt.groupOwners ?? []) {
+        if (owner.roomId === target.roomId) memberSids.add(sid)
+      }
+      for (const sid of memberSids) {
+        if (rt.own?.(state.questions, sid) !== undefined) return true
+        if (rt.own?.(state.views, sid) !== undefined) return true
+      }
+      if ((rt.approvalsView?.() ?? []).some(entry => entry.roomId === target.roomId && entry.taskId === undefined)) return true
+      return false
+    }
     return false
+  }
+
+  const busyOf = (target) => {
+    if (target?.botId !== undefined) {
+      if (waitingForUser(target)) return false
+      const sid = rt.chatOf(target.botId)
+      if (sid !== undefined && (rt.live.get(sid)?.turn !== undefined || rt.hasSubagents?.(sid) === true)) return true
+      if ([...(rt.switchJobs?.() ?? [])].some(job => job.botId === target.botId && job.roomId === undefined)) return true
+      const work = rt.workView?.()?.[target.botId]
+      if (work !== undefined && work.roomId === undefined) return true
+      return false
+    }
+    if (target?.roomId !== undefined) {
+      if (waitingForUser(target)) return false
+      if ((rt.roomWorkView?.()?.[target.roomId] ?? []).length > 0) return true
+      if (rt.roomActive?.(target.roomId) === true) return true
+      if ([...(rt.switchJobs?.() ?? [])].some(job => job.roomId === target.roomId)) return true
+      for (const [sid, owner] of rt.groupOwners ?? []) {
+        if (owner.roomId === target.roomId && (rt.live.get(sid)?.turn !== undefined || rt.hasSubagents?.(sid) === true)) return true
+      }
+      return false
+    }
+    return false
+  }
+
+  const typingInFlight = new Set()
+  const pulseTyping = (conn, chatKey, chat) => {
+    if (stopped || conn === undefined) return
+    const runner = runners.get(conn.id)
+    if (runner === undefined || runner.stopped || typeof runner.handle?.typing !== 'function') return
+    const key = `${conn.id}\0${chatKey}`
+    if (typingInFlight.has(key)) return
+    typingInFlight.add(key)
+    const done = () => { typingInFlight.delete(key) }
+    try {
+      Promise.resolve(runner.handle.typing({ key: chat?.key ?? chatKey, kind: chat?.kind ?? 'direct', title: chat?.title })).then(done, done)
+    } catch {
+      done()
+    }
+  }
+  const stopTypingFor = (conn, chatKey, chat) => {
+    if (conn === undefined) return
+    const runner = runners.get(conn.id)
+    if (runner === undefined || runner.stopped || typeof runner.handle?.stopTyping !== 'function') return
+    try {
+      Promise.resolve(runner.handle.stopTyping({ key: chat?.key ?? chatKey, kind: chat?.kind ?? 'direct', title: chat?.title })).catch(() => {})
+    } catch { /* best-effort */ }
+  }
+  const pulseTypingForSession = (sessionId) => {
+    const origin = originOf(sessionId)
+    if (origin === undefined) return
+    const target = resolveTarget(origin.conn, origin.chat)
+    if (target === undefined || waitingForUser(target)) return
+    pulseTyping(origin.conn, origin.chatKey, origin.chat)
   }
 
   // A connection being removed must never start or restart its runner: im-remove
@@ -3245,12 +3670,14 @@ export function install(rt) {
     }
     // The slot is reserved before the async work: a concurrent sync cannot
     // start a second adapter for the same connection.
-    const runner = { handle: undefined, queues: new Map(), typing: undefined }
+    const connecting = Promise.withResolvers()
+    const runner = { handle: undefined, ready: connecting.promise, resolveReady: connecting.resolve, queues: new Map(), typing: undefined }
     runners.set(conn.id, runner)
     setStatus(conn.id, { state: 'connecting', at: Date.now() })
     try {
       const env = await envFor(conn)
       if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
+        runner.stopped = true
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
         return
       }
@@ -3308,7 +3735,8 @@ export function install(rt) {
           return trackOutbound(onAction(current, accountPin())(action).catch(markUnretryable))
         },
         onStatus: (next) => {
-          if (adapterAlive() && next?.account?.id !== undefined && next.account.id !== null) {
+          if (!adapterAlive()) return
+          if (next?.account?.id !== undefined && next.account.id !== null) {
             runner.accountId = next.account.id
           }
           pinOnStatus(next)
@@ -3317,11 +3745,13 @@ export function install(rt) {
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
       if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
+        runner.stopped = true
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
         void Promise.resolve(handle?.stop?.()).catch(() => {})
         return
       }
       runner.handle = handle
+      runner.resolveReady()
       for (const chatKey of runner.queues.keys()) void drain(conn, chatKey)
       if (typeof runner.handle?.typing === 'function') {
         runner.typing = setInterval(() => {
@@ -3331,28 +3761,40 @@ export function install(rt) {
             const sessionId = target.botId !== undefined ? rt.chatOf(target.botId) : (rt.roomOf(target.roomId)?.sessionId ?? target.roomId)
             const origin = originOf(sessionId)
             if (origin === undefined || origin.conn.id !== liveConn.id || origin.chatKey !== chatKey) continue
-            void runner.handle.typing({ key: chat.key ?? chatKey, kind: chat.kind, title: chat.title }).catch?.(() => {})
+            pulseTyping(liveConn, chatKey, chat)
           }
         }, TYPING_MS)
         runner.typing.unref?.()
       }
       await diffCards()
     } catch (error) {
-      runners.delete(conn.id)
+      runner.stopped = true
+      if (runner.typing !== undefined) {
+        clearInterval(runner.typing)
+        runner.typing = undefined
+      }
+      const handle = runner.handle
+      runner.handle = undefined
+      if (handle !== undefined) void Promise.resolve(handle.stop?.()).catch(() => {})
+      if (runners.get(conn.id) === runner) runners.delete(conn.id)
       setStatus(conn.id, { state: 'error', error: String(error?.message ?? error).slice(0, 300), at: Date.now() })
+    } finally {
+      runner.resolveReady()
     }
   }
   const stop = async (id) => {
     const runner = runners.get(id)
     runners.delete(id)
+    for (const key of typingInFlight) if (key.startsWith(`${id}\0`)) typingInFlight.delete(key)
     if (runner === undefined) {
       sendStatuses.delete(id)
       if (statuses.get(id)?.state !== 'error') setStatus(id, { state: 'off', at: Date.now() })
       return
     }
     runner.stopped = true
+    runner.resolveReady?.()
     if (runner.typing !== undefined) clearInterval(runner.typing)
-    const dropOnly = stopped || connections()[id] === undefined
+    const dropOnly = stopped || connections()[id] === undefined || !hasWriteLease()
     if (dropOnly) {
       sendStatuses.delete(id)
     } else {
@@ -3384,6 +3826,9 @@ export function install(rt) {
       const prevError = sendStatuses.get(id)?.get(chatKey)?.error
       queue.firstRetained = rest[0]
       if (pending !== undefined) pending.firstRetained ??= rest[0]
+      for (const job of rest) {
+        if (job.inFlightCard !== undefined) inFlightCards.delete(job.inFlightCard)
+      }
       failedFor(id, chatKey).push(...rest)
       trimFailedSends(id, chatKey)
       setSendStatus(id, chatKey, { state: 'error', error: prevError || 'Stopped before delivery' })
@@ -3400,6 +3845,13 @@ export function install(rt) {
   const sync = ({ retryRecovery = false, retryRecoveryId } = {}) => {
     if (stopped) return Promise.resolve()
     const run = syncing.then(async () => {
+      if (stopped) return
+      for (const [id, held] of runtimes.entries()) {
+        if (held.lease !== undefined && !verifyWriteLease(held.lease, id, false)) {
+          await resetForLockChange()
+          break
+        }
+      }
       if (stopped) return
       const conns = connections()
       for (const conn of Object.values(conns)) {
@@ -3579,7 +4031,7 @@ export function install(rt) {
         const previousAccountId = conn.account?.id
         const { account } = await checkAccount(platform, check, env)
         const accountSwapped = previousAccountId !== undefined && account?.id !== undefined && account.id !== previousAccountId
-        if (secretSwapped || accountSwapped) {
+        if (secretSwapped || accountSwapped || hasUnverifiableCredentialWindow) {
         // NOTHING may mutate before the old runner is dead and the reset is
         // durable. While secrets/conn.account are being updated, a callback
         // of the old runner reading the fresh connection object would key its
@@ -4097,6 +4549,8 @@ export function install(rt) {
     }
     failedSends.delete(id)
     sendStatuses.delete(id)
+    for (const key of inFlightCards) if (key.startsWith(`${id}\0`)) inFlightCards.delete(key)
+    for (const key of inFlightEdits) if (key.startsWith(`${id}\0`)) inFlightEdits.delete(key)
     pendingDurableStateSwaps.delete(id)
     recoveryAwaitingRetry.delete(id)
     fencedSwaps.delete(id)
@@ -4115,16 +4569,22 @@ export function install(rt) {
         held.timer = undefined
       }
       runtimes.delete(id)
+    }
+    if (held !== undefined || runtimeWriteChains.has(id)) {
       // Test-only hook: the durability tests need to know the removal has
       // actually REACHED the write-drain wait — not merely started — before
       // releasing a parked in-flight write, or the overlap the test means to
       // prove is a fixed-delay race instead. Production never sets it.
       rt.imRemoveDrainProbe?.(id)
       for (;;) {
-        const pending = held.write
-        if (pending === undefined) break
-        await pending.catch(() => {})
-        if (held.write === pending) break
+        const pendingHeld = held?.write
+        const pendingChain = runtimeWriteChains.get(id)
+        const pending = pendingHeld === pendingChain
+          ? (pendingHeld === undefined ? [] : [pendingHeld])
+          : [pendingHeld, pendingChain].filter(Boolean)
+        if (pending.length === 0) break
+        await Promise.allSettled(pending)
+        if (held?.write === pendingHeld && runtimeWriteChains.get(id) === pendingChain) break
       }
     }
     await rm(join(imDir, `${id}.json`), { force: true }).catch(() => {})
@@ -4275,8 +4735,41 @@ export function install(rt) {
             if (at === -1) break
             removed.splice(at, 1)
           }
+          // Global bound across all chats so state.json stays bounded even if many
+          // distinct chats are removed; evict oldest non-current history first and
+          // preserve each chat's `current: true` entry whenever possible.
+          while (removed.length > REMOVED_CHAT_TARGETS_MAX) {
+            const at = removed.findIndex(item => item?.current !== true)
+            if (at !== -1) {
+              removed.splice(at, 1)
+              continue
+            }
+            const oldestOther = removed.findIndex(item => !(item?.chatKey === chatKey && item?.kind === chat.kind && item?.current === true))
+            if (oldestOther === -1) break
+            removed.splice(oldestOther, 1)
+          }
         }
         delete conn.chats[chatKey]
+        // Drop per-chat delivery queues, failed sends, pending waits, and send status.
+        const failedByChat = failedSends.get(conn.id)
+        const droppedFailed = failedByChat?.get(chatKey)
+        if (droppedFailed !== undefined) {
+          failedByChat.delete(chatKey)
+          if (failedByChat.size === 0) failedSends.delete(conn.id)
+          for (const job of droppedFailed) await Promise.resolve(job.onDrop?.()).catch(() => {})
+        }
+        setSendStatus(conn.id, chatKey, undefined)
+        const pendingChat = pendingSends.get(conn.id)?.get(chatKey)
+        if (pendingChat !== undefined) clearPendingSend(conn.id, chatKey, pendingChat)
+        const runner = runners.get(conn.id)
+        const queue = runner?.queues.get(chatKey)
+        if (queue !== undefined) {
+          queue.removed = true
+          runner.queues.delete(chatKey)
+          clearSendRetry(queue)
+          const queued = queue.jobs.splice(queue.sending ? 1 : 0)
+          for (const job of queued) await Promise.resolve(job.onDrop?.()).catch(() => {})
+        }
         // The messages kept for quoting belong to that chat only.
         const data = await dataOf(conn.id)
         if (data.sent[chatKey] !== undefined) {
@@ -4318,7 +4811,10 @@ export function install(rt) {
       }
       for (const [chatKey, jobs] of chats ?? []) {
         setSendStatus(conn.id, chatKey, { state: 'retrying' })
-        for (const job of jobs) enqueue(conn, chatKey, job)
+        for (const job of jobs) {
+          if (job?.inFlightCard !== undefined) inFlightCards.add(job.inFlightCard)
+          enqueue(conn, chatKey, job)
+        }
       }
       for (const [chatKey, queue] of runner?.queues ?? []) {
         if (queue.retry === undefined || queue.draining || queue.jobs.length === 0) continue
@@ -4326,6 +4822,15 @@ export function install(rt) {
         queue.jobs[0].attempts = 0
         setSendStatus(conn.id, chatKey, { state: 'retrying' })
         void drain(conn, chatKey)
+      }
+      const heldData = runtimes.get(conn.id)?.data
+      if (heldData !== undefined) {
+        for (const entries of Object.values(heldData.cards)) {
+          for (const entry of entries) {
+            if (entry.answer !== undefined && entry.edited !== true) editAttempts.delete(entry)
+          }
+        }
+        void settledEdits(conn)
       }
       return true
     },
@@ -4560,6 +5065,7 @@ export function install(rt) {
       restoreCardRoomOrigin(sessionId, asked.roomCardOrigin)
       claimOrigin(sessionId, asked.connId, asked.chatKey, asked.senderId, asked.binding)
     }
+    pulseTypingForSession(sessionId)
   }
   // Classifies a user message pulled directly from a room Session's inbox (drainRoomInbox)
   // through the same IM claim/drop/consume state machine as a normal user/message event.
@@ -4586,7 +5092,8 @@ export function install(rt) {
   }
 
   // ----------------------------------------------------------------- outbound
-  ctx.on('session/event', (session, event) => {
+  const offSessionEvent = ctx.on('session/event', (session, event) => {
+    if (stopped) return
     if (event.type === 'turn/start') {
       turnWork.set(session.id, { turn: event.data?.turn, jobs: new Map(), children: new Map() })
       nonImTurn.delete(session.id)
@@ -4603,6 +5110,7 @@ export function install(rt) {
         // its relay turn ended, when no work looks active. Keep the origin until the
         // turn's first message says whether it continues the work the chat asked for.
         if (!working) pendingReset.add(session.id)
+        else pulseTypingForSession(session.id)
       }
     }
     if (event.type === 'job/registered' && event.data?.owner === session.id && typeof event.data.jobId === 'string') {
@@ -4775,11 +5283,16 @@ export function install(rt) {
       // A group's own Session ends its relay turn at once while its members keep
       // working and post later; only a Bot's turn ending ends the chat's claim. A
       // pending reset means the turn never got a message to classify, so apply it now.
-      if (rt.roomOf(session.id) === undefined) {
+      const endedRoom = rt.roomOf(session.id)
+      if (endedRoom === undefined) {
+        const endingOrigin = originOf(session.id)
+        if (endingOrigin !== undefined) stopTypingFor(endingOrigin.conn, endingOrigin.chatKey, endingOrigin.chat)
         recordWithheldQuestions()
         resetOrigin(session.id)
         detachHeldOrigin(session.id)
       } else if (pendingReset.delete(session.id)) {
+        const endingOrigin = originOf(session.id)
+        if (endingOrigin !== undefined) stopTypingFor(endingOrigin.conn, endingOrigin.chatKey, endingOrigin.chat)
         resetOrigin(session.id)
       }
     }
@@ -4800,7 +5313,7 @@ export function install(rt) {
     const silentBotTurn = liveEntry?.userInput !== true && (qqOrigin
       ? liveInfo?.kind === SOURCE_KIND && liveInfo.audience !== 'user'
       : liveInfo?.kind === SOURCE_KIND)
-    const displayItems = rt.displayItems(session.id, [event])
+    const displayItems = rt.displayItems(session.id, [event], session, undefined, { deliverables: true })
     const outboundItems = qqOrigin ? [] : displayItems
     if (qqOrigin) {
       // QQ passive replies have a hard per-inbound-message quota. One assistant
@@ -4847,6 +5360,14 @@ export function install(rt) {
       flushText()
     }
     for (const item of outboundItems) {
+      if (item.kind === 'deliverables') {
+        if (origin === undefined) {
+          warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
+          continue
+        }
+        sendPresented(origin, item.files, { sessionId: session.id, botId })
+        continue
+      }
       if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
       if (origin === undefined) {
         warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
@@ -4869,9 +5390,14 @@ export function install(rt) {
     }
   }
 
-  rt.onRoomLine((room, line) => {
+  const offRoomLine = rt.onRoomLine((room, line) => {
+    if (stopped) return
     if (line.questionId !== undefined || line.viewId !== undefined) return
-    if (line.botId === undefined || line.kind !== undefined || typeof line.text !== 'string' || line.text.trim() === '') return
+    const hasText = typeof line.text === 'string' && line.text.trim() !== ''
+    const presentedFiles = Array.isArray(line.presented)
+      ? line.presented.filter(file => typeof file?.path === 'string' && file.path.trim() !== '')
+      : []
+    if (line.botId === undefined || line.kind !== undefined || (!hasText && presentedFiles.length === 0)) return
     const roomSessionId = room.sessionId ?? room.id
     let rawImText
     if (pendingRoomImText !== null && pendingRoomImText.roomId === room.id && pendingRoomImText.botId === line.botId) {
@@ -4883,15 +5409,25 @@ export function install(rt) {
       warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
-    const body = rawImText !== undefined
-      ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
-      : line.text
-    sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+    if (hasText) {
+      const body = rawImText !== undefined
+        ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
+        : line.text
+      sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+    }
+    if (presentedFiles.length > 0) {
+      sendPresented(origin, presentedFiles, {
+        sessionId: roomSessionId,
+        botId: line.botId,
+        prefix: hasText ? '' : `**${line.who}**:`,
+      })
+    }
   })
 
-  rt.onApproval((kind, data) => {
+  const offApproval = rt.onApproval((kind, data) => {
+    if (stopped) return
     if (kind === 'open') {
-      if (stopped || data.botId === undefined) return
+      if (data.botId === undefined) return
       // Snapshot localOnly synchronously while the approval is live in `pending` so a fast
       // settlement cannot flip `isPrivacyApproval` / `isLocalOnlyApproval` before the async send task runs.
       const localOnly = isLocalOnlyApprovalEntry(data)
@@ -4900,15 +5436,15 @@ export function install(rt) {
         if (origin === undefined) return
         const bot = rt.botOf(data.botId)
         if (localOnly || isLocalOnlyApprovalEntry(data)) {
-          await sendCard(origin.conn, `p:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat }], text('privacyApproval', { bot: bot?.name ?? '?' }))
+          await sendCard(origin.conn, `p:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], text('privacyApproval', { bot: bot?.name ?? '?' }))
           return
         }
         const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id) : undefined
-        await sendCard(origin.conn, `a:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.approval(bot?.name ?? '?', data), buttons, true)
+        await sendCard(origin.conn, `a:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat, senderId: origin.senderId }], cardText.approval(bot?.name ?? '?', data), buttons, true)
       })().catch(error => rt.warn('ds-bot: im approval card failed: %s', error)))
       return
     }
-    if (kind !== 'settled' || stopped) return
+    if (kind !== 'settled') return
     void trackOutbound((async () => {
       for (const conn of Object.values(connections())) {
         await settleCard(conn.id, `a:${data.id}`, data.outcome === 'allowed-once' ? text('allow') : data.outcome === 'rejected' ? text('reject') : text('answered'))
@@ -4918,7 +5454,7 @@ export function install(rt) {
     })().catch(() => {}))
   })
 
-  rt.onSaved(() => {
+  const offSaved = rt.onSaved(() => {
     if (stopped) return
     const hasConns = Object.keys(connections()).length > 0
     if (!hasConns && runners.size === 0 && launchOrigins.size === 0 && sentQuestions.size === 0 && withheldQuestions.size === 0) {
@@ -4939,6 +5475,54 @@ export function install(rt) {
     if (recoverySavesInFlight === 0) void trackOutbound(sync().catch(() => {}))
   })
 
+  const clearRuntimeCacheSync = () => {
+    runtimeEpoch += 1
+    const pendingWrites = [...runtimeWriteChains.values()]
+    for (const held of runtimes.values()) {
+      if (held.timer !== undefined) {
+        clearTimeout(held.timer)
+        held.timer = undefined
+      }
+      if (held.write !== undefined) pendingWrites.push(held.write)
+    }
+    runtimes.clear()
+    // Keep `runtimeLoads` intact across epoch resets so in-flight loads stay
+    // single-flight (retrying under the new epoch) and `removeConnection` can
+    // still await them before unlinking the runtime file.
+    return pendingWrites
+  }
+  const resetForLockChange = async () => {
+    runtimeEpoch += 1
+    const pendingWrites = [...runtimeWriteChains.values()]
+    for (const held of runtimes.values()) {
+      if (held.timer !== undefined) {
+        clearTimeout(held.timer)
+        held.timer = undefined
+      }
+      if (held.write !== undefined) pendingWrites.push(held.write)
+    }
+    if (runners.size > 0) {
+      await Promise.all([...runners.keys()].map(stop))
+    }
+    pendingWrites.push(...clearRuntimeCacheSync())
+    if (pendingWrites.length > 0) await Promise.allSettled(pendingWrites)
+  }
+  const offAdopted = rt.onAdopted?.(() => {
+    if (stopped) return
+    clearRuntimeCacheSync()
+    if (runners.size > 0) {
+      void trackOutbound(resetForLockChange().catch(() => {}))
+    }
+  })
+  const offRefresh = rt.onRefresh?.(async ({ wasWritable, writable, tookOver } = {}) => {
+    if (stopped) return
+    const leaseChanged = [...runtimes.entries()].some(([id, held]) => held.lease !== undefined && !verifyWriteLease(held.lease, id, false))
+    if (tookOver === true || leaseChanged || (wasWritable === true && writable === false) || (writable === false && (runners.size > 0 || runtimes.size > 0))) {
+      await resetForLockChange()
+      if ((tookOver === true || (writable === true && leaseChanged)) && !stopped) void trackOutbound(sync({ retryRecovery: true }).catch(() => {}))
+    }
+  })
+
   const drainOutboundBounded = async (ms = DISPOSE_DRAIN_MS) => {
     const deadline = Date.now() + ms
     while (outboundWork.size > 0) {
@@ -4955,42 +5539,57 @@ export function install(rt) {
   }
 
   let interval
+  let disposePromise
+  const stopIm = () => {
+    if (disposePromise !== undefined) return disposePromise
+    stopped = true
+    offSessionEvent?.()
+    offRoomLine?.()
+    offApproval?.()
+    offSaved?.()
+    offAdopted?.()
+    offRefresh?.()
+    clearInterval(interval)
+    resumedOrigins.clear()
+    launchOrigins.clear()
+    taintedCoordWorks.clear()
+    withheldQuestions.clear()
+    sentQuestions.clear()
+    typingInFlight.clear()
+    disposePromise = Promise.all([...runners.keys()].map(stop)).then(async () => {
+      await drainOutboundBounded()
+      inFlightCards.clear()
+      inFlightEdits.clear()
+      runtimeWritesClosed = true
+      for (const held of runtimes.values()) {
+        if (held.timer !== undefined) {
+          clearTimeout(held.timer)
+          held.timer = undefined
+        }
+      }
+      if (hasWriteLease()) {
+        await Promise.allSettled([...runtimes.entries()].map(([id, held]) => queueRuntimeWrite(id, held, { force: true })))
+      }
+      for (;;) {
+        const snapshot = new Map([...runtimes.values()].map(held => [held, held.write]))
+        const chainSnapshot = new Map([...runtimeWriteChains.entries()])
+        const pending = [...snapshot.values(), ...chainSnapshot.values()].filter(Boolean)
+        if (pending.length === 0) break
+        await Promise.allSettled(pending)
+        if ([...runtimes.values()].every(held => held.write === snapshot.get(held))
+          && [...runtimeWriteChains.entries()].every(([id, write]) => write === chainSnapshot.get(id))) break
+      }
+    })
+    return disposePromise
+  }
   ctx.effect(() => {
     interval = setInterval(() => {
-      if (Object.keys(connections()).length === 0 && runners.size === 0) return
+      if (Object.keys(connections()).length === 0 && runners.size === 0 && hasWriteLease()) return
       void trackOutbound(rt.refresh().then(() => sync({ retryRecovery: true })).catch(() => {}))
     }, RECONCILE_MS)
     interval.unref?.()
     void trackOutbound(rt.load().then(() => sync()).catch(() => {}))
-    return () => {
-      stopped = true
-      clearInterval(interval)
-      resumedOrigins.clear()
-      launchOrigins.clear()
-      taintedCoordWorks.clear()
-      withheldQuestions.clear()
-      sentQuestions.clear()
-      return Promise.all([...runners.keys()].map(stop)).then(async () => {
-        await drainOutboundBounded()
-        runtimeWritesClosed = true
-        for (const held of runtimes.values()) {
-          if (held.timer !== undefined) {
-            clearTimeout(held.timer)
-            held.timer = undefined
-          }
-        }
-        if (rt.readOnly() === undefined) {
-          await Promise.allSettled([...runtimes.entries()].map(([id, held]) => queueRuntimeWrite(id, held, { force: true })))
-        }
-        for (;;) {
-          const snapshot = new Map([...runtimes.values()].map(held => [held, held.write]))
-          const pending = [...snapshot.values()].filter(Boolean)
-          if (pending.length === 0) break
-          await Promise.allSettled(pending)
-          if ([...runtimes.values()].every(held => held.write === snapshot.get(held))) break
-        }
-      })
-    }
+    return () => stopIm()
   }, 'ds-bot: im')
 
   const imView = () => ({ connections: Object.values(connections()).map(viewOf), platforms: IM_PLATFORMS.filter(platform => adaptersFor().includes(platform.id)).map(platform => platform.id) })
@@ -4999,7 +5598,7 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imWhenIdle, stopIm, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
     taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
   })
 }
