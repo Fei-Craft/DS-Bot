@@ -798,6 +798,7 @@ export function install(rt) {
   registerChannelRoutes('mcp-calls', mcpCallsRoutes(rt))
   registerChannelRoutes('usage', {
     'usage-session': {
+      readOnly: true,
       handler: async ({ body }) => {
         await rt.load()
         return await rt.sessionUsage(

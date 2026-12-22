@@ -76,6 +76,7 @@ const LOCAL_AGENT_PROVIDERS = new Set([
 
 const SUBSCRIPTION_PROVIDERS = new Set([
   'openai-chatgpt',
+  'openai-codex',
   'chatgpt',
   'xai-plan',
   'github-copilot',

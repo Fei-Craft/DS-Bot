@@ -988,6 +988,13 @@ test('HeaderSpendPill flags mixed priced/unpriced calls with +/warn and HeaderSp
   const foot = findAll(tree, n => n.props?.className === 'bt-spend-foot')[0]
   assert.ok(foot)
   assert.match(textOf(foot), /Estimated from model pricing · Default \(2026-06-01\)/)
+
+  // Clicking the spend pill again closes the popover cleanly.
+  const openPillBtn = findAll(tree, n => n.props?.className === 'bt-spend-pill')[0]
+  assert.equal(openPillBtn.props['aria-expanded'], true)
+  openPillBtn.props.onClick()
+  tree = draw()
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-spend-foot').length, 0)
   harness.unmount()
 })
 

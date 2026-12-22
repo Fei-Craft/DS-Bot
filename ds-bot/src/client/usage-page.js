@@ -539,10 +539,23 @@ export const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index, m
       if (ownerAt >= 0 ? row[OWNER] !== ownerAt : modelAt >= 0 && row[MODEL] !== modelAt) continue
       const k = row[HOUR].slice(0, 10)
       if (k < from) continue
-      const delta = isCost ? (rowCostOf(row, modelPricing).cost ?? 0) : tokensOf(row)
-      map.set(k, (map.get(k) ?? 0) + delta)
+      const tokens = tokensOf(row)
+      if (!(tokens > 0)) continue
+      const entry = map.get(k) ?? { tokens: 0, cost: 0, hasPriced: false, hasLocal: false, hasUnpriced: false }
+      entry.tokens += tokens
+      if (isCost) {
+        const calc = rowCostOf(row, modelPricing)
+        if (calc.local) entry.hasLocal = true
+        if (calc.cost !== null) {
+          entry.cost += calc.cost
+          if (!calc.local) entry.hasPriced = true
+        } else {
+          entry.hasUnpriced = true
+        }
+      }
+      map.set(k, entry)
     }
-    const peak = Math.max(0, ...map.values())
+    const peak = Math.max(0, ...[...map.values()].map(entry => (isCost ? entry.cost : entry.tokens)))
     const monthLabels = []
     const items = []
     for (let week = 0; week < HEAT_WEEKS; week += 1) {
@@ -552,12 +565,15 @@ export const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index, m
       }
       for (let d = 0; d < 7; d += 1) {
         const ms = monday + d * DAY_MS
-        const value = map.get(dayKey(ms)) ?? 0
-        const level = value > 0 && peak > 0 ? Math.max(1, Math.ceil(4 * Math.sqrt(value / peak))) : 0
+        const entry = map.get(dayKey(ms))
+        const value = entry ? (isCost ? entry.cost : entry.tokens) : 0
+        const level = value > 0 && peak > 0
+          ? Math.max(1, Math.ceil(4 * Math.sqrt(value / peak)))
+          : (entry && entry.tokens > 0 ? 1 : 0)
         items.push({ ms, week, day: d, level })
       }
     }
-    const count = [...map.values()].filter(value => value > 0).length
+    const count = [...map.values()].filter(entry => entry.tokens > 0).length
     return { today: day, daily: map, months: monthLabels, gridData: items, active: count }
   }, [view.now, view.rows, view.models, ownerAt, modelAt, isCost, pricing])
   useEffect(() => {
@@ -600,6 +616,20 @@ export const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index, m
         ? { top: '50%', transform: 'translateY(-50%)' }
         : { top: 'auto', bottom: `calc(${((6 - hover.day) / 7) * 100}% - 2px)` }),
   } : null
+  const hoverEntry = hover ? daily.get(dayKey(hover.ms)) : null
+  const hoverLabel = !hover
+    ? ''
+    : isCost
+      ? (!hoverEntry || hoverEntry.tokens === 0
+        ? formatUsd(0)
+        : hoverEntry.hasUnpriced && !hoverEntry.hasPriced && !hoverEntry.hasLocal
+          ? t('Unpriced')
+          : hoverEntry.hasUnpriced
+            ? `${formatUsd(hoverEntry.cost)}+`
+            : hoverEntry.cost === 0 && hoverEntry.hasLocal
+              ? `${formatUsd(0)} · ${t('Local')}`
+              : formatUsd(hoverEntry.cost))
+      : t('{count} tokens', { count: full(hoverEntry?.tokens ?? 0) })
   const summary = active === 1 ? t('Active on 1 day in the last year') : t('Active on {count} days in the last year', { count: active })
   return h('section', { className: 'bt-us-card bt-us-heat', style: { '--i': index } },
     h('div', { className: 'bt-us-card-head' }, h('h3', null, t('Activity')), h('span', { className: 'bt-us-head-note' }, summary)),
@@ -609,9 +639,7 @@ export const Heat = memo(function Heat({ view, ownerAt, modelAt, paint, index, m
         h('div', { className: 'bt-us-heat-grid', role: 'img', 'aria-label': summary, onMouseOver: onGridOver }, cells),
         hover ? h('div', { className: 'bt-us-tip bt-us-heat-tip', style: tipSide },
           h('div', { className: 'bt-us-tip-title' }, dates({ month: 'long', day: 'numeric', weekday: 'short' }).format(hover.ms)),
-          h('div', { className: 'bt-us-tip-total' }, isCost
-            ? formatUsd(daily.get(dayKey(hover.ms)) ?? 0)
-            : t('{count} tokens', { count: full(daily.get(dayKey(hover.ms)) ?? 0) }))) : null)),
+          h('div', { className: 'bt-us-tip-total' }, hoverLabel)) : null)),
     h('div', { className: 'bt-us-heat-scale', 'aria-hidden': true }, t('Light'),
       HEAT_LEVELS.map(level => h('span', { key: level, className: 'bt-us-cell' }, h('i', { style: { background: soften(paint, level) } }))),
       t('Heavy')))
@@ -675,10 +703,14 @@ function PricingModelRow({ model, resolved, readOnly, onSave, onReset }) {
         updatedAt: new Date().toISOString().slice(0, 10),
       }
     } else {
-      const inNum = Number(input)
-      const crNum = cacheRead.trim() === '' ? 0 : Number(cacheRead)
-      const cwNum = cacheWrite.trim() === '' ? inNum : Number(cacheWrite)
-      const outNum = Number(output)
+      const inTrim = input.trim()
+      const outTrim = output.trim()
+      const crTrim = cacheRead.trim()
+      const cwTrim = cacheWrite.trim()
+      const inNum = inTrim === '' ? NaN : Number(inTrim)
+      const crNum = crTrim === '' ? 0 : Number(crTrim)
+      const cwNum = cwTrim === '' ? inNum : Number(cwTrim)
+      const outNum = outTrim === '' ? NaN : Number(outTrim)
       if (![inNum, crNum, cwNum, outNum].every(v => Number.isFinite(v) && v >= 0)) {
         setRowErr(t('Enter non-negative rates per 1M tokens.'))
         return
@@ -773,7 +805,7 @@ function PricingDrawer({ models, pricing, readOnly, onSave, onReset, onClose }) 
           models.map(model => h(PricingModelRow, {
             key: model.key,
             model,
-            resolved: resolveModelPricing(model.key, pricing, model),
+            resolved: model.pricing ?? resolveModelPricing(model.key, pricing, model),
             readOnly,
             onSave,
             onReset,
@@ -781,9 +813,12 @@ function PricingDrawer({ models, pricing, readOnly, onSave, onReset, onClose }) 
 }
 
 function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
+  const defaultLimitFor = u => (u === 'tokens' ? 1_000_000 : 10)
   const initialEnabled = savedBudget?.enabled === true
   const initialUnit = savedBudget?.unit === 'tokens' ? 'tokens' : 'usd'
-  const initialLimit = savedBudget?.limit ?? (initialUnit === 'tokens' ? 1_000_000 : 10)
+  const initialLimit = Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0
+    ? savedBudget.limit
+    : defaultLimitFor(initialUnit)
   const initialWarn = savedBudget?.warnAt ?? DEFAULT_BUDGET_WARN_AT
   const [enabled, setEnabled] = useState(initialEnabled)
   const [unit, setUnit] = useState(initialUnit)
@@ -826,22 +861,23 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
     const limitVal = Number(nextLimit)
     const warnVal = Math.round(Number(nextWarn))
     if (nextEnabled && (!Number.isFinite(limitVal) || limitVal <= 0)) {
-      onFailure?.()
       setErr(t('Daily budget limit must be greater than zero.'))
       return
     }
     if (!Number.isInteger(warnVal) || warnVal < 1 || warnVal > 100) {
-      onFailure?.()
       setErr(t('Warning threshold must be between 1% and 100%.'))
       return
     }
+    const persistedLimit = Number.isFinite(limitVal) && limitVal > 0
+      ? limitVal
+      : (Number.isFinite(savedBudget?.limit) && savedBudget.limit > 0 ? savedBudget.limit : defaultLimitFor(nextUnit))
     setSaving(true)
     try {
       const tz = browserTimeZone()
       await onSave({
         enabled: nextEnabled,
         unit: nextUnit,
-        limit: Number.isFinite(limitVal) && limitVal > 0 ? limitVal : 0,
+        limit: persistedLimit,
         warnAt: warnVal,
         ...(tz ? { timeZone: tz } : {}),
       })
@@ -1110,6 +1146,10 @@ export function UsagePage({ roster, actions, focusId }) {
         defaultInk,
         custom: custom && (isHex(custom) || Object.hasOwn(INKS, custom)) ? custom : null,
         paint,
+        ...(model.billing ? { billing: model.billing } : {}),
+        ...(model.isLocalAgent ? { isLocalAgent: true } : {}),
+        ...(model.baseURL ? { baseURL: model.baseURL } : {}),
+        ...(model.local ? { local: true } : {}),
         pricing: resolveModelPricing(model.key, pricing, model),
         glyph: size => h(ModelGlyph, { name, model: model.model, provider: model.provider, providerName: model.providerName, paint, size }),
       }

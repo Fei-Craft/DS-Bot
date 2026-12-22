@@ -230,6 +230,11 @@ test('resolveModelPricing exempts local agent CLIs, subscription plans, and cust
   assert.equal(chatgptPlan.source, 'subscription')
   assert.equal(calculateTokenCost({ input: 1_000_000, output: 100_000 }, chatgptPlan).cost, 0)
 
+  const codexPlan = resolveModelPricing('openai-codex/gpt-5', {})
+  assert.equal(codexPlan.subscription, true)
+  assert.equal(codexPlan.source, 'subscription')
+  assert.equal(calculateTokenCost({ input: 1_000_000, output: 100_000 }, codexPlan).cost, 0)
+
   const xaiPlan = resolveModelPricing('xai-plan/grok-4', {})
   assert.equal(xaiPlan.subscription, true)
   assert.equal(xaiPlan.source, 'subscription')

@@ -15,7 +15,7 @@ import { statSync } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
 import { availableParallelism, cpus } from 'node:os'
 import { join } from 'node:path'
-import { openSessions } from './threads.js'
+import { openSessions, taskSessionIds } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { PROVIDER_DIRECTORY_META } from './provider-presets.js'
 import { serviceOf } from './services.js'
@@ -1326,6 +1326,7 @@ export function install(rt) {
       return ownerIndex.get(key)
     }
     const catalog = rt.cachedCatalog()
+    const baseUrls = providerBaseUrls()
     const models = []
     const modelIndex = new Map()
     const modelOf = (provider, model) => {
@@ -1333,7 +1334,7 @@ export function install(rt) {
       if (!modelIndex.has(key)) {
         modelIndex.set(key, models.length)
         const entry = catalog.find(item => item.ref === key)
-        const pMeta = providerMetaOf(provider)
+        const pMeta = providerMetaOf(provider, baseUrls)
         models.push({
           key,
           provider,
@@ -1342,6 +1343,7 @@ export function install(rt) {
           ...(entry?.providerName ? { providerName: entry.providerName } : {}),
           ...(pMeta.billing ? { billing: pMeta.billing } : {}),
           ...(pMeta.isLocalAgent ? { isLocalAgent: true } : {}),
+          ...(pMeta.baseURL ? { baseURL: pMeta.baseURL } : {}),
           ...(pMeta.local ? { local: true } : {}),
         })
       }
@@ -1379,7 +1381,7 @@ export function install(rt) {
       rows: [...buckets.values()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
       now: hourOf(Date.now()),
       scanning: scanning !== undefined,
-      dailyBudget: computeDailyBudget(book, { timeZone, emit: false }),
+      dailyBudget: computeDailyBudget(book, { timeZone, emit: false, baseUrls }),
     }
   }
 
@@ -1391,15 +1393,60 @@ export function install(rt) {
   let lastBudgetAlert = null
   let budgetCheckPending = false
 
-  const providerMetaOf = (provider) => {
+  const providerBaseUrls = () => {
+    const urls = new Map()
+    const settings = ctx.get?.('settings')
+    let sectionMap
+    if (typeof settings?.describe === 'function') {
+      try {
+        const sections = settings.describe({ redactSecrets: true })
+        if (Array.isArray(sections)) sectionMap = new Map(sections.map(section => [section?.ns, section]))
+      } catch { /* settings unavailable */ }
+    }
+    if (sectionMap !== undefined) {
+      if (typeof ctx.llm?.listConfigurableProviders === 'function') {
+        try {
+          for (const entry of ctx.llm.listConfigurableProviders() ?? []) {
+            if (typeof entry?.provider !== 'string' || entry.provider === '') continue
+            const profile = Array.isArray(entry.settingsPath)
+              ? entry.settingsPath.reduce((value, key) => value?.[key], sectionMap.get(entry.settingsNs)?.value)
+              : undefined
+            const url = profile?.baseURL ?? profile?.baseUrl ?? entry.defaultBaseURL
+            if (typeof url === 'string' && url !== '') urls.set(entry.provider, url)
+          }
+        } catch { /* llm catalog unavailable */ }
+      }
+      const piProviders = sectionMap.get('llm-pi-ai')?.value?.providers
+      if (piProviders && typeof piProviders === 'object') {
+        for (const [id, profile] of Object.entries(piProviders)) {
+          if (urls.has(id)) continue
+          const url = profile?.baseURL ?? profile?.baseUrl
+          if (typeof url === 'string' && url !== '') urls.set(id, url)
+        }
+      }
+      const deepseekUrl = sectionMap.get('llm-deepseek')?.value?.baseURL ?? sectionMap.get('llm-deepseek')?.value?.baseUrl
+      if (!urls.has('deepseek') && typeof deepseekUrl === 'string' && deepseekUrl !== '') {
+        urls.set('deepseek', deepseekUrl)
+      }
+    }
+    try {
+      const legacyProviders = ctx.config?.get?.('llm')?.providers
+      if (legacyProviders && typeof legacyProviders === 'object') {
+        for (const [id, profile] of Object.entries(legacyProviders)) {
+          if (urls.has(id)) continue
+          const url = profile?.baseURL ?? profile?.baseUrl
+          if (typeof url === 'string' && url !== '') urls.set(id, url)
+        }
+      }
+    } catch { /* config unavailable */ }
+    return urls
+  }
+
+  const providerMetaOf = (provider, baseUrls) => {
     if (typeof provider !== 'string' || provider === '') return {}
     const isLocalAgent = rt.isLocalAgentRoute?.(provider) === true || isLocalAgentRoute(provider)
     const preset = PROVIDER_DIRECTORY_META[provider]
-    let baseURL
-    try {
-      baseURL = ctx.config?.get?.('llm')?.providers?.[provider]?.baseURL
-        ?? ctx.config?.get?.('llm')?.providers?.[provider]?.baseUrl
-    } catch { /* config unavailable */ }
+    const baseURL = baseUrls instanceof Map ? baseUrls.get(provider) : providerBaseUrls().get(provider)
     const local = isLocalBaseUrl(baseURL)
     return {
       ...(isLocalAgent ? { isLocalAgent: true } : {}),
@@ -1430,7 +1477,7 @@ export function install(rt) {
     return lastBudgetAlert.day === todayKey ? lastBudgetAlert : null
   }
 
-  function computeDailyBudget(book, { timeZone, emit = false } = {}) {
+  function computeDailyBudget(book, { timeZone, emit = false, baseUrls } = {}) {
     const budget = state.prefs?.usageBudget
     const nowMs = Date.now()
     const effectiveTz = typeof timeZone === 'string' && timeZone !== ''
@@ -1447,6 +1494,7 @@ export function install(rt) {
     const startSlot = Math.floor((nowMs - 26 * 3_600_000) / SLOT_MS)
     const endSlot = Math.floor((nowMs + 2 * 3_600_000) / SLOT_MS) + 1
     const customPricing = state.prefs?.usagePricing ?? null
+    const effectiveBaseUrls = baseUrls ?? providerBaseUrls()
     let usedUsd = 0
     let usedTokens = 0
     let unpricedTokens = 0
@@ -1454,7 +1502,7 @@ export function install(rt) {
       const total = (tokens.input || 0) + (tokens.cacheRead || 0) + (tokens.cacheWrite || 0) + (tokens.output || 0)
       usedTokens += total
       const key = `${provider}/${model}`
-      const pricing = resolveModelPricing(key, customPricing, { provider, model, ...providerMetaOf(provider) })
+      const pricing = resolveModelPricing(key, customPricing, { provider, model, ...providerMetaOf(provider, effectiveBaseUrls) })
       const calc = calculateTokenCost(tokens, pricing)
       if (calc.cost !== null) usedUsd += calc.cost
       else unpricedTokens += total
@@ -1560,18 +1608,29 @@ export function install(rt) {
     })
   }
 
-  // Resolve every session id that belongs to an active conversation (direct chat + parts,
-  // group chat + member sessions + parts, and any subagent/forked child sessions).
+  // Resolve every session id that belongs to an active conversation (foreground direct chat + parts,
+  // an individual background task + its parts, group chat + member sessions + parts, and any
+  // subagent/forked child sessions). Foreground direct chat and background tasks stay isolated.
   function conversationSessionsOf(sessionId) {
     const ids = new Set()
     if (typeof sessionId !== 'string' || sessionId === '') return ids
     ids.add(sessionId)
     for (const bot of Object.values(state.bots)) {
-      const botIds = [bot.id, rt.chatOf(bot.id), ...(bot.segments ?? []).map(segment => segment.sessionId), ...openSessions(bot)].filter(Boolean)
-      if (botIds.includes(sessionId)) {
-        for (const id of botIds) ids.add(id)
+      const foregroundIds = [bot.id, rt.chatOf(bot.id), ...(bot.segments ?? []).map(segment => segment.sessionId)].filter(Boolean)
+      if (foregroundIds.includes(sessionId)) {
+        for (const id of foregroundIds) ids.add(id)
         break
       }
+      let matchedTask = false
+      for (const task of bot.tasks ?? []) {
+        const taskIds = taskSessionIds(task)
+        if (taskIds.includes(sessionId)) {
+          for (const id of taskIds) ids.add(id)
+          matchedTask = true
+          break
+        }
+      }
+      if (matchedTask) break
     }
     for (const room of Object.values(state.rooms)) {
       const roomIds = [
@@ -1600,7 +1659,100 @@ export function install(rt) {
     return ids
   }
 
+  async function syncConversationSessions(book, sessionId) {
+    if (disposed || book !== ledger) return
+    const signal = AbortSignal.timeout(viewWaitMs)
+    const itemById = new Map()
+    const persistence = optionalService('sessionPersistence')
+    const liveSessions = optionalService('sessions')
+    let items = []
+    let listSucceeded = false
+    const canListDirectly = typeof persistence?.list === 'function' && typeof liveSessions?.list === 'function'
+    if (canListDirectly) {
+      try {
+        const snaps = await persistence.list({ signal })
+        const byId = new Map()
+        for (const snap of Array.isArray(snaps) ? snaps : []) {
+          const header = snap?.header
+          const id = header?.id
+          if (typeof id !== 'string' || id === '') continue
+          byId.set(id, {
+            sessionId: id,
+            ...(header.parentSession === undefined ? {} : { parentSessionId: header.parentSession }),
+            ...(header.origin === undefined ? {} : { origin: header.origin }),
+          })
+        }
+        for (const session of liveSessions.list() ?? []) {
+          const id = session?.id
+          if (typeof id !== 'string' || id === '') continue
+          const header = session.header
+          const asOfSeq = Number.isSafeInteger(session.seq) ? session.seq - 1 : undefined
+          byId.set(id, {
+            sessionId: id,
+            agentAvailable: true,
+            ...(header?.parentSession === undefined ? {} : { parentSessionId: header.parentSession }),
+            ...(header?.origin === undefined ? {} : { origin: header.origin }),
+            ...(asOfSeq !== undefined ? { projections: { kind: 'sequenced', asOfSeq, values: {} } } : {}),
+          })
+        }
+        items = [...byId.values()]
+        listSucceeded = true
+      } catch {
+        if (typeof ctx.sessionController?.list === 'function') {
+          try {
+            const result = await ctx.sessionController.list({}, signal)
+            items = result?.items ?? []
+            listSucceeded = true
+          } catch { /* best-effort */ }
+        }
+      }
+    } else if (typeof ctx.sessionController?.list === 'function') {
+      try {
+        const result = await ctx.sessionController.list({}, signal)
+        items = result?.items ?? []
+        listSucceeded = true
+      } catch { /* best-effort */ }
+    }
+    if (disposed || book !== ledger || signal.aborted) return
+    if (listSucceeded) {
+      listed = items
+        .filter(item => item?.parentSessionId)
+        .map(item => ({ sessionId: item.sessionId, parentSessionId: item.parentSessionId }))
+      listedVersion += 1
+      ownershipCache = undefined
+      for (const item of items) {
+        if (item?.sessionId) itemById.set(item.sessionId, item)
+      }
+    }
+    if (rt.readOnly?.() !== undefined) return
+    const hasReader = typeof optionalService('sessionQuery')?.observeSession === 'function'
+      || (typeof ctx.sessionController?.projections === 'function' && typeof ctx.sessionController?.page === 'function')
+    if (!hasReader) return
+    const sessionIds = conversationSessionsOf(sessionId)
+    const existingMarks = book.marks()
+    for (const id of sessionIds) {
+      if (disposed || book !== ledger || signal.aborted) break
+      if (unreadable.has(id)) continue
+      const item = itemById.get(id)
+      const address = item !== undefined ? addressOf(item) : { kind: 'session', sessionId: id }
+      if (address === undefined) continue
+      const asOfSeq = item?.projections?.kind === 'sequenced' && Number.isSafeInteger(item.projections.asOfSeq)
+        ? item.projections.asOfSeq
+        : undefined
+      const mark = existingMarks.get(id)
+      if (asOfSeq !== undefined && mark !== undefined && mark.through === asOfSeq) continue
+      try {
+        await scanSession(book, address, asOfSeq, undefined, signal, mark)
+      } catch (error) {
+        if (disposed || book !== ledger || signal.aborted) break
+        if (isNotFoundError(error)) continue
+        if (address.kind === 'subagent' && error?.code === 'subagent/catalog-diagnostic' && error.details?.reason === 'unsupported') continue
+      }
+    }
+  }
+
   async function sessionUsage(sessionId, { timeZone } = {}) {
+    const baseUrls = providerBaseUrls()
     if (disposed || typeof sessionId !== 'string' || sessionId === '') {
       return {
         sessionId: sessionId ?? '',
@@ -1613,11 +1765,17 @@ export function install(rt) {
         unpricedCount: 0,
         unpricedTokens: 0,
         models: [],
-        dailyBudget: computeDailyBudget(undefined, { timeZone, emit: false }),
+        dailyBudget: computeDailyBudget(undefined, { timeZone, emit: false, baseUrls }),
       }
+    }
+    if (scanning !== undefined) {
+      let timer
+      await Promise.race([scanning.catch(() => {}), new Promise((resolve) => { timer = setTimeout(resolve, viewWaitMs) })])
+      clearTimeout(timer)
     }
     const opened = await openLedger().catch(() => memoryLedger())
     const book = (disposed || opened !== ledger) ? memoryLedger() : opened
+    await syncConversationSessions(book, sessionId)
     const sessionIds = conversationSessionsOf(sessionId)
     const catalog = rt.cachedCatalog()
     const customPricing = state.prefs?.usagePricing ?? null
@@ -1663,7 +1821,7 @@ export function install(rt) {
     const models = []
     for (const entry of byModel.values()) {
       const tokens = entry.input + entry.cacheRead + entry.cacheWrite + entry.output
-      const pricing = resolveModelPricing(entry.key, customPricing, { ...entry, ...providerMetaOf(entry.provider) })
+      const pricing = resolveModelPricing(entry.key, customPricing, { ...entry, ...providerMetaOf(entry.provider, baseUrls) })
       const calc = calculateTokenCost(entry, pricing)
       calls += entry.calls
       totalTokens += tokens
@@ -1709,7 +1867,7 @@ export function install(rt) {
       unpricedCount,
       unpricedTokens,
       models,
-      dailyBudget: computeDailyBudget(book, { timeZone, emit: false }),
+      dailyBudget: computeDailyBudget(book, { timeZone, emit: false, baseUrls }),
     }
   }
 

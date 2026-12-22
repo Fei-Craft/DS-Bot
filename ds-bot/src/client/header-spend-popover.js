@@ -90,12 +90,13 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
           budgetTone,
           callsLabel,
           actions,
+          anchorRef: wrapRef,
           onClose: () => setOpen(false),
         })
       : null)
 }
 
-export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, onClose }) {
+export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, anchorRef, onClose }) {
   const modelsRef = useRef(null)
   const budgetUsedText = budget?.unit === 'tokens' ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0)
   const budgetLimitText = budget?.unit === 'tokens' ? compact(budget.limit ?? 0) : formatUsd(budget?.limit ?? 0)
@@ -111,6 +112,7 @@ export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, call
   return h(Dialog, {
     variant: 'anchored',
     local: true,
+    anchor: anchorRef ? { within: [anchorRef] } : undefined,
     label: t('Conversation spend'),
     className: 'bt-spend-pop',
     onClose,

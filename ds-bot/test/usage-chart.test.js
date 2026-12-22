@@ -237,3 +237,131 @@ test('Usage page uses inline-size container queries, minmax stat tracks, 2x2 div
   assert.deepEqual(wrapClasses, ['bt-us-heat-months', 'bt-us-heat-plot'])
   harness.unmount()
 })
+
+test('Heat cost mode counts local and unpriced days as active and labels tooltips accurately', async () => {
+  const { harness, Heat } = await load()
+  const view = {
+    now: '2026-12-19 10',
+    owners: [{ kind: 'bot', id: 'b1', name: 'Helper' }],
+    models: [
+      { key: 'ollama/qwen3:32b', provider: 'ollama', model: 'qwen3:32b', name: 'Qwen3', local: true },
+      { key: 'acme/unpriced-x', provider: 'acme', model: 'unpriced-x', name: 'Unpriced X' },
+    ],
+    rows: [
+      ['2026-12-18 09', 0, 0, 0, 50_000, 0, 0, 10_000, 1],
+      ['2026-12-19 09', 0, 1, 0, 40_000, 0, 0, 5_000, 1],
+    ],
+  }
+  const draw = () => harness.render(harness.React.createElement(Heat, {
+    view,
+    ownerAt: -1,
+    modelAt: -1,
+    paint: 'var(--bt-accent)',
+    index: 4,
+    metric: 'cost',
+    pricing: null,
+  }))
+  let tree = draw()
+  assert.match(textOf(tree), /Active on 2 days in the last year/)
+  const shadedCells = findAll(tree, n => n.props?.className === 'bt-us-cell' && (n.children ?? []).some(c => c?.type === 'i'))
+  assert.ok(shadedCells.length >= 2, 'expected both local and unpriced active days to be shaded')
+
+  // Hover the unpriced day (today) and verify tooltip shows Unpriced instead of $0.00.
+  const todayCell = findAll(tree, n => n.props?.className === 'bt-us-cell' && n.props?.['data-today'] === '')[0]
+  assert.ok(todayCell)
+  const grid = findAll(tree, n => n.props?.className === 'bt-us-heat-grid')[0]
+  const fakeNode = {
+    getAttribute: attr => (attr === 'data-heat-i' ? String(todayCell.props['data-heat-i']) : null),
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    closest: () => fakeNode,
+  }
+  grid.props.onMouseOver({ target: fakeNode })
+  tree = draw()
+  const tip = findAll(tree, n => String(n.props?.className ?? '').includes('bt-us-heat-tip'))[0]
+  assert.ok(tip)
+  assert.match(textOf(tip), /Unpriced/)
+  assert.doesNotMatch(textOf(tip), /\$0\.00/)
+  harness.unmount()
+})
+
+test('PricingModelRow rejects blank rates, PricingDrawer preserves local host metadata, and DailyBudgetCard recovers from limit 0', async (t) => {
+  const prevWindow = globalThis.window
+  if (typeof globalThis.window === 'undefined') {
+    globalThis.window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      innerWidth: 1280,
+      innerHeight: 800,
+    }
+    t.after(() => {
+      if (prevWindow === undefined) delete globalThis.window
+      else globalThis.window = prevWindow
+    })
+  }
+  const { harness, UsagePage } = await load()
+  const view = {
+    now: '2026-12-19 10',
+    owners: [{ kind: 'bot', id: 'b1', name: 'Ops' }],
+    models: [
+      { key: 'acme/unpriced-model', provider: 'acme', model: 'unpriced-model', name: 'Unpriced Model' },
+      { key: 'openai/gpt-4o', provider: 'openai', model: 'gpt-4o', name: 'GPT-4o', local: true, baseURL: 'http://127.0.0.1:11434/v1' },
+    ],
+    kinds: ['chat'],
+    rows: [
+      ['2026-12-19 09', 0, 0, 0, 100_000, 0, 0, 20_000, 1],
+      ['2026-12-19 09', 0, 1, 0, 100_000, 0, 0, 20_000, 1],
+    ],
+    dailyBudget: { enabled: false, unit: 'usd', limit: 0, warnAt: 80, used: 0, usedUsd: 0, usedTokens: 0, pct: 0, warned: false, exceeded: false },
+  }
+  const savedPatches = []
+  const roster = {
+    byId: { b1: { id: 'b1', name: 'Ops' } },
+    roomsById: {},
+    prefs: {
+      usagePricing: null,
+      usageBudget: { enabled: false, unit: 'usd', limit: 0, warnAt: 80 },
+    },
+  }
+  const actions = {
+    usage: async () => view,
+    setPrefs: async (patch) => { savedPatches.push(patch) },
+  }
+  const draw = () => harness.render(harness.React.createElement(UsagePage, { actions, roster, focusId: 'pricing' }))
+  draw()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree = draw()
+
+  // Switch to Cost mode so DailyBudgetCard is also mounted.
+  findAll(tree, n => n.type === 'button' && textOf(n) === 'Cost')[0].props.onClick()
+  tree = draw()
+
+  // 1) PricingModelRow for unpriced model must NOT save blank input/output as $0.00.
+  const rows = findAll(tree, n => n.props?.className === 'bt-us-price-row')
+  assert.equal(rows.length, 2)
+  const unpricedRow = rows.find(r => textOf(r).includes('Unpriced Model'))
+  const localRow = rows.find(r => textOf(r).includes('GPT-4o'))
+  assert.ok(unpricedRow && localRow)
+
+  // 2) PricingDrawer preserves host `local: true` metadata on custom local `openai/gpt-4o`.
+  assert.match(textOf(localRow), /Local/)
+  assert.doesNotMatch(textOf(localRow), /Default/)
+
+  const saveBlankBtn = findAll(unpricedRow, n => n.type === 'button' && textOf(n) === 'Save')[0]
+  await saveBlankBtn.props.onClick()
+  tree = draw()
+  assert.equal(savedPatches.length, 0, 'blank rates must not call setPrefs')
+  const updatedUnpricedRow = findAll(tree, n => n.props?.className === 'bt-us-price-row').find(r => textOf(r).includes('Unpriced Model'))
+  assert.match(textOf(updatedUnpricedRow), /Enter non-negative rates per 1M tokens\./)
+
+  // 3) DailyBudgetCard with persisted limit: 0 defaults to a positive limit so toggling ON succeeds.
+  const budgetCard = findAll(tree, n => String(n.props?.className ?? '').includes('bt-us-budget'))[0]
+  const budgetSwitch = findAll(budgetCard, n => n.props?.role === 'switch')[0]
+  budgetSwitch.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = draw()
+  assert.equal(savedPatches.length, 1)
+  assert.equal(savedPatches[0].usageBudget.enabled, true)
+  assert.ok(savedPatches[0].usageBudget.limit > 0)
+  harness.unmount()
+})

@@ -809,7 +809,13 @@ function startWithPersistence(home, { sessions, config = {}, liveIds = new Set()
   }
   const persistence = {
     list: async () => Object.entries(sessions).map(([id, entry]) => ({
-      header: { id, createdAt: entry.updatedAt ?? 1, cwd: '/workspace' },
+      header: {
+        id,
+        createdAt: entry.updatedAt ?? 1,
+        cwd: '/workspace',
+        ...(entry.parentSessionId ? { parentSession: entry.parentSessionId } : {}),
+        ...(entry.origin ? { origin: entry.origin } : {}),
+      },
       revision: entry.revision,
       sizeBytes: entry.sizeBytes ?? 1024,
     })),
@@ -875,6 +881,8 @@ function startWithPersistence(home, { sessions, config = {}, liveIds = new Set()
         agentAvailable: liveIds.has(sessionId),
         running: false,
         blank: entry.blank === true,
+        ...(entry.parentSessionId ? { parentSessionId: entry.parentSessionId } : {}),
+        ...(entry.origin ? { origin: entry.origin } : {}),
         ...(entry.projections ? { projections: entry.projections } : {}),
       })),
     }),
@@ -1640,7 +1648,7 @@ test('legacy v5 ended mark without revision reconciles modified ended log once t
   await second.ctx.dispose()
 })
 
-test('sessionUsage aggregates conversation cloud spend, local avoided cost, and unpriced models', async () => {
+test('sessionUsage aggregates conversation cloud spend, local avoided cost, and unpriced models without prior usageView and isolates background tasks', async () => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-session-'))
   const now = Date.now()
   const sessions = {
@@ -1668,6 +1676,14 @@ test('sessionUsage aggregates conversation cloud spend, local avoided cost, and 
         message(1, 0, usage(100_000, 20_000), now - 120_000),
       ],
     },
+    'bot-1-task': {
+      revision: '1:4:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('openai', 'gpt-4o'),
+        message(1, 0, usage(1_000_000, 100_000), now - 20_000),
+      ],
+    },
   }
   const host = startWithPersistence(home, { sessions })
   host.rt.state.bots = {
@@ -1676,6 +1692,7 @@ test('sessionUsage aggregates conversation cloud spend, local avoided cost, and 
       name: 'Ops',
       sessionId: 'bot-1',
       segments: [{ sessionId: 'bot-1-seg0', endedAt: now - 100_000 }],
+      tasks: [{ id: 't1', sessionId: 'bot-1-task', segments: [] }],
     },
   }
   host.rt.botOf = id => host.rt.state.bots[id]
@@ -1686,13 +1703,69 @@ test('sessionUsage aggregates conversation cloud spend, local avoided cost, and 
   }
   sessions['bot-1-sub'].parentSessionId = 'bot-1'
 
-  await host.rt.usageView({ timeZone: 'UTC' })
+  // Call sessionUsage directly WITHOUT opening usageView first: must still discover and scan
+  // subagent (`bot-1-sub`) and historical segment (`bot-1-seg0`), while isolating `bot-1-task`.
   const summary = await host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
   assert.ok(summary)
   assert.ok(Math.abs(summary.cloudSpend - 4.5) < 1e-6)
+  assert.ok(Math.abs(summary.avoidedCost - 4.5) < 1e-6)
+  assert.equal(summary.localTokens, 1_100_000)
   assert.equal(summary.unpricedCount, 1)
   assert.ok(summary.models.some(m => m.model === 'claude-sonnet-4' && m.priced))
+  assert.ok(summary.models.some(m => m.model === 'qwen3:32b' && m.local && Math.abs(m.avoidedCost - 4.5) < 1e-6))
   assert.ok(summary.models.some(m => m.model === 'custom-unpriced' && !m.priced))
+  assert.ok(!summary.models.some(m => m.model === 'gpt-4o'), 'foreground chat must not include background task spend')
+
+  // Background task reports only its own spend ($3.50 for 1M in + 100K out on gpt-4o).
+  const taskSummary = await host.rt.sessionUsage('bot-1-task', { timeZone: 'UTC' })
+  assert.ok(Math.abs(taskSummary.cloudSpend - 3.5) < 1e-6)
+  assert.deepEqual(taskSummary.models.map(m => m.model), ['gpt-4o'])
+  await host.ctx.dispose()
+})
+
+test('providerMetaOf reads local baseURL from DSH settings service so custom local routes are not billed as cloud', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-local-url-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-local': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('openai', 'gpt-4o'),
+        message(1, 0, usage(1_000_000, 100_000), now - 30_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions })
+  const origGet = host.ctx.get.bind(host.ctx)
+  host.ctx.get = (name) => {
+    if (name === 'settings') {
+      return {
+        describe: () => [
+          {
+            ns: 'llm-pi-ai',
+            value: {
+              providers: {
+                openai: { baseURL: 'http://127.0.0.1:11434/v1' },
+              },
+            },
+          },
+        ],
+      }
+    }
+    return origGet(name)
+  }
+
+  const summary = await host.rt.sessionUsage('bot-local', { timeZone: 'UTC' })
+  assert.equal(summary.cloudSpend, 0)
+  assert.equal(summary.localTokens, 1_100_000)
+  assert.equal(summary.models[0]?.local, true)
+
+  const view = await host.rt.usageView({ timeZone: 'UTC' })
+  const model = view.models.find(m => m.key === 'openai/gpt-4o')
+  assert.equal(model?.local, true)
+  assert.equal(model?.baseURL, 'http://127.0.0.1:11434/v1')
   await host.ctx.dispose()
 })
 
@@ -1704,7 +1777,7 @@ test('daily budget alert emits once per local day when threshold is crossed and 
     if (type === 'usage-budget-alert') alerts.push(payload)
   }
   host.rt.state.prefs = {
-    usageBudget: { enabled: true, unit: 'usd', limit: 5, warnAt: 80 },
+    usageBudget: { enabled: true, unit: 'usd', limit: 5, warnAt: 80, timeZone: 'UTC' },
   }
 
   // Record $4.50 of Claude Sonnet 4 usage (90% of $5 daily limit -> crosses 80% threshold)
