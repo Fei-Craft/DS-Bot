@@ -1188,15 +1188,24 @@ test('R3-Devin2: send retry expiring behind a queued lease-reclaim sync does not
   const secondConnConnecting = new Promise(resolve => { secondConnConnectingResolve = resolve })
   let releaseSecondConnect
   let s
+  let conn1Connects = 0
+  let conn1ReplacementIndex
+  const stoppedIndices = []
   const adapter = makeFakeAdapter({
-    onConnect: (connIndex) => {
-      // As soon as conn1's replacement runner (connIndex === 2) connects during saveReclaim's sync(),
+    onConnect: (connIndex, fields) => {
+      if (fields?.token !== 'tok-c1') return
+      conn1Connects += 1
+      // As soon as conn1's replacement runner (2nd connect for tok-c1) connects during saveReclaim's sync(),
       // emit a reply on it so any trailing resetForLockChange() would tear it down and drop the reply.
-      if (connIndex === 2) {
+      if (conn1Connects === 2) {
+        conn1ReplacementIndex = connIndex
         queueMicrotask(() => {
           s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'post-recovery reply' }] } })
         })
       }
+    },
+    onStop: (connIndex) => {
+      stoppedIndices.push(connIndex)
     },
     onSend: async (record, connIndex) => {
       if (record.text === 'old-epoch-retry' && connIndex === 1) {
@@ -1213,7 +1222,7 @@ test('R3-Devin2: send retry expiring behind a queued lease-reclaim sync does not
   s = await startHarness({ adapter })
   t.after(s.stop)
   t.after(() => releaseSecondConnect?.())
-  const conn1 = await s.addConn()
+  const conn1 = await s.rt.imEndpoint('im-add', { platform: 'telegram', botId: 'a', fields: { token: 'tok-c1' } })
   const one = s.rt.state.im.connections[conn1.id]
   one.paired.push({ id: 'u1', name: 'U1', at: 1 })
   await s.rt.save()
@@ -1227,7 +1236,7 @@ test('R3-Devin2: send retry expiring behind a queued lease-reclaim sync does not
     secondConnConnectingResolve()
     await new Promise(resolve => { releaseSecondConnect = resolve })
   }
-  const addConn2 = s.addConn()
+  const addConn2 = s.rt.imEndpoint('im-add', { platform: 'telegram', botId: 'a', fields: { token: 'tok-c2' } })
   await secondConnConnecting
 
   s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'old-epoch-retry' }] } })
@@ -1247,13 +1256,154 @@ test('R3-Devin2: send retry expiring behind a queued lease-reclaim sync does not
   await Promise.all([addConn2, saveReclaim])
   await s.rt.imWhenIdle()
 
-  // Only the original stale conn1 runner should have been stopped (1 stop total);
-  // the trailing timer callback must NOT tear down the freshly recovered replacement runners!
-  assert.equal(s.fake.stopped, 1, 'trailing retry callback must NOT tear down replacement runners started by queued reconciliation')
+  // conn1's replacement runner must NOT be stopped or restarted a third time by the trailing timer callback.
+  assert.ok(conn1ReplacementIndex !== undefined, 'conn1 replacement runner connected during lease-reclaim sync')
+  assert.equal(stoppedIndices.includes(conn1ReplacementIndex), false, 'trailing retry callback must NOT tear down conn1 replacement runner')
+  assert.equal(conn1Connects, 2, 'conn1 must connect only twice (initial + single lease-reclaim replacement)')
   assert.equal(s.rt.imStatusView()[conn1.id]?.state, 'ready', 'recovered replacement runner must stay ready after trailing retry callback')
   assert.equal(
     s.fake.sent.some(m => m.text === 'post-recovery reply'),
     true,
     'reply queued on the replacement runner must be delivered instead of dropped by a trailing reset',
   )
+})
+
+test('R4-P1: suspended inbound onAction from a superseded same-epoch runner rejects after im-update runner replacement without answering card', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'ask me something')
+  s.imTurn('a')
+  const askTool = s.rt.teamTools.find(tool => tool.name === 'ask_user')
+  await askTool.execute({
+    question: 'Ship release?',
+    options: [{ label: 'Yes' }, { label: 'No' }],
+  }, { agent: { id: 'a' }, concludeTurn() {} })
+  const qId = s.rt.state.questions.a?.id
+  assert.ok(qId !== undefined)
+  await waitFor(() => s.fake.sent.some(m => /Ship release\?/.test(String(m.text ?? ''))), { label: 'question card delivered' })
+
+  // Capture runner1's onAction handler and suspend it inside answerQuestionCard -> confirmActionAdmission().
+  const runner1Handlers = s.fake.handlers
+  const origFindAdmitted = s.rt.findAdmittedForSend
+  let scanEntered
+  const atScan = new Promise(resolve => { scanEntered = resolve })
+  let releaseScan
+  const scanGate = new Promise(resolve => { releaseScan = resolve })
+  let armed = true
+  s.rt.findAdmittedForSend = async (...args) => {
+    if (armed) {
+      armed = false
+      scanEntered()
+      await scanGate
+      return { admitted: false }
+    }
+    return origFindAdmitted?.(...args) ?? { admitted: false }
+  }
+  t.after(() => {
+    releaseScan?.()
+    s.rt.findAdmittedForSend = origFindAdmitted
+  })
+
+  const staleAction = runner1Handlers.onAction({
+    id: 'act-r4-p1',
+    chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+    sender: { id: 'u1', name: 'u1' },
+    data: `q:${qId}:0`,
+  })
+  await atScan
+
+  // Locally replace runner1 with runner2 via disable + re-enable (same runtimeEpoch, same mutated conn object).
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await waitFor(() => s.fake.connects >= 2, { label: 'replacement runner2 connected in same epoch' })
+
+  // Resume runner1's suspended action: must reject retryably and MUST NOT answer the question.
+  releaseScan()
+  await assert.rejects(
+    () => staleAction,
+    err => err?.staleRunner === true,
+    'superseded same-epoch runner action must reject retryably after runner replacement',
+  )
+  assert.ok(s.rt.state.questions.a !== undefined, 'superseded runner must NOT answer the pending question')
+})
+
+test('R4-P2-1: cold loadRuntime racing a lock-serial reclaim without adopt retries with fresh lease so start() connects instead of failing', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const runtimeFile = join(s.home, 'im', `${conn.id}.json`)
+
+  // Lose lock and refresh so runner stops and runtimes cache is cold/empty.
+  stealLock(s.home)
+  await s.rt.refresh()
+  await s.rt.imWhenIdle()
+  assert.equal(s.rt.imStatusView()[conn.id]?.state, 'off')
+
+  // Write a pre-migration runtime file so cold loadRuntime() pauses deterministically at
+  // imRuntimeWriteBarrier while runtimes is STILL empty.
+  writeFileSync(runtimeFile, JSON.stringify({ runtime: { offset: 7 }, cards: {} }))
+  rmSync(join(s.home, 'state.lock'), { force: true })
+
+  let barrierHit
+  const atBarrier = new Promise(resolve => { barrierHit = resolve })
+  let releaseBarrier
+  const gate = new Promise(resolve => { releaseBarrier = resolve })
+  let armed = true
+  s.rt.imRuntimeWriteBarrier = async () => {
+    if (!armed) return
+    armed = false
+    barrierHit()
+    await gate
+  }
+  t.after(() => {
+    releaseBarrier?.()
+    s.rt.imRuntimeWriteBarrier = undefined
+  })
+
+  const reclaim = s.rt.refresh()
+  await atBarrier
+
+  // While cold loadRuntime() is paused (runtimes is empty), steal + release state.lock and
+  // run another refresh() with unchanged state.json: lockLeaseSerial bumps without adopt()
+  // and offRefresh sees empty runtimes so it schedules no reset/sync.
+  stealLock(s.home)
+  rmSync(join(s.home, 'state.lock'), { force: true })
+  await s.rt.refresh()
+
+  releaseBarrier()
+  s.rt.imRuntimeWriteBarrier = undefined
+  await reclaim
+  await s.rt.imWhenIdle()
+
+  assert.equal(s.rt.imStatusView()[conn.id]?.state, 'ready', 'cold loadRuntime must retry stale lease so connection starts ready instead of failing')
+  assert.equal(s.fake.connects >= 2, true, 'connection restarted cleanly after cold load retry')
+})
+
+test('R4-P2-2: offAdopted triggered via adoptAfterReclaim inside rt.save() reschedules sync() after reset so active connections reconnect', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  assert.equal(s.rt.imStatusView()[conn.id]?.state, 'ready')
+  assert.equal(s.fake.connects, 1)
+
+  // Externally modify state.json on disk while this host holds the lock so rt.save() triggers adoptAfterReclaim()
+  // (which fires onAdopted without onRefresh or onSaved).
+  const stateFile = join(s.home, 'state.json')
+  const diskState = JSON.parse(readFileSync(stateFile, 'utf8'))
+  diskState.updatedAt = (diskState.updatedAt ?? 0) + 1
+  writeFileSync(stateFile, JSON.stringify(diskState))
+
+  await s.rt.save().catch(() => {})
+  await s.rt.imWhenIdle()
+
+  await waitFor(() => s.fake.connects >= 2 && s.rt.imStatusView()[conn.id]?.state === 'ready', {
+    label: 'offAdopted rescheduled sync() and reconnected active IM connection',
+  })
+  assert.equal(s.rt.imStatusView()[conn.id]?.state, 'ready')
+  assert.equal(s.fake.connects, 2)
 })
