@@ -677,42 +677,49 @@ export default {
             env.log?.warn?.('ds-bot im: feishu dropped oversized fragmented message %s (%d bytes > %d)', messageId, nextBytes, PARTS_MAX_BYTES)
             return
           }
-          // Enforce global aggregate fragment budget by evicting oldest unrelated
-          // partial messages (LRU) before admitting new bytes.
-          if (partsTotalBytes + deltaBytes > PARTS_MAX_TOTAL_BYTES) {
-            for (const oldestId of parts.keys()) {
-              if (partsTotalBytes + deltaBytes <= PARTS_MAX_TOTAL_BYTES) break
-              if (oldestId === messageId) continue
-              deletePartsEntry(oldestId)
-            }
-          }
-          if (partsTotalBytes + deltaBytes > PARTS_MAX_TOTAL_BYTES) {
+          // A final fragment that completes an already-buffered message frees
+          // its entry immediately in this callback instead of adding retained
+          // bytes, so complete it without evicting unrelated incomplete entries.
+          if (existing !== undefined && previous === undefined && existing.received.size + 1 === sum) {
             deletePartsEntry(messageId)
-            env.log?.warn?.('ds-bot im: feishu dropped fragmented message %s exceeding aggregate budget (%d bytes > %d)', messageId, partsTotalBytes + deltaBytes, PARTS_MAX_TOTAL_BYTES)
-            return
-          }
-          const held = existing ?? { received: new Map(), sum, bytes: 0, at: now }
-          held.at = now
-          held.bytes = nextBytes
-          held.received.set(seq, rawPayload)
-          partsTotalBytes += deltaBytes
-          // Refresh LRU recency without altering `partsTotalBytes`.
-          parts.delete(messageId)
-          parts.set(messageId, held)
-          while (parts.size > PARTS_MAX) deletePartsEntry(parts.keys().next().value)
-          if (held.received.size !== sum) return
-          const seqs = [...held.received.keys()].sort((a, b) => a - b)
-          deletePartsEntry(messageId)
-          const validZeroBased = seqs[0] === 0 && seqs[sum - 1] === sum - 1
-          const validOneBased = seqs[0] === 1 && seqs[sum - 1] === sum
-          if (!validZeroBased && !validOneBased) {
-            env.log?.warn?.('ds-bot im: feishu dropped non-contiguous fragments for %s', messageId)
-            return
-          }
-          try {
-            rawPayload = Buffer.concat(seqs.map(s => held.received.get(s) ?? Buffer.alloc(0)))
-          } catch (error) {
-            env.log?.warn?.('ds-bot im: feishu fragment reassembly failed for %s: %s', messageId, error?.message ?? error)
+            existing.received.set(seq, rawPayload)
+            const seqs = [...existing.received.keys()].sort((a, b) => a - b)
+            const validZeroBased = seqs[0] === 0 && seqs[sum - 1] === sum - 1
+            const validOneBased = seqs[0] === 1 && seqs[sum - 1] === sum
+            if (!validZeroBased && !validOneBased) {
+              env.log?.warn?.('ds-bot im: feishu dropped non-contiguous fragments for %s', messageId)
+              return
+            }
+            try {
+              rawPayload = Buffer.concat(seqs.map(s => existing.received.get(s) ?? Buffer.alloc(0)))
+            } catch (error) {
+              env.log?.warn?.('ds-bot im: feishu fragment reassembly failed for %s: %s', messageId, error?.message ?? error)
+              return
+            }
+          } else {
+            // Enforce global aggregate fragment budget by evicting oldest unrelated
+            // partial messages (LRU) before admitting bytes that stay buffered.
+            if (partsTotalBytes + deltaBytes > PARTS_MAX_TOTAL_BYTES) {
+              for (const oldestId of parts.keys()) {
+                if (partsTotalBytes + deltaBytes <= PARTS_MAX_TOTAL_BYTES) break
+                if (oldestId === messageId) continue
+                deletePartsEntry(oldestId)
+              }
+            }
+            if (partsTotalBytes + deltaBytes > PARTS_MAX_TOTAL_BYTES) {
+              deletePartsEntry(messageId)
+              env.log?.warn?.('ds-bot im: feishu dropped fragmented message %s exceeding aggregate budget (%d bytes > %d)', messageId, partsTotalBytes + deltaBytes, PARTS_MAX_TOTAL_BYTES)
+              return
+            }
+            const held = existing ?? { received: new Map(), sum, bytes: 0, at: now }
+            held.at = now
+            held.bytes = nextBytes
+            held.received.set(seq, rawPayload)
+            partsTotalBytes += deltaBytes
+            // Refresh LRU recency without altering `partsTotalBytes`.
+            parts.delete(messageId)
+            parts.set(messageId, held)
+            while (parts.size > PARTS_MAX) deletePartsEntry(parts.keys().next().value)
             return
           }
         }

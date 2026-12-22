@@ -551,3 +551,55 @@ test('un-ACKed inbound event/card frames on non-OPEN socket (readyState !== 1) a
   assert.equal(fx.messages.length, 0, 'un-ACKed event and fragment were not dispatched')
   assert.equal(fx.actions.length, 0, 'un-ACKed card action was not dispatched')
 })
+
+test('final fragments completing buffered messages at full 16 MiB budget do not evict unrelated incomplete messages', async (t) => {
+  const fx = createFeishuFixture(t)
+  const sock = await fx.readySocket()
+
+  // Fill the aggregate buffer to exactly 16 MiB across 8 incomplete messages (2 MiB each),
+  // where each message's final fragment is 1 MiB (would cross 16 MiB if eviction ran before completion).
+  const makeTwoPart = (label, messageId) => {
+    const prefixHead = Buffer.from(
+      `{"header":{"event_type":"im.message.receive_v1"},"event":{"sender":{"sender_id":{"open_id":"ou_u1"}},"message":{"chat_type":"p2p","chat_id":"oc_1","message_id":"${messageId}","message_type":"text","content":"{\\"text\\":\\"${label}`,
+    )
+    const suffixTail = Buffer.from('\\"}"}}}')
+    const part0Pad = Buffer.alloc((2 * 1024 * 1024) - prefixHead.length, 0x20)
+    const part1Pad = Buffer.alloc((1 * 1024 * 1024) - suffixTail.length, 0x20)
+    return {
+      part0: Buffer.concat([part0Pad, prefixHead]),
+      part1: Buffer.concat([suffixTail, part1Pad]),
+    }
+  }
+
+  const batch = Array.from({ length: 8 }, (_, idx) => ({
+    id: `fm_full_${idx}`,
+    ...makeTwoPart(`full-budget-${idx}`, `om_full_${idx}`),
+  }))
+
+  for (const item of batch) {
+    assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+      method: 1,
+      headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: item.id }, { key: 'sum', value: '2' }, { key: 'seq', value: '0' }],
+      payload: item.part0,
+    })))
+  }
+
+  // Complete newest (`fm_full_7`) first, then oldest (`fm_full_0`): both must deliver without evicting `fm_full_0`.
+  assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+    method: 1,
+    headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: batch[7].id }, { key: 'sum', value: '2' }, { key: 'seq', value: '1' }],
+    payload: batch[7].part1,
+  })))
+  assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+    method: 1,
+    headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: batch[0].id }, { key: 'sum', value: '2' }, { key: 'seq', value: '1' }],
+    payload: batch[0].part1,
+  })))
+
+  await until(() => fx.messages.length === 2)
+  assert.deepEqual(
+    fx.messages.map(m => m.text),
+    ['full-budget-7', 'full-budget-0'],
+    'completing newest buffered message at 16 MiB cap does not evict oldest buffered message',
+  )
+})
