@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { replaceFileSync } from '../files.js'
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024
@@ -124,6 +125,7 @@ export class ScriptSessionStore {
       maxKeys = DEFAULT_MAX_KEYS,
       redact,
       filePath,
+      canPersist,
       onPersistError,
     } = options ?? {}
 
@@ -133,27 +135,37 @@ export class ScriptSessionStore {
     this._isIdentityRedact = typeof redact !== 'function'
     this.redact = this._isIdentityRedact ? (s => s) : redact
     this.filePath = typeof filePath === 'string' && filePath.length > 0 ? filePath : null
+    this._canPersist = typeof canPersist === 'function' ? canPersist : () => true
     this._onPersistError = typeof onPersistError === 'function' ? onPersistError : null
     this._entries = new Map()
     this._revisions = new Map()
     this._totalBytes = 0
     this._persistSeq = 0
 
-    if (this.filePath && existsSync(this.filePath)) {
-      try {
-        const raw = readFileSync(this.filePath, 'utf8')
-        if (raw.trim().length > 0) {
-          const parsed = JSON.parse(raw)
-          this.restore(parsed, { persist: false })
-        }
-      } catch (error) {
-        this._onPersistError?.('load', error)
-      }
+    this.reload()
+  }
+
+  /** Take the saved entries again, after another host may have written them. */
+  reload() {
+    if (!this.filePath || !existsSync(this.filePath)) return
+    try {
+      const raw = readFileSync(this.filePath, 'utf8')
+      if (raw.trim().length > 0) this.restore(JSON.parse(raw), { persist: false })
+    } catch (error) {
+      this._onPersistError?.('load', error)
     }
   }
 
+  /** Drop the entries and the file. A script that still holds this store can no longer write it back. */
+  destroy() {
+    const filePath = this.filePath
+    this.filePath = null
+    this.clear()
+    if (filePath) rmSync(filePath, { force: true })
+  }
+
   _persist() {
-    if (!this.filePath) return
+    if (!this.filePath || !this._canPersist()) return
     const tmpPath = `${this.filePath}.tmp.${process.pid}.${++this._persistSeq}`
     try {
       mkdirSync(dirname(this.filePath), { recursive: true })
@@ -162,9 +174,9 @@ export class ScriptSessionStore {
         ...this.snapshot(),
       })
       writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 })
-      renameSync(tmpPath, this.filePath)
+      replaceFileSync(tmpPath, this.filePath)
     } catch (error) {
-      try { unlinkSync(tmpPath) } catch {}
+      try { rmSync(tmpPath, { force: true }) } catch {}
       this._onPersistError?.('save', error)
     }
   }

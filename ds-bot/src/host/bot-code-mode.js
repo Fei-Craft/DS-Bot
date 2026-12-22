@@ -1,4 +1,4 @@
-import { unlinkSync } from 'node:fs'
+import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
@@ -227,46 +227,46 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     }
   }
 
-  const evictStoreByKey = key => {
-    const store = sessionStores.get(key)
-    const filePath = store?.filePath ?? (rt.home ? join(rt.home, 'script-stores', `${sanitizeStoreKey(key)}.json`) : null)
-    if (store !== undefined) {
-      sessionStores.delete(key)
-      try { store.clear() } catch {}
-    }
-    if (filePath) {
-      try { unlinkSync(filePath) } catch {}
-    }
-  }
+  const storeDir = rt.home ? join(rt.home, 'script-stores') : undefined
+  const storeFileName = key => `${sanitizeStoreKey(key)}.json`
+  // Task and unowned Sessions lose their store when they are released, so it never reaches the disk.
+  const isDurableStoreKey = key => key.startsWith('bot-') || key.startsWith('group-')
+  const canWriteTeam = () => rt.readOnly?.() === undefined
 
   const evictEphemeralStoreFor = id => {
     const key = storeKeyFor(id)
-    if (key.startsWith('task-') || key.startsWith('session-')) {
-      evictStoreByKey(key)
-    }
+    if (!isDurableStoreKey(key)) sessionStores.delete(key)
   }
 
+  // The team state decides which stores live: a Bot or group may be deleted while its store is
+  // not in memory, for example right after a restart.
+  let prunedOwners
   const pruneDeletedOwnerStores = () => {
-    for (const key of [...sessionStores.keys()]) {
-      if (key.startsWith('bot-')) {
-        const botId = key.slice(4)
-        if (typeof rt.botOf === 'function' && rt.botOf(botId) === undefined) {
-          evictStoreByKey(key)
-        }
-      } else if (key.startsWith('group-')) {
-        const rest = key.slice(6)
-        // Only prune when roomOf/botOf confirm the group or bot has been deleted.
-        const activeGroupKeys = new Set()
-        for (const owner of rt.groupOwners?.values?.() ?? []) {
-          if (owner?.roomId && owner?.botId) activeGroupKeys.add(`${owner.roomId}-${owner.botId}`)
-        }
-        if (!activeGroupKeys.has(rest) && typeof rt.roomOf === 'function') {
-          const roomExists = [...(rt.rooms?.keys?.() ?? [])].some(rid => rest.startsWith(`${rid}-`) && rt.roomOf(rid) !== undefined)
-          if (!roomExists && rt.rooms !== undefined) {
-            evictStoreByKey(key)
-          }
+    if (storeDir === undefined || rt.hasLoaded?.() !== true || !canWriteTeam()) return
+    const bots = Object.keys(rt.state.bots)
+    const rooms = Object.keys(rt.state.rooms)
+    const owners = JSON.stringify([bots, rooms])
+    if (owners === prunedOwners) return
+    const live = new Set([
+      ...bots.map(botId => `bot-${botId}`),
+      ...rooms.flatMap(roomId => bots.map(botId => `group-${roomId}-${botId}`)),
+    ].map(storeFileName))
+    try {
+      for (const [key, store] of sessionStores) {
+        if (!isDurableStoreKey(key) || live.has(storeFileName(key))) continue
+        sessionStores.delete(key)
+        store.destroy()
+      }
+      for (const name of readdirSync(storeDir)) {
+        // A name with `.json.tmp.` is what a write cut short by a crash left.
+        if (/^(?:bot|group|task|session)-.*\.json(?:\.tmp\..*)?$/.test(name) && !live.has(name)) {
+          rmSync(join(storeDir, name), { force: true })
         }
       }
+      prunedOwners = owners
+    } catch (error) {
+      if (error?.code === 'ENOENT') prunedOwners = owners
+      else rt.warn?.('ds-bot: removing the script stores of deleted Bots failed: %s', error)
     }
   }
 
@@ -314,10 +314,10 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     const key = storeKeyFor(id)
     let store = sessionStores.get(key)
     if (store === undefined) {
-      const filePath = rt.home ? join(rt.home, 'script-stores', `${sanitizeStoreKey(key)}.json`) : undefined
       store = new ScriptSessionStore({
         redact: rt.redactSecrets,
-        filePath,
+        filePath: storeDir !== undefined && isDurableStoreKey(key) ? join(storeDir, storeFileName(key)) : undefined,
+        canPersist: canWriteTeam,
         onPersistError: (op, error) => {
           rt.warn?.('ds-bot: failed to %s code-mode store for %s: %s', op, key, error)
         },
@@ -508,6 +508,11 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     }
   }
   const offSaved = rt.onSaved(sync)
+  const offLoaded = rt.onLoad?.(pruneDeletedOwnerStores)
+  // The host that held the team until now may have written these stores after they were read here.
+  const offAdopted = rt.onAdopted?.(() => {
+    for (const store of sessionStores.values()) store.reload()
+  })
   const offReleased = rt.onSessionReleased?.((id, { agent } = {}) => {
     const held = scopes.get(id)
     const trackedFallback = fallbackKeys.get(id)
@@ -576,6 +581,8 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
 
   scopeCtx.effect(() => async () => {
     offSaved()
+    offLoaded?.()
+    offAdopted?.()
     offCompactionEvent?.()
     offReleased?.()
     offUnarchiving?.()

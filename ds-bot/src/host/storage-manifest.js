@@ -96,6 +96,22 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
     bareKnownHostDir: true,
   }),
+  entry({
+    name: 'script-stores',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/bot-code-mode.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Per-Bot and per-group-member Code Mode store()/load() data (bot-<id>.json, group-<room>-<bot>.json) written via temp+rename; a missing or corrupt file starts empty, and files whose Bot or group was deleted are removed after load and on save.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'home-generic',
+    privacyTier: 'host',
+    privacyShared: true,
+    bareKnownHostDir: true,
+  }),
 
   // --- SQLite databases (transactional runtime vs mutable rebuildable index/aggregate) ---
   entry({
