@@ -700,7 +700,7 @@ export function install(rt) {
       memoryReviews: rt.memoryReviews(),
       learning,
       learningSettled: rt.learningSettledView(),
-      autonomy: rt.autonomyView?.() ?? null,
+      autonomy: rt.autonomyView?.(null, { live: true }) ?? null,
       connectors: rt.connectorsView(),
       capabilityStatuses: rt.capabilityStatusesView(),
       phone: rt.phoneView(),

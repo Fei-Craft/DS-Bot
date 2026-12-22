@@ -19,7 +19,7 @@ import {
   normalizeAutonomy,
 } from '../src/shared/autonomy.js'
 import { isClassifiedEndpoint, TEAM_ENDPOINTS } from '../src/shared/remote-endpoints.js'
-import { isPathInsideRoots } from '../src/host/autonomy-scanner.js'
+import { inspectWorkspacePresence, isPathInsideRoots } from '../src/host/autonomy-scanner.js'
 import { cliPath as officeCliPath } from '../src/host/office-skills.js'
 import { createPayload } from '../src/client/bot-draft.js'
 import { settingControls } from '../src/client/settings-intent-model.js'
@@ -2427,6 +2427,94 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   if (process.platform === 'darwin' || process.platform === 'win32') {
     assert.equal(isPathInsideRoots(join(ch.teamPath.toUpperCase(), 'notes.md'), [ch.teamPath]), true)
   }
+
+  // Round-18 hardening: peer-Bot delegation & team/config/schedule mutation tools MUST be denied during
+  // active autonomy turns (preventing L3 escape via peer Bots or self-escalation), while read-only tools stay allowed!
+  for (const blockedTool of [
+    'delegate_work', 'post_to_group', 'note_bot', 'group_relay', 'update_bot', 'create_bot',
+    'delete_group', 'save_capability', 'delete_capability', 'schedule_script', 'group_schedule_create',
+    'approve_agent_action', 'request_secret',
+  ]) {
+    const res = await runAutonomyPreOnly({ agent: { id: 'b1' }, name: blockedTool, arguments: {} })
+    assert.equal(res.kind, 'deny', `${blockedTool} MUST be denied during active autonomy turn`)
+    assert.equal(res.downstream, 0)
+  }
+  const listBotsOk = await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'list_bots', arguments: {} })
+  assert.equal(listBotsOk.kind, 'allow', 'read-only list_bots stays allowed during autonomy turns')
+
+  // Round-18 hardening: dead pre-crash `running` rows settle cleanly on restart (NEVER hijacking
+  // the user's next interactive `turn/start` or wedging scans in `human_active`)!
+  const crashHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r18-crash-'))
+  t.after(() => rmSync(crashHome, { recursive: true, force: true, maxRetries: 5 }))
+  const c1 = startHost(t, {
+    home: crashHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 } },
+    }),
+  })
+  await c1.rt.load()
+  delete c1.rt.config.autonomyDispatcher
+  let c1ExId = null
+  c1.rt.deliver = async (opts) => { c1ExId = opts.exchangeId; return opts.exchangeId }
+  writeBotMemory(crashHome, 'b1', '# Memory\n- TODO: Crashed mid-turn task [id: r18_crash; added: 2026-12-20]\n')
+  const c1Scan = await c1.rt.autonomyScan('b1')
+  assert.equal(c1Scan.actions.length, 1)
+  await c1.ctx.dispose()
+
+  const c2 = startHost(t, { home: crashHome, nowRef })
+  // Durable log still reports `running` (user/message logged, no turn/end), while live `rt.workView()` is empty!
+  c2.rt.queryDeliveryStatus = async (_sid, q) => (q.exchangeId === c1ExId ? { status: 'running', turn: null } : { status: 'not_found' })
+  await c2.rt.load()
+  assert.equal(c2.rt.autonomyView('b1').recent.find(r => r.id === c1Scan.actions[0].id)?.status, 'stopped', 'dead pre-crash running unprompted row MUST settle as stopped')
+  // User starts a normal interactive turn — `autonomyGate` MUST NOT hijack or clamp it!
+  for (const fn of c2.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 2 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'user' } } })
+  }
+  const c2Gate = (c2.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  const c2UserDecision = await c2Gate(
+    { agent: { id: 'b1' }, name: 'bash', arguments: { command: 'git commit -m "user commit"' } },
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(c2UserDecision.kind, 'allow', 'interactive user turn after crash MUST NOT be hijacked by dead autonomy entry')
+  for (const fn of c2.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
+  }
+  assert.equal(c2.rt.autonomyView('b1').recent.find(r => r.id === c1Scan.actions[0].id)?.status, 'stopped', 'user turn completion MUST NOT fraudulently mark crashed autonomy row delivered')
+
+  // Round-18 hardening: `inspectWorkspacePresence` detects dirty Git files when `workDir` is a subdirectory of a Git monorepo!
+  const monoRepo = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r18-mono-'))
+  t.after(() => rmSync(monoRepo, { recursive: true, force: true, maxRetries: 5 }))
+  const monoPkg = join(monoRepo, 'packages', 'app')
+  mkdirSync(monoPkg, { recursive: true })
+  execFileSync('git', ['init'], { cwd: monoRepo, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: monoRepo, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: monoRepo, stdio: 'ignore' })
+  writeFileSync(join(monoPkg, 'index.js'), 'export const v = 1\n', 'utf8')
+  execFileSync('git', ['add', '.'], { cwd: monoRepo, stdio: 'ignore' })
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: monoRepo, stdio: 'ignore' })
+  writeFileSync(join(monoPkg, 'index.js'), 'export const v = 2\n', 'utf8')
+  const monoPresence = await inspectWorkspacePresence(monoPkg, { nowMs: Date.now() + 60 * 60_000, recentEditWindowMs: 5 * 60_000 })
+  assert.equal(monoPresence.isGitRepo, true, 'monorepo subdirectory must detect enclosing .git')
+  assert.ok(monoPresence.dirtyFiles.length > 0, 'monorepo subdirectory must detect uncommitted dirty edits older than humanIdleMs')
+
+  // Round-18 hardening: `autonomyView(null, { live: true })` omits volatile `lastScanAt`/`heartbeatMs`/`counters` so idle heartbeats don't churn `liveCache`!
+  // First clear memory to clean facts, warm clean_scan_cache once, then verify subsequent idle scans
+  // produce byte-identical `live()` snapshots even as `lastScanAt` and `cleanCacheHits` increment!
+  writeBotMemory(crashHome, 'b1', '# Memory\n- Plain fact: project uses Node 24 [id: r18_fact; added: 2026-12-20]\n')
+  await c2.rt.autonomyScan('b1')
+  const liveSnap1 = JSON.stringify(c2.rt.autonomyView(null, { live: true }))
+  assert.equal(c2.rt.autonomyView(null, { live: true }).bots.b1.lastScanAt, undefined)
+  assert.equal(c2.rt.autonomyView(null, { live: true }).bots.b1.heartbeatMs, undefined)
+  assert.equal(c2.rt.autonomyView(null, { live: true }).bots.b1.counters, undefined)
+  assert.equal(typeof c2.rt.autonomyView('b1').heartbeatMs, 'number', 'on-demand autonomy-status still includes heartbeatMs')
+  nowRef.value += 60_000
+  await c2.rt.autonomyScan('b1')
+  assert.ok(c2.rt.autonomyView('b1').counters.cleanCacheHits >= 1, 'on-demand status still tracks cleanCacheHits')
+  const liveSnap2 = JSON.stringify(c2.rt.autonomyView(null, { live: true }))
+  assert.equal(liveSnap2, liveSnap1, 'idle zero-action heartbeat scan must produce identical live() projection')
 
   // Stopping a running unprompted turn MUST mark terminal `cancelled` and NEVER re-dispatch on the next idle scan!
   const stopHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r12-stop-'))

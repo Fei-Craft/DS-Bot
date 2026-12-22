@@ -291,6 +291,18 @@ export function install(rt) {
   // (`terminal_send`), and unguarded subagent spawning (`subagent`, `subagent_fork`) fail closed
   // during active autonomy turns so L3 redlines can never be escaped.
   const CODE_EXEC_TOOL_NAMES = new Set(['run_code', 'cua_run_code', 'terminal_send', 'subagent', 'subagent_fork'])
+  // Built-in DS Bot peer-Bot delegation, team/Bot/group/capability mutations, deferred schedules,
+  // and security/secret/connector escalation tools MUST fail closed during active autonomy turns
+  // so untrusted signals or model overreach cannot bypass `autonomyGate` via a peer Bot,
+  // self-escalate via `update_bot`/`save_capability`, or schedule unsupervised runs.
+  const TEAM_DELEGATION_AND_MUTATION_TOOLS = new Set([
+    'delegate_work', 'post_to_group', 'note_bot', 'group_relay',
+    'ask_back', 'answer_work', 'cancel_work', 'group_task', 'group_todo', 'group_goal', 'stop_bot',
+    'create_bot', 'update_bot', 'delete_section', 'create_group', 'update_group', 'delete_group',
+    'save_capability', 'delete_capability',
+    'group_schedule_create', 'schedule_script', 'wait_for_script',
+    'approve_agent_action', 'request_secret', 'request_connector', 'retry_connector', 'computer_handoff',
+  ])
   const WORKING_DIR_TOOL_NAMES = new Set(['working_directory', 'change_working_directory', 'set_working_directory'])
   const SHELL_TOOL_NAMES = new Set([
     'bash', 'pwsh', 'terminal_open', 'vault_shell',
@@ -389,8 +401,16 @@ export function install(rt) {
         if (disposed) return
         const stillQueued = activeTurnsByBot.get(botId)
         if (!stillQueued || !stillQueued.includes(item)) continue
-        if (delivery.status === 'queued' || delivery.status === 'running' || delivery.status === 'unknown') {
+        if (delivery.status === 'queued' || delivery.status === 'unknown') {
           item.startedAt = nowMs
+          continue
+        }
+        if (delivery.status === 'running') {
+          // `reconcileOrphanedQueueEntries` only runs when `!busy && unreadCount === 0`, so a
+          // durable `running` status past 30s with no live in-process turn indicates a crashed
+          // or abandoned turn: evict cleanly rather than wedging scans in `human_active` forever.
+          removeActiveTurn(botId, item.oppId)
+          evicted.push(item)
           continue
         }
         if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
@@ -416,9 +436,12 @@ export function install(rt) {
     if (existsSync(dbPath) && rt.readOnly?.() === undefined) {
       try {
         const conn = ensureDb({ write: true })
-        const stmt = conn.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = 'turn_orphaned', updated_at = ? WHERE id = ? AND status IN ('running', 'approved_running')")
+        const stopStmt = conn.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = 'turn_orphaned', updated_at = ? WHERE id = ? AND status IN ('running', 'approved_running')")
+        const reopenStmt = conn.prepare("UPDATE opportunities SET status = 'pending', deferred_reason = 'turn_orphaned', exchange_id = NULL, updated_at = ? WHERE id = ? AND status IN ('running', 'approved_running')")
         for (const item of evicted) {
-          if (item.oppId) stmt.run(nowMs, item.oppId)
+          if (!item.oppId) continue
+          if (item.approvedByHuman === true) reopenStmt.run(nowMs, item.oppId)
+          else stopStmt.run(nowMs, item.oppId)
         }
         rt.inboxChanged?.()
       } catch {}
@@ -612,12 +635,14 @@ export function install(rt) {
 
       const nowMs = now()
       const approvedByHuman = row.delivery_type === 'human_approved'
+      const liveInProcess = Boolean(rt.workView?.()?.[row.bot_id])
       const entryShape = {
         oppId: row.id,
         botId: row.bot_id,
         sessionId: delivery.sessionId ?? row.session_id ?? rt.chatOf?.(row.bot_id) ?? row.bot_id,
         exchangeId: row.exchange_id ?? null,
-        started: delivery.status === 'running',
+        started: delivery.status === 'running' && liveInProcess,
+        awaitingTurnStart: false,
         dispatching: false,
         turnId: Number.isInteger(delivery.turn) ? delivery.turn : null,
         retriedFromTurnId: null,
@@ -630,8 +655,22 @@ export function install(rt) {
         startedAt: nowMs,
       }
 
-      if (delivery.status === 'queued' || delivery.status === 'running') {
+      if (delivery.status === 'queued') {
         enqueueActiveTurn(entryShape)
+        reconciled += 1
+      } else if (delivery.status === 'running') {
+        // Only adopt durable `running` as a live active turn when the Bot genuinely has an
+        // in-process active turn (`rt.workView`); after an unclean host crash no turn is live
+        // in memory, so settle cleanly instead of hijacking the next user turn or wedging scans.
+        if (liveInProcess) {
+          enqueueActiveTurn(entryShape)
+        } else if (approvedByHuman) {
+          conn.prepare("UPDATE opportunities SET status = 'pending', deferred_reason = 'host_restarted', exchange_id = NULL, updated_at = ? WHERE id = ?")
+            .run(nowMs, row.id)
+        } else {
+          conn.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = 'host_restarted', updated_at = ? WHERE id = ?")
+            .run(nowMs, row.id)
+        }
         reconciled += 1
       } else if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
         finalizeActiveTurn(row.bot_id, entryShape, { status: 'delivered' })
@@ -1004,6 +1043,10 @@ export function install(rt) {
       // Arbitrary Python/JS/CUA code and raw interactive terminal_send REPL input cannot be statically verified.
       return [{ action: 'delete_user_data', tool: name, reason: 'unverified_code_execution' }]
     }
+    if (TEAM_DELEGATION_AND_MUTATION_TOOLS.has(name)) {
+      // Peer-Bot delegation, team/Bot/capability config changes, and deferred schedules cannot bypass L3.
+      return [{ action: 'external_send', tool: name, reason: 'autonomy_delegation_or_config_mutation' }]
+    }
     // Canonical computer-use classification (`cua` + `cua_driver_native__*` via `computer/catalog.js`):
     // normalize stringified `cua.params` identically to `computer/index.js:normalizeCuaExecutionArguments`
     // before classifying so `{"method":"screenshot","params":"{\"useSystemInput\":true}"}` cannot bypass
@@ -1235,6 +1278,7 @@ export function install(rt) {
       sessionId,
       exchangeId,
       started: false,
+      awaitingTurnStart: false,
       dispatching: false,
       turnId: null,
       retriedFromTurnId: null,
@@ -1251,10 +1295,12 @@ export function install(rt) {
         if (typeof res.exchangeId === 'string' && res.exchangeId !== '') {
           entry.exchangeId = res.exchangeId
           entry.started = res.started === true
+          entry.awaitingTurnStart = entry.started
         } else {
           // Simple async test dispatcher without an exchangeId/user-message handshake starts immediately.
           entry.exchangeId = null
           entry.started = res.started !== false
+          entry.awaitingTurnStart = entry.started
         }
         enqueueActiveTurn(entry)
         return { settled: false, exchangeId: entry.exchangeId }
@@ -1864,7 +1910,7 @@ export function install(rt) {
     }
   }
 
-  function buildBotView(conn, bot, policy, nowMs) {
+  function buildBotView(conn, bot, policy, nowMs, { includeVolatile = true } = {}) {
     const autonomy = effectiveAutonomy(bot, state.prefs)
     const meta = runtimeBotState.get(bot.id) ?? { pausedReason: null, lastScanAt: 0, heartbeatMs: HEARTBEAT_STEPS_MS[heartbeatStepIndex], dirtyFiles: [] }
     let degraded = false
@@ -1921,7 +1967,7 @@ export function install(rt) {
     )
     const demotions = safeRead(c => listDemotions(c, bot.id), [])
     const trustRecommendation = safeRead(c => computeTrustRecommendation(c, bot.id, autonomy), null)
-    const counters = safeRead(c => readCounters(c, bot.id), readCounters(null, bot.id))
+    const counters = includeVolatile ? safeRead(c => readCounters(c, bot.id), readCounters(null, bot.id)) : null
 
     return {
       botId: bot.id,
@@ -1937,19 +1983,18 @@ export function install(rt) {
         paused: budgetPaused,
       },
       quietHours: { ...policy.quietHours, active: quietActive },
-      heartbeatMs: meta.heartbeatMs,
-      lastScanAt: meta.lastScanAt,
+      ...(includeVolatile ? { heartbeatMs: meta.heartbeatMs, lastScanAt: meta.lastScanAt } : {}),
       pending,
       deferred,
       recent,
       demotions,
       trustRecommendation,
       oscillationLocks: lockedCount,
-      counters,
+      ...(includeVolatile ? { counters } : {}),
     }
   }
 
-  function autonomyView(botId = null) {
+  function autonomyView(botId = null, { live = false } = {}) {
     const policy = currentPolicy()
     const nowMs = now()
     let conn = null
@@ -1958,14 +2003,15 @@ export function install(rt) {
     } catch {
       conn = null
     }
+    const viewOpts = { includeVolatile: !live }
     if (botId !== null) {
       const bot = rt.botOf(botId)
       if (!bot) throw notFound('Bot not found')
-      return buildBotView(conn, bot, policy, nowMs)
+      return buildBotView(conn, bot, policy, nowMs, viewOpts)
     }
     const byBot = {}
     for (const bot of Object.values(state.bots ?? {})) {
-      byBot[bot.id] = buildBotView(conn, bot, policy, nowMs)
+      byBot[bot.id] = buildBotView(conn, bot, policy, nowMs, viewOpts)
     }
     return {
       policy,
@@ -2650,8 +2696,9 @@ export function install(rt) {
       activeTurnBySession.set(sid, turnNo)
       const q = queueOfBot(botId)
       for (const item of q) {
-        if (item.started === true && item.turnId === null && item.sessionId === sid) {
+        if (item.started === true && item.awaitingTurnStart === true && item.turnId === null && item.sessionId === sid) {
           item.turnId = turnNo
+          item.awaitingTurnStart = false
         }
       }
       return
@@ -2674,9 +2721,12 @@ export function install(rt) {
         match.sessionId = sid
         if (liveTurn !== undefined && liveTurn !== null) {
           match.turnId = liveTurn
+          match.awaitingTurnStart = false
           if (match.retriedFromTurnId !== null && liveTurn !== match.retriedFromTurnId) {
             match.retriedFromTurnId = null
           }
+        } else {
+          match.awaitingTurnStart = true
         }
       } else if (isAutonomyRole && !(typeof exId === 'string' && exId !== '' && q.some(item => item.exchangeId === exId))) {
         // Defense-in-depth fail-closed re-hydration: if a durably queued autonomy message wakes
@@ -2690,14 +2740,16 @@ export function install(rt) {
           } catch {}
         }
         const bot = rt.botOf(botId)
+        const hasLiveTurn = liveTurn !== undefined && liveTurn !== null
         enqueueActiveTurn({
           oppId: oppRow?.id ?? null,
           botId,
           sessionId: sid,
           exchangeId: typeof exId === 'string' && exId !== '' ? exId : null,
           started: true,
+          awaitingTurnStart: !hasLiveTurn,
           dispatching: false,
-          turnId: (liveTurn !== undefined && liveTurn !== null) ? liveTurn : null,
+          turnId: hasLiveTurn ? liveTurn : null,
           retriedFromTurnId: null,
           fingerprint: oppRow?.fingerprint ?? 'autonomy_rehydrated',
           title: oppRow?.title ?? '',

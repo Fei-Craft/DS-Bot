@@ -187,12 +187,26 @@ function inspectGitDirConfigsSafe(gitDir) {
   return true
 }
 
+// Walks ancestor directories to locate an enclosing `.git` directory or linked-worktree `.git` file.
+function findEnclosingGitDotPath(dir, maxDepth = 12) {
+  if (typeof dir !== 'string' || dir.trim() === '') return null
+  let cur = safeRealpath(dir.trim())
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    const dotGit = join(cur, '.git')
+    if (existsSync(dotGit)) return { repoRoot: cur, dotGit }
+    const parent = dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return null
+}
+
 // Checks whether the enclosing Git repository's `.git/config` (or linked worktree
 // `config.worktree` / `commondir/config`, or an explicit `--git-dir`) defines repo-controlled
 // executable monitors, external diffs, textconv/clean/smudge filters, custom hooksPath, or includes.
 export function isGitRepoConfigSafe(dir) {
   if (typeof dir !== 'string' || dir.trim() === '') return true
-  let cur = safeRealpath(dir.trim())
+  const cur = safeRealpath(dir.trim())
   // Handle an explicit `--git-dir` pointing directly at a Git directory containing `config` / `HEAD`.
   try {
     if (existsSync(join(cur, 'config')) && existsSync(join(cur, 'HEAD'))) {
@@ -201,26 +215,19 @@ export function isGitRepoConfigSafe(dir) {
   } catch {
     return false
   }
-  for (let depth = 0; depth < 8; depth += 1) {
-    const dotGit = join(cur, '.git')
-    if (existsSync(dotGit)) {
-      let gitDir = dotGit
-      try {
-        const st = lstatSync(dotGit)
-        if (st.isFile()) {
-          const m = /^gitdir:\s*(.+)$/im.exec(readFileSync(dotGit, 'utf8'))
-          if (m && m[1].trim() !== '') gitDir = resolve(cur, m[1].trim())
-        }
-        return inspectGitDirConfigsSafe(gitDir)
-      } catch {
-        return false
-      }
+  const found = findEnclosingGitDotPath(cur, 8)
+  if (!found) return true
+  let gitDir = found.dotGit
+  try {
+    const st = lstatSync(found.dotGit)
+    if (st.isFile()) {
+      const m = /^gitdir:\s*(.+)$/im.exec(readFileSync(found.dotGit, 'utf8'))
+      if (m && m[1].trim() !== '') gitDir = resolve(found.repoRoot, m[1].trim())
     }
-    const parent = dirname(cur)
-    if (parent === cur) break
-    cur = parent
+    return inspectGitDirConfigsSafe(gitDir)
+  } catch {
+    return false
   }
-  return true
 }
 
 function todayIso(nowMs) {
@@ -252,7 +259,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
   let dirtyFiles = []
   let gitStatusIndeterminate = false
 
-  if (existsSync(join(root, '.git'))) {
+  if (findEnclosingGitDotPath(root) !== null) {
     isGitRepo = true
     const gitOpts = {
       cwd: root,
@@ -271,7 +278,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
     try {
       const { stdout } = await execFileAsync(
         'git',
-        [...SAFE_GIT_ARGS, 'status', '--porcelain=v1', '--untracked-files=normal'],
+        [...SAFE_GIT_ARGS, 'status', '--porcelain=v1', '--untracked-files=normal', '--', '.'],
         gitOpts,
       )
       dirtyFiles = String(stdout ?? '')
