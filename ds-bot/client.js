@@ -52847,6 +52847,7 @@ function createSpeechController() {
 var speechController = createSpeechController();
 
 // src/client/speech.js
+init_i18n();
 var VOICE_BUNDLE = "@deepseek-ai/dsh-experimental-voice-input-bundle";
 var USABLE = /* @__PURE__ */ new Set(["ready", "standby", "waking"]);
 function selectedSpeechProvider(catalog, options = void 0) {
@@ -53043,6 +53044,52 @@ function turnDetector({ loud = 0.12, quiet: quiet2 = 0.06, quietMs = 1200 } = {}
     if (level < quiet2) quietSince ||= now3;
     return quietSince && now3 - quietSince >= quietMs ? "done" : "speech";
   };
+}
+function dictationLimitMs(catalog) {
+  const byDuration = Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120;
+  const byBytes = Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32e3) : byDuration;
+  return Math.max(1e3, Math.floor((Math.min(byDuration, byBytes) - 0.5) * 1e3));
+}
+async function startHostDictation({ speech, allowDeepseekAsr, isActive, onFallback, onStarted, onNotice }) {
+  try {
+    const { catalog, usable } = await speechCatalog(speech, { allowDeepseekAsr });
+    if (!isActive()) return;
+    if (!usable) {
+      onFallback();
+      return;
+    }
+    const cap = await openCapture();
+    if (!isActive()) {
+      cap.cancel();
+      return;
+    }
+    onStarted(catalog, cap, dictationLimitMs(catalog));
+  } catch (error) {
+    if (!isActive()) return;
+    const kind = error?.kind;
+    onNotice(kind === "blocked" ? t("Microphone access is blocked") : t("Couldn't start dictation"));
+  }
+}
+async function completeHostDictation({ cap, catalog, speech, signal, allowDeepseekAsr, limitReached, isMounted, onText, onNotice }) {
+  const maxSec = Math.min(
+    Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120,
+    Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32e3) : 120
+  );
+  try {
+    const wave2 = await cap.finish(maxSec);
+    if (!wave2 || signal.aborted || !isMounted()) return;
+    const text = await transcribeWave(speech, catalog, wave2, signal, { allowDeepseekAsr });
+    if (text && !signal.aborted && isMounted()) {
+      onText(text);
+    } else if (!text && !limitReached && isMounted() && !signal.aborted) {
+      onNotice(t("Couldn't hear that"));
+    }
+    if (limitReached && isMounted()) onNotice(t("That was too long to recognize"));
+  } catch (error) {
+    if (signal.aborted || !isMounted()) return;
+    const kind = error?.kind;
+    onNotice(kind === "too-long" ? t("That was too long to recognize") : t("Couldn't reach the speech service"));
+  }
 }
 
 // src/shared/secret-mask.js
@@ -119550,11 +119597,6 @@ function spacedDictation(text, beforeChar = "", afterChar = "") {
   const needAfter = Boolean(afterChar) && WORD_EDGE.test(last) && WORD_EDGE.test(afterChar) && !NON_SPACED.test(last) && !NON_SPACED.test(afterChar);
   return `${needBefore ? " " : ""}${text}${needAfter ? " " : ""}`;
 }
-function dictationLimitMs(catalog) {
-  const byDuration = Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120;
-  const byBytes = Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32e3) : byDuration;
-  return Math.max(1e3, Math.floor((Math.min(byDuration, byBytes) - 0.5) * 1e3));
-}
 function useDictation(onText) {
   const [listening2, setListening] = (0, import_react125.useState)(false);
   const [note, setNote] = (0, import_react125.useState)("");
@@ -119758,28 +119800,24 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
     setHostBusy(true);
     const ctl = new AbortController();
     hostAbort.current = ctl;
-    const maxSec = Math.min(
-      Number.isFinite(cat?.maxDurationSeconds) ? cat.maxDurationSeconds : 120,
-      Number.isFinite(cat?.maxAudioBytes) ? Math.max(1, (cat.maxAudioBytes - 44) / 32e3) : 120
-    );
-    void cap.finish(maxSec).then(async (wave2) => {
-      if (!wave2 || ctl.signal.aborted || !mounted2.current) return;
-      const text = await transcribeWave(speech, cat, wave2, ctl.signal, { allowDeepseekAsr });
-      if (text && inputActions && !ctl.signal.aborted && mounted2.current) {
+    void completeHostDictation({
+      cap,
+      catalog: cat,
+      speech,
+      signal: ctl.signal,
+      allowDeepseekAsr,
+      limitReached,
+      isMounted: () => mounted2.current,
+      onText: (text) => {
+        if (!inputActions) return;
         const at3 = inputActions.captureInsertion();
         const area = composerRoot.current?.closest?.("[data-bt-composer]")?.querySelector?.("textarea");
         const value = typeof area?.value === "string" ? area.value : "";
         const beforeChar = at3 && at3.start > 0 ? value[at3.start - 1] ?? "" : "";
         const afterChar = at3 && at3.end < value.length ? value[at3.end] ?? "" : "";
         inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at3);
-      } else if (!text && !limitReached && mounted2.current && !ctl.signal.aborted) {
-        actions.notice?.(t("Couldn't hear that"), { tone: "warn" });
-      }
-      if (limitReached && mounted2.current) actions.notice?.(t("That was too long to recognize"), { tone: "warn" });
-    }).catch((error) => {
-      if (ctl.signal.aborted || !mounted2.current) return;
-      const kind = error?.kind;
-      actions.notice?.(kind === "too-long" ? t("That was too long to recognize") : t("Couldn't reach the speech service"), { tone: "warn" });
+      },
+      onNotice: (msg) => actions.notice?.(msg, { tone: "warn" })
     }).finally(() => {
       if (hostAbort.current === ctl) hostAbort.current = void 0;
       if (mounted2.current) setHostBusy(false);
@@ -119815,32 +119853,24 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
     }
     const gen = ++hostGen.current;
     setHostBusy(true);
-    void speechCatalog(speech, { allowDeepseekAsr }).then(async ({ catalog, usable }) => {
-      if (!mounted2.current || hostGen.current !== gen) return;
-      if (!usable) {
-        if (browserDictationUsable()) {
-          dictation.start();
-          return;
-        }
-        notifyMissingSpeechModel();
-        return;
-      }
-      const cap = await openCapture();
-      if (!mounted2.current || hostGen.current !== gen) {
-        cap.cancel();
-        return;
-      }
-      hostCatalog.current = catalog;
-      hostCapture.current = cap;
-      setHostListening(true);
-      clearHostTimer();
-      hostTimer.current = setTimeout(() => {
-        finishHostDictation(true);
-      }, dictationLimitMs(catalog));
-    }).catch((error) => {
-      if (!mounted2.current || hostGen.current !== gen) return;
-      const kind = error?.kind;
-      actions.notice?.(kind === "blocked" ? t("Microphone access is blocked") : t("Couldn't start dictation"), { tone: "warn" });
+    void startHostDictation({
+      speech,
+      allowDeepseekAsr,
+      isActive: () => mounted2.current && hostGen.current === gen,
+      onFallback: () => {
+        if (browserDictationUsable()) dictation.start();
+        else notifyMissingSpeechModel();
+      },
+      onStarted: (catalog, cap, limitMs) => {
+        hostCatalog.current = catalog;
+        hostCapture.current = cap;
+        setHostListening(true);
+        clearHostTimer();
+        hostTimer.current = setTimeout(() => {
+          finishHostDictation(true);
+        }, limitMs);
+      },
+      onNotice: (msg) => actions.notice?.(msg, { tone: "warn" })
     }).finally(() => {
       if (mounted2.current && hostGen.current === gen) setHostBusy(false);
     });

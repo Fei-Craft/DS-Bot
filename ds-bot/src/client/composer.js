@@ -15,7 +15,7 @@ import {
 } from './draft-keep.js'
 import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
-import { openCapture, speechCatalog, transcribeWave } from './speech.js'
+import { completeHostDictation, startHostDictation } from './speech.js'
 import { isSameLiveTarget } from './live/target.js'
 
 // -------------------------------------------------------------------------
@@ -49,13 +49,6 @@ export function spacedDictation(text, beforeChar = '', afterChar = '') {
   const needBefore = Boolean(beforeChar) && WORD_EDGE.test(beforeChar) && WORD_EDGE.test(first) && !NON_SPACED.test(beforeChar) && !NON_SPACED.test(first)
   const needAfter = Boolean(afterChar) && WORD_EDGE.test(last) && WORD_EDGE.test(afterChar) && !NON_SPACED.test(last) && !NON_SPACED.test(afterChar)
   return `${needBefore ? ' ' : ''}${text}${needAfter ? ' ' : ''}`
-}
-
-function dictationLimitMs(catalog) {
-  const byDuration = Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120
-  // 16 kHz mono PCM16 WAV = 32,000 bytes/sec + 44-byte header.
-  const byBytes = Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32000) : byDuration
-  return Math.max(1000, Math.floor((Math.min(byDuration, byBytes) - 0.5) * 1000))
 }
 
 export function useDictation(onText) {
@@ -244,38 +237,28 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     setHostBusy(true)
     const ctl = new AbortController()
     hostAbort.current = ctl
-    const maxSec = Math.min(
-      Number.isFinite(cat?.maxDurationSeconds) ? cat.maxDurationSeconds : 120,
-      Number.isFinite(cat?.maxAudioBytes) ? Math.max(1, (cat.maxAudioBytes - 44) / 32000) : 120,
-    )
-    void cap.finish(maxSec)
-      .then(async (wave) => {
-        if (!wave || ctl.signal.aborted || !mounted.current) return
-        const text = await transcribeWave(speech, cat, wave, ctl.signal, { allowDeepseekAsr })
-        if (text && inputActions && !ctl.signal.aborted && mounted.current) {
-          const at = inputActions.captureInsertion()
-          const area = composerRoot.current?.closest?.('[data-bt-composer]')?.querySelector?.('textarea')
-          const value = typeof area?.value === 'string' ? area.value : ''
-          const beforeChar = at && at.start > 0 ? value[at.start - 1] ?? '' : ''
-          const afterChar = at && at.end < value.length ? value[at.end] ?? '' : ''
-          inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at)
-        } else if (!text && !limitReached && mounted.current && !ctl.signal.aborted) {
-          // The service answered with an empty transcript for what it received: that
-          // is the recording, not the microphone or the service, so say so instead of
-          // finishing silently (#2425).
-          actions.notice?.(t("Couldn't hear that"), { tone: 'warn' })
-        }
-        if (limitReached && mounted.current) actions.notice?.(t('That was too long to recognize'), { tone: 'warn' })
-      })
-      .catch((error) => {
-        if (ctl.signal.aborted || !mounted.current) return
-        const kind = error?.kind
-        actions.notice?.(kind === 'too-long' ? t('That was too long to recognize') : t("Couldn't reach the speech service"), { tone: 'warn' })
-      })
-      .finally(() => {
-        if (hostAbort.current === ctl) hostAbort.current = undefined
-        if (mounted.current) setHostBusy(false)
-      })
+    void completeHostDictation({
+      cap,
+      catalog: cat,
+      speech,
+      signal: ctl.signal,
+      allowDeepseekAsr,
+      limitReached,
+      isMounted: () => mounted.current,
+      onText: (text) => {
+        if (!inputActions) return
+        const at = inputActions.captureInsertion()
+        const area = composerRoot.current?.closest?.('[data-bt-composer]')?.querySelector?.('textarea')
+        const value = typeof area?.value === 'string' ? area.value : ''
+        const beforeChar = at && at.start > 0 ? value[at.start - 1] ?? '' : ''
+        const afterChar = at && at.end < value.length ? value[at.end] ?? '' : ''
+        inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at)
+      },
+      onNotice: msg => actions.notice?.(msg, { tone: 'warn' }),
+    }).finally(() => {
+      if (hostAbort.current === ctl) hostAbort.current = undefined
+      if (mounted.current) setHostBusy(false)
+    })
   }
   const openVoiceSettings = () => {
     actions.openSettings?.('deepseek-services')
@@ -306,34 +289,26 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     }
     const gen = ++hostGen.current
     setHostBusy(true)
-    void speechCatalog(speech, { allowDeepseekAsr })
-      .then(async ({ catalog, usable }) => {
-        if (!mounted.current || hostGen.current !== gen) return
-        if (!usable) {
-          // The selected provider is not prepared: the browser's engine cannot stand
-          // in for it in the desktop app, so point at the settings page that prepares
-          // the provider or moves the selection (#2425).
-          if (browserDictationUsable()) {
-            dictation.start()
-            return
-          }
-          notifyMissingSpeechModel()
-          return
-        }
-        const cap = await openCapture()
-        if (!mounted.current || hostGen.current !== gen) { cap.cancel(); return }
+    void startHostDictation({
+      speech,
+      allowDeepseekAsr,
+      isActive: () => mounted.current && hostGen.current === gen,
+      onFallback: () => {
+        // The selected provider is not prepared: the browser's engine cannot stand
+        // in for it in the desktop app, so point at the settings page that prepares
+        // the provider or moves the selection (#2425).
+        if (browserDictationUsable()) dictation.start()
+        else notifyMissingSpeechModel()
+      },
+      onStarted: (catalog, cap, limitMs) => {
         hostCatalog.current = catalog
         hostCapture.current = cap
         setHostListening(true)
         clearHostTimer()
-        hostTimer.current = setTimeout(() => { finishHostDictation(true) }, dictationLimitMs(catalog))
-      })
-      .catch((error) => {
-        if (!mounted.current || hostGen.current !== gen) return
-        const kind = error?.kind
-        actions.notice?.(kind === 'blocked' ? t('Microphone access is blocked') : t("Couldn't start dictation"), { tone: 'warn' })
-      })
-      .finally(() => { if (mounted.current && hostGen.current === gen) setHostBusy(false) })
+        hostTimer.current = setTimeout(() => { finishHostDictation(true) }, limitMs)
+      },
+      onNotice: msg => actions.notice?.(msg, { tone: 'warn' }),
+    }).finally(() => { if (mounted.current && hostGen.current === gen) setHostBusy(false) })
   }
   const finishDictation = () => {
     if (dictation.listening) { dictation.stop(); return }

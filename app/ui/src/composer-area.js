@@ -73,8 +73,6 @@ const IMAGE_MIME_BY_EXT = Object.freeze({
   webp: 'image/webp',
   gif: 'image/gif',
 })
-const UPLOAD_TRANSIENT_RETRY_DELAY_MS = 250
-
 function normalizeAttachmentMediaType(file) {
   const raw = typeof file?.type === 'string' ? file.type.split(';')[0].trim().toLowerCase() : ''
   if (raw !== '') return raw
@@ -85,29 +83,6 @@ function normalizeAttachmentMediaType(file) {
     if (Object.hasOwn(IMAGE_MIME_BY_EXT, ext)) return IMAGE_MIME_BY_EXT[ext]
   }
   return ''
-}
-
-function isTransientUploadFailure(error, signal) {
-  if (!error || signal?.aborted) return false
-  if (error.name === 'AbortError') return true
-  if (error.transport === true) return true
-  return error.code === 'bot/network' || error.code === 'bot/unavailable'
-}
-
-function waitAbortable(ms, signal) {
-  if (signal?.aborted) return Promise.reject(makeUploadAbortError())
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer)
-      reject(makeUploadAbortError())
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener?.('abort', onAbort)
-      resolve()
-    }, ms)
-    timer?.unref?.()
-    signal?.addEventListener?.('abort', onAbort, { once: true })
-  })
 }
 const FALLBACK_MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024
 // Fallback matching host STAGED_TOTAL_MAX (64 MB) when host limits are not yet hydrated.
@@ -1043,30 +1018,19 @@ export const Composer = memo(function Composer({
       && draftViewRef.current === uploadView
     )
     const idempotencyKey = newSendRequestId()
-    const runAttempt = async () => {
-      const stageOnce = () => stageSingleAttachment(item, actions, {
-        sessionId: sessionIdRef.current ?? '',
-        idempotencyKey,
-        signal: controller?.signal,
-        onProgress: (progress) => {
-          if (!isCurrentAttempt()) return
-          patchAttachment(item.id, { status: 'uploading', progress })
-        },
-      })
-      try {
-        return await stageOnce()
-      } catch (firstError) {
-        if (!isCurrentAttempt() || !isTransientUploadFailure(firstError, controller?.signal)) {
-          throw firstError
-        }
-        await waitAbortable(UPLOAD_TRANSIENT_RETRY_DELAY_MS, controller?.signal)
-        if (!isCurrentAttempt()) throw makeUploadAbortError()
-        patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null })
-        return await stageOnce()
-      }
-    }
     let promise
-    promise = runAttempt()
+    promise = stageSingleAttachment(item, actions, {
+      sessionId: sessionIdRef.current ?? '',
+      idempotencyKey,
+      signal: controller?.signal,
+      retryTransient: true,
+      isCurrentAttempt,
+      onRetry: () => patchAttachment(item.id, { status: 'uploading', progress: 15, uploadError: null, stagedId: null }),
+      onProgress: (progress) => {
+        if (!isCurrentAttempt()) return
+        patchAttachment(item.id, { status: 'uploading', progress })
+      },
+    })
       .then((stagedId) => {
         if (!isCurrentAttempt()) return stagedId
         const settled = { status: 'ready', progress: 100, stagedId, uploadError: null }
