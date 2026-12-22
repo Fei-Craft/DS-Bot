@@ -1993,7 +1993,6 @@ export function install(rt) {
 
   const claimTrigger = (sessionId, entry, info) => {
     entry.info = info
-    if (info.own === true && entry.userInput !== true) rt.initiativeOwnTurn?.(sessionId)
     if (rt.groupOwners.has(sessionId)) {
       if (info.role === 'room') roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
       return
@@ -2831,9 +2830,10 @@ export function install(rt) {
     void rt.settleRoomReports?.(owner.roomId).catch(error => rt.warn('ds-bot: group report settle failed: %s', error))
   })
 
-  ctx.on('agent/inbox/claimed', ({ agent, message } = {}) => {
+  ctx.on('agent/inbox/claimed', ({ agent, message, turn } = {}) => {
     const id = agent?.id ?? agent?.session?.id
     if (id === undefined || !rt.isBotSession(id)) return
+    rt.initiativeClaimed?.(id, message, turn)
     const source = message?.source
     if (source?.kind === 'user' && rt.chatOwners.has(id) && Array.isArray(message?.content) && message.content.length > 0) {
       const rpcId = typeof source.rpcId === 'string' && source.rpcId !== '' ? source.rpcId : undefined
@@ -2915,6 +2915,7 @@ export function install(rt) {
     switch (event.type) {
       case 'job/registered': {
         const { owner, jobId, toolCall } = event.data ?? {}
+        if (owner === id) rt.initiativeBegan?.(id, 'begun', jobId)
         if (owner !== id || !rt.groupOwners.has(id) || entry.turn === undefined || typeof jobId !== 'string'
           || !entry.calls?.has(toolCall?.rootCallId ?? toolCall?.callId)) break
         let jobTurns = roomJobTurns.get(id)
@@ -4376,5 +4377,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, toolJobIdOf: extractToolJobId, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, beginPreparing, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, clearLostUserPrompt, withLostPromptRecovery, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

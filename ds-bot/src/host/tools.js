@@ -655,6 +655,7 @@ export function install(rt) {
       return tooLong(text)
     }
     const exchangeId = randomUUID()
+    if (!toUser) rt.initiativeBegan?.(fromSessionId, 'asked', exchangeId)
     const senderReturn = rt.returnAddress?.({ sessionId: fromSessionId, fromPart, botId: sender.id, workId: parentWorkId })
       ?? foregroundAddress(sender.id)
 
@@ -2018,6 +2019,7 @@ export function install(rt) {
       const parentWorkId = activeWork?.workId
       const callerReturn = rt.returnAddress?.({ sessionId: exec.agent?.id, botId: self, workId: parentWorkId })
       const reportId = reportBack ? randomUUID() : undefined
+      rt.initiativeBegan?.(exec.agent?.id, 'asked', reportId)
       const sub = reportBack ? reportId : undefined
       const callerOrigin = callerImOrigin(exec)
       const imOrigin = reportBack ? callerOrigin : undefined

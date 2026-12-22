@@ -843,7 +843,9 @@ export interface HostRuntime {
   /** @owner src/host/agents.js */
   indexAgents: any
   /** @owner src/host/initiative.js */
-  initiativeOwnTurn: any
+  initiativeBegan: any
+  /** @owner src/host/initiative.js */
+  initiativeClaimed: any
   /** @owner src/host/initiative.js */
   initiativeTurnEnded: any
   /** @owner src/host/initiative.js */
@@ -1924,6 +1926,8 @@ export interface HostRuntime {
   tidyMemoryNow: any
   /** @owner src/host/memory.js */
   tidyMemoryTick: any
+  /** @owner src/host/turns.js */
+  toolJobIdOf: any
   /** @owner src/host/builtin-packs.js */
   toolScopeForTurn: any
   /** @owner src/host/groups.js */

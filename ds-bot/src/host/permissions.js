@@ -37,8 +37,8 @@ export function install(rt) {
 
   // What a Session runs on: its group's preset, else its Bot's. Full access says "do not ask
   // me about what I told you to do", so what nobody told the Bot to do (`ownWork`,
-  // initiative.js) runs on "Review for me" instead. That is read from the running turn each
-  // time and never kept, so there is nothing to give back once the turn is over.
+  // initiative.js) runs on "Review for me" instead. That is asked each time and never kept,
+  // so there is nothing to give back once the turn is over.
   const presetFor = (bot, room, sessionId) => {
     const preset = room?.permission ?? bot?.permission
     return rt.ownWork?.(sessionId) === true && (preset ?? defaultPreset()) === FULL_ACCESS ? 'review' : preset
@@ -53,7 +53,15 @@ export function install(rt) {
     const agent = await rt.resolveAgent(sessionId)
     if (restartCli && (typeof name === 'function' ? name() : name)) await rt.closeLocalAgentSession?.(sessionId, 'the permission mode changed')
     return (wanted = typeof name === 'function' ? name() : name, clearPolicy = true) =>
-      writePreset(agent, sessionId, wanted, clearPolicy)
+      (forgetHold(sessionId), writePreset(agent, sessionId, wanted, clearPolicy))
+  }
+
+  // What is written for another reason replaces the hold: `syncOwnWork` looks at it anew.
+  function forgetHold(sessionId) {
+    const pace = rt.botOf?.(rt.chatOwners?.get(sessionId))?.pace
+    if (pace?.held?.includes(sessionId) !== true) return
+    pace.held = pace.held.filter(id => id !== sessionId)
+    if (pace.held.length === 0) delete pace.held
   }
 
   function writePreset(agent, sessionId, wanted, clearPolicy) {
@@ -382,7 +390,8 @@ export function install(rt) {
     if (hold === held.includes(sessionId)) return
     writePreset(agent, sessionId, wanted ?? defaultPreset())
     const pace = bot.pace ??= {}
-    pace.held = hold ? [...held, sessionId] : held.filter(id => id !== sessionId)
+    // Parts of the chat that are over are never written to again.
+    pace.held = [...held.filter(id => id !== sessionId && rt.chatOwners.get(id) === bot.id), ...(hold ? [sessionId] : [])]
     if (pace.held.length === 0) delete pace.held
     void rt.save().catch(error => rt.warn('ds-bot: saving the permission of %s failed: %s', bot.name, error?.message ?? error))
   }

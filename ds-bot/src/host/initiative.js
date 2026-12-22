@@ -12,12 +12,16 @@
 //   owed     the user's work earned the Bot a turn of its own, not yet given
 //   next     the return it set: { at, for, setAt, own }
 //   turn     the turn this module started: { kind, own, exchangeId, at, joined, … }
-//   alone    the Bot has begun something nobody asked for, and the user has not written since
+//   alone    nobody asked for the turn that runs in its chat now
+//   begun    background commands that such turns left running, by id
+//   asked    requests such turns sent to teammates and groups, by id, until they are answered
 //   held     Sessions put on "Review for me" for that (permissions.js)
 // `own` marks work nobody asked for. It is on the message that starts the work, so it goes
 // where the work goes: a turn tried again, a return set during it, a teammate it is handed to.
+// A message that only says that something ended is matched with `begun` and `asked` instead.
 import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { SOURCE_KIND } from './constants.js'
 import { COME_BACK, OWN_TIME } from './pace.js'
 import { output } from './tools.js'
 
@@ -42,9 +46,8 @@ const span = (ms) => {
   return hours < 48 ? `${hours} h` : `${Math.round(hours / 2.4) / 10} days`
 }
 
-// What wakes a Bot to go on with work already under way. Background commands and helpers that
-// finish wake it too, with no message of a sender (`info`) at all.
-const GOES_ON = new Set(['reply', 'answer', 'ask_back', 'report', 'resume', 'handoff'])
+// Messages that tell a Bot something and start no work.
+const NOTICES = new Set(['note', 'cancelled', 'stopped', 'task-handoff'])
 
 const NOTHING_TO_SAY = 'reply with exactly [PASS]; the user then sees nothing'
 
@@ -105,31 +108,94 @@ export function install(rt) {
     ...(config.timeZone ? { timeZone: config.timeZone } : {}), dateStyle: 'short', timeStyle: 'short',
   }).format(at)
 
-  // Whether nobody asked for what this chat is doing. Work the Bot began by itself goes on in
-  // later turns (a command that ends, a teammate's result) and stays its own until the user
-  // writes. What the user set up (a schedule, a return they asked for) and what a teammate
-  // asks for on their behalf is asked for, also in between.
-  function ownWork(id) {
-    const bot = ownChatOf(id)
-    if (bot === undefined) return false
-    const alone = bot.pace?.alone === true
-    const entry = rt.live?.get(id)
-    if (entry?.turn === undefined) return alone
-    if (entry.userInput === true || entry.scheduled === true) return false
-    return entry.info?.own === true || (alone && (entry.info === undefined || GOES_ON.has(entry.info.role)))
-  }
+  // Whether nobody asked for what this chat is doing. What the user set up (a schedule, a
+  // return they asked for) and what a teammate asks for on their behalf is asked for.
+  const ownWork = id => ownChatOf(id)?.pace?.alone === true
 
   const syncPermission = (id) => {
     const agent = ctx.get?.('agents')?.get?.(id)
     if (agent !== undefined) rt.syncOwnWork?.(agent)
   }
 
-  // A turn nobody asked for has begun: from here on the Bot works by itself.
-  function initiativeOwnTurn(id) {
+  // Something was started that wakes the Bot when it ends: a command (`begun`), or a request
+  // (`asked`).
+  function initiativeBegan(id, list, key) {
+    if (typeof key !== 'string' || key === '' || !ownWork(id)) return
+    const { pace } = ownChatOf(id)
+    if (pace[list]?.includes(key)) return
+    pace[list] = [...pace[list] ?? [], key]
+    // A restart ends commands, but not what a teammate was asked for.
+    if (list === 'asked') save()
+  }
+
+  function keepOf(pace, list, stays) {
+    const kept = pace?.[list]?.filter(stays)
+    if (kept === undefined || kept.length === pace[list].length) return false
+    if (kept.length > 0) pace[list] = kept
+    else delete pace[list]
+    return true
+  }
+
+  // Most commands end within the turn that started them and wake nobody.
+  function dropEnded(bot, id) {
+    if (bot.pace?.begun === undefined) return false
+    const jobs = rt.runningJobs?.(id)
+    if (jobs === undefined) return false
+    const inbox = ctx.get?.('agents')?.get?.(id)?.inbox
+    const alive = new Set([
+      ...jobs.map(job => job.id),
+      ...[...inbox?.nextStep ?? [], ...inbox?.nextTurn ?? []].map(message => (message?.source === undefined ? undefined : endedBy(message))),
+    ])
+    return keepOf(bot.pace, 'begun', key => alive.has(key))
+  }
+
+  // What a message says has ended or asks about, by the id it was started under.
+  function endedBy({ source, content }) {
+    if (source.kind === 'tool-jobs') return rt.toolJobIdOf?.(source, content)
+    return source.kind === SOURCE_KIND ? source.replyTo ?? source.askWork ?? source.work : undefined
+  }
+
+  // Who asked is settled anew each time a turn takes in the messages that open it, before
+  // anything of it is put together. What comes in later does not change whose turn it is.
+  // Where they mix, the user's own words count first, then what nobody asked for.
+  const openings = new Map()
+  function initiativeClaimed(id, message, turn) {
     const bot = ownChatOf(id)
-    if (bot === undefined || bot.pace?.alone === true) return
-    ;(bot.pace ??= {}).alone = true
-    save()
+    if (bot === undefined || message?.source === undefined) return
+    let opening = openings.get(id)
+    if (opening?.turn !== turn) {
+      openings.set(id, opening = { turn, open: true, own: false, user: false })
+      // They come in one go, and DSH's own notices can be first. So it is only settled that
+      // somebody asked once all of them are in.
+      queueMicrotask(() => {
+        opening.open = false
+        setAlone(bot, id, opening.own && !opening.user)
+      })
+    }
+    const { source } = message
+    const key = endedBy(message)
+    const begun = key !== undefined && (bot.pace?.begun?.includes(key) === true || bot.pace?.asked?.includes(key) === true)
+    if (opening.open && !(source.kind === SOURCE_KIND && (source.silent === true || NOTICES.has(source.role)))) {
+      opening.user ||= source.kind === 'user'
+      // Cut off by a restart, or moved to a new part of the chat: the same turn goes on.
+      const goesOn = source.kind === SOURCE_KIND && (source.role === 'resume' || source.role === 'handoff') && bot.pace?.alone === true
+      opening.own ||= source.own === true || begun || goesOn
+      if (opening.own && !opening.user) setAlone(bot, id, true)
+    }
+    // A question about it is not the end of it.
+    if (begun && source.role !== 'ask_back') {
+      for (const list of ['begun', 'asked']) keepOf(bot.pace, list, item => item !== key)
+      save()
+    }
+  }
+
+  function setAlone(bot, id, alone) {
+    if ((bot.pace?.alone === true) !== alone) {
+      if (alone) (bot.pace ??= {}).alone = true
+      else delete bot.pace.alone
+      save()
+    }
+    syncPermission(id)
   }
 
   // The user wrote in the Bot's chat. A turn the Bot started itself is theirs from here on.
@@ -141,6 +207,8 @@ export function install(rt) {
     const pace = bot.pace ??= {}
     pace.userAt = now
     delete pace.alone
+    delete pace.begun
+    delete pace.asked
     if (pace.turn === undefined) return
     pace.turn.joined = true
     delete pace.turn.own
@@ -149,13 +217,7 @@ export function install(rt) {
   // The user comes first: what they write into a turn nobody asked for, or into a return,
   // joins it at once, whichever surface it came from, instead of waiting for that turn to end.
   function initiativeUserQueued(id) {
-    const pace = ownChatOf(id)?.pace
-    if (pace?.alone === true && rt.live?.get(id)?.turn === undefined) {
-      delete pace.alone
-      // Once the message is in, and before the step that reads it is put together.
-      queueMicrotask(() => syncPermission(id))
-    }
-    const turn = pace?.turn
+    const turn = ownChatOf(id)?.pace?.turn
     if (turn === undefined ? rt.live?.get(id)?.turn === undefined || !ownWork(id) : turn.joined === true) return
     setTimeout(() => {
       if (stopped) return
@@ -175,7 +237,13 @@ export function install(rt) {
     lastAt.set(bot.id, Date.now())
     // What a restart cut off is put back on the next start.
     if (hostStopped) return
-    let changed = false
+    openings.delete(id)
+    let changed = dropEnded(bot, id)
+    // A turn that moved to a new part of the chat goes on there.
+    if (bot.pace?.alone === true && rt.chatOf(bot.id) === id) {
+      delete bot.pace.alone
+      changed = true
+    }
     const turn = bot.pace?.turn
     if (turn !== undefined && info?.exchangeId === turn.exchangeId) {
       delete bot.pace.turn
@@ -241,7 +309,6 @@ export function install(rt) {
     if (back === undefined) delete pace.owed
     else delete pace.next
     let delivered = false
-    const wasAlone = pace.alone === true
     // The user may write, switch this off or delete the Bot while it is being prepared.
     const wanted = () => !stopped && turn.joined !== true && rt.botOf(bot.id) === bot && bot.pace?.turn === turn
       && (turn.own !== true || enabled(bot))
@@ -258,10 +325,6 @@ export function install(rt) {
           // Waking the Bot can take a while: asked again right before the message goes in.
           shouldEnqueue: () => {
             delivered = wanted()
-            if (delivered && turn.own === true) {
-              pace.alone = true
-              syncPermission(rt.chatOf(bot.id))
-            }
             return delivered
           },
         })
@@ -275,10 +338,6 @@ export function install(rt) {
       turn.at = Date.now()
     }
     if (delivered) return
-    if (pace.alone === true && !wasAlone) {
-      delete pace.alone
-      syncPermission(rt.chatOf(bot.id))
-    }
     putBack(bot, turn, Date.now() + settings.quietMs)
     save()
   }
@@ -311,6 +370,7 @@ export function install(rt) {
         // It ran in a part of the chat that has moved on since, or it never ran. One that
         // starts later all the same is still marked as the Bot's own.
         delete pace.turn
+        delete pace.alone
         save()
         continue
       }
@@ -406,5 +466,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { ownWork, initiativeOwnTurn, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
+  Object.assign(rt, { ownWork, initiativeBegan, initiativeClaimed, initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
 }
