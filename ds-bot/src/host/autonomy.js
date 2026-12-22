@@ -14,6 +14,7 @@ import {
   effectiveAutonomy,
   evaluateAutonomyBoundary,
   extractGlobPathCandidates,
+  globSegmentMatchesLiteral,
   hasGitMetadataGlobPattern,
   inspectShellRedlinesAll,
   isWithinQuietHours,
@@ -1712,6 +1713,57 @@ export function install(rt) {
     return resolve(baseCwd, clean)
   }
 
+  function globPatternMatchesEscapingSymlink(globPattern, baseDir, roots) {
+    const normalized = String(globPattern ?? '').trim().replace(/\\/g, '/')
+    if (normalized === '' || normalized.startsWith('!')) return false
+    if (!baseDir || !Array.isArray(roots) || roots.length === 0) return false
+    const segments = normalized.split('/').filter(s => s !== '' && s !== '.')
+    if (segments.length === 0) return false
+    let curDir = resolvePathThroughSymlinks(baseDir) ?? resolve(baseDir)
+    let idx = 0
+    while (idx < segments.length && !/[*?[\]{}]/.test(segments[idx])) {
+      const nextPath = join(curDir, segments[idx])
+      if (!isPathInsideRoots(nextPath, roots, { baseDir: curDir })) return true
+      curDir = resolvePathThroughSymlinks(nextPath, { baseDir: curDir }) ?? nextPath
+      idx += 1
+    }
+    if (idx >= segments.length) return false
+    const wSeg = segments[idx]
+    const checkDirMatches = (dirPath, segMatcher) => {
+      let entries
+      try { entries = readdirSync(dirPath, { withFileTypes: true }) } catch { return false }
+      for (const entry of entries) {
+        if (!entry.isSymbolicLink()) continue
+        if (segMatcher !== null && !globSegmentMatchesLiteral(segMatcher, entry.name)) continue
+        const full = join(dirPath, entry.name)
+        if (!isPathInsideRoots(full, roots, { baseDir: dirPath })) return true
+      }
+      return false
+    }
+    if (wSeg === '**') {
+      const nextConcrete = segments.slice(idx + 1).find(s => s !== '**') ?? null
+      // Bounded shallow walk checks symlinks matching the next segment after `**` (e.g.
+      // `**/*link/*`, `**/symlink_to_outside/*`, `**/leak.md`) without blocking benign `**/*.md`.
+      const queue = [{ dir: curDir, depth: 0 }]
+      let visited = 0
+      while (queue.length > 0 && visited < 128) {
+        const { dir, depth } = queue.shift()
+        visited += 1
+        if (checkDirMatches(dir, nextConcrete)) return true
+        if (depth >= 5) continue
+        let entries
+        try { entries = readdirSync(dir, { withFileTypes: true }) } catch { continue }
+        for (const entry of entries) {
+          if (entry.isSymbolicLink() || !entry.isDirectory()) continue
+          if (entry.name === '.git' || entry.name === 'node_modules') continue
+          queue.push({ dir: join(dir, entry.name), depth: depth + 1 })
+        }
+      }
+      return false
+    }
+    return checkDirMatches(curDir, wSeg)
+  }
+
   function evaluateBotBoundary(botId, actionRequest, options = {}) {
     const bot = rt.botOf(botId)
     const autonomy = effectiveAutonomy(bot, state.prefs)
@@ -1739,6 +1791,13 @@ export function install(rt) {
               req.reason = 'shell_read_directory_blocked'
             }
           } catch {}
+        }
+        if (req.outsideWorkspace !== true && typeof req.globPattern === 'string' && req.globPattern !== '') {
+          const globRoot = canonicalTarget ?? baseDir ?? roots[0]
+          if (globPatternMatchesEscapingSymlink(req.globPattern, globRoot, roots)) {
+            req.outsideWorkspace = true
+            req.reason = 'workspace_read_glob_symlink_escape'
+          }
         }
       }
     } else if (reqActionLower === 'file_write' && typeof req.targetPath === 'string') {
@@ -2136,6 +2195,11 @@ export function install(rt) {
               readEntries.push({ path: candidate, baseDir })
             }
           }
+          if (/[*?[\]{}]/.test(p) && !p.startsWith('!')) {
+            for (const baseDir of (globBaseDirs.length > 0 ? globBaseDirs : [sessionCwd])) {
+              readEntries.push({ path: baseDir || '.', baseDir, globPattern: p })
+            }
+          }
         }
       }
       if (malformedReadPath) {
@@ -2147,7 +2211,7 @@ export function install(rt) {
         }
         return [{ action: 'file_read', targetPath: sessionCwd || '.', ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name, reason: 'workspace_read_check' }]
       }
-      return readEntries.map(({ path: p, baseDir }) => {
+      return readEntries.map(({ path: p, baseDir, globPattern }) => {
         const badReadPattern = p.startsWith('~') || hasUnsafeColonPath(p)
         const effectiveBase = baseDir ?? sessionCwd
         return {
@@ -2155,8 +2219,9 @@ export function install(rt) {
           targetPath: badReadPattern ? p : resolveAgainstCwd(p, effectiveBase),
           ...(effectiveBase ? { cwd: effectiveBase } : {}),
           ...(badReadPattern ? { outsideWorkspace: true } : {}),
+          ...(globPattern ? { globPattern } : {}),
           tool: name,
-          reason: 'workspace_read_check',
+          reason: globPattern ? 'workspace_read_glob_check' : 'workspace_read_check',
         }
       })
     }
@@ -2573,7 +2638,7 @@ export function install(rt) {
     const allSkipped = [...extScan.skipped]
 
     const cacheKey = sha256Short({
-      workspace: workspace.digest,
+      workspace: wsBundle.combinedDigest,
       memory: memScan.mtimeKey,
       handoff: handoffScan.mtimeKey,
       externalCount: allSignals.length + allQuarantined.length,
@@ -3664,6 +3729,18 @@ export function install(rt) {
       }
     }
     heartbeatStepIndex = 0
+    scheduleHeartbeat()
+    const shouldImmediateRecoveryScan = patch.resumeQuietHoursOnce === true
+      || patch.resetBudget === true
+      || patch.resetOscillation === true
+      || Boolean(resetCategoryKey)
+    if (shouldImmediateRecoveryScan && !disposed && rt.readOnly?.() === undefined && rt.config?.autonomyHeartbeat !== false) {
+      const wakeTimer = setTimeout(() => {
+        if (disposed || rt.readOnly?.() !== undefined) return
+        void autonomyScan(botId ?? null, { force: true }).catch(() => {})
+      }, 0)
+      wakeTimer.unref?.()
+    }
     rt.inboxChanged?.()
     return autonomyView(botId)
   }
@@ -3933,9 +4010,7 @@ export function install(rt) {
     }
     const toolNameLower = String(exec.name ?? '').trim().toLowerCase()
     const realWriteReqs = reqs.filter(r => r.action === 'file_write' && !CHECK_ONLY_WRITE_REASONS.has(r.reason))
-    const isVerifiedWrite = FILE_WRITE_TOOL_NAMES.has(toolNameLower)
-      || toolNameLower === 'apply_patch'
-      || realWriteReqs.length > 0
+    const isVerifiedWrite = realWriteReqs.length > 0
     // Live runtime non-interference gate across ALL authorized roots (`workDir` + `extraDirs`):
     // ALWAYS runs on every real file mutation (fail-closed even when `active.workspaceBaseline`
     // is missing or corrupted — never skips B3!) so human edits arriving after scan/dispatch or
