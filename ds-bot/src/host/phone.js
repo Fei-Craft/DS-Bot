@@ -306,6 +306,39 @@ function collectStateTeamIds(state) {
   return ids
 }
 
+function collectStateBotIds(state) {
+  const ids = new Set()
+  if (Array.isArray(state?.bots)) {
+    for (const bot of state.bots) {
+      if (typeof bot?.id === 'string' && bot.id !== '') ids.add(bot.id)
+    }
+  }
+  return ids
+}
+
+function isBrowserApprovalAllowed(entry, { isAgent, isAllowedTeamSession, isKnownBot }) {
+  if (!entry || typeof entry !== 'object') return false
+  const botId = typeof entry.botId === 'string' ? entry.botId.trim() : ''
+  if (botId === '') return false
+  if (isKnownBot !== undefined && isKnownBot(botId) !== true) return false
+
+  const sessionId = typeof entry.sessionId === 'string' ? entry.sessionId.trim() : ''
+  const ownerSessionId = typeof entry.ownerSessionId === 'string' ? entry.ownerSessionId.trim() : ''
+
+  // Any explicitly identified Classic DSH Agent session on either field is always denied.
+  if ((sessionId !== '' && isAgent(sessionId)) || (ownerSessionId !== '' && isAgent(ownerSessionId))) {
+    return false
+  }
+
+  // Bot subagent approvals run in a child `sessionId` not directly indexed in team maps,
+  // while `ownerSessionId` names the owning team parent session (approvals.js:ownerAt).
+  const effectiveSessionId = ownerSessionId !== '' ? ownerSessionId : sessionId
+  if (effectiveSessionId !== '' && isAllowedTeamSession !== undefined && isAllowedTeamSession(effectiveSessionId) !== true) {
+    return false
+  }
+  return true
+}
+
 function omitKeys(record, predicate) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) return { changed: false, value: record }
   let changed = false
@@ -320,7 +353,7 @@ function omitKeys(record, predicate) {
   return { changed, value: changed ? out : record }
 }
 
-export function remoteState(state, { browser = false, isAgentSession, isTeamSession } = {}) {
+export function remoteState(state, { browser = false, isAgentSession, isTeamSession, isKnownBot } = {}) {
   if (!state || typeof state !== 'object') return state
   let next = state
   const ensureCopy = () => {
@@ -366,10 +399,18 @@ export function remoteState(state, { browser = false, isAgentSession, isTeamSess
   const stateTeamIds = browser && typeof isTeamSession !== 'function' && Array.isArray(next.bots)
     ? collectStateTeamIds(next)
     : undefined
+  const stateBotIds = browser && typeof isKnownBot !== 'function' && Array.isArray(next.bots)
+    ? collectStateBotIds(next)
+    : undefined
   const isAllowedTeamSession = browser
     ? (typeof isTeamSession === 'function'
         ? isTeamSession
         : (stateTeamIds !== undefined ? (id) => stateTeamIds.has(id) : undefined))
+    : undefined
+  const isKnownTeamBot = browser
+    ? (typeof isKnownBot === 'function'
+        ? isKnownBot
+        : (stateBotIds !== undefined ? (id) => stateBotIds.has(id) : undefined))
     : undefined
   const omitForBrowser = browser
     ? (id) => isAgent(id) || (isAllowedTeamSession !== undefined && isAllowedTeamSession(id) !== true)
@@ -405,13 +446,11 @@ export function remoteState(state, { browser = false, isAgentSession, isTeamSess
       let approvalsChanged = false
       const approvals = []
       for (const entry of work.approvals) {
-        const hasSessionId = typeof entry?.sessionId === 'string' && entry.sessionId.trim() !== ''
-        const hasOwnerSessionId = typeof entry?.ownerSessionId === 'string' && entry.ownerSessionId.trim() !== ''
-        if (browser && (
-          entry?.botId === undefined
-          || (hasSessionId && omitForBrowser(entry.sessionId))
-          || (hasOwnerSessionId && omitForBrowser(entry.ownerSessionId))
-        )) {
+        if (browser && !isBrowserApprovalAllowed(entry, {
+          isAgent,
+          isAllowedTeamSession,
+          isKnownBot: isKnownTeamBot,
+        })) {
           approvalsChanged = true
           continue
         }
@@ -681,7 +720,16 @@ export function install(rt, {
   const isTeamSession = (raw) => {
     const id = typeof raw === 'string' ? raw.trim() : ''
     if (id === '' || isAgentTarget(raw)) return false
-    return isTeamChatTarget(id) || rt.groupOwners?.has?.(id) === true
+    if (isTeamChatTarget(id) || rt.groupOwners?.has?.(id) === true) return true
+    const switching = rt.state?.switching && Object.hasOwn(rt.state.switching, id) ? rt.state.switching[id] : undefined
+    return switching !== undefined && (
+      (typeof switching.botId === 'string' && switching.botId.trim() !== '')
+      || (typeof switching.roomId === 'string' && switching.roomId.trim() !== '')
+    )
+  }
+  const isKnownBot = (raw) => {
+    const id = typeof raw === 'string' ? raw.trim() : ''
+    return id !== '' && !isAgentTarget(raw) && rt.botOf?.(id) !== undefined
   }
   const isNonTeamSession = (raw) => {
     if (isAgentTarget(raw)) return true
@@ -696,7 +744,7 @@ export function install(rt, {
   const remoteStateOpts = (browser) => ({
     browser,
     isAgentSession: isAgentTarget,
-    ...(hasTeamOwnershipIndex() ? { isTeamSession } : {}),
+    ...(hasTeamOwnershipIndex() ? { isTeamSession, isKnownBot } : {}),
   })
 
   // Forwards one feed event to the connected devices. Live rapid stream deltas are
@@ -1006,11 +1054,10 @@ export function install(rt, {
     if (id === '') return false
     const entry = rt.approvalById?.(id) ?? rt.approvalsView?.()?.find(item => item.id === id)
     if (entry === undefined) return false
-    const hasSessionId = typeof entry.sessionId === 'string' && entry.sessionId.trim() !== ''
-    const hasOwnerSessionId = typeof entry.ownerSessionId === 'string' && entry.ownerSessionId.trim() !== ''
-    return entry.botId === undefined
-      || (hasSessionId && isNonTeamSession(entry.sessionId))
-      || (hasOwnerSessionId && isNonTeamSession(entry.ownerSessionId))
+    return !isBrowserApprovalAllowed(entry, {
+      isAgent: isAgentTarget,
+      ...(hasTeamOwnershipIndex() ? { isAllowedTeamSession: isTeamSession, isKnownBot } : {}),
+    })
   }
   const hasParentArg = payload => payload?.parent !== undefined && payload?.parent !== null && String(payload.parent).trim() !== ''
   const agentAccessError = (device, endpoint, payload) => {

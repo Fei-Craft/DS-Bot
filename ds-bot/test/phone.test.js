@@ -1441,6 +1441,140 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
   await phoneLink.client.close()
 })
 
+test('paired browsers can see and answer Bot subagent approvals while Classic/forged subagent approvals stay blocked', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-browser-subagent-approvals-'))
+  const agentSessionId = 'agent-s1'
+  const agentId = 'a1'
+  const roomId = 'r1'
+  const roomMemberSessionId = 'r1-m1'
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    rooms: {
+      [roomId]: {
+        id: roomId,
+        name: 'Team Room',
+        members: ['m1'],
+        sessions: { m1: roomMemberSessionId },
+        createdAt: 1,
+      },
+    },
+    agents: {
+      [agentId]: { id: agentId, name: 'DSH Agent', sessions: [agentSessionId], createdAt: 1 },
+    },
+  }))
+
+  const { ctx, rt, call } = open(home)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const groupBotSubagentApproval = {
+    id: 'appr-group-sub',
+    botId: 'm1',
+    roomId,
+    ownerSessionId: roomMemberSessionId,
+    sessionId: 'sub-child-1',
+    tool: 'write',
+    reason: 'Group Bot subagent write',
+    answerable: true,
+    alwaysAllow: { kind: 'extra-dir', dirs: ['/tmp/ext'], scope: 'bot' },
+  }
+  const dmBotSubagentApproval = {
+    id: 'appr-dm-sub',
+    botId: 'm1',
+    ownerSessionId: 'm1',
+    sessionId: 'sub-child-dm',
+    tool: 'bash',
+    reason: 'DM Bot subagent bash',
+    answerable: true,
+  }
+  const classicSubagentApproval = {
+    id: 'appr-classic-sub',
+    ownerSessionId: agentSessionId,
+    sessionId: 'classic-sub-1',
+    tool: 'write',
+    reason: 'Classic Agent subagent write',
+    answerable: true,
+  }
+  const forgedClassicOwnerApproval = {
+    id: 'appr-forged-classic',
+    botId: 'm1',
+    ownerSessionId: agentSessionId,
+    sessionId: 'sub-child-2',
+    tool: 'write',
+    reason: 'Forged botId on Classic owner',
+    answerable: true,
+  }
+  const forgedUnknownBotApproval = {
+    id: 'appr-forged-bot',
+    botId: 'ghost-bot',
+    ownerSessionId: roomMemberSessionId,
+    sessionId: 'sub-child-3',
+    tool: 'write',
+    reason: 'Forged unknown botId',
+    answerable: true,
+  }
+  const approvals = [
+    groupBotSubagentApproval,
+    dmBotSubagentApproval,
+    classicSubagentApproval,
+    forgedClassicOwnerApproval,
+    forgedUnknownBotApproval,
+  ]
+  const answered = []
+  rt.approvalsView = () => approvals
+  rt.approvalById = id => approvals.find(entry => entry.id === id)
+  rt.answerApproval = async (id, choice) => { answered.push({ id, choice }) }
+
+  await call('phone-set', { server: server.url, on: true })
+  await until(() => call('state', {}), state => state.value.phone.status === 'online')
+
+  const pairBrowser = await call('phone-pair', {})
+  const browserOffer = parsePairingUri(pairBrowser.value.pairing.browserUri)
+  const browserLink = phone(browserOffer, { pairingCode: browserOffer.code, name: 'Chrome' })
+  await browserLink.client.connect()
+
+  const pairPhone = await call('phone-pair', {})
+  const phoneOffer = parsePairingUri(pairPhone.value.pairing.uri)
+  const phoneLink = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Pixel' })
+  await phoneLink.client.connect()
+
+  // 1. Browser state keeps legitimate group & DM Bot subagent approvals (with alwaysAllow stripped),
+  //    while hiding Classic subagent, forged Classic owner, and forged unknown-bot approvals.
+  const browserState = await browserLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(browserState.ok, true)
+  assert.deepEqual(
+    browserState.value.work.approvals.map(a => a.id),
+    ['appr-group-sub', 'appr-dm-sub'],
+    'paired browser must see legitimate Bot subagent approvals and omit Classic/forged ones',
+  )
+  assert.equal(browserState.value.work.approvals[0].alwaysAllow, undefined)
+
+  // Paired phone still sees all approvals (including Classic subagent approvals).
+  const phoneState = await phoneLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(phoneState.ok, true)
+  assert.equal(phoneState.value.work.approvals.some(a => a.id === 'appr-classic-sub'), true)
+
+  // 2. Paired browser can answer legitimate Bot subagent approvals.
+  for (const id of ['appr-group-sub', 'appr-dm-sub']) {
+    const res = await browserLink.client.rpc('bot', { endpoint: 'approval-answer', payload: { id, choice: 'allow' } })
+    assert.equal(res.ok, true, `paired browser must be able to answer ${id}`)
+  }
+  assert.deepEqual(answered.map(a => a.id), ['appr-group-sub', 'appr-dm-sub'])
+
+  // 3. Paired browser is refused Classic subagent, forged Classic owner, and forged unknown-bot approvals.
+  const deniedExpected = {
+    ok: false,
+    error: { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} },
+  }
+  for (const id of ['appr-classic-sub', 'appr-forged-classic', 'appr-forged-bot']) {
+    const res = await browserLink.client.rpc('bot', { endpoint: 'approval-answer', payload: { id, choice: 'allow' } })
+    assert.deepEqual(res, deniedExpected, `paired browser must be refused ${id}`)
+  }
+  assert.deepEqual(answered.map(a => a.id), ['appr-group-sub', 'appr-dm-sub'])
+
+  await browserLink.client.close()
+  await phoneLink.client.close()
+})
+
 test('callBot normalizes rt.load() rejections and blocks a device revoked while rt.load() is pending', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-callbot-load-'))
   const ctx = fakeContext()
