@@ -3,12 +3,13 @@
 // and CHANGELOG.md, follows --bt-* theme tokens, and shows only the current version's
 // highlights (with a footer link to the full GitHub changelog for earlier releases).
 import { createElement as h, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { MAIN_LOOK } from './characters.js'
+import { MAIN_LOOK } from '../shared/characters.js'
 import { language, t } from './i18n.js'
 import { ArrowUpRightIcon, CloseIcon } from './icons.js'
 import { toTraditional } from './locales/zh-tw.js'
 import { BotMark } from './mark.js'
 import { matchProviderId, ProviderLogo } from './provider-logos.js'
+import { ESCAPE_PRIORITY } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import {
   cleanSemver,
@@ -137,7 +138,7 @@ export function ReleaseNotesDialog({
     dialogRef,
     initialFocusRef: dialogRef,
     ariaLabelledBy: titleId,
-    escapePriority: 20,
+    escapePriority: ESCAPE_PRIORITY.SHORTCUTS,
     focusTrap: true,
     variant: 'modal', scrim: 'blur',
     className: 'bt-rn-dialog',

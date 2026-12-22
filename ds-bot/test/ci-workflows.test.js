@@ -204,7 +204,12 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mergeGuardWf.name, 'PR Merge Guard')
     assert.equal(alphaWf.name, 'Alpha Release')
     assert.equal(cutReleaseWf.name, 'Cut Release')
-    assert.equal(triageWf.permissions.contents, 'read')
+    assert.deepEqual(triageWf.permissions, { contents: 'read' })
+    assert.deepEqual(triageWf.jobs['sync-labels'].permissions, {
+      contents: 'read',
+      issues: 'write',
+      'pull-requests': 'write',
+    })
     assert.ok(pkgWf.on.workflow_call?.inputs?.force_full)
     assert.deepEqual(pkgWf.on.push.branches, ['main'])
     assert.deepEqual(fullLabelWf.on.pull_request.types, ['labeled'])
@@ -244,8 +249,8 @@ describe('CI workflow separation and path classification', () => {
     const winNextStep = pkgWf.jobs['app-package'].steps.find((s) => s.name === 'Build the next version')
     assert.equal(winNextStep?.env?.ELECTRON_BUILDER_COMPRESSION_LEVEL, '1')
 
-    // test.yml shards Linux unit tests (3 shards), shards Windows unit tests (4 shards), deduplicates harness cache saves,
-    // separates browser & Windows jobs, keeps release-milestone gate, and does not couple label-dependent pr-guard into Test result.
+    // test.yml shards Linux unit tests (3 shards), shards Windows unit tests (6 shards), warms the Windows harness cache on push,
+    // deduplicates harness cache saves, separates browser & Windows jobs, keeps release-milestone gate, and does not couple label-dependent pr-guard into Test result.
     assert.deepEqual(testWf.jobs.test.strategy?.matrix?.shard, [1, 2, 3])
     assert.equal(testWf.jobs.test['runs-on'], 'ubuntu-latest')
     const shardRunStep = testWf.jobs.test.steps.find((s) => String(s.run || '').includes('--test-shard='))
@@ -257,11 +262,22 @@ describe('CI workflow separation and path classification', () => {
     assert.match(String(browserSaveHarness?.if || ''), /needs\.changes\.outputs\.ds_bot != 'true'/)
     assert.ok(testWf.jobs['test-windows'])
     assert.equal(testWf.jobs['test-windows']['runs-on'], 'windows-latest')
-    assert.deepEqual(testWf.jobs['test-windows'].strategy?.matrix?.shard, [1, 2, 3, 4])
+    assert.deepEqual(testWf.jobs['test-windows'].strategy?.matrix?.shard, [1, 2, 3, 4, 5, 6])
     const winShardRun = testWf.jobs['test-windows'].steps.find((s) => String(s.run || '').includes('test:windows:shard'))
-    assert.match(String(winShardRun?.run || ''), /npm run test:windows:shard -- --shard/u)
+    assert.match(String(winShardRun?.run || ''), /npm run test:windows:shard -- --shard "\$\{MATRIX_SHARD\}\/6"/u)
+    assert.match(String(winShardRun?.run || ''), /--retries 1/u)
+    assert.match(String(winShardRun?.run || ''), /--timeout 240000/u)
     const winSaveHarness = testWf.jobs['test-windows'].steps.find((s) => s.name === 'Save DSH test harness')
     assert.match(String(winSaveHarness?.if || ''), /matrix\.shard == 1/u)
+    const warmWinJob = testWf.jobs['warm-windows-harness']
+    assert.ok(warmWinJob, 'test.yml must define warm-windows-harness job')
+    assert.equal(warmWinJob['runs-on'], 'windows-latest')
+    assert.equal(warmWinJob.if, "needs.changes.outputs.win_harness_warm == 'true'")
+    const winRestoreHarness = testWf.jobs['test-windows'].steps.find((s) => s.name === 'Restore DSH test harness')
+    const warmRestoreHarness = warmWinJob.steps.find((s) => s.name === 'Restore DSH test harness')
+    assert.equal(warmRestoreHarness?.with?.key, winRestoreHarness?.with?.key, 'warm-windows-harness must use the exact same cache key as test-windows')
+    const warmSaveHarness = warmWinJob.steps.find((s) => s.name === 'Save DSH test harness')
+    assert.ok(warmSaveHarness, 'warm-windows-harness must save the Windows DSH test harness cache')
     assert.ok(testWf.jobs['release-milestone'])
     const milestoneRun = testWf.jobs['release-milestone'].steps.map((s) => s.run || '').join('\n')
     assert.match(milestoneRun, /scripts\/check-release-milestone\.mjs/u)
@@ -385,9 +401,11 @@ describe('CI workflow separation and path classification', () => {
     assert.deepEqual(cutInputs.mode.options, ['stable', 'daily', 'hotfix'])
     assert.equal(cutInputs.auto_publish.default, false)
     assert.equal(cutInputs.source_ref.required, false)
-    for (const step of cutReleaseWf.jobs['cut-release'].steps) {
-      if (typeof step.run === 'string') {
-        assert.doesNotMatch(step.run, /\$\{\{/u, `cut-release.yml step "${step.name}" must pass expressions via env:, not inline in run:`)
+    for (const [jobName, job] of Object.entries(cutReleaseWf.jobs)) {
+      for (const step of job.steps || []) {
+        if (typeof step.run === 'string') {
+          assert.doesNotMatch(step.run, /\$\{\{/u, `cut-release.yml ${jobName} step "${step.name}" must pass expressions via env:, not inline in run:`)
+        }
       }
     }
     const cutAllRuns = Object.values(cutReleaseWf.jobs).flatMap((j) => (j.steps || []).map((s) => s.run || '')).join('\n')
@@ -396,7 +414,7 @@ describe('CI workflow separation and path classification', () => {
     assert.match(cutAllRuns, /git fetch origin main dev --tags --force/u)
     assert.match(cutAllRuns, /--ignore-pr "\$existing_pr"/u)
     assert.match(cutAllRuns, /git ls-remote --exit-code --heads origin "\$TARGET_BRANCH"/u)
-    assert.match(cutAllRuns, /git merge --no-edit "\$BASE_REF"/u)
+    assert.match(cutAllRuns, /git merge --no-edit "\$BASE_SHA"/u)
     assert.match(cutAllRuns, /Hotfix-Source:/u)
     assert.match(cutAllRuns, /Hotfix-Source-Sha:/u)
     assert.doesNotMatch(cutAllRuns, /git push[^\n]*--force/u, 'cut-release.yml must reuse existing release branch and never force-push')
@@ -607,7 +625,7 @@ describe('CI workflow separation and path classification', () => {
 
   it('executes the cut-release.yml branch-creation step verbatim in temp repos: cross-mode reuse rejected both directions, same-mode rerun allowed', () => {
     const cutReleaseWf = loadWorkflow('cut-release.yml')
-    const step = cutReleaseWf.jobs['cut-release'].steps.find((s) => String(s.name || '').startsWith('Create release branch'))
+    const step = cutReleaseWf.jobs['prepare-release'].steps.find((s) => String(s.name || '').startsWith('Create release branch'))
     assert.ok(step?.run, 'cut-release.yml must define the release branch creation step')
 
     // TARGET_TAG feeds ${TARGET_TAG//./\.} which anchors the release-commit regex; without it
@@ -727,6 +745,135 @@ describe('CI workflow separation and path classification', () => {
     }
   })
 
+  it('runs the cut-release Milestone gate on the final release branch HEAD (honoring pushed reverts) and guards PR body writes by head SHA (P1-3)', async () => {
+    const cutReleaseWf = loadWorkflow('cut-release.yml')
+    const prepareSteps = cutReleaseWf.jobs['prepare-release'].steps
+    const publishSteps = cutReleaseWf.jobs['publish-release'].steps
+    const branchIdx = prepareSteps.findIndex((s) => String(s.name || '').startsWith('Create release branch'))
+    const milestoneIdx = prepareSteps.findIndex((s) => s.id === 'milestone')
+    const prStep = publishSteps.find((s) => s.id === 'pr')
+    assert.ok(branchIdx >= 0 && branchIdx < milestoneIdx, 'Milestone gate must run after the release branch HEAD is final in prepare-release')
+    assert.ok(prStep?.run, 'publish-release must define the PR step')
+    assert.equal(cutReleaseWf.jobs['prepare-release'].outputs?.checked_sha, '${{ steps.milestone.outputs.checked_sha }}')
+    const milestoneStep = prepareSteps[milestoneIdx]
+    assert.doesNotMatch(milestoneStep.run, /--head-ref "\$BASE_REF"/u)
+    assert.match(milestoneStep.run, /checked_sha="\$\(git rev-parse HEAD\)"/u)
+    assert.match(milestoneStep.run, /--head-ref "\$checked_sha"/u)
+    assert.match(milestoneStep.run, /--mode collect --base-ref origin\/main --head-ref "\$checked_sha"/u)
+    assert.match(milestoneStep.run, /echo "checked_sha=\$checked_sha" >> "\$GITHUB_OUTPUT"/u)
+    assert.equal(prStep.env?.CHECKED_SHA, '${{ needs.prepare-release.outputs.checked_sha }}')
+    assert.match(prStep.run, /git merge-base --is-ancestor "\$CHECKED_SHA" "\$head_sha"/u)
+    assert.match(prStep.run, /git rev-list --count "\$CHECKED_SHA\.\.\$head_sha"/u)
+    assert.match(prStep.run, /gh pr view "\$1" --json headRefOid --jq \.headRefOid/u)
+    assert.match(prStep.run, /wait_for_pr_head "\$pr_num"\n\s*gh pr view "\$pr_num" --json body --jq \.body > "\$RUNNER_TEMP\/latest-pr-body\.md"[\s\S]*?\n\s*gh pr edit "\$pr_num" --body-file/u)
+    assert.match(prStep.run, /remote_sha="\$\(git ls-remote origin "refs\/heads\/\$TARGET_BRANCH" \| cut -f1\)"[\s\S]*pr_url="\$\(gh "\$\{create_args\[@\]\}"\)"/u)
+
+    // Execute the branch-creation and Milestone gate steps verbatim against a remote whose
+    // existing release branch already carries a revert of a dev fix.
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-cut-gate-head-'))
+    try {
+      const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
+      const gitIn = (cwd, args) => {
+        const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: gitEnv })
+        assert.equal(r.status, 0, r.stderr)
+        return r.stdout.trim()
+      }
+      const remote = join(dir, 'remote.git')
+      gitIn(dir, ['init', '--bare', '-b', 'main', remote])
+      const seed = join(dir, 'seed')
+      mkdirSync(join(seed, 'ds-bot', 'src', 'shared'), { recursive: true })
+      mkdirSync(join(seed, 'app'), { recursive: true })
+      gitIn(seed, ['init', '-b', 'main'])
+      gitIn(seed, ['config', 'user.email', 'test@example.com'])
+      gitIn(seed, ['config', 'user.name', 'Test'])
+      gitIn(seed, ['remote', 'add', 'origin', pathToFileURL(remote).href])
+      writeFileSync(join(seed, 'ds-bot', 'package.json'), '{"name":"ds-bot","version":"0.4.2"}\n')
+      writeFileSync(join(seed, 'ds-bot', 'package-lock.json'), '{"name":"ds-bot","version":"0.4.2","packages":{"":{"version":"0.4.2"}}}\n')
+      writeFileSync(join(seed, 'ds-bot', 'src', 'shared', 'release-notes-generated.js'), 'export const notes = []\n')
+      writeFileSync(join(seed, 'app', 'package.json'), '{"name":"dsbot","version":"0.4.2"}\n')
+      writeFileSync(join(seed, 'app', 'package-lock.json'), '{"name":"dsbot","version":"0.4.2","packages":{"":{"version":"0.4.2"}}}\n')
+      writeFileSync(join(seed, 'README.md'), '# x\n')
+      writeFileSync(join(seed, 'README.zh.md'), '# x\n')
+      writeFileSync(join(seed, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n')
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'base'])
+      gitIn(seed, ['checkout', '-b', 'dev'])
+      writeFileSync(join(seed, 'fix.txt'), 'fix\n')
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'fix: milestone bug\n\nFixes #481'])
+      gitIn(seed, ['checkout', '-b', 'chore/release-0.4.3'])
+      writeFileSync(join(seed, 'ds-bot', 'package.json'), '{"name":"ds-bot","version":"0.4.3"}\n')
+      gitIn(seed, ['add', '.'])
+      gitIn(seed, ['commit', '-m', 'release: v0.4.3'])
+      gitIn(seed, ['revert', '--no-edit', 'dev'])
+      gitIn(seed, ['push', '-q', 'origin', 'main', 'dev', 'chore/release-0.4.3'])
+
+      const work = join(dir, 'work')
+      gitIn(dir, ['clone', '-q', pathToFileURL(remote).href, work])
+      const runnerTemp = join(dir, 'runner-temp')
+      const toolsDir = join(runnerTemp, 'release-tools')
+      mkdirSync(toolsDir, { recursive: true })
+      const argsOut = join(runnerTemp, 'gate-args.json')
+      writeFileSync(
+        join(toolsDir, 'check-release-milestone.mjs'),
+        "import { writeFileSync } from 'node:fs'\nwriteFileSync(process.env.GATE_ARGS_OUT, JSON.stringify(process.argv.slice(2)))\nconsole.log(JSON.stringify({ ok: true, skipped: false, message: 'stub gate', verifiedClosingIssues: [], resolvedPendingMain: [] }))\n",
+      )
+      const githubOutput = join(runnerTemp, 'github-output')
+      writeFileSync(githubOutput, '')
+      const substitutions = {
+        'steps.meta.outputs.version': '0.4.3',
+        'steps.meta.outputs.tag': 'v0.4.3',
+        'steps.meta.outputs.branch': 'chore/release-0.4.3',
+        'steps.meta.outputs.base_ref': 'origin/dev',
+        'steps.meta.outputs.base_sha': gitIn(work, ['rev-parse', 'origin/dev']),
+        'steps.meta.outputs.release_tools_dir': toolsDir,
+      }
+      const stepEnv = (step) => Object.fromEntries(Object.entries(step.env || {}).map(([key, raw]) => [
+        key,
+        String(raw).replace(/\$\{\{\s*([^}]+?)\s*\}\}/gu, (full, expr) => {
+          if (!(expr.trim() in substitutions)) throw new Error(`unresolved workflow expression: ${full}`)
+          return substitutions[expr.trim()]
+        }),
+      ]))
+      const runStep = (step) => spawnSync(BASH_EXE, ['-c', `gh() { :; }\n${step.run}`], {
+        cwd: work,
+        encoding: 'utf8',
+        timeout: 120000,
+        env: {
+          ...gitEnv,
+          ...stepEnv(step),
+          MODE: 'stable',
+          GITHUB_ACTOR: 'tester',
+          GITHUB_REF_NAME: 'dev',
+          GITHUB_REPOSITORY: 'Fei-Craft/DS-Bot',
+          GITHUB_OUTPUT: githubOutput,
+          RUNNER_TEMP: runnerTemp,
+          GATE_ARGS_OUT: argsOut,
+        },
+      })
+      const branchRun = runStep(prepareSteps[branchIdx])
+      assert.equal(branchRun.status, 0, `${branchRun.stdout}\n${branchRun.stderr}`)
+      const gateRun = runStep(milestoneStep)
+      assert.equal(gateRun.status, 0, `${gateRun.stdout}\n${gateRun.stderr}`)
+
+      const releaseHead = gitIn(work, ['rev-parse', 'HEAD'])
+      assert.equal(releaseHead, gitIn(work, ['rev-parse', 'origin/chore/release-0.4.3']))
+      const gateArgs = JSON.parse(readFileSync(argsOut, 'utf8'))
+      assert.equal(gateArgs[gateArgs.indexOf('--head-ref') + 1], releaseHead, 'gate must verify the reused release branch HEAD, not BASE_REF')
+      assert.match(readFileSync(githubOutput, 'utf8'), new RegExp(`^checked_sha=${releaseHead}$`, 'mu'))
+
+      // The verified HEAD honors the revert pushed onto the release branch; BASE_REF would not.
+      const { collectClosingIssuesForRelease } = await import(pathToFileURL(join(REPO_ROOT, 'scripts', 'release-auto-fixes.mjs')).href)
+      const noApi = async () => { throw new Error('no API call expected') }
+      const atHead = await collectClosingIssuesForRelease({ baseRef: 'origin/main', headRef: releaseHead, cwd: work, token: 'fake-token', fetchImpl: noApi })
+      const atBase = await collectClosingIssuesForRelease({ baseRef: 'origin/main', headRef: 'origin/dev', cwd: work, token: 'fake-token', fetchImpl: noApi })
+      assert.deepEqual(atHead.issues, [])
+      assert.deepEqual(atBase.issues, [481])
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
   it('extracts full CHANGELOG.md release notes across blank lines in cut-release.yml', () => {
     const changelog = readFileSync(join(REPO_ROOT, 'CHANGELOG.md'), 'utf8')
     const lines = changelog.split(/\r?\n/u)
@@ -814,6 +961,35 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.mobile, 'true')
     assert.equal(fast.ds_bot_win, 'false')
     assert.equal(fast.docker, 'false')
+    assert.equal(fast.telemetry, 'false')
+  })
+
+  it('wires telemetry and host allowlist changes to telemetry without triggering unrelated runners', () => {
+    const workerOnly = runClassifier('test.yml', ['telemetry/src/validate.js'])
+    assert.equal(workerOnly.telemetry, 'true')
+    assert.equal(workerOnly.ds_bot, 'false')
+    assert.equal(workerOnly.ds_bot_win, 'false')
+    assert.equal(workerOnly.mobile, 'false')
+    assert.equal(workerOnly.cloud_auth, 'false')
+    assert.equal(workerOnly.docker, 'false')
+
+    for (const file of ['ds-bot/src/host/telemetry.js', 'ds-bot/src/host/provider-presets.js']) {
+      const hostAllowlist = runClassifier('test.yml', [file])
+      assert.equal(hostAllowlist.telemetry, 'true', `${file} must trigger telemetry`)
+      assert.equal(hostAllowlist.ds_bot, 'true', `${file} must trigger ds_bot`)
+      assert.equal(hostAllowlist.ds_bot_win, 'false', `${file} must not trigger Windows tests on PR to dev`)
+    }
+
+    for (const file of [
+      'README.md',
+      'ds-bot/src/host/telemetry-other.js',
+      'ds-bot/src/host/telemetry.js.bak',
+      'ds-bot/src/host/provider-presets-extra.js',
+      'telemetry-other/src/validate.js',
+    ]) {
+      const unrelated = runClassifier('test.yml', [file])
+      assert.equal(unrelated.telemetry, 'false', `${file} must not trigger telemetry`)
+    }
   })
 
   it('runs workflow contract tests in test.yml when workflows or milestone script change', () => {
@@ -825,8 +1001,12 @@ describe('CI workflow separation and path classification', () => {
       '.github/workflows/release.yml',
       '.github/workflows/alpha-release.yml',
       '.github/workflows/cut-release.yml',
+      '.github/workflows/release-auto-fixes.yml',
+      '.github/workflows/issue-housekeeping.yml',
       'scripts/alpha-version.mjs',
       'scripts/check-release-milestone.mjs',
+      'scripts/release-auto-fixes.mjs',
+      'scripts/issue-housekeeping.mjs',
     ]) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)
@@ -853,6 +1033,7 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(fast.mobile, 'true')
       assert.equal(fast.link, 'true')
       assert.equal(fast.cloud_auth, 'true')
+      assert.equal(fast.telemetry, 'true')
       assert.equal(fast.docker, 'true')
     }
 
@@ -929,6 +1110,15 @@ describe('CI workflow separation and path classification', () => {
       assert.equal(winHotfix.ds_bot, 'true')
       assert.equal(winHotfix.ds_bot_win, 'true', 'Windows-specific hotfix (start.ps1) must run Windows unit tests')
       assert.equal(winHotfix.app_unit_win, 'false')
+
+      // The source launcher wrappers and its Node script run the ds-bot suite (start-script.test.js).
+      for (const file of ['scripts/start.mjs', 'start.cmd', 'start.sh', 'start.command']) {
+        const launcherHotfix = runClassifier('test.yml', [file], overrides)
+        assert.equal(launcherHotfix.hotfix, 'true')
+        assert.equal(launcherHotfix.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)
+        assert.equal(launcherHotfix.ds_bot_win, 'true', `${file} must run Windows unit tests on a hotfix to main`)
+        assert.equal(launcherHotfix.app_unit_win, 'false', `${file} must not run Windows desktop unit tests`)
+      }
     }
 
     // A fork PR named hotfix/* without maintainer release/hotfix label must NOT bypass full checks.
@@ -978,9 +1168,25 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(devTestPush.ds_bot, 'true')
     assert.equal(devTestPush.app_unit, 'true')
     assert.equal(devTestPush.ds_bot_win, 'false')
+    assert.equal(devTestPush.win_harness_warm, 'false')
     assert.equal(devTestPush.app_unit_win, 'false')
     assert.equal(devTestPush.node22, 'false')
     assert.equal(devTestPush.docker, 'false')
+
+    for (const ref of ['refs/heads/dev', 'refs/heads/main']) {
+      for (const file of ['ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json']) {
+        const harnessPush = runClassifier('test.yml', [file], {
+          EVENT: 'push',
+          REF: ref,
+          BASE_REF: '',
+        })
+        assert.equal(harnessPush.ds_bot_win, 'false', `${ref} push changing ${file} must keep test-windows off`)
+        assert.equal(harnessPush.win_harness_warm, 'true', `${ref} push changing ${file} must warm Windows harness cache`)
+      }
+    }
+
+    const harnessPr = runClassifier('test.yml', ['ds-bot/dev/harness/package-lock.json'])
+    assert.equal(harnessPr.win_harness_warm, 'false', 'pull_request must never run warm-windows-harness')
 
     const devPushZeroBefore = runClassifier('test.yml', ['ds-bot/index.js'], {
       EVENT: 'push',
@@ -989,6 +1195,7 @@ describe('CI workflow separation and path classification', () => {
       BEFORE: '0000000000000000000000000000000000000000',
     })
     assert.equal(devPushZeroBefore.full, 'true')
+    assert.equal(devPushZeroBefore.win_harness_warm, 'false')
 
     const devPushWorkflowEdit = runClassifier('test.yml', ['.github/workflows/test.yml'], {
       EVENT: 'push',
@@ -1005,7 +1212,9 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainTestPush.ds_bot, 'true')
     assert.equal(mainTestPush.ds_bot_browser, 'true')
     assert.equal(mainTestPush.ds_bot_win, 'false')
+    assert.equal(mainTestPush.win_harness_warm, 'false')
     assert.equal(mainTestPush.app_unit_win, 'false')
+    assert.equal(mainTestPush.telemetry, 'true')
     assert.equal(mainTestPush.docker, 'true')
 
     const mainPkgPush = runClassifier('package.yml', ['ds-bot/index.js'], {
@@ -1018,5 +1227,496 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mainPkgPush.app_package_linux, 'true')
     assert.equal(mainPkgPush.mobile_ios, 'false')
     assert.equal(mainPkgPush.mobile_android, 'false')
+  })
+
+  it('enforces release-auto-fixes.yml and issue-housekeeping.yml security and wiring contracts', () => {
+    const autoFixesWf = loadWorkflow('release-auto-fixes.yml')
+    const housekeepingWf = loadWorkflow('issue-housekeeping.yml')
+    const cutReleaseWf = loadWorkflow('cut-release.yml')
+
+    for (const [name, wf] of [
+      ['release-auto-fixes.yml', autoFixesWf],
+      ['issue-housekeeping.yml', housekeepingWf],
+    ]) {
+      assert.deepEqual(wf.permissions, { contents: 'read' }, `${name} must declare minimal top-level contents:read`)
+      for (const [jobName, job] of Object.entries(wf.jobs)) {
+        for (const step of job.steps || []) {
+          if (typeof step.run === 'string') {
+            assert.doesNotMatch(step.run, /\$\{\{/u, `${name} ${jobName} step "${step.name}" must pass expressions via env:, not inline in run:`)
+          }
+        }
+      }
+    }
+
+    assert.match(String(autoFixesWf.jobs['reconcile-pr'].if || ''), /head\.repo\.full_name == github\.repository/u)
+    assert.equal(autoFixesWf.jobs['reconcile-pr'].permissions?.['pull-requests'], 'write')
+    assert.match(String(autoFixesWf.jobs['close-on-main'].if || ''), /refs\/heads\/main/u)
+    assert.match(String(autoFixesWf.jobs['close-on-main'].if || ''), /Fei-Craft\/DS-Bot/u)
+    assert.match(String(autoFixesWf.jobs['close-on-main'].if || ''), /github\.event\.forced != true/u)
+    assert.equal(autoFixesWf.jobs['close-on-main'].permissions?.issues, 'write')
+    assert.ok(!autoFixesWf.on.pull_request.types.includes('edited'), 'reconcile-pr must not trigger on edited to avoid edit loops')
+    const reconcileRun = (autoFixesWf.jobs['reconcile-pr'].steps || []).map((s) => s.run || '').join('\n')
+    assert.match(reconcileRun, /--milestone-body-file "\$RUNNER_TEMP\/pr-body-snapshot\.md"/u, 'reconcile-pr must re-verify milestone-fixes issues at the current head')
+    assert.match(reconcileRun, /--milestone-issues "\$milestone_verified"/u, 'reconcile-pr must prune stale milestone-fixes entries')
+    assert.match(reconcileRun, /--milestone-baseline-file "\$RUNNER_TEMP\/pr-body-snapshot\.md"/u, 'reconcile-pr must detect milestone-fixes entries added after the snapshot')
+    assert.match(reconcileRun, /--collect-file "\$RUNNER_TEMP\/collect\.json"/u, 'reconcile-pr must verify concurrent milestone-fixes additions with the collected evidence')
+    assert.equal(autoFixesWf.jobs['reconcile-pr'].permissions?.issues, 'read')
+    const closeMainRun = (autoFixesWf.jobs['close-on-main'].steps || []).map((s) => s.run || '').join('\n')
+    assert.match(closeMainRun, /git merge-base --is-ancestor "\$BEFORE_SHA" "\$AFTER_SHA"/u)
+    // P1-2: keep the original before SHA as base and re-verify against the latest main tip before writes.
+    assert.match(closeMainRun, /--base-ref "\$BEFORE_SHA"/u)
+    assert.match(closeMainRun, /--tip-remote origin --tip-branch main/u)
+
+    // P1-1: reconcile-pr scans immutable base/head SHAs and only writes while the PR head is unchanged.
+    const reconcileCheckout = (autoFixesWf.jobs['reconcile-pr'].steps || []).find((s) => String(s.uses || '').startsWith('actions/checkout'))
+    assert.equal(reconcileCheckout?.with?.ref, '${{ github.event.pull_request.head.sha }}')
+    assert.match(reconcileRun, /--mode collect \\\n\s*--base-ref "\$BASE_SHA" \\\n\s*--head-ref "\$HEAD_SHA"/u)
+    assert.match(reconcileRun, /--expected-head-sha "\$HEAD_SHA"/u)
+    assert.match(reconcileRun, /--current-head-sha "\$latest_head"/u)
+    assert.doesNotMatch(reconcileRun, /--head-ref HEAD\b/u)
+
+    // P1-1: cut-release auto-merge is bound to the verified release HEAD SHA.
+    const cutPrStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => s.id === 'pr')
+    assert.match(String(cutPrStep?.run || ''), /echo "head_sha=\$head_sha" >> "\$GITHUB_OUTPUT"/u)
+    const autoMergeStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => String(s.run || '').includes('gh pr merge'))
+    assert.equal(autoMergeStep?.env?.HEAD_SHA, '${{ steps.pr.outputs.head_sha }}')
+    assert.match(autoMergeStep.run, /gh pr merge "\$PR_NUMBER" --merge --match-head-commit "\$HEAD_SHA"/u)
+    assert.doesNotMatch(autoMergeStep.run, /gh pr merge "\$PR_NUMBER" --merge\s*\n/u)
+
+    assert.match(String(housekeepingWf.jobs.housekeeping.if || ''), /Fei-Craft\/DS-Bot/u)
+    assert.equal(housekeepingWf.on.workflow_dispatch.inputs.dry_run.default, true)
+    assert.equal(housekeepingWf.jobs.housekeeping.permissions?.issues, 'write')
+    const hkRun = (housekeepingWf.jobs.housekeeping.steps || []).map((s) => s.run || '').join('\n')
+    assert.match(hkRun, /Invalid max_actions/u)
+
+    const cutAllRuns = Object.values(cutReleaseWf.jobs).flatMap((j) => (j.steps || []).map((s) => s.run || '')).join('\n')
+    assert.match(cutAllRuns, /scripts\/release-auto-fixes\.mjs/u)
+    assert.match(cutAllRuns, /<!-- milestone-fixes -->/u)
+    assert.match(cutAllRuns, /verifiedClosingIssues/u, 'cut-release.yml must share verified closing evidence across milestone-fixes and auto-fixes')
+    assert.doesNotMatch(cutAllRuns, /--allow-api-failure/u, 'cut-release.yml must not bypass GraphQL verification with --allow-api-failure')
+
+    // P1-4: scripts must be staged into $RUNNER_TEMP/release-tools BEFORE checkout of an older
+    // source_ref / release branch, and subsequent steps must invoke $RELEASE_TOOLS_DIR/...
+    const metaStep = cutReleaseWf.jobs['prepare-release'].steps.find((s) => s.id === 'meta')
+    const milestoneStep = cutReleaseWf.jobs['prepare-release'].steps.find((s) => s.id === 'milestone')
+    const toolsStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => s.id === 'tools')
+    const prStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => s.id === 'pr')
+    assert.match(String(metaStep?.run || ''), /cp scripts\/check-release-milestone\.mjs scripts\/release-auto-fixes\.mjs scripts\/scan\.mjs "\$release_tools_dir\/"/u)
+    assert.match(String(toolsStep?.run || ''), /cp scripts\/check-release-milestone\.mjs scripts\/release-auto-fixes\.mjs scripts\/scan\.mjs "\$release_tools_dir\/"/u)
+    assert.match(String(milestoneStep?.run || ''), /node "\$RELEASE_TOOLS_DIR\/check-release-milestone\.mjs"/u)
+    assert.doesNotMatch(String(milestoneStep?.run || ''), /node scripts\/(?:check-release-milestone|release-auto-fixes|scan)\.mjs/u)
+    assert.match(String(prStep?.run || ''), /node "\$RELEASE_TOOLS_DIR\/release-auto-fixes\.mjs"/u)
+    assert.match(String(prStep?.run || ''), /node "\$RELEASE_TOOLS_DIR\/scan\.mjs"/u)
+    assert.doesNotMatch(String(prStep?.run || ''), /node scripts\/(?:release-auto-fixes|scan)\.mjs/u)
+
+    // P1-2: cut-release rewrites the existing release PR's milestone block through the same
+    // Markdown block locator as reconcile-pr (no private regex that also matches fenced examples)
+    // and refuses to overwrite a body that changed since it was read.
+    const prRun = String(prStep?.run || '')
+    assert.match(prRun, /node "\$RELEASE_TOOLS_DIR\/release-auto-fixes\.mjs" \\\n\s*--mode apply-release-markers \\\n\s*--body-file "\$RUNNER_TEMP\/existing-pr-body\.md"/u)
+    assert.match(prRun, /--release-mode "\$MODE"/u)
+    assert.match(prRun, /--milestone-issues "\$MILESTONE_ISSUES"/u)
+    assert.doesNotMatch(prRun, /milestone-fixes -->\[ \\t\]\*/u, 'cut-release must not carry its own milestone-fixes regex')
+    assert.doesNotMatch(prRun, /mRe\b/u)
+    assert.match(prRun, /wait_for_pr_head "\$pr_num"\n\s*gh pr view "\$pr_num" --json body --jq \.body > "\$RUNNER_TEMP\/latest-pr-body\.md"\n\s*if ! cmp -s "\$RUNNER_TEMP\/existing-pr-body\.md" "\$RUNNER_TEMP\/latest-pr-body\.md"; then[\s\S]*?fi\n\s*gh pr edit "\$pr_num" --body-file/u)
+    // R6-3: every cut-release reconcile-body call must fail closed on aborted reconcile (both via
+    // --fail-on-abort exit code and an explicit `.aborted` check before gh pr edit / pr create).
+    const cutReconcileBlocks = [...prRun.matchAll(/reconcile_summary="\$\(node "\$RELEASE_TOOLS_DIR\/release-auto-fixes\.mjs" \\\n\s*--mode reconcile-body[\s\S]*?--fail-on-abort --json\)"\n\s*if \[ "\$\(printf '%s' "\$reconcile_summary" \| jq -r '\.aborted \/\/ false'\)" != "false" \]; then[\s\S]*?exit 1\n\s*fi/gu)]
+    assert.equal(cutReconcileBlocks.length, 2, 'cut-release.yml must fail closed on aborted reconcile in both existing-PR and new-PR paths')
+    // reconcile-pr compares the PR head AND the body it rewrote immediately before writing.
+    assert.match(reconcileRun, /cmp -s "\$RUNNER_TEMP\/pr-body-in\.md" "\$RUNNER_TEMP\/pr-body-final\.md"/u)
+
+    // Real temp-repo verification of P1-4: stage scripts into $RUNNER_TEMP/release-tools, then
+    // checkout an older source_ref commit that lacks scripts/release-auto-fixes.mjs and verify
+    // reconciling the PR body from $RELEASE_TOOLS_DIR succeeds without MODULE_NOT_FOUND.
+    const stageDir = mkdtempSync(join(tmpdir(), 'dsb-cut-stage-'))
+    const runnerTemp = join(stageDir, 'runner-temp')
+    const repoDir = join(stageDir, 'repo')
+    try {
+      mkdirSync(runnerTemp, { recursive: true })
+      mkdirSync(join(repoDir, 'scripts'), { recursive: true })
+      const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
+      const g = (args) => {
+        const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd: repoDir, encoding: 'utf8', env: gitEnv })
+        assert.equal(r.status, 0, r.stderr)
+        return r.stdout.trim()
+      }
+      g(['init', '-b', 'dev'])
+      g(['config', 'user.email', 'test@example.com'])
+      g(['config', 'user.name', 'Test'])
+      writeFileSync(join(repoDir, 'README.md'), 'old source_ref without release-auto-fixes\n')
+      g(['add', '.'])
+      g(['commit', '-m', 'chore: old commit without release-auto-fixes'])
+      const oldSourceRef = g(['rev-parse', 'HEAD'])
+
+      writeFileSync(
+        join(repoDir, 'scripts', 'check-release-milestone.mjs'),
+        readFileSync(join(REPO_ROOT, 'scripts', 'check-release-milestone.mjs'), 'utf8'),
+      )
+      writeFileSync(
+        join(repoDir, 'scripts', 'release-auto-fixes.mjs'),
+        readFileSync(join(REPO_ROOT, 'scripts', 'release-auto-fixes.mjs'), 'utf8'),
+      )
+      g(['add', '.'])
+      g(['commit', '-m', 'feat: add release-auto-fixes'])
+
+      // Stage scripts before checking out older source_ref, then switch to older commit
+      const stageCmd = [
+        'set -euo pipefail',
+        'release_tools_dir="$RUNNER_TEMP/release-tools"',
+        'mkdir -p "$release_tools_dir"',
+        'cp scripts/check-release-milestone.mjs scripts/release-auto-fixes.mjs "$release_tools_dir/"',
+        `git checkout -B chore/release-old "${oldSourceRef}"`,
+        'test ! -e scripts/release-auto-fixes.mjs',
+        'printf "## Release v0.4.14\\n" > "$RUNNER_TEMP/in.md"',
+        'node "$release_tools_dir/release-auto-fixes.mjs" --mode reconcile-body --body-file "$RUNNER_TEMP/in.md" --out-file "$RUNNER_TEMP/out.md" --issues "101 202" --repo Fei-Craft/DS-Bot',
+      ].join('\n')
+      const res = spawnSync(BASH_EXE, ['-c', stageCmd], {
+        cwd: repoDir,
+        encoding: 'utf8',
+        env: { ...gitEnv, RUNNER_TEMP: runnerTemp },
+      })
+      assert.equal(res.status, 0, `staged script must run after old source_ref checkout: ${res.stderr}`)
+      const outBody = readFileSync(join(runnerTemp, 'out.md'), 'utf8')
+      assert.match(outBody, /<!-- auto-fixes -->\nFixes #101\nFixes #202\n<!-- \/auto-fixes -->/u)
+    } finally {
+      rmSync(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('executes reconcile-pr verbatim: rewrites only while the release PR head still equals the scanned SHA (P1-1)', () => {
+    const autoFixesWf = loadWorkflow('release-auto-fixes.yml')
+    const step = autoFixesWf.jobs['reconcile-pr'].steps.find((s) => String(s.run || '').includes('--mode reconcile-body'))
+    assert.ok(step?.run, 'reconcile-pr must define the reconcile step')
+
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-reconcile-head-'))
+    try {
+      const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
+      const gitIn = (cwd, args) => {
+        const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: gitEnv })
+        assert.equal(r.status, 0, r.stderr)
+        return r.stdout.trim()
+      }
+      const remote = join(dir, 'remote.git')
+      gitIn(dir, ['init', '--bare', '-b', 'main', remote])
+      const work = join(dir, 'work')
+      mkdirSync(work)
+      gitIn(work, ['init', '-b', 'main'])
+      gitIn(work, ['config', 'user.email', 'test@example.com'])
+      gitIn(work, ['config', 'user.name', 'Test'])
+      gitIn(work, ['remote', 'add', 'origin', pathToFileURL(remote).href])
+      writeFileSync(join(work, 'README.md'), 'base\n')
+      gitIn(work, ['add', '.'])
+      gitIn(work, ['commit', '-m', 'chore: base'])
+      gitIn(work, ['push', '-q', 'origin', 'main'])
+      gitIn(work, ['checkout', '-b', 'chore/release-0.4.14'])
+      writeFileSync(join(work, 'fix.txt'), 'fix\n')
+      gitIn(work, ['add', '.'])
+      gitIn(work, ['commit', '-m', 'fix: bug\n\nFixes #481'])
+      const headSha = gitIn(work, ['rev-parse', 'HEAD'])
+      mkdirSync(join(work, 'scripts'))
+      for (const f of ['check-release-milestone.mjs', 'release-auto-fixes.mjs']) {
+        writeFileSync(join(work, 'scripts', f), readFileSync(join(REPO_ROOT, 'scripts', f), 'utf8'))
+      }
+
+      const newerSha = 'f'.repeat(40)
+      const ghStub = [
+        'gh() {',
+        '  case "$*" in',
+        '    *"pr edit"*) echo edit >> "$GH_LOG"; cp "$RUNNER_TEMP/pr-body-out.md" "$GH_EDITED"; return 0 ;;',
+        '  esac',
+        '  case "$*" in',
+        '    *"--json body,headRefOid"*) node -e \'process.stdout.write(JSON.stringify({ body: require("node:fs").readFileSync(process.argv[1], "utf8"), headRefOid: process.argv[2] }))\' "$(next_body)" "$(next_head)" ;;',
+        '    *"--json headRefOid"*) next_head ;;',
+        '    *"--json body"*) cat "$GH_BODY" ;;',
+        '    *) echo "unexpected gh $*" >&2; return 1 ;;',
+        '  esac',
+        '}',
+        'next_head() {',
+        '  n=$(( $(cat "$GH_COUNT") + 1 )); echo "$n" > "$GH_COUNT"',
+        '  line="$(sed -n "${n}p" "$GH_HEADS")"; [ -n "$line" ] || line="$(tail -n 1 "$GH_HEADS")"',
+        '  printf "%s\\n" "$line"',
+        '}',
+        'next_body() {',
+        '  b=$(( $(cat "$GH_BODY_COUNT") + 1 )); echo "$b" > "$GH_BODY_COUNT"',
+        '  if [ "$b" -gt 1 ] && [ -f "$GH_BODY_LATER" ]; then printf "%s\\n" "$GH_BODY_LATER"; else printf "%s\\n" "$GH_BODY"; fi',
+        '}',
+      ].join('\n')
+
+      const scenario = (name, heads, { laterBody = null } = {}) => {
+        const runnerTemp = join(dir, `rt-${name}`)
+        mkdirSync(runnerTemp)
+        const files = {
+          GH_BODY: join(runnerTemp, 'gh-body.md'),
+          GH_HEADS: join(runnerTemp, 'gh-heads'),
+          GH_COUNT: join(runnerTemp, 'gh-count'),
+          GH_LOG: join(runnerTemp, 'gh-log'),
+          GH_EDITED: join(runnerTemp, 'gh-edited.md'),
+          GH_BODY_COUNT: join(runnerTemp, 'gh-body-count'),
+          GH_BODY_LATER: join(runnerTemp, 'gh-body-later.md'),
+        }
+        writeFileSync(files.GH_BODY, '## Release v0.4.14\n')
+        if (laterBody !== null) writeFileSync(files.GH_BODY_LATER, laterBody)
+        writeFileSync(files.GH_BODY_COUNT, '0')
+        writeFileSync(files.GH_HEADS, `${heads.join('\n')}\n`)
+        writeFileSync(files.GH_COUNT, '0')
+        writeFileSync(files.GH_LOG, '')
+        const res = spawnSync(BASH_EXE, ['-c', `${ghStub}\n${step.run}`], {
+          cwd: work,
+          encoding: 'utf8',
+          timeout: 120000,
+          env: {
+            ...gitEnv,
+            ...files,
+            GH_TOKEN: '',
+            GITHUB_TOKEN: '',
+            PR_NUMBER: '4500',
+            GH_REPO: 'Fei-Craft/DS-Bot',
+            RUNNER_TEMP: runnerTemp,
+          },
+        })
+        assert.equal(res.status, 0, `${name}: ${res.stdout}\n${res.stderr}`)
+        return {
+          ...res,
+          edits: readFileSync(files.GH_LOG, 'utf8').split('\n').filter(Boolean).length,
+          edited: existsSync(files.GH_EDITED) ? readFileSync(files.GH_EDITED, 'utf8') : null,
+        }
+      }
+
+      const steady = scenario('steady', [headSha])
+      assert.equal(steady.edits, 1)
+      assert.match(steady.edited, /<!-- auto-fixes -->\nFixes #481\n<!-- \/auto-fixes -->/u)
+
+      const movedBeforeScan = scenario('moved-before-scan', [newerSha])
+      assert.equal(movedBeforeScan.edits, 0)
+      assert.match(movedBeforeScan.stdout + movedBeforeScan.stderr, /::warning::/u)
+
+      const movedDuringScan = scenario('moved-during-scan', [headSha, newerSha])
+      assert.equal(movedDuringScan.edits, 0)
+      assert.match(movedDuringScan.stderr, /::warning::Skipping PR body rewrite: release PR head moved/u)
+
+      const movedBeforeEdit = scenario('moved-before-edit', [headSha, headSha, newerSha])
+      assert.equal(movedBeforeEdit.edits, 0)
+      assert.match(movedBeforeEdit.stdout + movedBeforeEdit.stderr, /::warning::/u)
+
+      // The head stays put but a maintainer edits the body after the reconcile read: the write is
+      // abandoned instead of overwriting that edit with output computed from the older body.
+      const bodyChanged = scenario('body-changed-before-edit', [headSha], { laterBody: '## Release v0.4.14\n\nMaintainer note\n' })
+      assert.equal(bodyChanged.edits, 0)
+      assert.match(bodyChanged.stdout + bodyChanged.stderr, /::warning::Release PR #4500 body changed/u)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('enforces top-level read-only permissions across all workflows and isolates write jobs in release.yml, cut-release.yml, and pr-triage-labels.yml', () => {
+    const workflowFiles = readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/u.test(f)).sort()
+    assert.ok(workflowFiles.length >= 10, `expected at least 10 workflow files, found ${workflowFiles.length}`)
+
+    const buildOrTestRe = /\bnpm\s+(?:ci|test|run\s+(?:lint|build))\b/u
+    for (const file of workflowFiles) {
+      const wf = loadWorkflow(file)
+      assert.deepEqual(
+        wf.permissions,
+        { contents: 'read' },
+        `${file} must declare minimal top-level permissions: { contents: read }`,
+      )
+
+      for (const [jobName, job] of Object.entries(wf.jobs || {})) {
+        const jobPerms = job.permissions
+        const hasWritePerm =
+          jobPerms === 'write-all' ||
+          (jobPerms && typeof jobPerms === 'object' && Object.values(jobPerms).includes('write'))
+        const jobEnvStr = JSON.stringify(job.env || {})
+        const checkoutSteps = (job.steps || []).filter((s) => String(s.uses || '').startsWith('actions/checkout@'))
+        const usesReleaseBotToken =
+          /secrets\.RELEASE_BOT_TOKEN\s*\|\|/u.test(jobEnvStr) ||
+          checkoutSteps.some((s) => /secrets\.RELEASE_BOT_TOKEN/u.test(String(s.with?.token || '')))
+        const jobRuns = (job.steps || []).map((s) => String(s.run || '')).join('\n')
+
+        if (hasWritePerm || usesReleaseBotToken) {
+          assert.doesNotMatch(
+            jobRuns,
+            buildOrTestRe,
+            `${file} job "${jobName}" has write permissions or RELEASE_BOT_TOKEN and must not run npm ci/test/lint/build`,
+          )
+        }
+      }
+    }
+
+    // release.yml: pack-plugin (read-only) -> publish (contents:read + id-token:write, no environment) -> downloads (isolated plugin artifact)
+    const releaseWf = loadWorkflow('release.yml')
+    const packPlugin = releaseWf.jobs['pack-plugin']
+    const publishJob = releaseWf.jobs.publish
+    const downloadsJob = releaseWf.jobs.downloads
+    assert.ok(packPlugin, 'release.yml must define read-only pack-plugin job')
+    assert.equal(packPlugin.needs, 'validate')
+    assert.equal(packPlugin.permissions, undefined, 'release.yml pack-plugin must inherit top-level contents: read')
+    const packRuns = (packPlugin.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(packRuns, /\bnpm ci\b/u)
+    assert.match(packRuns, /\bnpm test\b/u)
+    assert.match(packRuns, /\bnpm run lint\b/u)
+    assert.match(packRuns, /\bnpm pack\b/u)
+    const packUpload = (packPlugin.steps || []).find((s) => String(s.uses || '').startsWith('actions/upload-artifact@'))
+    assert.equal(packUpload?.with?.name, 'ds-bot-plugin')
+    assert.equal(packUpload?.with?.path, 'ds-bot/ds-bot-*.tgz')
+
+    assert.ok(Array.isArray(publishJob.needs) && publishJob.needs.includes('pack-plugin'), 'release.yml publish must depend on pack-plugin')
+    assert.deepEqual(publishJob.permissions, { contents: 'read', 'id-token': 'write' })
+    assert.equal(publishJob.environment, undefined, 'release.yml publish must omit deployment environment for npm Trusted Publishing OIDC')
+    const publishDownload = (publishJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/download-artifact@'))
+    assert.equal(publishDownload?.with?.name, 'ds-bot-plugin')
+    const publishRuns = (publishJob.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(publishRuns, /npm install -g npm@11\.6\.2/u)
+    assert.match(publishRuns, /npm publish "\$tgz" --provenance --access public --tag "\$tag"/u)
+    assert.doesNotMatch(publishRuns, /\bnpm\s+(?:ci|test|run\s+lint|pack)\b/u)
+
+    const downloadsPluginDl = (downloadsJob.steps || []).find(
+      (s) => String(s.uses || '').startsWith('actions/download-artifact@') && s.with?.name === 'ds-bot-plugin',
+    )
+    assert.ok(downloadsPluginDl, 'release.yml downloads must download ds-bot-plugin artifact')
+    assert.doesNotMatch(
+      String(downloadsPluginDl.with?.path || ''),
+      /\/packages\b/u,
+      'release.yml downloads must isolate ds-bot-plugin outside $RUNNER_TEMP/packages',
+    )
+    const downloadsRuns = (downloadsJob.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(downloadsRuns, /gh release upload "\$TAG" "\$tgz" --clobber/u)
+
+    // cut-release.yml: prepare-release (read-only, no RELEASE_BOT_TOKEN secret) -> publish-release (write-scoped, allowlisted artifact only)
+    const cutReleaseWf = loadWorkflow('cut-release.yml')
+    assert.equal(cutReleaseWf.jobs['cut-release'], undefined, 'cut-release.yml must split monolithic cut-release job')
+    const prepareJob = cutReleaseWf.jobs['prepare-release']
+    const publishReleaseJob = cutReleaseWf.jobs['publish-release']
+    assert.ok(prepareJob, 'cut-release.yml must define prepare-release job')
+    assert.ok(publishReleaseJob, 'cut-release.yml must define publish-release job')
+    assert.deepEqual(prepareJob.permissions, {
+      contents: 'read',
+      issues: 'read',
+      'pull-requests': 'read',
+    })
+    assert.equal(prepareJob.env?.GH_TOKEN, '${{ github.token }}')
+    assert.equal(prepareJob.env?.HAS_RELEASE_BOT_TOKEN, "${{ secrets.RELEASE_BOT_TOKEN != '' }}")
+    const prepareCheckout = (prepareJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/checkout@'))
+    assert.equal(prepareCheckout?.with?.token, undefined, 'prepare-release checkout must not receive RELEASE_BOT_TOKEN')
+    const prepareUpload = (prepareJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/upload-artifact@'))
+    assert.equal(prepareUpload?.with?.name, 'cut-release-files')
+    const expectedAllowlist = [
+      'ds-bot/package.json',
+      'ds-bot/package-lock.json',
+      'app/package.json',
+      'app/package-lock.json',
+      'README.md',
+      'README.zh.md',
+      'CHANGELOG.md',
+      'ds-bot/client.js',
+      'ds-bot/src/shared/release-notes-generated.js',
+    ]
+    const uploadedPaths = String(prepareUpload?.with?.path || '').trim().split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)
+    assert.deepEqual(uploadedPaths, expectedAllowlist, 'prepare-release must upload only the nine allowlisted release files')
+
+    assert.equal(publishReleaseJob.needs, 'prepare-release')
+    assert.deepEqual(publishReleaseJob.permissions, {
+      contents: 'write',
+      'pull-requests': 'write',
+      issues: 'read',
+    })
+    assert.equal(publishReleaseJob.env?.GH_TOKEN, '${{ secrets.RELEASE_BOT_TOKEN || github.token }}')
+    const publishCheckout = (publishReleaseJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/checkout@'))
+    assert.equal(publishCheckout?.with?.token, '${{ secrets.RELEASE_BOT_TOKEN || github.token }}')
+    const publishReleaseDownload = (publishReleaseJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/download-artifact@'))
+    assert.equal(publishReleaseDownload?.with?.name, 'cut-release-files')
+    const publishReleaseRuns = (publishReleaseJob.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(publishReleaseRuns, /node "\$RELEASE_TOOLS_DIR\/scan\.mjs"/u)
+    assert.doesNotMatch(publishReleaseRuns, buildOrTestRe)
+    for (const rel of expectedAllowlist) {
+      assert.ok(publishReleaseRuns.includes(rel), `publish-release must explicitly allowlist ${rel}`)
+    }
+
+    const prepareMergeRun = (prepareJob.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(prepareMergeRun, /git merge --no-edit "\$BASE_SHA" -m "Merge \$BASE_REF into \$TARGET_BRANCH"/u)
+    assert.doesNotMatch(prepareMergeRun, /git merge --no-edit "\$BASE_REF"/u)
+    assert.match(publishReleaseRuns, /git merge --no-edit "\$BASE_SHA" -m "Merge \$BASE_REF into \$TARGET_BRANCH"/u)
+    assert.doesNotMatch(publishReleaseRuns, /git merge --no-edit "\$BASE_REF"/u)
+  })
+
+  it('reconstructs identical release merge SHA in publish-release even when origin/dev advances', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-cut-release-merge-'))
+    try {
+      const originDir = join(dir, 'origin.git')
+      const repoDir = join(dir, 'repo')
+      const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test Actor',
+        GIT_AUTHOR_EMAIL: 'test@example.invalid',
+        GIT_COMMITTER_NAME: 'Test Actor',
+        GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      }
+      const git = (cwd, args, extraEnv) => {
+        const res = spawnSync('git', args, { cwd, env: { ...gitEnv, ...extraEnv }, encoding: 'utf8' })
+        assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`)
+        return res.stdout.trim()
+      }
+
+      git(dir, ['init', '--bare', originDir])
+      git(dir, ['clone', originDir, repoDir])
+      git(repoDir, ['checkout', '-b', 'dev'])
+      writeFileSync(join(repoDir, 'a.txt'), 'base\n')
+      git(repoDir, ['add', 'a.txt'])
+      git(repoDir, ['commit', '-m', 'base'])
+      git(repoDir, ['push', '-u', 'origin', 'dev'])
+
+      // Existing release branch diverges from dev.
+      git(repoDir, ['checkout', '-b', 'chore/release-1.0.0'])
+      writeFileSync(join(repoDir, 'r.txt'), 'release\n')
+      git(repoDir, ['add', 'r.txt'])
+      git(repoDir, ['commit', '-m', 'release branch commit'])
+      git(repoDir, ['push', '-u', 'origin', 'chore/release-1.0.0'])
+
+      // Dev advances with baseSha (the commit observed when prepare-release starts).
+      git(repoDir, ['checkout', 'dev'])
+      writeFileSync(join(repoDir, 'd1.txt'), 'dev1\n')
+      git(repoDir, ['add', 'd1.txt'])
+      git(repoDir, ['commit', '-m', 'dev1'])
+      git(repoDir, ['push', 'origin', 'dev'])
+      const baseSha = git(repoDir, ['rev-parse', 'origin/dev'])
+
+      // Simulate prepare-release merge of immutable $BASE_SHA with a non-UTC (+0200) timestamp.
+      const nonUtcDate = '2026-10-21T12:00:00+02:00'
+      git(repoDir, ['checkout', '-B', 'chore/release-1.0.0', 'origin/chore/release-1.0.0'])
+      git(
+        repoDir,
+        ['merge', '--no-edit', baseSha, '-m', 'Merge origin/dev into chore/release-1.0.0'],
+        { GIT_AUTHOR_DATE: nonUtcDate, GIT_COMMITTER_DATE: nonUtcDate },
+      )
+      const checkedSha = git(repoDir, ['rev-parse', 'HEAD'])
+      const checkedDate = git(repoDir, ['show', '-s', '--format=%cd', '--date=raw', checkedSha])
+      assert.match(checkedDate, /^\d+\s+\+0200$/u, `expected raw epoch and +0200 offset, got: ${checkedDate}`)
+
+      // Advance origin/dev while prepare-release is running.
+      git(repoDir, ['checkout', 'dev'])
+      writeFileSync(join(repoDir, 'd2.txt'), 'dev2\n')
+      git(repoDir, ['add', 'd2.txt'])
+      git(repoDir, ['commit', '-m', 'dev2'])
+      git(repoDir, ['push', 'origin', 'dev'])
+      git(repoDir, ['fetch', 'origin', 'dev'])
+
+      // Simulate publish-release reconstruction using $BASE_SHA + $CHECKED_DATE.
+      git(repoDir, ['checkout', '-B', 'chore/release-1.0.0', 'origin/chore/release-1.0.0'])
+      git(
+        repoDir,
+        ['merge', '--no-edit', baseSha, '-m', 'Merge origin/dev into chore/release-1.0.0'],
+        { GIT_AUTHOR_DATE: checkedDate, GIT_COMMITTER_DATE: checkedDate },
+      )
+      const reconstructedSha = git(repoDir, ['rev-parse', 'HEAD'])
+      assert.equal(reconstructedSha, checkedSha)
+
+      const cutWf = loadWorkflow('cut-release.yml')
+      const prepareAllRuns = cutWf.jobs['prepare-release'].steps.map((s) => String(s.run || '')).join('\n')
+      assert.match(prepareAllRuns, /git show -s --format='%cd' --date=raw "\$checked_sha"/u)
+      assert.doesNotMatch(prepareAllRuns, /%ct %z/u)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
   })
 })
