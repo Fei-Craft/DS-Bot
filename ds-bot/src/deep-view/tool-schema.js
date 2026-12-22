@@ -76,24 +76,40 @@ function collectDslConstructors(text, into) {
   }
 }
 
-// Follow validator error paths like `root.children[4].categories` or `view.children[1].label`
-// back to the exact failing component in `rawView` so its spec is always placed first.
+// Follow validator error paths like `root.children[4].categories`, `view.children[1].label`,
+// or bare root-level errors like `root: tabs needs at least 2 panels` back to the exact
+// failing component in `rawView` so its spec is always placed first.
 function resolveFailingPathTypes(rawView, errorText) {
   const types = new Set()
   if (rawView === null || typeof rawView !== 'object') return types
-  const pathMatch = /\b(?:root|view)((?:\.[a-zA-Z0-9_]+|\[\d+\])+)/.exec(String(errorText ?? ''))
-  if (!pathMatch) return types
+  const errStr = String(errorText ?? '')
+  const rootType = typeof rawView.type === 'string' && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, rawView.type) ? rawView.type : undefined
+  const pathMatch = /\b(?:root|view)((?:\.[a-zA-Z0-9_]+|\[\d+\])+)/.exec(errStr)
+  if (!pathMatch) {
+    if (rootType !== undefined && /(?:^|\b)(?:root|view)\s*:/.test(errStr)) {
+      types.add(rootType)
+    }
+    return types
+  }
   let cur = rawView
-  let lastType = typeof cur?.type === 'string' && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, cur.type) ? cur.type : undefined
+  let lastType = rootType
   let parentType
   const segments = [...pathMatch[1].matchAll(/\.([a-zA-Z0-9_]+)|\[(\d+)\]/g)]
   const lastSeg = segments[segments.length - 1]
   const lastKey = lastSeg ? (lastSeg[1] !== undefined ? lastSeg[1] : Number(lastSeg[2])) : undefined
   for (const seg of segments) {
     if (cur === null || typeof cur !== 'object') break
-    const key = seg[1] !== undefined ? seg[1] : Number(seg[2])
-    if (!Object.hasOwn(cur, key)) break
-    cur = cur[key]
+    const isIndex = seg[2] !== undefined
+    const key = isIndex ? Number(seg[2]) : seg[1]
+    if (Object.hasOwn(cur, key)) {
+      cur = cur[key]
+    } else if (isIndex && key === 0 && !Array.isArray(cur)) {
+      // `normalizeComponent` wraps singleton collection objects (e.g. `children: { type: ... }`)
+      // into `[obj]`, so normalized index `[0]` refers directly to the unwrapped object.
+      continue
+    } else {
+      break
+    }
     if (cur !== null && typeof cur === 'object' && typeof cur.type === 'string' && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, cur.type)) {
       parentType = lastType
       lastType = cur.type

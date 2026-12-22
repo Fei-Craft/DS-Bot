@@ -255,6 +255,43 @@ describe('show_view compact schema & self-correcting error reference', () => {
     assert.ok(!dslErrHint.includes('number: { type: "number"'), `must not match English word "number": ${dslErrHint}`)
     assert.ok(!dslErrHint.includes('form: { type: "form"'), `must not match English word "form": ${dslErrHint}`)
 
+    // Root-level layout error (e.g. `view: tabs needs 2-8 panels`) must prioritize root `tabs` ahead of 4+ leaf children.
+    const rootTabsView = {
+      type: 'tabs',
+      children: [{
+        type: 'stack',
+        label: 'Only',
+        children: [
+          { type: 'text', text: 'A' },
+          { type: 'badge', text: 'B' },
+          { type: 'callout', text: 'C' },
+          { type: 'metric', label: 'D', value: 1 },
+        ],
+      }],
+    }
+    const rootTabsErr = resolveViewInput('Tabs', rootTabsView)
+    assert.ok(typeof rootTabsErr.error === 'string' && rootTabsErr.error.length > 0)
+    const rootTabsHint = deepViewErrorHint(rootTabsErr.error, rootTabsView)
+    assert.ok((rootTabsHint.split('Component spec reference:\n')[1] ?? '').startsWith('- tabs: { type: "tabs"'), `expected tabs FIRST for root error "${rootTabsErr.error}", got: ${rootTabsHint}`)
+
+    // Singleton `children` shorthand (normalized by `views.js` to `[child]`) must still resolve `[0]` to failing nested chart.
+    const singletonView = {
+      type: 'stack',
+      children: {
+        type: 'row',
+        children: [
+          { type: 'text', text: 'A' },
+          { type: 'badge', text: 'B' },
+          { type: 'callout', text: 'C' },
+          { type: 'chart', kind: 'line', categories: [], series: [] },
+        ],
+      },
+    }
+    const singletonErr = resolveViewInput('Singleton', singletonView)
+    assert.ok(typeof singletonErr.error === 'string' && singletonErr.error.length > 0)
+    const singletonHint = deepViewErrorHint(singletonErr.error, singletonView)
+    assert.ok((singletonHint.split('Component spec reference:\n')[1] ?? '').startsWith('- chart: { type: "chart"'), `expected chart FIRST for singleton children error "${singletonErr.error}", got: ${singletonHint}`)
+
     // Verify corrected specs for tabs, badge, callout, slider, number match real validator.
     const validRes = resolveViewInput('Tabs Demo', {
       type: 'tabs',
@@ -277,9 +314,10 @@ describe('show_view compact schema & self-correcting error reference', () => {
     const rawWithProto = JSON.parse('{"type":"object","required":[],"properties":{"__proto__":{"type":"string","description":"  Proto   field  "},"query":{"type":"string","description":' + JSON.stringify(multilineDesc) + '},"simple":{"type":"string","description":"  Single   line   prose  "}}}')
     const out = compactToolSchema(rawWithProto)
     assert.equal(out.properties.query.description, multilineDesc)
-    assert.equal(out.properties.simple.description, 'Single line prose')
+    // Intentional internal spaces in single-line descriptions (e.g. delimiter examples) are preserved verbatim; only outer whitespace is trimmed.
+    assert.equal(out.properties.simple.description, 'Single   line   prose')
     assert.equal(Object.hasOwn(out.properties, '__proto__'), true, '__proto__ property must remain an own enumerable property')
-    assert.equal(out.properties['__proto__'].description, 'Proto field')
+    assert.equal(out.properties['__proto__'].description, 'Proto   field')
     assert.equal(Object.getPrototypeOf(out.properties), Object.prototype)
   })
 })

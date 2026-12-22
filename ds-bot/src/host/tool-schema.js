@@ -285,12 +285,12 @@ function compactNode(node, propKey, seen) {
         continue
       }
       if (key === 'description' && typeof value === 'string') {
-        // Preserve multiline structure (Markdown lists, indented YAML/code examples);
-        // only trim trailing per-line spaces/outer whitespace on multiline text, and
-        // collapse redundant horizontal spaces on single-line prose.
+        // Preserve intentional inline spacing (e.g. delimiter examples like `Split on "  "`)
+        // and multiline indentation; strip only trailing per-line spaces, excessive blank
+        // lines, and leading/trailing outer whitespace.
         const cleaned = value.includes('\n')
           ? value.replace(/[ \t]+(?=\n|$)/g, '').replace(/\n{3,}/g, '\n\n').trim()
-          : value.replace(/[ \t]{2,}/g, ' ').trim()
+          : value.trim()
         if (cleaned === '') {
           changed = true
           continue
