@@ -3,6 +3,7 @@
 // `api_idempotency_key`), without maintaining a duplicate `api-runs.json` state machine,
 // duplicate session/room/task index maps, or polling timers.
 //   queued -> running -> waiting_human -> running -> completed | stopped | failed
+import { threadCurrentOfPart } from '../threads.js'
 import { pendingCardEntries, pendingCards } from '../pending-cards.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, renameSync } from 'node:fs'
@@ -2052,6 +2053,26 @@ export function createRunCoordinator(rt, auth) {
     }
   })
 
+  // Idle recovery moves pending cards without a handoff turn. Follow the
+  // exact decision on its own thread, never the first card of a different chat.
+  function followWaitingCard(tracker) {
+    const { run, waitingReply } = tracker
+    const action = run.pendingAction
+    if (run.target.kind !== 'bot' || run.mode !== 'chat' || run.status !== 'waiting_human'
+      || (action?.kind !== 'question' && action?.kind !== 'view') || actionCard(action)) return
+    const sid = threadCurrentOfPart(rt.botOf(run.target.id), action.sessionId)
+    if (!sid || sid === action.sessionId) return
+    const moved = { ...action, sessionId: sid }
+    const card = actionCard(moved)
+    if (!card || !belongsToRun(tracker, card) || card.callId !== waitingReply?.callId) return
+    run.pendingAction = moved
+    run.sessionId = sid
+    run.partId = sid
+    if (waitingReply) waitingReply.sessionId = sid
+    tracker.sessions.add(sid)
+    syncWorkMeta(run)
+  }
+
   // Also watch state saves for card dismissals, question/view settlement, and group progress.
   const offSaved = rt.onSaved?.(() => {
     for (const tracker of active.values()) {
@@ -2060,6 +2081,7 @@ export function createRunCoordinator(rt, auth) {
         stopForClosedCard(tracker)
         continue
       }
+      followWaitingCard(tracker)
       const action = tracker.run.pendingAction
       const waitsForCard = tracker.waitingReply?.callId !== undefined && (action?.kind === 'question' || action?.kind === 'view')
       if (tracker.run.status === 'waiting_human' && !waitsForCard && !awaitsGroupSecretReply(tracker)) {

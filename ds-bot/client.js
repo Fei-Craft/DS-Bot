@@ -41037,9 +41037,9 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     stageFile: (name, data, mediaType, signal) => call2("stage-file", { name, data, ...mediaType ? { mediaType } : {} }, signal),
     stopChat: (botId) => after(call2("stop-chat", { botId })),
     answerQuestion: (sessionId, questionId, answer) => after(call2("answer-question", { sessionId: partFor(sessionId), questionId, answer })),
-    dismissQuestion: (sessionId, questionId) => after(call2("dismiss-question", { sessionId: partFor(sessionId), questionId })),
+    dismissQuestion: (sessionId, questionId) => after(call2("dismiss-question", { sessionId: questionId === void 0 ? sessionId : partFor(sessionId), questionId })),
     answerView: (sessionId, viewId, action, values) => after(call2("view-reply", { sessionId: partFor(sessionId), viewId, action, values })),
-    dismissView: (sessionId, viewId) => after(call2("dismiss-view", { sessionId: partFor(sessionId), viewId })),
+    dismissView: (sessionId, viewId) => after(call2("dismiss-view", { sessionId: viewId === void 0 ? sessionId : partFor(sessionId), viewId })),
     deleteBtw: (sessionId, cardId) => after(call2("btw-delete", { sessionId, cardId })),
     answerApproval: (id, choice) => after(call2("approval-answer", { id, choice })),
     computerSetEnabled: (enabled) => after(call2("computer-set-enabled", { enabled })),
@@ -119499,11 +119499,11 @@ function resolvePayload(item, bot, roster, hooks) {
       return bot ? hooks.asks[item.ref] ?? null : null;
     case "question": {
       const card = roster.questions?.[item.sessionId];
-      return card && card.id === void 0 ? card : pendingCardById(card, item.ref) ?? null;
+      return pendingCardById(card, item.ref) ?? null;
     }
     case "view": {
       const card = roster.views?.[item.sessionId];
-      return card && card.id === void 0 ? card : pendingCardById(card, item.ref) ?? null;
+      return pendingCardById(card, item.ref) ?? null;
     }
     case "secret":
       return bot ? secretRequestOf(roster, item) ?? null : null;

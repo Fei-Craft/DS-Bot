@@ -76,11 +76,11 @@ function resolvePayload(item, bot, roster, hooks) {
     case 'computer': return bot ? (hooks.asks[item.ref] ?? null) : null
     case 'question': {
       const card = roster.questions?.[item.sessionId]
-      return card && card.id === undefined ? card : pendingCardById(card, item.ref) ?? null
+      return pendingCardById(card, item.ref) ?? null
     }
     case 'view': {
       const card = roster.views?.[item.sessionId]
-      return card && card.id === undefined ? card : pendingCardById(card, item.ref) ?? null
+      return pendingCardById(card, item.ref) ?? null
     }
     case 'secret': return bot ? (secretRequestOf(roster, item) ?? null) : null
     case 'connector': return bot ? ((roster.connectorRequests?.[item.botId] ?? NONE).find(entry => entry.id === item.ref) ?? null) : null

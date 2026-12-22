@@ -1205,10 +1205,15 @@ test('a linked phone owner can type an answer on a waiting API run', async t => 
   assert.equal(stopped.output.text, '')
 })
 
-test('dismissing a question carried to a new chat part stops its API run', async t => {
+async function moveWaitingCard(t, kind = 'question') {
   const h = createHarness(undefined, {
     async onPrompt({ sessionId, rt, emitSessionEvent, nextSeq }) {
-      rt.state.questions[sessionId] = { id: 'q-rollover', callId: 'call-rollover', question: 'Proceed?' }
+      const card = { id: 'q-rollover', callId: 'call-rollover' }
+      if (kind === 'view') {
+        rt.state.views[sessionId] = { ...card, title: 'Pick', view: { type: 'options', id: 'pick', options: [{ label: 'A' }] } }
+      } else {
+        rt.state.questions[sessionId] = { ...card, question: 'Proceed?' }
+      }
       emitSessionEvent(sessionId, { type: 'turn/end', seq: nextSeq(), time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } } })
     },
   })
@@ -1235,7 +1240,6 @@ test('dismissing a question carried to a new chat part stops its API run', async
     h.ensureSession(freshId)
     const fresh = h.agents.get(freshId)
     fresh.inbox = { nextStep: [], nextTurn: [] }
-    fresh.followup = message => fresh.inbox.nextTurn.push(message)
     return freshId
   }
   h.ctx.workspaceRegistry.archiveSession = async () => {}
@@ -1243,9 +1247,33 @@ test('dismissing a question carried to a new chat part stops its API run', async
   assert.deepEqual(await h.rt.recoverNewPart('b1', oldId), { sessionId: freshId })
   const { value: roster } = await h.rt.channelCall('state', {})
   assert.equal(roster.bots.find(bot => bot.id === 'b1').cleanParts, undefined)
-  assert.equal(h.rt.state.questions[oldId], undefined)
-  assert.equal(h.rt.state.questions[freshId].id, run.pendingAction.actionId)
-  assert.equal(h.rt.state.questions[freshId].callSessionId, oldId)
+  const slots = kind === 'view' ? h.rt.state.views : h.rt.state.questions
+  assert.equal(slots[oldId], undefined)
+  assert.equal(slots[freshId].id, run.pendingAction.actionId)
+  assert.equal(slots[freshId].callSessionId, oldId)
+  return { h, freshId, run, view, headers }
+}
+
+for (const kind of ['question', 'view']) {
+  test(`API can answer a waiting ${kind} after idle part recovery`, async t => {
+    const { freshId, run, view, headers } = await moveWaitingCard(t, kind)
+    const url = `${view.baseUrl}/v1/runs/${run.runId}`
+    const waiting = await fetch(url, { headers }).then(r => r.json())
+    const respond = actionId => fetch(`${url}/respond`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ actionId, ...(kind === 'view' ? { action: 'pick', values: { selected: ['A'] } } : { answer: 'Yes' }) }),
+    })
+    assert.equal((await respond('stale')).status, 409)
+    assert.equal((await respond(run.pendingAction.actionId)).status, 200)
+    assert.equal(waiting.pendingAction.sessionId, freshId)
+    assert.equal(waiting.sessionId, freshId)
+    const done = await fetch(`${url}?wait=2`, { headers }).then(r => r.json())
+    assert.equal(done.status, 'completed')
+  })
+}
+
+test('dismissing a question carried to a new chat part stops its API run', async t => {
+  const { h, freshId, run, view, headers } = await moveWaitingCard(t)
   assert.equal((await h.rt.channelCall('dismiss-question', { sessionId: freshId })).ok, true)
   assert.equal(h.rt.state.questions[freshId], undefined)
 
