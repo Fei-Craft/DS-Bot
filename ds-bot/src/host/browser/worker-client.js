@@ -133,9 +133,11 @@ export async function openIsolatedBotBrowser({
 }) {
   const cdpEndpoint = typeof connect === 'function' ? await connect(botId) : undefined
   const useDetachedGroup = process.platform !== 'win32'
+  const workerEnv = buildBrowserWorkerEnv()
+  if (useDetachedGroup) workerEnv.DS_BOT_BROWSER_WORKER_DETACHED = '1'
   const child = forkImpl(workerEntry, [], {
     execArgv: [],
-    env: buildBrowserWorkerEnv(),
+    env: workerEnv,
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     serialization: 'json',
     windowsHide: true,
@@ -238,19 +240,21 @@ export async function openIsolatedBotBrowser({
     return Promise.resolve()
   }
 
-  function terminateChild({ graceful = false } = {}) {
+  function terminateChild({ graceful = false, graceMs = 500 } = {}) {
     try { if (child.connected) child.disconnect() } catch {}
     if (child.exitCode !== null || child.signalCode !== null) {
       // Reap any surviving POSIX process-group descendants (e.g. standalone Chromium after worker crash).
-      if (!graceful && child.pid !== undefined && process.platform !== 'win32') {
+      if ((!graceful || child.exitCode !== 0 || child.signalCode !== null) && child.pid !== undefined && process.platform !== 'win32') {
         return signalTree('SIGKILL')
       }
       return Promise.resolve()
     }
     if (child.pid === undefined) return Promise.resolve()
     let treeKillPromise = Promise.resolve()
+    let escalated = false
     const sendTerm = () => {
       if (child.exitCode !== null || child.signalCode !== null) return
+      escalated = true
       treeKillPromise = signalTree('SIGTERM')
       if (child.exitCode !== null || child.signalCode !== null) return
       const killTimer = setTimeout(() => {
@@ -262,7 +266,7 @@ export async function openIsolatedBotBrowser({
       child.once('exit', () => clearTimeout(killTimer))
     }
     if (graceful) {
-      const termTimer = setTimeout(sendTerm, 500)
+      const termTimer = setTimeout(sendTerm, graceMs)
       termTimer.unref?.()
       child.once('exit', () => clearTimeout(termTimer))
     } else {
@@ -270,9 +274,14 @@ export async function openIsolatedBotBrowser({
     }
     let settleTimer
     return Promise.race([
-      childExited.then(() => treeKillPromise),
+      childExited.then(() => {
+        if ((escalated || !graceful || child.exitCode !== 0 || child.signalCode !== null) && process.platform !== 'win32') {
+          return Promise.resolve(treeKillPromise).then(() => signalTree('SIGKILL'))
+        }
+        return treeKillPromise
+      }),
       new Promise(resolve => {
-        settleTimer = setTimeout(resolve, (graceful ? 500 : 0) + KILL_GRACE_MS + 500)
+        settleTimer = setTimeout(resolve, (graceful ? graceMs : 0) + KILL_GRACE_MS + 500)
         settleTimer.unref?.()
       }),
     ]).finally(() => clearTimeout(settleTimer))
@@ -291,13 +300,20 @@ export async function openIsolatedBotBrowser({
   let observedExitCode = null
   let observedExitSignal = null
 
-  const handleWorkerEnd = (code, signal, spawnError) => {
+  const handleWorkerEnd = (code, signal, spawnError, { reapProcessGroup = true } = {}) => {
     if (postExitTimer !== null) {
       clearTimeout(postExitTimer)
       postExitTimer = null
     }
     stopHoldSync()
-    if (closed) return
+    if (closed) {
+      // If crash handling already finalized when the structured 'fatal' message arrived,
+      // still reap any surviving POSIX process-group descendants once the worker exits.
+      if (reapProcessGroup && !intentionalClose && child.pid !== undefined && process.platform !== 'win32') {
+        void signalTree('SIGKILL')
+      }
+      return
+    }
     closed = true
     if (intentionalClose) {
       const err = new Error('The browser session is closed.')
@@ -307,7 +323,7 @@ export async function openIsolatedBotBrowser({
     }
     // Reap any surviving POSIX process-group descendants (e.g. wedged standalone Chromium) after crash.
     // On Windows, worker.js reaps its own tree via taskkill while still alive before exit.
-    if (child.pid !== undefined && process.platform !== 'win32') void signalTree('SIGKILL')
+    if (reapProcessGroup && child.pid !== undefined && process.platform !== 'win32') void signalTree('SIGKILL')
     const reason = spawnError
       ? redactDiagnosticText(spawnError.message || String(spawnError))
       : summarizeCrash({ fatalInfo, stderrTail, code, signal })
@@ -342,6 +358,9 @@ export async function openIsolatedBotBrowser({
     if (!message || typeof message !== 'object') return
     if (message.type === 'fatal') {
       fatalInfo = message
+      // Finalize crash state immediately so mount.js evicts the dying worker and awaits
+      // trackClosing() instead of caching it during the worker's 1500ms FATAL_CLOSE_TIMEOUT_MS window.
+      handleWorkerEnd(null, null, null, { reapProcessGroup: false })
       return
     }
     if (message.type === 'event') {
@@ -575,7 +594,7 @@ export async function openIsolatedBotBrowser({
     async close() {
       closing ??= (async () => {
         stopHoldSync()
-        intentionalClose = true
+        if (!fatalInfo) intentionalClose = true
         lastImage = ''
         if (!closed && child.connected) {
           let timer
@@ -595,7 +614,7 @@ export async function openIsolatedBotBrowser({
         const err = new Error('The browser session is closed.')
         failAllPending(err)
         lifetime.abort(err)
-        await terminateChild({ graceful: true })
+        await terminateChild({ graceful: true, ...(fatalInfo ? { graceMs: 1_800 } : {}) })
       })()
       return closing
     },

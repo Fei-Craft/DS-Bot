@@ -127,11 +127,18 @@ function closeActiveOrOpeningSession() {
   return Promise.resolve()
 }
 
-function killWindowsTreeBeforeExit() {
-  if (process.platform !== 'win32') return
-  // Kill the worker tree while this PID is still alive so wedged standalone Chromium
-  // grandchildren are reaped together and do not stay orphaned locking userDataDir.
-  try { spawnSync('taskkill', ['/PID', String(process.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch {}
+function killProcessTreeBeforeExit() {
+  if (process.platform === 'win32') {
+    // Kill the worker tree while this PID is still alive so wedged standalone Chromium
+    // grandchildren are reaped together and do not stay orphaned locking userDataDir.
+    try { spawnSync('taskkill', ['/PID', String(process.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch {}
+    return
+  }
+  // On POSIX, worker-client spawns us with detached: true (process group leader).
+  // Reap the entire detached process group on timeout so wedged Chromium grandchildren cannot survive.
+  if (process.env.DS_BOT_BROWSER_WORKER_DETACHED === '1') {
+    try { process.kill(-process.pid, 'SIGKILL') } catch {}
+  }
 }
 
 function handleFatal(kind, error) {
@@ -150,7 +157,7 @@ function handleFatal(kind, error) {
     const closeTask = closeActiveOrOpeningSession()
     const closeTimer = setTimeout(() => {
       try { if (process.connected) process.disconnect() } catch {}
-      killWindowsTreeBeforeExit()
+      killProcessTreeBeforeExit()
       process.exit(1)
     }, FATAL_CLOSE_TIMEOUT_MS)
     closeTimer.unref?.()
@@ -184,7 +191,7 @@ function shutdownAndExit(timeoutMs = DISCONNECT_CLOSE_TIMEOUT_MS) {
   const closeTask = closeActiveOrOpeningSession()
   const timer = setTimeout(() => {
     try { if (process.connected) process.disconnect() } catch {}
-    killWindowsTreeBeforeExit()
+    killProcessTreeBeforeExit()
     process.exit(0)
   }, timeoutMs)
   timer.unref?.()
@@ -252,6 +259,12 @@ async function handleOpen(message) {
     const opened = await openTask
     if (fatalHandling || shuttingDown) {
       await closeSessionOnce(opened).catch(() => {})
+      return
+    }
+    if (opened.signal?.aborted) {
+      const err = serializeError(new Error('The browser closed during initialization.'))
+      await closeSessionOnce(opened).catch(() => {})
+      send({ type: 'reply', id, ok: false, error: err }, () => shutdownAndExit(1_500))
       return
     }
     session = opened

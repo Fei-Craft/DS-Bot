@@ -847,3 +847,130 @@ export const chromium = {
   const secondText = await secondCall
   assert.match(String(secondText), /about:blank/u)
 })
+
+test('fatal worker message aborts lifetime immediately for seamless restart during slow teardown and reaps POSIX grandchildren', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-fatal-fast-abort-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const grandchildPidFile = join(dir, 'grandchild.pid')
+  const stubFile = join(dir, 'stub-slow-fatal.mjs')
+  writeFileSync(stubFile, `
+import { spawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { writeFileSync } from 'node:fs'
+const grandchildPidFile = ${JSON.stringify(grandchildPidFile)}
+export const chromium = {
+  async launchPersistentContext() {
+    let grandchild = null
+    if (process.platform !== 'win32') {
+      grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' })
+      writeFileSync(grandchildPidFile, String(grandchild.pid))
+    }
+    let currentUrl = 'https://example.test/slow-fatal'
+    const page = Object.assign(new EventEmitter(), {
+      url: () => currentUrl,
+      isClosed: () => false,
+      title: async () => 'Slow Fatal',
+      ariaSnapshot: async () => '- document:\\n  - button "Ok" [ref=e1]\\n',
+      setDefaultTimeout() {},
+      setDefaultNavigationTimeout() {},
+      goto: async url => {
+        currentUrl = url
+        if (url.includes('/crash-slow-close')) {
+          Promise.reject(new Error('Assertion error: slow fatal close'))
+          return new Promise(() => {})
+        }
+        return { serverAddr: async () => ({ ipAddress: '93.184.216.34', port: 443 }) }
+      },
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {},
+      evaluate: async () => null,
+      close: async () => {},
+    })
+    const context = Object.assign(new EventEmitter(), {
+      pages: () => [page],
+      newPage: async () => page,
+      routeWebSocket: async () => {},
+      newCDPSession: async () => ({
+        send: async () => {},
+        on() {},
+        off() {},
+        detach: async () => {},
+      }),
+      cookies: async () => [],
+      addCookies: async () => {},
+      close: async () => {
+        // Simulate a slow Chromium close (450ms) that leaves grandchild running unless reaped.
+        await new Promise(resolve => setTimeout(resolve, 450))
+      },
+    })
+    return context
+  },
+}
+`)
+  const pwUrl = pathToFileURL(stubFile).href
+  const tools = new Map()
+  const disposers = []
+  const warnings = []
+  const ctx = {
+    logger: { warn: (fmt, ...args) => warnings.push([fmt, ...args].join(' ')), info: () => {} },
+    effect: fn => {
+      const dispose = fn()
+      disposers.push(dispose)
+      return () => {}
+    },
+    tools: { register: tool => tools.set(tool.name, tool) },
+    get: () => undefined,
+  }
+  t.after(async () => {
+    for (const dispose of disposers) await dispose?.()
+    if (process.platform !== 'win32' && existsSync(grandchildPidFile)) {
+      const lastPid = Number(readFileSync(grandchildPidFile, 'utf8').trim())
+      if (Number.isInteger(lastPid) && lastPid > 0) {
+        try { process.kill(lastPid, 'SIGKILL') } catch {}
+      }
+    }
+  })
+  mountBrowserPlugin(ctx, {
+    defineTool: spec => spec,
+    toolDefs: [
+      {
+        name: 'browser_open',
+        description: 'Open URL',
+        needsBrowser: true,
+        execute: async (args, { session }) => { await session.open(args.url); return session.url() },
+      },
+    ],
+    profileRoot: join(dir, 'profiles'),
+    keyOf: async () => 'bot-slow-fatal',
+    openSession: opts => openIsolatedBotBrowser({ ...opts, playwrightUrl: pwUrl }),
+  })
+
+  const openTool = tools.get('browser_open')
+  await openTool.execute({ url: 'https://example.test/ok-1' }, {})
+  const gcPid1 = process.platform !== 'win32' && existsSync(grandchildPidFile)
+    ? Number(readFileSync(grandchildPidFile, 'utf8').trim())
+    : null
+  const t0 = Date.now()
+  await assert.rejects(
+    () => openTool.execute({ url: 'https://example.test/crash-slow-close' }, {}),
+    /stopped unexpectedly.*Assertion error: slow fatal close/u,
+  )
+  // Crash must surface immediately upon 'fatal' IPC message rather than waiting 450ms for worker close().
+  const crashElapsed = Date.now() - t0
+  assert.equal(crashElapsed < 400, true, `expected immediate fatal abort (<400ms), got ${crashElapsed}ms`)
+
+  // A follow-up tool call arriving immediately during the 450ms teardown window must NOT fail with
+  // 'The browser session is closed.' — mount.js must wait for trackClosing() and launch a fresh worker.
+  const recovered = await openTool.execute({ url: 'https://example.test/ok-2' }, {})
+  assert.equal(recovered, 'https://example.test/ok-2')
+
+  // On POSIX, the first crashed worker's detached grandchild process must have been reaped.
+  if (gcPid1 !== null) {
+    const deadline = Date.now() + 2_000
+    let alive = true
+    while (Date.now() < deadline && alive) {
+      try { process.kill(gcPid1, 0); await new Promise(resolve => setTimeout(resolve, 25)) } catch { alive = false }
+    }
+    assert.equal(alive, false, 'first crashed worker grandchild must be reaped via POSIX process group')
+  }
+})
