@@ -9,7 +9,6 @@ import android.os.IBinder
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -84,13 +83,12 @@ class DsBotBackgroundService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val prefs = DsBotNotifyHelper.prefs(this)
-    val zh = Locale.getDefault().language.startsWith("zh")
     val title = intent?.getStringExtra(EXTRA_TITLE)
       ?: prefs.getString(DsBotNotifyHelper.KEY_BG_TITLE, null)
       ?: "DS Bot"
     val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE)
       ?: prefs.getString(DsBotNotifyHelper.KEY_BG_SUBTITLE, null)
-      ?: if (zh) "后台实时通知已开启" else "Background notifications active"
+      ?: DsBotNotifyHelper.defaultBackgroundSubtitle(this)
 
     val mode = prefs.getString(DsBotNotifyHelper.KEY_BG_MODE, "off")
     if (intent?.action == ACTION_STOP || mode != "instant") {

@@ -414,3 +414,15 @@ let dsBotAvatarShapes: [String: DsBotAvatarShape] = [
   const actual = readFileSync(join(__dirname, 'ios-native/DsBotAvatarShapes.swift'), 'utf8')
   assert.equal(actual, expected, 'DsBotAvatarShapes.swift is out of sync with characters.js — run: node mobile/scripts/gen-island-avatar-shapes.mjs')
 })
+
+test('Android native notification channels and live activity support all 8 locales', () => {
+  const notifyKt = readFileSync(join(__dirname, 'android-native/DsBotNotifyHelper.kt'), 'utf8')
+  const liveContentKt = readFileSync(join(__dirname, 'android-native/DsBotLiveContent.kt'), 'utf8')
+  for (const locale of ['"zh"', '"zh-TW"', '"ja"', '"ko"', '"es"', '"fr"', '"de"']) {
+    assert.ok(notifyKt.includes(locale), `DsBotNotifyHelper.kt missing locale ${locale}`)
+    assert.ok(liveContentKt.includes(locale), `DsBotLiveContent.kt missing locale ${locale}`)
+  }
+  assert.match(notifyKt, /fun normalizeLocale\(/, 'DsBotNotifyHelper.kt must expose normalizeLocale()')
+  assert.match(liveContentKt, /DsBotNotifyHelper\.normalizeLocale\(/, 'DsBotLiveContent.kt must use DsBotNotifyHelper.normalizeLocale()')
+})
+

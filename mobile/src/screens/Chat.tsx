@@ -1161,7 +1161,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           <Pressable accessibilityRole="button" accessibilityLabel={t('Latest messages')}
             onPress={() => { setUnreadBelow(0); keepScrollOffset(chatKey, 0); list.current?.scrollToOffset({ offset: 0, animated: true }) }}
             style={[unreadBelow > 0 ? styles.toLatestPill : styles.toLatest, { backgroundColor: unreadBelow > 0 ? p.accent : p.card, borderColor: unreadBelow > 0 ? p.accent : p.line2 }, shadow(2)]}>
-            {unreadBelow > 0 ? <Text style={[type.caption, { color: p.accentInk, fontWeight: '600' }]}>{t('{count} new', { count: unreadBelow })}</Text> : null}
+            {unreadBelow > 0 ? <Text style={[type.caption, { color: p.accentInk, fontWeight: '600' }]}>{unreadBelow === 1 ? t('1 new') : t('{count} new', { count: unreadBelow })}</Text> : null}
             <ArrowDownIcon size={16} color={unreadBelow > 0 ? p.accentInk : p.ink2} />
           </Pressable>
         ) : null}

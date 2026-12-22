@@ -201,3 +201,41 @@ test('Hermes-safe explicit date and weekday labels work across all 8 locales', a
     }
   }
 })
+
+test('mobile locale terminology consistency and singular unread copy', async ctx => {
+  const prev = getLang()
+  ctx.after(() => setLang(prev))
+
+  setLang('zh-TW')
+  await ensureLang('zh-TW')
+  assert.equal(t('Open team list'), '開啟團隊列表')
+  assert.equal(t('Close team list'), '關閉團隊列表')
+  assert.equal(t('Download mirror'), '下載鏡像')
+  assert.equal(t('Mirror address must start with https://'), '鏡像地址必須以 https:// 開頭')
+
+  setLang('ja')
+  await ensureLang('ja')
+  assert.match(t("This is the phone app's code. In Settings → Phone on the computer, use Open in a browser or Copy browser link."), /設定 → スマートフォン.*ブラウザーで開く.*ブラウザーのリンクをコピー/)
+  assert.equal(t('Forget {name}?', { name: 'Office PC' }), 'Office PC を忘れますか？')
+  assert.equal(t('Tap again to forget'), 'もう一度タップして忘れる')
+
+  setLang('de')
+  await ensureLang('de')
+  assert.equal(t('Ask memory'), 'Gedächtnis fragen')
+
+  setLang('es')
+  await ensureLang('es')
+  assert.equal(t('Use Full access?'), '¿Usar Acceso total?')
+  assert.match(t('Members with Full access can edit files and run commands without asking.'), /Acceso total/)
+  assert.equal(t('1 new'), '1 nuevo')
+  assert.equal(t('{count} new', { count: 3 }), '3 nuevos')
+  assert.match(t('Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.'), /bucle local/)
+
+  setLang('fr')
+  await ensureLang('fr')
+  assert.equal(t('1 new'), '1 nouveau')
+  assert.equal(t('{count} new', { count: 3 }), '3 nouveaux')
+  assert.equal(t('In-app banners'), 'Bannières dans l’application')
+  assert.equal(t('Replies channel'), 'Canal « Réponses et tâches terminées »')
+})
+

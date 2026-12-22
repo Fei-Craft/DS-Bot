@@ -27,12 +27,23 @@ const s2twp = OpenCC.Converter({ from: 'cn', to: 'twp' })
 const s2t = OpenCC.Converter({ from: 'cn', to: 't' })
 const t2s = OpenCC.Converter({ from: 't', to: 'cn' })
 
-// Curated pre-conversion phrases for DS Bot domain terms and high-frequency Taiwan UI
+const RELEASE_NOTES_SOURCE = join(PLUGIN, 'src', 'shared', 'release-notes.json')
+
+// Legacy single-character table preserved so runtime `toTraditional()` (used for
+// release notes, host messages, and third-party strings) never regresses coverage.
+const LEGACY_RUNTIME_HANS =
+  '与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅'
+
+// Curated pre-conversion phrases for unambiguous DS Bot domain terms and Taiwan UI
 // vocabulary (shared by both build-time OpenCC conversion and runtime fallback).
+// Polysemous words (撤销/通过/项目/后台/异常/接口/审核/队列) are intentionally omitted
+// here so OpenCC `s2twp` or explicit `DICT_OVERRIDES` handle them by context.
 const PRE_PHRASES = [
   ['默认 Agent 预设', '預設的 Agent 預設集'],
   ['默认预设', '預設的預設集'],
   ['配置文件', '設定檔'],
+  ['允许的对象', '允許的對象'],
+  ['对话对象', '對話對象'],
   ['服务商', '供應商'],
   ['联系人', '聯絡人'],
   ['剪贴板', '剪貼簿'],
@@ -42,6 +53,7 @@ const PRE_PHRASES = [
   ['二维码', 'QR Code'],
   ['标签页', '分頁'],
   ['服务器', '伺服器'],
+  ['二进制', '二進位'],
   ['全屏', '全螢幕'],
   ['屏幕', '螢幕'],
   ['窗口', '視窗'],
@@ -56,15 +68,16 @@ const PRE_PHRASES = [
   ['链接', '連結'],
   ['粘贴', '貼上'],
   ['代码', '程式碼'],
+  ['网卡', '網路卡'],
   ['网络', '網路'],
   ['登录', '登入'],
   ['账号', '帳號'],
   ['账户', '帳戶'],
   ['刷新', '重新整理'],
+  ['重载', '重新載入'],
   ['视频', '影片'],
   ['音频', '音訊'],
   ['发送', '傳送'],
-  ['撤销', '復原'],
   ['字符', '字元'],
   ['插件', '外掛'],
   ['软件', '軟體'],
@@ -96,7 +109,8 @@ const PRE_PHRASES = [
   ['为准', '為準'],
   ['关系', '關係'],
   ['折叠', '摺疊'],
-  ['通过', '透過'],
+  ['镜像', '鏡像'],
+  ['全局', '全域'],
   ['访问', '存取'],
   ['权限', '權限'],
   ['这台', '這台'],
@@ -112,30 +126,28 @@ const PRE_PHRASES = [
   ['查看', '檢視'],
   ['实时', '即時'],
   ['用户', '使用者'],
-  ['项目', '專案'],
   ['创建', '建立'],
-  ['后台', '背景'],
   ['禁用', '停用'],
   ['卸载', '解除安裝'],
   ['导入', '匯入'],
   ['导出', '匯出'],
   ['打印', '列印'],
   ['回调', '回呼'],
-  ['队列', '佇列'],
   ['进程', '處理程序'],
   ['线程', '執行緒'],
-  ['异常', '例外'],
   ['日志', '日誌'],
   ['异步', '非同步'],
-  ['接口', '介面'],
   ['变量', '變數'],
   ['当前', '目前'],
   ['脚本', '指令碼'],
   ['视图', '檢視'],
-  ['审核', '稽核'],
   ['交互', '互動'],
   ['了解', '瞭解'],
 ]
+
+// Terms kept verbatim across OpenCC `s2twp` (e.g. API endpoint `接口` must not collapse
+// into UI `介面`).
+const PROTECTED_TERMS = ['接口']
 
 // Post-conversion terminology & punctuation normalization for Taiwan UI standards.
 const POST_PHRASES = [
@@ -148,6 +160,16 @@ const POST_PHRASES = [
   ['許可權', '權限'],
   ['這臺', '這台'],
   ['平臺', '平台'],
+  ['後臺', '後台'],
+  ['隻能', '只能'],
+  ['二進位制', '二進位'],
+  ['映象', '鏡像'],
+  ['擴充套件', '擴充功能'],
+  ['全域性', '全域'],
+  ['網絡卡', '網路卡'],
+  ['稽核', '審核'],
+  ['對話物件', '對話對象'],
+  ['允許的物件', '允許的對象'],
   ['“', '「'],
   ['”', '」'],
   ['‘', '『'],
@@ -155,10 +177,23 @@ const POST_PHRASES = [
 ]
 
 export const DICT_OVERRIDES = {
-  // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
+  // "撤销" means Revoke (撤銷) for permissions/sessions, but Undo (復原) for edit history.
   Revoke: '撤銷',
-  // "项目" means Project (專案) in general, but Items (項目) for list items.
+  Undo: '復原',
+  Undone: '已復原',
+  'Undo this change': '復原這條更改',
+  'Click again to undo': '再點一次復原',
+  // "项目" means Project (專案) in general, but Item(s) (項目) for list/catalog entries.
   Items: '項目',
+  'No items': '沒有項目',
+  'In catalog: the Bot loads this only when it needs it.': '清單：Bot 僅在需要時載入此項目。',
+  'Allow it in Shared capabilities.': '請在共享能力中允許此項目。',
+  // "句柄" is a one-time secret reference, not an OS handle (控制代碼).
+  'One-time reference: not saved to Settings → Secrets, deleted on first use, and expires in 24 hours.':
+    '一次性參考：不會存進「設定 → 金鑰」，首次使用即刪除，24 小時後失效。',
+  // Verb "扩展 DSH 的能力" should be "擴充", not noun "擴充功能"/"擴充套件".
+  'Choose the agent’s tools and how it works. Use Standard mode for everyday tasks, or Creator mode to add capabilities to DSH.':
+    '選擇 Agent 的工具和工作方式。日常任務用「標準模式」，擴充 DSH 的能力用「創造模式」。',
   'Preview after': '預覽門檻',
   'View quota': '查看額度',
   'Hide quota': '收合額度',
@@ -215,7 +250,19 @@ export function convertZhToTw(text) {
   for (const [src, dst] of PRE_PHRASES) {
     if (out.includes(src)) out = out.replaceAll(src, dst)
   }
+  const placeholders = []
+  for (let i = 0; i < PROTECTED_TERMS.length; i++) {
+    const term = PROTECTED_TERMS[i]
+    if (out.includes(term)) {
+      const token = String.fromCharCode(0xe000 + i)
+      out = out.replaceAll(term, token)
+      placeholders.push([token, term])
+    }
+  }
   out = s2twp(out)
+  for (const [token, term] of placeholders) {
+    out = out.replaceAll(token, term)
+  }
   for (const [src, dst] of POST_PHRASES) {
     if (out.includes(src)) out = out.replaceAll(src, dst)
   }
@@ -251,14 +298,24 @@ export function buildZhTwHostErrors(pairs) {
 }
 
 // Runtime character map derived from OpenCC `s2twp` + Taiwan MOE standard overrides
-// for every Han character in `ZH`, host error tables, and common DSH UI characters.
+// for every Han character in `ZH`, host error tables, release notes, mobile strings,
+// and the legacy runtime character table.
 function buildRuntimeCharMap() {
-  const chars = new Set('打开关闭设置保存删除新建编辑查看复制粘贴发送取消确认搜索链接文件目录路径用户账号密码语言主题浅色深色系统默认错误警告成功失败加载请重试旧规划路线')
-  for (const v of Object.values(ZH)) {
-    for (const ch of v) if (/[\u4e00-\u9fff]/.test(ch)) chars.add(ch)
+  const chars = new Set(
+    LEGACY_RUNTIME_HANS +
+      '打开关闭设置保存删除新建编辑查看复制粘贴发送取消确认搜索链接文件目录路径用户账号密码语言主题浅色深色系统默认错误警告成功失败加载请重试旧规划路线',
+  )
+  const addHan = (str) => {
+    if (typeof str !== 'string') return
+    for (const ch of str) if (/[\u4e00-\u9fff]/.test(ch)) chars.add(ch)
   }
-  for (const [, tmpl] of [...HOST_ERRORS, ...LOCAL_AGENT_HOST_ERRORS]) {
-    for (const ch of tmpl) if (/[\u4e00-\u9fff]/.test(ch)) chars.add(ch)
+  for (const v of Object.values(ZH)) addHan(v)
+  for (const [, tmpl] of [...HOST_ERRORS, ...LOCAL_AGENT_HOST_ERRORS]) addHan(tmpl)
+  if (existsSync(RELEASE_NOTES_SOURCE)) {
+    addHan(readFileSync(RELEASE_NOTES_SOURCE, 'utf8'))
+  }
+  if (existsSync(MOBILE_ZH_SOURCE)) {
+    for (const v of Object.values(loadMobileZhDict(MOBILE_ZH_SOURCE))) addHan(v)
   }
   const hans = []
   const hant = []

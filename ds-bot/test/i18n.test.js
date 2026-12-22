@@ -805,7 +805,7 @@ test('hostText and localAgentHostText localize across all 7 non-English locales'
 })
 
 test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan MOE chars, and mobile parity', async () => {
-  const { ZH_TW, HOST_ERRORS_TW, LOCAL_AGENT_HOST_ERRORS_TW } = await import('../src/client/locales/zh-tw.js')
+  const { ZH_TW, HOST_ERRORS_TW, LOCAL_AGENT_HOST_ERRORS_TW, toTraditional } = await import('../src/client/locales/zh-tw.js')
   const {
     findSimplifiedLeaks,
     generateMobileZhTwModule,
@@ -813,7 +813,63 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
     ZH_TW_OUTPUT,
   } = await import('../scripts/build-zh-tw.mjs')
   assert.equal(ZH_TW['Revoke'], '撤銷')
+  assert.equal(ZH_TW['Undo'], '復原')
   assert.equal(ZH_TW['Preview after'], '預覽門檻')
+
+  // Guard against semantic reversals and polysemous mis-substitutions in zh-TW.
+  assert.equal(
+    ZH_TW['Local credentials were cleared, but remote revocation was not confirmed.'],
+    '本地憑據已清除，但未能確認遠端憑據已撤銷。',
+  )
+  assert.equal(
+    ZH_TW['Your ChatGPT session expired or was revoked. Sign in again.'],
+    '你的 ChatGPT 會話已過期或被撤銷，請重新登入。',
+  )
+  assert.equal(toTraditional('会话已过期或被撤销'), '會話已過期或被撤銷')
+  assert.equal(
+    ZH_TW['Unsent messages and attachments could not be saved and will be removed.'],
+    '未傳送的訊息和附件未能儲存，重新載入後將會丟失。',
+  )
+  assert.equal(ZH_TW['Talks to'], '對話對象')
+  assert.equal(ZH_TW['Talks to {bot}'], '對話對象 {bot}')
+  assert.equal(ZH_TW['Custom API'], '自訂接口')
+  assert.equal(ZH_TW['Endpoint'], '接口地址')
+  assert.equal(ZH_TW['No items'], '沒有項目')
+  assert.equal(ZH_TW['Items'], '項目')
+  assert.equal(ZH_TW['Connection lost. Reconnect now'], '連線異常，點選立即重連')
+  assert.equal(ZH_TW['Stage {n} passed · now stage {m}: {next}'], '階段 {n} 已通過 · 進入階段 {m}：{next}')
+  assert.equal(ZH_TW['Evidence: {text}'], '通過的依據：{text}')
+  assert.equal(ZH_TW['Create an app in the developer console and add a robot.'], '在開發者後台建立應用，新增機器人。')
+  assert.equal(ZH_TW['The model service blocked the content'], '模型服務的內容審核攔截了這條內容')
+  assert.equal(ZH_TW['Binary'], '二進位')
+  assert.equal(ZH_TW['Binary file'], '二進位檔案')
+  assert.equal(ZH_TW['At most {max} models can be kept'], '最多只能保留 {max} 個模型')
+  assert.ok(
+    HOST_ERRORS_TW.some(([, tmpl]) => tmpl === '最多只能保留 $1 個模型'),
+    'HOST_ERRORS_TW must keep 只能 (not 隻能) for model limit error',
+  )
+  assert.equal(ZH_TW['Extensions'], '擴充功能')
+  assert.match(
+    ZH_TW['Choose the agent’s tools and how it works. Use Standard mode for everyday tasks, or Creator mode to add capabilities to DSH.'],
+    /擴充 DSH 的能力/,
+  )
+  assert.equal(ZH_TW['Global plugins'], '全域外掛')
+  assert.equal(ZH_TW['Disabled globally; agent presets provide it per session'], '全域已停用，由 Agent 預設按會話提供')
+  assert.equal(ZH_TW['Exposes port on all interfaces; use a wss:// proxy'], '會在全部網路卡暴露埠，請配合 wss:// 代理使用')
+  assert.equal(toTraditional('优化桌面端文字选中'), '優化桌面端文字選中')
+  assert.equal(toTraditional('打开团队列表'), '打開團隊列表')
+
+  // Runtime `toTraditional()` must convert zh release notes without Simplified leaks.
+  const releaseNotes = JSON.parse(readFileSync(new URL('../src/shared/release-notes.json', import.meta.url), 'utf8'))
+  const releaseNoteLeaks = []
+  for (const entry of releaseNotes.releases ?? []) {
+    const zhNote = entry?.notes?.zh
+    if (!zhNote) continue
+    const converted = toTraditional(JSON.stringify(zhNote))
+    const found = findSimplifiedLeaks(converted)
+    if (found.length) releaseNoteLeaks.push(`${entry.version}: ${[...new Set(found)].join('')}`)
+  }
+  assert.deepEqual(releaseNoteLeaks, [], `Simplified leaks in runtime-converted release notes:\n${releaseNoteLeaks.join('\n')}`)
 
   // Compact delta module must stay small instead of duplicating all ~4k ZH entries.
   const zhTwSrc = readFileSync(ZH_TW_OUTPUT, 'utf8')
@@ -829,7 +885,7 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   for (const forbidden of ['爲', '佔', '裏', '啓', '鍾', '賬']) {
     assert.ok(!runtimeHant.includes(forbidden), `RUNTIME_HANT must not contain non-TW variant ${forbidden}`)
   }
-  for (const required of ['為', '裡', '啟', '鐘', '帳']) {
+  for (const required of ['為', '裡', '啟', '鐘', '帳', '優']) {
     assert.ok(runtimeHant.includes(required), `RUNTIME_HANT must contain Taiwan standard ${required}`)
   }
 
@@ -851,6 +907,6 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   const mobileZhTwSrc = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8')
   assert.equal(mobileZhTwSrc, generateMobileZhTwModule(), 'mobile/src/ui/locales/zh-tw.ts drifted from build-zh-tw.mjs')
   assert.doesNotMatch(mobileZhTwSrc, /[“”‘’]/, 'mobile/src/ui/locales/zh-tw.ts must use Taiwan corner brackets 「」')
-  assert.doesNotMatch(mobileZhTwSrc, /二維碼|標籤頁|許可權|這臺/, 'mobile/src/ui/locales/zh-tw.ts contains Mainland terms')
+  assert.doesNotMatch(mobileZhTwSrc, /二維碼|標籤頁|許可權|這臺|映象|團佇列表/, 'mobile/src/ui/locales/zh-tw.ts contains Mainland/corrupted terms')
   assert.deepEqual(leaks, [], `Simplified character leaks in zh-tw:\n${leaks.join('\n')}`)
 })

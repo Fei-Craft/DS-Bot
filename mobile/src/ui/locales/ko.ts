@@ -57,6 +57,7 @@ export const MOBILE_KO: Record<string, string> = {
   'Needs you': '확인 필요',
   'Nothing needs you': '확인이 필요한 항목이 없습니다',
   'Version': '버전',
+  '1 new': '새 메시지 1개',
   '{count} new': '새 메시지 {count}개',
   'asked for work': '이(가) 작업을 요청했습니다',
   'replied': '이(가) 답장했습니다',
