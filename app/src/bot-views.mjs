@@ -757,18 +757,27 @@ export class BotViews {
         || Number(b.visibleNow === true) - Number(a.visibleNow === true)
         || b.lastUsedSeq - a.lastUsedSeq)
       .map(entry => {
-        const contents = this.#liveContents(entry)
+        let contents = null
+        let url = ''
+        let loading = entry.initialLoading === true
+        try {
+          contents = this.#liveContents(entry)
+          url = redactDiagnosticUrl(this.#urlOf(entry))
+          loading = (contents?.isLoading?.() ?? false) || entry.initialLoading === true
+        } catch {
+          url = redactDiagnosticUrl(entry.fallbackUrl || 'about:blank')
+        }
         const attached = entry.sessions.size > 0
         const recentlyAttached = !attached && entry.lastAttachedAt > 0 && now - entry.lastAttachedAt <= RECENT_ATTACH_MS
         return {
           botId: entry.botId,
           tabId: entry.tabId,
-          url: redactDiagnosticUrl(this.#urlOf(entry)),
+          url,
           lastUrl: redactDiagnosticUrl(entry.lastNavigatedUrl || ''),
           attached,
           recentlyAttached,
           visible: entry.visibleNow === true,
-          loading: (contents?.isLoading?.() ?? false) || entry.initialLoading === true,
+          loading,
           live: contents !== null,
           error: entry.error ? String(entry.error).replace(/\s+/gu, ' ').trim().slice(0, 120) : null,
         }
@@ -1210,6 +1219,7 @@ export class BotViews {
         entry.debuggerAttached = false
         entry.previewEmulating = false
         entry.mainFrameId = undefined
+        entry.detachedChildSessions.clear()
       })
     }
     const attached = typeof debuggerApi.isAttached === 'function' ? debuggerApi.isAttached() : entry.debuggerAttached
@@ -1293,6 +1303,7 @@ export class BotViews {
       entry.debuggerAttached = false
       entry.previewEmulating = false
       entry.mainFrameId = undefined
+      entry.detachedChildSessions.clear()
       return
     }
     if (entry.pendingNativeDetaches > 0) return
@@ -1304,6 +1315,7 @@ export class BotViews {
     entry.debuggerAttached = false
     entry.previewEmulating = false
     entry.mainFrameId = undefined
+    entry.detachedChildSessions.clear()
     if (restorePreview && this.#views.get(entry.tabId) === entry && !contents.isDestroyed()) {
       void this.#applyPreviewEmulation(entry, entry.desiredPreviewAppearance, { internal: true }).catch(() => {})
     }
@@ -1391,7 +1403,6 @@ export class BotViews {
       const had = entry.sessions.delete(socket)
       if (had) entry.lastAttachedAt = Date.now()
       entry.sessionMaps.delete(socket)
-      if (entry.sessions.size === 0) entry.detachedChildSessions.clear()
       let removed = had
       for (const [sessionId, route] of [...sessions]) {
         if (route.entry === entry) {
@@ -1540,12 +1551,14 @@ export class BotViews {
               let changed = true
               while (changed) {
                 changed = false
-                for (const [id, candidate] of sessions) {
-                  if (candidate.entry === route.entry && (removed.has(id) || (candidate.parentNativeId && removed.has(candidate.parentNativeId)))) {
-                    sessions.delete(id)
-                    removed.add(id)
-                    this.#rememberDetachedChildSession(route.entry, id)
-                    changed = true
+                for (const sessionMap of route.entry.sessionMaps.values()) {
+                  for (const [id, candidate] of sessionMap) {
+                    if (candidate.entry === route.entry && (removed.has(id) || (candidate.parentNativeId && removed.has(candidate.parentNativeId)))) {
+                      sessionMap.delete(id)
+                      removed.add(id)
+                      this.#rememberDetachedChildSession(route.entry, id)
+                      changed = true
+                    }
                   }
                 }
               }

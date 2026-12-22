@@ -1893,16 +1893,16 @@ test('late Target.detachedFromTarget carrying a removed childSessionId does not 
   await request(socket, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
   const dbg = views[0].webContents.debugger
 
-  // Attach parent OOPIF session and nested child session, then detach parent (cascades nested child).
-  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'parent-s1', targetInfo: { targetId: 'f1', type: 'iframe' } }, '')
-  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'nested-s2', targetInfo: { targetId: 'f2', type: 'iframe' } }, 'parent-s1')
-  dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'parent-s1', targetId: 'f1' }, '')
-
   const receivedEvents = []
   socket.on('message', raw => {
     const msg = JSON.parse(raw.toString())
     if (msg.method) receivedEvents.push(msg)
   })
+  // Attach parent OOPIF session and nested child session, then detach parent (cascades nested child).
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'parent-s1', targetInfo: { targetId: 'f1', type: 'iframe' } }, '')
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'nested-s2', targetInfo: { targetId: 'f2', type: 'iframe' } }, 'parent-s1')
+  dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'parent-s1', targetId: 'f1' }, '')
+
   // Out-of-order/late detach, attach, and non-detach events carrying already-removed sessions must not resurrect them.
   dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'nested-s2', targetId: 'f2' }, 'parent-s1')
   dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f1', url: 'https://other.example/' } }, 'parent-s1')
@@ -1917,15 +1917,54 @@ test('late Target.detachedFromTarget carrying a removed childSessionId does not 
   const staleRace = await request(socket, 4, 'Runtime.evaluate', { expression: '1' }, 'race-s3')
   assert.match(staleRace.error?.message ?? '', /Unknown target session/u)
   assert.equal(
-    receivedEvents.filter(ev => ev.method === 'Target.attachedToTarget' && ev.params?.sessionId === 'parent-s1').length <= 1,
-    true,
-    'suppressed late parent-s1 Target.attachedToTarget must not be forwarded a second time',
+    receivedEvents.filter(ev => ev.method === 'Target.attachedToTarget' && ev.params?.sessionId === 'parent-s1').length,
+    1,
+    'only the initial parent-s1 Target.attachedToTarget should be forwarded, never the suppressed late attach',
   )
   assert.equal(
     receivedEvents.some(ev => ev.method === 'Target.attachedToTarget' && ev.params?.sessionId === 'race-s3'),
     false,
     'suppressed alreadyDetached race-s3 Target.attachedToTarget must not be forwarded to CDP clients',
   )
+})
+
+test('detached child session tombstones survive client reconnect while native debugger stays attached', async t => {
+  const { manager, views } = fixture()
+  t.after(() => manager.dispose())
+  const entry = manager.create('a', { tabId: 'T1' })
+  const endpoint = await manager.endpoint('a')
+  const socket1 = await openSocket(endpoint)
+  t.after(() => socket1.close())
+  await request(socket1, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+  const dbg = views[0].webContents.debugger
+  const origSend = dbg.sendCommand.bind(dbg)
+  let releaseDetach
+  dbg.sendCommand = async (method, params, sessionId) => {
+    if (method === 'Target.detachFromTarget' && params?.sessionId === 'parent-s1') {
+      await new Promise(resolve => { releaseDetach = resolve })
+    }
+    return origSend(method, params, sessionId)
+  }
+
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'parent-s1', targetInfo: { targetId: 'f1', type: 'iframe' } }, '')
+  // Start client-initiated detach while keeping native debugger attached (pendingNativeDetaches > 0).
+  const detachPromise = request(socket1, 2, 'Target.detachFromTarget', { sessionId: 'parent-s1' })
+  await waitUntil(() => typeof releaseDetach === 'function', 'native Target.detachFromTarget did not start')
+
+  // Disconnect first client and reconnect a second client before native detach completes.
+  socket1.close()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const socket2 = await openSocket(endpoint)
+  t.after(() => socket2.close())
+  await request(socket2, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
+
+  // Late message on parent-s1 must NOT resurrect it across reconnect while debugger stayed attached.
+  dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f1', url: 'https://other.example/' } }, 'parent-s1')
+  const stale = await request(socket2, 2, 'Runtime.evaluate', { expression: '1' }, 'parent-s1')
+  assert.match(stale.error?.message ?? '', /Unknown target session/u)
+
+  releaseDetach()
+  await detachPromise.catch(() => {})
 })
 
 test('redactDiagnosticUrl strips credentials, queries, fragments, and non-http payloads', () => {
