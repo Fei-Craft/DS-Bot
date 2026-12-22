@@ -599,6 +599,7 @@ export function install(rt) {
     noteReads.clear()
     noteWarming = undefined
     noteWarmingEpoch = -1
+    rt.ledger?.invalidateReadOnlyFreshness?.()
     hadPersistedTeam = parsed !== null && parsed !== undefined && (
       Object.keys(parsed.bots ?? {}).length > 0
       || Object.keys(parsed.rooms ?? {}).length > 0
@@ -1008,10 +1009,70 @@ export function install(rt) {
     rt.onApiStoreSync?.()
     void rt.onPluginsStoreSync?.()
   }
+  const LEDGER_PRELOAD_LIMIT = 32
+  const activeLedgerBooks = () => {
+    const names = []
+    const seen = new Set()
+    const push = (book) => {
+      if (names.length >= LEDGER_PRELOAD_LIMIT || seen.has(book)) return
+      seen.add(book)
+      names.push(book)
+    }
+    const now = new Date()
+    const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`
+    push(`events-${ym}`)
+    const bots = Object.values(state.bots ?? {}).filter(bot => bot && typeof bot.id === 'string' && bot.id !== '')
+    for (const bot of bots) {
+      if (names.length >= LEDGER_PRELOAD_LIMIT) break
+      if (bot.private === true) push(`events-priv-${bot.id}-${ym}`)
+    }
+    if (names.length < LEDGER_PRELOAD_LIMIT) {
+      const rooms = Object.values(state.rooms ?? {})
+        .filter(room => room && typeof room.id === 'string' && room.id !== '')
+        .sort((a, b) => {
+          const aTime = a.log?.at(-1)?.time ?? a.updatedAt ?? a.createdAt ?? 0
+          const bTime = b.log?.at(-1)?.time ?? b.updatedAt ?? b.createdAt ?? 0
+          return bTime - aTime
+        })
+      for (const room of rooms) {
+        if (names.length >= LEDGER_PRELOAD_LIMIT) break
+        push(`group-${room.id}`)
+      }
+    }
+    if (names.length < LEDGER_PRELOAD_LIMIT) {
+      // Prioritize recently active bot pairs from exchanges before falling back to bot-id pairs,
+      // stopping as soon as the cache budget is filled (bounded by LEDGER_PRELOAD_LIMIT, never O(N^2)).
+      const botIds = bots.map(bot => bot.id)
+      const botSet = new Set(botIds)
+      const exchanges = Array.isArray(state.exchanges) ? state.exchanges : []
+      for (let i = exchanges.length - 1; i >= 0 && names.length < LEDGER_PRELOAD_LIMIT; i -= 1) {
+        const ex = exchanges[i]
+        if (typeof ex?.from === 'string' && typeof ex?.to === 'string' && ex.from !== ex.to && botSet.has(ex.from) && botSet.has(ex.to)) {
+          push(`pair-${ex.from < ex.to ? `${ex.from}-${ex.to}` : `${ex.to}-${ex.from}`}`)
+        }
+      }
+      for (let i = 0; i < botIds.length && names.length < LEDGER_PRELOAD_LIMIT; i += 1) {
+        for (let j = i + 1; j < botIds.length && names.length < LEDGER_PRELOAD_LIMIT; j += 1) {
+          const a = botIds[i]
+          const b = botIds[j]
+          if (a !== b) push(`pair-${a < b ? `${a}-${b}` : `${b}-${a}`}`)
+        }
+      }
+    }
+    return names
+  }
+  const scheduleLedgerPreload = () => {
+    if (stopped || typeof rt.ledger?.preload !== 'function') return
+    queueMicrotask(() => {
+      if (stopped || typeof rt.ledger?.preload !== 'function') return
+      void Promise.resolve(rt.ledger.preload(activeLedgerBooks())).catch(() => {})
+    })
+  }
   const syncReadOnly = () => {
     if (storeReady && adopting === undefined && (stuck !== undefined || holder !== undefined) && stamp() !== seen) {
       adopt(readFileState())
       notifyStoreSync()
+      scheduleLedgerPreload()
     }
   }
 
@@ -1098,6 +1159,7 @@ export function install(rt) {
     notifyStoreSync()
     if (holder !== undefined) {
       queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
+      scheduleLedgerPreload()
       return
     }
     if (teamWriteAccess() === 'locked') {
@@ -1124,8 +1186,9 @@ export function install(rt) {
         warn('ds-bot: saving the migrated Bot team failed: %s', error)
       }
     }
-    // Warm externalized segment notes concurrently in the background without blocking startup.
+    // Warm externalized segment notes and active ledger books concurrently in the background without blocking startup.
     if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
+    scheduleLedgerPreload()
     // Not awaited: renaming a session must not hold up the first roster read.
     for (const room of stale) void rt.retitleRoom(room)
   })()
@@ -1202,6 +1265,7 @@ export function install(rt) {
       stuck = next.stuck
       const { foldedOpenParts } = adopt(next.state)
       notifyStoreSync()
+      scheduleLedgerPreload()
       const storageMigrated = !stopped && stuck === undefined && readOnly() === undefined ? await runStorageMigrations() : false
       return foldedOpenParts || storageMigrated
     })
@@ -1243,6 +1307,7 @@ export function install(rt) {
         warnedReadOnly = false
         const { foldedOpenParts } = adopt(readFileState())
         notifyStoreSync()
+        scheduleLedgerPreload()
         const storageMigrated = !stopped && stuck === undefined ? await runStorageMigrations() : false
         void retireParts()
         if ((foldedOpenParts || storageMigrated) && !(state.retiredParts?.length > 0) && stuck === undefined && !stopped) {
@@ -1288,6 +1353,7 @@ export function install(rt) {
             seen = next.seen
             stuck = next.stuck
             adopt(next.state)
+            scheduleLedgerPreload()
             synced = true
           }
         }
