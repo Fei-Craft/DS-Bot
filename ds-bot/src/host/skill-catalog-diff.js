@@ -1,8 +1,11 @@
 // Incremental diff projection for DSH `skill-catalog` replacement messages.
-// When a session already has a visible skill catalog on its surface and a later
-// update changes only a subset of skills (e.g. pack load/unload), rewrites the
-// newly appended update text into a compact lossless delta while preserving the
-// complete `source.entries` metadata required by `dsh-tool-skill` digest checks.
+// When a session already has an intact baseline complete skill catalog on its
+// surface and a later update changes only a subset of skills (e.g. pack load/unload),
+// rewrites the newly appended update text into a compact lossless delta while
+// preserving `source.entries` for `dsh-tool-skill` digest checks. If earlier
+// compaction ever shadows the baseline full catalog while a compact diff survives,
+// automatically restores a complete visible catalog so baseline skills never vanish.
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
 function escapeText(value) {
   return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -20,17 +23,58 @@ function readEntries(source) {
   return out
 }
 
-export function latestVisibleCatalogEntries(session) {
+function isBaselineCompleteCatalog(source) {
+  return source?.kind === 'skill-catalog'
+    && source.archived !== true
+    && source.incomplete !== true
+    && source.compactDiff !== true
+}
+
+export function scanSurfaceCatalogState(session) {
   const nodes = session?.surface?.nodes
-  if (!Array.isArray(nodes) || typeof session?.eventAt !== 'function') return undefined
-  for (let i = nodes.length - 1; i >= 0; i -= 1) {
+  if (!Array.isArray(nodes) || typeof session?.eventAt !== 'function') {
+    return { hasBaseline: false, latestEntries: undefined, orphanedCompactDiffEntries: undefined }
+  }
+  let hasBaseline = false
+  let latestEntries
+  let latestCompactDiffEntries
+  for (let i = 0; i < nodes.length; i += 1) {
     const event = session.eventAt(nodes[i])
     if (event?.type !== 'user/message' || event.data?.source?.kind !== 'skill-catalog') continue
-    if (event.data.source.archived === true) continue
-    const entries = readEntries(event.data.source)
-    if (entries !== undefined) return entries
+    const source = event.data.source
+    if (source.archived === true) continue
+    const entries = readEntries(source)
+    if (isBaselineCompleteCatalog(source) && entries !== undefined) {
+      hasBaseline = true
+      latestEntries = entries
+    } else if (source.compactDiff === true && entries !== undefined) {
+      latestEntries = entries
+      latestCompactDiffEntries = entries
+    }
   }
-  return undefined
+  return {
+    hasBaseline,
+    latestEntries: hasBaseline ? latestEntries : undefined,
+    orphanedCompactDiffEntries: !hasBaseline ? latestCompactDiffEntries : undefined,
+  }
+}
+
+export function latestVisibleCatalogEntries(session) {
+  return scanSurfaceCatalogState(session).latestEntries
+}
+
+export function buildFullSkillCatalogText(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return null
+  const lines = [
+    '<system-reminder>',
+    'The following skills are currently available in this session:',
+    '',
+    ...entries.map(entry => `- \`${entry.name}\`: ${escapeText(entry.description)}`),
+    '',
+    'Call the `skill` tool with the exact skill name before acting on a matching task.',
+    '</system-reminder>',
+  ]
+  return lines.join('\n')
 }
 
 export function buildSkillCatalogDiffText(prevEntries, nextEntries, { incomplete = false, originalText = '' } = {}) {
@@ -114,8 +158,31 @@ export function installSkillCatalogDiff(rt) {
     const hasUpdate = decision.messages.some(
       msg => msg?.role === 'user' && msg.source?.kind === 'skill-catalog' && msg.source?.update === true,
     )
-    if (!hasUpdate) return decision
-    const prevEntries = latestVisibleCatalogEntries(agent?.session)
+    const state = scanSurfaceCatalogState(agent?.session)
+
+    if (!hasUpdate) {
+      // Self-heal: if earlier compaction shadowed the baseline full catalog while a
+      // compactDiff message remained in the tail, re-emit the complete catalog text
+      // so baseline skills stay visible to the model.
+      if (state.orphanedCompactDiffEntries !== undefined && state.orphanedCompactDiffEntries.length > 0) {
+        const fullText = buildFullSkillCatalogText(state.orphanedCompactDiffEntries)
+        if (fullText !== null) {
+          const restored = createUserMessage({
+            content: [{ type: 'text', text: fullText }],
+            source: {
+              kind: 'skill-catalog',
+              form: 'catalog',
+              update: true,
+              restoredBaseline: true,
+              entries: state.orphanedCompactDiffEntries,
+            },
+          })
+          return { ...decision, messages: [...decision.messages, restored] }
+        }
+      }
+      return decision
+    }
+    const prevEntries = state.latestEntries
     if (prevEntries === undefined) return decision
 
     let changed = false

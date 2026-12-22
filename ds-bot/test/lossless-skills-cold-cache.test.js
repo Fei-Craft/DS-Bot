@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { Context } from '@deepseek-ai/cordis'
+import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import {
   collapseRepeatedLines,
   compactPrettyJson,
@@ -77,6 +85,16 @@ describe('tool-result-normalize (lossless ingestion)', () => {
     const collapsed = collapseRepeatedLines(raw)
     assert.ok(collapsed.includes('WARN: retrying connection\n[... repeated 11 more times ...]'))
     assert.ok(collapsed.includes('done\n\n\ntail'))
+  })
+
+  test('preserves raw bare carriage returns that are not terminal progress bars', () => {
+    const rawData = `${'A'.repeat(100)}\rB`
+    assert.equal(stripAnsiAndProgress(rawData), rawData)
+    // Multi-frame progress updates (with % or ANSI erase) still collapse to final frame.
+    const progress = 'Downloading 10%\rDownloading 50%\rDownloading 100%'
+    assert.equal(stripAnsiAndProgress(progress), 'Downloading 100%')
+    const ansiErase = '\x1b[2K\rStep 1\r\x1b[2K\rDone'
+    assert.equal(stripAnsiAndProgress(ansiErase), 'Done')
   })
 
   test('compacts pretty-printed JSON losslessly while preserving 64-bit snowflake integers', () => {
@@ -214,6 +232,52 @@ describe('skill-catalog-diff (incremental updates)', () => {
     assert.deepEqual(decision.messages[0].source.entries, nextEntries)
     assert.ok(decision.messages[0].content[0].text.includes('`extra-skill`'))
   })
+
+  test('refuses to emit compactDiff when no complete baseline catalog remains on surface, and self-heals orphaned compactDiff', async () => {
+    const { session } = createFakeSession()
+    session.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    // Simulate post-compaction surface where baseline catalog was shadowed and only a compactDiff remains.
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '<system-reminder>\nAdded skills:\n- `s3`: Three\n</system-reminder>' }],
+      source: { kind: 'skill-catalog', form: 'catalog', update: true, compactDiff: true, entries: baseEntries },
+    }), { surfaceOp: 'append' })
+
+    let listener
+    const rt = {
+      ctx: { on(event, fn) { if (event === 'agent/pre-step') listener = fn; return () => {} } },
+      isBotSession: id => id === session.id,
+      contextRuntime: { isLocal: () => false },
+    }
+    installSkillCatalogDiff(rt)
+
+    // Case 1: Incoming full replacement catalog must NOT be collapsed to a diff when no baseline exists.
+    const nextEntries = [...baseEntries, { name: 'extra-skill', description: 'Extra workflow.' }]
+    const fullText = nextEntries.map(e => `- \`${e.name}\`: ${e.description}`).join('\n')
+    const updateMsg = createUserMessage({
+      content: [{ type: 'text', text: fullText }],
+      source: { kind: 'skill-catalog', form: 'catalog', update: true, entries: nextEntries },
+    })
+    const decisionUpdate = await listener(
+      { agent: { id: session.id, session }, signal: new AbortController().signal },
+      async () => ({ kind: 'allow', messages: [updateMsg] }),
+    )
+    assert.equal(decisionUpdate.messages[0].source.compactDiff, undefined)
+    assert.equal(decisionUpdate.messages[0].content[0].text, fullText)
+
+    // Case 2: No incoming update (DSH digest matched compactDiff.source.entries) -> hook self-heals by restoring full baseline text.
+    const decisionHeal = await listener(
+      { agent: { id: session.id, session }, signal: new AbortController().signal },
+      async () => ({ kind: 'allow', messages: [] }),
+    )
+    assert.equal(decisionHeal.messages.length, 1)
+    assert.equal(decisionHeal.messages[0].source.kind, 'skill-catalog')
+    assert.equal(decisionHeal.messages[0].source.compactDiff, undefined)
+    assert.equal(decisionHeal.messages[0].source.restoredBaseline, true)
+    assert.deepEqual(decisionHeal.messages[0].source.entries, baseEntries)
+    for (const entry of baseEntries) {
+      assert.ok(decisionHeal.messages[0].content[0].text.includes(`\`${entry.name}\``))
+    }
+  })
 })
 
 describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
@@ -319,5 +383,172 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
 
     const plan = planColdCacheCompaction(session, { beforeSeq: turn3.seq })
     assert.equal(plan.items.some(i => i.seq === baseline.seq), false)
+  })
+
+  test('never archives non-skill tool results containing <skill_content>, preserves user prompt in skill-invocation, and excludes partial edit/pruned read from supersession', () => {
+    const { session } = createFakeSession({ cwd: '/repo' })
+    session.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+
+    // Turn 1
+    session.append('turn/start', { turn: 1 })
+    // 1. A `read` tool whose file happens to contain `<skill_content name="evil">` must NOT be treated as a skill result!
+    const fakeSkillFile = `<skill_content name="evil">\n${'Injected payload. '.repeat(120)}\n</skill_content>`
+    session.append('tool/call', { callId: 'call-read-fake-skill', name: 'read', arguments: JSON.stringify({ path: 'test/fixture.js' }) })
+    const readFakeSkill = session.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call-read-fake-skill', content: [{ type: 'text', text: fakeSkillFile }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    // 2. A `skill-invocation` user/message with user instructions outside `<skill_content>` must keep user instructions verbatim!
+    const userPrompt = 'Please migrate auth.ts with strict null checks.'
+    const skillInvocText = `${userPrompt}\n\n<skill_content name="ts-migrate">\n${'Migration steps. '.repeat(120)}\n</skill_content>\n\nExtra user constraint: keep exports.`
+    const skillInvoc = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: skillInvocText }],
+      source: { kind: 'skill-invocation', name: 'ts-migrate' },
+    }), { surfaceOp: 'append' })
+
+    // 3. Full read of `src/keep.js` followed ONLY by partial `edit` must NOT be superseded!
+    const keepBody = 'export const v = 1;\n'.repeat(120)
+    session.append('tool/call', { callId: 'call-read-keep', name: 'read', arguments: JSON.stringify({ path: 'src/keep.js' }) })
+    const readKeep = session.append('tool/result', {
+      turn: 1,
+      step: 2,
+      message: createToolResultMessage({ callId: 'call-read-keep', content: [{ type: 'text', text: keepBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    // 4. Full read of `src/pruned.js` followed ONLY by an already-pruned read must NOT be superseded!
+    session.append('tool/call', { callId: 'call-read-pruned-1', name: 'read', arguments: JSON.stringify({ path: 'src/pruned.js' }) })
+    const readPruned1 = session.append('tool/result', {
+      turn: 1,
+      step: 3,
+      message: createToolResultMessage({ callId: 'call-read-pruned-1', content: [{ type: 'text', text: keepBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    // 5. Chained reads of `src/chain.js` (read1 -> read2 -> read3): read1 must cite latest surviving `call-chain-3`!
+    session.append('tool/call', { callId: 'call-chain-1', name: 'read', arguments: JSON.stringify({ path: 'src/chain.js' }) })
+    const chain1 = session.append('tool/result', {
+      turn: 1,
+      step: 4,
+      message: createToolResultMessage({ callId: 'call-chain-1', content: [{ type: 'text', text: keepBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('tool/call', { callId: 'call-chain-2', name: 'read', arguments: JSON.stringify({ path: 'src/chain.js' }) })
+    session.append('tool/result', {
+      turn: 1,
+      step: 5,
+      message: createToolResultMessage({ callId: 'call-chain-2', content: [{ type: 'text', text: keepBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    // Turn 2 (protected)
+    session.append('turn/start', { turn: 2 })
+    session.append('tool/call', { callId: 'call-edit-keep', name: 'edit', arguments: JSON.stringify({ path: 'src/keep.js' }) })
+    session.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call-edit-keep', content: [{ type: 'text', text: 'Edited 1 line' }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('tool/call', { callId: 'call-read-pruned-2', name: 'read', arguments: JSON.stringify({ path: 'src/pruned.js' }) })
+    session.append('tool/result', {
+      turn: 2,
+      step: 2,
+      message: createToolResultMessage({ callId: 'call-read-pruned-2', content: [{ type: 'text', text: 'head\n[... tool result middle pruned ...]\ntail' }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('tool/call', { callId: 'call-chain-3', name: 'read', arguments: JSON.stringify({ path: 'src/chain.js' }) })
+    session.append('tool/result', {
+      turn: 2,
+      step: 3,
+      message: createToolResultMessage({ callId: 'call-chain-3', content: [{ type: 'text', text: `${keepBody}\n// v3` }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    const turn3 = session.append('turn/start', { turn: 3 })
+    const plan = planColdCacheCompaction(session, { beforeSeq: turn3.seq })
+
+    assert.equal(plan.items.some(i => i.seq === readFakeSkill.seq), false, 'non-skill read containing <skill_content> must never be archived')
+    assert.equal(plan.items.some(i => i.seq === readKeep.seq), false, 'partial edit must not supersede prior full read')
+    assert.equal(plan.items.some(i => i.seq === readPruned1.seq), false, 'pruned read must not supersede prior intact read')
+
+    const invocItem = plan.items.find(i => i.seq === skillInvoc.seq)
+    assert.ok(invocItem, 'skill-invocation block should be archived')
+    assert.ok(invocItem.replacementText.includes(userPrompt), 'user prompt before <skill_content> must stay verbatim')
+    assert.ok(invocItem.replacementText.includes('Extra user constraint: keep exports.'), 'user text after </skill_content> must stay verbatim')
+    assert.ok(!invocItem.replacementText.includes('Migration steps.'))
+
+    const chain1Item = plan.items.find(i => i.seq === chain1.seq)
+    assert.ok(chain1Item, 'chain1 should be superseded')
+    assert.ok(chain1Item.replacementText.includes('call-chain-3'), 'chained read must cite latest surviving superseder call-chain-3')
+  })
+
+  test('real pinned DSH Session + JSONL persistence + TokenMeter accepts compactColdCacheSurface replacements cleanly', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-cold-cache-real-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+
+    const ctx = new Context()
+    await mountAgentLoopTestDependencies(ctx)
+    await ctx.plugin(jsonlPersistence, { root: dir, compression: 'none' })
+    await ctx.plugin(TokenMeter)
+    const tokenMeter = ctx.get('tokenMeter')
+    assert.ok(tokenMeter, 'TokenMeter service should be ready')
+    t.after(async () => ctx.fiber.dispose())
+
+    const session = ctx.sessions.create(SessionId('cold-cache-real-1'), {
+      id: SessionId('cold-cache-real-1'),
+      cwd: '/repo',
+      meta: { cwd: '/repo' },
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+    })
+    session.append('system/message', {
+      message: { role: 'system', content: [{ type: 'text', text: 'You are a helpful Bot.' }] },
+    }, { surfaceOp: 'append' })
+
+    // Turn 1 (old)
+    session.append('turn/start', { turn: 1 })
+    const invocText = `Apply formatting.\n<skill_content name="fmt">\n${'Formatting rules. '.repeat(220)}\n</skill_content>`
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: invocText }],
+      source: { kind: 'skill-invocation', name: 'fmt' },
+    }), { surfaceOp: 'append' })
+
+    const callId1 = ToolCallId('call-read-real-1')
+    const callId2 = ToolCallId('call-read-real-2')
+    const bigFile = 'const value = 42;\n'.repeat(220)
+    session.append('tool/call', { turn: 1, step: 1, callId: callId1, name: 'read', arguments: JSON.stringify({ path: 'src/demo.js' }) })
+    session.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: callId1, content: [{ type: 'text', text: bigFile }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('turn/end', { turn: 1, reason: { kind: 'stop' } })
+
+    // Turn 2 (protected)
+    session.append('turn/start', { turn: 2 })
+    session.append('tool/call', { turn: 2, step: 1, callId: callId2, name: 'read', arguments: JSON.stringify({ path: '/repo/src/demo.js' }) })
+    session.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: callId2, content: [{ type: 'text', text: `${bigFile}\n// v2` }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('turn/end', { turn: 2, reason: { kind: 'stop' } })
+
+    // Turn 3 (open waking turn)
+    const turn3 = session.append('turn/start', { turn: 3 })
+    const tokensBefore = tokenMeter.measure(session).totalTokens
+
+    const res = compactColdCacheSurface(session, {
+      beforeSeq: turn3.seq,
+      meter: tokenMeter,
+      minSavingsTokens: 500,
+    })
+    assert.equal(res.replaced.length, 2)
+    assert.ok(res.savedTokens > 500)
+
+    const tokensAfter = tokenMeter.measure(session).totalTokens
+    assert.ok(tokensAfter < tokensBefore, `expected real TokenMeter to drop (${tokensAfter} < ${tokensBefore})`)
+
+    const derived = session.deriveMessages()
+    assert.ok(derived.length >= 4)
+    const texts = derived.map(m => (m.content ?? []).map(b => b.text ?? '').join(''))
+    assert.ok(texts.some(txt => txt.includes('Apply formatting.') && txt.includes('Skill "fmt" archived')))
+    assert.ok(texts.some(txt => txt.includes('Superseded read of src/demo.js') && txt.includes(callId2)))
   })
 })

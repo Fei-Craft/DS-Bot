@@ -30,6 +30,8 @@ const EXACT_TEXT_TOOLS = new Set([
 ])
 
 const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
+const ANSI_PROGRESS_CTRL_RE = /\x1b(?:\[\d*[KJGABCD]|\[\?\d+[hl])/
+const PROGRESS_FRAME_RE = /(?:\d+\s*%|\b\d+(?:\.\d+)?\s*(?:[KMG]?B|it|files?|items?|pkgs?|steps?)\/s\b|\bETA\b|[\u2800-\u28ff]|\[[=#\-.\s>]{3,}\]|\(\d+\/\d+\)|\b\d+\/\d+\b)/i
 // Skip JSON.parse on payloads containing 16+ digit integers so 64-bit snowflake
 // IDs cannot lose precision through IEEE-754 double round-tripping.
 const LARGE_INT_RE = /(?<![\w"])-?\d{16,}(?![\w."])/
@@ -39,21 +41,32 @@ const MIN_REPEAT_RUN = 5
 const MAX_CONSECUTIVE_BLANK_LINES = 2
 const BLANK_FLOOD_THRESHOLD = 6
 
+function looksLikeProgressFrames(nonEmptyFrames) {
+  if (nonEmptyFrames.length < 3) return false
+  const earlier = nonEmptyFrames.slice(0, -1)
+  if (earlier.every(frame => PROGRESS_FRAME_RE.test(frame))) return true
+  const firstPrefix = nonEmptyFrames[0].slice(0, 6)
+  if (firstPrefix.length === 6 && nonEmptyFrames.every(frame => frame.startsWith(firstPrefix))) return true
+  return false
+}
+
 export function stripAnsiAndProgress(text) {
   if (typeof text !== 'string' || text === '') return text
-  const noAnsi = text.includes('\x1b') ? text.replace(ANSI_ESCAPE_RE, '') : text
-  if (!noAnsi.includes('\r')) return noAnsi
-  const normalized = noAnsi.replace(/\r\n/g, '\n')
-  if (!normalized.includes('\r')) return normalized
+  const normalized = text.replace(/\r\n/g, '\n')
+  if (!normalized.includes('\x1b') && !normalized.includes('\r')) return normalized
   return normalized
     .split('\n')
-    .map((line) => {
-      if (!line.includes('\r')) return line
-      const frames = line.split('\r')
-      for (let i = frames.length - 1; i >= 0; i -= 1) {
-        if (frames[i] !== '') return frames[i]
+    .map((rawLine) => {
+      const hasProgressCtrl = ANSI_PROGRESS_CTRL_RE.test(rawLine)
+      const cleanLine = rawLine.includes('\x1b') ? rawLine.replace(ANSI_ESCAPE_RE, '') : rawLine
+      if (!cleanLine.includes('\r')) return cleanLine
+      const nonEmptyFrames = cleanLine.split('\r').filter(frame => frame !== '')
+      if (nonEmptyFrames.length <= 1) return nonEmptyFrames[0] ?? ''
+      if (hasProgressCtrl || looksLikeProgressFrames(nonEmptyFrames)) {
+        return nonEmptyFrames.at(-1)
       }
-      return ''
+      // Preserve raw bare `\r` lines that do not exhibit terminal progress-bar semantics.
+      return cleanLine
     })
     .join('\n')
 }

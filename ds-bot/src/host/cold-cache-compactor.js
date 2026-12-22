@@ -21,8 +21,17 @@ const EXPLORE_PREVIEW_CHARS = 400
 const PROTECTED_TURNS = 2
 
 const EXPLORE_TOOLS = new Set(['glob', 'grep', 'list_bots', 'web_search'])
-const MUTATION_TOOLS = new Set(['write', 'edit', 'apply_patch'])
+// Only full-file overwrites (`write`) supersede an earlier full `read`; partial
+// edits (`edit`, `apply_patch`) leave untouched lines needed in working context.
+const FULL_OVERWRITE_TOOLS = new Set(['write'])
 const SKILL_CONTENT_RE = /<skill_content\s+name="([^"]+)">/
+const SKILL_CONTENT_BLOCK_RE = /<skill_content\s+name="([^"]+)">[\s\S]*?<\/skill_content>/
+
+function isAlreadyCompactedRead(text) {
+  return text.includes('[... tool result middle pruned ...]')
+    || text.startsWith('[Superseded read of ')
+    || text.includes('archived from earlier')
+}
 
 function parseToolArgs(raw) {
   if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) return raw
@@ -55,17 +64,6 @@ function extractTargetPath(args) {
     if (typeof args[key] === 'string' && args[key].trim() !== '') return args[key].trim()
   }
   return undefined
-}
-
-function extractApplyPatchPaths(args) {
-  const input = typeof args?.input === 'string' ? args.input : (typeof args?.patch === 'string' ? args.patch : '')
-  if (input === '') return []
-  const paths = []
-  for (const match of input.matchAll(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/gm)) {
-    const p = match[1]?.trim()
-    if (p) paths.push(p)
-  }
-  return paths
 }
 
 function readRangeOf(args) {
@@ -201,21 +199,23 @@ export function planColdCacheCompaction(session, {
       const call = typeof callId === 'string' ? callsById.get(callId) : undefined
       if (!call) continue
       if (call.name === 'read') {
+        const readText = isTextOnlyContent(message.content) ? textOf(message.content) : ''
+        if (!isAlreadyCompactedRead(readText)) {
+          const rawPath = extractTargetPath(call.args)
+          const pathKey = normalizePathKey(rawPath, cwd)
+          if (pathKey !== undefined) {
+            let list = fileOpsByPath.get(pathKey)
+            if (!list) fileOpsByPath.set(pathKey, list = [])
+            list.push({ seq, kind: 'read', range: readRangeOf(call.args), callId, displayPath: rawPath })
+          }
+        }
+      } else if (FULL_OVERWRITE_TOOLS.has(call.name)) {
         const rawPath = extractTargetPath(call.args)
         const pathKey = normalizePathKey(rawPath, cwd)
         if (pathKey !== undefined) {
           let list = fileOpsByPath.get(pathKey)
           if (!list) fileOpsByPath.set(pathKey, list = [])
-          list.push({ seq, kind: 'read', range: readRangeOf(call.args), callId, displayPath: rawPath })
-        }
-      } else if (MUTATION_TOOLS.has(call.name)) {
-        const rawPaths = call.name === 'apply_patch' ? extractApplyPatchPaths(call.args) : [extractTargetPath(call.args)].filter(Boolean)
-        for (const rawPath of rawPaths) {
-          const pathKey = normalizePathKey(rawPath, cwd)
-          if (pathKey === undefined) continue
-          let list = fileOpsByPath.get(pathKey)
-          if (!list) fileOpsByPath.set(pathKey, list = [])
-          list.push({ seq, kind: call.name, range: { full: true, key: 'mutation' }, callId, displayPath: rawPath })
+          list.push({ seq, kind: call.name, range: { full: true, key: 'write' }, callId, displayPath: rawPath })
         }
       }
     }
@@ -238,11 +238,17 @@ export function planColdCacheCompaction(session, {
 
     if (event.type === 'user/message') {
       const source = event.data?.source
-      if (source?.kind === 'skill-invocation' && rawChars >= MIN_SKILL_ARCHIVE_CHARS && SKILL_CONTENT_RE.test(rawText)) {
-        const skillName = extractSkillName(rawText, undefined, source)
-        if (skillName) {
-          replacementText = `[Skill "${skillName}" archived from working context (${rawChars} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
-          reason = 'skill-invocation'
+      if (source?.kind === 'skill-invocation' && source.archived !== true && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
+        const blockMatch = SKILL_CONTENT_BLOCK_RE.exec(rawText)
+        if (blockMatch && blockMatch[0].length >= MIN_SKILL_ARCHIVE_CHARS) {
+          const skillName = extractSkillName(blockMatch[0], undefined, source)
+          if (skillName) {
+            const stub = `[Skill "${skillName}" archived from working context (${blockMatch[0].length} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
+            // Replace only the `<skill_content ...>...</skill_content>` block so
+            // any surrounding user prompt or arguments stay verbatim.
+            replacementText = rawText.slice(0, blockMatch.index) + stub + rawText.slice(blockMatch.index + blockMatch[0].length)
+            reason = 'skill-invocation'
+          }
         }
       } else if (
         source?.kind === 'skill-catalog'
@@ -258,19 +264,19 @@ export function planColdCacheCompaction(session, {
       const call = typeof callId === 'string' ? callsById.get(callId) : undefined
       const isError = message.isError === true || message.ok === false
 
-      if (!isError && (call?.name === 'skill' || SKILL_CONTENT_RE.test(rawText)) && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
+      if (!isError && call?.name === 'skill' && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
         const skillName = extractSkillName(rawText, call?.args, undefined)
         if (skillName) {
           replacementText = `[Skill "${skillName}" archived from working context (${rawChars} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
           reason = 'skill-result'
         }
-      } else if (!isError && call?.name === 'read' && rawChars >= MIN_SUPERSEDED_READ_CHARS) {
+      } else if (!isError && call?.name === 'read' && rawChars >= MIN_SUPERSEDED_READ_CHARS && !isAlreadyCompactedRead(rawText)) {
         const rawPath = extractTargetPath(call.args)
         const pathKey = normalizePathKey(rawPath, cwd)
         const ops = pathKey === undefined ? undefined : fileOpsByPath.get(pathKey)
         if (ops !== undefined) {
           const myRange = readRangeOf(call.args)
-          const superseder = ops.find(op =>
+          const superseder = ops.findLast(op =>
             op.seq > seq && (
               op.kind !== 'read'
               || op.range.full === true
