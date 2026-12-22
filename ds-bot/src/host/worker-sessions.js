@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { SOURCE_KIND, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
+import { LAZY_MCP_TOOLS, SOURCE_KIND, TEAM_TOOLS, WORKER_TOOLS } from './constants.js'
 import { splitRef } from './text.js'
 import { WORKER_LIMITS, activeWorker, checkBatchSize, waitingWorker } from './worker-journal.js'
-import { compactResult, workerEnvelope, workerHistory, workerReceipt, workerTurn } from './worker-receipt.js'
+import { compactResult, workerEnvelope, workerHistory, workerJobOutcome, workerReceipt, workerTurn } from './worker-receipt.js'
 import { workerRoute } from './worker-routing.js'
 
 const workerOnly = new Set(['worker_report', 'worker_ask_router'])
@@ -17,7 +17,7 @@ const routerTools = new Set([
   'delete_section', 'group_goal', 'group_todo', 'post_to_group', 'list_capabilities', 'list_connectors',
 ])
 const privateTools = new Set(TEAM_TOOLS.filter(name => ![
-  ...workerOnly, 'read_browser', 'open_browser', 'read_document', 'list_capabilities', 'use_pack', 'drop_pack',
+  ...workerOnly, ...LAZY_MCP_TOOLS, 'read_browser', 'open_browser', 'read_document', 'list_capabilities', 'use_pack', 'drop_pack',
 ].includes(name)))
 const required = description => ({ type: 'string', required: true, description })
 const workerId = required('Exact worker_id from worker_start or worker_list.')
@@ -49,6 +49,7 @@ export function install(rt) {
   let recovering = false
   let scheduleRetry
   const settlementRetries = new Map()
+  const jobChecks = new Map()
   const roomRetries = new Map()
   const posting = new Set()
   const journal = () => rt.coordDb?.workers
@@ -72,7 +73,7 @@ export function install(rt) {
     }
     if (w.sessionId) owners.set(w.sessionId, w)
     for (const sid of w.previousSessions ?? []) {
-      owners.set(sid, { id: w.id, botId: w.botId, roomId: w.roomId, sessionId: sid, model: w.model, status: 'retired' })
+      owners.set(sid, { id: w.id, botId: w.botId, roomId: w.roomId, workDir: w.workDir, sessionId: sid, model: w.model, status: 'retired' })
     }
   }
   function index() {
@@ -87,7 +88,7 @@ export function install(rt) {
     off?.()
     owners.clear()
     awaitingFirstTurn.clear()
-    for (const retries of [settlementRetries, roomRetries]) {
+    for (const retries of [settlementRetries, roomRetries, jobChecks]) {
       for (const timer of retries.values()) clearTimeout(timer)
       retries.clear()
     }
@@ -145,7 +146,7 @@ export function install(rt) {
         const room = rt.roomOf(w.roomId)
         const bot = rt.botOf(w.botId)
         if (room?.members.includes(w.botId) && bot && !rt.deletingRooms?.has(w.roomId) && !rt.deletingBots?.has(w.botId)) {
-          await rt.postWorkerReceipt(room, bot, w.runId, receiptText(w))
+          await rt.postWorkerReceipt(room, bot, w.runId, receiptText(w), w.imOrigin)
           await rt.save()
         }
         if (disposed || rt.readOnly() !== undefined || journal() !== outbox) return
@@ -187,14 +188,54 @@ export function install(rt) {
       },
     })
   }
+  function visibleTurn(sessionId, turn) {
+    if (!Number.isInteger(turn)) return null
+    const hidden = rt.state?.exchangeTurns?.[sessionId]
+    if (!hidden?.includes(turn)) return turn
+    const skipped = new Set(hidden)
+    while (turn > 0 && skipped.has(turn)) turn--
+    return turn > 0 ? turn : null
+  }
+
+  // Keep both the execution slot and Stop control while DSH owns live jobs.
+  // job/settled wakes this path promptly. The timer covers missed events and
+  // temporary registry outages; it never starts a turn or polls a model.
+  function deferForJobs(w, fallback) {
+    if (!w.sessionId || !rt.runningJobs || !ownerActive(w)) return false
+    const jobs = rt.runningJobs(w.sessionId)
+    if (jobs?.length === 0) return false
+    if (jobChecks.has(w.runId)) return true
+    const timer = setTimeout(async () => {
+      jobChecks.delete(w.runId)
+      const live = owners.get(w.sessionId)
+      if (!ownerActive(w) || live?.runId !== w.runId || !['running', 'stopping'].includes(live.status)) return
+      try {
+        if (live.status === 'stopping') {
+          await stopWorker(live.botId, live.id, live.roomId)
+          return
+        }
+        if (deferForJobs(live, fallback)) return
+        const evidence = await rt.readSessionEvidence(live.sessionId)
+        if (!evidence?.events || !await checkTurn(live, evidence.events)) finish(live, fallback)
+      } catch (error) {
+        rt.warn('ds-bot: checking Worker jobs: %s', error.message)
+        finish(live, unknown)
+      }
+    }, 5000)
+    timer.unref?.()
+    jobChecks.set(w.runId, timer)
+    return true
+  }
+
   function finish(w, report, attempt = 0) {
     if (!ownerActive(w)) return
     let settled
     try {
+      if (deferForJobs(w, report)) return
       // Display late results at the current conversation edge, not on a
       // request the user may have scrolled past. Keep the original provenance.
       const sessionId = !w.roomId && rt.chatOf(w.botId)
-      const turn = sessionId && rt.latestTurnOf?.(sessionId)
+      const turn = sessionId && visibleTurn(sessionId, rt.latestTurnOf?.(sessionId))
       const anchor = sessionId && (sessionId !== w.parentSessionId || turn > (w.parentTurn ?? -1))
         ? { sessionId, turn: Number.isInteger(turn) ? turn : null } : undefined
       // settle checks the run and Session in its transaction. A separate read
@@ -213,6 +254,8 @@ export function install(rt) {
       return
     }
     if (!settled) return
+    clearTimeout(jobChecks.get(w.runId))
+    jobChecks.delete(w.runId)
     clearTimeout(settlementRetries.get(w.runId))
     settlementRetries.delete(w.runId)
     changed(settled)
@@ -222,7 +265,7 @@ export function install(rt) {
       else if (settled.batchClosed || settled.report.askRouter || settled.delivery === 'synthesize') void rt.kickScheduler?.({ botId: settled.botId })
       if (!settled.roomId && settled.imOrigin && !rt.deletingBots?.has(settled.botId)
         && !settled.report.askRouter && (!settled.delivery || settled.delivery === 'direct' || waitingWorker(settled))) {
-        rt.sendWorkerToIm?.(settled.imOrigin, receiptText(settled))
+        rt.sendWorkerToIm?.(settled.imOrigin, receiptText(settled), settled)
       }
       // The adapter owns ordinary idle eviction. Only discard an unsafe or stopped process.
       if (settled.sessionId && rt.isLocalAgentRef?.(settled.model) && ['stopped', 'needs_verification'].includes(settled.status)) {
@@ -233,7 +276,8 @@ export function install(rt) {
   async function checkTurn(w, events) {
     const turn = workerTurn(events, w.runId)
     if (!turn) return false
-    const report = await workerReceipt(turn, w.candidate, value => rt.redactSecrets?.(value) ?? value, w, rt.isProtectedData)
+    if (deferForJobs(w, unknown)) return true
+    const report = workerJobOutcome(turn, events) ?? await workerReceipt(turn, w.candidate, value => rt.redactSecrets?.(value) ?? value, w, rt.isProtectedData)
       .catch(error => {
         rt.warn('ds-bot: could not verify Worker evidence: %s', error.code)
         return unknown
@@ -246,6 +290,7 @@ export function install(rt) {
     // A clean part may have no turn at delivery time. Show the receipt at the
     // tail immediately, then pin it once so it doesn't follow later messages.
     if (event.type === 'turn/start' && awaitingFirstTurn.has(session.id) && Number.isInteger(event.data?.turn)
+      && !rt.state?.exchangeTurns?.[session.id]?.includes(event.data.turn)
       && !disposed && rt.readOnly() === undefined) {
       const ids = awaitingFirstTurn.get(session.id)
       awaitingFirstTurn.delete(session.id)
@@ -257,7 +302,8 @@ export function install(rt) {
       }
     }
     const w = workerOf(session.id)
-    if (!w || event.type !== 'turn/end' || w.status !== 'running') return
+    if (!w || w.status !== 'running') return
+    if (event.type !== 'turn/end' && !(event.type === 'job/settled' && jobChecks.has(w.runId))) return
     const run = w.runId
     queueMicrotask(async () => {
       const live = workerOf(session.id)
@@ -435,6 +481,15 @@ export function install(rt) {
       schedule()
     }
   }
+  async function stopRoomWorkers(roomId) {
+    const pending = rt.existingCoordDb?.()?.workers?.pendingRoom(roomId) ?? []
+    // Claim the entire entry snapshot before yielding, including queued and
+    // waiting siblings. Never rescan for work started after the stop.
+    const results = await Promise.allSettled(pending.map(w => stopWorker(w.botId, w.id, roomId)))
+    const failed = results.find(result => result.status === 'rejected')
+    if (failed) throw failed.reason
+    return pending.length > 0
+  }
   async function stopWorker(botId, id, roomId, revision) {
     const work = access(botId, id, roomId)
     if (revision !== undefined && work.revision !== revision) throw new Error('Worker changed; check its status first')
@@ -447,10 +502,14 @@ export function install(rt) {
     changed(w)
     try {
       if (!waiting && w.sessionId && ['running', 'stopping'].includes(work.status)) {
-        const agent = await rt.resolveAgent(w.sessionId)
         rt.cancelApprovals?.(w.sessionId)
-        agent.cancel({ kind: 'user' })
-        await rt.stopSessionJobs(w.sessionId)
+        let agent
+        try {
+          agent = await rt.resolveAgent(w.sessionId)
+          agent.cancel({ kind: 'user' })
+        } finally {
+          await rt.stopSessionJobs(w.sessionId)
+        }
         await agent.whenIdle?.()
       }
       finish(w, { status: 'stopped', summary: 'Stopped. Earlier changes were not undone.' })
@@ -491,7 +550,7 @@ export function install(rt) {
     return {
       botId: bot.id, roomId, ...route, answerOnly: args.answer_only === true,
       parentSessionId: exec.agent.id, parentTurn, delivery,
-      imOrigin: rt.captureImOrigin?.(exec.agent.id),
+      imOrigin: rt.captureImOrigin?.(exec.agent.id, roomId),
       title: rt.redactSecrets((args.title?.trim() || args.goal.trim().split('\n')[0]).slice(0, 120)),
       workDir: rt.workDirOf({ botId: bot.id, roomId }) ?? rt.teamFolder(), input, attachments,
     }
@@ -568,7 +627,10 @@ export function install(rt) {
   })
   tool('worker_send', 'Revise a running task at its next safe boundary or continue a settled one.', {
     worker_id: workerId, message: required('Correction, answer or follow-up'),
-  }, (bot, args, exec, key) => sendWorker(bot.id, args.worker_id, args.message, key, undefined, rt.captureImOrigin?.(exec.agent.id), roomIdOf(exec.agent.id)))
+  }, (bot, args, exec, key) => {
+    const roomId = roomIdOf(exec.agent.id)
+    return sendWorker(bot.id, args.worker_id, args.message, key, undefined, rt.captureImOrigin?.(exec.agent.id, roomId), roomId)
+  })
   tool('worker_stop', 'Stop only the named Worker.', { worker_id: workerId }, (bot, args, exec) => stopWorker(bot.id, args.worker_id, roomIdOf(exec.agent.id)))
   tool('worker_inspect', 'Read the full result and host-observed tool outcomes on demand.', { worker_id: workerId }, (bot, args, exec) => {
     const w = access(bot.id, args.worker_id, roomIdOf(exec.agent.id))
@@ -587,11 +649,23 @@ export function install(rt) {
   function publicWorkersOf(botId, roomId, before) {
     const page = rt.existingCoordDb?.()?.workers?.page(botId, roomId, before) ?? []
     const room = roomId ? rt.roomOf(roomId) : undefined
-    return page.filter(w => !roomId || room?.members.includes(w.botId)).map(briefOf)
+    return page.filter(w => !roomId || room?.members.includes(w.botId)).map(w => {
+      const row = briefOf(w)
+      // A turn may only become hidden at turn/end, after the receipt landed.
+      if (!roomId && w.report) {
+        const sid = w.resultSessionId ?? w.parentSessionId
+        const turn = w.resultSessionId ? w.resultTurn : w.parentTurn
+        if (sid && rt.state?.exchangeTurns?.[sid]?.includes(turn)) {
+          row.resultSessionId = sid
+          row.resultTurn = visibleTurn(sid, turn)
+        }
+      }
+      return row
+    })
   }
   Object.assign(rt, {
     workerOwners: owners, isRouterPrimarySession: router, workerToolAllowed: allowed, recoverWorkers,
-    stopWorker, sendWorker, retireWorkers, inspectWorker,
+    stopWorker, stopRoomWorkers, sendWorker, retireWorkers, inspectWorker,
     publicWorkersOf,
   })
 }

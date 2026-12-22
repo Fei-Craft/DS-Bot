@@ -1207,8 +1207,19 @@ export function install(rt) {
     while (resumedOrigins.size > RESUMED_ORIGINS_MAX) resumedOrigins.delete(resumedOrigins.keys().next().value)
     return token
   }
-  const captureImOrigin = (sessionId) => {
+  const captureImOrigin = (sessionId, workerRoomId) => {
     if (sessionId === undefined || mixed.has(sessionId)) return undefined
+    if (workerRoomId !== undefined) {
+      // A member's assignment, not whichever IM chat currently owns the relay.
+      const round = memberRoundOrigins.get(sessionId)
+      const room = rt.roomOf(workerRoomId)
+      if (!room || !round?.origin || round.mixed || round.roomId !== workerRoomId
+        || round.origin.binding !== `room:${workerRoomId}` || roomWebRounds.has(workerRoomId)) return undefined
+      const sid = rt.sessionOfRoom(room)
+      if (nonImTurn.has(sessionId) || mixed.has(sid) || apiOrigins.has(sid) || nonImTurn.has(sid)
+        || (origins.has(sid) && !sameImChat(origins.get(sid), round.origin))) return undefined
+      return normalizeImOrigin(round.origin)
+    }
     return normalizeImOrigin(origins.get(sessionId))
   }
   const originFromSaved = (entry) => {
@@ -1530,7 +1541,7 @@ export function install(rt) {
   // forwarded from a background task, archived/switching segment, or a dispatched group report
   // must never claim an unrelated foreground Web or IM turn on this Bot.
   const shouldClaimApprovalChat = (conn, chat, entry) => {
-    if (entry === undefined || entry.taskId !== undefined || isArchivedOrSwitchingApproval(entry)) return false
+    if (entry === undefined || entry.taskId !== undefined || entry.workerId !== undefined || isArchivedOrSwitchingApproval(entry)) return false
     const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
     if (target === undefined) return false
     if (target.roomId !== undefined) return entry.roomId === target.roomId
@@ -1538,8 +1549,11 @@ export function install(rt) {
   }
   const approvalOrigin = (entry) => {
     if (entry.workerId) {
-      const worker = rt.workerOwners?.get(entry.sessionId)
-      return worker?.id === entry.workerId ? originFromSaved(worker.imOrigin) : undefined
+      const owner = rt.approvalById?.(entry.id)?.ownerSessionId ?? entry.sessionId
+      const worker = rt.workerOwners?.get(owner)
+      if (worker?.id !== entry.workerId || worker.runId !== entry.workerRun || worker.status !== 'running'
+        || worker.botId !== entry.botId || worker.roomId !== entry.roomId) return undefined
+      return verifiedApprovalOrigin(entry, originFromSaved(worker.imOrigin))
     }
     if (isArchivedOrSwitchingApproval(entry)) return archivedApprovalOrigin(entry)
     const raw = entry.id === undefined ? undefined : rt.approvalById?.(entry.id)
@@ -1789,10 +1803,11 @@ export function install(rt) {
     })
   }
   const sendText = (conn, chat, body, buttons, after) => enqueueAfterStage(conn, chat.key, { chat, text: body, buttons, after })
-  rt.sendWorkerToIm = (saved, body) => {
+  rt.sendWorkerToIm = (saved, body, { botId, roomId }) => {
+    if (saved?.binding !== (roomId ? `room:${roomId}` : `bot:${botId}`)) return
     const origin = originFromSaved(saved)
     if (!origin || stopped) return
-    sendText(origin.conn, origin.chat, body)
+    sendText(origin.conn, { ...origin.chat, key: origin.chatKey }, body)
   }
   const sendTo = (conn, chatKey, chat, body, buttons, after) => enqueueAfterStage(conn, chatKey, { chat, text: body, buttons, after })
   const originStillValid = (connId, chatKey, runner, senderId, binding) => {
@@ -5400,7 +5415,8 @@ export function install(rt) {
   }
 
   const offRoomLine = rt.onRoomLine((room, line) => {
-    if (stopped) return
+    // Worker outbox delivery uses only the origin pinned at dispatch.
+    if (stopped || line.workerRun !== undefined) return
     if (line.questionId !== undefined || line.viewId !== undefined) return
     const hasText = typeof line.text === 'string' && line.text.trim() !== ''
     const presentedFiles = Array.isArray(line.presented)

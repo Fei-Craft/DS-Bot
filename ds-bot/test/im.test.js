@@ -1364,6 +1364,62 @@ const pairedConn = async (s) => {
   return { conn, one }
 }
 
+test('approving an IM Worker does not claim an unrelated foreground turn', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  const worker = { id: 'w', botId: 'a', sessionId: 'worker', runId: 'run', status: 'running',
+    imOrigin: { connId: one.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' } }
+  s.rt.workerOwners.set('worker', worker)
+  const ask = s.ctx.listeners.get('approval/request')[0]
+  for (const header of [{ id: 'worker' }, { id: 'child', parentSession: 'worker', origin: 'subagent' }]) {
+    s.fake.sent.length = 0
+    const answer = ask({ agent: { session: { id: header.id, header } }, toolName: 'bash', reason: 'Worker test' }, assert.fail)
+    await waitFor(() => s.fake.sent.some(m => m.text?.includes('bash')))
+    await dm(s, 'u1', '1')
+    assert.equal(await answer, 'allowed-once')
+    assert.equal(s.rt.captureImOrigin('a'), undefined)
+  }
+})
+
+test('late group Worker receipts only reach the saved and still-bound IM origin', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  const room = s.rt.roomOf('r1')
+  const bot = s.rt.botOf('a')
+  one.chats.g1 = { kind: 'group', title: 'G1', target: { roomId: room.id }, at: 1 }
+  one.chats.g2 = { kind: 'group', title: 'G2', target: { roomId: room.id }, at: 1 }
+  await s.rt.save()
+  await gm(s, 'u1', 'from current group')
+  s.imTurn('r1')
+  const active = s.rt.captureImOrigin(s.rt.sessionOfRoom(room))
+  assert.equal(active.chatKey, 'g1')
+  room.sessions = { ...room.sessions, a: 'member' }
+  s.rt.groupOwners.set('member', { roomId: room.id, botId: bot.id })
+  assert.equal(s.rt.captureImOrigin('member', room.id), undefined, 'a live relay is not a member assignment')
+  s.emitEvent('member', 'turn/start', { turn: 1 })
+  s.emitEvent('member', 'user/message', { source: { kind: 'bot', form: 'relay', role: 'room', roomId: room.id }, content: [{ type: 'text', text: 'Group request' }] })
+  assert.deepEqual(s.rt.captureImOrigin('member', room.id), active)
+  s.emitEvent('member', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(s.rt.captureImOrigin('member', room.id), undefined)
+  const saved = { ...active, chatKey: 'g2' }
+  s.fake.sent.length = 0
+  await s.rt.postWorkerReceipt(room, bot, 'desktop', 'desktop result')
+  await s.rt.postWorkerReceipt(room, bot, 'saved', 'original result', saved)
+  await s.rt.postWorkerReceipt(room, bot, 'saved', 'original result', saved)
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(m => m.chat.key), ['g2'])
+  assert.match(s.fake.sent[0].text, /original result/)
+  one.chats.g2.target = { botId: 'a' }
+  await s.rt.postWorkerReceipt(room, bot, 'rebound', 'must not forward', saved)
+  await s.flush()
+  assert.equal(s.fake.sent.length, 1)
+  assert.equal(room.log.filter(line => line.workerRun).length, 3)
+  assert.equal(s.rt.captureImOrigin(s.rt.sessionOfRoom(room)).chatKey, 'g1')
+})
+
 test('reply origin: an IM turn answers its own chat, and only that chat', async (t) => {
   const s = await start()
   t.after(s.stop)

@@ -59,6 +59,7 @@ export function workerJournal(db, transaction) {
   // only its own jobs, so apply the owner condition before the page limit.
   const addressFilter = `${scope}=? AND (? IS NULL OR bot_id=?)`
   const pendingFor = available && db.prepare(`SELECT body FROM worker_sessions WHERE ${addressFilter} AND ${pending}`)
+  const pendingRoom = roomId => available ? pendingFor.all(`room:${roomId}`, null, null).map(read) : []
   const history = available && db.prepare(`SELECT body FROM worker_sessions
     WHERE ${addressFilter} AND NOT (${pending}) AND (${finished}, id) < (?, ?)
     ORDER BY ${finished} DESC, id DESC LIMIT ?`)
@@ -227,5 +228,5 @@ export function workerJournal(db, transaction) {
   const pendingRooms = () => db.prepare('SELECT body FROM worker_room_receipts ORDER BY rowid').all().map(read)
   const nextRoom = id => read(db.prepare('SELECT body FROM worker_room_receipts WHERE worker_id=? ORDER BY rowid LIMIT 1').get(id))
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
-  return { get, list, page, hasPending, accept, acceptBatch, claimReady, amend, change, settle, forget, pendingRooms, nextRoom, ackRoom }
+  return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, forget, pendingRooms, nextRoom, ackRoom }
 }

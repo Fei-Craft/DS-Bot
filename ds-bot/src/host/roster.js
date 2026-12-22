@@ -915,11 +915,10 @@ export function install(rt) {
   rt.isSwitchingWorkMode = id => switchingModes.has(id)
 
   async function updateBot(id, patch, actorId, fromSessionId, assertApiAccess) {
-    if (patch.workMode === undefined) return applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
     // Keep new Worker orders out between the all-session idle check and the
     // mode commit, including concurrent follow-ups from another window.
     if (switchingModes.has(id)) throw new Error('Work mode change already in progress')
-    if (patch.workMode === (rt.botOf(id)?.workMode ?? 'direct')) {
+    if (patch.workMode === undefined || patch.workMode === (rt.botOf(id)?.workMode ?? 'direct')) {
       return applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
     }
     switchingModes.add(id)
@@ -942,6 +941,12 @@ export function install(rt) {
     if (patch.workMode !== undefined && !['direct', 'router'].includes(patch.workMode)) throw new Error('Unknown Bot work mode')
     const changeMode = patch.workMode !== undefined && patch.workMode !== (bot.workMode ?? 'direct')
     if (changeMode && patch.changeWorkMode !== true) throw new Error('Confirm the work mode change in Bot settings')
+    // A part rotation cannot be rolled back if a separate rename, permission
+    // or privacy update fails. Only the prevalidated Worker route may travel with it.
+    if (changeMode && Object.keys(patch).some(key => patch[key] !== undefined
+      && !['id', 'workMode', 'changeWorkMode', 'workerModel'].includes(key))) {
+      throw new Error('Save other Bot settings separately before changing work mode')
+    }
     if (patch.autoApprove !== undefined) throw new Error('Choose the review permission mode instead of autoApprove')
     if (patch.browserGrants !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can set what ${bot.name} may do in the browser`)

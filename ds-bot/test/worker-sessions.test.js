@@ -9,13 +9,15 @@ import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deep
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createRuntime } from '../index.js'
 import { openCoordinationDb } from '../src/host/coordination-db.js'
+import { bookFile } from '../src/host/ledger.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { WORKER_LIMITS } from '../src/host/worker-journal.js'
-import { workerEnvelope, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
+import { workerEnvelope, workerJobOutcome, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
 import { normalizeWorkerConfig, workerRoute } from '../src/host/worker-routing.js'
 import { install } from '../src/host/worker-sessions.js'
 import { fakeContext } from './fake-ctx.js'
+import { addFsOpenHook, createRealDshWebHost, settle } from './web-dm-send-durability-helpers.js'
 
 const bot = { id: 'b', sessionId: 'dm', workMode: 'router', name: 'Tester', model: 'test/model', workerModel: 'local-acp-fake/default' }
 const brief = { botId: bot.id, title: 'Draft', input: ['Draft only'], model: bot.model }
@@ -357,6 +359,166 @@ test('an unavailable journal during settlement and its timer retry never loses o
     await ctx.fiber.dispose()
     db.close()
   }
+})
+
+test('late results skip hidden exchanges, including ones hidden only after settlement', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  try {
+    const state = { exchangeTurns: { dm: [5, 6] } }
+    const { worker } = db.workers.accept({ ...brief, parentSessionId: 'dm', parentTurn: 1 }, 'hidden')
+    db.workers.change(worker, ['queued'], { status: 'running', sessionId: 'ws', candidate: done })
+    const rt = runtime(ctx, db, {
+      state, latestTurnOf: () => 6,
+      readSessionEvidence: async () => ({ status: 'ok', events: [
+        { type: 'user/message', data: { source: { idempotencyKey: worker.runId } } },
+        { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      ] }),
+    })
+    await rt.recoverWorkers()
+    assert.equal(db.workers.get(worker.id).resultTurn, 4)
+    state.exchangeTurns.dm.push(4)
+    assert.equal(rt.publicWorkersOf(bot.id)[0].resultTurn, 3)
+    assert.equal(db.listInbox('fg:b', { includeNotes: true }).length, 1)
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
+test('a real DSH job keeps a Worker running and stoppable after model turn/end', async t => {
+  const done = Promise.withResolvers()
+  let jobId
+  let cancelled = 0
+  const host = await createRealDshWebHost(t, {
+    withJobs: true,
+    onStream(options) {
+      const sid = host.rt.originalSessionId?.(options) ?? options.sessionId
+      if (jobId || !host.rt.workerOwners.has(sid)) return
+      jobId = host.root.get('jobs').start({
+        owner: sid, kind: 'bash', label: 'Worker background command',
+        run: () => ({ done: done.promise, cancel: () => { cancelled++; done.resolve({ status: 'killed' }) } }),
+      })
+    },
+  })
+  const { rt } = host
+  const state = (await host.postBot('state', {})).body.value
+  const owner = rt.botOf(state.mainBotId)
+  owner.workMode = 'router'
+  owner.workerModel = 'durability-test/m1'
+  const start = rt.teamTools.find(tool => tool.name === 'worker_start')
+  const { id } = JSON.parse(await start.execute({ title: 'Run', goal: 'Background job' }, {
+    agent: { id: rt.chatOf(owner.id), session: { snapshotEvents: () => [] } }, callId: 'start',
+  }))
+  const row = () => rt.coordDb.workers.get(id)
+  await settle(() => jobId && host.root.get('agents').get(row().sessionId)?.status === 'idle', 6000, 'Worker did not finish its turn')
+  await delay(0)
+  assert.equal(row().status, 'running')
+  assert.equal(row().report, undefined)
+  await rt.stopWorker(owner.id, id)
+  await settle(() => row().status === 'stopped')
+  assert.equal(cancelled, 1)
+  assert.deepEqual(rt.runningJobs(row().sessionId), [])
+})
+
+test('a teardown or missing exit record is not a verified job outcome, even when a previous run succeeded', () => {
+  const events = [
+    { type: 'job/settled', data: { jobId: 'old', status: 'completed' } },
+    { type: 'user/message', data: { source: { idempotencyKey: 'run' } } },
+    { type: 'job/registered', data: { jobId: 'new' } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ]
+  const turn = workerTurn(events, 'run')
+  assert.equal(workerJobOutcome(turn, events).status, 'needs_verification')
+  const result = data => workerJobOutcome(turn, [...events, { type: 'job/settled', data: { jobId: 'new', ...data } }])
+  assert.equal(result({ status: 'failed', cause: 'teardown', producerReported: false }).status, 'needs_verification')
+  assert.equal(result({ status: 'completed', exitCode: 2 }).status, 'failed')
+  assert.equal(result({ status: 'completed', exitCode: 0 }), undefined)
+})
+
+test('a background failure after turn/end overrides the candidate; recovery never repeats the command', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  try {
+    const w = begin(db, 'background', 'ws')
+    db.workers.change(w, ['running'], { candidate: done })
+    const events = [
+      { type: 'user/message', data: { source: { idempotencyKey: w.runId } } },
+      { type: 'job/registered', data: { jobId: 'j' } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const jobs = [{ id: 'j' }]
+    const rt = runtime(ctx, db, {
+      runningJobs: () => jobs, readSessionEvidence: async () => ({ status: 'ok', events }), createSession: assert.fail,
+    })
+    await rt.recoverWorkers()
+    assert.equal(db.workers.get(w.id).status, 'running')
+    jobs.length = 0
+    events.push({ type: 'job/settled', data: { jobId: 'j', status: 'failed' } })
+    ctx.emit('session/event', { id: 'ws', snapshotEvents: () => events }, events.at(-1))
+    await delay(0)
+    assert.equal(db.workers.get(w.id).status, 'failed')
+    await rt.recoverWorkers()
+    assert.equal(db.listInbox('fg:b', { includeNotes: true }).length, 1)
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
+test('Stop all cancels only the targeted group snapshot, including waiting and queued Workers', async t => {
+  const host = await createRealDshWebHost(t)
+  const { rt } = host
+  const state = (await host.postBot('state', {})).body.value
+  const botId = state.mainBotId
+  const peer = (await host.postBot('create-bot', { name: 'Peer', role: 'Writer' })).body.value
+  const room = (await host.postBot('create-room', { name: 'Stop', members: [botId, peer.id], admin: botId })).body.value
+  const journal = rt.coordDb.workers
+  const accept = (key, roomId, owner = botId) => journal.accept({ ...brief, botId: owner, roomId }, key).worker
+  const dm = accept('dm')
+  const other = accept('other', 'another')
+  const queued = accept('queued', room.id)
+  const waiting = accept('waiting', room.id, peer.id)
+  journal.settle(waiting, { status: 'needs_input', summary: 'Choose' }, assert.fail)
+  for (const w of [dm, other]) journal.change(w, ['queued'], { status: 'running', sessionId: w.id })
+  const result = await host.postBot('stop-room-work', { roomId: room.id })
+  assert.equal(result.body.value, true, JSON.stringify(result.body.error))
+  for (const w of [waiting, queued]) assert.equal(journal.get(w.id).status, 'stopped')
+  for (const w of [dm, other]) assert.equal(journal.get(w.id).status, 'running')
+  await settle(() => !journal.pendingRooms().length)
+})
+
+test('a failed ledger fsync leaves the receipt in the outbox until the same row is durable and drawn once', async t => {
+  const host = await createRealDshWebHost(t)
+  const { rt } = host
+  const state = (await host.postBot('state', {})).body.value
+  const botId = state.mainBotId
+  const peer = (await host.postBot('create-bot', { name: 'Peer', role: 'Writer' })).body.value
+  const created = (await host.postBot('create-room', { name: 'Receipts', members: [botId, peer.id], admin: botId })).body.value
+  const room = rt.roomOf(created.id)
+  const book = `group-${room.id}`
+  const file = join(host.home, 'ledger', bookFile(book))
+  const journal = rt.coordDb.workers
+  const { worker } = journal.accept({ ...brief, botId, roomId: room.id }, 'outbox')
+  journal.settle(worker, done, assert.fail)
+  await rt.ledger.written(book)
+  const restore = addFsOpenHook(async (path, flags, rest, next) => {
+    const handle = await next()
+    if (String(path) === file) handle.sync = async () => { throw new Error('test fsync failure') }
+    return handle
+  })
+  try {
+    await rt.recoverWorkers()
+    assert.equal(journal.pendingRooms().length, 1)
+    assert.equal(rt.ledger.records(book).filter(line => line.workerRun === worker.runId).length, 1)
+    assert.ok(!room.log.some(line => line.workerRun === worker.runId))
+  } finally {
+    restore()
+  }
+  await rt.recoverWorkers()
+  assert.deepEqual(journal.pendingRooms(), [])
+  assert.equal(room.log.filter(line => line.workerRun === worker.runId).length, 1)
+  assert.equal(readFileSync(file, 'utf8').split(worker.runId).length, 2)
 })
 
 test('a rejected report cannot turn a fallback answer into an apparent success', async () => {

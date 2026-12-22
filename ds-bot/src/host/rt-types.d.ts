@@ -1838,6 +1838,8 @@ export interface HostRuntime {
   stopRoomTurn: any
   /** @owner src/host/groups.js */
   stopRoomWork: any
+  /** @owner src/host/worker-sessions.js */
+  stopRoomWorkers: any
   /** @owner src/host/turns.js */
   stopSessionJobs: any
   /** @owner src/host/turns.js */

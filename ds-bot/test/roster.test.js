@@ -686,6 +686,14 @@ test('work mode changes preflight private and member sessions before moving eith
   let busy
   installPartAgents(ctx, id => id === busy)
   const change = () => call('update-bot', { id: 'w1', workMode: 'direct', changeWorkMode: true })
+  for (const other of [{ permission: 'invalid' }, { name: 'New name' }, { private: true }, { workDir: '.' }]) {
+    const result = await call('update-bot', { id: 'w1', workMode: 'direct', changeWorkMode: true, ...other })
+    assert.equal(result.ok, false)
+    assert.match(JSON.stringify(result.error), /separately/)
+    assert.equal(rt.chatOf('w1'), 'w1')
+    assert.deepEqual(rt.groupSessionsOf('w1'), ['gw2'])
+    assert.equal(rt.botOf('w1').workMode, 'router')
+  }
   for (busy of ['w1', 'gw2']) {
     const failure = await change()
     assert.equal(failure.ok, false)
