@@ -58,21 +58,36 @@ export function dataName(record, botId) {
 export function createManagedStorage({ root, list, commit, assertWritable, stage, verify, checkGeneration }) {
   const data = join(root, 'data')
 
-  async function remove(path) {
-    if (!await directory(path)) return
-    assertWritable()
-    await rm(path, { recursive: true, force: true })
+  function removalBatch() {
+    let durable = process.platform === 'win32'
+    return async path => {
+      if (!await directory(path)) return
+      // Only a real deletion depends on the preceding index rename being durable.
+      if (!durable) {
+        assertWritable()
+        const dir = await open(root, 'r')
+        try {
+          await dir.sync()
+        } finally {
+          await dir.close()
+        }
+        durable = true
+      }
+      assertWritable()
+      await rm(path, { recursive: true, force: true })
+    }
   }
 
-  async function discardFiles({ discard, discardBackup }) {
+  async function discardFiles({ discard, discardBackup }, remove) {
     if (!discard) return
     await remove(join(root, discard))
     if (discardBackup) await remove(join(root, discard + '-data'))
   }
 
-  async function cleanup(records, record) {
+  async function removePending(record) {
+    const remove = removalBatch()
     const { purgeData, backup: hasBackup } = record.pendingCleanup
-    await discardFiles(record.pendingCleanup)
+    await discardFiles(record.pendingCleanup, remove)
     if (hasBackup && record.snapshot) await remove(join(root, record.snapshot + '-data'))
     if (record.removed && record.snapshot) {
       await remove(join(root, record.snapshot))
@@ -83,6 +98,10 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
     }
     if (purgeData === true) record.dataBots = []
     delete record.pendingCleanup
+  }
+
+  async function cleanup(records, record) {
+    await removePending(record)
     await commit(records)
     return record
   }
@@ -135,7 +154,7 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
     try {
       if (discard) {
         record.pendingCleanup = { discard, discardBackup: true }
-        await discardFiles(record.pendingCleanup)
+        await discardFiles(record.pendingCleanup, removalBatch())
         delete record.pendingCleanup
       }
       if (stopped && !prior.removed) {
@@ -207,14 +226,6 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
     // A missing index cannot establish ownership. Never sweep based on an empty fallback.
     if (!records.length) return records
     assertWritable()
-    if (process.platform !== 'win32') {
-      const dir = await open(root, 'r')
-      try {
-        await dir.sync()
-      } finally {
-        await dir.close()
-      }
-    }
     for (const record of records) {
       if (record.transition) {
         abandonTransition(record)
@@ -238,12 +249,13 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
       if (record.pendingCleanup) {
         const pending = structuredClone(record)
         try {
-          await cleanup(records, record)
+          await removePending(record)
         } catch {
           Object.assign(record, pending)
           warn('ds-bot: managed plugin cleanup remains pending')
           continue
         }
+        await commit(records)
       }
     }
     // A released snapshot name can be reused. Only the journal above authorizes deletion.

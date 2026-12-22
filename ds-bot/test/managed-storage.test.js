@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open as openFile, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
@@ -212,4 +212,54 @@ test('startup preserves fallback copies when ownership, the lease or the committ
   const [pending] = await store.resume(() => false)
   assert.deepEqual(pending.pendingCleanup, record.pendingCleanup)
   assert.deepEqual(await readdir(old), [])
+})
+
+test('directory sync gates deletion, not offline loading, and failed cleanup can resume', { skip: process.platform === 'win32' }, async t => {
+  const { root, store, record, candidate, open } = await fixture(t)
+  const healthy = await store.install(await candidate('1', 'other'))
+  const handle = await openFile(root, 'r')
+  const prototype = Object.getPrototypeOf(handle)
+  await handle.close()
+  const sync = prototype.sync
+  let attempts = 0
+  const failure = t.mock.method(prototype, 'sync', async function () {
+    if (!(await this.stat()).isDirectory()) return sync.call(this)
+    attempts++
+    throw Object.assign(new Error('directory sync unsupported'), { code: 'EINVAL' })
+  })
+  assert.deepEqual(await open().resume(() => false), [record, healthy])
+  assert.equal(attempts, 0)
+  const old = join(root, record.snapshot)
+  await assert.rejects(store.change(change(record, 'update-managed', await candidate('2'))), { code: 'EINVAL' })
+  const [pending] = await store.list()
+  assert.equal(pending.pendingCleanup.discard, record.snapshot)
+  assert.deepEqual(pending.grants, [])
+  const warnings = []
+  assert.deepEqual(await open().resume(() => false, message => warnings.push(message)), [pending, healthy])
+  assert.equal(attempts, 2)
+  assert.ok(warnings.some(message => message.includes('cleanup remains pending')))
+  assert.deepEqual(await store.list(), [pending, healthy])
+  assert.ok((await readdir(old)).includes('plugin.json'))
+  failure.mock.restore()
+  const [restored] = await open().resume(() => false)
+  assert.equal(restored.pendingCleanup, undefined)
+  assert.equal(restored.snapshot, pending.snapshot)
+  assert.deepEqual(restored.grants, [])
+  await assert.rejects(readdir(old), { code: 'ENOENT' })
+})
+
+test('startup reports a failed cleanup index write and retries without resurrecting grants', async t => {
+  const { root, record, store, open } = await fixture(t)
+  record.grants = []
+  record.pendingCleanup = {}
+  await writeFile(join(root, 'index.json'), JSON.stringify({ format: 1, records: [record] }))
+  let checks = 0
+  const failing = open({ assertWritable() {
+    if (++checks > 1) throw Object.assign(new Error('index write failed'), { code: 'EIO' })
+  } })
+  await assert.rejects(failing.resume(() => false), { code: 'EIO' })
+  assert.deepEqual(await store.list(), [record])
+  const [clean] = await open().resume(() => false)
+  assert.equal(clean.pendingCleanup, undefined)
+  assert.deepEqual(clean.grants, [])
 })
