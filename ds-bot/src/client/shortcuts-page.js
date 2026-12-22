@@ -57,7 +57,10 @@ const GLOBAL_PREFIX = 'global:'
 const isGlobalRecordId = id => typeof id === 'string' && id.startsWith(GLOBAL_PREFIX)
 const stripGlobalPrefix = id => (isGlobalRecordId(id) ? id.slice(GLOBAL_PREFIX.length) : id)
 
-function globalShortcutErrorMessage(reason, shortcutText) {
+function globalShortcutErrorMessage(reason, shortcutText, wayland = false) {
+  if (reason === 'restricted' || (wayland && reason === 'os-conflict')) {
+    return t('Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.')
+  }
   if (reason === 'os-conflict') {
     return t('Could not register {shortcut} — already used by another app', { shortcut: shortcutText })
   }
@@ -137,7 +140,7 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
               setNotice({
                 id: currentId,
                 kind: 'error',
-                message: globalShortcutErrorMessage(res.reason, shortcutText),
+                message: globalShortcutErrorMessage(res.reason, shortcutText, Boolean(res.state?.wayland ?? globalState?.wayland)),
               })
             }
           }).catch(() => {
@@ -394,7 +397,7 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
           setNotice({
             id: rowId,
             kind: 'error',
-            message: globalShortcutErrorMessage(res.reason, shortcutText),
+            message: globalShortcutErrorMessage(res.reason, shortcutText, Boolean(res.state?.wayland ?? globalState?.wayland)),
           })
         }
       }).catch(() => {
@@ -462,7 +465,8 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
           const isRecording = recordingId === rowId
           const rowNotice = notice?.id === rowId ? notice : null
           const registrationError = !rowNotice && entry?.error && binding
-            ? globalShortcutErrorMessage(entry.error, caps.map(displayCap).join(' + '))
+            && !(globalState?.wayland && (entry.error === 'restricted' || entry.error === 'os-conflict'))
+            ? globalShortcutErrorMessage(entry.error, caps.map(displayCap).join(' + '), Boolean(globalState?.wayland))
             : null
           const label = labelForDef(def, classic)
           return h('div', { key: rowId, className: 'bt-sc-item', 'data-shortcut-row': rowId, 'data-setting': `shortcut:${rowId}` },

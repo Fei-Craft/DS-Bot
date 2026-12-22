@@ -227,7 +227,7 @@ export function createGlobalShortcutManager({
       ...entry,
       accelerator,
       registered: ok,
-      error: ok ? null : 'os-conflict',
+      error: ok ? null : (wayland ? 'restricted' : 'os-conflict'),
     }
     if (!ok) {
       log.warn(`DS Bot: global shortcut ${accelerator} could not be registered (already in use or restricted)`)
@@ -274,7 +274,7 @@ export function createGlobalShortcutManager({
       }
       const state = snapshot()
       emitChange()
-      return { ok: false, reason: 'os-conflict', accelerator: nextAccelerator, state }
+      return { ok: false, reason: wayland ? 'restricted' : 'os-conflict', accelerator: nextAccelerator, state }
     }
 
     entry = {
@@ -403,6 +403,9 @@ export function createQuickAssistant({
       width: currentBounds?.width || DEFAULT_QUICK_ASSISTANT_SIZE.width,
       height: currentBounds?.height || DEFAULT_QUICK_ASSISTANT_SIZE.height,
     })
+    const minWidth = Math.min(MIN_QUICK_ASSISTANT_SIZE.width, bounds.width)
+    const minHeight = Math.min(MIN_QUICK_ASSISTANT_SIZE.height, bounds.height)
+    try { target.setMinimumSize?.(minWidth, minHeight) } catch { /* ignore */ }
     try { target.setBounds?.(bounds) } catch { /* ignore */ }
   }
 
@@ -418,10 +421,12 @@ export function createQuickAssistant({
     if (!baseOrigin || !url) return null
 
     const bounds = computeQuickAssistantBounds(getCursorDisplayWorkArea(), DEFAULT_QUICK_ASSISTANT_SIZE)
+    const minWidth = Math.min(MIN_QUICK_ASSISTANT_SIZE.width, bounds.width)
+    const minHeight = Math.min(MIN_QUICK_ASSISTANT_SIZE.height, bounds.height)
     const created = new BrowserWindow({
       ...bounds,
-      minWidth: MIN_QUICK_ASSISTANT_SIZE.width,
-      minHeight: MIN_QUICK_ASSISTANT_SIZE.height,
+      minWidth,
+      minHeight,
       title: 'DS Bot Quick Assistant',
       icon: windowIcon,
       frame: false,

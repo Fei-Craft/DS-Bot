@@ -1030,10 +1030,25 @@ test('ShortcutsPage renders Global shortcuts section, handles OS conflicts inlin
     await new Promise(r => setImmediate(r))
     assert.equal(resetCalls, 1)
 
-    // Linux Wayland state renders the Wayland fallback notice.
-    emitState({ ...state, platform: 'linux', wayland: true })
+    // Linux Wayland state renders the Wayland fallback notice without misreporting an OS conflict alert.
+    emitState({
+      ...state,
+      platform: 'linux',
+      wayland: true,
+      items: {
+        'quick-assistant': {
+          id: 'quick-assistant',
+          binding: { code: 'Space', mod: false, ctrl: false, alt: true, shift: true },
+          accelerator: 'Alt+Shift+Space',
+          registered: false,
+          error: 'restricted',
+        },
+      },
+    })
     tree = pageInst.render()
     assert.match(textOf(tree), /Wayland/i)
+    assert.doesNotMatch(textOf(tree), /already used by another app/i)
+    assert.equal(all(tree, n => n.props?.role === 'alert').length, 0)
   } finally {
     pageInst.unmount()
   }

@@ -210,7 +210,10 @@ export function createTray({ Tray, Menu, platform, osRelease, image, tooltip, op
         label: labelOverrides.quickAssistant ?? quickAssistant.label,
         click: () => { quickAssistant.run() },
       }
-      if (quickAssistantAccelerator) quickItem.accelerator = quickAssistantAccelerator
+      if (quickAssistantAccelerator) {
+        quickItem.accelerator = quickAssistantAccelerator
+        quickItem.registerAccelerator = false
+      }
       appItems.push(quickItem)
     }
     // A blank or frozen team window cannot show its own recovery card; the tray still works.

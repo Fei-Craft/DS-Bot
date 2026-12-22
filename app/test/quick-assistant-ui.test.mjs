@@ -491,4 +491,143 @@ describe('Quick Assistant renderer real contracts', () => {
 
     app.unmount()
   })
+
+  test('switching Bots synchronously resets follow cursor and avoids rendering stale session turns, and send retries reuse requestId without fresh:true', async () => {
+    const { mod, mount } = createHarness()
+
+    const roster = {
+      mainBotId: 'bot-main',
+      bots: [
+        { id: 'bot-main', name: 'Main Bot', sessionId: 'sess-main-1' },
+        { id: 'bot-secret', name: 'Vault Bot', sessionId: 'sess-secret-1', private: true },
+      ],
+    }
+    const followCalls = []
+    const sendPayloads = []
+    let failNextSend = true
+
+    const bridge = {
+      quickAssistant: {
+        isQuickAssistant: true,
+        hide: () => {},
+        setPinned: async p => ({ pinned: p }),
+        setContentProtection: () => {},
+        setTheme: () => {},
+        getState: async () => ({ pinned: false }),
+        openInMain: () => {},
+        onShown: () => () => {},
+        onState: () => () => {},
+      },
+      globalShortcuts: {
+        getState: async () => ({ wayland: false, items: {} }),
+        onChange: () => () => {},
+      },
+    }
+
+    const rpc = async (method, payload) => {
+      if (method === 'state') return roster
+      if (method === 'send') {
+        sendPayloads.push(payload)
+        if (failNextSend) {
+          failNextSend = false
+          throw new Error('DELIVERED_UNKNOWN')
+        }
+        return true
+      }
+      return true
+    }
+
+    const followSession = (opts, cb) => {
+      const initialAfter = opts.after()
+      followCalls.push({ sessionId: opts.sessionId, initialAfter, cb })
+      return { close: () => {}, reopen: () => {} }
+    }
+
+    const app = mount(mod.QuickAssistantApp, {
+      bridge,
+      rpc,
+      followFeed: () => () => {},
+      followSession,
+      applyMode: () => {},
+    })
+
+    app.render()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    let tree = app.render()
+
+    assert.equal(followCalls.length, 1)
+    assert.equal(followCalls[0].sessionId, 'sess-main-1')
+    assert.equal(followCalls[0].initialAfter, -1)
+
+    // Deliver a snapshot on sess-main-1 so logRef.current.cursor becomes 5
+    followCalls[0].cb('frame', {
+      type: 'snapshot',
+      header: { id: 'sess-main-1' },
+      cursor: 5,
+      records: [
+        {
+          event: {
+            seq: 5,
+            type: 'user/message',
+            data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Main secret prompt' }] },
+          },
+        },
+      ],
+    })
+    tree = app.render()
+    assert.match(textOf(tree), /Main secret prompt/)
+
+    // Switch to Vault Bot: openSessionFollow MUST see after() === -1 synchronously and NOT render Main Bot's turns
+    const pill = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]
+    pill.props.onClick()
+    tree = app.render()
+    tree = app.render()
+    const secretItem = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Vault Bot'))[0]
+    secretItem.props.onClick()
+    tree = app.render()
+
+    assert.equal(followCalls.length, 2)
+    assert.equal(followCalls[1].sessionId, 'sess-secret-1')
+    assert.equal(followCalls[1].initialAfter, -1)
+    assert.doesNotMatch(textOf(tree), /Main secret prompt/)
+
+    // Send a prompt -> first attempt fails with DELIVERED_UNKNOWN (has fresh: true);
+    // retrying the restored draft reuses the exact same requestId and omits fresh: true.
+    const textarea = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+    textarea.props.onChange({ target: { value: 'Check deployment status' } })
+    tree = app.render()
+    const sendBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0]
+    sendBtn.props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+
+    assert.equal(sendPayloads.length, 1)
+    assert.equal(sendPayloads[0].fresh, true)
+    assert.ok(typeof sendPayloads[0].requestId === 'string' && sendPayloads[0].requestId.startsWith('qa-'))
+    const firstRequestId = sendPayloads[0].requestId
+
+    // Retry with restored draft
+    const retryBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0]
+    retryBtn.props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+
+    assert.equal(sendPayloads.length, 2)
+    assert.equal(sendPayloads[1].requestId, firstRequestId)
+    assert.equal('fresh' in sendPayloads[1], false)
+
+    // Subsequent new message gets a new requestId with fresh: true
+    const textarea2 = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+    textarea2.props.onChange({ target: { value: 'Check deployment status' } })
+    tree = app.render()
+    const sendBtn2 = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0]
+    sendBtn2.props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    assert.equal(sendPayloads.length, 3)
+    assert.notEqual(sendPayloads[2].requestId, firstRequestId)
+    assert.equal(sendPayloads[2].fresh, true)
+
+    app.unmount()
+  })
 })

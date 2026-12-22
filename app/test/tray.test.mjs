@@ -250,6 +250,7 @@ test('the tray shows Quick Assistant with its accelerator, invokes it, and updat
   const qaItem = firstMenu.find(item => item.label === 'Quick Assistant')
   assert.ok(qaItem)
   assert.equal(qaItem.accelerator, 'Alt+Shift+Space')
+  assert.equal(qaItem.registerAccelerator, false)
   qaItem.click()
   assert.equal(toggled, 1)
 
@@ -259,10 +260,13 @@ test('the tray shows Quick Assistant with its accelerator, invokes it, and updat
 
   tray.setQuickAssistantAccelerator('CommandOrControl+Shift+K')
   assert.equal(menus.length, countBefore + 1)
-  assert.equal(menus.at(-1).find(item => item.label === 'Quick Assistant')?.accelerator, 'CommandOrControl+Shift+K')
+  const updatedQaItem = menus.at(-1).find(item => item.label === 'Quick Assistant')
+  assert.equal(updatedQaItem?.accelerator, 'CommandOrControl+Shift+K')
+  assert.equal(updatedQaItem?.registerAccelerator, false)
 
   tray.setBots({ bots: [], labels: { quickAssistant: '快捷助手' } })
   const localizedItem = menus.at(-1).find(item => item.label === '快捷助手')
   assert.ok(localizedItem)
   assert.equal(localizedItem.accelerator, 'CommandOrControl+Shift+K')
+  assert.equal(localizedItem.registerAccelerator, false)
 })

@@ -28,6 +28,7 @@ class FakeQuickWindow extends EventEmitter {
     this.workspacesCalls = []
     this.backgroundColors = [options.backgroundColor]
     this.contentProtectionCalls = []
+    this.minimumSizeCalls = []
     this.sent = []
     this.windowOpenHandler = null
     const wc = new EventEmitter()
@@ -40,6 +41,7 @@ class FakeQuickWindow extends EventEmitter {
   isVisible() { return this.visible }
   getBounds() { return { ...this.bounds } }
   setBounds(next) { this.bounds = { ...this.bounds, ...next } }
+  setMinimumSize(w, h) { this.minimumSizeCalls.push({ width: w, height: h }) }
   show() { this.visible = true; this.shown += 1 }
   hide() { this.visible = false; this.hidden += 1 }
   focus() { this.focused += 1 }
@@ -167,6 +169,22 @@ describe('global shortcut manager', () => {
     assert.equal(bindingToAccelerator(DEFAULT_QUICK_ASSISTANT_BINDING, 'darwin'), 'Alt+Shift+Space')
     assert.equal(bindingToAccelerator({ code: 'KeyJ', mod: true, ctrl: false, alt: false, shift: true }, 'darwin'), 'Shift+Command+J')
     assert.equal(bindingToAccelerator({ code: 'KeyJ', mod: true, ctrl: false, alt: false, shift: true }, 'win32'), 'Control+Shift+J')
+
+    // On Linux Wayland, registration failure reports 'restricted' instead of 'os-conflict'.
+    const gsWayland = fakeGlobalShortcut({ reject: new Set(['Alt+Shift+Space', 'Alt+Shift+A']) })
+    const waylandMgr = createGlobalShortcutManager({
+      globalShortcut: gsWayland,
+      platform: 'linux',
+      env: { XDG_SESSION_TYPE: 'wayland' },
+      log: { warn: () => {} },
+    })
+    const installed = waylandMgr.install()
+    assert.equal(installed.wayland, true)
+    assert.equal(installed.items['quick-assistant'].error, 'restricted')
+    const setRes = waylandMgr.set('quick-assistant', { code: 'KeyA', mod: false, ctrl: false, alt: true, shift: true })
+    assert.equal(setRes.ok, false)
+    assert.equal(setRes.reason, 'restricted')
+    waylandMgr.dispose()
   })
 })
 
@@ -257,12 +275,38 @@ describe('floating Quick Assistant window', () => {
     assert.equal(qa.window(), null)
   })
 
-  test('clamps bounds within small display work areas', () => {
+  test('clamps bounds and minWidth/minHeight within small display work areas', () => {
     const bounds = computeQuickAssistantBounds({ x: 100, y: 50, width: 500, height: 400 }, { width: 640, height: 460 })
     assert.ok(bounds.width <= 476)
     assert.ok(bounds.height <= 376)
     assert.ok(bounds.x >= 100)
     assert.ok(bounds.y >= 50)
+
+    const created = []
+    const qa = createQuickAssistant({
+      BrowserWindow: class extends FakeQuickWindow {
+        constructor(opts) {
+          super(opts)
+          created.push(this)
+        }
+      },
+      screen: {
+        getCursorScreenPoint: () => ({ x: 50, y: 50 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 420, height: 320 } }),
+        getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 420, height: 320 } }),
+      },
+      platform: 'win32',
+      origin: () => 'http://127.0.0.1:41234',
+      preload: '/app/preload.cjs',
+      log: { warn: () => {} },
+    })
+    assert.equal(qa.show(), true)
+    const win = created[0]
+    assert.ok(win.options.minWidth <= win.bounds.width)
+    assert.ok(win.options.minHeight <= win.bounds.height)
+    assert.ok(win.minimumSizeCalls.at(-1).width <= win.bounds.width)
+    assert.ok(win.minimumSizeCalls.at(-1).height <= win.bounds.height)
+    qa.destroy()
   })
 
   test('confines Quick Assistant webContents to Host origin and routes external links to openExternal', () => {

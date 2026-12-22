@@ -156,7 +156,7 @@ void initialSystemLanguage.then(async () => {
   logBootError('boot-setup', 'boot setup failed')(err)
   return null
 }).then((initialTeam) => {
-  if (initialTeam === false) return
+  if (isQuickAssistantView || initialTeam === false) return
   initialTeam ??= { team: createTeam({ onPluginsChange }) }
   const targetTeam = initialTeam.team
   let dshServicesReady = null

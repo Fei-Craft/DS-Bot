@@ -20,7 +20,7 @@
 ### 2. 悬浮窗口与最小权限边界
 - **窗口形态**：无边框、置顶、不占任务栏（`skipTaskbar: true`），加载 `${origin}/?view=quick-assistant` 并通过动态 `import('./quick-assistant.js')` 懒加载，不增加主窗口首屏包体积。
 - **多屏定位与焦点**：每次唤起时按鼠标所在屏幕 `workArea` 居中并做边界钳制；未置顶（Pin）时失焦自动隐藏，关闭窗口仅隐藏不退出应用；macOS 下仅当主窗口与其他辅助窗口均不可见时才调用 `app.hide()` 归还焦点。
-- **最小权限 Preload**：通过 `--ds-bot-quick-assistant=1` 在 `preload.cjs` 中分支，仅向悬浮窗暴露 `quickAssistant`、只读 `globalShortcuts`、`copyText` 与 `systemLanguage`，不暴露主窗口特权接口（`moveData`、`browser`、`proxy`、`updates`、`setTrayBots`、`setBadge`、`openInApp` 等）。
+- **最小权限 Preload**：通过 `--ds-bot-quick-assistant=1` 在 `preload.cjs` 中分支，仅向悬浮窗暴露 `quickAssistant`、只读 `globalShortcuts` 与 `systemLanguage` / `onSystemLanguage`（剪贴板复用渲染层 `writeClipboard`），不暴露主窗口特权接口（`moveData`、`browser`、`proxy`、`updates`、`setTrayBots`、`setBadge`、`openInApp` 等）。
 - **导航约束**：在 `webContents` 上显式配置 `setWindowOpenHandler`、`will-navigate`、`will-redirect` 与 `will-frame-navigate`，严格限制在 Host 同源内，外部 `http(s)` 链接交由系统浏览器打开。
 
 ### 3. 会话共享、主题同步与隐私保护

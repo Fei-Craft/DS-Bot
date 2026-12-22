@@ -561,7 +561,7 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
       origin: () => origin,
       preload: join(here, 'preload.cjs'),
       windowIcon,
-      ready: () => places !== undefined && origin !== undefined && bootstrap !== undefined,
+      ready: () => places !== undefined && origin !== undefined && hostReady,
       isMainVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()),
       openMain: (sessionId) => {
         shell.open()
