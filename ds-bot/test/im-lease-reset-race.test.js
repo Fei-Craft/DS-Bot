@@ -602,6 +602,7 @@ test('R1-Devin2: adopting a snapshot that disables a connection synchronously fe
   let secondConnectStarted
   const secondConnConnecting = new Promise(resolve => { secondConnectStarted = resolve })
   const secondConnGate = new Promise(resolve => { releaseSecondConnect = resolve })
+  t.after(() => releaseSecondConnect?.())
 
   const adapter = makeFakeAdapter({
     onSend: async (record) => {
@@ -609,7 +610,7 @@ test('R1-Devin2: adopting a snapshot that disables a connection synchronously fe
         sendCount += 1
         if (sendCount === 1) {
           retryArmed = true
-          throw Object.assign(new Error('429 rate limited'), { status: 429, retryAfter: 0.08 })
+          throw Object.assign(new Error('429 rate limited'), { status: 429, retryAfter: 0.25 })
         }
       }
       return { messageId: record.messageId }
@@ -625,11 +626,9 @@ test('R1-Devin2: adopting a snapshot that disables a connection synchronously fe
 
   await s.dm('u1', 'trigger rate limit')
   s.imTurn('a')
-  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'retryable reply' }] } })
-  await waitFor(() => retryArmed === true, { label: 'c1 retry timer armed' })
-  assert.equal(sendCount, 1)
 
-  // Park syncing inside start(conn2) -> loadRuntime(conn2.id) initial migration write when im-add creates conn2.
+  // Park syncing FIRST inside start(conn2) -> loadRuntime(conn2.id) initial migration write
+  // so slow disk I/O in addConn() can never race conn1's retry timer.
   let barrierEntered = false
   s.rt.imRuntimeWriteBarrier = async (id) => {
     if (id !== conn1.id && !barrierEntered) {
@@ -641,7 +640,17 @@ test('R1-Devin2: adopting a snapshot that disables a connection synchronously fe
   const addConn2 = s.addConn()
   await secondConnConnecting
 
-  // While syncing is busy on conn2, adopt an external state.json snapshot that disables conn1.
+  // Now arm conn1's 250ms retry timer while syncing is already parked on conn2.
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'retryable reply' }] } })
+  await waitFor(() => retryArmed === true, { label: 'c1 retry timer armed' })
+  assert.equal(sendCount, 1)
+
+  // Adopt an external state.json snapshot that disables conn1 while syncing stays parked on conn2.
+  let adoptedResolve
+  const adoptedFired = new Promise(resolve => { adoptedResolve = resolve })
+  const offAdoptedProbe = s.rt.onAdopted(() => adoptedResolve())
+  t.after(offAdoptedProbe)
+
   stealLock(s.home)
   const stateFile = join(s.home, 'state.json')
   const diskState = JSON.parse(readFileSync(stateFile, 'utf8'))
@@ -651,8 +660,11 @@ test('R1-Devin2: adopting a snapshot that disables a connection synchronously fe
   rmSync(join(s.home, 'state.lock'), { force: true })
 
   const refreshing = s.rt.refresh()
-  // Wait longer than c1's 80ms retryAfter while syncing is STILL parked on conn2!
-  await delay(160)
+  await adoptedFired
+  assert.equal(sendCount, 1, 'retry must not have fired before adoption')
+
+  // Wait past conn1's 250ms retryAfter while syncing is STILL parked on conn2.
+  await delay(350)
   assert.equal(sendCount, 1, 'adopted disabled connection must NOT fire retry send while syncing is busy')
 
   releaseSecondConnect()
