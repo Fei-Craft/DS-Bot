@@ -10,6 +10,45 @@ import { createManagedInstallStore } from '../src/host/plugins/managed-install.j
 import { mountManagedSkill } from '../src/host/plugins/managed-skill.js'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
 
+test('lookup cwd selects the workspace winner independently of mount cwd', async t => {
+  const { mount, host, home, shortName, scope } = await setup(t)
+  await mount()
+  const cwd = join(home, 'other')
+  let workspace = home
+  const skill = { name: shortName, description: 'Local', source: 'project-dsh', provider: 'workspace',
+    invocation: { modelInvocable: true, userInvocable: true } }
+  host.skills.registerProvider(() => ({
+    name: 'workspace',
+    list: async options => options.cwd === workspace ? [{ ...skill, rank: 1, locator: shortName }] : [],
+    get: async () => ({ ...skill, content: 'local' }),
+  }))
+  assert.equal((await host.skills.get(shortName, { scope, cwd }))?.source, 'runtime')
+  workspace = join(home, 'third')
+  assert.equal((await host.skills.list({ scope, cwd: workspace })).find(s => s.name === shortName)?.source, 'project-dsh')
+  assert.equal((await host.skills.get(shortName, { scope, cwd: workspace }))?.content, 'local')
+})
+
+test('lookup cancellation reaches pending store work without releasing the mount', async t => {
+  const { mount, host, home, shortName, scope, store } = await setup(t)
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  let pause = false
+  const handle = await mount({ store: { ...store, async resolveComponent(key, signal) {
+    if (pause) { entered.resolve(signal); await resume.promise }
+    return store.resolveComponent(key, signal)
+  } } })
+  pause = true
+  const controller = new AbortController()
+  const pending = host.skills.get(shortName, { scope, cwd: home, signal: controller.signal })
+  const received = await entered.promise
+  controller.abort()
+  pause = false
+  resume.resolve()
+  await assert.rejects(pending)
+  assert.ok(received.aborted)
+  assert.equal((await handle.read()).name, shortName)
+})
+
 async function setup(t, scripts = false) {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-skill-'))
   t.after(() => rm(home, { recursive: true, force: true }))
@@ -36,7 +75,7 @@ async function setup(t, scripts = false) {
   const installed = await store.setGrants({ sourceId: record.sourceId, expectedGeneration: record.generation, grants: [request] })
   const session = { intent: 'execute', channel: 'local', privacy: 'allowed', group: 'inherit', memberAllowed: true,
     hardAllowed: true, readOnly: false, recipient: null }
-  const facts = { session, current: { ...structuredClone(request), enabled: true, terminated: false }, grant: installed.grants[0] }
+  const facts = { session, current: { ...structuredClone(request), enabled: true, terminated: false }, grant: structuredClone(installed.grants[0]) }
   const host = new Context()
   await host.plugin(SkillRegistry).await()
   const scope = {}, other = {}, child = {}
@@ -148,11 +187,14 @@ test('a replaced reference directory cannot redirect a previously issued handle'
 })
 
 test('store revocation invalidates a frozen request even with stale session facts', async t => {
-  const { mount, store, installed, request, lookup, catalog, scope } = await setup(t)
+  const { mount, store, installed, request, facts, lookup, catalog, scope } = await setup(t)
   const handle = await mount()
   assert.ok((await catalog(scope)).some(skill => skill.name === handle.name))
   await store.setGrants({ sourceId: installed.sourceId, expectedGeneration: installed.generation, grants: [] })
-  request.generation++
+  assert.notEqual(facts.grant, request)
+  assert.deepEqual(facts.grant, request)
+  assert.equal(facts.current.generation, request.generation)
+  assert.equal((await store.resolveComponent(request.component)).generation, request.generation + 1)
   assert.ok(!(await catalog(scope)).some(skill => skill.name === handle.name))
   assert.equal(await lookup(scope), undefined)
   await assert.rejects(handle.read())

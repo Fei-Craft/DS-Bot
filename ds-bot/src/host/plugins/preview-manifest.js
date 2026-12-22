@@ -68,15 +68,21 @@ export function parsePluginSkill(id, bytes) {
     const match = /^([\w-]+):(?:\s+(.*))?$/u.exec(line)
     if (!match || values.has(match[1])) return false
     const [, key, raw = ''] = match
+    if (['disableModelInvocation', 'modelInvocable', 'userInvocable'].includes(key)) return false
+    const policy = ['user-invocable', 'disable-model-invocation'].includes(key)
     block = null
     let value = raw.trim()
     if (/^['"]/u.test(value)) {
       const quoted = /^('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?:\s+#.*)?$/u.exec(value)
-      if (!quoted) return false
-      value = quoted[1].slice(1, -1)
+      if (!quoted || policy) return false
+      const scalar = quoted[1]
+      if (scalar.startsWith("'")) value = scalar.slice(1, -1).replaceAll("''", "'")
+      else {
+        try { value = JSON.parse(scalar) } catch { return false }
+      }
     } else {
       value = value.replace(/\s+#.*$/u, '').trim()
-      if (['user-invocable', 'disable-model-invocation'].includes(key)) {
+      if (policy) {
         if (!['true', 'false'].includes(value)) return false
       } else if (/^[|>][-+]?$/u.test(value)) block = key
       else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false

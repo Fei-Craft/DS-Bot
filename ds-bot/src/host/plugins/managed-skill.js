@@ -14,15 +14,9 @@ function parseSkill(id, bytes) {
   const parsed = parsePluginSkill(id, bytes)
   if (!parsed) unavailable()
   const { description, values: fields, content } = parsed
-  if (['disableModelInvocation', 'modelInvocable', 'userInvocable'].some(key => fields.has(key))) unavailable()
-  function flag(key, fallback) {
-    if (!fields.has(key)) return fallback
-    if (!['true', 'false'].includes(fields.get(key))) unavailable()
-    return fields.get(key) === 'true'
-  }
   return {
     description, content,
-    invocation: Object.freeze({ modelInvocable: !flag('disable-model-invocation', false), userInvocable: flag('user-invocable', true) }),
+    invocation: Object.freeze({ modelInvocable: fields.get('disable-model-invocation') !== 'true', userInvocable: fields.get('user-invocable') !== 'false' }),
   }
 }
 
@@ -61,9 +55,13 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     if (session?.intent !== 'execute' || decidePluginAuthorization({ request, current, grant, session }).decision !== 'continue' ||
       (hasScripts && (restricted || session.readOnly) && scriptExecutionAllowed !== true)) unavailable()
   }
-  async function resolve() {
+  function lookup({ cwd: target = cwd, signal } = {}) {
+    return { cwd: target, signal: signal ? AbortSignal.any([active, signal]) : active }
+  }
+  async function resolve({ signal } = lookup()) {
     authorize()
-    const entry = await store.resolveComponent(request.component, active)
+    const entry = await store.resolveComponent(request.component, signal)
+    signal.throwIfAborted()
     authorize()
     if (entry?.component.type !== 'skill' || entry.component.key !== request.component ||
       entry.revision !== request.revision || entry.generation !== request.generation) unavailable()
@@ -78,8 +76,9 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   hasScripts = (await readdir(root)).some(entry => entry.toLowerCase() === 'scripts')
   // A scoped winner hides every global candidate, regardless of rank. Check the
   // workspace alone before returning bytes, including through captured handles.
-  async function checkWorkspace() {
-    const catalog = await skills.snapshot({ cwd, signal: active })
+  async function checkWorkspace(call = lookup()) {
+    const catalog = await skills.snapshot(call)
+    call.signal.throwIfAborted()
     authorize()
     if (!catalog.complete) unavailable()
     if (catalog.skills.some(skill => skill.name === name)) {
@@ -87,13 +86,13 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
       throw new Error('Workspace Skill already exists')
     }
   }
-  async function load(path) {
-    const before = await resolve()
+  async function load(path, call = lookup()) {
+    const before = await resolve(call)
     if (before.directory !== directory) unavailable()
-    const bytes = await readFileChecked(join(root, path), active)
-    const after = await resolve()
+    const bytes = await readFileChecked(join(root, path), call.signal)
+    const after = await resolve(call)
     if (after.directory !== directory) unavailable()
-    await checkWorkspace()
+    await checkWorkspace(call)
     authorize()
     return bytes
   }
@@ -101,8 +100,8 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   const provider = 'managed-' + randomUUID()
   const resourceBase = Object.freeze({ kind: 'opaque', description: provider })
   const summary = { name, description, invocation, source: 'runtime', provider, resourceBase }
-  async function read() {
-    const { content } = parseSkill(component.id, await load('SKILL.md'))
+  async function read(call = lookup()) {
+    const { content } = parseSkill(component.id, await load('SKILL.md', call))
     authorize()
     return { ...summary, content }
   }
@@ -126,8 +125,9 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
         const observation = { candidates: [], complete: false }
         try {
           authorize()
-          await checkWorkspace()
-          if ((await resolve()).directory === directory) {
+          const call = lookup(options)
+          await checkWorkspace(call)
+          if ((await resolve(call)).directory === directory) {
             observation.candidates.push({ ...summary, rank: 250, locator: provider })
           }
         } catch {}
@@ -136,9 +136,10 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
       async get(_candidate, options) {
         if (options.scope !== scope) return undefined
         try {
-          return await read()
+          return await read(lookup(options))
         } catch {
-          return skills.get(name, { cwd: options.cwd, signal: options.signal })
+          options.signal?.throwIfAborted()
+          return skills.get(name, { cwd: options.cwd ?? cwd, signal: options.signal })
         }
       },
     }))
@@ -148,7 +149,7 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     authorize()
     await checkWorkspace()
     ctx.effect(() => dispose)
-    return { name, read, readResource, dispose }
+    return { name, read: () => read(), readResource, dispose }
   } catch (error) {
     dispose()
     throw error

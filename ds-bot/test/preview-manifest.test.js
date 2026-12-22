@@ -17,6 +17,15 @@ function preview(version, root, servers, entries = {}) {
   return parsePluginPreview(files, new Set(['bin', 'skills', 'skills/demo']))
 }
 
+test('quoted policies and camelCase are rejected, quoted descriptions decode escapes', () => {
+  const parse = fields => parsePluginSkill('demo', Buffer.from(`---\nname: demo\n${fields}\n---\nBody`))
+  for (const field of ['user-invocable: "false"', "disable-model-invocation: 'true'", 'userInvocable: yes', 'disableModelInvocation: "true"', 'modelInvocable: yes']) {
+    assert.equal(parse('description: Demo\n' + field), false, field)
+  }
+  assert.equal(parse("description: 'It''s here'").description, "It's here")
+  assert.equal(parse('description: "Say \\"hi\\""').description, 'Say "hi"')
+})
+
 for (const version of ['1.0.0', '1.1.0']) {
   test(version + ' isolates broken components and keeps private inputs out of preview', () => {
     const result = preview(version, {
