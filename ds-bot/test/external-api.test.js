@@ -978,6 +978,19 @@ test('a queued API chat claims only questions created after its own prompt enter
   assert.equal(h.rt.state.questions[sid].id, 'first')
 })
 
+// GET /runs/:id is a snapshot. Unlike POST /messages, it does not honor
+// wait, and an accepted answer can still be running on the next request.
+async function readAfterCardAnswer(url, headers) {
+  const deadline = Date.now() + 2_000
+  for (;;) {
+    const response = await fetch(url, { headers })
+    assert.equal(response.status, 200)
+    const run = await response.json()
+    if (run.status !== 'running' || Date.now() >= deadline) return run
+    await delay(15)
+  }
+}
+
 for (const [overlap, callId] of [[false, 'my-call'], [true, 'my-call'], [false, undefined], [true, undefined]]) {
   test(`an API chat can answer its moved question ${callId ? 'with' : 'without'} a call ID when handoff resumes ${overlap ? 'before' : 'after'} the old turn ends`, async t => {
     const fresh = 'b1-part2'
@@ -1016,7 +1029,7 @@ for (const [overlap, callId] of [[false, 'my-call'], [true, 'my-call'], [false, 
     assert.equal(answer.status, 200)
     assert.equal(h.rt.state.questions[fresh].id, 'prior')
     assert.deepEqual(h.rt.state.questionBacklog[fresh].map(card => card.id), ['local'])
-    const done = await fetch(`${view.baseUrl}/v1/runs/${run.runId}?wait=2`, { headers }).then(r => r.json())
+    const done = await readAfterCardAnswer(`${view.baseUrl}/v1/runs/${run.runId}`, headers)
     assert.equal(done.status, 'completed')
   })
 }
@@ -1267,7 +1280,7 @@ for (const [kind, hasCallId] of [['question', true], ['view', true], ['question'
     assert.equal((await respond(run.pendingAction.actionId)).status, 200)
     assert.equal(waiting.pendingAction.sessionId, freshId)
     assert.equal(waiting.sessionId, freshId)
-    const done = await fetch(`${url}?wait=2`, { headers }).then(r => r.json())
+    const done = await readAfterCardAnswer(url, headers)
     assert.equal(done.status, 'completed')
   })
 }
