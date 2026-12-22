@@ -2361,6 +2361,22 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   assert.match(refreshedAfterDeltaFirst, /- pack-00\n/)
   commitHead(refreshedAfterDeltaFirst)
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
+
+  // 4e. Non-summary epoch bump (e.g. dsh-checkpoint / cli-compact) observed inside
+  //     consumeFeaturePackDelta BEFORE any compaction/summary or turn/end must still
+  //     preserve priorDeliveredBySession for collapsed packs AND queue next-window refresh.
+  await rt.capabilitySave({ name: 'pack-00', kind: 'skill', content: 'body', description: `Checkpoint folded edit ${'m'.repeat(90)}` }, { ui: true })
+  await rt.capabilitySave(mcp('checkpoint-new'), { ui: true })
+  rt.state.bots.chief.packs = [...many, 'checkpoint-new']
+  epoch = 7
+  const nonSummaryDelta = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(nonSummaryDelta.text, /Added.*checkpoint-new/)
+  assert.match(nonSummaryDelta.text, /Updated.*pack-00: Checkpoint folded edit/)
+  await commitDelta(nonSummaryDelta)
+  const refreshedAfterCheckpoint = render()
+  assert.match(refreshedAfterCheckpoint, /- checkpoint-new/, 'next prompt assembly after non-summary epoch bump must refresh to live catalog')
+  commitHead(refreshedAfterCheckpoint)
+  assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 })
 
 test('feature catalog invalidates pre-commit budget-folded edits and recovers committed baseline across cold restarts', async t => {

@@ -2558,6 +2558,14 @@ export function install(rt) {
     const isEpochAdvance = allowEpochRefresh && (refreshPending || (cached !== undefined && cached.epoch !== epoch))
     const target = sessionTargetOf(sessionId, session)
     if (!isEpochAdvance && hasCommittedSystemHead(sessionId, target)) {
+      if (cached !== undefined && cached.epoch !== epoch) {
+        // Non-summary epoch advance (e.g. dsh-checkpoint / cli-compact / compact-range)
+        // observed inside agent/pre-step before system-prompt/assemble: preserve the
+        // prior delivered baseline for collapsed rows and keep a refresh queued for
+        // the next system-prompt/assemble.
+        priorDeliveredBySession.set(sessionId, cached.deliveredEntries)
+        pendingCompactionRefresh.add(sessionId)
+      }
       // Cold restart, reload, or mid-turn in-place compaction where system/message was NOT
       // rewritten by system-prompt/assemble: reconstruct frozen text and last
       // delivered entries from committed history instead of snapping live packs
