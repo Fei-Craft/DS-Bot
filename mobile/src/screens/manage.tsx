@@ -921,11 +921,16 @@ export function Memory({ route, navigation }: any) {
       const r = v as { reply?: string; view?: typeof view }
       setAnswer(typeof r.reply === 'string' ? r.reply : null)
       const hadConcurrentLoad = loadGenRef.current > askStartGen
-      if (r.view !== undefined) {
+      if (hadConcurrentLoad) {
+        if (r.view !== undefined && appliedLoadGenRef.current <= askStartGen) {
+          appliedLoadGenRef.current = askStartGen
+          setView(r.view)
+        }
+        load()
+      } else if (r.view !== undefined) {
         appliedLoadGenRef.current = ++loadGenRef.current
         setView(r.view)
       }
-      if (hadConcurrentLoad) load()
     })
   }
   const summary = memorySummaryText(view?.summary)

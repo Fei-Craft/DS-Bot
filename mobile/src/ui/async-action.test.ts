@@ -599,7 +599,7 @@ test('Memory.ask applies its view and reconciles when a concurrent save reload r
     assert.equal(viewCalls, 2)
     assert.ok(container.textContent.includes('Launch note'), 'concurrent save reload should render Launch note')
 
-    // Now memory-ask resolves with its updated view -> must NOT be dropped, and must trigger a reconciling load().
+    // Now memory-ask resolves with a pre-save snapshot -> must keep Launch note until the reconciling load() completes.
     await React.act(async () => {
       resolveAsk({
         reply: 'Remembered green tea.',
@@ -613,7 +613,7 @@ test('Memory.ask applies its view and reconciles when a concurrent save reload r
       await new Promise(resolve => setImmediate(resolve))
     })
     assert.ok(container.textContent.includes('Remembered green tea.'), 'ask reply should render')
-    assert.ok(container.textContent.includes('Prefers green tea'), 'ask view update must not be dropped when concurrent reload finished first')
+    assert.ok(container.textContent.includes('Launch note'), 'concurrent save must not disappear while reconciling load is in flight')
     assert.equal(viewCalls, 3, 'a reconciling memory-view reload must run when a concurrent load occurred during ask')
 
     // Reconciling reload resolves with both updates.
@@ -629,6 +629,124 @@ test('Memory.ask applies its view and reconciles when a concurrent save reload r
     })
     assert.ok(container.textContent.includes('Launch note'), 'reconciled view should keep concurrent save')
     assert.ok(container.textContent.includes('Prefers green tea'), 'reconciled view should keep ask update')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Memory.ask preserves concurrent save reload list when reconciling memory-view fails and merges on Retry', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveAsk!: (value: unknown) => void
+  let rejectReconcileView!: (reason?: unknown) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      if (viewCalls === 1) return { entries: [{ scope: 'own', topic: null, text: 'Initial entry' }] }
+      if (viewCalls === 2) {
+        return {
+          entries: [
+            { scope: 'own', topic: null, text: 'Initial entry' },
+            { scope: 'own', topic: null, text: 'Launch note' },
+          ],
+        }
+      }
+      if (viewCalls === 3) {
+        return await new Promise((_resolve, reject) => { rejectReconcileView = reject })
+      }
+      return {
+        entries: [
+          { scope: 'own', topic: null, text: 'Initial entry' },
+          { scope: 'own', topic: null, text: 'Launch note' },
+          { scope: 'own', topic: null, text: 'Prefers green tea' },
+        ],
+      }
+    }
+    if (name === 'memory-ask') {
+      return await new Promise((resolve) => { resolveAsk = resolve })
+    }
+    if (name === 'memory-add') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 1)
+
+    // Start Memory.ask (remains in flight).
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'I prefer green tea') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // While ask is in flight, add & save Launch note -> memory-view #2 resolves first.
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn)
+    await React.act(async () => { clickBtn(addBtn) })
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput)
+    await React.act(async () => { setInputValue(textInput, 'Launch note') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 2)
+    assert.ok(container.textContent.includes('Launch note'))
+
+    // memory-ask resolves with a pre-save snapshot (without Launch note) and triggers reconciling memory-view #3.
+    await React.act(async () => {
+      resolveAsk({
+        reply: 'Remembered green tea.',
+        view: {
+          entries: [
+            { scope: 'own', topic: null, text: 'Initial entry' },
+            { scope: 'own', topic: null, text: 'Prefers green tea' },
+          ],
+        },
+      })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 3)
+
+    // Reconciling memory-view #3 fails -> Launch note must stay visible and Retry toast must appear.
+    await React.act(async () => {
+      rejectReconcileView(new Error('Reconcile failed'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Launch note'), 'saved entry must remain visible when reconciling memory-view fails')
+    assert.ok(container.textContent.includes('Remembered green tea.'), 'ask reply should remain visible')
+    const alertBanner = container.querySelector('[role="alert"]')
+    assert.ok(alertBanner && alertBanner.textContent.includes('Reconcile failed'), 'error banner should surface reconcile failure')
+
+    // Tapping Retry re-runs memory-view (#4) and merges both updates.
+    const retryBtn = [...alertBanner.querySelectorAll('button')].find(b => b.textContent === 'Retry')
+    assert.ok(retryBtn)
+    await React.act(async () => {
+      clickBtn(retryBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 4)
+    assert.ok(container.textContent.includes('Launch note'), 'retry should keep concurrent save')
+    assert.ok(container.textContent.includes('Prefers green tea'), 'retry should bring in ask update')
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()
