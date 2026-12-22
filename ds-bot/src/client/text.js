@@ -557,3 +557,16 @@ export function runStatsOf(values) {
   }
   return shown
 }
+
+// Find the session currently retained by the main view without allocating an
+// `Object.values(list.byId)` array on every session-list subscriber tick.
+export function mainViewSessionOf(list) {
+  const byId = list?.byId
+  if (!byId || typeof byId !== 'object') return undefined
+  for (const key in byId) {
+    if (!Object.hasOwn(byId, key)) continue
+    const session = byId[key]
+    if ((session?.retainedBy?.mainView ?? 0) > 0) return session
+  }
+  return undefined
+}
