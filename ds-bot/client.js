@@ -82944,7 +82944,7 @@ function earlierCursorKey(cursor) {
     return null;
   }
 }
-function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
+function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null, onProgrammaticScroll = null }) {
   const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards);
   const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null;
   const partIndexFor = (cursor) => {
@@ -83083,10 +83083,17 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
     }
     return void 0;
   }, [jumpState, view, sessionId]);
+  const onProgrammaticScrollRef = (0, import_react68.useRef)(onProgrammaticScroll);
+  onProgrammaticScrollRef.current = onProgrammaticScroll;
   (0, import_react68.useLayoutEffect)(() => {
     const pending = restore.current;
     restore.current = null;
-    if (pending) pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd;
+    if (pending) {
+      const beforeTop = pending.scroller.scrollTop;
+      pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd;
+      const applied = pending.scroller.scrollTop - beforeTop;
+      if (applied !== 0) onProgrammaticScrollRef.current?.(applied);
+    }
   }, [view.pages]);
   (0, import_react68.useEffect)(() => {
     const node = top.current;
@@ -83107,6 +83114,38 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
     ...current2,
     pages: current2.pages.map((page) => ({ ...page, btw: page.btw.filter((card) => card?.id !== cardId) }))
   })), []);
+  const viewRef = (0, import_react68.useRef)(view);
+  viewRef.current = view;
+  const loadRef = (0, import_react68.useRef)(load);
+  loadRef.current = load;
+  if (restoreRef) {
+    restoreRef.current = {
+      sessionId,
+      loading: view.loading || view.sessionId !== sessionId,
+      failed: view.failed && view.sessionId === sessionId,
+      hasMore: view.sessionId === sessionId && Boolean(view.cursor),
+      isBusy: () => busy.current,
+      loadMore: () => {
+        const cur = viewRef.current;
+        if (busy.current || cur.sessionId !== sessionId || cur.loading || cur.failed || !cur.cursor) return false;
+        loadRef.current(cur.cursor);
+        return true;
+      }
+    };
+  }
+  (0, import_react68.useEffect)(() => {
+    if (typeof onRestoreState === "function") {
+      onRestoreState({
+        sessionId,
+        loading: view.loading || view.sessionId !== sessionId,
+        failed: view.failed && view.sessionId === sessionId,
+        hasMore: view.sessionId === sessionId && Boolean(view.cursor)
+      });
+    }
+  }, [sessionId, view.sessionId, view.loading, view.failed, view.cursor, view.pages, onRestoreState]);
+  (0, import_react68.useEffect)(() => () => {
+    if (restoreRef?.current?.sessionId === sessionId) restoreRef.current = null;
+  }, [sessionId, restoreRef]);
   const { items, hasContent } = earlierItems(view.pages, view);
   return (0, import_react68.createElement)(
     "div",
