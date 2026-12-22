@@ -140,6 +140,14 @@ const maximalRootsOf = (roots, platform = process.platform) => {
   return maximal
 }
 
+// Windows answers a stat on an unreachable UNC share with `UNKNOWN` (errno -4094)
+// instead of ENOENT/ENOTDIR. Inside an authorized root that is still a missing entry:
+// the fence already proved where the path points, so the answer is "no such folder",
+// not "outside the allowed working folders".
+const isMissingEntryError = (error, platform = process.platform) => error?.code === 'ENOENT'
+  || error?.code === 'ENOTDIR'
+  || (platform === 'win32' && (error?.code === 'UNKNOWN' || error?.errno === -4094))
+
 const isAbortError = (error, signal) => signal?.aborted === true
   || error?.name === 'AbortError'
   || error?.code === 'ABORT_ERR'
@@ -584,7 +592,7 @@ const assertEntryReadable = async (rt, roots, self, candidate, outside = STORE_O
       try {
         finalInfo = await lstat(cur)
       } catch (error) {
-        if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+        if (isMissingEntryError(error, platform)) {
           if (hops > 0 || requireInsideEvenIfMissing || anchor === undefined) {
             await assertReadable(rt, roots, self, cur, outside, platform)
           }
@@ -619,7 +627,7 @@ const assertEntryReadable = async (rt, roots, self, candidate, outside = STORE_O
         try {
           info = await lstat(next)
         } catch (error) {
-          if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+          if (isMissingEntryError(error, platform)) {
             const remaining = segments.slice(index + 1)
             const missingTarget = remaining.length === 0
               ? next
