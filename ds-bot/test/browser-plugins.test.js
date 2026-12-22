@@ -39,7 +39,13 @@ function start(config, { services = {}, team = TEAM } = {}) {
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home, ...config })
+  rt = createRuntime(ctx, {
+    home,
+    // Provide a guaranteed-existing path so built-in Bot Browser passes the
+    // local-executable check on headless CI/Colab hosts without Chromium installed.
+    browserExecutablePath: process.execPath,
+    ...config,
+  })
   return {
     ctx,
     rt,

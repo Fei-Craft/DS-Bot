@@ -60,7 +60,11 @@ async function createRealPtcRuntime(t, executionMode = 'per-call') {
   await host.plugin(FsLocal)
   await host.plugin(SubprocessLocal)
   await host.plugin(SandboxLocal)
-  await host.plugin(SandboxPolicy, { defaultMode: 'workspace-write' })
+  // Use danger-full-access for the test NodePtcRuntime host so Linux CI/Colab
+  // containers without unprivileged bwrap userns or Landlock can still spawn the
+  // real worker; production script-schedules.js still forces read-only when
+  // ctx.sandboxPolicy is present.
+  await host.plugin(SandboxPolicy, { mode: 'danger-full-access' })
   await host.plugin(NodePtcRuntime, { executionMode, timeoutMs: 30000 })
   const runtime = host.get('ptcRuntime')
   assert.ok(runtime instanceof PtcRuntime, 'expected real @deepseek-ai/dsh-ptc-runtime-node instance')
