@@ -40,7 +40,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   // Cards of long pastes, numbered as they come; each waits for the shell's attachment.
   let pastes = 0
   let lastToastToken = 0
-  const nextToastToken = () => (lastToastToken = Math.max(Date.now(), lastToastToken + 1))
+  const showToast = (text, options) => ui.set(state => ({
+    ...state,
+    toast: {
+      text,
+      ...(options?.tone ? { tone: options.tone } : {}),
+      ...(options?.persistent === true ? { persistent: true } : {}),
+      ...(typeof options?.action?.run === 'function' ? { action: options.action } : {}),
+      token: (lastToastToken = Math.max(Date.now(), lastToastToken + 1)),
+    },
+  }))
   const pasteState = (state, sessionId, blocks) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks } })
   // An action that shows the panel lands the yield with it: when a folded
   // panel's explicit opener fires, the column gives way in the same set.
@@ -691,28 +700,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     // A failed action away from any form (a menu, the palette) shows as a toast.
     reportError: (error, where = 'action', options) => {
       noteClientError(where, error)
-      ui.set(state => ({
-        ...state,
-        toast: {
-          text: error?.message ?? String(error),
-          ...(options?.persistent === true ? { persistent: true } : {}),
-          ...(options?.action && typeof options.action.run === 'function' ? { action: options.action } : {}),
-          token: nextToastToken(),
-        },
-      }))
+      showToast(error?.message ?? String(error), options)
     },
     // A message with no failure behind it (a review that expired, a window without the
     // column, dictation notices, or `/new-part` feedback): a toast, not in the error log.
-    notice: (text, options) => ui.set(state => ({
-      ...state,
-      toast: {
-        text,
-        ...(options?.tone ? { tone: options.tone } : {}),
-        ...(options?.persistent === true ? { persistent: true } : {}),
-        ...(options?.action && typeof options.action.run === 'function' ? { action: options.action } : {}),
-        token: nextToastToken(),
-      },
-    })),
+    notice: showToast,
     // #3091: the earlier-parts surface reports how a steered jump walk ended ('done' |
     // 'limited' | 'error'), for the jump driver's continuation channel; null clears it.
     // The verdict carries the jump id it answers: one whose walk was superseded by a newer
