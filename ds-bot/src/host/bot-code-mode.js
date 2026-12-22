@@ -1,3 +1,4 @@
+import { unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
@@ -226,9 +227,59 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     }
   }
 
+  const evictStoreByKey = key => {
+    const store = sessionStores.get(key)
+    const filePath = store?.filePath ?? (rt.home ? join(rt.home, 'script-stores', `${sanitizeStoreKey(key)}.json`) : null)
+    if (store !== undefined) {
+      sessionStores.delete(key)
+      try { store.clear() } catch {}
+    }
+    if (filePath) {
+      try { unlinkSync(filePath) } catch {}
+    }
+  }
+
+  const evictEphemeralStoreFor = id => {
+    const key = storeKeyFor(id)
+    if (key.startsWith('task-') || key.startsWith('session-')) {
+      evictStoreByKey(key)
+    }
+  }
+
+  const pruneDeletedOwnerStores = () => {
+    for (const key of [...sessionStores.keys()]) {
+      if (key.startsWith('bot-')) {
+        const botId = key.slice(4)
+        if (typeof rt.botOf === 'function' && rt.botOf(botId) === undefined) {
+          evictStoreByKey(key)
+        }
+      } else if (key.startsWith('group-')) {
+        const rest = key.slice(6)
+        // Only prune when roomOf/botOf confirm the group or bot has been deleted.
+        const activeGroupKeys = new Set()
+        for (const owner of rt.groupOwners?.values?.() ?? []) {
+          if (owner?.roomId && owner?.botId) activeGroupKeys.add(`${owner.roomId}-${owner.botId}`)
+        }
+        if (!activeGroupKeys.has(rest) && typeof rt.roomOf === 'function') {
+          const roomExists = [...(rt.rooms?.keys?.() ?? [])].some(rid => rest.startsWith(`${rid}-`) && rt.roomOf(rid) !== undefined)
+          if (!roomExists && rt.rooms !== undefined) {
+            evictStoreByKey(key)
+          }
+        }
+      }
+    }
+  }
+
   const releaseEntry = async (id, held, { restore, disposeManager = false }) => {
     if (scopes.get(id) === held) scopes.delete(id)
     if (disposeManager && !scopes.has(id)) disposeSessionManager(id)
+    // Detach executor synchronously before async scope disposal so rapid off -> active
+    // toggles on the same agent key never race or overlap tools.setExecutor() slots.
+    try {
+      held.executor?.disposeSync?.()
+    } catch (error) {
+      rt.warn?.('ds-bot: synchronously detaching code-mode executor for %s failed: %s', id, error)
+    }
     try {
       await held.scope.dispose()
     } catch (error) {
@@ -447,6 +498,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   }, { prepend: true })
 
   const sync = () => {
+    pruneDeletedOwnerStores()
     for (const agent of serviceOf(scopeCtx, 'agents')?.list?.() ?? []) {
       try {
         scopeCodeMode(agent)
@@ -467,6 +519,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     } else if (held === undefined && (agent === undefined || trackedFallback?.agent === agent || trackedFallback === undefined)) {
       disposeSessionManager(id)
     }
+    evictEphemeralStoreFor(id)
     const key = held?.key ?? trackedFallback?.key ?? (targetAgent?.ctx === undefined ? undefined : scopeOf(targetAgent.ctx))
     // Archived Agents stay alive in DSH without firing `agent/disposed`, so actively dispose
     // any mounted native fallback fiber instead of dropping its only disposer.
@@ -500,6 +553,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       } else if (held === undefined && fallbackKeys.get(id)?.agent === agent) {
         disposeSessionManager(id)
       }
+      evictEphemeralStoreFor(id)
       if (fallbackKeys.get(id)?.agent === agent) fallbackKeys.delete(id)
     }
     const key = agent?.ctx === undefined ? undefined : scopeOf(agent.ctx)

@@ -1,42 +1,105 @@
+// Variant D adapter: measures the REAL production DS-Bot Layered Concurrent Code Mode v3
+// surface (real CodeModeExecutor meta-tool schemas, real renderScriptSdk(..., { mode: 'layered' }),
+// real parseScriptCall + stripTypeScriptSyntax + preflightScript, real SessionCatalogLock).
 import {
+  CONTROL_PLANE_TOOLS,
   SessionCatalogLock,
   buildSoftDirectCallNudge,
   classifyToolTier,
   computeCatalogPrefixHash,
 } from '../../src/host/code-mode/catalog-lock.js'
-import { renderDeltaBindings, renderScriptSdk, safeIdent, toolFingerprint } from '../../src/host/code-mode/sdk-gen.js'
-import { capDisplayOutput, compactStructuredValue } from '../../src/host/code-mode/structured-truncate.js'
+import { parseScriptCall } from '../../src/host/code-mode/parser.js'
+import { preflightScript } from '../../src/host/code-mode/preflight.js'
+import { buildBindings, renderDeltaBindings, renderScriptSdk, safeIdent, toolFingerprint } from '../../src/host/code-mode/sdk-gen.js'
+import { compactStructuredValue, capDisplayOutput } from '../../src/host/code-mode/structured-truncate.js'
+import { stripTypeScriptSyntax, unwrapCodeFences } from '../../src/host/code-mode/ts-strip.js'
+import { ScriptSessionStore } from '../../src/host/code-mode/session-store.js'
+import { buildToolCatalog, describeToolCatalog, searchToolCatalog } from '../../src/host/code-mode/discovery.js'
 
 const VARIANT_ID = 'layered-v3'
 const VARIANT_LABEL = 'Variant D: DS-Bot Layered Concurrent Code Mode v3'
 
-const HEREDOC_RE = /^\/\/\s*@input:\s*([A-Za-z_$][\w$]*)\s*<<['"]?([A-Za-z0-9_-]+)['"]?\s*\n([\s\S]*?)\n\2[ \t]*(?:\n|$)/gm
 const CONCURRENCY_RE = /\bPromise\.(?:all|allSettled|race|any)\s*\(/
 const STORE_LOAD_RE = /\b(?:store|load)\s*\(/
 
-const SYNTHETIC_TOOL_SEARCH = {
-  name: 'tool_search',
-  description: 'Search and unlock long-tail MCP, browser, office, document, computer, or mail tools for use inside run_code without changing the cached prompt prefix.',
+// Exact production meta-tool schemas mirrored from ds-bot/src/host/code-mode.js
+const REAL_RUN_CODE_SCHEMA = {
+  name: 'run_code',
+  description: [
+    'Execute JavaScript/TypeScript with top-level `await` in an isolated sandbox to orchestrate multiple tool calls, loops, branches, and parallel reads in one turn.',
+    'Only values passed to `text()`, `console.*`, `image()`, `notify()`, or returned from the script reach you; intermediate tool outputs stay inside the script.',
+    'Use `store(key, value, desc?)` / `load(key)` / `storeKeys()` for cross-turn state, and `ALL_TOOLS` / `searchTools(q)` / `describeTool(name)` for in-script tool introspection.',
+    'Pass multiline file bodies, patches, or scripts via the `inputs` object or leading/interleaved `// @input: name <<\'TAG\'` blocks and read them as `inputs.<name>`.',
+    'Prefix `// @script: {"startInBackground": true}` to launch a long job immediately and inspect or stop it later with `wait_for_script`.',
+  ].join(' '),
   parameters: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: 'Keyword or namespace (e.g. mcp.github, browser, mail).' },
-      unlock: { type: 'boolean', description: 'Unlock matching tool signatures into run_code delta output.' },
-      limit: { type: 'integer', description: 'Maximum matches to return.' },
+      code: {
+        type: 'string',
+        description: 'JavaScript program with top-level await. Optional leading `// @script: {"startInBackground": true}` and leading/interleaved `// @input: name <<\'TAG\'` blocks are supported.',
+      },
+      inputs: {
+        type: 'object',
+        additionalProperties: { type: 'string' },
+        description: 'Optional named raw strings exposed as read-only `inputs.<name>` inside `code` to avoid JS string escaping for multiline patches, file bodies, or commands.',
+      },
+      description: {
+        type: 'string',
+        description: 'Optional short one-line summary of what this script does.',
+      },
     },
-    required: ['query'],
+    required: ['code'],
+    additionalProperties: false,
   },
 }
 
-const SYNTHETIC_RUN_CODE = {
-  name: 'run_code',
-  description: 'Execute JavaScript in the code-mode sandbox to batch tool calls concurrently with Promise.all, persist intermediate values via store/load, and emit filtered results.',
+const REAL_WAIT_FOR_SCRIPT_SCHEMA = {
+  name: 'wait_for_script',
+  description: 'Observe, check status of, or stop a running `run_code` script by its `toolCallId` (supports unambiguous ID prefixes). Use `action: "wait"` (default) to wait for completion or progress, `"status"` for an immediate snapshot, or `"kill"` to cancel the script and its active calls.',
   parameters: {
     type: 'object',
     properties: {
-      code: { type: 'string', description: 'JavaScript source to execute in the sandbox.' },
+      toolCallId: {
+        type: 'string',
+        description: 'The toolCallId of the running run_code call (exact ID or unambiguous prefix).',
+      },
+      action: {
+        type: 'string',
+        enum: ['wait', 'status', 'kill'],
+        description: '"wait" (default) waits up to the foreground window, "status" returns immediately, "kill" stops the script and its active calls.',
+      },
     },
-    required: ['code'],
+    required: ['toolCallId'],
+    additionalProperties: false,
+  },
+}
+
+const REAL_TOOL_SEARCH_SCHEMA = {
+  name: 'tool_search',
+  description: 'Search and inspect long-tail MCP, browser, office, document, computer, or connector tools for use inside `run_code` without changing the cached prompt prefix. Returns exact TypeScript signatures ready to call via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`.',
+  parameters: {
+    type: 'object',
+    properties: {
+      query: {
+        type: 'string',
+        description: 'Keyword, tool name, or namespace (e.g. "mcp.github", "browser", "issue", "sql").',
+      },
+      namespace: {
+        type: 'string',
+        description: 'Optional namespace filter such as "mcp.github", "browser", or "office".',
+      },
+      unlock: {
+        type: 'boolean',
+        description: 'When true (default), include full TypeScript signatures for matched tools so you can call them immediately inside run_code.',
+      },
+      limit: {
+        type: 'integer',
+        description: 'Maximum number of matching tools to return (default 10, max 25).',
+      },
+    },
+    required: ['query'],
+    additionalProperties: false,
   },
 }
 
@@ -67,61 +130,14 @@ function dotPathForTool(toolName) {
   return toolName
 }
 
-function namespaceForLongTailTool(toolName) {
-  if (toolName.startsWith('mcp__')) {
-    const rest = toolName.slice(5)
-    const sep = rest.indexOf('__')
-    const server = sep > 0 ? rest.slice(0, sep) : rest
-    return `mcp.${safeIdent(server)}`
-  }
-  if (toolName.startsWith('cua')) return 'cua'
-  const under = toolName.indexOf('_')
-  if (under > 0) return toolName.slice(0, under)
-  return 'other'
-}
-
-function renderLongTailNamespaceIndex(longTailTools) {
-  if (longTailTools.length === 0) return ''
-  const counts = new Map()
-  for (const tool of longTailTools) {
-    const ns = namespaceForLongTailTool(toolNameOf(tool))
-    counts.set(ns, (counts.get(ns) ?? 0) + 1)
-  }
-  const summary = [...counts.entries()]
-    .sort(([a], [b]) => cmpCodeUnit(a, b))
-    .map(([ns, count]) => `${ns}(${count})`)
-    .join(', ')
-  return `Long-tail namespaces (inspect/unlock via tool_search): ${summary}`
-}
-
 function ensureControlMetaTools(controlTools) {
   const names = new Set(controlTools.map(toolNameOf))
   const out = controlTools.slice()
-  if (!names.has('tool_search')) out.push(SYNTHETIC_TOOL_SEARCH)
-  if (!names.has('run_code')) out.push(SYNTHETIC_RUN_CODE)
+  if (!names.has('run_code')) out.push(REAL_RUN_CODE_SCHEMA)
+  if (!names.has('wait_for_script')) out.push(REAL_WAIT_FOR_SCRIPT_SCHEMA)
+  if (!names.has('tool_search')) out.push(REAL_TOOL_SEARCH_SCHEMA)
   out.sort((a, b) => cmpCodeUnit(toolNameOf(a), toolNameOf(b)))
   return out
-}
-
-function buildSystemPrompt({ staticSdkText, longTailIndex }) {
-  const parts = [
-    'Layered Code Mode (v3): call control-plane tools directly; batch hot-data and unlocked long-tail tools inside run_code.',
-    '- Run independent read-only calls concurrently via `await Promise.all([...])`.',
-    '- Persist intermediate results across calls with `store(key, value)` / `load(key)`.',
-    '- Structured outputs are compacted via a 4-stage head+tail funnel (keeping first and last Promise.all items, URLs, paths, and IDs), with a 32 KiB display cap (24 KiB head + 8 KiB tail).',
-  ]
-  if (staticSdkText) parts.push(staticSdkText)
-  if (longTailIndex) parts.push(longTailIndex)
-  return parts.join('\n\n')
-}
-
-function parseHeredocInputs(rawCode) {
-  const extracted = {}
-  const stripped = String(rawCode ?? '').replace(HEREDOC_RE, (_full, name, _tag, body) => {
-    extracted[name] = body
-    return ''
-  })
-  return { stripped, extracted }
 }
 
 function diffBucket(prevMap, nextMap) {
@@ -129,28 +145,30 @@ function diffBucket(prevMap, nextMap) {
   const removed = []
   const updated = []
   for (const [name, nextTool] of nextMap.entries()) {
-    if (!prevMap.has(name)) {
-      added.push(nextTool)
-    } else if (toolFingerprint(prevMap.get(name)) !== toolFingerprint(nextTool)) {
-      updated.push(nextTool)
-    }
+    const prevTool = prevMap.get(name)
+    if (!prevTool) added.push(nextTool)
+    else if (toolFingerprint(prevTool) !== toolFingerprint(nextTool)) updated.push(nextTool)
   }
   for (const [name, prevTool] of prevMap.entries()) {
     if (!nextMap.has(name)) removed.push(prevTool)
   }
-  const byName = (a, b) => cmpCodeUnit(toolNameOf(a), toolNameOf(b))
-  added.sort(byName)
-  removed.sort(byName)
-  updated.sort(byName)
+  added.sort((a, b) => cmpCodeUnit(toolNameOf(a), toolNameOf(b)))
+  removed.sort((a, b) => cmpCodeUnit(toolNameOf(a), toolNameOf(b)))
+  updated.sort((a, b) => cmpCodeUnit(toolNameOf(a), toolNameOf(b)))
   return { added, removed, updated }
 }
 
-export function createLayeredCodeModeVariant() {
-  const catalogLock = new SessionCatalogLock()
-  const lockedLongTailIndex = new Map()
+export function createLayeredCodeModeVariant(options = {}) {
+  const catalogLock = options.catalogLock instanceof SessionCatalogLock
+    ? options.catalogLock
+    : new SessionCatalogLock()
+  const sessionSchemas = new Map()
 
   function computeSurface(tools) {
-    const normalized = (Array.isArray(tools) ? tools : []).map(normalizeToolObject)
+    const normalized = (Array.isArray(tools) ? tools : [])
+      .map(normalizeToolObject)
+      .filter(t => toolNameOf(t).length > 0)
+
     const controlTools = []
     const hotDataTools = []
     const longTailTools = []
@@ -162,82 +180,71 @@ export function createLayeredCodeModeVariant() {
       else longTailTools.push(tool)
     }
 
-    const schemas = ensureControlMetaTools(controlTools)
-    const topLevelNames = schemas.map(toolNameOf).sort(cmpCodeUnit)
-    const hotSdkRaw = renderScriptSdk(hotDataTools, { mode: 'script', includeGuidance: false })
-    const longTailIndex = renderLongTailNamespaceIndex(longTailTools)
-    const staticSdkText = hotSdkRaw
-    const prefixHash = computeCatalogPrefixHash({
-      mode: VARIANT_ID,
-      topLevelNames,
-      staticSdkText,
+    const topLevelSchemas = ensureControlMetaTools(controlTools)
+    const topLevelNames = topLevelSchemas.map(toolNameOf).sort(cmpCodeUnit)
+    // Use the EXACT production layered SDK renderer (all hot-data tools + real guidance + long-tail index).
+    const staticSdkText = renderScriptSdk(normalized, {
+      mode: 'layered',
+      includeGuidance: true,
+      foldMcpInHybrid: true,
     })
 
     return {
-      schemas,
+      topLevelSchemas,
       topLevelNames,
       hotDataTools,
       longTailTools,
       staticSdkText,
-      longTailIndex,
-      prefixHash,
     }
   }
 
   return {
     id: VARIANT_ID,
     label: VARIANT_LABEL,
+    catalogLock,
 
     buildPromptAndSchemas(tools, opts = {}) {
-      const sessionId = opts.sessionId ? String(opts.sessionId) : null
-      if (sessionId && opts.boundaryReason) {
-        catalogLock.invalidateOnBoundary(sessionId, opts.boundaryReason)
-        lockedLongTailIndex.delete(sessionId)
+      const sessionId = String(opts.sessionId ?? 'default')
+      const mode = String(opts.mode ?? VARIANT_ID)
+      if (opts.invalidateBoundary) {
+        catalogLock.invalidateOnBoundary(sessionId, String(opts.invalidateBoundary))
+        sessionSchemas.delete(sessionId)
+      }
+      if (opts.unlockTools || opts.unlockLongTail) {
+        catalogLock.unlockTools(sessionId, opts.unlockTools ?? opts.unlockLongTail)
       }
 
       const fresh = computeSurface(tools)
-      const schemaByName = new Map(fresh.schemas.map(tool => [toolNameOf(tool), tool]))
-
-      let locked = {
-        mode: VARIANT_ID,
-        topLevelNames: fresh.topLevelNames,
-        staticSdkText: fresh.staticSdkText,
-        prefixHash: fresh.prefixHash,
-      }
-      let effectiveLongTailIndex = fresh.longTailIndex
-      let unlockedTools = []
-
-      if (sessionId) {
-        locked = catalogLock.lockOrGet(sessionId, () => {
-          lockedLongTailIndex.set(sessionId, fresh.longTailIndex)
-          return {
-            mode: VARIANT_ID,
-            topLevelNames: fresh.topLevelNames,
-            staticSdkText: fresh.staticSdkText,
-            prefixHash: fresh.prefixHash,
-          }
+      const locked = catalogLock.lockOrGet(sessionId, () => {
+        sessionSchemas.set(sessionId, fresh.topLevelSchemas)
+        const prefixHash = computeCatalogPrefixHash({
+          mode,
+          topLevelNames: fresh.topLevelNames,
+          staticSdkText: fresh.staticSdkText,
         })
-        effectiveLongTailIndex = lockedLongTailIndex.get(sessionId) ?? fresh.longTailIndex
-        if (Array.isArray(opts.unlockLongTail) && opts.unlockLongTail.length > 0) {
-          catalogLock.unlockTools(sessionId, opts.unlockLongTail)
+        return {
+          mode,
+          topLevelNames: fresh.topLevelNames,
+          staticSdkText: fresh.staticSdkText,
+          prefixHash,
         }
-        unlockedTools = catalogLock.unlockedTools(sessionId)
-      }
-
-      const schemas = locked.topLevelNames
-        .map(name => schemaByName.get(name) ?? (name === 'tool_search' ? SYNTHETIC_TOOL_SEARCH : name === 'run_code' ? SYNTHETIC_RUN_CODE : { name, description: '', parameters: { type: 'object', properties: {} } }))
-      const systemPrompt = buildSystemPrompt({
-        staticSdkText: locked.staticSdkText,
-        longTailIndex: effectiveLongTailIndex,
       })
+
+      const schemas = sessionSchemas.get(sessionId) ?? fresh.topLevelSchemas
+      const unlockedTools = catalogLock.unlockedTools(sessionId)
+      const longTailIndex = locked.staticSdkText
+        .split('\n')
+        .filter(line => line.startsWith('- ') && /\(\d+ tools?\):/.test(line))
+        .join('\n')
 
       return {
         mode: locked.mode,
-        systemPrompt,
+        systemPrompt: locked.staticSdkText,
+        sdkText: locked.staticSdkText,
         schemas,
         topLevelNames: [...locked.topLevelNames],
         staticSdkText: locked.staticSdkText,
-        longTailIndex: effectiveLongTailIndex,
+        longTailIndex,
         hotTools: fresh.hotDataTools.map(toolNameOf).sort(cmpCodeUnit),
         longTailTools: fresh.longTailTools.map(toolNameOf).sort(cmpCodeUnit),
         unlockedTools,
@@ -247,15 +254,63 @@ export function createLayeredCodeModeVariant() {
       }
     },
 
-    prepareCode(rawCode, inputs = {}) {
-      const { stripped, extracted } = parseHeredocInputs(rawCode)
-      const mergedInputs = { ...extracted, ...(inputs && typeof inputs === 'object' ? inputs : {}) }
-      const code = stripped.trim()
+    prepareCode(rawCode, explicitInputs = {}, tools = null) {
+      try {
+        const { code: unfenced } = unwrapCodeFences(rawCode)
+        const parsed = parseScriptCall(unfenced, explicitInputs)
+        const { code: jsCode } = stripTypeScriptSyntax(parsed.code)
+        if (Array.isArray(tools) && tools.length > 0) {
+          const bindings = buildBindings(tools, 'layered')
+          const schemaByName = new Map(tools.map(t => [toolNameOf(t), t]))
+          const check = preflightScript({
+            code: jsCode,
+            bindings,
+            toolSchemas: schemaByName,
+            topLevelTools: CONTROL_PLANE_TOOLS,
+            alreadyStripped: true,
+          })
+          if (!check.ok) {
+            return { ok: false, reason: check.message, code: jsCode, inputs: parsed.inputs }
+          }
+        }
+        return {
+          ok: true,
+          code: jsCode,
+          inputs: parsed.inputs,
+          usesConcurrency: CONCURRENCY_RE.test(jsCode),
+          usesStoreLoad: STORE_LOAD_RE.test(jsCode),
+        }
+      } catch (err) {
+        return { ok: false, reason: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    runStoreLoadCheck() {
+      const store = new ScriptSessionStore()
+      const tx1 = store.beginTransaction()
+      tx1.set('triage', [{ id: 1 }, { id: 2 }], '2 items')
+      tx1.commit()
+      const tx2 = store.beginTransaction()
+      tx2.set('triage', [{ id: 999 }], 'bad write')
+      tx2.rollback()
+      return store.get('triage')?.length === 2 && store.get('triage')[0].id === 1
+    },
+
+    runStructuredCompactionCheck(payload, budget) {
+      return compactStructuredValue(payload, budget)
+    },
+
+    runLazyDiscoveryCheck(tools, query) {
+      const sid = 'bench-disc-layered'
+      const before = this.buildPromptAndSchemas(tools, { sessionId: sid })
+      const catalog = buildToolCatalog(tools, { mode: 'layered' })
+      const found = searchToolCatalog(catalog, query)
+      const doc = describeToolCatalog(catalog, found.matches.map(m => m.name))
+      const after = this.buildPromptAndSchemas(tools, { sessionId: sid })
       return {
-        code,
-        inputs: mergedInputs,
-        usesConcurrency: CONCURRENCY_RE.test(code),
-        usesStoreLoad: STORE_LOAD_RE.test(code),
+        found: found.matches.length > 0,
+        hasSignature: doc.includes('list_issues'),
+        prefixUnchanged: before.prefixHash === after.prefixHash,
       }
     },
 
@@ -289,7 +344,7 @@ export function createLayeredCodeModeVariant() {
         longTailDiff.added.length > 0 || longTailDiff.removed.length > 0 || longTailDiff.updated.length > 0
 
       const deltaTargets = [...longTailDiff.added, ...longTailDiff.updated]
-      const deltaText = deltaTargets.length > 0 ? renderDeltaBindings(deltaTargets, 'script') : ''
+      const deltaText = deltaTargets.length > 0 ? renderDeltaBindings(deltaTargets, 'layered') : ''
 
       return {
         prefixStable: true,

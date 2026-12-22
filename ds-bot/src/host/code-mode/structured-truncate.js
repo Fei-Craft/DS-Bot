@@ -147,14 +147,40 @@ function isPreservedString(str, maxShort = DEFAULT_PRESERVE_STRING_LENGTH, maxPr
   return false
 }
 
+function sliceCodePointsHead(str, count) {
+  let i = 0
+  let cp = 0
+  const len = str.length
+  while (i < len && cp < count) {
+    const code = str.charCodeAt(i)
+    i += (code >= 0xd800 && code <= 0xdbff && i + 1 < len && (str.charCodeAt(i + 1) & 0xfc00) === 0xdc00) ? 2 : 1
+    cp += 1
+  }
+  return { text: str.slice(0, i), endIndex: i }
+}
+
+function sliceCodePointsTail(str, count) {
+  let i = str.length
+  let cp = 0
+  while (i > 0 && cp < count) {
+    const code = str.charCodeAt(i - 1)
+    i -= (code >= 0xdc00 && code <= 0xdfff && i - 2 >= 0 && (str.charCodeAt(i - 2) & 0xfc00) === 0xd800) ? 2 : 1
+    cp += 1
+  }
+  return { text: str.slice(i), startIndex: i }
+}
+
 function shortenLeafString(str, { maxShort, maxPreservedChars, headChars, tailChars }) {
   if (isPreservedString(str, maxShort, maxPreservedChars)) return str
-  const chars = Array.from(str)
-  if (chars.length <= headChars + tailChars + 18) return str
-  const head = chars.slice(0, headChars).join('')
-  const tail = chars.slice(chars.length - tailChars).join('')
-  const omitted = chars.length - headChars - tailChars
-  return `${head}…[+${omitted} chars]…${tail}`
+  // Fast UTF-16 boundary-safe O(headChars + tailChars) slice avoids allocating millions
+  // of single-char strings via Array.from(str) during Stage 1 binary search.
+  if (str.length <= headChars + tailChars + 18) return str
+  const head = sliceCodePointsHead(str, headChars)
+  const tail = sliceCodePointsTail(str, tailChars)
+  if (head.endIndex >= tail.startIndex) return str
+  const omitted = tail.startIndex - head.endIndex
+  if (omitted <= 18) return str
+  return `${head.text}…[+${omitted} chars]…${tail.text}`
 }
 
 function measureStructureStats(value, seen = new Set()) {

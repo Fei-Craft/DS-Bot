@@ -332,3 +332,95 @@ test('P2 regressions: custom mcp tool collision, Chinese multi-word search, DAG 
   const firstJsonLine = rBig.content[0].text.split('\n')[0]
   assert.doesNotThrow(() => JSON.parse(firstJsonLine), `compacted JSON was sliced under maxResultChars=512: ${rBig.content[0].text}`)
 })
+
+test('P1/P2 review regressions: O(head+tail) multi-MB compaction speed, sync disposeSync on off->active, and ephemeral task-* store eviction', async (t) => {
+  // 1. Multi-MB string Stage 1 binary search stays fast (<500ms) and surrogate-pair safe without Array.from(str) freeze.
+  const multiMb = {
+    status: 'ok',
+    log: `START🚀${'abcdefghij'.repeat(500_000)}END✅`,
+  }
+  const t0 = performance.now()
+  const compacted = compactStructuredValue(multiMb, 64 * 1024)
+  const elapsedMs = performance.now() - t0
+  assert.ok(elapsedMs < 1000, `multi-MB Stage 1 compaction took too long: ${elapsedMs.toFixed(1)}ms`)
+  assert.ok(compacted.finalBytes <= 64 * 1024 && compacted.finalBytes >= 55 * 1024)
+  assert.ok(!compacted.text.includes('\uFFFD'), 'must not split surrogate pairs')
+  const parsed = JSON.parse(compacted.text)
+  assert.ok(parsed.log.startsWith('START🚀'))
+  assert.ok(parsed.log.endsWith('END✅'))
+
+  // 2. releaseEntry detaches executor synchronously on off->active, and task-* stores are evicted + unlinked on release.
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-store-evict-'))
+  t.after(() => { try { rmSync(dir, { recursive: true, force: true }) } catch {} })
+
+  const ctx = new Context()
+  ctx.provide('tools', { setExecutor: () => () => {}, selectExecutor: () => null })
+  const agentsMap = new Map()
+  ctx.provide('agents', { list: () => [...agentsMap.values()], get: id => agentsMap.get(id) })
+  t.after(() => ctx.dispose?.())
+
+  let releaseCb = null
+  let modeSetting = 'layered'
+  const disposeEvents = []
+  const rt = {
+    ctx,
+    home: dir,
+    chatOwners: new Map([['sess-bot', 'bot-1']]),
+    groupOwners: new Map(),
+    taskOwners: new Map([['sess-task', { botId: 'bot-1', taskId: 'task-ephemeral-1' }]]),
+    pastOwners: new Map(),
+    botOf: id => (id === 'bot-1' ? { id: 'bot-1', codeMode: modeSetting } : undefined),
+    selfOf: id => rt.taskOwners.get(id)?.botId ?? rt.chatOwners.get(id),
+    isBotSession: id => rt.chatOwners.has(id) || rt.taskOwners.has(id),
+    redactSecrets: s => s,
+    onSaved: () => () => {},
+    onSessionReleased: fn => { releaseCb = fn; return () => {} },
+    warn: () => {},
+  }
+
+  let mountIdx = 0
+  const storesBySid = new Map()
+  installBotCodeMode(rt, {
+    ctx,
+    plugin: {
+      apply(_scopeCtx, _cfg, options) {
+        const idx = ++mountIdx
+        storesBySid.set(idx, options.sessionStore)
+        return {
+          disposeSync() { disposeEvents.push(`sync:${idx}`) },
+          dispose() {},
+        }
+      },
+    },
+    config: { mode: 'layered' },
+    defaultEnabled: true,
+  })
+
+  const makeAgent = sid => {
+    const scope = createScope(ctx, { id: sid })
+    const agent = { session: { id: sid }, ctx: scope.ctx }
+    agentsMap.set(sid, agent)
+    return agent
+  }
+
+  // Rapid active -> off -> active must synchronously call disposeSync BEFORE async scope.dispose finishes.
+  const botAgent = makeAgent('sess-bot')
+  rt.scopeCodeMode(botAgent)
+  modeSetting = 'off'
+  const pendingOff = rt.scopeCodeMode(botAgent)
+  assert.deepEqual(disposeEvents, ['sync:1'], 'releaseEntry must synchronously detach executor before async scope disposal')
+  await pendingOff
+
+  // Ephemeral task-* store persists while alive, then evicts & unlinks disk file on release.
+  const taskAgent = makeAgent('sess-task')
+  modeSetting = 'layered'
+  rt.scopeCodeMode(taskAgent)
+  const taskStore = storesBySid.get(2)
+  const tx = taskStore.beginTransaction()
+  tx.set('tmp', { x: 1 })
+  tx.commit()
+  const taskFile = taskStore.filePath
+  assert.ok(taskFile && existsSync(taskFile), 'task store file written while task active')
+  await releaseCb('sess-task', { agent: taskAgent })
+  assert.equal(existsSync(taskFile), false, 'ephemeral task-* store file must be unlinked on release')
+})

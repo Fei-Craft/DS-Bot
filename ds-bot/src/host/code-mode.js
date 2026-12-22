@@ -224,7 +224,7 @@ export class CodeModeExecutor {
     // Legacy `maxResultChars` caps outer output; reserve headroom for closingLine so
     // structured compacted JSON + closingLine stay inside outerCap without mid-JSON slicing.
     const headroom = parsed.maxResultChars !== undefined
-      ? (parsed.maxResultChars >= 1024 ? 512 : Math.min(256, Math.max(128, Math.floor(parsed.maxResultChars * 0.5))))
+      ? (parsed.maxResultChars >= 1024 ? 512 : parsed.maxResultChars >= 384 ? Math.min(256, Math.floor(parsed.maxResultChars * 0.5)) : 0)
       : 0
     this.config = {
       ...parsed,
@@ -258,6 +258,7 @@ export class CodeModeExecutor {
     this.activeCallApprovalHooks = new Map()
     this.activeSignalApprovalHooks = new Map()
     this.activeLocalApprovalWaits = new Map()
+    this._disposed = false
 
     this.nonEnumerableToolSurface = true
     this.runCodeTool = this.#createRunCodeTool()
@@ -1099,6 +1100,9 @@ export class CodeModeExecutor {
               set.delete(hook)
               if (set.size === 0) self.activeApprovalHooks.delete(sessionId)
               self.#releaseHookWaits(hook)
+              if (self._disposed && self.liveApprovalHooks.size === 0) {
+                self.#finalizeApprovalDisposal()
+              }
               if (logWork.size > 0) await Promise.allSettled(logWork)
               ledger.close()
             }
@@ -1346,10 +1350,11 @@ export class CodeModeExecutor {
     return executeToolBatch(input, pipeline, () => input.maxParallelToolCalls ?? 10)
   }
 
-  dispose() {
-    this._disposeToolOrder?.()
+  #finalizeApprovalDisposal() {
     this._disposeApproval?.()
+    this._disposeApproval = undefined
     this._disposeLocalApproval?.()
+    this._disposeLocalApproval = undefined
     for (const paused of this.activeLocalApprovalWaits.values()) {
       for (const hook of paused) {
         try { hook.resume() } catch {}
@@ -1360,6 +1365,18 @@ export class CodeModeExecutor {
     this.activeApprovalHooks.clear()
     this.activeCallApprovalHooks.clear()
     this.activeSignalApprovalHooks.clear()
+  }
+
+  dispose() {
+    this._disposed = true
+    this._disposeToolOrder?.()
+    this._disposeToolOrder = undefined
+    // If active runs survive a hot mode switch (because the session's ScriptRunManager is
+    // preserved), keep approval pause listeners attached until the last live run settles so
+    // surviving runs never unpause or time out prematurely while awaiting user approval.
+    if (this.liveApprovalHooks.size === 0) {
+      this.#finalizeApprovalDisposal()
+    }
     if (this.ownsManager) this.manager.disposeAll()
     if (this.ownsWorkerPool) this.workerPool.dispose()
     if (this.ownsSessionStore) {

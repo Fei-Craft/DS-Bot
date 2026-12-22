@@ -23,16 +23,13 @@ import { createDshPtcVariant } from './variant-dsh-ptc.mjs'
 import { createPiCodeModeVariant } from './variant-pi.mjs'
 import { createLayeredCodeModeVariant } from './variant-layered.mjs'
 
-import { parseScriptCall } from '../../src/host/code-mode/parser.js'
 import { preflightScript } from '../../src/host/code-mode/preflight.js'
 import { buildBindings } from '../../src/host/code-mode/sdk-gen.js'
-import { stripTypeScriptSyntax, unwrapCodeFences } from '../../src/host/code-mode/ts-strip.js'
 import { ScriptSessionStore } from '../../src/host/code-mode/session-store.js'
 import { compactStructuredValue } from '../../src/host/code-mode/structured-truncate.js'
 import { ScriptWorkerPool } from '../../src/host/code-mode/sandbox-host.js'
 import { ScriptOutputLedger } from '../../src/host/code-mode/output.js'
 import { CONTROL_PLANE_TOOLS } from '../../src/host/code-mode/catalog-lock.js'
-import { buildToolCatalog, describeToolCatalog, searchToolCatalog } from '../../src/host/code-mode/discovery.js'
 
 const approxTokens = bytes => Math.ceil(bytes / 3.8)
 const sha = str => createHash('sha256').update(str).digest('hex').slice(0, 12)
@@ -70,13 +67,13 @@ function makeDualBindings(tools, mode = 'script') {
   return out
 }
 
-// Attach executable capability probes directly to variants that actually implement them.
+// Attach executable capability probes to prototype variants that do not define them directly.
 function attachExecutableCapabilities(variants) {
   for (const v of variants) {
-    if (typeof v.compactOutput === 'function') {
+    if (typeof v.runStructuredCompactionCheck !== 'function' && typeof v.compactOutput === 'function') {
       v.runStructuredCompactionCheck = (payload, budget) => v.compactOutput(payload, budget)
     }
-    if (typeof v.searchTools === 'function' && typeof v.describeTools === 'function') {
+    if (typeof v.runLazyDiscoveryCheck !== 'function' && typeof v.searchTools === 'function' && typeof v.describeTools === 'function') {
       v.runLazyDiscoveryCheck = (tools, query) => {
         const before = normalizePromptResult(v.id, v.buildPromptAndSchemas(tools, { sessionId: `disc-${v.id}` }))
         const matches = v.searchTools(query)
@@ -91,37 +88,8 @@ function attachExecutableCapabilities(variants) {
     }
   }
 
-  // Bind real v3 production modules to layered-v3 (no hardcoded booleans).
-  const layered = variants.find(v => v.id === 'layered-v3')
-  if (layered) {
-    layered.runStoreLoadCheck = () => {
-      const store = new ScriptSessionStore()
-      const tx1 = store.beginTransaction()
-      tx1.set('triage', [{ id: 1 }, { id: 2 }], '2 items')
-      tx1.commit()
-      const tx2 = store.beginTransaction()
-      tx2.set('triage', [{ id: 999 }], 'bad write')
-      tx2.rollback()
-      return store.get('triage')?.length === 2 && store.get('triage')[0].id === 1
-    }
-    layered.runStructuredCompactionCheck = (payload, budget) => compactStructuredValue(payload, budget)
-    layered.runLazyDiscoveryCheck = (tools, query) => {
-      const sid = 'bench-disc-layered'
-      const before = normalizePromptResult(layered.id, layered.buildPromptAndSchemas(tools, { sessionId: sid }))
-      const catalog = buildToolCatalog(tools, { mode: 'layered' })
-      const found = searchToolCatalog(catalog, query)
-      const doc = describeToolCatalog(catalog, found.matches.map(m => m.name))
-      const after = normalizePromptResult(layered.id, layered.buildPromptAndSchemas(tools, { sessionId: sid }))
-      return {
-        found: found.matches.length > 0,
-        hasSignature: doc.includes('list_issues'),
-        prefixUnchanged: before.prefixHash === after.prefixHash,
-      }
-    }
-  }
-
   const pi = variants.find(v => v.id === 'pi-codemode')
-  if (pi) {
+  if (pi && typeof pi.runStoreLoadCheck !== 'function') {
     pi.runStoreLoadCheck = () => {
       const store = new ScriptSessionStore()
       const tx = store.beginTransaction()
@@ -135,7 +103,7 @@ function attachExecutableCapabilities(variants) {
 function evaluateScriptCase(variant, tc, tools) {
   if (variant.id === 'native') return false
 
-  if (variant.id === 'v2-hybrid' || variant.id === 'v2-script') {
+  if (variant.id === 'v2-hybrid' || variant.id === 'v2-script' || variant.id === 'layered-v3') {
     const res = variant.prepareCode(tc.code, {}, tools)
     return res.ok === true
   }
@@ -164,29 +132,6 @@ function evaluateScriptCase(variant, tc, tools) {
         bindings,
         toolSchemas: schemaByName,
         topLevelTools: CONTROL_PLANE_TOOLS,
-      })
-      return check.ok
-    } catch {
-      return false
-    }
-  }
-
-  if (variant.id === 'layered-v3') {
-    try {
-      const { code: unfenced } = unwrapCodeFences(tc.code)
-      const parsed = parseScriptCall(unfenced, {})
-      const { code: jsCode } = stripTypeScriptSyntax(parsed.code)
-      const bindings = makeDualBindings(
-        tools.filter(t => !CONTROL_PLANE_TOOLS.has(t.name)),
-        'code-only',
-      )
-      const schemaByName = new Map(tools.map(t => [t.name, t]))
-      const check = preflightScript({
-        code: jsCode,
-        bindings,
-        toolSchemas: schemaByName,
-        topLevelTools: CONTROL_PLANE_TOOLS,
-        alreadyStripped: true,
       })
       return check.ok
     } catch {

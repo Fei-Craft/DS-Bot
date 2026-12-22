@@ -308,12 +308,13 @@ test('variant-layered implements benchmark interface with prefix lock, namespace
   assert.ok(p1.topLevelNames.includes('ask_user'))
   assert.ok(p1.topLevelNames.includes('tool_search'))
   assert.ok(p1.topLevelNames.includes('run_code'))
+  assert.ok(p1.topLevelNames.includes('wait_for_script'))
   assert.ok(!p1.topLevelNames.includes('read'))
   assert.ok(!p1.topLevelNames.includes('mcp__github__list_prs'))
-  assert.match(p1.longTailIndex, /browser\(1\)/)
-  assert.match(p1.longTailIndex, /mcp\.github\(1\)/)
+  assert.match(p1.longTailIndex, /browser \(1 tool\)/)
+  assert.match(p1.longTailIndex, /mcp\.github \(1 tool\)/)
   assert.match(p1.systemPrompt, /Promise\.all/)
-  assert.match(p1.systemPrompt, /store\(key, value\)/)
+  assert.match(p1.systemPrompt, /store\(key, value/)
 
   // Late MCP arrival does not bust session prefix hash.
   const expandedTools = [
