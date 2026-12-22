@@ -637,21 +637,54 @@ const TEAM_WITH_ROOM_PARTS = {
   questions: {},
 }
 
+function installPartAgents(ctx, isBusy = () => false) {
+  const resolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  ctx.sessionController.resolveAgent = async id => {
+    const { agent } = await resolve(id)
+    Object.assign(agent, { id, status: isBusy(id) ? 'running' : 'idle', whenIdle: async () => {}, runMaintenance: fn => fn(new AbortController().signal) })
+    Object.assign(agent.session, { header: {}, snapshotEvents: () => [], deriveMessages: () => [] })
+    return { agent }
+  }
+}
+
+test('manual /new-part keeps an in-flight Worker and delivers to the new private conversation', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, ctx, rt } = start(state)
+  t.after(stop)
+  await rt.adoptLiveWork()
+  installPartAgents(ctx)
+  const db = rt.coordDb
+  const { worker } = db.workers.accept({
+    botId: 'w1', parentSessionId: 'w1', parentTurn: 3, title: 'Check', model: 'test/model',
+  }, 'rollover')
+  db.workers.change(worker, ['queued'], { status: 'running', sessionId: 'worker' })
+  const moved = await call('new-part', { botId: 'w1', sessionId: 'w1', manual: true, clean: true })
+  assert.equal(moved.ok, true, JSON.stringify(moved.error))
+  assert.notEqual(moved.value.sessionId, 'w1')
+  rt.readSessionEvidence = async () => ({ status: 'ok', events: [
+    { type: 'user/message', data: { source: { idempotencyKey: worker.runId } } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Result after switch' }] } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ] })
+  await rt.recoverWorkers()
+  const result = db.workers.get(worker.id)
+  assert.equal(result.resultSessionId, moved.value.sessionId)
+  assert.equal(result.report.summary, 'Result after switch')
+  const notes = db.listInbox('fg:w1', { includeNotes: true }).filter(m => m.payload.workRef === worker.id)
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0].payload.foregroundGeneration, rt.botOf('w1').foregroundNoteGeneration)
+})
+
 test('work mode changes preflight private and member sessions before moving either', async t => {
   const state = structuredClone(TEAM_WITH_ROOM_PARTS)
   state.bots.w1.workMode = 'router'
   const { call, stop, ctx, rt } = start(state)
   t.after(stop)
   await rt.load()
-  const resolve = ctx.sessionController.resolveAgent
   let busy
-  ctx.sessionController.page = async () => ({ records: [], hasMore: false })
-  ctx.sessionController.resolveAgent = async id => {
-    const { agent } = await resolve(id)
-    Object.assign(agent, { id, status: id === busy ? 'running' : 'idle', whenIdle: async () => {}, runMaintenance: fn => fn(new AbortController().signal) })
-    Object.assign(agent.session, { header: {}, snapshotEvents: () => [], deriveMessages: () => [] })
-    return { agent }
-  }
+  installPartAgents(ctx, id => id === busy)
   const change = () => call('update-bot', { id: 'w1', workMode: 'direct', changeWorkMode: true })
   for (busy of ['w1', 'gw2']) {
     const failure = await change()

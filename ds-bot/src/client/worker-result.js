@@ -25,12 +25,18 @@ function WorkerReply({ botId, worker, actions, readOnly }) {
     })))
 }
 
+const visibleReceipt = w => w.report && !waiting(w)
+  && (!w.delivery || w.delivery === 'direct' || ['failed', 'needs_verification', 'partial', 'stopped'].includes(w.status))
+
 export function WorkerQuestionTail({ ctx }) {
   const workers = ctx.use.roster(r => (r?.byId?.[ctx.sessionId] ?? r?.roomsById?.[ctx.sessionId])?.workers)
   if (ctx.isClassic || !workers) return null
-  return workers.filter(w => waiting(w) && !w.report?.askRouter).map(worker => h(WorkerReply, {
-    key: worker.id, botId: worker.botId ?? ctx.botId, worker, actions: ctx.actions, readOnly: ctx.readOnly,
-  }))
+  return workers.map(worker => {
+    const props = { key: worker.id, botId: worker.botId ?? ctx.botId, worker, actions: ctx.actions }
+    if (waiting(worker) && !worker.report?.askRouter) return h(WorkerReply, { ...props, readOnly: ctx.readOnly })
+    return worker.resultSessionId === ctx.sessionId && worker.resultTurn === null && visibleReceipt(worker)
+      ? h(WorkerResult, props) : null
+  })
 }
 
 function WorkerResult({ botId, worker, actions }) {
@@ -51,7 +57,7 @@ function WorkerResult({ botId, worker, actions }) {
 export function WorkerTurnTail({ sessionId, turn, useRoster, actions }) {
   const bot = useRoster(r => r?.byId?.[sessionId]?.workers ? r.byId[sessionId] : null)
   if (!bot) return null
-  return bot.workers.filter(w => (w.resultSessionId ?? w.parentSessionId) === sessionId && (w.resultTurn ?? w.parentTurn) === turn?.turn && w.report && !waiting(w)
-    && (!w.delivery || w.delivery === 'direct' || ['failed', 'needs_verification', 'partial', 'stopped'].includes(w.status)))
+  return bot.workers.filter(w => (w.resultSessionId ?? w.parentSessionId) === sessionId
+    && w.resultTurn !== null && (w.resultTurn ?? w.parentTurn) === turn?.turn && visibleReceipt(w))
     .map(worker => h(WorkerResult, { key: worker.id, botId: bot.id, worker, actions }))
 }

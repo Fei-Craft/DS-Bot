@@ -32586,13 +32586,11 @@ function WorkerReply({ botId, worker, actions, readOnly }) {
 function WorkerQuestionTail({ ctx }) {
   const workers = ctx.use.roster((r) => (r?.byId?.[ctx.sessionId] ?? r?.roomsById?.[ctx.sessionId])?.workers);
   if (ctx.isClassic || !workers) return null;
-  return workers.filter((w) => waiting(w) && !w.report?.askRouter).map((worker) => (0, import_react12.createElement)(WorkerReply, {
-    key: worker.id,
-    botId: worker.botId ?? ctx.botId,
-    worker,
-    actions: ctx.actions,
-    readOnly: ctx.readOnly
-  }));
+  return workers.map((worker) => {
+    const props = { key: worker.id, botId: worker.botId ?? ctx.botId, worker, actions: ctx.actions };
+    if (waiting(worker) && !worker.report?.askRouter) return (0, import_react12.createElement)(WorkerReply, { ...props, readOnly: ctx.readOnly });
+    return worker.resultSessionId === ctx.sessionId && worker.resultTurn === null && visibleReceipt(worker) ? (0, import_react12.createElement)(WorkerResult, props) : null;
+  });
 }
 function WorkerResult({ botId, worker, actions }) {
   const [open, setOpen] = (0, import_react12.useState)(worker.resultTurn !== void 0);
@@ -32622,9 +32620,9 @@ function WorkerResult({ botId, worker, actions }) {
 function WorkerTurnTail({ sessionId, turn, useRoster, actions }) {
   const bot = useRoster((r) => r?.byId?.[sessionId]?.workers ? r.byId[sessionId] : null);
   if (!bot) return null;
-  return bot.workers.filter((w) => (w.resultSessionId ?? w.parentSessionId) === sessionId && (w.resultTurn ?? w.parentTurn) === turn?.turn && w.report && !waiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "partial", "stopped"].includes(w.status))).map((worker) => (0, import_react12.createElement)(WorkerResult, { key: worker.id, botId: bot.id, worker, actions }));
+  return bot.workers.filter((w) => (w.resultSessionId ?? w.parentSessionId) === sessionId && w.resultTurn !== null && (w.resultTurn ?? w.parentTurn) === turn?.turn && visibleReceipt(w)).map((worker) => (0, import_react12.createElement)(WorkerResult, { key: worker.id, botId: bot.id, worker, actions }));
 }
-var import_react12;
+var import_react12, visibleReceipt;
 var init_worker_result = __esm({
   "src/client/worker-result.js"() {
     import_react12 = require("react");
@@ -32633,6 +32631,7 @@ var init_worker_result = __esm({
     init_deep_view_blocks();
     init_worker_island();
     init_worker_island();
+    visibleReceipt = (w) => w.report && !waiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "partial", "stopped"].includes(w.status));
   }
 });
 
