@@ -4,9 +4,8 @@ import { interactionApprovalOf, isApprovalDrawnInAny } from './approval-match.js
 import { ComputerIslandPod, computerLeasesOf } from './computer.js'
 import { currentPart, latestMemoryChange } from './text.js'
 import { ArrowUpIcon, CloseIcon, ArrowDownIcon, GoalIcon, MemoryIcon, SearchIcon } from './icons.js'
-import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotAvatar, RoomAvatar } from './mark.js'
+import { botPendingOf, dmMarkState, dmPreparingOf, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotAvatar, RoomAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
-import { ActivityIndicator } from './activity-row.js'
 import { clockLabel, EarlierParts, newDividerIn, openingTurn, unseenSince } from './cells.js'
 import { syncHostAncestors } from './chat-room.js'
 import { GoalIsland, goalView } from './goal.js'
@@ -28,6 +27,53 @@ const GoArrow = () => h('svg', { width: 14, height: 14, viewBox: '-12 -12 24 24'
 
 // How long the pill says "Memory updated" after the change reaches this window.
 const MEMORY_NOTICE_MS = 3_200
+
+// Defer loading `activity-row.js` until a session actually runs, prepares capabilities,
+// or switches working folders so idle cold starts stay within the eager JS budget.
+let loadedActivityIndicator = null
+let activityRowLoad = null
+function loadActivityIndicator() {
+  if (loadedActivityIndicator) return Promise.resolve(loadedActivityIndicator)
+  activityRowLoad ??= import('./activity-row.js').then(
+    (mod) => {
+      loadedActivityIndicator = mod.ActivityIndicator
+      return loadedActivityIndicator
+    },
+    () => {
+      activityRowLoad = null
+      return null
+    },
+  )
+  return activityRowLoad
+}
+
+function DeferredActivityIndicator(props) {
+  const { sessionId, away = false, useRoster, useSessionStatus, useWork } = props
+  const [Component, setComponent] = useState(() => loadedActivityIndicator)
+  const roster = useRoster(value => value)
+  const bot = roster.byId[sessionId]
+  const room = roster.roomsById[sessionId]
+  const running = useSessionStatus(map => map.get(sessionId)?.running === true)
+  const activeWork = useWork?.((work) => {
+    if (bot !== undefined && dmPreparingOf(work, bot.id)) return true
+    const entry = bot !== undefined ? work.bots?.[bot.id]
+      : room !== undefined ? work.rooms?.[room.id]?.find(item => item.self === true) : undefined
+    return entry?.switching === true && entry.folder === true && entry.roomId === undefined
+  }) === true
+  const shouldActivate = !away && (running || activeWork)
+
+  useEffect(() => {
+    if (!shouldActivate || Component) return undefined
+    let live = true
+    void loadActivityIndicator().then((comp) => {
+      if (live && comp) setComponent(() => comp)
+    })
+    return () => { live = false }
+  }, [shouldActivate, Component])
+
+  if (!Component) return null
+  return h(Component, props)
+}
 const noNews = select => select({})
 const noConn = () => null
 
@@ -593,7 +639,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       }, h(SearchIcon))
       : null,
     h(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
-    h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }))
+    h(DeferredActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }))
 }
 
 // Checks whether the scroller is currently unpinned from the bottom using DS Bot's
