@@ -1560,7 +1560,7 @@ test('unknown-surface restart-required disable never blocks built-in DSH host to
   }
 })
 
-test('reconcilePendingToolBaselines: two unprefixed pending bundles across restart do not cross-contaminate bundleTools', async (t) => {
+test('reconcilePendingToolBaselines: two unprefixed pending bundles isolate bundleTools/offFor, fail closed on enforcement disable, and promote on metadata', async (t) => {
   const dirA = tempDir(t, 'ds-bot-enforce-mask-ambig-a-')
   const dirB = tempDir(t, 'ds-bot-enforce-mask-ambig-b-')
   const sharedHome = tempDir(t, 'ds-bot-enforce-mask-ambig-home-')
@@ -1597,14 +1597,20 @@ test('reconcilePendingToolBaselines: two unprefixed pending bundles across resta
   assert.ok(Array.isArray(h1.rt.state.plugins.pendingToolBaselines[pkgB]))
   await h1.stop()
 
-  // Process 2: both unprefixed bundles load at startup and register opaque tools.
+  // Process 2: both unprefixed bundles load at startup. On the first refresh, only
+  // built-in / MCP / other-owned tools appear (simulating async startup registration);
+  // on the second refresh, the opaque plugin tools register.
   const hostTools2 = [
     { name: 'bash' },
     { name: 'read_file' },
-    { name: 'opaque_tool_from_a' },
-    { name: 'opaque_tool_from_b' },
+    { name: 'run_code' },
+    { name: 'schedule_create' },
+    { name: 'mcp__srv__op' },
+    { name: 'dsh_core_tool', packageName: '@deepseek-ai/dsh-core' },
+    { name: 'other_pkg_tool', packageName: 'unrelated-pkg' },
   ]
   const calls2 = []
+  let killActive = false
   const pm2 = makePluginManager([
     makeBundle(pkgA, dirA, true),
     makeBundle(pkgB, dirB, true),
@@ -1615,22 +1621,214 @@ test('reconcilePendingToolBaselines: two unprefixed pending bundles across resta
       pluginManager: pm2,
       tools: { definitions: () => hostTools2.map(tool => ({ ...tool })) },
     },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killActive ? [{ id: `dsh:${pkgA}`, reason: 'ambiguous group kill test' }] : [],
+        },
+      }),
+    },
   })
-  t.after(h2.stop)
   await h2.rt.load()
+
+  // 1st refresh: no plugin tools registered yet -> baselines survive retry window
+  // without capturing built-in / MCP / other-owned tools.
+  await h2.rt.reconcilePlugins()
+  assert.ok(Array.isArray(h2.rt.state.plugins.pendingToolBaselines[pkgA]), 'pkgA baseline must survive first empty refresh')
+  assert.ok(Array.isArray(h2.rt.state.plugins.pendingToolBaselines[pkgB]), 'pkgB baseline must survive first empty refresh')
+  assert.deepEqual(h2.rt.state.plugins.ambiguousToolGroups, [])
+
+  // 2nd refresh: both unprefixed bundles finish registering their opaque tools.
+  hostTools2.push({ name: 'opaque_tool_from_a' }, { name: 'opaque_tool_from_b' })
   await h2.rt.reconcilePlugins()
 
-  // Ambiguous multi-bundle diffing must NOT cross-contaminate either bundleTools entry
-  // and must clear both baselines so they do not mis-attribute future unrelated tools.
-  assert.equal(h2.rt.state.plugins.bundleTools[pkgA], undefined, 'pkgA must not receive cross-contaminated tools')
-  assert.equal(h2.rt.state.plugins.bundleTools[pkgB], undefined, 'pkgB must not receive cross-contaminated tools')
-  assert.deepEqual(h2.rt.state.plugins.pendingToolBaselines, {}, 'ambiguous pending baselines must be cleared')
+  // Neither bundleTools entry is cross-contaminated, baselines are cleared, and the
+  // clean candidate tool surface is persisted into ambiguousToolGroups.
+  assert.equal(h2.rt.state.plugins.bundleTools[pkgA], undefined, 'pkgA must not receive cross-contaminated bundleTools')
+  assert.equal(h2.rt.state.plugins.bundleTools[pkgB], undefined, 'pkgB must not receive cross-contaminated bundleTools')
+  assert.deepEqual(h2.rt.state.plugins.pendingToolBaselines, {}, 'ambiguous pending baselines must be cleared once group is captured')
+  assert.deepEqual(h2.rt.state.plugins.ambiguousToolGroups, [{
+    packages: [pkgA, pkgB],
+    tools: ['opaque_tool_from_a', 'opaque_tool_from_b'],
+  }])
 
-  // Disabling pkgA must not block pkgB's tools or built-in host tools, and hasToolMaskFor is false.
+  // Per-Bot `offFor` on pkgA MUST NOT cross-contaminate or block pkgB's tool.
+  h2.rt.state.plugins.offFor[`dsh:${pkgA}`] = ['bot-1']
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'opaque_tool_from_b'), false, 'offFor on pkgA must not block pkgB')
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'opaque_tool_from_a'), false, 'unverified ambiguous group must not enter offFor')
+  delete h2.rt.state.plugins.offFor[`dsh:${pkgA}`]
+
+  // Normal user disable (`plugins-toggle` false) on pkgA MUST NOT block pkgB's tool.
   await h2.call('plugins-toggle', { id: `dsh:${pkgA}`, enabled: false })
   assert.equal(h2.rt.plugins.hasToolMaskFor(pkgA), false)
   assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'opaque_tool_from_b'), false)
   assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'bash'), false)
+  await h2.stop()
+
+  // Process 3: fresh restart reloads persisted `ambiguousToolGroups` cleanly from state.json,
+  // then revokes pkgA via kill-list (enforcement disable with restart-required).
+  // Enforcement MUST fail closed by masking the ambiguous group's candidate tools while
+  // keeping built-in DSH tools, run_code, and mcp__* completely unblocked.
+  const calls3 = []
+  const pm3 = makePluginManager([
+    makeBundle(pkgA, dirA, true),
+    makeBundle(pkgB, dirB, true),
+  ], calls3, { enableApplication: 'restart-required', disableApplication: 'restart-required' })
+  const h3 = startRuntime({
+    home: sharedHome,
+    services: {
+      pluginManager: pm3,
+      tools: { definitions: () => hostTools2.map(tool => ({ ...tool })) },
+    },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killActive ? [{ id: `dsh:${pkgA}`, reason: 'ambiguous group kill test' }] : [],
+        },
+      }),
+    },
+  })
+  t.after(h3.stop)
+  await h3.rt.load()
+  assert.deepEqual(h3.rt.state.plugins.ambiguousToolGroups, [{
+    packages: [pkgA, pkgB],
+    tools: ['opaque_tool_from_a', 'opaque_tool_from_b'],
+  }], 'ambiguousToolGroups must survive reload through store.js')
+
+  killActive = true
+  await h3.call('plugins-list', { refresh: true })
+  await h3.rt.reconcilePlugins()
+  assert.deepEqual(calls3, [[pkgA, false]])
+  assert.equal(h3.rt.plugins.hasToolMaskFor(pkgA), true, 'enforcement-disabled ambiguous bundle must report hasToolMaskFor === true')
+  assert.deepEqual(h3.rt.state.plugins.knownTools[pkgA], ['opaque_tool_from_a', 'opaque_tool_from_b'])
+  assert.equal(h3.rt.isPluginToolBlockedForBot('bot-1', 'opaque_tool_from_a'), true, 'candidate tool A must be blocked fail-closed')
+  assert.equal(h3.rt.isPluginToolBlockedForBot('bot-1', 'opaque_tool_from_b'), true, 'candidate tool B in ambiguous group must be blocked fail-closed on enforcement')
+  for (const safeTool of ['bash', 'read_file', 'run_code', 'schedule_create', 'mcp__srv__op', 'dsh_core_tool', 'other_pkg_tool']) {
+    assert.equal(h3.rt.isPluginToolBlockedForBot('bot-1', safeTool), false, `built-in/shared/unrelated tool ${safeTool} must remain unblocked`)
+  }
+
+  // Later, explicit DSH metadata identifies pkgB's tool: pkgB claims `opaque_tool_from_b`,
+  // pkgA's remaining tool promotes cleanly to exact `store.bundleTools[pkgA]`, the ambiguous
+  // group is dropped, and the active enforcement mask on pkgA narrows to ONLY pkgA's tool!
+  const toolBIdx = hostTools2.findIndex(item => item.name === 'opaque_tool_from_b')
+  hostTools2[toolBIdx] = { name: 'opaque_tool_from_b', packageName: pkgB }
+  await h3.rt.reconcilePlugins()
+  assert.deepEqual(h3.rt.state.plugins.bundleTools[pkgB], ['opaque_tool_from_b'])
+  assert.deepEqual(h3.rt.state.plugins.bundleTools[pkgA], ['opaque_tool_from_a'], 'remaining ambiguous tool must promote cleanly to pkgA')
+  assert.deepEqual(h3.rt.state.plugins.ambiguousToolGroups, [], 'resolved ambiguous group must be dropped')
+  assert.deepEqual(h3.rt.state.plugins.knownTools[pkgA], ['opaque_tool_from_a'], 'active enforcement mask must narrow once metadata disambiguates sibling')
+  assert.equal(h3.rt.isPluginToolBlockedForBot('bot-1', 'opaque_tool_from_a'), true)
+  assert.equal(h3.rt.isPluginToolBlockedForBot('bot-1', 'opaque_tool_from_b'), false)
+})
+
+test('enableDshBundleGated and enableDshPluginGated call rt.reapplyToolMasks() when live re-enable clears masks with no tools/change event', async (t) => {
+  // 1. enableDshBundleGated live re-enable (`applied`) after a restart-required disable
+  const dirA = tempDir(t, 'ds-bot-enforce-mask-gated-bundle-')
+  writeFileSync(join(dirA, 'index.js'), 'export const rev = 1\n')
+  const pkgA = 'gated-live-bundle-pkg'
+  const bundlesA = [makeBundle(pkgA, dirA, true)]
+  const callsA = []
+  const pmA = makePluginManager(bundlesA, callsA, {
+    enableApplication: 'applied',
+    disableApplication: 'restart-required',
+  })
+  const hA = startRuntime({
+    state: pluginState({
+      snapshots: {
+        [`dsh:${pkgA}`]: {
+          id: `dsh:${pkgA}`,
+          name: 'Gated Live Bundle',
+          kind: 'dsh',
+          toolPrefixes: ['gatedb_'],
+          install: { packageName: pkgA, spec: `link:${dirA}` },
+        },
+      },
+      bundleTools: { [pkgA]: ['gated_bundle_exact'] },
+    }),
+    services: { pluginManager: pmA },
+  })
+  t.after(hA.stop)
+  await hA.rt.load()
+  await hA.rt.reconcilePlugins()
+
+  // Disable with restart-required so knownPrefixes / knownTools / pendingRestartPackages are set.
+  const toggleOff = await hA.call('plugins-toggle', { id: `dsh:${pkgA}`, enabled: false })
+  assert.equal(toggleOff.ok, true)
+  assert.equal(hA.rt.isPluginToolBlockedForBot('bot-1', 'gatedb_run'), true)
+  assert.equal(hA.rt.isPluginToolBlockedForBot('bot-1', 'gated_bundle_exact'), true)
+
+  // Live re-enable via enableDshBundleGated with NO tools/change event:
+  // must clear masks AND immediately call rt.reapplyToolMasks().
+  const reapplyA = spyReapply(hA.rt)
+  const resA = await hA.rt.plugins.enableDshBundleGated(pkgA)
+  assert.equal(resA?.application, 'applied')
+  assert.equal(reapplyA.calls, 1, 'enableDshBundleGated must call rt.reapplyToolMasks() when live enable clears masks')
+  assert.equal(hA.rt.state.plugins.knownPrefixes[pkgA], undefined)
+  assert.equal(hA.rt.state.plugins.knownTools[pkgA], undefined)
+  assert.equal(hA.rt.isPluginToolBlockedForBot('bot-1', 'gatedb_run'), false)
+  assert.equal(hA.rt.isPluginToolBlockedForBot('bot-1', 'gated_bundle_exact'), false)
+
+  // 2. enableDshPluginGated live re-enable (`applied`) after a restart-required disable
+  const dirB = tempDir(t, 'ds-bot-enforce-mask-gated-plugin-')
+  writeFileSync(join(dirB, 'index.js'), 'export const rev = 1\n')
+  const pkgB = 'gated-live-plugin-pkg'
+  const entryId = 'plugin-row-1'
+  const bundleB = {
+    ...makeBundle(pkgB, dirB, true),
+    rows: [{ entryId, moduleName: pkgB }],
+  }
+  const callsB = []
+  const pmB = makePluginManager([bundleB], callsB, {
+    enableApplication: 'applied',
+    disableApplication: 'restart-required',
+  })
+  pmB.listPlugins = async () => [{ entryId, moduleName: pkgB, bundleName: pkgB, version: '1.0.0' }]
+  pmB.setPluginEnabled = async (id, enabled) => {
+    callsB.push(['plugin', id, enabled])
+    const b = pmB._bundles.get(pkgB)
+    if (b) b.enabled = Boolean(enabled)
+    return { changed: true, application: 'applied', stage: 'enable', target: id, enabled }
+  }
+  const hB = startRuntime({
+    state: pluginState({
+      snapshots: {
+        [`dsh:${pkgB}`]: {
+          id: `dsh:${pkgB}`,
+          name: 'Gated Live Plugin',
+          kind: 'dsh',
+          toolPrefixes: ['gatedp_'],
+          install: { packageName: pkgB, spec: `link:${dirB}` },
+        },
+      },
+      bundleTools: { [pkgB]: ['gated_plugin_exact'] },
+    }),
+    services: { pluginManager: pmB },
+  })
+  t.after(hB.stop)
+  await hB.rt.load()
+  await hB.rt.reconcilePlugins()
+
+  const toggleOffB = await hB.call('plugins-toggle', { id: `dsh:${pkgB}`, enabled: false })
+  assert.equal(toggleOffB.ok, true)
+  assert.equal(hB.rt.isPluginToolBlockedForBot('bot-1', 'gatedp_run'), true)
+  assert.equal(hB.rt.isPluginToolBlockedForBot('bot-1', 'gated_plugin_exact'), true)
+
+  const reapplyB = spyReapply(hB.rt)
+  const resB = await hB.rt.plugins.enableDshPluginGated(entryId)
+  assert.equal(resB?.application, 'applied')
+  assert.equal(reapplyB.calls, 1, 'enableDshPluginGated must call rt.reapplyToolMasks() when live enable clears masks')
+  assert.equal(hB.rt.state.plugins.knownPrefixes[pkgB], undefined)
+  assert.equal(hB.rt.state.plugins.knownTools[pkgB], undefined)
+  assert.equal(hB.rt.isPluginToolBlockedForBot('bot-1', 'gatedp_run'), false)
+  assert.equal(hB.rt.isPluginToolBlockedForBot('bot-1', 'gated_plugin_exact'), false)
 })
 
 test('reconcilePendingToolBaselines: single unprefixed bundle excludes MCP/built-in/other-owned tools and survives async startup registration', async (t) => {

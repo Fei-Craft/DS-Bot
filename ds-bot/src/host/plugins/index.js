@@ -512,7 +512,7 @@ export function install(rt) {
   // The probe is deferred to the first stdio MCP config resolution, which awaits it.
   const pluginStore = () => {
     if (!state.plugins || typeof state.plugins !== 'object' || Array.isArray(state.plugins)) {
-      state.plugins = { slots: {}, slotPackages: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, knownTools: {}, bundleTools: {}, pendingToolBaselines: {}, consent: {}, managedBundles: {}, customRegistries: {}, trustedOfficialBundles: {} }
+      state.plugins = { slots: {}, slotPackages: {}, enabled: {}, offFor: {}, custom: {}, snapshots: {}, sources: [], knownPrefixes: {}, knownTools: {}, bundleTools: {}, pendingToolBaselines: {}, ambiguousToolGroups: [], consent: {}, managedBundles: {}, customRegistries: {}, trustedOfficialBundles: {} }
     }
     state.plugins.slots ??= {}
     state.plugins.slotPackages ??= {}
@@ -526,6 +526,9 @@ export function install(rt) {
     state.plugins.bundleTools ??= {}
     if (!state.plugins.pendingToolBaselines || typeof state.plugins.pendingToolBaselines !== 'object' || Array.isArray(state.plugins.pendingToolBaselines)) {
       state.plugins.pendingToolBaselines = {}
+    }
+    if (!Array.isArray(state.plugins.ambiguousToolGroups)) {
+      state.plugins.ambiguousToolGroups = []
     }
     state.plugins.consent ??= {}
     if (!state.plugins.managedBundles || typeof state.plugins.managedBundles !== 'object' || Array.isArray(state.plugins.managedBundles)) {
@@ -782,6 +785,11 @@ export function install(rt) {
   ])
   const MAX_PENDING_BASELINE_EMPTY_RETRIES = 2
   const pendingBaselineEmptyRetries = new Map()
+  // Track bundles observed enabled in this host process and bundles mid-enforcement
+  // disable so `reconcileAmbiguousToolGroups` never mistakes a same-process
+  // restart-required disable (internal or external) for a post-restart unload.
+  const seenEnabledInThisProcess = new Set()
+  const inFlightRestartDisables = new Set()
 
   function isHostCorePackage(ownerPkg) {
     if (!ownerPkg || typeof ownerPkg !== 'string') return false
@@ -808,10 +816,16 @@ export function install(rt) {
     return false
   }
 
-  function isExcludedFromBundleToolDiff(name, item, pkgName) {
+  function isExcludedFromBundleToolDiff(name, item, pkgNameOrSet) {
     if (isBuiltinOrSharedHostToolName(name) || isBuiltinOrSharedToolEntry(item)) return true
     const ownerPkg = toolEntryOwnerPackage(item)
-    if (ownerPkg && (ownerPkg !== pkgName || isHostCorePackage(ownerPkg))) return true
+    if (ownerPkg) {
+      if (isHostCorePackage(ownerPkg)) return true
+      const ownedByTarget = pkgNameOrSet instanceof Set
+        ? pkgNameOrSet.has(ownerPkg)
+        : ownerPkg === pkgNameOrSet
+      if (!ownedByTarget) return true
+    }
     return false
   }
 
@@ -902,11 +916,13 @@ export function install(rt) {
   // pre-enable tool baselines persisted before restart remain in `store.pendingToolBaselines`.
   // Step 1 checks explicit DSH per-bundle metadata (`bundle.tools` / tool entry `packageName`
   // / `bundleName`) first so multi-bundle restarts attribute accurately without diffing.
-  // Step 2 matches declared-prefix bundles strictly by their own prefixes, and only runs
-  // global tool-set diffing when a single unprefixed bundle without metadata is pending
-  // (never assigning a union across multiple ambiguous unprefixed bundles), excluding core,
-  // built-in DSH host tools, `mcp__*`, `schedule_*`, and other bundles' tools/prefixes,
-  // while keeping a small retry window for async startup registration.
+  // Step 2 matches declared-prefix bundles strictly by their own prefixes, then diffs
+  // remaining unprefixed bundles while excluding core, built-in DSH host tools, `mcp__*`,
+  // `schedule_*`, and other bundles' tools/prefixes: a single unprefixed bundle writes
+  // directly to exact `store.bundleTools[pkg]`, whereas 2+ ambiguous unprefixed bundles
+  // persist a clean candidate group in `store.ambiguousToolGroups` (never cross-contaminating
+  // `store.bundleTools` / `offFor`, while keeping security/enforcement revocations fail-closed),
+  // with a small retry window for async startup registration.
   function reconcilePendingToolBaselines(bundlesMap) {
     if (isReadOnly()) return false
     const store = pluginStore()
@@ -998,41 +1014,44 @@ export function install(rt) {
     }
 
     // Step 2b: Among remaining enabled pending packages WITHOUT explicit metadata and
-    // WITHOUT declared `toolPrefixes`:
-    // - If 2+ such bundles are simultaneously pending, attribution is ambiguous: clear
-    //   their baselines instead of assigning the union to multiple bundles.
-    if (unprefixedPending.length > 1) {
-      for (const { pkg } of unprefixedPending) {
-        delete store.pendingToolBaselines[pkg]
-        pendingBaselineEmptyRetries.delete(pkg)
-      }
-      return true
-    }
-
+    // WITHOUT declared `toolPrefixes`, compute the clean added tool set excluding core
+    // tools, active mounts, other bundles' tools/prefixes, built-in DSH host tools,
+    // `mcp__*`, `schedule_*`, and explicitly attributed tools.
+    // - If exactly 1 unprefixed bundle is pending, attribute exact tools directly into
+    //   `store.bundleTools[pkg]`.
+    // - If 2+ unprefixed bundles are simultaneously pending across the same restart,
+    //   NEVER cross-contaminate `store.bundleTools[pkg]` (so `offFor` and normal user
+    //   disables never block sibling bundles); instead persist the clean candidate set
+    //   into `store.ambiguousToolGroups` so security/enforcement revocations still fail
+    //   closed during the restart-required window.
     if (unprefixedPending.length === 0 || !hostEntries) return mutated
 
-    // - If exactly 1 unprefixed bundle is pending, diff against the baseline while
-    //   excluding core tools, active mounts, other bundles' tools/prefixes, built-in
-    //   DSH host tools, `mcp__*`, `schedule_*`, and explicitly attributed tools.
-    const { pkg, baseline } = unprefixedPending[0]
+    const pendingPkgSet = new Set(unprefixedPending.map(entry => entry.pkg))
     const activeOwnedTools = new Set()
     const otherActivePrefixes = new Set()
     const otherActiveTools = new Set()
 
     for (const mount of activeMounts.values()) {
       const mountPkg = mount?.packageName ?? mount?.descriptor?.packageName ?? null
-      if (mountPkg && mountPkg === pkg) continue
+      if (mountPkg && pendingPkgSet.has(mountPkg)) continue
       for (const toolName of mount?.ownedTools ?? []) activeOwnedTools.add(toolName)
       for (const p of cleanPrefixes(mount?.descriptor?.toolPrefixes)) otherActivePrefixes.add(p)
     }
     for (const [otherPkg, list] of Object.entries(store.bundleTools)) {
-      if (otherPkg === pkg || !Array.isArray(list)) continue
+      if (pendingPkgSet.has(otherPkg) || !Array.isArray(list)) continue
       for (const name of list) {
         if (typeof name === 'string' && name.trim()) otherActiveTools.add(name.trim())
       }
     }
+    for (const group of Array.isArray(store.ambiguousToolGroups) ? store.ambiguousToolGroups : []) {
+      if (!group || !Array.isArray(group.packages) || !Array.isArray(group.tools)) continue
+      if (group.packages.some(p => pendingPkgSet.has(p))) continue
+      for (const name of group.tools) {
+        if (typeof name === 'string' && name.trim()) otherActiveTools.add(name.trim())
+      }
+    }
     for (const [otherPkg, otherBundle] of bundlesMap.entries()) {
-      if (otherPkg === pkg || !otherBundle?.enabled) continue
+      if (pendingPkgSet.has(otherPkg) || !otherBundle?.enabled) continue
       const otherSurface = knownToolSurfaceForBundle(otherPkg, catalogEntries, store)
       for (const p of otherSurface.prefixes) otherActivePrefixes.add(p)
       for (const toolName of otherSurface.tools) otherActiveTools.add(toolName)
@@ -1043,36 +1062,230 @@ export function install(rt) {
     }
     const otherPrefixesArr = [...otherActivePrefixes]
 
+    // Intersection of baselines across the pending group: for 1 bundle this is its own
+    // baseline; for 2+ bundles it keeps any tool registered between the first and later
+    // pending installs in the candidate set while excluding pre-existing host tools and
+    // tools folded into all baselines.
+    const combinedBaseline = new Set()
+    for (const name of unprefixedPending[0].baseline) {
+      if (unprefixedPending.every(entry => entry.baseline.has(name))) {
+        combinedBaseline.add(name)
+      }
+    }
+
     const added = []
     for (const item of hostEntries) {
       const name = item && typeof item === 'object' && typeof item.name === 'string' ? item.name.trim() : ''
-      if (!name || baseline.has(name) || protectedCore.has(name) || activeOwnedTools.has(name)) continue
-      if (isExcludedFromBundleToolDiff(name, item, pkg)) continue
+      if (!name || combinedBaseline.has(name) || protectedCore.has(name) || activeOwnedTools.has(name)) continue
+      if (isExcludedFromBundleToolDiff(name, item, pendingPkgSet)) continue
       if (otherActiveTools.has(name)) continue
       if (otherPrefixesArr.some(prefix => prefix && name.startsWith(prefix))) continue
       added.push(name)
     }
 
     if (added.length > 0) {
-      const prev = Array.isArray(store.bundleTools[pkg]) ? store.bundleTools[pkg] : []
-      const merged = [...new Set([...prev, ...added])]
-      if (merged.length !== prev.length || merged.some((v, i) => v !== prev[i])) {
-        store.bundleTools[pkg] = merged
+      if (unprefixedPending.length === 1) {
+        const { pkg } = unprefixedPending[0]
+        const prev = Array.isArray(store.bundleTools[pkg]) ? store.bundleTools[pkg] : []
+        const merged = [...new Set([...prev, ...added])]
+        if (merged.length !== prev.length || merged.some((v, i) => v !== prev[i])) {
+          store.bundleTools[pkg] = merged
+        }
+        delete store.pendingToolBaselines[pkg]
+        pendingBaselineEmptyRetries.delete(pkg)
+      } else {
+        const groupPackages = [...pendingPkgSet].sort()
+        const groupTools = [...new Set(added)].sort()
+        if (!Array.isArray(store.ambiguousToolGroups)) store.ambiguousToolGroups = []
+        const existing = store.ambiguousToolGroups.find(
+          group => Array.isArray(group?.packages)
+            && group.packages.length === groupPackages.length
+            && group.packages.every((p, i) => p === groupPackages[i]),
+        )
+        if (existing) {
+          existing.tools = [...new Set([...existing.tools, ...groupTools])].sort()
+        } else {
+          store.ambiguousToolGroups.push({ packages: groupPackages, tools: groupTools })
+        }
+        for (const { pkg } of unprefixedPending) {
+          delete store.pendingToolBaselines[pkg]
+          pendingBaselineEmptyRetries.delete(pkg)
+        }
       }
-      delete store.pendingToolBaselines[pkg]
-      pendingBaselineEmptyRetries.delete(pkg)
       mutated = true
     } else {
       // Allow async startup registration a small retry window before retiring the
-      // baseline for a genuinely zero-tool bundle.
-      const retries = (pendingBaselineEmptyRetries.get(pkg) ?? 0) + 1
-      if (retries > MAX_PENDING_BASELINE_EMPTY_RETRIES) {
-        delete store.pendingToolBaselines[pkg]
-        pendingBaselineEmptyRetries.delete(pkg)
-        mutated = true
-      } else {
-        pendingBaselineEmptyRetries.set(pkg, retries)
+      // baseline(s) for genuinely zero-tool bundle(s).
+      for (const { pkg } of unprefixedPending) {
+        const retries = (pendingBaselineEmptyRetries.get(pkg) ?? 0) + 1
+        if (retries > MAX_PENDING_BASELINE_EMPTY_RETRIES) {
+          delete store.pendingToolBaselines[pkg]
+          pendingBaselineEmptyRetries.delete(pkg)
+          mutated = true
+        } else {
+          pendingBaselineEmptyRetries.set(pkg, retries)
+        }
       }
+    }
+    return mutated
+  }
+
+  function ambiguousToolsForBundle(bundleName, store = pluginStore()) {
+    if (!bundleName || !Array.isArray(store.ambiguousToolGroups)) return []
+    const protectedCore = coreToolsSnapshot()
+    const out = new Set()
+    for (const group of store.ambiguousToolGroups) {
+      if (!group || !Array.isArray(group.packages) || !Array.isArray(group.tools)) continue
+      if (!group.packages.includes(bundleName)) continue
+      for (const rawName of group.tools) {
+        const name = typeof rawName === 'string' ? rawName.trim() : ''
+        if (!name || protectedCore.has(name) || isBuiltinOrSharedHostToolName(name)) continue
+        out.add(name)
+      }
+    }
+    return [...out]
+  }
+
+  // Reconcile persisted `store.ambiguousToolGroups` as packages gain explicit DSH
+  // metadata, gain exact live discovery, or are removed/unloaded after restart.
+  // When a group narrows to a single remaining package with accounted-for tools,
+  // promote those tools to exact `store.bundleTools[remainingPkg]` and drop the group.
+  function reconcileAmbiguousToolGroups(bundlesMap) {
+    if (isReadOnly()) return false
+    const store = pluginStore()
+    if (!Array.isArray(store.ambiguousToolGroups) || store.ambiguousToolGroups.length === 0) return false
+
+    const protectedCore = coreToolsSnapshot()
+    const hostEntries = snapshotHostToolEntries()
+    const presentToolNames = hostEntries
+      ? new Set(
+          hostEntries
+            .map(item => (item && typeof item === 'object' && typeof item.name === 'string' ? item.name.trim() : ''))
+            .filter(Boolean),
+        )
+      : null
+    const explicitOwnerByTool = new Map()
+    if (hostEntries) {
+      for (const item of hostEntries) {
+        const name = item && typeof item === 'object' && typeof item.name === 'string' ? item.name.trim() : ''
+        const ownerPkg = toolEntryOwnerPackage(item)
+        if (name && ownerPkg) explicitOwnerByTool.set(name, ownerPkg)
+      }
+    }
+
+    let mutated = false
+    const nextGroups = []
+    for (const rawGroup of store.ambiguousToolGroups) {
+      if (!rawGroup || typeof rawGroup !== 'object' || Array.isArray(rawGroup)) {
+        mutated = true
+        continue
+      }
+      const origPackages = [...new Set(
+        (Array.isArray(rawGroup.packages) ? rawGroup.packages : [])
+          .filter(p => typeof p === 'string' && p.trim())
+          .map(p => p.trim()),
+      )].sort()
+      const origTools = [...new Set(
+        (Array.isArray(rawGroup.tools) ? rawGroup.tools : [])
+          .filter(t => typeof t === 'string' && t.trim())
+          .map(t => t.trim()),
+      )].sort()
+
+      if (origPackages.length === 0 || origTools.length === 0) {
+        mutated = true
+        continue
+      }
+
+      const groupPkgSet = new Set(origPackages)
+      let remainingTools = origTools.filter((name) => {
+        if (protectedCore.has(name) || isBuiltinOrSharedHostToolName(name)) return false
+        const ownerPkg = explicitOwnerByTool.get(name)
+        if (ownerPkg && (!groupPkgSet.has(ownerPkg) || isHostCorePackage(ownerPkg))) return false
+        return true
+      })
+
+      const remainingPackages = []
+      const attributedTools = new Set()
+      let unloadedPackageRemoved = false
+
+      for (const pkg of origPackages) {
+        const bundle = bundlesMap.get(pkg) ?? null
+        const metaOwned = extractOwnedToolsFromHostMetadata(pkg, bundle)
+        if (metaOwned.length > 0) {
+          const prev = Array.isArray(store.bundleTools[pkg]) ? store.bundleTools[pkg] : []
+          const merged = [...new Set([...prev, ...metaOwned])]
+          if (merged.length !== prev.length || merged.some((v, i) => v !== prev[i])) {
+            store.bundleTools[pkg] = merged
+            mutated = true
+          }
+          for (const toolName of metaOwned) attributedTools.add(toolName)
+          mutated = true
+          continue
+        }
+        const isPendingOrDisabling = pendingRestartPackages.has(pkg) || inFlightRestartDisables.has(pkg)
+        const isNotEnabledInProfile = !bundle || !isBundleResolvable(bundle) || bundle.enabled !== true
+        if (isNotEnabledInProfile && !isPendingOrDisabling) {
+          // If this bundle was already observed running in this process and every
+          // candidate tool in the group is still registered in the host, it may still
+          // be loaded awaiting a restart (e.g. disabled externally in Engine plugins).
+          // Keep it in the group until its tools actually unload or the host restarts.
+          const stillLoadedInThisProcess = seenEnabledInThisProcess.has(pkg)
+            && (presentToolNames === null || remainingTools.every(t => presentToolNames.has(t)))
+          if (!stillLoadedInThisProcess) {
+            unloadedPackageRemoved = true
+            mutated = true
+            continue
+          }
+        }
+        const exactOwned = Array.isArray(store.bundleTools[pkg])
+          ? store.bundleTools[pkg].filter(t => typeof t === 'string' && t.trim()).map(t => t.trim())
+          : []
+        const overlap = exactOwned.filter(t => remainingTools.includes(t))
+        if (overlap.length > 0) {
+          for (const toolName of overlap) attributedTools.add(toolName)
+          mutated = true
+          continue
+        }
+        remainingPackages.push(pkg)
+      }
+
+      if (attributedTools.size > 0) {
+        remainingTools = remainingTools.filter(t => !attributedTools.has(t))
+      }
+      if (unloadedPackageRemoved && presentToolNames !== null) {
+        remainingTools = remainingTools.filter(t => presentToolNames.has(t))
+      }
+
+      if (remainingPackages.length === 0 || remainingTools.length === 0) {
+        mutated = true
+        continue
+      }
+
+      if (remainingPackages.length === 1 && (!unloadedPackageRemoved || presentToolNames !== null)) {
+        const solePkg = remainingPackages[0]
+        const prev = Array.isArray(store.bundleTools[solePkg]) ? store.bundleTools[solePkg] : []
+        const merged = [...new Set([...prev, ...remainingTools])]
+        if (merged.length !== prev.length || merged.some((v, i) => v !== prev[i])) {
+          store.bundleTools[solePkg] = merged
+        }
+        mutated = true
+        continue
+      }
+
+      if (
+        remainingPackages.length !== origPackages.length
+        || remainingTools.length !== origTools.length
+        || remainingPackages.some((p, i) => p !== origPackages[i])
+        || remainingTools.some((t, i) => t !== origTools[i])
+      ) {
+        mutated = true
+      }
+      nextGroups.push({ packages: remainingPackages, tools: remainingTools })
+    }
+
+    if (mutated || nextGroups.length !== store.ambiguousToolGroups.length) {
+      store.ambiguousToolGroups = nextGroups
+      mutated = true
     }
     return mutated
   }
@@ -1087,15 +1300,23 @@ export function install(rt) {
       const list = await pm.listBundles()
       const next = new Map()
       for (const bundle of Array.isArray(list) ? list : []) {
-        if (bundle?.name) next.set(bundle.name, bundle)
+        if (bundle?.name) {
+          next.set(bundle.name, bundle)
+          if (bundle.enabled === true && isBundleResolvable(bundle)) {
+            seenEnabledInThisProcess.add(bundle.name)
+          }
+        }
       }
       cachedBundles = next
       // Capture post-restart tool surfaces before pruning/enforcement so newly started
-      // bundles that were enabled with `restart-required` have exact `bundleTools` ready.
+      // bundles that were enabled with `restart-required` have exact `bundleTools` or
+      // fail-closed `ambiguousToolGroups` ready.
       const baselinesChanged = reconcilePendingToolBaselines(next)
+      const groupsChanged = reconcileAmbiguousToolGroups(next)
+      const attributionChanged = baselinesChanged || groupsChanged
       // Prune knownPrefixes/knownTools for packages that are gone after restart OR are now cleanly re-enabled.
       const store = pluginStore()
-      let pruned = baselinesChanged
+      let pruned = attributionChanged
       for (const pkg of Object.keys(store.knownPrefixes)) {
         const bundle = next.get(pkg)
         if ((!bundle || bundle.enabled === true) && !pendingRestartPackages.has(pkg)) {
@@ -1127,7 +1348,7 @@ export function install(rt) {
       }
       if (pruned && !isReadOnly()) {
         lastSyncSignature = fingerprint(store)
-        if (baselinesChanged) {
+        if (attributionChanged) {
           try { await rt.save() } catch { /* ignore transient save failure */ }
         } else {
           void rt.save().catch(() => {})
@@ -3707,8 +3928,12 @@ function oversizedConsentMessage(hashError) {
 
   // Tool-surface knowledge persisted while a revoke/disable waits for a host restart:
   // the bundle's catalog/custom/snapshot tool prefixes plus its runtime-captured exact
-  // tool names (and DSH per-bundle ownership metadata if available).
-  function knownToolSurfaceForBundle(bundleName, catalogEntries, store, extraPrefixes = []) {
+  // tool names (and DSH per-bundle ownership metadata if available). When
+  // `includeAmbiguousForEnforcement` is true (security/enforcement revocations only),
+  // candidate tools from any persisted `store.ambiguousToolGroups` containing this
+  // bundle are also included so enforcement fails closed without cross-contaminating
+  // `store.bundleTools` or per-Bot `offFor` toggles.
+  function knownToolSurfaceForBundle(bundleName, catalogEntries, store, extraPrefixes = [], { includeAmbiguousForEnforcement = false } = {}) {
     const entries = [
       ...catalogEntries,
       ...Object.values(store.custom),
@@ -3724,7 +3949,10 @@ function oversizedConsentMessage(hashError) {
       ? store.bundleTools[bundleName].filter(name => typeof name === 'string' && name.trim()).map(name => name.trim())
       : []
     const metaOwned = extractOwnedToolsFromHostMetadata(bundleName, cachedBundles.get(bundleName) ?? null)
-    const tools = [...new Set([...captured, ...metaOwned])]
+    const ambiguous = includeAmbiguousForEnforcement
+      ? ambiguousToolsForBundle(bundleName, store)
+      : []
+    const tools = [...new Set([...captured, ...metaOwned, ...ambiguous])]
     return { prefixes, tools }
   }
 
@@ -3754,10 +3982,17 @@ function oversizedConsentMessage(hashError) {
     catalogEntries = peekCatalog().entries,
     store = pluginStore(),
     extraPrefixes = [],
+    includeAmbiguousForEnforcement = false,
   } = {}) {
     if (!pkgName) return { storeMutated: false, hasKnownSurface: false }
     let storeMutated = clearPendingToolBaseline(pkgName)
-    const { prefixes, tools } = knownToolSurfaceForBundle(pkgName, catalogEntries, store, extraPrefixes)
+    const { prefixes, tools } = knownToolSurfaceForBundle(
+      pkgName,
+      catalogEntries,
+      store,
+      extraPrefixes,
+      { includeAmbiguousForEnforcement },
+    )
     const hasKnownSurface = prefixes.length > 0 || tools.length > 0
     pendingRestartPackages.set(pkgName, {
       action,
@@ -3774,12 +4009,13 @@ function oversizedConsentMessage(hashError) {
     return { storeMutated, hasKnownSurface }
   }
 
-  async function applyRestartRequiredDisableMask(pkgName, reason, catalogEntries, store) {
+  async function applyRestartRequiredDisableMask(pkgName, reason, catalogEntries, store, { includeAmbiguousForEnforcement = false } = {}) {
     recordRestartRequiredDisableMaskState(pkgName, {
       action: 'disable',
       reason,
       catalogEntries,
       store,
+      includeAmbiguousForEnforcement,
     })
     // Reapply masks immediately from in-memory denial state so a transient
     // save failure cannot leave active Bot sessions unmasked.
@@ -3935,14 +4171,20 @@ function oversizedConsentMessage(hashError) {
             try {
               const res = await withReconcilePmMutation(() => pm.setBundleEnabled(bundle.name, false))
               if (stopped || isReadOnly()) return
-              const current = (await refreshBundles()).get(bundle.name)
+              if (res?.application === 'restart-required') inFlightRestartDisables.add(bundle.name)
+              let current
+              try {
+                current = (await refreshBundles()).get(bundle.name)
+              } finally {
+                inFlightRestartDisables.delete(bundle.name)
+              }
               if ((res?.application !== 'applied' && res?.application !== 'restart-required') || current?.enabled) {
                 rt.warn?.('ds-bot: could not disable plugin bundle %s: %s', bundle.name, res?.error?.diagnostic ?? res?.error?.code
                   ?? (current?.enabled ? 'still enabled in the profile' : res?.application ?? 'unknown error'))
               } else {
                 enforcementDisabled.add(bundle.name)
                 if (res.application === 'restart-required') {
-                  await applyRestartRequiredDisableMask(bundle.name, res.restartReason, catalogEntries, store)
+                  await applyRestartRequiredDisableMask(bundle.name, res.restartReason, catalogEntries, store, { includeAmbiguousForEnforcement: true })
                   if (stopped) return
                 } else if (clearPendingToolBaseline(bundle.name)) {
                   lastSyncSignature = fingerprint(store)
@@ -3958,6 +4200,21 @@ function oversizedConsentMessage(hashError) {
             } catch (disableError) {
               if (stopped) return
               rt.warn?.('ds-bot: could not disable plugin bundle %s: %s', bundle.name, disableError?.message ?? disableError)
+            }
+          } else if (pendingRestartPackages.has(bundle.name) && !stopped && !isReadOnly()) {
+            const pending = pendingRestartPackages.get(bundle.name)
+            const { storeMutated } = recordRestartRequiredDisableMaskState(bundle.name, {
+              action: pending?.action ?? 'disable',
+              reason: pending?.reason ?? 'no-hmr',
+              catalogEntries,
+              store,
+              includeAmbiguousForEnforcement: true,
+            })
+            if (storeMutated) {
+              rt.reapplyToolMasks?.()
+              lastSyncSignature = fingerprint(store)
+              await rt.save()
+              if (stopped) return
             }
           }
           for (const { key, spec } of resolvedSpecs) {
@@ -4196,7 +4453,13 @@ function oversizedConsentMessage(hashError) {
           try {
             const res = await withReconcilePmMutation(() => pm.setBundleEnabled(bundle.name, false))
             if (stopped || isReadOnly()) return
-            const current = (await refreshBundles()).get(bundle.name)
+            if (res?.application === 'restart-required') inFlightRestartDisables.add(bundle.name)
+            let current
+            try {
+              current = (await refreshBundles()).get(bundle.name)
+            } finally {
+              inFlightRestartDisables.delete(bundle.name)
+            }
             if (stopped || isReadOnly()) return
             if ((res?.application !== 'applied' && res?.application !== 'restart-required') || current?.enabled) {
               rt.warn?.('ds-bot: could not disable plugin bundle %s: %s', bundle.name, res?.error?.diagnostic ?? res?.error?.code
@@ -4208,7 +4471,7 @@ function oversizedConsentMessage(hashError) {
                 // restart. Record the pending disable and persist the bundle's known
                 // tool surface so its tools are masked for every Bot immediately,
                 // instead of staying callable until the restart completes.
-                await applyRestartRequiredDisableMask(bundle.name, res.restartReason, catalogEntries, store)
+                await applyRestartRequiredDisableMask(bundle.name, res.restartReason, catalogEntries, store, { includeAmbiguousForEnforcement: true })
                 if (stopped) return
               } else if (clearPendingToolBaseline(bundle.name)) {
                 lastSyncSignature = fingerprint(store)
@@ -4231,6 +4494,21 @@ function oversizedConsentMessage(hashError) {
           } catch (error) {
             if (stopped) return
             rt.warn?.('ds-bot: could not disable plugin bundle %s: %s', bundle.name, error?.message ?? error)
+          }
+        } else if (pendingRestartPackages.has(bundle.name) && !stopped && !isReadOnly()) {
+          const pending = pendingRestartPackages.get(bundle.name)
+          const { storeMutated } = recordRestartRequiredDisableMaskState(bundle.name, {
+            action: pending?.action ?? 'disable',
+            reason: pending?.reason ?? 'no-hmr',
+            catalogEntries,
+            store,
+            includeAmbiguousForEnforcement: true,
+          })
+          if (storeMutated) {
+            rt.reapplyToolMasks?.()
+            lastSyncSignature = fingerprint(store)
+            await rt.save()
+            if (stopped) return
           }
         }
         for (const { key, spec } of resolvedSpecs) {
@@ -6821,6 +7099,7 @@ function oversizedConsentMessage(hashError) {
                 enforcementDisabled.delete(bundle.name)
                 const maskCleared = clearLiveEnableMaskState(bundle.name)
                 const discoveredChanged = recordDiscoveredBundleTools(bundle.name, beforeTools)
+                if (maskCleared) rt.reapplyToolMasks?.()
                 if (maskCleared || discoveredChanged) {
                   const store = pluginStore()
                   lastSyncSignature = fingerprint(store)
@@ -7948,6 +8227,7 @@ function oversizedConsentMessage(hashError) {
           clearBlockedStatusForKeys([targetId, ...consentKeysForBundle(cleanPkg, peekCatalog().entries)])
           const store = pluginStore()
           let storeMutated = false
+          let maskCleared = false
           if (res.application === 'restart-required') {
             enforcementDisabled.delete(cleanPkg)
             if (recordPendingToolBaseline(cleanPkg, beforeTools)) storeMutated = true
@@ -7956,7 +8236,8 @@ function oversizedConsentMessage(hashError) {
             const current = (await refreshBundles()).get(cleanPkg)
             if (current?.enabled === true) {
               enforcementDisabled.delete(cleanPkg)
-              if (clearLiveEnableMaskState(cleanPkg)) storeMutated = true
+              maskCleared = clearLiveEnableMaskState(cleanPkg)
+              if (maskCleared) storeMutated = true
               if (recordDiscoveredBundleTools(cleanPkg, beforeTools)) storeMutated = true
             }
           }
@@ -7964,6 +8245,7 @@ function oversizedConsentMessage(hashError) {
             markManagedBundle(cleanPkg, bundle)
             storeMutated = true
           }
+          if (maskCleared) rt.reapplyToolMasks?.()
           if (storeMutated) {
             lastSyncSignature = fingerprint(store)
             await rt.save()
@@ -8178,6 +8460,7 @@ function oversizedConsentMessage(hashError) {
                 enforcementDisabled.delete(pkgName)
                 const maskCleared = clearLiveEnableMaskState(pkgName)
                 const discoveredChanged = recordDiscoveredBundleTools(pkgName, beforeTools)
+                if (maskCleared) rt.reapplyToolMasks?.()
                 if (maskCleared || discoveredChanged) {
                   const store = pluginStore()
                   lastSyncSignature = fingerprint(store)
