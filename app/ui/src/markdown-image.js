@@ -1,31 +1,12 @@
-import { createContext, createElement as h, Fragment, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { buildImageUrl, imageSizeCache, previewImageCache } from './image-cache.js'
 import { ImageContextMenu, ImageLightbox, defaultImageFilename } from './image-lightbox.js'
+import { MarkdownImageSession, isLocalMarkdownImage, normalizeMarkdownImageContext } from './markdown-image-context.js'
 
-export const MarkdownImageSession = createContext(null)
-
-export function normalizeMarkdownImageContext(value) {
-  if (typeof value === 'string') {
-    const sessionId = value.trim()
-    return sessionId ? { sessionId, botId: undefined, baseDir: undefined } : null
-  }
-  if (!value || typeof value !== 'object') return null
-  const sessionId = typeof value.sessionId === 'string' ? value.sessionId.trim() : ''
-  if (!sessionId) return null
-  const botId = typeof value.botId === 'string' && value.botId.trim() !== '' ? value.botId.trim() : undefined
-  const baseDir = typeof value.baseDir === 'string' && value.baseDir.trim() !== '' ? value.baseDir.trim() : undefined
-  return { sessionId, botId, baseDir }
-}
-
-export function isLocalMarkdownImage(src) {
-  let path = src?.trim().split(/[?#]/, 1)[0]
-  if (!path || /^[/\\]{2}/.test(path)) return false
-  try { path = decodeURIComponent(path) } catch { /* keep raw if malformed % */ }
-  return /^(?:file:\/\/|[a-z]:[/\\])/i.test(path) || !/^[a-z][a-z\d+.-]*:/i.test(path)
-}
+export { MarkdownImageSession, isLocalMarkdownImage, normalizeMarkdownImageContext }
 
 function isAbsoluteOrHomePath(path) {
   return /^(?:file:\/\/|\/|\\|~(?:[/\\]|$)|[a-z]:[/\\])/i.test(path)
