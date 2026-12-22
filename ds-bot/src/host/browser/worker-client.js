@@ -29,7 +29,7 @@ function redactDiagnosticText(text) {
       }
     })
   }
-  if (out.includes('token=')) out = out.replace(/(token=)[^&\s"'<>]+/giu, '$1<hidden>')
+  out = out.replace(/(token=)[^&\s"'<>]+/giu, '$1<hidden>')
   return out
 }
 
