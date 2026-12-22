@@ -16,7 +16,7 @@ import {
   detectImageMediaType, discardBody, fetchTimeoutOf, fetchWithDeadline,
   FILE_LIMIT, IMAGE_LIMIT, isHttpUrl, MEDIA_TIMEOUT_MS, readCappedBytes,
 } from './media.js'
-import { retryDelay } from './retry.js'
+import { parseRetryAfter, retryDelay } from './retry.js'
 
 const QR_BASE = 'https://ilinkai.weixin.qq.com/'
 const CDN_BASE = 'https://novac2c.cdn.weixin.qq.com/c2c'
@@ -935,13 +935,6 @@ export default {
   },
 }
 
-const parseRetryAfter = (headers) => {
-  const raw = headers?.get?.('retry-after')?.trim()
-  if (!raw) return undefined
-  const seconds = Number(raw)
-  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
-}
-
 const sleep = (ms, signal) => new Promise((resolve) => {
   if (signal?.aborted) { resolve(); return }
   const onAbort = () => {
@@ -1059,11 +1052,31 @@ const raceSignal = (promise, signal) => {
   })
 }
 
+function networkErrorMessage(error) {
+  // DOMException can have a numeric code of 0 even when its message is useful.
+  const text = value => typeof value === 'string' ? value.trim() : ''
+  let reason = text(error?.code) || text(error?.message) || text(error) || 'network error'
+  // Fetch and the body stream can each wrap the socket error. Prefer the
+  // first cause code, then the innermost message. Bound cyclic cause chains.
+  for (let cause = error?.cause, depth = 1; cause && depth < 4; cause = cause.cause, depth += 1) {
+    const code = text(cause.code)
+    if (code) {
+      reason = code
+      break
+    }
+    reason = text(cause.message) || text(cause) || reason
+  }
+  // A failed media request can include its signed download URL in the message.
+  return reason.replace(/https?:\/\/\S+/gi, '[hidden]')
+}
+
 const isAbortOrTimeout = (error, deadlineSignal, callerSignal) => {
   if (callerSignal?.aborted) return false
   if (deadlineSignal?.aborted) return true
   return error?.name === 'AbortError'
     || error?.name === 'TimeoutError'
+    || error?.cause?.name === 'AbortError'
+    || error?.cause?.name === 'TimeoutError'
     || /timed?\s*out|aborted/i.test(String(error?.message ?? ''))
 }
 
@@ -1152,9 +1165,8 @@ async function request(env, baseUrl, token, endpoint, body, timeoutMs = POLL_TIM
             throw error
           }
           const timedOut = isAbortOrTimeout(error, deadlineSignal, signal)
-          const cause = error?.cause?.code ?? error?.cause?.message
           throw Object.assign(
-            new Error(timedOut ? 'timeout' : String(cause ?? error?.message ?? error), { cause: error }),
+            new Error(timedOut ? 'timeout' : networkErrorMessage(error), { cause: error }),
             { timeout: timedOut, afterHeaders: true },
           )
         }
@@ -1180,8 +1192,7 @@ async function request(env, baseUrl, token, endpoint, body, timeoutMs = POLL_TIM
     const timedOut = isAbortOrTimeout(error, undefined, signal)
     // fetch reports "fetch failed" and hides ENOTFOUND, ECONNRESET and the like in
     // cause; surface it in the message and keep the chain for diagnosis.
-    const cause = error?.cause?.code ?? error?.cause?.message
-    throw Object.assign(new Error(timedOut ? 'timeout' : String(cause ?? error?.message ?? error), { cause: error }), { timeout: timedOut })
+    throw Object.assign(new Error(timedOut ? 'timeout' : networkErrorMessage(error), { cause: error }), { timeout: timedOut })
   }
 }
 
@@ -1263,7 +1274,7 @@ async function downloadMedia(media, fallbackHex, limit, env, signal, trustBases)
           return result
         } catch (error) {
           if (signal?.aborted) throw error
-          throw Object.assign(new Error(`weixin media download broke off: ${error?.message ?? error}`), { cause: error, transientMedia: true })
+          throw Object.assign(new Error(`weixin media download broke off: ${networkErrorMessage(error)}`), { cause: error, transientMedia: true })
         }
       },
       fetchTimeoutOf(env, MEDIA_TIMEOUT_MS),
@@ -1280,7 +1291,7 @@ async function downloadMedia(media, fallbackHex, limit, env, signal, trustBases)
     // A network failure fetching media is transient: the same URL works once
     // the network recovers, so the batch must hold the cursor and retry rather
     // than deliver the message permanently stripped of its media.
-    throw Object.assign(new Error(`weixin media download failed: ${error?.cause?.code ?? error?.cause?.message ?? error?.message ?? error}`), { cause: error, transientMedia: true })
+    throw Object.assign(new Error(`weixin media download failed: ${networkErrorMessage(error)}`), { cause: error, transientMedia: true })
   }
   if (got === undefined) return undefined
   if (got.overLimit) {

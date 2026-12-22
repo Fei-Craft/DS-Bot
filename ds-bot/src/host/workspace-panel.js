@@ -17,12 +17,42 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { expandHome, within } from './folders.js'
 import { createWorkspaceSearcher } from './workspace-search.js'
 import { isInjectedGitConfigEnvKey } from './git-config-env.js'
+import {
+  MAX_TAR_DECOMPRESSED_BYTES,
+  buildArchiveListing,
+  buildHexPreview,
+  decodeTextBytes,
+  gunzipBounded,
+  normalizeArchivePath,
+  readTarDirectory,
+  readZipDirectory,
+  readZipEntryBuffer,
+  sniffFileSignature,
+} from './preview-archive.js'
+import {
+  parseDocxBuffer,
+  parseEmailBuffer,
+  parseEpubBuffer,
+  parseNotebookBuffer,
+  parseOdpBuffer,
+  parseOdsBuffer,
+  parseOdtBuffer,
+  parsePptxBuffer,
+  parseRtfBuffer,
+  parseSqliteFile,
+} from './preview-formats.js'
 import { parseXlsxBuffer } from './xlsx-preview.js'
 
 const MAX_LIST_ENTRIES = 500
 const PARALLEL_LIST_INSPECTS = 8
 const MAX_TEXT_BYTES = 512 * 1024
 const MAX_BINARY_BYTES = 16 * 1024 * 1024
+const MAX_STREAM_PREVIEW_BYTES = 128 * 1024 * 1024
+const MAX_FONT_INLINE_BYTES = 4 * 1024 * 1024
+const MAX_NOTEBOOK_INPUT_BYTES = 16 * 1024 * 1024
+const MAX_EMAIL_INPUT_BYTES = 16 * 1024 * 1024
+const MAX_ARCHIVE_INPUT_BYTES = 32 * 1024 * 1024
+const MAX_SQLITE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_OFFICE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_OFFICE_OUTPUT_BYTES = 24 * 1024 * 1024
 const MAX_OFFICE_CONVERSIONS = 2
@@ -50,37 +80,68 @@ const DIFF_TIMEOUT_MS = 30_000
 
 const DEFAULT_IGNORED_NAMES = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db'])
 const XLSX_EXTS = new Set(['.xlsx', '.xlsm'])
+const ODS_EXTS = new Set(['.ods'])
+const NATIVE_DOC_EXTS = new Set(['.docx', '.odt', '.rtf'])
+const NATIVE_PRES_EXTS = new Set(['.pptx', '.odp'])
+const EPUB_EXTS = new Set(['.epub'])
+const NOTEBOOK_EXTS = new Set(['.ipynb'])
+const EMAIL_EXTS = new Set(['.eml'])
+const SQLITE_EXTS = new Set(['.sqlite', '.sqlite3', '.db'])
+const ARCHIVE_ZIP_EXTS = new Set(['.zip', '.jar', '.war', '.ear', '.whl', '.vsix', '.apk', '.ipa', '.nupkg', '.xpi', '.crx'])
+const ARCHIVE_TAR_EXTS = new Set(['.tar', '.tgz'])
 const SENSITIVE_ENV_RE = /KEY|PASSWORD|SECRET|TOKEN/i
 const STRIPPED_ENV_RE = /^(DS_BOT_|DSBOT_|DSH_|ELECTRON_RUN_AS_NODE$|ACP_BACKEND$|DEEPSEEK_|ANTIGRAVITY_|AGY_)/i
 
 const IMAGE_MIMES = new Map([
   ['.png', 'image/png'],
+  ['.apng', 'image/apng'],
   ['.jpg', 'image/jpeg'],
   ['.jpeg', 'image/jpeg'],
+  ['.jfif', 'image/jpeg'],
+  ['.pjpeg', 'image/jpeg'],
+  ['.pjp', 'image/jpeg'],
   ['.webp', 'image/webp'],
+  ['.avif', 'image/avif'],
   ['.gif', 'image/gif'],
   ['.bmp', 'image/bmp'],
   ['.ico', 'image/x-icon'],
+  ['.cur', 'image/x-icon'],
   ['.svg', 'image/svg+xml'],
 ])
 
 const VIDEO_MIMES = new Map([
   ['.mp4', 'video/mp4'],
   ['.m4v', 'video/mp4'],
+  ['.mp4v', 'video/mp4'],
   ['.webm', 'video/webm'],
   ['.mov', 'video/quicktime'],
   ['.ogv', 'video/ogg'],
+  ['.mkv', 'video/x-matroska'],
+  ['.3gp', 'video/3gpp'],
 ])
 
 const AUDIO_MIMES = new Map([
   ['.mp3', 'audio/mpeg'],
   ['.wav', 'audio/wav'],
   ['.m4a', 'audio/mp4'],
+  ['.mp4a', 'audio/mp4'],
   ['.aac', 'audio/aac'],
   ['.ogg', 'audio/ogg'],
+  ['.oga', 'audio/ogg'],
   ['.opus', 'audio/opus'],
   ['.flac', 'audio/flac'],
   ['.weba', 'audio/webm'],
+  ['.mka', 'audio/x-matroska'],
+  ['.aif', 'audio/aiff'],
+  ['.aiff', 'audio/aiff'],
+  ['.caf', 'audio/x-caf'],
+])
+
+const FONT_MIMES = new Map([
+  ['.ttf', 'font/ttf'],
+  ['.otf', 'font/otf'],
+  ['.woff', 'font/woff'],
+  ['.woff2', 'font/woff2'],
 ])
 
 const OFFICE_EXTS = new Set(['.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.odt', '.ods', '.odp', '.rtf'])
@@ -91,15 +152,208 @@ const TABLE_DELIMITERS = new Map([['.csv', ','], ['.tsv', '\t']])
 const CODE_LANGUAGES = new Map([
   ['.js', 'javascript'], ['.mjs', 'javascript'], ['.cjs', 'javascript'], ['.jsx', 'jsx'],
   ['.ts', 'typescript'], ['.mts', 'typescript'], ['.cts', 'typescript'], ['.tsx', 'tsx'],
-  ['.json', 'json'], ['.jsonc', 'json'], ['.jsonl', 'json'],
-  ['.css', 'css'], ['.scss', 'scss'], ['.less', 'less'],
-  ['.yml', 'yaml'], ['.yaml', 'yaml'], ['.toml', 'toml'], ['.xml', 'xml'], ['.svg', 'xml'],
-  ['.py', 'python'], ['.rb', 'ruby'], ['.go', 'go'], ['.rs', 'rust'], ['.java', 'java'],
-  ['.kt', 'kotlin'], ['.swift', 'swift'], ['.c', 'c'], ['.h', 'c'], ['.cpp', 'cpp'], ['.hpp', 'cpp'],
-  ['.cs', 'csharp'], ['.php', 'php'], ['.sh', 'bash'], ['.zsh', 'bash'], ['.bash', 'bash'],
-  ['.ps1', 'powershell'], ['.sql', 'sql'], ['.graphql', 'graphql'], ['.gql', 'graphql'],
-  ['.dockerfile', 'dockerfile'], ['.env', 'dotenv'], ['.ini', 'ini'], ['.conf', 'ini'],
+  ['.json', 'json'], ['.jsonc', 'json'], ['.json5', 'json'], ['.jsonl', 'json'], ['.ndjson', 'json'],
+  ['.geojson', 'json'], ['.topojson', 'json'], ['.har', 'json'], ['.webmanifest', 'json'], ['.arb', 'json'],
+  ['.css', 'css'], ['.scss', 'scss'], ['.sass', 'scss'], ['.less', 'less'],
+  ['.yml', 'yaml'], ['.yaml', 'yaml'], ['.toml', 'toml'],
+  ['.xml', 'xml'], ['.svg', 'xml'], ['.xhtml', 'xml'], ['.vue', 'xml'], ['.svelte', 'xml'], ['.astro', 'xml'],
+  ['.plist', 'xml'], ['.xaml', 'xml'], ['.csproj', 'xml'], ['.vbproj', 'xml'], ['.fsproj', 'xml'],
+  ['.props', 'xml'], ['.targets', 'xml'], ['.rss', 'xml'], ['.atom', 'xml'], ['.xsd', 'xml'],
+  ['.xsl', 'xml'], ['.xslt', 'xml'], ['.wsdl', 'xml'], ['.kml', 'xml'], ['.gpx', 'xml'], ['.pom', 'xml'],
+  ['.py', 'python'], ['.pyi', 'python'], ['.pyw', 'python'],
+  ['.rb', 'ruby'], ['.rake', 'ruby'], ['.gemspec', 'ruby'],
+  ['.go', 'go'], ['.rs', 'rust'], ['.java', 'java'],
+  ['.kt', 'kotlin'], ['.kts', 'kotlin'], ['.swift', 'swift'], ['.dart', 'dart'],
+  ['.c', 'c'], ['.h', 'c'], ['.cpp', 'cpp'], ['.cc', 'cpp'], ['.cxx', 'cpp'], ['.hpp', 'cpp'], ['.hxx', 'cpp'], ['.hh', 'cpp'],
+  ['.m', 'objectivec'], ['.mm', 'objectivec'],
+  ['.cs', 'csharp'], ['.php', 'php'], ['.phtml', 'php'],
+  ['.sh', 'bash'], ['.zsh', 'bash'], ['.bash', 'bash'], ['.fish', 'bash'], ['.ksh', 'bash'], ['.csh', 'bash'], ['.bat', 'bash'], ['.cmd', 'bash'],
+  ['.ps1', 'powershell'], ['.psm1', 'powershell'], ['.psd1', 'powershell'],
+  ['.sql', 'sql'], ['.ddl', 'sql'], ['.dml', 'sql'],
+  ['.graphql', 'graphql'], ['.gql', 'graphql'],
+  ['.lua', 'lua'], ['.r', 'r'], ['.rmd', 'r'], ['.pl', 'perl'], ['.pm', 'perl'],
+  ['.scala', 'scala'], ['.sc', 'scala'], ['.sbt', 'scala'],
+  ['.ex', 'elixir'], ['.exs', 'elixir'], ['.erl', 'erlang'], ['.hrl', 'erlang'],
+  ['.hs', 'haskell'], ['.lhs', 'haskell'],
+  ['.clj', 'clojure'], ['.cljs', 'clojure'], ['.cljc', 'clojure'], ['.edn', 'clojure'],
+  ['.groovy', 'groovy'], ['.gradle', 'groovy'],
+  ['.nix', 'nix'], ['.proto', 'protobuf'],
+  ['.tex', 'latex'], ['.sty', 'latex'], ['.cls', 'latex'], ['.bib', 'latex'],
+  ['.diff', 'diff'], ['.patch', 'diff'],
+  ['.http', 'http'], ['.rest', 'http'],
+  ['.nginx', 'nginx'], ['.mk', 'makefile'], ['.mak', 'makefile'],
+  ['.dockerfile', 'dockerfile'], ['.env', 'dotenv'],
+  ['.ini', 'ini'], ['.conf', 'ini'], ['.cfg', 'ini'], ['.properties', 'ini'], ['.editorconfig', 'ini'], ['.reg', 'ini'], ['.inf', 'ini'],
+  ['.tf', 'ini'], ['.tfvars', 'ini'], ['.hcl', 'ini'],
 ])
+
+const EXACT_FILENAME_LANGUAGES = new Map([
+  ['dockerfile', 'dockerfile'],
+  ['containerfile', 'dockerfile'],
+  ['makefile', 'makefile'],
+  ['gnumakefile', 'makefile'],
+  ['justfile', 'makefile'],
+  ['rakefile', 'ruby'],
+  ['gemfile', 'ruby'],
+  ['podfile', 'ruby'],
+  ['fastfile', 'ruby'],
+  ['brewfile', 'ruby'],
+  ['vagrantfile', 'ruby'],
+  ['jenkinsfile', 'groovy'],
+  ['nginx.conf', 'nginx'],
+  ['cargo.lock', 'toml'],
+  ['uv.lock', 'toml'],
+  ['poetry.lock', 'toml'],
+  ['yarn.lock', 'yaml'],
+  ['pnpm-lock.yaml', 'yaml'],
+  ['go.mod', 'go'],
+  ['go.sum', 'plaintext'],
+  ['cmakelists.txt', 'makefile'],
+  ['procfile', 'yaml'],
+  ['.gitignore', 'bash'],
+  ['.gitattributes', 'ini'],
+  ['.gitmodules', 'ini'],
+  ['.dockerignore', 'bash'],
+  ['.npmignore', 'bash'],
+  ['.editorconfig', 'ini'],
+  ['.eslintrc', 'json'],
+  ['.prettierrc', 'json'],
+  ['.babelrc', 'json'],
+  ['.bashrc', 'bash'],
+  ['.zshrc', 'bash'],
+  ['.profile', 'bash'],
+  ['.bash_profile', 'bash'],
+])
+
+function resolveCodeLanguage(fileName, ext) {
+  const byExt = CODE_LANGUAGES.get(ext)
+  if (byExt) return byExt
+  const lower = String(fileName ?? '').toLowerCase()
+  const exact = EXACT_FILENAME_LANGUAGES.get(lower)
+  if (exact) return exact
+  if (lower.startsWith('.env.') || lower === '.env') return 'dotenv'
+  if (lower.startsWith('dockerfile.') || lower.startsWith('containerfile.')) return 'dockerfile'
+  if (lower.startsWith('makefile.')) return 'makefile'
+  return null
+}
+
+function isTarGzFile(fileName) {
+  const lower = String(fileName ?? '').toLowerCase()
+  return lower.endsWith('.tar.gz') || lower.endsWith('.tgz')
+}
+
+function classifyExtractedBuffer(rawBytes, memberName, memberPath, { maxTextBytes = MAX_TEXT_BYTES, streamTruncated = false, extra = {} } = {}) {
+  const ext = extname(memberName).toLowerCase()
+  if (ext === '.pdf') {
+    if (streamTruncated || rawBytes.length > MAX_BINARY_BYTES) {
+      return { kind: 'too-large', name: memberName, path: memberPath, size: rawBytes.length, maxBytes: MAX_BINARY_BYTES, ...extra }
+    }
+    return { kind: 'pdf', name: memberName, path: memberPath, size: rawBytes.length, mime: 'application/pdf', base64: rawBytes.toString('base64'), ...extra }
+  }
+  if (IMAGE_MIMES.has(ext) && ext !== '.svg') {
+    if (streamTruncated || rawBytes.length > MAX_BINARY_BYTES) {
+      return { kind: 'too-large', name: memberName, path: memberPath, size: rawBytes.length, maxBytes: MAX_BINARY_BYTES, ...extra }
+    }
+    return { kind: 'image', name: memberName, path: memberPath, size: rawBytes.length, mime: IMAGE_MIMES.get(ext), base64: rawBytes.toString('base64'), ...extra }
+  }
+  if (FONT_MIMES.has(ext)) {
+    if (streamTruncated || rawBytes.length > MAX_FONT_INLINE_BYTES) {
+      return { kind: 'too-large', name: memberName, path: memberPath, size: rawBytes.length, maxBytes: MAX_FONT_INLINE_BYTES, ...extra }
+    }
+    return { kind: 'font', name: memberName, path: memberPath, ext, size: rawBytes.length, mime: FONT_MIMES.get(ext), base64: rawBytes.toString('base64'), ...extra }
+  }
+  if (NOTEBOOK_EXTS.has(ext) && !streamTruncated && rawBytes.length <= MAX_NOTEBOOK_INPUT_BYTES) {
+    try {
+      const nb = parseNotebookBuffer(rawBytes)
+      const sourceText = rawBytes.length <= maxTextBytes ? rawBytes.toString('utf8') : undefined
+      return { ...nb, name: memberName, path: memberPath, ext, size: rawBytes.length, ...(sourceText !== undefined ? { text: sourceText } : {}), ...extra }
+    } catch { /* fall through to text */ }
+  }
+  const truncated = streamTruncated || rawBytes.length > maxTextBytes
+  const slice = rawBytes.length > maxTextBytes ? rawBytes.subarray(0, maxTextBytes) : rawBytes
+  const decoded = decodeTextBytes(slice, { offset: 0, truncated })
+  if (decoded.isBinary) {
+    const sig = sniffFileSignature(rawBytes)
+    if (sig?.kind === 'image') {
+      if (streamTruncated || rawBytes.length > MAX_BINARY_BYTES) {
+        return { kind: 'too-large', name: memberName, path: memberPath, size: rawBytes.length, maxBytes: MAX_BINARY_BYTES, ...extra }
+      }
+      return { kind: 'image', name: memberName, path: memberPath, size: rawBytes.length, mime: sig.mime, base64: rawBytes.toString('base64'), ...extra }
+    }
+    if (sig?.kind === 'pdf') {
+      if (streamTruncated || rawBytes.length > MAX_BINARY_BYTES) {
+        return { kind: 'too-large', name: memberName, path: memberPath, size: rawBytes.length, maxBytes: MAX_BINARY_BYTES, ...extra }
+      }
+      return { kind: 'pdf', name: memberName, path: memberPath, size: rawBytes.length, mime: 'application/pdf', base64: rawBytes.toString('base64'), ...extra }
+    }
+    const hexPreview = buildHexPreview(rawBytes)
+    return {
+      kind: 'binary',
+      name: memberName,
+      path: memberPath,
+      size: rawBytes.length,
+      ext,
+      ...(sig?.label ? { detectedType: sig.label } : {}),
+      ...(hexPreview.rows.length > 0 ? { hexPreview } : {}),
+      ...extra,
+    }
+  }
+  const encodingMeta = decoded.encoding && decoded.encoding !== 'utf-8' ? { encoding: decoded.encoding } : {}
+  const paging = { offset: 0, nextOffset: decoded.usedBytes, totalBytes: rawBytes.length, hasMore: false }
+  if (ext === '.svg') {
+    const base64 = !truncated && rawBytes.length <= MAX_BINARY_BYTES ? rawBytes.toString('base64') : null
+    return { kind: 'svg', name: memberName, path: memberPath, size: rawBytes.length, text: decoded.text, truncated, ...paging, ...encodingMeta, base64, mime: 'image/svg+xml', ...extra }
+  }
+  if (MARKDOWN_EXTS.has(ext)) {
+    return { kind: 'markdown', name: memberName, path: memberPath, size: rawBytes.length, text: decoded.text, truncated, ...paging, ...encodingMeta, ...extra }
+  }
+  if (HTML_EXTS.has(ext)) {
+    return { kind: 'html', name: memberName, path: memberPath, size: rawBytes.length, text: decoded.text, truncated, ...paging, ...encodingMeta, ...extra }
+  }
+  if (TABLE_DELIMITERS.has(ext)) {
+    return { kind: 'table', name: memberName, path: memberPath, size: rawBytes.length, delimiter: TABLE_DELIMITERS.get(ext), text: decoded.text, truncated, ...paging, ...encodingMeta, ...extra }
+  }
+  const language = resolveCodeLanguage(memberName, ext)
+  return {
+    kind: language ? 'code' : 'text',
+    language: language ?? 'text',
+    name: memberName,
+    path: memberPath,
+    ext,
+    size: rawBytes.length,
+    text: decoded.text,
+    truncated,
+    ...paging,
+    ...encodingMeta,
+    ...extra,
+  }
+}
+
+function tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, size) {
+  if (!bytes || (!NATIVE_DOC_EXTS.has(ext) && !NATIVE_PRES_EXTS.has(ext))) return null
+  try {
+    if (ext === '.docx') {
+      return { ...parseDocxBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+    }
+    if (ext === '.odt') {
+      return { ...parseOdtBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+    }
+    if (ext === '.rtf') {
+      const parsed = parseRtfBuffer(bytes)
+      const sourceText = bytes.length <= MAX_TEXT_BYTES ? bytes.toString('utf8') : undefined
+      return { ...parsed, previewMode: 'native', ext, name: fileName, path: relPath, size, ...(sourceText !== undefined ? { text: sourceText } : {}) }
+    }
+    if (ext === '.pptx') {
+      return { ...parsePptxBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+    }
+    if (ext === '.odp') {
+      return { ...parseOdpBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const notFound = message => Object.assign(new Error(message), { code: 'bot/not-found' })
@@ -803,9 +1057,10 @@ export function parseByteRange(header, size) {
   return { start, end }
 }
 
-function buildInlineContentDisposition(name) {
+function buildContentDisposition(name, type = 'inline') {
   const cleaned = String(name ?? 'media')
-    .replace(/[\r\n\0/\\]+/g, '_')
+    .replaceAll('\0', '_')
+    .replace(/[\r\n/\\]+/g, '_')
     .trim() || 'media'
   const ascii = cleaned
     .replace(/[^\x20-\x7E]/g, '_')
@@ -813,7 +1068,7 @@ function buildInlineContentDisposition(name) {
     .trim() || 'media'
   const encoded = encodeURIComponent(cleaned)
     .replace(/['()*]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)
-  return `inline; filename="${ascii}"; filename*=UTF-8''${encoded}`
+  return `${type}; filename="${ascii}"; filename*=UTF-8''${encoded}`
 }
 
 function createFileBodyStream(fh, { start = 0, end } = {}, signal) {
@@ -891,13 +1146,29 @@ function createFileBodyStream(fh, { start = 0, end } = {}, signal) {
   })
 }
 
-async function readBoundedFromHandle(handle, maxBytes, offset = 0) {
-  const buf = Buffer.allocUnsafe(maxBytes + 1)
+async function readBoundedFromHandle(handle, maxBytes, offset = 0, hintSize = null) {
+  let allocLen = maxBytes + 1
+  if (Number.isFinite(hintSize) && hintSize >= 0) {
+    const remaining = Math.max(0, hintSize - offset)
+    allocLen = Math.min(maxBytes + 1, remaining + 1)
+  }
+  const buf = Buffer.allocUnsafe(allocLen)
   let total = 0
   while (total < buf.length) {
     const { bytesRead } = await handle.read(buf, total, buf.length - total, offset + total)
     if (bytesRead <= 0) break
     total += bytesRead
+  }
+  if (total === allocLen && allocLen < maxBytes + 1) {
+    const full = Buffer.allocUnsafe(maxBytes + 1)
+    buf.copy(full, 0, 0, total)
+    while (total < full.length) {
+      const { bytesRead } = await handle.read(full, total, full.length - total, offset + total)
+      if (bytesRead <= 0) break
+      total += bytesRead
+    }
+    const truncated = total > maxBytes
+    return { bytes: full.subarray(0, truncated ? maxBytes : total), truncated }
   }
   const truncated = total > maxBytes
   return { bytes: buf.subarray(0, truncated ? maxBytes : total), truncated }
@@ -911,37 +1182,10 @@ async function readBoundedBytes(filePath, maxBytes, offset = 0) {
   try {
     const info = await handle.stat()
     if (!info.isFile()) throw invalid('Path is not a file')
-    return await readBoundedFromHandle(handle, maxBytes, offset)
+    return await readBoundedFromHandle(handle, maxBytes, offset, info.size)
   } finally {
     await handle.close()
   }
-}
-
-// Trim an incomplete trailing multi-byte UTF-8 sequence when slicing a file mid-stream
-// so chunked reads decode cleanly without replacement characters (U+FFFD) across boundaries.
-function trimIncompleteUtf8Tail(bytes) {
-  const len = bytes.length
-  if (len === 0) return bytes
-  let back = 0
-  while (back < 3 && back < len && (bytes[len - 1 - back] & 0xc0) === 0x80) {
-    back += 1
-  }
-  if (back >= len) return bytes
-  const leadIndex = len - 1 - back
-  const lead = bytes[leadIndex]
-  let expected = 1
-  if ((lead & 0x80) === 0x00) expected = 1
-  else if ((lead & 0xe0) === 0xc0) expected = 2
-  else if ((lead & 0xf0) === 0xe0) expected = 3
-  else if ((lead & 0xf8) === 0xf0) expected = 4
-  else return bytes
-  const actual = back + 1
-  return actual < expected && leadIndex > 0 ? bytes.subarray(0, leadIndex) : bytes
-}
-
-function hasNullByte(bytes) {
-  const probe = bytes.subarray(0, Math.min(bytes.length, 8192))
-  return probe.includes(0)
 }
 
 const POSIX_LOGIN_SHELLS = new Set(['zsh', 'bash', 'fish', 'ksh', 'tcsh', 'csh'])
@@ -1808,14 +2052,14 @@ export function install(rt, hooks = {}) {
 
   // All valid workspace roots for a session: primary working folder first, followed by
   // each existing, non-protected extra folder configured on the Bot or group.
-  // When `allowMissingPrimary` is true, a moved/deleted primary folder does not hide
-  // surviving extra folders.
+  // When `allowMissingPrimary` is true, a missing or protected primary folder does not
+  // hide surviving extra folders (while remaining excluded from the returned roots).
   const resolveWorkspaceRoots = async (sessionId, { allowMissingPrimary = false, botId = '' } = {}) => {
     let primaryRoot = null
     try {
       primaryRoot = await resolveWorkspaceRoot(sessionId, botId)
     } catch (error) {
-      if (!allowMissingPrimary || error?.code !== 'bot/not-found') throw error
+      if (!allowMissingPrimary || (error?.code !== 'bot/not-found' && error?.code !== 'bot/refused')) throw error
     }
     const roots = primaryRoot !== null
       ? [{ path: primaryRoot, name: basename(primaryRoot) || primaryRoot, primary: true }]
@@ -1837,7 +2081,7 @@ export function install(rt, hooks = {}) {
     try {
       primaryRoot = await resolveWorkspaceRoot(sessionId, botIdHint)
     } catch (error) {
-      if (error?.code !== 'bot/not-found') throw error
+      if (error?.code !== 'bot/not-found' && error?.code !== 'bot/refused') throw error
       primaryError = error
     }
     const seen = new Set(primaryRoot !== null ? [rootKeyOf(primaryRoot)] : [])
@@ -2674,7 +2918,7 @@ export function install(rt, hooks = {}) {
     }
   }
 
-  const mintMediaToken = ({ target, root, outsideWorkspace = false, self, sessionId, botId, mime, kind, name, size, mtimeMs }) => {
+  const mintMediaToken = ({ target, root, outsideWorkspace = false, self, sessionId, botId, mime, kind, name, size, mtimeMs, downloadOnly = false }) => {
     const now = Date.now()
     pruneExpiredMediaTokens(now)
     for (const [existingToken, entry] of mediaTokens.entries()) {
@@ -2688,6 +2932,7 @@ export function install(rt, hooks = {}) {
         && entry.mime === mime
         && entry.size === size
         && entry.mtimeMs === mtimeMs
+        && Boolean(entry.downloadOnly) === Boolean(downloadOnly)
       ) {
         mediaTokens.delete(existingToken)
         entry.expiresAt = now + MEDIA_TOKEN_TTL_MS
@@ -2713,6 +2958,7 @@ export function install(rt, hooks = {}) {
       name,
       size,
       mtimeMs,
+      downloadOnly: Boolean(downloadOnly),
       expiresAt: now + MEDIA_TOKEN_TTL_MS,
     })
     return token
@@ -2725,10 +2971,14 @@ export function install(rt, hooks = {}) {
       return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' } })
     }
     let token = ''
+    let forceDownload = false
     try {
-      token = new URL(request.url, 'http://localhost').searchParams.get('token') ?? ''
+      const parsedUrl = new URL(request.url, 'http://localhost')
+      token = parsedUrl.searchParams.get('token') ?? ''
+      forceDownload = parsedUrl.searchParams.get('download') === '1'
     } catch {
       token = ''
+      forceDownload = false
     }
     if (token === '') {
       return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } })
@@ -2799,12 +3049,28 @@ export function install(rt, hooks = {}) {
       }
 
       const size = opened.size
+      const asAttachment = forceDownload || entry.downloadOnly === true
+      // For inline preview tokens (PDF/image/font buffered via fetch/img/FontFace), re-check
+      // size cap and version on the opened fd so a file swapped with a huge replacement after
+      // token issuance cannot bypass MAX_STREAM_PREVIEW_BYTES.
+      if (!asAttachment && (entry.kind === 'pdf' || entry.kind === 'image' || entry.kind === 'font')) {
+        const previewCap = entry.kind === 'font' ? MAX_BINARY_BYTES : MAX_STREAM_PREVIEW_BYTES
+        if (size > previewCap) {
+          await fh.close().catch(() => {})
+          return new Response('Payload too large', { status: 413, headers: { 'cache-control': 'no-store' } })
+        }
+        if (opened.mtimeMs !== entry.mtimeMs || size !== entry.size) {
+          await fh.close().catch(() => {})
+          return new Response('File changed', { status: 409, headers: { 'cache-control': 'no-store' } })
+        }
+      }
       const baseHeaders = {
-        'content-type': entry.mime,
-        'content-disposition': buildInlineContentDisposition(entry.name),
+        'content-type': entry.downloadOnly ? 'application/octet-stream' : entry.mime,
+        'content-disposition': buildContentDisposition(entry.name, asAttachment ? 'attachment' : 'inline'),
         'accept-ranges': 'bytes',
         'cache-control': 'private, no-store',
         'x-content-type-options': 'nosniff',
+        'content-security-policy': 'sandbox',
       }
       const rangeHeader = request?.headers?.get?.('range') ?? null
       const range = rangeHeader ? parseByteRange(rangeHeader, size) : null
@@ -2884,7 +3150,7 @@ export function install(rt, hooks = {}) {
         const extraRoots = Array.isArray(error.extraRoots) ? error.extraRoots : []
         return { root: fallback, rootName: fallbackName, roots: [{ path: fallback, name: fallbackName, primary: true }, ...extraRoots], path: '', entries: [], truncated: false, missing: true }
       }
-      if (allowMissingPrimaryOutside && error?.code === 'bot/not-found') {
+      if (allowMissingPrimaryOutside && (error?.code === 'bot/not-found' || error?.code === 'bot/refused')) {
         realRoot = null
         roots = Array.isArray(error.extraRoots) ? error.extraRoots : []
         primaryError = error
@@ -3051,7 +3317,6 @@ export function install(rt, hooks = {}) {
         if (!targetInfo.isFile()) throw invalid('Path is not a file')
       }
       const ext = extname(fileName).toLowerCase()
-
       const opened = await openVerifiedFile(target, {
         anchorRoots: allowedRoots,
         outsideWorkspace,
@@ -3061,30 +3326,111 @@ export function install(rt, hooks = {}) {
       })
       try {
         const fileSize = opened.size
-        if (ext === '.pdf') {
-          if (fileSize > MAX_BINARY_BYTES) {
-            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_BINARY_BYTES })
+        const mtimeMs = opened.mtimeMs
+        const makeMediaUrl = (mime, kind, { downloadOnly = false } = {}) => {
+          const token = mintMediaToken({
+            target,
+            root: targetRoot,
+            outsideWorkspace,
+            self: verifiedSelf,
+            sessionId,
+            botId: botIdHint,
+            mime,
+            kind,
+            name: fileName,
+            size: fileSize,
+            mtimeMs,
+            downloadOnly,
+          })
+          return downloadOnly
+            ? `api/bot/workspace-media?token=${encodeURIComponent(token)}&download=1`
+            : `api/bot/workspace-media?token=${encodeURIComponent(token)}`
+        }
+        const makeDownloadUrl = () => makeMediaUrl('application/octet-stream', 'download', { downloadOnly: true })
+        const readVerifiedSqlite = async () => {
+          if (fileSize > MAX_SQLITE_INPUT_BYTES) {
+            throw Object.assign(new Error('SQLite database exceeds preview size limit'), { code: 'preview/too-large', maxBytes: MAX_SQLITE_INPUT_BYTES })
           }
-          const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_BINARY_BYTES)
-          if (truncated) return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_BINARY_BYTES })
-          return withRoot({ kind: 'pdf', name: fileName, path: relPath, size: bytes.length, mime: 'application/pdf', base64: bytes.toString('base64') })
+          const dbRead = await readBoundedFromHandle(opened.handle, MAX_SQLITE_INPUT_BYTES, 0, fileSize)
+          if (dbRead.truncated) {
+            throw Object.assign(new Error('SQLite database exceeds preview size limit'), { code: 'preview/too-large', maxBytes: MAX_SQLITE_INPUT_BYTES })
+          }
+          const readSidecar = async (sidecarPath, maxBytes) => {
+            let sideOpened = null
+            try {
+              sideOpened = await openVerifiedFile(sidecarPath, {
+                anchorRoots: allowedRoots,
+                outsideWorkspace,
+                self: verifiedSelf,
+                base: realRoot ?? undefined,
+              })
+              if (sideOpened.size > maxBytes) return { status: 'too-large', size: sideOpened.size }
+              const sideRead = await readBoundedFromHandle(sideOpened.handle, maxBytes, 0, sideOpened.size)
+              if (sideRead.truncated) return { status: 'too-large', size: sideOpened.size }
+              return { status: 'ok', bytes: sideRead.bytes }
+            } catch (err) {
+              if (err?.code === 'ENOENT' || err?.code === 'bot/not-found') return { status: 'missing' }
+              return { status: 'unsafe' }
+            } finally {
+              await sideOpened?.handle?.close?.().catch(() => {})
+            }
+          }
+          return await parseSqliteFile(target, fileSize, {
+            dbBytes: dbRead.bytes,
+            readSidecar,
+            signal,
+          })
+        }
+
+        if (ext === '.pdf') {
+          if (fileSize <= MAX_BINARY_BYTES) {
+            const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_BINARY_BYTES, 0, fileSize)
+            if (!truncated) {
+              return withRoot({ kind: 'pdf', name: fileName, path: relPath, size: bytes.length, mtimeMs, mime: 'application/pdf', base64: bytes.toString('base64') })
+            }
+          }
+          if (fileSize <= MAX_STREAM_PREVIEW_BYTES) {
+            return withRoot({
+              kind: 'pdf',
+              name: fileName,
+              path: relPath,
+              size: fileSize,
+              mtimeMs,
+              mime: 'application/pdf',
+              mediaUrl: makeMediaUrl('application/pdf', 'pdf'),
+              downloadUrl: makeDownloadUrl(),
+            })
+          }
+          return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_STREAM_PREVIEW_BYTES, downloadUrl: makeDownloadUrl() })
         }
 
         if (IMAGE_MIMES.has(ext) && ext !== '.svg') {
-          if (fileSize > MAX_BINARY_BYTES) {
-            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_BINARY_BYTES })
+          const mime = IMAGE_MIMES.get(ext)
+          if (fileSize <= MAX_BINARY_BYTES) {
+            const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_BINARY_BYTES, 0, fileSize)
+            if (!truncated) {
+              return withRoot({ kind: 'image', name: fileName, path: relPath, size: bytes.length, mtimeMs, mime, base64: bytes.toString('base64') })
+            }
           }
-          const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_BINARY_BYTES)
-          if (truncated) return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_BINARY_BYTES })
-          return withRoot({ kind: 'image', name: fileName, path: relPath, size: bytes.length, mime: IMAGE_MIMES.get(ext), base64: bytes.toString('base64') })
+          if (fileSize <= MAX_STREAM_PREVIEW_BYTES) {
+            return withRoot({
+              kind: 'image',
+              name: fileName,
+              path: relPath,
+              size: fileSize,
+              mtimeMs,
+              mime,
+              mediaUrl: makeMediaUrl(mime, 'image'),
+              downloadUrl: makeDownloadUrl(),
+            })
+          }
+          return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_STREAM_PREVIEW_BYTES, downloadUrl: makeDownloadUrl() })
         }
 
         if (VIDEO_MIMES.has(ext) || AUDIO_MIMES.has(ext)) {
           const isVideo = VIDEO_MIMES.has(ext)
           const mime = isVideo ? VIDEO_MIMES.get(ext) : AUDIO_MIMES.get(ext)
           const kind = isVideo ? 'video' : 'audio'
-          const mtimeMs = opened.mtimeMs
-          const token = mintMediaToken({ target, root: targetRoot, outsideWorkspace, self: verifiedSelf, sessionId, botId: botIdHint, mime, kind, name: fileName, size: fileSize, mtimeMs })
           return withRoot({
             kind,
             name: fileName,
@@ -3093,46 +3439,276 @@ export function install(rt, hooks = {}) {
             mtimeMs,
             mime,
             ext,
-            mediaUrl: `api/bot/workspace-media?token=${encodeURIComponent(token)}`,
+            mediaUrl: makeMediaUrl(mime, kind),
+            downloadUrl: makeDownloadUrl(),
           })
         }
 
-        if (OFFICE_EXTS.has(ext)) {
-          if (fileSize > MAX_OFFICE_INPUT_BYTES) {
-            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES })
+        if (FONT_MIMES.has(ext)) {
+          const mime = FONT_MIMES.get(ext)
+          if (fileSize <= MAX_FONT_INLINE_BYTES) {
+            const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_FONT_INLINE_BYTES, 0, fileSize)
+            if (!truncated) {
+              return withRoot({ kind: 'font', ext, name: fileName, path: relPath, size: bytes.length, mtimeMs, mime, base64: bytes.toString('base64'), downloadUrl: makeDownloadUrl() })
+            }
           }
-          let officeBytes = null
-          if (XLSX_EXTS.has(ext) && body.format !== 'pdf') {
-            try {
-              const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_OFFICE_INPUT_BYTES)
-              if (truncated) {
-                return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES })
+          if (fileSize <= MAX_BINARY_BYTES) {
+            return withRoot({ kind: 'font', ext, name: fileName, path: relPath, size: fileSize, mtimeMs, mime, mediaUrl: makeMediaUrl(mime, 'font'), downloadUrl: makeDownloadUrl() })
+          }
+          return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_BINARY_BYTES, downloadUrl: makeDownloadUrl() })
+        }
+
+        if (ARCHIVE_ZIP_EXTS.has(ext) || ARCHIVE_TAR_EXTS.has(ext) || isTarGzFile(fileName)) {
+          if (fileSize > MAX_ARCHIVE_INPUT_BYTES) {
+            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_ARCHIVE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
+          }
+          try {
+            const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_ARCHIVE_INPUT_BYTES, 0, fileSize)
+            if (truncated) {
+              return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_ARCHIVE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
+            }
+            const isZip = ARCHIVE_ZIP_EXTS.has(ext)
+            let tarBytes = null
+            let gzTruncated = false
+            let entriesMap
+            if (isZip) {
+              entriesMap = readZipDirectory(bytes, MAX_BINARY_BYTES, { includeDirs: true })
+            } else if (isTarGzFile(fileName)) {
+              const gz = await gunzipBounded(bytes, MAX_TAR_DECOMPRESSED_BYTES)
+              tarBytes = gz.bytes
+              gzTruncated = gz.truncated
+              entriesMap = readTarDirectory(tarBytes, { allowTruncated: gzTruncated })
+            } else {
+              tarBytes = bytes
+              entriesMap = readTarDirectory(tarBytes)
+            }
+            const rawArchiveEntry = typeof body.archiveEntry === 'string' ? body.archiveEntry.trim() : ''
+            let wantedEntry = ''
+            if (rawArchiveEntry !== '') {
+              try {
+                wantedEntry = normalizeArchivePath(rawArchiveEntry)
+              } catch {
+                throw invalid('Invalid archive entry path')
               }
-              officeBytes = bytes
-              const parsed = await parseXlsxBuffer(bytes)
+              if (wantedEntry === '') throw invalid('Invalid archive entry path')
+            }
+            if (wantedEntry !== '') {
+              const member = entriesMap.get(wantedEntry)
+              if (!member || member.isDir || member.isRegular === false) throw notFound('Archive entry not found')
+              const memberSize = member.uncompSize ?? member.size ?? 0
+              if (member.oversized || memberSize > MAX_BINARY_BYTES) {
+                return withRoot({
+                  kind: 'too-large',
+                  name: posixPath.basename(wantedEntry) || wantedEntry,
+                  path: wantedEntry,
+                  archivePath: relPath,
+                  archiveEntry: wantedEntry,
+                  size: memberSize,
+                  maxBytes: MAX_BINARY_BYTES,
+                })
+              }
+              const memberBytes = isZip
+                ? readZipEntryBuffer(bytes, member)
+                : tarBytes.subarray(member.dataStart, member.dataEnd)
+              const memberName = posixPath.basename(wantedEntry) || wantedEntry
+              return withRoot(classifyExtractedBuffer(memberBytes, memberName, wantedEntry, {
+                extra: { archivePath: relPath, archiveEntry: wantedEntry },
+              }))
+            }
+            const fmtLabel = isZip ? ext.slice(1).toUpperCase() : (isTarGzFile(fileName) ? 'TAR.GZ' : 'TAR')
+            return withRoot({
+              ...buildArchiveListing(entriesMap, {
+                format: fmtLabel,
+                truncated: gzTruncated || entriesMap.truncated === true,
+                maxPreviewBytes: MAX_BINARY_BYTES,
+              }),
+              ext,
+              name: fileName,
+              path: relPath,
+              size: fileSize,
+              mtimeMs,
+              downloadUrl: makeDownloadUrl(),
+            })
+          } catch (error) {
+            if (error?.code === 'bot/not-found' || error?.code === 'bot/invalid') throw error
+            if (typeof body.archiveEntry === 'string' && body.archiveEntry.trim() !== '') {
+              throw refused(error?.message || 'Unable to read archive entry')
+            }
+            // Fall through to binary inspector for corrupt or non-standard archives.
+          }
+        }
+
+        if (ext === '.gz' && !isTarGzFile(fileName)) {
+          if (fileSize <= MAX_ARCHIVE_INPUT_BYTES) {
+            try {
+              const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_ARCHIVE_INPUT_BYTES, 0, fileSize)
+              if (!truncated) {
+                const innerName = fileName.slice(0, -3) || fileName
+                const innerExt = extname(innerName).toLowerCase()
+                const isBinaryInner = innerExt === '.pdf' || (IMAGE_MIMES.has(innerExt) && innerExt !== '.svg') || FONT_MIMES.has(innerExt) || NOTEBOOK_EXTS.has(innerExt)
+                const decompressCap = isBinaryInner ? MAX_BINARY_BYTES : MAX_TEXT_BYTES
+                const gz = await gunzipBounded(bytes, decompressCap + 1)
+                const gzHitCap = gz.truncated || gz.bytes.length > decompressCap
+                const innerBytes = gz.bytes.length > decompressCap ? gz.bytes.subarray(0, decompressCap) : gz.bytes
+                const preview = classifyExtractedBuffer(innerBytes, innerName, relPath, {
+                  streamTruncated: gzHitCap,
+                  extra: {
+                    name: fileName,
+                    size: fileSize,
+                    mtimeMs,
+                    decompressedFrom: '.gz',
+                    downloadUrl: makeDownloadUrl(),
+                  },
+                })
+                return withRoot(preview)
+              }
+            } catch { /* fall through to binary inspector */ }
+          }
+        }
+
+        if (EPUB_EXTS.has(ext)) {
+          if (fileSize > MAX_OFFICE_INPUT_BYTES) {
+            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
+          }
+          try {
+            const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_OFFICE_INPUT_BYTES, 0, fileSize)
+            if (!truncated) {
+              return withRoot({
+                ...parseEpubBuffer(bytes),
+                ext,
+                name: fileName,
+                path: relPath,
+                size: fileSize,
+                mtimeMs,
+                downloadUrl: makeDownloadUrl(),
+              })
+            }
+          } catch { /* fall through to binary inspector */ }
+        }
+
+        if (NOTEBOOK_EXTS.has(ext)) {
+          if (fileSize > MAX_NOTEBOOK_INPUT_BYTES) {
+            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_NOTEBOOK_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
+          }
+          try {
+            const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_NOTEBOOK_INPUT_BYTES, 0, fileSize)
+            if (!truncated) {
+              const nb = parseNotebookBuffer(bytes)
+              const sourceText = bytes.length <= MAX_TEXT_BYTES ? bytes.toString('utf8') : undefined
+              return withRoot({
+                ...nb,
+                ext,
+                name: fileName,
+                path: relPath,
+                size: fileSize,
+                mtimeMs,
+                ...(sourceText !== undefined ? { text: sourceText } : {}),
+                downloadUrl: makeDownloadUrl(),
+              })
+            }
+          } catch { /* fall through to JSON/code preview */ }
+        }
+
+        if (EMAIL_EXTS.has(ext)) {
+          if (fileSize > MAX_EMAIL_INPUT_BYTES) {
+            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_EMAIL_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
+          }
+          try {
+            const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_EMAIL_INPUT_BYTES, 0, fileSize)
+            if (!truncated) {
+              const email = await parseEmailBuffer(bytes)
+              const sourceText = bytes.length <= MAX_TEXT_BYTES ? bytes.toString('utf8') : undefined
+              return withRoot({
+                ...email,
+                ext,
+                name: fileName,
+                path: relPath,
+                size: fileSize,
+                mtimeMs,
+                ...(sourceText !== undefined ? { text: sourceText } : {}),
+                downloadUrl: makeDownloadUrl(),
+              })
+            }
+          } catch { /* fall through to raw text preview */ }
+        }
+
+        if (SQLITE_EXTS.has(ext)) {
+          if (fileSize > MAX_SQLITE_INPUT_BYTES) {
+            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_SQLITE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
+          }
+          try {
+            const { bytes: head } = await readBoundedFromHandle(opened.handle, 64, 0, fileSize)
+            if (sniffFileSignature(head)?.kind === 'sqlite') {
+              const parsed = await readVerifiedSqlite()
               return withRoot({
                 kind: 'spreadsheet',
                 ext,
                 name: fileName,
                 path: relPath,
                 size: fileSize,
+                mtimeMs,
+                downloadUrl: makeDownloadUrl(),
+                ...parsed,
+              })
+            }
+          } catch (error) {
+            if (error?.code === 'bot/aborted') throw error
+            if (error?.code === 'preview/too-large') {
+              return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: error.maxBytes ?? MAX_SQLITE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
+            }
+            /* fall through to text/binary detection */
+          }
+        }
+
+        if (OFFICE_EXTS.has(ext)) {
+          if (fileSize > MAX_OFFICE_INPUT_BYTES) {
+            return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
+          }
+          let officeBytes = null
+          let officeTruncated = false
+          const ensureOfficeBytes = async () => {
+            if (officeBytes !== null) return { bytes: officeBytes, truncated: officeTruncated }
+            const res = await readBoundedFromHandle(opened.handle, MAX_OFFICE_INPUT_BYTES, 0, fileSize)
+            officeBytes = res.bytes
+            officeTruncated = res.truncated
+            return res
+          }
+          if ((XLSX_EXTS.has(ext) || ODS_EXTS.has(ext)) && body.format !== 'pdf') {
+            try {
+              const { bytes, truncated } = await ensureOfficeBytes()
+              if (truncated) {
+                return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
+              }
+              const parsed = XLSX_EXTS.has(ext) ? await parseXlsxBuffer(bytes) : parseOdsBuffer(bytes)
+              return withRoot({
+                kind: 'spreadsheet',
+                ext,
+                name: fileName,
+                path: relPath,
+                size: fileSize,
+                mtimeMs,
+                downloadUrl: makeDownloadUrl(),
                 ...parsed,
               })
             } catch {
               // Fall through to LibreOffice PDF conversion for encrypted or non-standard workbooks.
             }
           }
+          if (body.format === 'native') {
+            const { bytes, truncated } = await ensureOfficeBytes()
+            if (!truncated) {
+              const nativeDoc = tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
+              if (nativeDoc) return withRoot({ ...nativeDoc, mtimeMs, downloadUrl: makeDownloadUrl() })
+            }
+          }
           try {
-            if (officeBytes === null) {
-              const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_OFFICE_INPUT_BYTES)
-              if (truncated) {
-                return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES })
-              }
-              officeBytes = bytes
+            const { bytes, truncated } = await ensureOfficeBytes()
+            if (truncated) {
+              return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
             }
             const converted = typeof rt.convertOfficeToPdf === 'function'
-              ? await rt.convertOfficeToPdf(target, ext, signal, officeBytes)
-              : await convertOfficeToPdf(target, ext, signal, officeBytes)
+              ? await rt.convertOfficeToPdf(target, ext, signal, bytes)
+              : await convertOfficeToPdf(target, ext, signal, bytes)
             if (converted.status === 'ok') {
               return withRoot({
                 kind: 'pdf',
@@ -3140,19 +3716,30 @@ export function install(rt, hooks = {}) {
                 name: fileName,
                 path: relPath,
                 size: fileSize,
+                mtimeMs,
                 mime: 'application/pdf',
                 base64: converted.bytes.toString('base64'),
               })
             }
             if (converted.status === 'too-large') {
-              return withRoot({ kind: 'too-large', convertedFrom: ext, name: fileName, path: relPath, size: converted.size, maxBytes: converted.maxBytes })
+              const nativeFallback = tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
+              if (nativeFallback) return withRoot({ ...nativeFallback, mtimeMs, downloadUrl: makeDownloadUrl() })
+              return withRoot({ kind: 'too-large', convertedFrom: ext, name: fileName, path: relPath, size: converted.size, maxBytes: converted.maxBytes, downloadUrl: makeDownloadUrl() })
             }
             const reason = converted.reason ?? classifyOfficeError(converted.error)
-            return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: fileSize, reason, ...(converted.error ? { error: converted.error } : {}) })
+            if (reason !== 'encrypted') {
+              const nativeFallback = tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
+              if (nativeFallback) return withRoot({ ...nativeFallback, mtimeMs, downloadUrl: makeDownloadUrl() })
+            }
+            return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: fileSize, reason, downloadUrl: makeDownloadUrl(), ...(converted.error ? { error: converted.error } : {}) })
           } catch (error) {
             if (error?.code === 'bot/aborted') throw error
             const reason = classifyOfficeError(error)
-            return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: fileSize, reason, error: error?.message ?? String(error) })
+            if (reason !== 'encrypted' && officeBytes !== null && !officeTruncated) {
+              const nativeFallback = tryNativeOfficePreviewFromBytes(officeBytes, ext, fileName, relPath, fileSize)
+              if (nativeFallback) return withRoot({ ...nativeFallback, mtimeMs, downloadUrl: makeDownloadUrl() })
+            }
+            return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: fileSize, reason, downloadUrl: makeDownloadUrl(), error: error?.message ?? String(error) })
           }
         }
 
@@ -3161,40 +3748,112 @@ export function install(rt, hooks = {}) {
         const rawLimit = body.byteLimit === undefined ? MAX_TEXT_BYTES : Number(body.byteLimit)
         if (!Number.isSafeInteger(rawLimit) || rawLimit < 1) throw invalid('byteLimit must be a positive integer')
         const byteLimit = Math.min(rawLimit, MAX_TEXT_BYTES)
+        const encodingHint = typeof body.encoding === 'string' ? body.encoding.trim() : ''
 
-        const { bytes: rawBytes, truncated: rawTruncated } = await readBoundedFromHandle(opened.handle, byteLimit, rawOffset)
-        if (rawOffset === 0 && hasNullByte(rawBytes)) {
-          return withRoot({ kind: 'binary', name: fileName, path: relPath, size: fileSize, ext })
+        const { bytes: rawBytes, truncated: rawTruncated } = await readBoundedFromHandle(opened.handle, byteLimit, rawOffset, fileSize)
+        const decoded = decodeTextBytes(rawBytes, { offset: rawOffset, truncated: rawTruncated, encodingHint })
+        if (rawOffset === 0 && !decoded.isBinary && ext === '') {
+          const textSig = sniffFileSignature(rawBytes)
+          if (textSig?.kind === 'pdf' && fileSize <= MAX_STREAM_PREVIEW_BYTES) {
+            if (fileSize <= MAX_BINARY_BYTES) {
+              const full = await readBoundedFromHandle(opened.handle, MAX_BINARY_BYTES, 0, fileSize)
+              if (!full.truncated) {
+                return withRoot({ kind: 'pdf', name: fileName, path: relPath, size: full.bytes.length, mtimeMs, mime: 'application/pdf', base64: full.bytes.toString('base64') })
+              }
+            }
+            return withRoot({ kind: 'pdf', name: fileName, path: relPath, size: fileSize, mtimeMs, mime: 'application/pdf', mediaUrl: makeMediaUrl('application/pdf', 'pdf'), downloadUrl: makeDownloadUrl() })
+          }
         }
-        const bytes = rawTruncated ? trimIncompleteUtf8Tail(rawBytes) : rawBytes
-        const nextOffset = rawOffset + bytes.length
+        if (rawOffset === 0 && decoded.isBinary) {
+          const sig = sniffFileSignature(rawBytes)
+          if (sig?.kind === 'image' && fileSize <= MAX_STREAM_PREVIEW_BYTES) {
+            if (fileSize <= MAX_BINARY_BYTES) {
+              const full = await readBoundedFromHandle(opened.handle, MAX_BINARY_BYTES, 0, fileSize)
+              if (!full.truncated) {
+                return withRoot({ kind: 'image', name: fileName, path: relPath, size: full.bytes.length, mtimeMs, mime: sig.mime, base64: full.bytes.toString('base64') })
+              }
+            }
+            return withRoot({ kind: 'image', name: fileName, path: relPath, size: fileSize, mtimeMs, mime: sig.mime, mediaUrl: makeMediaUrl(sig.mime, 'image'), downloadUrl: makeDownloadUrl() })
+          }
+          if (sig?.kind === 'pdf' && fileSize <= MAX_STREAM_PREVIEW_BYTES) {
+            if (fileSize <= MAX_BINARY_BYTES) {
+              const full = await readBoundedFromHandle(opened.handle, MAX_BINARY_BYTES, 0, fileSize)
+              if (!full.truncated) {
+                return withRoot({ kind: 'pdf', name: fileName, path: relPath, size: full.bytes.length, mtimeMs, mime: 'application/pdf', base64: full.bytes.toString('base64') })
+              }
+            }
+            return withRoot({ kind: 'pdf', name: fileName, path: relPath, size: fileSize, mtimeMs, mime: 'application/pdf', mediaUrl: makeMediaUrl('application/pdf', 'pdf'), downloadUrl: makeDownloadUrl() })
+          }
+          if (sig?.kind === 'sqlite') {
+            if (fileSize > MAX_SQLITE_INPUT_BYTES) {
+              return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_SQLITE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
+            }
+            try {
+              const parsed = await readVerifiedSqlite()
+              return withRoot({ kind: 'spreadsheet', ext, name: fileName, path: relPath, size: fileSize, mtimeMs, downloadUrl: makeDownloadUrl(), ...parsed })
+            } catch (error) {
+              if (error?.code === 'bot/aborted') throw error
+              if (error?.code === 'preview/too-large') {
+                return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: error.maxBytes ?? MAX_SQLITE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
+              }
+              /* fall through to binary inspector */
+            }
+          }
+          if (sig?.kind === 'font' && fileSize <= MAX_BINARY_BYTES) {
+            if (fileSize <= MAX_FONT_INLINE_BYTES) {
+              const full = await readBoundedFromHandle(opened.handle, MAX_FONT_INLINE_BYTES, 0, fileSize)
+              if (!full.truncated) {
+                return withRoot({ kind: 'font', ext, name: fileName, path: relPath, size: full.bytes.length, mtimeMs, mime: sig.mime, base64: full.bytes.toString('base64'), downloadUrl: makeDownloadUrl() })
+              }
+            }
+            return withRoot({ kind: 'font', ext, name: fileName, path: relPath, size: fileSize, mtimeMs, mime: sig.mime, mediaUrl: makeMediaUrl(sig.mime, 'font'), downloadUrl: makeDownloadUrl() })
+          }
+          const hexPreview = buildHexPreview(rawBytes)
+          return withRoot({
+            kind: 'binary',
+            name: fileName,
+            path: relPath,
+            size: fileSize,
+            mtimeMs,
+            ext,
+            ...(sig?.label ? { detectedType: sig.label } : {}),
+            ...(hexPreview.rows.length > 0 ? { hexPreview } : {}),
+            downloadUrl: makeDownloadUrl(),
+          })
+        }
+        const nextOffset = rawOffset + decoded.usedBytes
         const hasMore = rawTruncated || nextOffset < fileSize
         const truncated = hasMore
         const paging = { offset: rawOffset, nextOffset, totalBytes: fileSize, hasMore }
-        const text = bytes.toString('utf8')
+        const isNonUtf8 = Boolean(decoded.encoding && decoded.encoding !== 'utf-8')
+        const encodingMeta = isNonUtf8 ? { encoding: decoded.encoding, downloadUrl: makeDownloadUrl() } : {}
+        const text = decoded.text
         if (ext === '.svg') {
-          const base64 = rawOffset === 0 && fileSize <= MAX_BINARY_BYTES && !truncated ? bytes.toString('base64') : null
-          return withRoot({ kind: 'svg', name: fileName, path: relPath, size: fileSize, text, truncated, ...paging, base64, mime: 'image/svg+xml' })
+          const base64 = rawOffset === 0 && fileSize <= MAX_BINARY_BYTES && !truncated ? rawBytes.toString('base64') : null
+          return withRoot({ kind: 'svg', name: fileName, path: relPath, size: fileSize, mtimeMs, text, truncated, ...paging, ...encodingMeta, base64, mime: 'image/svg+xml' })
         }
         if (MARKDOWN_EXTS.has(ext)) {
-          return withRoot({ kind: 'markdown', name: fileName, path: relPath, size: fileSize, text, truncated, ...paging })
+          return withRoot({ kind: 'markdown', name: fileName, path: relPath, size: fileSize, mtimeMs, text, truncated, ...paging, ...encodingMeta })
         }
         if (HTML_EXTS.has(ext)) {
-          return withRoot({ kind: 'html', name: fileName, path: relPath, size: fileSize, text, truncated, ...paging })
+          return withRoot({ kind: 'html', name: fileName, path: relPath, size: fileSize, mtimeMs, text, truncated, ...paging, ...encodingMeta })
         }
         if (TABLE_DELIMITERS.has(ext)) {
-          return withRoot({ kind: 'table', name: fileName, path: relPath, size: fileSize, delimiter: TABLE_DELIMITERS.get(ext), text, truncated, ...paging })
+          return withRoot({ kind: 'table', name: fileName, path: relPath, size: fileSize, mtimeMs, delimiter: TABLE_DELIMITERS.get(ext), text, truncated, ...paging, ...encodingMeta })
         }
-        const language = CODE_LANGUAGES.get(ext) ?? (fileName.toLowerCase() === 'dockerfile' ? 'dockerfile' : fileName.toLowerCase() === 'makefile' ? 'makefile' : null)
+        const language = resolveCodeLanguage(fileName, ext)
         return withRoot({
           kind: language ? 'code' : 'text',
           language: language ?? 'text',
+          ext,
           name: fileName,
           path: relPath,
           size: fileSize,
+          mtimeMs,
           text,
           truncated,
           ...paging,
+          ...encodingMeta,
         })
       } finally {
         await opened.handle.close().catch(() => {})

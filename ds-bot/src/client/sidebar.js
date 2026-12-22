@@ -2,14 +2,14 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { memo } from './memo.js'
 import { FishLogo } from './dsh-primitives.js'
-import { inkFill } from './inks.js'
+import { inkFill } from '../shared/inks.js'
 import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
 import { activityTime, reorderIdList } from '../shared/conversation-order.js'
 import { orderedTeamEntries } from './sidebar-order.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, DotsIcon, FolderIcon } from './icons.js'
-import { lookOf, MAIN_LOOK } from './characters.js'
-import { botState, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
+import { lookOf, MAIN_LOOK } from '../shared/characters.js'
+import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { reducedMotion } from './activity-row.js'
@@ -20,7 +20,7 @@ import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
 import { quietly } from './diagnostics.js'
 import { frameLayout, dragColumn, RAIL_WIDTH, FALLBACK_SIDEBAR_WIDTH, userSidebarToggle, measuredLeftInset } from './frame-layout.js'
-import { chatRoom, dshCollapsed } from './chat-room.js'
+import { chatRoom, dshCollapsed, hasHostCollapsedReader } from './chat-room.js'
 import { ESCAPE_PRIORITY, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import { LAYER } from './ui/layers.js'
@@ -55,6 +55,7 @@ const nameIfCut = (event) => {
 }
 
 const useFalse = () => false
+const useEmptyString = () => ''
 const useEmptyArrayJson = () => '[]'
 const useNullJson = () => 'null'
 
@@ -129,9 +130,17 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const asks = waitsOf(roster, { botId: id })
   const alert = asks.any
   const doing = useActivity(map => map[id])
+  const useReadPrep = useWork ?? useEmptyString
+  const dmPrepRaw = useReadPrep((work) => {
+    const entry = dmPreparingOf(work, id)
+    if (!entry) return ''
+    return typeof entry.note === 'string' && entry.note !== '' ? `note:${entry.note}` : '1'
+  })
+  const preparing = dmPrepRaw !== ''
+  const activeRun = running || preparing
   // Work in a group runs in a Session of its own, so the Bot's chat stays idle meanwhile.
   const groups = useGroupWork(useWork, rooms => Object.entries(rooms).flatMap(([roomId, entries]) => entries.filter(entry => entry.botId === id).map(entry => ({ roomId, ...doingOf(entry) }))))
-  const away = !running && groups.length > 0
+  const away = !activeRun && groups.length > 0
   // Group approvals live on the group's row and header island, not on the Bot's
   // own DM avatar (#1623). Blocking DM approvals/questions/handoffs override 'working' so
   // a running turn paused on a card still wears the alert mark; any remaining
@@ -140,7 +149,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const failed = lastTurnFailed(bot, useSessions(list => latestTurnOf(list, part)))
   const dmDoing = asks.blocking ? 'alert' : doing === 'alert' ? undefined : doing
   const markAlert = Boolean(asks.blocking) || (asks.deferred !== undefined && asks.deferred.kind !== 'blocked')
-  const state = botState(running || away, dmDoing, markAlert, {
+  const state = botState(activeRun || away, dmDoing, markAlert, {
     failed,
     background: false,
     replied: finished,
@@ -148,14 +157,17 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const waitLine = waitLineOf(asks.blocking)
   const deferredWaitLine = waitLineOf(asks.deferred)
   // A Bot running in its own chat previews what it is doing, like a group's row.
-  const runningLine = running && !asks.blocking ? doingLine(dmDoing ?? 'working') : null
+  const runningDoing = preparing
+    ? { tool: 'capabilities', ...(dmPrepRaw.startsWith('note:') ? { note: dmPrepRaw.slice(5) } : {}) }
+    : (dmDoing ?? 'working')
+  const runningLine = activeRun && !asks.blocking ? doingLine(runningDoing) : null
   const awayLine = away ? awayText(roster, groups[0], groups.length - 1) : ''
   const useReadWaits = useWork ?? useNullJson
   const waitsRaw = useReadWaits(work => JSON.stringify(work.waiting?.[id] ?? null))
   const waits = useMemo(() => JSON.parse(waitsRaw), [waitsRaw])
   // The hand-off waits show whenever the Bot is idle here and in its groups, whatever
   // its avatar says: an approval or a reply can mark it while it still waits.
-  const waitFacts = statusFacts(bot, { rooms: groups, waiting: waits }, roster, { running }).filter(fact => fact.kind === 'wait')
+  const waitFacts = statusFacts(bot, { rooms: groups, waiting: waits }, roster, { running: activeRun }).filter(fact => fact.kind === 'wait')
   const waitsFor = waitText(waitFacts.map(fact => fact.name))
   const waitsAt = Math.min(...waitFacts.map(fact => fact.at ?? Infinity))
   const now = useMinuteNow()
@@ -164,7 +176,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   const waitsTime = minutesLabel(waitsAt, now)
   const statusLines = [
     waitLine || deferredWaitLine ? withTime(waitLine || deferredWaitLine, askTime) : '',
-    runningLine ? `${workPhrase(dmDoing ?? 'working')}…` : '',
+    runningLine ? `${workPhrase(runningDoing)}…` : '',
     awayLine ? withTime(awayLine, awayTime) : '',
     waitsFor ? withTime(waitsFor, waitsTime) : '',
   ].filter(Boolean)
@@ -174,7 +186,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     actions.openMenu({ kind: 'bot', id, x: event.clientX, y: event.clientY })
   }
   const pinned = bot.pinned === true && !tile
-  const label = [bot.name, main ? t('Main Bot') : '', pinned ? t('Pinned') : '', running || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
+  const label = [bot.name, bot.role ?? '', main ? t('Main Bot') : '', pinned ? t('Pinned') : '', activeRun || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
   if (tile && wide) {
     return h('div', { className: 'bt-tile-wrap' }, h('button', {
       type: 'button', className: 'bt-tile', 'aria-label': label, 'aria-current': active ? 'page' : undefined,
@@ -201,9 +213,8 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
     onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id), onContextMenu,
   },
   h(BotAvatar, { bot, size: wide ? 36 : 44, state, main }),
-  pinned && !wide ? h(PinMark) : null,
   wide ? h('span', { className: 'bt-row-body' },
-    h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, pinned ? h(PinMark) : null),
+    h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, bot.name), bot.engine ? h(AgentBadge, { engine: bot.engine }) : null, bot.role ? h('span', { className: 'bt-tag' }, bot.role) : null, pinned ? h(PinMark) : null),
     waitLine ? previewLine('bt-row-preview bt-row-preview-wait', waitLine, askTime)
       : runningLine ? h('span', { className: 'bt-row-preview' }, runningLine)
         : awayLine ? previewLine('bt-row-preview', h(Shimmer, null, awayLine), awayTime)
@@ -268,7 +279,6 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
     onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'room', id, x: event.clientX, y: event.clientY }) },
   },
   h(RoomAvatar, { room, roster, size: wide ? 36 : 44 }),
-  pinned && !wide ? h(PinMark) : null,
   wide ? h('span', { className: 'bt-row-body' },
     h('span', { className: 'bt-row-name' }, h('span', { className: 'bt-row-title' }, room.name), pinned ? h(PinMark) : null),
     approval ? h('span', { className: 'bt-row-preview bt-row-preview-wait' }, waitLine)
@@ -469,7 +479,7 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
       restoreHeadFocus.current = false
       head.current?.focus()
     }
-  }, [renaming])
+  }, [renaming, wide])
   const visibleEntries = entries.filter(entry => !entry.item.hidden || (entry.kind === 'bot' && isMainOf(roster, entry.item.id)))
   const botsInSec = useMemo(() => {
     const seen = new Set()
@@ -531,24 +541,36 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
     void Promise.resolve(actions.saveSection({ id: section.id, collapsed: !section.collapsed })).catch(error => actions.reportError(error, 'section'))
   }
   const openSecMenu = (kind, x, y) => actions.openMenu({ kind, id: section.id, x, y })
+  // The rail has no section names, so each section is a tinted tray around its own
+  // members: where it starts, where it ends and its color read without a line.
   if (!wide) {
+    const tray = {
+      className: 'bt-rail-sec', 'data-sec-id': section.id,
+      'data-color': section.color || undefined,
+      style: section.color ? { '--bt-sec-tint': inkFill(section.color) } : undefined,
+    }
+    const onContextMenu = (event) => { event.preventDefault(); openSecMenu('section', event.clientX, event.clientY) }
+    // The folder tile and the fold arrow are one DOM button, so a pointer click
+    // lets go of it: held focus draws a ring on the arrow at the next keystroke.
+    const onClick = (event) => { if (event?.detail > 0) event.currentTarget.blur?.(); toggle() }
     if (section.collapsed) {
       const folderRoom = { id: section.id, name: section.name, members: botsInSec.map(bot => bot.id) }
-      return h('div', { className: 'bt-rail-sec', 'data-sec-id': section.id },
-        h('div', { className: 'bt-rail-sec-div', title: section.name, onClick: toggle },
-          h('span', { className: 'bt-rail-sec-pill', style: section.color ? { background: inkFill(section.color) } : undefined })),
+      return h('div', tray,
         h('button', {
-          type: 'button', className: 'bt-rail-folder', 'aria-label': section.name, title: `${section.name} (${visibleEntries.length})`,
+          type: 'button', className: 'bt-rail-folder', 'aria-label': section.name, 'aria-expanded': false, title: `${section.name} (${visibleEntries.length})`,
           'aria-current': activeEntry ? 'page' : undefined,
-          onClick: toggle,
-          onContextMenu: (event) => { event.preventDefault(); openSecMenu('section', event.clientX, event.clientY) },
+          onClick,
+          onContextMenu,
         },
         botsInSec.length > 0 ? h(RoomAvatar, { room: folderRoom, roster, size: 38 }) : h(FolderIcon),
         statusKind ? h('span', { className: `bt-dot${statusKind === 'alert' ? ' bt-dot-wait' : ''}`, style: statusKind === 'working' ? { background: 'var(--bt-green)' } : undefined, 'aria-hidden': true }) : null))
     }
-    return h(Fragment, null,
-      h('div', { className: 'bt-rail-sec-div', 'data-sec-id': section.id, title: section.name, onClick: toggle },
-        h('span', { className: 'bt-rail-sec-pill', style: section.color ? { background: inkFill(section.color) } : undefined })),
+    return h('div', { ...tray, 'data-open': true },
+      h('button', {
+        type: 'button', className: 'bt-rail-sec-fold', 'aria-label': section.name, 'aria-expanded': true, title: section.name,
+        onClick,
+        onContextMenu,
+      }, h(ChevronDownIcon)),
       entries.map(entry => renderSidebarEntry(entry, rowProps, markedUnread)))
   }
   const commitRename = (keep, refocus = false) => {
@@ -862,6 +884,15 @@ export function TeamSidebar(props) {
     [sections, order, wideContent],
   )
   useListGlide(listRef, wideContent, glideKey)
+  // The rail has no name field: a rename asked for there (section menu, palette) opens the full sidebar,
+  // and one left open when the sidebar settles into the rail ends, so a later request starts fresh.
+  // (A resize drag previews the rail before it commits, so it is left alone until it lands.)
+  useEffect(() => {
+    if (renameSection && !wideContent) actions.setSidebarPref?.('open')
+  }, [renameSection])
+  useEffect(() => {
+    if (!wideContent && !drag) actions.endSectionRename?.()
+  }, [wideContent, drag])
   useLandOnMainBot(roster, useSessions, actions)
   useReportReady(roster.ready, roster)
   const dragItemRef = useRef(null)
@@ -1032,6 +1063,8 @@ export function TeamSidebar(props) {
   const settleTimer = useRef(0)
   const springTimer = useRef(0)
   const activeDrag = useRef(null)
+  const roomOwner = useRef(null)
+  if (roomOwner.current === null) roomOwner.current = {}
   const dragRef = useRef(drag)
   dragRef.current = drag
   const collapsedWidthRef = useRef(collapsedWidth)
@@ -1044,15 +1077,16 @@ export function TeamSidebar(props) {
   const correctRoom = () => {
     const m = modeRef.current
     const state = slideRef.current
-    if (typeof document === 'undefined' || (m !== 'open' && m !== 'rail') || activeDrag.current || state?.springs?.isRunning()) return
-    const panel = document.querySelector?.('.bt-leftcol')
+    if (typeof document === 'undefined' || !chatRoom.isLeftOwner(roomOwner.current) || (m !== 'open' && m !== 'rail') || activeDrag.current || state?.springs?.isRunning()) return
+    const panel = leftColRef.current
+    if (!panel || panel.isConnected === false || panel.hasAttribute?.('data-leaving')) return
     const column = document.querySelector?.('[data-bt-center]')
-    if (!panel || !column) return
+    if (!column) return
     const current = parseFloat(document.defaultView?.getComputedStyle(column).marginLeft) || 0
     const next = measuredLeftInset(panel.getBoundingClientRect().right, column.getBoundingClientRect().left, current)
     if (next - current < 0.5) return
     if (state) state.finalMargin = next
-    chatRoom.setLeft(next)
+    chatRoom.setLeft(next, roomOwner.current)
   }
   // One critically damped spring drives .bt-leftcol's transform, _centerCol's
   // left margin, and any open .bt-pane in the exact same animation frame commit.
@@ -1079,16 +1113,19 @@ export function TeamSidebar(props) {
       activePanes: [],
       snapPx,
       clearInline(restorePanes) {
-        for (const col of state.activeCols) chatRoom.setColumnLeft(col, null)
+        for (const col of state.activeCols) chatRoom.setColumnLeft(col, null, roomOwner.current)
         state.activeCols = []
-        for (const pane of state.activePanes) {
-          if (restorePanes && pane.isConnected) pane.style.left = `${state.finalPushed}px`
+        if (restorePanes && chatRoom.isLeftOwner(roomOwner.current)) {
+          for (const pane of state.activePanes) {
+            if (pane.isConnected) pane.style.left = `${state.finalPushed}px`
+          }
+          chatRoom.finishPanes(roomOwner.current, { restore: false })
         }
         state.activePanes = []
       },
       settle() {
         state.springs.stop()
-        if (typeof document !== 'undefined') chatRoom.setLeft(state.finalMargin)
+        if (typeof document !== 'undefined') chatRoom.setLeft(state.finalMargin, roomOwner.current)
         state.clearInline(true)
         const col = leftColRef.current
         if (col) {
@@ -1129,14 +1166,14 @@ export function TeamSidebar(props) {
           col.style.transform = `translate3d(${Math.min(0, slide - width)}px,0,0)`
         }
         if (state.activeCols.length > 0) {
-          for (const center of state.activeCols) chatRoom.setColumnLeft(center, margin)
+          for (const center of state.activeCols) chatRoom.setColumnLeft(center, margin, roomOwner.current)
         } else if (typeof document !== 'undefined') {
-          chatRoom.setLeft(margin)
+          chatRoom.setLeft(margin, roomOwner.current)
         }
-        for (const pane of state.activePanes) pane.style.left = `${paneLeft}px`
+        for (const pane of state.activePanes) chatRoom.setPaneLeft(pane, paneLeft, roomOwner.current)
         return
       }
-      if (typeof document !== 'undefined') chatRoom.setLeft(state.finalMargin)
+      if (typeof document !== 'undefined') chatRoom.setLeft(state.finalMargin, roomOwner.current)
       state.clearInline(true)
       if (col) {
         delete col.dataset.sliding
@@ -1148,10 +1185,33 @@ export function TeamSidebar(props) {
     })
     slideRef.current = state
   }
+  const restoreOwnRoom = () => {
+    const state = slideRef.current
+    if (!state || typeof document === 'undefined' || typeof document.createElement !== 'function') return
+    chatRoom.setLeftInset(modeRef.current === 'hidden' ? 0 : state.finalPushed, roomOwner.current)
+    chatRoom.setLeft(state.finalMargin, roomOwner.current)
+    correctRoom()
+  }
+  const releasedRef = useRef(false)
+  const isOwnerAlive = () => {
+    const col = leftColRef.current
+    return col === null || (col.isConnected && (typeof document === 'undefined' || col.ownerDocument === document))
+  }
+  useLayoutEffect(() => {
+    if (typeof document !== 'undefined') {
+      chatRoom.claimLeft(roomOwner.current, { visible: modeRef.current !== 'hidden', onRestore: restoreOwnRoom, isAlive: isOwnerAlive })
+    }
+  }, [])
   useLayoutEffect(() => {
     if (typeof document === 'undefined') return
+    chatRoom.claimLeft(roomOwner.current, { visible: mode !== 'hidden', onRestore: restoreOwnRoom, isAlive: isOwnerAlive })
     const state = slideRef.current
     const current = activeDrag.current
+    if (state.initialized && state.finalPushed !== pushed && (current === null || current.settling)) {
+      // React just committed a new declarative column width outside an uncommitted
+      // drag; drop any prior transient baseline so a later cancel/supersession cannot revert it.
+      chatRoom.finishPanes(roomOwner.current, { restore: false })
+    }
     let abortedDrag = false
     if (current !== null && (mode === 'hidden' || (current.settling && (mode !== current.landedMode || pushed !== current.landedPushed)))) {
       current.cancel(false)
@@ -1159,7 +1219,9 @@ export function TeamSidebar(props) {
     }
     if (mode !== 'hidden') setHeldMode(mode)
     const docked = shown !== 'drawer'
-    chatRoom.setLeftInset(mode === 'hidden' ? 0 : pushed)
+    if (mode !== 'hidden' || chatRoom.isLeftOwner(roomOwner.current)) {
+      chatRoom.setLeftInset(mode === 'hidden' ? 0 : pushed, roomOwner.current)
+    }
     if (activeDrag.current !== null) {
       state.springs.seed({ slide: targetSlide, margin: targetMargin, pane: pushed })
       state.docked = docked
@@ -1169,7 +1231,7 @@ export function TeamSidebar(props) {
       state.finalPushed = pushed
       state.prevHidden = mode === 'hidden'
       state.prevViewport = frameSnap.viewport
-      chatRoom.setLeft(targetMargin)
+      chatRoom.setLeft(targetMargin, roomOwner.current)
       return
     }
     const isHidden = mode === 'hidden'
@@ -1212,18 +1274,18 @@ export function TeamSidebar(props) {
       const startPushed = docked ? ourWidth : RAIL_WIDTH
       const startMargin = Math.max(0, startPushed - collapsedWidth)
       state.springs.seed({ slide: ourWidth, margin: startMargin, pane: startPushed })
-      chatRoom.setLeft(startMargin)
+      chatRoom.setLeft(startMargin, roomOwner.current)
     }
     state.activeCols = chatRoom.columns()
     state.activePanes = [...document.querySelectorAll('.bt-pane')]
     // Keep open panes pinned at the spring's current edge before first paint, since
     // Overlays already updated their React `left` prop to the final target in this commit.
     const liveNow = state.springs.current()
-    if (liveNow !== null && state.activePanes.length > 0) {
+    if (liveNow !== null && state.activePanes.length > 0 && chatRoom.isLeftOwner(roomOwner.current)) {
       const paneNow = docked
         ? Math.max(0, Math.min(ourWidth, state.snapPx(liveNow.slide)))
         : Math.max(0, state.snapPx(liveNow.pane))
-      for (const pane of state.activePanes) pane.style.left = `${paneNow}px`
+      for (const pane of state.activePanes) chatRoom.setPaneLeft(pane, paneNow, roomOwner.current)
     }
     if (!isHidden && !inFlight && col) {
       col.dataset.sliding = ''
@@ -1238,7 +1300,11 @@ export function TeamSidebar(props) {
     if (typeof document === 'undefined' || (mode !== 'open' && mode !== 'rail')) return
     correctRoom()
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(correctRoom) : null
-    if (observer) for (const el of document.querySelectorAll('.bt-leftcol,[data-bt-center]')) observer.observe(el)
+    if (observer) {
+      if (leftColRef.current) observer.observe(leftColRef.current)
+      const center = document.querySelector?.('[data-bt-center]')
+      if (center) observer.observe(center)
+    }
     // The host can fold its sidebar track after this paint; recheck once it settles.
     const timer = setTimeout(correctRoom, 500)
     return () => {
@@ -1247,12 +1313,20 @@ export function TeamSidebar(props) {
     }
   }, [mode, shown, pushed, ourWidth, frameSnap.viewport])
 
-  useEffect(() => () => {
-    activeDrag.current?.cancel(false)
-    slideRef.current?.stop(true)
-    if (typeof document !== 'undefined') {
-      chatRoom.setLeft(null)
-      chatRoom.setLeftInset(0)
+  useEffect(() => {
+    const owner = roomOwner.current
+    if (releasedRef.current && typeof document !== 'undefined' && !chatRoom.isLeftTracked(owner)) {
+      releasedRef.current = false
+      if (chatRoom.claimLeft(owner, { visible: modeRef.current !== 'hidden', onRestore: restoreOwnRoom, isAlive: isOwnerAlive })) {
+        restoreOwnRoom()
+      }
+    }
+    return () => {
+      releasedRef.current = true
+      const ownsLeft = chatRoom.isLeftOwner(owner)
+      activeDrag.current?.cancel(false)
+      slideRef.current?.stop(ownsLeft)
+      if (typeof document !== 'undefined') chatRoom.releaseLeft(owner)
     }
   }, [])
 
@@ -1265,6 +1339,11 @@ export function TeamSidebar(props) {
   // keeps going afterwards follows the cursor frame by frame again.
   const startDrag = (event) => {
     if (event.button !== 0) return
+    if (!chatRoom.isLeftOwner(roomOwner.current)) {
+      if (chatRoom.isLeftTracked(roomOwner.current) || !chatRoom.claimLeft(roomOwner.current, { visible: true, onRestore: restoreOwnRoom, isAlive: isOwnerAlive })) {
+        return
+      }
+    }
     event.preventDefault()
     slideRef.current?.settle()
     activeDrag.current?.cancel(false)
@@ -1274,9 +1353,9 @@ export function TeamSidebar(props) {
     // the column from here, so its fold state starts clean.
     delete column.dataset.folding
     grip.setPointerCapture?.(event.pointerId)
-    chatRoom.hold(true)
+    chatRoom.hold(true, roomOwner.current)
     const columns = chatRoom.columns()
-    for (const col of columns) col.style.setProperty('transition', 'none', 'important')
+    for (const col of columns) chatRoom.setColumnTransition(col, 'none', roomOwner.current)
     const panes = [...document.querySelectorAll('.bt-pane')]
     let last = null
     let liveLeft = mode
@@ -1287,8 +1366,8 @@ export function TeamSidebar(props) {
       column.style.setProperty('--bt-lc-w', `${width}px`)
       const occupied = at.left === 'open' ? width : RAIL_WIDTH
       const push = Math.max(0, occupied - collapsedWidthRef.current)
-      for (const col of columns) chatRoom.setColumnLeft(col, push)
-      for (const pane of panes) pane.style.left = `${occupied}px`
+      for (const col of columns) chatRoom.setColumnLeft(col, push, roomOwner.current)
+      for (const pane of panes) chatRoom.setPaneLeft(pane, occupied, roomOwner.current)
     }
     // A snap crossing arms the spring for the switch's glide; the timer takes it
     // back off once the switch has had its duration, or immediately if the pointer
@@ -1298,11 +1377,11 @@ export function TeamSidebar(props) {
       if (springTimer.current) { clearTimeout(springTimer.current); springTimer.current = 0 }
       springUntil = 0
       delete column.dataset.folding
-      for (const col of columns) col.style.setProperty('transition', 'none', 'important')
+      for (const col of columns) chatRoom.setColumnTransition(col, 'none', roomOwner.current)
     }
     const springOn = () => {
       column.dataset.folding = ''
-      for (const col of columns) col.style.setProperty('transition', `margin-left ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}`, 'important')
+      for (const col of columns) chatRoom.setColumnTransition(col, `margin-left ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}`, roomOwner.current)
       springUntil = performance.now() + SPRING_SLIDE.duration
       if (springTimer.current) clearTimeout(springTimer.current)
       springTimer.current = setTimeout(springOff, SPRING_SLIDE.duration)
@@ -1340,13 +1419,18 @@ export function TeamSidebar(props) {
         if (settleTimer.current) { clearTimeout(settleTimer.current); settleTimer.current = 0 }
         if (springTimer.current) { clearTimeout(springTimer.current); springTimer.current = 0 }
         if (activeDrag.current === dragState) activeDrag.current = null
-        if (commitLanded && column.isConnected && !column.hasAttribute('data-leaving') && modeRef.current !== 'hidden' && dragState.landedPushed !== null) {
-          chatRoom.setLeft(Math.max(0, dragState.landedPushed - collapsedWidthRef.current))
+        const ownsLeft = chatRoom.isLeftOwner(roomOwner.current)
+        if (commitLanded && ownsLeft && column.isConnected && !column.hasAttribute('data-leaving') && modeRef.current !== 'hidden' && dragState.landedPushed !== null) {
+          chatRoom.setLeft(Math.max(0, dragState.landedPushed - collapsedWidthRef.current), roomOwner.current)
         }
-        for (const col of columns) { chatRoom.setColumnLeft(col, null); col.style.removeProperty('transition') }
+        for (const col of columns) {
+          chatRoom.setColumnLeft(col, null, roomOwner.current)
+        }
+        chatRoom.clearColumnTransitions(columns, roomOwner.current)
+        chatRoom.finishPanes(roomOwner.current, { restore: !commitLanded })
         column.style.removeProperty('--bt-lc-w')
         delete column.dataset.folding
-        chatRoom.hold(false)
+        chatRoom.hold(false, roomOwner.current)
       },
     }
     activeDrag.current = dragState
@@ -1357,8 +1441,11 @@ export function TeamSidebar(props) {
       grip.removeEventListener('pointermove', onMove)
       for (const name of ends) grip.removeEventListener(name, onEnd)
       setDrag(null)
-      if (last === null) { dragState.cancel(false); return }
+      if (last === null || !chatRoom.isLeftOwner(roomOwner.current)) { dragState.cancel(false); return }
       // The drag is the latest explicit gesture: it takes back a yielded panel's room.
+      // Clear transient pane rollback tracking as soon as the drag commits so a
+      // remount during the settle animation cannot revert React's committed left.
+      chatRoom.finishPanes(roomOwner.current, { restore: false })
       actions.setPanelYield?.(false)
       if (last.left === 'rail') { actions.setLeftDrawer?.(false); actions.setSidebarPref?.('rail') }
       else {
@@ -1408,12 +1495,30 @@ export function TeamSidebar(props) {
   useEffect(() => () => quiet(false), [])
   useLayoutEffect(() => {
     if (typeof document === 'undefined' || typeof actions.toggleSidebar !== 'function') return undefined
+    // Only auto-collapse when the host actually exposes a collapsible desktop
+    // sidebar column: mobile/drawer layouts and absent columns stay null so we
+    // never toggle a mobile drawer open or spin the 300ms retry loop (#3751, #3688).
+    const collapsed = hasHostCollapsedReader()
+      ? dshCollapsed()
+      : (frameSnap.drawerLayout === true || frameSnap.hasDesktopSidebar === false
+          ? null
+          : (props.useFrame
+              ? (typeof frameSnap.collapsed === 'boolean' ? frameSnap.collapsed : null)
+              : (typeof wide === 'boolean' ? !wide : null)))
+    if (collapsed === null) {
+      retryScope.current = { wide, collapsed: frameSnap.collapsed }
+      clearTimeout(requestLapse.current)
+      requested.current = false
+      collapseRetries.current = 0
+      dsh.current = null
+      quiet(false)
+      return undefined
+    }
     const scope = retryScope.current
     if (scope.wide !== wide || scope.collapsed !== frameSnap.collapsed) {
       retryScope.current = { wide, collapsed: frameSnap.collapsed }
       collapseRetries.current = 0
     }
-    const collapsed = dshCollapsed() ?? (props.useFrame ? frameSnap.collapsed : !wide)
     const prev = dsh.current
     const viewport = window.innerWidth
     dsh.current = { collapsed, viewport }
@@ -1438,18 +1543,23 @@ export function TeamSidebar(props) {
     clearTimeout(requestLapse.current)
     requestLapse.current = setTimeout(() => { requested.current = false; quiet(false); setLapsed(value => value + 1) }, 300)
     return undefined
-  }, [wide, frameSnap.viewport, frameSnap.collapsed, lapsed])
+  }, [wide, frameSnap.viewport, frameSnap.collapsed, frameSnap.hasDesktopSidebar, frameSnap.drawerLayout, lapsed])
 
-  // The drawer closes on a row pick, on Escape and on a press outside it.
+  // The drawer closes on a row pick, on Escape and on a primary press outside it.
+  // Exclude drawer triggers and menus/popovers portalled from the drawer to document.body
+  // so tapping Account, Update, or context menu items never unmounts them before click.
   useEscape(() => actions.setLeftDrawer?.(false), mode === 'drawer')
   useEffect(() => {
     if (mode !== 'drawer') return undefined
     const onDown = (event) => {
-      if (event.target instanceof Element && event.target.closest('.bt-leftcol')) return
+      if (event.isPrimary === false || (typeof event.button === 'number' && event.button !== 0)) return
+      const target = event.target
+      const el = target?.nodeType === 1 ? target : target?.parentElement
+      if (typeof el?.closest === 'function' && el.closest('.bt-leftcol,.bt-title-toggle,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop')) return
       actions.setLeftDrawer?.(false)
     }
-    window.addEventListener('mousedown', onDown)
-    return () => { window.removeEventListener('mousedown', onDown) }
+    window.addEventListener('pointerdown', onDown)
+    return () => { window.removeEventListener('pointerdown', onDown) }
   }, [mode])
 
   const leftDrawerRef = useRef(leftDrawer)
@@ -2035,12 +2145,12 @@ function useLandOnMainBot(roster, useSessions, actions) {
   }, [plan.key, canLand, canOpenSession])
 }
 
-// The Plugins icon beside the foot's account gear: it opens the shell's plugin
+// The Extensions icon beside the foot's account gear: it opens the shell's plugin
 // manager panel. Wherever that panel's navigation face is absent — such as a
 // profile the peer may not list bundles in — nothing renders.
 export function PluginsButton({ actions }) {
   if (!actions.hasPlugins?.()) return null
-  return h('button', { type: 'button', className: 'bt-account', 'aria-label': t('Plugins'), title: t('Plugins'), onClick: () => actions.openPlugins() },
+  return h('button', { type: 'button', className: 'bt-account', 'aria-label': t('Extensions'), title: t('Extensions'), onClick: () => actions.openPlugins() },
     h('span', { className: 'bt-you', 'aria-hidden': true }, h(PlugIcon)))
 }
 
@@ -2072,8 +2182,6 @@ export const RETURN_CSS = `
 .bt-return:active{transform:scale(.96)}
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
 .bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
-/* Shell styles carry --bt-ink-deepseek and Agent mode withdraws them; pin it here. */
-.bt-return .bt-mark{--bt-ink-deepseek:#4D6BFE}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-return-swap{display:inline-flex;flex:none;line-height:0;opacity:.55}
 .bt-return-swap svg{width:16px;height:16px}
@@ -2103,18 +2211,17 @@ export const SIDEBAR_CSS = `
 .bt-brand .bt-mark{flex:none}
 .bt-pin{flex:none;display:inline-flex;color:var(--bt-ink-3)}
 .bt-rail .bt-row{position:relative}
-.bt-rail .bt-pin{position:absolute;top:1px;left:calc(50% + 14px)}
 .bt-side .bt-read-only{margin:4px 8px 6px;padding:8px 10px;border-radius:10px;background:var(--bt-hover);font-size:12px;line-height:1.45;text-align:left}
 
 /* The update cloud springs in when a newer DS Bot shows up; its arrow drops in a
    loop while the install runs. */
-.bt-round.bt-update{position:relative;color:var(--bt-accent,#4D6BFE);animation:bt-update-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
+.bt-round.bt-update{position:relative;color:var(--bt-accent);animation:bt-update-in ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-round.bt-update svg{width:17px;height:17px}
 .bt-round.bt-update[data-phase=installed]{color:var(--bt-ink-2)}
 @keyframes bt-update-in{from{opacity:0;transform:scale(.6);filter:var(--bt-fx-blur-4,blur(4px))}}
 .bt-update[data-phase=installing] .bt-cloud-arrow{animation:bt-cloud-drop 1.1s cubic-bezier(.45,0,.55,1) infinite}
 @keyframes bt-cloud-drop{0%{transform:translateY(-3px);opacity:0}35%{opacity:1}70%{transform:translateY(1px);opacity:1}100%{transform:translateY(2px);opacity:0}}
-.bt-update-dot{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:#E5484D;box-shadow:0 0 0 1.5px var(--bt-sidebar)}
+.bt-update-dot{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--bt-danger);box-shadow:0 0 0 1.5px var(--bt-sidebar)}
 .bt-update-pop{position:fixed;z-index:var(--bt-z-popover);width:280px;padding:14px 14px 12px;border-radius:16px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);color:var(--bt-ink);box-sizing:border-box;transform-origin:top left;font-family:var(--bt-font);animation:bt-update-pop ${SPRING_SHAPE.duration}ms ${SPRING_SHAPE.easing}}
 .bt-update-pop[data-leaving]{animation:bt-pop-out .12s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
 @keyframes bt-update-pop{from{opacity:0;transform:scale(.96);filter:var(--bt-fx-blur-4,blur(4px))}}
@@ -2124,7 +2231,7 @@ export const SIDEBAR_CSS = `
 .bt-update-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:12px}
 .bt-update-notes{margin-right:auto;font-size:12px;color:var(--bt-ink-2);text-decoration:none}
 .bt-update-notes:hover{color:var(--bt-ink);text-decoration:underline}
-.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent,#4D6BFE);color:var(--bt-accent-ink,#fff);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,transform .12s ease}
+.bt-update-go{height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--bt-accent);color:var(--bt-accent-ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:opacity .12s ease,transform .12s ease}
 .bt-update-go:hover:not(:disabled){opacity:.9}
 .bt-update-go:active:not(:disabled){transform:scale(.96)}
 .bt-update-go:disabled{opacity:.6;cursor:default}
@@ -2211,11 +2318,21 @@ export const SIDEBAR_CSS = `
 .bt-sec[data-collapsed=true] .bt-sec-body-in{opacity:0;transition-duration:.1s}
 .bt-sec-body-in>:first-child{margin-top:2px}
 .bt-sec[data-collapsed=false]:hover .bt-sec-body-in::before{content:'';position:absolute;left:3px;top:6px;bottom:6px;width:1.5px;border-radius:999px;background:var(--bt-line-2);opacity:.55;pointer-events:none}
-.bt-rail-sec{display:flex;flex-direction:column;align-items:center;gap:4px;width:100%}
-.bt-rail-sec-div{display:flex;align-items:center;justify-content:center;width:100%;padding:5px 0 2px;cursor:pointer}
-.bt-rail-sec-pill{width:22px;height:3px;border-radius:999px;background:var(--bt-line-2);transition:width .14s ease,background-color .14s ease}
-.bt-rail-sec-div:hover .bt-rail-sec-pill{width:30px;background:var(--bt-ink-3)}
-.bt-rail-folder{position:relative;display:flex;align-items:center;justify-content:center;width:56px;height:56px;padding:0;border:0;border-radius:16px;background:color-mix(in srgb,var(--bt-ink) 5%,transparent);color:var(--bt-ink-2);box-shadow:inset 0 0 0 .5px var(--bt-line-2);cursor:pointer;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
+.bt-rail-sec{--bt-sec-tint:var(--bt-ink);--bt-sec-bg:5%;--bt-sec-hi:6%;display:flex;flex-direction:column;align-items:center;min-width:56px;flex:none;border-radius:16px;background:color-mix(in srgb,var(--bt-sec-tint) var(--bt-sec-bg),transparent)}
+.bt-rail-sec[data-color]{--bt-sec-bg:13%;--bt-sec-hi:13%}
+.bt-rail-sec[data-open]{padding-bottom:2px}
+.bt-rail-sec-fold{display:flex;align-items:center;justify-content:center;width:100%;height:24px;flex:none;padding:0;border:0;border-radius:16px 16px 12px 12px;background:none;color:var(--bt-ink-3);cursor:pointer;transition:color .12s ease}
+.bt-rail-sec[data-color]>.bt-rail-sec-fold{color:var(--bt-sec-tint)}
+.bt-rail-sec>.bt-rail-sec-fold:hover{color:var(--bt-ink)}
+.bt-rail-sec-fold:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
+/* A row inside a tray takes the tray's whole width and sits flush on the next, so
+   no click lands in a margin. Its highlight is a tint of the tray's own color,
+   painted 4px in from the edge. */
+.bt-rail .bt-rail-sec>.bt-row,.bt-rail .bt-rail-sec>.bt-row:hover,.bt-rail .bt-rail-sec>.bt-row:active,.bt-rail .bt-rail-sec>.bt-row[aria-current=page]{width:56px;height:52px;min-height:52px;border-radius:16px;background:none;isolation:isolate}
+.bt-rail .bt-rail-sec>.bt-row::before{content:'';position:absolute;inset:2px 4px;z-index:-1;border-radius:12px;background:color-mix(in srgb,var(--bt-sec-tint) var(--bt-sec-hi),transparent);opacity:0;transition:opacity .12s ease}
+.bt-rail .bt-rail-sec>.bt-row:hover::before{opacity:.55}
+.bt-rail .bt-rail-sec>.bt-row:active::before,.bt-rail .bt-rail-sec>.bt-row[aria-current=page]::before{opacity:1}
+.bt-rail-folder{position:relative;display:flex;align-items:center;justify-content:center;width:56px;height:56px;flex:none;padding:0;border:0;border-radius:16px;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing}}
 .bt-rail-folder:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-rail-folder:active{transform:scale(.95)}
 .bt-rail-folder:focus-visible{outline:2px solid var(--bt-accent);outline-offset:-2px}
