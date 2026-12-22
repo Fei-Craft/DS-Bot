@@ -313,15 +313,69 @@ describe('code-mode sandbox host and worker', () => {
       `,
       bindings: [{ path: ['hold'], toolName: 'hold' }],
       limits: { maxInflightCalls: 4 },
-      onToolCall: ({ signal }) => new Promise((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-      }),
+      onToolCall: () => new Promise(resolve => setTimeout(resolve, 50, null)),
     })
 
     const limitRes = await limitRun.result
     assert.equal(limitRes.status, 'completed')
     assert.equal(limitRes.returnValue.started, 4)
     assert.match(limitRes.returnValue.syncErr, /Too many concurrent tool calls/)
+  })
+
+  it('finishes the calls a script did not await, unless it ends with exit()', async () => {
+    const started = []
+    const finished = []
+    const onToolCall = async ({ input, signal }) => {
+      started.push(input.n)
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 40)
+        signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('aborted')) }, { once: true })
+      })
+      if (input.n === 13) throw new Error('disk full')
+      finished.push(input.n)
+      return input.n * 10
+    }
+    const start = code => pool.run({ code, bindings: [{ path: ['save'], toolName: 'save' }], onToolCall }).result
+
+    const each = await start(`
+      const out = []
+      ;[1, 2].forEach(async n => {
+        out.push(await tools.save({ n }))
+        out.push(await tools.save({ n: n + 2 }))
+      })
+      return out
+    `)
+    assert.equal(each.status, 'completed')
+    assert.deepEqual(each.returnValue, [10, 20, 30, 40])
+    assert.deepEqual(finished, [1, 2, 3, 4])
+    assert.equal(each.inFlightCount, 0)
+    assert.equal(each.lateErrors, undefined)
+
+    const failed = await start('tools.save({ n: 13 }); return "done"')
+    assert.equal(failed.returnValue, 'done')
+    assert.equal(failed.lateErrors.length, 1)
+    assert.match(failed.lateErrors[0], /save.*disk full/)
+
+    const exited = await start('tools.save({ n: 9 }); exit()')
+    assert.equal(exited.status, 'exited')
+    assert.equal(exited.inFlightCount, 1)
+    assert.ok(started.includes(9) && !finished.includes(9))
+  })
+
+  it('keeps stored values out of the script heap until load() asks for them', async () => {
+    const heapBytes = 8 * 1024 * 1024
+    const storeSnapshot = Object.fromEntries(['a', 'b', 'c', 'd'].map(key => [key, { json: JSON.stringify(key.repeat(3 * 1024 * 1024)), desc: key }]))
+    storeSnapshot.huge = { json: JSON.stringify('h'.repeat(9 * 1024 * 1024)), desc: '' }
+    const start = code => pool.run({ code, storeSnapshot, storeLimits: { maxEntryBytes: 16 << 20, maxTotalBytes: 32 << 20, maxKeys: 9 }, limits: { heapBytes } }).result
+
+    const small = await start('store("a", undefined); return [storeKeys().map(k => k.key + ":" + k.bytes), load("a") ?? null, load("b").length]')
+    assert.equal(small.status, 'completed', JSON.stringify(small.error))
+    assert.deepEqual(small.returnValue, [['b:3145730', 'c:3145730', 'd:3145730', 'huge:9437186'], null, 3145728])
+    assert.deepEqual(small.storeOps, [{ op: 'delete', key: 'a' }])
+
+    const big = await start('try { load("huge") } catch (error) { return error.message }')
+    assert.equal(big.status, 'completed', JSON.stringify(big.error))
+    assert.match(big.returnValue, /"huge" does not fit in the memory/)
   })
 
   it('transfers > 64 KiB strings via binary slots in both Host->Guest and Guest->Host directions', async () => {

@@ -59,9 +59,10 @@ function parsePositionFromStack(stack, scriptOrigin) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     const m = pattern.exec(line)
-    if (!m) continue
+    // QuickJS only tracks the lines of calls and throws. Line 1 is the wrapper: no line is known.
+    if (!m || Number(m[1]) === 1) continue
     const pos = {
-      line: Math.max(1, Number(m[1]) - 1),
+      line: Number(m[1]) - 1,
       column: m[2] ? Number(m[2]) : 1,
     }
     if (!line.includes('at <eval>')) return pos
@@ -295,6 +296,62 @@ const SEARCH_TOOLS_SOURCE = `  function cmpCodeUnit(a, b) {
       }
     }
     return byNamespace
+  }
+`
+
+const DESCRIBE_TOOL_SOURCE = `  const toolDocsExact = Object.create(null)
+  const toolDocsLower = Object.create(null)
+  if (config.toolDocs && typeof config.toolDocs === 'object') {
+    const docKeys = Object.keys(config.toolDocs)
+    for (let i = 0; i < docKeys.length; i++) {
+      const k = docKeys[i]
+      const v = config.toolDocs[k]
+      if (typeof v !== 'string') continue
+      toolDocsExact[k] = v
+      const lower = k.toLowerCase()
+      if (!Object.hasOwn(toolDocsLower, lower)) toolDocsLower[lower] = v
+    }
+  }
+
+  function describeTool(namesOrPaths) {
+    const rawList = Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths]
+    const selectors = []
+    for (let i = 0; i < rawList.length; i++) {
+      const sel = String(rawList[i] ?? '').trim()
+      if (sel) selectors.push(sel)
+    }
+    if (selectors.length === 0) return ''
+
+    const docs = []
+    const seenDocs = new Set()
+    const missing = []
+    for (let i = 0; i < selectors.length; i++) {
+      const sel = selectors[i]
+      const matched = resolveDocsForSelector(sel)
+      if (matched.length > 0) {
+        for (let j = 0; j < matched.length; j++) {
+          const doc = matched[j]
+          if (!seenDocs.has(doc)) {
+            seenDocs.add(doc)
+            docs.push(doc)
+          }
+        }
+      } else {
+        missing.push(sel)
+      }
+    }
+
+    if (docs.length === 0) {
+      const suggestions = collectClosest(missing)
+      const base = 'No tool documentation found for: ' + missing.join(', ') + '.'
+      return suggestions.length > 0
+        ? base + ' Closest matches: ' + suggestions.join(', ') + '.'
+        : base
+    }
+    if (missing.length === 0) return docs.join('\\n\\n')
+    const suggestions = collectClosest(missing)
+    const hint = suggestions.length > 0 ? ' Closest matches: ' + suggestions.join(', ') + '.' : ''
+    return docs.join('\\n\\n') + '\\nNot found: ' + missing.join(', ') + '.' + hint
   }
 `
 
@@ -534,61 +591,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
   })))
 
 ${SEARCH_TOOLS_SOURCE}
-  const toolDocsExact = Object.create(null)
-  const toolDocsLower = Object.create(null)
-  if (config.toolDocs && typeof config.toolDocs === 'object') {
-    const docKeys = Object.keys(config.toolDocs)
-    for (let i = 0; i < docKeys.length; i++) {
-      const k = docKeys[i]
-      const v = config.toolDocs[k]
-      if (typeof v !== 'string') continue
-      toolDocsExact[k] = v
-      const lower = k.toLowerCase()
-      if (!Object.hasOwn(toolDocsLower, lower)) toolDocsLower[lower] = v
-    }
-  }
-
-  function describeTool(namesOrPaths) {
-    const rawList = Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths]
-    const selectors = []
-    for (let i = 0; i < rawList.length; i++) {
-      const sel = String(rawList[i] ?? '').trim()
-      if (sel) selectors.push(sel)
-    }
-    if (selectors.length === 0) return ''
-
-    const docs = []
-    const seenDocs = new Set()
-    const missing = []
-    for (let i = 0; i < selectors.length; i++) {
-      const sel = selectors[i]
-      const matched = resolveDocsForSelector(sel)
-      if (matched.length > 0) {
-        for (let j = 0; j < matched.length; j++) {
-          const doc = matched[j]
-          if (!seenDocs.has(doc)) {
-            seenDocs.add(doc)
-            docs.push(doc)
-          }
-        }
-      } else {
-        missing.push(sel)
-      }
-    }
-
-    if (docs.length === 0) {
-      const suggestions = collectClosest(missing)
-      const base = 'No tool documentation found for: ' + missing.join(', ') + '.'
-      return suggestions.length > 0
-        ? base + ' Closest matches: ' + suggestions.join(', ') + '.'
-        : base
-    }
-    if (missing.length === 0) return docs.join('\\n\\n')
-    const suggestions = collectClosest(missing)
-    const hint = suggestions.length > 0 ? ' Closest matches: ' + suggestions.join(', ') + '.' : ''
-    return docs.join('\\n\\n') + '\\nNot found: ' + missing.join(', ') + '.' + hint
-  }
-
+${DESCRIBE_TOOL_SOURCE}
   const FORBIDDEN_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
   const rawStoreLimits = config.storeLimits && typeof config.storeLimits === 'object' ? config.storeLimits : {}
   const maxEntryBytes = Number.isFinite(rawStoreLimits.maxEntryBytes) && rawStoreLimits.maxEntryBytes >= 0
@@ -634,22 +637,10 @@ ${SEARCH_TOOLS_SOURCE}
       if (!k || FORBIDDEN_STORE_KEYS.has(k)) continue
       const entry = config.storeSnapshot[k]
       if (!entry || typeof entry !== 'object') continue
-      let json
-      if (typeof entry.json === 'string') {
-        json = entry.json
-      } else {
-        try {
-          json = JSON.stringify(entry.value)
-        } catch {
-          continue
-        }
-      }
-      if (json === undefined) continue
-      const bytes = typeof entry.bytes === 'number' && Number.isFinite(entry.bytes) && entry.bytes >= 0
-        ? Math.floor(entry.bytes)
-        : utf8ByteLength(json)
+      const bytes = entry.bytes
       const desc = typeof entry.desc === 'string' ? entry.desc.slice(0, 160) : ''
-      storeMap.set(k, { json, bytes, desc })
+      // The value itself stays outside this heap until load() asks for it.
+      storeMap.set(k, { json: null, bytes, desc })
       initialStoreKeys.add(k)
       storeTotalBytes += bytes
     }
@@ -667,7 +658,7 @@ ${SEARCH_TOOLS_SOURCE}
   function load(key) {
     validateStoreKey(key)
     const entry = storeMap.get(key)
-    return entry ? JSON.parse(entry.json) : undefined
+    return entry ? JSON.parse(entry.json ?? throwBridgeError(bridge.readStored(key))) : undefined
   }
 
   function store(key, value, desc) {
@@ -1193,32 +1184,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
   })))
 
 ${SEARCH_TOOLS_SOURCE}
-  const dryToolDocs = Object.create(null)
-  const dryToolDocsLower = Object.create(null)
-  if (config.toolDocs && typeof config.toolDocs === 'object') {
-    const docKeys = Object.keys(config.toolDocs)
-    for (let i = 0; i < docKeys.length; i++) {
-      const k = docKeys[i]
-      const v = config.toolDocs[k]
-      if (typeof v !== 'string') continue
-      dryToolDocs[k] = v
-      const lower = k.toLowerCase()
-      if (!Object.hasOwn(dryToolDocsLower, lower)) dryToolDocsLower[lower] = v
-    }
-  }
-
-  function dryDescribeTool(namesOrPaths) {
-    const rawList = Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths]
-    const docs = []
-    for (let i = 0; i < rawList.length; i++) {
-      const sel = String(rawList[i] ?? '').trim()
-      if (!sel) continue
-      if (Object.hasOwn(dryToolDocs, sel)) docs.push(dryToolDocs[sel])
-      else if (Object.hasOwn(dryToolDocsLower, sel.toLowerCase())) docs.push(dryToolDocsLower[sel.toLowerCase()])
-    }
-    return docs.join('\\n\\n')
-  }
-
+${DESCRIBE_TOOL_SOURCE}
   function dryLoad() { return makeTainted() }
   const dryKnownStoreKeys = Array.isArray(config.storeKeysMeta) ? config.storeKeysMeta : null
   function dryStoreKeys() {
@@ -1255,7 +1221,7 @@ ${SEARCH_TOOLS_SOURCE}
     require,
     ALL_TOOLS,
     searchTools,
-    describeTool: dryDescribeTool,
+    describeTool,
     store: noop,
     load: dryLoad,
     storeKeys: dryStoreKeys,
@@ -1435,6 +1401,8 @@ function runEvaluation(quickjs, frame, onDone) {
   let lastHeldElsewhere = Number.isFinite(frame.heldElsewhere) && frame.heldElsewhere > 0 ? frame.heldElsewhere : 0
 
   const pendingCalls = new Map()
+  let returned = false
+  const lateErrors = []
   const activeTimers = new Map()
   let mainPromiseHandle = null
   let helpers = null
@@ -1760,7 +1728,13 @@ function runEvaluation(quickjs, frame, onDone) {
     }
 
     const state = ctx.getPromiseState(mainPromiseHandle)
-    if (state.type === 'pending') {
+    // Calls that were not awaited still belong to the script: ending here would cancel them.
+    const waitsForCalls = state.type === 'fulfilled' && pendingCalls.size > 0
+    if (waitsForCalls) {
+      returned = true
+      state.value.dispose()
+    }
+    if (state.type === 'pending' || waitsForCalls) {
       if (oomTriggered) {
         finishWithHostError('memory', 'out of memory')
       } else if (cpuTimedOut) {
@@ -1806,6 +1780,7 @@ function runEvaluation(quickjs, frame, onDone) {
         payload: skeleton,
       }
       if (storeOpsError) header.storeOpsError = storeOpsError
+      if (lateErrors.length > 0) header.lateErrors = lateErrors
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
@@ -1818,12 +1793,14 @@ function runEvaluation(quickjs, frame, onDone) {
         returnValue: skeleton,
       }
       if (storeOpsError) header.storeOpsError = storeOpsError
+      if (lateErrors.length > 0) header.lateErrors = lateErrors
       if (slots.length > 0) header.slots = slots
       if (lastSettled) header.settled = lastSettled
       writeFrame(header, buffers)
     } else {
       const header = { type: 'done', hasReturn: false }
       if (storeOpsError) header.storeOpsError = storeOpsError
+      if (lateErrors.length > 0) header.lateErrors = lateErrors
       if (lastSettled) header.settled = lastSettled
       writeFrame(header)
     }
@@ -2109,6 +2086,28 @@ function runEvaluation(quickjs, frame, onDone) {
     ? frame.payload.storeSnapshot
     : frame.storeSnapshot
 
+  const storedJson = new Map()
+  const storedMeta = Object.create(null)
+  if (frameStoreSnapshot && typeof frameStoreSnapshot === 'object') {
+    for (const key of Object.keys(frameStoreSnapshot)) {
+      const { json, desc } = frameStoreSnapshot[key] ?? {}
+      if (typeof json !== 'string') continue
+      storedJson.set(key, json)
+      storedMeta[key] = { bytes: Buffer.byteLength(json, 'utf8'), desc }
+    }
+  }
+  const readStoredFn = ctx.newFunction('readStored', keyH => {
+    const key = ctx.getString(keyH)
+    try {
+      const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
+      return toGuestHandle(ctx, storedJson.get(key), { remaining })
+    } catch {
+      return makeBridgeErrorHandle(ctx, 'RangeError', `Stored value "${key}" does not fit in the memory left to this script`)
+    }
+  })
+  ctx.setProp(bridgeObj, 'readStored', readStoredFn)
+  readStoredFn.dispose()
+
   let configHandle
   try {
     const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
@@ -2117,7 +2116,7 @@ function runEvaluation(quickjs, frame, onDone) {
       inputs: frameInputs && typeof frameInputs === 'object' ? frameInputs : {},
       catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
       toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
-      storeSnapshot: frameStoreSnapshot && typeof frameStoreSnapshot === 'object' ? frameStoreSnapshot : null,
+      storeSnapshot: storedMeta,
       storeLimits: frame.storeLimits && typeof frame.storeLimits === 'object' ? frame.storeLimits : null,
       maxTimerDelayMs: MAX_TIMER_DELAY_MS,
     }, Number.isFinite(remaining) ? { remaining } : null)
@@ -2241,6 +2240,7 @@ function runEvaluation(quickjs, frame, onDone) {
           errText = msg.value !== undefined ? JSON.stringify(msg.value) : 'Tool call failed'
         }
         const fullMsg = `${entry.label}: ${errText}`
+        if (returned) lateErrors.push(fullMsg)
         let kindH
         let msgH
         let stackH

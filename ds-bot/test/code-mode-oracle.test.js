@@ -109,6 +109,23 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
     }
   })
 
+  it('describes tools by path, namespace and closest match like the real run', async () => {
+    const catalog = [
+      { name: 'mcp__github__list_issues', path: 'mcp.github.list_issues', namespace: 'mcp.github', description: 'List issues' },
+      { name: 'read', path: 'read', namespace: 'core', description: 'Read a file' },
+    ]
+    const toolDocs = { mcp__github__list_issues: 'DOC issues', read: 'DOC read' }
+    const bindings = [{ path: ['echo'], toolName: 'echo', dotPath: 'echo' }]
+    for (const selector of ['mcp.github.list_issues', 'MCP__github__list_issues', 'mcp.github', 'mcp', 'issues', ['read', 'nothing']]) {
+      const code = `await tools.echo({ doc: describeTool(${JSON.stringify(selector)}) })`
+      const real = []
+      await pool.run({ code, bindings, catalog, toolDocs, onToolCall: async ({ input }) => { real.push(input); return null } }).result
+      const dry = await dryRunScript({ workerPool: pool, code, bindings, catalog, toolDocs, toolSchemas: new Map() })
+      assert.equal(real.length, 1)
+      assert.deepEqual(dry.calls.map(call => call.input.value), real, `selector ${selector}`)
+    }
+  })
+
   it('exports TAINT_SENTINEL and catches computed untainted schema errors before execution', async () => {
     assert.equal(TAINT_SENTINEL, '\u0000__DS_TAINT__\u0000')
 

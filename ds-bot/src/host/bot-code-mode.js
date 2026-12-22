@@ -246,12 +246,13 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   const pruneDeletedOwnerStores = () => {
     if (storeDir === undefined || rt.hasLoaded?.() !== true || !canWriteTeam()) return
     const bots = Object.keys(rt.state.bots)
-    const rooms = Object.keys(rt.state.rooms)
-    const owners = JSON.stringify([bots, rooms])
+    // A member that leaves a group loses its conversation there, so its store goes too.
+    const members = Object.values(rt.state.rooms).flatMap(room => (room.members ?? []).map(botId => `group-${room.id}-${botId}`))
+    const owners = JSON.stringify([bots, members])
     if (owners === prunedOwners) return
     const live = new Set([
       ...bots.map(botId => `bot-${botId}`),
-      ...rooms.flatMap(roomId => bots.map(botId => `group-${roomId}-${botId}`)),
+      ...members,
     ].map(storeFileName))
     try {
       for (const [key, store] of sessionStores) {

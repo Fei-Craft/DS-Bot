@@ -292,7 +292,7 @@ export class ScriptOutputLedger {
       if (Array.isArray(value)) return value.map(item => this.applyEchoCheckDeep(item, seen))
       const cloned = Object.create(null)
       for (const [key, item] of Object.entries(value)) {
-        Object.defineProperty(cloned, key, {
+        Object.defineProperty(cloned, this.redact(key), {
           value: this.applyEchoCheckDeep(item, seen),
           enumerable: true,
           writable: true,
@@ -437,6 +437,11 @@ export class ScriptOutputLedger {
     return cutHeadTailUtf8(redacted, this.toolEchoBudget, `## error in ${this.logPath ?? 'log'}`)
   }
 
+  /** Calls the script did not await and that failed once it had returned. */
+  recordLateErrors(text) {
+    this.lateErrors = this.recordOverflowError(text)
+  }
+
   formatClosingLine({
     status = 'completed',
     elapsedMs = 0,
@@ -460,6 +465,10 @@ export class ScriptOutputLedger {
       if (this.compactedPointers.length > 0) {
         parts.push(`structured output compacted (${this.compactedPointers.join(', ')})`)
       }
+      if (inFlightCalls > 0) {
+        parts.push(`${inFlightCalls} unfinished ${inFlightCalls === 1 ? 'call' : 'calls'} cancelled`)
+      }
+      if (this.lateErrors) parts.push(`failed after the script returned: ${this.lateErrors}`)
       if (this.storeWarnings.length > 0) {
         parts.push(`store commit failed (rolled back): ${this.storeWarnings.join('; ')}`)
       }

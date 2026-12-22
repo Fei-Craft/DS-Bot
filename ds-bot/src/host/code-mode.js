@@ -998,6 +998,9 @@ export class CodeModeExecutor {
                 if (outcome.returnValue !== undefined) {
                   ledger.admitText({ value: outcome.returnValue })
                 }
+                if (outcome.lateErrors) {
+                  ledger.recordLateErrors(self.redactSecrets(outcome.lateErrors.join('; ')))
+                }
                 if (outcome.storeOpsError) {
                   ledger.recordStoreWarning(`Failed to collect store() mutations from sandbox: ${outcome.storeOpsError}`)
                 } else {

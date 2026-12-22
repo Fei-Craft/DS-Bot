@@ -55,6 +55,10 @@ test('stores of a Bot or group that is gone are removed after load, without ever
   await rt.load()
   assert.deepEqual(list(), ['bot-b2.json', 'bot-m1.json', 'group-r1-b2.json', 'notes.txt'])
 
+  rt.state.rooms.r1.members = ['m1']
+  await rt.save()
+  assert.deepEqual(list(), ['bot-b2.json', 'bot-m1.json', 'notes.txt'], 'b2 left the group')
+
   delete rt.state.rooms.r1
   await rt.save()
   assert.deepEqual(list(), ['bot-b2.json', 'bot-m1.json', 'notes.txt'])

@@ -688,3 +688,38 @@ test('layered multi-tool root is treated as non-enumerable in tools.js, tool_sea
   assert.match(parsedDoc.exactBrowserDoc, /Exact custom browser tool unique marker/)
   assert.doesNotMatch(parsedDoc.exactBrowserDoc, /browser_click/, 'namespace must not overwrite exact same-named tool')
 })
+
+test('a script finishes the calls it did not await, and its closing line names what failed or was cancelled', async (t) => {
+  const { register, runCall } = await bootLayered(t)
+  const written = []
+  register({
+    name: 'write',
+    description: 'Write a file.',
+    parameters: { path: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    async execute({ path }, { signal } = {}) {
+      await new Promise(resolve => setTimeout(resolve, 60))
+      if (signal?.aborted) throw new Error('aborted')
+      if (path === 'full') throw new Error('disk full')
+      written.push(path)
+      return `wrote ${path}`
+    },
+  })
+  const run = async code => (await runCall('run_code', { code })).content.map(block => block.text).join('\n')
+
+  const each = await run("['a', 'b'].forEach(async path => { await tools.write({ path }); await tools.write({ path: path + '2' }) })\nreturn 'started'")
+  assert.deepEqual(written.sort(), ['a', 'a2', 'b', 'b2'])
+  assert.match(each, /^started\n\[Script completed · .* · 4 calls · (?:log|no log)/)
+
+  assert.match(await run("tools.write({ path: 'full' })\nreturn 'ok'"), /^ok\n\[Script completed · .*1 call · failed after the script returned: tools\.write: disk full/)
+  assert.match(await run("tools.write({ path: 'c' })\nexit()"), /\[Script completed · .*1 call · 1 unfinished call cancelled/)
+  assert.ok(!written.includes('c'))
+
+  // An error points at what the Bot sent, directives included, or at nothing when the line is unknown.
+  const lead = '// @options: {"timeout_ms": 5000}\n// @input: note <<\'EOF\'\nhi\nEOF\nconst n = null\n'
+  assert.match(await run(`${lead}throw new Error('bad')`), /at: throw new Error\('bad'\)/)
+  assert.match(await run(`${lead}await tools.write({})`), /[Ll]ine 6/)
+  const unknown = await run(`${lead}return n.length`)
+  assert.match(unknown, /of null/)
+  assert.doesNotMatch(unknown, /at: /)
+})

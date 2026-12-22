@@ -457,6 +457,15 @@ test('output: SHA-1 echo detection, read exemption, 64 KiB shared cap, secret re
     assert.match(echoCut.entry.text, /## r1 in /)
     assert.ok(Buffer.byteLength(echoCut.entry.text, 'utf8') <= 33_000)
 
+    // A secret in a key is replaced before the result is shortened, so the result keeps its shape.
+    const keyed = new ScriptOutputLedger({ logDir: dir, sessionId: 'sess2', callId: 'keyed', sharedTextBudget: 600, redact })
+    const shortened = JSON.parse(keyed.admitText({ value: { [secret]: 'ok', body: 'D'.repeat(5000) } }).entry.text)
+    assert.equal(shortened['[REDACTED]'], 'ok')
+    assert.ok(shortened.body.length > 100)
+    keyed.recordLateErrors(`write: ${secret} is not writable`)
+    assert.match(keyed.formatClosingLine({ dispatchedCalls: 3, inFlightCalls: 2 }), / · 3 calls · .*2 unfinished calls cancelled · failed after the script returned: write: \[REDACTED\] is not writable · /)
+    keyed.close()
+
     // 2) Non-read tool returning 4 KiB (<= 32 KiB) -> unfilteredEchoBytes tracked
     const smallEcho = 'B'.repeat(4096)
     ledger.recordNestedResult({ handle: 'r2', toolName: 'grep', label: 'pattern', value: smallEcho })

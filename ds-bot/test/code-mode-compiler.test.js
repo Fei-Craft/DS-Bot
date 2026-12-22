@@ -145,7 +145,7 @@ const SAMPLE_TOOLS = [
 ]
 
 describe('code-mode parser.js', () => {
-  test('parses leading @script and @input directives with accurate lineOffset and statementAt', () => {
+  test('parses leading @script and @input directives and keeps line numbers', () => {
     const raw = [
       '',
       '// @script: {"startInBackground": true}',
@@ -162,11 +162,10 @@ describe('code-mode parser.js', () => {
     const parsed = parseScriptCall(raw)
     assert.deepEqual(parsed.control, { startInBackground: true })
     assert.deepEqual(parsed.inputs, { patch: '*** Begin Patch\n*** End Patch' })
-    assert.equal(parsed.lineOffset, 8)
     assert.deepEqual(parsed.interleavedInputs, [])
-    assert.equal(parsed.code, 'const res = await tools.apply_patch(inputs.patch)\nreturn res')
-    assert.equal(parsed.statementAt(1), 'const res = await tools.apply_patch(inputs.patch)')
-    assert.equal(parsed.statementAt(2), 'return res')
+    assert.equal(parsed.code, `${'\n'.repeat(8)}const res = await tools.apply_patch(inputs.patch)\nreturn res`)
+    assert.equal(parsed.statementAt(9), 'const res = await tools.apply_patch(inputs.patch)')
+    assert.equal(parsed.statementAt(10), 'return res')
     assert.equal(parsed.statementAt(0), undefined)
     assert.equal(parsed.statementAt(99), undefined)
   })
@@ -183,7 +182,6 @@ describe('code-mode parser.js', () => {
     ].join('\n')
 
     const parsed = parseScriptCall(raw)
-    assert.equal(parsed.lineOffset, 0)
     assert.deepEqual(parsed.interleavedInputs, ['body'])
     assert.deepEqual(parsed.inputs, { body: 'line one\nline two' })
 
@@ -198,6 +196,19 @@ describe('code-mode parser.js', () => {
     assert.equal(codeLines[6], 'return { a, b }')
     assert.equal(parsed.statementAt(6), 'const b = inputs.body')
     assert.equal(parsed.statementAt(7), 'return { a, b }')
+  })
+
+  test('leaves directives alone inside a template string or a block comment', () => {
+    for (const [open, close] of [['const doc: string = `', '`'], ['const n = `${1}`\n/*', '*/']]) {
+      for (const line of ["// @input: body <<'EOF'", '// @options: {"timeout_ms": 5}', '// @script: {"startInBackground": true}']) {
+        const raw = `${open}\n${line}\nhello\nEOF\n${close}\nreturn 1`
+        const parsed = parseScriptCall(raw)
+        assert.equal(parsed.code, raw)
+        assert.deepEqual(parsed.inputs, {})
+      }
+    }
+    const after = parseScriptCall("const doc = `a\n${1}\nb`\n// @input: body <<'EOF'\nhello\nEOF\nreturn inputs.body")
+    assert.deepEqual(after.inputs, { body: 'hello' })
   })
 
   test('does not treat @input inside a string expression as an interleaved directive', () => {

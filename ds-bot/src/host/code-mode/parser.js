@@ -1,3 +1,4 @@
+import * as acorn from 'acorn'
 import { unwrapCodeFences } from './ts-strip.js'
 
 export const MAX_SCRIPT_TEXT_BYTES = 1024 * 1024
@@ -120,6 +121,16 @@ function parseInputOpener(lineText, lineNumber) {
   return { name, tag }
 }
 
+/** Whether the line after this code is still part of a template string or a block comment. */
+function endsInsideText(code) {
+  try {
+    for (const token of acorn.tokenizer(`${code}\n`, { ecmaVersion: 'latest' })) void token
+    return false
+  } catch (error) {
+    return /^Unterminated (?:template|comment)/.test(error.message)
+  }
+}
+
 function extractHeredocBlock(lines, startIndex, { name, tag, rejectNestedOpener, baseOffset = 0 }) {
   const openerLine = baseOffset + startIndex + 1
   for (let i = startIndex + 1; i < lines.length; i++) {
@@ -211,11 +222,16 @@ export function parseScriptCall(rawCode, explicitInputs) {
   const bodyLines = rawLines.slice(lineOffset)
 
   // Phase 2: scan program body for interleaved @input blocks while preserving exact JS line numbers.
-  const outputLines = []
+  const outputLines = new Array(lineOffset).fill('')
   let bodyIdx = 0
   while (bodyIdx < bodyLines.length) {
     const lineText = bodyLines[bodyIdx]
     const rawLineNumber = lineOffset + bodyIdx + 1
+    if (/^[ \t]*\/\/\s*@(?:script|options|input)\b/.test(lineText) && endsInsideText(outputLines.join('\n'))) {
+      outputLines.push(lineText)
+      bodyIdx++
+      continue
+    }
     if (SCRIPT_DIRECTIVE_DETECT_RE.test(lineText)) {
       throw new ScriptCallError('@script directive must appear before program code', rawLineNumber)
     }
@@ -252,7 +268,7 @@ export function parseScriptCall(rawCode, explicitInputs) {
       if (tags.has(outputLines[i])) {
         throw new ScriptCallError(
           `Program body contains line matching @input closing tag "${outputLines[i]}"`,
-          lineOffset + i + 1,
+          i + 1,
         )
       }
     }
@@ -296,7 +312,6 @@ export function parseScriptCall(rawCode, explicitInputs) {
       script: seenScriptDirective ? { ...control } : null,
       options: seenOptionsDirective ? { ...options } : null,
     },
-    lineOffset,
     interleavedInputs,
     statementAt,
   }
