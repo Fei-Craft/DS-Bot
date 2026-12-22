@@ -165,6 +165,15 @@ test('ComposerPlus shows Screenshot menu item only when window.dsBotApp.captureS
   items.find(n => textOf(n) === 'Screenshot').props.onClick()
   assert.equal(captured, 1, 'Clicking Screenshot invokes onCaptureScreen')
 
+  // Disabled composer hides Screenshot menu item (matching AgentComposerPlus)
+  desktop.resetFiber()
+  const disabledProps = { ...props, disabled: true }
+  let disabledTree = desktop.render(desktop.exports.ComposerPlus, disabledProps)
+  findAll(disabledTree, n => n.type === 'button' && n.props?.className === 'bt-plus')[0].props.onClick()
+  disabledTree = desktop.render(desktop.exports.ComposerPlus, disabledProps)
+  const disabledLabels = findAll(disabledTree, n => n.type === 'button' && n.props?.role === 'menuitem').map(textOf)
+  assert.equal(disabledLabels.includes('Screenshot'), false, 'Screenshot hidden in Bot mode when composer is disabled')
+
   // Web-only environment: no window.dsBotApp
   const web = makeHarness(null)
   let webTree = web.render(web.exports.ComposerPlus, props)

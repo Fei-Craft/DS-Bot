@@ -465,7 +465,7 @@ export const runScreenCapture = (...args) => import('./screen-capture-client.js'
 // menu, whose plan, permission, model and compact rows reach past what DS Bot keeps
 // for its Bots; "/" still opens that menu. Files go through the shell's own file
 // input beside it.
-export function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen }) {
+export function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen, disabled = false }) {
   const roster = useRoster(value => value)
   const enterToSend = sendsOnEnter(roster.prefs)
   const isRoom = Boolean(roster.roomsById?.[sessionId])
@@ -544,7 +544,8 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useSession, us
     const hasFiles = Boolean(fileInput())
     setOpen({
       files: hasFiles,
-      screenshot: (hasFiles || typeof onCaptureScreen === 'function')
+      screenshot: !disabled
+        && (hasFiles || typeof onCaptureScreen === 'function')
         && typeof window !== 'undefined' && typeof window.dsBotApp?.captureScreen === 'function',
     })
   }

@@ -3232,7 +3232,7 @@ export const Composer = memo(function Composer({
           trailingControls))
       : h(Fragment, null,
         h('div', { className: 'dsb-composer-tools' },
-          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions, onCaptureScreen: captureScreenshot })),
+          h(ComposerPlus, { sessionId, inputActions, useRoster, useWork, actions, disabled, onCaptureScreen: captureScreenshot })),
         inputField,
         trailingControls)))
 })

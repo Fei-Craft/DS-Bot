@@ -7,6 +7,7 @@
 export const MACOS_SCREEN_RECORDING_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
 
 const DEFAULT_HIDE_DELAY_MS = 120
+const DEFAULT_FULLSCREEN_EXIT_TIMEOUT_MS = 1000
 const DEFAULT_PREVIEW_JPEG_QUALITY = 90
 const WAYLAND_CANCEL_RE = /cancel|dismiss|abort|denied|not\s*allowed|user/i
 const DEFAULT_LABELS = {
@@ -82,6 +83,27 @@ export function sanitizeCaptureLabels(raw) {
   }
 }
 
+function normalizeDisplayInfo(display, index) {
+  const bounds = display?.bounds ?? display?.workArea ?? { x: 0, y: 0, width: 1920, height: 1080 }
+  const normBounds = {
+    x: Math.round(Number(bounds.x) || 0),
+    y: Math.round(Number(bounds.y) || 0),
+    width: Math.max(1, Math.round(Number(bounds.width) || 1920)),
+    height: Math.max(1, Math.round(Number(bounds.height) || 1080)),
+  }
+  const scaleFactor = Number(display?.scaleFactor) > 0 ? Number(display.scaleFactor) : 1
+  return {
+    index,
+    displayId: String(display?.id ?? index),
+    bounds: normBounds,
+    scaleFactor,
+    physicalSize: {
+      width: Math.max(1, Math.round(normBounds.width * scaleFactor)),
+      height: Math.max(1, Math.round(normBounds.height * scaleFactor)),
+    },
+  }
+}
+
 /**
  * Create the screen capture controller.
  */
@@ -98,6 +120,7 @@ export function createScreenCapture({
   env = process.env,
   preload,
   hideDelayMs = DEFAULT_HIDE_DELAY_MS,
+  fullScreenExitTimeoutMs = DEFAULT_FULLSCREEN_EXIT_TIMEOUT_MS,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   now = () => Date.now(),
   log = console,
@@ -198,11 +221,14 @@ export function createScreenCapture({
     }
   }
 
-  const restoreMainWindow = (mainWin, wasVisible) => {
+  const restoreMainWindow = (mainWin, wasHidden, wasFullScreen) => {
     if (!mainWin || mainWin.isDestroyed?.()) return
-    if (wasVisible) {
+    if (wasHidden) {
       try { mainWin.show?.() } catch {}
       try { mainWin.focus?.() } catch {}
+    }
+    if (wasFullScreen) {
+      try { mainWin.setFullScreen?.(true) } catch {}
     }
   }
 
@@ -229,7 +255,10 @@ export function createScreenCapture({
       && mainWin.isVisible?.()
       && !mainWin.isMinimized?.(),
     )
+    const wasFullScreen = Boolean(platform === 'darwin' && wasVisible && mainWin.isFullScreen?.())
     let didHideMain = false
+    let didExitFullScreen = false
+    let cancelPendingHide = null
 
     let resolveSession
     const sessionPromise = new Promise((resolve) => { resolveSession = resolve })
@@ -242,11 +271,14 @@ export function createScreenCapture({
       finish(result) {
         if (settled) return
         settled = true
+        const cancelHide = cancelPendingHide
+        cancelPendingHide = null
+        try { cancelHide?.() } catch {}
         const closing = session.overlays
         session.overlays = []
         if (active === session) active = null
         closeOverlays(closing)
-        restoreMainWindow(mainWin, didHideMain)
+        restoreMainWindow(mainWin, didHideMain, didExitFullScreen)
         resolveSession(result)
       },
     }
@@ -256,10 +288,53 @@ export function createScreenCapture({
       // On Linux Wayland, desktopCapturer.getSources() triggers an xdg-desktop-portal
       // picker dialog; avoid hiding the app window before the user interacts with it.
       if (wasVisible && !wayland) {
-        try {
-          mainWin.hide?.()
-          didHideMain = true
-        } catch {}
+        if (wasFullScreen) {
+          // A macOS native fullscreen window leaves an empty black space when hidden
+          // directly; leave fullscreen first and wait for `leave-full-screen` before hiding.
+          await new Promise((resolve) => {
+            let done = false
+            let timer = null
+            const complete = () => {
+              if (done) return
+              done = true
+              if (timer !== null) {
+                clearTimeout(timer)
+                timer = null
+              }
+              if (cancelPendingHide === complete) cancelPendingHide = null
+              try { mainWin.removeListener?.('leave-full-screen', onLeave) } catch {}
+              resolve()
+            }
+            const onLeave = () => { complete() }
+            cancelPendingHide = complete
+            if (typeof mainWin.once === 'function') {
+              try { mainWin.once('leave-full-screen', onLeave) } catch {}
+              if (fullScreenExitTimeoutMs > 0) {
+                timer = setTimeout(complete, fullScreenExitTimeoutMs)
+                timer.unref?.()
+              }
+              try {
+                mainWin.setFullScreen?.(false)
+                didExitFullScreen = true
+              } catch {
+                complete()
+              }
+            } else {
+              try {
+                mainWin.setFullScreen?.(false)
+                didExitFullScreen = true
+              } catch {}
+              complete()
+            }
+          })
+          if (settled) return await sessionPromise
+        }
+        if (!mainWin.isDestroyed?.()) {
+          try {
+            mainWin.hide?.()
+            didHideMain = true
+          } catch {}
+        }
         if (hideDelayMs > 0) await sleep(hideDelayMs)
       }
 
@@ -271,78 +346,113 @@ export function createScreenCapture({
         return await sessionPromise
       }
 
-      let maxPhysW = 0
-      let maxPhysH = 0
-      for (const display of displays) {
-        const sf = Number(display?.scaleFactor) > 0 ? Number(display.scaleFactor) : 1
-        const b = display?.bounds ?? display?.workArea ?? { width: 1920, height: 1080 }
-        maxPhysW = Math.max(maxPhysW, Math.round((Number(b.width) || 1920) * sf))
-        maxPhysH = Math.max(maxPhysH, Math.round((Number(b.height) || 1080) * sf))
-      }
-      const thumbnailSize = {
-        width: Math.max(1, maxPhysW),
-        height: Math.max(1, maxPhysH),
-      }
+      const displayInfos = displays.map((d, i) => normalizeDisplayInfo(d, i))
+      const cursorPoint = typeof screen?.getCursorScreenPoint === 'function' ? screen.getCursorScreenPoint() : null
+      const activeDisplay = cursorPoint && typeof screen?.getDisplayNearestPoint === 'function'
+        ? screen.getDisplayNearestPoint(cursorPoint)
+        : (typeof screen?.getPrimaryDisplay === 'function' ? screen.getPrimaryDisplay() : displays[0])
+      const activeDisplayInfo = displayInfos.find(d => d.displayId === String(activeDisplay?.id ?? '')) ?? displayInfos[0]
 
-      let sources
-      try {
-        sources = await desktopCapturer.getSources({
-          types: ['screen'],
-          thumbnailSize,
-          fetchWindowIcons: false,
-        })
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        if (wayland && WAYLAND_CANCEL_RE.test(message)) {
-          session.finish({ ok: false, canceled: true })
-          return await sessionPromise
-        }
-        throw error
-      }
-
-      if (settled) return await sessionPromise
-
-      if (!Array.isArray(sources) || sources.length === 0) {
-        if (wayland) {
-          session.finish({ ok: false, canceled: true })
-          return await sessionPromise
-        }
-        if (platform === 'darwin' && typeof systemPreferences?.getMediaAccessStatus === 'function') {
-          const afterStatus = systemPreferences.getMediaAccessStatus('screen')
-          if (afterStatus !== 'granted') {
-            try { await openExternal(MACOS_SCREEN_RECORDING_URL) } catch {}
-            session.finish({ ok: false, error: 'permission-denied', status: afterStatus, platform: 'darwin' })
+      const matched = []
+      if (wayland) {
+        // On Wayland, request only once using the active display's native physical size
+        // (avoiding a mixed multi-monitor bounding box that would stretch the portal source).
+        let sources
+        try {
+          sources = await desktopCapturer.getSources({
+            types: ['screen'],
+            thumbnailSize: activeDisplayInfo.physicalSize,
+            fetchWindowIcons: false,
+          })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          if (WAYLAND_CANCEL_RE.test(message)) {
+            session.finish({ ok: false, canceled: true })
             return await sessionPromise
           }
+          throw error
         }
-        session.finish({ ok: false, error: 'no-sources' })
-        return await sessionPromise
-      }
 
-      const usedSources = new Set()
-      const matched = []
-      for (let i = 0; i < displays.length; i += 1) {
-        const display = displays[i]
-        const displayId = String(display?.id ?? i)
-        let source = sources.find(s => !usedSources.has(s) && s?.display_id !== undefined && String(s.display_id) !== '' && String(s.display_id) === displayId)
-        if (!source) {
-          source = sources[i] && !usedSources.has(sources[i]) ? sources[i] : sources.find(s => !usedSources.has(s))
+        if (settled) return await sessionPromise
+
+        if (!Array.isArray(sources) || sources.length === 0) {
+          session.finish({ ok: false, canceled: true })
+          return await sessionPromise
         }
-        if (!source?.thumbnail || source.thumbnail.isEmpty?.()) continue
-        usedSources.add(source)
-        const bounds = display?.bounds ?? display?.workArea ?? { x: 0, y: 0, width: 1920, height: 1080 }
-        matched.push({
-          displayId,
-          bounds: {
-            x: Math.round(Number(bounds.x) || 0),
-            y: Math.round(Number(bounds.y) || 0),
-            width: Math.max(1, Math.round(Number(bounds.width) || 1920)),
-            height: Math.max(1, Math.round(Number(bounds.height) || 1080)),
-          },
-          scaleFactor: Number(display?.scaleFactor) > 0 ? Number(display.scaleFactor) : 1,
-          image: source.thumbnail,
-          dataUrl: previewDataUrlOf(source.thumbnail),
-        })
+
+        const source = sources.find(s => s?.thumbnail && !s.thumbnail.isEmpty?.())
+        if (source) {
+          const matchedInfo = (source.display_id !== undefined && String(source.display_id) !== ''
+            ? displayInfos.find(d => d.displayId === String(source.display_id))
+            : null) ?? activeDisplayInfo
+          matched.push({
+            displayId: matchedInfo.displayId,
+            bounds: matchedInfo.bounds,
+            scaleFactor: matchedInfo.scaleFactor,
+            image: source.thumbnail,
+            dataUrl: previewDataUrlOf(source.thumbnail),
+          })
+        }
+      } else {
+        // Group displays by native physical resolution so each screen's thumbnail is
+        // requested at its exact physical pixel size without cross-display stretching.
+        const resolutionGroups = new Map()
+        for (const info of displayInfos) {
+          const key = `${info.physicalSize.width}x${info.physicalSize.height}`
+          const group = resolutionGroups.get(key)
+          if (group) {
+            group.items.push(info)
+          } else {
+            resolutionGroups.set(key, { physicalSize: info.physicalSize, items: [info] })
+          }
+        }
+
+        const matchedByIndex = new Map()
+        for (const group of resolutionGroups.values()) {
+          const sources = await desktopCapturer.getSources({
+            types: ['screen'],
+            thumbnailSize: group.physicalSize,
+            fetchWindowIcons: false,
+          })
+
+          if (settled) return await sessionPromise
+
+          if (!Array.isArray(sources) || sources.length === 0) {
+            if (platform === 'darwin' && typeof systemPreferences?.getMediaAccessStatus === 'function') {
+              const afterStatus = systemPreferences.getMediaAccessStatus('screen')
+              if (afterStatus !== 'granted') {
+                try { await openExternal(MACOS_SCREEN_RECORDING_URL) } catch {}
+                session.finish({ ok: false, error: 'permission-denied', status: afterStatus, platform: 'darwin' })
+                return await sessionPromise
+              }
+            }
+            continue
+          }
+
+          const usedSources = new Set()
+          for (const info of group.items) {
+            let source = sources.find(s => !usedSources.has(s) && s?.display_id !== undefined && String(s.display_id) !== '' && String(s.display_id) === info.displayId)
+            if (!source) {
+              source = sources[info.index] && !usedSources.has(sources[info.index])
+                ? sources[info.index]
+                : sources.find(s => !usedSources.has(s))
+            }
+            if (!source?.thumbnail || source.thumbnail.isEmpty?.()) continue
+            usedSources.add(source)
+            matchedByIndex.set(info.index, {
+              displayId: info.displayId,
+              bounds: info.bounds,
+              scaleFactor: info.scaleFactor,
+              image: source.thumbnail,
+              dataUrl: previewDataUrlOf(source.thumbnail),
+            })
+          }
+        }
+
+        for (const info of displayInfos) {
+          const entry = matchedByIndex.get(info.index)
+          if (entry) matched.push(entry)
+        }
       }
 
       if (matched.length === 0) {
@@ -361,11 +471,7 @@ export function createScreenCapture({
         } catch {}
       }
 
-      const cursorPoint = typeof screen?.getCursorScreenPoint === 'function' ? screen.getCursorScreenPoint() : null
-      const activeDisplay = cursorPoint && typeof screen?.getDisplayNearestPoint === 'function'
-        ? screen.getDisplayNearestPoint(cursorPoint)
-        : displays[0]
-      const focusDisplayId = wayland ? overlayTargets[0].displayId : String(activeDisplay?.id ?? overlayTargets[0].displayId)
+      const focusDisplayId = wayland ? overlayTargets[0].displayId : activeDisplayInfo.displayId
 
       const pageUrl = `data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml(labels, { theme }))}`
 
@@ -878,10 +984,16 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
 
       window.addEventListener('mouseup', () => {
         if (!dragMode) return;
+        const completedMode = dragMode;
         dragMode = null;
         originRect = null;
         if (selection && selection.width >= 4 && selection.height >= 4) {
-          renderSelection(true);
+          if (completedMode === 'create') {
+            renderSelection(false);
+            confirmCapture();
+          } else {
+            renderSelection(true);
+          }
         } else {
           clearSelection();
         }

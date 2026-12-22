@@ -38,23 +38,55 @@ function makeFakeEnv({
   mediaAccessStatus = 'granted',
   shouldUseDarkColors = false,
   mainMinimized = false,
+  mainFullScreen = false,
+  autoLeaveFullScreen = false,
+  fullScreenExitTimeoutMs = 1000,
 } = {}) {
   const windows = []
   const ipcListeners = new Map()
   const openedUrls = []
+  const mainListeners = new Map()
+  const mainEventLog = []
   const mainWin = {
     visible: true,
     minimized: mainMinimized,
+    fullScreen: mainFullScreen,
     destroyed: false,
     hides: 0,
     shows: 0,
     focuses: 0,
+    fullScreenCalls: [],
+    eventLog: mainEventLog,
     isDestroyed: () => mainWin.destroyed,
     isVisible: () => mainWin.visible,
     isMinimized: () => mainWin.minimized,
-    hide() { mainWin.visible = false; mainWin.hides += 1 },
-    show() { mainWin.visible = true; mainWin.shows += 1 },
-    focus() { mainWin.focuses += 1 },
+    isFullScreen: () => mainWin.fullScreen,
+    setFullScreen(flag) {
+      mainWin.fullScreenCalls.push(flag)
+      mainEventLog.push(`setFullScreen:${flag}`)
+      mainWin.fullScreen = Boolean(flag)
+      if (!flag && autoLeaveFullScreen) {
+        queueMicrotask(() => mainWin.emit('leave-full-screen'))
+      }
+    },
+    once(event, fn) {
+      const list = mainListeners.get(event) ?? []
+      list.push(fn)
+      mainListeners.set(event, list)
+    },
+    removeListener(event, fn) {
+      const list = mainListeners.get(event)
+      if (!list) return
+      mainListeners.set(event, list.filter(item => item !== fn))
+    },
+    emit(event, ...args) {
+      const list = [...(mainListeners.get(event) ?? [])]
+      mainListeners.delete(event)
+      for (const fn of list) fn(...args)
+    },
+    hide() { mainWin.visible = false; mainWin.hides += 1; mainEventLog.push('hide') },
+    show() { mainWin.visible = true; mainWin.shows += 1; mainEventLog.push('show') },
+    focus() { mainWin.focuses += 1; mainEventLog.push('focus') },
   }
 
   class FakeOverlayWindow {
@@ -117,17 +149,34 @@ function makeFakeEnv({
     thumbnail: makeFakeImage(Math.round(d.bounds.width * d.scaleFactor), Math.round(d.bounds.height * d.scaleFactor)),
   }))
 
-  let lastSourceOptions = null
+  const sourceOptionsHistory = []
+  const capturedThumbnailsByDisplay = new Map()
   const desktopCapturer = {
     getSources: async (opts) => {
-      lastSourceOptions = opts
+      sourceOptionsHistory.push(opts)
+      mainEventLog.push('getSources')
       if (typeof getSources === 'function') return await getSources(opts)
-      return builtSources
+      if (sources !== null) return builtSources
+      // Simulate real Electron behavior: every source thumbnail is scaled to opts.thumbnailSize.
+      const w = opts?.thumbnailSize?.width ?? 150
+      const h = opts?.thumbnailSize?.height ?? 150
+      return displays.map((d) => {
+        const thumb = makeFakeImage(w, h)
+        const list = capturedThumbnailsByDisplay.get(String(d.id)) ?? []
+        list.push(thumb)
+        capturedThumbnailsByDisplay.set(String(d.id), list)
+        return {
+          id: `screen:${d.id}:0`,
+          display_id: String(d.id),
+          thumbnail: thumb,
+        }
+      })
     },
   }
 
   const screen = {
     getAllDisplays: () => displays,
+    getPrimaryDisplay: () => displays[0],
     getCursorScreenPoint: () => ({ x: displays[0].bounds.x + 10, y: displays[0].bounds.y + 10 }),
     getDisplayNearestPoint: () => displays[0],
   }
@@ -155,6 +204,7 @@ function makeFakeEnv({
     env,
     preload: '/app/src/screen-capture-preload.cjs',
     hideDelayMs: 0,
+    fullScreenExitTimeoutMs,
     now: () => Date.UTC(2026, 11, 19, 12, 0, 0),
     log: { warn: () => {} },
   })
@@ -166,7 +216,9 @@ function makeFakeEnv({
     openedUrls,
     mainWin,
     sources: builtSources,
-    getLastSourceOptions: () => lastSourceOptions,
+    capturedThumbnailsByDisplay,
+    getSourceOptionsHistory: () => sourceOptionsHistory,
+    getLastSourceOptions: () => sourceOptionsHistory.at(-1) ?? null,
   }
 }
 
@@ -206,11 +258,18 @@ test('multi-display HiDPI capture with negative coordinates crops accurately and
   assert.equal(env.controller.isActive(), true)
   assert.equal(env.mainWin.hides, 1)
   assert.equal(env.mainWin.visible, false)
-  assert.deepEqual(env.getLastSourceOptions(), {
-    types: ['screen'],
-    thumbnailSize: { width: 2880, height: 1800 },
-    fetchWindowIcons: false,
-  })
+  assert.deepEqual(env.getSourceOptionsHistory(), [
+    {
+      types: ['screen'],
+      thumbnailSize: { width: 2880, height: 1800 },
+      fetchWindowIcons: false,
+    },
+    {
+      types: ['screen'],
+      thumbnailSize: { width: 2880, height: 1620 },
+      fetchWindowIcons: false,
+    },
+  ])
   assert.equal(env.windows.length, 2)
 
   // Verify overlay window security and platform panel options
@@ -265,7 +324,10 @@ test('multi-display HiDPI capture with negative coordinates crops accurately and
   assert.equal(result.width, 600)
   assert.equal(result.height, 450)
   assert.ok(result.bytes instanceof Uint8Array)
-  assert.deepEqual(env.sources[1].thumbnail.crops, [{ x: 150, y: 300, width: 600, height: 450 }])
+  // The secondary display was captured in the second getSources call at its exact 2880x1620 native size
+  const secondaryThumb = env.capturedThumbnailsByDisplay.get('20').at(-1)
+  assert.deepEqual(secondaryThumb.getSize(), { width: 2880, height: 1620 })
+  assert.deepEqual(secondaryThumb.crops, [{ x: 150, y: 300, width: 600, height: 450 }])
 
   // All overlays destroyed and main window restored + focused
   assert.equal(env.controller.isActive(), false)
@@ -339,6 +401,7 @@ test('overlayHtml renders approved overlay chrome, dark theme tokens, 28px handl
   assert.match(html, /class="selection-frame"/)
   assert.match(html, /class="dimension-badge"/)
   assert.match(html, /class="action-bar"/)
+  assert.match(html, /completedMode === 'create'[\s\S]*confirmCapture\(\)/)
   assert.match(html, /Drag &lt;script&gt;alert\(1\)&lt;\/script&gt;/)
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/)
   assert.deepEqual(sanitizeCaptureLabels({}), {
@@ -425,23 +488,30 @@ test('Linux Wayland detection and portal cancel/fullscreen lifecycle', async () 
   assert.equal(cancelThrowEnv.mainWin.hides, 0)
 
   // 3. Portal success opens a single fullscreen overlay without client-side setBounds
+  //    and requests only the active display's native physical resolution (not a combined bounding box)
   const displays = [
-    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
-    { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+    { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1.5 },
+    { id: 2, bounds: { x: 1920, y: 0, width: 1440, height: 900 }, scaleFactor: 2 },
   ]
   const okEnv = makeFakeEnv({
     displays,
     platform: 'linux',
     env: { XDG_SESSION_TYPE: 'wayland' },
     shouldUseDarkColors: true,
-    getSources: async () => {
+    getSources: async (opts) => {
       assert.equal(okEnv.mainWin.hides, 0, 'main window must not be hidden before portal completes')
-      return okEnv.sources
+      assert.deepEqual(opts.thumbnailSize, { width: 2880, height: 1620 }, 'Wayland must request active display physical size, not maxW x maxH')
+      return [{
+        id: 'screen:1:0',
+        display_id: '1',
+        thumbnail: makeFakeImage(opts.thumbnailSize.width, opts.thumbnailSize.height),
+      }]
     },
   })
   const okPromise = okEnv.controller.capture()
   await new Promise(resolve => setImmediate(resolve))
 
+  assert.equal(okEnv.getSourceOptionsHistory().length, 1, 'Wayland must invoke getSources only once')
   assert.equal(okEnv.windows.length, 1, 'Wayland opens a single fullscreen overlay for the portal source')
   const win = okEnv.windows[0]
   assert.equal(win.options.fullscreen, true)
@@ -494,4 +564,64 @@ test('uses JPEG preview dataUrl when toJPEG is available while keeping lossless 
   assert.equal(res.ok, true)
   assert.equal(res.mime, 'image/png')
   assert.deepEqual(Array.from(res.bytes.slice(0, 8)), Array.from(pngBytes))
+})
+
+test('macOS native fullscreen main window exits fullscreen before hide and restores fullscreen on finish', async () => {
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 5000,
+  })
+
+  const capturePromise = env.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+
+  // Must exit fullscreen first and wait for leave-full-screen before hiding or calling getSources
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false])
+  assert.equal(env.mainWin.hides, 0, 'must not hide before leave-full-screen fires')
+  assert.equal(env.getSourceOptionsHistory().length, 0, 'must not capture before leave-full-screen fires')
+
+  env.mainWin.emit('leave-full-screen')
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(env.mainWin.hides, 1, 'main window hides once leave-full-screen fires')
+  assert.equal(env.getSourceOptionsHistory().length, 1)
+  assert.deepEqual(env.mainWin.eventLog.slice(0, 3), ['setFullScreen:false', 'hide', 'getSources'])
+  assert.equal(env.windows.length, 1)
+
+  env.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: env.windows[0].webContents,
+    senderFrame: env.windows[0].webContents.mainFrame,
+  })
+  const result = await capturePromise
+  assert.deepEqual(result, { ok: false, canceled: true })
+  assert.equal(env.mainWin.shows, 1)
+  assert.equal(env.mainWin.focuses, 1)
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false, true], 'restores native fullscreen after capture finishes')
+  assert.equal(env.mainWin.fullScreen, true)
+})
+
+test('disposing during macOS fullscreen exit cancels cleanly without hiding and restores fullscreen', async () => {
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 5000,
+  })
+
+  const capturePromise = env.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false])
+  assert.equal(env.mainWin.hides, 0)
+
+  env.controller.dispose()
+  const result = await capturePromise
+  assert.deepEqual(result, { ok: false, canceled: true })
+  assert.equal(env.mainWin.hides, 0, 'must not hide after session was disposed mid-fullscreen-exit')
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false, true])
+
+  // Emitting late leave-full-screen must not hide the restored window
+  env.mainWin.emit('leave-full-screen')
+  assert.equal(env.mainWin.hides, 0)
 })

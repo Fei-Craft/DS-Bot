@@ -116586,7 +116586,7 @@ function menuIcons(roster) {
   };
 }
 var runScreenCapture2 = (...args) => Promise.resolve().then(() => (init_screen_capture_client(), screen_capture_client_exports)).then((m) => m.runScreenCapture(...args));
-function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen }) {
+function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen, disabled = false }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
   const isRoom = Boolean(roster.roomsById?.[sessionId]);
@@ -116676,7 +116676,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
     const hasFiles = Boolean(fileInput());
     setOpen({
       files: hasFiles,
-      screenshot: (hasFiles || typeof onCaptureScreen === "function") && typeof window !== "undefined" && typeof window.dsBotApp?.captureScreen === "function"
+      screenshot: !disabled && (hasFiles || typeof onCaptureScreen === "function") && typeof window !== "undefined" && typeof window.dsBotApp?.captureScreen === "function"
     });
   };
   const attach = () => {
