@@ -231,6 +231,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const call = useCallback(async (endpoint: string, payload: unknown = {}) => {
     const client = clientRef.current
     if (client === undefined || hostRef.current !== computer.hostDeviceId) throw offline()
+    // `stage-upload-abort` is never gated and may be fired synchronously right before
+    // `useTeamLink` closes the previous client on a host switch; dispatch immediately
+    // without yielding a microtask on `ensureUnlock`.
+    if (endpoint === 'stage-upload-abort') return await callBot(client, endpoint, payload)
     const releaseTransfer = TRANSFER_ENDPOINTS.has(endpoint) ? acquireTransferHold() : undefined
     let guessed = false
     try {

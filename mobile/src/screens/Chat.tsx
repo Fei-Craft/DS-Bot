@@ -32,6 +32,7 @@ import { DraftProvider, draftsForChat, keepDrafts, viewDraftKey, type Drafts } f
 import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-views.ts'
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
+import { releaseOutboxAttachments, trackOutboxAttachments } from './chat/draft-attachments.ts'
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
@@ -153,6 +154,7 @@ function cleanupSettled(prev: Outgoing[], next: Outgoing[]) {
   const kept = new Set(next.map(o => o.item.localId))
   for (const entry of prev) {
     if (!kept.has(entry.item.localId)) {
+      releaseOutboxAttachments(entry.attachments)
       for (const att of entry.attachments) att.item.cleanup?.()
     }
   }
@@ -672,12 +674,14 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         ...(images.length > 0 ? { images } : {}),
         ...(files.length > 0 ? { files } : {}),
       })
+      releaseOutboxAttachments(entry.attachments)
       if (saved === true) setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, confirmedAfter: lastRead } : o))
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
       if (key === latestKey.current) void latest.current(generation.current)
     }
     try {
       if (entry.attachments.length > 0) {
+        trackOutboxAttachments(key, entry.attachments)
         await queueStagedSend(hostId, async () => {
           if (!outboxOf(key).some(o => o.item.localId === localId)) return
           const release = acquireTransferHold()
@@ -689,6 +693,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     } catch (failure) {
       if (!outboxOf(key).some(o => o.item.localId === localId)) return
       if ((failure as { code?: string })?.code === 'bot/stale') {
+        releaseOutboxAttachments(entry.attachments)
         for (const att of entry.attachments) {
           att.stagedId = undefined
           att.promise = undefined
@@ -747,6 +752,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     const entry = outboxOf(chatKey).find(o => o.item.localId === localId)
     if (entry === undefined) return
     if (discard === true) {
+      releaseOutboxAttachments(entry.attachments)
       for (const att of entry.attachments) {
         ;(att.handle?.abort ?? att.abort)?.abort()
         const uploadId = att.handle?.uploadId ?? att.uploadId

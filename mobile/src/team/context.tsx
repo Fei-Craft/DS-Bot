@@ -72,9 +72,17 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       void saveNoticeCursor(computer.hostDeviceId, boot, seq)
     },
   }), [computer.hostDeviceId, computer.name])
+  const prevHostIdRef = useRef(computer.hostDeviceId)
   const callRef = useRef<((endpoint: string, payload?: unknown) => Promise<unknown>) | undefined>(undefined)
-  // Registered before useTeamLink so switching computers or unmounting aborts staged
-  // attachments on the previous host before its link tears down.
+  // On host switch, abort staged attachments on the previous host synchronously
+  // BEFORE useTeamLink closes the old client during this render.
+  if (prevHostIdRef.current !== computer.hostDeviceId) {
+    const prevHostId = prevHostIdRef.current
+    prevHostIdRef.current = computer.hostDeviceId
+    clearHostDraftAttachments(prevHostId, callRef.current)
+    clearHostDrafts(prevHostId)
+  }
+  // Unmount cleanup (registered before useTeamLink so it runs before link teardown).
   useEffect(() => {
     const hostId = computer.hostDeviceId
     return () => {

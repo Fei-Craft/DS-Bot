@@ -8,10 +8,13 @@ import {
   draftAttachmentsOf,
   enqueueDraftAttachments,
   hostAttachmentCount,
+  hostOutboxAttachmentCount,
+  releaseOutboxAttachments,
   removeDraftAttachment,
   retryDraftAttachment,
   subscribeDraftAttachments,
   takeDraftAttachments,
+  trackOutboxAttachments,
   type AttachmentCall,
 } from './draft-attachments.ts'
 
@@ -257,4 +260,112 @@ test('host switch clears and aborts only the previous host attachments; sign-out
   assert.equal(draftAttachmentsOf(chatB).length, 0)
   assert.equal(fileB.cleaned, true)
   assert.equal(uploads[1].options.signal?.aborted, true)
+})
+
+test('per-host 20-slot accounting and cross-chat eviction are separated by kind (image vs file)', async () => {
+  clearAllDraftAttachments()
+  const { uploads, aborted, baseOptions } = createHarness()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostA}:bot:b`
+
+  const filesA = Array.from({ length: 12 }, (_, i) => makeItem(`fa-${i}`, { kind: 'file' }))
+  const imagesA = Array.from({ length: 4 }, (_, i) => makeItem(`ia-${i}`, { kind: 'image', name: `ia-${i}.jpg`, mediaType: 'image/jpeg' }))
+  enqueueDraftAttachments(chatA, [...filesA, ...imagesA], baseOptions)
+  await flush()
+
+  // Resolve the first two uploads (files) so they have stagedIds.
+  uploads[0].resolve({ id: 'staged-fa-0', kind: 'file', size: 1024 })
+  uploads[1].resolve({ id: 'staged-fa-1', kind: 'file', size: 1024 })
+  await flush()
+
+  // Staging 9 images in chat B makes 13 images + 12 files = 25 total, but each kind <= 20.
+  // Neither chat A's files nor chat A's images should be evicted.
+  const imagesB = Array.from({ length: 9 }, (_, i) => makeItem(`ib-${i}`, { kind: 'image', name: `ib-${i}.jpg`, mediaType: 'image/jpeg' }))
+  const resImages = enqueueDraftAttachments(chatB, imagesB, baseOptions)
+  assert.equal(resImages.error, null)
+  assert.equal(resImages.accepted.length, 9)
+  assert.equal(draftAttachmentsOf(chatA).length, 16)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 12)
+  assert.equal(hostAttachmentCount(hostA, 'image'), 13)
+  assert.equal(filesA.some(f => f.cleaned), false)
+  assert.equal(imagesA.some(img => img.cleaned), false)
+  assert.equal(aborted.length, 0)
+
+  // Now staging 10 files in chat B exceeds the 20-file cap (12 + 10 = 22 > 20).
+  // Only chat A's 12 files are evicted; chat A's 4 images remain untouched.
+  const filesB = Array.from({ length: 10 }, (_, i) => makeItem(`fb-${i}`, { kind: 'file' }))
+  const resFiles = enqueueDraftAttachments(chatB, filesB, baseOptions)
+  assert.equal(resFiles.error, null)
+  assert.equal(resFiles.accepted.length, 10)
+  assert.equal(draftAttachmentsOf(chatA).length, 4)
+  assert.equal(draftAttachmentsOf(chatA).every(a => a.item.kind === 'image'), true)
+  assert.equal(filesA.every(f => f.cleaned), true)
+  assert.equal(imagesA.some(img => img.cleaned), false)
+  assert.equal(aborted.some(a => a.id === 'staged-fa-0'), true)
+  assert.equal(aborted.some(a => a.id === 'staged-fa-1'), true)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 10)
+  assert.equal(hostAttachmentCount(hostA, 'image'), 13)
+
+  clearAllDraftAttachments()
+})
+
+test('in-flight outbox attachments count toward per-host per-kind 20-slot budget and prevent host pruneStaged overflow', async () => {
+  clearAllDraftAttachments()
+  const { baseOptions } = createHarness()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostA}:bot:b`
+  const chatC = `${hostA}:bot:c`
+
+  // Chat A stages 12 files and sends them (moving them into in-flight outbox).
+  const filesA = Array.from({ length: 12 }, (_, i) => makeItem(`oa-${i}`, { kind: 'file' }))
+  enqueueDraftAttachments(chatA, filesA, baseOptions)
+  const taken = takeDraftAttachments(chatA)
+  assert.equal(taken.length, 12)
+  assert.equal(draftAttachmentsOf(chatA).length, 0)
+  assert.equal(hostOutboxAttachmentCount(hostA, 'file'), 12)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 12)
+
+  // Inactive chat C stages 5 draft files (12 outbox + 5 draft = 17 <= 20).
+  const filesC = Array.from({ length: 5 }, (_, i) => makeItem(`oc-${i}`, { kind: 'file' }))
+  assert.equal(enqueueDraftAttachments(chatC, filesC, baseOptions).error, null)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 17)
+
+  // While chat A's 12 files are in flight, chat B tries to stage 9 files (12 + 9 = 21 > 20).
+  // Even evicting chat C wouldn't make room, so chat B's batch is rejected cleanly and chat C is NOT needlessly evicted.
+  const filesBTooMany = Array.from({ length: 9 }, (_, i) => makeItem(`ob-big-${i}`, { kind: 'file' }))
+  const rejected = enqueueDraftAttachments(chatB, filesBTooMany, baseOptions)
+  assert.equal(rejected.accepted.length, 0)
+  assert.notEqual(rejected.error, null)
+  assert.equal(filesBTooMany.every(f => f.cleaned), true)
+  assert.equal(draftAttachmentsOf(chatC).length, 5)
+  assert.equal(filesC.some(f => f.cleaned), false)
+
+  // Meanwhile, staging 9 images in chat B succeeds because images have their own 20-slot budget.
+  const imagesB = Array.from({ length: 9 }, (_, i) => makeItem(`ob-img-${i}`, { kind: 'image', name: `ob-${i}.jpg`, mediaType: 'image/jpeg' }))
+  const imgRes = enqueueDraftAttachments(chatB, imagesB, baseOptions)
+  assert.equal(imgRes.error, null)
+  assert.equal(imgRes.accepted.length, 9)
+
+  // Staging 8 files in chat B fits (12 outbox + 8 = 20 <= 20) after evicting inactive chat C's 5 files.
+  const filesBFit = Array.from({ length: 8 }, (_, i) => makeItem(`ob-fit-${i}`, { kind: 'file' }))
+  const fitRes = enqueueDraftAttachments(chatB, filesBFit, baseOptions)
+  assert.equal(fitRes.error, null)
+  assert.equal(fitRes.accepted.length, 8)
+  assert.equal(draftAttachmentsOf(chatC).length, 0)
+  assert.equal(filesC.every(f => f.cleaned), true)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 20)
+
+  // Once chat A's send settles and releases its outbox slots, chat C can stage 12 more files cleanly.
+  releaseOutboxAttachments(taken)
+  assert.equal(hostOutboxAttachmentCount(hostA, 'file'), 0)
+  assert.equal(hostAttachmentCount(hostA, 'file'), 8)
+
+  // Re-tracking on retry works and host clear wipes in-flight outbox entries for that host.
+  trackOutboxAttachments(chatA, taken)
+  assert.equal(hostOutboxAttachmentCount(hostA, 'file'), 12)
+  clearHostDraftAttachments(hostA)
+  assert.equal(hostOutboxAttachmentCount(hostA, 'file'), 0)
+  assert.equal(hostAttachmentCount(hostA), 0)
 })

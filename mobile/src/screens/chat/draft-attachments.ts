@@ -29,6 +29,7 @@ export interface DraftAttachment {
   handle: DraftAttachmentHandle
 }
 
+export type AttachmentKind = PickedAttachment['kind']
 export type AttachmentCall = (endpoint: string, payload?: unknown) => Promise<unknown>
 export type AttachmentUploadFn = (item: PickedAttachment, options: UploadOptions) => Promise<UploadedStage>
 export type AttachmentAbortFn = (call: AttachmentCall, target: { uploadId?: string; id?: string }) => Promise<void>
@@ -66,8 +67,13 @@ const EMPTY: DraftAttachment[] = []
 
 // External per-chat attachment store keyed by chatKey (`${hostDeviceId}:${kind}:${id}`).
 // Composer unmounts on every chat switch, so keeping uploads and staged entries here
-// lets pre-uploads finish in the background while enforcing the host's 20-file cap.
+// lets pre-uploads finish in the background while enforcing the host's separate 20-entry
+// caps for staged images (`staged`) and staged files (`stagedFiles`).
 const entries = new Map<string, AttachmentChatEntry>()
+// Attachments detached by takeDraftAttachments for an in-flight outbox send.
+// They still occupy host staged slots until `send` claims them, the send is
+// discarded, or the host is cleared.
+const inflightOutbox = new Map<DraftAttachment, { hostId: string; kind: AttachmentKind }>()
 const listeners = new Map<string, Set<() => void>>()
 let pendingQueue: QueuedUpload[] = []
 let activeUploads = 0
@@ -133,25 +139,76 @@ function evictChatEntry(chatKey: string, overrideCall?: AttachmentCall): void {
   notify(chatKey)
 }
 
-function totalHostAttachments(hostId: string): number {
+function evictChatKind(chatKey: string, kind: AttachmentKind, overrideCall?: AttachmentCall): void {
+  const chatEntry = entries.get(chatKey)
+  if (chatEntry === undefined) return
+  const evicted: DraftAttachment[] = []
+  const kept: DraftAttachment[] = []
+  for (const attachment of chatEntry.attachments) {
+    if (attachment.item.kind === kind) evicted.push(attachment)
+    else kept.push(attachment)
+  }
+  if (evicted.length === 0) return
+  if (kept.length === 0) {
+    entries.delete(chatKey)
+  } else {
+    chatEntry.attachments = kept
+  }
+  const call = overrideCall ?? chatEntry.transport.call
+  const abortFn = chatEntry.transport.abortFn ?? abortStagedAttachment
+  for (const attachment of evicted) {
+    removeQueued(chatKey, attachment.item.id)
+    abortAndCleanup(attachment, call, abortFn)
+  }
+  notify(chatKey)
+}
+
+function totalHostDraftsByKind(hostId: string, kind: AttachmentKind): number {
   let total = 0
   for (const entry of entries.values()) {
-    if (entry.hostId === hostId) total += entry.attachments.length
+    if (entry.hostId !== hostId) continue
+    for (const attachment of entry.attachments) {
+      if (attachment.item.kind === kind) total += 1
+    }
   }
   return total
 }
 
-function evictOldestInactiveForHost(hostId: string, activeChatKey: string, incomingCount: number): void {
+function totalHostOutboxByKind(hostId: string, kind: AttachmentKind): number {
+  let total = 0
+  for (const info of inflightOutbox.values()) {
+    if (info.hostId === hostId && info.kind === kind) total += 1
+  }
+  return total
+}
+
+function totalHostAttachments(hostId: string, kind?: AttachmentKind): number {
+  if (kind !== undefined) {
+    return totalHostDraftsByKind(hostId, kind) + totalHostOutboxByKind(hostId, kind)
+  }
+  return totalHostDraftsByKind(hostId, 'file')
+    + totalHostOutboxByKind(hostId, 'file')
+    + totalHostDraftsByKind(hostId, 'image')
+    + totalHostOutboxByKind(hostId, 'image')
+}
+
+function evictOldestInactiveForHost(
+  hostId: string,
+  activeChatKey: string,
+  kind: AttachmentKind,
+  incomingCount: number,
+): void {
   if (incomingCount <= 0) return
-  while (totalHostAttachments(hostId) + incomingCount > MAX_DOCUMENTS) {
+  while (totalHostAttachments(hostId, kind) + incomingCount > MAX_DOCUMENTS) {
     let victim: string | undefined
     for (const [key, entry] of entries.entries()) {
       if (key === activeChatKey || entry.hostId !== hostId) continue
+      if (!entry.attachments.some(attachment => attachment.item.kind === kind)) continue
       victim = key
       break
     }
     if (victim === undefined) break
-    evictChatEntry(victim)
+    evictChatKind(victim, kind)
   }
 }
 
@@ -217,8 +274,27 @@ export function draftAttachmentsOf(chatKey: string): DraftAttachment[] {
   return entries.get(chatKey)?.attachments ?? EMPTY
 }
 
-export function hostAttachmentCount(hostId: string): number {
-  return totalHostAttachments(hostId)
+export function hostAttachmentCount(hostId: string, kind?: AttachmentKind): number {
+  return totalHostAttachments(hostId, kind)
+}
+
+export function hostOutboxAttachmentCount(hostId: string, kind?: AttachmentKind): number {
+  if (kind !== undefined) return totalHostOutboxByKind(hostId, kind)
+  return totalHostOutboxByKind(hostId, 'file') + totalHostOutboxByKind(hostId, 'image')
+}
+
+export function trackOutboxAttachments(chatKey: string, attachments: DraftAttachment[]): void {
+  if (attachments.length === 0) return
+  const hostId = hostIdOfChatKey(chatKey)
+  for (const attachment of attachments) {
+    inflightOutbox.set(attachment, { hostId, kind: attachment.item.kind })
+  }
+}
+
+export function releaseOutboxAttachments(attachments: DraftAttachment[]): void {
+  for (const attachment of attachments) {
+    inflightOutbox.delete(attachment)
+  }
 }
 
 export function touchDraftAttachments(chatKey: string): void {
@@ -253,14 +329,9 @@ export function enqueueDraftAttachments(
   const accepted: DraftAttachment[] = []
   let firstError: string | null = null
 
-  // The host only keeps 20 staged files per device at once; a larger pick fails as a batch.
-  try {
-    checkDocumentCount(
-      currentList.filter(entry => entry.item.kind === 'file').length
-      + items.filter(item => item.kind === 'file').length,
-    )
-  } catch (failure) {
-    firstError = translate(failure instanceof Error ? failure.message : String(failure))
+  const candidatesByKind: Record<AttachmentKind, PickedAttachment[]> = {
+    file: [],
+    image: [],
   }
 
   for (const item of items) {
@@ -272,23 +343,58 @@ export function enqueueDraftAttachments(
       item.cleanup?.()
       continue
     }
-    if (firstError !== null && item.kind === 'file') {
-      item.cleanup?.()
-      continue
-    }
     const limit = item.kind === 'image' ? options.maxImageBytes : options.maxFileBytes
     if (item.size > limit) {
       firstError ??= `${item.name}: max ${formatBytes(limit)}`
       item.cleanup?.()
       continue
     }
-    accepted.push({ item, status: 'queued', progress: 0, handle: {} })
+    candidatesByKind[item.kind].push(item)
+  }
+
+  const hostId = hostIdOfChatKey(chatKey)
+
+  // The host keeps two independent 20-entry staging maps (`staged` for images and
+  // `stagedFiles` for files). Check non-evictable occupancy (active chat + in-flight
+  // outbox) per kind before evicting any inactive chats so a rejected batch never
+  // discards another chat's drafts, and only evict inactive entries of the same kind.
+  for (const kind of ['file', 'image'] as const) {
+    const incoming = candidatesByKind[kind]
+    if (incoming.length === 0) continue
+
+    const activeCount = currentList.filter(entry => entry.item.kind === kind).length
+    const outboxCount = totalHostOutboxByKind(hostId, kind)
+
+    if (activeCount + outboxCount + incoming.length > MAX_DOCUMENTS) {
+      for (const item of incoming) item.cleanup?.()
+      let message: string
+      if (activeCount + incoming.length > MAX_DOCUMENTS) {
+        if (kind === 'file') {
+          try {
+            checkDocumentCount(activeCount + incoming.length)
+            message = 'You can send up to 20 files per message'
+          } catch (failure) {
+            message = failure instanceof Error ? failure.message : String(failure)
+          }
+        } else {
+          message = 'You can send up to 20 photos per message'
+        }
+      } else {
+        message = kind === 'image'
+          ? 'Too many photos are currently sending. Try again in a moment.'
+          : 'Too many files are currently sending. Try again in a moment.'
+      }
+      firstError ??= translate(message)
+      continue
+    }
+
+    evictOldestInactiveForHost(hostId, chatKey, kind, incoming.length)
+    for (const item of incoming) {
+      accepted.push({ item, status: 'queued', progress: 0, handle: {} })
+    }
   }
 
   if (accepted.length === 0) return { accepted, error: firstError }
-
-  const hostId = hostIdOfChatKey(chatKey)
-  evictOldestInactiveForHost(hostId, chatKey, accepted.length)
 
   const transport: AttachmentTransport = {
     call: options.call,
@@ -340,13 +446,18 @@ export function retryDraftAttachment(chatKey: string, id: string, transport?: At
 }
 
 // Detaches staged attachments from the draft store when handing them off to the
-// outbox on send: in-flight uploads keep running and local files stay alive.
+// outbox on send: in-flight uploads keep running, local files stay alive, and the
+// detached entries remain accounted for in the host's per-kind staging budget until
+// `releaseOutboxAttachments` is called when the send settles or is discarded.
 export function takeDraftAttachments(chatKey: string): DraftAttachment[] {
   const chatEntry = entries.get(chatKey)
   if (chatEntry === undefined) return []
   const taken = chatEntry.attachments
   entries.delete(chatKey)
   removeQueued(chatKey)
+  for (const attachment of taken) {
+    inflightOutbox.set(attachment, { hostId: chatEntry.hostId, kind: attachment.item.kind })
+  }
   notify(chatKey)
   return taken
 }
@@ -355,10 +466,14 @@ export function clearHostDraftAttachments(hostId: string, call?: AttachmentCall)
   for (const [key, entry] of [...entries.entries()]) {
     if (entry.hostId === hostId) evictChatEntry(key, call)
   }
+  for (const [attachment, info] of [...inflightOutbox.entries()]) {
+    if (info.hostId === hostId) inflightOutbox.delete(attachment)
+  }
 }
 
 export function clearAllDraftAttachments(call?: AttachmentCall): void {
   for (const key of [...entries.keys()]) {
     evictChatEntry(key, call)
   }
+  inflightOutbox.clear()
 }
