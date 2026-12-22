@@ -1,0 +1,425 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { format } from 'node:util'
+import { Context } from '@deepseek-ai/cordis'
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
+import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { TokenMeter } from '@deepseek-ai/dsh-token-meter'
+import { createRuntime } from '../index.js'
+import { DICTIONARY, loadAllLocales } from '../src/client/i18n.js'
+import { settingControls } from '../src/client/settings-intent-model.js'
+import { searchHits } from '../src/client/settings-palette.js'
+import { fakeContext } from './fake-ctx.js'
+
+const TEAM = {
+  version: 1,
+  mainBotIds: ['m1'],
+  revision: 1,
+  whaleStored: true,
+  bots: {
+    m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief of Staff', model: 'deepseek/v4', instructions: '', createdAt: 1 },
+    b2: { id: 'b2', sessionId: 'b2', name: 'Writer', role: '写作', model: 'deepseek/v4', instructions: '', createdAt: 2 },
+    p1: { id: 'p1', sessionId: 'p1', name: 'Secret', role: '隐私', model: 'deepseek/v4', private: true, instructions: '', createdAt: 3 },
+  },
+  rooms: {},
+  exchanges: [],
+  exchangeTurns: {},
+  questions: {},
+}
+
+const ownChat = [
+  { event: { seq: 10, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Please remember this' }] } } },
+  { event: { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Saved.' }] } } } },
+]
+
+function start({ replies = [], providers = [{ id: 'deepseek', models: ['v4', 'flash', 'review'] }, { id: 'openai', models: ['gpt-mini'] }], config = {} } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-aux-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const ctx = fakeContext()
+  const warnings = []
+  ctx.logger.warn = (...args) => warnings.push(format(...args))
+  const requests = []
+  const byProvider = new Map(providers.map(p => [p.id, p.models]))
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => providers.map(p => ({ id: p.id, name: p.id })),
+      listModels: async provider => (byProvider.get(provider) ?? []).map(id => ({ id })),
+      resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'off' }, { id: 'high' }] } }),
+      async* stream(request) {
+        requests.push({ provider: request.provider, model: request.model, purpose: request.purpose })
+        const reply = await replies.shift()
+        if (reply instanceof Error) throw reply
+        const out = typeof reply === 'object' && reply !== null ? reply : { text: reply ?? '' }
+        yield { type: 'text-delta', index: 0, text: out.text ?? '' }
+        yield {
+          type: 'finish',
+          reason: {
+            kind: out.finish ?? 'stop',
+            ...(out.failure ? { failure: typeof out.failure === 'string' ? { message: out.failure } : out.failure } : {}),
+          },
+        }
+      },
+    },
+    sessionController: {
+      resolveAgent: async sessionId => ({ agent: { session: { id: sessionId, seq: ownChat.at(-1).event.seq + 1 } } }),
+      selectModel: async () => {},
+      page: async ({ beforeSeq, maxMessages }) => {
+        const all = ownChat.filter(record => beforeSeq === undefined || record.event.seq < beforeSeq)
+        const records = maxMessages === undefined ? all : all.slice(-maxMessages)
+        return { records, hasMore: records.length < all.length }
+      },
+    },
+    sessions: { messageProjections: [] },
+    workspaceRegistry: { archiveSession: async () => {} },
+  })
+  let route
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (options) => {
+    route = options
+    return register(options)
+  }
+  const rt = createRuntime(ctx, { home, ...config })
+  const call = async (endpoint, payload) => {
+    const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
+    return response.json()
+  }
+  const tool = (name, args, sessionId) => rt.teamTools.find(d => d.name === name).execute(args, { agent: { id: sessionId } })
+  const stop = async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  }
+  return { ctx, home, rt, call, tool, requests, warnings, stop }
+}
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+
+async function waitFor(check, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await check()) return
+    await settle()
+  }
+  assert.ok(await check(), 'condition did not hold before timeout')
+}
+
+test('set-prefs validates, saves, clears auxiliaryModel and rejects local-agent refs', async (t) => {
+  const { call, stop } = start()
+  t.after(() => stop())
+
+  const saved = await call('set-prefs', { auxiliaryModel: 'deepseek/flash' })
+  assert.equal(saved.ok, true)
+  assert.equal(saved.value.auxiliaryModel, 'deepseek/flash')
+
+  const bad = await call('set-prefs', { auxiliaryModel: 'local-codex-cli/gpt-5' })
+  assert.equal(bad.ok, false)
+  assert.match(bad.error?.message ?? String(bad.error), /Choose a model API for auxiliary tasks/)
+  assert.equal((await call('state', {})).value.prefs.auxiliaryModel, 'deepseek/flash')
+
+  const cleared = await call('set-prefs', { auxiliaryModel: null })
+  assert.equal(cleared.ok, true)
+  assert.equal(cleared.value.auxiliaryModel, undefined)
+})
+
+test('auxiliaryModel routes summary, memory-ask, and review fallback while respecting memoryReviewModel precedence and Private Bot isolation', async (t) => {
+  const replies = [
+    // 1. Writer summary -> uses auxiliaryModel (openai/gpt-mini)
+    'Writer summary text.',
+    // 2. Writer memory-ask -> uses auxiliaryModel (openai/gpt-mini)
+    JSON.stringify({ reply: 'You like espresso.', changes: [] }),
+    // 3. Writer automatic memory review (no memoryReviewModel set) -> falls back to auxiliaryModel (openai/gpt-mini)
+    JSON.stringify({ changes: [] }),
+    // 4. Writer automatic memory review after setting explicit memoryReviewModel -> uses deepseek/review
+    JSON.stringify({ changes: [] }),
+    // 5. Private Bot summary with cross-provider auxiliaryModel (openai/gpt-mini) -> stays on own provider (deepseek/v4)
+    'Private summary text.',
+    // 6. Private Bot summary with same-provider auxiliaryModel (deepseek/flash) -> allowed!
+    'Private flash summary.',
+  ]
+  const { ctx, call, tool, requests, stop } = start({ replies, config: { memoryReviewDelayMs: 0 } })
+  t.after(() => stop())
+
+  await tool('bot_remember', { text: 'Likes espresso' }, 'b2')
+  await tool('bot_remember', { text: 'Top secret preference' }, 'p1')
+  assert.equal((await call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
+
+  // 1. Summary on b2
+  await call('memory-view', { botId: 'b2', summarize: true })
+  await waitFor(async () => (await call('memory-view', { botId: 'b2' })).value.summarizing === false)
+  assert.equal((await call('memory-view', { botId: 'b2' })).value.summary?.text, 'Writer summary text.')
+
+  // 2. Ask on b2
+  const askRes = await call('memory-ask', { botId: 'b2', text: 'What coffee do I drink?' })
+  assert.equal(askRes.ok, true)
+  assert.equal(askRes.value.reply, 'You like espresso.')
+
+  // 3. Memory review on b2 falls back to auxiliaryModel when memoryReviewModel is unset
+  ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
+  await waitFor(() => requests.length >= 3)
+
+  // 4. Explicit memoryReviewModel takes precedence over auxiliaryModel (use m1 whose review cursor is fresh)
+  assert.equal((await call('set-prefs', { memoryReviewModel: 'deepseek/review' })).ok, true)
+  ctx.emit('agent/status', { agent: { id: 'm1' }, status: 'idle' })
+  await waitFor(() => requests.length >= 4)
+
+  // 5. Private Bot p1 must NOT send summary to cross-provider openai/gpt-mini
+  await call('memory-view', { botId: 'p1', summarize: true })
+  await waitFor(async () => (await call('memory-view', { botId: 'p1' })).value.summarizing === false)
+  assert.equal((await call('memory-view', { botId: 'p1' })).value.summary?.text, 'Private summary text.')
+
+  // 6. Private Bot p1 CAN use same-provider deepseek/flash auxiliaryModel
+  assert.equal((await call('set-prefs', { auxiliaryModel: 'deepseek/flash' })).ok, true)
+  await call('memory-view', { botId: 'p1', regenerate: true })
+  await waitFor(async () => (await call('memory-view', { botId: 'p1' })).value.summarizing === false)
+  assert.equal((await call('memory-view', { botId: 'p1' })).value.summary?.text, 'Private flash summary.')
+
+  assert.deepEqual(
+    requests.map(r => `${r.provider}/${r.model}`),
+    [
+      'openai/gpt-mini',
+      'openai/gpt-mini',
+      'openai/gpt-mini',
+      'deepseek/review',
+      'deepseek/v4',
+      'deepseek/flash',
+    ],
+  )
+})
+
+test('memory-ask and summary transparently fall back to Bot own model when auxiliaryModel fails', async (t) => {
+  const replies = [
+    // Auxiliary model fails on memory-ask
+    { text: '', finish: 'error', failure: '503 Service Unavailable' },
+    // Transparent fallback to Bot own model (deepseek/v4) succeeds
+    JSON.stringify({ reply: 'Recovered via own model.', changes: [] }),
+  ]
+  const { call, tool, requests, warnings, stop } = start({ replies })
+  t.after(() => stop())
+
+  await tool('bot_remember', { text: 'Uses Neovim for editing' }, 'b2')
+  assert.equal((await call('set-prefs', { auxiliaryModel: 'deepseek/flash' })).ok, true)
+
+  const res = await call('memory-ask', { botId: 'b2', text: 'What editor?' })
+  assert.equal(res.ok, true)
+  assert.equal(res.value.reply, 'Recovered via own model.')
+  assert.deepEqual(requests.map(r => `${r.provider}/${r.model}`), ['deepseek/flash', 'deepseek/v4'])
+  assert.ok(warnings.some(line => /auxiliary model deepseek\/flash failed/.test(line)))
+})
+
+test('autoRecallAsync skips entries already injected by MEMORY_UPDATE_SOURCE in the current epoch', async (t) => {
+  const { ctx, tool, stop } = start()
+  t.after(() => stop())
+
+  const preStep = ctx.listeners.get('agent/pre-step').find(listener => /isGroupMemory|memoryUpdate/.test(String(listener)))
+  assert.ok(preStep, 'memory pre-step listener should be installed')
+
+  // Warm-up step on b2 so it freezes its own memory snapshot & initial watermark.
+  const warmupUser = createUserMessage({
+    content: [{ type: 'text', text: 'Hello' }],
+    source: { kind: 'user' },
+  })
+  const warmupDecision = await preStep(
+    { agent: { id: 'b2', session: { deriveMessages: () => [warmupUser] } }, messages: [warmupUser], step: 1, signal: AbortSignal.timeout(10_000) },
+    async () => ({ kind: 'enter', messages: [] }),
+  )
+  const rawSnap = warmupDecision.messages.find(m => m.source?.kind === 'ds-bot-own-memory')
+  assert.ok(rawSnap, 'warm-up step should emit ds-bot-own-memory snapshot')
+  // Simulate a 2%-window-capped snapshot (which includes the omitted-entries marker so
+  // autoRecallAsync also scans omitted MEMORY.md entries).
+  const ownSnap = createUserMessage({
+    content: [{ type: 'text', text: `${rawSnap.content[0].text}\n## Team memory\n(1 more entries are saved here; bot_recall finds them.)` }],
+    source: rawSnap.source,
+  })
+  // Establish b2's update cursor before m1 writes.
+  await preStep(
+    { agent: { id: 'b2', session: { deriveMessages: () => [ownSnap, warmupUser] } }, messages: [warmupUser], step: 1, signal: AbortSignal.timeout(10_000) },
+    async () => ({ kind: 'enter', messages: [] }),
+  )
+  await settle()
+
+  // Another Bot (m1) saves an always-resident team memory entry; b2 receives it via MEMORY_UPDATE_SOURCE.
+  await tool('bot_remember', { text: 'Deploy pipeline uses blue-green canary rollout on Kubernetes clusters', scope: 'team', always: true }, 'm1')
+
+  const userTurn = createUserMessage({
+    content: [{ type: 'text', text: 'How does our Kubernetes blue-green canary rollout deploy pipeline work?' }],
+    source: { kind: 'user' },
+  })
+
+  // Step 2: b2 receives ds-bot-memory-update; same-step autoRecallAsync must NOT duplicate the same entry.
+  const decision1 = await preStep(
+    { agent: { id: 'b2', session: { deriveMessages: () => [ownSnap, warmupUser, userTurn] } }, messages: [userTurn], step: 2, signal: AbortSignal.timeout(10_000) },
+    async () => ({ kind: 'enter', messages: [userTurn] }),
+  )
+  const updateMsg = decision1.messages.find(m => m.source?.kind === 'ds-bot-memory-update')
+  const recallMsg1 = decision1.messages.find(m => m.source?.kind === 'ds-bot-memory-recall')
+
+  assert.ok(updateMsg, 'new always-resident team entry should be delivered via ds-bot-memory-update')
+  assert.equal(typeof updateMsg.source.epoch, 'number', 'update message should record current epoch')
+  assert.ok(Array.isArray(updateMsg.source.ids) && updateMsg.source.ids.length === 1, 'update message should record entry IDs')
+  assert.equal(recallMsg1, undefined, 'same-step autoRecallAsync must NOT re-inject an entry already delivered by ds-bot-memory-update')
+
+  // Step 3: updateMsg is in session history (same epoch); asking again must still NOT duplicate it via recall.
+  const decision2 = await preStep(
+    { agent: { id: 'b2', session: { deriveMessages: () => [ownSnap, warmupUser, userTurn, updateMsg, userTurn] } }, messages: [userTurn], step: 3, signal: AbortSignal.timeout(10_000) },
+    async () => ({ kind: 'enter', messages: [userTurn] }),
+  )
+  const recallMsg2 = decision2.messages.find(m => m.source?.kind === 'ds-bot-memory-recall')
+  assert.equal(recallMsg2, undefined, 'historical ds-bot-memory-update in current epoch must deduplicate autoRecallAsync')
+
+  // Control check (non-vacuous): WITHOUT updateMsg in history, autoRecallAsync DOES recall that omitted entry!
+  const decisionControl = await preStep(
+    { agent: { id: 'b2', session: { deriveMessages: () => [ownSnap, warmupUser, userTurn] } }, messages: [userTurn], step: 4, signal: AbortSignal.timeout(10_000) },
+    async () => ({ kind: 'enter', messages: [userTurn] }),
+  )
+  const recallControl = decisionControl.messages.find(m => m.source?.kind === 'ds-bot-memory-recall')
+  assert.ok(recallControl, 'control check: without MEMORY_UPDATE_SOURCE in history, autoRecallAsync must recall the omitted entry')
+  assert.match(recallControl.content[0].text, /blue-green canary rollout/)
+})
+
+test('parts.js steward routes to auxiliaryModel with transparent fallback on error', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-steward-aux-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+
+  const root = new Context()
+  await mountAgentLoopTestDependencies(root)
+  await root.plugin(TokenMeter)
+  await root.plugin(BasicCompactionEngine)
+
+  const stewardCalls = []
+  let failAuxFirst = true
+
+  class StewardAuxAdapter extends LlmAdapter {
+    providerInfo() { return { id: 'mock', name: 'mock' } }
+    async listModels() { return [{ id: 'big', name: 'big' }, { id: 'mini', name: 'mini' }] }
+    async resolveModel(provider, id) {
+      return {
+        provider,
+        id,
+        name: id,
+        inputModalities: ['text'],
+        context: { contextWindow: 12_000 },
+        defaultMaxTokens: 1_000,
+        reasoning: { defaultEffort: 'high', efforts: [{ id: 'off', name: 'Off' }, { id: 'high', name: 'High' }] },
+      }
+    }
+    async *stream(req) {
+      if (req.purpose === 'steward') {
+        stewardCalls.push(`${req.provider}/${req.model}`)
+        if (req.model === 'mini' && failAuxFirst) {
+          failAuxFirst = false
+          yield { type: 'finish', reason: { kind: 'error', failure: { message: '503 auxiliary overloaded' } } }
+          return
+        }
+        const text = JSON.stringify({ action: 'keep', reason: 'fits comfortably' })
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      const text = 'word '.repeat(6_000)
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'usage', usage: { inputTokens: 6_500, outputTokens: 500, totalTokens: 7_000 } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+
+  root.llm.registerAdapter(['mock'], new StewardAuxAdapter())
+  await mountAgentLoopTestHarness(root)
+  const { agents } = await new Promise(resolve => root.inject(['agents'], resolve))
+  root.provide('sessionTitle', { setTitle: async () => {}, rename: async () => {} })
+  root.provide('workspaceRegistry', {
+    archiveSession: async () => {},
+    unarchiveSession: async () => {},
+    resolveByPath: async () => ({ id: 'ws-1', path: home }),
+    create: async () => ({ id: 'ws-1', path: home }),
+    get: () => ({ id: 'ws-1', path: home }),
+    list: () => [{ id: 'ws-1', path: home }],
+    listAll: async () => [{ id: 'ws-1', path: home }],
+  })
+  root.provide('connection', { fetch: { register: () => () => {} } })
+  root.provide('sessionController', {
+    resolveAgent: async () => undefined,
+    selectModel: async () => {},
+    page: async () => ({ records: [], hasMore: false }),
+  })
+  await new Promise(resolve => root.inject(['sessionTitle', 'workspaceRegistry', 'connection', 'sessionController'], resolve))
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    workspaceId: 'ws-1',
+    mainBotIds: ['b1'],
+    revision: 1,
+    prefs: { auxiliaryModel: 'mock/mini' },
+    bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Main', role: 'Main', instructions: '', createdAt: 1, model: 'mock/big' } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+  }))
+  const rt = createRuntime(root, { home, checkRatio: 0.5, scheduleAttachWaitMs: 0 })
+  await rt.load()
+  const { agent } = await agents.create({
+    sessionId: 'b1',
+    agentOptions: { provider: 'mock', model: 'big', maxTokens: 1_000, reasoningEffort: 'high' },
+    meta: { cwd: home },
+  })
+  t.after(async () => { await root.fiber.dispose() })
+
+  const runTurn = async (text) => {
+    const done = new Promise((resolve) => {
+      const off = root.on('agent/status', ({ agent: a, status }) => {
+        if (a.id === agent.id && status === 'idle') { off(); resolve() }
+      })
+    })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+    await done
+  }
+
+  // Turn 1: steward tries mock/mini, fails with 503, transparently falls back to mock/big!
+  await runTurn('Trigger context check 1')
+  await waitFor(() => stewardCalls.length >= 2)
+  assert.deepEqual(stewardCalls.slice(0, 2), ['mock/mini', 'mock/big'])
+
+  // Turn 2: mock/mini succeeds directly, saving main model cost!
+  await runTurn('Trigger context check 2')
+  await waitFor(() => stewardCalls.length >= 3)
+  assert.equal(stewardCalls[2], 'mock/mini')
+})
+
+test('settings intent, palette search, and all 7 non-English locales include auxiliary-model', async () => {
+  const roster = {
+    defaultModel: 'deepseek/v4',
+    models: [{ ref: 'deepseek/v4', name: 'DeepSeek V4' }, { ref: 'deepseek/flash', name: 'DeepSeek Flash' }],
+    prefs: { auxiliaryModel: 'deepseek/flash' },
+    bots: [],
+    rooms: [],
+  }
+  const controls = settingControls({ roster, actions: { setPrefs: () => {} } })
+  const ctrl = controls.get('auxiliary-model')
+  assert.ok(ctrl, 'auxiliary-model control should be registered in settingControls')
+  assert.equal(ctrl.kind, 'model')
+  assert.equal(ctrl.nullable, true)
+  assert.equal(ctrl.value, 'deepseek/flash')
+  assert.deepEqual(ctrl.part('deepseek/v4'), { auxiliaryModel: 'deepseek/v4' })
+
+  assert.ok(searchHits('auxiliary model', { roster }).some(h => h.id === 'auxiliary-model' && h.expandAdvanced))
+  assert.ok(searchHits('辅助任务模型', { roster }).some(h => h.id === 'auxiliary-model' && h.expandAdvanced))
+
+  await loadAllLocales()
+  const keys = [
+    'Auxiliary tasks model',
+    'Used for compaction decisions, memory summaries, and memory review fallback.',
+    'Choose a model API for auxiliary tasks',
+  ]
+  for (const loc of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+    for (const key of keys) {
+      assert.ok(Object.hasOwn(DICTIONARY[loc] ?? {}, key), `${loc} missing translation for "${key}"`)
+    }
+  }
+})

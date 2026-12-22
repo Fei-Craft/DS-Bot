@@ -820,7 +820,7 @@ export function install(rt) {
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))
 
-  const modelRequests = { approvalModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
+  const modelRequests = { approvalModel: 0, auxiliaryModel: 0, defaultBotModel: 0, memoryReviewModel: 0 }
 
   // A change is all or nothing: one field the host refuses leaves every other field of it
   // unsaved too, so a refused change never shows up later with the next save.
@@ -841,6 +841,12 @@ export function install(rt) {
       if (!splitRef(reviewRef)?.model || rt.isLocalAgentRef?.(reviewRef)) throw invalid('Choose a model API for automatic memory review')
       memoryReviewModel = await rt.resolveModel(reviewRef)
     }
+    const auxRef = body.auxiliaryModel
+    let auxiliaryModel
+    if (auxRef !== undefined && auxRef !== null) {
+      if (!splitRef(auxRef)?.model || rt.isLocalAgentRef?.(auxRef)) throw invalid('Choose a model API for auxiliary tasks')
+      auxiliaryModel = await rt.resolveModel(auxRef)
+    }
     let approvalModel
     if (body.approvalModel !== undefined) {
       const ref = body.approvalModel
@@ -851,7 +857,7 @@ export function install(rt) {
     const before = structuredClone(state.prefs)
     let secretChanges
     try {
-      secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, defaultBotPreset, requests)
+      secretChanges = applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests)
     } catch (error) {
       for (const key of Object.keys(state.prefs)) delete state.prefs[key]
       Object.assign(state.prefs, before)
@@ -892,7 +898,7 @@ export function install(rt) {
   }
   modelRequests.defaultBotPreset = 0
 
-  function applyPrefs(body, model, approvalModel, memoryReviewModel, defaultBotPreset, requests) {
+  function applyPrefs(body, model, approvalModel, memoryReviewModel, auxiliaryModel, defaultBotPreset, requests) {
     if (body.theme !== undefined) {
       if (typeof body.theme !== 'string' || !/^[a-z][\w-]{0,31}$/.test(body.theme)) throw invalid('Unknown theme')
       state.prefs.theme = body.theme
@@ -978,6 +984,10 @@ export function install(rt) {
     if (body.memoryReviewModel !== undefined && requests.memoryReviewModel === modelRequests.memoryReviewModel) {
       if (memoryReviewModel === undefined) delete state.prefs.memoryReviewModel
       else state.prefs.memoryReviewModel = memoryReviewModel
+    }
+    if (body.auxiliaryModel !== undefined && requests.auxiliaryModel === modelRequests.auxiliaryModel) {
+      if (auxiliaryModel === undefined) delete state.prefs.auxiliaryModel
+      else state.prefs.auxiliaryModel = auxiliaryModel
     }
     if (body.memoryLimits !== undefined) {
       const sizes = Object.entries(body.memoryLimits ?? {}).filter(([scope, size]) => MEMORY_LIMIT_SCOPES.has(scope) && Number.isInteger(size) && size >= MEMORY_LIMIT_MIN && size <= MEMORY_LIMIT_MAX)

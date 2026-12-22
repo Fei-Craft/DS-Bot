@@ -270,6 +270,9 @@ var init_zh = __esm({
       "Use Bot model": "使用 Bot 的模型",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "自动审查记忆会把对话片段和相关的已保存记忆条目发送给所选模型的服务商。",
       "Choose a model API for automatic memory review": "请选择一个 API 模型来自动审查记忆",
+      "Auxiliary tasks model": "辅助任务模型",
+      "Used for compaction decisions, memory summaries, and memory review fallback.": "用于上下文压缩决策、记忆摘要与问答，并在未单独设置时作为记忆审查的后备模型。",
+      "Choose a model API for auxiliary tasks": "请选择一个 API 模型用于辅助任务",
       "Automatic memory review must be on or off": "请开启或关闭自动记忆审查",
       "Automatic skill & AGENTS.md suggestions": "自动建议技能与 AGENTS.md",
       "Automatic learning must be on or off": "请开启或关闭自动学习建议",
@@ -4589,6 +4592,9 @@ var init_ja = __esm({
       "Use Bot model": "Bot のモデルを使う",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "メモリの自動レビューでは、会話の抜粋と関連する保存済みメモリ項目が、選択したモデルのプロバイダーに送信されます。",
       "Choose a model API for automatic memory review": "メモリの自動レビューには API モデルを選択してください",
+      "Auxiliary tasks model": "補助タスク用モデル",
+      "Used for compaction decisions, memory summaries, and memory review fallback.": "圧縮の判断、メモリ要約、およびメモリレビューのフォールバックに使用されます。",
+      "Choose a model API for auxiliary tasks": "補助タスクには API モデルを選択してください",
       "Automatic memory review must be on or off": "メモリの自動レビューをオンまたはオフにしてください",
       "Automatic skill & AGENTS.md suggestions": "スキルと AGENTS.md の自動提案",
       "Automatic learning must be on or off": "自動学習提案をオンまたはオフにしてください",
@@ -9275,6 +9281,9 @@ var init_ko = __esm({
       "Use Bot model": "Bot 모델 사용",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "자동 메모리 검토는 대화 발췌문과 관련된 저장 메모리 항목을 선택한 모델 제공업체에 전송합니다.",
       "Choose a model API for automatic memory review": "자동 메모리 검토에 사용할 API 모델을 선택하세요",
+      "Auxiliary tasks model": "보조 작업 모델",
+      "Used for compaction decisions, memory summaries, and memory review fallback.": "압축 판단, 메모리 요약 및 메모리 검토 대체 모델로 사용됩니다.",
+      "Choose a model API for auxiliary tasks": "보조 작업에 사용할 API 모델을 선택하세요",
       "Automatic memory review must be on or off": "자동 메모리 검토를 켜거나 끄세요",
       "Automatic skill & AGENTS.md suggestions": "스킬 및 AGENTS.md 자동 제안",
       "Automatic learning must be on or off": "자동 학습 제안을 켜거나 끄세요",
@@ -14006,6 +14015,9 @@ var init_es = __esm({
       "Use Bot model": "Usar el modelo del Bot",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La revisión automática de la memoria envía fragmentos de conversaciones y entradas de memoria guardadas que sean pertinentes al proveedor del modelo seleccionado.",
       "Choose a model API for automatic memory review": "Elige un modelo de API para la revisión automática de la memoria",
+      "Auxiliary tasks model": "Modelo para tareas auxiliares",
+      "Used for compaction decisions, memory summaries, and memory review fallback.": "Se usa para decisiones de compactación, resúmenes de memoria y respaldo de revisión de memoria.",
+      "Choose a model API for auxiliary tasks": "Elige un modelo de API para las tareas auxiliares",
       "Automatic memory review must be on or off": "Activa o desactiva la revisión automática de la memoria",
       "Automatic skill & AGENTS.md suggestions": "Sugerencias automáticas de habilidades y AGENTS.md",
       "Automatic learning must be on or off": "Activa o desactiva las sugerencias automáticas de aprendizaje",
@@ -18737,6 +18749,9 @@ var init_fr = __esm({
       "Use Bot model": "Utiliser le modèle du Bot",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "La révision automatique de la mémoire envoie des extraits de conversation et les entrées de mémoire enregistrées pertinentes au fournisseur du modèle sélectionné.",
       "Choose a model API for automatic memory review": "Choisissez un modèle accessible par API pour la révision automatique de la mémoire",
+      "Auxiliary tasks model": "Modèle pour les tâches auxiliaires",
+      "Used for compaction decisions, memory summaries, and memory review fallback.": "Utilisé pour les décisions de compaction, les résumés de mémoire et le repli de révision de mémoire.",
+      "Choose a model API for auxiliary tasks": "Choisissez un modèle accessible par API pour les tâches auxiliaires",
       "Automatic memory review must be on or off": "Activez ou désactivez la révision automatique de la mémoire",
       "Automatic skill & AGENTS.md suggestions": "Suggestions automatiques de compétences et d’AGENTS.md",
       "Automatic learning must be on or off": "Activez ou désactivez les suggestions d’apprentissage automatiques",
@@ -23423,6 +23438,9 @@ var init_de = __esm({
       "Use Bot model": "Bot-Modell verwenden",
       "Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.": "Die automatische Speicherprüfung sendet Gesprächsausschnitte und relevante gespeicherte Speichereinträge an den Anbieter des ausgewählten Modells.",
       "Choose a model API for automatic memory review": "Wähle für die automatische Speicherprüfung ein API-Modell",
+      "Auxiliary tasks model": "Modell für Hilfsaufgaben",
+      "Used for compaction decisions, memory summaries, and memory review fallback.": "Wird für Komprimierungsentscheidungen, Speicherzusammenfassungen und als Fallback für die Speicherprüfung verwendet.",
+      "Choose a model API for auxiliary tasks": "Wähle für Hilfsaufgaben ein API-Modell",
       "Automatic memory review must be on or off": "Schalte die automatische Speicherprüfung ein oder aus",
       "Automatic skill & AGENTS.md suggestions": "Automatische Vorschläge für Skills & AGENTS.md",
       "Automatic learning must be on or off": "Schalte automatische Lernvorschläge ein oder aus",
@@ -107219,6 +107237,27 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
             onPick: (ref) => run2(actions.setPrefs({ memoryReviewModel: ref }))
           })
         ) : null,
+        (0, import_react107.createElement)(
+          SettingRow,
+          {
+            key: "auxiliary-model",
+            label: t("Auxiliary tasks model"),
+            className: "bt-set-model",
+            settingId: "auxiliary-model",
+            hint: t("Used for compaction decisions, memory summaries, and memory review fallback.")
+          },
+          (0, import_react107.createElement)(ModelMenu, {
+            bot: { id: "auxiliary-model", name: t("Auxiliary tasks model"), model: prefs.auxiliaryModel },
+            roster: { models: (roster.models ?? []).filter((model) => !isLocalRoute(model.ref)) },
+            actions,
+            run: run2,
+            wide: true,
+            withEfforts: false,
+            disabled: readOnly,
+            unsetLabel: t("Use Bot model"),
+            onPick: (ref) => run2(actions.setPrefs({ auxiliaryModel: ref }))
+          })
+        ),
         roster.learningAvailable === true ? (0, import_react107.createElement)(
           SettingRow,
           { key: "learning", label: t("Automatic skill & AGENTS.md suggestions"), settingId: "learning" },
@@ -109472,6 +109511,7 @@ var SEARCH_ENTRIES = [
   { id: "memory", label: "Bring up related memory", group: "General", section: "Memory", page: "general", icon: "general", settingId: "memory-recall", expandAdvanced: true, keywords: "memory bring up related memory group bot team memory size recall limits auto 记忆 自动召回 召回 相关记忆 上限" },
   { id: "memory-review", label: "Automatic memory review", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review", expandAdvanced: true, requiresMemoryReview: true, keywords: "model memory review provider automatic 自动记忆审查 自动审查 记忆 审查 模型" },
   { id: "memory-review-model", label: "Automatic memory review model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-review-model", expandAdvanced: true, requiresMemoryReview: true, keywords: "memory review model provider 自动记忆审查模型 记忆审查模型 模型" },
+  { id: "auxiliary-model", label: "Auxiliary tasks model", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "auxiliary-model", expandAdvanced: true, keywords: "auxiliary lightweight background model compaction steward summary memory token cost 辅助任务模型 辅助模型 轻量模型 后台模型 省token 压缩 摘要" },
   { id: "learning", label: "Automatic skill & AGENTS.md suggestions", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "learning", expandAdvanced: true, requiresLearning: true, keywords: "learning skill agents md suggestions 自动学习 技能 规则 建议" },
   { id: "memory-limit-group", label: "Group memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-group", expandAdvanced: true, keywords: "group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量" },
   { id: "memory-limit-bot", label: "Bot memory size", group: "General", section: "Advanced", page: "general", icon: "general", settingId: "memory-limit-bot", expandAdvanced: true, keywords: "bot memory size limit characters Bot 记忆上限 记忆大小 容量" },
@@ -110016,6 +110056,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
     pref("memory-review", "Automatic memory review", "Memory", { kind: "switch", value: roster.memoryReview === true }, (memoryReview) => ({ memoryReview }));
     pref("memory-review-model", "Automatic memory review model", "Memory", { kind: "model", value: prefs.memoryReviewModel ?? null, nullable: true }, (memoryReviewModel) => ({ memoryReviewModel }));
   }
+  pref("auxiliary-model", "Auxiliary tasks model", "General", { kind: "model", value: prefs.auxiliaryModel ?? null, nullable: true }, (auxiliaryModel) => ({ auxiliaryModel }));
   if (roster.learningAvailable === true) pref("learning", "Automatic skill & AGENTS.md suggestions", "Memory", { kind: "switch", value: roster.learningEnabled === true }, (learning) => ({ learning }));
   for (const [scope, label, size] of [["group", "Group memory size", 12e3], ["bot", "Bot memory size", 8e3], ["team", "Team memory size", 4e3]]) {
     pref(`memory-limit-${scope}`, label, "Memory", { kind: "number", value: prefs.memoryLimits?.[scope] ?? size, min: 1e3, max: 2e5, step: 1e3 }, (value) => ({ memoryLimits: { [scope]: value } }));

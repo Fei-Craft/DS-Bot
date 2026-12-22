@@ -2318,52 +2318,54 @@ export function install(rt) {
     const request = stewardRequest({ lines, midTurn, checkpoints, group, openThreads, toolSummary })
     // A part on a local agent CLI asks its own CLI and model, in a one-off session.
     if (local) return parseDecision(stripReasoning(await rt.localAgentAsk(agent.id, { system: STEWARD_SYSTEM, prompt: request, signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS) })))
-    const route = own
-    // The decision needs no long thinking: the cheapest level first. A gateway or
-    // adaptive-only model that rejects that ask gets one retry without it — the
-    // steward failing entirely would default the decision blind (#4057).
-    // `plan` is the single object the ask actually sends, shared with the error
-    // judgment below: re-planning beside the call would let the two drift apart —
-    // including nondeterministic effort ordering — so what was judged could differ
-    // from what was sent (#4057 review).
-    const askOnce = async (plan) => {
-      const { effort, limit } = plan
-      const callOptions = {
-        provider: route.provider,
-        model: route.model,
-        ...(effort === undefined ? {} : { reasoningEffort: effort }),
-        system: STEWARD_SYSTEM,
-        messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
-        maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
-        sessionId: session.id,
-        // The steward decides whether and how room is made; it is no compaction
-        // checkpoint itself, so gateways that refuse 'compaction' still answer it,
-        // while its usage stays in the "Compaction and handoff" bucket through the tag.
-        purpose: 'steward',
-        signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+    const auxParsed = splitRef(state.prefs?.auxiliaryModel)
+    const botId = rt.selfOf?.(agent.id)
+    const auxAllowed = auxParsed?.model
+      && rt.isLocalAgentRoute?.(auxParsed.provider) !== true
+      && (rt.isPrivate?.(botId) !== true || auxParsed.provider === own.provider)
+    const askStewardOn = async (route) => {
+      const askOnce = async (plan) => {
+        const { effort, limit } = plan
+        const callOptions = {
+          provider: route.provider,
+          model: route.model,
+          ...(effort === undefined ? {} : { reasoningEffort: effort }),
+          system: STEWARD_SYSTEM,
+          messages: rt.tagUsage([{ role: 'user', content: [{ type: 'text', text: request }] }], { sessionId: agent.id, kind: 'compaction' }),
+          maxTokens: Math.min(STEWARD_MAX_TOKENS, limit),
+          sessionId: session.id,
+          // The steward decides whether and how room is made; it is no compaction
+          // checkpoint itself, so gateways that refuse 'compaction' still answer it,
+          // while its usage stays in the "Compaction and handoff" bucket through the tag.
+          purpose: 'steward',
+          signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+        }
+        const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
+        const finish = assembler.finish
+        if (finish.kind === 'error' || finish.kind === 'aborted') {
+          throw finishFailureError(finish)
+        }
+        return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
       }
-      const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
-      const finish = assembler.finish
-      if (finish.kind === 'error' || finish.kind === 'aborted') {
-        throw finishFailureError(finish)
+      const firstPlan = await notePlan(route, { skipOff: false })
+      try {
+        return await askOnce(firstPlan)
+      } catch (error) {
+        if (firstPlan.effort !== 'off' || !isOffEffortRefusal(error)) throw error
+        const retryPlan = await notePlan(route, { skipOff: true })
+        if (retryPlan.effort === undefined || retryPlan.effort === 'off' || retryPlan.effort === firstPlan.effort) throw error
+        rt.warn('ds-bot: the steward\'s off-level ask was rejected on %s/%s; asking again at a positive thinking level: %s', route.provider, route.model, error?.message ?? error)
+        return askOnce(retryPlan)
       }
-      return parseDecision(stripReasoning(assembler.blocks().filter(block => block.type === 'text').map(block => block.text).join('\n')))
     }
-    const firstPlan = await notePlan(route, { skipOff: false })
-    try {
-      return await askOnce(firstPlan)
-    } catch (error) {
-      // The retry is owed exactly when the ask that actually went out carried 'off' AND
-      // the refusal accuses the request-level thinking switch AND a positive-level
-      // retry would send something different. A first ask at any other level fails
-      // again byte-for-byte at the same or a missing level, and a bare 400 against
-      // 'off' is the ask's own shape — retrying either heals nothing (#4057 review).
-      if (firstPlan.effort !== 'off' || !isOffEffortRefusal(error)) throw error
-      const retryPlan = await notePlan(route, { skipOff: true })
-      if (retryPlan.effort === undefined || retryPlan.effort === 'off' || retryPlan.effort === firstPlan.effort) throw error
-      rt.warn('ds-bot: the steward\'s off-level ask was rejected on %s/%s; asking again at a positive thinking level: %s', route.provider, route.model, error?.message ?? error)
-      return askOnce(retryPlan)
+    if (auxAllowed && (auxParsed.provider !== own.provider || auxParsed.model !== own.model)) {
+      try {
+        return await askStewardOn(auxParsed)
+      } catch (error) {
+        rt.warn('ds-bot: steward on auxiliary model %s/%s failed, falling back to session model: %s', auxParsed.provider, auxParsed.model, error?.message ?? error)
+      }
     }
+    return askStewardOn(own)
   }
 
   // Structured live signals proving work is still under way on this part. Checking

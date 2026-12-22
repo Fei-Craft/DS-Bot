@@ -171,6 +171,17 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           unsetLabel: t('Use Bot model'),
           onPick: ref => run(actions.setPrefs({ memoryReviewModel: ref })),
         })) : null,
+        h(SetRow, {
+          key: 'auxiliary-model', label: t('Auxiliary tasks model'), className: 'bt-set-model', settingId: 'auxiliary-model',
+          hint: t('Used for compaction decisions, memory summaries, and memory review fallback.'),
+        },
+        h(ModelMenu, {
+          bot: { id: 'auxiliary-model', name: t('Auxiliary tasks model'), model: prefs.auxiliaryModel },
+          roster: { models: (roster.models ?? []).filter(model => !isLocalRoute(model.ref)) },
+          actions, run, wide: true, withEfforts: false, disabled: readOnly,
+          unsetLabel: t('Use Bot model'),
+          onPick: ref => run(actions.setPrefs({ auxiliaryModel: ref })),
+        })),
         roster.learningAvailable === true ? h(SetRow, { key: 'learning', label: t('Automatic skill & AGENTS.md suggestions'), settingId: 'learning' },
           h(Switch, { label: t('Automatic skill & AGENTS.md suggestions'), on: roster.learningEnabled === true, disabled: readOnly, onChange: learning => run(actions.setPrefs({ learning })) })) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => h(SetRow, { key: scope, label: t(label), settingId: `memory-limit-${scope}` },

@@ -2506,9 +2506,12 @@ export function install(rt) {
       ? historyOf()
       : (() => { try { return agent.session?.deriveMessages?.() ?? [] } catch { return [] } })()
     const shown = new Set(
-      history
-        .filter(message => isRecalled(message) && (epoch === 0 || (message.source?.epoch ?? 0) >= epoch))
-        .flatMap(message => message.source.ids ?? []),
+      [...history, ...front, ...decision.messages]
+        .filter(message => (
+          (isRecalled(message) || message?.source?.kind === MEMORY_UPDATE_SOURCE)
+          && (epoch === 0 || (message.source?.epoch ?? 0) >= epoch)
+        ))
+        .flatMap(message => message.source?.ids ?? []),
     )
     const own = ownScope(bot.id)
     const scopes = [own, ...(roomId === undefined ? [] : [groupScope(roomId)]), TEAM]
@@ -2809,11 +2812,15 @@ export function install(rt) {
     const nextGroup = groupMatched.length > 0 && gCursor !== undefined ? advanceCursor(gCursor, groupMatched) : undefined
     const nextBase = advanceCursor(baseCursor, gCursor !== undefined ? ownTeamMatched : matched)
     const text = updateText(changes, bot)
+    const epoch = contextRuntime.epochOf(sessionId)
+    const updatedIds = [...new Set(changes.map(change => change.entryId).filter(Boolean))]
     const message = createUserMessage({
       content: [{ type: 'text', text }],
       source: {
         kind: MEMORY_UPDATE_SOURCE,
         form: 'snapshot',
+        epoch,
+        ...(updatedIds.length > 0 ? { ids: updatedIds } : {}),
         ownWatermark: { time: nextBase.time, ...(nextBase.ids === undefined ? {} : { ids: [...nextBase.ids] }) },
         ...(nextGroup === undefined ? {} : { groupWatermark: { time: nextGroup.time, ...(nextGroup.ids === undefined ? {} : { ids: [...nextGroup.ids] }) } }),
         sections: [{ name: MEMORY_UPDATE_SOURCE, text }],
@@ -2837,7 +2844,8 @@ export function install(rt) {
       const next = isExpired(after, day) ? '' : after.text
       if (old === next) return []
       const op = old === '' ? 'add' : next === '' ? 'remove' : 'replace'
-      return [{ ...row, op, before: old, after: next }]
+      const id = next !== '' ? entryId(after) : undefined
+      return [{ ...row, op, before: old, after: next, ...(id ? { entryId: id } : {}) }]
     })
   }
 
@@ -3309,9 +3317,33 @@ export function install(rt) {
     }
   }
 
+  const auxiliaryModelRoute = (bot) => {
+    const route = splitRef(state.prefs.auxiliaryModel)
+    if (!route?.model || rt.isLocalAgentRoute?.(route.provider) === true) return undefined
+    if (bot !== undefined && rt.isPrivate?.(bot.id) === true) {
+      const ownProvider = splitRef(bot.model ?? bot.appliedModel)?.provider
+      if (ownProvider !== undefined && ownProvider !== route.provider) return undefined
+    }
+    return route
+  }
+
+  const auxiliaryShot = async (bot, system, text, tag, options = {}) => {
+    const auxRoute = auxiliaryModelRoute(bot)
+    if (auxRoute === undefined) return botShot(bot, system, text, tag, options)
+    try {
+      return await botShot(bot, system, text, tag, { ...options, reviewRoute: auxRoute })
+    } catch (error) {
+      if (options.signal?.aborted || error?.code === 'MEMORY_CROSS_PROVIDER_SKIPPED') throw error
+      rt.warn?.('ds-bot: auxiliary model %s/%s failed for memory task, falling back to Bot model: %s', auxRoute.provider, auxRoute.model, error?.message ?? error)
+      return botShot(bot, system, text, tag, options)
+    }
+  }
+
   const reviewShot = (bot, system, text, tag, signal, options = {}) => {
-    const route = splitRef(state.prefs.memoryReviewModel)
-    const reviewRoute = route?.model && !rt.isLocalAgentRoute?.(route.provider) ? route : undefined
+    const explicit = splitRef(state.prefs.memoryReviewModel)
+    const reviewRoute = explicit?.model && !rt.isLocalAgentRoute?.(explicit.provider)
+      ? explicit
+      : auxiliaryModelRoute(bot)
     return botShot(bot, system, text, tag, { ...options, reviewRoute, signal })
   }
 
@@ -3420,7 +3452,8 @@ export function install(rt) {
 
   function startSummary(panel, loaded, language, hash, day) {
     const { keeper } = panel
-    const model = keeper.model
+    const auxRoute = auxiliaryModelRoute(keeper)
+    const model = auxRoute ? `${auxRoute.provider}/${auxRoute.model}` : keeper.model
     const job = (async () => {
       const budget = await panelBudget(keeper)
       if (panel.group && rt.groupVaultUnavailable?.()) return
@@ -3432,7 +3465,7 @@ export function install(rt) {
             team: boundedSummaryLines(loaded.team, Math.floor(budget * 0.3), day),
             language,
           })
-      const raw = await botShot(keeper, SUMMARY_SYSTEM, projectMemory(panel.group ? panel.id : undefined, request), panel.tag)
+      const raw = await auxiliaryShot(keeper, SUMMARY_SYSTEM, projectMemory(panel.group ? panel.id : undefined, request), panel.tag)
       if (panel.group && rt.groupVaultUnavailable?.()) return
       const text = panel.group ? rt.redactGroupVault?.(panel.tag.sessionId, raw) ?? raw : raw
       const value = { hash, text: text.slice(0, SUMMARY_TEXT_MAX), at: Date.now() }
@@ -3461,7 +3494,9 @@ export function install(rt) {
     const hash = createHash('sha256').update(JSON.stringify([language, ...Object.values(loaded).map(files => activeLinesFor(files, day))])).digest('hex')
     const [saved, tidy] = await Promise.all([savedSummaryAsync(panel.id), tidyViewAsync(panel.scopes)])
     const prior = summaryFailures.get(panel.id)
-    const failed = prior?.hash === hash && prior.model === panel.keeper?.model ? prior : undefined
+    const summaryAux = panel.keeper === undefined ? undefined : auxiliaryModelRoute(panel.keeper)
+    const summaryModel = summaryAux ? `${summaryAux.provider}/${summaryAux.model}` : panel.keeper?.model
+    const failed = prior?.hash === hash && prior.model === summaryModel ? prior : undefined
     const wanted = body.regenerate === true || (body.summarize === true && saved?.hash !== hash && failed === undefined)
     if (wanted && activeCount > 0 && panel.keeper !== undefined && !summarizing.has(panel.id)) startSummary(panel, loaded, language, hash, day)
     return {
@@ -3496,7 +3531,7 @@ export function install(rt) {
     const loadedScopes = await settled(async () => Promise.all(Object.entries(panel.scopes).map(async ([tag, scope]) => [tag, await loadScopeAsync(scope)])))
     const { numbered, left } = boundedAskEntries(loadedScopes, text, budget)
     const request = askRequest({ name: panel.name, group: panel.group, numbered, left, language: languageNow(), text })
-    const answer = parseAsk(await botShot(panel.keeper, askSystem(panel.group), projectMemory(panel.group ? panel.id : undefined, request), panel.tag))
+    const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), projectMemory(panel.group ? panel.id : undefined, request), panel.tag))
     const meta = { source: 'memory panel', by: 'user', added: today() }
     const home = panel.group ? 'group' : 'own'
     const changes = []

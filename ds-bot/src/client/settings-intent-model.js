@@ -126,6 +126,7 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
     pref('memory-review', 'Automatic memory review', 'Memory', { kind: 'switch', value: roster.memoryReview === true }, memoryReview => ({ memoryReview }))
     pref('memory-review-model', 'Automatic memory review model', 'Memory', { kind: 'model', value: prefs.memoryReviewModel ?? null, nullable: true }, memoryReviewModel => ({ memoryReviewModel }))
   }
+  pref('auxiliary-model', 'Auxiliary tasks model', 'General', { kind: 'model', value: prefs.auxiliaryModel ?? null, nullable: true }, auxiliaryModel => ({ auxiliaryModel }))
   if (roster.learningAvailable === true) pref('learning', 'Automatic skill & AGENTS.md suggestions', 'Memory', { kind: 'switch', value: roster.learningEnabled === true }, learning => ({ learning }))
   for (const [scope, label, size] of [['group', 'Group memory size', 12_000], ['bot', 'Bot memory size', 8_000], ['team', 'Team memory size', 4_000]]) {
     pref(`memory-limit-${scope}`, label, 'Memory', { kind: 'number', value: prefs.memoryLimits?.[scope] ?? size, min: 1_000, max: 200_000, step: 1_000 }, value => ({ memoryLimits: { [scope]: value } }))
