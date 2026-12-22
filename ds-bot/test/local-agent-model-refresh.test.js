@@ -180,6 +180,44 @@ test('a workspace refresh during an identity gate reports busy without a failure
   release()
 })
 
+test('a workspace version revalidation keeps the last displayed list as the change baseline', async (t) => {
+  const route = 'local-opencode'
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-ws-baseline-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  let reply = [{ id: 'old', name: 'Old' }]
+  const { adapter } = makeAdapter(t, { engines: { [route]: async () => reply } })
+  const events = []
+  adapter.deps.rt.publishFeed = (...args) => events.push(args)
+  await adapter.selectableModelsInWorkspace(route, cwd)
+  events.length = 0
+  const revision = adapter.workspaceModelRevisions.get(route) ?? 0
+  reply = [{ id: 'new', name: 'New' }]
+  const choices = await adapter.selectableModelsInWorkspace(route, cwd, {
+    refresh: true,
+    // A version re-check expires the cached probes before the new listing.
+    beforeRefresh: async () => { adapter.workspaceModelProbes.delete(route) },
+  })
+  assert.deepEqual(choices.map(model => model.id), ['default', 'new'])
+  assert.ok((adapter.workspaceModelRevisions.get(route) ?? 0) > revision, 'the refreshed list is announced')
+  assert.deepEqual(events, [['live', {}]])
+})
+
+test('a hard identity invalidation bumps the workspace revision and drops cached choices', async (t) => {
+  const route = 'local-opencode'
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-ws-invalidate-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const { adapter } = makeAdapter(t, { engines: { [route]: async () => [{ id: 'old', name: 'Old' }] } })
+  const events = []
+  adapter.deps.rt.publishFeed = (...args) => events.push(args)
+  await adapter.selectableModelsInWorkspace(route, cwd)
+  events.length = 0
+  const revision = adapter.workspaceModelRevisions.get(route) ?? 0
+  adapter.dropModelCache(route)
+  assert.ok((adapter.workspaceModelRevisions.get(route) ?? 0) > revision)
+  assert.deepEqual(events, [['live', {}]])
+  assert.equal(adapter.workspaceModelProbes.get(route), undefined, 'the old identity workspace choices are gone')
+})
+
 test('a stale workspace SWR read announces its refreshed choices', async (t) => {
   const route = 'local-opencode'
   const cwd = mkdtempSync(join(tmpdir(), 'dsb-ws-announce-'))

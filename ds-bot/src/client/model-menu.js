@@ -360,6 +360,14 @@ export function useAgentModels(actions) {
       (error) => {
         if (tokensRef.current[route] !== token) return undefined
         if (refresh) refreshingRef.current.delete(route)
+        if (options.workDir !== undefined && options.clearWorkspace === true) {
+          setWorkspaceModels((previous) => {
+            if (!(route in previous)) return previous
+            const next = { ...previous }
+            delete next[route]
+            return next
+          })
+        }
         setReadingRoutes((previous) => {
           if (previous[route] !== token) return previous
           const next = { ...previous }
@@ -424,7 +432,7 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
         const revision = keys[route] ?? 0
         if (revision === 0 || workspaceKeysRef.current[route] === revision) continue
         workspaceKeysRef.current[route] = revision
-        void readModels(route)
+        void readModels(route, { clearWorkspace: true })
       }
     }).catch(() => {})
     return () => { live = false }

@@ -71023,6 +71023,14 @@ function useAgentModels(actions) {
       (error) => {
         if (tokensRef.current[route] !== token) return void 0;
         if (refresh) refreshingRef.current.delete(route);
+        if (options.workDir !== void 0 && options.clearWorkspace === true) {
+          setWorkspaceModels((previous) => {
+            if (!(route in previous)) return previous;
+            const next = { ...previous };
+            delete next[route];
+            return next;
+          });
+        }
         setReadingRoutes((previous) => {
           if (previous[route] !== token) return previous;
           const next = { ...previous };
@@ -71080,7 +71088,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
         const revision = keys[route] ?? 0;
         if (revision === 0 || workspaceKeysRef.current[route] === revision) continue;
         workspaceKeysRef.current[route] = revision;
-        void readModels(route);
+        void readModels(route, { clearWorkspace: true });
       }
     }).catch(() => {
     });

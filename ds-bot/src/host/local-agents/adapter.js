@@ -734,9 +734,11 @@ export class LocalAgentAdapter extends LlmAdapter {
   }
 
   async probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh, beforeRefresh) {
+    // Keep the last displayed list as the change baseline: a version re-check
+    // may expire the cached probes before the new probe runs.
+    const previousChoices = this.workspaceProbesFor(route).get(listingKey)?.choices
     if (beforeRefresh !== undefined) await beforeRefresh()
     const epoch = this.modelEpochOf(route)
-    const previousChoices = this.workspaceProbesFor(route).get(listingKey)?.choices
     let inspected
     const models = await this.askModels(route, epoch, cwd, undefined, { refresh, publishWorkspaceModels: options => { inspected = options } })
     const available = this.modelEpochOf(route) === epoch && !this.disposed && !this.hasRouteGate(route) && !this.closingRoutes.has(route)
@@ -900,6 +902,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.workspaceModelProbes.delete(route)
       this.probes.delete(route)
       this.engines.get(route)?.invalidateListed?.()
+      this.workspaceModelRevisions.set(route, (this.workspaceModelRevisions.get(route) ?? 0) + 1)
+      this.deps.rt?.publishFeed?.('live', {})
     }
   }
 
