@@ -1906,28 +1906,65 @@ export function install(rt, hooks = {}) {
   // Matches a client-supplied `root` / `expectedRoot` against already-authorized roots
   // without issuing absolute-path filesystem calls on Windows (purely lexical direct match,
   // or handle-relative `winOpener` when available; fails closed without `lstat`/`realpath`).
-  const matchAuthorizedRoot = async (rawDir, roots, platform = (typeof hooks.platform === 'string' ? hooks.platform : process.platform)) => {
+  const matchAuthorizedRoot = async (
+    rawDir,
+    roots,
+    platform = (typeof hooks.platform === 'string' ? hooks.platform : process.platform),
+    { allowSubroot = false } = {},
+  ) => {
     const wanted = typeof rawDir === 'string' ? rawDir.trim() : ''
     if (wanted === '' || wanted.includes('\0') || isWindowsDeviceNamespace(wanted, platform) || isPseudoFilesystemPath(wanted, platform)) return null
     const direct = roots.find(entry => sameRootPath(entry.path, wanted) || sameRootPath(entry.path, resolve(wanted)))
     if (direct) return direct
-    if (isUncPath(wanted, platform)) return null
+    const byDepth = [...roots].sort((a, b) => b.path.length - a.path.length)
+    const findContaining = candidate => byDepth.find(entry => withinRoot(candidate, entry.path)) ?? null
+    const resolveSubroot = async (candidate) => {
+      if (!allowSubroot) return null
+      if (!findContaining(candidate)) return null
+      if (await isProtectedData(candidate)) return null
+      return { path: candidate, name: basename(candidate) || candidate, primary: false }
+    }
+    if (isUncPath(wanted, platform)) {
+      if (!allowSubroot) return null
+      // Guard remote UNC subroots lexically against authorized roots before any handle/fs access.
+      const resolvedWanted = resolve(wanted)
+      if (!findContaining(resolvedWanted)) return null
+      if (platform === 'win32') {
+        const winOpener = resolveWinNoReparseOpener()
+        if (!winOpener) return null
+        let res
+        try {
+          res = await winOpener(resolvedWanted, roots.map(entry => entry.path), { allowDir: true, followReparse: false })
+        } catch {
+          return null
+        }
+        await res?.handle?.close?.().catch(() => {})
+        if (!res?.isDirectory || !res?.fdPath) return null
+        return resolveSubroot(res.fdPath)
+      }
+      const realWanted = await rt.real(wanted)
+      if (!(await rt.isFolder(realWanted))) return null
+      return resolveSubroot(realWanted)
+    }
     if (platform === 'win32') {
       const winOpener = resolveWinNoReparseOpener()
       if (!winOpener) return null
       const allowedPaths = roots.map(entry => entry.path)
       let res
       try {
-        res = await winOpener(resolve(wanted), allowedPaths, { allowDir: true, followReparse: true })
+        res = await winOpener(resolve(wanted), allowedPaths, { allowDir: true, followReparse: !allowSubroot })
       } catch {
         return null
       }
       await res?.handle?.close?.().catch(() => {})
       if (!res?.isDirectory || !res?.fdPath) return null
-      return roots.find(entry => sameRootPath(entry.path, res.fdPath)) ?? null
+      return roots.find(entry => sameRootPath(entry.path, res.fdPath)) ?? resolveSubroot(res.fdPath)
     }
     const realWanted = await rt.real(wanted)
-    return roots.find(entry => sameRootPath(entry.path, realWanted)) ?? null
+    const exact = roots.find(entry => sameRootPath(entry.path, realWanted))
+    if (exact) return exact
+    if (!allowSubroot || !(await rt.isFolder(realWanted))) return null
+    return resolveSubroot(realWanted)
   }
 
   // Verified caller identity derived solely from session ownership (never from client `botIdHint`),
@@ -1980,6 +2017,7 @@ export function install(rt, hooks = {}) {
     await rt.load()
     let raw
     let configuredRaw
+    let liveError = null
     if (typeof sessionId === 'string' && sessionId !== '') {
       const scope = resolveSessionScope(sessionId, botIdHint)
       const taskEntry = rt.taskBySession?.(sessionId)?.task
@@ -2004,27 +2042,31 @@ export function install(rt, hooks = {}) {
             raw = liveRaw
           } else {
             const realLive = await rt.real(liveRaw)
-            if (await isProtectedData(realLive)) throw refused('Workspace folder is inside protected data')
-            const realConfigured = configuredRaw !== undefined ? await rt.real(configuredRaw) : null
-            let withinScope = realConfigured !== null && withinRoot(realLive, realConfigured)
-            if (!withinScope && typeof rt.extraDirsOf === 'function' && (scope.botId !== undefined || scope.roomId !== undefined)) {
-              for (const dir of rt.extraDirsOf({ botId: scope.botId, roomId: scope.roomId })) {
-                if (typeof dir !== 'string' || dir.trim() === '') continue
-                const realExtra = await rt.real(dir)
-                if (withinRoot(realLive, realExtra)) {
-                  withinScope = true
-                  break
+            if (await isProtectedData(realLive)) {
+              // Defer throwing so explicit configured/extra roots remain reachable under `allowMissingPrimary`.
+              liveError = refused('Workspace folder is inside protected data')
+            } else {
+              const realConfigured = configuredRaw !== undefined ? await rt.real(configuredRaw) : null
+              let withinScope = realConfigured !== null && withinRoot(realLive, realConfigured)
+              if (!withinScope && typeof rt.extraDirsOf === 'function' && (scope.botId !== undefined || scope.roomId !== undefined)) {
+                for (const dir of rt.extraDirsOf({ botId: scope.botId, roomId: scope.roomId })) {
+                  if (typeof dir !== 'string' || dir.trim() === '') continue
+                  const realExtra = await rt.real(dir)
+                  if (withinRoot(realLive, realExtra)) {
+                    withinScope = true
+                    break
+                  }
                 }
               }
+              raw = withinScope ? liveRaw : configuredRaw
             }
-            raw = withinScope ? liveRaw : configuredRaw
           }
         } else if (hasConfiguredScope) {
           raw = configuredRaw
         }
       }
     }
-    return { base: raw ?? rt.teamFolder() ?? resolve(rt.defaultTeamFolder()), configuredRaw }
+    return { base: raw ?? rt.teamFolder() ?? resolve(rt.defaultTeamFolder()), configuredRaw, liveError }
   }
 
   const resolveActiveRoot = async (base) => {
@@ -2035,7 +2077,8 @@ export function install(rt, hooks = {}) {
   }
 
   const resolveWorkspaceRoot = async (sessionId, botIdHint = '') => {
-    const { base } = await resolveWorkspaceLocation(sessionId, botIdHint)
+    const { base, liveError } = await resolveWorkspaceLocation(sessionId, botIdHint)
+    if (liveError) throw liveError
     return resolveActiveRoot(base)
   }
 
@@ -2063,10 +2106,11 @@ export function install(rt, hooks = {}) {
   // When `allowMissingPrimary` is true, a missing or protected primary folder does not
   // hide surviving extra folders (while remaining excluded from the returned roots).
   const collectWorkspaceRoots = async (sessionId, { allowMissingPrimary = false, botId = '', includeConfiguredRoot = false } = {}) => {
-    const { base, configuredRaw } = await resolveWorkspaceLocation(sessionId, botId)
+    const { base, configuredRaw, liveError } = await resolveWorkspaceLocation(sessionId, botId)
     let primaryRoot = null
     let primaryError = null
     try {
+      if (liveError) throw liveError
       primaryRoot = await resolveActiveRoot(base)
     } catch (error) {
       if (!allowMissingPrimary || (error?.code !== 'bot/not-found' && error?.code !== 'bot/refused')) throw error
@@ -2096,7 +2140,7 @@ export function install(rt, hooks = {}) {
 
     const wanted = typeof requestedRoot === 'string' ? requestedRoot.trim() : ''
     if (wanted !== '') {
-      const matched = await matchAuthorizedRoot(wanted, roots)
+      const matched = await matchAuthorizedRoot(wanted, roots, undefined, { allowSubroot: includeConfiguredRoot })
       if (!matched) throw refused('Workspace folder is not allowed for this session')
       return { root: matched.path, roots }
     }
@@ -2519,8 +2563,25 @@ export function install(rt, hooks = {}) {
     }
   }
 
+  const isWatchSessionAuthorized = async (session) => {
+    if (session.closed || disposed) return false
+    try {
+      const currentRoots = await resolveWorkspaceRoots(session.sessionId, {
+        allowMissingPrimary: true,
+        botId: session.botId,
+        includeConfiguredRoot: true,
+      })
+      if (session.closed || disposed) return false
+      return Boolean(await matchAuthorizedRoot(session.root, currentRoots, undefined, { allowSubroot: true }))
+    } catch {
+      return false
+    }
+  }
+
   async function watchWorkspace(realRoot, body = {}) {
     if (disposed) throw refused('Host is shutting down')
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    const botId = typeof body.botId === 'string' ? body.botId.trim() : ''
     const requestedId = typeof body.watchId === 'string' && body.watchId.trim() !== '' ? body.watchId.trim() : null
     const extraDirs = Array.isArray(body.dirs)
       ? body.dirs.filter(d => typeof d === 'string' && d !== '' && !isIgnoredWatchRel(d)).slice(0, MAX_WATCH_DIRS)
@@ -2552,18 +2613,53 @@ export function install(rt, hooks = {}) {
         rootWatch.overflow = false
         return
       }
-      const paths = [...rootWatch.dirtyPaths]
-      const overflow = rootWatch.overflow
-      rootWatch.dirtyPaths.clear()
-      rootWatch.overflow = false
-      const watchIds = [...rootWatch.sessions].map(s => s.id)
-      emitLocal('workspace-changed', {
-        watchId: watchIds[0] ?? null,
-        watchIds,
-        root: rootWatch.root,
-        paths,
-        overflow,
-      })
+      if (rootWatch.flushing) {
+        rootWatch.pendingFlush = true
+        return
+      }
+      rootWatch.flushing = true
+      const runFlush = async () => {
+        try {
+          while (!rootWatch.closed && !disposed && rootWatch.sessions.size > 0) {
+            rootWatch.pendingFlush = false
+            const paths = [...rootWatch.dirtyPaths]
+            const overflow = rootWatch.overflow
+            rootWatch.dirtyPaths.clear()
+            rootWatch.overflow = false
+            const snapshot = [...rootWatch.sessions]
+            const authorizedSessions = []
+            const revokedIds = []
+            for (const session of snapshot) {
+              if (session.closed || !rootWatch.sessions.has(session)) continue
+              const ok = await isWatchSessionAuthorized(session)
+              if (rootWatch.closed || disposed) return
+              if (session.closed || !rootWatch.sessions.has(session)) continue
+              if (ok) authorizedSessions.push(session)
+              else revokedIds.push(session.id)
+            }
+            for (const id of revokedIds) {
+              unwatchWorkspace({ watchId: id })
+            }
+            if (rootWatch.closed || disposed) return
+            const watchIds = authorizedSessions
+              .filter(session => !session.closed && rootWatch.sessions.has(session))
+              .map(session => session.id)
+            if (watchIds.length > 0) {
+              emitLocal('workspace-changed', {
+                watchId: watchIds[0],
+                watchIds,
+                root: rootWatch.root,
+                paths,
+                overflow,
+              })
+            }
+            if (!rootWatch.pendingFlush) break
+          }
+        } finally {
+          rootWatch.flushing = false
+        }
+      }
+      void trackWatchOp(runFlush())
     }
 
     const isWatchedPathProtected = (rootWatch, rel) => {
@@ -2761,8 +2857,11 @@ export function install(rt, hooks = {}) {
     if (disposed) throw refused('Host is shutting down')
     const rootKey = rootKeyOf(realRoot)
 
-    // Reuse or replace an existing watch session id.
+    // Reuse or replace an existing watch session id owned by the same caller.
     const existingSession = requestedId ? watchSessions.get(requestedId) : undefined
+    if (existingSession && !existingSession.closed && (existingSession.sessionId !== sessionId || existingSession.botId !== botId)) {
+      throw refused('Watch ID belongs to another session')
+    }
     if (existingSession && existingSession.rootKey === rootKey && !existingSession.closed) {
       const rootWatch = rootWatches.get(rootKey)
       if (rootWatch && !rootWatch.closed) {
@@ -2821,6 +2920,8 @@ export function install(rt, hooks = {}) {
         overflow: false,
         debounceTimer: null,
         maxWaitTimer: null,
+        flushing: false,
+        pendingFlush: false,
         closed: false,
       }
       rootWatches.set(rootKey, rootWatch)
@@ -2831,6 +2932,8 @@ export function install(rt, hooks = {}) {
     const id = requestedId ?? `watch-${randomUUID().slice(0, 8)}`
     const session = {
       id,
+      sessionId,
+      botId,
       rootKey,
       root: realRoot,
       dirs: new Set(extraDirs),
@@ -3023,7 +3126,7 @@ export function install(rt, hooks = {}) {
       if (disposed) {
         return new Response('Host is shutting down', { status: 503, headers: { 'cache-control': 'no-store' } })
       }
-      if (!currentRoots.some(r => sameRootPath(r.path, entry.root))) {
+      if (!(await matchAuthorizedRoot(entry.root, currentRoots, undefined, { allowSubroot: true }))) {
         mediaTokens.delete(token)
         return new Response('Forbidden', { status: 403, headers: { 'cache-control': 'no-store' } })
       }
@@ -3144,12 +3247,20 @@ export function install(rt, hooks = {}) {
       && targetHint !== ''
       && !targetHint.includes('\0')
       && isAbsolute(expandReadPath(targetHint, false))
+    const requestedWatchId = name === 'watch' && typeof body.watchId === 'string' && body.watchId.trim() !== '' ? body.watchId.trim() : null
+    const existingWatch = requestedWatchId ? watchSessions.get(requestedWatchId) : undefined
+    if (existingWatch && !existingWatch.closed && (existingWatch.sessionId !== sessionId || existingWatch.botId !== botIdHint)) {
+      throw refused('Watch ID belongs to another session')
+    }
     let realRoot
     let roots
     let primaryError = null
     try {
       ({ root: realRoot, roots } = await resolveSelectedRoot(sessionId, requestedRoot, targetHint, botIdHint, { includeConfiguredRoot }))
     } catch (error) {
+      if (name === 'watch' && existingWatch && !existingWatch.closed && watchSessions.get(requestedWatchId) === existingWatch) {
+        unwatchWorkspace({ watchId: existingWatch.id })
+      }
       if (name === 'list' && (body.path ?? '') === '' && requestedRoot === '' && error?.code === 'bot/not-found') {
         const fallback = rt.teamFolder() ?? resolve(rt.defaultTeamFolder())
         const fallbackName = basename(fallback) || fallback
@@ -3886,7 +3997,7 @@ export function install(rt, hooks = {}) {
       ({ root: realRoot, roots } = await resolveSelectedRoot(sessionId, requestedRoot, rawPath, botIdHint, { includeConfiguredRoot: true }))
     } else if (typeof body.expectedRoot === 'string' && body.expectedRoot.trim() !== '') {
       roots = await resolveWorkspaceRoots(sessionId, { allowMissingPrimary: true, botId: botIdHint, includeConfiguredRoot: true })
-      const matched = await matchAuthorizedRoot(body.expectedRoot, roots)
+      const matched = await matchAuthorizedRoot(body.expectedRoot, roots, undefined, { allowSubroot: true })
       if (!matched) {
         throw Object.assign(new Error('Workspace folder changed'), { code: 'bot/stale' })
       }

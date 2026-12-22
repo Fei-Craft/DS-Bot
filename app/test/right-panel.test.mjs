@@ -5985,3 +5985,92 @@ test('Open absolute file preview re-evaluates outsideWorkspace badge, watch regi
     else sandbox.window.dsBotDesktop = prevDesktopApi
   }
 })
+
+test('relative preview reload and auto-refresh reuse the root returned by workspace-read without leaking across file switches', async () => {
+  const prevTestCall = sandbox.__testCall
+  const readCalls = []
+  let feedHandler = null
+  const fakeTeam = {
+    chat: {
+      on: (fn) => {
+        feedHandler = fn
+        return () => { if (feedHandler === fn) feedHandler = null }
+      },
+    },
+    actions: {
+      closeWorkspaceTab: () => {},
+      notice: () => {},
+    },
+    useRoster: sel => sel({ bots: [{ id: 'b1', name: 'Alpha', sessionId: 'b1', workDir: '/proj' }], byId: {}, rooms: [], roomsById: {} }),
+  }
+  sandbox.__testCall = async (endpoint, body) => {
+    if (endpoint === 'workspace-read') {
+      readCalls.push({ ...body })
+      if (body.path === 'other.md') {
+        return { kind: 'markdown', name: 'other.md', path: 'other.md', root: '/proj-other', size: 8, mtimeMs: 1, text: '# Other' }
+      }
+      return { kind: 'markdown', name: 'report.md', path: 'report.md', root: '/proj', size: 10, mtimeMs: readCalls.length, text: `# v${readCalls.length}` }
+    }
+    if (endpoint === 'workspace-watch') return { watchId: 'w-rel', root: body.root || '/proj', recursive: true }
+    if (endpoint === 'workspace-unwatch') return { ok: true }
+    return prevTestCall ? prevTestCall(endpoint, body) : {}
+  }
+
+  const panel1 = {
+    tab: 'preview:rel-1',
+    tabs: ['preview:rel-1'],
+    previews: { 'preview:rel-1': { id: 'preview:rel-1', path: 'report.md', root: null, sessionId: 'b1' } },
+  }
+  const view = mount(RightPanel, { sessionId: 'b1', panel: panel1, team: fakeTeam, visible: true })
+  try {
+    view.render()
+    await tick()
+    let tree = view.render()
+    assert.equal(readCalls.length, 1)
+    assert.equal(readCalls[0].root, undefined)
+    assert.equal(readCalls[0].expectedRoot, undefined)
+
+    // 1. Manual Reload must carry the root returned by the initial workspace-read (`/proj`), with no expectedRoot on retry.
+    const reloadBtn = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Reload')[0]
+    assert.ok(reloadBtn, 'persistent Reload button is rendered')
+    reloadBtn.props.onClick()
+    await tick()
+    tree = view.render()
+    assert.equal(readCalls.length, 2)
+    assert.equal(readCalls[1].root, '/proj', 'reload must reuse data.root for relative preview entry')
+    assert.equal(readCalls[1].expectedRoot, undefined, 'retry reload must omit expectedRoot')
+
+    // 2. Auto-refresh on workspace-changed must also carry `/proj`.
+    tree = openPreviewMore(view, tree)
+    const autoSwitch = all(tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === 'Auto-refresh')[0]
+    assert.ok(autoSwitch, 'Auto-refresh switch is rendered inside More popover')
+    if (autoSwitch.props['aria-checked'] !== true && autoSwitch.props['aria-checked'] !== 'true') {
+      autoSwitch.props.onClick()
+      await tick()
+      tree = view.render()
+    }
+    assert.ok(feedHandler, 'preview watch registers feed listener')
+    feedHandler('workspace-changed', { watchId: 'w-rel', watchIds: ['w-rel'], root: '/proj', paths: ['report.md'], overflow: false })
+    await tick()
+    tree = view.render()
+    assert.equal(readCalls.length, 3)
+    assert.equal(readCalls[2].root, '/proj', 'auto-refresh must reuse data.root for relative preview entry')
+    assert.equal(readCalls[2].expectedRoot, undefined)
+
+    // 3. Switching the same tab ID to a different relative file must NOT leak `/proj`.
+    const panel2 = {
+      tab: 'preview:rel-1',
+      tabs: ['preview:rel-1'],
+      previews: { 'preview:rel-1': { id: 'preview:rel-1', path: 'other.md', root: null, sessionId: 'b1' } },
+    }
+    view.render({ sessionId: 'b1', panel: panel2, team: fakeTeam, visible: true })
+    await tick()
+    assert.equal(readCalls.length, 4)
+    assert.equal(readCalls[3].path, 'other.md')
+    assert.equal(readCalls[3].root, undefined, 'switching files in the same tab must not leak previous data.root')
+    assert.equal(readCalls[3].expectedRoot, undefined)
+  } finally {
+    view.unmount()
+    sandbox.__testCall = prevTestCall
+  }
+})

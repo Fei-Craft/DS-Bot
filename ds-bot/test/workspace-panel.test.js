@@ -407,17 +407,18 @@ test('file previews retain a Bot folder while cwd is an extra folder and revoke 
 test('#3578: a preview can watch its configured root while cwd is an extra folder', async (t) => {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-wp-preview-watch-')))
   t.after(() => rmSync(base, { recursive: true, force: true }))
+  const teamDir = join(base, 'team')
   const workDir = join(base, 'work')
   const extraDir = join(base, 'extra')
   const dshHome = join(base, 'isolated-data')
-  for (const dir of [workDir, extraDir, dshHome]) mkdirSync(dir)
+  for (const dir of [teamDir, workDir, extraDir, dshHome]) mkdirSync(dir)
   const delivered = join(workDir, 'report.md')
   writeFileSync(delivered, '# Delivered report')
 
   const sessionId = 'bot-session'
   const bot = { id: 'author', name: 'Author', sessionId, workDir, extraDirs: [extraDir] }
   const watchers = []
-  const { rt, localFeedEvents } = createRuntime(base, {
+  const { rt, localFeedEvents } = createRuntime(teamDir, {
     dshHome,
     bots: { author: bot },
     liveSessions: new Map([[sessionId, { id: sessionId, header: { cwd: extraDir } }]]),
@@ -448,9 +449,14 @@ test('#3578: a preview can watch its configured root while cwd is an extra folde
     assert.deepEqual(localFeedEvents[0].data.paths, ['report.md'])
 
     bot.workDir = undefined
+    const eventCountBeforeRevoke = localFeedEvents.length
     await assert.rejects(() => rt.workspaceEndpoint('watch', { ...request, watchId: watch.watchId }), { code: 'bot/refused' })
+    assert.equal(watcher.closed, true, 'refused same-session re-register must close the revoked watch')
+    watcher.onEvent('change', 'after-revoke.md')
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(localFeedEvents.length, eventCountBeforeRevoke, 'revoked watch must not emit workspace-changed events')
   } finally {
-    assert.equal((await rt.workspaceEndpoint('unwatch', { watchId: watch.watchId })).removed, true)
+    assert.equal((await rt.workspaceEndpoint('unwatch', { watchId: watch.watchId })).removed, false)
   }
   assert.ok(watchers.every(watcher => watcher.closed))
 })
@@ -4113,4 +4119,309 @@ test('outside-workspace preview blocks Linux pseudo-filesystems, parent-dir swap
   nestedWatchCb('change', 'dsh/bot/workspace/app.js')
   await waitUntil(() => nestedEvents.some(e => e.event === 'workspace-changed'), { label: 'nested workspace subtree event' })
   assert.deepEqual(nestedEvents.filter(e => e.event === 'workspace-changed')[0].data.paths, ['dsh/bot/workspace/app.js'])
+})
+
+test('protected live cwd still allows explicit configured and extra roots across read, open, watch, media, and IPC', async (t) => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-wp-prot-live-extra-')))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const dshHome = join(base, 'dsh-home')
+  const protectedLiveDir = join(dshHome, 'bot', 'live-cwd')
+  const teamDir = join(base, 'team')
+  const workDir = join(base, 'work')
+  const extraDir = join(base, 'extra')
+  for (const dir of [protectedLiveDir, teamDir, workDir, extraDir]) mkdirSync(dir, { recursive: true })
+  const extraGuide = join(extraDir, 'guide.md')
+  const extraClip = join(extraDir, 'clip.mp4')
+  const workGuide = join(workDir, 'work-guide.md')
+  const protSecret = join(protectedLiveDir, 'secret.md')
+  writeFileSync(extraGuide, '# Extra guide')
+  writeFileSync(extraClip, Buffer.from('00000018ftypmp42-extra-clip'))
+  writeFileSync(workGuide, '# Work guide')
+  writeFileSync(protSecret, '# Secret')
+
+  const sessionId = 'bot-prot-live'
+  const bot = { id: 'author', name: 'Author', sessionId, workDir, extraDirs: [extraDir] }
+  const opened = []
+  const watchers = []
+  const { rt } = createRuntime(teamDir, {
+    dshHome,
+    config: {},
+    bots: { author: bot },
+    liveSessions: new Map([[sessionId, { id: sessionId, header: { cwd: protectedLiveDir } }]]),
+    extraRt: {
+      extraDirsOf: () => bot.extraDirs,
+      openWorkspacePath: async args => { opened.push(args) },
+      workspaceWatchDebounceMs: 0,
+      watchWorkspaceDir(dir, _options, onEvent) {
+        const entry = { dir, onEvent, closed: false, close() { this.closed = true } }
+        watchers.push(entry)
+        return entry
+      },
+    },
+  })
+  t.after(() => rt.terminalDispose())
+
+  await assert.rejects(() => rt.workspaceEndpoint('list', { sessionId, path: '' }), { code: 'bot/refused' })
+  await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId, path: 'guide.md' }), { code: 'bot/refused' })
+  await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId, root: protectedLiveDir, path: 'secret.md' }), { code: 'bot/refused' })
+
+  const readExtra = await rt.workspaceEndpoint('read', { sessionId, root: extraDir, path: 'guide.md' })
+  assert.equal(readExtra.text, '# Extra guide')
+  assert.equal(readExtra.root, extraDir)
+
+  const readWork = await rt.workspaceEndpoint('read', { sessionId, root: workDir, path: 'work-guide.md' })
+  assert.equal(readWork.text, '# Work guide')
+  assert.equal(readWork.root, workDir)
+
+  assert.equal((await rt.workspaceEndpoint('open', { sessionId, root: extraDir, path: 'guide.md', action: 'open' })).ok, true)
+  assert.equal(opened.length, 1)
+  assert.equal(opened[0].target, extraGuide)
+
+  const watchExtra = await rt.workspaceEndpoint('watch', { sessionId, root: extraDir, dirs: [''] })
+  assert.ok(watchExtra.watchId)
+  assert.equal(watchExtra.root, extraDir)
+  assert.equal((await rt.workspaceEndpoint('unwatch', { watchId: watchExtra.watchId })).removed, true)
+
+  const watchWork = await rt.workspaceEndpoint('watch', { sessionId, root: workDir, dirs: [''] })
+  assert.ok(watchWork.watchId)
+  assert.equal(watchWork.root, workDir)
+  assert.equal((await rt.workspaceEndpoint('unwatch', { watchId: watchWork.watchId })).removed, true)
+
+  const clip = await rt.workspaceEndpoint('read', { sessionId, root: extraDir, path: 'clip.mp4' })
+  const mediaRes = await rt.workspaceMediaRequest(new Request(`http://localhost/${clip.mediaUrl}`))
+  assert.equal(mediaRes.status, 200)
+
+  const ipcExtra = await rt.resolveWorkspaceTarget({ sessionId, root: extraDir, path: 'guide.md' })
+  assert.equal(ipcExtra.root, extraDir)
+  assert.equal(ipcExtra.target, extraGuide)
+  const ipcExpected = await rt.resolveWorkspaceTarget({ sessionId, expectedRoot: extraDir, path: 'guide.md' })
+  assert.equal(ipcExpected.root, extraDir)
+  assert.equal(ipcExpected.target, extraGuide)
+  await assert.rejects(
+    () => rt.resolveWorkspaceTarget({ sessionId, expectedRoot: protectedLiveDir, path: 'secret.md' }),
+    { code: 'bot/stale' },
+  )
+})
+
+test('previously opened subroot preview stays authorized after cwd moves deeper while strict roots stay enforced', async (t) => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-wp-subroot-')))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const dshHome = join(base, 'dsh-home')
+  const projDir = join(base, 'proj')
+  const subDir = join(projDir, 'sub')
+  const deepDir = join(subDir, 'deep')
+  const otherDir = join(base, 'other')
+  const outsideDir = join(base, 'outside')
+  for (const dir of [dshHome, deepDir, otherDir, outsideDir]) mkdirSync(dir, { recursive: true })
+  const reportFile = join(subDir, 'report.md')
+  const topFile = join(projDir, 'top.md')
+  const clipFile = join(subDir, 'clip.mp4')
+  writeFileSync(reportFile, '# Subroot report')
+  writeFileSync(topFile, '# Top secret')
+  writeFileSync(clipFile, Buffer.from('00000018ftypmp42-subroot'))
+  const escapeLink = join(projDir, 'escape-sub')
+  let hasSymlink = true
+  try {
+    symlinkSync(outsideDir, escapeLink, 'dir')
+  } catch (err) {
+    if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(err.code)) throw err
+    hasSymlink = false
+  }
+
+  const sessionId = 'bot-subroot'
+  const session = { id: sessionId, header: { cwd: subDir } }
+  const bot = { id: 'author', name: 'Author', sessionId, workDir: projDir }
+  const watchers = []
+  const { rt } = createRuntime(otherDir, {
+    dshHome,
+    bots: { author: bot },
+    liveSessions: new Map([[sessionId, session]]),
+    extraRt: {
+      workspaceWatchDebounceMs: 0,
+      watchWorkspaceDir(dir, _options, onEvent) {
+        const entry = { dir, onEvent, closed: false, close() { this.closed = true } }
+        watchers.push(entry)
+        return entry
+      },
+    },
+  })
+  t.after(() => rt.terminalDispose())
+
+  const initial = await rt.workspaceEndpoint('read', { sessionId, root: subDir, path: 'report.md' })
+  assert.equal(initial.root, subDir)
+  assert.equal(initial.text, '# Subroot report')
+  const clip = await rt.workspaceEndpoint('read', { sessionId, root: subDir, path: 'clip.mp4' })
+  assert.equal(clip.root, subDir)
+
+  // Move live cwd deeper under /proj/sub/deep.
+  session.header.cwd = deepDir
+
+  const reloaded = await rt.workspaceEndpoint('read', { sessionId, root: subDir, expectedRoot: subDir, path: 'report.md' })
+  assert.equal(reloaded.root, subDir)
+  assert.equal(reloaded.path, 'report.md')
+  assert.equal(reloaded.text, '# Subroot report')
+
+  await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId, root: subDir, path: '../top.md' }), { code: 'bot/refused' })
+  await assert.rejects(() => rt.workspaceEndpoint('list', { sessionId, root: subDir, path: '' }), { code: 'bot/refused' })
+  await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId, path: 'report.md', expectedRoot: subDir }), { code: 'bot/stale' })
+  await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId, root: reportFile, path: '' }), { code: 'bot/refused' })
+  if (hasSymlink) {
+    await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId, root: escapeLink, path: 'x.md' }), { code: 'bot/refused' })
+  }
+
+  const mediaOk = await rt.workspaceMediaRequest(new Request(`http://localhost/${clip.mediaUrl}`))
+  assert.equal(mediaOk.status, 200)
+
+  const watch = await rt.workspaceEndpoint('watch', { sessionId, root: subDir, expectedRoot: subDir, dirs: [''] })
+  assert.equal(watch.root, subDir)
+  assert.ok(watchers.some(w => w.dir === subDir && !w.closed))
+
+  const ipcExpected = await rt.resolveWorkspaceTarget({ sessionId, expectedRoot: subDir, path: 'report.md' })
+  assert.equal(ipcExpected.root, subDir)
+  assert.equal(ipcExpected.target, reportFile)
+  const ipcRoot = await rt.resolveWorkspaceTarget({ sessionId, root: subDir, path: 'report.md' })
+  assert.equal(ipcRoot.root, subDir)
+  assert.equal(ipcRoot.target, reportFile)
+
+  // Revoking configured parent root revokes the subroot everywhere.
+  bot.workDir = otherDir
+  await assert.rejects(() => rt.workspaceEndpoint('read', { sessionId, root: subDir, path: 'report.md' }), { code: 'bot/refused' })
+  assert.equal((await rt.workspaceMediaRequest(new Request(`http://localhost/${clip.mediaUrl}`))).status, 403)
+  await assert.rejects(() => rt.resolveWorkspaceTarget({ sessionId, expectedRoot: subDir, path: 'report.md' }), { code: 'bot/stale' })
+  await assert.rejects(() => rt.workspaceEndpoint('watch', { sessionId, root: subDir, watchId: watch.watchId }), { code: 'bot/refused' })
+  assert.equal((await rt.workspaceEndpoint('unwatch', { watchId: watch.watchId })).removed, false)
+
+  // Windows win32 subroot matching must use openWinNoReparse with followReparse: false and never call rt.real on unmatched roots.
+  const winOpenerCalls = []
+  const winRealCalls = []
+  const { rt: winSubRt } = createRuntime(otherDir, {
+    dshHome,
+    bots: { author: { id: 'author', name: 'Author', sessionId: 'win-sub', workDir: projDir } },
+    liveSessions: new Map([['win-sub', { id: 'win-sub', header: { cwd: deepDir } }]]),
+    panelHooks: {
+      platform: 'win32',
+      openWinNoReparse: async (target, allowedRoots, opts) => {
+        winOpenerCalls.push({ target, allowedRoots, opts })
+        if (target === subDir) return { handle: null, fdPath: subDir, isDirectory: true }
+        throw Object.assign(new Error('Path is outside the active workspace'), { code: 'bot/refused' })
+      },
+    },
+  })
+  t.after(() => winSubRt.terminalDispose())
+  const origWinReal = winSubRt.real
+  winSubRt.real = async (p) => {
+    winRealCalls.push(p)
+    return origWinReal(p)
+  }
+  const winIpc = await winSubRt.resolveWorkspaceTarget({ sessionId: 'win-sub', expectedRoot: subDir, path: 'report.md' })
+  assert.equal(winIpc.root, subDir)
+  assert.equal(winIpc.target, reportFile)
+  assert.equal(winOpenerCalls.length >= 1, true)
+  assert.equal(winOpenerCalls[0].opts?.followReparse, false, 'win32 allowSubroot must disable reparse-point following')
+  assert.equal(winRealCalls.some(p => p === subDir), false, 'win32 allowSubroot must not call rt.real on unmatched subroot')
+
+  const { rt: winNoOpenerSubRt } = createRuntime(otherDir, {
+    dshHome,
+    bots: { author: { id: 'author', name: 'Author', sessionId: 'win-sub-no', workDir: projDir } },
+    liveSessions: new Map([['win-sub-no', { id: 'win-sub-no', header: { cwd: deepDir } }]]),
+    panelHooks: { platform: 'win32', openWinNoReparse: null },
+  })
+  t.after(() => winNoOpenerSubRt.terminalDispose())
+  await assert.rejects(
+    () => winNoOpenerSubRt.resolveWorkspaceTarget({ sessionId: 'win-sub-no', expectedRoot: subDir, path: 'report.md' }),
+    { code: 'bot/stale' },
+  )
+})
+
+test('workspace-watch enforces session ownership, auto-revokes stale watches on flushRoot, and guards flush re-entrancy', async (t) => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-wp-watch-auth-')))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const dshHome = join(base, 'dsh-home')
+  const dirA = join(base, 'dir-a')
+  const dirB = join(base, 'dir-b')
+  for (const dir of [dshHome, dirA, dirB]) mkdirSync(dir, { recursive: true })
+
+  const bots = {
+    botA: { id: 'botA', name: 'Bot A', sessionId: 'sess-a', workDir: dirA },
+    botB: { id: 'botB', name: 'Bot B', sessionId: 'sess-b', workDir: dirA },
+  }
+  const watchers = []
+  let pauseLoad = null
+  const { rt, localFeedEvents } = createRuntime(dirB, {
+    dshHome,
+    bots,
+    extraRt: {
+      workspaceWatchDebounceMs: 10,
+      workspaceWatchMaxWaitMs: 40,
+      watchWorkspaceDir(dir, _options, onEvent) {
+        const entry = { dir, onEvent, closed: false, close() { this.closed = true } }
+        watchers.push(entry)
+        return entry
+      },
+    },
+  })
+  t.after(() => rt.terminalDispose())
+  const origLoad = rt.load
+  rt.load = async () => {
+    if (pauseLoad) await pauseLoad
+    return origLoad()
+  }
+
+  const wA = await rt.workspaceEndpoint('watch', { sessionId: 'sess-a', root: dirA, dirs: [''] })
+  const wB = await rt.workspaceEndpoint('watch', { sessionId: 'sess-b', root: dirA, dirs: [''] })
+  assert.ok(wA.watchId && wB.watchId)
+  assert.equal(watchers.length, 1, 'both sessions share one OS watcher for dirA')
+
+  // Cross-session watchId reuse must be rejected without closing botA's watch.
+  await assert.rejects(
+    () => rt.workspaceEndpoint('watch', { sessionId: 'sess-b', root: dirA, watchId: wA.watchId }),
+    { code: 'bot/refused' },
+  )
+  watchers[0].onEvent('change', 'both.md')
+  await waitUntil(() => localFeedEvents.some(e => e.event === 'workspace-changed'), { label: 'shared event for both sessions' })
+  assert.deepEqual(localFeedEvents[0].data.watchIds.sort(), [wA.watchId, wB.watchId].sort())
+
+  // Same-session re-register after revocation closes wA without disturbing wB.
+  bots.botA.workDir = dirB
+  await assert.rejects(
+    () => rt.workspaceEndpoint('watch', { sessionId: 'sess-a', root: dirA, watchId: wA.watchId }),
+    { code: 'bot/refused' },
+  )
+  assert.equal((await rt.workspaceEndpoint('unwatch', { watchId: wA.watchId })).removed, false)
+  assert.equal(watchers[0].closed, false, 'shared watcher stays alive for authorized botB')
+
+  // Re-register botA on dirA, then revoke botA WITHOUT re-registering: flushRoot must auto-close wA2 and only deliver to wB.
+  bots.botA.workDir = dirA
+  const wA2 = await rt.workspaceEndpoint('watch', { sessionId: 'sess-a', root: dirA, dirs: [''] })
+  bots.botA.workDir = dirB
+
+  let releaseLoad
+  pauseLoad = new Promise(resolve => { releaseLoad = resolve })
+  const countBefore = localFeedEvents.length
+  watchers[0].onEvent('change', 'first.md')
+  await new Promise(resolve => setTimeout(resolve, 25))
+  // Second event arrives while flushRoot is paused in async re-validation (tests re-entrancy guard).
+  watchers[0].onEvent('change', 'second.md')
+  await new Promise(resolve => setTimeout(resolve, 25))
+  releaseLoad()
+  pauseLoad = null
+  await waitUntil(() => localFeedEvents.length > countBefore, { label: 'flushRoot delivers to botB only' })
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  const afterEvents = localFeedEvents.slice(countBefore)
+  const emittedPaths = afterEvents.flatMap(e => e.data.paths).sort()
+  assert.deepEqual(emittedPaths, ['first.md', 'second.md'], 're-entrant flushRoot must not drop pending dirty paths')
+  for (const evt of afterEvents) {
+    assert.deepEqual(evt.data.watchIds, [wB.watchId], 'revoked wA2 must never receive workspace-changed events')
+  }
+  assert.equal((await rt.workspaceEndpoint('unwatch', { watchId: wA2.watchId })).removed, false)
+
+  // Revoking the last authorized session auto-closes the OS watcher and emits nothing.
+  bots.botB.workDir = dirB
+  const countAfterBRevoke = localFeedEvents.length
+  watchers[0].onEvent('change', 'after-all-revoked.md')
+  await waitUntil(() => watchers[0].closed, { label: 'OS watcher closes when last session is revoked' })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(localFeedEvents.length, countAfterBRevoke)
+  assert.equal((await rt.workspaceEndpoint('unwatch', { watchId: wB.watchId })).removed, false)
 })
