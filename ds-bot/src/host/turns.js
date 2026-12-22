@@ -2266,7 +2266,7 @@ export function install(rt) {
     })
   }
 
-  const blockBot = (id, session, failure, quotaAttempt) => {
+  const blockBot = (id, session, failure, quotaAttempt, onSuppressedQuota) => {
     const bot = rt.botOf(rt.selfOf(id))
     if (bot === undefined || failure?.code === undefined) return false
     const roomId = (rt.groupOwners.get(id) ?? rt.pastOwners?.get(id))?.roomId
@@ -2287,7 +2287,10 @@ export function install(rt) {
     const account = provider && (quotaFailure || (quotaAttempt && failure.code === 'LOCAL_AGENT_EXIT'))
       ? rt.localAgentQuotaBlockMeta?.(provider, quotaAttempt)
       : undefined
-    if (account === null) return false
+    if (account === null) {
+      onSuppressedQuota?.()
+      return false
+    }
     const quotaMeta = quotaFailure ? account : undefined
     bot.blocked = {
       code: failure.code,
@@ -3727,7 +3730,9 @@ export function install(rt) {
           endedGuard?.pendingArgs.clear()
           endedGuard?.ptcChildren.clear()
           if (watched) rememberFailure(id, turn, failure, session)
-          if (blockBot(id, session, failure, quotaAttempt) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
+          let suppressedQuota = false
+          const blockedNow = blockBot(id, session, failure, quotaAttempt, () => { suppressedQuota = true })
+          if ((blockedNow || suppressedQuota) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
           if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
           if (!replayingLostTurn) dropLostUserPrompt(id)
@@ -3737,10 +3742,14 @@ export function install(rt) {
           forgetFailure(id)
           const bot = rt.botOf(rt.selfOf(id))
           const blocked = bot?.blocked
-          // A late success is evidence only for the account that served the turn.
-          if (blocked?.code !== 'LOCAL_AGENT_QUOTA' || !quotaAttempt
-            || (blocked.provider === quotaAttempt.route && blocked.accountFingerprint === quotaAttempt.accountFingerprint
-              && !rt.localAgentQuotaBlockMeta?.(blocked.provider, quotaAttempt)?.cooldownUntil)) {
+          // A late success is evidence only for the account that served the turn,
+          // or for a healthy sibling route in the same engine pool.
+          const canLift = blocked?.code !== 'LOCAL_AGENT_QUOTA' || !quotaAttempt
+            || (typeof rt.canLiftLocalAgentQuotaBlock === 'function'
+              ? rt.canLiftLocalAgentQuotaBlock(blocked, quotaAttempt)
+              : (blocked.provider === quotaAttempt.route && blocked.accountFingerprint === quotaAttempt.accountFingerprint
+                && !rt.localAgentQuotaBlockMeta?.(blocked.provider, quotaAttempt)?.cooldownUntil))
+          if (canLift) {
             unblockBot(bot, id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
           }
           // Reasoning markup a gateway inlined comes off before the pass test:

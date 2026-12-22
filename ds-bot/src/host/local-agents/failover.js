@@ -6,6 +6,7 @@
 // rewriting the Bot's saved model config, tracks per-route cooldown deadlines
 // parsed from CLI error text or quota meters, and returns cleanly once cooldowns
 // expire or credentials/quota recover.
+import { fingerprintsComparable } from './accounts.js'
 import { ENGINES, splitProfileRoute } from './engines.js'
 
 export const DEFAULT_COOLDOWN_MS = 5 * 60_000
@@ -66,8 +67,33 @@ function activeNumericWindows(quotaView) {
   return windows
 }
 
+function allQuotaWindows(quotaView) {
+  if (quotaView?.status !== 'ok' || !Array.isArray(quotaView.groups)) return []
+  const windows = []
+  for (const group of quotaView.groups) {
+    for (const win of group?.windows ?? []) {
+      if (win && typeof win === 'object') windows.push(win)
+    }
+  }
+  return windows
+}
+
+function earliestFutureResetAt(windows, nowMs) {
+  let earliest = null
+  for (const win of windows) {
+    if (typeof win?.resetAt === 'number' && Number.isFinite(win.resetAt) && win.resetAt > nowMs) {
+      if (earliest === null || win.resetAt < earliest) earliest = win.resetAt
+    }
+  }
+  return earliest
+}
+
 // Extracts the earliest blocking reset time from an already-fetched quota snapshot.
 function quotaResetAfterExhaustionMs(quotaView, nowMs) {
+  if (quotaView?.status === 'ok' && quotaView.ordinaryUsageAllowed === false) {
+    const earliest = earliestFutureResetAt(allQuotaWindows(quotaView), nowMs)
+    return earliest === null ? null : earliest - nowMs
+  }
   const windows = activeNumericWindows(quotaView)
   let earliest = null
   for (const win of windows) {
@@ -79,11 +105,22 @@ function quotaResetAfterExhaustionMs(quotaView, nowMs) {
 }
 
 // A route is passively treated as exhausted from cached quota only when every
-// active numeric window is depleted and carries a future reset timestamp, so a
-// single depleted model family on a multi-group account does not falsely block
-// healthy sibling models before an actual quota error occurs.
+// active numeric window is depleted and carries a future reset timestamp, or when
+// the snapshot explicitly denies ordinary usage (`ordinaryUsageAllowed: false`).
 function passiveQuotaCooldown(quotaView, nowMs) {
   if (quotaView?.stale === true) return null
+  if (quotaView?.status === 'ok' && quotaView.ordinaryUsageAllowed === false) {
+    const earliestReset = earliestFutureResetAt(allQuotaWindows(quotaView), nowMs)
+    const cooldownUntil = earliestReset ?? (nowMs + DEFAULT_COOLDOWN_MS)
+    return {
+      exhaustedAt: quotaView.fetchedAt ?? nowMs,
+      cooldownUntil,
+      remainingMs: Math.max(0, cooldownUntil - nowMs),
+      resetsAtKnown: earliestReset !== null,
+      reason: 'ordinary-usage-denied',
+      source: 'quota-probe',
+    }
+  }
   const windows = activeNumericWindows(quotaView)
   if (windows.length === 0) return null
   let earliestReset = null
@@ -190,7 +227,7 @@ export class QuotaFailoverPool {
     const nowMs = this.now()
     const fp = normalizeFingerprint(accountFingerprint)
     const current = this.currentAccounts.get(route)
-    const stale = current !== undefined && fp !== null && current !== fp
+    const stale = current !== undefined && fp !== null && fingerprintsComparable(current, fp) && current !== fp
     const prev = stale ? this.accountCooldowns.get(accountCooldownKey(route, fp)) : this.history.get(route)
     const consecutiveExhaustions = (prev?.consecutiveExhaustions ?? 0) + 1
     const { cooldownMs, cooldownUntil, resetsAtKnown } = parseQuotaCooldownMs(error, {
@@ -261,30 +298,70 @@ export class QuotaFailoverPool {
     }
 
     const previousAccount = this.currentAccounts.get(route)
+    // Different key IDs (e.g. missing/replaced quota-fingerprint.key) cannot prove
+    // an account switch: fail closed and keep existing cooldowns and owner intact.
+    if (active !== undefined && active.accountFingerprint !== null && !fingerprintsComparable(active.accountFingerprint, fp)) {
+      return {
+        changed: expired,
+        switched: false,
+        restored: false,
+        expired,
+        keyMismatch: true,
+        previousFingerprint: active.accountFingerprint,
+        accountFingerprint: null,
+        activeCooldown: { ...active, remainingMs: Math.max(0, active.cooldownUntil - nowMs) },
+      }
+    }
+    if (previousAccount !== undefined && !fingerprintsComparable(previousAccount, fp)) {
+      return {
+        changed: expired,
+        switched: false,
+        restored: false,
+        expired,
+        keyMismatch: true,
+        previousFingerprint: previousAccount,
+        accountFingerprint: null,
+        activeCooldown: active ? { ...active, remainingMs: Math.max(0, active.cooldownUntil - nowMs) } : null,
+      }
+    }
     this.currentAccounts.set(route, fp)
+    const accountChanged = previousAccount !== undefined && previousAccount !== fp
+    const invalidateWarmRoute = () => {
+      this.history.delete(route)
+      this.generations.set(route, this.generationOf(route) + 1)
+      for (const [id, info] of this.sessionRoutes) {
+        if (info.activeRoute === route || info.requestedRoute === route) this.sessionRoutes.delete(id)
+      }
+    }
 
     // Active cooldown has unknown owner -> fail closed until it expires or live quota proves healthy.
     if (active !== undefined && active.accountFingerprint === null) {
+      if (accountChanged) invalidateWarmRoute()
       return {
-        changed: false,
-        switched: false,
-        restored: false,
-        expired: false,
-        previousFingerprint: null,
+        changed: expired || accountChanged,
+        switched: accountChanged,
+        restored: accountChanged,
+        expired,
+        previousFingerprint: accountChanged ? previousAccount : null,
         accountFingerprint: fp,
         activeCooldown: { ...active, remainingMs: Math.max(0, active.cooldownUntil - nowMs) },
       }
     }
 
-    // Same exhausted account -> keep existing cooldown intact.
+    // Same exhausted account -> keep existing cooldown intact, while still recycling
+    // a warm route when this host previously ran a different account.
     if (active !== undefined && active.accountFingerprint === fp) {
       this.accountCooldowns.set(accountCooldownKey(route, fp), active)
+      if (accountChanged) {
+        invalidateWarmRoute()
+        this.history.set(route, { lastExhaustedAt: active.exhaustedAt, consecutiveExhaustions: active.consecutiveExhaustions })
+      }
       return {
-        changed: false,
-        switched: false,
-        restored: false,
-        expired: false,
-        previousFingerprint: fp,
+        changed: expired || accountChanged,
+        switched: accountChanged,
+        restored: accountChanged,
+        expired,
+        previousFingerprint: accountChanged ? previousAccount : fp,
         accountFingerprint: fp,
         activeCooldown: { ...active, remainingMs: Math.max(0, active.cooldownUntil - nowMs) },
       }
@@ -424,7 +501,8 @@ export class QuotaFailoverPool {
     if (generation !== undefined && this.generationOf(route) !== generation) return false
     const existing = this.cooldowns.get(route)
     const fp = normalizeFingerprint(accountFingerprint) ?? existing?.accountFingerprint ?? null
-    if (fp !== null && (this.currentAccounts.get(route) ?? existing?.accountFingerprint ?? fp) !== fp) return false
+    const currentOrExisting = this.currentAccounts.get(route) ?? existing?.accountFingerprint ?? fp
+    if (fp !== null && (!fingerprintsComparable(currentOrExisting, fp) || currentOrExisting !== fp)) return false
     const hadRoute = this.cooldowns.delete(route)
     const hadAccount = fp !== null ? this.accountCooldowns.delete(accountCooldownKey(route, fp)) : false
     this.history.delete(route)

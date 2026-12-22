@@ -185,7 +185,7 @@ export const STORAGE_MANIFEST = Object.freeze([
     owner: 'src/host/local-agents/accounts.js',
     writeDiscipline: 'atomic-replace',
     writeLeaseRequired: true,
-    recovery: 'Mode 0600 exclusive-create (wx) 32-byte HMAC key for per-host CLI quota account fingerprints; read-only hosts never create or replace it, and a missing or damaged key fails closed until recreated by a writer host.',
+    recovery: 'Mode 0600 atomic temp+chmod+link (missing) or temp+chmod+rename (damaged) 32-byte HMAC key for per-host CLI quota account fingerprints; fingerprints embed a truncated key ID so a missing, replaced, or mismatched key fails closed and never unblocks active cooldowns or bot.blocked cards. Read-only hosts never create or replace it.',
     rebuildable: true,
     hideFromBots: true,
     moveWithData: true,

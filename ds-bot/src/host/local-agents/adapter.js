@@ -385,6 +385,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     return {
       generation: this.deps.quotaEpochOf?.(route),
       accountFingerprint: this.deps.quotaFingerprintOf?.(route, sessionId),
+      ...(this.deps.quotaGenerationsOf ? { generations: this.deps.quotaGenerationsOf(route) } : {}),
     }
   }
 

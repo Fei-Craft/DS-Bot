@@ -14,7 +14,7 @@ import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
 import { CodexEngine } from './codex.js'
 import { ClaudeEngine } from './claude.js'
-import { ACCOUNT_ADAPTERS, AccountManager, accountIdOf, readRouteAccountFingerprint } from './accounts.js'
+import { ACCOUNT_ADAPTERS, AccountManager, accountIdOf, fingerprintsComparable, readRouteAccountFingerprint } from './accounts.js'
 import {
   ENGINES,
   customRoute,
@@ -148,6 +148,7 @@ export function install(rt, {
   refreshSearchDirs: refreshDirs = refreshSearchDirs,
   now = Date.now,
   readAccountFingerprint: customReadFingerprint,
+  readKeyringMeta: customReadKeyringMeta,
   env: hostEnv = process.env,
   userHome,
   platform = process.platform,
@@ -399,7 +400,13 @@ export function install(rt, {
     const spec = engineSpecOf(route, customAgents(), store().profiles, { home: rt.home })
     if (typeof customReadFingerprint === 'function') return customReadFingerprint(route, spec) ?? null
     return readRouteAccountFingerprint(spec, {
-      home: userHome ?? homedir(), env: hostEnv, stateDir: rt.home, readOnly: readOnlyNow(),
+      home: userHome ?? homedir(),
+      platform,
+      env: hostEnv,
+      stateDir: rt.home,
+      readOnly: readOnlyNow(),
+      now,
+      ...(typeof customReadKeyringMeta === 'function' ? { readKeyringMeta: customReadKeyringMeta } : {}),
     })
   }
   const writeQuotaCooldownsToStore = () => {
@@ -421,12 +428,17 @@ export function install(rt, {
         return typeof blocked.cooldownUntil === 'number' && Number.isFinite(blocked.cooldownUntil) && nowMs >= blocked.cooldownUntil
       }
       if (previousFingerprint !== null) {
+        if (currentFingerprint !== null && typeof blocked.accountFingerprint === 'string' && blocked.accountFingerprint !== ''
+          && !fingerprintsComparable(blocked.accountFingerprint, currentFingerprint)) {
+          return false
+        }
         return blocked.accountFingerprint === undefined || blocked.accountFingerprint === previousFingerprint
       }
       if (typeof blocked.cooldownUntil === 'number' && Number.isFinite(blocked.cooldownUntil) && nowMs >= blocked.cooldownUntil) {
         return true
       }
       if (currentFingerprint !== null && typeof blocked.accountFingerprint === 'string' && blocked.accountFingerprint !== '') {
+        if (!fingerprintsComparable(blocked.accountFingerprint, currentFingerprint)) return false
         return blocked.accountFingerprint !== currentFingerprint
       }
       return false
@@ -444,11 +456,16 @@ export function install(rt, {
     if (running) return running
     const closing = adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
       .then(async () => {
-        if (disposed || readOnlyNow()) return
+        if (disposed || readOnlyNow()) return false
         clearRouteSessions(route)
         await rt.save()
+        if (disposed || readOnlyNow()) return false
+        return true
       })
-      .then(() => pendingRouteRecycle.delete(route), error => {
+      .then((cleared) => {
+        if (cleared) pendingRouteRecycle.delete(route)
+        else pendingRouteRecycle.set(route, null)
+      }, error => {
         pendingRouteRecycle.set(route, null)
         throw error
       })
@@ -526,15 +543,46 @@ export function install(rt, {
     quotaFailover.importState(saved !== undefined && saved !== null && typeof saved === 'object' && !Array.isArray(saved) ? saved : {})
     reconcileLocalAgentQuota()
   }
+  const sameEngineGenerations = (route) => {
+    const map = {}
+    for (const candidate of sameEngineCandidates(route)) {
+      map[candidate] = quotaFailover.generationOf(candidate)
+    }
+    return map
+  }
+  const canLiftLocalAgentQuotaBlock = (blocked, attempt) => {
+    if (blocked?.code !== 'LOCAL_AGENT_QUOTA') return true
+    if (!attempt || typeof attempt.route !== 'string' || attempt.route === '') return true
+    if (blocked.provider === attempt.route) {
+      if (blocked.accountFingerprint !== undefined) {
+        if (!fingerprintsComparable(blocked.accountFingerprint, attempt.accountFingerprint)) return false
+        if (blocked.accountFingerprint !== attempt.accountFingerprint) return false
+      }
+      return !localAgentQuotaBlockMeta(blocked.provider, attempt)?.cooldownUntil
+    }
+    const blockedBase = baseRouteOf(blocked.provider)
+    const attemptBase = baseRouteOf(attempt.route)
+    if (blockedBase === null || blockedBase !== attemptBase) return false
+    const seenGen = attempt.generations?.[blocked.provider]
+    if (seenGen !== undefined && quotaFailover.generationOf(blocked.provider) !== seenGen
+      && quotaFailover.isCoolingDown(blocked.provider, { quotaView: quotaProbes.peek(blocked.provider) })) {
+      return false
+    }
+    return true
+  }
   const localAgentQuotaBlockMeta = (route, attempt) => {
     if (typeof route !== 'string' || route === '') return undefined
     const active = quotaFailover.cooldownOf(route, { quotaView: quotaProbes.peek(route) })
     const current = readAccountFingerprint(route)
     // The serialized DSH error has no account fields. A different account
-    // must not inherit a late failure from this turn.
+    // must not inherit a late failure from this turn, while a key-ID mismatch
+    // fails closed instead of suppressing the block.
     const owner = attempt?.route === route ? attempt.accountFingerprint : undefined
-    if (owner && ((current && owner !== current) || (active?.accountFingerprint && owner !== active.accountFingerprint))) return null
-    const accountFingerprint = owner ?? active?.accountFingerprint ?? current
+    if (owner && (
+      (current && fingerprintsComparable(owner, current) && owner !== current)
+      || (active?.accountFingerprint && fingerprintsComparable(owner, active.accountFingerprint) && owner !== active.accountFingerprint)
+    )) return null
+    const accountFingerprint = active?.accountFingerprint ?? owner ?? current
     const cooldownUntil = typeof active?.cooldownUntil === 'number' && Number.isFinite(active.cooldownUntil)
       ? active.cooldownUntil
       : undefined
@@ -606,11 +654,18 @@ export function install(rt, {
     spawnEngine,
     versionForBase: baseRoute => found.get(baseRoute)?.version,
     recycleQuotaRoute,
+    quotaGenerationsOf: sameEngineGenerations,
     quotaFingerprintOf: (route, sessionId) => {
       const accountFingerprint = readAccountFingerprint(route)
       if (sessionId !== undefined && rt.isBotSession?.(sessionId)) {
         const entry = rt.liveOf?.(sessionId)
-        if (entry) entry.quotaAttempt = { route, accountFingerprint }
+        if (entry) {
+          entry.quotaAttempt = {
+            route,
+            accountFingerprint,
+            generations: sameEngineGenerations(route),
+          }
+        }
       }
       return accountFingerprint
     },
@@ -640,15 +695,26 @@ export function install(rt, {
       quotaProbes.invalidate(route, { dropLastGood: false })
       void readRouteQuota(route, { refresh: true }).catch(() => {})
     },
-    onQuotaHealthy: (route, { generation, accountFingerprint: fp = readAccountFingerprint(route) } = {}) => {
+    onQuotaHealthy: (route, { generation, accountFingerprint: fp = readAccountFingerprint(route), generations } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
       if (generation !== undefined && generation !== quotaFailover.generationOf(route)) return
       const cleared = quotaFailover.markHealthy(route, { generation, accountFingerprint: fp })
       if (!readOnlyNow()) {
         const lifted = Object.values(state.bots ?? {}).filter((bot) => {
           const blocked = bot?.blocked
-          if (blocked == null || blocked.code !== 'LOCAL_AGENT_QUOTA' || blocked.provider !== route) return false
-          return blocked.accountFingerprint === undefined || blocked.accountFingerprint === fp
+          if (blocked == null || blocked.code !== 'LOCAL_AGENT_QUOTA') return false
+          if (blocked.provider === route) {
+            if (blocked.accountFingerprint === undefined) return true
+            return fingerprintsComparable(blocked.accountFingerprint, fp) && blocked.accountFingerprint === fp
+          }
+          const blockedBase = baseRouteOf(blocked.provider)
+          if (blockedBase === null || blockedBase !== baseRouteOf(route)) return false
+          const seenGen = generations?.[blocked.provider]
+          if (seenGen !== undefined && quotaFailover.generationOf(blocked.provider) !== seenGen
+            && quotaFailover.isCoolingDown(blocked.provider, { quotaView: quotaProbes.peek(blocked.provider) })) {
+            return false
+          }
+          return true
         })
         for (const bot of lifted) delete bot.blocked
         if (cleared || lifted.length > 0) {
@@ -1854,6 +1920,7 @@ export function install(rt, {
   Object.assign(rt, {
     isLocalAgentRoute, isLocalAgentRef, engineOf, engineOfBot, localAgentOf, isLocalAgentSession,
     localAgentCapability,
+    canLiftLocalAgentQuotaBlock,
     localAgentQuotaBlockMeta,
     reconcileLocalAgentQuota,
     localAgentRoutes: allRoutes, localAgentsEndpoint, localAgentModels, localAgentWorkspaceModels,

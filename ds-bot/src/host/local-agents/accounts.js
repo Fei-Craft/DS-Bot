@@ -3,10 +3,11 @@
 // every account's writes under a per-account mutex. It never sees a token: the
 // official CLI owns the credential store, and only sanitized challenge metadata
 // (URL, user code, expiry) crosses back into DS Bot.
-import { createHmac, randomBytes } from 'node:crypto'
-import { lstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { chmodSync, linkSync, lstatSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { cleanEnv, findExecutable, launchOf, probeSignIn, processGroupAlive, runProbeCommand, signalProcessGroup, spawnAgent, terminateChild } from './discover.js'
 import { ENGINES, ensureSecureSocketDir, grokSocketIsolationAvailable, MIN_GROK_SOCKET_VERSION, signedInFor, splitProfileRoute, supportsProfiles } from './engines.js'
@@ -259,21 +260,73 @@ function envString(env, key, platform = process.platform) {
 }
 
 const nonEmptyString = value => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null)
+const isAbsoluteFor = (value, platform = process.platform) => (
+  typeof value === 'string' && value !== '' && (platform === 'win32' ? win32.isAbsolute(value) : isAbsolute(value))
+)
+
+const FINGERPRINT_KEY_ID_RE = /^[a-z0-9-]+:k:([0-9a-f]{12}):[0-9a-f]+$/i
+
+function fingerprintKeyId(key) {
+  return createHash('sha256').update('quota-fingerprint-key-id\0').update(key).digest('hex').slice(0, 12)
+}
+
+export function fingerprintKeyIdOf(fingerprint) {
+  if (typeof fingerprint !== 'string') return null
+  const match = FINGERPRINT_KEY_ID_RE.exec(fingerprint.trim())
+  return match === null ? null : match[1].toLowerCase()
+}
+
+// Fingerprints computed under different host key IDs (including versioned vs
+// legacy unversioned values) cannot prove an account switch and must fail closed.
+// Unversioned pairs (e.g. unit-test labels) remain comparable to each other.
+export function fingerprintsComparable(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.trim() === '' || b.trim() === '') return true
+  const keyA = fingerprintKeyIdOf(a)
+  const keyB = fingerprintKeyIdOf(b)
+  if (keyA === null && keyB === null) return true
+  return keyA === keyB
+}
+
+function writeNewFingerprintKey(path, { replace = false } = {}) {
+  const tmp = join(dirname(path), `.quota-fingerprint.key.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+  try {
+    writeFileSync(tmp, randomBytes(32), { mode: 0o600, flag: 'wx' })
+    if (process.platform !== 'win32') chmodSync(tmp, 0o600)
+    if (replace) {
+      renameSync(tmp, path)
+    } else {
+      try {
+        linkSync(tmp, path)
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error
+      }
+    }
+  } finally {
+    try { unlinkSync(tmp) } catch {}
+  }
+}
+
+const isValidKeyStat = (stat) => (
+  stat.isFile() && stat.size === 32 && (process.platform === 'win32' || (stat.mode & 0o077) === 0)
+)
+
 // The host key stays outside the exported state. A reader must never replace a
-// missing or damaged key: a different key would look like an account switch.
+// missing or damaged key. Writers atomically create or rebuild damaged keys
+// (temp + chmod 0600 + link/rename); embedded key IDs keep old blocks fail-closed.
 function fingerprintKey(stateDir, readOnly) {
   if (!stateDir || !isAbsolute(stateDir)) return null
   const path = join(stateDir, 'quota-fingerprint.key')
   try {
-    if (!readOnly && !lstatSync(path, { throwIfNoEntry: false })) {
-      try {
-        writeFileSync(path, randomBytes(32), { mode: 0o600, flag: 'wx' })
-      } catch (error) {
-        if (error.code !== 'EEXIST') return null
-      }
+    const existing = lstatSync(path, { throwIfNoEntry: false })
+    if (!existing) {
+      if (readOnly) return null
+      writeNewFingerprintKey(path, { replace: false })
+    } else if (!isValidKeyStat(existing)) {
+      if (readOnly || existing.isDirectory()) return null
+      writeNewFingerprintKey(path, { replace: true })
     }
     const stat = lstatSync(path)
-    if (!stat.isFile() || stat.size !== 32 || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) return null
+    if (!isValidKeyStat(stat)) return null
     return readFileSync(path)
   } catch { return null }
 }
@@ -287,23 +340,166 @@ function antigravityFiles(spec, home) {
       ]
   return paths.flatMap(path => {
     try {
-      const stat = lstatSync(path)
+      const stat = statSync(path)
       return stat.isFile() ? [{ path, time: stat.mtimeMs }] : []
     } catch { return [] }
   }).sort((a, b) => b.time - a.time)
 }
 
+// Matches `cleanEnv` + `probeGrokAuth`: isolated profiles use `profileDir/auth.json`;
+// non-profiles honor `GROK_HOME` (which strips `GROK_AUTH_PATH` in `cleanEnv`), then
+// absolute `GROK_AUTH_PATH`, then `~/.grok/auth.json`.
+function grokAuthFile(spec, home, platform, env) {
+  if (spec.profile === true) {
+    return isAbsoluteFor(spec.profileDir, platform) ? join(spec.profileDir, 'auth.json') : null
+  }
+  const grokHome = envString(spec.env, 'GROK_HOME', platform) || envString(env, 'GROK_HOME', platform)
+  if (grokHome !== '') {
+    return isAbsoluteFor(grokHome, platform) ? join(grokHome, 'auth.json') : null
+  }
+  const authPath = envString(spec.env, 'GROK_AUTH_PATH', platform) || envString(env, 'GROK_AUTH_PATH', platform)
+  if (authPath !== '') {
+    return isAbsoluteFor(authPath, platform) ? authPath : null
+  }
+  return isAbsoluteFor(home, platform) ? join(home, '.grok', 'auth.json') : null
+}
+
+// Matches `probeGrokAuth` in discover.js so legacy or expired sessions never
+// shadow the active OIDC login when deriving a fingerprint or label.
+function isActiveGrokSession(session, nowMs = Date.now()) {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) return false
+  if (session.auth_mode !== 'oidc' || nonEmptyString(session.key) === null) return false
+  if ([session.refresh_token, session.oidc_issuer, session.oidc_client_id].every(v => nonEmptyString(v) !== null)) {
+    return true
+  }
+  const expiresAt = session.expires_at == null
+    ? Date.parse(session.create_time) + 30 * 24 * 60 * 60 * 1000
+    : Date.parse(session.expires_at)
+  return Number.isFinite(expiresAt) && expiresAt > nowMs
+}
+
+// Parses non-secret OS keyring metadata for Antigravity without ever reading
+// secrets (-w/-g are never passed to `security`). Trade-off: OS metadata carries
+// no email/sub claim, and macOS `mdat` can change on token refresh as well as
+// on in-place account replacement.
+export function parseAntigravityKeyringMeta(platform, stdout) {
+  const text = String(stdout ?? '')
+  if (platform === 'darwin') {
+    const attr = (name) => {
+      const hex = new RegExp(`"${name}"<[^>]+>=0x([0-9A-Fa-f]+)`).exec(text)
+      if (hex !== null) return hex[1].toLowerCase()
+      const quoted = new RegExp(`"${name}"<[^>]+>="([^"]*)"`).exec(text)
+      return quoted !== null ? quoted[1].trim() : ''
+    }
+    const acct = attr('acct')
+    const cdat = attr('cdat')
+    const mdat = attr('mdat')
+    if (cdat === '' && mdat === '') return null
+    return `keyring|darwin|acct=${acct}|cdat=${cdat}|mdat=${mdat}`
+  }
+  if (platform === 'win32') {
+    const wanted = 'gemini:antigravity'
+    const lines = text.split(/\r?\n/u)
+    let inMatch = false
+    let prevIndented = false
+    let blockIndex = 0
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim()
+      if (trimmed === '') {
+        if (inMatch) break
+        prevIndented = false
+        blockIndex = 0
+        continue
+      }
+      const indented = /^[ \t]/u.test(rawLine)
+      const isEntryFirstLine = indented && !prevIndented
+      prevIndented = indented
+      if (isEntryFirstLine) {
+        blockIndex = 0
+        const typed = /(?:^|[\s:：\ufffd])(?:[A-Za-z]+:)?target=(.+)$/u.exec(trimmed)
+        let entryTarget = ''
+        if (typed !== null) {
+          entryTarget = typed[1].trim().toLowerCase()
+        } else {
+          const sep = trimmed.search(/[:：]/u)
+          if (sep !== -1) entryTarget = trimmed.slice(sep + 1).trim().toLowerCase()
+        }
+        inMatch = entryTarget === wanted
+        continue
+      }
+      if (!inMatch) continue
+      blockIndex += 1
+      const userMatch = /^(?:User|用户|ユーザー|Benutzer|Utilisateur|Usuario|Nombre de usuario)\s*[:：]\s*(.+)$/i.exec(trimmed)
+      let user = userMatch !== null ? userMatch[1].trim() : ''
+      if (user === '' && blockIndex === 2) {
+        const sep = trimmed.search(/[:：]/u)
+        if (sep !== -1) user = trimmed.slice(sep + 1).trim()
+      }
+      if (user !== '') {
+        if (user.toLowerCase() === 'antigravity') return null
+        return `keyring|win32|target=${wanted}|user=${user}`
+      }
+    }
+    return null
+  }
+  return null
+}
+
+function readAntigravityKeyringMeta({ platform = process.platform, env = process.env } = {}) {
+  if (platform !== process.platform) return null
+  if (platform === 'darwin') {
+    try {
+      // Metadata only — never pass -w or -g.
+      const out = execFileSync('/usr/bin/security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'], {
+        encoding: 'utf8',
+        timeout: 1500,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      return parseAntigravityKeyringMeta('darwin', out)
+    } catch { return null }
+  }
+  if (platform === 'win32') {
+    const root = envString(env, 'SystemRoot', 'win32')
+    const primary = root !== '' && win32.isAbsolute(root) ? win32.join(root, 'System32', 'cmdkey.exe') : 'cmdkey.exe'
+    const candidates = primary === 'cmdkey.exe' ? [primary] : [primary, 'cmdkey.exe']
+    for (const file of candidates) {
+      try {
+        const out = execFileSync(file, ['/list'], {
+          encoding: 'utf8',
+          timeout: 1500,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        })
+        return parseAntigravityKeyringMeta('win32', out)
+      } catch (error) {
+        if (error?.code === 'ENOENT' && file !== 'cmdkey.exe') continue
+        return null
+      }
+    }
+  }
+  return null
+}
+
 // Prefer a stable account identifier over a rotating token. No raw identity
-// or credential leaves this function. OS login-presence probes have no subject.
-export function readRouteAccountFingerprint(spec, { home = homedir(), platform = process.platform, env = process.env, stateDir, readOnly = false } = {}) {
+// or credential leaves this function.
+export function readRouteAccountFingerprint(spec, {
+  home = homedir(),
+  platform = process.platform,
+  env = process.env,
+  stateDir,
+  readOnly = false,
+  now = Date.now,
+  readKeyringMeta,
+} = {}) {
   if (!spec) return null
+  const nowMs = typeof now === 'function' ? now() : (Number.isFinite(now) ? now : Date.now())
   const hashFingerprint = (prefix, material) => {
     const key = fingerprintKey(stateDir, readOnly)
     if (key === null) return null
-    return prefix + ':' + createHmac('sha256', key).update(prefix + '|' + material).digest('hex').slice(0, 24)
+    const keyId = fingerprintKeyId(key)
+    return `${prefix}:k:${keyId}:${createHmac('sha256', key).update(prefix + '|' + material).digest('hex').slice(0, 24)}`
   }
-  // Explicit route settings win. An ambient key cannot override a configured
-  // file identity or stand in for an isolated profile.
+  // Only explicit route settings (`spec.env`) are inspected; host API keys are
+  // stripped by `cleanEnv` and never reach the CLI child process.
   const fromEnv = (source, names, prefix) => {
     for (const name of names) {
       const value = envString(source, name, platform)
@@ -311,28 +507,47 @@ export function readRouteAccountFingerprint(spec, { home = homedir(), platform =
     }
     return null
   }
-  const fallback = (names, prefix) => spec.profile ? null : fromEnv(env, names, prefix)
   if (spec.id === 'claude-code' || spec.id === 'grok-cli') {
     const claude = spec.id === 'claude-code'
     const prefix = claude ? 'claude' : 'grok'
     const names = claude ? ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'] : ['XAI_API_KEY']
     const configured = fromEnv(spec.env, names, prefix)
     if (configured) return configured
-    const envDir = claude ? 'CLAUDE_CONFIG_DIR' : 'GROK_HOME'
-    const dir = spec.profile ? spec.profileDir
-      : (envString(spec.env, envDir, platform) || envString(env, envDir, platform) || join(home, claude ? '.claude' : '.grok'))
-    if (!dir || !isAbsolute(dir)) return null
-    const data = readJsonSilent(join(dir, claude ? '.credentials.json' : 'auth.json'))
+    let file = null
+    if (claude) {
+      const dir = spec.profile ? spec.profileDir
+        : (envString(spec.env, 'CLAUDE_CONFIG_DIR', platform) || envString(env, 'CLAUDE_CONFIG_DIR', platform) || join(home, '.claude'))
+      if (!dir || !isAbsoluteFor(dir, platform)) return null
+      file = join(dir, '.credentials.json')
+    } else {
+      file = grokAuthFile(spec, home, platform, env)
+      if (file === null) return null
+    }
+    const data = readJsonSilent(file)
     if (data && typeof data === 'object' && !Array.isArray(data)) {
-      const entries = claude ? [data.claudeAiOauth ?? data] : Object.values(data)
+      const entries = claude
+        ? [data.claudeAiOauth ?? data]
+        : Object.values(data).filter(entry => isActiveGrokSession(entry, nowMs))
       for (const entry of entries) {
+        if (!claude) {
+          const issuer = nonEmptyString(entry?.oidc_issuer)
+          const userId = nonEmptyString(entry?.user_id)
+          if (userId) {
+            return hashFingerprint('grok', issuer ? `account|iss=${issuer}|user=${userId}` : `account|user=${userId}`)
+          }
+          const subject = nonEmptyString(entry?.accountUuid ?? entry?.account_id ?? entry?.sub ?? entry?.email ?? entry?.username)
+          if (subject) return hashFingerprint('grok', issuer ? `account|iss=${issuer}|sub=${subject}` : `account|${subject}`)
+          const refresh = nonEmptyString(entry?.refresh_token ?? entry?.refreshToken)
+          if (refresh) return hashFingerprint('grok', 'refresh|' + refresh)
+          continue
+        }
         const subject = nonEmptyString(entry?.accountUuid ?? entry?.account_id ?? entry?.sub ?? entry?.email ?? entry?.username)
         if (subject) return hashFingerprint(prefix, 'account|' + subject)
         const refresh = nonEmptyString(entry?.refreshToken ?? entry?.refresh_token)
         if (refresh) return hashFingerprint(prefix, 'refresh|' + refresh)
       }
     }
-    return fallback(names, prefix)
+    return null
   }
   if (spec.id === 'codex-cli') {
     const names = ['OPENAI_API_KEY']
@@ -343,7 +558,7 @@ export function readRouteAccountFingerprint(spec, { home = homedir(), platform =
       : (envString(spec.env, 'CODEX_HOME', platform) || envString(env, 'CODEX_HOME', platform) || join(home, '.codex'))
     if (typeof dir !== 'string' || dir.trim() === '') return null
     const data = readJsonSilent(join(dir, 'auth.json'))
-    if (data === null || typeof data !== 'object' || Array.isArray(data)) return fallback(names, 'codex')
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) return null
     const idPayload = decodeJwtPayload(data?.tokens?.id_token)
     const accessPayload = decodeJwtPayload(data?.tokens?.access_token)
     const idAuthClaim = idPayload?.['https://api.openai.com/auth']
@@ -380,7 +595,7 @@ export function readRouteAccountFingerprint(spec, { home = homedir(), platform =
     if (apiKey !== null) return hashFingerprint('codex', `apikey|${apiKey}`)
     const refreshToken = nonEmptyString(data?.tokens?.refresh_token ?? data?.refresh_token)
     if (refreshToken !== null) return hashFingerprint('codex', `refresh|${refreshToken}`)
-    return fallback(names, 'codex')
+    return null
   }
   if (spec.id === 'antigravity') {
     for (const { path } of antigravityFiles(spec, home)) {
@@ -397,6 +612,16 @@ export function readRouteAccountFingerprint(spec, { home = homedir(), platform =
       const refreshToken = nonEmptyString(data.refresh_token ?? data.token?.refresh_token)
       if (refreshToken !== null) return hashFingerprint('agy', `refresh|${refreshToken}`)
     }
+    // Isolated profiles are strictly file-only; global accounts on macOS/Windows
+    // may store credentials in the OS keyring with no token file on disk.
+    if (spec.profile !== true) {
+      const meta = typeof readKeyringMeta === 'function'
+        ? readKeyringMeta(spec, { platform, env })
+        : readAntigravityKeyringMeta({ platform, env })
+      if (typeof meta === 'string' && meta.trim() !== '') {
+        return hashFingerprint('agy', meta.trim())
+      }
+    }
     return null
   }
   return null
@@ -404,7 +629,8 @@ export function readRouteAccountFingerprint(spec, { home = homedir(), platform =
 
 // Extracts strictly non-secret account identity (email/username + plan) from a
 // CLI's local credential file when available. Never returns or logs tokens.
-export function readFileAccountIdentity(spec, { home = homedir(), platform = process.platform, env = process.env } = {}) {
+export function readFileAccountIdentity(spec, { home = homedir(), platform = process.platform, env = process.env, now = Date.now } = {}) {
+  const nowMs = typeof now === 'function' ? now() : (Number.isFinite(now) ? now : Date.now())
   if (spec === undefined || spec === null) return { accountLabel: null, plan: null }
   if (spec.id === 'codex-cli') {
     const dir = spec.profile === true
@@ -433,13 +659,12 @@ export function readFileAccountIdentity(spec, { home = homedir(), platform = pro
     return { accountLabel: null, plan: null }
   }
   if (spec.id === 'grok-cli') {
-    const dir = spec.profile === true
-      ? spec.profileDir
-      : (envString(spec.env, 'GROK_HOME', platform) || envString(env, 'GROK_HOME', platform) || join(home, '.grok'))
-    if (typeof dir !== 'string' || dir.trim() === '') return { accountLabel: null, plan: null }
-    const data = readJsonSilent(join(dir, 'auth.json'))
+    const file = grokAuthFile(spec, home, platform, env)
+    if (file === null) return { accountLabel: null, plan: null }
+    const data = readJsonSilent(file)
     if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
       for (const session of Object.values(data)) {
+        if (!isActiveGrokSession(session, nowMs)) continue
         const label = sanitizeIdentityValue(session?.email ?? session?.username)
         if (label !== null) return { accountLabel: label, plan: null }
       }

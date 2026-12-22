@@ -234,6 +234,8 @@ export interface HostRuntime {
   cancelWork: any
   /** @owner src/host/tools.js */
   cancelWorkByUser: any
+  /** @owner src/host/local-agents/index.js */
+  canLiftLocalAgentQuotaBlock: any
   /** @owner src/host/bot-tasks.js */
   canMoveForeground: any
   /** @owner src/host/schedules.js */
