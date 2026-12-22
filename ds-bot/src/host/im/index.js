@@ -3086,6 +3086,7 @@ export function install(rt) {
       let effectiveBody = body
       if (slash?.name === 'queue') {
         if (target === undefined) {
+          if (await checkPriorImAdmission()) return
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
           await persistInboundSeen()
           return
@@ -3099,6 +3100,7 @@ export function install(rt) {
         promptMode = 'queue'
       } else if (slash?.name === 'steer') {
         if (target === undefined) {
+          if (await checkPriorImAdmission()) return
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
           await persistInboundSeen()
           return

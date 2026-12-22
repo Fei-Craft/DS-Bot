@@ -228,6 +228,9 @@ test('turn-notice pure helpers: slash command parsing, usage extraction, redacti
   assert.match(formatTruncationNotice({ usage: { outputTokens: 6012, reasoningTokens: 1000 }, maxTokens: 6553, wroteText: true, text: fakeText }), /6,012 \/ 6,553 tokens/)
   assert.match(formatTruncationNotice({ usage: { outputTokens: 6553 }, maxTokens: 6553, wroteText: false, text: fakeText }), /cutOffEmpty/)
   assert.match(formatTurnErrorNotice({ code: 'AUTH', status: 401, message: 'sk-secret-value' }, { text: fakeText }), /^turnErrorAuth:/)
+  assert.match(formatTurnErrorNotice({ code: 'MISSING_CREDENTIAL', message: 'missing key' }, { text: fakeText }), /^turnErrorAuth:/)
+  assert.match(formatTurnErrorNotice({ code: 'ACCOUNT_SIGN_IN_REQUIRED', message: 're-sign in' }, { text: fakeText }), /^turnErrorAuth:/)
+  assert.match(formatTurnErrorNotice({ code: 'LOCAL_AGENT_SIGNIN', message: 'codex login' }, { text: fakeText }), /^turnErrorAuth:/)
   assert.match(formatTurnErrorNotice({ code: 'RATE_LIMIT', status: 429 }, { text: fakeText }), /^turnErrorRateLimit:/)
   assert.match(formatTurnErrorNotice({ code: 'CONTEXT_WINDOW_EXCEEDED' }, { text: fakeText }), /^turnErrorOverflow:/)
   // HTTP 413 byte payload (non-token) must NOT be misclassified as token overflow — even when pi-ai maps it to CONTEXT_WINDOW_EXCEEDED.
@@ -410,6 +413,34 @@ test('IM slash commands /help, /status, /new (and /new-part) across Bot DM, Grou
   await s.gm('u1', '/new', { chat: unboundChat, messageId: 'g-unbound-new-1' })
   assert.equal(s.prompts.length, promptsBeforeReplay, 'redelivered unbound /queue must not enqueue after chat is bound')
   assert.equal(replayNewCalled, 0, 'redelivered unbound /new must not rotate parts after chat is bound')
+
+  // 7. Admitted-but-unflushed /queue or /steer redelivered AFTER chat is unbound must check prior admission
+  //    (rejecting retryably with durable: false rather than sending unbound & acking the cursor).
+  const flushRaceChat = { key: 'g-unflushed', kind: 'group', title: 'Flush Race' }
+  await s.gm('u1', 'init flush race', { chat: flushRaceChat, messageId: 'g-fr-init' })
+  await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g-unflushed', target: { botId: 'a' } })
+  const origFlush = s.ctx.sessions.flush
+  s.ctx.sessions.flush = async () => false
+  await assert.rejects(
+    s.gm('u1', '/queue deploy tonight', { chat: flushRaceChat, messageId: 'g-fr-q1' }),
+    err => err?.durable === false,
+    'admitted-but-unflushed /queue rejects retryably',
+  )
+  // Now unbind the chat (preserving pastTargets) before the adapter redelivers g-fr-q1.
+  await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g-unflushed', target: null })
+  s.fake.sent.length = 0
+  await assert.rejects(
+    s.gm('u1', '/queue deploy tonight', { chat: flushRaceChat, messageId: 'g-fr-q1' }),
+    err => err?.durable === false,
+    'redelivered /queue after unbinding still checks prior admission and refuses to ack unconfirmed prompt',
+  )
+  assert.equal(s.fake.sent.length, 0, 'must not send spurious unbound reply for an already-admitted prompt')
+  assert.equal(conn.seenInbound?.some(key => key.endsWith(':g-unflushed:g-fr-q1')), false, 'must not mark unconfirmed prompt seen')
+  // Once flush succeeds, redelivery confirms cleanly via checkPriorImAdmission() without sending unbound.
+  s.ctx.sessions.flush = origFlush
+  await s.gm('u1', '/queue deploy tonight', { chat: flushRaceChat, messageId: 'g-fr-q1' })
+  assert.equal(s.fake.sent.length, 0, 'confirmed prior admission suppresses spurious unbound reply')
+  assert.ok(conn.seenInbound?.some(key => key.endsWith(':g-unflushed:g-fr-q1')), 'confirmed prior admission persists seenInbound')
 })
 
 test('IM turn error and output-token truncation notices: Bot DM, Group, redaction, and non-IM/abort/auto-switch suppression', async (t) => {
