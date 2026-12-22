@@ -3016,6 +3016,84 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal(midRes.pausedReason, 'dirty_workspace')
   assert.ok(midRes.deferred.some(d => d.reason === 'dirty_workspace_changed_mid_scan'))
 
+  // Round-25 hardening:
+  // 1) Git workspace new untracked subdir (`drafts/plan.md`) & monorepo subdir `workDir` (`packages/docs`):
+  //    Bot's own follow-up edit/write MUST succeed (not falsely tripped by collapsed `drafts/` or repo-relative prefix);
+  // 2) Windows drive-relative paths (`D:pwn.txt`, `C:pwn.txt`) & NTFS ADS (`notes.md:evil`) fail closed;
+  // 3) Chat-only deliverable containing required `Not tried: I could not run...` caveat settles as `delivered` (NOT failed)!
+  assert.equal(isPathInsideRoots('D:pwn.txt', [ch.teamPath]), false, 'Windows drive-relative D:pwn.txt MUST fail closed')
+  assert.equal(isPathInsideRoots('C:pwn.txt', [ch.teamPath]), false, 'Windows drive-relative C:pwn.txt MUST fail closed')
+  assert.equal(isPathInsideRoots('notes.md:evil', [ch.teamPath]), false, 'NTFS ADS colon path MUST fail closed')
+  assert.equal(inspectShellRedlines('echo pwn > D:pwn.txt')?.outsideWorkspace, true)
+  assert.equal((await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: 'D:pwn.txt', content: 'pwn' } })).kind, 'deny')
+  assert.equal((await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: 'notes.md:stream', content: 'pwn' } })).kind, 'deny')
+  // Git repo with monorepo subdirectory workDir (`/repo/packages/docs`) + new untracked subdir `drafts/plan.md`:
+  const r25MonoHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r25-mono-'))
+  t.after(() => rmSync(r25MonoHome, { recursive: true, force: true, maxRetries: 5 }))
+  const r25MonoRepo = join(r25MonoHome, 'mono-repo')
+  const r25MonoSubPkg = join(r25MonoRepo, 'packages', 'docs')
+  mkdirSync(r25MonoSubPkg, { recursive: true })
+  execFileSync('git', ['init', '-b', 'dev'], { cwd: r25MonoRepo, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: r25MonoRepo, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: r25MonoRepo, stdio: 'ignore' })
+  writeFileSync(join(r25MonoSubPkg, 'README.md'), '# Docs\n', 'utf8')
+  execFileSync('git', ['add', '-A'], { cwd: r25MonoRepo, stdio: 'ignore' })
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: r25MonoRepo, stdio: 'ignore' })
+  const r25MonoH = startHost(t, {
+    home: r25MonoHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 10, cooldownMs: 0 } },
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'DocsBot', role: 'Writer', model: 'deepseek/v4', instructions: '', workDir: r25MonoSubPkg, autonomy: 'proactive', createdAt: 1 } },
+    }),
+  })
+  await r25MonoH.rt.load()
+  delete r25MonoH.rt.config.autonomyDispatcher
+  let monoExId = null
+  r25MonoH.rt.deliver = async (opts) => { monoExId = opts.exchangeId; return opts.exchangeId }
+  writeBotMemory(r25MonoHome, 'b1', '# Memory\n- TODO: Draft multi-step plan in drafts/plan.md [id: r25_mono; added: 2026-12-20]\n')
+  const monoScan = await r25MonoH.rt.autonomyScan('b1')
+  assert.equal(monoScan.actions.length, 1)
+  for (const fn of r25MonoH.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: monoExId, role: 'autonomy' } } })
+  }
+  const monoGate = (r25MonoH.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  const monoDraft = join(r25MonoSubPkg, 'drafts', 'plan.md')
+  const monoStep1 = await monoGate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: monoDraft, content: '# Plan v1\n' } }, async () => ({ kind: 'allow' }))
+  assert.equal(monoStep1.kind, 'allow', 'creating new file in new subdir of monorepo package workDir must be allowed')
+  mkdirSync(join(r25MonoSubPkg, 'drafts'), { recursive: true })
+  writeFileSync(monoDraft, '# Plan v1\n', 'utf8')
+  // Follow-up edit on Bot's own newly created `drafts/plan.md` & 2nd draft `drafts/notes.md` MUST succeed!
+  const monoStep2 = await monoGate({ agent: { id: 'b1' }, name: 'edit', arguments: { file_path: monoDraft, old_string: 'v1', new_string: 'v2' } }, async () => ({ kind: 'allow' }))
+  assert.equal(monoStep2.kind, 'allow', 'follow-up edit on Bot-created file inside untracked Git subdir MUST NOT be falsely blocked')
+  const monoStep3 = await monoGate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(r25MonoSubPkg, 'drafts', 'notes.md'), content: '# Notes\n' } }, async () => ({ kind: 'allow' }))
+  assert.equal(monoStep3.kind, 'allow', 'second draft write in same untracked Git subdir MUST NOT be falsely blocked')
+  for (const fn of r25MonoH.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  }
+  assert.equal(r25MonoH.rt.autonomyView('b1').recent.find(r => r.id === monoScan.actions[0].id)?.status, 'delivered')
+  // Chat-only deliverable containing required `Not tried: I could not run...` caveat MUST settle as `delivered`!
+  writeBotMemory(evHome, 'b1', '# Memory\n- TODO: Produce research audit summary [id: r25_nt; added: 2026-12-20]\n')
+  const evScan5 = await evh.rt.autonomyScan('b1')
+  assert.equal(evScan5.actions.length, 1)
+  for (const fn of evh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 5 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: evExId, role: 'autonomy' } } })
+    fn({ id: 'b1' }, {
+      type: 'assistant/message',
+      data: {
+        message: {
+          content: '## Audit Summary\nReviewed all 12 onboarding sections and identified 3 broken anchors.\n\nNot tried: I could not run the external staging smoke test because it requires live credentials.',
+        },
+      },
+    })
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 5, reason: { kind: 'completed' } } })
+  }
+  const evRow5 = evh.rt.autonomyView('b1').recent.find(r => r.id === evScan5.actions[0].id)
+  assert.equal(evRow5?.status, 'delivered', 'complete chat-only deliverable with required Not tried caveat MUST settle as delivered')
+
   // Stopping a running unprompted turn MUST mark terminal `cancelled` and NEVER re-dispatch on the next idle scan!
   const stopHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r12-stop-'))
   t.after(() => rmSync(stopHome, { recursive: true, force: true, maxRetries: 5 }))

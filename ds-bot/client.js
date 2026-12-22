@@ -72773,10 +72773,17 @@ function hasUnquotedCompoundSyntax(command, { powerShell = false } = {}) {
 function normalizeScriptPath(p) {
   return String(p ?? "").trim().replace(/\\/g, "/");
 }
+function hasUnsafeColonPath(rawPath) {
+  const s = String(rawPath ?? "").trim();
+  if (s === "") return false;
+  if (/^[A-Za-z]:(?![/\\])/.test(s)) return true;
+  const body = /^[A-Za-z]:[/\\]/.test(s) ? s.slice(2) : s;
+  return body.includes(":");
+}
 function resolveWithCwd(target, currentCwd) {
   const clean = String(target ?? "").trim();
   if (clean === "" || !currentCwd) return clean;
-  if (clean.startsWith("/") || clean.startsWith("\\") || clean.startsWith("~") || /^[A-Za-z]:[/\\]/.test(clean) || /[$*?]/.test(clean)) {
+  if (clean.startsWith("/") || clean.startsWith("\\") || clean.startsWith("~") || /^[A-Za-z]:[/\\]/.test(clean) || hasUnsafeColonPath(clean) || /[$*?]/.test(clean)) {
     return clean;
   }
   const base = String(currentCwd).replace(/[/\\]+$/, "");
@@ -73267,7 +73274,7 @@ function inspectShellRedlinesAll(command, {
     const target = String(rawTarget ?? "").trim();
     if (target === "") return;
     const resolvedTarget = resolveWithCwd(target, currentCwd);
-    const req = resolvedTarget.startsWith("~") || /[$*?]/.test(resolvedTarget) ? { action: "file_write", targetPath: resolvedTarget, outsideWorkspace: true } : { action: "file_write", targetPath: resolvedTarget };
+    const req = resolvedTarget.startsWith("~") || hasUnsafeColonPath(target) || hasUnsafeColonPath(resolvedTarget) || /[$*?]/.test(resolvedTarget) ? { action: "file_write", targetPath: resolvedTarget, outsideWorkspace: true } : { action: "file_write", targetPath: resolvedTarget };
     if (reason) req.reason = reason;
     if (fullOverwrite) req.fullOverwrite = true;
     requests.push(req);
@@ -73584,7 +73591,7 @@ function inspectShellRedlinesAll(command, {
         const target = String(rawTarget ?? "").trim();
         if (target === "") return;
         const resolvedTarget = resolveWithCwd(target, baseDir);
-        const req = resolvedTarget.startsWith("~") || /[$*?]/.test(resolvedTarget) ? { action: "file_write", targetPath: resolvedTarget, outsideWorkspace: true } : { action: "file_write", targetPath: resolvedTarget };
+        const req = resolvedTarget.startsWith("~") || hasUnsafeColonPath(target) || hasUnsafeColonPath(resolvedTarget) || /[$*?]/.test(resolvedTarget) ? { action: "file_write", targetPath: resolvedTarget, outsideWorkspace: true } : { action: "file_write", targetPath: resolvedTarget };
         if (reason) req.reason = reason;
         if (fullOverwrite) req.fullOverwrite = true;
         requests.push(req);

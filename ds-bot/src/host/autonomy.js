@@ -22,6 +22,7 @@ import {
 import { fenceQuotedText } from '../shared/quoted-text-fence.js'
 import {
   filterExternalSignals,
+  hasUnsafeColonPath,
   inspectWorkspacePresence,
   isGitMetadataPath,
   isGitRepoConfigSafe,
@@ -420,18 +421,42 @@ export function install(rt) {
     return Boolean(bot && rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true)
   }
 
+  function stripNotTriedSections(text) {
+    if (typeof text !== 'string' || text.trim() === '') return ''
+    const lines = text.split(/\r?\n/)
+    const kept = []
+    let inNotTriedBlock = false
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (/^(?:#{1,6}\s*|\*\*|[-*•>]\s*)*(?:not\s+tried|not\s+run|未尝试|未执行)\b[:：\s*]*/i.test(trimmed)) {
+        inNotTriedBlock = /^#{1,6}\s*/.test(trimmed)
+          || /^(?:\*\*|[-*•>]\s*)*(?:not\s+tried|not\s+run|未尝试|未执行)\b[:：\s*]*$/i.test(trimmed)
+        continue
+      }
+      if (inNotTriedBlock) {
+        if (/^#{1,6}\s+/.test(trimmed)) inNotTriedBlock = false
+        else continue
+      }
+      kept.push(line)
+    }
+    return kept.join('\n').trim()
+  }
+
   function hasDurablePositiveEvidence(delivery) {
     if (!delivery || typeof delivery !== 'object') return false
-    const text = typeof delivery.assistantText === 'string' ? delivery.assistantText.trim() : ''
+    const rawText = typeof delivery.assistantText === 'string' ? delivery.assistantText.trim() : ''
+    const coreText = stripNotTriedSections(rawText)
     const hasTools = Number(delivery.toolCalls) > 0
-    if (text !== '' && DELIVERY_REFUSAL_RE.test(text) && !hasTools) return false
-    return hasTools || text.length > 0
+    if (coreText !== '' && DELIVERY_REFUSAL_RE.test(coreText) && !hasTools) return false
+    return hasTools || coreText.length > 0
   }
 
   function createTurnEvidence() {
     return {
       observedAssistant: false,
       assistantChars: 0,
+      assistantMessages: [],
+      assistantDeltaText: '',
       allowedToolCalls: 0,
       writeToolCalls: 0,
       blockedToolCalls: 0,
@@ -1161,7 +1186,7 @@ export function install(rt) {
   function resolveAgainstCwd(target, baseCwd) {
     const clean = String(target ?? '').trim()
     if (clean === '') return ''
-    if (clean.startsWith('~') || isAbsolute(clean) || /^[A-Za-z]:[/\\]/.test(clean) || /[$*?]/.test(clean)) {
+    if (clean.startsWith('~') || isAbsolute(clean) || /^[A-Za-z]:[/\\]/.test(clean) || hasUnsafeColonPath(clean) || /[$*?]/.test(clean)) {
       return clean
     }
     if (!baseCwd) return clean
@@ -1290,7 +1315,7 @@ export function install(rt) {
           continue
         }
         const cleanDir = rawDir.trim()
-        const badPattern = cleanDir.startsWith('~') || /[$*?]/.test(cleanDir) || hasParentTraversalSegment(cleanDir)
+        const badPattern = cleanDir.startsWith('~') || /[$*?]/.test(cleanDir) || hasParentTraversalSegment(cleanDir) || hasUnsafeColonPath(cleanDir)
         reqs.push({
           action: 'file_write',
           targetPath: badPattern ? cleanDir : resolveAgainstCwd(cleanDir, sessionCwd),
@@ -1372,7 +1397,7 @@ export function install(rt) {
           continue
         }
         const cleanCwd = rawCwd.trim()
-        if (cleanCwd.startsWith('~') || /[$*?]/.test(cleanCwd) || hasParentTraversalSegment(cleanCwd)) {
+        if (cleanCwd.startsWith('~') || /[$*?]/.test(cleanCwd) || hasParentTraversalSegment(cleanCwd) || hasUnsafeColonPath(cleanCwd)) {
           reqs.push({ action: 'file_write', targetPath: cleanCwd, outsideWorkspace: true, tool: name, reason: 'shell_cwd_check' })
         } else {
           const resolvedCwd = resolveAgainstCwd(cleanCwd, sessionCwd)
@@ -2934,7 +2959,11 @@ export function install(rt) {
     entry.turnId = null
     entry.retriedFromTurnId = currentTurnNo
     entry.startedAt = now()
-    if (entry.evidence) entry.evidence.refusalDetected = false
+    if (entry.evidence) {
+      entry.evidence.refusalDetected = false
+      entry.evidence.assistantMessages = []
+      entry.evidence.assistantDeltaText = ''
+    }
     if (existsSync(dbPath) && rt.readOnly?.() === undefined) {
       try {
         assertWriteLease('autonomy-orphan')
@@ -3249,13 +3278,18 @@ export function install(rt) {
       const turnNo = activeTurnBySession.get(sid) ?? null
       const activeList = activeStartedTurnsForSession(botId, sid, turnNo)
       if (activeList.length === 0) return
-      const txt = extractAssistantEventText(event.data).trim()
+      const rawTxt = extractAssistantEventText(event.data)
+      const txt = rawTxt.trim()
       for (const active of activeList) {
         active.evidence = active.evidence ?? createTurnEvidence()
         active.evidence.observedAssistant = true
         active.evidence.assistantChars += txt.length
-        if (txt !== '' && DELIVERY_REFUSAL_RE.test(txt)) {
-          active.evidence.refusalDetected = true
+        if (event.type === 'assistant/message') {
+          if (txt !== '' && active.evidence.assistantMessages.length < 32) {
+            active.evidence.assistantMessages.push(txt.slice(0, 4096))
+          }
+        } else if (rawTxt !== '' && active.evidence.assistantDeltaText.length < 16384) {
+          active.evidence.assistantDeltaText += rawTxt.slice(0, 16384 - active.evidence.assistantDeltaText.length)
         }
       }
       return
@@ -3289,10 +3323,16 @@ export function install(rt) {
           finalizeActiveTurn(botId, active, { status: 'failed', error: String(errText) })
         } else if (isCompleted) {
           const ev = active.evidence ?? createTurnEvidence()
-          const hasPositiveEvidence = ev.writeToolCalls > 0 || (ev.observedAssistant === true && ev.assistantChars > 0)
+          const combinedAssistantText = (ev.assistantMessages?.length > 0
+            ? ev.assistantMessages.join('\n')
+            : (ev.assistantDeltaText ?? '')).trim()
+          const coreDeliverableText = stripNotTriedSections(combinedAssistantText)
+          const refusalInCore = coreDeliverableText !== '' && DELIVERY_REFUSAL_RE.test(coreDeliverableText)
+          const hasPositiveEvidence = ev.writeToolCalls > 0
+            || (ev.observedAssistant === true && coreDeliverableText.length > 0)
           if (ev.blockedToolCalls > 0 && ev.writeToolCalls === 0) {
             finalizeActiveTurn(botId, active, { status: 'failed', error: 'blocked_without_deliverable' })
-          } else if (ev.refusalDetected === true && ev.writeToolCalls === 0) {
+          } else if (refusalInCore && ev.writeToolCalls === 0) {
             finalizeActiveTurn(botId, active, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
           } else if (!hasPositiveEvidence) {
             finalizeActiveTurn(botId, active, { status: 'failed', error: 'unverified_or_incomplete_delivery' })

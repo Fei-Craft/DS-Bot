@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { lstat as lstatAsync, readdir as readdirAsync } from 'node:fs/promises'
-import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
@@ -68,6 +68,16 @@ function safeRealpath(targetPath) {
   try { return realpathSync(targetPath) } catch { return resolve(targetPath) }
 }
 
+export function hasUnsafeColonPath(rawPath) {
+  const s = String(rawPath ?? '').trim()
+  if (s === '') return false
+  // Windows drive-relative path (e.g. `D:pwn.txt` or `C:pwn.txt` with no `\` or `/` after `:`)
+  if (/^[A-Za-z]:(?![/\\])/.test(s)) return true
+  // Reject any `:` outside a leading Windows drive root (`C:\` or `C:/`), blocking NTFS ADS (`file:stream`)
+  const body = /^[A-Za-z]:[/\\]/.test(s) ? s.slice(2) : s
+  return body.includes(':')
+}
+
 function joinRawPath(base, rel) {
   const b = String(base ?? '').trim()
   const r = String(rel ?? '').trim()
@@ -98,8 +108,10 @@ function splitRawPath(rawPath) {
 // parent (matching OS `chdir`/`open` semantics) instead of lexically collapsing inside workspace,
 // and DANGLING symlinks resolve to their true destination instead of looking like new files.
 export function resolvePathThroughSymlinks(targetPath, { baseDir = null, maxHops = 40 } = {}) {
+  const rawTarget = String(targetPath ?? '').trim()
   const rawBase = (typeof baseDir === 'string' && baseDir.trim() !== '') ? baseDir.trim() : null
-  const combined = rawBase ? joinRawPath(rawBase, targetPath) : String(targetPath ?? '').trim()
+  if (rawTarget === '' || hasUnsafeColonPath(rawTarget) || (rawBase && hasUnsafeColonPath(rawBase))) return null
+  const combined = rawBase ? joinRawPath(rawBase, rawTarget) : rawTarget
   if (combined === '') return null
   let { root, parts } = splitRawPath(combined)
   let hops = 0
@@ -169,7 +181,7 @@ function normalizePathForCompare(p) {
 export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {}) {
   if (typeof targetPath !== 'string' || targetPath.trim() === '') return false
   const trimmed = targetPath.trim()
-  if (trimmed.startsWith('~')) return false
+  if (trimmed.startsWith('~') || hasUnsafeColonPath(trimmed)) return false
   const validRoots = roots
     .filter(r => typeof r === 'string' && r.trim() !== '')
     .map(r => resolvePathThroughSymlinks(r) ?? safeRealpath(r))
@@ -196,6 +208,7 @@ export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {
 export function isGitMetadataPath(targetPath, { baseDir = null } = {}) {
   if (typeof targetPath !== 'string' || targetPath.trim() === '') return false
   const trimmed = targetPath.trim()
+  if (hasUnsafeColonPath(trimmed)) return true
   const resolvedBase = (typeof baseDir === 'string' && baseDir.trim() !== '')
     ? resolvePathThroughSymlinks(baseDir.trim())
     : null
@@ -308,7 +321,8 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
   let dirtyFiles = []
   let gitStatusIndeterminate = false
 
-  if (findEnclosingGitDotPath(root) !== null) {
+  const enclosingGit = findEnclosingGitDotPath(root)
+  if (enclosingGit !== null) {
     isGitRepo = true
     // Verify `.git/config` BEFORE spawning `git` so repo-controlled `filter.*.clean` / `process`
     // drivers can NEVER execute arbitrary host commands during passive background heartbeats.
@@ -330,17 +344,32 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
         headSha = null
       }
       try {
+        // Use `--untracked-files=all` + `core.quotePath=false` and normalize repo-root-relative
+        // porcelain paths into `root`-relative POSIX paths so new untracked subdirectories and
+        // monorepo subdirectory `workDir`s match `createdFiles` and `lstatSync` accurately.
         const { stdout } = await execFileAsync(
           'git',
-          [...SAFE_GIT_ARGS, 'status', '--porcelain=v1', '--untracked-files=normal', '--', '.'],
+          [...SAFE_GIT_ARGS, '-c', 'core.quotePath=false', 'status', '--porcelain=v1', '--untracked-files=all', '--', '.'],
           gitOpts,
         )
-        dirtyFiles = String(stdout ?? '')
-          .split(/\r?\n/)
-          .filter(line => line.length >= 4)
-          .map(line => line.slice(3).trim().replace(/^"|"$/g, ''))
-          .filter(Boolean)
-          .slice(0, 64)
+        const normalizedDirty = []
+        for (const line of String(stdout ?? '').split(/\r?\n/)) {
+          if (line.length < 4) continue
+          const body = line.slice(3).trim()
+          if (!body) continue
+          for (const part of body.split(' -> ')) {
+            const clean = part.trim().replace(/^"|"$/g, '')
+            if (!clean) continue
+            const absFromRepo = resolve(enclosingGit.repoRoot, clean)
+            const relToRoot = relative(root, absFromRepo).replace(/\\/g, '/')
+            if (relToRoot !== '' && !relToRoot.startsWith('..') && !isAbsolute(relToRoot)) {
+              normalizedDirty.push(relToRoot)
+            } else {
+              normalizedDirty.push(clean)
+            }
+          }
+        }
+        dirtyFiles = [...new Set(normalizedDirty)].slice(0, 64)
       } catch {
         dirtyFiles = []
         gitStatusIndeterminate = true
