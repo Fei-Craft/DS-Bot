@@ -405,11 +405,14 @@ describe('code-mode sdk-gen.js', () => {
     assert.equal(isDirectTool('bash', 'script'), false)
     assert.equal(isDirectTool('mcp__github__list_issues', 'script'), false)
 
-    // code-only mode: everything except run_code/wait_for_script is programmatic
+    // code-only mode: everything except run_code/wait_for_script/browser_exec is programmatic
     assert.equal(isProgramTool('ask_user', 'code-only'), true)
+    assert.equal(isProgramTool('browser_handoff', 'code-only'), true)
+    assert.equal(isProgramTool('browser_exec', 'code-only'), false)
     assert.equal(isProgramTool('run_code', 'code-only'), false)
     assert.equal(isProgramTool('wait_for_script', 'code-only'), false)
     assert.equal(isDirectTool('ask_user', 'code-only'), false)
+    assert.equal(isDirectTool('browser_exec', 'code-only'), false)
     assert.equal(isDirectTool('run_code', 'code-only'), true)
     assert.equal(isDirectTool('wait_for_script', 'code-only'), true)
   })

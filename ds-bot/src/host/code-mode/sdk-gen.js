@@ -111,7 +111,7 @@ export function safeIdent(raw) {
 
 export function isProgramTool(tool, mode = 'script') {
   const name = toolNameOf(tool)
-  if (!name || name === 'run_code' || name === 'wait_for_script') return false
+  if (!name || name === 'run_code' || name === 'wait_for_script' || name === 'browser_exec') return false
   if (mode === 'off') return false
   if (mode === 'code-only') return true
   if (TOP_LEVEL_ONLY_TOOLS.has(name)) return false

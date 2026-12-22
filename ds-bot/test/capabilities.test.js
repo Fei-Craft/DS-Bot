@@ -2338,6 +2338,23 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   assert.match(coldDelta.text, /Removed: alpha/)
   assert.doesNotMatch(coldDelta.text, /Updated.*folded/, 'budget-collapsed line from node-0 must not emit a spurious Updated notice on restart')
 
+  // Editing a budget-collapsed pack after a cold restart (even without a prior delta) still emits Updated.
+  await coldEnv.rt.capabilitySave({ name: 'folded', kind: 'skill', content: 'body', description: 'Edited after cold restart' }, { ui: true })
+  const foldedPostRestartEdit = coldEnv.rt.consumeFeaturePackDelta('chief', coldSessionA)
+  assert.match(foldedPostRestartEdit.text, /Updated.*folded: Edited after cold restart/)
+
+  // 2b. CLI compaction bumps context epoch without a DSH compaction/summary event;
+  //     turn/end must mark a refresh so the next window renders the live catalog instead of re-freezing old nodes[0].
+  let cliEpoch = 0
+  coldEnv.rt.contextRuntime = { epochOf: () => cliEpoch }
+  const cliFinish = coldEnv.ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
+  assert.equal(coldEnv.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionA } }), frozenHead)
+  cliEpoch = 1
+  await cliFinish(coldSessionA, { type: 'turn/end' })
+  const afterCliCompact = coldEnv.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionA } })
+  assert.match(afterCliCompact, /- beta: Echo service/, 'CLI epoch advance without compaction/summary must refresh node-0 catalog')
+  assert.doesNotMatch(afterCliCompact, /- alpha:/)
+
   // 3. Cold restart with a prior committed delta message restores deliveredEntries from source.entries
   //    so already-delivered changes are never duplicated after restart.
   const coldEnv2 = await setup({ state: coldState })

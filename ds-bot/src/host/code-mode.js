@@ -209,7 +209,7 @@ export class CodeModeExecutor {
       },
       reject: (toolName, nested) => {
         if (nested) {
-          if (toolName === 'run_code' || toolName === 'wait_for_script') {
+          if (toolName === 'run_code' || toolName === 'wait_for_script' || toolName === 'browser_exec') {
             return {
               code: 'CODE_MODE_RECURSION',
               message: `${toolName} cannot be called inside a running script.`,

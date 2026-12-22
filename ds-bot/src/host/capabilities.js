@@ -2453,7 +2453,7 @@ export function install(rt) {
     const updated = []
     for (const [name, summary] of nextEntries) {
       if (!prevEntries.has(name)) added.push(`${name}: ${summary}`)
-      else if (prevEntries.get(name) !== null && prevEntries.get(name) !== summary) updated.push(`${name}: ${summary}`)
+      else if (prevEntries.get(name) !== summary) updated.push(`${name}: ${summary}`)
     }
     for (const name of prevEntries.keys()) {
       if (!nextEntries.has(name)) removed.push(name)
@@ -2524,8 +2524,16 @@ export function install(rt) {
     if (!isEpochAdvance && hasCommittedSystemHead(sessionId, target)) {
       // Cold restart or reload on a committed session: reconstruct the frozen node-0
       // catalog and last delivered entries from committed history instead of snapping
-      // post-restart packs into `deliveredEntries`.
+      // post-restart packs into `deliveredEntries`. For legacy/name-only collapsed rows
+      // without a prior delta, hydrate their summary once from the live catalog so
+      // unchanged rows stay quiet on restart while subsequent edits still emit Updated.
       const restored = parseCommittedFeaturePacks(target)
+      let liveEntries
+      for (const [name, summary] of restored.deliveredEntries) {
+        if (summary !== null) continue
+        liveEntries ??= renderCatalogData(sessionId).entries
+        restored.deliveredEntries.set(name, liveEntries.get(name) ?? '')
+      }
       const entry = { epoch, text: restored.text, deliveredEntries: restored.deliveredEntries }
       frozenCatalogs.set(sessionId, entry)
       return entry
@@ -2602,7 +2610,10 @@ export function install(rt) {
     const cached = frozenCatalogs.get(sessionId)
     if (cached !== undefined) {
       const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
-      if (cached.epoch !== epoch || !hasCommittedSystemHead(sessionId, session)) {
+      if (cached.epoch !== epoch) {
+        frozenCatalogs.delete(sessionId)
+        pendingCompactionRefresh.add(sessionId)
+      } else if (!hasCommittedSystemHead(sessionId, session)) {
         frozenCatalogs.delete(sessionId)
       }
     }
