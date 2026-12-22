@@ -2439,7 +2439,7 @@ export function install(rt) {
             } else if (typeof sec.text === 'string') {
               nextBlockText = parseFeaturePackBlock(sec.text).text
             } else {
-              nextBlockText = ''
+              nextBlockText = parseFeaturePackBlock(textOfSessionEvent(ev)).text
             }
           }
         } else {
@@ -2586,9 +2586,9 @@ export function install(rt) {
       if (cached !== undefined && cached.epoch !== epoch) {
         // Non-summary epoch advance (e.g. dsh-checkpoint / cli-compact / compact-range)
         // observed inside agent/pre-step before system-prompt/assemble: preserve the
-        // prior delivered baseline for collapsed rows and keep a refresh queued for
-        // the next system-prompt/assemble.
-        priorDeliveredBySession.set(sessionId, cached.deliveredEntries)
+        // node-0 head baseline for collapsed rows and keep a refresh queued for the
+        // next system-prompt/assemble.
+        priorDeliveredBySession.set(sessionId, cached.headEntries ?? cached.deliveredEntries)
         pendingCompactionRefresh.add(sessionId)
       }
       // Cold restart, reload, or mid-turn in-place compaction where system/message was NOT
@@ -2598,6 +2598,7 @@ export function install(rt) {
       // system-prompt/assemble still refreshes to the live catalog for the new window.
       const restored = parseCommittedFeaturePacks(target)
       const prior = priorDeliveredBySession.get(sessionId)
+      priorDeliveredBySession.delete(sessionId)
       let liveEntries
       for (const [name, summary] of restored.deliveredEntries) {
         if (summary !== null) continue
@@ -2608,7 +2609,12 @@ export function install(rt) {
           restored.deliveredEntries.set(name, liveEntries.get(name) ?? '')
         }
       }
-      const entry = { epoch, text: restored.text, deliveredEntries: restored.deliveredEntries }
+      const entry = {
+        epoch,
+        text: restored.text,
+        headEntries: new Map(restored.deliveredEntries),
+        deliveredEntries: restored.deliveredEntries,
+      }
       frozenCatalogs.set(sessionId, entry)
       return entry
     }
@@ -2626,7 +2632,12 @@ export function install(rt) {
         }
       }
     }
-    const entry = { epoch, text: data.text, deliveredEntries }
+    const entry = {
+      epoch,
+      text: data.text,
+      headEntries: new Map(deliveredEntries),
+      deliveredEntries,
+    }
     frozenCatalogs.set(sessionId, entry)
     return entry
   }
@@ -2704,7 +2715,7 @@ export function install(rt) {
     }
     if (event.type === 'compaction/summary') {
       const prev = frozenCatalogs.get(sessionId)
-      if (prev !== undefined) priorDeliveredBySession.set(sessionId, prev.deliveredEntries)
+      if (prev !== undefined) priorDeliveredBySession.set(sessionId, prev.headEntries ?? prev.deliveredEntries)
       frozenCatalogs.delete(sessionId)
       pendingCompactionRefresh.add(sessionId)
       return
@@ -2714,7 +2725,7 @@ export function install(rt) {
     if (cached !== undefined) {
       const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
       if (cached.epoch !== epoch) {
-        priorDeliveredBySession.set(sessionId, cached.deliveredEntries)
+        priorDeliveredBySession.set(sessionId, cached.headEntries ?? cached.deliveredEntries)
         frozenCatalogs.delete(sessionId)
         pendingCompactionRefresh.add(sessionId)
       } else if (!hasCommittedSystemHead(sessionId, session)) {

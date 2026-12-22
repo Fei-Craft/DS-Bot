@@ -2312,15 +2312,19 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   assert.match(foldedUpdate.text, /Updated.*pack-00: Refined folded summary/)
   await commitDelta(foldedUpdate)
 
-  // 4b. Editing a still-folded pack between post-compaction delta lookup and next
-  //     prompt assembly must NOT be silently swallowed when the refreshed catalog still
-  //     renders that pack name-only.
+  // 4b. In-place compaction folds away a prior committed Updated delta on a still-folded
+  //     pack: post-compaction consumeFeaturePackDelta MUST re-emit that Updated delta against
+  //     headEntries, and a subsequent edit before next prompt assembly must ALSO emit Updated.
   const foldedCompactSeq = events.length
   events.push({ type: 'compaction/summary', data: { summary: 'compacted again' } })
   committedSession.surface.nodes = [0, foldedCompactSeq]
   epoch = 4
   await finish(committedSession, { type: 'compaction/summary' })
-  // Post-compaction delta lookup hydrates pack-00's baseline ('Refined folded summary').
+  // Compaction wiped the earlier 'Refined folded summary' delta; headEntries still reflects nodes[0] initial description,
+  // so post-compaction consumeFeaturePackDelta re-emits 'Refined folded summary'.
+  const reemittedFolded = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(reemittedFolded.text, /Updated.*pack-00: Refined folded summary/, 'in-place compaction must re-emit folded pack updates condensed away by compaction/summary')
+  await commitDelta(reemittedFolded)
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
   // Owner edits pack-00 before the next prompt assembly; pack-00 remains collapsed (name-only) under budget.
   await rt.capabilitySave({ name: 'pack-00', kind: 'skill', content: 'body', description: `Post-compact folded edit ${'q'.repeat(90)}` }, { ui: true })

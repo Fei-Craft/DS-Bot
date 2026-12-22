@@ -2204,8 +2204,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       const gate = gateScope.getStore()
       const scriptAbort = new AbortController()
       const onOuterAbort = () => scriptAbort.abort(signal?.reason ?? new Error('The browser script was aborted.'))
+      const onLifetimeAbort = () => scriptAbort.abort(new Error('The browser session was closed.'))
       if (signal?.aborted) onOuterAbort()
       else signal?.addEventListener('abort', onOuterAbort, { once: true })
+      if (lifetime.signal.aborted) onLifetimeAbort()
+      else lifetime.signal.addEventListener('abort', onLifetimeAbort, { once: true })
       let cancelGate
       const canceled = new Promise((_, reject) => { cancelGate = reject })
       // A script's timeout or termination also aborts its host-side approval wait so no
@@ -2237,6 +2240,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       } finally {
         finished = true
         signal?.removeEventListener('abort', onOuterAbort)
+        lifetime.signal.removeEventListener('abort', onLifetimeAbort)
         if (!scriptAbort.signal.aborted) scriptAbort.abort(new Error('The browser script has finished.'))
         cancelGate(new Error('The browser script has finished.'))
         // A helper already running in the host survives the script child.

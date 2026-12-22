@@ -563,19 +563,37 @@ test('runScript pauses wall-clock timeout during write-approval waits and aborts
   await assert.rejects(abortedRun, /user stopped turn/)
   assert.equal(seenGateSignal.aborted, true, 'gateSignal must abort when script terminates so no approval card lingers')
 
-  // 3. Unawaited write action followed by an infinite spin loop must still be killed by the
-  //    QuickJS guest CPU interrupt handler even while the host wall-clock timer is paused on approval,
-  //    and must abort gateSignal so no approval card lingers.
+  // 3. Unawaited write action followed by an infinite spin loop (after the host enters
+  //    approval pause) must still be killed specifically by the QuickJS guest CPU interrupt
+  //    handler and must abort gateSignal so no approval card lingers.
   let spinGateSignal = null
   const spinRun = gateScope.run(async (_action, gateSignal) => {
     spinGateSignal = gateSignal
     await new Promise((_resolve, reject) => {
       gateSignal.addEventListener('abort', () => reject(new Error('approval cancelled')), { once: true })
     })
-  }, () => session.runScript('click("e1"); while (true) {}', { sessionId: 'main-1' }, undefined, { timeout: 350 }))
-  await assert.rejects(spinRun, /longer than 0\.35 seconds/)
-  assert.ok(spinGateSignal === null || spinGateSignal.aborted === true, 'aborted spin loop must never leave a dangling approval gate')
+  }, () => session.runScript('const p = click("e1"); setTimeout(() => { while (true) {} }, 60); await p', { sessionId: 'main-1' }, undefined, { timeout: 350 }))
+  await assert.rejects(spinRun, /longer than 0\.35 seconds \(CPU time limit\)/)
+  assert.ok(spinGateSignal !== null, 'approval gate must have started before the spin loop ran')
+  assert.equal(spinGateSignal.aborted, true, 'CPU-limit kill must abort pending approval gate')
+
+  // 4. External browser closure while paused on approval must abort gateSignal immediately.
+  let closeGateSignal = null
+  const closeRun = gateScope.run(async (_action, gateSignal) => {
+    closeGateSignal = gateSignal
+    await new Promise((_resolve, reject) => {
+      gateSignal.addEventListener('abort', () => reject(new Error('approval cancelled')), { once: true })
+    })
+  }, () => session.runScript('await click("e1")', { sessionId: 'main-1' }, undefined, { timeout: 5_000 }))
+  const closeWaitStart = Date.now()
+  while (!closeGateSignal && Date.now() - closeWaitStart < 2_000) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(closeGateSignal !== null, 'gate should enter wait before browser closes')
+  assert.equal(closeGateSignal.aborted, false)
   await session.close()
+  await assert.rejects(closeRun, /browser session was closed/i)
+  assert.equal(closeGateSignal.aborted, true, 'closing the browser must abort any paused approval wait')
 })
 
 test('browser_screenshot and failed browser_exec never leak stale lastImage into later browser_exec results', async () => {
