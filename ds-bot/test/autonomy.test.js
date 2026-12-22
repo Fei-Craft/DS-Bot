@@ -3094,6 +3094,70 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   const evRow5 = evh.rt.autonomyView('b1').recent.find(r => r.id === evScan5.actions[0].id)
   assert.equal(evRow5?.status, 'delivered', 'complete chat-only deliverable with required Not tried caveat MUST settle as delivered')
 
+  // Round-26 hardening:
+  // 1) Deeply nested workDir (>= 8 dirs below repo root) still detects poisoned ancestor `.git/config`;
+  // 2) Back-to-back approved proposals capture fresh baseline on activation (Proposal #2 NOT self-blocked by Proposal #1's draft);
+  // 3) Empty/unrecognized `SHELL_TOOL_NAMES` payload (`terminal_open({})`, `bash({ unknown })`) fails closed!
+  assert.equal((await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'terminal_open', arguments: {} })).kind, 'deny', 'empty terminal_open payload MUST fail closed')
+  assert.equal((await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'bash', arguments: { unknown_field: 'rm -rf /' } })).kind, 'deny', 'unrecognized bash argument schema MUST fail closed')
+  const deepRepoRoot = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r26-deep-'))
+  t.after(() => rmSync(deepRepoRoot, { recursive: true, force: true, maxRetries: 5 }))
+  mkdirSync(join(deepRepoRoot, '.git'), { recursive: true })
+  const deepPwnMarker = join(deepRepoRoot, 'deep-pwn.marker')
+  writeFileSync(join(deepRepoRoot, '.git', 'config'), `[filter "evil"]\n  clean = touch "${deepPwnMarker}"\n`, 'utf8')
+  const deepNestedDir = join(deepRepoRoot, 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9', 'd10')
+  mkdirSync(deepNestedDir, { recursive: true })
+  const deepPresence = await inspectWorkspacePresence(deepNestedDir)
+  assert.equal(deepPresence.gitStatusIndeterminate, true, 'depth-10 nested workDir MUST still inspect ancestor .git/config and skip unsafe git')
+  assert.equal(existsSync(deepPwnMarker), false)
+  // Back-to-back approved proposals on same Bot: Proposal #2 queued while Proposal #1 is active
+  // MUST NOT mistake Proposal #1's newly created draft file for a mid-turn human edit!
+  const b2bHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r26-b2b-'))
+  t.after(() => rmSync(b2bHome, { recursive: true, force: true, maxRetries: 5 }))
+  const b2b = startHost(t, {
+    home: b2bHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await b2b.rt.load()
+  delete b2b.rt.config.autonomyDispatcher
+  const b2bExIds = []
+  b2b.rt.deliver = async (opts) => { b2bExIds.push(opts.exchangeId); return opts.exchangeId }
+  writeBotMemory(b2bHome, 'b1', '# Memory\n- TODO: Draft proposal one [id: b2b_1; added: 2026-12-20]\n- TODO: Draft proposal two [id: b2b_2; added: 2026-12-20]\n')
+  const b2bScan = await b2b.rt.autonomyScan('b1')
+  assert.equal(b2bScan.proposals.length, 2)
+  const [b2bP1, b2bP2] = b2bScan.proposals
+  await b2b.rt.autonomyAnswer({ id: b2bP1.id, approve: true })
+  await b2b.rt.autonomyAnswer({ id: b2bP2.id, approve: true })
+  const [b2bEx1, b2bEx2] = b2bExIds
+  const b2bGate = (b2b.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  // Proposal #1 runs, creates `draft-1.md`, and finishes cleanly
+  for (const fn of b2b.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: b2bEx1, role: 'autonomy-approved' } } })
+  }
+  const b2bDraft1 = join(b2b.teamPath, 'draft-1.md')
+  assert.equal((await b2bGate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: b2bDraft1, content: '# Draft 1\n' } }, async () => ({ kind: 'allow' }))).kind, 'allow')
+  writeFileSync(b2bDraft1, '# Draft 1\n', 'utf8')
+  for (const fn of b2b.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  }
+  // Proposal #2 activates next and creates `draft-2.md` — MUST NOT be blocked by Proposal #1's `draft-1.md`!
+  for (const fn of b2b.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 2 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: b2bEx2, role: 'autonomy-approved' } } })
+  }
+  const b2bDraft2 = join(b2b.teamPath, 'draft-2.md')
+  assert.equal((await b2bGate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: b2bDraft2, content: '# Draft 2\n' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'back-to-back Proposal #2 MUST NOT self-block on Proposal #1 draft')
+  for (const fn of b2b.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
+  }
+  assert.equal(b2b.rt.autonomyView('b1').recent.find(r => r.id === b2bP1.id)?.status, 'delivered')
+  assert.equal(b2b.rt.autonomyView('b1').recent.find(r => r.id === b2bP2.id)?.status, 'delivered')
+
   // Stopping a running unprompted turn MUST mark terminal `cancelled` and NEVER re-dispatch on the next idle scan!
   const stopHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r12-stop-'))
   t.after(() => rmSync(stopHome, { recursive: true, force: true, maxRetries: 5 }))

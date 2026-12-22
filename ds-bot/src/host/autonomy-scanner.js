@@ -248,11 +248,12 @@ function inspectGitDirConfigsSafe(gitDir) {
   return true
 }
 
-// Walks ancestor directories to locate an enclosing `.git` directory or linked-worktree `.git` file.
-function findEnclosingGitDotPath(dir, maxDepth = 12) {
+// Walks ancestor directories all the way to the filesystem root (matching Git's own repository
+// discovery) to locate an enclosing `.git` directory or linked-worktree `.git` file.
+function findEnclosingGitDotPath(dir) {
   if (typeof dir !== 'string' || dir.trim() === '') return null
   let cur = safeRealpath(dir.trim())
-  for (let depth = 0; depth < maxDepth; depth += 1) {
+  while (true) {
     const dotGit = join(cur, '.git')
     if (existsSync(dotGit)) return { repoRoot: cur, dotGit }
     const parent = dirname(cur)
@@ -276,7 +277,7 @@ export function isGitRepoConfigSafe(dir) {
   } catch {
     return false
   }
-  const found = findEnclosingGitDotPath(cur, 8)
+  const found = findEnclosingGitDotPath(cur)
   if (!found) return true
   let gitDir = found.dotGit
   try {

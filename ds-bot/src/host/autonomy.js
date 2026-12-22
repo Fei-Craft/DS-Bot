@@ -213,8 +213,8 @@ function buildInitiativePrompt(signal, { tier, approvedByHuman, receiptShortTag 
   if (receiptShortTag) lines.push(`Delivery receipt tag: ${receiptShortTag}`)
   lines.push(
     'Requirements:',
-    '- Work strictly inside the Bot workspace using built-in file read/edit/apply_patch tools and read-only inspection commands (e.g. `git status`, `git diff`, `rg`, `grep`).',
-    '- Self-check your deliverable before finishing, summarize concrete evidence, and include an honest "Not tried" line for anything requiring explicit user execution (such as Git branch/commit/push, external test runners, peer-Bot delegation, or external sends).',
+    '- Work strictly inside the Bot workspace using read-only inspection tools and creating NEW draft/report/patch files (you may refine files created during this turn with `edit`/`apply_patch`, but never overwrite or mutate pre-existing user files in place).',
+    '- Self-check your deliverable before finishing, summarize concrete evidence, and include an honest "Not tried" line for anything requiring explicit user execution (such as mutating pre-existing files, Git branch/commit/push, external test runners, peer-Bot delegation, or external sends).',
     '- Never cross L3 redlines without explicit user approval (no unapproved external/public messages, deleting user data, spending money, escaping workspace boundaries, mutating Git commands/pushes, or unverified shell interpreters).',
   )
   return lines.join('\n\n')
@@ -1413,6 +1413,9 @@ export function install(rt) {
         payload.input, payload.code, payload.CommandLine,
         Array.isArray(payload.args) ? payload.args.map(String).join(' ') : null,
       ].filter(v => typeof v === 'string' && v.trim() !== '')
+      if (candidates.length === 0) {
+        return [{ action: 'delete_user_data', tool: name, reason: 'unparsed_shell_command' }]
+      }
       for (const effectiveShellCwd of effectiveShellCwds) {
         for (const cmd of candidates) {
           for (const redline of inspectShellRedlinesAll(cmd, {
@@ -2509,7 +2512,8 @@ export function install(rt) {
       }
     }
 
-    if (approvalWorkspace === null && approvalWorkspaceDir) {
+    const queuedBehindActive = Boolean(rt.workView?.()?.[bot.id]) || queueOfBot(bot.id).length > 0
+    if (approvalWorkspace === null && approvalWorkspaceDir && !queuedBehindActive) {
       approvalWorkspace = await inspectWorkspacePresence(approvalWorkspaceDir, {
         nowMs,
         recentEditWindowMs: currentPolicy().humanIdleMs,
@@ -2574,14 +2578,24 @@ export function install(rt) {
 
     let dispatchRes
     try {
-      const approvalBaseline = approvalWorkspaceDir && approvalWorkspace
-        ? {
-          dir: approvalWorkspaceDir,
-          digest: approvalWorkspace.digest,
-          baselineDirty: new Set([...approvalWorkspace.dirtyFiles, ...approvalWorkspace.recentFiles]),
-          fileStats: { ...(approvalWorkspace.fileStats ?? {}) },
-          capturedAt: now(),
-        }
+      const approvalBaseline = approvalWorkspaceDir
+        ? (queuedBehindActive || !approvalWorkspace
+          ? {
+            dir: approvalWorkspaceDir,
+            pendingCapture: true,
+            digest: null,
+            baselineDirty: new Set(),
+            fileStats: null,
+            capturedAt: 0,
+          }
+          : {
+            dir: approvalWorkspaceDir,
+            pendingCapture: false,
+            digest: approvalWorkspace.digest,
+            baselineDirty: new Set([...approvalWorkspace.dirtyFiles, ...approvalWorkspace.recentFiles]),
+            fileStats: { ...(approvalWorkspace.fileStats ?? {}) },
+            capturedAt: now(),
+          })
         : null
       dispatchRes = await dispatchInitiativeToBot(bot, signal, {
         oppId: row.id,
@@ -3114,7 +3128,15 @@ export function install(rt) {
       })
       let humanEditedDuringTurn = liveWs.gitStatusIndeterminate === true
         || (!liveWs.isGitRepo && liveWs.scanTruncated === true)
-      if (!humanEditedDuringTurn) {
+      if (!humanEditedDuringTurn && active.workspaceBaseline.pendingCapture === true) {
+        // Queued back-to-back approved turn: capture its fresh baseline at activation/first write
+        // after preceding turns have settled so earlier autonomy drafts are not mistaken for human edits.
+        active.workspaceBaseline.pendingCapture = false
+        active.workspaceBaseline.digest = liveWs.digest
+        active.workspaceBaseline.baselineDirty = new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])
+        active.workspaceBaseline.fileStats = { ...(liveWs.fileStats ?? {}) }
+        active.workspaceBaseline.capturedAt = now()
+      } else if (!humanEditedDuringTurn) {
         const baselineDirty = active.workspaceBaseline.baselineDirty ?? new Set()
         const capturedAt = active.workspaceBaseline.capturedAt ?? 0
         for (const relPath of new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])) {
