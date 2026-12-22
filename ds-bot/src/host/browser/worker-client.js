@@ -131,7 +131,11 @@ export async function openIsolatedBotBrowser({
   workerEntry = WORKER_ENTRY,
   forkImpl = fork,
 }) {
-  const cdpEndpoint = typeof connect === 'function' ? await connect(botId) : undefined
+  const hasConnect = typeof connect === 'function'
+  const cdpEndpoint = hasConnect ? await connect(botId) : undefined
+  if (hasConnect && (typeof cdpEndpoint !== 'string' || cdpEndpoint.trim() === '')) {
+    throw new Error('The app browser relay returned an empty CDP endpoint.')
+  }
   const useDetachedGroup = process.platform !== 'win32'
   const child = forkImpl(workerEntry, [], {
     execArgv: [],
@@ -446,6 +450,7 @@ export async function openIsolatedBotBrowser({
           executablePath,
           actionTimeout,
           downloadGraceMs,
+          hasConnect,
           cdpEndpoint,
           hasDownloadDirFn: typeof downloadDir === 'function',
           staticDownloadDir: typeof downloadDir === 'string' ? downloadDir : undefined,

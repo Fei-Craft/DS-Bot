@@ -852,12 +852,14 @@ test('fatal worker message aborts lifetime immediately for seamless restart duri
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-fatal-fast-abort-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const grandchildPidFile = join(dir, 'grandchild.pid')
+  const closeFinishedFile = join(dir, 'close-finished')
   const stubFile = join(dir, 'stub-slow-fatal.mjs')
   writeFileSync(stubFile, `
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { writeFileSync } from 'node:fs'
 const grandchildPidFile = ${JSON.stringify(grandchildPidFile)}
+const closeFinishedFile = ${JSON.stringify(closeFinishedFile)}
 export const chromium = {
   async launchPersistentContext() {
     let grandchild = null
@@ -899,8 +901,9 @@ export const chromium = {
       cookies: async () => [],
       addCookies: async () => {},
       close: async () => {
-        // Simulate a slow Chromium close (450ms) that leaves grandchild running unless reaped.
-        await new Promise(resolve => setTimeout(resolve, 450))
+        // Simulate a slow Chromium close (650ms) that leaves grandchild running unless reaped.
+        await new Promise(resolve => setTimeout(resolve, 650))
+        writeFileSync(closeFinishedFile, 'done')
       },
     })
     return context
@@ -950,14 +953,12 @@ export const chromium = {
   const gcPid1 = process.platform !== 'win32' && existsSync(grandchildPidFile)
     ? Number(readFileSync(grandchildPidFile, 'utf8').trim())
     : null
-  const t0 = Date.now()
   await assert.rejects(
     () => openTool.execute({ url: 'https://example.test/crash-slow-close' }, {}),
     /stopped unexpectedly.*Assertion error: slow fatal close/u,
   )
-  // Crash must surface immediately upon 'fatal' IPC message rather than waiting 450ms for worker close().
-  const crashElapsed = Date.now() - t0
-  assert.equal(crashElapsed < 400, true, `expected immediate fatal abort (<400ms), got ${crashElapsed}ms`)
+  // Crash must surface immediately upon 'fatal' IPC message BEFORE the slow 650ms context.close() finishes.
+  assert.equal(existsSync(closeFinishedFile), false, 'fatal abort must surface before slow context.close() completes')
 
   // A follow-up tool call arriving immediately during the 450ms teardown window must NOT fail with
   // 'The browser session is closed.' — mount.js must wait for trackClosing() and launch a fresh worker.

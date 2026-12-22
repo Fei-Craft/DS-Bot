@@ -143,6 +143,7 @@ function killWindowsTreeBeforeExit() {
 function handleFatal(kind, error) {
   if (fatalHandling) return
   fatalHandling = true
+  process.exitCode = 1
   openAbortController?.abort(new Error(`Browser worker ${kind}.`))
   const serialized = serializeError(error)
   const urls = collectDiagnosticUrls()
@@ -154,12 +155,13 @@ function handleFatal(kind, error) {
   callAborts.clear()
   const finishExit = () => {
     const closeTask = closeActiveOrOpeningSession()
+    // Keep watchdog ref'd so a stalled close after IPC disconnect never drains Node with exitCode 0
+    // before killWindowsTreeBeforeExit() and process.exit(1) run.
     const closeTimer = setTimeout(() => {
       try { if (process.connected) process.disconnect() } catch {}
       killWindowsTreeBeforeExit()
       process.exit(1)
     }, FATAL_CLOSE_TIMEOUT_MS)
-    closeTimer.unref?.()
     void closeTask.finally(() => {
       clearTimeout(closeTimer)
       try { if (process.connected) process.disconnect() } catch {}
@@ -167,7 +169,6 @@ function handleFatal(kind, error) {
     })
   }
   const fallback = setTimeout(finishExit, FATAL_EXIT_FALLBACK_MS)
-  fallback.unref?.()
   send({ type: 'fatal', kind, error: serialized, urls }, () => {
     clearTimeout(fallback)
     finishExit()
@@ -191,7 +192,6 @@ function shutdownAndExit(timeoutMs = DISCONNECT_CLOSE_TIMEOUT_MS) {
       // AFTER Node's 'exit' handlers (including Playwright's Chromium-group killer) have run.
       process.exit(1)
     }, ms)
-    shutdownTimer.unref?.()
   }
   if (shuttingDown) {
     // If SIGTERM arrives after disconnect with a tighter deadline, shorten the active timer
@@ -233,6 +233,10 @@ async function handleOpen(message) {
     send({ type: 'reply', id, ok: false, error: serializeError(new Error('Browser worker session is already open.')) })
     return
   }
+  if (options.hasConnect && (typeof options.cdpEndpoint !== 'string' || options.cdpEndpoint.trim() === '')) {
+    send({ type: 'reply', id, ok: false, error: serializeError(new Error('The app browser relay returned an empty CDP endpoint.')) })
+    return
+  }
   syncedHold = options.initialHold ?? null
   const controller = new AbortController()
   openAbortController = controller
@@ -247,7 +251,7 @@ async function handleOpen(message) {
     executablePath: options.executablePath,
     actionTimeout: options.actionTimeout,
     downloadGraceMs: options.downloadGraceMs,
-    connect: typeof options.cdpEndpoint === 'string' && options.cdpEndpoint !== ''
+    connect: options.hasConnect || (typeof options.cdpEndpoint === 'string' && options.cdpEndpoint !== '')
       ? async () => options.cdpEndpoint
       : undefined,
     getHold: () => syncedHold,
