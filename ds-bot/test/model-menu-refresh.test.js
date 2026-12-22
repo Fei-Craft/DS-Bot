@@ -871,6 +871,56 @@ test('a first workspace revision is confirmed once and held while it does not mo
   view.unmount()
 })
 
+test('an invalidation re-read is not swallowed behind a manual refresh', async () => {
+  const codex = 'local-codex-cli'
+  const opencode = 'local-opencode'
+  const manual = deferred()
+  let revision = 1
+  let mode = 'old'
+  const calls = []
+  const actions = {
+    agentModels: async (route, options) => {
+      calls.push([route, options?.refresh === true ? 'refresh' : 'read'])
+      if (route !== opencode) return [{ id: 'default' }]
+      if (options?.refresh === true) return manual.promise
+      return [{ id: 'default' }, { id: mode }]
+    },
+    efforts: async () => ({ efforts: [] }),
+    workspaceModelKeys: async () => ({ [opencode]: revision }),
+  }
+  const roster = {
+    models: [
+      { ref: `${codex}/default`, provider: codex, providerName: 'Codex CLI', id: 'default', name: 'CLI default' },
+      { ref: `${opencode}/current`, provider: opencode, providerName: 'OpenCode', id: 'current', name: 'Current' },
+    ],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${codex}/default`, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  await local().props.onExpand(opencode)
+  await settle()
+  assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/old`))
+  // A manual refresh is still out when the identity behind this route changes.
+  void local().props.onRefresh(opencode)
+  await settle()
+  mode = 'new'
+  revision = 2
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.deepEqual(calls.at(-1), [opencode, 'read'], 'the invalidation re-read is dispatched, not dropped')
+  assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/new`), 'the menu takes the new identity list')
+  manual.resolve([{ id: 'default' }, { id: 'stale' }])
+  await settle()
+  assert.equal(local().props.rosterModels.some(model => model.ref === `${opencode}/stale`), false, 'a late answer from the old identity stays out')
+  view.unmount()
+})
+
 test('a workspace revision that advances before the roster key still refreshes the open menu', async () => {
   const codex = 'local-codex-cli'
   const opencode = 'local-opencode'

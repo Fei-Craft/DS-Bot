@@ -70980,7 +70980,10 @@ function useAgentModels(actions) {
   const read = (route, options = {}) => {
     if (!route || actions?.agentModels === void 0) return Promise.resolve(void 0);
     const refresh = options?.refresh === true;
-    if (!refresh && refreshingRef.current.has(route)) return Promise.resolve(void 0);
+    if (!refresh && refreshingRef.current.has(route)) {
+      if (options.clearWorkspace !== true) return Promise.resolve(void 0);
+      refreshingRef.current.delete(route);
+    }
     if (refresh) refreshingRef.current.add(route);
     const token = (tokensRef.current[route] ?? 0) + 1;
     tokensRef.current[route] = token;

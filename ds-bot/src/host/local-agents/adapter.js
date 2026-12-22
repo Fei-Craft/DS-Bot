@@ -636,6 +636,12 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (entry === undefined) continue
       delete entry.at
       delete entry.failedAt
+      // A probe in flight captured the epoch this expiry just left behind, so it
+      // can never publish its answer. Detach it: a read that starts now must
+      // probe at the new epoch instead of joining a probe already doomed to
+      // report busy. The list it would have refreshed stays on screen.
+      delete entry.pending
+      delete entry.refresh
     }
   }
 
@@ -754,7 +760,8 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (cached.choices !== undefined && !state.blocked) cached.failedAt = this.nowMs()
       throw error
     } finally {
-      delete cached.pending
+      // A soft expiry or a newer probe may own this slot by now.
+      if (cached.pending === pending) delete cached.pending
       if (cached.choices === undefined && probes.get(listingKey) === cached) probes.delete(listingKey)
     }
   }

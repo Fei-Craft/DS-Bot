@@ -315,7 +315,13 @@ export function useAgentModels(actions) {
   const read = (route, options = {}) => {
     if (!route || actions?.agentModels === undefined) return Promise.resolve(undefined)
     const refresh = options?.refresh === true
-    if (!refresh && refreshingRef.current.has(route)) return Promise.resolve(undefined)
+    if (!refresh && refreshingRef.current.has(route)) {
+      // An invalidation re-read must not be swallowed behind a manual refresh: the
+      // probe in flight belongs to the identity that just went away, so this read
+      // takes over that slot and asks at the new one.
+      if (options.clearWorkspace !== true) return Promise.resolve(undefined)
+      refreshingRef.current.delete(route)
+    }
     if (refresh) refreshingRef.current.add(route)
     const token = (tokensRef.current[route] ?? 0) + 1
     tokensRef.current[route] = token

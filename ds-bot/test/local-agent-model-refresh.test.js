@@ -702,7 +702,7 @@ test('workspace-only OpenCode snapshots keep their last good list on both single
   assert.deepEqual(await settled('third'), ['default', 'third'])
 })
 
-test('a soft expiry inside an in-flight workspace revalidation keeps one probe and its list', async (t) => {
+test('an expiry during an in-flight probe detaches it so the next read probes the new epoch', async (t) => {
   const route = 'local-opencode'
   const cwd = '/workspace'
   let reply = [{ id: 'old', name: 'Old' }]
@@ -717,19 +717,18 @@ test('a soft expiry inside an in-flight workspace revalidation keeps one probe a
   await adapter.selectableModelsInWorkspace(route, cwd)
   hold = deferred()
   reply = [{ id: 'new', name: 'New' }]
-  const refreshing = adapter.selectableModelsInWorkspace(route, cwd, {
-    refresh: true,
-    // A CLI version change expires the route while its own listing probe waits.
-    beforeRefresh: async () => adapter.expireModelCache(route),
-  })
+  const doomed = adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
+  const refused = assert.rejects(doomed, { code: 'LOCAL_AGENT_BUSY' })
   await until(() => calls.length === 2, 'the refresh probe')
-  assert.notEqual(listing().pending, undefined, 'the in-flight probe stays on the map')
-  const joined = adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
-  assert.equal(calls.length, 2, 'the expiry starts no second CLI probe')
+  // Settings -> Local agents Refresh lands while that CLI probe is still out.
+  adapter.expireModelCache(route)
+  assert.deepEqual(listing().choices.map(entry => entry.id), ['default', 'old'], 'the list on screen stays')
+  assert.equal(listing().pending, undefined, 'the probe captured at the old epoch is detached')
+  const after = adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })
+  assert.equal(calls.length, 3, 'the next read probes at the new epoch')
   hold.resolve()
-  assert.deepEqual((await refreshing).map(entry => entry.id), ['default', 'new'])
-  assert.deepEqual((await joined).map(entry => entry.id), ['default', 'new'], 'the joined read shares that probe')
-  assert.equal(calls.length, 2)
+  await refused
+  assert.deepEqual((await after).map(entry => entry.id), ['default', 'new'])
   assert.deepEqual(listing().choices.map(entry => entry.id), ['default', 'new'])
 })
 
