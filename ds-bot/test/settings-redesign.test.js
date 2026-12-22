@@ -1189,13 +1189,13 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
       mode: 'tailscale',
       on: true,
       status: 'offline',
-      error: 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS or turn off Tailscale HTTPS',
+      error: 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS',
       tailscale: { useServe: true, servePort: 8443, localPort: 8789, publicUrl: '' },
       probe: { tailscale: { running: true, ip: '100.64.0.1', dnsName: 'mac.tail123.ts.net', httpsEnabled: false } },
     }
     tree = draw()
     assert.match(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
-    assert.match(textOf(tree), /Enable HTTPS Certificates in Tailscale Admin DNS, or turn off Tailscale HTTPS/)
+    assert.match(textOf(tree), /Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS/)
 
     // Missing CLI (cliPath: null) or disabled MagicDNS (dnsName: null) must NOT show misleading HTTPS-cert hints.
     phone = {

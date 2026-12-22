@@ -341,7 +341,7 @@ export function PhonePage({ roster, actions, Section, Row }) {
   const qrHint = sshNeedsPublicUrl
     ? t('Set a wss:// Public address first')
     : tsNoHttps && !online
-      ? t('Enable HTTPS Certificates in Tailscale Admin DNS, or turn off Tailscale HTTPS')
+      ? t('Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS')
       : null
 
   return h('div', { className: 'bt-phone' },
