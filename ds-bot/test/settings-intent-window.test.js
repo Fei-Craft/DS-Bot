@@ -705,14 +705,26 @@ test('full settings keeps a fixed console height across pages and never uses SVG
     assert.equal(sheet.style.height, initialHeight)
     await ui.escape()
     assert.equal(sheet.style.height, initialHeight)
-    // Stylesheet is installed once in document.head rather than remounted per open, and
-    // re-attaches cleanly if detached externally (e.g. plugin unload / DOM cleanup).
+    // Stylesheet is installed once in document.head synchronously before child layout effects
+    // measure DOM, and re-attaches cleanly if detached externally (e.g. plugin unload).
     assert.equal(window.document.head.querySelectorAll('style[data-ds-bot="settings-intent"]').length, 1)
     window.document.head.querySelector('style[data-ds-bot="settings-intent"]').remove()
     assert.equal(window.document.head.querySelector('style[data-ds-bot="settings-intent"]'), null)
-    const reopened = await open({ page: 'appearance' })
-    assert.equal(window.document.head.querySelectorAll('style[data-ds-bot="settings-intent"]').length, 1)
-    await reopened.close()
+    let stylePresentBeforeChildLayout = false
+    const origObserver = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      observe() { stylePresentBeforeChildLayout = Boolean(window.document.head.querySelector('style[data-ds-bot="settings-intent"]')) }
+      unobserve() {}
+      disconnect() {}
+    }
+    try {
+      const reopened = await open({ page: 'overview' })
+      assert.equal(stylePresentBeforeChildLayout, true, 'stylesheet must be connected before child LiquidSurface measures')
+      assert.equal(window.document.head.querySelectorAll('style[data-ds-bot="settings-intent"]').length, 1)
+      await reopened.close()
+    } finally {
+      globalThis.ResizeObserver = origObserver
+    }
   } finally {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })

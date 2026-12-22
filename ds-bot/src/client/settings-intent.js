@@ -6,7 +6,7 @@
 // typing there covers the page with what was found, and clearing the words brings the page
 // back. A control the user moves by hand saves at
 // once, like everywhere else in Settings; what the model proposes waits for one Enter.
-import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUpIcon, CheckIcon, ChevronLeftIcon, CloseIcon, SearchIcon, SlidersIcon } from './icons.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
@@ -239,7 +239,9 @@ const firstFocusable = (item) => {
  * @param {{ current: { dismissTour?: () => void } | null }} props.pagesRef
  */
 export function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, pages = null, frameRef, pagesRef }) {
-  useLayoutEffect(ensureIntentStyles, [])
+  // Install before child commit/useLayoutEffect so LiquidSurface and SettingsPages never
+  // measure unstyled DOM on the first open; subsequent renders short-circuit on isConnected.
+  ensureIntentStyles()
   const { roster, actions, dsh } = base
   const paged = pages !== null
   const readOnly = Boolean(roster.readOnly)

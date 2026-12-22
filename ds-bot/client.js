@@ -111442,7 +111442,7 @@ var firstFocusable = (item) => {
   return all.find((node) => node.getClientRects().length > 0) ?? all[0];
 };
 function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, pages = null, frameRef, pagesRef }) {
-  (0, import_react111.useLayoutEffect)(ensureIntentStyles, []);
+  ensureIntentStyles();
   const { roster, actions, dsh } = base;
   const paged = pages !== null;
   const readOnly = Boolean(roster.readOnly);
