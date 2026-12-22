@@ -5656,4 +5656,86 @@ test('R13-P2-4/5: multi-account mail searchUnread preserves account.address as a
   assert.equal(skewed.messages.length, 4)
   assert.equal(skewed.messages.filter(m => m.accountId === 'm2' && m.accountEmail === 'beta@corp.test').length, 1)
   assert.equal(skewed.messages.filter(m => m.accountId === 'm1' && m.accountEmail === 'alpha@corp.test').length, 3)
+
+  // Scenario 3 (Devin Review catch): End-to-end multi-account Mail Watch with limit=2:
+  // Baseline has 1 old unread message in m2; next poll has 2 new arrivals in m1 while m2's
+  // old unread message remains unread. Old unread mail in m2 must NOT crowd out m1's 2nd new mail!
+  const followups = []
+  ctx.sessionController = {
+    prompt: async () => ({ ok: true }),
+    resolveAgent: async sid => ({
+      agent: {
+        id: sid,
+        session: { id: sid, requestHeader: () => undefined, snapshotEvents: () => [] },
+        followup(msg, opts) { followups.push({ sessionId: sid, msg, opts }) },
+        steer(msg, opts) { followups.push({ sessionId: sid, msg, opts }) },
+        cancel() {},
+        inbox: { nextStep: [], nextTurn: [], remove: () => false },
+        async whenIdle() {},
+      },
+    }),
+    selectModel: async () => {},
+    page: async () => ({ events: [], hasMore: false }),
+  }
+
+  const mailWatch = await rt.events.saveWatch({
+    name: 'Multi-account watch limit=2',
+    kind: 'mail',
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { folder: 'INBOX', limit: 2, fastPath: { coalesceMs: 0 } },
+  }, { isUser: true })
+
+  // Poll 1 (baseline): 1 old unread in m2, 0 in m1 -> seeds baseline without emitting
+  rowsByAccount = {
+    m1: [],
+    m2: [{ uid: 'b-old', date: '2026-12-20T09:00:00.000Z', from: 'old@corp.test', subject: 'Old Unread B' }],
+  }
+  const p1 = await rt.events.pollWatch(mailWatch.id)
+  assert.equal(p1.ok, true)
+  assert.equal(p1.emitted, 0)
+
+  // Poll 2: 2 new unread arrive in m1 while b-old stays unread in m2 -> BOTH m1 arrivals MUST emit!
+  rowsByAccount = {
+    m1: [
+      { uid: 'a-new-2', date: '2026-12-21T12:02:00.000Z', from: 'n2@corp.test', subject: 'New Alpha 2' },
+      { uid: 'a-new-1', date: '2026-12-21T12:01:00.000Z', from: 'n1@corp.test', subject: 'New Alpha 1' },
+    ],
+    m2: [{ uid: 'b-old', date: '2026-12-20T09:00:00.000Z', from: 'old@corp.test', subject: 'Old Unread B' }],
+  }
+  const p2 = await rt.events.pollWatch(mailWatch.id)
+  assert.equal(p2.ok, true)
+  assert.equal(p2.emitted, 2, 'old unread mail in m2 must not crowd out either of m1s two new arrivals')
+  const p2Events = rt.events.ledger.listEvents({ includeShared: true }).filter(e => e.watchId === mailWatch.id)
+  assert.deepEqual(p2Events.map(e => e.meta.uid).sort(), ['a-new-1', 'a-new-2'])
+  assert.ok(p2Events.every(e => e.meta.accountEmail === 'alpha@corp.test'))
+
+  // Poll 3 (unchanged unread state): 0 duplicate alerts
+  const p3 = await rt.events.pollWatch(mailWatch.id)
+  assert.equal(p3.ok, true)
+  assert.equal(p3.emitted, 0)
+
+  // Poll 4 + Poll 5: 2 new arrive in m1 AND 2 new arrive in m2 with limit=2 ->
+  // Poll 4 delivers 1 from each account fairly, Poll 5 delivers the remaining 1 from each (0 lost!)
+  rowsByAccount = {
+    m1: [
+      { uid: 'a-new-4', date: '2026-12-21T13:02:00.000Z', from: 'n4@corp.test', subject: 'New Alpha 4' },
+      { uid: 'a-new-3', date: '2026-12-21T13:01:00.000Z', from: 'n3@corp.test', subject: 'New Alpha 3' },
+    ],
+    m2: [
+      { uid: 'b-new-2', date: '2026-12-21T13:02:00.000Z', from: 'bn2@corp.test', subject: 'New Beta 2' },
+      { uid: 'b-new-1', date: '2026-12-21T13:01:00.000Z', from: 'bn1@corp.test', subject: 'New Beta 1' },
+    ],
+  }
+  const p4 = await rt.events.pollWatch(mailWatch.id)
+  assert.equal(p4.ok, true)
+  assert.equal(p4.emitted, 2)
+  const p4Uids = rt.events.ledger.listEvents({ includeShared: true }).filter(e => e.watchId === mailWatch.id).map(e => e.meta.uid)
+  assert.ok(p4Uids.includes('a-new-4') && p4Uids.includes('b-new-2'), 'poll 4 fairly delivers 1 newest from each account')
+
+  const p5 = await rt.events.pollWatch(mailWatch.id)
+  assert.equal(p5.ok, true)
+  assert.equal(p5.emitted, 2, 'remaining unseen arrivals must not be dropped and must deliver on next poll')
+  const allUids = rt.events.ledger.listEvents({ includeShared: true }).filter(e => e.watchId === mailWatch.id).map(e => e.meta.uid).sort()
+  assert.deepEqual(allUids, ['a-new-1', 'a-new-2', 'a-new-3', 'a-new-4', 'b-new-1', 'b-new-2'])
 })

@@ -1795,7 +1795,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       const res = await rt.mailSearchUnread({
         botId: candidateBotId,
         folder: cfg.folder || 'INBOX',
-        ...(cfg.account ? { account: cfg.account } : {}),
+        ...(cfg.account ? { account: cfg.account } : { perAccount: true }),
         ...(cfg.from ? { from: cfg.from } : {}),
         ...(cfg.subject ? { subject: cfg.subject } : {}),
         unread: unreadOnly,
@@ -1876,22 +1876,72 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     }
 
     const seenUids = new Set(Array.isArray(rtState.seenMailUids) ? rtState.seenMailUids : [])
+    const maxEmit = Math.max(1, Number.isFinite(Number(cfg.limit)) ? Math.floor(Number(cfg.limit)) : 20)
+    const folderName = cfg.folder || 'INBOX'
     const emitted = []
-    for (const msg of [...messages].reverse()) {
+
+    if (!rtState.baselined) {
+      // Seed baseline with every bounded candidate across all accounts without emitting events.
+      for (const msg of [...messages].reverse()) {
+        const uid = String(msg?.uid ?? msg?.id ?? '')
+        if (!uid) continue
+        const msgAccount = String(cfg.account || msg?.accountId || msg?.accountEmail || '')
+        const key = `${msgAccount}:${folderName}:${uid}`
+        seenUids.add(key)
+      }
+      rtState.seenMailUids = [...seenUids].slice(-SEEN_CAP)
+      rtState.baselined = true
+      return { events: [], changed: false }
+    }
+
+    // Filter out already-seen account-scoped UIDs BEFORE applying the fair global limit so
+    // old unchanged unread mail in one account never crowds out newly arrived mail in another,
+    // and excess unseen arrivals remain unmarked for delivery on subsequent polls.
+    const unseenByAccount = new Map()
+    const seenInBatch = new Set()
+    for (const msg of messages) {
       const uid = String(msg?.uid ?? msg?.id ?? '')
       if (!uid) continue
       const msgAccount = String(cfg.account || msg?.accountId || msg?.accountEmail || '')
-      const key = `${msgAccount}:${cfg.folder || 'INBOX'}:${uid}`
-      if (seenUids.has(key)) continue
+      const key = `${msgAccount}:${folderName}:${uid}`
+      if (seenUids.has(key) || seenInBatch.has(key)) continue
+      seenInBatch.add(key)
+      let bucket = unseenByAccount.get(msgAccount)
+      if (!bucket) {
+        bucket = []
+        unseenByAccount.set(msgAccount, bucket)
+      }
+      bucket.push({ msg, uid, msgAccount, key })
+    }
+
+    const selected = []
+    if (unseenByAccount.size <= 1) {
+      const only = unseenByAccount.values().next().value ?? []
+      selected.push(...only.slice(0, maxEmit))
+    } else {
+      const buckets = [...unseenByAccount.values()]
+      for (let round = 0; selected.length < maxEmit; round += 1) {
+        let progressed = false
+        for (const bucket of buckets) {
+          if (round < bucket.length) {
+            selected.push(bucket[round])
+            progressed = true
+            if (selected.length >= maxEmit) break
+          }
+        }
+        if (!progressed) break
+      }
+    }
+
+    for (const { msg, uid, msgAccount, key } of [...selected].reverse()) {
       seenUids.add(key)
-      if (!rtState.baselined) continue
       const from = String(msg.from ?? '')
       const subject = String(msg.subject ?? '(no subject)')
       emitted.push({
         watchId: watchObj.id,
         source: { kind: 'mail', id: watchObj.id, name: watchObj.name, actor: from, actorTrusted: false },
         trust: 'external_untrusted',
-        threadKey: `mail:${cfg.folder || 'INBOX'}:${msgAccount ? `${msgAccount}:` : ''}${uid}`,
+        threadKey: `mail:${folderName}:${msgAccount ? `${msgAccount}:` : ''}${uid}`,
         entityKey: `mail:${watchObj.id}:${msgAccount ? `${msgAccount}:` : ''}${uid}`,
         eventType: 'mail.unread',
         dedupeKey: `mail:${watchObj.id}:${key}`,
@@ -1905,8 +1955,9 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         ].join('\n'),
         meta: {
           uid,
-          folder: cfg.folder || 'INBOX',
+          folder: folderName,
           ...(msgAccount ? { account: msgAccount } : {}),
+          ...(msg.accountEmail ? { accountEmail: msg.accountEmail } : {}),
           from,
           subject,
         },

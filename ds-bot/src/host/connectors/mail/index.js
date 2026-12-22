@@ -1764,7 +1764,7 @@ export function install(rt, host) {
     ...(googlePendings.size > 0 ? { pending: [...googlePendings.values()].map(p => ({ kind: 'browser', url: p.url, address: p.address })) } : {}),
   })
 
-  const searchUnread = async ({ botId, account: accountArg, folder = 'INBOX', from, subject, unread = true, limit = 20 } = {}) => {
+  const searchUnread = async ({ botId, account: accountArg, folder = 'INBOX', from, subject, unread = true, limit = 20, perAccount = false } = {}) => {
     await rt.load()
     if (botId && (state.connectors?.mail?.offFor ?? []).includes(botId)) {
       return { ok: false, skipped: 'mail_off_for_bot', messages: [] }
@@ -1843,10 +1843,17 @@ export function install(rt, host) {
     if (targets.length === 1) {
       return { ok: true, messages: buckets[0].slice(0, maxRows) }
     }
-    // Fair multi-account aggregation: prioritize accounts with fresher top mail when
-    // maxRows < buckets.length, round-robin across all non-empty accounts so a busy
-    // first account never starves subsequent accounts, and return sorted newest-first.
+    // Prioritize accounts with fresher top mail when maxRows < buckets.length.
     buckets.sort((a, b) => compareDateDesc(a[0], b[0]))
+    if (perAccount === true) {
+      // Return bounded per-account candidates without cross-account truncation so callers
+      // like probeMail can filter already-seen UIDs BEFORE applying the fair global limit.
+      const allCandidates = buckets.flatMap(bucket => bucket.slice(0, maxRows))
+      allCandidates.sort(compareDateDesc)
+      return { ok: true, messages: allCandidates }
+    }
+    // Default fair multi-account aggregation: round-robin across all non-empty accounts so
+    // a busy first account never starves subsequent accounts, and return sorted newest-first.
     const merged = []
     for (let round = 0; merged.length < maxRows; round += 1) {
       let progressed = false
