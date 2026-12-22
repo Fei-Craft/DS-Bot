@@ -6,9 +6,10 @@ export function sliderValue(percent: number, min: number, max: number, step?: nu
   const raw = min + (percent / 100) * (max - min)
   if (step === undefined || !(step > 0)) return Math.min(max, Math.max(min, raw))
   const snapped = min + Math.round((raw - min) / step) * step
-  // 0.05 x 6 lands on 0.30000000000000004; round to the decimals the range declares instead.
-  const places = Math.min(20, Math.max(decimalPlaces(min), decimalPlaces(step)))
-  return Math.min(max, Math.max(min, Number(snapped.toFixed(places))))
+  // 0.05 x 6 lands on 0.30000000000000004; round to the decimals the range itself declares.
+  // A range below fixed-point's 100 decimals keeps the snapped number instead of collapsing.
+  const places = Math.max(decimalPlaces(min), decimalPlaces(step))
+  return Math.min(max, Math.max(min, places <= 100 ? Number(snapped.toFixed(places)) : snapped))
 }
 
 function decimalPlaces(value: number): number {

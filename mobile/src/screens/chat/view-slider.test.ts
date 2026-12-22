@@ -37,6 +37,17 @@ test('a large integer base keeps every percent position distinct', () => {
   }
 })
 
+test('a scientific-notation range keeps its own decimals instead of collapsing to min', () => {
+  const min = 1.66e-27
+  const max = 1.66e-26
+  const step = 1.66e-27
+  const half = sliderValue(50, min, max, step)
+  assert.notEqual(half, min)
+  assert.ok(Math.abs(half / 9.96e-27 - 1) < 1e-9, `expected 9.96e-27, got ${half}`)
+  const stepped = new Set(Array.from({ length: 101 }, (_, percent) => sliderValue(percent, min, max, step)))
+  assert.equal(stepped.size, 10)
+})
+
 test('a drag outside the track stays inside the declared range', () => {
   assert.equal(sliderValue(-20, 0, 10, 2), 0)
   assert.equal(sliderValue(140, 0, 10, 2), 10)
