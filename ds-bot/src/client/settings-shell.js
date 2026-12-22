@@ -660,14 +660,15 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
     disposers.push(slots.inject('sidebar.toggle.badge', () => {
       // Single slot (`lowest renders`, throws on duplicate priority): register at a free
       // positive fallback priority so DSH Desktop's built-in badge (priority 0) keeps
-      // precedence regardless of plugin load order, while DS Bot still provides the badge
+      // precedence regardless of plugin load order, while DS Bot still supplies the badge
       // when DSH's settings shell is disabled (#4537).
-      const existing = typeof slots.entries === 'function' ? slots.entries('sidebar.toggle.badge') : []
-      const priority = Math.max(
-        100,
-        ...existing.map(entry => (Number.isFinite(entry?.options?.priority) ? entry.options.priority + 1 : 1)),
-      )
       try {
+        const rawEntries = typeof slots.entries === 'function' ? slots.entries('sidebar.toggle.badge') : []
+        const existing = Array.isArray(rawEntries) ? rawEntries : []
+        const priority = Math.max(
+          100,
+          ...existing.map(entry => (Number.isFinite(entry?.options?.priority) ? entry.options.priority + 1 : 1)),
+        )
         return slots.register({
           name: 'sidebar.toggle.badge',
           priority,

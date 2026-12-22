@@ -1146,4 +1146,12 @@ test('sidebar.toggle.badge registers at a free positive fallback priority and ne
   const inst4 = hardFail.install()
   assert.equal(hardFail.slots.entries('sidebar.toggle.badge').length, 0)
   inst4.dispose()
+
+  // Case 5: slots.entries throws or returns non-array -> guard still catches cleanly.
+  const brokenEntries = makePriorityRig({ preRegisterDsh: false })
+  brokenEntries.slots.entries = () => { throw new Error('entries unavailable') }
+  assert.doesNotThrow(() => {
+    const inst5 = brokenEntries.install()
+    inst5.dispose()
+  })
 })
