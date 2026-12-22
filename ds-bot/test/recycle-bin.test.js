@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { classifyCommand, install, literalAbsolute, parsePatchOperations, rootedDeleteEntry, splitPatchDeletes } from '../src/host/recycle-bin.js'
 
+import { constants } from 'node:os'
 import * as bashTool from '@deepseek-ai/dsh-tool-bash'
 import * as pwshTool from '@deepseek-ai/dsh-tool-pwsh'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
@@ -1938,4 +1939,46 @@ test('timing setup must be predictable before recycling, while reads stay native
   for (const prefix of ['timeout -vk.5s 2m', 'timeout --signal=TERM 1', '/usr/bin/time -fo']) {
     assert.deepEqual(classifyCommand(`${prefix} rm notes.txt`).ops?.[0].paths, ['notes.txt'], prefix)
   }
+})
+
+for (const command of [
+  'timeout {5,rm} notes.txt', 'timeout -k {2,5,rm} notes.txt', 'timeout --signal={TERM,5,rm} notes.txt',
+  '/usr/bin/time -f {%e,rm} notes.txt', 'timeout * notes.txt', 'cmd /c "echo # & del notes.txt"',
+  'cmd /c "d^el notes.txt"', 'cmd /c "del/f/q notes.txt"', 'cmd /c "rd/s/q build"',
+  'cmd /c del /f "my file.txt"', "cmd /c \"echo don't & del notes.txt & echo won't\"",
+  "rm '~/notes.txt'", 'rm "~/notes.txt"', 'rm \\~/notes.txt', "trap 'rm notes.txt' EXIT", 'rmdir -r dir',
+  'rmdir --recursive dir', 'xargs git',
+]) {
+  test(`literal recycle refuses uncertain input: ${command}`, () => {
+    assert.equal(classifyCommand(command).action, 'refuse')
+  })
+}
+
+test('literal recycle checks PowerShell apostrophes and fixed timeout operands', () => {
+  assert.equal(classifyCommand("echo don't; rm notes.txt; echo won't", { tool: 'pwsh' }).action, 'refuse')
+  for (const prefix of ['timeout --kill-after=1e0 5', 'timeout 2.5e-1s', 'timeout -s ABRT 1']) {
+    assert.deepEqual(classifyCommand(`${prefix} rm notes.txt`).ops?.[0].paths, ['notes.txt'], prefix)
+  }
+})
+
+test('literal recycle allows files and empty directories for rm -d only', () => {
+  for (const flag of ['-d', '--dir']) {
+    const op = classifyCommand(`rm ${flag} notes.txt`).ops[0]
+    assert.equal(op.dirOnly, false)
+    assert.equal(op.allowEmptyDir, true)
+    assert.equal(op.recursive, false)
+  }
+  assert.equal(classifyCommand('rmdir dir').ops[0].dirOnly, true)
+})
+
+test('literal recycle respects host signals and single quoted path boundaries', () => {
+  for (const signal of ['SIGUSR1', 'SIGUSR2', 'SIGABRT']) {
+    const expected = Object.hasOwn(constants.signals, signal) ? 'trash' : 'refuse'
+    assert.equal(classifyCommand(`timeout --signal=${signal} 5 rm notes.txt`).action, expected, signal)
+  }
+  assert.deepEqual(classifyCommand("rm 'my file.txt'").ops?.[0].paths, ['my file.txt'])
+  assert.deepEqual(classifyCommand('rm ~/notes.txt').ops?.[0].paths, ['~/notes.txt'])
+  assert.equal(classifyCommand('cmd /c "echo #"').action, 'passthrough')
+  assert.equal(classifyCommand('echo hello | xargs echo').action, 'passthrough')
+  assert.equal(classifyCommand('trap -p').action, 'passthrough')
 })

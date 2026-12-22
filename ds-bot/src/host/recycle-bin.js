@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto'
 import { cp, lstat, mkdir, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { constants } from 'node:os'
 import { expandHome, within } from './folders.js'
 import { processTerminalInput } from './privacy.js'
 import { unquote } from './text.js'
@@ -77,18 +78,22 @@ function takePath(paths, value, { posix = false } = {}) {
 function parseUnix(verb, rest) {
   let recursive = false
   let force = false
-  let dirOnly = verb === 'rmdir'
+  const dirOnly = verb === 'rmdir'
+  let allowEmptyDir = false
   const paths = []
   let ended = false
   for (const token of rest) {
     const value = token.text
     if (!ended && value === '--') { ended = true; continue }
     if (!ended && value.startsWith('-') && value !== '-') {
+      if (dirOnly && !['--verbose', '--ignore-fail-on-non-empty'].includes(value) && !/^-v+$/.test(value)) {
+        return refuse(`unsupported rmdir option ${value}`)
+      }
       if (value.startsWith('--')) {
         const flag = value.split('=')[0]
         if (flag === '--recursive') recursive = true
         else if (flag === '--force') force = true
-        else if (flag === '--dir') dirOnly = true
+        else if (value === '--dir' && verb === 'rm') allowEmptyDir = true
         else if (flag === '--interactive') return refuse(`unsupported interactive option ${flag}`)
         else if (flag === '--verbose' || flag === '--ignore-fail-on-non-empty') {
           if (flag === '--ignore-fail-on-non-empty') force = true
@@ -99,14 +104,14 @@ function parseUnix(verb, rest) {
       if (!/^[rRfFdv]+$/.test(value.slice(1))) return refuse(`unsupported option ${value}`)
       if (/[rR]/.test(value)) recursive = true
       if (value.includes('f')) force = true
-      if (value.includes('d')) dirOnly = true
+      if (value.includes('d') && verb === 'rm') allowEmptyDir = true
       continue
     }
+    if (value.startsWith('~') && (token.quoted || token.escaped)) return refuse('a quoted or escaped home path is ambiguous')
     const problem = takePath(paths, value, { posix: true })
     if (problem) return refuse(problem)
   }
-  if (verb === 'unlink') dirOnly = false
-  return { action: 'trash', ops: [{ paths, recursive: verb === 'unlink' ? false : recursive, force, dirOnly }] }
+  return { action: 'trash', ops: [{ paths, recursive: verb === 'unlink' ? false : recursive, force, dirOnly, ...(allowEmptyDir ? { allowEmptyDir } : {}) }] }
 }
 
 function parseCmd(verb, rest) {
@@ -584,7 +589,7 @@ function scanCommand(command, tool = 'bash') {
       if (i < command.length && command[i] === '#' && command[i + 1] === '>') i += 1
       continue
     }
-    if (char === '#' && token === '' && !tokenQuoted) {
+    if (tool !== 'cmd' && char === '#' && token === '' && !tokenQuoted) {
       while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
       continue
     }
@@ -604,6 +609,10 @@ function scanCommand(command, tool = 'bash') {
       tokenSingleQuoted = false
       tokenBraceText += '\0'
       i += 1
+      continue
+    }
+    if (char === "'" && (tool === 'cmd' || (powershell && token !== '' && !tokenQuoted))) {
+      token += char
       continue
     }
     if (char === '"' || char === "'") {
@@ -751,8 +760,14 @@ function assignmentPrefix(token) {
 
 const controlWord = token => !token.quoted && !token.escaped && CONTROL_PREFIXES.has(token.text)
 
+function dynamicTimingWord(token) {
+  return !token || token.braceExpansion || token.substitution || token.opaque || token.open || hasGlob(token.text)
+}
+
+const hostSignals = new Set(Object.values(constants.signals))
+
 function literalDuration(text) {
-  return /^(?:\d+(?:\.\d*)?|\.\d+)[smhd]?$/.test(text) && Number.isFinite(Number.parseFloat(text))
+  return /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[smhd]?$/.test(text) && Number.isFinite(Number.parseFloat(text))
 }
 
 // Native time opens its report before launching the command. A host move
@@ -764,7 +779,8 @@ function uncertainTiming(name, tokens, i, width) {
   if (!match) return false
   const value = width === 2 ? tokens[i + 1].text : match[3]
   if (match[1] === 'kill-after' || match[2] === 'k') return !literalDuration(value)
-  return !/^(?:[1-9]|1[0-5]|(?:SIG)?(?:HUP|INT|QUIT|KILL|TERM))$/.test(value)
+  if (/^\d+$/.test(value)) return !hostSignals.has(Number(value))
+  return !Object.hasOwn(constants.signals, `SIG${value.toUpperCase().replace(/^SIG/, '')}`)
 }
 
 function timingOptionWidth(name, option) {
@@ -844,6 +860,9 @@ function peel(tokens, tool) {
         if (option === '--') { i += 1; break }
         const width = name === 'nice' ? (/^(-n|--adjustment)$/.test(option) ? 2 : 1) : timingOptionWidth(name, option)
         if (!width || i + width > tokens.length) return { problem: 'unsupported or incomplete timing option' }
+        if (name === 'time' && (dynamicTimingWord(tokens[i]) || (width === 2 && dynamicTimingWord(tokens[i + 1])))) {
+          return { problem: 'a timing option can expand into multiple words' }
+        }
         if (name === 'time') writesReport ||= uncertainTiming(name, tokens, i, width)
         i += width
       }
@@ -857,10 +876,13 @@ function peel(tokens, tool) {
         if (tokens[i].text === '--') { i += 1; break }
         const width = timingOptionWidth(name, tokens[i].text)
         if (!width || i + width > tokens.length) return { problem: 'unsupported or incomplete timeout option' }
+        if (dynamicTimingWord(tokens[i]) || (width === 2 && dynamicTimingWord(tokens[i + 1]))) {
+          return { problem: 'a timeout option can expand into multiple words' }
+        }
         uncertain ||= uncertainTiming(name, tokens, i, width)
         i += width
       }
-      if (!tokens[i] || tokens[i].substitution || tokens[i].opaque || tokens[i].open) return { problem: 'a timeout duration is not literal' }
+      if (dynamicTimingWord(tokens[i])) return { problem: 'a timeout duration is not literal' }
       uncertain ||= !literalDuration(tokens[i].text)
       i += 1
       const rest = tokens.slice(i)
@@ -931,6 +953,7 @@ function nestedScriptSource(name, rest) {
     if (at === -1) return {}
     const parts = rest.slice(at + 1)
     if (rest[at].text.length > 2) parts.unshift({ ...rest[at], text: rest[at].text.slice(2) })
+    if (parts.length > 1 && parts.some(part => /\s/.test(part.text))) return { problem: 'cmd argument boundaries cannot be preserved' }
     return { token: joinedScript(parts) }
   }
   if (name === 'pwsh' || name === 'powershell') {
@@ -1889,7 +1912,7 @@ function indirectCommandIsUnsafe(tokens, tool, depth) {
   const peeled = peel(tokens, tool)
   const decision = classifySegment({ tokens }, tool, depth + 1)
   return decision.action !== 'passthrough' || peeled.token !== tokens[0]
-    || NESTED_SHELLS.has(peeled.name) || INTERPRETERS.has(peeled.name)
+    || peeled.name === 'git' || NESTED_SHELLS.has(peeled.name) || INTERPRETERS.has(peeled.name)
 }
 
 function classifySegment(segment, tool, depth) {
@@ -1897,6 +1920,7 @@ function classifySegment(segment, tool, depth) {
   if (tokens.length === 0) return passthroughOrSubstitution(segment, tool, depth)
   if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
   const peeled = peel(tokens, tool)
+  if (tool === 'cmd' && /^(?:del|erase|rd|rmdir)\//i.test(peeled.token?.text ?? '')) return refuse('attached cmd delete switches are ambiguous')
   if (peeled.problem) return refuse(peeled.problem)
   if (peeled.wrap === 'split') {
     const split = scanCommand(peeled.splitToken.text, tool)
@@ -1943,7 +1967,7 @@ function classifySegment(segment, tool, depth) {
         let end = i + 1
         while (end < rest.length && texts[end] !== ';' && !(texts[end] === '+' && texts[end - 1] === '{}')) end += 1
         const command = rest.slice(i + 1, end)
-        if (commandName(command[0]?.text) === 'git' || indirectCommandIsUnsafe(command, tool, depth)) {
+        if (indirectCommandIsUnsafe(command, tool, depth)) {
           return refuse('a find -exec command could not be verified as a non-delete, so it was not run')
         }
         i = end
@@ -1963,7 +1987,10 @@ function classifySegment(segment, tool, depth) {
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if (name === 'shred' || name === 'srm' || name === 'wipe') return refuse('a secure delete was not run')
-  if (['alias', 'source', '.', 'eval', 'invoke-expression', 'iex'].includes(name)) {
+  if (name === 'trap' && (rest.length === 0 || (rest.length === 1 && ['-p', '-l'].includes(rest[0].text)))) {
+    return passthroughOrSubstitution(segment, tool, depth)
+  }
+  if (['trap', 'alias', 'source', '.', 'eval', 'invoke-expression', 'iex'].includes(name)) {
     return refuse('a command that changes or reinterprets shell input could not be checked')
   }
   const stdin = (INTERPRETERS.has(name) || NESTED_SHELLS.has(name)) ? stdinRedirect(segment) : undefined
@@ -2059,6 +2086,7 @@ function refuseLoop(segments, tool, depth) {
 // What a shell command would delete. `passthrough` keeps the real tool.
 // `trash` is only explicit paths. `refuse` is a delete this module will not run.
 export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
+  if (tool === 'cmd' && command?.includes('^')) return refuse('cmd caret escapes cannot be checked literally')
   if (tool === 'cmd' && /%[^%]+%|![^!]+!/.test(command)) return refuse('cmd variable expansion cannot be checked literally')
   if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
   if (typeof command !== 'string' || command.trim() === '') return passthrough()
@@ -2448,11 +2476,11 @@ async function validatePath(token, op, { cwd, roots, trashRoot, rt }) {
     throw error
   }
   if (info.isDirectory() && !info.isSymbolicLink()) {
-    if (!op.recursive && !op.dirOnly) throw new Error(`cannot remove ${token}: Is a directory`)
-    if (op.dirOnly && !op.recursive) {
+    if (!op.recursive && !op.dirOnly && !op.allowEmptyDir) throw new Error(`cannot remove ${token}: Is a directory`)
+    if ((op.dirOnly || op.allowEmptyDir) && !op.recursive) {
       const names = await readdir(entry)
       if (names.length > 0) {
-        if (op.force) return { skipped: true, from: absPath, force: true }
+        if (op.dirOnly && op.force) return { skipped: true, from: absPath, force: true }
         throw new Error(`cannot remove ${token}: Directory not empty`)
       }
     }
