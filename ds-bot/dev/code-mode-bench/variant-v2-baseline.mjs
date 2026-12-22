@@ -10,7 +10,7 @@ import {
   buildBindings,
   isDirectTool,
   renderScriptSdk,
-} from '../../src/host/code-mode/sdk-gen.js'
+} from './v2-sdk-gen.mjs'
 import { isMcpToolName, renderLazyMcpCatalog } from '../../src/host/mcp-lazy.js'
 
 const V2_DIRECTIVE_RE = /^[ \t]*\/\/\s*@(?:script|input)\b/
