@@ -327,6 +327,12 @@ const UNKNOWN_PROTOCOL = ['responses', 'messages']
  * Search APIs a host serves beside its model protocol. No standard advertises these, so they
  * are declared; `searchApis` in config adds more in the same shape. `$query`, `$model`, and
  * `$maxResults` in a body are replaced per call. Each path is joined to the route's own origin.
+ *
+ * Optional scoping and transport fields:
+ * - `basePaths` / `excludeBasePaths`: whole-segment path prefixes restricting which route base URLs match.
+ * - `transport`: `'http'` (default JSON POST) or `'mcp'` (Streamable HTTP JSON-RPC search tool).
+ * - `tool` / `toolAliases`: required primary tool name and optional fallback names for `transport: 'mcp'`.
+ * - `skipProtocolFallback`: when `true`, skips probing `/responses` and `/v1/messages` if the declared API fails.
  */
 export const SEARCH_APIS = Object.freeze([
   // api-docs.deepseek.com/guides/search; a search with no matches answers results: [], a
@@ -341,7 +347,7 @@ export const SEARCH_APIS = Object.freeze([
   // not entitled to it: the plan routes live under /api/coding and search through the
   // plan's own Remote MCP tool, so each is declared on its own base path.
   { id: 'zhipu', name: 'Zhipu web search API', hosts: ['open.bigmodel.cn', 'api.z.ai'], excludeBasePaths: ['/api/coding'], path: '/api/paas/v4/web_search', maxResults: 50, maxQueryChars: 70, body: { search_query: '$query', search_engine: 'search_std', count: '$maxResults' } },
-  { id: 'zhipu-coding', name: 'GLM Coding Plan web search', hosts: ['open.bigmodel.cn', 'api.z.ai'], basePaths: ['/api/coding'], path: '/api/mcp/web_search_prime/mcp', transport: 'mcp', tool: 'webSearchPrime', toolAliases: ['web_search_prime'], maxResults: 50, maxQueryChars: 70, body: { search_query: '$query' } },
+  { id: 'zhipu-coding', name: 'GLM Coding Plan web search', hosts: ['open.bigmodel.cn', 'api.z.ai'], basePaths: ['/api/coding'], path: '/api/mcp/web_search_prime/mcp', transport: 'mcp', tool: 'webSearchPrime', toolAliases: ['web_search_prime'], skipProtocolFallback: true, maxResults: 50, maxQueryChars: 70, body: { search_query: '$query' } },
   // MiMo searches only through this Chat Completions plugin tool, once the Web Search plugin is
   // enabled for the key. Each keyword is one billed search, so one keyword per query; the answer
   // text is discarded, so it stays short and without thinking.
@@ -393,6 +399,16 @@ const rpcReplyOf = (messages, id) => messages.find(message => message.id === id)
 // A JSON-RPC error is cached for thirty minutes and shown to the user, so it is folded to
 // one line and bounded here, exactly like a header error.
 const rpcErrorText = error => clip(plain(str(error?.message) ?? safeJsonText(error)), 200)
+const safeToolLabel = name => clip(plain(name), 80)
+const UNKNOWN_TOOL_RE = /\b(?:unknown\s+tool|invalid\s+tool\s+name|no\s+such\s+tool|tool\s+(?:['"`]?[a-z0-9_.:/-]+['"`]?\s+)?(?:is\s+unknown|(?:is\s+)?not\s+found|does\s+not\s+exist))\b/i
+const isUnknownToolRpcError = (error) => {
+  const code = error?.code
+  if (code === -32000) return false
+  const message = plain(str(error?.message) ?? '')
+  if (message === '') return false
+  if (code === -32601 || code === -32602) return /\btool\b/i.test(message) && UNKNOWN_TOOL_RE.test(message)
+  return UNKNOWN_TOOL_RE.test(message)
+}
 
 /** A text block or structured payload that is a JSON string, decoded once or twice. */
 export function decodeJsonPayload(value) {
@@ -495,6 +511,7 @@ export function planNative(route, searchApis = SEARCH_APIS) {
   const url = new URL(base)
   const model = str(route.model)
   const candidates = []
+  let skipProtocol = false
   for (const api of searchApis) {
     if (!hostMatches(api.hosts, url.hostname)) continue
     if (!basePathAllowed(api, url.pathname)) continue
@@ -503,10 +520,13 @@ export function planNative(route, searchApis = SEARCH_APIS) {
     if (url.protocol !== 'https:') continue
     if (model === undefined && usesModel(api)) continue
     const candidate = declaredCandidate(api, url.origin, model)
-    if (candidate !== undefined) candidates.push(candidate)
+    if (candidate !== undefined) {
+      candidates.push(candidate)
+      if (api.skipProtocolFallback === true) skipProtocol = true
+    }
   }
   const shapes = route.api === undefined ? UNKNOWN_PROTOCOL : BY_PROTOCOL[route.api] ?? []
-  if (model !== undefined) for (const id of shapes) candidates.push(protocolCandidate(id, base, model))
+  if (!skipProtocol && model !== undefined) for (const id of shapes) candidates.push(protocolCandidate(id, base, model))
   if (candidates.length > 0) return { candidates }
   return {
     candidates,
@@ -622,6 +642,9 @@ function checkSearchApi(api, index) {
   if (api.tool !== undefined && str(api.tool) === undefined) throw new Error(`${where}.tool must be text`)
   if (api.toolAliases !== undefined && (!Array.isArray(api.toolAliases) || !api.toolAliases.every(name => str(name) !== undefined))) {
     throw new Error(`${where}.toolAliases must be a list of tool names`)
+  }
+  if (api.skipProtocolFallback !== undefined && typeof api.skipProtocolFallback !== 'boolean') {
+    throw new Error(`${where}.skipProtocolFallback must be a boolean`)
   }
 }
 
@@ -887,21 +910,27 @@ export function createAutoSearchProvider(deps, config = {}) {
   async function attemptMcp(candidate, route, credential, request, signal, budget, known = false, memo = undefined) {
     const declared = candidate.tools ?? (candidate.tool === undefined ? [] : [candidate.tool])
     if (declared.length === 0) return { reason: 'the mcp search API names no tool', skip: 'ignored' }
-    const preferred = declared.includes(memo?.tool) ? memo.tool : declared[0]
-    const deadline = Date.now() + budget
-    const left = () => Math.max(0, deadline - Date.now())
-    const headers = sessionId => ({
+    const preferred = str(memo?.tool) ?? declared[0]
+    const deadline = now() + budget
+    const left = () => Math.max(0, deadline - now())
+    const headers = (sessionId, protocolVersion) => ({
       'content-type': 'application/json',
       accept: MCP_ACCEPT,
       'user-agent': USER_AGENT,
       ...route.headers,
       ...credential.headers(candidate),
       ...(sessionId === undefined ? {} : { 'mcp-session-id': sessionId }),
+      ...(protocolVersion === undefined ? {} : { 'MCP-Protocol-Version': protocolVersion }),
     })
-    const post = (sessionId, body) => postJson(candidate, credential, headers(sessionId), body, signal, Math.max(1, left()))
+    const post = (sessionId, protocolVersion, body, maxTimeout) => {
+      const remaining = left()
+      if (remaining <= 0) return { reason: 'ran out of time before sending the MCP request', timedOut: true }
+      const cap = maxTimeout === undefined ? remaining : Math.min(remaining, Math.max(1, maxTimeout))
+      return postJson(candidate, credential, headers(sessionId, protocolVersion), body, signal, cap)
+    }
     const contentOf = posted => posted.response.headers?.get?.('content-type') ?? ''
     const argumentsOf = () => candidate.request({ query: request.query, maxResults: request.maxResults }).body
-    const callTool = (sessionId, name, id) => post(sessionId, {
+    const callTool = (sessionId, protocolVersion, name, id) => post(sessionId, protocolVersion, {
       jsonrpc: '2.0', id, method: 'tools/call',
       params: { name, arguments: argumentsOf() },
     })
@@ -911,11 +940,17 @@ export function createAutoSearchProvider(deps, config = {}) {
       if (refusal !== undefined) return refusal
       const reply = rpcReplyOf(readRpcMessages(called.text, contentOf(called)), id)
       if (reply === undefined) return { reason: 'answered without a JSON-RPC tools/call reply', skip: 'ignored' }
-      if (reply.error !== undefined) return { reason: `the ${tool} tool failed: ${rpcErrorText(reply.error)}`, skip: 'rejected' }
+      const label = safeToolLabel(tool)
+      if (reply.error !== undefined) {
+        const reason = `the ${label} tool failed: ${rpcErrorText(reply.error)}`
+        return isUnknownToolRpcError(reply.error)
+          ? { reason, skip: 'rejected', unknownTool: true }
+          : { reason }
+      }
       const result = isRecord(reply.result) ? reply.result : {}
       if (result.isError === true) {
         const said = clip(plain((Array.isArray(result.content) ? result.content : []).filter(block => block?.type === 'text').map(block => block.text).join(' ')), 200)
-        return { reason: `the ${tool} tool failed${said === '' ? '' : `: ${said}`}`, skip: 'rejected' }
+        return { reason: `the ${label} tool failed${said === '' ? '' : `: ${said}`}` }
       }
       return { result }
     }
@@ -931,26 +966,33 @@ export function createAutoSearchProvider(deps, config = {}) {
       return { reason: 'answered without running a search, so it does not seem to support this one', skip: 'ignored' }
     }
     // The name the service actually registers: the preferred one, a listed tool that
-    // matches an alias, or a lone registered tool.
-    const resolveTool = async (sessionId) => {
-      const listed = await post(sessionId, { jsonrpc: '2.0', id: 3, method: 'tools/list' })
-      if (listed.reason === undefined) {
+    // matches an alias, or a lone registered tool. Auth/fatal refusals abort discovery.
+    const resolveTool = async (sessionId, protocolVersion) => {
+      const listed = await post(sessionId, protocolVersion, { jsonrpc: '2.0', id: 3, method: 'tools/list' })
+      if (listed.reason !== undefined) {
+        if (listed.timedOut === true || listed.final === true) return { fatal: listed }
+      } else {
         const refusal = await refusalOf(listed.response, listed.text, credential, candidate)
-        if (refusal === undefined) {
+        if (refusal !== undefined) {
+          const status = listed.response.status
+          if (credential.rejected || status === 401 || status === 402 || status === 403 || refusal.final === true) {
+            return { fatal: refusal }
+          }
+        } else {
           const reply = rpcReplyOf(readRpcMessages(listed.text, contentOf(listed)), 3)
           const tools = Array.isArray(reply?.result?.tools) ? reply.result.tools : []
           const names = tools.map(tool => str(tool?.name)).filter(Boolean)
           const normalized = name => String(name).toLowerCase().replace(/[^a-z0-9]/g, '')
           const wanted = declared.map(normalized)
           const match = names.find(name => wanted.includes(normalized(name)))
-          if (match !== undefined) return match
-          if (names.length === 1) return names[0]
+          if (match !== undefined) return { tool: match, speculative: false }
+          if (names.length === 1) return { tool: names[0], speculative: false }
         }
       }
-      return declared.find(name => name !== preferred)
+      return { tool: declared.find(name => name !== preferred), speculative: true }
     }
 
-    const init = await post(undefined, {
+    const init = await post(undefined, undefined, {
       jsonrpc: '2.0', id: 1, method: 'initialize',
       params: { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'ds-bot', version: '1.0.0' } },
     })
@@ -961,25 +1003,37 @@ export function createAutoSearchProvider(deps, config = {}) {
     const initReply = rpcReplyOf(readRpcMessages(init.text, contentOf(init)), 1)
     if (initReply?.error !== undefined) return { reason: `initialize failed: ${rpcErrorText(initReply.error)}`, skip: 'rejected' }
     if (initReply === undefined) return { reason: 'answered without a JSON-RPC initialize reply', skip: 'ignored' }
-
-    // Best effort: a server that refuses the notification path still answers the tool call.
-    if (sessionId !== undefined && left() > 0) {
-      const ack = await post(sessionId, { jsonrpc: '2.0', method: 'notifications/initialized' })
-      if (ack.reason !== undefined && ack.final === true) return ack
+    const rawVersion = initReply.result?.protocolVersion
+    if (rawVersion !== undefined && (typeof rawVersion !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(rawVersion.trim()))) {
+      return { reason: 'initialize returned an invalid protocolVersion', skip: 'ignored' }
     }
+    const protocolVersion = str(rawVersion) ?? MCP_PROTOCOL_VERSION
 
-    const first = await callTool(sessionId, preferred, 2)
+    // Best effort: send notifications/initialized unconditionally after initialize succeeds,
+    // using a bounded slice so a hanging notification cannot starve tools/call.
+    if (left() <= 0) return { reason: 'ran out of time before sending the MCP initialized notification', timedOut: true }
+    const ackBudget = Math.min(left(), Math.max(250, Math.floor(left() / 4)))
+    const ack = await post(sessionId, protocolVersion, { jsonrpc: '2.0', method: 'notifications/initialized' }, ackBudget)
+    if (ack.timedOut === true || (ack.reason !== undefined && ack.final === true)) return ack
+    if (left() <= 0) return { reason: 'ran out of time before calling the MCP tool', timedOut: true }
+
+    const first = await callTool(sessionId, protocolVersion, preferred, 2)
     const firstResult = await failedCall(first, preferred, 2)
     if (firstResult.result !== undefined) return finish(firstResult.result, preferred)
-    // Only a tool-name failure is worth a discovery round; a refusal already short-circuited.
-    const nameFailure = firstResult.skip === 'rejected' && declared.length >= 1
+    // Only an explicit unknown/missing-tool error on an unconfirmed name triggers discovery.
+    const nameFailure = !known && firstResult.unknownTool === true
     if (!nameFailure || left() <= 0) return firstResult
-    const resolved = await resolveTool(sessionId)
+    const discovery = await resolveTool(sessionId, protocolVersion)
+    if (discovery.fatal !== undefined) return discovery.fatal
+    const resolved = discovery.tool
     if (resolved === undefined || resolved === preferred) return firstResult
     if (left() <= 0) return { reason: 'ran out of time before retrying the MCP tool', timedOut: true }
-    const retried = await callTool(sessionId, resolved, 4)
+    const retried = await callTool(sessionId, protocolVersion, resolved, 4)
     const retriedResult = await failedCall(retried, resolved, 4)
     if (retriedResult.result !== undefined) return finish(retriedResult.result, resolved)
+    if (retriedResult.skip === 'absent' || (discovery.speculative && retriedResult.final !== true && !credential.rejected)) {
+      return firstResult
+    }
     return retriedResult
   }
 
@@ -1044,9 +1098,16 @@ export function createAutoSearchProvider(deps, config = {}) {
       }
       notes.push(`${where}: ${outcome.reason}`)
       // A tool that answered with nothing still works: remember it (and its name) instead
-      // of cooling the API down.
+      // of cooling the API down. Preserve any discovered tool name across cooldowns.
+      const cachedTool = str(memo?.tool)
       if (outcome.final === true && outcome.tool !== undefined) remember(keyOf(candidate), { works: true, tool: outcome.tool })
-      if (outcome.skip !== undefined) remember(keyOf(candidate), { until: now() + SKIP_FOR[outcome.skip], reason: outcome.reason })
+      if (outcome.skip !== undefined) {
+        remember(keyOf(candidate), {
+          until: now() + SKIP_FOR[outcome.skip],
+          reason: outcome.reason,
+          ...(cachedTool === undefined ? {} : { tool: cachedTool }),
+        })
+      }
       if (outcome.final) break
       // A timed-out attempt had all the time that was left, but the timer and now() use
       // different clocks, so now() can still read a millisecond before the deadline.
@@ -1137,7 +1198,7 @@ export function createAutoSearchProvider(deps, config = {}) {
       }
       throw new WebError([
         'Web search is unavailable for this query.',
-        `Native search: ${native.reason}.`,
+        `Native search: ${plain(native.reason)}.`,
         `Keyless fallback: ${fallbackReason}.`,
         'Do not guess URLs or present pages you remember as search results. If you have a browser tool, open a search engine in it; otherwise tell the user that web search is unavailable and why.',
       ].join('\n'), 'WEB_SEARCH_UNAVAILABLE')

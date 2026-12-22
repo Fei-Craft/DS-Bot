@@ -93,6 +93,8 @@ test('planNative explains when there is nothing to try', () => {
   // Search APIs that need no model still run without one.
   assert.deepEqual(planNative({ provider: 'r', baseURL: 'https://api.moonshot.cn/v1', api: 'openai-completions' }).candidates.map(c => c.id), ['kimi'])
   assert.deepEqual(planNative({ provider: 'r', baseURL: 'https://api.xiaomimimo.com/v1', api: 'openai-completions' }).candidates, [])
+  // `skipProtocolFallback` suppresses protocol probes even when a model is set.
+  assert.deepEqual(planNative({ provider: 'r', model: 'glm-5', baseURL: 'https://open.bigmodel.cn/api/coding/paas/v4', api: 'openai-completions' }).candidates.map(c => c.id), ['zhipu-coding'])
 })
 
 test('routeOf reads the asking Session route: protocol, endpoint, key name, and headers', () => {

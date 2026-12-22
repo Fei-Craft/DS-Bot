@@ -109,7 +109,7 @@ Plain Markdown files (`MEMORY.md` + `[[topic]]` files) in [Agent Memory Repo](ht
 `ds-bot/web-search` registers the `auto` search provider (`cordis.patch.yml` sets `searchProvider: auto`):
 
 1. Respects any non-`auto` `searchProvider` configured in the profile.
-2. Uses the asking conversation's own model route and key (Anthropic Messages, OpenAI Responses, Gemini, or declared `searchApis` on `https://` bases such as DeepSeek, Ollama, Kimi, Zhipu, MiMo), preserving provider `summary` extracts.
+2. Uses the asking conversation's own model route and key (Anthropic Messages, OpenAI Responses, Gemini, or declared `searchApis` on `https://` bases such as DeepSeek, Ollama, Kimi, Zhipu, MiMo), preserving provider `summary` extracts. GLM Coding Plan routes (`/api/coding` on `open.bigmodel.cn` / `api.z.ai`) use the plan's Remote MCP search (`/api/mcp/web_search_prime/mcp`) instead of `/api/paas/v4/web_search` and skip `/responses` / `/v1/messages` protocol probes. Custom `searchApis` entries also support `basePaths`, `excludeBasePaths`, `transport` (`'http'` or `'mcp'`), `tool`, `toolAliases`, and `skipProtocolFallback`.
 3. Falls back to keyless Bing/DuckDuckGo HTML search; fails explicitly if none succeed.
 
 **Disabling `web-search-auto`**: turning off the `web-search-auto` row alone leaves `searchProvider: auto` dangling and causes `WEB_PROVIDER_CONFIGURED_MISSING`. Always override the `web` row's `searchProvider` too (restating `fetchProvider` because row config replaces the whole object):

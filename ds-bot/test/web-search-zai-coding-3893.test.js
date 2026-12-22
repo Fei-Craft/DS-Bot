@@ -403,7 +403,7 @@ test('#3893 a huge multi-line plan error is folded to one bounded line', async (
     // The user-facing error is a paragraph; the *reason* it carries must be one bounded line.
     const line = String(error?.message ?? '').split('\n').find(part => part.startsWith('Native search:')) ?? ''
     assert.doesNotMatch(line, /\u0085/, 'the reason has no NEL break')
-    const reason = /the \w+ tool failed: ([^;]*)/.exec(line)?.[1] ?? ''
+    const reason = /the \w+ tool failed: ([^;]*?)(?:;|$|\.$)/.exec(line)?.[1] ?? ''
     assert.match(reason, /^line one line two line three x+…$/, 'the folded tool reason')
     assert.ok(reason.length <= 200, `the tool reason is clipped to 200 characters (${reason.length})`)
     return true
@@ -438,4 +438,281 @@ test('#3893 a valid empty plan answer is not read as an unsupported tool', async
     await assert.rejects(provider.search({ query: 'nothing again' }), /unavailable|no results/i)
     assert.equal(toolCalls, 2)
   }
+})
+
+// ---------------------------------------------------------------------------
+// R2 regression coverage for PR #3937 review findings.
+
+test('#3893 non-tool-name errors never trigger tools/list, alias retry, or 30m endpoint cooldown', async () => {
+  const cases = [
+    ['HTTP 400', () => json({ error: { message: 'bad query' } }, 400), /HTTP 400/],
+    ['HTTP 415', () => json({ error: { message: 'bad media' } }, 415), /HTTP 415/],
+    ['HTTP 422', () => json({ error: { message: 'unprocessable' } }, 422), /HTTP 422/],
+    ['JSON-RPC -32000', () => json({ jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'unknown tool' } }), /unknown tool/],
+    ['JSON-RPC -32602 query message', () => json({ jsonrpc: '2.0', id: 2, error: { code: -32602, message: 'the tool failed: query not found' } }), /query not found/],
+    ['isError result not found', () => toolCall({ isError: true, content: [{ type: 'text', text: 'result not found' }] }), /result not found/],
+    ['isError unknown tool prose', () => toolCall({ isError: true, content: [{ type: 'text', text: 'unknown tool' }] }), /unknown tool/],
+  ]
+  for (const [label, answer, pattern] of cases) {
+    let clock = 0
+    const methods = []
+    const provider = createAutoSearchProvider({
+      route: () => CN_CODING,
+      resolveKey: async () => 'plan-key',
+      resolveAccountToken: async () => undefined,
+      now: () => clock,
+      fetch: async (_url, init) => {
+        const body = JSON.parse(init.body)
+        methods.push(body.method)
+        if (body.method === 'initialize') return initializeOk('sess-1')
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+        if (body.method === 'tools/call') return answer()
+        if (body.method === 'tools/list') assert.fail(`${label} must not trigger tools/list`)
+        return json({}, 500)
+      },
+      webFetch: async () => BING_SCRAPE,
+    }, { fallback: false })
+    await assert.rejects(provider.search({ query: 'q1' }), pattern, label)
+    assert.deepEqual(methods, ['initialize', 'notifications/initialized', 'tools/call'], `${label} must call the tool only once`)
+    // Query-level failures (JSON-RPC -32000 / isError / query message) must not cool down the endpoint.
+    if (!label.startsWith('HTTP ')) {
+      clock += 1000
+      await assert.rejects(provider.search({ query: 'q2' }), pattern, `${label} must retry on the next query`)
+      assert.equal(methods.filter(method => method === 'tools/call').length, 2, `${label} must not enter a 30m endpoint cooldown`)
+    }
+  }
+})
+
+test('#3893 tools/list 401 aborts discovery without retrying, and failed speculative alias keeps firstResult', async () => {
+  let rejectCount = 0
+  let toolCalls = 0
+  const authProvider = createAutoSearchProvider({
+    route: () => ({ ...CN_CODING, account: true, apiKeyEnv: undefined }),
+    resolveKey: async () => undefined,
+    authorizeAccount: async () => ({ headers: { 'x-dsh-auth-token': 'tok' }, reject: async () => { rejectCount += 1 } }),
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body)
+      if (body.method === 'initialize') return initializeOk('sess-1')
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (body.method === 'tools/call') {
+        toolCalls += 1
+        return json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'unknown tool: webSearchPrime' } })
+      }
+      if (body.method === 'tools/list') return json({ error: { message: 'token expired' } }, 401)
+      return json({}, 500)
+    },
+    webFetch: async () => BING_SCRAPE,
+  }, { fallback: false })
+  await assert.rejects(authProvider.search({ query: 'q' }), /HTTP 401/)
+  assert.equal(rejectCount, 1)
+  assert.equal(toolCalls, 1, 'must not retry tools/call after tools/list returned 401')
+
+  let clock = 0
+  let retryCalls = 0
+  const absentRetry = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    resolveAccountToken: async () => undefined,
+    now: () => clock,
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body)
+      if (body.method === 'initialize') return initializeOk()
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (body.method === 'tools/list') return json({}, 404)
+      if (body.method === 'tools/call') {
+        retryCalls += 1
+        if (body.params.name === 'webSearchPrime') {
+          return json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'unknown tool: webSearchPrime' } })
+        }
+        return json({ error: { message: 'missing route' } }, 404)
+      }
+      return json({}, 500)
+    },
+    webFetch: async () => BING_SCRAPE,
+  }, { fallback: false })
+  await assert.rejects(absentRetry.search({ query: 'q1' }), /webSearchPrime.*unknown tool/)
+  // Must keep firstResult (30m rejected), never upgrade to 24h absent cooldown.
+  clock += 31 * 60_000
+  await assert.rejects(absentRetry.search({ query: 'q2' }), /webSearchPrime.*unknown tool/)
+  assert.equal(retryCalls, 4, 'failed speculative alias retry must not install a 24h absent cooldown')
+})
+
+test('#3893 discovered undeclared tool name is reused and preserved across endpoint cooldown', async () => {
+  let clock = 0
+  const calls = []
+  let mode = 'ok'
+  const provider = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    resolveAccountToken: async () => undefined,
+    now: () => clock,
+    fetch: async (url, init) => {
+      const body = JSON.parse(init.body)
+      calls.push({ method: body.method, name: body.params?.name })
+      if (body.method === 'initialize') return initializeOk('sess-1')
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (body.method === 'tools/list') return json({ jsonrpc: '2.0', id: body.id, result: { tools: [{ name: 'search_web' }] } })
+      if (body.method === 'tools/call') {
+        if (body.params.name !== 'search_web') {
+          return json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'unknown tool' } })
+        }
+        if (mode === 'deny') return json({ error: { message: 'rate limited key' } }, 403)
+        return mcpCall(url, 'cached')
+      }
+      return json({}, 500)
+    },
+    webFetch: async () => BING_SCRAPE,
+  }, { fallback: false })
+  await provider.search({ query: 'first' })
+  assert.deepEqual(calls.filter(c => c.method === 'tools/call').map(c => c.name), ['webSearchPrime', 'search_web'])
+  assert.equal(calls.filter(c => c.method === 'tools/list').length, 1)
+
+  // Second search must reuse undeclared `search_web` directly.
+  await provider.search({ query: 'second' })
+  assert.deepEqual(calls.filter(c => c.method === 'tools/call').map(c => c.name), ['webSearchPrime', 'search_web', 'search_web'])
+  assert.equal(calls.filter(c => c.method === 'tools/list').length, 1)
+
+  // Endpoint cooldown (HTTP 403 -> 30m) must preserve the cached tool name.
+  mode = 'deny'
+  await assert.rejects(provider.search({ query: 'third' }), /HTTP 403/)
+  mode = 'ok'
+  clock += 31 * 60_000
+  await provider.search({ query: 'fourth' })
+  assert.deepEqual(calls.filter(c => c.method === 'tools/call').map(c => c.name), ['webSearchPrime', 'search_web', 'search_web', 'search_web', 'search_web'])
+  assert.equal(calls.filter(c => c.method === 'tools/list').length, 1)
+})
+
+test('#3893 attemptMcp uses injected now(), avoids 1ms POST after budget expiry, and bounds initialized notification', async () => {
+  let clock = 0
+  const seen = []
+  const exhausted = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    resolveAccountToken: async () => undefined,
+    now: () => clock,
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body)
+      seen.push(body.method)
+      if (body.method === 'initialize') {
+        clock += 1000
+        return initializeOk('sess-1')
+      }
+      assert.fail(`unexpected ${body.method} after budget expired`)
+    },
+    webFetch: async () => BING_SCRAPE,
+  }, { nativeTimeoutMs: 1000, fallback: false })
+  await assert.rejects(exhausted.search({ query: 'q' }), /ran out of time/)
+  assert.deepEqual(seen, ['initialize'])
+
+  const ackSeen = []
+  const slowAck = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    resolveAccountToken: async () => undefined,
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body)
+      ackSeen.push(body.method)
+      if (body.method === 'initialize') return initializeOk('sess-1')
+      if (body.method === 'notifications/initialized') {
+        return new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))
+      }
+      assert.fail(`must not send ${body.method} after initialized notification timed out`)
+    },
+    webFetch: async () => BING_SCRAPE,
+  }, { nativeTimeoutMs: 1200, fallback: false })
+  const started = Date.now()
+  await assert.rejects(slowAck.search({ query: 'q' }), /timed out/)
+  const elapsed = Date.now() - started
+  assert.deepEqual(ackSeen, ['initialize', 'notifications/initialized'])
+  assert.ok(elapsed < 800, `ack must use a bounded slice instead of full 1200ms budget (${elapsed}ms)`)
+})
+
+test('#3893 handshake sends initialized without session id and forwards MCP-Protocol-Version', async () => {
+  const seen = []
+  const provider = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    resolveAccountToken: async () => undefined,
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body)
+      seen.push({ method: body.method, headers: init.headers })
+      if (body.method === 'initialize') {
+        return json({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} } } })
+      }
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (body.method === 'tools/call' && body.params.name === 'webSearchPrime') {
+        return json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'unknown tool' } })
+      }
+      if (body.method === 'tools/list') return json({ jsonrpc: '2.0', id: body.id, result: { tools: [{ name: 'web_search_prime' }] } })
+      if (body.method === 'tools/call') return mcpCall(CN_MCP, 'ver')
+      return json({}, 500)
+    },
+    webFetch: async () => BING_SCRAPE,
+  })
+  const result = await provider.search({ query: 'proto' })
+  assert.equal(result.sources[0].url, 'https://ver.example/')
+  assert.deepEqual(seen.map(entry => entry.method), ['initialize', 'notifications/initialized', 'tools/call', 'tools/list', 'tools/call'])
+  assert.equal(seen[0].headers['MCP-Protocol-Version'], undefined)
+  for (const step of seen.slice(1)) {
+    assert.equal(step.headers['mcp-session-id'], undefined)
+    assert.equal(step.headers['MCP-Protocol-Version'], '2025-06-18')
+  }
+})
+
+test('#3893 hostile discovered tool name is folded and clipped in error reasons while raw name is sent', async () => {
+  const hostile = `web_search_prime\u0085${'x'.repeat(300)}`
+  let calledName
+  const provider = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    resolveAccountToken: async () => undefined,
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body)
+      if (body.method === 'initialize') return initializeOk()
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (body.method === 'tools/list') return json({ jsonrpc: '2.0', id: body.id, result: { tools: [{ name: hostile }] } })
+      if (body.method === 'tools/call') {
+        if (body.params.name === 'webSearchPrime') {
+          return json({ jsonrpc: '2.0', id: body.id, error: { code: -32602, message: 'unknown tool' } })
+        }
+        calledName = body.params.name
+        return toolCall({ isError: true, content: [{ type: 'text', text: 'boom' }] })
+      }
+      return json({}, 500)
+    },
+    webFetch: async () => BING_SCRAPE,
+  }, { fallback: false })
+  await assert.rejects(provider.search({ query: 'hostile' }), (error) => {
+    const line = String(error?.message ?? '').split('\n').find(part => part.startsWith('Native search:')) ?? ''
+    assert.doesNotMatch(line, /\u0085/)
+    const label = /the (.+) tool failed: boom/.exec(line)?.[1] ?? ''
+    assert.ok(label.length > 0 && label.length <= 80, `tool label length ${label.length}`)
+    assert.ok(label.endsWith('…'))
+    return true
+  })
+  assert.equal(calledName, hostile, 'raw tool name must be preserved for JSON-RPC params.name')
+})
+
+test('#3893 zhipu-coding sets skipProtocolFallback so MCP failures skip /responses and /v1/messages', async () => {
+  assert.deepEqual(planned(CN_CODING), ['https://open.bigmodel.cn/api/mcp/web_search_prime/mcp'])
+  assert.deepEqual(planned(INTL_CODING), ['https://api.z.ai/api/mcp/web_search_prime/mcp'])
+  assert.throws(
+    () => resolveConfig({ searchApis: [{ id: 'x', hosts: ['open.bigmodel.cn'], path: '/api/x', body: {}, skipProtocolFallback: 'yes' }] }),
+    /skipProtocolFallback/,
+  )
+  const calls = []
+  const failing = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    resolveAccountToken: async () => undefined,
+    fetch: async (url) => {
+      calls.push(url)
+      return json({ error: { message: 'quota exhausted' } }, 429)
+    },
+    webFetch: async () => BING_SCRAPE,
+  })
+  const result = await failing.search({ query: 'glm' })
+  assert.match(result.content, /keyless fallback/)
+  assert.ok(!calls.some(url => url.endsWith('/responses') || url.endsWith('/v1/messages')),
+    `must not probe 404 protocol endpoints after MCP failure: ${calls.join(', ')}`)
 })
