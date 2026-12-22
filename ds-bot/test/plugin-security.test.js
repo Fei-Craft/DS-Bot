@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { format } from 'node:util'
 import { createRuntime, defineBotPlugin } from '../index.js'
 import { parsePluginRegistry } from '../src/host/plugins/catalog.js'
 import { hashPluginTree, hashPluginTreeWithRetry, isAsarPath, isTransientHashReadError, localPluginDirOf, resolvePluginRoot, ContentHashError, CONTENT_HASH_LIMITS, formatByteLimit } from '../src/host/plugins/content-hash.js'
@@ -1710,6 +1711,426 @@ test('enforcement disables consent-invalid bundles in the profile and re-enables
   assert.equal(bundle.enabled, true)
   const view = await call('plugins-list', {})
   assert.equal(view.value.slots.browser.status, 'ready')
+})
+
+// #3662 review: a summary may only say "disabled ... will not run at the next startup" after the
+// profile write actually landed. Before this, the mark and the queue entry were written ahead of the
+// disable, so a failed write still announced it and consumed the once-per-bundle mark.
+// #3660: a market update changes a bundle's bytes without renewing its approval, so the next
+// reconcile disables it. When several were updated at once the user saw one warning per plugin and
+// read the batch as plugins conflicting with each other. The disable stays (SECURITY_MODEL.md makes
+// it the documented mitigation); what changes is that one pass says it once, with every name.
+test('a batch of content-changed bundles is disabled and reported as one line (#3660)', async (t) => {
+  const bundles = ['drift-a', 'drift-b', 'drift-c'].map(name => ({
+    name,
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: true,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }))
+  const pmCalls = []
+  const fakePm = {
+    async listBundles() { return bundles.map(bundle => ({ ...bundle })) },
+    async setBundleEnabled(name, enabled) {
+      pmCalls.push([name, enabled])
+      const bundle = bundles.find(item => item.name === name)
+      if (bundle) bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  t.after(stop)
+  const warns = []
+  rt.warn = (...args) => warns.push(format(...args))
+  await rt.load()
+
+  // Each bundle's current bytes are approved, as if the user had approved them once already.
+  for (const bundle of bundles) {
+    const consent = await call('plugins-consent', { id: `dsh:${bundle.name}` })
+    assert.equal(consent.ok, true, `approving ${bundle.name}`)
+  }
+
+  // The market updates all three at once and writes no new approval.
+  for (const bundle of bundles) bundle.version = '2.0.0'
+  await call('plugins-retry', {})
+
+  // Behaviour is unchanged: every drifted bundle is disabled in the profile.
+  for (const bundle of bundles) {
+    assert.ok(pmCalls.some(c => c[0] === bundle.name && c[1] === false), `${bundle.name} must still be disabled`)
+    assert.equal(bundle.enabled, false)
+  }
+
+  // One line for the pass, naming all three, instead of one line each.
+  const lines = warns.filter(line => (line.includes('content changed since it was approved')
+      || (line.includes('disabled plugin bundle') && line.includes('changed since it was approved'))))
+  assert.equal(lines.length, 1, `one summary line for the pass, got: ${JSON.stringify(warns)}`)
+  for (const bundle of bundles) assert.match(lines[0], new RegExp(bundle.name))
+  assert.match(lines[0], /approve them again in Settings/)
+})
+
+// #3660 review: the batch summary must cover only "its content changed". A killed or unverifiable
+// bundle is a different problem and keeps its own line, so the classification cannot be allowed to
+// drift into the summary - which is why it is a value, not a match on the message text.
+test('a killed bundle keeps its own line and stays out of the re-approval summary (#3660)', async (t) => {
+  const now = Date.now()
+  const killDoc = {
+    schemaVersion: 1,
+    issuedAt: new Date(now).toISOString(),
+    entries: [{ id: 'dsh:killed-one', reason: 'compromised upstream' }],
+  }
+  const bundles = ['killed-one', 'changed-one'].map(name => ({
+    name,
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: true,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }))
+  const fakePm = {
+    async listBundles() { return bundles.map(bundle => ({ ...bundle })) },
+    async setBundleEnabled(name, enabled) {
+      const bundle = bundles.find(item => item.name === name)
+      if (bundle) bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    services: { pluginManager: fakePm },
+    config: {
+      pluginFetch: async () => new Response(JSON.stringify({
+        schemaVersion: 1,
+        killList: killDoc,
+        plugins: [
+          { id: 'dsh:killed-one', name: 'Killed One', kind: 'dsh', category: 'tool', install: { packageName: 'killed-one' } },
+          { id: 'dsh:changed-one', name: 'Changed One', kind: 'dsh', category: 'tool', install: { packageName: 'changed-one' } },
+        ],
+      }), { status: 200 }),
+    },
+  })
+  t.after(stop)
+  const warns = []
+  rt.warn = (...args) => warns.push(format(...args))
+  await rt.load()
+
+  // The killed bundle refuses approval (that is the point of the list); the other one is approved
+  // and then updated, which is the batch case the summary covers.
+  await call('plugins-consent', { id: 'dsh:killed-one' })
+  const consent = await call('plugins-consent', { id: 'dsh:changed-one' })
+  assert.equal(consent.ok, true, 'approving changed-one')
+  bundles[1].version = '2.0.0'
+  await call('plugins-retry', {})
+
+  assert.equal(bundles[0].enabled, false, 'the killed bundle is still disabled')
+  assert.equal(bundles[1].enabled, false, 'the changed bundle is still disabled')
+  const summary = warns.filter(line => (line.includes('content changed since it was approved')
+      || (line.includes('disabled plugin bundle') && line.includes('changed since it was approved'))))
+  assert.equal(summary.length, 1, `one summary for the changed bundle: ${JSON.stringify(warns)}`)
+  assert.match(summary[0], /changed-one/)
+  assert.doesNotMatch(summary[0], /killed-one/, 'a killed bundle is not a re-approval case')
+  const killedLine = warns.filter(line => line.includes('killed-one'))
+  assert.equal(killedLine.length, 1, `the killed bundle keeps its own line: ${JSON.stringify(warns)}`)
+  assert.match(killedLine[0], /kill list/)
+})
+
+test('a failed disable is reported as a failure and reported again once it succeeds (#3662)', async (t) => {
+  const bundle = {
+    name: 'flaky-disable',
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: true,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }
+  let failDisable = true
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      if (enabled === false && failDisable) {
+        return { changed: false, application: 'failed', stage: 'disable', target: name, error: { code: 'operation-error', diagnostic: 'profile write locked' } }
+      }
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: enabled ? 'enable' : 'disable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  t.after(stop)
+  const warns = []
+  rt.warn = (...args) => warns.push(format(...args))
+  await rt.load()
+
+  const consent = await call('plugins-consent', { id: 'dsh:flaky-disable' })
+  assert.equal(consent.ok, true)
+  bundle.version = '2.0.0'
+
+  // The write fails: the log says so, and the summary must not claim it is disabled.
+  await call('plugins-retry', {})
+  assert.equal(bundle.enabled, true, 'the bundle is still enabled after the failed write')
+  assert.ok(warns.some(line => line.includes('could not disable plugin bundle flaky-disable')), JSON.stringify(warns))
+  assert.equal(
+    warns.filter(line => (line.includes('content changed since it was approved')
+      || (line.includes('disabled plugin bundle') && line.includes('changed since it was approved')))).length,
+    0,
+    'no summary may claim a disable that did not happen',
+  )
+
+  // The retry succeeds: now the summary appears, exactly once.
+  failDisable = false
+  await call('plugins-retry', {})
+  assert.equal(bundle.enabled, false)
+  const summary = warns.filter(line => (line.includes('content changed since it was approved')
+      || (line.includes('disabled plugin bundle') && line.includes('changed since it was approved'))))
+  assert.equal(summary.length, 1, `the successful retry reports it: ${JSON.stringify(warns)}`)
+  assert.match(summary[0], /flaky-disable/)
+})
+
+// #3662 review: the once-per-bundle mark must not outlive the event it marks. After a re-approval
+// restores the bundle, a later drift is a new event and has to be reported again.
+test('a bundle that drifts again after re-approval is reported again (#3662)', async (t) => {
+  const bundle = {
+    name: 'drifts-twice',
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: true,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: enabled ? 'enable' : 'disable', target: name, enabled }
+    },
+  }
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  t.after(stop)
+  const warns = []
+  rt.warn = (...args) => warns.push(format(...args))
+  await rt.load()
+  const summaries = () => warns.filter(line => (line.includes('content changed since it was approved')
+      || (line.includes('disabled plugin bundle') && line.includes('changed since it was approved'))))
+
+  const consent = await call('plugins-consent', { id: 'dsh:drifts-twice' })
+  assert.equal(consent.ok, true)
+  bundle.version = '2.0.0'
+  await call('plugins-retry', {})
+  assert.equal(summaries().length, 1, `first drift is reported: ${JSON.stringify(warns)}`)
+
+  // Re-approval restores it, which must also forget the earlier report.
+  const again = await call('plugins-consent', { id: 'dsh:drifts-twice' })
+  assert.equal(again.ok, true)
+  bundle.version = '3.0.0'
+  await call('plugins-retry', {})
+  assert.equal(bundle.enabled, false)
+  assert.equal(summaries().length, 2, `a second drift after re-approval is reported again: ${JSON.stringify(warns)}`)
+  assert.match(summaries()[1], /drifts-twice/)
+})
+
+// #3662 review: a batch summary must keep the restart notice when a disable only takes effect on
+// the next start, and must not add it when the disables already applied.
+test('a batch summary keeps the restart notice only when a disable needs a restart (#3662)', async (t) => {
+  const run = async (application) => {
+    const bundles = ['restart-a', 'restart-b'].map(name => ({
+      name,
+      official: false,
+      availability: 'profile',
+      version: '1.0.0',
+      enabled: true,
+      installed: true,
+      optional: false,
+      removable: true,
+      updatable: false,
+      rows: [],
+      overrides: [],
+    }))
+    const fakePm = {
+      async listBundles() { return bundles.map(bundle => ({ ...bundle })) },
+      async setBundleEnabled(name, enabled) {
+        const bundle = bundles.find(item => item.name === name)
+        if (bundle) bundle.enabled = enabled
+        return { changed: true, application, stage: enabled ? 'enable' : 'disable', target: name, enabled }
+      },
+    }
+    const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+    t.after(stop)
+    const warns = []
+    rt.warn = (...args) => warns.push(format(...args))
+    await rt.load()
+    for (const bundle of bundles) assert.equal((await call('plugins-consent', { id: `dsh:${bundle.name}` })).ok, true)
+    for (const bundle of bundles) bundle.version = '2.0.0'
+    await call('plugins-retry', {})
+    for (const bundle of bundles) assert.equal(bundle.enabled, false, 'every drifted bundle is still disabled')
+    const summaries = warns.filter(line => line.includes('disabled 2 plugin bundles'))
+    assert.equal(summaries.length, 1, `one summary for the batch: ${JSON.stringify(warns)}`)
+    return summaries[0]
+  }
+  const restarted = await run('restart-required')
+  assert.match(restarted, /Restart the host to apply the disable\./, 'a batch that needs a restart says so')
+  const applied = await run('applied')
+  assert.doesNotMatch(applied, /Restart the host/, 'a batch that already applied does not')
+})
+
+// #3662 review: the once-per-session mark is dropped only after the bundle is really removed. A
+// failed removal leaves the bundle installed, so the next drift of the same bundle stays quiet;
+// after a removal that went through, the same name is a new event and warns again.
+test('a failed removal keeps the warning mark and a successful removal clears it (#3662)', async (t) => {
+  const bundle = {
+    name: 'remove-drifts',
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: true,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }
+  let failRemove = true
+  let removed = 0
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: enabled ? 'enable' : 'disable', target: name, enabled }
+    },
+    async removeBundle(name) {
+      if (failRemove) {
+        return { changed: false, application: 'failed', stage: 'remove', target: name, error: { code: 'operation-error', diagnostic: 'profile write locked' } }
+      }
+      removed += 1
+      bundle.installed = false
+      bundle.enabled = false
+      return { changed: true, application: 'applied', stage: 'remove', target: name }
+    },
+  }
+  const { rt, call, stop } = startRuntime({ services: { pluginManager: fakePm } })
+  t.after(stop)
+  const warns = []
+  rt.warn = (...args) => warns.push(format(...args))
+  await rt.load()
+  const summaries = () => warns.filter(line => (line.includes('content changed since it was approved')
+    || (line.includes('disabled plugin bundle') && line.includes('changed since it was approved'))))
+
+  assert.equal((await call('plugins-consent', { id: 'dsh:remove-drifts' })).ok, true)
+  bundle.version = '2.0.0'
+  await call('plugins-retry', {})
+  assert.equal(bundle.enabled, false)
+  assert.equal(summaries().length, 1, `the first drift is reported: ${JSON.stringify(warns)}`)
+
+  // The removal fails: the bundle is still installed, so the mark must survive.
+  const failed = await call('plugins-remove', { id: 'dsh:remove-drifts' })
+  assert.equal(failed.ok, false, 'the failed removal is reported')
+  assert.equal(bundle.installed, true, 'the bundle is still installed')
+  assert.equal(removed, 0)
+  // The user turns it back on; the next reconcile disables it again but does not warn twice.
+  bundle.enabled = true
+  await call('plugins-retry', {})
+  assert.equal(bundle.enabled, false)
+  assert.equal(summaries().length, 1, `a failed removal must not cause a second warning: ${JSON.stringify(warns)}`)
+
+  // Now the removal succeeds: the mark goes with the package.
+  failRemove = false
+  const done = await call('plugins-remove', { id: 'dsh:remove-drifts' })
+  assert.equal(done.ok, true, JSON.stringify(done))
+  assert.equal(removed, 1)
+  // A later install of the same name that is approved and then drifts is a new event and warns again.
+  bundle.installed = true
+  bundle.enabled = true
+  bundle.version = '3.0.0'
+  assert.equal((await call('plugins-consent', { id: 'dsh:remove-drifts' })).ok, true)
+  bundle.version = '4.0.0'
+  await call('plugins-retry', {})
+  assert.equal(bundle.enabled, false)
+  assert.equal(summaries().length, 2, `after a successful removal the same name warns again: ${JSON.stringify(warns)}`)
+})
+
+// The removal-path clear is what lets a re-installed bundle of the same name warn again even when
+// the new install is already invalid: a kill-listed name never passes the gate in between.
+test('a re-installed kill-listed bundle warns again after the first one was removed (#3662)', async (t) => {
+  const now = Date.now()
+  const killDoc = {
+    schemaVersion: 1,
+    issuedAt: new Date(now).toISOString(),
+    entries: [{ id: 'dsh:gone-killed', reason: 'compromised upstream' }],
+  }
+  const bundle = {
+    name: 'gone-killed',
+    official: false,
+    availability: 'profile',
+    version: '1.0.0',
+    enabled: true,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }
+  let removed = 0
+  const fakePm = {
+    async listBundles() { return [{ ...bundle }] },
+    async setBundleEnabled(name, enabled) {
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', stage: enabled ? 'enable' : 'disable', target: name, enabled }
+    },
+    async removeBundle() {
+      removed += 1
+      bundle.installed = false
+      bundle.enabled = false
+      return { changed: true, application: 'applied', stage: 'remove', target: bundle.name }
+    },
+  }
+  const { rt, call, stop } = startRuntime({
+    services: { pluginManager: fakePm },
+    config: {
+      pluginFetch: async () => new Response(JSON.stringify({
+        schemaVersion: 1,
+        killList: killDoc,
+        plugins: [{ id: 'dsh:gone-killed', name: 'Gone Killed', kind: 'dsh', category: 'tool', install: { packageName: 'gone-killed' } }],
+      }), { status: 200 }),
+    },
+  })
+  t.after(stop)
+  const warns = []
+  rt.warn = (...args) => warns.push(format(...args))
+  await rt.load()
+  const killedLines = () => warns.filter(line => line.includes('gone-killed') && line.includes('kill list'))
+
+  await call('plugins-retry', {})
+  assert.equal(bundle.enabled, false)
+  assert.equal(killedLines().length, 1, `the kill-listed bundle is reported once: ${JSON.stringify(warns)}`)
+
+  assert.equal((await call('plugins-remove', { id: 'dsh:gone-killed' })).ok, true)
+  assert.equal(removed, 1)
+
+  // A new install of the same name is disabled again and is a new event: it warns again.
+  bundle.installed = true
+  bundle.enabled = true
+  await call('plugins-retry', {})
+  assert.equal(bundle.enabled, false)
+  assert.equal(killedLines().length, 2, `the re-installed bundle warns again: ${JSON.stringify(warns)}`)
 })
 
 test('enforcement does not disable system bundles or unknown packages, and leaves user-disabled bundles alone', async (t) => {
