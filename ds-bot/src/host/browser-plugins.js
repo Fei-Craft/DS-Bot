@@ -8,6 +8,7 @@ import { rm } from 'node:fs/promises'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { checkLocalBrowserAvailable } from './browser/executable.js'
 import { mountBrowserPlugin } from './browser/mount.js'
+import { openBotBrowser } from './browser/session.js'
 import { sessionComplete } from './browser/session-model.js'
 import * as refs from './browser/refs.js'
 import * as script from './browser/script.js'
@@ -251,6 +252,7 @@ export function install(rt) {
     : undefined
 
   function mountToolsWithHost(host, { toolDefs, openSession }) {
+    const resolvedOpenSession = openSession ?? (rt.config.browserWorkerIsolation === false ? openBotBrowser : undefined)
     const mounted = {}
     mountBrowserPlugin(rt.ctx, {
       api: mounted,
@@ -266,9 +268,11 @@ export function install(rt) {
       executablePath,
       downloadGraceMs,
       connect: cdpConnect,
-      getHold: botId => rt.browserChannel?.holdOf(botId) ?? null,
-      onHold: (botId, hold) => rt.browserChannel?.setHold(botId, hold && handoffHold(rt, botId, hold)),
-      subscribeHolds: listener => rt.browserChannel?.subscribeHolds?.(listener),
+      ...(rt.browserChannel ? {
+        getHold: botId => rt.browserChannel.holdOf(botId) ?? null,
+        onHold: (botId, hold) => rt.browserChannel.setHold(botId, hold && handoffHold(rt, botId, hold)),
+        subscribeHolds: listener => rt.browserChannel.subscribeHolds?.(listener),
+      } : {}),
       onPreStep: fn => {
         preStepHooks.add(fn)
         rt.browserPreStep = dispatchBrowserPreStep
@@ -283,7 +287,7 @@ export function install(rt) {
         ? () => rt.config.browserComplete
         : exec => sessionComplete(rt.ctx, exec, rt),
       keyOf,
-      ...(openSession ? { openSession } : {}),
+      ...(resolvedOpenSession ? { openSession: resolvedOpenSession } : {}),
     })
     activeMounted = mounted
     rt.browserFrame = botId => mounted.frame?.(botId)
@@ -314,9 +318,11 @@ export function install(rt) {
     downloadGraceMs,
     resolveBotId: keyOf,
     connectCdp: cdpConnect,
-    getHold: botId => rt.browserChannel?.holdOf(botId) ?? null,
-    onHold: (botId, hold) => rt.browserChannel?.setHold(botId, hold && handoffHold(rt, botId, hold)),
-    subscribeHolds: listener => rt.browserChannel?.subscribeHolds?.(listener),
+    ...(rt.browserChannel ? {
+      getHold: botId => rt.browserChannel.holdOf(botId),
+      onHold: (botId, hold) => rt.browserChannel.setHold(botId, hold && handoffHold(rt, botId, hold)),
+      subscribeHolds: listener => rt.browserChannel.subscribeHolds?.(listener),
+    } : {}),
     authorize: (exec, botId, action) => authorizeBrowserAction(rt, exec, botId, action),
     completeFor: rt.config.browserComplete
       ? () => rt.config.browserComplete

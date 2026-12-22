@@ -1,7 +1,7 @@
 # Token 效率优化：功能包窗口冻结与 Bot Browser 感知批处理
 
 - 日期：2026-12-21
-- 代码：`ds-bot/src/host/capabilities.js`、`ds-bot/src/host/context-runtime.js`、`ds-bot/src/host/time-context.js`、`ds-bot/src/host/context-messages.js`、`ds-bot/src/host/browser-plugins.js`、`ds-bot/src/host/browser/mount.js`、`ds-bot/src/host/browser/refs.js`、`ds-bot/src/host/browser/script-runner.js`、`ds-bot/src/host/browser/script-child.js`、`ds-bot/src/host/browser/session.js`、`ds-bot/src/host/script-schedules.js`、`ds-bot/src/host/code-mode.js`、`ds-bot/src/host/code-mode/sdk-gen.js`、`ds-bot/src/host/tools.js`
+- 代码：`ds-bot/src/host/capabilities.js`、`ds-bot/src/host/context-runtime.js`、`ds-bot/src/host/time-context.js`、`ds-bot/src/host/context-messages.js`、`ds-bot/src/host/browser-plugins.js`、`ds-bot/src/host/browser/mount.js`、`ds-bot/src/host/browser/refs.js`、`ds-bot/src/host/browser/script-runner.js`、`ds-bot/src/host/browser/script-child.js`、`ds-bot/src/host/browser/session.js`、`ds-bot/src/host/browser/worker.js`、`ds-bot/src/host/browser/worker-client.js`、`ds-bot/src/host/script-schedules.js`、`ds-bot/src/host/code-mode.js`、`ds-bot/src/host/code-mode/sdk-gen.js`、`ds-bot/src/host/tools.js`
 
 ## 背景与目标
 
