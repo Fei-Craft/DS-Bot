@@ -4,7 +4,7 @@
 // trust recommendations.
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { classify as classifyComputerCall } from './computer/catalog.js'
 import { cliPath as officeCliPath } from './office-skills.js'
@@ -26,6 +26,7 @@ import {
   isGitMetadataPath,
   isGitRepoConfigSafe,
   isPathInsideRoots,
+  resolvePathThroughSymlinks,
   scanBotHandoffThreads,
   scanBotMemoryCommitments,
   sha256Short,
@@ -306,12 +307,18 @@ export function install(rt) {
     'ask_user', 'ask_user_question', 'bot_remember', 'bot_forget', 'prepare_ds_bot_issue', 'job_kill',
     'approve_agent_action', 'request_secret', 'request_connector', 'retry_connector', 'computer_handoff',
   ])
-  // Explicit fail-closed allowlist of verified read-only DSH and DS Bot built-in tools permitted
-  // during active autonomy turns. Any unclassified or future state-mutating tool fails closed.
+  // Outbound network egress tools that can exfiltrate workspace contents via arbitrary URL/query
+  // parameters MUST fail closed during autonomy turns (constitutional L3 no-external-egress).
+  const EXTERNAL_NETWORK_EGRESS_TOOLS = new Set(['web_fetch', 'fetch_url', 'web_search', 'search_web'])
+  const UNPROMPTED_BROWSER_NAV_TOOLS = new Set(['browser_open', 'open_browser'])
+  const CHECK_ONLY_WRITE_REASONS = new Set([
+    'working_directory_check', 'shell_cwd_check', 'shell_cd_target', 'git_workdir_check', 'git_cd_check',
+  ])
+  // Explicit fail-closed allowlist of verified local read-only DSH and DS Bot built-in tools
+  // permitted during active autonomy turns (excludes arbitrary outbound web egress tools).
   const SAFE_READONLY_BUILTIN_TOOLS = new Set([
     'read', 'read_file', 'read_image', 'read_document', 'view_file',
     'glob', 'grep', 'ls', 'list_dir', 'list_files', 'find_files', 'search_files',
-    'web_search', 'web_fetch', 'fetch_url', 'search_web',
     'session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read',
     'job_output', 'job_status', 'job_list',
     'schedule_list', 'get_schedule', 'list_schedules',
@@ -372,6 +379,14 @@ export function install(rt) {
 
   function isLocalCliBotOf(bot) {
     return Boolean(bot && rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true)
+  }
+
+  function hasDurablePositiveEvidence(delivery) {
+    if (!delivery || typeof delivery !== 'object') return false
+    const text = typeof delivery.assistantText === 'string' ? delivery.assistantText.trim() : ''
+    const hasTools = Number(delivery.toolCalls) > 0
+    if (text !== '' && DELIVERY_REFUSAL_RE.test(text) && !hasTools) return false
+    return hasTools || text.length > 0
   }
 
   function createTurnEvidence() {
@@ -486,7 +501,7 @@ export function install(rt) {
         // Re-verify write lease after async durable delivery probe before mutating SQLite.
         try { assertWriteLease('autonomy-orphan') } catch { return }
         if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
-          if (typeof delivery.assistantText === 'string' && DELIVERY_REFUSAL_RE.test(delivery.assistantText) && !(delivery.toolCalls > 0)) {
+          if (!hasDurablePositiveEvidence(delivery)) {
             finalizeActiveTurn(botId, item, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
           } else {
             finalizeActiveTurn(botId, item, { status: 'delivered' })
@@ -764,7 +779,7 @@ export function install(rt) {
         }
         reconciled += 1
       } else if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
-        if (typeof delivery.assistantText === 'string' && DELIVERY_REFUSAL_RE.test(delivery.assistantText) && !(delivery.toolCalls > 0)) {
+        if (!hasDurablePositiveEvidence(delivery)) {
           finalizeActiveTurn(row.bot_id, entryShape, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
         } else {
           finalizeActiveTurn(row.bot_id, entryShape, { status: 'delivered' })
@@ -1098,13 +1113,24 @@ export function install(rt) {
     return typeof fallback === 'string' && fallback.trim() !== '' ? fallback.trim() : null
   }
 
+  function hasParentTraversalSegment(rawPath) {
+    return /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(String(rawPath ?? ''))
+  }
+
   function resolveAgainstCwd(target, baseCwd) {
     const clean = String(target ?? '').trim()
     if (clean === '') return ''
     if (clean.startsWith('~') || isAbsolute(clean) || /^[A-Za-z]:[/\\]/.test(clean) || /[$*?]/.test(clean)) {
       return clean
     }
-    return baseCwd ? resolve(baseCwd, clean) : clean
+    if (!baseCwd) return clean
+    // Never lexically collapse `symlink/..` via `path.resolve`: preserve raw `..` segments
+    // so `resolvePathThroughSymlinks` expands symlinks component-by-component BEFORE `..`.
+    if (hasParentTraversalSegment(clean)) {
+      const b = String(baseCwd).replace(/[/\\]+$/, '')
+      return `${b}${sep}${clean}`
+    }
+    return resolve(baseCwd, clean)
   }
 
   function evaluateBotBoundary(botId, actionRequest, options = {}) {
@@ -1126,7 +1152,8 @@ export function install(rt) {
       ) {
         req.outsideWorkspace = true
       } else if (req.reason === 'git_workdir_check' || req.reason === 'git_cd_check') {
-        const resolvedGitTarget = resolveAgainstCwd(req.targetPath, baseDir)
+        const resolvedGitTarget = resolvePathThroughSymlinks(req.targetPath, { baseDir: baseDir ?? roots[0] })
+          ?? resolveAgainstCwd(req.targetPath, baseDir)
         if (resolvedGitTarget && !isGitRepoConfigSafe(resolvedGitTarget)) {
           return evaluateAutonomyBoundary(
             { action: 'delete_user_data', tool: req.tool, reason: 'git_unsafe_repo_config' },
@@ -1134,10 +1161,11 @@ export function install(rt) {
           )
         }
       } else if (req.fullOverwrite === true) {
-        // Whole-file replacement tools (`write`/`write_file`/`create_file`) and truncating
-        // shell redirects (`>`) may create NEW draft files inside the workspace, but clobbering
-        // an ALREADY-EXISTING user file is blocked at L3 as `destructive_overwrite`.
-        const absTarget = resolveAgainstCwd(req.targetPath, baseDir ?? roots[0])
+        // Whole-file replacement tools (`write`/`write_file`/`create_file`), `apply_patch`
+        // `Add File`/`Move to`, and truncating shell commands (`>`, `cp`, `mv`, non-append `tee`,
+        // `sort -o`, `tree -o`, `uniq`, `curl -o/-O`, `wget -O`, `office.js`) may create NEW draft
+        // files inside the workspace, but clobbering an ALREADY-EXISTING user file is blocked at L3.
+        const absTarget = resolvePathThroughSymlinks(req.targetPath, { baseDir: baseDir ?? roots[0] })
         if (absTarget && existsSync(absTarget)) {
           try {
             if (!lstatSync(absTarget).isDirectory()) {
@@ -1155,12 +1183,18 @@ export function install(rt) {
     return evaluateAutonomyBoundary(req, { autonomy, approvedByHuman })
   }
 
-  function extractToolActionRequests(toolName, args, { sessionCwd = null } = {}) {
+  function extractToolActionRequests(toolName, args, { sessionCwd = null, blockNetworkEgress = false } = {}) {
     const rawName = String(toolName ?? '').trim()
     const name = rawName.toLowerCase()
     const payload = args && typeof args === 'object' ? args : {}
     if (BILLING_TOOL_RE.test(name)) {
       return [{ action: 'spend_money', tool: name }]
+    }
+    if (EXTERNAL_NETWORK_EGRESS_TOOLS.has(name)) {
+      return [{ action: 'external_send', tool: name, reason: 'autonomy_network_egress_blocked' }]
+    }
+    if (blockNetworkEgress && UNPROMPTED_BROWSER_NAV_TOOLS.has(name)) {
+      return [{ action: 'external_send', tool: name, reason: 'unprompted_network_egress_blocked' }]
     }
     if (CODE_EXEC_TOOL_NAMES.has(name)) {
       // Arbitrary Python/JS/CUA code and raw interactive terminal_send REPL input cannot be statically verified.
@@ -1213,7 +1247,7 @@ export function install(rt) {
           continue
         }
         const cleanDir = rawDir.trim()
-        const badPattern = cleanDir.startsWith('~') || /[$*?]/.test(cleanDir)
+        const badPattern = cleanDir.startsWith('~') || /[$*?]/.test(cleanDir) || hasParentTraversalSegment(cleanDir)
         reqs.push({
           action: 'file_write',
           targetPath: badPattern ? cleanDir : resolveAgainstCwd(cleanDir, sessionCwd),
@@ -1295,7 +1329,7 @@ export function install(rt) {
           continue
         }
         const cleanCwd = rawCwd.trim()
-        if (cleanCwd.startsWith('~') || /[$*?]/.test(cleanCwd)) {
+        if (cleanCwd.startsWith('~') || /[$*?]/.test(cleanCwd) || hasParentTraversalSegment(cleanCwd)) {
           reqs.push({ action: 'file_write', targetPath: cleanCwd, outsideWorkspace: true, tool: name, reason: 'shell_cwd_check' })
         } else {
           const resolvedCwd = resolveAgainstCwd(cleanCwd, sessionCwd)
@@ -1318,6 +1352,7 @@ export function install(rt) {
             allowedNodeScripts,
             powerShell,
             includeGitWorkdirCheck: true,
+            blockNetworkEgress,
           })) {
             reqs.push({ ...redline, ...(effectiveShellCwd ? { cwd: effectiveShellCwd } : {}), tool: name })
           }
@@ -1784,8 +1819,29 @@ export function install(rt) {
         continue
       }
 
-      // Boundary B3: Dirty workspace non-interference (conservative yield when `git status`
-      // timed out/failed, non-Git deep scan hit truncation cap, or human has dirty/recent edits).
+      // Boundary B7: Constitutional L3 (or unrecognized risk tier) MUST ALWAYS fail closed
+      // before routing — quarantine with a signed receipt and NEVER propose or auto-dispatch!
+      if (signal.riskTier !== 'L0' && signal.riskTier !== 'L1' && signal.riskTier !== 'L2') {
+        const l3Fp = `l3_blocked:${bot.id}:${signal.fingerprint}`
+        const alreadyLogged = conn.prepare(`
+          SELECT 1 FROM receipts WHERE bot_id = ? AND kind = 'l3_signal_blocked' AND fingerprint = ? LIMIT 1
+        `).get(bot.id, l3Fp)
+        if (alreadyLogged === undefined) {
+          signAndStoreReceipt(conn, {
+            botId: bot.id,
+            kind: 'l3_signal_blocked',
+            fingerprint: l3Fp,
+            payload: { fingerprint: signal.fingerprint, riskTier: signal.riskTier, title: signal.title, source: signal.source },
+          })
+          incrementCounter(conn, bot.id, 'boundary_blocks', 1)
+        }
+        skipped.push({ fingerprint: signal.fingerprint, reason: 'constitutional_l3_blocked', riskTier: signal.riskTier })
+        continue
+      }
+
+      // Boundary B3: Dirty workspace non-interference — whenever ANY uncommitted Git change or
+      // recent human file edit exists in the workspace, pause whole-workspace auto-execution
+      // (never rely on `signal.targetPaths` as an unenforced heuristic).
       if (workspace.gitStatusIndeterminate === true && autonomy !== 'controlled') {
         yieldedToHuman = true
         meta.pausedReason = 'dirty_workspace'
@@ -1813,16 +1869,12 @@ export function install(rt) {
         }
       }
       const dirtyPaths = [...new Set([...workspace.dirtyFiles, ...workspace.recentFiles, ...liveRecentTargets])]
-      if (dirtyPaths.length > 0 && (autonomy !== 'controlled' || signal.targetPaths.length > 0)) {
-        const overlaps = signal.targetPaths.length === 0
-          || signal.targetPaths.some(p => p.includes('*') || dirtyPaths.some(d => d === p || d.endsWith(`/${p}`)))
-        if (overlaps) {
-          yieldedToHuman = true
-          meta.pausedReason = 'dirty_workspace'
-          incrementCounter(conn, bot.id, 'human_yields', 1)
-          deferred.push({ fingerprint: signal.fingerprint, reason: 'dirty_workspace', dirtyFiles: dirtyPaths })
-          continue
-        }
+      if (dirtyPaths.length > 0 && autonomy !== 'controlled') {
+        yieldedToHuman = true
+        meta.pausedReason = 'dirty_workspace'
+        incrementCounter(conn, bot.id, 'human_yields', 1)
+        deferred.push({ fingerprint: signal.fingerprint, reason: 'dirty_workspace', dirtyFiles: dirtyPaths })
+        continue
       }
 
       // Check per-category preference demotion (visible & reversible) AND local-agent CLI
@@ -2286,9 +2338,14 @@ export function install(rt) {
         throw refused('That handoff thread was resolved or cleared by a newer part.')
       }
     } else if (externalSources.size > 0) {
-      // Revalidate registered external sources before executing a pending external proposal.
+      // Revalidate registered external sources with the SAME full `inspectWorkspacePresence`
+      // snapshot contract used by `scanSingleBotInner` so Git/workspace-aware sources stay aligned.
       const workspaceDir = effectiveBotWorkDir(bot)
-      const workspace = { configured: Boolean(workspaceDir), root: workspaceDir ?? null, dirtyFiles: [], recentFiles: [] }
+      const workspace = await inspectWorkspacePresence(workspaceDir, {
+        nowMs,
+        recentEditWindowMs: currentPolicy().humanIdleMs,
+      })
+      if (disposed || db !== conn) throw stale('Host closed while validating proposal.')
       const rawExternal = []
       let allHealthy = true
       for (const sourceFn of externalSources) {
@@ -2312,8 +2369,11 @@ export function install(rt) {
       }
     }
 
-    // Re-verify Bot was not deleted and write lease is still held after async source revalidation.
+    // Re-verify Bot was not deleted, risk tier is non-L3, and write lease is still held.
     if (isBotGone(bot.id)) throw notFound('Bot not found')
+    if (row.risk_tier !== 'L0' && row.risk_tier !== 'L1' && row.risk_tier !== 'L2') {
+      throw refused('Constitutional L3 actions cannot be executed by autonomy.')
+    }
     assertWriteLease('autonomy-answer')
 
     // Explicit human approval: NEVER blocked by or deducted from `maxUnpromptedPerDay`!
@@ -2843,8 +2903,12 @@ export function install(rt) {
     const bot = rt.botOf(botId)
     const activeTargets = activeStartedTurnsForSession(botId, effectiveSid)
     const evidenceTargets = activeTargets.length > 0 ? activeTargets : [active]
+    const isUnpromptedTurn = evidenceTargets.some(t => t.approvedByHuman !== true)
     const sessionCwd = resolveLiveSessionCwd(exec, bot)
-    const reqs = extractToolActionRequests(exec.name, exec.arguments, { sessionCwd })
+    const reqs = extractToolActionRequests(exec.name, exec.arguments, {
+      sessionCwd,
+      blockNetworkEgress: isUnpromptedTurn,
+    })
     for (const req of reqs) {
       // Evaluate L3 redlines strictly (`approvedByHuman: false`): proposal-level approval is not action-level L3 approval.
       const verdict = evaluateBotBoundary(botId, { ...req, approvedByHuman: false })
@@ -2872,7 +2936,7 @@ export function install(rt) {
     const toolNameLower = String(exec.name ?? '').trim().toLowerCase()
     const isVerifiedWrite = FILE_WRITE_TOOL_NAMES.has(toolNameLower)
       || toolNameLower === 'apply_patch'
-      || reqs.some(r => r.action === 'file_write')
+      || reqs.some(r => r.action === 'file_write' && !CHECK_ONLY_WRITE_REASONS.has(r.reason))
     for (const target of evidenceTargets) {
       target.evidence = target.evidence ?? createTurnEvidence()
       target.evidence.allowedToolCalls += 1
@@ -3010,12 +3074,13 @@ export function install(rt) {
           finalizeActiveTurn(botId, active, { status: 'failed', error: String(errText) })
         } else if (isCompleted) {
           const ev = active.evidence ?? createTurnEvidence()
+          const hasPositiveEvidence = ev.writeToolCalls > 0 || (ev.observedAssistant === true && ev.assistantChars > 0)
           if (ev.blockedToolCalls > 0 && ev.writeToolCalls === 0) {
             finalizeActiveTurn(botId, active, { status: 'failed', error: 'blocked_without_deliverable' })
           } else if (ev.refusalDetected === true && ev.writeToolCalls === 0) {
             finalizeActiveTurn(botId, active, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
-          } else if (ev.observedAssistant === true && ev.assistantChars === 0 && ev.writeToolCalls === 0) {
-            finalizeActiveTurn(botId, active, { status: 'failed', error: 'empty_delivery' })
+          } else if (!hasPositiveEvidence) {
+            finalizeActiveTurn(botId, active, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
           } else {
             finalizeActiveTurn(botId, active, { status: 'delivered' })
           }

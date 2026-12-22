@@ -194,10 +194,14 @@ export function detectPromptInjection(text) {
 }
 
 export function classifySignalRisk({ title = '', summary = '', explicitTier = null } = {}) {
-  if (AUTONOMY_RISK_TIERS.includes(explicitTier)) return explicitTier
   const combined = stripZeroWidth(`${title}\n${summary}`).normalize('NFKC')
-  if (L2_SIGNALS_RE.test(combined)) return 'L2'
-  return 'L1'
+  const inferred = L2_SIGNALS_RE.test(combined) ? 'L2' : 'L1'
+  if (explicitTier !== null && explicitTier !== undefined && explicitTier !== '') {
+    if (!AUTONOMY_RISK_TIERS.includes(explicitTier)) return 'L3'
+    // Never let an explicit lower tier (`L0`/`L1`) downgrade an inferred `L2` signal.
+    return AUTONOMY_RISK_TIERS.indexOf(explicitTier) >= AUTONOMY_RISK_TIERS.indexOf(inferred) ? explicitTier : inferred
+  }
+  return inferred
 }
 
 // Evaluates constitutional L3 redlines and tier boundaries across ALL domains
@@ -828,6 +832,7 @@ export function inspectShellRedlinesAll(command, {
   allowedNodeScripts = [],
   powerShell = false,
   includeGitWorkdirCheck = false,
+  blockNetworkEgress = false,
 } = {}) {
   const cmd = String(command ?? '').trim()
   if (cmd === '') return []
@@ -1650,23 +1655,47 @@ export function inspectShellRedlinesAll(command, {
         }
       }
     } else if (headBase === 'curl') {
+      if (blockNetworkEgress) {
+        requests.push({ action: 'external_send', reason: 'unprompted_network_egress_blocked' })
+        continue
+      }
       const curlArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CURL_VALUE_SHORT_FLAGS, powerShell })
       let method = null
       let hasMutationPayload = false
       let writesToCwd = false
+      let globOff = false
       let outputDir = null
       let segmentUrls = []
       let segmentOutFiles = []
+      let segmentExtraOutFiles = []
       let blockedCurl = false
       const flushCurlSegment = () => {
         for (const u of segmentUrls) {
           if (!isAllowedHttpUrlToken(u)) {
             requests.push({ action: 'external_send', reason: 'curl_unsafe_scheme' })
           }
+          // Without `-g`/`--globoff`, curl expands `{a,b}`/`[1-9]` URL globs and substitutes
+          // `#1` in `-o`/`--output`/etc., bypassing workspace, `.git/`, and overwrite fences!
+          if (!globOff && /[{}[\]]/.test(u)) {
+            requests.push({ action: 'external_send', reason: 'curl_url_glob_blocked' })
+          }
         }
         const destBase = outputDir ? resolveWithCwd(outputDir, currentCwd) : (currentCwd || '.')
+        if (!globOff) {
+          const allOutTargets = [
+            ...(outputDir ? [outputDir] : []),
+            ...segmentOutFiles,
+            ...segmentExtraOutFiles,
+          ]
+          if (allOutTargets.some(target => target.includes('#'))) {
+            requests.push({ action: 'delete_user_data', reason: 'curl_glob_output_blocked' })
+          }
+        }
         for (const outFile of segmentOutFiles) {
           addWriteTarget(outputDir ? resolveWithCwd(outFile, destBase) : outFile, true)
+        }
+        for (const extraOut of segmentExtraOutFiles) {
+          addWriteTarget(extraOut, true)
         }
         if (writesToCwd) {
           addWriteTarget(destBase, false)
@@ -1690,9 +1719,11 @@ export function inspectShellRedlinesAll(command, {
         method = null
         hasMutationPayload = false
         writesToCwd = false
+        globOff = false
         outputDir = null
         segmentUrls = []
         segmentOutFiles = []
+        segmentExtraOutFiles = []
       }
       for (let k = 0; k < curlArgs.length; k += 1) {
         const t = curlArgs[k]
@@ -1710,42 +1741,75 @@ export function inspectShellRedlinesAll(command, {
           flushCurlSegment()
           continue
         }
+        if (t === '-g' || t === '--globoff') {
+          globOff = true
+          continue
+        }
         if (t === '--output-dir') {
-          if (curlArgs[k + 1] && curlArgs[k + 1] !== '-') {
-            outputDir = curlArgs[k + 1]
-            addWriteTarget(curlArgs[k + 1], false)
+          const val = curlArgs[k + 1]
+          if (!val || val.startsWith('-')) {
+            requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+            blockedCurl = true
+            break
           }
+          outputDir = val
+          addWriteTarget(val, false)
           k += 1
           continue
         }
         if (t.startsWith('--output-dir=')) {
           const val = t.slice('--output-dir='.length)
-          if (val && val !== '-') {
-            outputDir = val
-            addWriteTarget(val, false)
+          if (!val || val.startsWith('-')) {
+            requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+            blockedCurl = true
+            break
           }
+          outputDir = val
+          addWriteTarget(val, false)
           continue
         }
         if (t === '-o' || t === '--output') {
-          if (curlArgs[k + 1] && curlArgs[k + 1] !== '-') segmentOutFiles.push(curlArgs[k + 1])
+          const val = curlArgs[k + 1]
+          if (!val || (val.startsWith('-') && val !== '-')) {
+            requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+            blockedCurl = true
+            break
+          }
+          if (val !== '-') segmentOutFiles.push(val)
           k += 1
           continue
         }
         if (t.startsWith('--output=')) {
           const val = t.slice('--output='.length)
-          if (val && val !== '-') segmentOutFiles.push(val)
+          if (!val || (val.startsWith('-') && val !== '-')) {
+            requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+            blockedCurl = true
+            break
+          }
+          if (val !== '-') segmentOutFiles.push(val)
           continue
         }
         if (t === '-D' || t === '--dump-header'
           || t === '-c' || t === '--cookie-jar' || t === '--trace' || t === '--trace-ascii'
           || t === '--stderr' || t === '--etag-save' || t === '--hsts' || t === '--alt-svc') {
-          if (curlArgs[k + 1] && curlArgs[k + 1] !== '-') addWriteTarget(curlArgs[k + 1], true)
+          const val = curlArgs[k + 1]
+          if (!val || (val.startsWith('-') && val !== '-')) {
+            requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+            blockedCurl = true
+            break
+          }
+          if (val !== '-') segmentExtraOutFiles.push(val)
           k += 1
           continue
         }
         if (/^--(?:dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t)) {
           const val = t.slice(t.indexOf('=') + 1)
-          if (val && val !== '-') addWriteTarget(val, true)
+          if (!val || (val.startsWith('-') && val !== '-')) {
+            requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+            blockedCurl = true
+            break
+          }
+          if (val !== '-') segmentExtraOutFiles.push(val)
           continue
         }
         // `-O` / `--remote-name` writes to current directory under the remote basename (NOT the next URL arg!).
@@ -1800,6 +1864,10 @@ export function inspectShellRedlinesAll(command, {
       }
       if (!blockedCurl) flushCurlSegment()
     } else if (headBase === 'wget') {
+      if (blockNetworkEgress) {
+        requests.push({ action: 'external_send', reason: 'unprompted_network_egress_blocked' })
+        continue
+      }
       const wgetArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: WGET_VALUE_SHORT_FLAGS, powerShell })
       let method = null
       let hasMutationPayload = false
@@ -1823,29 +1891,41 @@ export function inspectShellRedlinesAll(command, {
         }
         if (t === '-O' || t === '--output-document' || t === '-o' || t === '--output-file' || t === '-a' || t === '--append-output' || t === '-P' || t === '--directory-prefix') {
           const val = wgetArgs[k + 1]
+          const allowsDashStdout = t === '-O' || t === '--output-document'
+          if (!val || (val.startsWith('-') && !(allowsDashStdout && val === '-'))) {
+            requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+            blockedWget = true
+            break
+          }
           const isOverwritingFlag = t === '-O' || t === '--output-document' || t === '-o' || t === '--output-file'
-          if (t === '-O' || t === '--output-document') {
+          if (allowsDashStdout) {
             hasExplicitOut = true
             if (val === '-') stdoutOnly = true
           }
-          if ((t === '-P' || t === '--directory-prefix') && val && val !== '-' && !val.startsWith('-')) {
+          if ((t === '-P' || t === '--directory-prefix') && val !== '-') {
             dirPrefix = val
           }
-          if (val && val !== '-' && !val.startsWith('-')) addWriteTarget(val, isOverwritingFlag)
+          if (val !== '-') addWriteTarget(val, isOverwritingFlag)
           k += 1
           continue
         }
         if (t.startsWith('--output-document=') || t.startsWith('--output-file=') || t.startsWith('--append-output=') || t.startsWith('--directory-prefix=')) {
           const val = t.slice(t.indexOf('=') + 1)
+          const allowsDashStdout = t.startsWith('--output-document=')
+          if (!val || (val.startsWith('-') && !(allowsDashStdout && val === '-'))) {
+            requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+            blockedWget = true
+            break
+          }
           const isOverwritingFlag = t.startsWith('--output-document=') || t.startsWith('--output-file=')
-          if (t.startsWith('--output-document=')) {
+          if (allowsDashStdout) {
             hasExplicitOut = true
             if (val === '-') stdoutOnly = true
           }
-          if (t.startsWith('--directory-prefix=') && val && val !== '-') {
+          if (t.startsWith('--directory-prefix=') && val !== '-') {
             dirPrefix = val
           }
-          if (val && val !== '-') addWriteTarget(val, isOverwritingFlag)
+          if (val !== '-') addWriteTarget(val, isOverwritingFlag)
           continue
         }
         if (t === '--method') {

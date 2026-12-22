@@ -72296,11 +72296,14 @@ function detectPromptInjection(text) {
   return { detected: matched.length > 0, matched };
 }
 function classifySignalRisk({ title = "", summary = "", explicitTier = null } = {}) {
-  if (AUTONOMY_RISK_TIERS.includes(explicitTier)) return explicitTier;
   const combined = stripZeroWidth(`${title}
 ${summary}`).normalize("NFKC");
-  if (L2_SIGNALS_RE.test(combined)) return "L2";
-  return "L1";
+  const inferred = L2_SIGNALS_RE.test(combined) ? "L2" : "L1";
+  if (explicitTier !== null && explicitTier !== void 0 && explicitTier !== "") {
+    if (!AUTONOMY_RISK_TIERS.includes(explicitTier)) return "L3";
+    return AUTONOMY_RISK_TIERS.indexOf(explicitTier) >= AUTONOMY_RISK_TIERS.indexOf(inferred) ? explicitTier : inferred;
+  }
+  return inferred;
 }
 function evaluateAutonomyBoundary(actionRequest, {
   autonomy = DEFAULT_AUTONOMY,
@@ -73231,7 +73234,8 @@ function inspectShellRedlinesAll(command, {
   cwd = null,
   allowedNodeScripts = [],
   powerShell = false,
-  includeGitWorkdirCheck = false
+  includeGitWorkdirCheck = false,
+  blockNetworkEgress = false
 } = {}) {
   const cmd = String(command ?? "").trim();
   if (cmd === "") return [];
@@ -74016,23 +74020,45 @@ function inspectShellRedlinesAll(command, {
         }
       }
     } else if (headBase === "curl") {
+      if (blockNetworkEgress) {
+        requests.push({ action: "external_send", reason: "unprompted_network_egress_blocked" });
+        continue;
+      }
       const curlArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CURL_VALUE_SHORT_FLAGS, powerShell });
       let method = null;
       let hasMutationPayload = false;
       let writesToCwd = false;
+      let globOff = false;
       let outputDir = null;
       let segmentUrls = [];
       let segmentOutFiles = [];
+      let segmentExtraOutFiles = [];
       let blockedCurl = false;
       const flushCurlSegment = () => {
         for (const u of segmentUrls) {
           if (!isAllowedHttpUrlToken(u)) {
             requests.push({ action: "external_send", reason: "curl_unsafe_scheme" });
           }
+          if (!globOff && /[{}[\]]/.test(u)) {
+            requests.push({ action: "external_send", reason: "curl_url_glob_blocked" });
+          }
         }
         const destBase = outputDir ? resolveWithCwd(outputDir, currentCwd) : currentCwd || ".";
+        if (!globOff) {
+          const allOutTargets = [
+            ...outputDir ? [outputDir] : [],
+            ...segmentOutFiles,
+            ...segmentExtraOutFiles
+          ];
+          if (allOutTargets.some((target) => target.includes("#"))) {
+            requests.push({ action: "delete_user_data", reason: "curl_glob_output_blocked" });
+          }
+        }
         for (const outFile of segmentOutFiles) {
           addWriteTarget(outputDir ? resolveWithCwd(outFile, destBase) : outFile, true);
+        }
+        for (const extraOut of segmentExtraOutFiles) {
+          addWriteTarget(extraOut, true);
         }
         if (writesToCwd) {
           addWriteTarget(destBase, false);
@@ -74056,9 +74082,11 @@ function inspectShellRedlinesAll(command, {
         method = null;
         hasMutationPayload = false;
         writesToCwd = false;
+        globOff = false;
         outputDir = null;
         segmentUrls = [];
         segmentOutFiles = [];
+        segmentExtraOutFiles = [];
       };
       for (let k = 0; k < curlArgs.length; k += 1) {
         const t2 = curlArgs[k];
@@ -74075,40 +74103,73 @@ function inspectShellRedlinesAll(command, {
           flushCurlSegment();
           continue;
         }
+        if (t2 === "-g" || t2 === "--globoff") {
+          globOff = true;
+          continue;
+        }
         if (t2 === "--output-dir") {
-          if (curlArgs[k + 1] && curlArgs[k + 1] !== "-") {
-            outputDir = curlArgs[k + 1];
-            addWriteTarget(curlArgs[k + 1], false);
+          const val = curlArgs[k + 1];
+          if (!val || val.startsWith("-")) {
+            requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+            blockedCurl = true;
+            break;
           }
+          outputDir = val;
+          addWriteTarget(val, false);
           k += 1;
           continue;
         }
         if (t2.startsWith("--output-dir=")) {
           const val = t2.slice("--output-dir=".length);
-          if (val && val !== "-") {
-            outputDir = val;
-            addWriteTarget(val, false);
+          if (!val || val.startsWith("-")) {
+            requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+            blockedCurl = true;
+            break;
           }
+          outputDir = val;
+          addWriteTarget(val, false);
           continue;
         }
         if (t2 === "-o" || t2 === "--output") {
-          if (curlArgs[k + 1] && curlArgs[k + 1] !== "-") segmentOutFiles.push(curlArgs[k + 1]);
+          const val = curlArgs[k + 1];
+          if (!val || val.startsWith("-") && val !== "-") {
+            requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+            blockedCurl = true;
+            break;
+          }
+          if (val !== "-") segmentOutFiles.push(val);
           k += 1;
           continue;
         }
         if (t2.startsWith("--output=")) {
           const val = t2.slice("--output=".length);
-          if (val && val !== "-") segmentOutFiles.push(val);
+          if (!val || val.startsWith("-") && val !== "-") {
+            requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+            blockedCurl = true;
+            break;
+          }
+          if (val !== "-") segmentOutFiles.push(val);
           continue;
         }
         if (t2 === "-D" || t2 === "--dump-header" || t2 === "-c" || t2 === "--cookie-jar" || t2 === "--trace" || t2 === "--trace-ascii" || t2 === "--stderr" || t2 === "--etag-save" || t2 === "--hsts" || t2 === "--alt-svc") {
-          if (curlArgs[k + 1] && curlArgs[k + 1] !== "-") addWriteTarget(curlArgs[k + 1], true);
+          const val = curlArgs[k + 1];
+          if (!val || val.startsWith("-") && val !== "-") {
+            requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+            blockedCurl = true;
+            break;
+          }
+          if (val !== "-") segmentExtraOutFiles.push(val);
           k += 1;
           continue;
         }
         if (/^--(?:dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t2)) {
           const val = t2.slice(t2.indexOf("=") + 1);
-          if (val && val !== "-") addWriteTarget(val, true);
+          if (!val || val.startsWith("-") && val !== "-") {
+            requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+            blockedCurl = true;
+            break;
+          }
+          if (val !== "-") segmentExtraOutFiles.push(val);
           continue;
         }
         if (t2 === "-O" || t2 === "--remote-name" || t2 === "--remote-name-all") {
@@ -74159,6 +74220,10 @@ function inspectShellRedlinesAll(command, {
       }
       if (!blockedCurl) flushCurlSegment();
     } else if (headBase === "wget") {
+      if (blockNetworkEgress) {
+        requests.push({ action: "external_send", reason: "unprompted_network_egress_blocked" });
+        continue;
+      }
       const wgetArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: WGET_VALUE_SHORT_FLAGS, powerShell });
       let method = null;
       let hasMutationPayload = false;
@@ -74181,29 +74246,41 @@ function inspectShellRedlinesAll(command, {
         }
         if (t2 === "-O" || t2 === "--output-document" || t2 === "-o" || t2 === "--output-file" || t2 === "-a" || t2 === "--append-output" || t2 === "-P" || t2 === "--directory-prefix") {
           const val = wgetArgs[k + 1];
+          const allowsDashStdout = t2 === "-O" || t2 === "--output-document";
+          if (!val || val.startsWith("-") && !(allowsDashStdout && val === "-")) {
+            requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+            blockedWget = true;
+            break;
+          }
           const isOverwritingFlag = t2 === "-O" || t2 === "--output-document" || t2 === "-o" || t2 === "--output-file";
-          if (t2 === "-O" || t2 === "--output-document") {
+          if (allowsDashStdout) {
             hasExplicitOut = true;
             if (val === "-") stdoutOnly = true;
           }
-          if ((t2 === "-P" || t2 === "--directory-prefix") && val && val !== "-" && !val.startsWith("-")) {
+          if ((t2 === "-P" || t2 === "--directory-prefix") && val !== "-") {
             dirPrefix = val;
           }
-          if (val && val !== "-" && !val.startsWith("-")) addWriteTarget(val, isOverwritingFlag);
+          if (val !== "-") addWriteTarget(val, isOverwritingFlag);
           k += 1;
           continue;
         }
         if (t2.startsWith("--output-document=") || t2.startsWith("--output-file=") || t2.startsWith("--append-output=") || t2.startsWith("--directory-prefix=")) {
           const val = t2.slice(t2.indexOf("=") + 1);
+          const allowsDashStdout = t2.startsWith("--output-document=");
+          if (!val || val.startsWith("-") && !(allowsDashStdout && val === "-")) {
+            requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+            blockedWget = true;
+            break;
+          }
           const isOverwritingFlag = t2.startsWith("--output-document=") || t2.startsWith("--output-file=");
-          if (t2.startsWith("--output-document=")) {
+          if (allowsDashStdout) {
             hasExplicitOut = true;
             if (val === "-") stdoutOnly = true;
           }
-          if (t2.startsWith("--directory-prefix=") && val && val !== "-") {
+          if (t2.startsWith("--directory-prefix=") && val !== "-") {
             dirPrefix = val;
           }
-          if (val && val !== "-") addWriteTarget(val, isOverwritingFlag);
+          if (val !== "-") addWriteTarget(val, isOverwritingFlag);
           continue;
         }
         if (t2 === "--method") {

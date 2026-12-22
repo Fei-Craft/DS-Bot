@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { lstat as lstatAsync, readdir as readdirAsync } from 'node:fs/promises'
-import { dirname, join, parse, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
@@ -68,48 +68,92 @@ function safeRealpath(targetPath) {
   try { return realpathSync(targetPath) } catch { return resolve(targetPath) }
 }
 
-// Resolves a target path while following symlinks component-by-component using `lstatSync`,
-// so even DANGLING symlinks inside a workspace (whose target does not exist yet) resolve to
-// their true destination instead of looking like a normal not-yet-created workspace file.
-function resolvePathThroughSymlinks(targetPath, maxHops = 40) {
-  let current = resolve(targetPath)
+function joinRawPath(base, rel) {
+  const b = String(base ?? '').trim()
+  const r = String(rel ?? '').trim()
+  if (r === '') return b
+  if (isAbsolute(r) || /^[A-Za-z]:[/\\]/.test(r)) return r
+  if (b === '') return r
+  return b.endsWith('/') || b.endsWith('\\') ? `${b}${r}` : `${b}${sep}${r}`
+}
+
+function splitRawPath(rawPath) {
+  const winDrive = /^[A-Za-z]:[/\\]/.exec(rawPath)
+  if (winDrive) {
+    return { root: winDrive[0], parts: rawPath.slice(winDrive[0].length).split(/[\\/]+/).filter(Boolean) }
+  }
+  if (rawPath.startsWith('/') || rawPath.startsWith('\\')) {
+    return { root: sep, parts: rawPath.replace(/^[/\\]+/, '').split(/[\\/]+/).filter(Boolean) }
+  }
+  const cwd = process.cwd()
+  const parsed = parse(cwd)
+  return {
+    root: parsed.root,
+    parts: [...cwd.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean), ...rawPath.split(/[\\/]+/).filter(Boolean)],
+  }
+}
+
+// Resolves a target path while following symlinks component-by-component on the RAW
+// un-normalized path BEFORE collapsing `..`, so `symlink/..` traverses the symlink's real
+// parent (matching OS `chdir`/`open` semantics) instead of lexically collapsing inside workspace,
+// and DANGLING symlinks resolve to their true destination instead of looking like new files.
+export function resolvePathThroughSymlinks(targetPath, { baseDir = null, maxHops = 40 } = {}) {
+  const rawBase = (typeof baseDir === 'string' && baseDir.trim() !== '') ? baseDir.trim() : null
+  const combined = rawBase ? joinRawPath(rawBase, targetPath) : String(targetPath ?? '').trim()
+  if (combined === '') return null
+  let { root, parts } = splitRawPath(combined)
   let hops = 0
-  while (hops <= maxHops) {
-    const parsed = parse(current)
-    const parts = current.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean)
-    let walked = parsed.root
-    let expanded = false
-    for (let i = 0; i < parts.length; i += 1) {
-      const candidate = join(walked, parts[i])
-      let lst
-      try {
-        lst = lstatSync(candidate)
-      } catch (err) {
-        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
-          walked = join(candidate, ...parts.slice(i + 1))
-          break
-        }
-        return null
-      }
-      if (lst.isSymbolicLink()) {
-        hops += 1
-        if (hops > maxHops) return null
-        let linkTarget
-        try {
-          linkTarget = readlinkSync(candidate)
-        } catch {
-          return null
-        }
-        const resolvedLink = resolve(dirname(candidate), linkTarget)
-        current = i + 1 < parts.length ? join(resolvedLink, ...parts.slice(i + 1)) : resolvedLink
-        expanded = true
+  let walked = root
+  let idx = 0
+  while (idx < parts.length) {
+    const part = parts[idx]
+    if (part === '' || part === '.') {
+      idx += 1
+      continue
+    }
+    if (part === '..') {
+      // Every preceding component in `walked` has already been expanded through symlinks.
+      walked = dirname(walked)
+      idx += 1
+      continue
+    }
+    const candidate = join(walked, part)
+    let lst
+    try {
+      lst = lstatSync(candidate)
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+        // Non-existent or non-directory intermediate followed by `..` fails closed so
+        // `nonexistent/..` or `dangling-link/..` can never disguise traversal.
+        const rest = parts.slice(idx + 1)
+        if (rest.includes('..')) return null
+        const tail = rest.filter(p => p && p !== '.')
+        walked = tail.length > 0 ? join(candidate, ...tail) : candidate
         break
       }
-      walked = candidate
+      return null
     }
-    if (!expanded) return walked
+    if (lst.isSymbolicLink()) {
+      hops += 1
+      if (hops > maxHops) return null
+      let linkTarget
+      try {
+        linkTarget = readlinkSync(candidate)
+      } catch {
+        return null
+      }
+      const expandedRaw = joinRawPath(dirname(candidate), linkTarget)
+      const splitLink = splitRawPath(expandedRaw)
+      root = splitLink.root
+      walked = root
+      parts = [...splitLink.parts, ...parts.slice(idx + 1)]
+      idx = 0
+      continue
+    }
+    walked = candidate
+    idx += 1
   }
-  return null
+  return walked
 }
 
 const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin'
@@ -119,10 +163,9 @@ function normalizePathForCompare(p) {
 }
 
 // Verifies that `targetPath` stays strictly inside at least one allowed workspace root,
-// resolving symlinks (including dangling symlinks for not-yet-created target files) so
-// symlink escapes are blocked at L3. Relative paths resolve against `baseDir` (live session cwd)
-// when supplied, or `validRoots[0]` otherwise. Uses platform-aware case folding on macOS/Windows
-// and handles filesystem roots already ending in `sep`.
+// resolving symlinks component-by-component BEFORE collapsing `..` (including dangling symlinks
+// for not-yet-created target files) so symlink and `symlink/..` escapes are blocked at L3.
+// Relative paths resolve against `baseDir` (live session cwd) when supplied, or `validRoots[0]`.
 export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {}) {
   if (typeof targetPath !== 'string' || targetPath.trim() === '') return false
   const trimmed = targetPath.trim()
@@ -133,11 +176,10 @@ export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {
     .filter(Boolean)
   if (validRoots.length === 0) return false
   const base = (typeof baseDir === 'string' && baseDir.trim() !== '')
-    ? (resolvePathThroughSymlinks(baseDir.trim()) ?? safeRealpath(baseDir.trim()))
+    ? resolvePathThroughSymlinks(baseDir.trim())
     : validRoots[0]
   if (!base) return false
-  const absTarget = resolve(base, trimmed)
-  const realTarget = resolvePathThroughSymlinks(absTarget)
+  const realTarget = resolvePathThroughSymlinks(trimmed, { baseDir: base })
   if (realTarget === null) return false
   const cmpTarget = normalizePathForCompare(realTarget)
   return validRoots.some((root) => {
@@ -149,18 +191,22 @@ export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {
 }
 
 // Blocks autonomous file writes to `.git/` metadata, `.gitattributes`, and `.gitmodules`
-// (including through symlinks pointing to non-existent or dangling targets inside `.git/`),
+// (including through symlinks or `symlink/..` pointing to non-existent/dangling targets inside `.git/`),
 // so an autonomy turn can never plant Git hooks, clean/smudge filters, or `.git/config` overrides.
 export function isGitMetadataPath(targetPath, { baseDir = null } = {}) {
   if (typeof targetPath !== 'string' || targetPath.trim() === '') return false
   const trimmed = targetPath.trim()
-  const resolved = baseDir ? resolve(baseDir, trimmed) : resolve(trimmed)
-  const throughSymlinks = resolvePathThroughSymlinks(resolved)
-  // Fail closed when symlink expansion hits a loop or unreadable link (matches `isPathInsideRoots`).
+  const resolvedBase = (typeof baseDir === 'string' && baseDir.trim() !== '')
+    ? resolvePathThroughSymlinks(baseDir.trim())
+    : null
+  if (typeof baseDir === 'string' && baseDir.trim() !== '' && resolvedBase === null) return true
+  const throughSymlinks = resolvePathThroughSymlinks(trimmed, { baseDir: resolvedBase })
+  // Fail closed when symlink expansion hits a loop, invalid `..` tail, or unreadable link.
   if (throughSymlinks === null) return true
-  const candidates = [resolved, throughSymlinks]
+  const lexical = resolvedBase ? resolve(resolvedBase, trimmed) : resolve(trimmed)
+  const candidates = [lexical, throughSymlinks]
   try {
-    const real = safeRealpath(resolved)
+    const real = safeRealpath(throughSymlinks)
     if (real && !candidates.includes(real)) candidates.push(real)
   } catch {}
   for (const candidate of candidates) {
@@ -680,6 +726,13 @@ export function filterExternalSignals(rawSignals = [], { botId }) {
       ? raw.fingerprint.trim()
       : `${String(raw.source ?? 'external')}:${botId}:${sha256Short({ title, summary }, 14)}`
 
+    const rawTiers = [raw.riskTier, raw.explicitTier].filter(v => v !== null && v !== undefined && v !== '')
+    const resolvedTier = rawTiers.length === 0
+      ? classifySignalRisk({ title, summary })
+      : rawTiers
+        .map(t => classifySignalRisk({ title, summary, explicitTier: t }))
+        .reduce((highest, cur) => (['L0', 'L1', 'L2', 'L3'].indexOf(cur) > ['L0', 'L1', 'L2', 'L3'].indexOf(highest) ? cur : highest), 'L0')
+
     signals.push({
       id: typeof raw.id === 'string' && raw.id.trim() !== '' ? raw.id.trim() : `sig-${sha256Short(fingerprint, 10)}`,
       fingerprint,
@@ -687,7 +740,7 @@ export function filterExternalSignals(rawSignals = [], { botId }) {
       category: String(raw.category ?? raw.source ?? 'external_signal'),
       title: title.length > 110 ? `${title.slice(0, 107)}...` : title,
       summary,
-      riskTier: classifySignalRisk({ title, summary, explicitTier: raw.riskTier ?? null }),
+      riskTier: resolvedTier,
       deliverableKind: String(raw.deliverableKind ?? 'draft_deliverable'),
       provenance: raw.provenance && typeof raw.provenance === 'object'
         ? raw.provenance

