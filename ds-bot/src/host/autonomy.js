@@ -1748,49 +1748,100 @@ export function install(rt) {
     if (!baseDir || !Array.isArray(roots) || roots.length === 0) return false
     const segments = normalized.split('/').filter(s => s !== '' && s !== '.')
     if (segments.length === 0) return false
-    let curDir = resolvePathThroughSymlinks(baseDir) ?? resolve(baseDir)
-    let idx = 0
-    while (idx < segments.length && !/[*?[\]{}]/.test(segments[idx])) {
-      const nextPath = join(curDir, segments[idx])
-      if (!isPathInsideRoots(nextPath, roots, { baseDir: curDir })) return true
-      curDir = resolvePathThroughSymlinks(nextPath, { baseDir: curDir }) ?? nextPath
-      idx += 1
-    }
-    if (idx >= segments.length) return false
-    const wSeg = segments[idx]
-    const checkDirMatches = (dirPath, segMatcher) => {
-      let entries
-      try { entries = readdirSync(dirPath, { withFileTypes: true }) } catch { return false }
-      for (const entry of entries) {
-        if (!entry.isSymbolicLink()) continue
-        if (segMatcher !== null && !globSegmentMatchesLiteral(segMatcher, entry.name)) continue
-        const full = join(dirPath, entry.name)
-        if (!isPathInsideRoots(full, roots, { baseDir: dirPath })) return true
+    const startDir = resolvePathThroughSymlinks(baseDir) ?? resolve(baseDir)
+    const MAX_VISITS = 256
+    const MAX_DEPTH = 6
+    const queue = [{ dir: startDir, segIdx: 0, depth: 0 }]
+    const seen = new Set()
+    let visited = 0
+
+    const isEscapingSymlinkDir = (fullPath) => {
+      try {
+        return statSync(fullPath).isDirectory()
+      } catch {
+        return false
       }
-      return false
     }
-    if (wSeg === '**') {
-      const nextConcrete = segments.slice(idx + 1).find(s => s !== '**') ?? null
-      // Bounded shallow walk checks symlinks matching the next segment after `**` (e.g.
-      // `**/*link/*`, `**/symlink_to_outside/*`, `**/leak.md`) without blocking benign `**/*.md`.
-      const queue = [{ dir: curDir, depth: 0 }]
-      let visited = 0
-      while (queue.length > 0 && visited < 128) {
-        const { dir, depth } = queue.shift()
-        visited += 1
-        if (checkDirMatches(dir, nextConcrete)) return true
-        if (depth >= 5) continue
+
+    while (queue.length > 0 && visited < MAX_VISITS) {
+      const { dir, segIdx, depth } = queue.shift()
+      if (segIdx >= segments.length) continue
+      const stateKey = `${dir}\0${segIdx}`
+      if (seen.has(stateKey)) continue
+      seen.add(stateKey)
+      visited += 1
+
+      const seg = segments[segIdx]
+      if (seg === '**') {
+        let nextIdx = segIdx + 1
+        while (nextIdx < segments.length && segments[nextIdx] === '**') nextIdx += 1
+        if (nextIdx < segments.length) {
+          queue.push({ dir, segIdx: nextIdx, depth })
+        }
         let entries
         try { entries = readdirSync(dir, { withFileTypes: true }) } catch { continue }
         for (const entry of entries) {
-          if (entry.isSymbolicLink() || !entry.isDirectory()) continue
+          const full = join(dir, entry.name)
+          if (entry.isSymbolicLink()) {
+            const escapes = !isPathInsideRoots(full, roots, { baseDir: dir })
+            if (escapes) {
+              // Under `**`, ANY escaping symlinked directory (even when its name doesn't match
+              // a trailing filename glob like `*.md`) OR any escaping symlink matching the next
+              // segment (or terminal `**`) is blocked fail-closed.
+              if (nextIdx >= segments.length) return true
+              if (globSegmentMatchesLiteral(segments[nextIdx], entry.name)) return true
+              if (isEscapingSymlinkDir(full)) return true
+            } else if (depth < MAX_DEPTH && isEscapingSymlinkDir(full)) {
+              const resolved = resolvePathThroughSymlinks(full, { baseDir: dir })
+              if (resolved) queue.push({ dir: resolved, segIdx, depth: depth + 1 })
+            }
+            continue
+          }
+          if (!entry.isDirectory()) continue
           if (entry.name === '.git' || entry.name === 'node_modules') continue
-          queue.push({ dir: join(dir, entry.name), depth: depth + 1 })
+          if (depth < MAX_DEPTH) {
+            queue.push({ dir: full, segIdx, depth: depth + 1 })
+          }
+        }
+        continue
+      }
+
+      if (!/[*?[\]{}]/.test(seg)) {
+        const nextPath = join(dir, seg)
+        if (!isPathInsideRoots(nextPath, roots, { baseDir: dir })) return true
+        if (segIdx + 1 < segments.length && depth < MAX_DEPTH) {
+          let st = null
+          try { st = statSync(nextPath) } catch {}
+          if (st?.isDirectory()) {
+            const resolved = resolvePathThroughSymlinks(nextPath, { baseDir: dir }) ?? nextPath
+            queue.push({ dir: resolved, segIdx: segIdx + 1, depth: depth + 1 })
+          }
+        }
+        continue
+      }
+
+      // Single-segment wildcard (`*`, `?`, `[...]`, `{...}`): check matching symlinks at this
+      // level AND recurse into matching subdirectories for multi-segment patterns like `*/*.txt`.
+      let entries
+      try { entries = readdirSync(dir, { withFileTypes: true }) } catch { continue }
+      for (const entry of entries) {
+        if (!globSegmentMatchesLiteral(seg, entry.name)) continue
+        const full = join(dir, entry.name)
+        if (entry.isSymbolicLink()) {
+          if (!isPathInsideRoots(full, roots, { baseDir: dir })) return true
+          if (segIdx + 1 < segments.length && depth < MAX_DEPTH && isEscapingSymlinkDir(full)) {
+            const resolved = resolvePathThroughSymlinks(full, { baseDir: dir })
+            if (resolved) queue.push({ dir: resolved, segIdx: segIdx + 1, depth: depth + 1 })
+          }
+          continue
+        }
+        if (entry.isDirectory() && segIdx + 1 < segments.length && depth < MAX_DEPTH) {
+          if (entry.name === '.git' || entry.name === 'node_modules') continue
+          queue.push({ dir: full, segIdx: segIdx + 1, depth: depth + 1 })
         }
       }
-      return false
     }
-    return checkDirMatches(curDir, wSeg)
+    return false
   }
 
   function evaluateBotBoundary(botId, actionRequest, options = {}) {

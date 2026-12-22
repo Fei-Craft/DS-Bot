@@ -2366,9 +2366,59 @@ export function inspectShellRedlinesAll(command, {
           requests.push({ action: 'delete_user_data', reason: 'git_branch_mutation' })
         }
       } else if (subcmd === 'remote') {
-        const remotePos = gitRest.filter(t => !t.startsWith('-'))
+        // Strict local-only allowlist for `git remote`: permits ONLY local `.git/config` reads
+        // (`git remote`, `git remote -v|--verbose`, `git remote get-url [--push|--all] <name>`,
+        // and `git remote show -n <name>` with a plain local remote name). Any `git remote show`
+        // without `-n` or with URL/path operands executes `get_remote_heads()` over the network
+        // and MUST fail closed as outbound network egress (`external_send`).
+        const SAFE_LOCAL_REMOTE_NAME_RE = /^[A-Za-z0-9._-]+$/
+        const isSafeLocalRemoteName = tok => typeof tok === 'string'
+          && tok !== ''
+          && !tok.startsWith('-')
+          && !tok.includes('://')
+          && !tok.includes(':')
+          && !tok.includes('/')
+          && !tok.includes('\\')
+          && !tok.includes('@')
+          && SAFE_LOCAL_REMOTE_NAME_RE.test(tok)
+        const remoteFlags = []
+        const remotePos = []
+        let afterDash = false
+        for (const t of gitRest) {
+          if (!afterDash && t === '--') { afterDash = true; continue }
+          if (!afterDash && t.startsWith('-')) remoteFlags.push(t)
+          else remotePos.push(t)
+        }
         const remoteAction = remotePos[0]?.toLowerCase() ?? ''
-        if (remoteAction !== '' && remoteAction !== 'show' && remoteAction !== 'get-url') {
+        if (remoteAction === '') {
+          if (remoteFlags.some(f => f !== '-v' && f !== '--verbose')) {
+            requests.push({ action: 'delete_user_data', reason: 'git_remote_mutation' })
+          }
+        } else if (remoteAction === 'get-url') {
+          const validFlags = remoteFlags.every(f => f === '--push' || f === '--all')
+          if (!validFlags || remotePos.length !== 2 || !isSafeLocalRemoteName(remotePos[1])) {
+            requests.push({ action: 'delete_user_data', reason: 'git_remote_mutation' })
+          }
+        } else if (remoteAction === 'show') {
+          const actionIdx = gitRest.findIndex(t => t.toLowerCase() === 'show')
+          const preFlags = actionIdx > 0 ? gitRest.slice(0, actionIdx) : []
+          const postTokens = actionIdx >= 0 ? gitRest.slice(actionIdx + 1) : []
+          const postFlags = []
+          const postPos = []
+          let postAfterDash = false
+          for (const t of postTokens) {
+            if (!postAfterDash && t === '--') { postAfterDash = true; continue }
+            if (!postAfterDash && t.startsWith('-')) postFlags.push(t)
+            else postPos.push(t)
+          }
+          const preOk = preFlags.every(f => f === '-v' || f === '--verbose')
+          const hasNoQuery = postFlags.includes('-n')
+          const postFlagsOk = postFlags.every(f => f === '-n')
+          const targetsOk = postPos.length >= 1 && postPos.every(isSafeLocalRemoteName)
+          if (!preOk || !hasNoQuery || !postFlagsOk || !targetsOk) {
+            requests.push({ action: 'external_send', reason: 'git_remote_network_egress_blocked' })
+          }
+        } else {
           requests.push({ action: 'delete_user_data', reason: 'git_remote_mutation' })
         }
       } else if (subcmd === 'stash') {

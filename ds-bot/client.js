@@ -74974,9 +74974,52 @@ function inspectShellRedlinesAll(command, {
           requests.push({ action: "delete_user_data", reason: "git_branch_mutation" });
         }
       } else if (subcmd === "remote") {
-        const remotePos = gitRest.filter((t2) => !t2.startsWith("-"));
+        const SAFE_LOCAL_REMOTE_NAME_RE = /^[A-Za-z0-9._-]+$/;
+        const isSafeLocalRemoteName = (tok) => typeof tok === "string" && tok !== "" && !tok.startsWith("-") && !tok.includes("://") && !tok.includes(":") && !tok.includes("/") && !tok.includes("\\") && !tok.includes("@") && SAFE_LOCAL_REMOTE_NAME_RE.test(tok);
+        const remoteFlags = [];
+        const remotePos = [];
+        let afterDash = false;
+        for (const t2 of gitRest) {
+          if (!afterDash && t2 === "--") {
+            afterDash = true;
+            continue;
+          }
+          if (!afterDash && t2.startsWith("-")) remoteFlags.push(t2);
+          else remotePos.push(t2);
+        }
         const remoteAction = remotePos[0]?.toLowerCase() ?? "";
-        if (remoteAction !== "" && remoteAction !== "show" && remoteAction !== "get-url") {
+        if (remoteAction === "") {
+          if (remoteFlags.some((f) => f !== "-v" && f !== "--verbose")) {
+            requests.push({ action: "delete_user_data", reason: "git_remote_mutation" });
+          }
+        } else if (remoteAction === "get-url") {
+          const validFlags = remoteFlags.every((f) => f === "--push" || f === "--all");
+          if (!validFlags || remotePos.length !== 2 || !isSafeLocalRemoteName(remotePos[1])) {
+            requests.push({ action: "delete_user_data", reason: "git_remote_mutation" });
+          }
+        } else if (remoteAction === "show") {
+          const actionIdx = gitRest.findIndex((t2) => t2.toLowerCase() === "show");
+          const preFlags = actionIdx > 0 ? gitRest.slice(0, actionIdx) : [];
+          const postTokens = actionIdx >= 0 ? gitRest.slice(actionIdx + 1) : [];
+          const postFlags = [];
+          const postPos = [];
+          let postAfterDash = false;
+          for (const t2 of postTokens) {
+            if (!postAfterDash && t2 === "--") {
+              postAfterDash = true;
+              continue;
+            }
+            if (!postAfterDash && t2.startsWith("-")) postFlags.push(t2);
+            else postPos.push(t2);
+          }
+          const preOk = preFlags.every((f) => f === "-v" || f === "--verbose");
+          const hasNoQuery = postFlags.includes("-n");
+          const postFlagsOk = postFlags.every((f) => f === "-n");
+          const targetsOk = postPos.length >= 1 && postPos.every(isSafeLocalRemoteName);
+          if (!preOk || !hasNoQuery || !postFlagsOk || !targetsOk) {
+            requests.push({ action: "external_send", reason: "git_remote_network_egress_blocked" });
+          }
+        } else {
           requests.push({ action: "delete_user_data", reason: "git_remote_mutation" });
         }
       } else if (subcmd === "stash") {
