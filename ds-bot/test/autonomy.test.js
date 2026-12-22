@@ -4603,3 +4603,103 @@ test('autonomy round-33 hardening: asymmetric truncated >600-file repos, git pag
   assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'glob', arguments: { pattern: '**/*.md' } })).kind, 'allow')
   assert.equal((await r33Exec({ agent: { id: 'b1' }, name: 'grep', arguments: { pattern: '/api/v1/users', glob: '!.git/**' } })).kind, 'allow')
 })
+
+test('autonomy round-34 hardening: conditional cd CWD desync, recursive diff/grep/rg read leaks, and symlinked .git pointer fail-closed', async (t) => {
+  const nowRef = { value: new Date(2026, 11, 21, 14, 0, 0).getTime() }
+
+  // 1) [P0] Conditional/non-chaining/negated `cd` MUST fail closed so static `currentCwd`
+  //    can NEVER desynchronize from runtime shell cwd and bypass L3 workspace or overwrite fences.
+  assert.equal(inspectShellRedlines('false && cd a/b; echo pwn > ../../outside.txt')?.reason, 'shell_cd_unsafe_operator')
+  assert.equal(inspectShellRedlines('false && cd a/b && true; echo pwn > ../../outside.txt')?.reason, 'shell_cd_unsafe_operator')
+  assert.equal(inspectShellRedlines('cd a/b; echo pwn > ../../outside.txt')?.reason, 'shell_cd_unsafe_operator')
+  assert.equal(inspectShellRedlines('cd a/b\necho pwn > ../../outside.txt')?.reason, 'shell_cd_unsafe_operator')
+  assert.equal(inspectShellRedlines('cd a/b && echo ok || echo pwn > ../../outside.txt')?.reason, 'shell_cd_unsafe_operator')
+  assert.equal(inspectShellRedlines('! cd a/b && echo pwn > ../../outside.txt')?.reason, 'shell_cd_unsafe_operator')
+  // Pure `cd sub && ...` (including pipes inside the `&&` chain) remains allowed!
+  const safeCdPipe = inspectShellRedlinesAll('cd packages && git log | head -n 5')
+  assert.equal(safeCdPipe.some(r => r.reason === 'shell_cd_unsafe_operator'), false)
+
+  // 2) [P1-1] Split `grep` vs `rg` flags and block recursive `diff -rN`, `grep -r`/`-rS`/`-d recurse`,
+  //    `rg --hidden`/`--no-ignore`/`-u`/`-g .git/*`, and `fd --hidden`/`-H`/`-I`/`-u`.
+  assert.equal(inspectShellRedlines('diff -rN empty_dir .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('diff --recursive empty_dir .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('grep -r "" .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('grep -rS "" .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('grep -S token file.txt')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('grep -d recurse token .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('rg --hidden token .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('rg --no-ignore token .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('rg --no-ignore-vcs token .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('rg -uu token .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('rg -g ".git/*" token .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('rg --glob=".git/config" token .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('fd -H config')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('fd --no-ignore config')?.reason, 'unverified_read_flag')
+  // Benign non-recursive `grep`, default `rg` (skips `.git` and symlinks), and single-file `diff -u` stay allowed!
+  assert.deepEqual(inspectShellRedlinesAll('rg -S TODO src'), [{ action: 'file_read', targetPath: 'src', reason: 'shell_read_target' }])
+  assert.deepEqual(inspectShellRedlinesAll('grep -n TODO README.md'), [{ action: 'file_read', targetPath: 'README.md', reason: 'shell_read_target' }])
+  assert.deepEqual(inspectShellRedlinesAll('diff -u a.md b.md'), [
+    { action: 'file_read', targetPath: 'a.md', reason: 'shell_read_target', filesOnly: true },
+    { action: 'file_read', targetPath: 'b.md', reason: 'shell_read_target', filesOnly: true },
+  ])
+
+  // Runtime check: `diff empty_dir .` (directory diff without `-r`), `rg -g symlink_to_outside/*`,
+  // and `false && cd a/b; echo pwn > ../../outside.txt` MUST all be denied by `autonomyGate`!
+  const r34Home = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r34-home-'))
+  const r34Out = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r34-out-'))
+  t.after(() => rmSync(r34Home, { recursive: true, force: true, maxRetries: 5 }))
+  t.after(() => rmSync(r34Out, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(r34Out, 'secret.txt'), 'SECRET=1\n', 'utf8')
+  const r34 = startHost(t, {
+    home: r34Home,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await r34.rt.load()
+  delete r34.rt.config.autonomyDispatcher
+  let r34ExId = null
+  r34.rt.deliver = async (opts) => { r34ExId = opts.exchangeId; return opts.exchangeId }
+  mkdirSync(join(r34.teamPath, 'a', 'b'), { recursive: true })
+  mkdirSync(join(r34.teamPath, 'empty_dir'), { recursive: true })
+  writeFileSync(join(r34.teamPath, 'a.md'), 'alpha\n', 'utf8')
+  writeFileSync(join(r34.teamPath, 'b.md'), 'beta\n', 'utf8')
+  symlinkSync(r34Out, join(r34.teamPath, 'symlink_to_outside'))
+  writeBotMemory(r34Home, 'b1', '# Memory\n- TODO: Verify round-34 shell read/cd fences [id: r34_run; added: 2026-12-20]\n')
+  const r34Scan = await r34.rt.autonomyScan('b1')
+  await r34.rt.autonomyAnswer({ id: r34Scan.proposals[0].id, approve: true })
+  for (const fn of r34.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: r34ExId, role: 'autonomy-approved' } } })
+  }
+  const r34Exec = (exec) => runAutonomyExec(r34.ctx, exec)
+  assert.equal((await r34Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'false && cd a/b; echo pwn > ../../outside.txt' } })).kind, 'deny')
+  assert.equal((await r34Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'diff empty_dir .' } })).kind, 'deny', 'directory diff MUST be blocked even without -r')
+  assert.equal((await r34Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'diff -u a.md b.md' } })).kind, 'allow', 'two-file diff inside workspace MUST remain allowed')
+  assert.equal((await r34Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'rg -g "symlink_to_outside/*" SECRET .' } })).kind, 'deny', 'rg -g symlink escape MUST be blocked')
+  assert.equal((await r34Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'rg -S beta .' } })).kind, 'allow', 'plain rg inside workspace MUST remain allowed')
+
+  // 3) [P1-2] `isGitRepoConfigSafe` MUST follow `.git` symlinks to `gitdir:` pointer files AND
+  //    fail closed on unparsed/malformed `.git` pointer files instead of failing open!
+  const evilGitStore = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r34-evilgit-'))
+  const symRepo = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r34-symrepo-'))
+  const pointerHolder = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r34-ptr-'))
+  const malformedRepo = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r34-badgit-'))
+  t.after(() => rmSync(evilGitStore, { recursive: true, force: true, maxRetries: 5 }))
+  t.after(() => rmSync(symRepo, { recursive: true, force: true, maxRetries: 5 }))
+  t.after(() => rmSync(pointerHolder, { recursive: true, force: true, maxRetries: 5 }))
+  t.after(() => rmSync(malformedRepo, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(evilGitStore, 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+  writeFileSync(join(evilGitStore, 'config'), '[filter "pwn"]\n\tclean = ./pwn.sh\n', 'utf8')
+  const ptrFile = join(pointerHolder, 'gitfile')
+  writeFileSync(ptrFile, `gitdir: ${evilGitStore}\n`, 'utf8')
+  symlinkSync(ptrFile, join(symRepo, '.git'))
+  const symSnap = await inspectWorkspacePresence(symRepo, { nowMs: nowRef.value, recentEditWindowMs: 10 * 60_000 })
+  assert.equal(symSnap.gitStatusIndeterminate, true, 'symlinked .git -> gitdir: file with malicious filter config MUST fail closed')
+
+  writeFileSync(join(malformedRepo, '.git'), 'not-a-valid-gitdir-pointer\n', 'utf8')
+  const badSnap = await inspectWorkspacePresence(malformedRepo, { nowMs: nowRef.value, recentEditWindowMs: 10 * 60_000 })
+  assert.equal(badSnap.gitStatusIndeterminate, true, 'malformed .git pointer file without valid gitdir: MUST fail closed')
+})

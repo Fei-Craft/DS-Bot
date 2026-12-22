@@ -555,10 +555,13 @@ const SHELL_READ_TOOL_SPECS = Object.freeze({
     shortValueFlags: new Set(),
   },
   diff: {
-    boolFlags: new Set(['-u', '-c', '-q', '-s', '-r', '-N', '-a', '-b', '-w', '-B', '-i', '-E', '-Z', '-y', '-p', '-t', '-T', '-d', '-H', '--unified', '--context', '--brief', '--report-identical-files', '--recursive', '--new-file', '--text', '--ignore-space-change', '--ignore-all-space', '--ignore-blank-lines', '--ignore-case', '--side-by-side', '--color']),
+    // Disallow `-r`/`--recursive`/`-N`/`--new-file` and enforce `filesOnly: true` so `diff`
+    // compares only explicit workspace files (never traversing `.git/` or directory symlinks).
+    boolFlags: new Set(['-u', '-c', '-q', '-s', '-a', '-b', '-w', '-B', '-i', '-E', '-Z', '-y', '-p', '-t', '-T', '-d', '-H', '--unified', '--context', '--brief', '--report-identical-files', '--text', '--ignore-space-change', '--ignore-all-space', '--ignore-blank-lines', '--ignore-case', '--side-by-side', '--color']),
     valueFlags: new Set(['-U', '-C', '-L', '-I', '-W', '-x', '--label', '--ignore-matching-lines', '--width', '--exclude', '--color']),
     shortValueFlags: new Set(['U', 'C', 'L', 'I', 'W', 'x']),
     pathFlags: new Set(['-X', '--exclude-from']),
+    filesOnly: true,
   },
   cmp: {
     boolFlags: new Set(['-b', '-l', '-s', '--print-bytes', '--verbose', '--quiet', '--silent']),
@@ -623,29 +626,44 @@ const SHELL_READ_TOOL_SPECS = Object.freeze({
     shortValueFlags: new Set(),
   },
 })
-const GREP_SAFE_BOOL_FLAGS = new Set([
+// Split POSIX/BSD `grep`/`egrep`/`fgrep` flags from `rg` flags:
+// - `grep`/`egrep`/`fgrep` NEVER accept `-r`/`--recursive`/`-d`/`--directories` (which descend
+//   into `.git/`), NOR BSD `-S` (which follows symlinks out of the workspace), NOR `rg`-only flags.
+// - `rg` skips hidden `.git/` and symlinks by default; NEVER allow `-u`/`--hidden`/`--no-ignore*`/
+//   `-L`/`--follow` which would enter `.git/` or dereference out-of-workspace symlinks.
+const POSIX_GREP_SAFE_BOOL_FLAGS = new Set([
   '-E', '-F', '-G', '-P', '-i', '-v', '-w', '-x', '-c', '-L', '-l', '-o', '-q', '-s',
-  '-b', '-H', '-h', '-n', '-T', '-u', '-Z', '-a', '-I', '-r', '-z',
+  '-b', '-H', '-h', '-n', '-T', '-Z', '-a', '-I', '-z',
   '--extended-regexp', '--fixed-strings', '--basic-regexp', '--perl-regexp',
   '--ignore-case', '--invert-match', '--word-regexp', '--line-regexp',
   '--count', '--files-without-match', '--files-with-matches', '--only-matching',
   '--quiet', '--silent', '--no-messages', '--byte-offset', '--with-filename',
-  '--no-filename', '--line-number', '--recursive',
-  '--null', '--null-data', '--text', '--color',
-  // `rg`-specific safe boolean flags (no `--follow` symlink dereference)
-  '-S', '-U', '--smart-case', '--case-sensitive', '--multiline',
-  '--hidden', '--no-ignore', '--no-ignore-vcs', '--files', '--stats',
-  '--heading', '--no-heading', '--column', '--vimgrep', '--json', '--passthru',
-  '--trim', '--sort-files',
+  '--no-filename', '--line-number', '--null', '--null-data', '--text', '--color',
 ])
-const GREP_SAFE_VALUE_FLAGS = new Set([
-  '-e', '-m', '-A', '-B', '-C', '-d', '-D', '-g', '-t', '-T', '-M', '-j',
+const POSIX_GREP_SAFE_VALUE_FLAGS = new Set([
+  '-e', '-m', '-A', '-B', '-C',
   '--regexp', '--max-count', '--after-context', '--before-context', '--context',
-  '--directories', '--devices', '--color', '--include', '--exclude', '--exclude-dir',
-  '--glob', '--iglob', '--type', '--type-not', '--max-depth', '--max-columns',
+  '--color', '--include', '--exclude', '--exclude-dir',
+])
+const POSIX_GREP_VALUE_SHORT_FLAGS = new Set(['e', 'f', 'm', 'A', 'B', 'C'])
+const RG_SAFE_BOOL_FLAGS = new Set([
+  '-F', '-P', '-i', '-s', '-S', '-v', '-w', '-x', '-c', '-l', '-o', '-q',
+  '-b', '-H', '-I', '-n', '-N', '-U', '-a', '-0',
+  '--fixed-strings', '--pcre2', '--ignore-case', '--case-sensitive', '--smart-case',
+  '--invert-match', '--word-regexp', '--line-regexp', '--count',
+  '--files-with-matches', '--files-without-match', '--only-matching',
+  '--quiet', '--no-messages', '--byte-offset', '--with-filename', '--no-filename',
+  '--line-number', '--no-line-number', '--multiline', '--text', '--null', '--null-data',
+  '--files', '--stats', '--heading', '--no-heading', '--column', '--vimgrep',
+  '--json', '--passthru', '--trim', '--sort-files', '--color',
+])
+const RG_SAFE_VALUE_FLAGS = new Set([
+  '-e', '-m', '-A', '-B', '-C', '-t', '-T', '-M', '-j',
+  '--regexp', '--max-count', '--after-context', '--before-context', '--context',
+  '--color', '--type', '--type-not', '--max-depth', '--max-columns',
   '--threads', '--sort', '--sortr', '--encoding',
 ])
-const GREP_VALUE_SHORT_FLAGS = new Set(['e', 'f', 'm', 'A', 'B', 'C', 'd', 'D', 'g', 't', 'T', 'M', 'j'])
+const RG_VALUE_SHORT_FLAGS = new Set(['e', 'f', 'm', 'A', 'B', 'C', 'g', 't', 'T', 'M', 'j'])
 const JQ_SAFE_BOOL_FLAGS = new Set([
   '-c', '-r', '-R', '-s', '-S', '-n', '-e', '-a', '-C', '-M', '-j', '-0',
   '--compact-output', '--raw-output', '--raw-output0', '--raw-input', '--slurp',
@@ -656,11 +674,60 @@ const JQ_SAFE_VALUE_FLAGS = new Set(['--indent'])
 const TEST_UNARY_PATH_FLAGS = new Set(['-e', '-f', '-d', '-r', '-w', '-x', '-s', '-L', '-h', '-b', '-c', '-p', '-S', '-u', '-g', '-k', '-O', '-G', '-N'])
 const TEST_BINARY_PATH_OPS = new Set(['-nt', '-ot', '-ef'])
 const FD_SAFE_BOOL_FLAGS = new Set([
-  '-H', '-I', '-u', '-s', '-i', '-g', '-F', '-a', '-l', '-p', '-0', '-1', '-q',
-  '--hidden', '--no-ignore', '--no-ignore-vcs', '--no-ignore-parent', '--unrestricted',
+  '-s', '-i', '-g', '-F', '-a', '-l', '-p', '-0', '-1', '-q',
   '--case-sensitive', '--ignore-case', '--glob', '--fixed-strings', '--absolute-path',
   '--list-details', '--full-path', '--print0', '--prune', '--quiet', '--strip-cwd-prefix',
 ])
+
+// Detects non-negated glob patterns that target `.git` metadata (`.git/*`, `**/.git/config`,
+// `.gitattributes`, `.gitmodules`, `.git*`, `.{git,env}`).
+export function hasGitMetadataGlobPattern(pat) {
+  const normalized = String(pat ?? '').trim().replace(/\\/g, '/')
+  if (normalized === '' || normalized.startsWith('!')) return false
+  for (const rawSeg of normalized.split('/')) {
+    const seg = rawSeg.trim().toLowerCase()
+    if (seg === '') continue
+    if (seg === '.git' || seg === '.gitattributes' || seg === '.gitmodules') return true
+    if (/^\.git(?:[*?[\]{}]|$)/.test(seg)) return true
+    if (/^\.\{[^}]*\bgit\b[^}]*\}/.test(seg)) return true
+  }
+  return false
+}
+
+// Extracts leading static path prefixes (plus simple top-level `{a,b}` brace alternatives)
+// from a non-negated glob pattern so callers can validate symlink/workspace containment.
+export function extractGlobPathCandidates(pat) {
+  const normalized = String(pat ?? '').trim().replace(/\\/g, '/')
+  if (normalized === '' || normalized.startsWith('!')) return []
+  const segments = normalized.split('/')
+  const staticSegs = []
+  let braceSeg = null
+  for (const seg of segments) {
+    if (seg === '') {
+      if (staticSegs.length === 0 && normalized.startsWith('/')) staticSegs.push('')
+      continue
+    }
+    if (/[*?[\]]/.test(seg)) break
+    if (seg.includes('{') || seg.includes('}')) {
+      const m = /^([^{}]*)\{([^{}]+)\}([^{}]*)$/.exec(seg)
+      if (m) braceSeg = { pre: m[1], opts: m[2].split(','), post: m[3] }
+      break
+    }
+    staticSegs.push(seg)
+  }
+  if (braceSeg) {
+    const out = []
+    for (const opt of braceSeg.opts.slice(0, 16)) {
+      const expanded = `${braceSeg.pre}${opt}${braceSeg.post}`
+      if (!expanded || /[*?[\]{}]/.test(expanded)) continue
+      const joined = [...staticSegs, expanded].join('/')
+      if (joined && joined !== '.') out.push(joined)
+    }
+    if (out.length > 0) return out
+  }
+  const prefix = staticSegs.join('/')
+  return (prefix && prefix !== '.') ? [prefix] : []
+}
 const FD_SAFE_VALUE_FLAGS = new Set([
   '-d', '-t', '-e', '-E', '-S', '-c', '-j', '-o', '--max-depth', '--min-depth', '--exact-depth',
   '--type', '--extension', '--exclude', '--size', '--changed-within', '--changed-before',
@@ -1112,22 +1179,26 @@ export function inspectShellRedlinesAll(command, {
     requests.push(req)
   }
 
-  const pushReadTarget = (rawTarget, reason = 'shell_read_target') => {
+  const pushReadTarget = (rawTarget, reason = 'shell_read_target', { filesOnly = false, baseDir = null } = {}) => {
     const target = String(rawTarget ?? '').trim()
     if (target === '' || target === '-' || target === '/dev/null') return
-    const resolvedTarget = resolveWithCwd(target, currentCwd)
+    const effectiveBase = baseDir !== null ? baseDir : currentCwd
+    const resolvedTarget = resolveWithCwd(target, effectiveBase)
     const outside = target.startsWith('~')
       || resolvedTarget.startsWith('~')
       || hasUnsafeColonPath(target)
       || hasUnsafeColonPath(resolvedTarget)
       || /[$*?[\]]/.test(target)
       || /[$*?[\]]/.test(resolvedTarget)
-    requests.push(outside
+    const req = outside
       ? { action: 'file_read', targetPath: resolvedTarget, outsideWorkspace: true, reason }
-      : { action: 'file_read', targetPath: resolvedTarget, reason })
+      : { action: 'file_read', targetPath: resolvedTarget, reason }
+    if (filesOnly) req.filesOnly = true
+    requests.push(req)
   }
 
-  for (const segObj of segments) {
+  for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+    const segObj = segments[segIdx]
     const seg = segObj.text
     if (SHELL_FUNCTION_DEF_RE.test(seg)) {
       requests.push({ action: 'delete_user_data', reason: 'shell_function_indirection' })
@@ -1155,10 +1226,11 @@ export function inspectShellRedlinesAll(command, {
     // fail closed on `GIT_*`, `NODE_OPTIONS`, `LD_*`, `DYLD_*`, `PATH`, privilege-escalation
     // wrappers (`sudo`, `timeout`, `nice`, `env -u/-C/-S`), and compound control flow.
     let headIdx = 0
+    let negated = false
     let blockedWrapper = false
     while (headIdx < tokens.length) {
       const tok = tokens[headIdx]
-      if (tok === '!') { headIdx += 1; continue }
+      if (tok === '!') { negated = true; headIdx += 1; continue }
       const envMatch = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(tok)
       if (envMatch) {
         if (!SAFE_ENV_VAR_NAMES.has(envMatch[1])) {
@@ -1213,11 +1285,22 @@ export function inspectShellRedlinesAll(command, {
     const segTokens = tokens.slice(headIdx)
 
     // 0. Directory switches (`cd`, `chdir`, `pushd`, `Set-Location`): track effective cwd and verify
-    //    it stays inside workspace. Fail closed if combined with `|`, `||`, or `&` where the shell runs
-    //    `cd` in a pipeline subshell / background job or skips on failure and desynchronizes `currentCwd`.
+    //    it stays inside workspace. Fail closed whenever `cd` is negated, conditional (`&&`, `||`, `|`,
+    //    `&`), or followed by ANY operator other than `&&` (or `|` later in the `&&` chain), so a
+    //    skipped or failed `cd` can NEVER fall through to later commands in the old cwd.
     if (SHELL_CD_TOOL_NAMES.has(headBase)) {
-      const unsafeCdOp = segObj.prevOp === '|' || segObj.prevOp === '||' || segObj.prevOp === '&'
-        || segObj.nextOp === '|' || segObj.nextOp === '||' || segObj.nextOp === '&'
+      let unsafeCdOp = negated
+        || (segObj.prevOp !== null && segObj.prevOp !== ';' && segObj.prevOp !== '\n')
+        || (segObj.nextOp !== null && segObj.nextOp !== '&&')
+      if (!unsafeCdOp) {
+        for (let nextIdx = segIdx + 1; nextIdx < segments.length; nextIdx += 1) {
+          const op = segments[nextIdx].nextOp
+          if (op !== null && op !== '&&' && op !== '|') {
+            unsafeCdOp = true
+            break
+          }
+        }
+      }
       if (unsafeCdOp) {
         requests.push({ action: 'delete_user_data', reason: 'shell_cd_unsafe_operator' })
         continue
@@ -1451,22 +1534,29 @@ export function inspectShellRedlinesAll(command, {
         pos.push(t)
       }
       if (!blockedRead) {
-        for (const p of pos) pushReadTarget(p)
+        for (const p of pos) pushReadTarget(p, 'shell_read_target', { filesOnly: spec.filesOnly === true })
       }
       continue
     }
 
-    // 2d. `grep` / `egrep` / `fgrep` / `rg`: verify pattern-file flags & all search path operands.
+    // 2d. `grep` / `egrep` / `fgrep` vs `rg`: strictly split flag allowlists so `grep` never accepts
+    //     recursive/symlink-following flags (`-r`, `-R`, `-d`, `-S`) and `rg` never accepts hidden/
+    //     unrestricted/follow flags (`--hidden`, `--no-ignore`, `-u`, `--follow`) or `.git`/symlink globs.
     if (headBase === 'grep' || headBase === 'egrep' || headBase === 'fgrep' || headBase === 'rg') {
-      const grepArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: GREP_VALUE_SHORT_FLAGS, powerShell })
+      const isRg = headBase === 'rg'
+      const safeBoolFlags = isRg ? RG_SAFE_BOOL_FLAGS : POSIX_GREP_SAFE_BOOL_FLAGS
+      const safeValueFlags = isRg ? RG_SAFE_VALUE_FLAGS : POSIX_GREP_SAFE_VALUE_FLAGS
+      const shortValFlags = isRg ? RG_VALUE_SHORT_FLAGS : POSIX_GREP_VALUE_SHORT_FLAGS
+      const grepArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: shortValFlags, powerShell })
       const pos = []
+      const rgGlobs = []
       let hasExplicitPattern = false
       let filesOnlyMode = false
       let blockedGrep = false
       for (let k = 0; k < grepArgs.length; k += 1) {
         const t = grepArgs[k]
         if (t === '--') { pos.push(...grepArgs.slice(k + 1)); break }
-        if (headBase === 'rg' && (t === '--pre' || t === '--pre-glob' || t.startsWith('--pre=') || t.startsWith('--pre-glob='))) {
+        if (isRg && (t === '--pre' || t === '--pre-glob' || t.startsWith('--pre=') || t.startsWith('--pre-glob='))) {
           requests.push({ action: 'delete_user_data', reason: 'rg_preprocessor_blocked' })
           blockedGrep = true
           break
@@ -1477,7 +1567,7 @@ export function inspectShellRedlinesAll(command, {
             blockedGrep = true
             break
           }
-          if (t === '-f' || t === '--file' || t === '--ignore-file') {
+          if (t === '-f' || t === '--file' || (isRg && t === '--ignore-file')) {
             const val = grepArgs[k + 1]
             if (!val) { requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' }); blockedGrep = true; break }
             pushReadTarget(val)
@@ -1485,9 +1575,30 @@ export function inspectShellRedlinesAll(command, {
             k += 1
             continue
           }
-          if (t.startsWith('--file=') || t.startsWith('--ignore-file=')) {
+          if (t.startsWith('--file=') || (isRg && t.startsWith('--ignore-file='))) {
             pushReadTarget(t.slice(t.indexOf('=') + 1))
             if (t.startsWith('--file=')) hasExplicitPattern = true
+            continue
+          }
+          if (isRg && (t === '-g' || t === '--glob' || t === '--iglob')) {
+            const val = grepArgs[k + 1]
+            if (!val || hasGitMetadataGlobPattern(val)) {
+              requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' })
+              blockedGrep = true
+              break
+            }
+            rgGlobs.push(val)
+            k += 1
+            continue
+          }
+          if (isRg && (t.startsWith('--glob=') || t.startsWith('--iglob='))) {
+            const val = t.slice(t.indexOf('=') + 1)
+            if (!val || hasGitMetadataGlobPattern(val)) {
+              requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' })
+              blockedGrep = true
+              break
+            }
+            rgGlobs.push(val)
             continue
           }
           if (t === '-e' || t === '--regexp') {
@@ -1497,17 +1608,17 @@ export function inspectShellRedlinesAll(command, {
             continue
           }
           if (t.startsWith('--regexp=')) { hasExplicitPattern = true; continue }
-          if (headBase === 'rg' && t === '--files') { filesOnlyMode = true; continue }
+          if (isRg && t === '--files') { filesOnlyMode = true; continue }
           const eqIdx = t.indexOf('=')
           if (eqIdx > 2) {
             const flagName = t.slice(0, eqIdx)
-            if (GREP_SAFE_VALUE_FLAGS.has(flagName)) continue
+            if (safeValueFlags.has(flagName)) continue
             requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' })
             blockedGrep = true
             break
           }
-          if (GREP_SAFE_BOOL_FLAGS.has(t)) continue
-          if (GREP_SAFE_VALUE_FLAGS.has(t)) {
+          if (safeBoolFlags.has(t)) continue
+          if (safeValueFlags.has(t)) {
             if (k + 1 >= grepArgs.length) { requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' }); blockedGrep = true; break }
             k += 1
             continue
@@ -1521,6 +1632,21 @@ export function inspectShellRedlinesAll(command, {
       if (!blockedGrep) {
         const pathOperands = (hasExplicitPattern || filesOnlyMode) ? pos : pos.slice(1)
         for (const p of pathOperands) pushReadTarget(p)
+        if (rgGlobs.length > 0) {
+          const globBases = pathOperands.length > 0
+            ? pathOperands.map(p => resolveWithCwd(p, currentCwd))
+            : [currentCwd]
+          for (const g of rgGlobs) {
+            const trimmedG = String(g ?? '').trim()
+            if (trimmedG.startsWith('/') || trimmedG.startsWith('\\') || trimmedG.startsWith('~') || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(trimmedG) || /^[A-Za-z]:/.test(trimmedG)) {
+              pushReadTarget(trimmedG)
+              continue
+            }
+            for (const candidate of extractGlobPathCandidates(trimmedG)) {
+              for (const b of globBases) pushReadTarget(candidate, 'shell_read_target', { baseDir: b })
+            }
+          }
+        }
       }
       continue
     }

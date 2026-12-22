@@ -512,11 +512,19 @@ function isGitConfigTextSafe(cfgText, cfgDir, visited, depth = 0) {
 }
 
 function inspectGitDirConfigsSafe(gitDir) {
+  let dirSt
+  try { dirSt = statSync(gitDir) } catch { return false }
+  if (!dirSt.isDirectory()) return false
   const configPaths = [join(gitDir, 'config'), join(gitDir, 'config.worktree')]
   const commonDirFile = join(gitDir, 'commondir')
   if (existsSync(commonDirFile)) {
     const commonRel = readFileSync(commonDirFile, 'utf8').trim()
-    if (commonRel !== '') configPaths.push(join(resolve(gitDir, commonRel), 'config'))
+    if (commonRel === '') return false
+    const resolvedCommon = resolve(gitDir, commonRel)
+    let commonSt
+    try { commonSt = statSync(resolvedCommon) } catch { return false }
+    if (!commonSt.isDirectory()) return false
+    configPaths.push(join(resolvedCommon, 'config'))
   }
   const visited = new Set()
   for (const cfgPath of configPaths) {
@@ -529,6 +537,23 @@ function inspectGitDirConfigsSafe(gitDir) {
     if (!isGitConfigTextSafe(cfg, dirname(realCfg), visited, 0)) return false
   }
   return true
+}
+
+// Follows regular or symlinked `.git` `gitdir:` pointer files (including chained pointers up
+// to depth 8) using `statSync`, failing closed (`null`) on unparsed/empty `gitdir:` content,
+// broken targets, loops, or non-file/non-directory entries.
+function resolveGitDirPointer(entryPath, baseDir, depth = 0) {
+  if (depth > 8) return null
+  let st
+  try { st = statSync(entryPath) } catch { return null }
+  if (st.isDirectory()) return entryPath
+  if (!st.isFile()) return null
+  let text
+  try { text = readFileSync(entryPath, 'utf8') } catch { return null }
+  const m = /^gitdir:\s*(.+)$/im.exec(text)
+  if (!m || m[1].trim() === '') return null
+  const nextTarget = resolve(baseDir, m[1].trim())
+  return resolveGitDirPointer(nextTarget, dirname(nextTarget), depth + 1)
 }
 
 // Walks ancestor directories all the way to the filesystem root (matching Git's own repository
@@ -547,14 +572,19 @@ function findEnclosingGitDotPath(dir) {
 }
 
 // Checks whether the enclosing Git repository's `.git/config` (or linked worktree
-// `config.worktree` / `commondir/config`, or an explicit `--git-dir`) defines repo-controlled
-// executable monitors, external diffs, textconv/clean/smudge filters, custom hooksPath, or includes.
+// `config.worktree` / `commondir/config`, symlinked `.git` pointer file, or an explicit `--git-dir`)
+// defines repo-controlled executable monitors, external diffs, textconv/clean/smudge filters,
+// custom hooksPath, or includes. Fails closed on unparsed or malformed `.git` pointers.
 export function isGitRepoConfigSafe(dir) {
   if (typeof dir !== 'string' || dir.trim() === '') return true
   const cur = safeRealpath(dir.trim())
-  // Handle an explicit `--git-dir` pointing directly at a Git directory containing `config` / `HEAD`.
+  // Handle an explicit `--git-dir` pointing directly at a Git directory OR a `gitdir:` pointer file.
   try {
-    if (existsSync(join(cur, 'config')) && existsSync(join(cur, 'HEAD'))) {
+    const curSt = statSync(cur)
+    if (curSt.isFile()) {
+      const explicitGitDir = resolveGitDirPointer(cur, dirname(cur), 0)
+      if (explicitGitDir && !inspectGitDirConfigsSafe(explicitGitDir)) return false
+    } else if (curSt.isDirectory() && existsSync(join(cur, 'config')) && existsSync(join(cur, 'HEAD'))) {
       if (!inspectGitDirConfigsSafe(cur)) return false
     }
   } catch {
@@ -562,14 +592,18 @@ export function isGitRepoConfigSafe(dir) {
   }
   const found = findEnclosingGitDotPath(cur)
   if (!found) return true
-  let gitDir = found.dotGit
   try {
-    const st = lstatSync(found.dotGit)
-    if (st.isFile()) {
-      const m = /^gitdir:\s*(.+)$/im.exec(readFileSync(found.dotGit, 'utf8'))
-      if (m && m[1].trim() !== '') gitDir = resolve(found.repoRoot, m[1].trim())
+    const gitDir = resolveGitDirPointer(found.dotGit, found.repoRoot, 0)
+    if (!gitDir) return false
+    if (!inspectGitDirConfigsSafe(gitDir)) return false
+    // If `.git` itself is a symlink to a `gitdir:` pointer file, also inspect relative resolution
+    // against the symlink target's own directory when it differs and resolves to a directory.
+    if (lstatSync(found.dotGit).isSymbolicLink() && statSync(found.dotGit).isFile()) {
+      const realDotGit = realpathSync(found.dotGit)
+      const altGitDir = resolveGitDirPointer(realDotGit, dirname(realDotGit), 0)
+      if (altGitDir && altGitDir !== gitDir && !inspectGitDirConfigsSafe(altGitDir)) return false
     }
-    return inspectGitDirConfigsSafe(gitDir)
+    return true
   } catch {
     return false
   }

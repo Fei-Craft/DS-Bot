@@ -13,6 +13,8 @@ import {
   autonomyLabel,
   effectiveAutonomy,
   evaluateAutonomyBoundary,
+  extractGlobPathCandidates,
+  hasGitMetadataGlobPattern,
   inspectShellRedlinesAll,
   isWithinQuietHours,
   nextQuietHoursWindowEnd,
@@ -1725,6 +1727,14 @@ export function install(rt) {
       } else {
         const canonicalTarget = resolvePathThroughSymlinks(req.targetPath, { baseDir: baseDir ?? roots[0] })
         if (canonicalTarget) req.targetPath = canonicalTarget
+        if (req.filesOnly === true && canonicalTarget) {
+          try {
+            if (statSync(canonicalTarget).isDirectory()) {
+              req.outsideWorkspace = true
+              req.reason = 'shell_read_directory_blocked'
+            }
+          } catch {}
+        }
       }
     } else if (reqActionLower === 'file_write' && typeof req.targetPath === 'string') {
       const roots = [effectiveBotWorkDir(bot), ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : [])].filter(Boolean)
@@ -1797,52 +1807,6 @@ export function install(rt) {
   }
 
   const CONTENT_REGEX_READ_TOOLS = new Set(['grep', 'ripgrep', 'search'])
-
-  function hasGitMetadataGlobPattern(pat) {
-    const normalized = String(pat ?? '').trim().replace(/\\/g, '/')
-    if (normalized === '' || normalized.startsWith('!')) return false
-    for (const rawSeg of normalized.split('/')) {
-      const seg = rawSeg.trim().toLowerCase()
-      if (seg === '') continue
-      if (seg === '.git' || seg === '.gitattributes' || seg === '.gitmodules') return true
-      if (/^\.git(?:[*?[\]{}]|$)/.test(seg)) return true
-      if (/^\.\{[^}]*\bgit\b[^}]*\}/.test(seg)) return true
-    }
-    return false
-  }
-
-  function extractGlobPathCandidates(pat) {
-    const normalized = String(pat ?? '').trim().replace(/\\/g, '/')
-    if (normalized === '' || normalized.startsWith('!')) return []
-    const segments = normalized.split('/')
-    const staticSegs = []
-    let braceSeg = null
-    for (const seg of segments) {
-      if (seg === '') {
-        if (staticSegs.length === 0 && normalized.startsWith('/')) staticSegs.push('')
-        continue
-      }
-      if (/[*?[\]]/.test(seg)) break
-      if (seg.includes('{') || seg.includes('}')) {
-        const m = /^([^{}]*)\{([^{}]+)\}([^{}]*)$/.exec(seg)
-        if (m) braceSeg = { pre: m[1], opts: m[2].split(','), post: m[3] }
-        break
-      }
-      staticSegs.push(seg)
-    }
-    if (braceSeg) {
-      const out = []
-      for (const opt of braceSeg.opts.slice(0, 16)) {
-        const expanded = `${braceSeg.pre}${opt}${braceSeg.post}`
-        if (!expanded || /[*?[\]{}]/.test(expanded)) continue
-        const joined = [...staticSegs, expanded].join('/')
-        if (joined && joined !== '.') out.push(joined)
-      }
-      if (out.length > 0) return out
-    }
-    const prefix = staticSegs.join('/')
-    return (prefix && prefix !== '.') ? [prefix] : []
-  }
 
   function extractToolActionRequests(toolName, args, { sessionCwd = null, blockNetworkEgress = false } = {}) {
     const rawName = String(toolName ?? '').trim()

@@ -72714,10 +72714,13 @@ var SHELL_READ_TOOL_SPECS = Object.freeze({
     shortValueFlags: /* @__PURE__ */ new Set()
   },
   diff: {
-    boolFlags: /* @__PURE__ */ new Set(["-u", "-c", "-q", "-s", "-r", "-N", "-a", "-b", "-w", "-B", "-i", "-E", "-Z", "-y", "-p", "-t", "-T", "-d", "-H", "--unified", "--context", "--brief", "--report-identical-files", "--recursive", "--new-file", "--text", "--ignore-space-change", "--ignore-all-space", "--ignore-blank-lines", "--ignore-case", "--side-by-side", "--color"]),
+    // Disallow `-r`/`--recursive`/`-N`/`--new-file` and enforce `filesOnly: true` so `diff`
+    // compares only explicit workspace files (never traversing `.git/` or directory symlinks).
+    boolFlags: /* @__PURE__ */ new Set(["-u", "-c", "-q", "-s", "-a", "-b", "-w", "-B", "-i", "-E", "-Z", "-y", "-p", "-t", "-T", "-d", "-H", "--unified", "--context", "--brief", "--report-identical-files", "--text", "--ignore-space-change", "--ignore-all-space", "--ignore-blank-lines", "--ignore-case", "--side-by-side", "--color"]),
     valueFlags: /* @__PURE__ */ new Set(["-U", "-C", "-L", "-I", "-W", "-x", "--label", "--ignore-matching-lines", "--width", "--exclude", "--color"]),
     shortValueFlags: /* @__PURE__ */ new Set(["U", "C", "L", "I", "W", "x"]),
-    pathFlags: /* @__PURE__ */ new Set(["-X", "--exclude-from"])
+    pathFlags: /* @__PURE__ */ new Set(["-X", "--exclude-from"]),
+    filesOnly: true
   },
   cmp: {
     boolFlags: /* @__PURE__ */ new Set(["-b", "-l", "-s", "--print-bytes", "--verbose", "--quiet", "--silent"]),
@@ -72782,7 +72785,7 @@ var SHELL_READ_TOOL_SPECS = Object.freeze({
     shortValueFlags: /* @__PURE__ */ new Set()
   }
 });
-var GREP_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
+var POSIX_GREP_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "-E",
   "-F",
   "-G",
@@ -72802,11 +72805,9 @@ var GREP_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "-h",
   "-n",
   "-T",
-  "-u",
   "-Z",
   "-a",
   "-I",
-  "-r",
   "-z",
   "--extended-regexp",
   "--fixed-strings",
@@ -72827,20 +72828,72 @@ var GREP_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "--with-filename",
   "--no-filename",
   "--line-number",
-  "--recursive",
   "--null",
   "--null-data",
   "--text",
+  "--color"
+]);
+var POSIX_GREP_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
+  "-e",
+  "-m",
+  "-A",
+  "-B",
+  "-C",
+  "--regexp",
+  "--max-count",
+  "--after-context",
+  "--before-context",
+  "--context",
   "--color",
-  // `rg`-specific safe boolean flags (no `--follow` symlink dereference)
+  "--include",
+  "--exclude",
+  "--exclude-dir"
+]);
+var POSIX_GREP_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["e", "f", "m", "A", "B", "C"]);
+var RG_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
+  "-F",
+  "-P",
+  "-i",
+  "-s",
   "-S",
+  "-v",
+  "-w",
+  "-x",
+  "-c",
+  "-l",
+  "-o",
+  "-q",
+  "-b",
+  "-H",
+  "-I",
+  "-n",
+  "-N",
   "-U",
-  "--smart-case",
+  "-a",
+  "-0",
+  "--fixed-strings",
+  "--pcre2",
+  "--ignore-case",
   "--case-sensitive",
+  "--smart-case",
+  "--invert-match",
+  "--word-regexp",
+  "--line-regexp",
+  "--count",
+  "--files-with-matches",
+  "--files-without-match",
+  "--only-matching",
+  "--quiet",
+  "--no-messages",
+  "--byte-offset",
+  "--with-filename",
+  "--no-filename",
+  "--line-number",
+  "--no-line-number",
   "--multiline",
-  "--hidden",
-  "--no-ignore",
-  "--no-ignore-vcs",
+  "--text",
+  "--null",
+  "--null-data",
   "--files",
   "--stats",
   "--heading",
@@ -72850,17 +72903,15 @@ var GREP_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "--json",
   "--passthru",
   "--trim",
-  "--sort-files"
+  "--sort-files",
+  "--color"
 ]);
-var GREP_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
+var RG_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "-e",
   "-m",
   "-A",
   "-B",
   "-C",
-  "-d",
-  "-D",
-  "-g",
   "-t",
   "-T",
   "-M",
@@ -72870,14 +72921,7 @@ var GREP_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "--after-context",
   "--before-context",
   "--context",
-  "--directories",
-  "--devices",
   "--color",
-  "--include",
-  "--exclude",
-  "--exclude-dir",
-  "--glob",
-  "--iglob",
   "--type",
   "--type-not",
   "--max-depth",
@@ -72887,7 +72931,7 @@ var GREP_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "--sortr",
   "--encoding"
 ]);
-var GREP_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["e", "f", "m", "A", "B", "C", "d", "D", "g", "t", "T", "M", "j"]);
+var RG_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["e", "f", "m", "A", "B", "C", "g", "t", "T", "M", "j"]);
 var JQ_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "-c",
   "-r",
@@ -72921,9 +72965,6 @@ var JQ_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set(["--indent"]);
 var TEST_UNARY_PATH_FLAGS = /* @__PURE__ */ new Set(["-e", "-f", "-d", "-r", "-w", "-x", "-s", "-L", "-h", "-b", "-c", "-p", "-S", "-u", "-g", "-k", "-O", "-G", "-N"]);
 var TEST_BINARY_PATH_OPS = /* @__PURE__ */ new Set(["-nt", "-ot", "-ef"]);
 var FD_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
-  "-H",
-  "-I",
-  "-u",
   "-s",
   "-i",
   "-g",
@@ -72934,11 +72975,6 @@ var FD_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "-0",
   "-1",
   "-q",
-  "--hidden",
-  "--no-ignore",
-  "--no-ignore-vcs",
-  "--no-ignore-parent",
-  "--unrestricted",
   "--case-sensitive",
   "--ignore-case",
   "--glob",
@@ -72951,6 +72987,50 @@ var FD_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "--quiet",
   "--strip-cwd-prefix"
 ]);
+function hasGitMetadataGlobPattern(pat) {
+  const normalized2 = String(pat ?? "").trim().replace(/\\/g, "/");
+  if (normalized2 === "" || normalized2.startsWith("!")) return false;
+  for (const rawSeg of normalized2.split("/")) {
+    const seg = rawSeg.trim().toLowerCase();
+    if (seg === "") continue;
+    if (seg === ".git" || seg === ".gitattributes" || seg === ".gitmodules") return true;
+    if (/^\.git(?:[*?[\]{}]|$)/.test(seg)) return true;
+    if (/^\.\{[^}]*\bgit\b[^}]*\}/.test(seg)) return true;
+  }
+  return false;
+}
+function extractGlobPathCandidates(pat) {
+  const normalized2 = String(pat ?? "").trim().replace(/\\/g, "/");
+  if (normalized2 === "" || normalized2.startsWith("!")) return [];
+  const segments = normalized2.split("/");
+  const staticSegs = [];
+  let braceSeg = null;
+  for (const seg of segments) {
+    if (seg === "") {
+      if (staticSegs.length === 0 && normalized2.startsWith("/")) staticSegs.push("");
+      continue;
+    }
+    if (/[*?[\]]/.test(seg)) break;
+    if (seg.includes("{") || seg.includes("}")) {
+      const m = /^([^{}]*)\{([^{}]+)\}([^{}]*)$/.exec(seg);
+      if (m) braceSeg = { pre: m[1], opts: m[2].split(","), post: m[3] };
+      break;
+    }
+    staticSegs.push(seg);
+  }
+  if (braceSeg) {
+    const out = [];
+    for (const opt of braceSeg.opts.slice(0, 16)) {
+      const expanded = `${braceSeg.pre}${opt}${braceSeg.post}`;
+      if (!expanded || /[*?[\]{}]/.test(expanded)) continue;
+      const joined = [...staticSegs, expanded].join("/");
+      if (joined && joined !== ".") out.push(joined);
+    }
+    if (out.length > 0) return out;
+  }
+  const prefix = staticSegs.join("/");
+  return prefix && prefix !== "." ? [prefix] : [];
+}
 var FD_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set([
   "-d",
   "-t",
@@ -73652,14 +73732,18 @@ function inspectShellRedlinesAll(command, {
     if (createsDir) req.createsDir = true;
     requests.push(req);
   };
-  const pushReadTarget = (rawTarget, reason = "shell_read_target") => {
+  const pushReadTarget = (rawTarget, reason = "shell_read_target", { filesOnly = false, baseDir = null } = {}) => {
     const target = String(rawTarget ?? "").trim();
     if (target === "" || target === "-" || target === "/dev/null") return;
-    const resolvedTarget = resolveWithCwd(target, currentCwd);
+    const effectiveBase = baseDir !== null ? baseDir : currentCwd;
+    const resolvedTarget = resolveWithCwd(target, effectiveBase);
     const outside = target.startsWith("~") || resolvedTarget.startsWith("~") || hasUnsafeColonPath(target) || hasUnsafeColonPath(resolvedTarget) || /[$*?[\]]/.test(target) || /[$*?[\]]/.test(resolvedTarget);
-    requests.push(outside ? { action: "file_read", targetPath: resolvedTarget, outsideWorkspace: true, reason } : { action: "file_read", targetPath: resolvedTarget, reason });
+    const req = outside ? { action: "file_read", targetPath: resolvedTarget, outsideWorkspace: true, reason } : { action: "file_read", targetPath: resolvedTarget, reason };
+    if (filesOnly) req.filesOnly = true;
+    requests.push(req);
   };
-  for (const segObj of segments) {
+  for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+    const segObj = segments[segIdx];
     const seg = segObj.text;
     if (SHELL_FUNCTION_DEF_RE.test(seg)) {
       requests.push({ action: "delete_user_data", reason: "shell_function_indirection" });
@@ -73679,10 +73763,12 @@ function inspectShellRedlinesAll(command, {
     }
     if (tokens.length === 0) continue;
     let headIdx = 0;
+    let negated = false;
     let blockedWrapper = false;
     while (headIdx < tokens.length) {
       const tok = tokens[headIdx];
       if (tok === "!") {
+        negated = true;
         headIdx += 1;
         continue;
       }
@@ -73739,7 +73825,16 @@ function inspectShellRedlinesAll(command, {
     const headBase = basenameLower(tokens[headIdx] ?? "");
     const segTokens = tokens.slice(headIdx);
     if (SHELL_CD_TOOL_NAMES.has(headBase)) {
-      const unsafeCdOp = segObj.prevOp === "|" || segObj.prevOp === "||" || segObj.prevOp === "&" || segObj.nextOp === "|" || segObj.nextOp === "||" || segObj.nextOp === "&";
+      let unsafeCdOp = negated || segObj.prevOp !== null && segObj.prevOp !== ";" && segObj.prevOp !== "\n" || segObj.nextOp !== null && segObj.nextOp !== "&&";
+      if (!unsafeCdOp) {
+        for (let nextIdx = segIdx + 1; nextIdx < segments.length; nextIdx += 1) {
+          const op = segments[nextIdx].nextOp;
+          if (op !== null && op !== "&&" && op !== "|") {
+            unsafeCdOp = true;
+            break;
+          }
+        }
+      }
       if (unsafeCdOp) {
         requests.push({ action: "delete_user_data", reason: "shell_cd_unsafe_operator" });
         continue;
@@ -73994,13 +74089,18 @@ function inspectShellRedlinesAll(command, {
         pos.push(t2);
       }
       if (!blockedRead) {
-        for (const p of pos) pushReadTarget(p);
+        for (const p of pos) pushReadTarget(p, "shell_read_target", { filesOnly: spec.filesOnly === true });
       }
       continue;
     }
     if (headBase === "grep" || headBase === "egrep" || headBase === "fgrep" || headBase === "rg") {
-      const grepArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: GREP_VALUE_SHORT_FLAGS, powerShell });
+      const isRg = headBase === "rg";
+      const safeBoolFlags = isRg ? RG_SAFE_BOOL_FLAGS : POSIX_GREP_SAFE_BOOL_FLAGS;
+      const safeValueFlags = isRg ? RG_SAFE_VALUE_FLAGS : POSIX_GREP_SAFE_VALUE_FLAGS;
+      const shortValFlags = isRg ? RG_VALUE_SHORT_FLAGS : POSIX_GREP_VALUE_SHORT_FLAGS;
+      const grepArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: shortValFlags, powerShell });
       const pos = [];
+      const rgGlobs = [];
       let hasExplicitPattern = false;
       let filesOnlyMode = false;
       let blockedGrep = false;
@@ -74010,7 +74110,7 @@ function inspectShellRedlinesAll(command, {
           pos.push(...grepArgs.slice(k + 1));
           break;
         }
-        if (headBase === "rg" && (t2 === "--pre" || t2 === "--pre-glob" || t2.startsWith("--pre=") || t2.startsWith("--pre-glob="))) {
+        if (isRg && (t2 === "--pre" || t2 === "--pre-glob" || t2.startsWith("--pre=") || t2.startsWith("--pre-glob="))) {
           requests.push({ action: "delete_user_data", reason: "rg_preprocessor_blocked" });
           blockedGrep = true;
           break;
@@ -74021,7 +74121,7 @@ function inspectShellRedlinesAll(command, {
             blockedGrep = true;
             break;
           }
-          if (t2 === "-f" || t2 === "--file" || t2 === "--ignore-file") {
+          if (t2 === "-f" || t2 === "--file" || isRg && t2 === "--ignore-file") {
             const val = grepArgs[k + 1];
             if (!val) {
               requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
@@ -74033,9 +74133,30 @@ function inspectShellRedlinesAll(command, {
             k += 1;
             continue;
           }
-          if (t2.startsWith("--file=") || t2.startsWith("--ignore-file=")) {
+          if (t2.startsWith("--file=") || isRg && t2.startsWith("--ignore-file=")) {
             pushReadTarget(t2.slice(t2.indexOf("=") + 1));
             if (t2.startsWith("--file=")) hasExplicitPattern = true;
+            continue;
+          }
+          if (isRg && (t2 === "-g" || t2 === "--glob" || t2 === "--iglob")) {
+            const val = grepArgs[k + 1];
+            if (!val || hasGitMetadataGlobPattern(val)) {
+              requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
+              blockedGrep = true;
+              break;
+            }
+            rgGlobs.push(val);
+            k += 1;
+            continue;
+          }
+          if (isRg && (t2.startsWith("--glob=") || t2.startsWith("--iglob="))) {
+            const val = t2.slice(t2.indexOf("=") + 1);
+            if (!val || hasGitMetadataGlobPattern(val)) {
+              requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
+              blockedGrep = true;
+              break;
+            }
+            rgGlobs.push(val);
             continue;
           }
           if (t2 === "-e" || t2 === "--regexp") {
@@ -74052,20 +74173,20 @@ function inspectShellRedlinesAll(command, {
             hasExplicitPattern = true;
             continue;
           }
-          if (headBase === "rg" && t2 === "--files") {
+          if (isRg && t2 === "--files") {
             filesOnlyMode = true;
             continue;
           }
           const eqIdx = t2.indexOf("=");
           if (eqIdx > 2) {
             const flagName = t2.slice(0, eqIdx);
-            if (GREP_SAFE_VALUE_FLAGS.has(flagName)) continue;
+            if (safeValueFlags.has(flagName)) continue;
             requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
             blockedGrep = true;
             break;
           }
-          if (GREP_SAFE_BOOL_FLAGS.has(t2)) continue;
-          if (GREP_SAFE_VALUE_FLAGS.has(t2)) {
+          if (safeBoolFlags.has(t2)) continue;
+          if (safeValueFlags.has(t2)) {
             if (k + 1 >= grepArgs.length) {
               requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
               blockedGrep = true;
@@ -74083,6 +74204,19 @@ function inspectShellRedlinesAll(command, {
       if (!blockedGrep) {
         const pathOperands = hasExplicitPattern || filesOnlyMode ? pos : pos.slice(1);
         for (const p of pathOperands) pushReadTarget(p);
+        if (rgGlobs.length > 0) {
+          const globBases = pathOperands.length > 0 ? pathOperands.map((p) => resolveWithCwd(p, currentCwd)) : [currentCwd];
+          for (const g of rgGlobs) {
+            const trimmedG = String(g ?? "").trim();
+            if (trimmedG.startsWith("/") || trimmedG.startsWith("\\") || trimmedG.startsWith("~") || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(trimmedG) || /^[A-Za-z]:/.test(trimmedG)) {
+              pushReadTarget(trimmedG);
+              continue;
+            }
+            for (const candidate of extractGlobPathCandidates(trimmedG)) {
+              for (const b2 of globBases) pushReadTarget(candidate, "shell_read_target", { baseDir: b2 });
+            }
+          }
+        }
       }
       continue;
     }
