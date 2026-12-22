@@ -71064,7 +71064,12 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === "local");
   const modelsKey = roster?.modelsKey;
   const workspaceKeysRef = (0, import_react45.useRef)({});
+  const workspaceScopeRef = (0, import_react45.useRef)(workDir);
   (0, import_react45.useEffect)(() => {
+    if (workspaceScopeRef.current !== workDir) {
+      workspaceScopeRef.current = workDir;
+      workspaceKeysRef.current = {};
+    }
     if (!isOpen || modelsKey === void 0 || typeof actions?.workspaceModelKeys !== "function") return void 0;
     let live2 = true;
     Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
@@ -71082,7 +71087,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     return () => {
       live2 = false;
     };
-  }, [modelsKey]);
+  }, [modelsKey, isOpen, workDir]);
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`;
   const reasoning = useEfforts(served, withEfforts && (!scoped2 || (scopedResultFor(currentRoute) === void 0 ? current2 !== `${currentRoute}/default` : served !== void 0)) ? current2 : void 0, actions, effortVersion, scoped2 ? workDir : void 0);
   const picked = reasoning?.efforts?.some((effort) => effort.id === bot.effort) ? bot.effort : void 0;

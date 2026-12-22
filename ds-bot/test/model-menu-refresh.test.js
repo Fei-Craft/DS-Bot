@@ -829,6 +829,73 @@ test('a workspace refresh re-reads an expanded OpenCode group under another engi
   view.unmount()
 })
 
+test('a delayed workspace key response is ignored after closing or changing the folder', async () => {
+  const codex = 'local-codex-cli'
+  const opencode = 'local-opencode'
+  const calls = []
+  const keyCalls = []
+  const actions = {
+    agentModels: async (route) => {
+      calls.push(route)
+      return route === opencode ? [{ id: 'default' }, { id: 'old' }] : [{ id: 'default' }]
+    },
+    efforts: async () => ({ efforts: [] }),
+    workspaceModelKeys: () => {
+      const next = deferred()
+      keyCalls.push(next)
+      return next.promise
+    },
+  }
+  const roster = {
+    models: [
+      { ref: `${codex}/default`, provider: codex, providerName: 'Codex CLI', id: 'default', name: 'CLI default' },
+      { ref: `${opencode}/current`, provider: opencode, providerName: 'OpenCode', id: 'current', name: 'Current' },
+    ],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${codex}/default`, workDir: '/repo-a' },
+    roster, actions, run: p => p, workDir: '/repo-a', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  const trigger = () => nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0]
+  trigger().props.onClick()
+  await settle()
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  await local().props.onExpand(opencode)
+  await settle()
+  const beforeClose = calls.filter(route => route === opencode).length
+
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  trigger().props.onClick()
+  await settle()
+  keyCalls.at(-1).resolve({ [opencode]: 1 })
+  await settle()
+  assert.equal(calls.filter(route => route === opencode).length, beforeClose, 'a response after close must not read the old menu')
+
+  trigger().props.onClick()
+  await settle()
+  keyCalls.at(-1).resolve({ [opencode]: 1 })
+  await settle()
+  assert.equal(calls.filter(route => route === opencode).length, beforeClose + 1, 'reopening takes the delayed refresh')
+
+  view.rerender({ ...element.props, workDir: '/repo-b', roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  keyCalls.at(-1).resolve({ [opencode]: 2 })
+  await settle()
+  const beforeNewFolder = calls.filter(route => route === opencode).length
+  await local().props.onExpand(opencode)
+  await settle()
+  assert.equal(calls.filter(route => route === opencode).length, beforeNewFolder + 1, 'the new folder loads its own list')
+  view.rerender({ ...element.props, workDir: '/repo-b', roster: { ...roster, modelsKey: 'm3' } })
+  await settle()
+  keyCalls.at(-1).resolve({ [opencode]: 3 })
+  await settle()
+  assert.equal(calls.filter(route => route === opencode).length, beforeNewFolder + 2, 'a refresh in the new folder is not swallowed')
+  view.unmount()
+})
+
 test('Classic compact single-CLI picker inherits the same refresh control', async () => {
   const calls = []
   const pending = []

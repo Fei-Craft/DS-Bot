@@ -408,7 +408,12 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   // the menu closed.
   const modelsKey = roster?.modelsKey
   const workspaceKeysRef = useRef({})
+  const workspaceScopeRef = useRef(workDir)
   useEffect(() => {
+    if (workspaceScopeRef.current !== workDir) {
+      workspaceScopeRef.current = workDir
+      workspaceKeysRef.current = {}
+    }
     if (!isOpen || modelsKey === undefined || typeof actions?.workspaceModelKeys !== 'function') return undefined
     let live = true
     Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
@@ -423,7 +428,7 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
       }
     }).catch(() => {})
     return () => { live = false }
-  }, [modelsKey])
+  }, [modelsKey, isOpen, workDir])
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
   const reasoning = useEfforts(served, withEfforts && (!scoped || (scopedResultFor(currentRoute) === undefined ? current !== `${currentRoute}/default` : served !== undefined)) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.
