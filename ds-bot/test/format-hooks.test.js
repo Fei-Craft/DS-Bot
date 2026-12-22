@@ -228,5 +228,5 @@ test('check.sh and test.yml include format, build-link, and scan checks', () => 
   const testYml = readFileSync(join(REPO, '.github', 'workflows', 'test.yml'), 'utf8')
   assert.match(testYml, /node scripts\/check-format\.mjs/)
   assert.match(testYml, /name:\s*Leak scan/)
-  assert.match(testYml, /name:\s*Test result/)
+  assert.match(testYml, /result:\s*\n\s*name:.*Test result/)
 })
