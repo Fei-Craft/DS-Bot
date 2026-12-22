@@ -337,11 +337,11 @@ export function install(rt) {
   // Non-workspace desktop/browser observation tools (`read_browser`) can inspect unrelated open
   // tabs or user activity outside the Bot's workspace and MUST fail closed across autonomy turns.
   const NON_WORKSPACE_OBSERVE_TOOLS = new Set(['read_browser'])
-  // Outbound network egress tools (including arbitrary URL browser navigation) that can
-  // exfiltrate workspace contents via URL/query parameters MUST fail closed across ALL
-  // autonomy turns (both unprompted and proposal-approved).
+  // Outbound network egress tools (including arbitrary URL browser navigation and lazy MCP
+  // invocation via `mcp_call`) that can exfiltrate workspace contents MUST fail closed across
+  // ALL autonomy turns (both unprompted and proposal-approved).
   const EXTERNAL_NETWORK_EGRESS_TOOLS = new Set([
-    'web_fetch', 'fetch_url', 'web_search', 'search_web', 'browser_open', 'open_browser',
+    'web_fetch', 'fetch_url', 'web_search', 'search_web', 'browser_open', 'open_browser', 'mcp_call',
   ])
   const CHECK_ONLY_WRITE_REASONS = new Set([
     'working_directory_check', 'shell_cwd_check', 'shell_cd_target', 'git_workdir_check', 'git_cd_check', 'present_path_check',
