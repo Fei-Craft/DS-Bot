@@ -2102,7 +2102,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       onHold?.(null)
       return 'The browser is yours again.'
     },
-    async runScript(source, origin, signal) {
+    async runScript(source, origin, signal, { timeout } = {}) {
       const body = String(source ?? '')
       if (body.length > 8_000) throw new Error('Script is longer than 8000 characters.')
       let lastHandoffText = ''
@@ -2179,6 +2179,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           return message
         },
         resume: () => {
+          if (origin?.allowHandoff === false) {
+            throw new Error(origin?.handoffHint === 'top-level'
+              ? 'Call the top-level browser_resume tool instead of resume() inside browser_exec.'
+              : 'Browser handoff/resume is unavailable in background tasks or scheduled checks.')
+          }
           const message = this.resume()
           lastHandoffText = ''
           return message
@@ -2196,22 +2201,39 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         return running
       }]))
       const gate = gateScope.getStore()
+      const scriptAbort = new AbortController()
+      const onOuterAbort = () => scriptAbort.abort(signal?.reason ?? new Error('The browser script was aborted.'))
+      if (signal?.aborted) onOuterAbort()
+      else signal?.addEventListener('abort', onOuterAbort, { once: true })
       let cancelGate
       const canceled = new Promise((_, reject) => { cancelGate = reject })
-      // A script's timeout also ends its host-side approval wait. The underlying
-      // approval may answer later; it must never resume a finished script's action.
+      // A script's timeout or termination also aborts its host-side approval wait so no
+      // orphaned approval card lingers in the UI and no late answer can resume a finished action.
       canceled.catch(() => {})
+      let timerControl = null
       const scriptGate = async action => {
         if (finished) throw new Error('The browser script has finished.')
-        await Promise.race([Promise.resolve().then(() => gate?.(action)), canceled])
+        // Pause the 45s script wall-clock timeout while waiting for human approval on a write action.
+        timerControl?.pause()
+        try {
+          await Promise.race([Promise.resolve().then(() => gate?.(action, scriptAbort.signal)), canceled])
+        } finally {
+          timerControl?.resume()
+        }
         if (finished) throw new Error('The browser script has finished.')
       }
       inScriptDepth += 1
       let answer = null
       try {
-        answer = await gateScope.run(scriptGate, () => runIsolatedScript(body, ordered, { signal }))
+        answer = await gateScope.run(scriptGate, () => runIsolatedScript(body, ordered, {
+          ...(timeout !== undefined ? { timeout } : {}),
+          signal: scriptAbort.signal,
+          onTimerControl: control => { timerControl = control },
+        }))
       } finally {
         finished = true
+        signal?.removeEventListener('abort', onOuterAbort)
+        if (!scriptAbort.signal.aborted) scriptAbort.abort(new Error('The browser script has finished.'))
         cancelGate(new Error('The browser script has finished.'))
         // A helper already running in the host survives the script child.
         // Drain it before computing any fallback snapshot or returning the browser.

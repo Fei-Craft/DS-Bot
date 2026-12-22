@@ -30,7 +30,7 @@ function childExecArgv() {
 }
 
 // helpers: name → async function on the host. Only JSON crosses in either direction.
-export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, signal } = {}) {
+export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, signal, onTimerControl } = {}) {
   const abortError = () => {
     const reason = signal?.reason
     if (reason instanceof Error) return reason
@@ -40,6 +40,10 @@ export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, sig
   return new Promise((resolve, reject) => {
     let settled = false
     let child
+    let remaining = timeout
+    let startedAt = Date.now()
+    let pauseDepth = 0
+    let timer = null
     const stopChild = () => {
       if (!child || child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return
       const target = child
@@ -63,15 +67,41 @@ export function runIsolatedScript(body, helpers, { timeout = SCRIPT_TIMEOUT, sig
     const end = (settle, value) => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
       signal?.removeEventListener('abort', onAbort)
       stopChild()
       settle(value)
     }
+    const startTimer = () => {
+      if (settled || pauseDepth > 0 || timer !== null) return
+      startedAt = Date.now()
+      // kill() stops a script that never yields, which a Promise.race cannot.
+      timer = setTimeout(() => {
+        timer = null
+        end(reject, new Error(`Script ran longer than ${timeout / 1000} seconds.`))
+      }, Math.max(0, remaining))
+    }
+    const pause = () => {
+      if (settled) return
+      pauseDepth += 1
+      if (pauseDepth === 1 && timer !== null) {
+        clearTimeout(timer)
+        timer = null
+        remaining = Math.max(0, remaining - (Date.now() - startedAt))
+      }
+    }
+    const resume = () => {
+      if (settled || pauseDepth === 0) return
+      pauseDepth -= 1
+      if (pauseDepth === 0) startTimer()
+    }
+    onTimerControl?.({ pause, resume })
     const onAbort = () => end(reject, abortError())
     signal?.addEventListener('abort', onAbort, { once: true })
-    // kill() stops a script that never yields, which a Promise.race cannot.
-    const timer = setTimeout(() => end(reject, new Error(`Script ran longer than ${timeout / 1000} seconds.`)), timeout)
+    startTimer()
     try {
       child = fork(CHILD, [], {
         execArgv: childExecArgv(),

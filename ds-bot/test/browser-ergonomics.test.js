@@ -476,12 +476,80 @@ test('runScript rejects handoff() when origin.allowHandoff is false (background 
     /Call the top-level browser_handoff tool instead of handoff\(\) inside browser_exec/,
   )
   await assert.rejects(
+    execDef.execute({ script: 'await resume()' }, {
+      session,
+      origin: { sessionId: 'main-1', callId: 'call-1b' },
+    }),
+    /Call the top-level browser_resume tool instead of resume\(\) inside browser_exec/,
+  )
+  await assert.rejects(
     execDef.execute({ script: 'await handoff("login", "Sign in")' }, {
       session,
       origin: { sessionId: 'bg-task-1', callId: 'call-2', allowHandoff: false },
     }),
     /Browser handoff is unavailable in background tasks or scheduled checks/,
   )
+  await assert.rejects(
+    execDef.execute({ script: 'await resume()' }, {
+      session,
+      origin: { sessionId: 'bg-task-1', callId: 'call-2b', allowHandoff: false },
+    }),
+    /Browser handoff\/resume is unavailable in background tasks or scheduled checks/,
+  )
   assert.equal(held, null)
+  await session.close()
+})
+
+test('runScript pauses wall-clock timeout during write-approval waits and aborts gateSignal on termination', async () => {
+  const { gateScope } = await import('../src/host/browser/gate.js')
+  const { page, context } = mockPage({
+    yaml: '- button "Publish" [ref=e1]',
+    onEvaluate: (fn) => (fn.name === 'inspectWriteTarget'
+      ? {
+          kind: 'post',
+          label: 'Publish',
+          origin: 'https://example.test',
+          host: 'example.test',
+          url: 'https://example.test/app',
+          destination: 'https://example.test/app',
+          method: 'post',
+          enctype: 'application/x-www-form-urlencoded',
+          target: '',
+          fields: [],
+          evidenceComplete: false,
+        }
+      : null),
+  })
+  const session = createSession({ context, page, botId: 'b1', downloadGraceMs: 10 })
+
+  // 1. Approval taking longer than the script timeout must NOT time out the script.
+  let gateCalls = 0
+  const approved = await gateScope.run(async (_action, gateSignal) => {
+    gateCalls += 1
+    assert.ok(gateSignal instanceof AbortSignal && !gateSignal.aborted)
+    await new Promise(resolve => setTimeout(resolve, 900))
+  }, () => session.runScript('await click("e1"); return "published"', { sessionId: 'main-1' }, undefined, { timeout: 600 }))
+  assert.equal(gateCalls, 1)
+  assert.equal(approved, 'published')
+
+  // 2. Aborting the outer signal while a gate approval is pending must abort gateSignal cleanly.
+  const outer = new AbortController()
+  let seenGateSignal = null
+  const abortedRun = gateScope.run(async (_action, gateSignal) => {
+    seenGateSignal = gateSignal
+    await new Promise((_resolve, reject) => {
+      gateSignal.addEventListener('abort', () => reject(new Error('approval cancelled')), { once: true })
+    })
+  }, () => session.runScript('await click("e1"); return "never"', { sessionId: 'main-1' }, outer.signal, { timeout: 5_000 }))
+  // Wait briefly until the gate starts waiting, then abort outer signal.
+  const startWait = Date.now()
+  while (!seenGateSignal && Date.now() - startWait < 2_000) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(seenGateSignal, 'gate should receive child AbortSignal')
+  assert.equal(seenGateSignal.aborted, false)
+  outer.abort(new Error('user stopped turn'))
+  await assert.rejects(abortedRun, /user stopped turn/)
+  assert.equal(seenGateSignal.aborted, true, 'gateSignal must abort when script terminates so no approval card lingers')
   await session.close()
 })

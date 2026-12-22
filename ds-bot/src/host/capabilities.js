@@ -2564,11 +2564,16 @@ export function install(rt) {
       // into `deliveredEntries`. Keep `pendingCompactionRefresh` intact so the NEXT
       // system-prompt/assemble still refreshes to the live catalog for the new window.
       const restored = parseCommittedFeaturePacks(target)
+      const prior = priorDeliveredBySession.get(sessionId)
       let liveEntries
       for (const [name, summary] of restored.deliveredEntries) {
         if (summary !== null) continue
-        liveEntries ??= renderCatalogData(sessionId).entries
-        restored.deliveredEntries.set(name, liveEntries.get(name) ?? '')
+        if (prior?.has(name)) {
+          restored.deliveredEntries.set(name, prior.get(name))
+        } else {
+          liveEntries ??= renderCatalogData(sessionId).entries
+          restored.deliveredEntries.set(name, liveEntries.get(name) ?? '')
+        }
       }
       const entry = { epoch, text: restored.text, deliveredEntries: restored.deliveredEntries }
       frozenCatalogs.set(sessionId, entry)

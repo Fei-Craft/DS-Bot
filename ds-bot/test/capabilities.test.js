@@ -2344,6 +2344,23 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   commitHead(refreshedDirect)
   const directFoldedDelta = rt.consumeFeaturePackDelta('chief', committedSession)
   assert.match(directFoldedDelta.text, /Updated.*pack-00: Pre-compact folded edit/, 'pre-compaction edit on collapsed pack must not be dropped when finishFeaturePacks clears frozenCatalogs')
+  await commitDelta(directFoldedDelta)
+
+  // 4d. Editing a collapsed pack BEFORE compaction/summary AND running consumeFeaturePackDelta
+  //     BEFORE next render() must use priorDeliveredBySession (D0) rather than hydrating live D1!
+  await rt.capabilitySave({ name: 'pack-00', kind: 'skill', content: 'body', description: `Pre-compact delta-first edit ${'k'.repeat(90)}` }, { ui: true })
+  const deltaFirstCompactSeq = events.length
+  events.push({ type: 'compaction/summary', data: { summary: 'delta-first compact' } })
+  committedSession.surface.nodes = [0, deltaFirstCompactSeq]
+  epoch = 6
+  await finish(committedSession, { type: 'compaction/summary' })
+  const deltaFirstNotice = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(deltaFirstNotice.text, /Updated.*pack-00: Pre-compact delta-first edit/, 'consumeFeaturePackDelta right after compaction must restore D0 from priorDeliveredBySession instead of live D1')
+  await commitDelta(deltaFirstNotice)
+  const refreshedAfterDeltaFirst = render()
+  assert.match(refreshedAfterDeltaFirst, /- pack-00\n/)
+  commitHead(refreshedAfterDeltaFirst)
+  assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 })
 
 test('feature catalog invalidates pre-commit budget-folded edits and recovers committed baseline across cold restarts', async t => {
