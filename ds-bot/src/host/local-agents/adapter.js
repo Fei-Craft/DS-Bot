@@ -284,6 +284,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.globalModelEpoch = 0
     this.modelEpochs = new Map() // route -> monotonic epoch for modelCache writes
     this.identityInvalidated = new Set() // routes whose old identity's saved models stay unserved until a fresh listing
+    this.workspaceModelRevisions = new Map() // route -> bump when a workspace listing refresh changes choices
+    this.backgroundRevalidations = new Map() // route -> in-flight stale SWR revalidation
     this.closingRoutes = new Map() // route -> in-flight closeRoute promise
     this.routeGates = new Map() // route -> [{gate, release}] identity-change holds
     this.routeIdentityEpochs = new Map() // route -> monotonic epoch bumped on gateRoute / closeRoute
@@ -661,11 +663,20 @@ export class LocalAgentAdapter extends LlmAdapter {
     const fresh = typeof meta?.at === 'number' && now - meta.at < MODEL_CACHE_TTL_MS
     const cooling = typeof meta?.failedAt === 'number' && now - meta.failedAt < MODEL_CACHE_FAILURE_RETRY_MS
     if (fresh || cooling) return this.listModels(route)
-    const revalidate = async () => {
-      if (beforeRefresh !== undefined) await beforeRefresh()
-      await this.refreshModels(route)
+    if (!this.backgroundRevalidations.has(route)) {
+      const revalidate = async () => {
+        if (beforeRefresh !== undefined) await beforeRefresh()
+        // A concurrent stale read may have refreshed this route while this one
+        // waited; never start a second CLI probe on an already-fresh cache.
+        const latest = this.modelFreshness.get(route)
+        if (typeof latest?.at === 'number' && this.nowMs() - latest.at < MODEL_CACHE_TTL_MS) return
+        await this.refreshModels(route)
+      }
+      const pending = revalidate().catch(() => {}).finally(() => {
+        if (this.backgroundRevalidations.get(route) === pending) this.backgroundRevalidations.delete(route)
+      })
+      this.backgroundRevalidations.set(route, pending)
     }
-    void revalidate().catch(() => {})
     return this.listModels(route)
   }
 
@@ -711,7 +722,8 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   async probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh) {
     const epoch = this.modelEpochOf(route)
-    const previous = new Map((this.workspaceProbesFor(route).get(listingKey)?.choices ?? [])
+    const previousChoices = this.workspaceProbesFor(route).get(listingKey)?.choices
+    const previous = new Map((previousChoices ?? [])
       .filter(entry => entry?.id !== 'default' && entry?.reasoning !== undefined)
       .map(entry => [entry.id, entry.reasoning]))
     let inspected
@@ -740,6 +752,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       probes.set(listingKey, { at: this.nowMs(), choices })
       for (const model of available) {
         if (inspected?.has(model.id) || model.reasoning !== undefined) probes.set(`${cwd}\u0000${model.id}`, listing)
+      }
+      if (previousChoices !== undefined && JSON.stringify(previousChoices) !== JSON.stringify(choices)) {
+        this.workspaceModelRevisions.set(route, (this.workspaceModelRevisions.get(route) ?? 0) + 1)
+        this.deps.rt?.publishFeed?.('live', {})
       }
     }
     return choices
@@ -845,6 +861,13 @@ export class LocalAgentAdapter extends LlmAdapter {
       if (scoped && !engine?.hasProbedThoughtOptions?.(workspace, [model.id])) return model
       return { ...model, reasoning: { efforts: [] } }
     }))
+  }
+
+  workspaceModelsKey() {
+    return [...this.workspaceModelRevisions.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([route, revision]) => `${route}:${revision}`)
+      .join(',')
   }
 
   dropModelCache(route) {

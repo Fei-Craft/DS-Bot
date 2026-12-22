@@ -253,6 +253,19 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
   useEscape(cancelRename, editing)
   const [error, setError] = useState('')
   const bot = owner
+  // A Bot shown with a group context follows the host's folder priority: the
+  // group's folder, its member override (null means the team workspace), then
+  // the Bot's own. The group selected for the Bot's model list must match the
+  // folder its turns actually run in.
+  const modelWorkDir = bot === undefined
+    ? undefined
+    : room === undefined
+      ? bot.workDir ?? ''
+      : room.workDir !== undefined
+        ? room.workDir
+        : Object.hasOwn(room.memberDirs ?? {}, bot.id)
+          ? room.memberDirs[bot.id] ?? ''
+          : bot.workDir ?? ''
   const tabs = [
     'details',
     ...(bot ? ['browser'] : []),
@@ -372,7 +385,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
         h(RunStats, { key: 'stats', bot, part, running, actions }),
         h('div', { key: 'model', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Model')),
-          h(ModelMenu, { bot, roster, actions, run, workDir: bot.workDir ?? '', wide: true, inline: true, allowEngineSwitch: true, disabled: Boolean(roster.readOnly) }),
+          h(ModelMenu, { bot, roster, actions, run, workDir: modelWorkDir, wide: true, inline: true, allowEngineSwitch: true, disabled: Boolean(roster.readOnly) }),
           modelOf(bot, roster) ? null : h('div', { className: 'bt-note' }, t('Pick a model and {name} can start.', { name: bot.name })),
         ),
         h(PermissionRow, { key: 'permission', bot, roster, actions, run }),

@@ -751,6 +751,36 @@ test('the inline engine picker lists and refreshes OpenCode in the existing Botâ
   drawer.unmount()
 })
 
+test('a host workspace key change re-reads an open scoped picker', async () => {
+  const route = 'local-opencode'
+  const current = `${route}/current`
+  let list = [{ id: 'default' }, { id: 'current' }]
+  const calls = []
+  const actions = {
+    agentModels: async (route, options) => { calls.push([route, options]); return list },
+    efforts: async () => ({ efforts: [] }),
+  }
+  const roster = {
+    models: [{ ref: current, provider: route, id: 'current', name: 'Current' }],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: current, workDir: '/repo-a' },
+    roster, actions, run: p => p, workDir: '/repo-a', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  assert.deepEqual(plain(calls.at(-1)), [route, { workDir: '/repo-a' }])
+  list = [{ id: 'default' }, { id: 'current' }, { id: 'new' }]
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.ok(calls.length >= 2, 'the changed host workspace key asks the route again')
+  const local = nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  assert.ok(local.props.rosterModels.some(model => model.ref === `${route}/new`))
+  view.unmount()
+})
+
 test('Classic compact single-CLI picker inherits the same refresh control', async () => {
   const calls = []
   const pending = []

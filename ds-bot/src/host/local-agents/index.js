@@ -1723,6 +1723,7 @@ export function install(rt, {
     isLocalAgentRoute, isLocalAgentRef, engineOf, engineOfBot, localAgentOf, isLocalAgentSession,
     localAgentCapability,
     localAgentRoutes: allRoutes, localAgentsEndpoint, localAgentModels, localAgentWorkspaceModels,
+    localAgentWorkspaceModelsKey: () => adapter.workspaceModelsKey(),
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),
     withLocalAgentWorkspaceModels: (...args) => adapter.withWorkspaceModels(...args),
     isLocalAgentAvailable: route => registeredRoutes.has(route),

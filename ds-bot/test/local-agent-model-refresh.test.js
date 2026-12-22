@@ -144,6 +144,56 @@ test('identity invalidation keeps saved models unserved until a fresh listing', 
   assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'm-b'])
 })
 
+test('overlapping stale reads share one background revalidation', async (t) => {
+  let reply = [{ id: 'm-old', name: 'Old' }]
+  let versionCalls = 0
+  const { adapter, calls, clock } = makeAdapter(t, {
+    engines: { [ROUTE_A]: async () => reply },
+  })
+  await adapter.readModels(ROUTE_A)
+  clock.now += MODEL_CACHE_TTL_MS + 1
+  reply = [{ id: 'm-new', name: 'New' }]
+  const beforeRefresh = async () => {
+    versionCalls += 1
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  const first = await adapter.readModels(ROUTE_A, { beforeRefresh })
+  const second = await adapter.readModels(ROUTE_A, { beforeRefresh })
+  assert.deepEqual(first.map(model => model.id), ['default', 'm-old'])
+  assert.deepEqual(second.map(model => model.id), ['default', 'm-old'])
+  await until(() => calls.length === 2, 'the single background probe')
+  await until(() => adapter.modelFreshness.get(ROUTE_A)?.at >= clock.now, 'the refreshed freshness')
+  assert.equal(versionCalls, 1, 'overlapping stale reads share one version check and revalidation')
+  assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'm-new'])
+})
+
+test('a stale workspace SWR read announces its refreshed choices', async (t) => {
+  const route = 'local-opencode'
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-ws-announce-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  let reply = [{ id: 'old', name: 'Old' }]
+  const { adapter } = makeAdapter(t, {
+    engines: {
+      [route]: (options) => {
+        options.publishWorkspaceModels?.(new Map(reply.map(model => [model.id, [{ id: 'low', name: 'Low' }]])))
+        return reply
+      },
+    },
+  })
+  const events = []
+  adapter.deps.rt.publishFeed = (...args) => events.push(args)
+  assert.deepEqual((await adapter.selectableModelsInWorkspace(route, cwd)).map(model => model.id), ['default', 'old'])
+  events.length = 0
+  const revisionBefore = adapter.workspaceModelRevisions.get(route) ?? 0
+  const cached = adapter.workspaceModelProbes.get(route).get(`${cwd}\u0000`)
+  cached.at = 0
+  reply = [{ id: 'new', name: 'New' }]
+  assert.deepEqual((await adapter.selectableModelsInWorkspace(route, cwd)).map(model => model.id), ['default', 'old'], 'the stale list answers at once')
+  await until(() => (adapter.workspaceModelRevisions.get(route) ?? 0) > revisionBefore, 'the workspace revision bump')
+  assert.deepEqual(events, [['live', {}]])
+  assert.deepEqual((await adapter.selectableModelsInWorkspace(route, cwd)).map(model => model.id), ['default', 'new'])
+})
+
 test('a warm probe failure keeps the old list and waits out a 60-second retry cooldown', async (t) => {
   let fail = false
   let reply = [{ id: 'm-old', name: 'Old' }]
@@ -1274,6 +1324,17 @@ async function startHostWithLocalProvider(t) {
   rt.isLocalAgentAvailable = () => true
   return { rt, setLocal: (next) => { local = next } }
 }
+
+test('modelsKey carries host workspace model revisions', async (t) => {
+  const { rt } = await startHostWithLocalProvider(t)
+  let workspace = 'w1'
+  rt.localAgentWorkspaceModelsKey = () => workspace
+  const first = await rt.channelCall('state', {})
+  assert.equal(first.ok, true, JSON.stringify(first))
+  workspace = 'w2'
+  const second = await rt.channelCall('state', { since: first.value.revision, models: first.value.modelsKey })
+  assert.notEqual(second.value.modelsKey, first.value.modelsKey, 'a workspace refresh reaches an open client')
+})
 
 test('modelsKey follows a renamed local-agent model under the same revision', async (t) => {
   const { rt, setLocal } = await startHostWithLocalProvider(t)

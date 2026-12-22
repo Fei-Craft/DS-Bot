@@ -318,16 +318,19 @@ export function install(rt) {
   // changes the view without a new revision.
   let cachedModelsKeyCatalog
   let cachedModelsKeyDefault
+  let cachedModelsKeyWorkspace
   let cachedModelsKeyStr = ''
   const modelsKey = () => {
     const catalog = rt.cachedCatalog()
     const def = rt.cachedDefault() ?? ''
-    if (catalog === cachedModelsKeyCatalog && def === cachedModelsKeyDefault) return cachedModelsKeyStr
+    const workspace = rt.localAgentWorkspaceModelsKey?.() ?? ''
+    if (catalog === cachedModelsKeyCatalog && def === cachedModelsKeyDefault && workspace === cachedModelsKeyWorkspace) return cachedModelsKeyStr
     cachedModelsKeyCatalog = catalog
     cachedModelsKeyDefault = def
+    cachedModelsKeyWorkspace = workspace
     // The display fields matter too: a renamed model (same ref) must still
     // reach an open picker through a same-revision roster update.
-    cachedModelsKeyStr = `${catalog.map(entry => `${entry.ref}\u0000${entry.name ?? ''}\u0000${entry.providerName ?? ''}${entry.input ? `\u0001${entry.input.join('+')}` : ''}${entry.needsKey ? '!' : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}`).join(',')}|${def}`
+    cachedModelsKeyStr = `${catalog.map(entry => `${entry.ref}\u0000${entry.name ?? ''}\u0000${entry.providerName ?? ''}${entry.input ? `\u0001${entry.input.join('+')}` : ''}${entry.needsKey ? '!' : ''}${entry.reasoning ? `:${JSON.stringify(entry.reasoning)}` : ''}`).join(',')}|${def}|${workspace}`
     return cachedModelsKeyStr
   }
   const publicCards = (cards, decorate) => Object.fromEntries(Object.entries(cards ?? {}).map(([sessionId, raw]) => {

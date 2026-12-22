@@ -70,6 +70,25 @@ const menuKeys = (node) => {
   // `items` was built inside the bundle's vm context; a test-context array compares deep-equal.
   return [...items].map(item => (item.sep ? 'sep' : item.key))
 }
+test('a Bot shown with a group context uses the group workspace for its model menu', () => {
+  const shared = { id: 'x', name: 'Shared', sessionId: 'x', model: 'local-opencode/current', workDir: '/bot' }
+  const group = { id: 'x', name: 'Group', named: true, members: ['x'], workDir: '/group' }
+  const modelMenu = node => {
+    if (Array.isArray(node)) return node.map(modelMenu).find(Boolean) ?? null
+    if (node === null || typeof node !== 'object') return null
+    if (node.type?.name === 'ModelMenu') return node
+    for (const child of node.children ?? []) {
+      const found = modelMenu(child)
+      if (found) return found
+    }
+    return null
+  }
+  const base = { ...roster, byId: { x: shared } }
+  assert.equal(modelMenu(drawer('x', {}, { ...base, roomsById: { x: group } }))?.props.workDir, '/group')
+  assert.equal(modelMenu(drawer('x', {}, { ...base, roomsById: { x: { ...group, workDir: undefined, memberDirs: { x: '/member' } } } }))?.props.workDir, '/member')
+  assert.equal(modelMenu(drawer('x', {}, { ...base, roomsById: { x: { ...group, workDir: undefined, memberDirs: { x: null } } } }))?.props.workDir, '')
+})
+
 const menuItem = (node, key) => {
   const button = moreButton(node)
   return [...(button?.children.flat(Infinity).find(child => child?.props?.items)?.props?.items ?? [])].find(item => item.key === key)

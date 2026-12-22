@@ -401,6 +401,13 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState(() => (local ? 'local' : 'model'))
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === 'local')
+  // A background workspace refresh changes the host's workspace key; reopen the
+  // current route's list so an already-open menu receives the refreshed choices.
+  const modelsKey = roster?.modelsKey
+  useEffect(() => {
+    if (!scoped || currentRoute === '' || workspaceModels[currentRoute] === undefined) return
+    void readModels(currentRoute)
+  }, [modelsKey])
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
   const reasoning = useEfforts(served, withEfforts && (!scoped || (scopedResultFor(currentRoute) === undefined ? current !== `${currentRoute}/default` : served !== undefined)) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)
   // The level the Bot runs on: its pick when the model serves it, else the model's own.
