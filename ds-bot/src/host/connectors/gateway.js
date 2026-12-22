@@ -5,6 +5,7 @@
 // When a connector's read-only switch is on, tools/list answers are filtered to
 // readOnlyHint tools and write tools/call is refused locally.
 import { constants as bufferConstants } from 'node:buffer'
+import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { isIP } from 'node:net'
@@ -202,7 +203,7 @@ const validMaxToolsListBytes = (value) => (
     : DEFAULT_MAX_TOOLS_LIST_BYTES
 )
 
-export function createGateway({ credential, readOnly, beforeForward, onUnauthorized, unauthorizedMessage, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
+export function createGateway({ credential, readOnly, beforeForward, onTransportLoss, onUnauthorized, unauthorizedMessage, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
   maxToolsListBytes = validMaxToolsListBytes(maxToolsListBytes)
   const nonce = randomBytes(24).toString('base64url')
   let server = null
@@ -390,11 +391,21 @@ export function createGateway({ credential, readOnly, beforeForward, onUnauthori
       target.username = ''
       target.password = ''
     }
-    const response = await request(target, { method, headers: outgoing, body, signal, headersTimeout: 0, bodyTimeout: 0, allowH2: false })
+    // HTTP/RPC failures still have a response. Only transport loss retires a managed connection.
+    function transportLost(error) {
+      if (!signal.aborted && error?.name !== 'AbortError' && error?.code !== 'UND_ERR_ABORTED') onTransportLoss?.()
+    }
+    let response
+    try {
+      response = await request(target, { method, headers: outgoing, body, signal, headersTimeout: 0, bodyTimeout: 0, allowH2: false })
+    } catch (error) {
+      transportLost(error)
+      throw error
+    }
     const upstream = response.body
     // This listener must exist before refresh awaits: the response can fail
     // before the handler starts consuming it.
-    upstream.on('error', () => {})
+    upstream.on('error', transportLost)
     upstream.statusCode = response.statusCode
     upstream.headers = response.headers
     // GET 405 is the normal answer from servers without a standalone stream.
@@ -664,9 +675,10 @@ export function createGateway({ credential, readOnly, beforeForward, onUnauthori
       session?.reinitAbort?.abort()
       sessions.delete(id)
     },
-    async listen() {
+    async listen(signal) {
+      signal?.throwIfAborted()
       if (server !== null) return
-      server = createServer((req, res) => {
+      const listening = createServer((req, res) => {
         req.on('error', () => res.destroy())
         res.on('error', () => req.destroy())
         const found = /^\/c\/([A-Za-z0-9_-]{1,32})/.exec(req.url ?? '')
@@ -680,12 +692,26 @@ export function createGateway({ credential, readOnly, beforeForward, onUnauthori
           badGateway(res)
         })
       })
-      server.on('error', error => log('ds-bot: connector gateway server failed: %s', error?.code ?? 'error'))
-      await new Promise((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(0, '127.0.0.1', resolve)
-      })
-      port = server.address().port
+      server = listening
+      listening.on('error', error => log('ds-bot: connector gateway server failed: %s', error?.code ?? 'error'))
+      // Closing a pending server can suppress the listening callback entirely.
+      const pending = new AbortController()
+      const cancel = () => pending.abort()
+      listening.once('close', cancel)
+      try {
+        listening.listen(0, '127.0.0.1', () => {
+          if (server !== listening && listening.listening) listening.close()
+        })
+        await once(listening, 'listening', {
+          signal: signal ? AbortSignal.any([signal, pending.signal]) : pending.signal,
+        })
+      } finally {
+        listening.off('close', cancel)
+      }
+      signal?.throwIfAborted()
+      const address = listening.address()
+      if (server !== listening || !address) throw new Error('Gateway startup cancelled')
+      port = address.port
     },
     async close() {
       for (const controller of active) controller.abort()

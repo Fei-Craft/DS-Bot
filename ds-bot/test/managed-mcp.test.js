@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, Server } from 'node:http'
 import { once } from 'node:events'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -88,7 +88,7 @@ async function endpoint(t, redirect, respond) {
   })
   await new Promise(resolve => service.listen(0, '127.0.0.1', resolve))
   t.after(() => { service.closeAllConnections(); service.close() })
-  return { requests, server: { type: 'streamable-http', url: 'http://127.0.0.1:' + service.address().port + '/rpc',
+  return { service, requests, server: { type: 'streamable-http', url: 'http://127.0.0.1:' + service.address().port + '/rpc',
     headers: { 'X-Test': '${credential:untrusted}' } } }
 }
 
@@ -400,4 +400,89 @@ test('HTTP without a disconnect observer fails before binding or opening the gat
   await assert.rejects(f.open({ load: async () => ({ ...client, connectionStatusOf: undefined }) }))
   assert.equal(f.reads.length, 0)
   assert.equal(requests.length, 0)
+})
+
+async function assertPortClosed(port) {
+  const socket = connect(port, '127.0.0.1')
+  try {
+    await assert.rejects(once(socket, 'connect'), { code: 'ECONNREFUSED' })
+  } finally {
+    socket.destroy()
+  }
+}
+
+test('aborting pending HTTP listen settles startup once and leaves no gateway', async t => {
+  const { server, requests } = await endpoint(t)
+  const f = await fixture(t, server)
+  const original = Server.prototype.emit
+  let port, closes = 0
+  // Hold the listening notification after the OS has bound a real port.
+  const hook = t.mock.method(Server.prototype, 'emit', function (event, ...args) {
+    if (event === 'listening') {
+      port = this.address().port
+      this.on('close', () => { closes++ })
+      f.signal.abort()
+      return true
+    }
+    return original.call(this, event, ...args)
+  })
+  const timeout = AbortSignal.timeout(3000)
+  try {
+    await assert.rejects(Promise.race([f.open(), once(timeout, 'abort')]), /Managed MCP unavailable/)
+  } finally {
+    hook.mock.restore()
+  }
+  assert.equal(closes, 1)
+  assert.equal(f.reads.length, 0)
+  assert.equal(requests.length, 0)
+  await assertPortClosed(port)
+})
+
+test('upstream transport loss retires a connected HTTP gateway and its binding', async t => {
+  const { server, service } = await endpoint(t)
+  const f = await fixture(t, server)
+  let lifetime, port, stops = 0
+  const handle = await f.open({
+    approve(_, __, signal) {
+      if (!lifetime) signal.addEventListener('abort', () => { stops++ })
+      lifetime = signal
+      return true
+    },
+    load: async () => ({ ...client, apply(ctx, config) {
+      port = Number(new URL(config.url).port)
+      return client.apply(ctx, config)
+    }, connectionStatusOf: () => ({ current: () => ({ state: 'connected' }), onChange: () => () => {} }) }),
+  })
+  assert.equal((await handle.call('echo', {})).content[0].text, 'remote')
+  const closed = once(service, 'close')
+  service.close()
+  service.closeAllConnections()
+  await closed
+  await assert.rejects(handle.call('echo', {}), /Managed MCP unavailable/)
+  assert.equal(lifetime.aborted, true)
+  await assertPortClosed(port)
+  await assert.rejects(handle.listTools())
+  assert.equal(handle.release(), handle.release())
+  await handle.release()
+  assert.equal(stops, 1)
+  assert.equal(f.reads.length, 1)
+})
+
+test('a truncated upstream HTTP response releases the managed connection', async t => {
+  const { server } = await endpoint(t, null, (rpc, res) => {
+    if (rpc.id === undefined) return res.writeHead(202).end()
+    if (rpc.method === 'tools/call') {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1024' })
+      res.write('{', () => res.destroy())
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply(rpc)))
+  })
+  const f = await fixture(t, server)
+  let lifetime
+  const handle = await f.open({ approve(_, __, signal) { lifetime = signal; return true } })
+  await assert.rejects(handle.call('echo', {}))
+  assert.equal(lifetime.aborted, true)
+  await assert.rejects(handle.listTools())
+  await handle.release()
 })

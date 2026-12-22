@@ -57,14 +57,16 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
     let gateway, stdio, fiber, unwatch, closing, value, boundFields
     function release() {
       if (!closing) {
+        // Publish the shared close promise before abort listeners can re-enter release().
+        closing = Promise.resolve().then(async () => {
+          const results = await Promise.allSettled([gateway?.close(), stdio?.close(), fiber?.dispose()])
+          if (results.some(result => result.status === 'rejected')) throw denied()
+        })
         signal.removeEventListener('abort', release)
         unwatch?.()
         controller.abort()
         if (boundFields) delete boundFields[binding.field]
         value = undefined
-        closing = Promise.allSettled([gateway?.close(), stdio?.close(), fiber?.dispose()]).then(results => {
-          if (results.some(result => result.status === 'rejected')) throw denied()
-        })
         closing.catch(() => {})
       }
       return closing
@@ -158,6 +160,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       if (initial.transport === 'streamable-http') {
         if (typeof client.connectionStatusOf !== 'function') throw denied()
         gateway = createGateway({ credential: id => id === serverName && !controller.signal.aborted ? initial : undefined,
+          onTransportLoss: release,
           readOnly: () => false,
           onUnauthorized: () => false,
           unauthorizedMessage: 'The managed plugin MCP server rejected the credentials.',
@@ -169,11 +172,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
               if (Array.isArray(rpc) || rpc?.method === 'tools/call') throw denied()
             }
           } })
-        await gateway.listen()
-        if (controller.signal.aborted) {
-          await gateway.close()
-          throw denied()
-        }
+        await gateway.listen(controller.signal)
       }
       await check('connect')
       if (binding) {
