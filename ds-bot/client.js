@@ -505,6 +505,7 @@ var init_zh = __esm({
       "Scanned — confirm on the phone": "已扫码，请在手机上确认",
       "Code expired": "二维码已过期",
       "Could not connect: {error}": "连接失败：{error}",
+      "Not available on a local CLI": "本地 CLI 上不可用",
       "Bot mode could not be set up here: {error}": "这里无法启用 Bot 模式：{error}",
       "Connected as {account}": "已连接：{account}",
       Connected: "已连接",
@@ -4943,6 +4944,7 @@ var init_ja = __esm({
       "Scanned — confirm on the phone": "スキャン完了 — スマートフォンで確認してください",
       "Code expired": "QR コードの有効期限が切れました",
       "Could not connect: {error}": "接続できませんでした: {error}",
+      "Not available on a local CLI": "ローカル CLI では利用できません",
       "Bot mode could not be set up here: {error}": "ここでは Bot モードを設定できませんでした: {error}",
       "Connected as {account}": "{account} として接続中",
       "Connected": "接続済み",
@@ -9646,6 +9648,7 @@ var init_ko = __esm({
       "Scanned — confirm on the phone": "스캔 완료 — 휴대폰에서 확인하세요",
       "Code expired": "QR 코드 만료됨",
       "Could not connect: {error}": "연결 실패: {error}",
+      "Not available on a local CLI": "로컬 CLI에서는 사용할 수 없음",
       "Bot mode could not be set up here: {error}": "여기서 Bot 모드를 설정할 수 없습니다: {error}",
       "Connected as {account}": "{account} 계정으로 연결됨",
       Connected: "연결됨",
@@ -14392,6 +14395,7 @@ var init_es = __esm({
       "Scanned — confirm on the phone": "Escaneado: confirma en el teléfono",
       "Code expired": "Código caducado",
       "Could not connect: {error}": "No se pudo conectar: {error}",
+      "Not available on a local CLI": "No disponible en una CLI local",
       "Bot mode could not be set up here: {error}": "No se pudo configurar el modo Bot aquí: {error}",
       "Connected as {account}": "Conectado como {account}",
       Connected: "Conectado",
@@ -19136,6 +19140,7 @@ var init_fr = __esm({
       "Scanned — confirm on the phone": "Scanné — confirmez sur le téléphone",
       "Code expired": "Code expiré",
       "Could not connect: {error}": "Connexion impossible : {error}",
+      "Not available on a local CLI": "Non disponible sur une CLI locale",
       "Bot mode could not be set up here: {error}": "Impossible de configurer le mode Bot ici : {error}",
       "Connected as {account}": "Connecté en tant que {account}",
       "Connected": "Connecté",
@@ -23839,6 +23844,7 @@ var init_de = __esm({
       "Scanned — confirm on the phone": "Gescannt – bitte auf dem Telefon bestätigen",
       "Code expired": "QR-Code abgelaufen",
       "Could not connect: {error}": "Verbindung fehlgeschlagen: {error}",
+      "Not available on a local CLI": "Auf einer lokalen CLI nicht verfügbar",
       "Bot mode could not be set up here: {error}": "Bot-Modus konnte hier nicht eingerichtet werden: {error}",
       "Connected as {account}": "Verbunden als {account}",
       Connected: "Verbunden",
@@ -52071,6 +52077,7 @@ function botEngineOf(bot) {
   if (typeof bot?.engine === "string" && bot.engine !== "" && bot.engine !== "dsh") return bot.engine;
   return engineOfRef(bot?.model ?? bot?.appliedModel);
 }
+var isLocalAgentBot = (bot) => botEngineOf(bot) !== void 0;
 function isEngineSwitch(bot, targetRef) {
   if (!targetRef) return false;
   return botEngineOf(bot) !== engineOfRef(targetRef);
@@ -74686,7 +74693,7 @@ var parseMap = (text, label) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(t("{label} must be a JSON object.", { label }));
   return value;
 };
-var statusText = (status) => !status ? void 0 : status.state === "ready" ? t("Ready") : status.state === "needs-approval" ? t("Needs approval") : status.state === "error" ? t("Could not connect: {error}", { error: status.error ?? "" }) : t("Connecting…");
+var statusText = (status) => !status ? void 0 : status.state === "ready" ? t("Ready") : status.state === "needs-approval" ? t("Needs approval") : status.state === "error" ? t("Could not connect: {error}", { error: status.error ?? "" }) : status.state === "unsupported" ? t("Not available on a local CLI") : t("Connecting…");
 function Field({ label, value, onChange, multiline = false, disabled = false, placeholder }) {
   return (0, import_react50.createElement)(
     "label",
@@ -74930,6 +74937,8 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
   const savedMode = (name) => attached.has(name) ? "always" : catalog.has(name) ? "catalog" : "off";
   const modeOf2 = (name) => pending.current.get(name)?.desired ?? savedMode(name);
   const statuses = roster.capabilityStatuses?.[bot.id] ?? {};
+  const localBot = isLocalAgentBot(bot);
+  const routeUnreachable = (item) => localBot && (item.kind === "mcp" || item.kind === "skill" || item.kind === "pack");
   if (items.length === 0) return null;
   return (0, import_react50.createElement)(
     Card,
@@ -74939,8 +74948,12 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
       const saved = savedMode(item.name);
       const mode = modeOf2(item.name);
       const sources = mode !== "always" ? items.filter((pack) => pack.kind === "pack" && pack.items?.includes(item.name) && (modeOf2(pack.name) === "always" || mode === "off" && modeOf2(pack.name) === "catalog")) : [];
-      const needsApproval = (mode !== "off" || sources.length > 0) && item.kind === "mcp" && item.transport === "stdio" && !item.approved;
-      const hint = mode === "always" && !needsApproval ? statusText(statuses[item.name]) : void 0;
+      const status = statuses[item.name];
+      const active = mode !== "off" || sources.length > 0;
+      const unreachableByRoute = routeUnreachable(item);
+      const unreachable = unreachableByRoute || status?.state === "unsupported";
+      const needsApproval = active && item.kind === "mcp" && item.transport === "stdio" && !item.approved && !unreachable;
+      const hint = !active ? void 0 : unreachable ? t("Not available on a local CLI") : mode === "always" && !needsApproval ? statusText(status) : void 0;
       const catalogOnly = item.builtin || item.kind === "pack" && item.items?.some((name) => builtinNames.has(name));
       const options = [["catalog", "In catalog"], ["off", "Off"]];
       if (!catalogOnly) options.unshift(["always", "Always on"]);
@@ -77039,13 +77052,13 @@ function ApprovalSettings({ target, group = false, roster, Card }) {
 // src/client/bot-connectors.js
 var import_react56 = require("react");
 init_i18n();
-var isLocalAgentBot = (bot) => typeof bot?.engine === "string" && bot.engine !== "" && bot.engine !== "dsh" || isLocalRoute(bot?.model ?? bot?.appliedModel);
+var isLocalAgentBot2 = (bot) => typeof bot?.engine === "string" && bot.engine !== "" && bot.engine !== "dsh" || isLocalRoute(bot?.model ?? bot?.appliedModel);
 function BotConnectors({ bot, roster, actions, run: run2, Card, disabled = false }) {
   const data = roster?.connectors;
   const list = (data?.connectors ?? []).filter((c) => c.state === "ready");
   const mailOn = (data?.mail?.accounts ?? []).length > 0;
   if (list.length === 0 && !mailOn) return null;
-  const local = isLocalAgentBot(bot);
+  const local = isLocalAgentBot2(bot);
   const mailRow = mailOn ? [{ id: "mail", name: t("Mailbox"), offFor: data.mail?.offFor ?? [] }] : [];
   const switchFor = (connector) => {
     const off = (connector.offFor ?? []).includes(bot.id);
@@ -92407,7 +92420,7 @@ function ConnectorBotsSection({ connector, bots, actions, run: run2, readOnly = 
   const list = Array.isArray(bots) ? bots : [];
   if (list.length === 0) return null;
   const bridged = connector.bridged === true || connector.id === "x";
-  const eligible = bridged ? list : list.filter((bot) => !isLocalAgentBot(bot));
+  const eligible = bridged ? list : list.filter((bot) => !isLocalAgentBot2(bot));
   if (eligible.length === 0) return null;
   const offFor = Array.isArray(connector.offFor) ? connector.offFor : [];
   const toggleBot = (botId, checked) => {

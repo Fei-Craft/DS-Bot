@@ -8,6 +8,9 @@ const STATE_RANK: Record<string, number> = {
   'needs-approval': 3,
   connecting: 2,
   ready: 1,
+  // A capability this Bot can never reach: real information, but a failure or a pending approval
+  // elsewhere still describes more of the picture.
+  unsupported: 0,
 }
 
 const isStatus = (value: unknown): value is CapabilityStatus =>
@@ -70,7 +73,7 @@ export function unapprovedCapabilitiesFor(
     seen.add(childName)
     const child = byName.get(childName)
     if (child?.kind !== 'mcp' || child.transport !== 'stdio') continue
-    if (child.approved === false || capabilityStatusFor(statuses, child.name, { bots, item: child })?.state === 'needs-approval') {
+    if (capabilityStatusFor(statuses, child.name, { bots, item: child })?.state === 'needs-approval') {
       targets.push(child.name)
     }
   }
@@ -87,5 +90,6 @@ export const capabilityStatusText = (status?: CapabilityStatus) => {
   return status.state === 'ready' ? t('Ready')
     : status.state === 'needs-approval' ? t('Needs approval')
       : status.state === 'error' ? t('Could not connect: {error}', { error: status.error ?? '' })
-        : t('Connecting…')
+        : status.state === 'unsupported' ? t('Not available on a local CLI')
+          : t('Connecting…')
 }

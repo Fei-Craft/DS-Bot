@@ -596,6 +596,7 @@ export const DE = {
   'Scanned — confirm on the phone': 'Gescannt – bitte auf dem Telefon bestätigen',
   'Code expired': 'QR-Code abgelaufen',
   'Could not connect: {error}': 'Verbindung fehlgeschlagen: {error}',
+'Not available on a local CLI': 'Auf einer lokalen CLI nicht verfügbar',
   'Bot mode could not be set up here: {error}': 'Bot-Modus konnte hier nicht eingerichtet werden: {error}',
   'Connected as {account}': 'Verbunden als {account}',
   Connected: 'Verbunden',

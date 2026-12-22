@@ -593,6 +593,7 @@ export const JA = {
   "Scanned — confirm on the phone": "スキャン完了 — スマートフォンで確認してください",
   "Code expired": "QR コードの有効期限が切れました",
   "Could not connect: {error}": "接続できませんでした: {error}",
+"Not available on a local CLI": "ローカル CLI では利用できません",
   "Bot mode could not be set up here: {error}": "ここでは Bot モードを設定できませんでした: {error}",
   "Connected as {account}": "{account} として接続中",
   "Connected": "接続済み",

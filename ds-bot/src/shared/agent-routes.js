@@ -85,6 +85,10 @@ export function botEngineOf(bot) {
   return engineOfRef(bot?.model ?? bot?.appliedModel)
 }
 
+// True when the Bot's own shell runs a local CLI: it never receives DSH-mounted MCP connectors
+// or a local CLI's own tooling, only DS Bot's bridged team tools (#3895).
+export const isLocalAgentBot = bot => botEngineOf(bot) !== undefined
+
 // True when picking `targetRef` moves `bot` between built-in models and a local CLI,
 // or from one local CLI to another.
 export function isEngineSwitch(bot, targetRef) {

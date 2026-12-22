@@ -72,3 +72,40 @@ test('known statuses keep their text and an unknown state stays connecting', (t)
   assert.equal(capabilityStatusText({ state: 'error', error: 'ECONNREFUSED' }), 'Could not connect: ECONNREFUSED')
   assert.equal(capabilityStatusText({ state: 'something-new' }), 'Connecting…')
 })
+
+// A capability the Bot can never reach is reported as such, not as a connection that never
+// finishes: the host sends `unsupported` for MCP and skills on a local CLI Bot (#3895).
+test('an unreachable capability says so instead of connecting forever', (t) => {
+  t.after(() => setLang('system'))
+  setLang('zh')
+  assert.equal(capabilityStatusText({ state: 'unsupported' }), '本地 CLI 上不可用')
+  setLang('en')
+  assert.equal(capabilityStatusText({ state: 'unsupported' }), 'Not available on a local CLI')
+  // It is real information, but a failure or a pending approval still says more.
+  const statuses = { botA: { echo: { state: 'unsupported' } }, botB: { echo: { state: 'error', error: 'ECONNREFUSED' } } }
+  assert.deepEqual(capabilityStatusFor(statuses, 'echo', { bots: [{ id: 'botA' }, { id: 'botB' }] }), { state: 'error', error: 'ECONNREFUSED' })
+  assert.deepEqual(capabilityStatusFor({ botA: { echo: { state: 'unsupported' } } }, 'echo', { bots: [{ id: 'botA' }] }), { state: 'unsupported' })
+})
+
+// The host reports catalog-only entries, pack children and empty packs on a local CLI as
+// `unsupported`; the phone must show that instead of falling back to an approval button.
+test('an unsupported local-CLI capability hides the approval prompt and button', (t) => {
+  t.after(() => setLang('system'))
+  const items = [
+    { name: 'echo', kind: 'mcp', transport: 'stdio', approved: false },
+    { name: 'bundle', kind: 'pack', items: ['echo'] },
+  ]
+  const statuses = { local: { echo: { state: 'unsupported' }, bundle: { state: 'unsupported' } } }
+  const bots = [{ id: 'local' }]
+  setLang('en')
+  assert.deepEqual(capabilityStatusFor(statuses, 'echo', { bots, item: items[0] }), { state: 'unsupported' })
+  assert.equal(capabilityStatusText(capabilityStatusFor(statuses, 'echo', { bots, item: items[0] })), 'Not available on a local CLI')
+  assert.deepEqual(unapprovedCapabilitiesFor(items, statuses, items[0], bots), [])
+  // A pack row must not offer approval for a child that is unreachable.
+  assert.deepEqual(unapprovedCapabilitiesFor(items, statuses, items[1], bots), [])
+  // A model-route Bot with the same unapproved stdio MCP still gets needs-approval and the button.
+  const modelStatuses = { model: {} }
+  assert.deepEqual(capabilityStatusFor(modelStatuses, 'echo', { bots: [{ id: 'model' }], item: items[0] }), { state: 'needs-approval' })
+  assert.deepEqual(unapprovedCapabilitiesFor(items, modelStatuses, items[0], [{ id: 'model' }]), ['echo'])
+  assert.deepEqual(unapprovedCapabilitiesFor(items, modelStatuses, items[1], [{ id: 'model' }]), ['echo'])
+})
