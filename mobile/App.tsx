@@ -65,7 +65,10 @@ function useLang(): string | undefined {
     read()
     const offPrefs = onPrefsChange(read)
     const offLang = onLangChange(syncDisplay)
-    return () => { alive = false; offPrefs(); offLang() }
+    const appSub = AppState.addEventListener('change', state => {
+      if (state === 'active' && getLang() === 'system') read()
+    })
+    return () => { alive = false; offPrefs(); offLang(); appSub.remove() }
   }, [])
   return langKey
 }

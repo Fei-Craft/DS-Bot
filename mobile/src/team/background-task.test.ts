@@ -19,6 +19,7 @@ interface BgMocks {
   savedCursors: { hostId: string; boot: string; seq: number }[]
   delivered: { notice: any; options: any }[]
   statusTexts: string[]
+  refreshedChannelLocales: string[]
   liveUpdates: any[]
   liveClears: number
   openImpl: () => Promise<any>
@@ -37,6 +38,7 @@ const mocks: BgMocks = {
   savedCursors: [],
   delivered: [],
   statusTexts: [],
+  refreshedChannelLocales: [],
   liveUpdates: [],
   liveClears: 0,
   openImpl: async () => ({
@@ -135,6 +137,9 @@ before(async () => {
           shortCircuit: true,
           source: `
             export const onStopKeepalive = () => () => {}
+            export const refreshNotificationChannels = async (locale) => {
+              globalThis.__bgMocks.refreshedChannelLocales.push(locale)
+            }
             export const updateBackgroundStatusText = async (text) => {
               globalThis.__bgMocks.statusTexts.push(text)
               if (globalThis.__bgMocks.statusTextImpl) await globalThis.__bgMocks.statusTextImpl(text)
@@ -780,4 +785,17 @@ test('keepalive exits immediately on ANDROID_RELAY_TLS_REQUIRED without looping 
   assert.equal(finished, 'exited')
   assert.equal(openCount, 1, 'keepalive must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.ok(!mocks.statusTexts.includes('Reconnecting…'), 'keepalive must not cycle notification to Reconnecting…')
+})
+
+test('background task refreshes Android notification channels with auto in follow-system mode and explicit locale otherwise', async () => {
+  resetMocks()
+  mocks.refreshedChannelLocales = []
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'off' }
+  await bgMod.runBackgroundTask({ kind: 'sync' })
+  assert.deepEqual(mocks.refreshedChannelLocales, ['auto'])
+
+  mocks.refreshedChannelLocales = []
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'off', lang: 'ja' }
+  await bgMod.runBackgroundTask({ kind: 'sync' })
+  assert.deepEqual(mocks.refreshedChannelLocales, ['ja'])
 })

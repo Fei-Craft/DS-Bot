@@ -14,7 +14,7 @@ import { createNoticeCursor, type NoticeCursorAnswer } from './notices.ts'
 import { loadNoticeCursor, saveNoticeCursor } from './notice-cursor-store.ts'
 import { deliverSystemNotice, isForegroundLinkOnline } from './notification-bridge.ts'
 import { readNotifyPrefsFromRecord, type NoticeEntry } from './notifications.ts'
-import { onStopKeepalive, updateBackgroundStatusText } from './notifications-native'
+import { onStopKeepalive, refreshNotificationChannels, updateBackgroundStatusText } from './notifications-native'
 
 const DEMO = process.env.EXPO_PUBLIC_DSB_DEMO === '1'
 export const BG_LIVE_DEBOUNCE_MS = 800
@@ -39,6 +39,9 @@ async function applyStoredLanguage(): Promise<void> {
   const lang = normalizeMobileLangPref(prefs.lang) as LangPref
   setLang(lang)
   await ensureLang(lang).catch(() => {})
+  if (Platform.OS === 'android') {
+    await refreshNotificationChannels(lang === 'system' ? 'auto' : lang).catch(() => {})
+  }
 }
 
 async function handlePushWakeup(rawPayload?: string): Promise<void> {

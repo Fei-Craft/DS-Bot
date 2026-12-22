@@ -11,7 +11,7 @@ export const MOBILE_ZH_TW: Record<string, string> = {
   "Start a new part in a group chat from the computer.": "群聊換段請在電腦上操作。",
   "This is not a DS Bot pairing code.": "這不是 DS Bot 配對碼。",
   "DS Bot is open in another tab": "DS Bot 已在另一個分頁中開啟",
-  "This browser cannot keep a single DS Bot tab active. Use a browser with Web Locks over HTTPS or localhost.": "此瀏覽器無法確保只有一個 DS Bot 分頁處於活動狀態。請使用支援 Web Locks 的瀏覽器，並通過 HTTPS 或 localhost 存取。",
+  "This browser cannot keep a single DS Bot tab active. Use a browser with Web Locks over HTTPS or localhost.": "此瀏覽器無法確保只有一個 DS Bot 分頁處於活動狀態。請使用支援 Web Locks 的瀏覽器，並透過 HTTPS 或 localhost 存取。",
   "On the computer, open DS Bot, go to Settings → Phone and copy the pairing link. Paste it here.": "在電腦上開啟 DS Bot，進入設定 → 手機，複製配對連結並貼上到這裡。",
   "Pick a folder from Folders.": "請從「資料夾」中選擇一個資料夾。",
   "Wants to send an email": "想傳送一封郵件",

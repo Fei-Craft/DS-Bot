@@ -66,7 +66,7 @@ object DsBotNotifyHelper {
 
   fun normalizeLocale(raw: String?): String? {
     val trimmed = raw?.trim()?.replace('_', '-')?.lowercase(Locale.US) ?: return null
-    if (trimmed.isEmpty() || trimmed == "auto") return null
+    if (trimmed.isEmpty() || trimmed == "auto" || trimmed == "system") return null
     return when {
       trimmed == "zh-tw" || trimmed == "zh-hk" || trimmed == "zh-mo" ||
         trimmed.startsWith("zh-hant") -> "zh-TW"
@@ -201,7 +201,7 @@ object DsBotNotifyHelper {
       val normalized = normalizeLocale(trimmed)
       if (normalized != null) {
         p.edit().putString(KEY_LOCALE, normalized).apply()
-      } else if (trimmed.isEmpty() || trimmed.equals("auto", ignoreCase = true)) {
+      } else if (trimmed.isEmpty() || trimmed.equals("auto", ignoreCase = true) || trimmed.equals("system", ignoreCase = true)) {
         p.edit().remove(KEY_LOCALE).apply()
       }
     }

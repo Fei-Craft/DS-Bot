@@ -36,8 +36,10 @@ const LEGACY_RUNTIME_HANS =
 
 // Curated pre-conversion phrases for unambiguous DS Bot domain terms and Taiwan UI
 // vocabulary (shared by both build-time OpenCC conversion and runtime fallback).
-// Polysemous words (撤销/通过/项目/后台/异常/接口/审核/队列) are intentionally omitted
+// Polysemous words (撤销/项目/后台/异常/接口/审核/队列) are intentionally omitted
 // here so OpenCC `s2twp` or explicit `DICT_OVERRIDES` handle them by context.
+// For `通过`, pass/approve compounds (`已通过`/`全部通过`/`未通过`/`通过的`/etc.) are
+// converted to `通過` before the remaining via/through `通过 → 透過` rule runs.
 const PRE_PHRASES = [
   ['默认 Agent 预设', '預設的 Agent 預設集'],
   ['默认预设', '預設的預設集'],
@@ -109,6 +111,17 @@ const PRE_PHRASES = [
   ['为准', '為準'],
   ['关系', '關係'],
   ['折叠', '摺疊'],
+  ['已通过', '已通過'],
+  ['全部通过', '全部通過'],
+  ['未通过', '未通過'],
+  ['通过的', '通過的'],
+  ['通过验证', '通過驗證'],
+  ['通过校验', '通過校驗'],
+  ['通过审核', '通過審核'],
+  ['通过审批', '通過審批'],
+  ['通过检查', '通過檢查'],
+  ['通过测试', '通過測試'],
+  ['通过', '透過'],
   ['镜像', '鏡像'],
   ['全局', '全域'],
   ['访问', '存取'],

@@ -73,9 +73,7 @@ object DsBotLiveActivity {
     persistEnabled(ctx, parsed.enabled)
 
     handler.post {
-      parsed.locale?.let { locale ->
-        DsBotNotifyHelper.ensureChannels(ctx, locale)
-      }
+      DsBotNotifyHelper.ensureChannels(ctx)
       desiredEnabled = parsed.enabled
       retriedOnce = false
       if (parsed.forceRefresh) {
@@ -293,7 +291,7 @@ object DsBotLiveActivity {
   }
 
   private fun post(ctx: Context, content: DsBotLiveContent, focusAllowed: Boolean) {
-    DsBotNotifyHelper.ensureChannels(ctx, content.locale)
+    DsBotNotifyHelper.ensureChannels(ctx)
     val manager = nm(ctx)
 
     val titleText = content.title

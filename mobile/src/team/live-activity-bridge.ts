@@ -3,7 +3,7 @@ import { AppState, Platform } from 'react-native'
 import type { TeamState } from '../connection.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
 import { onPrefsChange, readPrefs } from '../store.ts'
-import { resolvedLang } from '../ui/i18n.ts'
+import { getLang, resolvedLang } from '../ui/i18n.ts'
 import { useTeam } from './context.tsx'
 import {
   buildLiveActivityPreviewPayload,
@@ -58,7 +58,8 @@ function clearTimers(): void {
 
 export async function refreshNativeLocaleChannels(): Promise<void> {
   if (Platform.OS !== 'android') return
-  await refreshNotificationChannels(resolvedLang())
+  const pref = getLang()
+  await refreshNotificationChannels(pref === 'system' ? 'auto' : pref)
 }
 
 export async function syncLiveActivityFromTeam(
