@@ -39,12 +39,13 @@ function open(home) {
   return { ctx, rt, call }
 }
 
-async function until(read, check) {
-  for (let tries = 0; tries < 200; tries += 1) {
+async function until(read, check, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs
+  do {
     const value = await read()
     if (check(value)) return value
     await new Promise(resolve => setTimeout(resolve, 25))
-  }
+  } while (Date.now() < deadline)
   throw new Error('timed out')
 }
 
@@ -1008,6 +1009,7 @@ test('a foreign or off-port serve route still blocks recovery despite a persiste
     false,
     'a refused bridge never tears anything down either',
   )
+  await runA.ctx.dispose()
 
   // Ownership is scoped to its serve port: a record written for 8443 does not
   // authorize overwriting a route on 8444, even one that looks like ours.
@@ -1029,6 +1031,7 @@ test('a foreign or off-port serve route still blocks recovery despite a persiste
     'the 8443 record never authorizes a write on 8444',
   )
   assert.deepEqual(portFake.state.config.Web['desk.tail99.ts.net:8444'].Handlers['/'], { Proxy: 'http://127.0.0.1:40001' }, 'other-port route untouched')
+  await runB.ctx.dispose()
 
   // A malformed record in an existing phone.json is ignored safely and never
   // authorizes anything.
