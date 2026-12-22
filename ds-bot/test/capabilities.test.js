@@ -2895,4 +2895,35 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
     epoch1Refreshed,
     'same-epoch restart must keep committed node-0 frozen byte-identically',
   )
+
+  // 9. When even name-only lines exceed featurePacksCatalogBudgetTokens, renderCatalogData
+  //    hard-caps the prefix with a `+N more` marker within budget while preserving full
+  //    entries and staying quiet across cold restarts.
+  const hugeState = team()
+  hugeState.capabilities = { items: {} }
+  const hugeNames = []
+  for (let i = 0; i < 60; i += 1) {
+    const name = `very-long-catalog-pack-name-${String(i).padStart(2, '0')}`
+    hugeState.capabilities.items[name] = { name, kind: 'skill', content: 'body', description: 'Long desc' }
+    hugeNames.push(name)
+  }
+  hugeState.bots.chief.packs = hugeNames
+  const hugeEnv = await setup({ state: hugeState })
+  t.after(() => hugeEnv.dispose())
+  hugeEnv.rt.config.featurePacksCatalogBudgetTokens = 120
+  const hugeCatalog = hugeEnv.ctx.sections.get('feature-packs').text({ agent: { id: 'chief' } })
+  assert.match(hugeCatalog, /\+\d+ more packs; call list_capabilities to see all/)
+  assert.ok(hugeCatalog.length <= 480, `hard-capped catalog must fit 120-token budget, got ${hugeCatalog.length} chars`)
+  const hugeSession = {
+    id: 'chief',
+    surface: { nodes: [0] },
+    eventAt: seq => (seq === 0
+      ? { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: hugeCatalog }], source: { kind: 'system-prompt' } } } }
+      : undefined),
+  }
+  const hugeEnvRestart = await setup({ state: hugeState })
+  t.after(() => hugeEnvRestart.dispose())
+  hugeEnvRestart.rt.config.featurePacksCatalogBudgetTokens = 120
+  assert.equal(hugeEnvRestart.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: hugeSession } }), hugeCatalog)
+  assert.equal(hugeEnvRestart.rt.consumeFeaturePackDelta('chief', hugeSession), undefined, 'cold restart of hard-capped catalog must not emit spurious Added notices for truncated tail packs')
 })

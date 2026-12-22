@@ -2385,24 +2385,33 @@ export function install(rt) {
   const FEATURE_PACKS_FOOTER = 'Call use_pack when a task needs one of these packs.'
   const FEATURE_PACKS_OVERFLOW_FOOTER = 'Call use_pack when a task needs one of these packs, or list_capabilities for full descriptions.'
   const FEATURE_PACK_LINE_RE = /^- ([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?::\s*(.*))?$/
+  const FEATURE_PACK_MORE_RE = /^- \.\.\. \(\+\d+ more packs; call list_capabilities to see all\)$/
   const parseFeaturePackBlock = (raw) => {
     const entries = new Map()
-    if (typeof raw !== 'string' || raw === '') return { text: '', entries }
+    if (typeof raw !== 'string' || raw === '') return { text: '', entries, truncated: false }
     const lines = raw.split('\n')
     // Scan from the end for a well-formed `# Feature packs` block (strictly pack
-    // bullet lines terminated by one of the exact `Call use_pack ...` footers) so
-    // an earlier user-authored heading in identity/notes cannot shadow the section.
+    // bullet lines plus optional trailing overflow marker, terminated by one of the
+    // exact `Call use_pack ...` footers) so an earlier user-authored heading in
+    // identity/notes cannot shadow the section.
     let startIdx = -1
     let endIdx = -1
+    let truncated = false
     for (let i = lines.length - 1; i >= 0; i -= 1) {
       if (lines[i].trim() !== FEATURE_PACKS_HEADER) continue
       let itemCount = 0
       let matchedEnd = -1
+      let sawMore = false
       for (let j = i + 1; j < lines.length; j += 1) {
         const line = lines[j]
         if (line === FEATURE_PACKS_FOOTER || line === FEATURE_PACKS_OVERFLOW_FOOTER) {
-          if (itemCount > 0) matchedEnd = j
+          if (itemCount > 0 || sawMore) matchedEnd = j
           break
+        }
+        if (sawMore) break
+        if (FEATURE_PACK_MORE_RE.test(line)) {
+          sawMore = true
+          continue
         }
         if (!FEATURE_PACK_LINE_RE.test(line)) break
         itemCount += 1
@@ -2410,21 +2419,22 @@ export function install(rt) {
       if (matchedEnd >= 0) {
         startIdx = i
         endIdx = matchedEnd
+        truncated = sawMore
         break
       }
     }
-    if (startIdx < 0) return { text: '', entries }
+    if (startIdx < 0) return { text: '', entries, truncated: false }
     const block = lines.slice(startIdx, endIdx + 1)
     for (let i = startIdx + 1; i < endIdx; i += 1) {
       const match = FEATURE_PACK_LINE_RE.exec(lines[i])
       if (match) entries.set(match[1], match[2] === undefined ? null : match[2])
     }
-    return { text: block.join('\n'), entries }
+    return { text: block.join('\n'), entries, truncated }
   }
   const parseCommittedFeaturePacks = (target) => {
     const nodes = target?.surface?.nodes
     if (!Array.isArray(nodes) || nodes.length === 0 || typeof target?.eventAt !== 'function') {
-      return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false }
+      return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false, truncated: false }
     }
     try {
       let hasSystem = false
@@ -2463,7 +2473,7 @@ export function install(rt) {
           lastFeaturePacksChangeIdx = i
         }
       }
-      if (!hasSystem) return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false }
+      if (!hasSystem) return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false, truncated: false }
       const parsed = parseFeaturePackBlock(activeBlockText)
       const headText = parsed.text
       // Scan backward for the latest committed feature-pack delta in this compaction
@@ -2481,12 +2491,12 @@ export function install(rt) {
           for (const [k, v] of Object.entries(src.entries)) {
             if (typeof k === 'string' && typeof v === 'string') delivered.set(k, v)
           }
-          return { text: headText, headEntries: parsed.entries, deliveredEntries: delivered, hasDelta: true }
+          return { text: headText, headEntries: parsed.entries, deliveredEntries: delivered, hasDelta: true, truncated: parsed.truncated }
         }
       }
-      return { text: headText, headEntries: parsed.entries, deliveredEntries: new Map(parsed.entries), hasDelta: false }
+      return { text: headText, headEntries: parsed.entries, deliveredEntries: new Map(parsed.entries), hasDelta: false, truncated: parsed.truncated }
     } catch {
-      return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false }
+      return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false, truncated: false }
     }
   }
   const formatPackDeltaNotice = (prevEntries, nextEntries) => {
@@ -2605,12 +2615,39 @@ export function install(rt) {
       victim.collapsed = true
       totalTokens -= bestSaving
     }
-    const text = [
+    let visibleCount = rows.length
+    let text = [
       header,
       ...rows.map(row => (row.collapsed ? row.shortLine : row.fullLine)),
       anyCollapsed ? overflowFooter : footer,
     ].join('\n')
-    const collapsedNames = new Set(rows.filter(row => row.collapsed).map(row => row.name))
+    // If even name-only lines still exceed the budget, keep a sorted prefix that
+    // strictly fits within `budget` and append an explicit `+N more` marker while
+    // retaining all entries in `entries` / `collapsedNames` for accurate delta diffing.
+    if (estimateTokens(text) > budget) {
+      anyCollapsed = true
+      for (const row of rows) row.collapsed = true
+      while (visibleCount > 0) {
+        const omitted = rows.length - visibleCount
+        const candidate = [
+          header,
+          ...rows.slice(0, visibleCount).map(row => row.shortLine),
+          ...(omitted > 0 ? [`- ... (+${omitted} more packs; call list_capabilities to see all)`] : []),
+          overflowFooter,
+        ].join('\n')
+        text = candidate
+        if (estimateTokens(candidate) <= budget) break
+        visibleCount -= 1
+      }
+      if (visibleCount === 0) {
+        text = [
+          header,
+          `- ... (+${rows.length} more packs; call list_capabilities to see all)`,
+          overflowFooter,
+        ].join('\n')
+      }
+    }
+    const collapsedNames = new Set(rows.filter((row, idx) => row.collapsed || idx >= visibleCount).map(row => row.name))
     return { text, entries, collapsedNames }
   }
   const ensureFrozenCatalog = (sessionId, session, { allowEpochRefresh = false } = {}) => {
@@ -2644,6 +2681,21 @@ export function install(rt) {
       const prior = priorDeliveredBySession.get(sessionId)
       priorDeliveredBySession.delete(sessionId)
       let liveEntries
+      if (restored.truncated && !restored.hasDelta) {
+        // When node 0 had to truncate tail pack names under a tight budget, hydrate
+        // omitted tail entries from `prior` (if present) or live catalog so cold
+        // restart does not emit spurious Added notices for already-present tail packs.
+        const visibleNames = [...restored.headEntries.keys()]
+        const lastVisible = visibleNames.length > 0 ? visibleNames[visibleNames.length - 1] : ''
+        const source = prior ?? (liveEntries ??= renderCatalogData(sessionId).entries)
+        for (const [name, summary] of source) {
+          if (restored.headEntries.has(name)) continue
+          if (lastVisible === '' || name > lastVisible) {
+            restored.headEntries.set(name, summary)
+            restored.deliveredEntries.set(name, summary)
+          }
+        }
+      }
       for (const [name, summary] of restored.headEntries) {
         if (summary !== null) continue
         if (prior?.has(name)) {

@@ -282,7 +282,10 @@ export function install(rt) {
         }
       },
       authorize: (exec, botId, action) => authorizeBrowserAction(rt, exec, botId, action),
-      canHandoff: exec => !(rt.taskOwners?.has(exec?.agent?.session?.id ?? exec?.agent?.id) === true) && rt.inScheduledCheck?.() !== true,
+      canHandoff: exec => {
+        const ids = [exec?.agent?.id, exec?.agent?.session?.id]
+        return !ids.some(id => id !== undefined && rt.taskOwners?.has(id) === true) && rt.inScheduledCheck?.() !== true
+      },
       completeFor: rt.config.browserComplete
         ? () => rt.config.browserComplete
         : exec => sessionComplete(rt.ctx, exec, rt),

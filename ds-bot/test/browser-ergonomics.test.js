@@ -628,3 +628,49 @@ test('browser_screenshot and failed browser_exec never leak stale lastImage into
   assert.equal(session.lastImage, '', 'takeLastImage must drain lastImage after returning')
   await session.close()
 })
+
+test('browser_exec marks executed writes as unknown when script throws afterward, while rejected approvals stay unlocked', async () => {
+  const { gateScope } = await import('../src/host/browser/gate.js')
+  const { page, context } = mockPage({
+    yaml: '- button "Publish" [ref=e1]',
+    onEvaluate: (fn) => (fn.name === 'inspectWriteTarget'
+      ? {
+          kind: 'post',
+          label: 'Publish',
+          origin: 'https://example.test',
+          host: 'example.test',
+          url: 'https://example.test/app',
+          destination: 'https://example.test/app',
+          method: 'post',
+          enctype: 'application/x-www-form-urlencoded',
+          target: '',
+          fields: [],
+          evidenceComplete: false,
+        }
+      : null),
+  })
+  const session = createSession({ context, page, botId: 'b1', downloadGraceMs: 10 })
+
+  // 1. Write rejected during approval never executes -> must NOT lock the origin.
+  await assert.rejects(
+    gateScope.run(async () => { throw new Error('denied') }, () => session.runScript('await click("e1"); return "never"', { sessionId: 'main-1' })),
+    /denied/,
+  )
+  // Subsequent write immediately reaches approval gate without pendingWriteError.
+  let gateCalls = 0
+  await assert.rejects(
+    gateScope.run(async () => { gateCalls += 1 }, () => session.runScript('await click("e1"); throw new Error("boom after write")', { sessionId: 'main-1' })),
+    /boom after write/,
+  )
+  assert.equal(gateCalls, 1)
+
+  // 2. Because click("e1") actually executed before the script threw, the next write
+  //    must be blocked by pendingWriteError until a snapshot observes the page.
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /already tried to|snapshot|unknown/i,
+  )
+  await session.snapshotText()
+  await gateScope.run(async () => {}, () => session.click('e1'))
+  await session.close()
+})

@@ -778,6 +778,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   let lastImage = ''
   let activeDownloads = null
   let inScriptDepth = 0
+  let activeScriptWrites = null
   let closed = false
   let closing = null
   // A context that ended on its own (crash, external close, browser disconnect) cannot
@@ -1394,7 +1395,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     return new Error(`An earlier "${previous.label}" action on ${previous.host} has an unknown result. Call browser_snapshot and check the page first. Do not repeat it unless the page shows it did not go through.`)
   }
 
-  async function unknownResult(action, error, target, resultPages = []) {
+  function markWriteUnknown(action, target, resultPages = []) {
     const entry = {
       origin: action.origin,
       host: action.host,
@@ -1426,11 +1427,15 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       adopt: safeUrl(page) === 'about:blank',
       entry,
     })
-    unknownPageOrigins.set(target, bindOutcome(target))
+    if (target) unknownPageOrigins.set(target, bindOutcome(target))
     for (const resultPage of resultPages) {
       if (resultPage.isClosed()) continue
       unknownPageOrigins.set(resultPage, bindOutcome(resultPage))
     }
+  }
+
+  async function unknownResult(action, error, target, resultPages = []) {
+    markWriteUnknown(action, target, resultPages)
     const detail = String(error?.message ?? error ?? 'page did not respond').replace(/\s+/g, ' ').slice(0, 120)
     const text = `The "${action.label}" action on ${action.host} was sent, but its result is unknown (${detail || 'page did not respond'}). Do not repeat it. Call browser_snapshot and look for evidence that it went through (a confirmation, the new item, an order number) before doing anything else.`
     try {
@@ -1471,6 +1476,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   async function performWrite(action, target, perform, inspectAgain) {
     await authorizeWrite(action)
     if (inspectAgain && JSON.stringify(await inspectAgain()) !== JSON.stringify(action)) throw new Error('The action changed while approval was pending. Inspect it and ask again. Nothing was done.')
+    activeScriptWrites?.push({ action, target })
     return captureAction(async () => {
       const requests = []
       const pendingRequests = new Map()
@@ -2062,7 +2068,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       const url = new URL(target.url())
       const label = labels.join(', ').slice(0, 80) || 'uploaded files'
       // File selection can send bytes through arbitrary page handlers.
-      await authorizeWrite({ kind: 'upload', label, origin: url.origin, host: url.hostname, files, evidenceComplete: false })
+      const uploadAction = { kind: 'upload', label, origin: url.origin, host: url.hostname, files, evidenceComplete: false }
+      await authorizeWrite(uploadAction)
+      activeScriptWrites?.push({ action: uploadAction, target })
       return finishAction(() => locator.setInputFiles(files, { timeout: actionTimeout }), target, false)
     },
     async scroll(direction = 'down') {
@@ -2227,7 +2235,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       canceled.catch(() => {})
       let timerControl = null
       const scriptGate = async action => {
-        if (finished) throw new Error('The browser script has finished.')
+        if (finished || scriptAbort.signal.aborted) throw new Error('The browser script has finished.')
         // Pause the 45s script wall-clock timeout while waiting for human approval on a write action.
         timerControl?.pause()
         try {
@@ -2235,8 +2243,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         } finally {
           timerControl?.resume()
         }
-        if (finished) throw new Error('The browser script has finished.')
+        if (finished || scriptAbort.signal.aborted) throw new Error('The browser script has finished.')
       }
+      const scriptWrites = []
+      const prevScriptWrites = activeScriptWrites
+      activeScriptWrites = scriptWrites
       inScriptDepth += 1
       lastImage = ''
       let answer = null
@@ -2257,6 +2268,16 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         // A helper already running in the host survives the script child.
         // Drain it before computing any fallback snapshot or returning the browser.
         await pending
+        activeScriptWrites = prevScriptWrites
+        if (!scriptSucceeded && scriptWrites.length > 0) {
+          // A write that passed approval and executed before the script threw, timed out,
+          // or aborted may have landed on the server while the model receives an error.
+          // Mark its origin unknown so a retry must snapshot and verify before writing again.
+          for (const { action, target } of scriptWrites) {
+            const existing = unknownByOrigin.get(action.origin)
+            if (!existing || existing.observed) markWriteUnknown(action, target)
+          }
+        }
         if (!scriptSucceeded || !capturedScreenshot) lastImage = ''
         inScriptDepth -= 1
       }
