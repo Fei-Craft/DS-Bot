@@ -34,14 +34,22 @@ import {
   writeDraft,
 } from './composer-draft-store.js'
 import { attachmentLimitsOf } from './composer-attachments.js'
+import { createChunkLoader } from './retryable-lazy.js'
 
 let failedSendSeq = 0
+const loadSubmitSlash = createChunkLoader(
+  () => import('./composer-submit-slash.js'),
+  /\/composer-submit-slash(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
 let submitSlashPromise = null
+let submitSlashAttempt = 0
 
 const ensureSubmitSlash = () => {
   if (!submitSlashPromise) {
-    submitSlashPromise = import('./composer-submit-slash.js').catch((err) => {
+    const attempt = submitSlashAttempt
+    submitSlashPromise = loadSubmitSlash(attempt).catch((err) => {
       submitSlashPromise = null
+      submitSlashAttempt += 1
       throw err
     })
   }
@@ -49,8 +57,16 @@ const ensureSubmitSlash = () => {
 }
 
 export async function executeNewPartStage(ctx, effectiveLine) {
-  const mod = await ensureSubmitSlash()
-  return mod.executeNewPartStage(ctx, effectiveLine, revokeUrl)
+  try {
+    const mod = await ensureSubmitSlash()
+    return await mod.executeNewPartStage(ctx, effectiveLine, revokeUrl)
+  } catch (failure) {
+    const [rt, , , , originChatKey, , , , , setError] = ctx
+    if (rt.mounted && rt.chatKey === originChatKey) {
+      setError(hostText(failure?.message ?? String(failure)))
+    }
+    return true
+  }
 }
 
 function resolveSendIdentity(snap, options) {
@@ -348,7 +364,15 @@ export async function runComposerSubmit(ctx, options = {}) {
 
   // Stages 1-4: Slash-command interception (/side, /new-part, Bot bare slash, Classic slash)
   if (rawValue.startsWith('/')) {
-    const mod = await ensureSubmitSlash()
+    let mod
+    try {
+      mod = await ensureSubmitSlash()
+    } catch (failure) {
+      if (rt.mounted && rt.chatKey === originChatKey) {
+        setError(hostText(failure?.message ?? String(failure)))
+      }
+      return
+    }
     if (await mod.runSlashCommandStages(ctx, snap, revokeUrl)) return
   }
 
