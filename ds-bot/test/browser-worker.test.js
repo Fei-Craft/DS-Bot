@@ -107,28 +107,42 @@ export const chromium = {
   return pathToFileURL(file).href
 }
 
-test('buildBrowserWorkerEnv scrubs API keys and auth tokens while keeping proxy and Electron flags', () => {
+test('buildBrowserWorkerEnv allowlists browser/OS/proxy env and strips all host secrets and tokens', () => {
   const env = buildBrowserWorkerEnv({
     PATH: '/usr/bin',
     HTTP_PROXY: 'http://127.0.0.1:7890',
+    https_proxy: 'http://127.0.0.1:7890',
     PLAYWRIGHT_BROWSERS_PATH: '/tmp/pw',
-    DEEPSEEK_API_KEY: 'sk-secret',
-    OPENAI_API_KEY: 'sk-openai',
+    XDG_CONFIG_HOME: '/tmp/xdg',
+    DS_BOT_BROWSER_TEST: '1',
+    DEEPSEEK_API_KEY: 'test-key-1',
+    OPENAI_API_KEY: 'test-key-2',
+    AWS_SECRET_ACCESS_KEY: 'aws-val',
+    GITHUB_TOKEN: 'gh-val',
+    NPM_TOKEN: 'npm-val',
+    CLOUDFLARE_API_TOKEN: 'cf-val',
     CUSTOM_API_KEY: 'should-drop',
     MY_SECRET: 'should-drop',
     DSH_AUTH_TOKEN: 'should-drop',
-    USER_TOKEN_OK: 'keep',
+    RANDOM_HOST_VAR: 'should-drop',
   }, { electron: '44.0.0' })
   assert.equal(env.PATH, '/usr/bin')
   assert.equal(env.HTTP_PROXY, 'http://127.0.0.1:7890')
+  assert.equal(env.https_proxy, 'http://127.0.0.1:7890')
   assert.equal(env.PLAYWRIGHT_BROWSERS_PATH, '/tmp/pw')
+  assert.equal(env.XDG_CONFIG_HOME, '/tmp/xdg')
+  assert.equal(env.DS_BOT_BROWSER_TEST, '1')
   assert.equal(env.ELECTRON_RUN_AS_NODE, '1')
   assert.equal(env.DEEPSEEK_API_KEY, undefined)
   assert.equal(env.OPENAI_API_KEY, undefined)
+  assert.equal(env.AWS_SECRET_ACCESS_KEY, undefined)
+  assert.equal(env.GITHUB_TOKEN, undefined)
+  assert.equal(env.NPM_TOKEN, undefined)
+  assert.equal(env.CLOUDFLARE_API_TOKEN, undefined)
   assert.equal(env.CUSTOM_API_KEY, undefined)
   assert.equal(env.MY_SECRET, undefined)
   assert.equal(env.DSH_AUTH_TOKEN, undefined)
-  assert.equal(env.USER_TOKEN_OK, 'keep')
+  assert.equal(env.RANDOM_HOST_VAR, undefined)
 })
 
 test('redactBrowserDiagnosticUrl strips credentials, query strings, fragments, and non-http payloads', () => {
@@ -610,4 +624,65 @@ export const chromium = {
     try { process.kill(pid2, 0); await new Promise(resolve => setTimeout(resolve, 40)) } catch { alive2 = false }
   }
   assert.equal(alive2, false, 'external browser close must terminate the worker child process')
+})
+
+test('non-serializable worker reply rejects promptly without hanging, and non-desktop runScript handoff preserves guidance', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-serialize-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const stubFile = join(dir, 'stub-serialize.mjs')
+  writeFileSync(stubFile, `
+import { EventEmitter } from 'node:events'
+export const chromium = {
+  async connectOverCDP() {
+    const page = Object.assign(new EventEmitter(), {
+      url: () => 'https://example.test/page',
+      isClosed: () => false,
+      title: async () => ({ circular: (() => { const o = {}; o.self = o; return o })() }),
+      ariaSnapshot: async () => '- document:\\n  - button "Ok" [ref=e1]\\n',
+      setDefaultTimeout() {},
+      setDefaultNavigationTimeout() {},
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {},
+      evaluate: async () => null,
+      screenshot: async () => Buffer.from('jpg'),
+      close: async () => {},
+    })
+    const context = Object.assign(new EventEmitter(), {
+      pages: () => [page],
+      newPage: async () => page,
+      cookies: async () => [],
+      addCookies: async () => {},
+      close: async () => {},
+    })
+    return Object.assign(new EventEmitter(), {
+      contexts: () => [context],
+      isConnected: () => true,
+      close: async () => {},
+    })
+  },
+}
+`)
+  const pwUrl = pathToFileURL(stubFile).href
+  const session = await openIsolatedBotBrowser({
+    botId: 'b-ser',
+    profileRoot: join(dir, 'profiles'),
+    playwrightUrl: pwUrl,
+    connect: async () => 'http://127.0.0.1:9999/ser',
+    // Simulate non-desktop mode where browserChannel is absent (getHold always returns null, onHold is a no-op).
+    getHold: () => null,
+    onHold: () => {},
+    logger: { warn: () => {} },
+  })
+  t.after(() => session.close())
+
+  // 1. Circular object returned from frame() (via title) cannot be JSON-serialized over IPC:
+  // must reject promptly instead of hanging the Bot's pending call queue.
+  await assert.rejects(() => session.frame(), /cannot be serialized over IPC/u)
+
+  // 2. Worker stays healthy and subsequent calls continue cleanly; non-returning handoff()
+  // in non-desktop mode (getHold -> null) still returns handoff guidance instead of a snapshot.
+  const handoffText = await session.runScript('await handoff("login", "Sign in please")', { callId: 'c1', sessionId: 's1' })
+  assert.match(handoffText, /Waiting for the user \(login\)/u)
+  assert.match(handoffText, /Sign in please/u)
+  session.resume()
 })

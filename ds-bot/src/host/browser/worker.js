@@ -51,12 +51,14 @@ function deserializeError(payload) {
 function send(message, callback) {
   if (!process.connected || typeof process.send !== 'function') {
     callback?.()
-    return
+    return false
   }
   try {
     process.send(message, callback)
+    return true
   } catch {
     callback?.()
+    return false
   }
 }
 
@@ -258,15 +260,31 @@ async function handleCall(message) {
       reply.hasLastImage = true
       reply.lastImage = session.lastImage || ''
     }
-    send(reply)
+    if (!send(reply)) {
+      send({
+        type: 'reply',
+        id,
+        ok: false,
+        error: serializeError(new TypeError(`Browser action "${method}" returned a value that cannot be serialized over IPC.`)),
+        url: safeSessionUrl(),
+      })
+    }
   } catch (error) {
-    send({
+    if (!send({
       type: 'reply',
       id,
       ok: false,
       error: serializeError(error),
       url: safeSessionUrl(),
-    })
+    })) {
+      send({
+        type: 'reply',
+        id,
+        ok: false,
+        error: { name: 'Error', message: 'Browser action failed with an unserializable error.' },
+        url: '',
+      })
+    }
   } finally {
     if (activeCallId === id) activeCallId = prevCallId
     if (abortController) callAborts.delete(id)

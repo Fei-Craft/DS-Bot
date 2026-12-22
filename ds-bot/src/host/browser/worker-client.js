@@ -1,7 +1,7 @@
 // Host-side client for the isolated, restartable browser worker child process.
 // Exposes the exact same session interface as openBotBrowser() so mountBrowserPlugin()
 // keeps Playwright's CDP event loop isolated from the DSH Host process.
-import { fork } from 'node:child_process'
+import { fork, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { gateScope } from './gate.js'
 import { redactBrowserDiagnosticUrl } from './url-safety.js'
@@ -12,13 +12,25 @@ const KILL_GRACE_MS = 2_000
 const STDERR_TAIL_MAX = 8 * 1024
 const REASONS = new Set(['login', 'payment', 'captcha', 'other'])
 
-const SECRET_ENV_RE = /^(?:DEEPSEEK_|OPENAI_|ANTHROPIC_|GEMINI_|GOOGLE_API_|GROK_|XAI_|DSH_AUTH_|DSH_LAUNCH_TOKEN|DS_BOT_LAUNCH_TOKEN)|(?:_API_KEY|_SECRET|_ACCESS_TOKEN|_REFRESH_TOKEN|_PRIVATE_KEY)$/iu
+const ALLOWED_ENV_EXACT = new Set([
+  'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+  'TMP', 'TMPDIR', 'TEMP', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC',
+  'LOCALAPPDATA', 'APPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
+  'COMMONPROGRAMFILES', 'COMMONPROGRAMFILES(X86)',
+  'DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XAUTHORITY',
+  'LANG', 'TZ',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'FTP_PROXY',
+  'CHROME_BIN', 'CHROMIUM_BIN',
+  'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+  'ELECTRON_RUN_AS_NODE',
+])
+const ALLOWED_ENV_PREFIX_RE = /^(?:XDG_|LC_|PLAYWRIGHT_|DS_BOT_BROWSER_)/iu
 
 export function buildBrowserWorkerEnv(sourceEnv = process.env, versions = process.versions) {
   const env = {}
   for (const [key, value] of Object.entries(sourceEnv)) {
     if (value === undefined) continue
-    if (SECRET_ENV_RE.test(key)) continue
+    if (!ALLOWED_ENV_EXACT.has(key.toUpperCase()) && !ALLOWED_ENV_PREFIX_RE.test(key)) continue
     env[key] = value
   }
   if (versions?.electron) env.ELECTRON_RUN_AS_NODE = '1'
@@ -162,7 +174,23 @@ export async function openIsolatedBotBrowser({
     try { if (child.connected) child.disconnect() } catch {}
     const sendTerm = () => {
       if (child.exitCode !== null || child.signalCode !== null) return
-      try { child.kill('SIGTERM') } catch {}
+      if (process.platform === 'win32' && child.pid !== undefined) {
+        try {
+          const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+          })
+          killer.once('error', () => {
+            if (child.exitCode === null && child.signalCode === null) {
+              try { child.kill('SIGKILL') } catch {}
+            }
+          })
+        } catch {
+          try { child.kill('SIGKILL') } catch {}
+        }
+      } else {
+        try { child.kill('SIGTERM') } catch {}
+      }
       if (child.exitCode !== null || child.signalCode !== null) return
       const killTimer = setTimeout(() => {
         if (child.exitCode === null && child.signalCode === null) {
@@ -268,14 +296,16 @@ export async function openIsolatedBotBrowser({
             value = getHold?.() ?? null
           } else if (name === 'handoff') {
             const msg = performHandoff(args[0], args[1], args[2])
-            value = { message: msg, hold: getHold ? (getHold() ?? null) : hold }
+            value = { message: msg, hold: getHold?.() ?? hold }
           } else if (name === 'resume') {
             const msg = performResume()
             value = { message: msg }
           } else {
             throw new Error(`Unknown browser worker callback: ${String(name)}`)
           }
-          send({ type: 'cb-reply', cbId, ok: true, value })
+          if (!send({ type: 'cb-reply', cbId, ok: true, value })) {
+            send({ type: 'cb-reply', cbId, ok: false, error: serializeError(new TypeError(`Host callback "${name}" returned a non-serializable value.`)) })
+          }
         } catch (error) {
           send({ type: 'cb-reply', cbId, ok: false, error: serializeError(error) })
         }
