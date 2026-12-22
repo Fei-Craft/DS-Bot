@@ -974,7 +974,7 @@ export default {
       } catch (error) {
         if (error && typeof error === 'object') {
           if (error.afterHeaders === true || error.overLimit === true
-            || (!isPreConnectError(error) && (error.timeout === true || (error.preHeaders === true && !stopping.signal.aborted)))) {
+            || (!isPreConnectError(error) && (error.timeout === true || error.preHeaders === true))) {
             error.unknown = true
           }
         }
@@ -1053,7 +1053,7 @@ export default {
           } catch (error) {
             if (error && typeof error === 'object') {
               if (error.afterHeaders === true || error.overLimit === true
-                || (!isPreConnectError(error) && (error.timeout === true || (error.preHeaders === true && !stopping.signal.aborted)))) {
+                || (!isPreConnectError(error) && (error.timeout === true || error.preHeaders === true))) {
                 error.unknown = true
               }
               if (parts.length > 0 && error.parts === undefined) error.parts = parts

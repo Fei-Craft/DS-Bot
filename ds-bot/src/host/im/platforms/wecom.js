@@ -472,7 +472,9 @@ export default {
       // The session behind the old socket is gone: its callback req_ids no longer
       // answer, and a send waiting on it is retried rather than stalled 15s.
       clearSessionReqIds()
-      rejectPending(new Error('WeCom socket closed before send was acknowledged'))
+      // Any frame already transmitted on the replaced socket may have reached
+      // the gateway before teardown; mark unknown rather than risking duplicates.
+      rejectPending(Object.assign(new Error('WeCom socket closed before send was acknowledged'), { unknown: true }))
       terminateSocket(previous, 4001, 'reconnect')
       let next
       try {
@@ -624,10 +626,12 @@ export default {
           clearTimeout(subscribeTimer)
           subscribeTimer = undefined
           clearSessionReqIds()
-          // Intentional half-open/close contract (covered by im-wecom-heartbeat.test.js):
-          // a closed persistent socket stays retryable so replies written into a
-          // dead/half-open link replay on the replacement socket instead of dropping.
-          rejectPending(new Error('WeCom socket closed before send was acknowledged'))
+          // Heartbeat-proven dead/half-open links already rejected their
+          // pending sends synchronously as retryable in startHeartbeat(). Any
+          // send still pending on an ordinary peer/server close was transmitted
+          // over a live socket and may already have been processed, so mark it
+          // unknown (consistent with disconnected_event and send timeouts).
+          rejectPending(Object.assign(new Error('WeCom socket closed before send was acknowledged'), { unknown: true }))
         }
         if (stopped || generation !== gen || fatalAuth) return
         // A refusal stays on screen until a socket subscribes again.
@@ -752,8 +756,10 @@ export default {
         // may or may not have left. The rejection stays retryable — without the
         // stopped marker the core hands it to the replacement runner on a
         // settings save or keeps it for Try again — and the delivered-chunk
-        // ledger means only the one unacknowledged chunk can ever repeat.
-        rejectPending(new Error('WeCom connection stopped before the send was acknowledged'))
+        // Any frame already written to the live socket before stop() may have
+        // been processed by the gateway before the close arrived; mark unknown
+        // rather than replaying a duplicate message or card.
+        rejectPending(Object.assign(new Error('WeCom connection stopped before the send was acknowledged'), { unknown: true }))
         subscribed = false
         const previous = socket
         socket = undefined

@@ -1125,8 +1125,10 @@ async function api(env, base, token, path, { method = 'GET', body, signal, deliv
       fetchTimeoutOf(env),
     )
   } catch (error) {
-    if (delivery === true && error?.unknown !== true && error?.permanent !== true
-      && signal?.aborted !== true && !headersReceived) {
+    if (delivery === true && error?.unknown !== true && error?.permanent !== true && !headersReceived) {
+      if (signal?.aborted === true) {
+        throw Object.assign(new Error('Feishu connection stopped while delivery was in flight'), { unknown: true, cause: error })
+      }
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
         throw Object.assign(new Error('Feishu did not answer the send in time'), { unknown: true, cause: error })
       }

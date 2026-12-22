@@ -388,6 +388,10 @@ export default {
       if (!stale) return Promise.resolve(token)
       if (stopped) return Promise.reject(new Error('QQ connection stopped before delivery'))
       if (tokenFlight) return tokenFlight
+      if (force && (failedToken === undefined || token === failedToken)) {
+        token = undefined
+        expiresAt = 0
+      }
       const flight = (async () => {
         try {
           if (stopped || stopping.signal.aborted) throw new Error('QQ connection stopped before delivery')
@@ -1017,13 +1021,13 @@ async function api(env, token, path, { method = 'GET', body, signal, delivery = 
           // other 4xx are too.
           const isTokenExpired = response.status === 401 || TOKEN_EXPIRED_CODES.has(Number(bizCode))
           const isRateLimit = response.status === 429
-            || (response.ok && /frequency|rate.?limit|频率|限流/i.test(String(reason)))
+            || (response.status < 500 && /frequency|rate.?limit|频率|限流/i.test(String(reason)))
           if (isTokenExpired || isRateLimit) {
             error.permanent = false
           } else {
             error.permanent = response.ok && bizCode !== undefined
               || response.status >= 400 && response.status < 500
-              || /reply.*window|quota|超过|过期/i.test(String(reason))
+              || (response.status < 500 && /reply.*window|quota|超过|过期/i.test(String(reason)))
           }
           if (!error.permanent) {
             const retryAfter = parseRetryAfter(response.headers)
@@ -1041,8 +1045,10 @@ async function api(env, token, path, { method = 'GET', body, signal, delivery = 
       fetchTimeoutOf(env),
     )
   } catch (error) {
-    if (delivery === true && error?.unknown !== true && error?.permanent !== true
-      && signal?.aborted !== true && !headersReceived) {
+    if (delivery === true && error?.unknown !== true && error?.permanent !== true && !headersReceived) {
+      if (signal?.aborted === true) {
+        throw Object.assign(new Error('QQ connection stopped while delivery was in flight'), { unknown: true, cause: error })
+      }
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
         throw Object.assign(new Error('QQ did not answer the send in time'), { unknown: true, cause: error })
       }

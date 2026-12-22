@@ -1414,7 +1414,7 @@ test('a message POST that never answers times out as unknown, never a retryable 
   assert.match(error.message, /did not answer/i)
 })
 
-test('stop() interrupting a hung message POST rejects retryably, without stopped or unknown', async (t) => {
+test('stop() interrupting a hung message POST rejects promptly with unknown to avoid duplicating an in-flight delivery', async (t) => {
   const fake = await scriptableFeishu(({ req, res, canned }) => {
     if (canned()) return
     if (req.url.startsWith('/open-apis/im/v1/messages?')) return // accepted, never answered
@@ -1428,9 +1428,9 @@ test('stop() interrupting a hung message POST rejects retryably, without stopped
   handle.stop()
   const error = await pending
   assert.equal(error.resolved, undefined)
-  assert.match(error.message, /stopped before delivery/)
-  assert.notEqual(error.stopped, true, 'an in-flight send interrupted by stop() is preserved for replay, not dropped')
-  assert.notEqual(error.unknown, true)
+  assert.match(error.message, /stopped while delivery was in flight/i)
+  assert.notEqual(error.stopped, true)
+  assert.equal(error.unknown, true, 'aborting an already-launched delivery POST is unknown so replay cannot duplicate it')
   assert.notEqual(error.permanent, true)
 })
 

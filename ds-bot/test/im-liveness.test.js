@@ -392,8 +392,8 @@ test('DingTalk times out a hung send as unknown, in-flight stop rejects retryabl
   assert.equal(verdict.unknown, true, 'a delivery timeout is unknown so retries do not duplicate')
   assert.equal(verdict.causeName, 'TimeoutError')
 
-  // A real stop while the same kind of send hangs aborts it immediately,
-  // rejecting retryably (without stopped=true) so restart replay preserves it.
+  // A real stop while an already-launched delivery POST hangs aborts it
+  // immediately as unknown (never replayed as a duplicate message/card).
   const hanging = fake.handle.send({ key: 'fixture-user', kind: 'direct' }, { text: 'again' })
   const stoppedOutcome = hanging.then(
     () => ({ resolved: true }),
@@ -403,8 +403,8 @@ test('DingTalk times out a hung send as unknown, in-flight stop rejects retryabl
   fake.handle.stop()
   const inFlight = await stoppedOutcome
   assert.equal(inFlight.stopped, false)
-  assert.equal(inFlight.unknown, false)
-  assert.match(inFlight.message, /stopped before delivery/)
+  assert.equal(inFlight.unknown, true)
+  assert.match(inFlight.message, /stopped while delivery was in flight/i)
 
   // A send invoked after stop() rejects immediately with stopped=true.
   await assert.rejects(

@@ -348,7 +348,7 @@ test('DingTalk degrades unsupported BMP, preserves same-chat order, and stop abo
   assert.equal(holdAbort, true)
 })
 
-test('DingTalk stop aborts in-flight send retryably without stopped=true, and rejects post-stop sends with stopped=true', async (t) => {
+test('DingTalk stop aborts in-flight delivery POST as unknown (preventing duplicates), and rejects post-stop sends with stopped=true', async (t) => {
   const fake = await fakeDingtalk()
   const base = env(fake)
   let sendEntered = false
@@ -374,7 +374,7 @@ test('DingTalk stop aborts in-flight send retryably without stopped=true, and re
   handle.stop()
   await assert.rejects(
     () => sending,
-    (err) => err?.stopped !== true && err?.unknown !== true && /stopped before delivery/.test(err?.message ?? ''),
+    (err) => err?.stopped !== true && err?.unknown === true && /stopped while delivery was in flight/i.test(err?.message ?? ''),
   )
   assert.equal(sendAborted, true)
 

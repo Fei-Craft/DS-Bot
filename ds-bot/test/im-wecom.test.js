@@ -937,11 +937,11 @@ test('a send before the subscription lands fails fast as retryable and succeeds 
   await assert.doesNotReject(handle.send({ key: 'u1', kind: 'direct' }, { text: 'now' }))
 })
 
-// When the connection stops mid-send — a settings save restarts it — the
-// in-flight send is indistinguishable from a socket close: its frame may or may
-// not have left. It must reject as retryable and without the stopped marker, so
-// the core hands the job to the replacement runner instead of dropping it.
-test('an in-flight send interrupted by stop rejects as retryable, not as stopped', async (t) => {
+// When the connection stops after a send frame has already been written to the
+// live socket, the gateway may already have processed it before close arrives:
+// it must reject with unknown (and not stopped) so the core does not replay a
+// duplicate message or card on the replacement runner.
+test('an in-flight send already written before stop rejects as unknown, not retryable or stopped', async (t) => {
   const packets = []
   const wss = await fakeWsServer({
     checkUpgrade: () => undefined,
@@ -964,9 +964,9 @@ test('an in-flight send interrupted by stop rejects as retryable, not as stopped
   handle.stop()
   await assert.rejects(sent, /stopped/)
   const error = await sent.catch(reason => reason)
-  assert.notEqual(error.stopped, true, 'an interrupted send stays recoverable for the core')
+  assert.notEqual(error.stopped, true)
   assert.notEqual(error.permanent, true)
-  assert.notEqual(error.unknown, true)
+  assert.equal(error.unknown, true, 'a transmitted frame interrupted by stop is unknown so replay cannot duplicate it')
 })
 
 // Once stopped, a send must not touch the wire at all, and its rejection carries
@@ -1807,5 +1807,34 @@ test('WeCom preserves previousMessageId when passive receipt omits msgid and sco
   await assert.rejects(
     () => handle3.send({ key: 'u1', kind: 'direct' }, { text: 'in flight before kick' }),
     error => error.unknown === true && /disconnected before send/.test(error.message),
+  )
+
+  // Ordinary peer/server close while a transmitted frame awaits receipt marks unknown: true.
+  const wss4 = await fakeWsServer({
+    checkUpgrade: () => undefined,
+    onSocket(ws4) {
+      ws4.on('message', (raw) => {
+        const packet = JSON.parse(raw)
+        if (packet.cmd === 'aibot_subscribe') {
+          ws4.send(JSON.stringify({ headers: { req_id: packet.headers.req_id }, errcode: 0, errmsg: 'ok' }))
+        }
+        if (packet.cmd === 'aibot_send_msg') {
+          ws4.close(1001, 'gateway restart')
+        }
+      })
+    },
+  })
+  t.after(() => wss4.close())
+  const statuses4 = []
+  const handle4 = wecom.connect(
+    FIELDS,
+    { fetch: globalThis.fetch, config: { gateway: wss4.url }, runtime: { get: () => ({}), set: () => {} }, log: { warn() {} } },
+    { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses4.push(s) },
+  )
+  t.after(() => handle4.stop())
+  await until(() => statuses4.some(s => s.state === 'ready'))
+  await assert.rejects(
+    () => handle4.send({ key: 'u1', kind: 'direct' }, { text: 'in flight before peer close' }),
+    error => error.unknown === true && /closed before send was acknowledged/.test(error.message),
   )
 })

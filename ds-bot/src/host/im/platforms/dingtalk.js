@@ -61,34 +61,45 @@ const wrapStoredZip = (rawName, data) => {
   const entryName = sanitizeZipEntryName(rawName)
   const nameBuf = Buffer.from(entryName, 'utf8')
   const crc = computeCrc32(data)
-  const size = data.byteLength
+  const rawSize = data.byteLength
+  const overhead = 98 + 2 * nameBuf.byteLength
+  let method = 0 // STORE
+  let payload = data
+  if (rawSize + overhead > FILE_MAX_BYTES) {
+    const deflated = zlib.deflateRawSync(data)
+    if (deflated.byteLength < rawSize) {
+      method = 8 // DEFLATE
+      payload = deflated
+    }
+  }
+  const compSize = payload.byteLength
 
   const local = Buffer.alloc(30 + nameBuf.byteLength)
   local.writeUInt32LE(0x04034b50, 0)
   local.writeUInt16LE(20, 4) // version needed 2.0
   local.writeUInt16LE(0x0800, 6) // UTF-8 filename flag
-  local.writeUInt16LE(0, 8) // method: STORE
+  local.writeUInt16LE(method, 8)
   local.writeUInt16LE(0, 10) // mod time
   local.writeUInt16LE(0x0021, 12) // mod date (1980-01-01)
   local.writeUInt32LE(crc, 14)
-  local.writeUInt32LE(size, 18)
-  local.writeUInt32LE(size, 22)
+  local.writeUInt32LE(compSize, 18)
+  local.writeUInt32LE(rawSize, 22)
   local.writeUInt16LE(nameBuf.byteLength, 26)
   local.writeUInt16LE(0, 28)
   nameBuf.copy(local, 30)
 
-  const cdOffset = local.byteLength + size
+  const cdOffset = local.byteLength + compSize
   const central = Buffer.alloc(46 + nameBuf.byteLength)
   central.writeUInt32LE(0x02014b50, 0)
   central.writeUInt16LE(20, 4) // version made by
   central.writeUInt16LE(20, 6) // version needed
   central.writeUInt16LE(0x0800, 8) // UTF-8 filename flag
-  central.writeUInt16LE(0, 10) // method: STORE
+  central.writeUInt16LE(method, 10)
   central.writeUInt16LE(0, 12)
   central.writeUInt16LE(0x0021, 14)
   central.writeUInt32LE(crc, 16)
-  central.writeUInt32LE(size, 20)
-  central.writeUInt32LE(size, 24)
+  central.writeUInt32LE(compSize, 20)
+  central.writeUInt32LE(rawSize, 24)
   central.writeUInt16LE(nameBuf.byteLength, 28)
   central.writeUInt16LE(0, 30)
   central.writeUInt16LE(0, 32)
@@ -108,7 +119,7 @@ const wrapStoredZip = (rawName, data) => {
   eocd.writeUInt32LE(cdOffset, 16)
   eocd.writeUInt16LE(0, 20)
 
-  return { entryName, bytes: Buffer.concat([local, data, central, eocd]) }
+  return { entryName, bytes: Buffer.concat([local, payload, central, eocd]) }
 }
 
 const gatewayBase = env => String(env.config?.gateway ?? env.config?.api ?? GATEWAY).replace(/\/+$/, '')
@@ -270,7 +281,10 @@ export default {
                 return { response, parsed }
               }, fetchTimeoutOf(env))
             } catch (error) {
-              if (error?.unknown !== true && error?.permanent !== true && !stopping.signal.aborted && !webhookHeadersReceived) {
+              if (error?.unknown !== true && error?.permanent !== true && !webhookHeadersReceived) {
+                if (stopping.signal.aborted) {
+                  throw Object.assign(new Error('DingTalk connection stopped while delivery was in flight'), { unknown: true, cause: error })
+                }
                 if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
                   throw Object.assign(new Error('DingTalk did not answer the send in time'), { unknown: true, cause: error })
                 }
@@ -893,8 +907,10 @@ async function robot(env, token, clientId, path, body, { signal, delivery = fals
       return parsed.value
     }, fetchTimeoutOf(env))
   } catch (error) {
-    if (delivery === true && error?.unknown !== true && error?.permanent !== true
-      && signal?.aborted !== true && !headersReceived) {
+    if (delivery === true && error?.unknown !== true && error?.permanent !== true && !headersReceived) {
+      if (signal?.aborted === true) {
+        throw Object.assign(new Error('DingTalk connection stopped while delivery was in flight'), { unknown: true, cause: error })
+      }
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
         throw Object.assign(new Error('DingTalk did not answer the send in time'), { unknown: true, cause: error })
       }
