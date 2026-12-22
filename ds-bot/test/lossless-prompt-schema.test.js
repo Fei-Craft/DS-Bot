@@ -105,7 +105,7 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
       'run_code',
       'bash', 'read',
       'list_bots', 'show_view',
-      'browser_open', 'mcp__airtable__list_records', 'mcp__github__create_issue',
+      'mcp__airtable__list_records', 'browser_open', 'mcp__github__create_issue',
     ])
     assert.deepEqual(orderedB, [
       'run_code',
@@ -116,6 +116,12 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     ])
     // Both Bots share an identical 5-tool prefix despite Bot A having mcp__airtable__* (alphabetically ahead of `bash`!).
     assert.deepEqual(orderedA.slice(0, 5), orderedB.slice(0, 5))
+    // Tail bucket 4 preserves append-only reveal order (e.g. lazy MCP reveals mcp__z before mcp__a).
+    const lazyReveal = [{ name: 'read' }, { name: 'mcp__z__last' }, { name: 'mcp__a__first' }]
+    assert.deepEqual(
+      orderToolsByStability(lazyReveal, { teamToolNames, mainToolNames }).map(t => t.name),
+      ['read', 'mcp__z__last', 'mcp__a__first'],
+    )
     assert.equal(stabilityBucketOf('run_code', { teamToolNames, mainToolNames }), 0)
     assert.equal(stabilityBucketOf('read', { teamToolNames, mainToolNames }), 1)
     assert.equal(stabilityBucketOf('list_bots', { teamToolNames, mainToolNames }), 2)

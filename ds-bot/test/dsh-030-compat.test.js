@@ -1180,7 +1180,9 @@ test('ds_bot_connector_scope filters DSH 0.3.0 toolStep / getAll assemblies whil
   delete ctx.tools.definitions
   ctx.tools.getAll = () => [listBotsTool, notionTool]
 
-  const rt = createRuntime(ctx, { home })
+  // Keep this connector-scope regression test in eager mode so re-enabling Notion
+  // leaves `context.toolStep` unset (lazy MCP folding is verified separately below).
+  const rt = createRuntime(ctx, { home, mcpToolLoading: 'eager' })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   await rt.load()
   const connectorVar = vars.get('ds_bot_connector_scope')

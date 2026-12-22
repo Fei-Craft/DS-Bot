@@ -87,7 +87,10 @@ export function orderToolsByStability(tools, options = {}) {
     const name = typeof tool?.name === 'string' ? tool.name : ''
     return { tool, name, bucket: stabilityBucketOf(name, options), index }
   })
-  keyed.sort((a, b) => (a.bucket - b.bucket) || cmpCodeUnit(a.name, b.name) || (a.index - b.index))
+  // Preserve relative input order inside tail bucket 4 so append-only dynamic
+  // reveals (e.g. lazy MCP tool loading) never re-sort earlier revealed tools
+  // and invalidate an active KV prefix cache.
+  keyed.sort((a, b) => (a.bucket - b.bucket) || (a.bucket === 4 ? (a.index - b.index) : (cmpCodeUnit(a.name, b.name) || (a.index - b.index))))
   let changed = false
   for (let i = 0; i < keyed.length; i += 1) {
     if (keyed[i].tool !== tools[i]) {
