@@ -5,8 +5,8 @@
 // arbitrary untrusted shell scripts in the background.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
-import { lstat as lstatAsync, readdir as readdirAsync } from 'node:fs/promises'
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { lstat as lstatAsync, readdir as readdirAsync, readFile as readFileAsync, stat as statAsync } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -864,14 +864,18 @@ export function didWorkspaceChangeBetweenScans(beforeBundle, afterBundle) {
   return false
 }
 
+const MAX_MEMORY_FILE_BYTES = 256 * 1024
+const MAX_MEMORY_TOTAL_BYTES = 1024 * 1024
+
 // Source 1 (Universal): Unresolved, user-aligned commitments across a Bot's MEMORY.md
 // and any overflowed topic `.md` files under `<home>/memory/bots/<botId>/`.
-// Plain facts or preferences NEVER produce signals (strict anti-busywork silence).
-export function scanBotMemoryCommitments({ home, botId, nowMs = Date.now() }) {
+// Uses non-blocking async I/O with strict per-file and total byte caps so oversized or
+// slow-filesystem files never block the Node host event loop.
+export async function scanBotMemoryCommitments({ home, botId, nowMs = Date.now() }) {
   const botMemDir = join(home, 'memory', 'bots', String(botId))
   let dirEntries
   try {
-    dirEntries = readdirSync(botMemDir, { withFileTypes: true })
+    dirEntries = await readdirAsync(botMemDir, { withFileTypes: true })
   } catch (err) {
     if (err?.code === 'ENOENT') {
       return { signals: [], quarantined: [], mtimeKey: 'none', readable: true }
@@ -893,24 +897,32 @@ export function scanBotMemoryCommitments({ home, botId, nowMs = Date.now() }) {
   const quarantined = []
   const mtimeParts = []
   const seenFingerprints = new Set()
+  let totalBytesRead = 0
+  let degraded = false
 
   for (const fileName of mdFiles) {
     const filePath = join(botMemDir, fileName)
     let st
     try {
-      st = statSync(filePath)
+      st = await statAsync(filePath)
     } catch (err) {
       if (err?.code === 'ENOENT') continue
       return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false }
     }
     if (!st.isFile()) continue
+    if (st.size > MAX_MEMORY_FILE_BYTES || (totalBytesRead + st.size) > MAX_MEMORY_TOTAL_BYTES) {
+      degraded = true
+      mtimeParts.push(`${fileName}:oversized:${st.size}:${Math.trunc(st.mtimeMs)}`)
+      continue
+    }
     let content = ''
     try {
-      content = readFileSync(filePath, 'utf8')
+      content = await readFileAsync(filePath, 'utf8')
     } catch (err) {
       if (err?.code === 'ENOENT') continue
       return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false }
     }
+    totalBytesRead += st.size
     mtimeParts.push(`${fileName}:${st.size}:${Math.trunc(st.mtimeMs)}`)
     const parsed = parseMemory(content)
 
@@ -981,7 +993,13 @@ export function scanBotMemoryCommitments({ home, botId, nowMs = Date.now() }) {
     }
   }
 
-  return { signals, quarantined, mtimeKey: mtimeParts.join('|') || 'none', readable: true }
+  return {
+    signals,
+    quarantined,
+    mtimeKey: mtimeParts.join('|') || 'none',
+    readable: !degraded,
+    ...(degraded ? { degraded: true } : {}),
+  }
 }
 
 // Source 2 (Universal): Open threads recorded in a Bot's latest rolled-over segment handover note.

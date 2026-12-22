@@ -4991,3 +4991,153 @@ test('autonomy round-37 hardening: git read-flag escapes, find pre-path/ref flag
   assert.equal((await exec37({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'touch -r /etc/passwd new-draft.txt' } })).kind, 'deny')
   assert.equal((await exec37({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'touch -r README.md new-draft.txt' } })).kind, 'allow', 'touch -r with in-workspace reference file MUST remain allowed')
 })
+
+test('autonomy round-38 hardening: reset stale retry counters, block jq env/$ENV/-f, preserve case on createdFiles, async byte-capped memory scan, and full tools waterfall integration', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const nowRef = { value: new Date(2026, 11, 21, 14, 0, 0).getTime() }
+
+  // 1) [P1-2] `jq` MUST block `env`, `$ENV`, `import`, `include`, and `-f`/`--from-file`/`-L` while allowing safe JSON queries!
+  assert.equal(inspectShellRedlines('jq -n env')?.reason, 'jq_env_or_script_blocked')
+  assert.equal(inspectShellRedlines("jq -n '$ENV'")?.reason, 'jq_env_or_script_blocked')
+  assert.ok(inspectShellRedlinesAll('jq -n env > env-dump.json').some(r => r.reason === 'jq_env_or_script_blocked'))
+  assert.equal(inspectShellRedlines('jq -f evil.jq data.json')?.reason, 'jq_env_or_script_blocked')
+  assert.equal(inspectShellRedlines('jq --from-file=evil.jq data.json')?.reason, 'jq_env_or_script_blocked')
+  assert.equal(inspectShellRedlines('jq -L /tmp "." data.json')?.reason, 'jq_env_or_script_blocked')
+  assert.deepEqual(inspectShellRedlinesAll('jq -r ".items[].name" data.json'), [{ action: 'file_read', targetPath: 'data.json', reason: 'shell_read_target' }])
+
+  // 2) [P1-1] & [P2-1] & [P2-4] Full tools/pre-execute + tools/execute waterfall integration:
+  //    - Denied calls stopped at position 0 (prepend) NEVER reach terminal tool implementation
+  //    - Mixed-case created file preserves original casing in `createdFiles` and `autonomy_artifacts`
+  //    - Retried/reopened attempt on same `oppId` MUST reset stale `write_tool_calls` and `blocked_tool_calls` to 0!
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r38-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  // Wrap `fakeContext().on` with Cordis-faithful `{ prepend: true }` ordering so the waterfall
+  // test executes EVERY registered `tools/pre-execute` and `tools/execute` middleware in exact
+  // production Cordis order (`unshift` on prepend, `push` otherwise)!
+  const orderedHooks = new Map()
+  const wfCtx = fakeContext()
+  const origOn = wfCtx.on
+  wfCtx.on = (ev, listener, options) => {
+    const list = orderedHooks.get(ev) ?? []
+    if (options?.prepend) list.unshift(listener)
+    else list.push(listener)
+    orderedHooks.set(ev, list)
+    return origOn(ev, listener, options)
+  }
+  const teamPath = join(home, 'workspace')
+  mkdirSync(teamPath, { recursive: true })
+  wfCtx.workspaceRegistry = {
+    get: id => (id === 'w1' ? { id, path: teamPath, attachSession: async () => {} } : undefined),
+    resolveByPath: async () => undefined,
+    create: async p => ({ id: 'w-extra', path: p }),
+    archiveSession: async () => {},
+    unarchiveSession: async () => {},
+    attachSession: async () => {},
+  }
+  wfCtx.sessionController = {
+    create: async () => ({ sessionId: 'sess-1' }),
+    resolveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, ctx: { tools: { register: () => () => {} }, effect: () => {}, on: () => () => {} }, getMetadata: () => ({}), setMetadata: async () => {}, updateOptions: async () => {} } }),
+    resolveLiveAgent: async sessionId => ({ agent: { id: sessionId, session: { id: sessionId }, ctx: { tools: { register: () => () => {} }, effect: () => {}, on: () => () => {} }, getMetadata: () => ({}), setMetadata: async () => {}, updateOptions: async () => {} } }),
+    list: () => [],
+  }
+  wfCtx.sessionTitle = { rename: async () => {} }
+  writeFileSync(join(home, 'state.json'), JSON.stringify(makeTeam({
+    workspaceId: 'w1',
+    bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+  })))
+  const wfRt = createRuntime(wfCtx, {
+    home,
+    memoryReview: false,
+    autonomyHeartbeat: false,
+    autonomyNow: () => nowRef.value,
+  })
+  t.after(() => wfCtx.dispose())
+  await wfRt.load()
+  const exIds = []
+  wfRt.deliver = async (opts) => { exIds.push(opts.exchangeId); return opts.exchangeId }
+  writeBotMemory(home, 'b1', '# Memory\n- TODO: Verify full waterfall & retry counter reset [id: r38_wf; added: 2026-12-20]\n')
+  const sc = await wfRt.autonomyScan('b1')
+  const propId = sc.proposals[0].id
+  await wfRt.autonomyAnswer({ id: propId, approve: true })
+  for (const fn of wfCtx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: exIds[0], role: 'autonomy-approved' } } })
+  }
+
+  // Real sequential waterfall over EVERY registered `tools/pre-execute` and `tools/execute` listener!
+  const preHooks = orderedHooks.get('tools/pre-execute') ?? []
+  const execHooks = orderedHooks.get('tools/execute') ?? []
+  assert.ok(preHooks.length >= 2, 'host must register multiple tools/pre-execute middlewares')
+  assert.equal(preHooks[0]?.name, 'autonomyGate', 'autonomyGate MUST be prepended at index 0 of real Cordis tools/pre-execute waterfall')
+  const runFullWaterfall = async (exec, terminalImpl) => {
+    let preIdx = 0
+    const nextPre = async () => {
+      if (preIdx >= preHooks.length) return { kind: 'allow' }
+      return preHooks[preIdx++](exec, nextPre)
+    }
+    const decision = await nextPre()
+    if (decision?.kind !== 'allow') return { decision, terminalCalled: false }
+    let execIdx = 0
+    let terminalCalled = false
+    const nextExec = async () => {
+      if (execIdx >= execHooks.length) {
+        terminalCalled = true
+        return terminalImpl ? terminalImpl(exec) : { ok: true, exitCode: 0 }
+      }
+      return execHooks[execIdx++](exec, nextExec)
+    }
+    const result = await nextExec()
+    return { decision, result, terminalCalled }
+  }
+
+  // Denied `jq -n env` MUST be blocked at pre-execute and NEVER reach terminal tool implementation!
+  const deniedJq = await runFullWaterfall({ agent: { id: 'b1' }, callId: 'c-jq', name: 'bash', arguments: { command: 'jq -n env' } })
+  assert.equal(deniedJq.decision.kind, 'deny')
+  assert.equal(deniedJq.terminalCalled, false, 'denied tool call MUST NEVER reach terminal implementation')
+
+  // Allowed mixed-case file creation flows through FULL waterfall, preserves casing in `createdFiles`, and records `write_tool_calls = 1`!
+  const mixedCaseDraft = join(teamPath, 'ReleaseNotes-Draft.MD')
+  const allowedWrite = await runFullWaterfall(
+    { agent: { id: 'b1' }, callId: 'c-w1', name: 'write', arguments: { file_path: mixedCaseDraft, content: '# Mixed Case\n' } },
+    () => { writeFileSync(mixedCaseDraft, '# Mixed Case\n', 'utf8'); return { ok: true } },
+  )
+  assert.equal(allowedWrite.decision.kind, 'allow')
+  assert.equal(allowedWrite.terminalCalled, true)
+
+  // Verify SQLite persisted `write_tool_calls = 1`, `blocked_tool_calls = 1`, and original casing in `created_files_json`,
+  // then simulate Attempt 1 failing and Attempt 2 re-approving the SAME `propId` -> BOTH counters MUST reset to 0!
+  const db1 = new DatabaseSync(join(home, 'autonomy.sqlite'))
+  try {
+    const row1 = db1.prepare('SELECT write_tool_calls, blocked_tool_calls, created_files_json FROM opportunities WHERE id = ?').get(propId)
+    assert.equal(row1.write_tool_calls, 1)
+    assert.equal(row1.blocked_tool_calls, 1)
+    assert.ok(row1.created_files_json.includes('ReleaseNotes-Draft.MD'), 'created_files_json MUST preserve original path casing')
+  } finally {
+    db1.close()
+  }
+  for (const fn of wfCtx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: 'transient_attempt1' } } })
+  }
+  const sc2 = await wfRt.autonomyScan('b1')
+  assert.equal(sc2.proposals.length, 1)
+  assert.equal(sc2.proposals[0].id, propId)
+  const db2 = new DatabaseSync(join(home, 'autonomy.sqlite'))
+  try {
+    const rowReprop = db2.prepare('SELECT write_tool_calls, blocked_tool_calls, delivery_type, exchange_id FROM opportunities WHERE id = ?').get(propId)
+    assert.equal(rowReprop.write_tool_calls, 0, 're-proposed row MUST reset stale write_tool_calls')
+    assert.equal(rowReprop.blocked_tool_calls, 0, 're-proposed row MUST reset stale blocked_tool_calls')
+    assert.equal(rowReprop.delivery_type, null, 're-proposed pending row MUST clear stale delivery_type')
+    assert.equal(rowReprop.exchange_id, null, 're-proposed pending row MUST clear stale exchange_id')
+  } finally {
+    db2.close()
+  }
+
+  // 3) [P2-3] Oversized memory topic file (>256 KiB) degrades cleanly without loading into memory or falsely retiring pending cards!
+  const bigMemPath = join(home, 'memory', 'bots', 'b1', 'huge-topic.md')
+  writeFileSync(bigMemPath, 'x'.repeat(300 * 1024), 'utf8')
+  await assert.rejects(
+    () => wfRt.autonomyAnswer({ id: propId, approve: true }),
+    /Could not verify that memory commitment/,
+    'oversized memory file must mark scan degraded/unreadable without crashing or silently retiring pending proposals',
+  )
+})

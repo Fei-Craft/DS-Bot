@@ -74285,7 +74285,6 @@ function inspectShellRedlinesAll(command, {
     if (headBase === "jq") {
       const jqArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: /* @__PURE__ */ new Set(["f", "L"]), powerShell });
       const pos = [];
-      let hasFilterFile = false;
       let blockedJq = false;
       for (let k = 0; k < jqArgs.length; k += 1) {
         const t2 = jqArgs[k];
@@ -74299,22 +74298,10 @@ function inspectShellRedlinesAll(command, {
             blockedJq = true;
             break;
           }
-          if (t2 === "-f" || t2 === "--from-file" || t2 === "-L") {
-            const val = jqArgs[k + 1];
-            if (!val) {
-              requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
-              blockedJq = true;
-              break;
-            }
-            pushReadTarget(val);
-            if (t2 !== "-L") hasFilterFile = true;
-            k += 1;
-            continue;
-          }
-          if (t2.startsWith("--from-file=")) {
-            pushReadTarget(t2.slice("--from-file=".length));
-            hasFilterFile = true;
-            continue;
+          if (t2 === "-f" || t2 === "--from-file" || t2.startsWith("--from-file=") || t2 === "-L") {
+            requests.push({ action: "delete_user_data", reason: "jq_env_or_script_blocked" });
+            blockedJq = true;
+            break;
           }
           if (t2 === "--argfile" || t2 === "--slurpfile" || t2 === "--rawfile") {
             const fileVal = jqArgs[k + 2];
@@ -74355,8 +74342,12 @@ function inspectShellRedlinesAll(command, {
         pos.push(t2);
       }
       if (!blockedJq) {
-        const jsonFiles = hasFilterFile ? pos : pos.slice(1);
-        for (const p of jsonFiles) pushReadTarget(p);
+        const filterExpr = pos[0] ?? "";
+        if (/\benv\b|\$ENV\b|\b(?:import|include)\b/i.test(filterExpr)) {
+          requests.push({ action: "delete_user_data", reason: "jq_env_or_script_blocked" });
+          continue;
+        }
+        for (const p of pos.slice(1)) pushReadTarget(p);
       }
       continue;
     }

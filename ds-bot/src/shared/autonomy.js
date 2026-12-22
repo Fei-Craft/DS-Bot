@@ -1719,11 +1719,12 @@ export function inspectShellRedlinesAll(command, {
       continue
     }
 
-    // 2e. `jq`: verify `-f`/`--from-file`/`--argfile`/`--slurpfile`/`--rawfile` & all JSON file operands.
+    // 2e. `jq`: fail closed on script/library files (`-f`/`--from-file`/`-L`) and filters referencing
+    //     `env` / `$ENV` / `import` / `include` (prevents dumping host environment secrets), and verify
+    //     all `--argfile`/`--slurpfile`/`--rawfile` and positional JSON file operands against workspace roots.
     if (headBase === 'jq') {
       const jqArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: new Set(['f', 'L']), powerShell })
       const pos = []
-      let hasFilterFile = false
       let blockedJq = false
       for (let k = 0; k < jqArgs.length; k += 1) {
         const t = jqArgs[k]
@@ -1734,18 +1735,10 @@ export function inspectShellRedlinesAll(command, {
             blockedJq = true
             break
           }
-          if (t === '-f' || t === '--from-file' || t === '-L') {
-            const val = jqArgs[k + 1]
-            if (!val) { requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' }); blockedJq = true; break }
-            pushReadTarget(val)
-            if (t !== '-L') hasFilterFile = true
-            k += 1
-            continue
-          }
-          if (t.startsWith('--from-file=')) {
-            pushReadTarget(t.slice('--from-file='.length))
-            hasFilterFile = true
-            continue
+          if (t === '-f' || t === '--from-file' || t.startsWith('--from-file=') || t === '-L') {
+            requests.push({ action: 'delete_user_data', reason: 'jq_env_or_script_blocked' })
+            blockedJq = true
+            break
           }
           if (t === '--argfile' || t === '--slurpfile' || t === '--rawfile') {
             const fileVal = jqArgs[k + 2]
@@ -1774,8 +1767,12 @@ export function inspectShellRedlinesAll(command, {
         pos.push(t)
       }
       if (!blockedJq) {
-        const jsonFiles = hasFilterFile ? pos : pos.slice(1)
-        for (const p of jsonFiles) pushReadTarget(p)
+        const filterExpr = pos[0] ?? ''
+        if (/\benv\b|\$ENV\b|\b(?:import|include)\b/i.test(filterExpr)) {
+          requests.push({ action: 'delete_user_data', reason: 'jq_env_or_script_blocked' })
+          continue
+        }
+        for (const p of pos.slice(1)) pushReadTarget(p)
       }
       continue
     }

@@ -956,7 +956,7 @@ export function install(rt) {
         } else if (entry.isFile()) {
           let realAbs = full
           try { realAbs = realpathSync(full) } catch {}
-          out.push(normalizeComparePath(realAbs))
+          out.push(realAbs)
         }
       }
     }
@@ -964,28 +964,38 @@ export function install(rt) {
   }
 
   // Turn file ownership is strictly per concrete file in `createdFiles` (NEVER blanket directory
-  // prefixes): files added or modified by a human inside a Bot-created directory MUST still trigger
-  // B3 human-yield pauses and L3 pre-existing file overwrite protection!
+  // prefixes): preserves exact filesystem casing for `lstatSync`/`recordAutonomyArtifacts` on
+  // case-sensitive macOS/Windows volumes while applying `normalizeComparePath` for matching.
   function isPathOwnedByTurn(absPath, createdFiles) {
-    if (!absPath) return false
+    if (!absPath || !(createdFiles instanceof Set) || createdFiles.size === 0) return false
+    if (createdFiles.has(absPath)) return true
     const norm = normalizeComparePath(absPath)
-    return createdFiles instanceof Set && createdFiles.has(norm)
+    if (createdFiles.has(norm)) return true
+    if (CASE_FOLD_PATHS) {
+      for (const p of createdFiles) {
+        if (normalizeComparePath(p) === norm) return true
+      }
+    }
+    return false
   }
 
   function incPendingPaths(map, paths) {
     if (!(map instanceof Map) || !Array.isArray(paths) || paths.length === 0) return
     for (const p of paths) {
       if (typeof p !== 'string' || p === '') continue
-      map.set(p, (map.get(p) ?? 0) + 1)
+      const key = normalizeComparePath(p)
+      map.set(key, (map.get(key) ?? 0) + 1)
     }
   }
 
   function decPendingPaths(map, paths) {
     if (!(map instanceof Map) || !Array.isArray(paths) || paths.length === 0) return
     for (const p of paths) {
-      const prev = map.get(p) ?? 0
-      if (prev <= 1) map.delete(p)
-      else map.set(p, prev - 1)
+      if (typeof p !== 'string' || p === '') continue
+      const key = normalizeComparePath(p)
+      const prev = map.get(key) ?? 0
+      if (prev <= 1) map.delete(key)
+      else map.set(key, prev - 1)
     }
   }
 
@@ -1007,7 +1017,7 @@ export function install(rt) {
     const norm = normalizeComparePath(absPath)
     const list = Array.isArray(targets) ? targets : (targets ? [targets] : [])
     for (const target of list) {
-      if (target?.createdFiles instanceof Set && target.createdFiles.has(norm)) return true
+      if (isPathOwnedByTurn(absPath, target?.createdFiles)) return true
       if (target?.pendingNewFiles instanceof Map && target.pendingNewFiles.has(norm)) return true
       if (target?.pendingNewDirs instanceof Map && target.pendingNewDirs.size > 0) {
         for (const dir of target.pendingNewDirs.keys()) {
@@ -2364,7 +2374,13 @@ export function install(rt) {
       pendingNewDirs: new Map(),
       workspaceBaseline,
     }
-    persistTurnRuntimeState(oppId, { createdFiles: entry.createdFiles, createdDirs: entry.createdDirs, workspaceBaseline })
+    persistTurnRuntimeState(oppId, {
+      createdFiles: entry.createdFiles,
+      createdDirs: entry.createdDirs,
+      workspaceBaseline,
+      writeToolCalls: 0,
+      blockedToolCalls: 0,
+    })
     if (typeof rt.config?.autonomyDispatcher === 'function') {
       const res = await rt.config.autonomyDispatcher({ bot, signal, tier, proposalApproved, approvedByHuman: proposalApproved, prompt: promptText, receipt, exchangeId })
       if (res && res.async === true) {
@@ -2552,7 +2568,7 @@ export function install(rt) {
     }
 
     // Zero-token passive signal discovery across universal sources
-    const memScan = scanBotMemoryCommitments({ home: rt.home, botId: bot.id, nowMs })
+    const memScan = await scanBotMemoryCommitments({ home: rt.home, botId: bot.id, nowMs })
     const handoffScan = await scanBotHandoffThreads({
       home: rt.home,
       bot,
@@ -2890,7 +2906,10 @@ export function install(rt) {
             risk_tier, deliverable_kind, untrusted, status, deferred_reason, receipt_id, delivery_type, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, NULL, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
-            untrusted = excluded.untrusted, status = 'pending', deferred_reason = NULL, receipt_id = excluded.receipt_id, updated_at = excluded.updated_at
+            untrusted = excluded.untrusted, status = 'pending', deferred_reason = NULL, receipt_id = excluded.receipt_id,
+            delivery_type = NULL, exchange_id = NULL, session_id = NULL,
+            created_files_json = NULL, created_dirs_json = NULL, workspace_baseline_json = NULL,
+            write_tool_calls = 0, blocked_tool_calls = 0, updated_at = excluded.updated_at
         `).run(
           oppId, bot.id, signal.fingerprint, signal.source, signal.category,
           signal.title, signal.summary, JSON.stringify(signal.provenance),
@@ -2981,7 +3000,9 @@ export function install(rt) {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, 'unprompted', ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             untrusted = excluded.untrusted, status = 'running', deferred_reason = NULL, receipt_id = excluded.receipt_id,
-            delivery_type = 'unprompted', exchange_id = excluded.exchange_id, session_id = excluded.session_id, updated_at = excluded.updated_at
+            delivery_type = 'unprompted', exchange_id = excluded.exchange_id, session_id = excluded.session_id,
+            created_files_json = NULL, created_dirs_json = NULL, workspace_baseline_json = NULL,
+            write_tool_calls = 0, blocked_tool_calls = 0, updated_at = excluded.updated_at
         `).run(
           oppId, bot.id, signal.fingerprint, signal.source, signal.category,
           signal.title, signal.summary, JSON.stringify(signal.provenance),
@@ -3324,7 +3345,8 @@ export function install(rt) {
     const approvalWorkspaceRoots = effectiveBotWorkspaceRoots(bot)
     let approvalWsBundle = null
     if (row.source === 'memory') {
-      const memCheck = scanBotMemoryCommitments({ home: rt.home, botId: bot.id, nowMs })
+      const memCheck = await scanBotMemoryCommitments({ home: rt.home, botId: bot.id, nowMs })
+      if (disposed || db !== conn) throw stale('Host closed while validating proposal.')
       if (memCheck.readable !== true) {
         throw refused('Could not verify that memory commitment is still active.')
       }
@@ -3431,7 +3453,9 @@ export function install(rt) {
     try {
       const claimed = conn.prepare(`
         UPDATE opportunities
-        SET status = 'running', deferred_reason = NULL, delivery_type = 'human_approved', exchange_id = ?, session_id = ?, updated_at = ?
+        SET status = 'running', deferred_reason = NULL, delivery_type = 'human_approved', exchange_id = ?, session_id = ?,
+            created_files_json = NULL, created_dirs_json = NULL, workspace_baseline_json = NULL,
+            write_tool_calls = 0, blocked_tool_calls = 0, updated_at = ?
         WHERE id = ? AND status = 'pending'
       `).run(exchangeId, targetSid, nowMs, row.id)
       if (claimed.changes === 0) {
@@ -3609,10 +3633,10 @@ export function install(rt) {
       rt.assertTeamWriteLease(rt.teamWriteLease(), 'autonomy-policy')
     }
 
-    // Persist `state.prefs` FIRST (with full rollback on save failure), THEN execute any Bot
-    // tier update, THEN commit all SQLite recovery mutations atomically inside a single
-    // transaction so a failed `rt.save()` NEVER leaves committed SQLite deletions or Bot tier
-    // escalations behind.
+    // Persist `state.prefs` FIRST (with rollback on save failure), THEN commit SQLite recovery
+    // mutations atomically inside a single transaction (rolling back `state.prefs` on SQLite
+    // failure), THEN apply any Bot autonomy tier update LAST so a failed SQLite transaction
+    // NEVER leaves an escalated `bot.autonomy` behind.
     const hadDefaultAutonomy = Object.hasOwn(state.prefs, 'defaultAutonomy')
     const prevDefaultAutonomy = state.prefs.defaultAutonomy
     const hadDefaultWorkStyle = Object.hasOwn(state.prefs, 'defaultWorkStyle')
@@ -3620,6 +3644,16 @@ export function install(rt) {
     const hadAutonomyPolicy = Object.hasOwn(state.prefs, 'autonomyPolicy')
     const prevAutonomyPolicy = hadAutonomyPolicy ? structuredClone(state.prefs.autonomyPolicy) : undefined
     const prevRevision = state.revision
+
+    const restorePrefsSnapshot = () => {
+      if (hadDefaultAutonomy) state.prefs.defaultAutonomy = prevDefaultAutonomy
+      else delete state.prefs.defaultAutonomy
+      if (hadDefaultWorkStyle) state.prefs.defaultWorkStyle = prevDefaultWorkStyle
+      else delete state.prefs.defaultWorkStyle
+      if (hadAutonomyPolicy) state.prefs.autonomyPolicy = prevAutonomyPolicy
+      else delete state.prefs.autonomyPolicy
+      state.revision = prevRevision
+    }
 
     let prefsChanged = false
     if (patch.defaultAutonomy !== undefined) {
@@ -3645,19 +3679,9 @@ export function install(rt) {
       try {
         await rt.save()
       } catch (err) {
-        if (hadDefaultAutonomy) state.prefs.defaultAutonomy = prevDefaultAutonomy
-        else delete state.prefs.defaultAutonomy
-        if (hadDefaultWorkStyle) state.prefs.defaultWorkStyle = prevDefaultWorkStyle
-        else delete state.prefs.defaultWorkStyle
-        if (hadAutonomyPolicy) state.prefs.autonomyPolicy = prevAutonomyPolicy
-        else delete state.prefs.autonomyPolicy
-        state.revision = prevRevision
+        restorePrefsSnapshot()
         throw err
       }
-    }
-
-    if (trustRecToApply) {
-      await rt.updateBot(trustRecToApply.bot.id, { autonomy: trustRecToApply.rec.recommendedAutonomy })
     }
 
     const effectivePolicyForActions = nextPolicy ?? currentPolicy()
@@ -3711,6 +3735,10 @@ export function install(rt) {
         conn.exec('COMMIT')
       } catch (err) {
         try { conn.exec('ROLLBACK') } catch {}
+        if (prefsChanged) {
+          restorePrefsSnapshot()
+          try { await rt.save() } catch {}
+        }
         throw err
       }
       if (patch.resumeQuietHoursOnce === true && botId) {
@@ -3727,6 +3755,10 @@ export function install(rt) {
           if ((!botId || id === botId) && meta?.pausedReason === 'oscillation_locked') meta.pausedReason = null
         }
       }
+    }
+
+    if (trustRecToApply) {
+      await rt.updateBot(trustRecToApply.bot.id, { autonomy: trustRecToApply.rec.recommendedAutonomy })
     }
     heartbeatStepIndex = 0
     scheduleHeartbeat()
@@ -4161,9 +4193,10 @@ export function install(rt) {
         if (typeof req.targetPath !== 'string' || req.targetPath.trim() === '') continue
         const absP = resolvePathThroughSymlinks(req.targetPath, { baseDir: req.cwd ?? sessionCwd ?? botDir })
         if (absP && !existsSync(absP)) {
-          const normP = normalizeComparePath(absP)
-          if (req.createsDir === true) candidateNewDirs.push(normP)
-          else candidateNewFiles.push(normP)
+          // Preserve exact canonical path casing for `lstatSync` / `readdirSync` / `recordAutonomyArtifacts`
+          // on case-sensitive macOS/Windows volumes; `incPendingPaths` folds keys for B3 matching.
+          if (req.createsDir === true) candidateNewDirs.push(absP)
+          else candidateNewFiles.push(absP)
         }
       }
     }
