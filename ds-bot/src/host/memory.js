@@ -157,6 +157,8 @@ export function install(rt) {
   const groupScope = roomId => ({ kind: 'group', roomId })
   const dirOf = scope => (scope.kind === 'team' ? join(root, 'team') : scope.kind === 'group' ? join(root, 'groups', safeId(scope.roomId)) : join(root, 'bots', safeId(scope.botId)))
   const scopeKey = scope => (scope.kind === 'team' ? 'team' : scope.kind === 'group' ? `group:${scope.roomId}` : `bot:${scope.botId}`)
+  const textFingerprint = text => createHash('sha256').update(String(text ?? '').trim()).digest('hex').slice(0, 12)
+  const shownKeyOf = (scope, id, text) => `${scope}|${id}|${textFingerprint(text)}`
   // A private Bot's before/after text never goes into the team-wide change log.
   const journalFor = (scope, op) => {
     const botId = scope?.startsWith('bot:') ? scope.slice(4) : undefined
@@ -2489,12 +2491,13 @@ export function install(rt) {
   async function omittedMainEntriesAsync(scope, bot, snapText) {
     if (typeof snapText !== 'string' || !snapText.includes(OMITTED_ENTRIES_MARK)) return []
     const tag = tagOf(scope, bot.id)
+    const sk = scopeKey(scope)
     return (await mainEntriesAsync(scope))
       .filter((entry) => {
         const id = entryId(entry)
         return !snapText.includes(`[${id}]`) && !snapText.includes(`[${id} · `)
       })
-      .map(entry => ({ ...entry, tag }))
+      .map(entry => ({ ...entry, tag, scopeKey: sk }))
   }
   async function autoRecallAsync(agent, bot, roomId, decision, front = [], historyOf) {
     if (state.prefs.memoryAutoRecall === false) return undefined
@@ -2505,19 +2508,26 @@ export function install(rt) {
     const history = historyOf !== undefined
       ? historyOf()
       : (() => { try { return agent.session?.deriveMessages?.() ?? [] } catch { return [] } })()
-    const shown = new Set(
-      [...history, ...front, ...decision.messages]
-        .filter(message => (
-          (isRecalled(message) || message?.source?.kind === MEMORY_UPDATE_SOURCE)
-          && (epoch === 0 || (message.source?.epoch ?? 0) >= epoch)
-        ))
-        .flatMap(message => message.source?.ids ?? []),
-    )
+    const shownKeys = new Set()
+    const legacyShownIds = new Set()
+    for (const message of [...history, ...front, ...decision.messages]) {
+      if (!(isRecalled(message) || message?.source?.kind === MEMORY_UPDATE_SOURCE)) continue
+      if (epoch !== 0 && (message.source?.epoch ?? 0) < epoch) continue
+      if (Array.isArray(message.source?.shownKeys)) {
+        for (const key of message.source.shownKeys) shownKeys.add(key)
+      } else if (Array.isArray(message.source?.ids)) {
+        for (const id of message.source.ids) legacyShownIds.add(id)
+      }
+    }
     const own = ownScope(bot.id)
     const scopes = [own, ...(roomId === undefined ? [] : [groupScope(roomId)]), TEAM]
     let candidates
     try {
-      const perScope = await Promise.all(scopes.map(async scope => (await recallEntriesAsync(scope)).map(entry => ({ ...entry, tag: tagOf(scope, bot.id) }))))
+      const perScope = await Promise.all(scopes.map(async (scope) => {
+        const tag = tagOf(scope, bot.id)
+        const sk = scopeKey(scope)
+        return (await recallEntriesAsync(scope)).map(entry => ({ ...entry, tag, scopeKey: sk }))
+      }))
       candidates = perScope.flat()
       // Also surface MEMORY.md entries that were omitted by the 2% resident window cap.
       const ownMsg = [...history, ...front, ...decision.messages].findLast(message => isOwnMemory(message) && message.source?.pending !== true && message.source?.failed !== true)
@@ -2544,20 +2554,33 @@ export function install(rt) {
       return undefined
     }
     const day = today()
-    const open = candidates.filter(entry => !isExpired(entry, day) && !shown.has(entryId(entry)))
+    const open = candidates.filter((entry) => {
+      if (isExpired(entry, day)) return false
+      const id = entryId(entry)
+      if (legacyShownIds.has(id)) return false
+      return !shownKeys.has(shownKeyOf(entry.scopeKey, id, entry.text))
+    })
     const picked = []
     let used = 0
     for (const { entry } of pickRecalled(rankEntries(open, query), AUTO_RECALL_MAX, query)) {
       const line = `- (${entry.tag} · ${entry.file.topic ?? MAIN}) ${promptEntry(entry).slice(2)}`
       if (used + line.length > AUTO_RECALL_TEXT_MAX) break
       used += line.length
-      picked.push({ line, id: entryId(entry) })
+      const id = entryId(entry)
+      picked.push({ line, id, shownKey: shownKeyOf(entry.scopeKey, id, entry.text) })
     }
     if (picked.length === 0) return undefined
     const text = [RECALL_HEADING, RECALL_NOTE, '', ...picked.map(item => item.line)].join('\n')
     return createUserMessage({
       content: [{ type: 'text', text }],
-      source: { kind: MEMORY_RECALL_SOURCE, form: 'snapshot', epoch, ids: picked.map(item => item.id), sections: [{ name: MEMORY_RECALL_SOURCE, text }] },
+      source: {
+        kind: MEMORY_RECALL_SOURCE,
+        form: 'snapshot',
+        epoch,
+        ids: picked.map(item => item.id),
+        shownKeys: picked.map(item => item.shownKey),
+        sections: [{ name: MEMORY_RECALL_SOURCE, text }],
+      },
     })
   }
 
@@ -2813,14 +2836,18 @@ export function install(rt) {
     const nextBase = advanceCursor(baseCursor, gCursor !== undefined ? ownTeamMatched : matched)
     const { text, keptRows } = formatUpdateMessage(changes, bot)
     const epoch = contextRuntime.epochOf(sessionId)
-    const updatedIds = [...new Set(keptRows.map(change => change.entryId).filter(Boolean))]
+    const updatedShownKeys = [...new Set(
+      keptRows
+        .filter(change => change.entryId && change.after)
+        .map(change => shownKeyOf(change.scope, change.entryId, change.after)),
+    )]
     const message = createUserMessage({
       content: [{ type: 'text', text }],
       source: {
         kind: MEMORY_UPDATE_SOURCE,
         form: 'snapshot',
         epoch,
-        ...(updatedIds.length > 0 ? { ids: updatedIds } : {}),
+        ...(updatedShownKeys.length > 0 ? { shownKeys: updatedShownKeys } : {}),
         ownWatermark: { time: nextBase.time, ...(nextBase.ids === undefined ? {} : { ids: [...nextBase.ids] }) },
         ...(nextGroup === undefined ? {} : { groupWatermark: { time: nextGroup.time, ...(nextGroup.ids === undefined ? {} : { ids: [...nextGroup.ids] }) } }),
         sections: [{ name: MEMORY_UPDATE_SOURCE, text }],
@@ -3351,10 +3378,10 @@ export function install(rt) {
 
   const reviewShot = (bot, system, text, tag, signal, options = {}) => {
     const explicit = splitRef(state.prefs.memoryReviewModel)
-    const reviewRoute = explicit?.model && !rt.isLocalAgentRoute?.(explicit.provider)
-      ? explicit
-      : auxiliaryModelRoute(bot)
-    return botShot(bot, system, text, tag, { ...options, reviewRoute, signal })
+    if (explicit?.model && !rt.isLocalAgentRoute?.(explicit.provider)) {
+      return botShot(bot, system, text, tag, { ...options, reviewRoute: explicit, signal })
+    }
+    return auxiliaryShot(bot, system, text, tag, { ...options, signal })
   }
 
   /** @type {Map<string, {hash:string, text:string, at:number}>} */

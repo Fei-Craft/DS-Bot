@@ -2360,7 +2360,9 @@ export function install(rt) {
     }
     if (auxAllowed && (auxParsed.provider !== own.provider || auxParsed.model !== own.model)) {
       try {
-        return await askStewardOn(auxParsed)
+        const decision = await askStewardOn(auxParsed)
+        if (decision !== undefined) return decision
+        rt.warn('ds-bot: steward on auxiliary model %s/%s returned unparseable reply, falling back to session model', auxParsed.provider, auxParsed.model)
       } catch (error) {
         rt.warn('ds-bot: steward on auxiliary model %s/%s failed, falling back to session model: %s', auxParsed.provider, auxParsed.model, error?.message ?? error)
       }
