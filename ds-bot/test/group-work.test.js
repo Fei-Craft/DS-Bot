@@ -6287,6 +6287,81 @@ for (const completed of [false, true]) test(`room job history ${completed ? 'evi
   assert.equal(firstTurn(), completed ? undefined : 1)
 })
 
+test('room job history bounds registration reads while short reports finish beside a long job (#3799)', async (t) => {
+  const { host, request, startJob, finishJob } = await startJobReport(t)
+  await request('long')
+  const [long] = rt.trackingRoomReportIds('r1', 'b')
+  const db = rt.coordDb
+  const getWork = db.getWork
+  let reads = 0
+  db.getWork = id => {
+    if (id.startsWith('room-report:')) reads += 1
+    return getWork(id)
+  }
+  // Count only synchronous registration lookups, excluding tool results and settlement.
+  const counts = []
+  const emit = host.emit
+  host.emit = (session, type, data) => {
+    const before = reads
+    emit(session, type, data)
+    if (type === 'job/registered') counts.push(reads - before)
+  }
+  for (let turn = 2; turn <= 526; turn += 1) {
+    const id = `short-${turn}`
+    const report = rt.openRoomReportCall(rt.roomOf('r1'), { id, botId: 'a' })
+    assert.deepEqual(rt.trackingRoomReportIds('r1', 'b'), new Set([id, long]))
+    host.agentOf('gb').followup(host.say('Run the next check'))
+    host.begin('gb')
+    startJob(id)
+    finishJob(id)
+    host.finish('gb', '[PASS]')
+    await until(() => db.getWork(report.workId)?.status === 'done', SETTLE_MS, 1)
+  }
+  assert.equal(rt.liveRoomActivityJobTurn('gb', { reportId: long }), 1)
+  rt.liveAgent = host.agentOf
+  for (const turn of [2, 525]) {
+    host.agentOf('gb').followup({ source: { kind: 'tool-jobs', jobId: `short-${turn}` } })
+    assert.equal(rt.liveRoomActivityJobTurn('gb', { reportId: long }), turn)
+  }
+  assert.equal(counts.length, 525)
+  const samples = [200, 201, 301, 526].map(turn => counts[turn - 2])
+  const total = counts.reduce((sum, count) => sum + count, 0)
+  assert.deepEqual({ samples, total }, { samples: [0, 0, 0, 0], total: 0 })
+})
+
+test('room job history reclaims a job with many terminal reports behind queued wakes (#3799)', async (t) => {
+  const { host, startJob, finishJob } = await startJobReport(t)
+  rt.liveAgent = host.agentOf
+  const agent = host.agentOf('gb')
+  const notice = jobId => ({ source: { kind: 'tool-jobs', jobId } })
+  const ids = Array.from({ length: 65 }, (_, i) => `report-${i}`)
+  for (const id of ids) rt.openRoomReportCall(rt.roomOf('r1'), { id, botId: 'a' })
+  host.emit('gb', 'turn/start', { turn: 1 })
+  for (let i = 0; i < 16; i += 1) {
+    startJob(`queued-${i}`)
+    finishJob(`queued-${i}`)
+    agent.followup(notice(`queued-${i}`))
+  }
+  startJob('passive')
+  finishJob('passive')
+  agent.steer(notice('passive'))
+  ids.forEach(rt.dropRoomReport)
+
+  const checks = t.mock.method(rt, 'isRoomReportTerminal')
+  for (let i = 0; i < 230; i += 1) {
+    const before = checks.mock.callCount()
+    startJob(`new-${i}`)
+    finishJob(`new-${i}`)
+    assert.ok(checks.mock.callCount() - before <= 8, 'spread this job’s checks across registrations')
+  }
+  assert.equal(checks.mock.callCount(), ids.length, 'each positive lookup is reused')
+  agent.inbox.nextTurn.length = 0
+  agent.followup(notice('passive'))
+  assert.equal(rt.liveRoomActivityJobTurn('gb', { reportId: ids[0] }), undefined)
+  agent.followup(notice('queued-0'))
+  assert.equal(rt.liveRoomActivityJobTurn('gb', { reportId: ids[0] }), 1)
+})
+
 test('room job history keeps an active binding beyond 500 newer queued reports (#3799)', async (t) => {
   const { host, reportId, startJob, finishJob, wake, firstTurn } = await fillRoomJobHistory(t)
   finishJob('first')

@@ -393,6 +393,7 @@ export function install(rt) {
   const subagentsByParent = new Map()
   const stoppedRoomBackgroundTurns = new Map()
   const roomJobTurns = new Map()
+  const roomJobScans = new WeakMap()
   /** @type {Map<string, string>} childId -> parentSessionId */
   const subagentParent = new Map()
   // Subagent child IDs and parent Sessions whose subagents were stopped by the user;
@@ -426,23 +427,45 @@ export function install(rt) {
     }
     return ids
   }
-  const trimRoomJobTurns = (id, jobTurns) => {
+  // Bound both jobs visited and fresh report checks per job on the synchronous event path.
+  const ROOM_JOB_TRIM_BATCH = 8
+  const trimRoomJobTurns = (id, jobTurns, tracking) => {
     if (jobTurns.size <= STOPPED_KEPT) return
     const jobs = rt.runningJobs?.(id)
     if (jobs === undefined) return
     const pending = liveRoomJobIds(id, jobs, true)
-    // The tracking list is capped. Check each bound report directly, once per
-    // trim, and allow the history to exceed the cap while any status is unknown.
     const terminal = new Map()
-    const isTerminal = reportId => {
-      if (!terminal.has(reportId)) terminal.set(reportId, rt.isRoomReportTerminal?.(reportId) === true)
-      return terminal.get(reportId)
-    }
-    for (const [jobId, { reportIds }] of jobTurns) {
-      if (pending.has(jobId) || (reportIds?.size && ![...reportIds].every(isTerminal))) continue
+    // Resume past protected jobs without reordering the map used to pick the latest turn.
+    const scan = roomJobScans.get(jobTurns) ?? jobTurns.entries()
+    for (let i = 0; jobTurns.size > STOPPED_KEPT; i += 1) {
+      if (i === ROOM_JOB_TRIM_BATCH) {
+        roomJobScans.set(jobTurns, scan)
+        return
+      }
+      const next = scan.next()
+      if (next.done) break
+      const [jobId, entry] = next.value
+      if (pending.has(jobId)) continue
+      const { reportIds } = entry
+      if (reportIds?.size) {
+        // The capped tracking snapshot proves presence only. Any shared report protects the job.
+        if (tracking && !reportIds.isDisjointFrom(tracking)) continue
+        // Bindings are fixed at registration. Remember only the confirmed terminal prefix
+        // so even a wide binding makes progress without losing any IDs needed by late wakes.
+        const confirmed = entry.terminalCount ?? 0
+        let index = 0
+        for (const reportId of reportIds) {
+          if (++index <= confirmed) continue
+          if (!terminal.has(reportId)) terminal.set(reportId, rt.isRoomReportTerminal?.(reportId) === true)
+          if (!terminal.get(reportId)) break
+          entry.terminalCount = index
+          if (index - confirmed === ROOM_JOB_TRIM_BATCH) break
+        }
+        if (entry.terminalCount !== reportIds.size) continue
+      }
       jobTurns.delete(jobId)
-      if (jobTurns.size <= STOPPED_KEPT) break
     }
+    roomJobScans.delete(jobTurns)
   }
 
   const subagentLabelFromCall = (entry, redact) => {
@@ -2956,7 +2979,7 @@ export function install(rt) {
           ? rt.trackingRoomReportIds?.(rt.groupOwners.get(id).roomId, rt.selfOf(id))
           : undefined
         jobTurns.set(jobId, { turn: entry.turn, reportIds })
-        trimRoomJobTurns(id, jobTurns)
+        trimRoomJobTurns(id, jobTurns, reportIds)
         break
       }
       case 'job/settled': {
