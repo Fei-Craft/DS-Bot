@@ -7,6 +7,7 @@ import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { replaceFile } from './files.js'
+import { proxyBypassed } from './im/platforms/socket.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
 export const OFFICIAL_REGISTRY = 'https://registry.npmjs.org/'
@@ -105,10 +106,15 @@ export const encodeName = name => (name.startsWith('@') ? `@${encodeURIComponent
 // Never pass malformed proxy URLs (which may contain credentials) to error logs.
 const proxyUrl = raw => {
   if (!raw) return ''
+  // Reject bare numeric/port strings (e.g. `HTTP_PROXY=7890`) before prepending
+  // `http://`, which WHATWG URL would otherwise parse as IPv4 `0.0.30.210`.
+  const bareHost = raw.replace(/^[^/?#@]*@/, '').split(/[/?#:]/, 1)[0]
+  if (!raw.includes('://') && /^(?:\d+|0x[0-9a-f]+)$/i.test(bareHost)) return ''
   try {
     const url = new URL(raw.includes('://') ? raw : `http://${raw}`)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
-    // Undici decodes both proxies' userinfo before checking NO_PROXY.
+    if (!url.hostname) return ''
+    // Undici decodes proxy userinfo before constructing Proxy-Authorization.
     decodeURIComponent(url.username)
     decodeURIComponent(url.password)
     return url.href
@@ -116,27 +122,45 @@ const proxyUrl = raw => {
   return ''
 }
 
+const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)'
+const LOOPBACK_IPV4 = new RegExp(`^127\\.${OCTET}\\.${OCTET}\\.${OCTET}$`)
+
+// Match @deepseek-ai/dsh-http-proxy's mandatory loopback bypass so local or
+// private registries never loop through a proxy, even when NO_PROXY is unset.
+function isLoopbackHost(hostname) {
+  const host = String(hostname ?? '').replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase()
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
+  if (host === '::1' || host === '::' || host === '0.0.0.0') return true
+  const mappedHigh = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/.exec(host)?.[1]
+  if (mappedHigh !== undefined) return Number.parseInt(mappedHigh, 16) >>> 8 === 127
+  return LOOPBACK_IPV4.test(host.startsWith('::ffff:') ? host.slice(7) : host)
+}
+
+function proxyForOrigin(origin, config) {
+  let url
+  try { url = new URL(String(origin)) } catch { return '' }
+  const uri = url.protocol === 'https:' ? config.httpsProxy : url.protocol === 'http:' ? config.httpProxy : ''
+  if (!uri) return ''
+  if (isLoopbackHost(url.hostname)) return ''
+  const port = url.port !== '' ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80)
+  return proxyBypassed(config.noProxy, url.hostname, port) ? '' : uri
+}
+
 const nativeFetch = globalThis.fetch
 const legacyDispatcher = Symbol.for('undici.globalDispatcher.1')
+let undiciLoaded = false
+let autoInstalledDispatcher
 
-function usesDefaultTransport(Agent) {
+function usesDefaultTransport() {
   if (globalThis.fetch !== nativeFetch) return false
-  // Node 22 starts with only the legacy slot. Undici 8 mirrors even its own
-  // default Agent there as a wrapper, just like a host-installed routing Agent.
-  const legacy = globalThis[legacyDispatcher]
-  if (!legacy) return true
-  const wrapped = legacy.constructor?.name === 'Dispatcher1Wrapper'
-  const agent = wrapped ? globalThis[Symbol.for('undici.globalDispatcher.2')] : legacy
-  if (agent?.constructor?.name !== 'Agent' || agent.dispatch !== agent.constructor.prototype.dispatch) return false
-  // There is no public default-agent flag. Defer to the host for any custom
-  // factory, connection options or unrecognized layout.
-  const symbols = Object.getOwnPropertySymbols(agent)
-  const factory = symbols.find(key => key.description === 'factory')
-  const options = agent[symbols.find(key => key.description === 'options')]
-  if (!options || agent[factory]?.name !== 'defaultFactory') return false
-  // For a wrapped Agent, verify the actual factory once Undici is loaded.
-  if (wrapped && Agent && agent[factory] !== new Agent()[factory]) return false
-  return Object.entries(options).every(([name, value]) => value === undefined || (name === 'maxOrigins' && value === Infinity))
+  const current = globalThis[legacyDispatcher]
+  if (!current || current === autoInstalledDispatcher) return true
+  // Node's built-in fetch installs a raw Agent directly (never wrapped in
+  // Dispatcher1Wrapper), whereas `undici.setGlobalDispatcher(...)` — including
+  // a host's explicit direct `new Agent()` — always wraps it in
+  // Dispatcher1Wrapper. Conservatively defer to any external wrapper or
+  // non-default dispatcher instead of guessing from private Undici internals.
+  return current.constructor?.name === 'Agent' && current.dispatch === current.constructor.prototype.dispatch
 }
 
 function updateProxy() {
@@ -145,7 +169,8 @@ function updateProxy() {
   if ((!http && !https) || !usesDefaultTransport()) return
   const httpProxy = proxyUrl(http)
   const httpsProxy = https ? proxyUrl(https) : httpProxy
-  if (httpProxy || httpsProxy) return { httpProxy, httpsProxy }
+  const noProxy = (process.env.no_proxy ?? process.env.NO_PROXY ?? '').trim()
+  if (httpProxy || httpsProxy) return { httpProxy, httpsProxy, noProxy }
 }
 
 export const fetchJson = async (url, headers = {}) => {
@@ -153,14 +178,22 @@ export const fetchJson = async (url, headers = {}) => {
   const proxy = updateProxy()
   let dispatcher
   if (proxy) {
-    const { Agent, Dispatcher1Wrapper, EnvHttpProxyAgent } = await import('undici')
-    if (usesDefaultTransport(Agent)) {
-      dispatcher = new Dispatcher1Wrapper(new EnvHttpProxyAgent(proxy))
-      // EnvHttpProxyAgent treats an empty HTTPS slot as HTTP fallback. An
-      // explicitly unsupported HTTPS proxy must stay direct even on redirects.
-      const direct = globalThis[legacyDispatcher]
-      options.dispatcher = proxy.httpsProxy ? dispatcher : dispatcher.compose(dispatch => (opts, handler) =>
-        new URL(opts.origin).protocol === 'https:' ? direct.dispatch(opts, handler) : dispatch(opts, handler))
+    const before = globalThis[legacyDispatcher]
+    const initializingUndici = !undiciLoaded
+    const { Agent, Dispatcher1Wrapper, Pool, ProxyAgent } = await import('undici')
+    undiciLoaded = true
+    const after = globalThis[legacyDispatcher]
+    if (initializingUndici && after && after !== before && (!before || before.constructor?.name === 'Agent')) {
+      autoInstalledDispatcher = after
+    }
+    if (usesDefaultTransport()) {
+      dispatcher = new Dispatcher1Wrapper(new Agent({
+        factory(origin, opts) {
+          const uri = proxyForOrigin(origin, proxy)
+          return uri ? new ProxyAgent({ ...opts, uri }) : new Pool(origin, opts)
+        },
+      }))
+      options.dispatcher = dispatcher
     }
   }
   try {
