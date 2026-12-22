@@ -82,7 +82,8 @@ function canonicalSpecType(rawType) {
   return Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, key) ? key : undefined
 }
 
-// Mirror `views.js` `normalizeNode` which unwraps `{ item: ... }` wrappers around collections.
+// Mirror `views.js` `normalizeNode` which unwraps `{ item: [...] }` wrappers only when
+// the unwrapped value is an array (non-array `{ item: obj }` is rejected as an invalid node).
 function unwrapItemWrapper(value) {
   let cur = value
   for (let hops = 0; hops < 8 && cur !== null && typeof cur === 'object' && !Array.isArray(cur); hops += 1) {
@@ -90,7 +91,7 @@ function unwrapItemWrapper(value) {
     if (keys.length === 1 && Object.hasOwn(cur, 'item')) cur = cur.item
     else break
   }
-  return cur
+  return Array.isArray(cur) ? cur : value
 }
 
 // Follow validator error paths like `root.children[4].categories`, `view.children[1].label`,

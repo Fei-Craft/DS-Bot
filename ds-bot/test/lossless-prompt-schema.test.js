@@ -390,6 +390,16 @@ describe('show_view compact schema & self-correcting error reference', () => {
     assert.ok(typeof wrappedErr.error === 'string' && wrappedErr.error.length > 0)
     const wrappedHint = deepViewErrorHint(wrappedErr.error, wrappedChildrenView)
     assert.ok((wrappedHint.split('Component spec reference:\n')[1] ?? '').startsWith('- chart: { type: "chart"'), `expected chart FIRST for { item: [...] } wrapped children "${wrappedErr.error}", got: ${wrappedHint}`)
+
+    // Non-array `{ item: chart }` is NOT unwrapped by `views.js`, so hint must NOT falsely lead with `chart`!
+    const nonArrayWrapped = {
+      type: 'stack',
+      children: { item: { type: 'chart', kind: 'line', categories: ['A'], series: [{ values: [1] }] } },
+    }
+    const nonArrayErr = resolveViewInput('BadWrapper', nonArrayWrapped)
+    assert.ok(typeof nonArrayErr.error === 'string' && nonArrayErr.error.length > 0)
+    const nonArrayHint = deepViewErrorHint(nonArrayErr.error, nonArrayWrapped)
+    assert.ok(!(nonArrayHint.split('Component spec reference:\n')[1] ?? '').startsWith('- chart:'), `non-array { item: chart } must not lead with chart: ${nonArrayHint}`)
   })
 
   test('compactToolSchema preserves multiline Markdown, indented code examples, and __proto__ property keys', () => {

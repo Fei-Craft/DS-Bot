@@ -2843,9 +2843,11 @@ export function install(rt) {
 
   // Tools joined after the first scoping (mail tools appear when the first
   // account is added) register into every held Agent and are offered once.
+  let teamToolsVersion = 0
   const addTeamTool = (def) => {
     if (rt.teamTools.some(tool => tool.name === def.name)) return
     rt.teamTools.push(def)
+    teamToolsVersion += 1
     withToolMutation(undefined, () => {
       for (const [id, held] of Array.from(scoped.entries())) {
         if (held.agent === undefined) continue
@@ -2875,7 +2877,10 @@ export function install(rt) {
   }
   const removeTeamTool = (name) => {
     const at = rt.teamTools.findIndex(tool => tool.name === name)
-    if (at !== -1) rt.teamTools.splice(at, 1)
+    if (at !== -1) {
+      rt.teamTools.splice(at, 1)
+      teamToolsVersion += 1
+    }
     withToolMutation(undefined, () => {
       for (const [id, held] of Array.from(scoped.entries())) {
         if (held.agent !== undefined && isAgentInactive(held.agent)) {
@@ -3707,6 +3712,7 @@ export function install(rt) {
 
   const mainOnlyToolSet = new Set(MAIN_ONLY_TOOLS)
   let cachedTeamToolNames = null
+  let cachedTeamToolVersion = -1
   let cachedTeamToolCount = -1
 
   ctx.on('system-prompt/assemble', async function scopeTeamTools(assembly, context, next) {
@@ -3773,8 +3779,9 @@ export function install(rt) {
     const folded = rt.foldLazyMcpAssembly?.(agent, id, filtered, undefined, lazySnapshot) ?? filtered
     let ordered = folded
     if (Array.isArray(folded?.tools) && folded.tools.length > 1) {
-      if (cachedTeamToolNames === null || cachedTeamToolCount !== rt.teamTools.length) {
+      if (cachedTeamToolNames === null || cachedTeamToolVersion !== teamToolsVersion || cachedTeamToolCount !== rt.teamTools.length) {
         cachedTeamToolNames = new Set(rt.teamTools.map(def => def.name))
+        cachedTeamToolVersion = teamToolsVersion
         cachedTeamToolCount = rt.teamTools.length
       }
       const orderedTools = orderToolsByStability(folded.tools, {
