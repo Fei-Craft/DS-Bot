@@ -1036,6 +1036,8 @@ export interface HostRuntime {
   localAgentTools: any
   /** @owner src/host/local-agents/index.js */
   localAgentWorkspaceModels: any
+  /** @owner src/host/local-agents/index.js */
+  localAgentWorkspaceModelsKey: any
   /** @owner src/host/feed.js */
   localFeedClientCount: any
   /** @owner src/host/threads.js */

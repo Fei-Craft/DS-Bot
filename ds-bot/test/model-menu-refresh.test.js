@@ -759,6 +759,7 @@ test('a host workspace key change re-reads an open scoped picker', async () => {
   const actions = {
     agentModels: async (route, options) => { calls.push([route, options]); return list },
     efforts: async () => ({ efforts: [] }),
+    workspaceModelKeys: async () => ({ [route]: 1 }),
   }
   const roster = {
     models: [{ ref: current, provider: route, id: 'current', name: 'Current' }],
@@ -778,6 +779,53 @@ test('a host workspace key change re-reads an open scoped picker', async () => {
   assert.ok(calls.length >= 2, 'the changed host workspace key asks the route again')
   const local = nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
   assert.ok(local.props.rosterModels.some(model => model.ref === `${route}/new`))
+  view.unmount()
+})
+
+test('a workspace refresh re-reads an expanded OpenCode group under another engine', async () => {
+  const codex = 'local-codex-cli'
+  const opencode = 'local-opencode'
+  let revision = 0
+  let opencodeModels = [{ id: 'default' }, { id: 'old' }]
+  const calls = []
+  const actions = {
+    agentModels: async (route, options) => {
+      calls.push([route, options])
+      return route === opencode ? opencodeModels : [{ id: 'default' }]
+    },
+    efforts: async () => ({ efforts: [] }),
+    workspaceModelKeys: async () => (revision === 0 ? {} : { [opencode]: revision }),
+  }
+  const roster = {
+    models: [
+      { ref: `${codex}/default`, provider: codex, providerName: 'Codex CLI', id: 'default', name: 'CLI default' },
+      { ref: `${opencode}/current`, provider: opencode, providerName: 'OpenCode', id: 'current', name: 'Current' },
+    ],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${codex}/default`, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  const local = nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  await local.props.onExpand(opencode)
+  await settle()
+  const before = calls.filter(([route]) => route === opencode).length
+  assert.ok(before >= 1)
+  revision = 1
+  opencodeModels = [{ id: 'default' }, { id: 'new' }]
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.equal(calls.filter(([route]) => route === opencode).length, before + 1, 'the loaded OpenCode route is refreshed once')
+  assert.equal(calls.filter(([route]) => route === codex).length, 1, 'the current Codex route is not probed again')
+  const refreshedLocal = nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  assert.ok(refreshedLocal.props.rosterModels.some(model => model.ref === `${opencode}/new`))
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.equal(calls.filter(([route]) => route === opencode).length, before + 1, 'the same revision is not requested twice')
   view.unmount()
 })
 

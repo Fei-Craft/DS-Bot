@@ -228,7 +228,7 @@ export function install(rt, {
     applyRoutes()
     // Apply the route change before syncing the emptied models: an uninstalled
     // CLI must purge its catalog entries instead of writing a ghost CLI default.
-    for (const route of dropped) dropBaseModels(route)
+    for (const route of dropped) await dropBaseModels(route)
     return [...found.values()]
   }
   async function probeEntryVersion(entry, { force = false, revalidate = false } = {}) {
@@ -310,14 +310,15 @@ export function install(rt, {
       const probe = Promise.resolve()
         .then(() => checkSignIn(baseFound.path, check, { extraEnv: spec.env, isolated: true, platform, signal: controller.signal }))
         .catch(() => null)
-        .then((result) => {
+        .then(async (result) => {
           if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || profileProbes.get(route) !== entry) return
-          const prevSignedIn = entry.signedIn
+          const prevConfirmed = entry.lastSignedIn
           entry.signedIn = result
           entry.signedInAt = now()
-          if (typeof prevSignedIn === 'boolean' && typeof result === 'boolean' && prevSignedIn !== result) {
+          if (typeof result === 'boolean') entry.lastSignedIn = result
+          if (typeof prevConfirmed === 'boolean' && typeof result === 'boolean' && prevConfirmed !== result) {
             adapter.dropModelCache(route)
-            void refreshCatalogForRoute(route).catch(() => {})
+            await refreshCatalogForRoute(route).catch(() => {})
           }
         })
         .finally(() => {
@@ -355,14 +356,15 @@ export function install(rt, {
           const probe = Promise.resolve()
             .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
             .catch(() => null)
-            .then((result) => {
+            .then(async (result) => {
               if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
-              const prevSignedIn = entry.signedIn
+              const prevConfirmed = entry.lastSignedIn
               entry.signedIn = result
               entry.signedInAt = now()
-              if (typeof prevSignedIn === 'boolean' && typeof result === 'boolean' && prevSignedIn !== result) {
+              if (typeof result === 'boolean') entry.lastSignedIn = result
+              if (typeof prevConfirmed === 'boolean' && typeof result === 'boolean' && prevConfirmed !== result) {
                 adapter.dropModelCache(entry.route)
-                void refreshCatalogForRoute(entry.route).catch(() => {})
+                await refreshCatalogForRoute(entry.route).catch(() => {})
               }
             })
             .finally(() => {
@@ -476,10 +478,10 @@ export function install(rt, {
     adapter.expireModelCache(baseRoute)
     for (const route of profileRoutesOfBase(baseRoute)) adapter.expireModelCache(route)
   }
-  const dropBaseModels = (baseRoute) => {
+  const dropBaseModels = async (baseRoute) => {
     for (const route of [baseRoute, ...profileRoutesOfBase(baseRoute)]) {
       adapter.dropModelCache(route)
-      void refreshCatalogForRoute(route).catch(() => {})
+      await refreshCatalogForRoute(route).catch(() => {})
     }
   }
 
@@ -1071,6 +1073,9 @@ export function install(rt, {
         }
         return list
       }
+      case 'local-agent-workspace-keys': {
+        return adapter.workspaceModelKeys()
+      }
       case 'local-agent-models': {
         if (body?.refresh !== undefined && typeof body.refresh !== 'boolean') throw invalid('refresh must be a boolean')
         if (body?.workDir !== undefined && typeof body.workDir !== 'string') throw invalid('workDir must be a string')
@@ -1079,17 +1084,17 @@ export function install(rt, {
           if (body?.refresh === true) throw new LlmError('Could not refresh the models of this local agent.', 'LOCAL_AGENT_MODELS_UNAVAILABLE')
           return []
         }
+        const refresh = body?.refresh === true
+        const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
+        const entry = found.get(baseRoute)
+        const revalidate = entry === undefined ? undefined : () => probeEntryVersion(entry, { revalidate: true })
         if (body.workDir !== undefined && adapter.specOf(route)?.modelScopedThoughtLevels) {
           const cwd = await rt.cleanWorkDir(body.workDir) ?? rt.teamFolder?.() ?? tmpdir()
-          return adapter.selectableModelsInWorkspace(route, cwd, { refresh: body.refresh === true })
+          const stale = adapter.isWorkspaceModelCacheStale(route, cwd) === true
+          return adapter.selectableModelsInWorkspace(route, cwd, { refresh, beforeRefresh: stale ? revalidate : undefined })
         }
-        const refresh = body?.refresh === true
-        if (adapter.isModelCacheStale(route) === true) {
-          const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
-          const entry = found.get(baseRoute)
-          if (entry !== undefined) {
-            return adapter.readModels(route, { refresh, beforeRefresh: () => probeEntryVersion(entry, { revalidate: true }) })
-          }
+        if (adapter.isModelCacheStale(route) === true && revalidate !== undefined) {
+          return adapter.readModels(route, { refresh, beforeRefresh: revalidate })
         }
         return adapter.readModels(route, { refresh })
       }
@@ -1423,7 +1428,7 @@ export function install(rt, {
     if (split !== null) {
       clearProfileProbe(route)
       if (typeof outcome?.signedIn === 'boolean') {
-        profileProbes.set(route, { signedIn: outcome.signedIn, signedInAt: now() })
+        profileProbes.set(route, { signedIn: outcome.signedIn, signedInAt: now(), lastSignedIn: outcome.signedIn })
       } else {
         const entry = store().profiles.find(profile => profile?.baseRoute === split.baseRoute && profile?.id === split.profileId)
         if (entry !== undefined) await probeProfileSignIn(entry, { force: true }).catch(() => {})
@@ -1437,6 +1442,7 @@ export function install(rt, {
         if (typeof outcome?.signedIn === 'boolean') {
           entry.signedIn = outcome.signedIn
           entry.signedInAt = now()
+          entry.lastSignedIn = outcome.signedIn
         }
       }
     }

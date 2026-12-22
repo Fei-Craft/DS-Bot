@@ -401,12 +401,28 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState(() => (local ? 'local' : 'model'))
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === 'local')
-  // A background workspace refresh changes the host's workspace key; reopen the
-  // current route's list so an already-open menu receives the refreshed choices.
+  // A background workspace refresh changes the host's workspace key. Refresh
+  // only the scoped routes this picker already loaded for this workspace, so a
+  // menu with OpenCode expanded under another engine receives its new choices
+  // without probing groups that were never opened, and nothing refreshes after
+  // the menu closed.
   const modelsKey = roster?.modelsKey
+  const workspaceKeysRef = useRef({})
   useEffect(() => {
-    if (!scoped || currentRoute === '' || workspaceModels[currentRoute] === undefined) return
-    void readModels(currentRoute)
+    if (!isOpen || modelsKey === undefined || typeof actions?.workspaceModelKeys !== 'function') return undefined
+    let live = true
+    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+      if (!live || keys === undefined || keys === null) return
+      for (const route of Object.keys(workspaceModels)) {
+        const entry = workspaceModels[route]
+        if (!entry || entry.workDir !== workDir || !scopedRoute(route)) continue
+        const revision = keys[route] ?? 0
+        if (revision === 0 || workspaceKeysRef.current[route] === revision) continue
+        workspaceKeysRef.current[route] = revision
+        void readModels(route)
+      }
+    }).catch(() => {})
+    return () => { live = false }
   }, [modelsKey])
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`
   const reasoning = useEfforts(served, withEfforts && (!scoped || (scopedResultFor(currentRoute) === undefined ? current !== `${currentRoute}/default` : served !== undefined)) ? current : undefined, actions, effortVersion, scoped ? workDir : undefined)

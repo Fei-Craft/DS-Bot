@@ -40933,6 +40933,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       });
     },
     efforts: (ref, workDir) => call2("efforts", { ref, ...workDir !== void 0 ? { workDir } : {} }),
+    workspaceModelKeys: () => call2("local-agent-workspace-keys"),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
     providers: () => call2("providers"),
     chatgpt: () => call2("chatgpt"),
@@ -71062,9 +71063,25 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const [tab, setTab] = (0, import_react45.useState)(() => local ? "local" : "model");
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === "local");
   const modelsKey = roster?.modelsKey;
+  const workspaceKeysRef = (0, import_react45.useRef)({});
   (0, import_react45.useEffect)(() => {
-    if (!scoped2 || currentRoute === "" || workspaceModels[currentRoute] === void 0) return;
-    void readModels(currentRoute);
+    if (!isOpen || modelsKey === void 0 || typeof actions?.workspaceModelKeys !== "function") return void 0;
+    let live2 = true;
+    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+      if (!live2 || keys === void 0 || keys === null) return;
+      for (const route of Object.keys(workspaceModels)) {
+        const entry = workspaceModels[route];
+        if (!entry || entry.workDir !== workDir || !scopedRoute(route)) continue;
+        const revision = keys[route] ?? 0;
+        if (revision === 0 || workspaceKeysRef.current[route] === revision) continue;
+        workspaceKeysRef.current[route] = revision;
+        void readModels(route);
+      }
+    }).catch(() => {
+    });
+    return () => {
+      live2 = false;
+    };
   }, [modelsKey]);
   const effortVersion = `${opening}:${revisions?.[currentRoute] ?? 0}`;
   const reasoning = useEfforts(served, withEfforts && (!scoped2 || (scopedResultFor(currentRoute) === void 0 ? current2 !== `${currentRoute}/default` : served !== void 0)) ? current2 : void 0, actions, effortVersion, scoped2 ? workDir : void 0);

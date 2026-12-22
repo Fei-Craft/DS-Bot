@@ -167,6 +167,19 @@ test('overlapping stale reads share one background revalidation', async (t) => {
   assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'm-new'])
 })
 
+test('a workspace refresh during an identity gate reports busy without a failure cooldown', async (t) => {
+  const route = 'local-opencode'
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-ws-gate-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const { adapter } = makeAdapter(t, { engines: { [route]: async () => [{ id: 'm', name: 'M' }] } })
+  await adapter.selectableModelsInWorkspace(route, cwd)
+  const release = adapter.gateRoute(route)
+  await assert.rejects(adapter.selectableModelsInWorkspace(route, cwd, { refresh: true }), { code: 'LOCAL_AGENT_BUSY' })
+  assert.equal(adapter.workspaceModelProbes.get(route).get(`${cwd}\u0000`).failedAt, undefined, 'a gate does not start a failure cooldown')
+  assert.deepEqual((await adapter.selectableModelsInWorkspace(route, cwd)).map(model => model.id), ['default', 'm'])
+  release()
+})
+
 test('a stale workspace SWR read announces its refreshed choices', async (t) => {
   const route = 'local-opencode'
   const cwd = mkdtempSync(join(tmpdir(), 'dsb-ws-announce-'))
@@ -780,7 +793,7 @@ test('a successful refresh invalidates the target workspace probe cache while ot
   assert.equal(calls.filter(call => call.workspace === other).length, otherCalls, 'other workspaces stay isolated')
 })
 
-test('OpenCode workspace refresh keeps previous thinking levels for models the probe did not reach', async (t) => {
+test('OpenCode workspace refresh leaves uninspected models without stale thinking levels', async (t) => {
   const route = 'local-opencode'
   const cwd = mkdtempSync(join(tmpdir(), 'dsb-ws-refresh-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
@@ -806,7 +819,7 @@ test('OpenCode workspace refresh keeps previous thinking levels for models the p
   })
   const levels = models => models.filter(model => model.id !== 'default').map(model => [model.id, model.reasoning?.efforts?.[0]?.id])
   assert.deepEqual(levels(await adapter.selectableModelsInWorkspace(route, cwd)), [['alpha', 'low'], ['beta', 'high']])
-  assert.deepEqual(levels(await adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })), [['alpha', 'medium'], ['beta', 'high']])
+  assert.deepEqual(levels(await adapter.selectableModelsInWorkspace(route, cwd, { refresh: true })), [['alpha', 'medium'], ['beta', undefined]], 'an uninspected model omits stale reasoning so useEfforts can probe it')
 })
 
 // ---------------------------------------------------------------------------

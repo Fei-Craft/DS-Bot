@@ -686,15 +686,28 @@ export class LocalAgentAdapter extends LlmAdapter {
     return probes
   }
 
-  async selectableModelsInWorkspace(route, cwd, { refresh = false } = {}) {
+  isWorkspaceModelCacheStale(route, cwd) {
+    const cached = this.workspaceProbesFor(route).get(`${cwd}\u0000`)
+    if (cached?.choices === undefined || typeof cached.at !== 'number') return false
+    const now = this.nowMs()
+    return now - cached.at >= MODEL_CACHE_TTL_MS
+      && (cached.failedAt === undefined || now - cached.failedAt >= MODEL_CACHE_FAILURE_RETRY_MS)
+  }
+
+  async selectableModelsInWorkspace(route, cwd, { refresh = false, beforeRefresh } = {}) {
     const listingKey = `${cwd}\u0000`
     const probes = this.workspaceProbesFor(route)
     const cached = probes.get(listingKey) ?? {}
+    if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) {
+      if (refresh) throw new LlmError('The local agent is not available right now; try again once it settles.', 'LOCAL_AGENT_BUSY')
+      return cached.choices ?? [{ id: 'default', name: 'CLI default' }]
+    }
     if (!refresh && cached.choices !== undefined) {
       const now = this.nowMs()
-      if (now - cached.at >= MODEL_CACHE_TTL_MS
+      if (cached.pending === undefined
+        && now - cached.at >= MODEL_CACHE_TTL_MS
         && (cached.failedAt === undefined || now - cached.failedAt >= MODEL_CACHE_FAILURE_RETRY_MS)) {
-        void this.selectableModelsInWorkspace(route, cwd, { refresh: true }).catch(() => {})
+        void this.selectableModelsInWorkspace(route, cwd, { refresh: true, beforeRefresh }).catch(() => {})
       }
       return cached.choices
     }
@@ -707,7 +720,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       return cached.pending.catch(() => [{ id: 'default', name: 'CLI default' }])
     }
     cached.refresh = refresh
-    const pending = cached.pending = this.probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh)
+    const pending = cached.pending = this.probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh, beforeRefresh)
     probes.set(listingKey, cached)
     try {
       return await pending
@@ -720,12 +733,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
-  async probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh) {
+  async probeSelectableModelsInWorkspace(route, cwd, listingKey, refresh, beforeRefresh) {
+    if (beforeRefresh !== undefined) await beforeRefresh()
     const epoch = this.modelEpochOf(route)
     const previousChoices = this.workspaceProbesFor(route).get(listingKey)?.choices
-    const previous = new Map((previousChoices ?? [])
-      .filter(entry => entry?.id !== 'default' && entry?.reasoning !== undefined)
-      .map(entry => [entry.id, entry.reasoning]))
     let inspected
     const models = await this.askModels(route, epoch, cwd, undefined, { refresh, publishWorkspaceModels: options => { inspected = options } })
     const available = this.modelEpochOf(route) === epoch && !this.disposed && !this.hasRouteGate(route) && !this.closingRoutes.has(route)
@@ -736,12 +747,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const choices = [
       { id: 'default', name: 'CLI default' },
-      ...available.map(model => {
-        if (model.reasoning !== undefined) return model
-        if (inspected?.has(model.id)) return { ...model, reasoning: { efforts: [] } }
-        const carried = previous.get(model.id)
-        return carried === undefined ? model : { ...model, reasoning: carried }
-      }),
+      ...available.map(model => model.reasoning === undefined && inspected?.has(model.id)
+        ? { ...model, reasoning: { efforts: [] } }
+        : model),
     ]
     if (available.length > 0) {
       this.invalidateWorkspaceModelProbes(route, cwd)
@@ -868,6 +876,10 @@ export class LocalAgentAdapter extends LlmAdapter {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([route, revision]) => `${route}:${revision}`)
       .join(',')
+  }
+
+  workspaceModelKeys() {
+    return Object.fromEntries(this.workspaceModelRevisions)
   }
 
   dropModelCache(route) {

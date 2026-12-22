@@ -399,6 +399,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       return refresh ? request : request.catch(() => {})
     },
     efforts: (ref, workDir) => call('efforts', { ref, ...(workDir !== undefined ? { workDir } : {}) }),
+    workspaceModelKeys: () => call('local-agent-workspace-keys'),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
     providers: () => call('providers'),
     chatgpt: () => call('chatgpt'),
