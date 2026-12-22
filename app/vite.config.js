@@ -160,7 +160,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['btw.js', lazyTarget('btw-lazy.js')],
   ['changes-card.js', lazyTarget('changes-card-lazy.js')],
   ['handoff-card.js', lazyTarget('handoff-card-lazy.js')],
-  ['overlays.js', toVitePath(resolve(here, 'ui/src/overlays-lazy.js'))],
+  ['overlays.js', toVitePath(resolve(here, 'ui/src/overlays-shell.js'))],
   ['deep-view-blueprint.js', lazyTarget('deep-view-lazy.js')],
   ['widget-cell.js', lazyTarget('widget-cell-lazy.js')],
   ['connectors.js', lazyTarget('connectors-lazy.js')],
