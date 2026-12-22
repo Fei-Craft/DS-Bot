@@ -700,6 +700,7 @@ export function install(rt) {
       ledger = undefined
       early.length = 0
       listed = []
+      listedFromSeq = 0
       ownershipCache = undefined
       journaled.clear()
       unreadable.clear()
@@ -718,9 +719,22 @@ export function install(rt) {
   const UNREADABLE_MAX = 2_000
   let listed = []
   let listedVersion = 0
+  let listSeq = 0
+  let listedFromSeq = 0
   let scanning
   let scannedAt = 0
   let ownershipCache
+
+  const publishListed = (items, seq) => {
+    if (seq < listedFromSeq) return false
+    listed = items
+      .filter(item => item?.parentSessionId)
+      .map(item => ({ sessionId: item.sessionId, parentSessionId: item.parentSessionId }))
+    listedFromSeq = seq
+    listedVersion += 1
+    ownershipCache = undefined
+    return true
+  }
 
   const currentOwnershipRev = () => rt.ownershipRevision?.() ?? (state.revision ?? 0)
 
@@ -1010,7 +1024,7 @@ export function install(rt) {
       const liveSessions = optionalService('sessions')
       const projectionCache = optionalService('sessionProjectionCache')
       const projectionRegistry = optionalService('sessionProjections')
-      const startListedVersion = listedVersion
+      let myListSeq = ++listSeq
       let items = []
       let listSucceeded = false
       let persistedSnapshots = []
@@ -1072,6 +1086,7 @@ export function install(rt) {
           if (disposed || abort.signal.aborted) return
           if (typeof ctx.sessionController?.list === 'function') {
             try {
+              myListSeq = ++listSeq
               const result = await ctx.sessionController.list({}, signal)
               items = result?.items ?? []
               listSucceeded = true
@@ -1104,13 +1119,7 @@ export function install(rt) {
         await Promise.all([listTask, persistenceTask])
       }
       if (disposed || book !== ledger) return
-      if (listSucceeded && listedVersion === startListedVersion) {
-        listed = items
-          .filter(item => item?.parentSessionId)
-          .map(item => ({ sessionId: item.sessionId, parentSessionId: item.parentSessionId }))
-        listedVersion += 1
-        ownershipCache = undefined
-      }
+      if (listSucceeded) publishListed(items, myListSeq)
       const persistedRevisions = new Map()
       const persistedIds = new Set()
       for (const snap of persistedSnapshots) {
@@ -1738,6 +1747,7 @@ export function install(rt) {
     const itemById = new Map()
     const persistence = optionalService('sessionPersistence')
     const liveSessions = optionalService('sessions')
+    let myListSeq = ++listSeq
     let items = []
     let listSucceeded = false
     const canListDirectly = typeof persistence?.list === 'function' && typeof liveSessions?.list === 'function'
@@ -1773,6 +1783,7 @@ export function install(rt) {
       } catch {
         if (typeof ctx.sessionController?.list === 'function') {
           try {
+            myListSeq = ++listSeq
             const result = await ctx.sessionController.list({}, signal)
             items = result?.items ?? []
             listSucceeded = true
@@ -1788,11 +1799,7 @@ export function install(rt) {
     }
     if (disposed || book !== ledger || signal.aborted) return
     if (listSucceeded) {
-      listed = items
-        .filter(item => item?.parentSessionId)
-        .map(item => ({ sessionId: item.sessionId, parentSessionId: item.parentSessionId }))
-      listedVersion += 1
-      ownershipCache = undefined
+      publishListed(items, myListSeq)
       for (const item of items) {
         if (item?.sessionId) itemById.set(item.sessionId, item)
       }

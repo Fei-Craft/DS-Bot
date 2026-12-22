@@ -1906,6 +1906,119 @@ test('concurrent full scan does not roll back fresher sessionUsage sync commits'
   await host.ctx.dispose()
 })
 
+test('newer full scan listing is not dropped when an earlier sessionUsage listing finishes first', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-listseq-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-1': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now - 60_000,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(100_000, 10_000), now - 60_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, {
+    sessions,
+    config: { usageViewWaitMs: 500, usageRescanAfterMs: 60_000 },
+  })
+  host.rt.state.bots = {
+    'bot-1': {
+      id: 'bot-1',
+      name: 'Ops',
+      sessionId: 'bot-1',
+      segments: [],
+    },
+  }
+  host.rt.botOf = id => host.rt.state.bots[id]
+
+  const origPersistence = host.ctx.get('sessionPersistence')
+  const origLiveSessions = host.ctx.get('sessions')
+  const origGet = host.ctx.get.bind(host.ctx)
+  let listCall = 0
+  let releaseFirstList
+  const firstListGate = new Promise((resolve) => { releaseFirstList = resolve })
+  let firstListEntered
+  const firstListEnteredPromise = new Promise((resolve) => { firstListEntered = resolve })
+  let releaseSecondList
+  const secondListGate = new Promise((resolve) => { releaseSecondList = resolve })
+  let secondListEntered
+  const secondListEnteredPromise = new Promise((resolve) => { secondListEntered = resolve })
+
+  const wrappedPersistence = {
+    ...origPersistence,
+    list: async (options) => {
+      const callIndex = ++listCall
+      if (callIndex === 1) {
+        // Snapshot taken BEFORE `bot-1-sub` exists (initiated by `sessionUsage`)
+        const snaps = await origPersistence.list(options)
+        firstListEntered()
+        await firstListGate
+        return snaps
+      }
+      if (callIndex === 2) {
+        // Snapshot taken AFTER `bot-1-sub` exists (initiated by `usageView` / `scan()`)
+        secondListEntered()
+        await secondListGate
+        return await origPersistence.list(options)
+      }
+      return await origPersistence.list(options)
+    },
+  }
+  const wrappedLiveSessions = {
+    ...origLiveSessions,
+    list: () => [],
+  }
+  host.ctx.get = (name) => {
+    if (name === 'sessionPersistence') return wrappedPersistence
+    if (name === 'sessions') return wrappedLiveSessions
+    return origGet(name)
+  }
+
+  // 1. `sessionUsage` starts listing first (seq 1) before `bot-1-sub` is created.
+  const sessionUsagePromise = host.rt.sessionUsage('bot-1', { timeZone: 'UTC' })
+  await firstListEnteredPromise
+
+  // 2. Subagent `bot-1-sub` is created and logs usage under `bot-1`.
+  sessions['bot-1-sub'] = {
+    revision: '1:2:100:1000:1000',
+    updatedAt: now - 10_000,
+    parentSessionId: 'bot-1',
+    origin: 'subagent',
+    events: [
+      header('anthropic', 'claude-sonnet-4'),
+      message(1, 0, usage(200_000, 20_000), now - 10_000),
+    ],
+  }
+
+  // 3. `usageView` triggers full `scan()`, which starts listing second (seq 2).
+  const viewPromise = host.rt.usageView({ timeZone: 'UTC' })
+  await secondListEnteredPromise
+
+  // 4. Earlier `sessionUsage` listing (seq 1, without `bot-1-sub`) finishes FIRST and writes `listed`.
+  releaseFirstList()
+  await sessionUsagePromise
+
+  // 5. Newer `scan()` listing (seq 2, WITH `bot-1-sub`) finishes SECOND; it must NOT be dropped.
+  releaseSecondList()
+  const view = await viewPromise
+
+  // `bot-1-sub` must inherit owner `bot-1` instead of falling into `other`.
+  const otherOwner = view.owners.find(o => o.id === 'other')
+  const opsIndex = view.owners.findIndex(o => o.id === 'bot-1')
+  assert.equal(otherOwner, undefined, 'subagent usage must not fall into other')
+  assert.ok(opsIndex >= 0, 'bot-1 owner must exist')
+  assert.ok(view.rows.every(r => r[1] === opsIndex), 'all rows must belong to bot-1')
+  const totalInput = view.rows.reduce((sum, r) => sum + r[4], 0)
+  const totalCalls = view.rows.reduce((sum, r) => sum + r[8], 0)
+  assert.equal(totalInput, 300_000)
+  assert.equal(totalCalls, 2)
+
+  await host.ctx.dispose()
+})
+
 test('daily budget alert emits once per local day when threshold is crossed and resets on budget update', async () => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-budget-'))
   const host = startWithPersistence(home, { sessions: {} })
