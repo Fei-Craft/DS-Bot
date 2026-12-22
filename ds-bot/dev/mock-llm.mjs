@@ -442,7 +442,7 @@ function decide(body) {
     if ((ask = /^User: 忘掉\s*[:：]?\s*(.+)$/.exec(userLine)) && tools.has('bot_forget')) return leads ? [tool('bot_forget', { entry: ask[1].trim() })] : [text('[PASS]')]
     if ((ask = /^User: 回忆(?:\s+(.+))?$/.exec(userLine)) && tools.has('bot_recall')) return [tool('bot_recall', ask[1] ? { query: ask[1].trim() } : {})]
     // Group Sessions: the frozen brief is in the Session's first message, the lookup a tool.
-    if ((ask = /查能力\s*(\S*)/.exec(userLine))) return [text(capabilityReport(me, tools, messages, ask[1]))]
+    if ((ask = /查能力\s*(\S*)/.exec(userLine))) return [text(capabilityReport(me, system, tools, messages, ask[1]))]
     if ((ask = /查私聊\s*(\S*)/.exec(userLine))) return [tool('read_own_chat', ask[1] ? { query: ask[1] } : {})]
     if (/私聊聊了啥/.test(userLine)) {
       const all = messages.map(m => textOf(m.content)).join('\n')
@@ -570,7 +570,7 @@ function decide(body) {
   if ((order = /^查记录\s*([^\n]+)/.exec(userText))) return [tool('read_own_chat', { query: order[1].trim() })]
   if ((order = /^查锚点\s*([^\n]+)/.exec(userText))) return [tool('read_own_chat', { around: order[1].trim() })]
   if ((order = /^查第\s*(\d+)\s*段/.exec(userText))) return [tool('read_own_chat', { part: Number(order[1]) })]
-  if ((order = /^查能力\s*(\S*)/.exec(userText))) return [text(capabilityReport(me, tools, messages, order[1]))]
+  if ((order = /^查能力\s*(\S*)/.exec(userText))) return [text(capabilityReport(me, system, tools, messages, order[1]))]
   if ((order = /^上下文里有\s*(\S+)/.exec(userText))) {
     const all = messages.slice(0, -1).map(m => textOf(m.content)).join('\n')
     return [text(all.includes(order[1]) ? `上下文里有「${order[1]}」。` : `上下文里没有「${order[1]}」。`)]
@@ -773,13 +773,44 @@ function memoryReview(request) {
   return { changes }
 }
 
-// The MCP tools in this request and the entries of the latest skill catalog, both limited
-// to names that contain `filter`.
-function capabilityReport(me, tools, messages, filter) {
+// Extract inline `mcp__*` tool names from `# Available MCP tools (on-demand)` catalog sections.
+function lazyMcpCatalogTools(text) {
+  const names = []
+  const matches = String(text ?? '').matchAll(/(?:^|\n)# Available MCP tools \(on-demand\)\r?\n([\s\S]*?)(?=\r?\n(?:#{1,6} |<\/)|$)/g)
+  for (const match of matches) {
+    let inList = false
+    for (const rawLine of match[1].split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (line.startsWith('- ')) {
+        inList = true
+        const colon = line.indexOf('): ')
+        if (colon === -1) continue
+        const list = line.slice(colon + 3).replace(/,\s*…[\s\S]*$/, '')
+        for (const item of list.split(', ')) {
+          const name = item.trim()
+          if (name.startsWith('mcp__')) names.push(name)
+        }
+      } else if (inList) {
+        break
+      }
+    }
+  }
+  return names
+}
+
+// The MCP tools in this request (eager tool schemas or on-demand lazy catalog)
+// and the entries of the latest skill catalog, both limited to names that contain `filter`.
+function capabilityReport(me, system, tools, messages, filter) {
   const catalogs = messages.flatMap(m => textBlocks(m.content)).flatMap(value => [...value.matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/g)])
   const skills = (catalogs.at(-1)?.[1] ?? '').split('\n').map(line => /^- `([^`]+)`: (.*)$/.exec(line))
     .filter(entry => entry && entry[1].includes(filter)).map(entry => `${entry[1]}（${entry[2]}）`)
-  const mcp = [...tools].filter(name => name.startsWith('mcp__') && name.includes(filter)).sort()
+  const lastNonUser = messages.findLastIndex(m => m.role !== 'user')
+  const turnTexts = messages.slice(lastNonUser + 1).flatMap(m => textBlocks(m.content))
+  const mcp = [...new Set([
+    ...[...tools].filter(name => name.startsWith('mcp__')),
+    ...lazyMcpCatalogTools(system),
+    ...turnTexts.flatMap(lazyMcpCatalogTools),
+  ])].filter(name => name.includes(filter)).sort()
   return `${me} 能力：工具 ${mcp.join(', ') || '无'}；技能 ${skills.join(', ') || '无'}`
 }
 
