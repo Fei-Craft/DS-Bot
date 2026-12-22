@@ -72589,7 +72589,6 @@ var PURE_NOFILE_SHELL_TOOLS = /* @__PURE__ */ new Set([
   "tr",
   "basename",
   "dirname",
-  "date",
   "uname",
   "whoami",
   "id",
@@ -72597,6 +72596,9 @@ var PURE_NOFILE_SHELL_TOOLS = /* @__PURE__ */ new Set([
   "expr",
   "seq"
 ]);
+var DATE_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set(["-u", "--utc", "--universal", "-R", "--rfc-email", "--rfc-2822", "-I", "--iso-8601"]);
+var DATE_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set(["-d", "--date", "--rfc-3339", "--iso-8601"]);
+var DATE_VALUE_SHORT_FLAGS = /* @__PURE__ */ new Set(["d", "f", "r", "s"]);
 var SHELL_READ_TOOL_SPECS = Object.freeze({
   cat: {
     boolFlags: /* @__PURE__ */ new Set(["-A", "-b", "-e", "-E", "-n", "-s", "-t", "-T", "-u", "-v", "--show-all", "--number-nonblank", "--show-ends", "--number", "--squeeze-blank", "--show-tabs", "--show-nonprinting"]),
@@ -72614,7 +72616,7 @@ var SHELL_READ_TOOL_SPECS = Object.freeze({
     shortValueFlags: /* @__PURE__ */ new Set(["n", "c"])
   },
   ls: {
-    boolFlags: /* @__PURE__ */ new Set(["-a", "-A", "-l", "-h", "-1", "-R", "-r", "-t", "-S", "-d", "-F", "-i", "-s", "-n", "-g", "-G", "-o", "-p", "-U", "-c", "-u", "-L", "-H", "-m", "-C", "-x", "-k", "--all", "--almost-all", "--human-readable", "--recursive", "--reverse", "--directory", "--classify", "--inode", "--size", "--numeric-uid-gid", "--no-group", "--full-time", "--group-directories-first", "--color"]),
+    boolFlags: /* @__PURE__ */ new Set(["-a", "-A", "-l", "-h", "-1", "-R", "-r", "-t", "-S", "-d", "-F", "-i", "-s", "-n", "-g", "-G", "-o", "-p", "-U", "-c", "-u", "-m", "-C", "-x", "-k", "--all", "--almost-all", "--human-readable", "--recursive", "--reverse", "--directory", "--classify", "--inode", "--size", "--numeric-uid-gid", "--no-group", "--full-time", "--group-directories-first", "--color"]),
     valueFlags: /* @__PURE__ */ new Set(["-w", "-I", "-T", "--width", "--ignore", "--tabsize", "--sort", "--time", "--time-style", "--format", "--color", "--quoting-style", "--indicator-style"]),
     shortValueFlags: /* @__PURE__ */ new Set(["w", "I", "T"])
   },
@@ -72626,19 +72628,17 @@ var SHELL_READ_TOOL_SPECS = Object.freeze({
   wc: {
     boolFlags: /* @__PURE__ */ new Set(["-c", "-m", "-l", "-L", "-w", "--bytes", "--chars", "--lines", "--max-line-length", "--words"]),
     valueFlags: /* @__PURE__ */ new Set(),
-    shortValueFlags: /* @__PURE__ */ new Set(),
-    pathFlags: /* @__PURE__ */ new Set(["--files0-from"])
+    shortValueFlags: /* @__PURE__ */ new Set()
   },
   stat: {
-    boolFlags: /* @__PURE__ */ new Set(["-L", "-f", "-t", "-x", "-s", "--dereference", "--file-system", "--terse"]),
+    boolFlags: /* @__PURE__ */ new Set(["-f", "-t", "-x", "-s", "--file-system", "--terse"]),
     valueFlags: /* @__PURE__ */ new Set(["-c", "--format", "--printf"]),
     shortValueFlags: /* @__PURE__ */ new Set(["c"])
   },
   file: {
-    boolFlags: /* @__PURE__ */ new Set(["-b", "-i", "-I", "-L", "-h", "-s", "-z", "-k", "-0", "--brief", "--mime", "--mime-type", "--mime-encoding", "--dereference", "--no-dereference"]),
+    boolFlags: /* @__PURE__ */ new Set(["-b", "-i", "-I", "-h", "-s", "-z", "-k", "-0", "--brief", "--mime", "--mime-type", "--mime-encoding", "--no-dereference"]),
     valueFlags: /* @__PURE__ */ new Set(["-F", "--separator"]),
-    shortValueFlags: /* @__PURE__ */ new Set(["F"]),
-    pathFlags: /* @__PURE__ */ new Set(["-f", "--files-from"])
+    shortValueFlags: /* @__PURE__ */ new Set(["F"])
   },
   nl: {
     boolFlags: /* @__PURE__ */ new Set(["-p", "--no-renumber"]),
@@ -72719,15 +72719,15 @@ var SHELL_READ_TOOL_SPECS = Object.freeze({
     shortValueFlags: /* @__PURE__ */ new Set(["t"])
   },
   md5: { boolFlags: /* @__PURE__ */ new Set(["-q", "-r"]), valueFlags: /* @__PURE__ */ new Set(), shortValueFlags: /* @__PURE__ */ new Set() },
-  md5sum: { boolFlags: /* @__PURE__ */ new Set(["-b", "-c", "-t", "--binary", "--check", "--text", "--tag", "--quiet", "--status"]), valueFlags: /* @__PURE__ */ new Set(), shortValueFlags: /* @__PURE__ */ new Set() },
-  shasum: { boolFlags: /* @__PURE__ */ new Set(["-b", "-c", "-t", "-U", "-0", "--binary", "--check", "--text", "--status"]), valueFlags: /* @__PURE__ */ new Set(["-a", "--algorithm"]), shortValueFlags: /* @__PURE__ */ new Set(["a"]) },
-  sha256sum: { boolFlags: /* @__PURE__ */ new Set(["-b", "-c", "-t", "--binary", "--check", "--text", "--tag", "--quiet", "--status"]), valueFlags: /* @__PURE__ */ new Set(), shortValueFlags: /* @__PURE__ */ new Set() },
+  md5sum: { boolFlags: /* @__PURE__ */ new Set(["-b", "-t", "--binary", "--text", "--tag"]), valueFlags: /* @__PURE__ */ new Set(), shortValueFlags: /* @__PURE__ */ new Set() },
+  shasum: { boolFlags: /* @__PURE__ */ new Set(["-b", "-t", "-U", "-0", "--binary", "--text"]), valueFlags: /* @__PURE__ */ new Set(["-a", "--algorithm"]), shortValueFlags: /* @__PURE__ */ new Set(["a"]) },
+  sha256sum: { boolFlags: /* @__PURE__ */ new Set(["-b", "-t", "--binary", "--text", "--tag"]), valueFlags: /* @__PURE__ */ new Set(), shortValueFlags: /* @__PURE__ */ new Set() },
   cksum: { boolFlags: /* @__PURE__ */ new Set(), valueFlags: /* @__PURE__ */ new Set(), shortValueFlags: /* @__PURE__ */ new Set() },
   du: {
-    boolFlags: /* @__PURE__ */ new Set(["-a", "-b", "-c", "-h", "-k", "-m", "-s", "-S", "-x", "-L", "-P", "-0", "--all", "--bytes", "--total", "--human-readable", "--summarize", "--separate-dirs", "--one-file-system", "--apparent-size"]),
+    boolFlags: /* @__PURE__ */ new Set(["-a", "-b", "-c", "-h", "-k", "-m", "-s", "-S", "-x", "-P", "-0", "--all", "--bytes", "--total", "--human-readable", "--summarize", "--separate-dirs", "--one-file-system", "--apparent-size"]),
     valueFlags: /* @__PURE__ */ new Set(["-d", "-B", "--max-depth", "--block-size", "--exclude"]),
     shortValueFlags: /* @__PURE__ */ new Set(["d", "B"]),
-    pathFlags: /* @__PURE__ */ new Set(["-X", "--exclude-from", "--files0-from"])
+    pathFlags: /* @__PURE__ */ new Set(["-X", "--exclude-from"])
   },
   df: {
     boolFlags: /* @__PURE__ */ new Set(["-a", "-h", "-H", "-i", "-k", "-l", "-m", "-P", "-T", "--all", "--human-readable", "--si", "--inodes", "--local", "--portability", "--print-type"]),
@@ -72765,7 +72765,6 @@ var GREP_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "-a",
   "-I",
   "-r",
-  "-R",
   "-z",
   "--extended-regexp",
   "--fixed-strings",
@@ -72787,23 +72786,19 @@ var GREP_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "--no-filename",
   "--line-number",
   "--recursive",
-  "--dereference-recursive",
   "--null",
   "--null-data",
   "--text",
   "--color",
-  // `rg`-specific safe boolean flags
+  // `rg`-specific safe boolean flags (no `--follow` symlink dereference)
   "-S",
-  "-F",
   "-U",
-  "-M",
   "--smart-case",
   "--case-sensitive",
   "--multiline",
   "--hidden",
   "--no-ignore",
   "--no-ignore-vcs",
-  "--follow",
   "--files",
   "--stats",
   "--heading",
@@ -72893,7 +72888,6 @@ var FD_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "-F",
   "-a",
   "-l",
-  "-L",
   "-p",
   "-0",
   "-1",
@@ -72909,7 +72903,6 @@ var FD_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "--fixed-strings",
   "--absolute-path",
   "--list-details",
-  "--follow",
   "--full-path",
   "--print0",
   "--prune",
@@ -73834,6 +73827,54 @@ function inspectShellRedlinesAll(command, {
     if (PURE_NOFILE_SHELL_TOOLS.has(headBase)) {
       continue;
     }
+    if (headBase === "date") {
+      const dateArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: DATE_VALUE_SHORT_FLAGS, powerShell });
+      for (let k = 0; k < dateArgs.length; k += 1) {
+        const t2 = dateArgs[k];
+        if (t2 === "--") continue;
+        if (t2.startsWith("+")) continue;
+        if (t2.startsWith("-")) {
+          if (powerShell) {
+            requests.push({ action: "delete_user_data", reason: "unverified_pwsh_flag" });
+            break;
+          }
+          if (t2 === "-f" || t2 === "--file" || t2.startsWith("--file=") || t2 === "-s" || t2 === "--set" || t2.startsWith("--set=")) {
+            requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
+            break;
+          }
+          if (t2 === "-r" || t2 === "--reference") {
+            const val = dateArgs[k + 1];
+            if (!val) {
+              requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
+              break;
+            }
+            pushReadTarget(val);
+            k += 1;
+            continue;
+          }
+          if (t2.startsWith("--reference=")) {
+            pushReadTarget(t2.slice("--reference=".length));
+            continue;
+          }
+          if (DATE_SAFE_BOOL_FLAGS.has(t2)) continue;
+          if (DATE_SAFE_VALUE_FLAGS.has(t2)) {
+            if (k + 1 >= dateArgs.length) {
+              requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
+              break;
+            }
+            k += 1;
+            continue;
+          }
+          const eqIdx = t2.indexOf("=");
+          if (eqIdx > 2 && DATE_SAFE_VALUE_FLAGS.has(t2.slice(0, eqIdx))) continue;
+          requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
+          break;
+        }
+        requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
+        break;
+      }
+      continue;
+    }
     if (headBase === "test" || headBase === "[") {
       const testArgs = segTokens.slice(1);
       const end = headBase === "[" && testArgs.at(-1) === "]" ? testArgs.length - 1 : testArgs.length;
@@ -74085,12 +74126,21 @@ function inspectShellRedlinesAll(command, {
     }
     if (headBase === "find") {
       const findArgs = segTokens.slice(1);
-      if (findArgs.some((t2) => /^-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf)$/i.test(t2))) {
+      if (findArgs.some((t2) => /^-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf|follow)$/i.test(t2))) {
         requests.push({ action: "delete_user_data", reason: "find_dynamic_exec_or_delete" });
         continue;
       }
       let k = 0;
-      while (k < findArgs.length && (findArgs[k] === "-H" || findArgs[k] === "-L" || findArgs[k] === "-P")) k += 1;
+      let blockedFind = false;
+      while (k < findArgs.length && (findArgs[k] === "-H" || findArgs[k] === "-L" || findArgs[k] === "-P")) {
+        if (findArgs[k] === "-L" || findArgs[k] === "-H") {
+          requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
+          blockedFind = true;
+          break;
+        }
+        k += 1;
+      }
+      if (blockedFind) continue;
       while (k < findArgs.length) {
         const t2 = findArgs[k];
         if (t2 === "(" || t2 === "!" || t2.startsWith("-")) break;
@@ -74193,15 +74243,6 @@ function inspectShellRedlinesAll(command, {
         if (t2 === "-T" || t2 === "--temporary-directory") {
           if (sortArgs[k + 1]) pushWriteTarget(sortArgs[k + 1]);
           k += 1;
-          continue;
-        }
-        if (t2 === "--files0-from") {
-          if (sortArgs[k + 1]) pushReadTarget(sortArgs[k + 1]);
-          k += 1;
-          continue;
-        }
-        if (t2.startsWith("--files0-from=")) {
-          pushReadTarget(t2.slice("--files0-from=".length));
           continue;
         }
         if (t2.startsWith("--output=")) {

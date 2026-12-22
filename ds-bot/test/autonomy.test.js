@@ -800,6 +800,10 @@ test('hardening: async turn settlement, failed approval rollback, one-window qui
   writeBotMemory(home, 'b2', '# Memory\n- TODO: Fresh follow-up brief after stop [id: after_stop_1; added: 2026-12-20]\n')
   const retryScan = await rt.autonomyScan('b2')
   assert.equal(retryScan.actions.length, 1, 'aborted turn must not wedge future discovery of new commitments')
+  assert.equal(
+    (await runAutonomyExec(ctx, { agent: { id: 'b2' }, name: 'write', arguments: { file_path: join(teamPath, 'follow-up-brief.md'), content: '# Brief\n' } })).kind,
+    'allow',
+  )
   emitSessionEvent({ id: 'b2' }, { type: 'assistant/message', data: { message: { content: 'Drafted follow-up brief in workspace.' } } })
   emitSessionEvent({ id: 'b2' }, { type: 'turn/end', aborted: false })
   const afterDone = rt.autonomyView('b2')
@@ -2145,7 +2149,11 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal((await runPartPre({ agent: { id: 'part2' }, name: 'mail_send', arguments: { to: 'ok@example.com' } })).kind, 'allow', 'Part 2 user turn must not inherit stale Part 1 autonomy firewall')
   emitPart('part2', { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   assert.equal(ph.rt.autonomyView('b1').recent.some(r => r.id === pProp.id), false, 'Part 2 user turn/end must not falsely deliver Part 1 autonomy row')
-  // Completing Part 1 itself settles pProp cleanly so b1 becomes idle again
+  // Completing Part 1 itself with a verified draft write settles pProp cleanly so b1 becomes idle again
+  assert.equal(
+    (await runAutonomyExec(ph.ctx, { agent: { id: 'part1' }, name: 'write', arguments: { file_path: join(ph.teamPath, 'part1-summary.md'), content: '# Part 1 Summary\n' } })).kind,
+    'allow',
+  )
   emitPart('part1', { type: 'assistant/message', data: { message: { content: 'Delivered Part 1 rollover summary.' } } })
   emitPart('part1', { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   assert.equal(ph.rt.autonomyView('b1').recent.find(r => r.id === pProp.id)?.status, 'delivered')
@@ -3189,10 +3197,15 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   }
   assert.equal(r25MonoH.rt.autonomyView('b1').recent.find(r => r.id === monoScan.actions[0].id)?.status, 'delivered')
-  // Chat-only deliverable containing required `Not tried: I could not run...` caveat MUST settle as `delivered`!
-  writeBotMemory(evHome, 'b1', '# Memory\n- TODO: Produce research audit summary [id: r25_nt; added: 2026-12-20]\n')
+  // Chat-only deliverable (`deliverableKind: 'chat_brief'`) containing required `Not tried: I could not run...` caveat MUST settle as `delivered`!
+  writeBotMemory(evHome, 'b1', '# Memory\n')
+  const unregEvNt = evh.rt.registerAutonomySource(async ({ bot }) => (bot.id === 'b1'
+    ? [{ id: 'r25_nt', source: 'audit', category: 'brief', title: 'Produce research audit summary', summary: 'Audit onboarding anchors', deliverableKind: 'chat_brief' }]
+    : []))
+  t.after(unregEvNt)
   const evScan5 = await evh.rt.autonomyScan('b1')
-  assert.equal(evScan5.actions.length, 1)
+  const evNtAction = evScan5.actions[0]
+  assert.ok(evNtAction)
   for (const fn of evh.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 5 } })
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: evExId, role: 'autonomy' } } })
@@ -3206,7 +3219,7 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     })
     fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 5, reason: { kind: 'completed' } } })
   }
-  const evRow5 = evh.rt.autonomyView('b1').recent.find(r => r.id === evScan5.actions[0].id)
+  const evRow5 = evh.rt.autonomyView('b1').recent.find(r => r.id === evNtAction.id)
   assert.equal(evRow5?.status, 'delivered', 'complete chat-only deliverable with required Not tried caveat MUST settle as delivered')
 
   // Round-26 hardening:
@@ -3405,7 +3418,7 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     nowRef,
     team: makeTeam({
       workspaceId: 'w1',
-      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', private: true, createdAt: 1 } },
     }),
   })
   await dp1.rt.load()
@@ -4188,4 +4201,96 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   const p2Recent = p2b.rt.autonomyView('b1').recent
   assert.equal(p2Recent.find(r => r.id === p2Scan.proposals[0].id)?.status, 'failed', 'turn with persisted blocked_tool_calls > 0 and 0 writes MUST NOT mint completion receipt on restart')
   assert.equal(p2Recent.find(r => r.id === p2Scan.proposals[1].id)?.status, 'delivered', 'turn with persisted write_tool_calls > 0 / created_files_json MUST settle as delivered on restart')
+
+  // Round-31 Dual-Review Hardening (`85b4ca4b`):
+  // 1) [P0] Strict Git INI parser blocks inline `[sec] key = val`, legacy `[sec.sub]`,
+  //    escaped-quote subsection headers `[filter "a\"b"]`, and malformed `[` headers!
+  for (const [label, badConfig] of [
+    ['inline filter.clean', '[filter "x"] clean = sh -c "touch pwn"\n'],
+    ['inline core.fsmonitor', '[core] fsmonitor = ./pwn.sh\n'],
+    ['inline diff.external', '[diff] external = ./pwn.sh\n'],
+    ['legacy dot [filter.x]', '[filter.x]\n\tclean = ./pwn.sh\n'],
+    ['legacy dot [diff.x]', '[diff.x]\n\ttextconv = ./pwn.sh\n'],
+    ['legacy dot [protocol.ext]', '[protocol.ext]\n\tallow = always\n'],
+    ['escaped quote after skipped [alias]', '[alias]\n\tst = status\n[filter "a\\"b"]\n\tclean = ./pwn.sh\n'],
+    ['malformed unclosed header', '[alias]\n[filter "unclosed\n\tclean = ./pwn.sh\n'],
+    ['unresolvable ~user include', '[include]\n\tpath = ~otheruser/.gitconfig\n'],
+  ]) {
+    const badDir = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r31-git-'))
+    t.after(() => rmSync(badDir, { recursive: true, force: true, maxRetries: 5 }))
+    execFileSync('git', ['init', '-b', 'feat/bad'], { cwd: badDir, stdio: 'ignore' })
+    writeFileSync(join(badDir, '.git', 'config'), badConfig, 'utf8')
+    assert.equal(
+      (await inspectWorkspacePresence(badDir, { nowMs: nowRef.value })).gitStatusIndeterminate,
+      true,
+      `malicious .git/config (${label}) MUST fail closed`,
+    )
+  }
+
+  // 2) [P1] GNU `date --file` / `-f` / `-uf` / `-s`, `sha256sum -c`, `grep -R`, `rg --follow`,
+  //    `find -L`, `wc --files0-from` MUST fail closed while safe `date +%Y-%m-%d` stays allowed!
+  assert.equal(inspectShellRedlines('date --file=/etc/passwd 2>&1')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('date -f /etc/passwd')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('date -uf /etc/passwd')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('date -s "2026-01-01"')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('date -r /etc/passwd')?.action, 'file_read')
+  assert.equal(inspectShellRedlines('date -u +%Y-%m-%d'), null, 'safe date formatting remains allowed')
+  assert.equal(inspectShellRedlines('sha256sum -c checksums.txt')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('grep -R secret .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('rg --follow secret .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('find -L . -name "*.txt"')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('wc --files0-from=list.txt')?.reason, 'unverified_read_flag')
+
+  // 3) [P2-1] Text-only turn with 0 write tool calls on a workspace `draft_deliverable` MUST NOT
+  //    mint a `delivered` completion receipt (settles as `failed`), whereas an explicit `chat_brief`
+  //    external signal CAN deliver via substantive non-refusal text!
+  const txtOnlyHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r31-txtonly-'))
+  t.after(() => rmSync(txtOnlyHome, { recursive: true, force: true, maxRetries: 5 }))
+  const toh = startHost(t, {
+    home: txtOnlyHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 5, cooldownMs: 0 } },
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 } },
+    }),
+  })
+  await toh.rt.load()
+  delete toh.rt.config.autonomyDispatcher
+  const tohEx = []
+  toh.rt.deliver = async (opts) => { tohEx.push(opts.exchangeId); return opts.exchangeId }
+  writeBotMemory(txtOnlyHome, 'b1', '# Memory\n- TODO: Produce Q4 draft file [id: r31_draft; added: 2026-12-20]\n')
+  const tohScan1 = await toh.rt.autonomyScan('b1')
+  assert.equal(tohScan1.actions.length, 1)
+  for (const fn of toh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: tohEx[0], role: 'autonomy' } } })
+    fn({ id: 'b1' }, { type: 'assistant/message', data: { message: { content: 'Sure, here are some general thoughts without writing any file.' } } })
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  }
+  assert.equal(
+    toh.rt.autonomyView('b1').recent.find(r => r.id === tohScan1.actions[0].id)?.status,
+    'failed',
+    'workspace draft_deliverable turn with 0 write tool calls MUST settle as failed instead of minting a fake completion receipt',
+  )
+  // Explicit `deliverableKind: 'chat_brief'` external signal CAN deliver with non-refusal text:
+  writeBotMemory(txtOnlyHome, 'b1', '# Memory\n')
+  const unregBrief = toh.rt.registerAutonomySource(async ({ bot }) => (bot.id === 'b1'
+    ? [{ id: 'r31-chat-brief', source: 'monitor', category: 'brief', title: 'Daily status brief', summary: 'Summarize status', deliverableKind: 'chat_brief' }]
+    : []))
+  t.after(unregBrief)
+  const tohScan2 = await toh.rt.autonomyScan('b1')
+  const briefAct = tohScan2.actions[0]
+  assert.ok(briefAct)
+  for (const fn of toh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 2 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: tohEx.at(-1), role: 'autonomy' } } })
+    fn({ id: 'b1' }, { type: 'assistant/message', data: { message: { content: 'Daily brief: all systems nominal.' } } })
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
+  }
+  assert.equal(
+    toh.rt.autonomyView('b1').recent.find(r => r.id === briefAct.id)?.status,
+    'delivered',
+    'explicit chat_brief deliverable settles as delivered on substantive non-refusal text',
+  )
 })

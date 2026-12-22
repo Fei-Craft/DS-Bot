@@ -397,6 +397,14 @@ export function install(rt) {
   // Only explicit full completion counts as `delivered`; `max-tokens` (truncated output)
   // and `yielded` (paused/incomplete handoff) MUST NEVER sign completion receipts or inflate trust.
   const COMPLETED_TURN_REASONS = new Set(['completed'])
+  const CHAT_ONLY_DELIVERABLE_KINDS = new Set(['chat_brief', 'chat_summary', 'chat_only', 'text_brief', 'summary'])
+
+  function opportunityRequiresFileArtifact(botId, deliverableKind) {
+    const kind = String(deliverableKind ?? 'draft_deliverable').trim().toLowerCase()
+    if (CHAT_ONLY_DELIVERABLE_KINDS.has(kind)) return false
+    const bot = rt.botOf(botId)
+    return effectiveBotWorkspaceRoots(bot).length > 0
+  }
 
   function isExternalMutatingTool(name) {
     if (SAFE_BUILTIN_READ_TOOLS.has(name)) return false
@@ -525,7 +533,7 @@ export function install(rt) {
     return false
   }
 
-  function hasDurablePositiveEvidence(delivery, { persistedWriteCalls = 0, persistedBlockedCalls = 0 } = {}) {
+  function hasDurablePositiveEvidence(delivery, { persistedWriteCalls = 0, persistedBlockedCalls = 0, requiresArtifact = false } = {}) {
     if (!delivery || typeof delivery !== 'object') return false
     const rawText = typeof delivery.assistantText === 'string' ? delivery.assistantText.trim() : ''
     const coreText = stripNotTriedSections(rawText)
@@ -536,6 +544,7 @@ export function install(rt) {
     const hasVerifiedWrites = Math.max(Number(delivery.writeToolCalls) || 0, Number(persistedWriteCalls) || 0) > 0
     const hasBlockedCalls = Math.max(Number(delivery.blockedToolCalls) || 0, Number(persistedBlockedCalls) || 0) > 0
     if (hasBlockedCalls && !hasVerifiedWrites) return false
+    if (requiresArtifact && !hasVerifiedWrites) return false
     if (coreText !== '' && DELIVERY_REFUSAL_RE.test(coreText) && !hasVerifiedWrites) return false
     return hasVerifiedWrites || coreText.length > 0
   }
@@ -659,7 +668,8 @@ export function install(rt) {
             item.createdFiles instanceof Set ? item.createdFiles.size : 0,
           )
           const persistedBlockedCalls = Number(item.evidence?.blockedToolCalls) || 0
-          if (!hasDurablePositiveEvidence(delivery, { persistedWriteCalls, persistedBlockedCalls })) {
+          const requiresArtifact = opportunityRequiresFileArtifact(botId, item.deliverableKind)
+          if (!hasDurablePositiveEvidence(delivery, { persistedWriteCalls, persistedBlockedCalls, requiresArtifact })) {
             finalizeActiveTurn(botId, item, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
           } else {
             finalizeActiveTurn(botId, item, { status: 'delivered' })
@@ -1296,6 +1306,7 @@ export function install(rt) {
         fingerprint: row.fingerprint,
         title: row.title,
         category: row.category,
+        deliverableKind: row.deliverable_kind ?? 'draft_deliverable',
         tier,
         proposalApproved,
         durableAdopted: true,
@@ -1328,7 +1339,8 @@ export function install(rt) {
       } else if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
         const persistedWriteCalls = Math.max(Number(row.write_tool_calls) || 0, entryShape.createdFiles.size)
         const persistedBlockedCalls = Number(row.blocked_tool_calls) || 0
-        if (!hasDurablePositiveEvidence(delivery, { persistedWriteCalls, persistedBlockedCalls })) {
+        const requiresArtifact = opportunityRequiresFileArtifact(row.bot_id, entryShape.deliverableKind)
+        if (!hasDurablePositiveEvidence(delivery, { persistedWriteCalls, persistedBlockedCalls, requiresArtifact })) {
           finalizeActiveTurn(row.bot_id, entryShape, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
         } else {
           finalizeActiveTurn(row.bot_id, entryShape, { status: 'delivered' })
@@ -2182,6 +2194,7 @@ export function install(rt) {
       fingerprint: signal.fingerprint,
       title: signal.title,
       category: signal.category,
+      deliverableKind: signal.deliverableKind ?? 'draft_deliverable',
       tier,
       proposalApproved,
       startedAt: now(),
@@ -4097,6 +4110,7 @@ export function install(rt) {
           fingerprint: oppRow?.fingerprint ?? 'autonomy_rehydrated',
           title: oppRow?.title ?? '',
           category: oppRow?.category ?? 'autonomy',
+          deliverableKind: oppRow?.deliverable_kind ?? 'draft_deliverable',
           tier: effectiveAutonomy(bot, state.prefs),
           proposalApproved: src.role === 'autonomy-approved',
           startedAt: now(),
@@ -4166,11 +4180,13 @@ export function install(rt) {
             : (ev.assistantDeltaText ?? '')).trim()
           const coreDeliverableText = stripNotTriedSections(combinedAssistantText)
           const refusalInCore = coreDeliverableText !== '' && DELIVERY_REFUSAL_RE.test(coreDeliverableText)
-          const hasPositiveEvidence = ev.writeToolCalls > 0
-            || (ev.observedAssistant === true && coreDeliverableText.length > 0)
-          if (ev.blockedToolCalls > 0 && ev.writeToolCalls === 0) {
+          const requiresArtifact = opportunityRequiresFileArtifact(botId, active.deliverableKind)
+          const hasVerifiedWrites = ev.writeToolCalls > 0 || (active.createdFiles instanceof Set && active.createdFiles.size > 0)
+          const hasPositiveEvidence = hasVerifiedWrites
+            || (!requiresArtifact && ev.observedAssistant === true && coreDeliverableText.length > 0)
+          if (ev.blockedToolCalls > 0 && !hasVerifiedWrites) {
             finalizeActiveTurn(botId, active, { status: 'failed', error: 'blocked_without_deliverable' })
-          } else if (refusalInCore && ev.writeToolCalls === 0) {
+          } else if (refusalInCore && !hasVerifiedWrites) {
             finalizeActiveTurn(botId, active, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
           } else if (!hasPositiveEvidence) {
             finalizeActiveTurn(botId, active, { status: 'failed', error: 'unverified_or_incomplete_delivery' })

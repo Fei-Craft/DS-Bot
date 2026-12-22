@@ -147,6 +147,8 @@ function hasOwnAction(item: PendingItem, bot: Bot | undefined, team: TeamState |
       return Boolean(item.botId && canCallEndpoint('resume', Platform.OS))
     case 'learning':
       return Boolean(item.botId && (team.learning?.[item.botId] ?? []).some(entry => entry.id === item.ref))
+    case 'autonomy':
+      return Boolean(bot && item.ref && canCallEndpoint('autonomy-answer', Platform.OS))
     default:
       return false
   }

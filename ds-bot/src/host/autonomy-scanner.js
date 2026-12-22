@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { lstat as lstatAsync, readdir as readdirAsync } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -27,6 +28,7 @@ const SAFE_GIT_ARGS = [
   '-c', 'core.hooksPath=/dev/null',
   '-c', 'core.untrackedCache=false',
   '-c', 'core.pager=cat',
+  '-c', 'diff.external=false',
   '-c', 'protocol.ext.allow=never',
 ]
 const IS_WINDOWS_HOST = process.platform === 'win32'
@@ -239,6 +241,7 @@ const GIT_LFS_PROCESS_RE = /^git-lfs\s+filter-process$/i
 const SAFE_GIT_PAGER_RE = /^(?:false|0|no|off|cat|less|more|delta|bat|diff-so-fancy)(?:\s+[-A-Za-z0-9_=.,:/+]+)*$/i
 
 // Strip trailing inline comments outside double quotes and unquote simple INI string values.
+// Reports `unclosed: true` on unterminated quotes so callers fail closed instead of misparsing.
 function normalizeGitConfigValue(raw) {
   let out = ''
   let inQuote = false
@@ -251,17 +254,68 @@ function normalizeGitConfigValue(raw) {
     if (!inQuote && (ch === '#' || ch === ';')) break
     out += ch
   }
-  return out.trim()
+  return { value: out.trim(), unclosed: inQuote || escaped }
+}
+
+// Strict character-level parser for Git INI section headers:
+// supports `[section]`, legacy `[section.subsection]`, quoted `[section "sub\"escaped"]`,
+// and inline directives after `]` (`[core] fsmonitor = ./pwn.sh`). Returns `null` on ANY
+// malformed `[` header so callers fail closed immediately.
+function parseGitConfigHeader(line) {
+  if (!line.startsWith('[')) return null
+  let i = 1
+  let sectionRaw = ''
+  while (i < line.length && /[A-Za-z0-9-]/.test(line[i])) {
+    sectionRaw += line[i]
+    i += 1
+  }
+  if (sectionRaw === '') return null
+  let subsection = ''
+  if (line[i] === '.') {
+    // Legacy dot-separated subsection syntax (`[filter.evil]`, `[diff.x]`, `[protocol.ext]`)
+    i += 1
+    while (i < line.length && line[i] !== ']') {
+      if (line[i] === '[' || line[i] === '"' || /\s/.test(line[i])) return null
+      subsection += line[i]
+      i += 1
+    }
+    if (line[i] !== ']' || subsection === '') return null
+    return {
+      section: sectionRaw.toLowerCase(),
+      subsection: subsection.toLowerCase(),
+      remainder: line.slice(i + 1).trim(),
+    }
+  }
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1
+  if (line[i] === '"') {
+    i += 1
+    let escaped = false
+    let closed = false
+    while (i < line.length) {
+      const ch = line[i]
+      i += 1
+      if (escaped) { subsection += ch; escaped = false; continue }
+      if (ch === '\\') { escaped = true; continue }
+      if (ch === '"') { closed = true; break }
+      subsection += ch
+    }
+    if (!closed || escaped) return null
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1
+  }
+  if (line[i] !== ']') return null
+  return {
+    section: sectionRaw.toLowerCase(),
+    subsection,
+    remainder: line.slice(i + 1).trim(),
+  }
 }
 
 // INI-aware safety verifier for `.git/config`, `config.worktree`, `commondir/config`, and any
-// included config files: blocks repo-controlled executable directives (enabled `core.fsmonitor`,
-// custom `core.hooksPath`, `core.sshCommand`, `core.askPass`, `core.gitProxy`, `diff.external`,
-// `diff.*.textconv`/`command`, `merge.*.driver`, `credential.helper`, `gpg.program`, unsafe
-// `core.pager`, arbitrary `filter.*.{clean,smudge,process}`, `protocol.ext.allow = always`)
-// while permitting benign standard settings (`core.fsmonitor = false`, canonical `[filter "lfs"]`,
-// `core.editor`, safe `core.pager` like `less -FRX`/`cat`/`delta`, `[alias]`, `[difftool]`/`[mergetool]`,
-// and `[include]`/`[includeIf]` whose target file is absent or itself verified safe).
+// included config files: strictly parses Git INI headers (including inline `[sec] key = val`,
+// legacy `[sec.sub]` dot syntax, and escaped quotes in subsections), failing closed on any
+// malformed header, unclosed quote, or executable directive while permitting benign standard
+// settings (`core.fsmonitor = false`, canonical `[filter "lfs"]`, `core.editor`, safe `core.pager`,
+// `[alias]`, `[difftool]`/`[mergetool]`, and verified-safe `[include]`/`[includeIf]`).
 function isGitConfigTextSafe(cfgText, cfgDir, visited, depth = 0) {
   if (depth > 4) return false
   let section = ''
@@ -281,110 +335,137 @@ function isGitConfigTextSafe(cfgText, cfgDir, visited, depth = 0) {
   if (acc !== '') lines.push(acc)
 
   for (const line of lines) {
-    const trimmed = line.trim()
-    if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith(';')) continue
-    const secMatch = /^\[([A-Za-z0-9.-]+)(?:\s+"([^"]*)")?\s*\]/.exec(trimmed)
-    if (secMatch) {
-      section = secMatch[1].toLowerCase()
-      subsection = secMatch[2] ?? ''
-      continue
-    }
-    const eqIdx = trimmed.indexOf('=')
-    const key = (eqIdx === -1 ? trimmed : trimmed.slice(0, eqIdx)).trim().toLowerCase()
-    const val = eqIdx === -1 ? 'true' : normalizeGitConfigValue(trimmed.slice(eqIdx + 1))
-    if (key === '') continue
-
-    if (section === 'include' || section === 'includeif') {
-      if (key === 'path' && val !== '') {
-        if (val.startsWith('~')) continue
-        const incPath = resolve(cfgDir, val)
-        if (!existsSync(incPath)) continue
-        let realInc = incPath
-        try { realInc = realpathSync(incPath) } catch { return false }
-        if (visited.has(realInc)) continue
-        visited.add(realInc)
-        let incText
-        try { incText = readFileSync(realInc, 'utf8') } catch { return false }
-        if (!isGitConfigTextSafe(incText, dirname(realInc), visited, depth + 1)) return false
-      }
-      continue
-    }
-
-    // Benign sections never executed by allowlisted read-only Git subcommands (`status`/`diff`/`log`/`branch`).
-    if (section === 'alias' || section === 'difftool' || section === 'mergetool') continue
-
-    if (section === 'core') {
-      if (key === 'fsmonitor') {
-        if (val !== '' && !GIT_CONFIG_FALSE_RE.test(val)) return false
+    let rest = line.trim()
+    while (rest !== '' && !rest.startsWith('#') && !rest.startsWith(';')) {
+      if (rest.startsWith('[')) {
+        const parsedHeader = parseGitConfigHeader(rest)
+        if (!parsedHeader) return false
+        section = parsedHeader.section
+        subsection = parsedHeader.subsection
+        rest = parsedHeader.remainder
         continue
       }
-      if (key === 'hookspath') {
-        if (val !== '' && val !== '/dev/null' && !GIT_CONFIG_FALSE_RE.test(val)) return false
-        continue
+      const eqIdx = rest.indexOf('=')
+      const key = (eqIdx === -1 ? rest : rest.slice(0, eqIdx)).trim().toLowerCase()
+      let val = 'true'
+      if (eqIdx !== -1) {
+        const parsedVal = normalizeGitConfigValue(rest.slice(eqIdx + 1))
+        if (parsedVal.unclosed) return false
+        val = parsedVal.value
       }
-      if (key === 'sshcommand' || key === 'askpass' || key === 'gitproxy') {
-        if (val !== '') return false
-        continue
-      }
-      if (key === 'pager') {
-        if (val !== '' && !SAFE_GIT_PAGER_RE.test(val)) return false
-        continue
-      }
-      continue
-    }
+      rest = ''
+      if (key === '') continue
 
-    if (section === 'pager') {
-      if (val !== '' && !GIT_CONFIG_FALSE_RE.test(val) && !/^(?:true|1|yes|on)$/i.test(val) && !SAFE_GIT_PAGER_RE.test(val)) {
+      if (section === 'include' || section === 'includeif') {
+        if (key === 'path' && val !== '') {
+          let incPath
+          if (val === '~' || val.startsWith('~/') || val.startsWith('~\\')) {
+            const homeDir = homedir()
+            if (!homeDir) return false
+            incPath = val.length <= 2 ? homeDir : join(homeDir, val.slice(2))
+          } else if (val.startsWith('~')) {
+            // Unresolvable `~otheruser/...` include path fails closed.
+            return false
+          } else {
+            incPath = resolve(cfgDir, val)
+          }
+          if (!existsSync(incPath)) continue
+          let realInc = incPath
+          try { realInc = realpathSync(incPath) } catch { return false }
+          if (visited.has(realInc)) continue
+          visited.add(realInc)
+          let incText
+          try { incText = readFileSync(realInc, 'utf8') } catch { return false }
+          if (!isGitConfigTextSafe(incText, dirname(realInc), visited, depth + 1)) return false
+        }
+        continue
+      }
+
+      // Benign sections never executed by allowlisted read-only Git subcommands (`status`/`diff`/`log`/`branch`).
+      if (section === 'alias' || section === 'difftool' || section === 'mergetool') continue
+
+      if (section === 'core') {
+        if (key === 'fsmonitor') {
+          if (val !== '' && !GIT_CONFIG_FALSE_RE.test(val)) return false
+          continue
+        }
+        if (key === 'hookspath') {
+          if (val !== '' && val !== '/dev/null' && !GIT_CONFIG_FALSE_RE.test(val)) return false
+          continue
+        }
+        if (key === 'sshcommand' || key === 'askpass' || key === 'gitproxy' || key === 'alternaterefscommand') {
+          if (val !== '') return false
+          continue
+        }
+        if (key === 'pager') {
+          if (val !== '' && !SAFE_GIT_PAGER_RE.test(val)) return false
+          continue
+        }
+        continue
+      }
+
+      if (section === 'pager') {
+        if (val !== '' && !GIT_CONFIG_FALSE_RE.test(val) && !/^(?:true|1|yes|on)$/i.test(val) && !SAFE_GIT_PAGER_RE.test(val)) {
+          return false
+        }
+        continue
+      }
+
+      if (section === 'filter') {
+        if (key === 'clean' || key === 'smudge' || key === 'process') {
+          if (val === '') continue
+          const isSafeLfs = subsection.toLowerCase() === 'lfs' && (
+            (key === 'clean' && GIT_LFS_CLEAN_RE.test(val))
+            || (key === 'smudge' && GIT_LFS_SMUDGE_RE.test(val))
+            || (key === 'process' && GIT_LFS_PROCESS_RE.test(val))
+          )
+          if (!isSafeLfs) return false
+        }
+        continue
+      }
+
+      if (section === 'diff') {
+        if (key === 'external' || key === 'textconv' || key === 'command') {
+          if (val !== '') return false
+        }
+        continue
+      }
+
+      if (section === 'merge') {
+        if (key === 'driver' && val !== '') return false
+        continue
+      }
+
+      if (section === 'credential') {
+        if ((key === 'helper' || key === 'askpass') && val !== '') return false
+        continue
+      }
+
+      if (section === 'gpg') {
+        if (key === 'program' && val !== '') return false
+        continue
+      }
+
+      if (section === 'remote') {
+        if ((key === 'uploadpack' || key === 'receivepack' || key === 'proxy') && val !== '') return false
+        continue
+      }
+
+      if (section === 'uploadpack' && key === 'packobjectshook' && val !== '') {
         return false
       }
-      continue
-    }
 
-    if (section === 'filter') {
-      if (key === 'clean' || key === 'smudge' || key === 'process') {
-        if (val === '') continue
-        const isSafeLfs = subsection.toLowerCase() === 'lfs' && (
-          (key === 'clean' && GIT_LFS_CLEAN_RE.test(val))
-          || (key === 'smudge' && GIT_LFS_SMUDGE_RE.test(val))
-          || (key === 'process' && GIT_LFS_PROCESS_RE.test(val))
-        )
-        if (!isSafeLfs) return false
-      }
-      continue
-    }
-
-    if (section === 'diff') {
-      if (key === 'external' || key === 'textconv' || key === 'command') {
-        if (val !== '') return false
-      }
-      continue
-    }
-
-    if (section === 'merge') {
-      if (key === 'driver' && val !== '') return false
-      continue
-    }
-
-    if (section === 'credential') {
-      if ((key === 'helper' || key === 'askpass') && val !== '') return false
-      continue
-    }
-
-    if (section === 'gpg') {
-      if (key === 'program' && val !== '') return false
-      continue
-    }
-
-    if (section === 'remote') {
-      if ((key === 'uploadpack' || key === 'receivepack' || key === 'proxy') && val !== '') return false
-      continue
-    }
-
-    if (section === 'protocol') {
-      if (subsection.toLowerCase() === 'ext' && key === 'allow' && val.toLowerCase() !== 'never') {
+      if (section === 'browser' && key === 'cmd' && val !== '') {
         return false
       }
-      continue
+
+      if (section === 'protocol') {
+        if (key === 'allow') {
+          if (subsection.toLowerCase() === 'ext' && val.toLowerCase() !== 'never') return false
+          if (subsection === '' && val.toLowerCase() === 'always') return false
+        }
+        continue
+      }
     }
   }
   return true

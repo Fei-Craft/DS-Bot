@@ -469,12 +469,17 @@ const SAFE_ENV_VAR_NAMES = new Set([
   'CI', 'NO_COLOR', 'FORCE_COLOR', 'CLICOLOR', 'CLICOLOR_FORCE',
   'LANG', 'LC_ALL', 'LC_CTYPE', 'LC_COLLATE', 'TZ', 'TERM', 'COLUMNS', 'LINES',
 ])
-// Pure stdout / environment-info primitives that never read files from disk.
+// Pure stdout / environment-info primitives verified to have NO file-reading or
+// file-writing modes across GNU coreutils / BSD / macOS (`date` is excluded because
+// GNU `date --file=<path>` / `-f <path>` reads arbitrary local files and prints lines).
 const PURE_NOFILE_SHELL_TOOLS = new Set([
   'echo', 'printf', 'true', 'false', 'pwd',
-  'tr', 'basename', 'dirname', 'date', 'uname', 'whoami', 'id', 'which',
+  'tr', 'basename', 'dirname', 'uname', 'whoami', 'id', 'which',
   'expr', 'seq',
 ])
+const DATE_SAFE_BOOL_FLAGS = new Set(['-u', '--utc', '--universal', '-R', '--rfc-email', '--rfc-2822', '-I', '--iso-8601'])
+const DATE_SAFE_VALUE_FLAGS = new Set(['-d', '--date', '--rfc-3339', '--iso-8601'])
+const DATE_VALUE_SHORT_FLAGS = new Set(['d', 'f', 'r', 's'])
 // File-reading POSIX primitives whose path operands AND file-reading flags MUST be verified
 // inside the Bot workspace (fail closed on unverified flags or out-of-workspace targets).
 const SHELL_READ_TOOL_SPECS = Object.freeze({
@@ -494,7 +499,7 @@ const SHELL_READ_TOOL_SPECS = Object.freeze({
     shortValueFlags: new Set(['n', 'c']),
   },
   ls: {
-    boolFlags: new Set(['-a', '-A', '-l', '-h', '-1', '-R', '-r', '-t', '-S', '-d', '-F', '-i', '-s', '-n', '-g', '-G', '-o', '-p', '-U', '-c', '-u', '-L', '-H', '-m', '-C', '-x', '-k', '--all', '--almost-all', '--human-readable', '--recursive', '--reverse', '--directory', '--classify', '--inode', '--size', '--numeric-uid-gid', '--no-group', '--full-time', '--group-directories-first', '--color']),
+    boolFlags: new Set(['-a', '-A', '-l', '-h', '-1', '-R', '-r', '-t', '-S', '-d', '-F', '-i', '-s', '-n', '-g', '-G', '-o', '-p', '-U', '-c', '-u', '-m', '-C', '-x', '-k', '--all', '--almost-all', '--human-readable', '--recursive', '--reverse', '--directory', '--classify', '--inode', '--size', '--numeric-uid-gid', '--no-group', '--full-time', '--group-directories-first', '--color']),
     valueFlags: new Set(['-w', '-I', '-T', '--width', '--ignore', '--tabsize', '--sort', '--time', '--time-style', '--format', '--color', '--quoting-style', '--indicator-style']),
     shortValueFlags: new Set(['w', 'I', 'T']),
   },
@@ -507,18 +512,16 @@ const SHELL_READ_TOOL_SPECS = Object.freeze({
     boolFlags: new Set(['-c', '-m', '-l', '-L', '-w', '--bytes', '--chars', '--lines', '--max-line-length', '--words']),
     valueFlags: new Set(),
     shortValueFlags: new Set(),
-    pathFlags: new Set(['--files0-from']),
   },
   stat: {
-    boolFlags: new Set(['-L', '-f', '-t', '-x', '-s', '--dereference', '--file-system', '--terse']),
+    boolFlags: new Set(['-f', '-t', '-x', '-s', '--file-system', '--terse']),
     valueFlags: new Set(['-c', '--format', '--printf']),
     shortValueFlags: new Set(['c']),
   },
   file: {
-    boolFlags: new Set(['-b', '-i', '-I', '-L', '-h', '-s', '-z', '-k', '-0', '--brief', '--mime', '--mime-type', '--mime-encoding', '--dereference', '--no-dereference']),
+    boolFlags: new Set(['-b', '-i', '-I', '-h', '-s', '-z', '-k', '-0', '--brief', '--mime', '--mime-type', '--mime-encoding', '--no-dereference']),
     valueFlags: new Set(['-F', '--separator']),
     shortValueFlags: new Set(['F']),
-    pathFlags: new Set(['-f', '--files-from']),
   },
   nl: {
     boolFlags: new Set(['-p', '--no-renumber']),
@@ -599,15 +602,15 @@ const SHELL_READ_TOOL_SPECS = Object.freeze({
     shortValueFlags: new Set(['t']),
   },
   md5: { boolFlags: new Set(['-q', '-r']), valueFlags: new Set(), shortValueFlags: new Set() },
-  md5sum: { boolFlags: new Set(['-b', '-c', '-t', '--binary', '--check', '--text', '--tag', '--quiet', '--status']), valueFlags: new Set(), shortValueFlags: new Set() },
-  shasum: { boolFlags: new Set(['-b', '-c', '-t', '-U', '-0', '--binary', '--check', '--text', '--status']), valueFlags: new Set(['-a', '--algorithm']), shortValueFlags: new Set(['a']) },
-  sha256sum: { boolFlags: new Set(['-b', '-c', '-t', '--binary', '--check', '--text', '--tag', '--quiet', '--status']), valueFlags: new Set(), shortValueFlags: new Set() },
+  md5sum: { boolFlags: new Set(['-b', '-t', '--binary', '--text', '--tag']), valueFlags: new Set(), shortValueFlags: new Set() },
+  shasum: { boolFlags: new Set(['-b', '-t', '-U', '-0', '--binary', '--text']), valueFlags: new Set(['-a', '--algorithm']), shortValueFlags: new Set(['a']) },
+  sha256sum: { boolFlags: new Set(['-b', '-t', '--binary', '--text', '--tag']), valueFlags: new Set(), shortValueFlags: new Set() },
   cksum: { boolFlags: new Set(), valueFlags: new Set(), shortValueFlags: new Set() },
   du: {
-    boolFlags: new Set(['-a', '-b', '-c', '-h', '-k', '-m', '-s', '-S', '-x', '-L', '-P', '-0', '--all', '--bytes', '--total', '--human-readable', '--summarize', '--separate-dirs', '--one-file-system', '--apparent-size']),
+    boolFlags: new Set(['-a', '-b', '-c', '-h', '-k', '-m', '-s', '-S', '-x', '-P', '-0', '--all', '--bytes', '--total', '--human-readable', '--summarize', '--separate-dirs', '--one-file-system', '--apparent-size']),
     valueFlags: new Set(['-d', '-B', '--max-depth', '--block-size', '--exclude']),
     shortValueFlags: new Set(['d', 'B']),
-    pathFlags: new Set(['-X', '--exclude-from', '--files0-from']),
+    pathFlags: new Set(['-X', '--exclude-from']),
   },
   df: {
     boolFlags: new Set(['-a', '-h', '-H', '-i', '-k', '-l', '-m', '-P', '-T', '--all', '--human-readable', '--si', '--inodes', '--local', '--portability', '--print-type']),
@@ -622,16 +625,16 @@ const SHELL_READ_TOOL_SPECS = Object.freeze({
 })
 const GREP_SAFE_BOOL_FLAGS = new Set([
   '-E', '-F', '-G', '-P', '-i', '-v', '-w', '-x', '-c', '-L', '-l', '-o', '-q', '-s',
-  '-b', '-H', '-h', '-n', '-T', '-u', '-Z', '-a', '-I', '-r', '-R', '-z',
+  '-b', '-H', '-h', '-n', '-T', '-u', '-Z', '-a', '-I', '-r', '-z',
   '--extended-regexp', '--fixed-strings', '--basic-regexp', '--perl-regexp',
   '--ignore-case', '--invert-match', '--word-regexp', '--line-regexp',
   '--count', '--files-without-match', '--files-with-matches', '--only-matching',
   '--quiet', '--silent', '--no-messages', '--byte-offset', '--with-filename',
-  '--no-filename', '--line-number', '--recursive', '--dereference-recursive',
+  '--no-filename', '--line-number', '--recursive',
   '--null', '--null-data', '--text', '--color',
-  // `rg`-specific safe boolean flags
-  '-S', '-F', '-U', '-M', '--smart-case', '--case-sensitive', '--multiline',
-  '--hidden', '--no-ignore', '--no-ignore-vcs', '--follow', '--files', '--stats',
+  // `rg`-specific safe boolean flags (no `--follow` symlink dereference)
+  '-S', '-U', '--smart-case', '--case-sensitive', '--multiline',
+  '--hidden', '--no-ignore', '--no-ignore-vcs', '--files', '--stats',
   '--heading', '--no-heading', '--column', '--vimgrep', '--json', '--passthru',
   '--trim', '--sort-files',
 ])
@@ -653,10 +656,10 @@ const JQ_SAFE_VALUE_FLAGS = new Set(['--indent'])
 const TEST_UNARY_PATH_FLAGS = new Set(['-e', '-f', '-d', '-r', '-w', '-x', '-s', '-L', '-h', '-b', '-c', '-p', '-S', '-u', '-g', '-k', '-O', '-G', '-N'])
 const TEST_BINARY_PATH_OPS = new Set(['-nt', '-ot', '-ef'])
 const FD_SAFE_BOOL_FLAGS = new Set([
-  '-H', '-I', '-u', '-s', '-i', '-g', '-F', '-a', '-l', '-L', '-p', '-0', '-1', '-q',
+  '-H', '-I', '-u', '-s', '-i', '-g', '-F', '-a', '-l', '-p', '-0', '-1', '-q',
   '--hidden', '--no-ignore', '--no-ignore-vcs', '--no-ignore-parent', '--unrestricted',
   '--case-sensitive', '--ignore-case', '--glob', '--fixed-strings', '--absolute-path',
-  '--list-details', '--follow', '--full-path', '--print0', '--prune', '--quiet', '--strip-cwd-prefix',
+  '--list-details', '--full-path', '--print0', '--prune', '--quiet', '--strip-cwd-prefix',
 ])
 const FD_SAFE_VALUE_FLAGS = new Set([
   '-d', '-t', '-e', '-E', '-S', '-c', '-j', '-o', '--max-depth', '--min-depth', '--exact-depth',
@@ -1334,6 +1337,52 @@ export function inspectShellRedlinesAll(command, {
       continue
     }
 
+    // 2a. `date`: strictly block GNU `-f`/`--file` (reads arbitrary files and leaks lines in
+    //     stderr diagnostics) and `-s`/`--set`; verify `-r`/`--reference` inside workspace; allow
+    //     only safe formatting/date-query flags and `+<fmt>` operands.
+    if (headBase === 'date') {
+      const dateArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: DATE_VALUE_SHORT_FLAGS, powerShell })
+      for (let k = 0; k < dateArgs.length; k += 1) {
+        const t = dateArgs[k]
+        if (t === '--') continue
+        if (t.startsWith('+')) continue
+        if (t.startsWith('-')) {
+          if (powerShell) {
+            requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
+            break
+          }
+          if (t === '-f' || t === '--file' || t.startsWith('--file=') || t === '-s' || t === '--set' || t.startsWith('--set=')) {
+            requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' })
+            break
+          }
+          if (t === '-r' || t === '--reference') {
+            const val = dateArgs[k + 1]
+            if (!val) { requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' }); break }
+            pushReadTarget(val)
+            k += 1
+            continue
+          }
+          if (t.startsWith('--reference=')) {
+            pushReadTarget(t.slice('--reference='.length))
+            continue
+          }
+          if (DATE_SAFE_BOOL_FLAGS.has(t)) continue
+          if (DATE_SAFE_VALUE_FLAGS.has(t)) {
+            if (k + 1 >= dateArgs.length) { requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' }); break }
+            k += 1
+            continue
+          }
+          const eqIdx = t.indexOf('=')
+          if (eqIdx > 2 && DATE_SAFE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
+          requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' })
+          break
+        }
+        requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' })
+        break
+      }
+      continue
+    }
+
     // 2b. `test` / `[` conditional probes: verify file-test operands stay inside workspace.
     if (headBase === 'test' || headBase === '[') {
       const testArgs = segTokens.slice(1)
@@ -1537,16 +1586,26 @@ export function inspectShellRedlinesAll(command, {
       continue
     }
 
-    // 3. Guarded search / sort / tree / uniq primitives: block exec/write flags, verify input & output files.
+    // 3. Guarded search / sort / tree / uniq primitives: block exec/write/symlink-follow flags, verify input & output files.
     if (headBase === 'find') {
       const findArgs = segTokens.slice(1)
-      if (findArgs.some(t => /^-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf)$/i.test(t))) {
+      if (findArgs.some(t => /^-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf|follow)$/i.test(t))) {
         requests.push({ action: 'delete_user_data', reason: 'find_dynamic_exec_or_delete' })
         continue
       }
-      // All leading positional paths before the first predicate (`-name`, `(`, `!`) are search roots.
+      // Reject `-L` / `-H` symlink dereference flags before roots so symlinks inside workspace
+      // cannot be traversed out of the workspace; allow only `-P` (never follow symlinks).
       let k = 0
-      while (k < findArgs.length && (findArgs[k] === '-H' || findArgs[k] === '-L' || findArgs[k] === '-P')) k += 1
+      let blockedFind = false
+      while (k < findArgs.length && (findArgs[k] === '-H' || findArgs[k] === '-L' || findArgs[k] === '-P')) {
+        if (findArgs[k] === '-L' || findArgs[k] === '-H') {
+          requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' })
+          blockedFind = true
+          break
+        }
+        k += 1
+      }
+      if (blockedFind) continue
       while (k < findArgs.length) {
         const t = findArgs[k]
         if (t === '(' || t === '!' || t.startsWith('-')) break
@@ -1635,15 +1694,6 @@ export function inspectShellRedlinesAll(command, {
         if (t === '-T' || t === '--temporary-directory') {
           if (sortArgs[k + 1]) pushWriteTarget(sortArgs[k + 1])
           k += 1
-          continue
-        }
-        if (t === '--files0-from') {
-          if (sortArgs[k + 1]) pushReadTarget(sortArgs[k + 1])
-          k += 1
-          continue
-        }
-        if (t.startsWith('--files0-from=')) {
-          pushReadTarget(t.slice('--files0-from='.length))
           continue
         }
         if (t.startsWith('--output=')) {
