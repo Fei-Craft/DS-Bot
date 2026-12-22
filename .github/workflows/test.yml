@@ -503,7 +503,10 @@ jobs:
         with:
           path: ds-bot/dev/harness/node_modules
           key: ${{ steps.harness-cache.outputs.cache-primary-key }}
-      - run: npm test
+      # Large single-file suites (e.g. test/group-work.test.js) take ~110s on Node 22
+      # and can exceed the default 120s per-file timeout under concurrency.
+      - name: Run unit tests (Node 22)
+        run: node --import ./test/harness-resolve.mjs --test --test-timeout=240000 --test-force-exit "test/*.test.js"
 
   release-milestone:
     name: Release milestone gate
