@@ -185,12 +185,12 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
     own('role', 'Label', { kind: 'text', value: bot.role || null, nullable: true, part: role => ({ role: role ?? '' }), batch: profile })
     own('autonomy', 'Autonomy', {
       kind: 'choice',
-      value: normalizeAutonomy(bot.autonomy) ?? '',
+      value: normalizeAutonomy(bot.autonomy) ?? 'default',
       options: [
-        ['', t('Default ({level})', { level: t(autonomyLabel(defaultAutonomyOf(prefs))) })],
+        ['default', t('Default ({level})', { level: t(autonomyLabel(defaultAutonomyOf(prefs))) })],
         ...AUTONOMY_CHOICES.map(([id, label]) => [id, t(label)]),
       ],
-      part: value => ({ autonomy: value === '' ? null : value }),
+      part: value => ({ autonomy: value === 'default' || value === '' ? null : value }),
       batch: profile,
     })
     const main = mains.includes(bot.id)
@@ -301,7 +301,7 @@ const ASK = /^(?:please\s+)?(?:turn\s+(?:on|off)|switch\s+(?:on|off|to)|enable|d
 const FIGURE = /\s*\d[\d.]*\s*(?:%|px|像素|号|倍)?$/
 // "Switch to dark" and "换成月光" name a value, not a setting: the choice that has it counts.
 // Values that many settings share say nothing on their own.
-const COMMON = new Set(['system', 'standard', 'normal', 'full', 'off', 'custom', 'stable'])
+const COMMON = new Set(['system', 'standard', 'normal', 'full', 'off', 'custom', 'stable', 'default'])
 const names = (clause, word) => word.length >= 2 && (LATIN.test(word) ? new RegExp(`(?:^|[^a-z0-9])${word.replace(/[^a-z0-9 ]/g, '\\$&')}(?:$|[^a-z0-9])`).test(clause) : clause.includes(word))
 const byValue = (clause, controls) => [...controls.values()]
   .filter(control => control.kind === 'choice' && control.options.some(([id, label]) => !COMMON.has(id) && (names(clause, plain(label)) || names(clause, plain(id)))))

@@ -60,10 +60,6 @@ export function sha256Short(value, length = 16) {
     .slice(0, length)
 }
 
-function safeStat(filePath) {
-  try { return statSync(filePath) } catch { return null }
-}
-
 function safeRealpath(targetPath) {
   try { return realpathSync(targetPath) } catch { return resolve(targetPath) }
 }
@@ -606,32 +602,64 @@ export async function scanBotHandoffThreads({
     if (endedAt !== null && nowMs - endedAt < idleThresholdMs) {
       return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(endedAt)}`, readable: true, authoritative: false }
     }
+    const mdPath = join(home, 'segment-notes', segmentNoteFile(latestPart))
     if (typeof readSegmentNoteAsync === 'function') {
+      let note
       try {
-        const note = await readSegmentNoteAsync(targetSeg)
-        if (typeof note === 'string') raw = note
+        note = await readSegmentNoteAsync(targetSeg)
       } catch {
         return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false, authoritative: false }
+      }
+      if (typeof note === 'string') {
+        raw = note
+      } else {
+        // `readSegmentNoteAsync` returns `undefined` on both ENOENT and I/O errors; verify
+        // whether the backing note file is genuinely absent before treating empty as authoritative.
+        let backingExists = false
+        try {
+          backingExists = statSync(mdPath).isFile()
+        } catch (err) {
+          if (err?.code !== 'ENOENT') {
+            return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false, authoritative: false }
+          }
+        }
+        if (backingExists) {
+          return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false, authoritative: false }
+        }
       }
     } else if (typeof targetSeg.note === 'string') {
       raw = targetSeg.note
     } else {
-      const mdPath = join(home, 'segment-notes', segmentNoteFile(latestPart))
-      const st = safeStat(mdPath)
+      let st = null
+      try {
+        st = statSync(mdPath)
+      } catch (err) {
+        if (err?.code !== 'ENOENT') {
+          return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false, authoritative: false }
+        }
+      }
       if (st?.isFile()) {
         if (endedAt === null && nowMs - st.mtimeMs < idleThresholdMs) {
           return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(st.mtimeMs)}`, readable: true, authoritative: false }
         }
-        try { raw = readFileSync(mdPath, 'utf8') } catch { return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false, authoritative: false } }
+        try {
+          raw = readFileSync(mdPath, 'utf8')
+        } catch (err) {
+          if (err?.code !== 'ENOENT') {
+            return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false, authoritative: false }
+          }
+        }
       }
     }
-    if (raw.trim() === '') return { signals: [], quarantined: [], mtimeKey: 'none', readable: true, authoritative: false }
+    if (raw.trim() === '') {
+      return { signals: [], quarantined: [], mtimeKey: `seg:${latestPart}:${endedAt ?? 0}:empty`, readable: true, authoritative: true }
+    }
     mtimeKey = `seg:${latestPart}:${endedAt ?? 0}:${sha256Short(raw, 10)}`
   } else {
     // Fallback for legacy / direct segment-notes file lookups (only when no cleanPart boundary occurred)
     const parts = Array.isArray(bot?.parts) && bot.parts.length > 0 ? bot.parts : [bot?.sessionId ?? bot?.id].filter(Boolean)
     latestPart = parts.at(-1)
-    if (!latestPart) return { signals: [], quarantined: [], mtimeKey: 'none', readable: true, authoritative: false }
+    if (!latestPart) return { signals: [], quarantined: [], mtimeKey: 'none', readable: true, authoritative: true }
     const candidates = [
       join(home, 'segment-notes', segmentNoteFile(latestPart)),
       join(home, 'segment-notes', `${latestPart}.txt`),
@@ -639,17 +667,30 @@ export async function scanBotHandoffThreads({
     let foundPath = null
     let st = null
     for (const candidate of candidates) {
-      const s = safeStat(candidate)
+      let s = null
+      try {
+        s = statSync(candidate)
+      } catch (err) {
+        if (err?.code !== 'ENOENT') {
+          return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false, authoritative: false }
+        }
+      }
       if (s?.isFile()) { foundPath = candidate; st = s; break }
     }
-    if (!foundPath || !st) return { signals: [], quarantined: [], mtimeKey: 'none', readable: true, authoritative: false }
+    if (!foundPath || !st) return { signals: [], quarantined: [], mtimeKey: 'none', readable: true, authoritative: true }
     if (nowMs - st.mtimeMs < idleThresholdMs) {
       return { signals: [], quarantined: [], mtimeKey: `fresh:${Math.trunc(st.mtimeMs)}`, readable: true, authoritative: false }
     }
     try {
       raw = readFileSync(foundPath, 'utf8')
-    } catch {
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        return { signals: [], quarantined: [], mtimeKey: 'none', readable: true, authoritative: true }
+      }
       return { signals: [], quarantined: [], mtimeKey: 'unreadable', readable: false, authoritative: false }
+    }
+    if (raw.trim() === '') {
+      return { signals: [], quarantined: [], mtimeKey: `${st.size}:${Math.trunc(st.mtimeMs)}:empty`, readable: true, authoritative: true }
     }
     mtimeKey = `${st.size}:${Math.trunc(st.mtimeMs)}`
   }

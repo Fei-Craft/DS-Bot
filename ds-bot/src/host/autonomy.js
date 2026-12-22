@@ -93,6 +93,8 @@ const SCHEMA_SQL = `
     delivery_type TEXT,
     exchange_id TEXT,
     session_id TEXT,
+    created_files_json TEXT,
+    workspace_baseline_json TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -316,8 +318,12 @@ export function install(rt) {
     'web_fetch', 'fetch_url', 'web_search', 'search_web', 'browser_open', 'open_browser',
   ])
   const CHECK_ONLY_WRITE_REASONS = new Set([
-    'working_directory_check', 'shell_cwd_check', 'shell_cd_target', 'git_workdir_check', 'git_cd_check',
+    'working_directory_check', 'shell_cwd_check', 'shell_cd_target', 'git_workdir_check', 'git_cd_check', 'present_path_check',
   ])
+  // Workspace-scoped presentation/preview tools that surface files in chat without mutating
+  // disk or performing outbound network egress; their target paths are strictly verified inside
+  // workspace roots and outside `.git` metadata before execution.
+  const WORKSPACE_PRESENT_TOOL_NAMES = new Set(['present', 'open_canvas', 'open_reader'])
   // Explicit fail-closed allowlist of verified local read-only DSH and DS Bot built-in tools
   // permitted during active autonomy turns (excludes arbitrary outbound web/browser egress tools).
   const SAFE_READONLY_BUILTIN_TOOLS = new Set([
@@ -326,7 +332,7 @@ export function install(rt) {
     'session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read',
     'job_output', 'job_status', 'job_list',
     'schedule_list', 'get_schedule', 'list_schedules',
-    'todo_read', 'get_goal',
+    'todo_read', 'todo_write', 'get_goal',
     'read_browser',
     'read_own_chat', 'read_group_chat', 'bot_recall',
     'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'list_secrets',
@@ -344,7 +350,10 @@ export function install(rt) {
   // enforce the pre-existing file non-destruction invariant in `evaluateBotBoundary`).
   const FULL_OVERWRITE_TOOL_NAMES = new Set(['write', 'write_file', 'create_file'])
   const FILE_DELETE_TOOL_NAMES = new Set(['delete_file', 'remove_file'])
-  const DELIVERY_REFUSAL_RE = /\b(?:i\s+(?:cannot|can't|could\s+not|couldn't|was\s+unable\s+to|failed\s+to)|unable\s+to\s+complete|cannot\s+complete|could\s+not\s+complete|not\s+able\s+to\s+complete|blocked\s+by\s+(?:the\s+)?(?:autonomy|safety|boundary|policy))\b|无法完成|未能完成|不能完成|被安全边界拦截/i
+  const DELIVERY_REFUSAL_RE = /\b(?:(?:i\s+)?(?:cannot|can't|could\s+not|couldn't|was\s+unable\s+to|am\s+unable\s+to|unable\s+to|failed\s+to|not\s+able\s+to)\s+(?:complete|finish|deliver|proceed|execute|perform|fulfill|carry\s+out|do\s+this|run\s+this|write|save|modify|edit|create|update|verify|access)\b|blocked\s+by\s+(?:the\s+)?(?:autonomy|safety|boundary|policy)\b)|无法完成|未能完成|不能完成|被安全边界拦截/i
+  // Parameters on otherwise read-only connector/MCP tools (e.g. `mail_read({ save_attachments: true })`)
+  // that write untrusted remote filenames directly to disk without workspace/overwrite protection.
+  const CONNECTOR_DISK_WRITE_PARAM_RE = /(?:save_?attachments|save_?to|output_?(?:path|file|dir)|download_?(?:to|path|dir)|dest_?(?:path|dir|file)|write_?to)/i
   const EXTERNAL_SEND_TOOL_NAMES = new Set([
     'mail_send', 'send_mail', 'send_email',
     'im_send', 'send_im',
@@ -442,13 +451,28 @@ export function install(rt) {
     return kept.join('\n').trim()
   }
 
+  function hasConnectorDiskWriteArgs(payload) {
+    if (!payload || typeof payload !== 'object') return false
+    for (const [key, val] of Object.entries(payload)) {
+      if (!CONNECTOR_DISK_WRITE_PARAM_RE.test(key)) continue
+      if (val === true || (typeof val === 'string' && val.trim() !== '') || (typeof val === 'number' && val !== 0)) {
+        return true
+      }
+      if (val && typeof val === 'object') return true
+    }
+    return false
+  }
+
   function hasDurablePositiveEvidence(delivery) {
     if (!delivery || typeof delivery !== 'object') return false
     const rawText = typeof delivery.assistantText === 'string' ? delivery.assistantText.trim() : ''
     const coreText = stripNotTriedSections(rawText)
-    const hasTools = Number(delivery.toolCalls) > 0
-    if (coreText !== '' && DELIVERY_REFUSAL_RE.test(coreText) && !hasTools) return false
-    return hasTools || coreText.length > 0
+    // Generic `delivery.toolCalls` from durable DSH logs counts read-only and blocked calls too,
+    // so NEVER treat it as a verified write deliverable or allow it to override an explicit refusal.
+    const hasVerifiedWrites = Number(delivery.writeToolCalls) > 0
+    if (Number(delivery.blockedToolCalls) > 0 && !hasVerifiedWrites) return false
+    if (coreText !== '' && DELIVERY_REFUSAL_RE.test(coreText) && !hasVerifiedWrites) return false
+    return hasVerifiedWrites || coreText.length > 0
   }
 
   function createTurnEvidence() {
@@ -707,8 +731,79 @@ export function install(rt) {
       if (!cols.some(c => c.name === 'session_id')) {
         db.exec('ALTER TABLE opportunities ADD COLUMN session_id TEXT;')
       }
+      if (!cols.some(c => c.name === 'created_files_json')) {
+        db.exec('ALTER TABLE opportunities ADD COLUMN created_files_json TEXT;')
+      }
+      if (!cols.some(c => c.name === 'workspace_baseline_json')) {
+        db.exec('ALTER TABLE opportunities ADD COLUMN workspace_baseline_json TEXT;')
+      }
     }
     return db
+  }
+
+  function serializeWorkspaceBaseline(baseline) {
+    if (!baseline || typeof baseline !== 'object' || typeof baseline.dir !== 'string' || baseline.dir === '') return null
+    return JSON.stringify({
+      dir: baseline.dir,
+      pendingCapture: baseline.pendingCapture === true,
+      digest: baseline.digest ?? null,
+      baselineDirty: baseline.baselineDirty instanceof Set
+        ? [...baseline.baselineDirty]
+        : (Array.isArray(baseline.baselineDirty) ? baseline.baselineDirty : []),
+      fileStats: baseline.fileStats && typeof baseline.fileStats === 'object' ? baseline.fileStats : null,
+      capturedAt: Number.isFinite(baseline.capturedAt) ? baseline.capturedAt : 0,
+    })
+  }
+
+  function deserializeWorkspaceBaseline(rawJson, fallbackDir = null) {
+    const parsed = parseJsonSafe(rawJson, null)
+    if (parsed && typeof parsed === 'object' && typeof parsed.dir === 'string' && parsed.dir !== '') {
+      return {
+        dir: parsed.dir,
+        pendingCapture: parsed.pendingCapture === true,
+        digest: typeof parsed.digest === 'string' ? parsed.digest : null,
+        baselineDirty: new Set(Array.isArray(parsed.baselineDirty) ? parsed.baselineDirty : []),
+        fileStats: parsed.fileStats && typeof parsed.fileStats === 'object' ? parsed.fileStats : null,
+        capturedAt: Number.isFinite(parsed.capturedAt) ? parsed.capturedAt : 0,
+      }
+    }
+    if (typeof fallbackDir === 'string' && fallbackDir.trim() !== '') {
+      return {
+        dir: fallbackDir.trim(),
+        pendingCapture: true,
+        digest: null,
+        baselineDirty: new Set(),
+        fileStats: null,
+        capturedAt: 0,
+      }
+    }
+    return null
+  }
+
+  function deserializeCreatedFiles(rawJson) {
+    const parsed = parseJsonSafe(rawJson, [])
+    return new Set(Array.isArray(parsed) ? parsed.filter(p => typeof p === 'string' && p !== '') : [])
+  }
+
+  function persistTurnRuntimeState(oppId, { createdFiles, workspaceBaseline } = {}) {
+    if (!oppId || disposed || !existsSync(dbPath) || rt.readOnly?.() !== undefined) return
+    try {
+      assertWriteLease('autonomy-turn-state')
+      const conn = ensureDb({ write: true })
+      const sets = []
+      const params = []
+      if (createdFiles !== undefined) {
+        sets.push('created_files_json = ?')
+        params.push(JSON.stringify(createdFiles instanceof Set ? [...createdFiles] : []))
+      }
+      if (workspaceBaseline !== undefined) {
+        sets.push('workspace_baseline_json = ?')
+        params.push(serializeWorkspaceBaseline(workspaceBaseline))
+      }
+      if (sets.length === 0) return
+      params.push(oppId)
+      conn.prepare(`UPDATE opportunities SET ${sets.join(', ')} WHERE id = ?`).run(...params)
+    } catch {}
   }
 
   async function inspectDurableDeliveryForRow(row) {
@@ -823,8 +918,8 @@ export function install(rt) {
         durableAdopted: true,
         startedAt: nowMs,
         evidence: createTurnEvidence(),
-        createdFiles: new Set(),
-        workspaceBaseline: null,
+        createdFiles: deserializeCreatedFiles(row.created_files_json),
+        workspaceBaseline: deserializeWorkspaceBaseline(row.workspace_baseline_json, effectiveBotWorkDir(bot)),
       }
 
       if (delivery.status === 'queued') {
@@ -1217,35 +1312,42 @@ export function install(rt) {
         || (req.reason !== 'working_directory_check' && req.reason !== 'shell_cwd_check' && req.reason !== 'shell_cd_target' && req.reason !== 'git_workdir_check' && isGitMetadataPath(req.targetPath, { baseDir }))
       ) {
         req.outsideWorkspace = true
-      } else if (req.reason === 'git_workdir_check' || req.reason === 'git_cd_check') {
-        const resolvedGitTarget = resolvePathThroughSymlinks(req.targetPath, { baseDir: baseDir ?? roots[0] })
-          ?? resolveAgainstCwd(req.targetPath, baseDir)
-        if (resolvedGitTarget && !isGitRepoConfigSafe(resolvedGitTarget)) {
-          return evaluateAutonomyBoundary(
-            { action: 'delete_user_data', tool: req.tool, reason: 'git_unsafe_repo_config' },
-            { autonomy, approvedByHuman: false },
-          )
-        }
-      } else if (!CHECK_ONLY_WRITE_REASONS.has(req.reason)) {
-        // Strict non-destructive existing-file fence across ALL workspaces and ALL write tools
-        // (`write`, `edit`, `str_replace_editor`, `multi_edit`, `apply_patch`, `>`, `>>`, `tee`,
-        // `cp`, `mv`, `touch`, `sort -o`, `tree -o`, `uniq`, `curl -o/-O`, `wget -O`, `git --output`,
-        // `office.js`): autonomous turns may create NEW draft files and refine files created during
-        // THIS turn (`options.createdFiles`), but in-place mutation of any PRE-EXISTING user file is
-        // blocked at L3 as `destructive_overwrite`.
-        const absTarget = resolvePathThroughSymlinks(req.targetPath, { baseDir: baseDir ?? roots[0] })
-        const createdByThisTurn = options?.createdFiles instanceof Set
-          && absTarget
-          && options.createdFiles.has(normalizeComparePath(absTarget))
-        if (absTarget && !createdByThisTurn && existsSync(absTarget)) {
-          try {
-            if (!lstatSync(absTarget).isDirectory()) {
+      } else {
+        // Canonicalize verified in-workspace paths through symlinks so legitimate in-workspace
+        // relative `..` segments (e.g. `cd ..` from `packages/sub` back to workspace root) are
+        // resolved cleanly before `evaluateAutonomyBoundary` inspects `targetPath`.
+        const canonicalTarget = resolvePathThroughSymlinks(req.targetPath, { baseDir: baseDir ?? roots[0] })
+        if (canonicalTarget) req.targetPath = canonicalTarget
+        if (req.reason === 'git_workdir_check' || req.reason === 'git_cd_check') {
+          const resolvedGitTarget = canonicalTarget ?? resolveAgainstCwd(req.targetPath, baseDir)
+          if (resolvedGitTarget && !isGitRepoConfigSafe(resolvedGitTarget)) {
+            return evaluateAutonomyBoundary(
+              { action: 'delete_user_data', tool: req.tool, reason: 'git_unsafe_repo_config' },
+              { autonomy, approvedByHuman: false },
+            )
+          }
+        } else if (!CHECK_ONLY_WRITE_REASONS.has(req.reason)) {
+          // Strict non-destructive existing-file fence across ALL workspaces and ALL write tools
+          // (`write`, `edit`, `str_replace_editor`, `multi_edit`, `apply_patch`, `>`, `>>`, `tee`,
+          // `cp`, `mv`, `touch`, `sort -o`, `tree -o`, `uniq`, `curl -o/-O`, `wget -O`, `git --output`,
+          // `office.js`): autonomous turns may create NEW draft files and refine files created during
+          // THIS turn (`options.createdFiles`), but in-place mutation of any PRE-EXISTING user file is
+          // blocked at L3 as `destructive_overwrite`.
+          const absTarget = canonicalTarget
+          const createdByThisTurn = options?.createdFiles instanceof Set
+            && absTarget
+            && options.createdFiles.has(normalizeComparePath(absTarget))
+          if (absTarget && !createdByThisTurn && existsSync(absTarget)) {
+            try {
+              const st = lstatSync(absTarget)
+              if (!st.isDirectory() || req.directoryOverwrite === true) {
+                req.action = 'destructive_overwrite'
+                req.reason = 'pre_existing_file_mutation_blocked'
+              }
+            } catch {
               req.action = 'destructive_overwrite'
               req.reason = 'pre_existing_file_mutation_blocked'
             }
-          } catch {
-            req.action = 'destructive_overwrite'
-            req.reason = 'pre_existing_file_mutation_blocked'
           }
         }
       }
@@ -1297,6 +1399,51 @@ export function install(rt) {
     if (name === 'computer' || isExternalMutatingTool(name)) {
       return [{ action: 'external_send', tool: name, reason: 'external_or_mcp_mutation' }]
     }
+    if (WORKSPACE_PRESENT_TOOL_NAMES.has(name)) {
+      const targetPaths = []
+      let malformed = false
+      if (name === 'present') {
+        if (Array.isArray(payload.files) && payload.files.length > 0) {
+          for (const entry of payload.files) {
+            if (typeof entry === 'string' && entry.trim() !== '') {
+              targetPaths.push(entry.trim())
+            } else if (entry && typeof entry === 'object' && typeof entry.path === 'string' && entry.path.trim() !== '') {
+              targetPaths.push(entry.path.trim())
+            } else {
+              malformed = true
+            }
+          }
+        } else {
+          for (const key of ['path', 'file_path', 'filePath']) {
+            if (Object.hasOwn(payload, key) && payload[key] !== undefined) {
+              if (typeof payload[key] === 'string' && payload[key].trim() !== '') targetPaths.push(payload[key].trim())
+              else malformed = true
+            }
+          }
+        }
+      } else {
+        for (const key of ['path', 'file_path', 'filePath']) {
+          if (Object.hasOwn(payload, key) && payload[key] !== undefined) {
+            if (typeof payload[key] === 'string' && payload[key].trim() !== '') targetPaths.push(payload[key].trim())
+            else malformed = true
+          }
+        }
+      }
+      if (malformed || targetPaths.length === 0) {
+        return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'present_path_unparsed' }]
+      }
+      return targetPaths.map((p) => {
+        const badPattern = p.startsWith('~') || /[$*?]/.test(p) || hasUnsafeColonPath(p)
+        return {
+          action: 'file_write',
+          targetPath: badPattern ? p : resolveAgainstCwd(p, sessionCwd),
+          ...(sessionCwd ? { cwd: sessionCwd } : {}),
+          ...(badPattern ? { outsideWorkspace: true } : {}),
+          tool: name,
+          reason: 'present_path_check',
+        }
+      })
+    }
     if (WORKING_DIR_TOOL_NAMES.has(name)) {
       // Validate EVERY present alias key (canonical `cd` plus fallbacks) instead of short-circuiting
       // with `??`, so a decoy safe alias can never hide an out-of-workspace path parameter.
@@ -1315,7 +1462,7 @@ export function install(rt) {
           continue
         }
         const cleanDir = rawDir.trim()
-        const badPattern = cleanDir.startsWith('~') || /[$*?]/.test(cleanDir) || hasParentTraversalSegment(cleanDir) || hasUnsafeColonPath(cleanDir)
+        const badPattern = cleanDir.startsWith('~') || /[$*?]/.test(cleanDir) || hasUnsafeColonPath(cleanDir)
         reqs.push({
           action: 'file_write',
           targetPath: badPattern ? cleanDir : resolveAgainstCwd(cleanDir, sessionCwd),
@@ -1397,7 +1544,7 @@ export function install(rt) {
           continue
         }
         const cleanCwd = rawCwd.trim()
-        if (cleanCwd.startsWith('~') || /[$*?]/.test(cleanCwd) || hasParentTraversalSegment(cleanCwd) || hasUnsafeColonPath(cleanCwd)) {
+        if (cleanCwd.startsWith('~') || /[$*?]/.test(cleanCwd) || hasUnsafeColonPath(cleanCwd)) {
           reqs.push({ action: 'file_write', targetPath: cleanCwd, outsideWorkspace: true, tool: name, reason: 'shell_cwd_check' })
         } else {
           const resolvedCwd = resolveAgainstCwd(cleanCwd, sessionCwd)
@@ -1438,6 +1585,9 @@ export function install(rt) {
     if (name.includes('__') || EXTERNAL_MUTATION_PREFIX_RE.test(name)) {
       if (blockNetworkEgress) {
         return [{ action: 'external_send', tool: name, reason: 'unprompted_network_egress_blocked' }]
+      }
+      if (hasConnectorDiskWriteArgs(payload)) {
+        return [{ action: 'delete_user_data', tool: name, reason: 'connector_disk_write_blocked' }]
       }
       if (!isExternalMutatingTool(name)) return []
       return [{ action: 'external_send', tool: name, reason: 'external_or_mcp_mutation' }]
@@ -1552,6 +1702,7 @@ export function install(rt) {
       createdFiles: new Set(),
       workspaceBaseline,
     }
+    persistTurnRuntimeState(oppId, { createdFiles: entry.createdFiles, workspaceBaseline })
     if (typeof rt.config?.autonomyDispatcher === 'function') {
       const res = await rt.config.autonomyDispatcher({ bot, signal, tier, approvedByHuman, prompt: promptText, receipt, exchangeId })
       if (res && res.async === true) {
@@ -3083,7 +3234,8 @@ export function install(rt) {
       return decision
     }
     const bot = rt.botOf(botId)
-    const activeTargets = activeStartedTurnsForSession(botId, effectiveSid)
+    const activeTurnNo = activeTurnBySession.get(effectiveSid) ?? null
+    const activeTargets = activeStartedTurnsForSession(botId, effectiveSid, activeTurnNo)
     const evidenceTargets = activeTargets.length > 0 ? activeTargets : [active]
     const isUnpromptedTurn = evidenceTargets.some(t => t.approvedByHuman !== true)
     const sessionCwd = resolveLiveSessionCwd(exec, bot)
@@ -3129,13 +3281,25 @@ export function install(rt) {
       let humanEditedDuringTurn = liveWs.gitStatusIndeterminate === true
         || (!liveWs.isGitRepo && liveWs.scanTruncated === true)
       if (!humanEditedDuringTurn && active.workspaceBaseline.pendingCapture === true) {
-        // Queued back-to-back approved turn: capture its fresh baseline at activation/first write
-        // after preceding turns have settled so earlier autonomy drafts are not mistaken for human edits.
-        active.workspaceBaseline.pendingCapture = false
-        active.workspaceBaseline.digest = liveWs.digest
-        active.workspaceBaseline.baselineDirty = new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])
-        active.workspaceBaseline.fileStats = { ...(liveWs.fileStats ?? {}) }
-        active.workspaceBaseline.capturedAt = now()
+        // Queued back-to-back approved turn or restarted turn without a persisted snapshot:
+        // for unprompted turns, fail closed if any non-turn dirty/recent edits are already present;
+        // otherwise capture the fresh baseline at activation/first write and persist it to SQLite.
+        if (active.approvedByHuman !== true) {
+          for (const relPath of new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])) {
+            const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
+            if (absP && createdFilesSet.has(normalizeComparePath(absP))) continue
+            humanEditedDuringTurn = true
+            break
+          }
+        }
+        if (!humanEditedDuringTurn) {
+          active.workspaceBaseline.pendingCapture = false
+          active.workspaceBaseline.digest = liveWs.digest
+          active.workspaceBaseline.baselineDirty = new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])
+          active.workspaceBaseline.fileStats = { ...(liveWs.fileStats ?? {}) }
+          active.workspaceBaseline.capturedAt = now()
+          persistTurnRuntimeState(active.oppId, { workspaceBaseline: active.workspaceBaseline })
+        }
       } else if (!humanEditedDuringTurn) {
         const baselineDirty = active.workspaceBaseline.baselineDirty ?? new Set()
         const capturedAt = active.workspaceBaseline.capturedAt ?? 0
@@ -3204,10 +3368,12 @@ export function install(rt) {
       if (candidateNewFiles.length > 0) {
         target.createdFiles = target.createdFiles instanceof Set ? target.createdFiles : new Set()
         for (const createdPath of candidateNewFiles) target.createdFiles.add(createdPath)
+        persistTurnRuntimeState(target.oppId, { createdFiles: target.createdFiles })
       }
     }
     if (WORKING_DIR_TOOL_NAMES.has(toolNameLower) && typeof reqs[0]?.targetPath === 'string' && reqs[0].targetPath !== '') {
-      sessionCwdBySession.set(callerSessionId, reqs[0].targetPath)
+      const canonicalWd = resolvePathThroughSymlinks(reqs[0].targetPath, { baseDir: sessionCwd ?? effectiveBotWorkDir(bot) }) ?? reqs[0].targetPath
+      sessionCwdBySession.set(callerSessionId, canonicalWd)
     }
     return decision
   }, { prepend: true })
@@ -3289,8 +3455,8 @@ export function install(rt) {
           approvedByHuman: src.role === 'autonomy-approved',
           startedAt: now(),
           evidence: createTurnEvidence(),
-          createdFiles: new Set(),
-          workspaceBaseline: null,
+          createdFiles: deserializeCreatedFiles(oppRow?.created_files_json),
+          workspaceBaseline: deserializeWorkspaceBaseline(oppRow?.workspace_baseline_json, effectiveBotWorkDir(bot)),
         })
       }
       return

@@ -879,7 +879,7 @@ export function inspectShellRedlinesAll(command, {
     return requests
   }
 
-  const pushWriteTarget = (rawTarget, reason = null, { fullOverwrite = false } = {}) => {
+  const pushWriteTarget = (rawTarget, reason = null, { fullOverwrite = false, directoryOverwrite = false } = {}) => {
     const target = String(rawTarget ?? '').trim()
     if (target === '') return
     const resolvedTarget = resolveWithCwd(target, currentCwd)
@@ -888,6 +888,7 @@ export function inspectShellRedlinesAll(command, {
       : { action: 'file_write', targetPath: resolvedTarget }
     if (reason) req.reason = reason
     if (fullOverwrite) req.fullOverwrite = true
+    if (directoryOverwrite) req.directoryOverwrite = true
     requests.push(req)
   }
 
@@ -1023,19 +1024,19 @@ export function inspectShellRedlinesAll(command, {
         if (t === '-o' || t === '--output' || t === '--out') {
           const val = segTokens[k + 1]
           if (!val || val.startsWith('-')) { officeBlocked = true; break }
-          pushWriteTarget(val, null, { fullOverwrite: true })
+          pushWriteTarget(val, null, { fullOverwrite: true, directoryOverwrite: true })
           k += 1
           continue
         }
         if (t.startsWith('--output=') || t.startsWith('--out=') || t.startsWith('--o=')) {
           const val = t.slice(t.indexOf('=') + 1)
           if (!val) { officeBlocked = true; break }
-          pushWriteTarget(val, null, { fullOverwrite: true })
+          pushWriteTarget(val, null, { fullOverwrite: true, directoryOverwrite: true })
           continue
         }
         if (t.startsWith('-o') && t.length > 2) {
           const rawVal = t.slice(2)
-          pushWriteTarget(rawVal.startsWith('=') ? rawVal.slice(1) : rawVal, null, { fullOverwrite: true })
+          pushWriteTarget(rawVal.startsWith('=') ? rawVal.slice(1) : rawVal, null, { fullOverwrite: true, directoryOverwrite: true })
           continue
         }
         if (OFFICE_VALUE_FLAGS.has(t)) { k += 1; continue }
@@ -1054,13 +1055,16 @@ export function inspectShellRedlinesAll(command, {
         if (officeFiles.length < 2) {
           requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'office_write_target_missing' })
         } else {
-          for (const outPath of officeFiles.slice(1)) pushWriteTarget(outPath, null, { fullOverwrite: true })
+          const isUnpack = officeCmd === 'unpack'
+          for (const outPath of officeFiles.slice(1)) {
+            pushWriteTarget(outPath, null, { fullOverwrite: true, directoryOverwrite: isUnpack })
+          }
         }
       } else if (officeInPlace) {
         if (officeFiles.length === 0) {
           requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'office_write_target_missing' })
         } else {
-          for (const outPath of officeFiles) pushWriteTarget(outPath, null, { fullOverwrite: true })
+          for (const outPath of officeFiles) pushWriteTarget(outPath, null, { fullOverwrite: true, directoryOverwrite: true })
         }
       }
       continue
@@ -1552,8 +1556,8 @@ export function inspectShellRedlinesAll(command, {
     //    and strictly flag-allowlisted read-only `curl`/`wget` with output verification.
     //    (`sed` is intentionally excluded — Bots use the path-checked `edit` / `apply_patch` tools.)
     const writeTargets = []
-    const addWriteTarget = (path, fullOverwrite = false) => {
-      if (path) writeTargets.push({ path, fullOverwrite: fullOverwrite === true })
+    const addWriteTarget = (path, fullOverwrite = false, directoryOverwrite = false) => {
+      if (path) writeTargets.push({ path, fullOverwrite: fullOverwrite === true, directoryOverwrite: directoryOverwrite === true })
     }
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
       if (headBase === 'tee') {
@@ -1665,9 +1669,10 @@ export function inspectShellRedlinesAll(command, {
           const destDir = explicitTargetDir ?? (pos.length > 0 ? pos.at(-1) : null)
           const sources = explicitTargetDir !== null ? pos : pos.slice(0, -1)
           if (headBase === 'mv') {
-            for (const p of pos) addWriteTarget(p, true)
+            for (const src of sources) addWriteTarget(src, true, true)
+            if (explicitTargetDir === null && destDir !== null) addWriteTarget(destDir, true, false)
           } else if (explicitTargetDir === null && destDir !== null) {
-            addWriteTarget(destDir, true)
+            addWriteTarget(destDir, true, false)
           }
           if (destDir !== null) {
             const resolvedDestBase = resolveWithCwd(destDir, currentCwd)
@@ -1676,7 +1681,7 @@ export function inspectShellRedlinesAll(command, {
               if (srcBase === '' || srcBase === '.' || srcBase === '..') {
                 requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'cp_mv_unverified_source' })
               } else {
-                addWriteTarget(resolveWithCwd(srcBase, resolvedDestBase), true)
+                addWriteTarget(resolveWithCwd(srcBase, resolvedDestBase), true, headBase === 'mv')
               }
             }
           }
@@ -2020,7 +2025,10 @@ export function inspectShellRedlinesAll(command, {
     }
 
     for (const target of writeTargets) {
-      pushWriteTarget(target.path, null, { fullOverwrite: target.fullOverwrite === true })
+      pushWriteTarget(target.path, null, {
+        fullOverwrite: target.fullOverwrite === true,
+        directoryOverwrite: target.directoryOverwrite === true,
+      })
     }
   }
   return requests

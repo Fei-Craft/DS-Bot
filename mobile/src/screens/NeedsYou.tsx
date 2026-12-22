@@ -222,7 +222,9 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
         onSettled()
       })
       .catch((failure: unknown) => {
-        setError(failure instanceof Error ? failure.message : String(failure))
+        if ((failure as { code?: string })?.code !== 'unlock/canceled') {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        }
       })
       .finally(() => {
         busyRef.current = false

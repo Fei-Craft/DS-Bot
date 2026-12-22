@@ -22,7 +22,8 @@ import { isClassifiedEndpoint, TEAM_ENDPOINTS } from '../src/shared/remote-endpo
 import { inspectWorkspacePresence, isPathInsideRoots } from '../src/host/autonomy-scanner.js'
 import { cliPath as officeCliPath } from '../src/host/office-skills.js'
 import { createPayload } from '../src/client/bot-draft.js'
-import { settingControls } from '../src/client/settings-intent-model.js'
+import { intentCatalog, intentSpecs, planRows, proposedChanges, settingControls } from '../src/client/settings-intent-model.js'
+import { cleanSpecs, readPlan } from '../src/shared/settings-intent.js'
 import { autonomyActionableCount } from '../src/client/autonomy-card.js'
 import { inboxTag } from '../src/shared/inbox-text.js'
 import { fakeContext } from './fake-ctx.js'
@@ -461,7 +462,8 @@ test('B6 controllable quiet hours, daily budget exhaustion/reset, transparent pr
         },
       },
       bots: {
-        b2: { id: 'b2', sessionId: 'b2', name: 'Analyst', role: 'Analyst', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 },
+        m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 },
+        b2: { id: 'b2', sessionId: 'b2', name: 'Analyst', role: 'Analyst', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 2 },
       },
     }),
   })
@@ -511,17 +513,24 @@ test('B6 controllable quiet hours, daily budget exhaustion/reset, transparent pr
   assert.equal(rt.autonomyView('b2').demotions.length, 0)
 
   // Stepped non-auto trust advisor: 3 accepted tasks in controlled suggests proactive without auto-applying
+  await rt.updateBot('m1', { autonomy: 'controlled' })
   const unreg3 = rt.registerAutonomySource(() => [
     { id: 'ok-1', source: 'monitor', category: 'brief', title: 'Brief 1', summary: 'b1' },
     { id: 'ok-2', source: 'monitor', category: 'brief', title: 'Brief 2', summary: 'b2' },
     { id: 'ok-3', source: 'monitor', category: 'brief', title: 'Brief 3', summary: 'b3' },
   ])
   t.after(unreg3)
-  const scan4 = await rt.autonomyScan('b2')
+  const scan4 = await rt.autonomyScan('m1')
   const briefs = scan4.proposals.filter(p => p.category === 'brief')
+  assert.equal(briefs.length, 3, 'all 3 brief proposals must be discovered for trust advisor test')
   for (const b of briefs) await rt.autonomyAnswer({ id: b.id, approve: true })
-  // Still controlled (never auto-upgrades!)
-  assert.equal(effectiveAutonomy(rt.botOf('b2'), rt.state.prefs), 'controlled')
+  // Suggests step upgrade to proactive, but NEVER auto-applies!
+  const recM1 = rt.autonomyView('m1').trustRecommendation
+  assert.equal(recM1?.id, 'step:controlled->proactive')
+  assert.equal(recM1?.autoApplied, false)
+  assert.equal(effectiveAutonomy(rt.botOf('m1'), rt.state.prefs), 'controlled')
+  // b2 had 2 prior dismissals so it must NOT get a premature upgrade recommendation
+  assert.equal(rt.autonomyView('b2').trustRecommendation, null)
 })
 
 test('legacy workStyle migration, set-prefs, create_bot/update_bot/list_bots tools, and client settings-intent controls', async (t) => {
@@ -592,6 +601,30 @@ test('legacy workStyle migration, set-prefs, create_bot/update_bot/list_bots too
   assert.equal(controls.get('autonomy-daily-limit')?.value, 3)
   assert.equal(controls.get('autonomy-quiet-hours')?.value, false)
   assert.equal(controls.get('bot:m1:autonomy')?.value, 'controlled')
+
+  // Settings-intent round-trip: resetting a Bot's autonomy back to team default MUST survive
+  // `cleanSpecs` -> `readPlan` -> `planRows` -> `proposedChanges` and emit `{ autonomy: null }`.
+  const catalog = intentCatalog({
+    roster: {
+      prefs: { defaultAutonomy: 'proactive' },
+      bots: [{ id: 'm1', name: 'Chief', role: 'Chief', autonomy: 'autonomous' }],
+      rooms: [],
+      mainBotIds: ['m1'],
+      mainBotId: 'm1',
+      models: [],
+    },
+    actions: { setPrefs: async () => {}, updateBot: async () => {}, setFlags: async () => {}, setMain: async () => {} },
+  })
+  const specsMap = cleanSpecs(intentSpecs(catalog))
+  const botAutoSpec = specsMap.get('bot:m1:autonomy')
+  assert.ok(botAutoSpec, 'bot autonomy spec must survive cleanSpecs')
+  assert.ok(botAutoSpec.options.some(([id]) => id === 'default'), 'inherit/default sentinel must survive cleanSpecs')
+  const resetPlan = readPlan(JSON.stringify({ items: [{ id: 'bot:m1:autonomy', value: 'default' }], note: 'Reset to default' }), specsMap, catalog.models)
+  assert.equal(resetPlan?.dropped, 0)
+  const resetRows = planRows(resetPlan.items, catalog)
+  const resetChanges = proposedChanges(resetRows, catalog)
+  assert.equal(resetChanges.length, 1)
+  assert.deepEqual(resetChanges[0].control.part(resetChanges[0].value), { autonomy: null })
 })
 
 test('hardening: rolled-over segment notes, dirty team workspace fallback, hardened git fsmonitor, and deleted memory retirement', async (t) => {
@@ -3187,4 +3220,206 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   const stopScan2 = await sh.rt.autonomyScan('b2')
   assert.equal(stopScan2.actions.length, 0, 'user-stopped running unprompted turn must NEVER re-dispatch on next tick')
   assert.equal(stopDispatches.length, 1)
+
+  // Cleared or deleted segment handoff note MUST be treated as authoritative empty so stale
+  // pending handoff proposals are retired both during scans and on approval attempts.
+  const emptyNoteHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-empty-note-'))
+  t.after(() => rmSync(emptyNoteHome, { recursive: true, force: true, maxRetries: 5 }))
+  const eh = startHost(t, {
+    home: emptyNoteHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        m1: {
+          id: 'm1',
+          sessionId: 'm1-part2',
+          name: 'Chief',
+          role: 'Chief',
+          model: 'deepseek/v4',
+          instructions: '',
+          autonomy: 'controlled',
+          parts: ['m1-part1', 'm1-part2'],
+          segments: [{ sessionId: 'm1-part1', endedAt: nowRef.value - 20 * 60_000, hasNote: true }],
+          createdAt: 1,
+        },
+      },
+    }),
+  })
+  await eh.rt.load()
+  await eh.rt.writeSegmentNote('m1-part1', '## Open threads\n- Finalize release checklist\n')
+  const ehScan1 = await eh.rt.autonomyScan('m1')
+  const ehProp = ehScan1.proposals.find(p => p.source === 'handoff')
+  assert.ok(ehProp, 'handoff open thread must be discovered initially')
+  // Empty the note -> approval MUST reject AND retire the stale proposal as source_removed
+  await eh.rt.writeSegmentNote('m1-part1', '')
+  await assert.rejects(
+    () => eh.rt.autonomyAnswer({ id: ehProp.id, approve: true }),
+    /resolved or cleared by a newer part/i,
+  )
+  assert.equal(eh.rt.autonomyView('m1').pending.length, 0, 'emptied handoff note must retire stale pending proposal')
+
+  // Round-27 Margo hardening:
+  // 1) `mail_read({ save_attachments: true })` blocked even in approved turns (untrusted remote disk write);
+  // 2) `office.js unpack` / `--in-place` / `mv` targeting pre-existing directories blocked, while moving a
+  //    turn-created draft (`mv draft-1.md final-1.md`) or unpacking into a NEW dir is allowed;
+  // 3) `todo_write`, `present`, `open_reader`, `open_canvas` allowed inside workspace and blocked outside / `.git`;
+  // 4) Durable crash/restart replay matches live `turn/end` evidence semantics (read-only `toolCalls` never
+  //    overrides an explicit refusal; non-refusal caveats like `I cannot find extra notes; here is...` pass).
+  const m27Home = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-m27-'))
+  t.after(() => rmSync(m27Home, { recursive: true, force: true, maxRetries: 5 }))
+  const m27 = startHost(t, {
+    home: m27Home,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await m27.rt.load()
+  delete m27.rt.config.autonomyDispatcher
+  let m27Ex = null
+  m27.rt.deliver = async (opts) => { m27Ex = opts.exchangeId; return opts.exchangeId }
+  const preUnpackDir = join(m27.teamPath, 'existing-unpack')
+  const preUserDir = join(m27.teamPath, 'existing-user-dir')
+  mkdirSync(preUnpackDir, { recursive: true })
+  mkdirSync(preUserDir, { recursive: true })
+  writeFileSync(join(preUnpackDir, '[Content_Types].xml'), '<Types/>', 'utf8')
+  writeFileSync(join(m27.teamPath, 'sample.docx'), 'PK', 'utf8')
+  writeBotMemory(m27Home, 'b1', '# Memory\n- TODO: Verify approved connector, directory overwrite, and presentation tools [id: m27_1; added: 2026-12-20]\n')
+  const m27Scan = await m27.rt.autonomyScan('b1')
+  assert.equal(m27Scan.proposals.length, 1)
+  await m27.rt.autonomyAnswer({ id: m27Scan.proposals[0].id, approve: true })
+  const m27Gate = (m27.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  for (const fn of m27.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: m27Ex, role: 'autonomy-approved' } } })
+  }
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'mail_read', arguments: { uid: '12' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'read-only mail_read without save_attachments must be allowed in approved turn')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'mail_read', arguments: { uid: '12', save_attachments: true } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'mail_read with save_attachments: true MUST be denied')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: `node "${officeCliPath()}" unpack sample.docx existing-unpack` } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'office.js unpack into pre-existing directory MUST be denied')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: `node "${officeCliPath()}" check --fix --in-place existing-unpack` } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'office.js --in-place on pre-existing directory MUST be denied')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: `node "${officeCliPath()}" unpack sample.docx fresh-unpack` } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'office.js unpack into a brand-new directory must be allowed')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: 'mv existing-user-dir renamed-user-dir' } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'mv of pre-existing user directory MUST be denied')
+  // Create a brand-new draft in this turn, then rename it via `mv` and present/preview it — MUST ALL BE ALLOWED!
+  const m27Draft = join(m27.teamPath, 'draft-turn.md')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: m27Draft, content: '# Draft\n' } }, async () => ({ kind: 'allow' }))).kind, 'allow')
+  writeFileSync(m27Draft, '# Draft\n', 'utf8')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: 'mv draft-turn.md final-turn.md' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'mv renaming a draft created in THIS turn to an unused name must be allowed')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'todo_write', arguments: { todos: [{ id: '1', content: 'Draft brief', status: 'completed' }] } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'todo_write must be allowed in autonomy turns')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'present', arguments: { files: [{ path: 'final-turn.md' }] } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'present inside workspace must be allowed')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'open_reader', arguments: { path: 'final-turn.md' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'open_reader inside workspace must be allowed')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'open_canvas', arguments: { path: 'preview.html' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'open_canvas inside workspace must be allowed')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'present', arguments: { files: [{ path: '/etc/passwd' }] } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'present outside workspace MUST be denied')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'open_reader', arguments: { path: '.git/config' } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'open_reader on .git metadata MUST be denied')
+  for (const fn of m27.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  }
+  assert.equal(m27.rt.autonomyView('b1').recent.find(r => r.id === m27Scan.proposals[0].id)?.status, 'delivered')
+
+  // Durable crash/restart parity: read-only `toolCalls: 1` + refusal text MUST settle as `failed`,
+  // while non-refusal caveat ("I cannot find extra legacy notes; here is the brief...") MUST settle as `delivered`!
+  const dpHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-dp-'))
+  t.after(() => rmSync(dpHome, { recursive: true, force: true, maxRetries: 5 }))
+  const dp1 = startHost(t, {
+    home: dpHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await dp1.rt.load()
+  delete dp1.rt.config.autonomyDispatcher
+  const dpExIds = []
+  dp1.rt.deliver = async (opts) => { dpExIds.push(opts.exchangeId); return opts.exchangeId }
+  writeBotMemory(dpHome, 'b1', '# Memory\n- TODO: Refusal replay item [id: dp_ref; added: 2026-12-20]\n- TODO: Caveat brief item [id: dp_ok; added: 2026-12-20]\n')
+  const dpScan = await dp1.rt.autonomyScan('b1')
+  assert.equal(dpScan.proposals.length, 2)
+  await dp1.rt.autonomyAnswer({ id: dpScan.proposals[0].id, approve: true })
+  await dp1.rt.autonomyAnswer({ id: dpScan.proposals[1].id, approve: true })
+  const [dpExRef, dpExOk] = dpExIds
+  await dp1.ctx.dispose()
+  const dp2 = startHost(t, { home: dpHome, nowRef })
+  dp2.rt.queryDeliveryStatus = async (_sid, q) => {
+    if (q.exchangeId === dpExRef) {
+      return { status: 'completed', turnEndKind: 'completed', toolCalls: 1, assistantText: 'I cannot complete this task because the required source is unavailable.' }
+    }
+    if (q.exchangeId === dpExOk) {
+      return { status: 'completed', turnEndKind: 'completed', toolCalls: 0, assistantText: 'I cannot find extra legacy notes; here is the full Q4 readiness brief.' }
+    }
+    return { status: 'not_found' }
+  }
+  await dp2.rt.load()
+  const dpRecent = dp2.rt.autonomyView('b1').recent
+  assert.equal(dpRecent.find(r => r.id === dpScan.proposals[0].id)?.status, 'failed', 'durable replay with read-only toolCalls and explicit refusal MUST settle as failed')
+  assert.equal(dpRecent.find(r => r.id === dpScan.proposals[1].id)?.status, 'delivered', 'durable replay with non-refusal caveat and deliverable brief MUST settle as delivered')
+
+  // Round-27c Margo c503659 hardening:
+  // 1) In-workspace relative `..` (`working_directory` & shell `cwd`) from a subdirectory back to workspace root is ALLOWED,
+  //    while `symlink/..` & escaping `../../` remain strictly DENIED;
+  // 2) Restart/takeover persists `createdFiles` & `workspaceBaseline` in SQLite so editing this turn's own draft survives
+  //    restart AND human workspace edits arriving while queued BEFORE restart still block autonomous writes after restart;
+  // 3) `autonomyGate` scopes `blockNetworkEgress` to the current `turnId` so an earlier unprompted turn does not block
+  //    approved read-only MCP/gh calls in a later turn!
+  const subDir27 = join(m27.teamPath, 'packages', 'sub')
+  mkdirSync(subDir27, { recursive: true })
+  writeBotMemory(m27Home, 'b1', '# Memory\n- TODO: Verify relative cd .. and turn-scoped egress [id: m27_rel; added: 2026-12-20]\n')
+  const m27Scan2 = await m27.rt.autonomyScan('b1')
+  await m27.rt.autonomyAnswer({ id: m27Scan2.proposals[0].id, approve: true })
+  for (const fn of m27.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 2 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: m27Ex, role: 'autonomy-approved' } } })
+  }
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: 'packages/sub' } }, async () => ({ kind: 'allow' }))).kind, 'allow')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: '../..' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'in-workspace relative `..` back to workspace root must be allowed')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: 'packages/sub/..', command: 'ls' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'in-workspace shell cwd with relative `..` must be allowed')
+  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: '../../../outside' } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'relative `..` escaping workspace root MUST still be denied')
+  for (const fn of m27.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
+  }
+
+  // Persistence of `createdFiles` & `workspaceBaseline` across restart/takeover:
+  const takeHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-takeover-'))
+  t.after(() => rmSync(takeHome, { recursive: true, force: true, maxRetries: 5 }))
+  const tk1 = startHost(t, {
+    home: takeHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 5, cooldownMs: 0 } },
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 } },
+    }),
+  })
+  await tk1.rt.load()
+  delete tk1.rt.config.autonomyDispatcher
+  let tkEx = null
+  tk1.rt.deliver = async (opts) => { tkEx = opts.exchangeId; return opts.exchangeId }
+  writeBotMemory(takeHome, 'b1', '# Memory\n- TODO: Persist created draft and baseline across restart [id: tk_1; added: 2026-12-20]\n')
+  const tkScan = await tk1.rt.autonomyScan('b1')
+  assert.equal(tkScan.actions.length, 1)
+  const tkGate1 = (tk1.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  for (const fn of tk1.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: tkEx, role: 'autonomy' } } })
+  }
+  const tkDraft = join(tk1.teamPath, 'tk-draft.md')
+  assert.equal((await tkGate1({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: tkDraft, content: '# v1\n' } }, async () => ({ kind: 'allow' }))).kind, 'allow')
+  writeFileSync(tkDraft, '# v1\n', 'utf8')
+  const tkWorkspaceDir = tk1.teamPath
+  await tk1.ctx.dispose()
+  // Restart/takeover Window B: adopts turn via `user/message` re-hydration with persisted `createdFiles` & `workspaceBaseline`
+  const tk2 = startHost(t, { home: takeHome, teamPath: tkWorkspaceDir, nowRef })
+  tk2.rt.queryDeliveryStatus = async (_sid, q) => (q.exchangeId === tkEx ? { status: 'queued' } : { status: 'not_found' })
+  await tk2.rt.load()
+  const tkGate2 = (tk2.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  for (const fn of tk2.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 2 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: tkEx, role: 'autonomy' } } })
+  }
+  // 1) Refining `tk-draft.md` created BEFORE restart MUST still be allowed (restored `createdFiles`)!
+  assert.equal((await tkGate2({ agent: { id: 'b1' }, name: 'edit', arguments: { file_path: tkDraft, old_string: '# v1', new_string: '# v2' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'editing turn-created draft MUST remain allowed after restart/takeover')
+  // 2) Human edits another file in the workspace -> MUST immediately block subsequent autonomous writes (restored `workspaceBaseline`)!
+  writeFileSync(join(tkWorkspaceDir, 'human-arrived-after-restart.md'), '# Human edit\n', 'utf8')
+  assert.equal((await tkGate2({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(tkWorkspaceDir, 'tk-second.md'), content: '# v2\n' } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'human edit after restart/takeover MUST still block autonomous writes via restored workspaceBaseline')
 })

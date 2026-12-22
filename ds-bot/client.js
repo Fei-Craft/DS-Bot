@@ -73270,13 +73270,14 @@ function inspectShellRedlinesAll(command, {
     requests.push({ action: "delete_user_data", reason: "compound_shell_syntax" });
     return requests;
   }
-  const pushWriteTarget = (rawTarget, reason = null, { fullOverwrite = false } = {}) => {
+  const pushWriteTarget = (rawTarget, reason = null, { fullOverwrite = false, directoryOverwrite = false } = {}) => {
     const target = String(rawTarget ?? "").trim();
     if (target === "") return;
     const resolvedTarget = resolveWithCwd(target, currentCwd);
     const req = resolvedTarget.startsWith("~") || hasUnsafeColonPath(target) || hasUnsafeColonPath(resolvedTarget) || /[$*?]/.test(resolvedTarget) ? { action: "file_write", targetPath: resolvedTarget, outsideWorkspace: true } : { action: "file_write", targetPath: resolvedTarget };
     if (reason) req.reason = reason;
     if (fullOverwrite) req.fullOverwrite = true;
+    if (directoryOverwrite) req.directoryOverwrite = true;
     requests.push(req);
   };
   for (const seg of segments) {
@@ -73403,7 +73404,7 @@ function inspectShellRedlinesAll(command, {
             officeBlocked = true;
             break;
           }
-          pushWriteTarget(val, null, { fullOverwrite: true });
+          pushWriteTarget(val, null, { fullOverwrite: true, directoryOverwrite: true });
           k += 1;
           continue;
         }
@@ -73413,12 +73414,12 @@ function inspectShellRedlinesAll(command, {
             officeBlocked = true;
             break;
           }
-          pushWriteTarget(val, null, { fullOverwrite: true });
+          pushWriteTarget(val, null, { fullOverwrite: true, directoryOverwrite: true });
           continue;
         }
         if (t2.startsWith("-o") && t2.length > 2) {
           const rawVal = t2.slice(2);
-          pushWriteTarget(rawVal.startsWith("=") ? rawVal.slice(1) : rawVal, null, { fullOverwrite: true });
+          pushWriteTarget(rawVal.startsWith("=") ? rawVal.slice(1) : rawVal, null, { fullOverwrite: true, directoryOverwrite: true });
           continue;
         }
         if (OFFICE_VALUE_FLAGS.has(t2)) {
@@ -73440,13 +73441,16 @@ function inspectShellRedlinesAll(command, {
         if (officeFiles.length < 2) {
           requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "office_write_target_missing" });
         } else {
-          for (const outPath of officeFiles.slice(1)) pushWriteTarget(outPath, null, { fullOverwrite: true });
+          const isUnpack = officeCmd === "unpack";
+          for (const outPath of officeFiles.slice(1)) {
+            pushWriteTarget(outPath, null, { fullOverwrite: true, directoryOverwrite: isUnpack });
+          }
         }
       } else if (officeInPlace) {
         if (officeFiles.length === 0) {
           requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "office_write_target_missing" });
         } else {
-          for (const outPath of officeFiles) pushWriteTarget(outPath, null, { fullOverwrite: true });
+          for (const outPath of officeFiles) pushWriteTarget(outPath, null, { fullOverwrite: true, directoryOverwrite: true });
         }
       }
       continue;
@@ -73900,8 +73904,8 @@ function inspectShellRedlinesAll(command, {
       continue;
     }
     const writeTargets = [];
-    const addWriteTarget = (path2, fullOverwrite = false) => {
-      if (path2) writeTargets.push({ path: path2, fullOverwrite: fullOverwrite === true });
+    const addWriteTarget = (path2, fullOverwrite = false, directoryOverwrite = false) => {
+      if (path2) writeTargets.push({ path: path2, fullOverwrite: fullOverwrite === true, directoryOverwrite: directoryOverwrite === true });
     };
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
       if (headBase === "tee") {
@@ -74029,9 +74033,10 @@ function inspectShellRedlinesAll(command, {
           const destDir = explicitTargetDir ?? (pos.length > 0 ? pos.at(-1) : null);
           const sources = explicitTargetDir !== null ? pos : pos.slice(0, -1);
           if (headBase === "mv") {
-            for (const p of pos) addWriteTarget(p, true);
+            for (const src of sources) addWriteTarget(src, true, true);
+            if (explicitTargetDir === null && destDir !== null) addWriteTarget(destDir, true, false);
           } else if (explicitTargetDir === null && destDir !== null) {
-            addWriteTarget(destDir, true);
+            addWriteTarget(destDir, true, false);
           }
           if (destDir !== null) {
             const resolvedDestBase = resolveWithCwd(destDir, currentCwd);
@@ -74040,7 +74045,7 @@ function inspectShellRedlinesAll(command, {
               if (srcBase === "" || srcBase === "." || srcBase === "..") {
                 requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "cp_mv_unverified_source" });
               } else {
-                addWriteTarget(resolveWithCwd(srcBase, resolvedDestBase), true);
+                addWriteTarget(resolveWithCwd(srcBase, resolvedDestBase), true, headBase === "mv");
               }
             }
           }
@@ -74374,7 +74379,10 @@ function inspectShellRedlinesAll(command, {
       continue;
     }
     for (const target of writeTargets) {
-      pushWriteTarget(target.path, null, { fullOverwrite: target.fullOverwrite === true });
+      pushWriteTarget(target.path, null, {
+        fullOverwrite: target.fullOverwrite === true,
+        directoryOverwrite: target.directoryOverwrite === true
+      });
     }
   }
   return requests;
@@ -112532,12 +112540,12 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
     own("role", "Label", { kind: "text", value: bot.role || null, nullable: true, part: (role) => ({ role: role ?? "" }), batch: profile });
     own("autonomy", "Autonomy", {
       kind: "choice",
-      value: normalizeAutonomy(bot.autonomy) ?? "",
+      value: normalizeAutonomy(bot.autonomy) ?? "default",
       options: [
-        ["", t("Default ({level})", { level: t(autonomyLabel(defaultAutonomyOf(prefs))) })],
+        ["default", t("Default ({level})", { level: t(autonomyLabel(defaultAutonomyOf(prefs))) })],
         ...AUTONOMY_CHOICES.map(([id, label]) => [id, t(label)])
       ],
-      part: (value) => ({ autonomy: value === "" ? null : value }),
+      part: (value) => ({ autonomy: value === "default" || value === "" ? null : value }),
       batch: profile
     });
     const main = mains.includes(bot.id);
@@ -112622,7 +112630,7 @@ var plain = (text) => String(text ?? "").toLowerCase().trim();
 var LATIN = /^[\x00-\x7f]+$/;
 var ASK = /^(?:please\s+)?(?:turn\s+(?:on|off)|switch\s+(?:on|off|to)|enable|disable|set|change|make|use|show|hide|open|add)\s+(?:(?:the|my)\s+)?/i;
 var FIGURE = /\s*\d[\d.]*\s*(?:%|px|像素|号|倍)?$/;
-var COMMON = /* @__PURE__ */ new Set(["system", "standard", "normal", "full", "off", "custom", "stable"]);
+var COMMON = /* @__PURE__ */ new Set(["system", "standard", "normal", "full", "off", "custom", "stable", "default"]);
 var names = (clause, word) => word.length >= 2 && (LATIN.test(word) ? new RegExp(`(?:^|[^a-z0-9])${word.replace(/[^a-z0-9 ]/g, "\\$&")}(?:$|[^a-z0-9])`).test(clause) : clause.includes(word));
 var byValue = (clause, controls2) => [...controls2.values()].filter((control) => control.kind === "choice" && control.options.some(([id, label]) => !COMMON.has(id) && (names(clause, plain(label)) || names(clause, plain(id))))).map((control) => control.id);
 function previewRows(text, context, catalog, limit = PREVIEW_ROWS) {
