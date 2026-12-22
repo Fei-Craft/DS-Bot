@@ -174,6 +174,11 @@ test('android-native plugin patches app/build.gradle for JUnit JVM tests idempot
   assert.match(patched, /testImplementation 'junit:junit:4\.13\.2'/)
   assert.match(patched, /testImplementation 'org\.json:json:20240303'/)
   assert.equal(patchAppBuildGradle(patched), patched)
+  // Does not duplicate dependencies when another version or quote style is already declared.
+  const customDeps = patched
+    .replace("testImplementation 'junit:junit:4.13.2'", 'testImplementation "junit:junit:4.13.1"')
+    .replace("testImplementation 'org.json:json:20240303'", "testImplementation 'org.json:json:20231013'")
+  assert.equal(patchAppBuildGradle(customDeps), customDeps)
   // Compatible with android-release-signing regardless of plugin order.
   assert.equal(patchAppBuildGradle(sign(gradle)), sign(patched))
   assert.throws(() => patchAppBuildGradle('android {\n}\n'), /unexpected android block layout/)

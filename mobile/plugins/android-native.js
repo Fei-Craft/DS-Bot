@@ -187,6 +187,11 @@ function patchManifest(manifest) {
   return manifest
 }
 
+const TEST_DEPENDENCIES = [
+  { pattern: /testImplementation\s+['"]junit:junit:[^'"]+['"]/u, line: "    testImplementation 'junit:junit:4.13.2'" },
+  { pattern: /testImplementation\s+['"]org\.json:json:[^'"]+['"]/u, line: "    testImplementation 'org.json:json:20240303'" },
+]
+
 function patchAppBuildGradle(contents) {
   let next = contents
   if (!next.includes('unitTests.returnDefaultValues = true')) {
@@ -199,19 +204,15 @@ function patchAppBuildGradle(contents) {
       '$1\n    testOptions {\n        unitTests.returnDefaultValues = true\n    }',
     )
   }
-  if (!next.includes("testImplementation 'junit:junit:4.13.2'")) {
+  const missingDeps = TEST_DEPENDENCIES.filter(({ pattern }) => !pattern.test(next))
+  if (missingDeps.length > 0) {
     const depsAnchor = /(^dependencies\s*\{)/mu
     if (!depsAnchor.test(next)) {
       throw new Error('android-native: app/build.gradle has no dependencies block')
     }
     next = next.replace(
       depsAnchor,
-      "$1\n    testImplementation 'junit:junit:4.13.2'\n    testImplementation 'org.json:json:20240303'",
-    )
-  } else if (!next.includes("testImplementation 'org.json:json:20240303'")) {
-    next = next.replace(
-      "testImplementation 'junit:junit:4.13.2'",
-      "testImplementation 'junit:junit:4.13.2'\n    testImplementation 'org.json:json:20240303'",
+      `$1\n${missingDeps.map(({ line }) => line).join('\n')}`,
     )
   }
   return next

@@ -1358,6 +1358,7 @@ describe('CI workflow separation and path classification', () => {
       'mobile/app.config.js',
       'mobile/package.json',
       'mobile/package-lock.json',
+      'link/package-lock.json',
     ]) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.mobile_android_native, 'true', `${file} must trigger mobile_android_native`)
@@ -1367,6 +1368,7 @@ describe('CI workflow separation and path classification', () => {
       'mobile/src/components/LiveMark.tsx',
       'mobile/plugins/ios-live-activity.js',
       'mobile/plugins/ios-native/DsBotLiveActivityModule.swift',
+      'link/relay.js',
       'ds-bot/src/host/turns.js',
       'app/ui/src/App.jsx',
       'README.md',
