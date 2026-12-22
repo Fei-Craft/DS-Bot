@@ -1143,4 +1143,66 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     assert.match(grpRecalled, /GROUP_SECRET_SNAPSHOT_LINE/)
     assert.equal(rt.state.rooms.r1.log.some(row => row.kind === 'lookup'), false, 'in-group recall with emitted group selector must NOT broadcast a cross-scope lookup notice')
   })
+
+  test('ranged read with normal DSH continuation footer supersedes same range while byte-capped read does not; tqdm collapses across padding and s/it <-> it/s switches', () => {
+    // 1. DSH continuation footer vs byte-capped footer on ranged reads
+    const { session } = createFakeSession({ cwd: '/repo' })
+    session.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    session.append('turn/start', { turn: 1 })
+    const sliceBody = Array.from({ length: 80 }, (_, i) => `${101 + i}: const line_${i} = ${i};`).join('\n')
+    const normalFooter = '(Showing lines 101-180 of 400. Use offset=181 to continue.)'
+    const cappedFooter = '(Output capped. Showing lines 101-140. Use offset=141 to continue.)'
+
+    session.append('tool/call', { callId: 'rng-ok-1', name: 'read', arguments: JSON.stringify({ path: 'src/big.js', offset: 101, limit: 80 }) })
+    const rngOk1 = session.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'rng-ok-1', content: [{ type: 'text', text: `${sliceBody}\n\n${normalFooter}` }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    session.append('tool/call', { callId: 'rng-cap-1', name: 'read', arguments: JSON.stringify({ path: 'src/capped.js', offset: 101, limit: 80 }) })
+    const rngCap1 = session.append('tool/result', {
+      turn: 1,
+      step: 2,
+      message: createToolResultMessage({ callId: 'rng-cap-1', content: [{ type: 'text', text: `${sliceBody}\n\n${normalFooter}` }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    session.append('turn/start', { turn: 2 })
+    // Second read of src/big.js returns the full requested slice with normal continuation footer -> MUST supersede rngOk1!
+    session.append('tool/call', { callId: 'rng-ok-2', name: 'read', arguments: JSON.stringify({ path: 'src/big.js', offset: 101, limit: 80 }) })
+    session.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: 'rng-ok-2', content: [{ type: 'text', text: `${sliceBody}\n\n${normalFooter}` }], isError: false }),
+    }, { surfaceOp: 'append' })
+    // Second read of src/capped.js hits byte cap -> MUST NOT supersede rngCap1!
+    session.append('tool/call', { callId: 'rng-cap-2', name: 'read', arguments: JSON.stringify({ path: 'src/capped.js', offset: 101, limit: 80 }) })
+    session.append('tool/result', {
+      turn: 2,
+      step: 2,
+      message: createToolResultMessage({ callId: 'rng-cap-2', content: [{ type: 'text', text: `${sliceBody.slice(0, 400)}\n\n${cappedFooter}` }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    const turn3 = session.append('turn/start', { turn: 3 })
+    const plan = planColdCacheCompaction(session, { beforeSeq: turn3.seq })
+    assert.equal(plan.items.some(i => i.seq === rngOk1.seq && i.reason === 'superseded-read'), true, 'explicit ranged read with normal DSH continuation footer must supersede earlier same-range read')
+    assert.equal(plan.items.some(i => i.seq === rngCap1.seq), false, 'byte-capped ranged read must NOT supersede earlier intact ranged read')
+
+    // 2. Unknown-total tqdm collapses when rate padding changes or flips between s/it and it/s,
+    // while distinct labeled transfer records remain preserved verbatim!
+    const paddedTqdm = [
+      'Processing: 1it [00:01,  1.25s/it]',
+      'Processing: 5it [00:02,  9.00it/s]',
+      'Processing: 20it [00:03, 10.76it/s]',
+      'Processing: 40it [00:04, 11.60it/s]',
+    ].join('\r')
+    assert.equal(stripAnsiAndProgress(paddedTqdm), 'Processing: 40it [00:04, 11.60it/s]')
+
+    const distinctTransfers = [
+      'file-a.tar: 50MB [00:05, 10.0MB/s]',
+      'file-b.tar: 80MB [00:08, 10.0MB/s]',
+      'file-c.tar: 90MB [00:09, 10.0MB/s]',
+    ].join('\r')
+    assert.equal(stripAnsiAndProgress(distinctTransfers), distinctTransfers)
+  })
 })

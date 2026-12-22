@@ -167,9 +167,20 @@ function readRangeOf(args) {
   return { full: true, key: 'full' }
 }
 
-function looksTruncatedRead(text) {
-  return /\b(?:truncated|showing lines \d|omitted \d+ lines|use offset|more lines)\b/i.test(text)
+// DSH `read` appends `(Output capped. Showing lines X-Y. Use offset=Z to continue.)`
+// when byte limits cut a requested slice short, and `... (line truncated to N chars)`
+// on overlong lines. Generic truncation/pruning markers are also treated as capped.
+function looksCappedRead(text) {
+  return /\(Output capped\b/i.test(text)
+    || /\b(?:truncated|omitted \d+ lines)\b/i.test(text)
     || text.includes('[... ')
+}
+
+// DSH appends `(Showing lines X-Y of Z. Use offset=N to continue.)` whenever a read
+// ends before EOF — normal for an explicit ranged read that returned every requested
+// line, but incomplete for an unbounded default read.
+function looksPartialFileContinuation(text) {
+  return /\b(?:showing lines \d|use offset|more lines)\b/i.test(text)
 }
 
 function isTextOnlyContent(blocks) {
@@ -365,15 +376,20 @@ export function planColdCacheCompaction(session, {
       if (call.name === 'read') {
         const textOnly = isTextOnlyContent(message.content)
         const readText = textOnly ? textOf(message.content) : ''
-        // Never allow empty, non-text, already-pruned, or byte-truncated reads (full OR ranged)
-        // to supersede an earlier intact snapshot of the file/slice.
-        if (textOnly && readText.length > 0 && !isAlreadyCompactedRead(readText) && !looksTruncatedRead(readText)) {
+        const range = readRangeOf(call.args)
+        // Never allow empty, non-text, already-pruned, or byte/line-capped reads to
+        // supersede an earlier intact snapshot. An unbounded default read (`range.full`)
+        // with a continuation footer stopped before EOF and must not act as a full-file
+        // superseder, whereas an explicit ranged read with a normal continuation footer
+        // returned every requested line and may supersede the same range.
+        const completeForRange = !looksCappedRead(readText) && !(range.full && looksPartialFileContinuation(readText))
+        if (textOnly && readText.length > 0 && !isAlreadyCompactedRead(readText) && completeForRange) {
           const rawPath = extractTargetPath(call.args)
           const pathKey = normalizePathKey(rawPath, cwd)
           if (pathKey !== undefined) {
             let list = fileOpsByPath.get(pathKey)
             if (!list) fileOpsByPath.set(pathKey, list = [])
-            list.push({ index, seq, kind: 'read', range: readRangeOf(call.args), callId, displayPath: rawPath })
+            list.push({ index, seq, kind: 'read', range, callId, displayPath: rawPath })
           }
         }
       } else if (FULL_OVERWRITE_TOOLS.has(call.name)) {
