@@ -10,15 +10,15 @@ import { BotAvatar } from './mark.js'
 import { PluginMark, browserMetaFor } from './plugin-marks.js'
 import { isExternalBrowserPlugin } from './browser-plugin-mode.js'
 import {
-  CheckIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon,
-  PlusIcon, SpinnerIcon, TrashIcon,
+  CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon,
+  PlusIcon, SearchIcon, SpinnerIcon, TrashIcon,
 } from './icons.js'
 import { Segmented } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { isReservedCuaPlugin, isUnsupportedPlatform, pluginText as localizedField, shownPlugins } from './plugin-text.js'
 import { DelayedLoading } from './delayed-loading.js'
 
-const PREVIEW_COUNT = 6
+const DISCOVER_PAGE_SIZE = 24
 
 const CATEGORIES = [
   ['all', 'All'],
@@ -46,8 +46,12 @@ const SLOT_CHOICES = [
 ]
 
 // Allow only safe npm / GitHub / plain path specs without spaces or shell metacharacters
-// (safe across POSIX shells, PowerShell, and Windows Command Prompt).
+// (safe across POSIX shells, PowerShell, and Windows Command Prompt). Pinned GitHub
+// subpath specs (`github:owner/repo#<sha>&path:...`) allow `&` strictly in the `&path:`
+// suffix (no `..`, `$`, backtick, backslash, `"`, `!`, or `%`) and use double quotes
+// so `&` is safely escaped across POSIX shells, PowerShell, and Windows cmd.exe.
 const SAFE_CLI_SPEC_RE = /^[A-Za-z0-9@._/:#+-]+$/
+const SAFE_QUOTED_CLI_SPEC_RE = /^[A-Za-z0-9@._/:#+-]+&path:[A-Za-z0-9._/-]+$/
 
 function pluginErrorText(raw) {
   if (!raw) return ''
@@ -69,9 +73,46 @@ function safeExternalUrl(raw) {
 }
 
 function installCommandFor(plugin) {
+  if (plugin.installRegistry) return null
   const value = String(plugin.installSpec || plugin.packageName || '').trim()
-  if (!value || !SAFE_CLI_SPEC_RE.test(value)) return null
-  return `dsh plugin add ${value}`
+  if (!value || value.startsWith('-')) return null
+  if (SAFE_CLI_SPEC_RE.test(value)) return `dsh plugin add ${value}`
+  if (SAFE_QUOTED_CLI_SPEC_RE.test(value)) {
+    const subpath = value.slice(value.indexOf('&path:') + 6)
+    const segs = subpath.split('/')
+    if (segs.every(seg => seg && seg !== '.' && seg !== '..')) {
+      return `dsh plugin add "${value}"`
+    }
+  }
+  return null
+}
+
+function sourceKeyOf(plugin) {
+  if (!plugin) return 'official'
+  if (plugin.sourceId === 'official') return 'official'
+  if (plugin.sourceId === 'bundled') return plugin.featured === true ? 'official' : 'bundled-community'
+  if (plugin.sourceId === 'builtin' || plugin.sourceId === 'installed' || plugin.sourceId === 'runtime' || plugin.sourceId === 'custom') return null
+  return plugin.sourceId || null
+}
+
+function isRecommendedPlugin(plugin) {
+  return plugin?.featured === true && (plugin.sourceId === 'official' || plugin.sourceId === 'bundled')
+}
+
+function pluginMatchesQuery(plugin, needle) {
+  if (!needle) return true
+  const hay = [
+    localizedField(plugin, 'name'),
+    localizedField(plugin, 'description'),
+    plugin.name,
+    plugin.description,
+    plugin.author,
+    plugin.packageName,
+    plugin.id,
+    plugin.sourceName,
+    ...(plugin.tags ?? []),
+  ].filter(Boolean).join(' ').toLowerCase()
+  return hay.includes(needle)
 }
 
 function pluginKindLabel(kind) {
@@ -152,6 +193,7 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
   const name = localizedField(plugin, 'name') || plugin.name || plugin.id
   const desc = localizedField(plugin, 'description') || plugin.description || ''
   const meta = browserMetaFor(plugin)
+  const modeTrait = meta.traits[0] ? t(meta.traits[0]) : ''
   const statusTone = slotStatus === 'error' || slotStatus === 'unavailable' || plugin.error
     ? 'error'
     : slotStatus === 'restart-required' || plugin.status === 'restart-required'
@@ -176,30 +218,24 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
     h('button', {
       type: 'button',
       className: 'bt-plg-stage-main',
+      title: desc || undefined,
       onClick: () => onOpen(plugin.id),
     },
-    h(PluginIcon, { plugin, size: 40 }),
+    h(PluginIcon, { plugin, size: 36 }),
     h('div', { className: 'bt-plg-stage-copy' },
       h('span', { className: 'bt-plg-stage-head' },
         h('span', { className: 'bt-plg-stage-name' }, name),
         h('span', { className: 'bt-plg-stage-status' },
           h('span', { className: 'bt-plg-stage-dot', 'aria-hidden': true }),
           statusLabel)),
-      desc ? h('span', { className: 'bt-plg-stage-desc' }, desc) : null,
-      meta.traits.length > 0 ? h('span', { className: 'bt-plg-stage-traits' },
-        meta.traits.map(tr => t(tr)).join(' · ')) : null)),
-    h('div', { className: 'bt-plg-stage-end' },
-      onToggle ? h(Switch, {
+      modeTrait ? h('span', { className: 'bt-plg-stage-traits' }, modeTrait) : null)),
+    onToggle ? h('div', { className: 'bt-plg-stage-end' },
+      h(Switch, {
         on: Boolean(plugin.desired ?? !isOff),
         label: name,
         disabled: toggleDisabled,
         onChange: next => onToggle(plugin.id, next),
-      }) : null,
-      h('button', {
-        type: 'button',
-        className: 'bt-plg-stage-btn',
-        onClick: () => onOpen(plugin.id),
-      }, t('Details'), h(ChevronRightIcon)))),
+      })) : null),
   slotError ? h('div', { className: 'bt-plg-stage-alert', role: 'alert' },
     h('span', { className: 'bt-plg-stage-alert-text' }, slotError),
     onRetry ? h('button', {
@@ -326,7 +362,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
   })
 }
 
-function PluginTile({ plugin, singleBrowser = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = localizedField(plugin, 'name') || plugin.name || plugin.id
   const desc = localizedField(plugin, 'description') || plugin.description || ''
   const isActive = Boolean(plugin.slot ? (plugin.active && plugin.desired !== false) : (plugin.installed && plugin.enabled))
@@ -337,6 +373,13 @@ function PluginTile({ plugin, singleBrowser = false, managerAvailable, busyId, r
   const showConsentNeeded = Boolean(plugin.consentRequired && !plugin.killed && plugin.status !== 'unverifiable' && !unsupportedBlocked && !reservedCua)
   const fresh = useJustActivated(isActive)
   const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== 'unverifiable'
+  const tileSourceKey = sourceKeyOf(plugin)
+  const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== 'official' && tileSourceKey !== 'bundled-community'
+    ? (plugin.sourceName || plugin.sourceId)
+    : ''
+  // Keep catalog tiles clean and scannable (matching Connectors): show a subtitle
+  // only for actionable states or custom-source disambiguation; full descriptions
+  // and author details live inside the Detail subview.
   const subtitle = unsupportedSuppressesConsentError
     ? t('Not supported on this platform.')
     : plugin.error
@@ -345,7 +388,7 @@ function PluginTile({ plugin, singleBrowser = false, managerAvailable, busyId, r
         ? t('Not supported on this platform.')
         : plugin.status === 'restart-required'
           ? t('Restart required')
-          : desc
+          : sourceBadge
   const tone = plugin.status === 'error'
     || (plugin.status === 'unavailable' && (plugin.installed || plugin.desired || plugin.error))
     || plugin.killed
@@ -366,6 +409,7 @@ function PluginTile({ plugin, singleBrowser = false, managerAvailable, busyId, r
   h('button', {
     type: 'button',
     className: 'bt-plg-main',
+    title: desc || undefined,
     onClick: () => onOpen(plugin.id),
   },
   h(PluginIcon, { plugin }),
@@ -394,11 +438,18 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
   const homepageUrl = safeExternalUrl(plugin.homepage)
   const repoUrl = safeExternalUrl(plugin.repository)
 
+  const sourceKey = sourceKeyOf(plugin)
+  const sourceLabel = sourceKey === 'bundled-community'
+    ? t('Community plugins')
+    : (sourceKey && sourceKey !== 'official'
+      ? (plugin.sourceName || plugin.sourceId)
+      : null)
   const metaParts = [
     pluginKindLabel(plugin.kind),
     plugin.version ? `v${plugin.version}` : null,
     plugin.verified ? t('Verified') : null,
     plugin.author || null,
+    sourceLabel,
   ].filter(Boolean).join(' · ')
 
   const hasDetailRows = Boolean(
@@ -508,6 +559,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
 
 function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstallDirect, onSaveSource, onRemoveSource, Section, Row }) {
   const [kind, setKind] = useState('dsh')
+  const [showAdvanced, setShowAdvanced] = useState(false)
   const [name, setName] = useState('')
   const [slot, setSlot] = useState('')
   const [spec, setSpec] = useState('')
@@ -531,26 +583,29 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
       if (kind === 'dsh') {
         const cleanSpec = spec.trim()
         if (!cleanSpec) { setLocalError(t('Enter a package name, GitHub repository, or local path.')); return }
-        const hasMeta = Boolean(name.trim() || slot || prefixes.trim())
+        const visibleName = showAdvanced ? name.trim() : ''
+        const visibleSlot = showAdvanced ? (slot || null) : null
+        const visiblePrefixes = showAdvanced ? prefixes : ''
+        const hasMeta = Boolean(visibleName || visibleSlot || visiblePrefixes.trim())
         if (view?.managerAvailable) {
           await onInstallDirect({
             spec: cleanSpec,
             ...(hasMeta ? {
               customMeta: {
-                name: name.trim() || cleanSpec,
-                slot: slot || null,
-                toolPrefixes: prefixes,
+                name: visibleName || cleanSpec,
+                slot: visibleSlot,
+                toolPrefixes: visiblePrefixes,
               },
             } : {}),
           })
         } else {
           await onSaveCustom({
             kind: 'dsh',
-            name: name.trim() || cleanSpec,
+            name: visibleName || cleanSpec,
             spec: cleanSpec,
             packageName: cleanSpec,
-            slot: slot || null,
-            toolPrefixes: prefixes,
+            slot: visibleSlot,
+            toolPrefixes: visiblePrefixes,
           })
         }
       } else {
@@ -592,81 +647,98 @@ function AddCustomSection({ view, busy, readOnly, onBack, onSaveCustom, onInstal
     }
   }
 
-  return h(Subview, { title: t('Add plugin'), onBack },
+  const customSources = view?.sources ?? []
+
+  return h(Subview, { title: t('Custom plugin'), onBack },
     localError ? h('div', { className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
       h('span', null, pluginErrorText(localError))) : null,
-    h(Section, { title: t('Install or add a plugin') },
+    h(Section, { title: t('Package or repository') },
       h('form', { className: 'bt-plg-form', onSubmit: submitCustom },
-        h(Row, { label: t('Type') },
-          h(Segmented, { label: t('Type'), value: kind },
-            CUSTOM_KINDS.map(([id, label]) => h('button', {
-              key: id, type: 'button', 'aria-pressed': kind === id, disabled, onClick: () => setKind(id),
-            }, t(label))))),
-        h(Row, { label: t('Slot') },
-          h(Segmented, { label: t('Slot'), value: slot },
-            SLOT_CHOICES.map(([id, label]) => h('button', {
-              key: id || 'general', type: 'button', 'aria-pressed': slot === id, disabled, onClick: () => setSlot(id),
-            }, t(label))))),
-        h(Row, { label: t('Name') },
-          h('input', {
-            className: 'bt-input bt-plg-field',
-            type: 'text',
-            'aria-label': t('Name'),
-            disabled,
-            value: name,
-            placeholder: kind === 'dsh' ? t('Optional display name') : t('Plugin name'),
-            onChange: e => setName(e.target.value),
-          })),
         kind === 'dsh'
-          ? h(Row, { label: t('Package or repository') },
+          ? h('div', { className: 'bt-plg-quick-install' },
             h('input', {
-              className: 'bt-input bt-plg-field',
+              className: 'bt-input',
               type: 'text',
               'aria-label': t('Package or repository'),
               disabled,
               value: spec,
-              placeholder: 'my-dsh-plugin / github:owner/repo / /path/to/plugin',
+              placeholder: 'npm-package / github:owner/repo',
               onChange: e => setSpec(e.target.value),
-            }))
-          : [
-            h(Row, { key: 'transport', label: t('Transport') },
-              h(Segmented, { label: t('Transport'), value: transport },
-                MCP_TRANSPORTS.map(([id, label]) => h('button', {
-                  key: id, type: 'button', 'aria-pressed': transport === id, disabled, onClick: () => setTransport(id),
-                }, t(label))))),
-            ...(transport === 'stdio'
-              ? [
-                h(Row, { key: 'cmd', label: t('Command') },
-                  h('input', { className: 'bt-input bt-plg-field', type: 'text', 'aria-label': t('Command'), disabled, value: command, placeholder: 'npx', onChange: e => setCommand(e.target.value) })),
-                h(Row, { key: 'args', label: t('Arguments') },
-                  h('input', { className: 'bt-input bt-plg-field', type: 'text', 'aria-label': t('Arguments'), disabled, value: args, placeholder: '-y @org/mcp-server', onChange: e => setArgs(e.target.value) })),
-                h(Row, { key: 'env', label: t('Environment') },
-                  h('textarea', { className: 'bt-input bt-input-area bt-plg-field', rows: 2, 'aria-label': t('Environment'), disabled, value: envText, placeholder: 'API_TOKEN=$DSH_SECRET_MY_TOKEN', onChange: e => setEnvText(e.target.value) })),
-              ]
-              : [
-                h(Row, { key: 'url', label: t('Server URL') },
-                  h('input', { className: 'bt-input bt-plg-field', type: 'url', 'aria-label': t('Server URL'), disabled, value: url, placeholder: 'https://example.com/mcp', onChange: e => setUrl(e.target.value) })),
-                h(Row, { key: 'headers', label: t('Headers') },
-                  h('textarea', { className: 'bt-input bt-input-area bt-plg-field', rows: 2, 'aria-label': t('Headers'), disabled, value: headersText, placeholder: 'Authorization=Bearer $DSH_SECRET_TOKEN', onChange: e => setHeadersText(e.target.value) })),
-              ]),
-          ],
-        h(Row, { label: t('Tool prefixes') },
-          h('input', {
-            className: 'bt-input bt-plg-field',
-            type: 'text',
-            'aria-label': t('Tool prefixes'),
-            disabled,
-            value: prefixes,
-            placeholder: 'my_tool_, browser_',
-            onChange: e => setPrefixes(e.target.value),
-          })),
-        h('div', { className: 'bt-browser-form-foot' },
-          h('button', { type: 'submit', className: 'bt-send bt-soft-sm bt-with-icon', disabled },
-            h(PlusIcon), kind === 'dsh' && view?.managerAvailable ? t('Install') : t('Add'))))),
+            }),
+            h('button', { type: 'submit', className: 'bt-send bt-soft-sm bt-with-icon', disabled },
+              h(PlusIcon), view?.managerAvailable ? t('Install') : t('Add')))
+          : null,
+        h('div', { className: 'bt-plg-adv-row' },
+          h('button', {
+            type: 'button',
+            className: 'bt-plg-adv-toggle',
+            'aria-expanded': showAdvanced,
+            onClick: () => {
+              if (showAdvanced) setKind('dsh')
+              setShowAdvanced(open => !open)
+            },
+          }, showAdvanced ? h(ChevronDownIcon) : h(ChevronRightIcon), t('Advanced'))),
+        showAdvanced ? [
+          h(Row, { key: 'kind', label: t('Type') },
+            h(Segmented, { label: t('Type'), value: kind },
+              CUSTOM_KINDS.map(([id, label]) => h('button', {
+                key: id, type: 'button', 'aria-pressed': kind === id, disabled, onClick: () => setKind(id),
+              }, t(label))))),
+          h(Row, { key: 'name', label: t('Name') },
+            h('input', {
+              className: 'bt-input bt-plg-field',
+              type: 'text',
+              'aria-label': t('Name'),
+              disabled,
+              value: name,
+              placeholder: kind === 'dsh' ? t('Optional display name') : t('Plugin name'),
+              onChange: e => setName(e.target.value),
+            })),
+          ...(kind === 'mcp'
+            ? [
+              h(Row, { key: 'transport', label: t('Transport') },
+                h(Segmented, { label: t('Transport'), value: transport },
+                  MCP_TRANSPORTS.map(([id, label]) => h('button', {
+                    key: id, type: 'button', 'aria-pressed': transport === id, disabled, onClick: () => setTransport(id),
+                  }, t(label))))),
+              ...(transport === 'stdio'
+                ? [
+                  h(Row, { key: 'cmd', label: t('Command') },
+                    h('input', { className: 'bt-input bt-plg-field', type: 'text', 'aria-label': t('Command'), disabled, value: command, placeholder: 'npx', onChange: e => setCommand(e.target.value) })),
+                  h(Row, { key: 'args', label: t('Arguments') },
+                    h('input', { className: 'bt-input bt-plg-field', type: 'text', 'aria-label': t('Arguments'), disabled, value: args, placeholder: '-y @org/mcp-server', onChange: e => setArgs(e.target.value) })),
+                  h(Row, { key: 'env', label: t('Environment') },
+                    h('textarea', { className: 'bt-input bt-input-area bt-plg-field', rows: 2, 'aria-label': t('Environment'), disabled, value: envText, placeholder: 'API_TOKEN=$DSH_SECRET_MY_TOKEN', onChange: e => setEnvText(e.target.value) })),
+                ]
+                : [
+                  h(Row, { key: 'url', label: t('Server URL') },
+                    h('input', { className: 'bt-input bt-plg-field', type: 'url', 'aria-label': t('Server URL'), disabled, value: url, placeholder: 'https://example.com/mcp', onChange: e => setUrl(e.target.value) })),
+                  h(Row, { key: 'headers', label: t('Headers') },
+                    h('textarea', { className: 'bt-input bt-input-area bt-plg-field', rows: 2, 'aria-label': t('Headers'), disabled, value: headersText, placeholder: 'Authorization=Bearer $DSH_SECRET_TOKEN', onChange: e => setHeadersText(e.target.value) })),
+                ]),
+            ]
+            : []),
+          h(Row, { key: 'slot', label: t('Slot') },
+            h(Segmented, { label: t('Slot'), value: slot },
+              SLOT_CHOICES.map(([id, label]) => h('button', {
+                key: id || 'general', type: 'button', 'aria-pressed': slot === id, disabled, onClick: () => setSlot(id),
+              }, t(label))))),
+          h(Row, { key: 'prefixes', label: t('Tool prefixes') },
+            h('input', {
+              className: 'bt-input bt-plg-field',
+              type: 'text',
+              'aria-label': t('Tool prefixes'),
+              disabled,
+              value: prefixes,
+              placeholder: 'my_tool_, browser_',
+              onChange: e => setPrefixes(e.target.value),
+            })),
+          kind === 'mcp' ? h('div', { key: 'foot', className: 'bt-browser-form-foot' },
+            h('button', { type: 'submit', className: 'bt-send bt-soft-sm bt-with-icon', disabled },
+              h(PlusIcon), t('Add'))) : null,
+        ] : null)),
     h(Section, { title: t('Plugin registries') },
-      h(Row, { label: t('Official registry'), hint: view?.officialRegistryUrl ?? '' },
-        h('span', { className: 'bt-chip' }, t('Built-in'))),
-      ...(view?.sources ?? []).map(src => h(Row, { key: src.id, label: src.name, hint: src.url },
+      ...customSources.map(src => h(Row, { key: src.id, label: src.name, hint: src.url },
         h('button', {
           type: 'button',
           className: 'bt-soft bt-soft-sm',
@@ -696,7 +768,9 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const [pendingApproval, setPendingApproval] = useState(null)
   const [subview, setSubview] = useState(null) // null | 'add' | 'installed' | { plugin: id }
   const [category, setCategory] = useState(initialFilter === 'browser' ? 'browser' : 'all')
-  const [showAllDiscover, setShowAllDiscover] = useState(false)
+  const [sourceFilter, setSourceFilter] = useState('all')
+  const [query, setQuery] = useState('')
+  const [discoverLimit, setDiscoverLimit] = useState(DISCOVER_PAGE_SIZE)
   const [busyId, setBusyId] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
   const aliveRef = useRef(true)
@@ -804,7 +878,13 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   const handleActivateSlot = (slot, id) => {
     void exec(id, actions.pluginsSlotSet(slot, id)).catch(() => { void load(false, { keepError: true }) })
   }
-  const handleInstall = (plugin) => { void runInstall({ id: plugin.id, spec: plugin.installSpec }, plugin.id).catch(() => {}) }
+  const handleInstall = (plugin) => {
+    void runInstall({
+      id: plugin.id,
+      spec: plugin.installSpec,
+      ...(plugin.installRegistry ? { registry: plugin.installRegistry } : {}),
+    }, plugin.id).catch(() => {})
+  }
   const handleApproveBuilds = () => {
     if (!pendingApproval) return
     const { body, busyKey, packages } = pendingApproval
@@ -894,9 +974,41 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     [installedAll],
   )
 
+  const availableSources = useMemo(() => {
+    const map = new Map()
+    let hasThirdPartySource = false
+    for (const p of plugins) {
+      const key = sourceKeyOf(p)
+      if (!key) continue
+      if (key !== 'official' && key !== 'bundled-community') hasThirdPartySource = true
+      if (map.has(key)) continue
+      map.set(key, key === 'official'
+        ? t('Official')
+        : (key === 'bundled-community' ? t('Community plugins') : (p.sourceName || key)))
+    }
+    if (!hasThirdPartySource || map.size <= 1) return []
+    return [['all', t('All sources')], ...map.entries()]
+  }, [plugins])
+
+  useEffect(() => {
+    if (!view || loading) return
+    if (sourceFilter !== 'all' && !availableSources.some(([id]) => id === sourceFilter)) {
+      setSourceFilter('all')
+    }
+  }, [view, loading, sourceFilter, availableSources])
+
+  const normalizedQuery = query.trim().toLowerCase()
   const filtered = useMemo(
-    () => plugins.filter(p => category === 'all' || p.category === category || p.slot === category),
-    [plugins, category],
+    () => plugins.filter((p) => {
+      if (category !== 'all' && p.category !== category && p.slot !== category) return false
+      if (sourceFilter !== 'all') {
+        const key = sourceKeyOf(p)
+        if (key !== sourceFilter) return false
+      }
+      if (normalizedQuery && !pluginMatchesQuery(p, normalizedQuery)) return false
+      return true
+    }),
+    [plugins, category, sourceFilter, normalizedQuery],
   )
 
   const browserList = useMemo(
@@ -911,11 +1023,22 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
     () => filtered.filter(p => !p.slot && !p.installed && !p.builtin),
     [filtered],
   )
+  // Only entries marked `featured` by the official/bundled DS Bot registry appear in
+  // Recommended; external links cataloged in the registry and third-party community
+  // sources always render separately under Community plugins.
+  const recommendedDiscover = useMemo(
+    () => generalDiscover.filter(isRecommendedPlugin),
+    [generalDiscover],
+  )
+  const communityDiscover = useMemo(
+    () => generalDiscover.filter(p => !isRecommendedPlugin(p)),
+    [generalDiscover],
+  )
 
   const detailPlugin = subview?.plugin ? plugins.find(p => p.id === subview.plugin) : null
   const inMainView = only === null && !detailPlugin && subview !== 'add' && subview !== 'installed'
   const showBrowserSection = (category === 'all' || category === 'browser') && browserList.length > 0
-  const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin)
+  const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === 'all'
   const browserSlotError = browserSlot?.status === 'error' || browserSlot?.status === 'unavailable'
     ? pluginErrorText(browserSlot.error || t('Active browser plugin failed to load.'))
     : null
@@ -978,9 +1101,9 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         busy: busyId !== null,
         readOnly,
         onBack: () => setSubview(null),
-        onSaveCustom: body => exec('custom', actions.pluginsCustomSave(body)),
+        onSaveCustom: body => exec('custom', actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: body => runInstall(body, 'custom'),
-        onSaveSource: body => exec('source', actions.pluginsSourceSave(body)),
+        onSaveSource: body => exec('source', actions.pluginsSourceSave(body), { onError: () => true }),
         onRemoveSource: id => exec('source', actions.pluginsSourceRemove(id)).catch(() => {}),
         Section,
         Row,
@@ -1040,10 +1163,14 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
   }
 
   const showCategories = availableCategories.length > 2 || category !== 'all'
-  const visibleDiscover = category !== 'all' || showAllDiscover
-    ? generalDiscover
-    : generalDiscover.slice(0, PREVIEW_COUNT)
-  const hasMoreDiscover = category === 'all' && !showAllDiscover && generalDiscover.length > PREVIEW_COUNT
+  const visibleCatalogCount = plugins.filter(p => p.id !== 'builtin:readonly').length
+  const multiSourceActive = availableSources.length > 0
+  // Settings already has a top ⌘K search bar that indexes every plugin directly;
+  // only show an inline filter bar on large catalogs (>12 items) or multi-source catalogs.
+  const showInlineSearch = visibleCatalogCount > 12 || normalizedQuery.length > 0
+  const showToolbar = showInlineSearch || multiSourceActive
+  const visibleCommunity = communityDiscover.slice(0, discoverLimit)
+  const remainingCommunity = Math.max(0, communityDiscover.length - visibleCommunity.length)
 
   return h('div', { className: 'bt-plugins-page', 'aria-busy': loading || undefined },
     banners,
@@ -1054,14 +1181,9 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
           key: id,
           type: 'button',
           'aria-pressed': category === id,
-          onClick: () => { setCategory(id); setShowAllDiscover(false) },
+          onClick: () => { setCategory(id); setDiscoverLimit(DISCOVER_PAGE_SIZE) },
         }, t(label)))) : null,
       h('div', { className: 'bt-plg-bar-end' },
-        openEnginePlugins ? h('button', {
-          type: 'button',
-          className: 'bt-plg-engine-link',
-          onClick: openEnginePlugins,
-        }, t('Engine plugins'), h(ChevronRightIcon)) : null,
         h(InstalledSummary, {
           plugins: activeInstalledIcons,
           count: installedAll.length,
@@ -1069,26 +1191,42 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         }),
         h('button', {
           type: 'button',
-          className: 'bt-icon-btn bt-plg-refresh',
-          'aria-label': t('Refresh'),
-          title: t('Refresh'),
-          'data-spinning': refreshing ? '' : undefined,
-          disabled: refreshing || loading || busyId !== null,
-          onClick: () => void load(true),
-        }, h(RefreshGlyph, { spinning: refreshing })),
-        h('button', {
-          type: 'button',
           className: 'bt-soft bt-soft-sm bt-with-icon',
-          onClick: () => setSubview('add'),
-        }, h(PlusIcon), t('Add plugin')))),
-    category === 'all' ? windowPlugins : null,
+          disabled: readOnly,
+          onClick: () => { if (!readOnly) setSubview('add') },
+        }, h(PlusIcon), t('Custom')))),
+    showToolbar ? h('div', { className: 'bt-plg-toolbar' },
+      showInlineSearch ? h('div', { className: 'bt-plg-search' },
+        h('span', { className: 'bt-plg-search-icon', 'aria-hidden': true }, h(SearchIcon)),
+        h('input', {
+          className: 'bt-input bt-plg-search-input',
+          type: 'search',
+          'aria-label': t('Search plugins…'),
+          placeholder: t('Search plugins…'),
+          value: query,
+          onChange: (e) => { setQuery(e.target.value); setDiscoverLimit(DISCOVER_PAGE_SIZE) },
+        }),
+        query ? h('button', {
+          type: 'button',
+          className: 'bt-plg-search-clear',
+          'aria-label': t('Clear search'),
+          onClick: () => { setQuery(''); setDiscoverLimit(DISCOVER_PAGE_SIZE) },
+        }, '×') : null) : null,
+      multiSourceActive ? h('div', { className: 'bt-plg-sources', role: 'group', 'aria-label': t('Plugin registries') },
+        availableSources.map(([id, label]) => h('button', {
+          key: id,
+          type: 'button',
+          'aria-pressed': sourceFilter === id,
+          onClick: () => { setSourceFilter(id); setDiscoverLimit(DISCOVER_PAGE_SIZE) },
+        }, label))) : null) : null,
+    category === 'all' && !normalizedQuery && sourceFilter === 'all' ? windowPlugins : null,
     loading && !view
       ? h(DelayedLoading, null, h('p', { className: 'bt-plg-empty' }, t('Loading…')))
       : [
         showBrowserSection ? h('section', { key: 'browser-slot', className: 'bt-plg-section bt-plg-browser-sec' },
           h('div', { className: 'bt-plg-sec-head' },
             h('h3', null, t('Browser control'))),
-          stagePlugin ? h(BrowserStage, {
+          stagePlugin && !normalizedQuery && sourceFilter === 'all' ? h(BrowserStage, {
             plugin: stagePlugin,
             slotStatus: stageSlotStatus,
             slotError: browserSlotError,
@@ -1099,7 +1237,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
             retryDisabled: readOnly || busyId !== null,
             onOpen: id => setSubview({ plugin: id }),
           }) : null,
-          browserList.length > 1 ? h('div', { className: 'bt-plg-grid' },
+          (browserList.length > 1 || normalizedQuery || sourceFilter !== 'all') ? h('div', { className: 'bt-plg-grid' },
             browserList.map(plugin => h(PluginTile, {
               key: plugin.id,
               plugin,
@@ -1131,12 +1269,11 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               onCopy: handleCopy,
               onConsent: handleConsent,
             })))) : null,
-        visibleDiscover.length > 0 ? h('section', { key: 'discover', className: 'bt-plg-section' },
+        recommendedDiscover.length > 0 ? h('section', { key: 'recommended', className: 'bt-plg-section', 'data-section': 'recommended' },
           h('div', { className: 'bt-plg-sec-head' },
-            h('h3', null, t('Discover')),
-            hasMoreDiscover ? h('button', { type: 'button', className: 'bt-plg-all', onClick: () => setShowAllDiscover(true) }, t('See all')) : null),
-          h('div', { className: visibleDiscover.length > 1 ? 'bt-plg-grid' : 'bt-plg-list' },
-            visibleDiscover.map(plugin => h(PluginTile, {
+            h('h3', null, t('Recommended'))),
+          h('div', { className: 'bt-plg-grid' },
+            recommendedDiscover.map(plugin => h(PluginTile, {
               key: plugin.id,
               plugin,
               managerAvailable: view?.managerAvailable === true,
@@ -1149,9 +1286,48 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
               onCopy: handleCopy,
               onConsent: handleConsent,
             })))) : null,
-        !showBrowserSection && generalInstalled.length === 0 && visibleDiscover.length === 0
+        visibleCommunity.length > 0 ? h('section', { key: 'community', className: 'bt-plg-section', 'data-section': 'community' },
+          h('div', { className: 'bt-plg-sec-head' },
+            h('h3', null, t('Community plugins'))),
+          h('div', { className: 'bt-plg-grid' },
+            visibleCommunity.map(plugin => h(PluginTile, {
+              key: plugin.id,
+              plugin,
+              showSourceMeta: multiSourceActive && sourceFilter === 'all',
+              managerAvailable: view?.managerAvailable === true,
+              busyId,
+              readOnly,
+              onOpen: id => setSubview({ plugin: id }),
+              onActivateSlot: handleActivateSlot,
+              onInstall: handleInstall,
+              onToggle: handleToggle,
+              onCopy: handleCopy,
+              onConsent: handleConsent,
+            }))),
+          remainingCommunity > 0 ? h('div', { className: 'bt-plg-more' },
+            h('button', {
+              type: 'button',
+              className: 'bt-soft bt-soft-sm',
+              onClick: () => setDiscoverLimit(n => n + DISCOVER_PAGE_SIZE),
+            }, t('Show more ({count})', { count: remainingCommunity }))) : null) : null,
+        !showBrowserSection && generalInstalled.length === 0 && recommendedDiscover.length === 0 && visibleCommunity.length === 0
           ? h('p', { key: 'empty', className: 'bt-plg-empty' }, t('No matching plugins'))
           : null,
       ],
+    (openEnginePlugins || actions.pluginsList) ? h('div', { className: 'bt-plg-foot' },
+      openEnginePlugins ? h('button', {
+        type: 'button',
+        className: 'bt-plg-engine-link',
+        onClick: openEnginePlugins,
+      }, t('Engine plugins'), h(ChevronRightIcon)) : null,
+      h('button', {
+        type: 'button',
+        className: 'bt-icon-btn bt-plg-refresh',
+        'aria-label': t('Refresh'),
+        title: t('Refresh'),
+        'data-spinning': refreshing ? '' : undefined,
+        disabled: refreshing || loading || busyId !== null,
+        onClick: () => void load(true),
+      }, h(RefreshGlyph, { spinning: refreshing }))) : null,
     engineDiagnostics)
 }
