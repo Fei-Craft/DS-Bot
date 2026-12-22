@@ -1196,12 +1196,12 @@ html[data-windows-titlebar] body:has(>.bt-pane)>.bt-title-toggle[data-left=hidde
    own top row had it. */
 html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:calc(var(--bt-top-clearance,0px) + 8px);z-index:30}
 /* Over Inbox in non-titlebar views, shed the circular border so the expand toggle
-   matches Inbox's borderless 28px header icon and aligns to the header centerline
-   without shifting the Inbox heading. */
-html:not([data-windows-titlebar]) body:has(>.bt-ib-pane)>.bt-title-toggle[data-left=hidden]{left:16px;top:calc(var(--bt-chrome-top,0px) + var(--bt-top-clearance,0px) + 17px);width:28px;height:28px;z-index:calc(var(--bt-z-pane) + 1);border:0;background:transparent;color:var(--bt-ink-2)}
+   matches the flat 30px sidebar top-row button and aligns to Inbox's header centerline
+   (relative to .bt-ib-pane's own --bt-chrome-top origin) without shifting the Inbox heading. */
+html:not([data-windows-titlebar]) body:has(>.bt-ib-pane)>.bt-title-toggle[data-left=hidden]{left:16px;top:calc(var(--bt-chrome-top,0px) + 16px);width:30px;height:30px;z-index:calc(var(--bt-z-pane) + 1);border:0;background:transparent;color:var(--bt-ink-2)}
 html:not([data-windows-titlebar]) body:has(>.bt-ib-pane)>.bt-title-toggle[data-left=hidden]:hover{background:var(--bt-hover);color:var(--bt-ink)}
 @media (max-width:792px){
-html:not([data-windows-titlebar]) body:has(>.bt-title-toggle[data-left=hidden])>.bt-ib-pane .bt-ib-top{padding-left:52px}
+html:not([data-windows-titlebar]) body:has(>.bt-title-toggle[data-left=hidden])>.bt-ib-pane .bt-ib-top{padding-left:54px}
 }
 
 .bt-voice-pane{flex-direction:column;align-items:center;justify-content:center;animation:bt-fade .2s ease-out}
