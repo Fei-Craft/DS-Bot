@@ -7189,6 +7189,41 @@ test('im-retry scopes to chatKey when provided and im-clear-failed does not re-q
   await s.rt.imWhenIdle()
   assert.equal(s.fake.sent.length, 0, 'dismissed failed card must not be re-queued on next reconcile')
   assert.equal((s.rt.imStatusView()[conn.id]?.failedSends ?? []).length, 0)
+
+  // A subsequent numeric message ("1") must NOT answer the undelivered dismissed card.
+  const promptsBefore = s.prompts.length
+  await dm(s, 'u1', '1', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  assert.ok(s.rt.state.questions.a !== undefined, 'dismissed undelivered question card must not be answered by "1"')
+  assert.equal(s.prompts.length, promptsBefore + 1, '"1" falls through as an ordinary user message instead of answering a dismissed card')
+})
+
+test('non-swap im-update stages account and settings transactionally so failed saves never leak through concurrent writes', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const liveConn = s.rt.state.im.connections[conn.id]
+  const origAccount = liveConn.account
+  const origSave = s.rt.save
+  let seenDuringPriorSave
+  let failNextRequired = false
+  s.rt.save = async (opts = {}) => {
+    if (failNextRequired && opts.required === true) {
+      seenDuringPriorSave = { account: liveConn.account, settings: { ...liveConn.settings } }
+      throw new Error('simulated required save failure')
+    }
+    return origSave(opts)
+  }
+  const origCheck = s.fake.check
+  s.fake.check = async () => ({ account: { id: origAccount.id, name: '@renamed-bot' } })
+  failNextRequired = true
+  await assert.rejects(
+    s.rt.imEndpoint('im-update', { id: conn.id, fields: { token: '123456:fake-token' } }),
+    /simulated required save failure/,
+  )
+  assert.deepEqual(seenDuringPriorSave.account, origAccount, 'conn.account must not be mutated before rt.save stage/commit executes')
+  assert.deepEqual(liveConn.account, origAccount, 'failed non-swap im-update keeps original conn.account')
+  s.fake.check = origCheck
+  s.rt.save = origSave
 })
 
 test('adapter startup failure preserves queued outbound jobs in failedSends and stops abandoned handles cleanly', async (t) => {

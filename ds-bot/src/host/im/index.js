@@ -1774,7 +1774,7 @@ export function install(rt) {
     const binding = bindingOf(conn, chatKey)
     if (binding === undefined) return undefined
     const entries = runtimes.get(conn.id)?.data?.cards[cardKey]
-    const entry = entries?.find(item => item.chatKey === chatKey && item.answer === undefined
+    const entry = entries?.find(item => item.chatKey === chatKey && item.answer === undefined && item.dismissed !== true
       && (item.binding ?? legacyCardBinding(cardKey)) === binding)
     return entry === undefined ? undefined : { cardKey, entry }
   }
@@ -2212,7 +2212,7 @@ export function install(rt) {
       const isPrivacy = isPrivacyApprovalId(id)
       const isLocalOnly = isPrivacy || isLocalOnlyApprovalId(id)
       if (!isLocalOnly) continue
-      if (entries?.some(item => item.chatKey === chatKey && item.answer === undefined
+      if (entries?.some(item => item.chatKey === chatKey && item.answer === undefined && item.dismissed !== true
         && (item.binding ?? legacyCardBinding(cardKey)) === binding)) {
         if (isPrivacy) return 'privacy'
         foundLocal = true
@@ -3557,10 +3557,9 @@ export function install(rt) {
       nextBotId = bot.id
     }
     const nextEnabled = body.enabled !== undefined ? body.enabled === true : undefined
-    const hadPrevAccount = Object.hasOwn(conn, 'account')
-    const prevAccountSnap = conn.account
-    const hadPrevSettings = Object.hasOwn(conn, 'settings')
-    const prevSettingsSnap = conn.settings ? { ...conn.settings } : conn.settings
+    let hasNextAccount = false
+    let nextAccount
+    const nextSettingsPatch = {}
     let mutationsStaged = false
     const applyStagedMutations = () => {
       if (mutationsStaged) return () => {}
@@ -3571,6 +3570,13 @@ export function install(rt) {
       const prevPastBotIds = Array.isArray(conn.pastBotIds) ? [...conn.pastBotIds] : conn.pastBotIds
       const hadEnabled = Object.hasOwn(conn, 'enabled')
       const prevEnabled = conn.enabled
+      const hadAccount = Object.hasOwn(conn, 'account')
+      const prevAccount = conn.account
+      const prevSettings = Object.keys(nextSettingsPatch).map(key => ({
+        key,
+        had: Object.hasOwn(conn.settings, key),
+        value: conn.settings[key],
+      }))
       if (nextBotId !== undefined && nextBotId !== conn.botId) {
         if (typeof conn.botId === 'string' && conn.botId !== '') {
           const past = Array.isArray(conn.pastBotIds) ? [...conn.pastBotIds] : []
@@ -3583,11 +3589,18 @@ export function install(rt) {
         conn.botId = nextBotId
       }
       if (nextEnabled !== undefined) conn.enabled = nextEnabled
+      if (hasNextAccount) conn.account = nextAccount
+      for (const [key, value] of Object.entries(nextSettingsPatch)) conn.settings[key] = value
       return () => {
         mutationsStaged = false
         if (hadBotId) conn.botId = prevBotId; else delete conn.botId
         if (hadPastBotIds) conn.pastBotIds = prevPastBotIds; else delete conn.pastBotIds
         if (hadEnabled) conn.enabled = prevEnabled; else delete conn.enabled
+        if (hadAccount) conn.account = prevAccount; else delete conn.account
+        for (const item of prevSettings) {
+          if (item.had) conn.settings[item.key] = item.value
+          else delete conn.settings[item.key]
+        }
       }
     }
     let swapCompletedDurably = false
@@ -3608,7 +3621,7 @@ export function install(rt) {
           throw new Error('an interrupted account swap left the credentials in an unverifiable state; re-enter all credentials in Settings → IM')
         }
         for (const field of platform.fields) {
-          if (!field.secret && fields[field.key] !== undefined) conn.settings[field.key] = fields[field.key]
+          if (!field.secret && fields[field.key] !== undefined) nextSettingsPatch[field.key] = fields[field.key]
         }
       } else {
         const env = await envFor(conn)
@@ -4100,10 +4113,11 @@ export function install(rt) {
           swappingConnections.delete(conn.id)
         }
       } else {
-        conn.account = account
         await saveSecrets(conn, platform, fields)
+        hasNextAccount = true
+        nextAccount = account
         for (const field of platform.fields) {
-          if (!field.secret && fields[field.key] !== undefined) conn.settings[field.key] = fields[field.key]
+          if (!field.secret && fields[field.key] !== undefined) nextSettingsPatch[field.key] = fields[field.key]
         }
       }
       }
@@ -4116,19 +4130,11 @@ export function install(rt) {
       fencedSwaps.delete(conn.id)
       swapErrorReported.delete(conn.id)
     } else {
-      try {
-        await rt.save({
-          required: true,
-          stage: () => applyStagedMutations(),
-          commit: () => { applyStagedMutations() },
-        })
-      } catch (error) {
-        if (error?.published !== true) {
-          if (hadPrevAccount) conn.account = prevAccountSnap; else delete conn.account
-          if (hadPrevSettings) conn.settings = prevSettingsSnap; else delete conn.settings
-        }
-        throw error
-      }
+      await rt.save({
+        required: true,
+        stage: () => applyStagedMutations(),
+        commit: () => { applyStagedMutations() },
+      })
     }
     if (runners.has(conn.id)) await stop(conn.id)
     return conn
