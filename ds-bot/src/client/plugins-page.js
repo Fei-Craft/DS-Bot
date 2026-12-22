@@ -4,6 +4,7 @@
 // mark that sits in refined grayscale when inactive and blooms into full brand
 // color with a light sweep (matching Connectors) when activated or enabled.
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { isManagedMcpOperation } from '../shared/managed-operation.js'
 import { FolderMenu } from './folder-menu.js'
 import { DeepViewActions, DeepViewFields } from './ui/deep-view-blocks.js'
 import { StatusAlert } from './ui/controls.js'
@@ -591,6 +592,13 @@ function LocalPluginPreview({ result, onBack, onInstall, updating, busy, Section
   ])
 }
 
+function managedComponentReason({ reason, conflict }) {
+  if (reason === 'terminated') return t('Access to this plugin has been terminated.')
+  if (reason === 'pending') return t('A plugin change is pending.')
+  if (reason === 'conflict' || conflict) return t('Name conflict. Another component already uses this name.')
+  return reason && pluginErrorText(reason)
+}
+
 function ManagedPackage({ pkg, bots, Row, actions, readOnly, busy, update, onUpdate }) {
   const source = { sourceId: pkg.sourceId, expectedGeneration: pkg.generation }
   const granted = pkg.components.some(component => component.grants?.length)
@@ -598,7 +606,7 @@ function ManagedPackage({ pkg, bots, Row, actions, readOnly, busy, update, onUpd
   return h(Row, { stack: true, label: [pkg.packageId, pkg.version, status].filter(Boolean).join(' · '), hint: pkg.sourceId },
     pkg.components.map(component => h('div', { key: component.key ?? component.type + ':' + component.id },
       [component.type, component.id, component.shortName].filter(Boolean).join(' · '),
-      [component.conflict, component.reason].filter(Boolean).map(reason => h(StatusAlert, { key: reason, error: pluginErrorText(reason) })),
+      (component.reason || component.conflict) && h(StatusAlert, { error: managedComponentReason(component) }),
       component.key && bots.map(bot => h(ManagedAccess, {
         key: bot.id, bot, component, source, actions, busy, update, readOnly, disabled: Boolean(component.reason || component.conflict),
       })))),
@@ -625,8 +633,7 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
   const id = draft.id?.trim(), name = draft.field?.trim(), purpose = draft.purpose?.trim()
   const binding = id || name || purpose ? { kind: 'secret', id, field: name, purpose } : null
   const operations = (draft.operations ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-  const invalid = Boolean(binding && !(id && name && purpose)) || operations.some(op =>
-    op.includes('*') || !/^(tools\/call:[^\s]+|resources\/list|resources\/read:[^\s]+)$/.test(op))
+  const invalid = Boolean(binding && !(id && name && purpose)) || !operations.every(isManagedMcpOperation)
   const describe = async () => {
     const body = { ...scope, ...(binding && { binding }), ...(operations.length && { operations }) }
     setError('')
@@ -644,7 +651,7 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
     h('strong', null, bot.name, ' · ', bot.id),
     mcp && !review && h(DeepViewFields, { dense: true, busy, fields: [
       field('id', t('Secret reference ID (optional)')), field('field', t('Secret field')), field('purpose', t('Secret purpose')),
-      field('operations', t('Extra operations (one per line)'), { kind: 'textarea', placeholder: 'tools/call:name\nresources/list\nresources/read:uri' }),
+      field('operations', t('Extra operations (one per line)'), { kind: 'textarea', placeholder: 'tools/call:lookup\nresources/list\nresources/read:notes://one' }),
     ] }),
     error && h(StatusAlert, { error }),
     review?.body && h('div', null,
@@ -683,6 +690,7 @@ function AddCustomSection({ actions, view, busy, readOnly, managedSource, onBack
   const [result, setResult] = useState(null)
   const showError = error => ({ error: pluginErrorText(error?.message || error) || t('Failed to load') })
   const previewFolder = async path => {
+    if (disabled) return
     const pending = { path }
     setResult(pending)
     try {
@@ -1187,7 +1195,8 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
 
   const banners = [
     readOnly ? h('div', { key: 'ro', className: 'bt-plg-banner', 'data-tone': 'warn', role: 'status' },
-      h('span', null, hostText(roster.readOnly))) : null,
+      h('span', null, hostText(roster.readOnly)),
+      actions.pluginsPreview && !detailPlugin && h('span', null, t('Local plugin previews are unavailable in read-only mode.'))) : null,
     error ? h('div', { key: 'err', className: 'bt-plg-banner', 'data-tone': 'error', role: 'alert' },
       h('span', null, pluginErrorText(error)),
       h('button', { type: 'button', className: 'bt-x', 'aria-label': t('Dismiss'), onClick: () => setError('') }, '×')) : null,
@@ -1247,9 +1256,10 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         onSaveCustom: body => exec('custom', actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: body => runInstall(body, 'custom'),
         onInstallManaged: async body => {
-          await exec('managed', actions.pluginsInstallManaged(body).then(({ managed }) => ({ ...view, managed })), {
+          const receipt = await exec('managed', actions.pluginsInstallManaged(body).then(({ managed, cleanupPending }) => ({ ...view, managed, cleanupPending })), {
             onError: () => true,
           })
+          if (receipt?.cleanupPending) setError(t('Plugin saved. Cleanup is still pending.'))
           setSubview('installed')
         },
         onSaveSource: body => exec('source', actions.pluginsSourceSave(body), { onError: () => true }),

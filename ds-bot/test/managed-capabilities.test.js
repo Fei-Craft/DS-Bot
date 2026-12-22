@@ -109,7 +109,10 @@ async function setup(t, hooks = {}) {
       const scoped = createScope(context, scope)
       const agentCtx = scoped.ctx.extend({ tools: { register(tool) {
         tools.set(tool.name, tool)
-        return () => tools.delete(tool.name)
+        return () => {
+          tools.delete(tool.name)
+          return hooks.unregister?.(tool.name)
+        }
       } } })
       agents[id] = { id, session: { id, cwd: home }, ctx: agentCtx, tools,
         lookup: () => host.skills.get(skill.shortName, { scope, cwd: home }) }
@@ -477,4 +480,25 @@ test('a new part waits for the previous MCP process to release Bot data', async 
   await replacement
   assert.equal(launches, 2)
   assert.ok(group.tools.has(echo))
+})
+
+test('inactive or failed unregister is consumed once and does not block other removers or reconnect', async t => {
+  const removed = []
+  const { rt, alice, demo, echo, closed, revoke } = await setup(t, {
+    resources: true,
+    async unregister(name) {
+      removed.push(name)
+      if (name === echo) throw Object.assign(new Error('inactive'), { code: 'INACTIVE_EFFECT' })
+      throw new Error('already removed')
+    },
+  })
+  await rt.usePack('alice', demo)
+  const old = alice.tools.get(echo)
+  await revoke('alice')
+  assert.equal(alice.tools.size, 0)
+  assert.equal(closed.length, 1)
+  assert.deepEqual(removed.sort(), [echo, 'mcp__' + demo + '__list_resources'].sort())
+  await assert.rejects(old.execute({}, { agent: alice }))
+  await rt.ctx.dispose()
+  assert.equal(removed.length, 2)
 })

@@ -4941,8 +4941,8 @@ function oversizedConsentMessage(hashError) {
           : typeof sourceId !== 'string' || !sourceId || !Number.isSafeInteger(expectedGeneration) || expectedGeneration < 1 ||
             (confirmMigration !== undefined && typeof confirmMigration !== 'boolean')) throw new Error('Invalid managed plugin update')
         await killListStore.load()
-        await store.install({ path, fingerprint, sourceId, expectedGeneration, confirmMigration }, signal, grants.installed)
-        return { managed: grants.view() }
+        const installed = await store.install({ path, fingerprint, sourceId, expectedGeneration, confirmMigration }, signal, grants.installed)
+        return { managed: grants.view(), ...(installed.cleanupPending && { cleanupPending: true }) }
       }
       case 'preview': {
         const preview = await previewPluginDirectory(body.path, signal)

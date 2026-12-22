@@ -76,6 +76,11 @@ for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i])
 const DICT_OVERRIDES = {
   // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
   Revoke: '撤銷',
+  'Access to this plugin has been terminated.': '此外掛程式的存取權已終止。',
+  'Plugin saved. Cleanup is still pending.': '外掛程式已儲存，清理尚未完成。',
+  'A plugin change is pending.': '外掛程式變更正在等候處理。',
+  'Name conflict. Another component already uses this name.': '名稱衝突。其他元件已使用此名稱。',
+  'Local plugin previews are unavailable in read-only mode.': '唯讀模式下無法預覽本機外掛程式。',
   'Preview after': '預覽門檻',
   "View quota": "查看額度",
   "Hide quota": "收合額度",

@@ -1,3 +1,4 @@
+import { isManagedToolName } from '../../shared/managed-operation.js'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { mountManagedSkill } from './managed-skill.js'
 import { createManagedMcpAdapter } from './managed-mcp.js'
@@ -157,7 +158,7 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
     handle = await connect({ request, binding, dataDirectory: managed.dataDirectory(record, botId) }, signal)
     const allowed = op => grantFor(record, component, botId, op)
     const tools = (await handle.listTools()).filter(tool =>
-      allowed('tools/call:' + tool.name) && /^[a-zA-Z0-9_-]+$/.test(tool.name))
+      allowed('tools/call:' + tool.name) && isManagedToolName(tool.name))
     for (const tool of tools) {
       registerMcp(tool.name, tool.description, tool.inputSchema, (args, active, callId) => handle.call(tool.name, args, active, callId))
     }
@@ -174,14 +175,18 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
   const ready = mount()
   async function dispose() {
     controller.abort()
-    const pending = Promise.allSettled(Array.from(removers, async remove => {
-      await remove()
+    const pending = Promise.all(Array.from(removers, async remove => {
+      // Cordis disposers are single-use, even if the Agent scope already ended.
       removers.delete(remove)
+      try {
+        await remove()
+      } catch (error) {
+        if (error?.code !== 'INACTIVE_EFFECT') rt.warn('ds-bot: managed tool unregistration failed')
+      }
     }))
     await ready.catch(() => {})
     if (handle) await (skill ? handle.dispose() : handle.release())
-    const results = await pending
-    if (results.some(r => r.status === 'rejected')) throw unavailable()
+    await pending
   }
   return { await: () => ready, dispose }
 }

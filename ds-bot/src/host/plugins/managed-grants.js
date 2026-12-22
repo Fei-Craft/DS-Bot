@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, realpath, rmdir } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 import { decidePluginAuthorization, nextPluginGeneration } from '../feature-plugin-authorization.js'
+import { isManagedMcpOperation } from '../../shared/managed-operation.js'
 import { describeManagedMcp } from './managed-mcp.js'
 import { realPluginDirectory } from './preview-directory.js'
 
@@ -13,8 +14,7 @@ function refuse(message = 'Managed plugin authorization unavailable') {
 function operationsFor(type, operations = []) {
   if (!Array.isArray(operations)) refuse()
   if (type === 'skill' && !operations.length) return ['skill.read']
-  if (type !== 'mcp' || !operations.every(op => typeof op === 'string' &&
-    /^(?:tools\/call:[\w.-]+|resources\/list|resources\/read:[A-Za-z][A-Za-z\d+.-]*:[^\s*]+)$/u.test(op))) refuse()
+  if (type !== 'mcp' || !operations.every(isManagedMcpOperation)) refuse()
   return [...new Set(['connect', 'tools/list', ...operations])]
 }
 

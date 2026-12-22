@@ -26,17 +26,6 @@ function isEditableElement(node) {
   return false
 }
 
-function isInteractiveElement(node) {
-  if (!node || typeof node !== 'object') return false
-  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : ''
-  if (tag === 'BUTTON' || tag === 'SUMMARY') return true
-  if (tag === 'A' && typeof node.getAttribute === 'function' && node.getAttribute('href') !== null) return true
-  if (typeof node.closest === 'function') {
-    return Boolean(node.closest('button, a[href], summary, [role="button"], [role="menuitem"], [role="option"]'))
-  }
-  return false
-}
-
 function hasOpenModalInDom(doc) {
   if (!doc || typeof doc.querySelector !== 'function') return false
   return Boolean(doc.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'))
@@ -48,7 +37,7 @@ function hasOpenModalInDom(doc) {
  * - Only fires while the approval card itself contains `document.activeElement`
  * - Never binds `Shift+Enter` or any lasting "Always allow" grant to a keyboard shortcut
  * - Ignores modifier chords, IME composition, editable elements, open overlays/menus,
- *   and (for `Enter`) interactive buttons/links inside the card
+ *   and (for `Enter`) every descendant, including keyboard-focusable scroll areas
  */
 export function matchApprovalShortcut(event, {
   cardEl = null,
@@ -68,7 +57,7 @@ export function matchApprovalShortcut(event, {
 
   if (event.key === 'Escape') return 'reject'
   if (event.key === 'Enter') {
-    if (isInteractiveElement(event.target) || isInteractiveElement(active)) return null
+    if (active !== container || event.target !== container) return null
     return 'allow'
   }
   return null

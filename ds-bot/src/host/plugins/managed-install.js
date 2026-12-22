@@ -258,17 +258,23 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       // Publish inside the writer queue, but let cleanup re-enter it to resolve components.
       const { record, prior, realRoot, cleanup } = await serialize(root, async () => {
         const result = await install(input, signal)
-        return { ...result, cleanup: publish?.(result.records, result.prior) }
+        const cleanup = Promise.resolve().then(() => publish?.(result.records, result.prior))
+        return { ...result, cleanup }
       })
-      await cleanup
-      if (prior) await serialize(root, async () => {
-        if (relative(realRoot, await realPluginDirectory(root))) return
-        const live = await list()
-        if (!live.some(r => r.sourceId === record.sourceId) ||
-          live.some(r => r.snapshot.toLowerCase() === prior.snapshot.toLowerCase())) return
-        assertWritable()
-        await rm(join(realRoot, prior.snapshot), { recursive: true, force: true })
-      })
+      try {
+        await cleanup
+        if (prior) await serialize(root, async () => {
+          if (relative(realRoot, await realPluginDirectory(root))) return
+          const live = await list()
+          if (!live.some(r => r.sourceId === record.sourceId) ||
+            live.some(r => r.snapshot.toLowerCase() === prior.snapshot.toLowerCase())) return
+          assertWritable()
+          await rm(join(realRoot, prior.snapshot), { recursive: true, force: true })
+        })
+      } catch {
+        // The index is already committed. Preserve the previous snapshot on cleanup failure.
+        return { ...record, cleanupPending: true }
+      }
       return record
     },
     setGrants: (input, signal) => serialize(root, () => setGrants(input, signal)),

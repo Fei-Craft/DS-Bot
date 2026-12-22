@@ -123,7 +123,9 @@ test('failed replacement cleanup preserves both snapshots and leaves the new sel
   const old = await store.install(await candidate('a'))
   const input = { ...await candidate('a', ['next'], '2'), ...current(old) }
   const failure = new Error('cleanup pending')
-  await assert.rejects(store.install(input, undefined, async () => { throw failure }), failure)
+  const receipt = await store.install(input, undefined, async () => { throw failure })
+  assert.equal(receipt.cleanupPending, true)
+  assert.equal(receipt.generation, old.generation + 1)
   const [next] = await store.recover()
   assert.equal(next.fingerprint, input.fingerprint)
   assert.deepEqual((await readdir(root)).sort(), ['index.json', old.snapshot, next.snapshot].sort())

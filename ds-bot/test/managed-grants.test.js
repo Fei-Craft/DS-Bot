@@ -39,6 +39,7 @@ test('only a local review of the exact managed target grants operations to a sin
   assert.deepEqual(summary, { target: url, purpose: 'anonymous' })
   await assert.rejects(rt.pluginEndpoint('grant-managed', { ...body, target: 'other' }))
   await assert.rejects(rt.pluginEndpoint('grant-managed', { ...body, target: url, operations: ['tools/call:*'] }))
+  await assert.rejects(rt.pluginEndpoint('grant-managed', { ...body, target: url, operations: ['tools/call:git.status'] }))
   const operations = ['tools/call:echo', 'resources/list', 'resources/read:file:///ok']
   const { managed: [first] } = await rt.pluginEndpoint('grant-managed', { ...body, target: url, operations })
   assert.deepEqual(first.components[0].grants, [{ botId: 'reader', operations: ['connect', 'tools/list', ...operations] }])
@@ -123,6 +124,15 @@ test('install replaces live MCP grants before cleanup even when an older refresh
   assert.equal(next.generation, old.generation + 1)
   await assert.rejects(stat(snapshot), { code: 'ENOENT' })
   assert.equal((await managed.store.recover())[0].fingerprint, next.fingerprint)
+  const off = managed.subscribe(async () => { throw new Error('cleanup failure') })
+  await writeFile(join(path, 'extra'), 'third revision')
+  const receipt = await install()
+  off()
+  assert.equal(receipt.cleanupPending, true)
+  const [committed] = await managed.store.recover()
+  assert.equal(committed.generation, next.generation + 1)
+  assert.equal(receipt.managed[0].fingerprint, committed.fingerprint)
+  assert.equal(managed.records()[0].generation, committed.generation)
 })
 
 test('a revoke blocks during a grant write and retains the newly granted other Bot', async t => {

@@ -2648,6 +2648,11 @@ var init_zh = __esm({
       "Updating a changed plugin clears its existing grants.": "更新已变更的插件会清除其现有授权。",
       "Confirm installation": "确认安装",
       "Managed plugins": "受管插件",
+      "Access to this plugin has been terminated.": "此插件的访问权限已终止。",
+      "Plugin saved. Cleanup is still pending.": "插件已保存，清理尚未完成。",
+      "A plugin change is pending.": "插件变更正在等待处理。",
+      "Name conflict. Another component already uses this name.": "名称冲突。其他组件已使用此名称。",
+      "Local plugin previews are unavailable in read-only mode.": "只读模式下无法预览本地插件。",
       "Not authorized": "未授权",
       "Access granted": "已授权",
       "Disable package": "停用插件包",
@@ -4318,6 +4323,11 @@ var init_zh_tw = __esm({
     DICT_OVERRIDES = {
       // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
       Revoke: "撤銷",
+      "Access to this plugin has been terminated.": "此外掛程式的存取權已終止。",
+      "Plugin saved. Cleanup is still pending.": "外掛程式已儲存，清理尚未完成。",
+      "A plugin change is pending.": "外掛程式變更正在等候處理。",
+      "Name conflict. Another component already uses this name.": "名稱衝突。其他元件已使用此名稱。",
+      "Local plugin previews are unavailable in read-only mode.": "唯讀模式下無法預覽本機外掛程式。",
       "Preview after": "預覽門檻",
       "View quota": "查看額度",
       "Hide quota": "收合額度",
@@ -7137,6 +7147,11 @@ var init_ja = __esm({
       "Updating a changed plugin clears its existing grants.": "変更されたプラグインを更新すると、既存の権限が取り消されます。",
       "Confirm installation": "インストールを確定",
       "Managed plugins": "管理対象のプラグイン",
+      "Access to this plugin has been terminated.": "このプラグインへのアクセスは終了しました。",
+      "Plugin saved. Cleanup is still pending.": "プラグインを保存しました。クリーンアップは未完了です。",
+      "A plugin change is pending.": "プラグインの変更は保留中です。",
+      "Name conflict. Another component already uses this name.": "名前が競合しています。別のコンポーネントがこの名前を使用しています。",
+      "Local plugin previews are unavailable in read-only mode.": "読み取り専用モードではローカルプラグインをプレビューできません。",
       "Not authorized": "未承認",
       "Access granted": "許可済み",
       "Disable package": "パッケージを無効化",
@@ -11897,6 +11912,11 @@ var init_ko = __esm({
       "Updating a changed plugin clears its existing grants.": "변경된 플러그인을 업데이트하면 기존 권한이 취소됩니다.",
       "Confirm installation": "설치 확인",
       "Managed plugins": "관리형 플러그인",
+      "Access to this plugin has been terminated.": "이 플러그인에 대한 접근 권한이 종료되었습니다.",
+      "Plugin saved. Cleanup is still pending.": "플러그인이 저장되었습니다. 정리가 아직 완료되지 않았습니다.",
+      "A plugin change is pending.": "플러그인 변경 사항이 처리 대기 중입니다.",
+      "Name conflict. Another component already uses this name.": "이름이 충돌합니다. 다른 구성 요소가 이미 이 이름을 사용하고 있습니다.",
+      "Local plugin previews are unavailable in read-only mode.": "읽기 전용 모드에서는 로컬 플러그인을 미리 볼 수 없습니다.",
       "Not authorized": "권한 미부여",
       "Access granted": "승인됨",
       "Disable package": "패키지 비활성화",
@@ -16658,6 +16678,11 @@ var init_es = __esm({
       "Updating a changed plugin clears its existing grants.": "Al actualizar un complemento modificado, se revocan sus permisos existentes.",
       "Confirm installation": "Confirmar instalación",
       "Managed plugins": "Plugins administrados",
+      "Access to this plugin has been terminated.": "Se ha cancelado el acceso a este complemento.",
+      "Plugin saved. Cleanup is still pending.": "Complemento guardado. La limpieza sigue pendiente.",
+      "A plugin change is pending.": "Hay un cambio pendiente en el complemento.",
+      "Name conflict. Another component already uses this name.": "Conflicto de nombres. Otro componente ya usa este nombre.",
+      "Local plugin previews are unavailable in read-only mode.": "La vista previa de complementos locales no está disponible en modo de solo lectura.",
       "Not authorized": "Sin autorización",
       "Access granted": "Acceso concedido",
       "Disable package": "Desactivar paquete",
@@ -21375,6 +21400,11 @@ var init_fr = __esm({
       "Updating a changed plugin clears its existing grants.": "La mise à jour d’un plugin modifié révoque ses autorisations existantes.",
       "Confirm installation": "Confirmer l’installation",
       "Managed plugins": "Plugins gérés",
+      "Access to this plugin has been terminated.": "L’accès à cette extension a été révoqué.",
+      "Plugin saved. Cleanup is still pending.": "Extension enregistrée. Le nettoyage reste à terminer.",
+      "A plugin change is pending.": "Une modification de l’extension est en attente.",
+      "Name conflict. Another component already uses this name.": "Conflit de noms. Un autre composant utilise déjà ce nom.",
+      "Local plugin previews are unavailable in read-only mode.": "L’aperçu des extensions locales est indisponible en mode lecture seule.",
       "Not authorized": "Non autorisé",
       "Access granted": "Accès accordé",
       "Disable package": "Désactiver le paquet",
@@ -26135,6 +26165,11 @@ var init_de = __esm({
       "Updating a changed plugin clears its existing grants.": "Beim Aktualisieren eines geänderten Plugins werden seine bisherigen Berechtigungen aufgehoben.",
       "Confirm installation": "Installation bestätigen",
       "Managed plugins": "Verwaltete Plugins",
+      "Access to this plugin has been terminated.": "Der Zugriff auf dieses Plugin wurde beendet.",
+      "Plugin saved. Cleanup is still pending.": "Plugin gespeichert. Die Bereinigung steht noch aus.",
+      "A plugin change is pending.": "Eine Plugin-Änderung steht noch aus.",
+      "Name conflict. Another component already uses this name.": "Namenskonflikt. Eine andere Komponente verwendet diesen Namen bereits.",
+      "Local plugin previews are unavailable in read-only mode.": "Im schreibgeschützten Modus ist die Vorschau lokaler Plugins nicht verfügbar.",
       "Not authorized": "Nicht autorisiert",
       "Access granted": "Zugriff gewährt",
       "Disable package": "Paket deaktivieren",
@@ -53410,16 +53445,6 @@ function isEditableElement(node) {
   }
   return false;
 }
-function isInteractiveElement(node) {
-  if (!node || typeof node !== "object") return false;
-  const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
-  if (tag === "BUTTON" || tag === "SUMMARY") return true;
-  if (tag === "A" && typeof node.getAttribute === "function" && node.getAttribute("href") !== null) return true;
-  if (typeof node.closest === "function") {
-    return Boolean(node.closest('button, a[href], summary, [role="button"], [role="menuitem"], [role="option"]'));
-  }
-  return false;
-}
 function hasOpenModalInDom(doc) {
   if (!doc || typeof doc.querySelector !== "function") return false;
   return Boolean(doc.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'));
@@ -53441,7 +53466,7 @@ function matchApprovalShortcut(event, {
   if (isEditableElement(event.target) || isEditableElement(active)) return null;
   if (event.key === "Escape") return "reject";
   if (event.key === "Enter") {
-    if (isInteractiveElement(event.target) || isInteractiveElement(active)) return null;
+    if (active !== container || event.target !== container) return null;
     return "allow";
   }
   return null;
@@ -96679,6 +96704,16 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   );
 }
 
+// src/shared/managed-operation.js
+function isManagedToolName(name) {
+  return typeof name === "string" && /^[a-zA-Z0-9_-]+$/.test(name);
+}
+function isManagedMcpOperation(op) {
+  if (typeof op !== "string") return false;
+  if (op.startsWith("tools/call:")) return isManagedToolName(op.slice("tools/call:".length));
+  return op === "resources/list" || /^resources\/read:[A-Za-z][A-Za-z\d+.-]*:[^\s*]+$/u.test(op);
+}
+
 // src/client/plugin-marks.js
 var import_react92 = require("react");
 var svg2 = (...kids) => (0, import_react92.createElement)("svg", { width: 22, height: 22, viewBox: "0 0 24 24", fill: "none", "aria-hidden": true }, ...kids);
@@ -97549,6 +97584,12 @@ function LocalPluginPreview({ result, onBack, onInstall, updating, busy, Section
     ]
   );
 }
+function managedComponentReason({ reason, conflict }) {
+  if (reason === "terminated") return t("Access to this plugin has been terminated.");
+  if (reason === "pending") return t("A plugin change is pending.");
+  if (reason === "conflict" || conflict) return t("Name conflict. Another component already uses this name.");
+  return reason && pluginErrorText(reason);
+}
 function ManagedPackage({ pkg, bots, Row: Row4, actions, readOnly, busy, update, onUpdate }) {
   const source = { sourceId: pkg.sourceId, expectedGeneration: pkg.generation };
   const granted = pkg.components.some((component) => component.grants?.length);
@@ -97560,7 +97601,7 @@ function ManagedPackage({ pkg, bots, Row: Row4, actions, readOnly, busy, update,
       "div",
       { key: component.key ?? component.type + ":" + component.id },
       [component.type, component.id, component.shortName].filter(Boolean).join(" · "),
-      [component.conflict, component.reason].filter(Boolean).map((reason) => (0, import_react94.createElement)(StatusAlert, { key: reason, error: pluginErrorText(reason) })),
+      (component.reason || component.conflict) && (0, import_react94.createElement)(StatusAlert, { error: managedComponentReason(component) }),
       component.key && bots.map((bot) => (0, import_react94.createElement)(ManagedAccess, {
         key: bot.id,
         bot,
@@ -97596,7 +97637,7 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
   const id = draft.id?.trim(), name = draft.field?.trim(), purpose = draft.purpose?.trim();
   const binding = id || name || purpose ? { kind: "secret", id, field: name, purpose } : null;
   const operations = (draft.operations ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const invalid = Boolean(binding && !(id && name && purpose)) || operations.some((op) => op.includes("*") || !/^(tools\/call:[^\s]+|resources\/list|resources\/read:[^\s]+)$/.test(op));
+  const invalid = Boolean(binding && !(id && name && purpose)) || !operations.every(isManagedMcpOperation);
   const describe = async () => {
     const body = { ...scope, ...binding && { binding }, ...operations.length && { operations } };
     setError("");
@@ -97622,7 +97663,7 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
       field("id", t("Secret reference ID (optional)")),
       field("field", t("Secret field")),
       field("purpose", t("Secret purpose")),
-      field("operations", t("Extra operations (one per line)"), { kind: "textarea", placeholder: "tools/call:name\nresources/list\nresources/read:uri" })
+      field("operations", t("Extra operations (one per line)"), { kind: "textarea", placeholder: "tools/call:lookup\nresources/list\nresources/read:notes://one" })
     ] }),
     error && (0, import_react94.createElement)(StatusAlert, { error }),
     review?.body && (0, import_react94.createElement)(
@@ -97676,6 +97717,7 @@ function AddCustomSection({ actions, view, busy, readOnly, managedSource, onBack
   const [result, setResult] = (0, import_react94.useState)(null);
   const showError = (error) => ({ error: pluginErrorText(error?.message || error) || t("Failed to load") });
   const previewFolder = async (path2) => {
+    if (disabled) return;
     const pending = { path: path2 };
     setResult(pending);
     try {
@@ -98261,7 +98303,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     readOnly ? (0, import_react94.createElement)(
       "div",
       { key: "ro", className: "bt-plg-banner", "data-tone": "warn", role: "status" },
-      (0, import_react94.createElement)("span", null, hostText(roster.readOnly))
+      (0, import_react94.createElement)("span", null, hostText(roster.readOnly)),
+      actions.pluginsPreview && !detailPlugin && (0, import_react94.createElement)("span", null, t("Local plugin previews are unavailable in read-only mode."))
     ) : null,
     error ? (0, import_react94.createElement)(
       "div",
@@ -98340,9 +98383,10 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         onSaveCustom: (body) => exec("custom", actions.pluginsCustomSave(body), { onError: () => true }),
         onInstallDirect: (body) => runInstall(body, "custom"),
         onInstallManaged: async (body) => {
-          await exec("managed", actions.pluginsInstallManaged(body).then(({ managed }) => ({ ...view, managed })), {
+          const receipt = await exec("managed", actions.pluginsInstallManaged(body).then(({ managed, cleanupPending }) => ({ ...view, managed, cleanupPending })), {
             onError: () => true
           });
+          if (receipt?.cleanupPending) setError(t("Plugin saved. Cleanup is still pending."));
           setSubview("installed");
         },
         onSaveSource: (body) => exec("source", actions.pluginsSourceSave(body), { onError: () => true }),

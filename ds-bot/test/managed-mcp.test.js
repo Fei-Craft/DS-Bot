@@ -171,8 +171,9 @@ test('an ambient environment name does not conflict with a stdio secret binding'
   await assert.rejects(fixture(t, { type: 'stdio', command: 'node', env: { my_token: '' } }), /Unsafe MCP environment|Conflicting MCP binding/)
 })
 
-test('Windows delivers a secret even when an ambient uppercase alias sorts first', { skip: process.platform !== 'win32' }, async t => {
-  const name = 'MCP_ALIAS_' + process.pid
+for (const lower of [false, true]) test(`Windows delivers a secret with an ambient ${lower ? 'lowercase' : 'uppercase'} alias`, { skip: process.platform !== 'win32' }, async t => {
+  const name = (lower ? 'mcp_alias_' : 'MCP_ALIAS_') + process.pid
+  const field = lower ? name.toUpperCase() : name.toLowerCase()
   process.env[name] = 'ambient'
   t.after(() => { delete process.env[name] })
   const script = `const reply = ${reply.toString()};
@@ -182,7 +183,7 @@ test('Windows delivers a secret even when an ambient uppercase alias sorts first
       const bound = !!token && token !== 'ambient'
       if (rpc.id !== undefined) console.log(JSON.stringify(reply(rpc, String(bound))))
     })`
-  const f = await fixture(t, { type: 'stdio', command: 'node', args: ['-e', script] }, undefined, name.toLowerCase())
+  const f = await fixture(t, { type: 'stdio', command: 'node', env: lower ? { [field]: '' } : {}, args: ['-e', script] }, undefined, field)
   const handle = await f.open()
   assert.equal((await handle.call('echo', {})).content[0].text, 'true')
 })
