@@ -18,6 +18,7 @@ const CHANNEL_RE = /^\/[A-Za-z0-9._~-]+$/
 const ENDPOINT_SEGMENT_RE = /^[A-Za-z0-9_$.-]+$/
 const DSH_BOT_REFUSALS = new Set([
   'bot/refused', 'bot/invalid', 'bot/read-only', 'bot/not-found', 'bot/stale', 'bot/browser-off', 'bot/forbidden',
+  'bot/session-corrupt',
 ])
 const DSH_BOT_GATEWAY_TRANSPORT_CODES = new Set(['gateway/internal', 'gateway/timeout', 'gateway/unavailable'])
 
@@ -256,13 +257,27 @@ export function createDshBotCall(fetchImpl = globalThis.fetch) {
   return {
     async call(endpoint, payload, signal) {
       if (typeof endpoint !== 'string' || endpoint === '') throw new TypeError('dsh-bridge: endpoint must be a non-empty string')
-      const response = await fetchImpl('api/bot', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ endpoint, payload: payload ?? null }),
-        ...(signal === undefined ? {} : { signal }),
-      })
+      // Capture offline state before fetch() starts so a drop after the request left
+      // is never downgraded to not-delivered (same rule as ds-bot's client api.js).
+      const offlineBeforeSend = typeof navigator !== 'undefined' && navigator.onLine === false
+      let response
+      try {
+        response = await fetchImpl('api/bot', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ endpoint, payload: payload ?? null }),
+          ...(signal === undefined ? {} : { signal }),
+        })
+      } catch (error) {
+        if (error?.name === 'AbortError') throw error
+        const phase = offlineBeforeSend ? DELIVERY_PHASE.NOT_DELIVERED : DELIVERY_PHASE.DELIVERED_UNKNOWN
+        const failure = Object.assign(new Error(`dsh-bridge: host request "${endpoint}" failed: network error: ${error?.message ?? error}`), {
+          code: 'NETWORK', transport: true, phase, cause: error,
+        })
+        noteClientError(endpoint, failure)
+        throw failure
+      }
       if (!response.ok) {
         const status = response.status
         const transport = status >= 500 || status === 408
@@ -276,7 +291,8 @@ export function createDshBotCall(fetchImpl = globalThis.fetch) {
       let result
       try {
         result = await response.json()
-      } catch {
+      } catch (cause) {
+        if (cause?.name === 'AbortError') throw cause
         const error = Object.assign(new Error(`dsh-bridge: host request "${endpoint}" returned invalid JSON`), {
           code: 'NETWORK', transport: true, phase: DELIVERY_PHASE.DELIVERED_UNKNOWN,
         })
@@ -1038,6 +1054,13 @@ export function createDshClientLoader({
     if (!ids) { ids = new Set(); ownerSiblings.set(ownerId, ids) }
     ids.add(moduleId)
   }
+  const siblingReferencedByAnotherOwner = (ownerId, moduleId) => {
+    for (const [otherOwner, ids] of ownerSiblings) {
+      if (otherOwner !== ownerId && ids.has(moduleId)) return true
+    }
+    return false
+  }
+  const bundleUrls = new Map()
 
   // One ThemeRuntime for the whole client composition: every plugin's ctx.theme
   // is a facade over this shared instance, so a theme set by one plugin is seen
@@ -1398,7 +1421,20 @@ export function createDshClientLoader({
           if (cache.has(chunkKey)) return cache.get(chunkKey)
           return materialize(chunkKey, ownerId, seeds, inject, sibling, moduleId)
         }
-        return requireFn(spec)
+        try {
+          return requireFn(spec)
+        } catch (error) {
+          // require.async is DSH's dynamic import. Another owner's invalidate may have
+          // evicted a shared sibling factory; re-run this owner's bundle script so its
+          // __ModuleLoader__.load calls re-register the sibling, then retry once.
+          const normalized = typeof spec === 'string' ? stripClientSuffix(spec) : ''
+          const bundleUrl = bundleUrls.get(ownerId)
+          if (normalized && bundleUrl && !factories.has(normalized)) {
+            await loadScriptOnce(bundleUrl)
+            if (factories.has(normalized)) return requireFn(spec)
+          }
+          throw error
+        }
       }
       const exportsObj = registered.factory(requireFn)
       mountMetaStylesheets(ownerId, registered.meta, requireFn)
@@ -1428,6 +1464,10 @@ export function createDshClientLoader({
     const siblings = ownerSiblings.get(normalized)
     if (siblings) {
       for (const id of siblings) {
+        // Sibling factories registered through __ModuleLoader__.load live in the
+        // shared factories map. If another owner also referenced this sibling, keep
+        // the factory (and its client.* chunks) alive until that owner is invalidated.
+        if (siblingReferencedByAnotherOwner(normalized, id)) continue
         factories.delete(id)
         for (const key of Array.from(factories.keys())) {
           if (key.startsWith(`${id}/client.`)) factories.delete(key)
@@ -1592,6 +1632,8 @@ export function createDshClientLoader({
       connection,
       remote,
       theme: themeScope,
+      agents: agentsService,
+      subagents: subagentsService,
       uiResponsive,
       resources,
       get layout() { return resolveLayout() },
@@ -1685,6 +1727,8 @@ export function createDshClientLoader({
     const ownerId = stripClientSuffix(descriptor?.packageName || descriptor?.id || '')
     if (!ownerId) throw new Error('dsh-bridge: plugin descriptor is missing packageName')
     descriptors.set(ownerId, descriptor)
+    const bundleUrl = url || descriptor?.url || ''
+    if (bundleUrl) bundleUrls.set(ownerId, bundleUrl)
 
     const seeds = await getSeeds()
     const inject = resolveInjectModules(descriptor?.dshInject, ownerId, seeds)

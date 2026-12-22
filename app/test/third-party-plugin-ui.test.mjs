@@ -2087,3 +2087,274 @@ test('createDshBotCall classifies HTTP, invalid JSON, malformed envelope and gat
   })
   assert.equal(mod.clientErrors().length, 1)
 })
+
+test('createDshBotCall classifies a rejected fetch as a NETWORK transport failure and notes it', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.clearClientErrors()
+  const cause = new TypeError('Failed to fetch')
+  const call = mod.createDshBotCall(async () => { throw cause })
+  await assert.rejects(() => call.call('probe', {}), (error) => {
+    assert.equal(error.code, 'NETWORK')
+    assert.equal(error.transport, true)
+    assert.equal(error.phase, 'delivered-unknown')
+    assert.equal(error.cause, cause)
+    assert.match(error.message, /dsh-bridge: host request "probe" failed: network error: Failed to fetch/)
+    return true
+  })
+  const noted = mod.clientErrors()
+  assert.equal(noted.length, 1)
+  assert.equal(noted[0].code, 'NETWORK')
+  assert.match(noted[0].text, /probe: dsh-bridge: host request "probe" failed/)
+
+  // A request that never left while navigator.onLine is false is not-delivered.
+  sandbox.navigator.onLine = false
+  try {
+    const offlineCall = mod.createDshBotCall(async () => { throw new TypeError('Failed to fetch') })
+    await assert.rejects(() => offlineCall.call('probe', {}), (error) => {
+      assert.equal(error.code, 'NETWORK')
+      assert.equal(error.phase, 'not-delivered')
+      return true
+    })
+  } finally {
+    delete sandbox.navigator.onLine
+  }
+})
+
+test('createDshBotCall rethrows AbortError unchanged without noting it', async () => {
+  const { mod } = loadBundleModule()
+  mod.clearClientErrors()
+  const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+  const call = mod.createDshBotCall(async () => { throw abort })
+  await assert.rejects(() => call.call('probe', {}), (error) => error === abort)
+  assert.equal(mod.clientErrors().length, 0)
+
+  const call2 = mod.createDshBotCall(async () => ({ ok: true, status: 200, json: async () => { throw abort } }))
+  await assert.rejects(() => call2.call('probe', {}), (error) => error === abort)
+  assert.equal(mod.clientErrors().length, 0)
+})
+
+test('agents and subagents list/get call sites classify a rejected fetch as a NETWORK failure', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let capturedCtx = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    fetchImpl: async () => { throw new TypeError('Failed to fetch') },
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({ id: 'agent-offline', factory: () => ({ apply(ctx) { capturedCtx = ctx } }) })
+    },
+  })
+  const install = await loader.loadDshClientPlugin({ id: 'dsh:agent-offline', packageName: 'agent-offline', url: '/api/a/client.js', kind: 'dsh-client' }, {})
+  install(makeFakeCtx('agent-offline'))
+  const check = (error) => {
+    assert.equal(error.code, 'NETWORK')
+    assert.equal(error.transport, true)
+    assert.equal(error.phase, 'delivered-unknown')
+    assert.match(error.message, /session-subagents/)
+    return true
+  }
+  mod.clearClientErrors()
+  await assert.rejects(() => capturedCtx.get('agents').list({ sessionId: 's1' }), check)
+  assert.equal(mod.clientErrors().length, 1)
+  mod.clearClientErrors()
+  await assert.rejects(() => capturedCtx.get('subagents').list({ sessionId: 's1' }), check)
+  assert.equal(mod.clientErrors().length, 1)
+  mod.clearClientErrors()
+  await assert.rejects(() => capturedCtx.get('agents').get('agent-1', { sessionId: 's1' }), check)
+  assert.equal(mod.clientErrors().length, 1)
+  loader.dispose()
+})
+
+test('createDshBotCall treats bot/session-corrupt as a refusal (not-delivered, not noted)', async () => {
+  const { mod } = loadBundleModule()
+  mod.clearClientErrors()
+  const call = mod.createDshBotCall(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ ok: false, error: { code: 'bot/session-corrupt', message: 'the Classic session state is corrupt' } }),
+  }))
+  await assert.rejects(() => call.call('probe', {}), (error) => {
+    assert.equal(error.code, 'bot/session-corrupt')
+    assert.equal(error.phase, 'not-delivered')
+    assert.equal(error.transport, undefined)
+    return true
+  })
+  assert.equal(mod.clientErrors().length, 0)
+})
+
+test('ctx.inject gives callbacks a scope with agents and subagents and keeps existing properties', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let capturedCtx = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, value: { sessionId: 's1', descendants: [{ id: 'agent-1' }] } }),
+    }),
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({ id: 'inject-agents', factory: () => ({ apply(ctx) { capturedCtx = ctx } }) })
+    },
+  })
+  const install = await loader.loadDshClientPlugin({ id: 'dsh:inject-agents', packageName: 'inject-agents', url: '/api/i/client.js', kind: 'dsh-client' }, {})
+  install(makeFakeCtx('inject-agents'))
+
+  let scope = null
+  const handle = capturedCtx.inject(['agents'], (c) => { scope = c })
+  assert.equal(scope.agents, capturedCtx.get('agents'))
+  assert.equal(scope.subagents, capturedCtx.get('subagents'))
+  assert.equal(scope.theme, capturedCtx.theme)
+  assert.equal(scope.locale, capturedCtx.locale)
+  assert.equal(typeof scope.agents.list, 'function')
+  const value = await scope.agents.list({ sessionId: 's1' })
+  assert.equal(value.descendants[0].id, 'agent-1')
+
+  let subScope = null
+  capturedCtx.inject(['subagents'], (c) => { subScope = c })
+  assert.equal(typeof subScope.subagents.list, 'function')
+  const subValue = await subScope.subagents.list({ sessionId: 's1' })
+  assert.equal(subValue.descendants[0].id, 'agent-1')
+
+  let unknownScope = null
+  capturedCtx.inject(['not-a-real-dsh-service'], (c) => { unknownScope = c })
+  assert.equal(unknownScope.theme, capturedCtx.theme, 'dependency names are informational; the whole scope is passed')
+  handle.dispose()
+  loader.dispose()
+})
+
+test('two owners sharing a sibling keep its factory after one invalidate until the last owner is invalidated', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let engineRuns = 0
+  let chunkRuns = 0
+  const captured = {}
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      if (url.includes('alpha')) {
+        sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', chunk: 'client.render.js', factory: () => { chunkRuns += 1; return { render: () => 'rendered' } } })
+        sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', factory: (require) => { engineRuns += 1; const renderChunk = require('./client.render.js'); return { render: () => renderChunk.render() } } })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: (require) => { const engine = require('dsh-shared-engine'); return { apply() { captured.alpha = engine } } } })
+      }
+      if (url.includes('beta')) {
+        sandbox.__ModuleLoader__.load({ id: 'beta', factory: (require) => { const engine = require('dsh-shared-engine'); return { apply() { captured.beta = engine } } } })
+      }
+      if (url.includes('gamma')) {
+        sandbox.__ModuleLoader__.load({ id: 'gamma', factory: (require) => { const engine = require('dsh-shared-engine'); return { apply() { captured.gamma = engine } } } })
+      }
+      if (url.includes('delta')) {
+        sandbox.__ModuleLoader__.load({ id: 'delta', factory: (require) => { const engine = require('dsh-shared-engine'); return { apply() { captured.delta = engine } } } })
+      }
+    },
+  })
+  const installAlpha = await loader.loadDshClientPlugin({ id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }, {})
+  installAlpha(makeFakeCtx('alpha'))
+  assert.equal(engineRuns, 1)
+  assert.equal(chunkRuns, 1)
+  assert.equal(captured.alpha.render(), 'rendered')
+
+  const installBeta = await loader.loadDshClientPlugin({ id: 'dsh:beta', packageName: 'beta', url: '/api/beta/client.js', kind: 'dsh-client' }, {})
+  installBeta(makeFakeCtx('beta'))
+  assert.equal(engineRuns, 2)
+  assert.equal(chunkRuns, 2)
+  assert.equal(captured.beta.render(), 'rendered')
+
+  loader.invalidate('alpha')
+  const installGamma = await loader.loadDshClientPlugin({ id: 'dsh:gamma', packageName: 'gamma', url: '/api/gamma/client.js', kind: 'dsh-client' }, {})
+  installGamma(makeFakeCtx('gamma'))
+  assert.equal(captured.gamma.render(), 'rendered', 'a shared sibling factory survives one owner invalidate while another owner still references it')
+  assert.equal(engineRuns, 3)
+  assert.equal(chunkRuns, 3)
+
+  loader.invalidate('beta')
+  loader.invalidate('gamma')
+  await assert.rejects(
+    async () => {
+      const installDelta = await loader.loadDshClientPlugin({ id: 'dsh:delta', packageName: 'delta', url: '/api/delta/client.js', kind: 'dsh-client' }, {})
+      installDelta(makeFakeCtx('delta'))
+    },
+    /dsh-shared-engine/,
+  )
+  loader.dispose()
+})
+
+test('require.async re-loads the owner bundle when another owner invalidated a shared sibling factory', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let engineRuns = 0
+  let chunkRuns = 0
+  let beta = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', chunk: 'client.render.js', factory: () => { chunkRuns += 1; return { render: () => 'rendered' } } })
+      sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', factory: (require) => { engineRuns += 1; const renderChunk = require('./client.render.js'); return { render: () => renderChunk.render() } } })
+      if (url.includes('alpha')) {
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: (require) => ({ apply() { require('dsh-shared-engine') } }) })
+      }
+      if (url.includes('beta')) {
+        sandbox.__ModuleLoader__.load({ id: 'beta', factory: (require) => { beta = { loadShared: () => require.async('dsh-shared-engine') }; return { apply() {} } } })
+      }
+    },
+  })
+  const installAlpha = await loader.loadDshClientPlugin({ id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }, {})
+  installAlpha(makeFakeCtx('alpha'))
+  assert.equal(engineRuns, 1)
+  assert.equal(chunkRuns, 1)
+
+  const installBeta = await loader.loadDshClientPlugin({ id: 'dsh:beta', packageName: 'beta', url: '/api/beta/client.js', kind: 'dsh-client' }, {})
+  installBeta(makeFakeCtx('beta'))
+  assert.equal(engineRuns, 1, 'beta never required the sibling synchronously (its sibling cache is cold)')
+
+  loader.invalidate('alpha')
+  const engine = await beta.loadShared()
+  assert.equal(engine.render(), 'rendered')
+  assert.equal(engineRuns, 2, 'require.async re-ran the owner bundle to re-register the evicted sibling')
+  assert.equal(chunkRuns, 2)
+  loader.dispose()
+})
+
+test('syncExternalUiPlugins ignores a dshExternal-only manifest change', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  mod.resetExternalUiPluginsForTest()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  let factoryRuns = 0
+  const dshLoader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({ id: 'external-late', factory: () => { factoryRuns += 1; return { apply() {} } } })
+    },
+  })
+  let dshExternal
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      uiPluginsDir: '/tmp/ui-plugins',
+      plugins: [{
+        id: 'dsh-external-late',
+        name: 'External Late',
+        source: 'dsh-bundle',
+        kind: 'dsh-client',
+        packageName: 'external-late',
+        url: '/api/ui-plugins/files/external-late/client.js',
+        pages: [],
+        inject: [],
+        ...(dshExternal === undefined ? {} : { dshExternal }),
+      }],
+    }),
+  })
+  const settle = async (check) => {
+    for (let i = 0; i < 100 && !check(); i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.ok(check(), 'the plugin did not reach the expected state')
+  }
+
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  await settle(() => factoryRuns === 1 && runtime.getSnapshot().find(p => p.id === 'dsh-external-late')?.status === 'active')
+
+  dshExternal = ['@deepseek-ai/dsh-client-ui-theme']
+  await mod.syncExternalUiPlugins(runtime, { fetchImpl, dshLoader })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(factoryRuns, 1, 'a dshExternal-only manifest change is not a descriptor change')
+
+  mod.resetExternalUiPluginsForTest()
+  dshLoader.dispose()
+})

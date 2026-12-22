@@ -53,7 +53,11 @@ function descriptorSignature(desc, epoch) {
     pages: desc.pages ?? [],
     inject: desc.inject ?? [],
     dshInject: desc.dshInject ?? [],
-    dshExternal: desc.dshExternal ?? [],
+    // dshExternal is the DSH web shell's webpack externals list (host-provided module
+    // table). DS Bot's bridge has no provider for those names — only dshInject and
+    // the platform seeds resolve in require() — so an external-only change cannot
+    // change behavior. Excluded from the signature so it does not invalidate and
+    // re-materialize the whole plugin for no effect.
     gateStatus: desc.gateStatus ?? null,
     consentRequired: desc.consentRequired === true,
     consentDrifted: desc.consentDrifted === true,
