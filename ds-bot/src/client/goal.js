@@ -214,7 +214,7 @@ export function GoalIslandPod({ room, goal, view, open, composing, roomWork, ros
 }
 
 // Backward-compatible wrapper delegating to the single canonical `DynamicIsland` carrier.
-export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null }) {
+export function GoalIsland({ room, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null, maxVisiblePods = 2 }) {
   const hasApprovals = approvalPod !== null
   const hasTasks = taskPod !== null
   const apvExpanded = approvalOpen && hasApprovals && !extraOpen
@@ -225,7 +225,7 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
     ...extraPods,
     hasApprovals ? { id: 'approvals', node: approvalPod, open: apvExpanded } : null,
     hasTasks ? { id: 'tasks', node: taskPod, open: taskExpanded } : null,
-    hasGoalRow ? { id: 'goal', node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null,
+    hasGoalRow ? { id: 'goal', node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing, pinVisible: composing } : null,
   ])
   const extraKey = extraPods.map(p => `${p.id}:${p.open ? `1:${p.count ?? ''}` : '0'}`).join(',')
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? 'goal' : composing ? 'compose' : `closed:${extraKey}`
@@ -240,6 +240,7 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
     pill,
     topActions,
     pods,
+    maxVisiblePods,
     compactBadge: taskBadge,
     hoverReveal: taskHoverReveal && hasTasks && !hasGoalRow && !hasApprovals && extraPods.length === 0,
     expanded: goalExpanded || apvExpanded || taskExpanded || extraOpen,

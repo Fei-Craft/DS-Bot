@@ -1159,42 +1159,47 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   await act(async () => { root.render(h(RealHeaderPill, props({ approvalOpen: 'r1' }))) })
 
   // 5 active room pods (connection, approvals, goal, computer, member-work):
-  // Top 2 urgency rows are connection (0) and approvals (1); remaining 3 sit in overflow.
+  // Top 2 urgency rows are connection (0) and approvals (1); remaining 3 sit in overflow (hidden in-place, never unmounted).
   const island = document.querySelector('.bt-island')
   assert.ok(island)
   assert.equal(document.querySelector('.bt-pill-name')?.textContent, 'Product Launch Team')
   const moreBtn = document.querySelector('button.bt-island-more')
   assert.ok(moreBtn, 'overflow +N more button renders')
   assert.equal(moreBtn.textContent, '+3 more')
-  assert.equal(document.querySelector('.bt-island-overflow-panel'), null)
-  // Primary rows show connection alert and approval bar, NOT goal, computer, or member-work directly.
-  assert.ok(document.querySelector('[data-tone="warn"]'), 'connection alert is rank 1')
-  assert.ok(document.querySelector('.bt-apv-bar'), 'approvals is rank 2')
-  assert.equal(document.querySelector('.bt-goal-bar'), null, 'goal is in overflow while connection + approvals are top 2')
+  assert.equal(document.querySelector('.bt-goal-pod[data-overflow-open]'), null)
+  // Primary rows show connection alert and approval bar; overflow pods stay mounted but hidden.
+  assert.ok(document.querySelector('.bt-island-pod-item:not([hidden]) [data-tone="warn"]'), 'connection alert is rank 1')
+  assert.ok(document.querySelector('.bt-island-pod-item:not([hidden]) .bt-apv-bar'), 'approvals is rank 2')
+  const hiddenGoalItem = document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')
+  assert.ok(hiddenGoalItem, 'goal pod remains mounted in stable slot')
+  assert.equal(hiddenGoalItem.hidden, true, 'goal is hidden in overflow while connection + approvals are top 2')
 
-  // Clicking +3 more closes open approval panel and reveals hidden pods inside one scrollable panel.
+  // Clicking +3 more closes open approval panel and reveals hidden pods in-place inside .bt-goal-pod.
   await act(async () => { moreBtn.click() })
   assert.deepEqual(closedCalls, ['closeApproval'])
   // Re-render with approvalOpen cleared (as host UI store does when closeApproval fires).
   await act(async () => { root.render(h(RealHeaderPill, props({ approvalOpen: null }))) })
-  const overflowPanel = document.querySelector('.bt-island-overflow-panel')
-  assert.ok(overflowPanel, 'overflow panel opens')
-  assert.ok(overflowPanel.querySelector('.bt-goal-bar'), 'goal pod renders inside overflow panel')
-  assert.ok(overflowPanel.querySelector('.bt-mw-island-bar'), 'member-work pod renders inside overflow panel')
+  const overflowPod = document.querySelector('.bt-goal-pod[data-overflow-open]')
+  assert.ok(overflowPod, 'overflow tray opens in-place')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')?.hidden, false, 'goal pod becomes visible in overflow tray')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="member-work"]')?.hidden, false, 'member-work pod becomes visible in overflow tray')
+  assert.ok(overflowPod.querySelector('.bt-goal-bar'), 'goal pod renders inside overflow tray')
+  assert.ok(overflowPod.querySelector('.bt-mw-island-bar'), 'member-work pod renders inside overflow tray')
 
-  // Pressing Escape closes the overflow panel.
+  // Pressing Escape closes the overflow tray.
   await act(async () => {
     document.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   })
-  assert.equal(document.querySelector('.bt-island-overflow-panel'), null, 'Escape closes overflow panel')
+  assert.equal(document.querySelector('.bt-goal-pod[data-overflow-open]'), null, 'Escape closes overflow tray')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')?.hidden, true, 'goal pod returns to hidden state')
 
-  // Opening again and clicking outside closes the overflow panel.
+  // Opening again and clicking outside closes the overflow tray.
   await act(async () => { document.querySelector('button.bt-island-more').click() })
-  assert.ok(document.querySelector('.bt-island-overflow-panel'))
+  assert.ok(document.querySelector('.bt-goal-pod[data-overflow-open]'))
   await act(async () => {
     document.body.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true }))
   })
-  assert.equal(document.querySelector('.bt-island-overflow-panel'), null, 'outside pointerdown closes overflow panel')
+  assert.equal(document.querySelector('.bt-goal-pod[data-overflow-open]'), null, 'outside pointerdown closes overflow tray')
 
   // ResizeObserver publishes --bt-island-height when collapsed, ignores taller .bt-head siblings,
   // and ignores open expansions.
@@ -1205,7 +1210,7 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   await act(async () => { roInstances.forEach(ro => ro.trigger()) })
   assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '108px', 'measures island height rather than inflated .bt-head height')
 
-  // Open the overflow panel (sets data-open) and grow mockHeight -> must NOT overwrite --bt-island-height.
+  // Open the overflow tray (sets data-open) and grow mockHeight -> must NOT overwrite --bt-island-height.
   await act(async () => { document.querySelector('button.bt-island-more').click() })
   assert.equal(island.hasAttribute('data-open'), true)
   mockHeight = 420
@@ -1229,15 +1234,60 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   await act(async () => { closingSlot.remove(); await delay(0) })
   assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '76px', 're-measures collapsed height once exit markers clear')
 
-  // When an open GoalBar is pushed into overflow by higher-priority pods (connection + approvals),
-  // showOverflowPanel opens automatically to keep the user's open GoalBar visible.
+  // When GoalBar is open while higher-priority pods (connection + approvals) are present,
+  // DynamicIsland promotes the open GoalBar into the visible primary rows without remounting it.
   await act(async () => { root.render(h(RealHeaderPill, props({ goalOpen: 'r1' }))) })
-  const autoOverflow = document.querySelector('.bt-island-overflow-panel')
-  assert.ok(autoOverflow, 'overflow panel opens automatically when an open pod moves into overflow')
-  assert.ok(autoOverflow.querySelector('.bt-goal-bar'), 'open GoalBar remains mounted inside overflow panel')
+  const promotedGoalItem = document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')
+  assert.ok(promotedGoalItem && promotedGoalItem.hidden === false, 'open GoalBar is promoted to visible primary rows')
+  assert.ok(promotedGoalItem.querySelector('.bt-goal-bar'), 'open GoalBar remains mounted')
+
+  // GoalCompose draft text survives when connection + approvals arrive while typing.
+  const noGoalRoom = { ...room, goal: undefined }
+  const noGoalRoster = { ...teamRoster, roomsById: { r1: noGoalRoom } }
+  const composeProps = (withConn) => ({
+    ...props({ goalCompose: 'r1' }),
+    useRoster: hook(noGoalRoster),
+    useConnection: hook(withConn ? { status: 'reconnecting' } : { status: 'connected' }),
+  })
+  await act(async () => { root.render(h(RealHeaderPill, composeProps(false))) })
+  const briefBox = document.querySelector('#bt-goal-brief')
+  assert.ok(briefBox, 'GoalCompose textarea renders')
+  const propsKey = Object.keys(briefBox).find(k => k.startsWith('__reactProps$'))
+  assert.ok(propsKey, 'GoalCompose textarea has React props fiber')
+  await act(async () => {
+    briefBox[propsKey].onChange({ target: { value: 'Draft release plan' }, currentTarget: briefBox })
+  })
+  assert.equal(document.querySelector('#bt-goal-brief')?.value, 'Draft release plan')
+  assert.equal(document.querySelector('.bt-goal-compose button.bt-send')?.disabled, false, 'Start button enables when brief is non-empty')
+  await act(async () => { root.render(h(RealHeaderPill, composeProps(true))) })
+  const briefBoxAfter = document.querySelector('#bt-goal-brief')
+  assert.ok(briefBoxAfter === briefBox, 'GoalCompose textarea DOM node is not remounted when connection arrives')
+  assert.equal(briefBoxAfter.value, 'Draft release plan', 'GoalCompose draft text is preserved')
+  assert.equal(document.querySelector('.bt-goal-compose button.bt-send')?.disabled, false, 'Start button stays enabled with preserved draft')
+
+  // Transitioning from plain .bt-pill (no island) directly into an open island (goalCompose)
+  // must NOT leave stale 40px inline --bt-island-height or data-bt-island-measured overriding body[data-bt-goal].
+  const plainProps = {
+    ...props({}),
+    useRoster: hook({ ...noGoalRoster, learning: { pending: [] } }),
+    useConnection: hook({ status: 'connected' }),
+    useWork: hook({ bots: {}, rooms: {}, approvals: [] }),
+    useComputer: hook({ asks: {}, leases: [] }),
+  }
+  await act(async () => { root.render(h(RealHeaderPill, plainProps)) })
+  assert.ok(document.querySelector('.bt-island') === null, 'plain pill renders without .bt-island')
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', 'plain pill does not stamp inline --bt-island-height')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, 'plain pill does not set data-bt-island-measured')
+  await act(async () => {
+    root.render(h(RealHeaderPill, { ...plainProps, useUi: hook({ goalCompose: 'r1' }) }))
+  })
+  assert.ok(document.querySelector('.bt-island[data-open]'), 'island mounts directly in open state')
+  assert.equal(document.body.hasAttribute('data-bt-goal'), true, 'body[data-bt-goal] fallback attribute is active')
+  assert.equal(document.body.style.getPropertyValue('--bt-island-height'), '', 'open-on-mount island leaves --bt-island-height unset so CSS fallback applies')
+  assert.equal(document.body.hasAttribute('data-bt-island-measured'), false, 'open-on-mount island does not set data-bt-island-measured')
 })
 
-test('DynamicIsland springs width on topActions/hasOverflow changes and announces unmounted overflow pods via persistent live regions', async (t) => {
+test('DynamicIsland defaults to uncapped rows, preserves mounted pod instances across overflow transitions, springs width, and announces overflow pods via persistent live regions', async (t) => {
   const islandBundle = await build({
     entryPoints: [fileURLToPath(new URL('../src/client/ui/island.js', import.meta.url))],
     bundle: true, format: 'cjs', platform: 'node', write: false,
@@ -1287,6 +1337,15 @@ test('DynamicIsland springs width on topActions/hasOverflow changes and announce
     },
   })
   const { DynamicIsland } = localMod.exports
+  let voiceMounts = 0
+  let voiceUnmounts = 0
+  function StatefulVoicePod() {
+    React.useEffect(() => {
+      voiceMounts += 1
+      return () => { voiceUnmounts += 1 }
+    }, [])
+    return h('div', { className: 'p-voice' }, 'Live voice')
+  }
   const pods = [
     { id: 'p1', node: h('div', { className: 'p1' }, 'Primary 1'), announcement: 'Primary status' },
     { id: 'p2', node: h('div', { className: 'p2' }, 'Primary 2') },
@@ -1295,10 +1354,23 @@ test('DynamicIsland springs width on topActions/hasOverflow changes and announce
   ]
   root = createRoot(document.getElementById('mount'))
   let islandWidth = 380
+
+  // 0. Default maxVisiblePods is 0 (uncapped) so Classic StandaloneIsland keeps all 3 pods visible.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: null,
+      pods: pods.slice(0, 3),
+      morphKey: 'classic',
+    }))
+  })
+  assert.equal(document.querySelector('button.bt-island-more'), null, 'uncapped by default (no +N more chip)')
+  assert.equal(document.querySelectorAll('.bt-island-pod-item:not([hidden])').length, 3, 'all 3 pods visible by default')
+
   await act(async () => {
     root.render(h(DynamicIsland, {
       pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
       pods: pods.slice(0, 2),
+      maxVisiblePods: 2,
       morphKey: 'closed',
     }))
   })
@@ -1314,6 +1386,7 @@ test('DynamicIsland springs width on topActions/hasOverflow changes and announce
       pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
       topActions: h('button', { type: 'button', className: 'bt-pill-mem-btn' }, 'Memory updated'),
       pods: pods.slice(0, 2),
+      maxVisiblePods: 2,
       morphKey: 'closed',
     }))
   })
@@ -1326,25 +1399,71 @@ test('DynamicIsland springs width on topActions/hasOverflow changes and announce
     root.render(h(DynamicIsland, {
       pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
       pods: pods.slice(0, 2),
+      maxVisiblePods: 2,
       morphKey: 'closed',
     }))
   })
   assert.ok(animateCalls.length >= 1, 'topActions dismissal triggers spring morph animation')
 
-  // 3. Adding overflow pods triggers useMorph (380 -> 460) and announces unmounted overflow pods via persistent live regions.
+  // 3. Adding overflow pods triggers useMorph (380 -> 460), keeps overflow DOM mounted-but-hidden,
+  //    and announces overflow pods via persistent live regions.
   animateCalls.length = 0
   islandWidth = 460
   await act(async () => {
     root.render(h(DynamicIsland, {
       pill: h('button', { type: 'button', className: 'bt-pill' }, 'Team'),
       pods,
+      maxVisiblePods: 2,
       morphKey: 'closed',
     }))
   })
   assert.ok(animateCalls.length >= 1, 'hasOverflow change triggers spring morph animation')
-  assert.equal(document.querySelector('.p3'), null, 'overflow pod DOM remains unmounted while collapsed')
+  const p3Slot = document.querySelector('.bt-island-pod-item[data-pod-id="p3"]')
+  assert.ok(p3Slot, 'overflow pod remains mounted in stable slot')
+  assert.equal(p3Slot.hidden, true, 'overflow pod is hidden while collapsed')
   const politeLive = island.querySelector('.bt-sr[aria-live="polite"]')
   const assertiveLive = island.querySelector('.bt-sr[aria-live="assertive"]')
   assert.equal(politeLive?.textContent, 'Primary status. Overflow polite update')
   assert.equal(assertiveLive?.textContent, 'Overflow critical alert')
+
+  // 4. Stateful pod (e.g. LiveVoicePod) is never unmounted when pushed into overflow or pinned visible.
+  voiceMounts = 0
+  voiceUnmounts = 0
+  const voicePod = { id: 'live-voice', node: h(StatefulVoicePod), open: false, pinVisible: true }
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Bot'),
+      pods: [pods[1], voicePod],
+      maxVisiblePods: 2,
+      morphKey: 'voice',
+    }))
+  })
+  assert.equal(voiceMounts, 1)
+  assert.equal(voiceUnmounts, 0)
+  // Higher-priority pod arrives -> live-voice stays visible via pinVisible and never unmounts.
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Bot'),
+      pods: [pods[0], pods[1], voicePod],
+      maxVisiblePods: 2,
+      morphKey: 'voice',
+    }))
+  })
+  assert.equal(voiceMounts, 1, 'live-voice does not remount')
+  assert.equal(voiceUnmounts, 0, 'live-voice does not unmount')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="live-voice"]')?.hidden, false, 'pinVisible keeps live-voice in visible rows')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="p2"]')?.hidden, true, 'non-pinned p2 moves to hidden overflow')
+  // Even when a pod without pinVisible moves into overflow, it stays mounted without unmounting.
+  const unpinnedVoice = { id: 'live-voice', node: h(StatefulVoicePod), open: false }
+  await act(async () => {
+    root.render(h(DynamicIsland, {
+      pill: h('button', { type: 'button', className: 'bt-pill' }, 'Bot'),
+      pods: [pods[0], pods[1], unpinnedVoice],
+      maxVisiblePods: 2,
+      morphKey: 'voice',
+    }))
+  })
+  assert.equal(voiceMounts, 1, 'overflow transition never remounts pod')
+  assert.equal(voiceUnmounts, 0, 'overflow transition never unmounts pod')
+  assert.equal(document.querySelector('.bt-island-pod-item[data-pod-id="live-voice"]')?.hidden, true, 'unpinned pod hides in-place without unmounting')
 })

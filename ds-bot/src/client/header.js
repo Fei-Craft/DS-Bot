@@ -502,6 +502,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         useSidebarPref,
       }),
       open: liveVoiceOpen,
+      pinVisible: true,
     } : null,
     showComputer ? {
       id: 'computer',
@@ -569,25 +570,42 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     return () => { delete document.body.dataset.btGoal }
   }, [podRows])
   const headRef = useRef(null)
+  const measuredPodRowsRef = useRef(0)
   const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen
-  // Observe the collapsed header height and publish --bt-island-height so transcript
+  // Observe the collapsed .bt-island height and publish --bt-island-height so transcript
   // padding and top fade track the real island height without jumping when panels open.
+  // Never stamp plain .bt-pill's 40px into inline CSS so body[data-bt-goal] fallbacks stay
+  // active whenever the island first mounts expanded or while its lazy chunk is loading.
   useEffect(() => {
     if (typeof document === 'undefined' || typeof ResizeObserver !== 'function') return undefined
     const head = headRef.current
     const body = document.body
     if (!head || !body?.style) return undefined
-    const targetOf = () => head.querySelector?.('.bt-island, .bt-pill-shell, .bt-pill') ?? head
+    const clearMeasured = () => {
+      measuredPodRowsRef.current = 0
+      body.style.removeProperty('--bt-island-height')
+      if (body.dataset) delete body.dataset.btIslandMeasured
+    }
+    const targetOf = () => head.querySelector?.('.bt-island') ?? head
     const measure = () => {
-      const target = targetOf()
-      const island = target?.classList?.contains?.('bt-island') ? target : head.querySelector?.('.bt-island')
-      if (island && (island.hasAttribute('data-open') || island.hasAttribute('data-morph') || island.querySelector?.('.bt-island-slot[data-closing]'))) {
+      if (!showIsland) {
+        clearMeasured()
         return
       }
-      const targetHeight = target?.getBoundingClientRect?.().height ?? 0
+      const island = head.querySelector?.('.bt-island')
+      if (!island) {
+        clearMeasured()
+        return
+      }
+      if (island.hasAttribute('data-open') || island.hasAttribute('data-morph') || island.querySelector?.('.bt-island-slot[data-closing]')) {
+        if (measuredPodRowsRef.current !== podRows) clearMeasured()
+        return
+      }
+      const targetHeight = island.getBoundingClientRect?.().height ?? 0
       const measured = targetHeight > 0 ? targetHeight : (head.getBoundingClientRect?.().height ?? 0)
       const height = Math.ceil(measured)
       if (height <= 0) return
+      measuredPodRowsRef.current = podRows
       const next = `${height}px`
       if (body.style.getPropertyValue?.('--bt-island-height') !== next) {
         body.style.setProperty('--bt-island-height', next)
@@ -629,6 +647,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     }
   }, [showIsland, podRows, islandExpanded, memoryNotice])
   useEffect(() => () => {
+    measuredPodRowsRef.current = 0
     if (typeof document === 'undefined') return
     document.body?.style?.removeProperty?.('--bt-island-height')
     if (document.body?.dataset) delete document.body.dataset.btIslandMeasured

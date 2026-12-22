@@ -50229,7 +50229,7 @@ function DynamicIsland({
   pill,
   topActions = null,
   pods = [],
-  maxVisiblePods = 2,
+  maxVisiblePods = 0,
   compactBadge = null,
   hoverReveal = false,
   expanded = false,
@@ -50245,8 +50245,21 @@ function DynamicIsland({
   const [overflowOpen, setOverflowOpen] = (0, import_react12.useState)(false);
   const visiblePods = pods.filter((entry) => entry && entry.node !== null && entry.node !== void 0);
   const cap = Number.isInteger(maxVisiblePods) && maxVisiblePods > 0 ? maxVisiblePods : visiblePods.length;
-  const primaryPods = visiblePods.slice(0, cap);
-  const overflowPods = visiblePods.slice(cap);
+  const primarySet = /* @__PURE__ */ new Set();
+  if (cap >= visiblePods.length) {
+    for (const entry of visiblePods) primarySet.add(entry);
+  } else {
+    for (const entry of visiblePods) {
+      if (primarySet.size >= cap) break;
+      if (entry.open === true || entry.pinVisible === true) primarySet.add(entry);
+    }
+    for (const entry of visiblePods) {
+      if (primarySet.size >= cap) break;
+      if (!primarySet.has(entry)) primarySet.add(entry);
+    }
+  }
+  const primaryPods = visiblePods.filter((entry) => primarySet.has(entry));
+  const overflowPods = visiblePods.filter((entry) => !primarySet.has(entry));
   const hasPods = primaryPods.length > 0;
   const hasOverflow = overflowPods.length > 0;
   const primaryOpen = primaryPods.some((entry) => entry.open === true);
@@ -50299,20 +50312,6 @@ function DynamicIsland({
     if (expanded || primaryOpen || overflowPodOpen) onClose?.();
     setOverflowOpen(true);
   };
-  const overflowPanel = hasOverflow ? (0, import_react12.createElement)(
-    IslandPanel,
-    {
-      label: t("More status items"),
-      className: "bt-island-overflow-panel"
-    },
-    overflowPods.map((entry, idx) => (0, import_react12.createElement)(
-      import_react12.Fragment,
-      { key: entry.id ?? `ov-${idx}` },
-      idx > 0 ? (0, import_react12.createElement)("span", { className: "bt-island-sep", "aria-hidden": true }) : null,
-      entry.node
-    ))
-  ) : null;
-  const overflowSlot = useIslandExit(showOverflowPanel, overflowPanel);
   const overflowChip = hasOverflow ? (0, import_react12.createElement)("button", {
     type: "button",
     className: "bt-island-chip bt-island-more",
@@ -50343,14 +50342,24 @@ function DynamicIsland({
     hasTop ? (0, import_react12.createElement)("div", { className: "bt-island-top" }, pill, topActions, compact2 ? compactBadge : null, overflowChip) : null,
     compact2 || !hasPods ? null : (0, import_react12.createElement)(
       "div",
-      { className: "bt-goal-pod" },
-      primaryPods.map((entry, idx) => (0, import_react12.createElement)(
-        import_react12.Fragment,
-        { key: entry.id ?? idx },
-        idx > 0 ? (0, import_react12.createElement)("span", { className: "bt-island-sep", "aria-hidden": true }) : null,
-        entry.node
-      )),
-      overflowSlot
+      {
+        className: "bt-goal-pod",
+        "data-overflow-open": showOverflowPanel || void 0,
+        role: showOverflowPanel ? "region" : void 0,
+        "aria-label": showOverflowPanel ? t("More status items") : void 0
+      },
+      visiblePods.map((entry, idx) => {
+        const isOverflow = !primarySet.has(entry);
+        const isHidden = isOverflow && !showOverflowPanel;
+        return (0, import_react12.createElement)("div", {
+          key: entry.id ?? idx,
+          className: "bt-island-pod-item",
+          "data-pod-id": entry.id,
+          "data-overflow": isOverflow ? "" : void 0,
+          hidden: isHidden || void 0,
+          "aria-hidden": isHidden || void 0
+        }, entry.node);
+      })
     )
   );
 }
@@ -50380,7 +50389,10 @@ var ISLAND_CSS = `
 :where(.bt-island-slot[data-closing]:not(:last-child)){display:none}
 :where(.bt-island-slot[data-closing])>*{position:absolute;left:0;top:0;width:var(--bt-slot-w)}
 :where(.bt-island-panel-body){display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;max-height:min(60vh,520px);overflow:auto}
-:where(.bt-island-overflow-panel .bt-island-panel-body){gap:0;padding:4px 0}
+:where(.bt-island-pod-item){display:flex;flex-direction:column;min-width:0}
+:where(.bt-island-pod-item[hidden]){display:none}
+:where(.bt-island-pod-item:not([hidden])~.bt-island-pod-item:not([hidden]))::before{content:"";flex:none;height:.5px;margin:0 12px;background:var(--bt-line)}
+:where(.bt-goal-pod[data-overflow-open]){max-height:min(60vh,520px);overflow-y:auto;overflow-x:hidden}
 :where(.bt-island-more){margin-left:auto}
 :where(.bt-island-more[data-active]){background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
 :where(.bt-island-more:focus-visible){outline:2px solid var(--bt-accent);outline-offset:1px}
@@ -115097,7 +115109,7 @@ function GoalIslandPod({ room: room2, goal, view, open, composing, roomWork, ros
     panelSlot
   );
 }
-function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null }) {
+function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = null, approvalOpen = false, approvalsCount = 0, taskPod = null, taskOpen = false, taskCount = 0, taskHoverReveal = false, taskBadge = null, extraPods = [], extraOpen = false, onCloseExtra = null, roomWork, roster, actions, pill, topActions = null, maxVisiblePods = 2 }) {
   const hasApprovals = approvalPod !== null;
   const hasTasks = taskPod !== null;
   const apvExpanded = approvalOpen && hasApprovals && !extraOpen;
@@ -115108,7 +115120,7 @@ function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = nu
     ...extraPods,
     hasApprovals ? { id: "approvals", node: approvalPod, open: apvExpanded } : null,
     hasTasks ? { id: "tasks", node: taskPod, open: taskExpanded } : null,
-    hasGoalRow ? { id: "goal", node: (0, import_react117.createElement)(GoalIslandPod, { room: room2, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null
+    hasGoalRow ? { id: "goal", node: (0, import_react117.createElement)(GoalIslandPod, { room: room2, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing, pinVisible: composing } : null
   ]);
   const extraKey = extraPods.map((p) => `${p.id}:${p.open ? `1:${p.count ?? ""}` : "0"}`).join(",");
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? "goal" : composing ? "compose" : `closed:${extraKey}`;
@@ -115123,6 +115135,7 @@ function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = nu
     pill,
     topActions,
     pods,
+    maxVisiblePods,
     compactBadge: taskBadge,
     hoverReveal: taskHoverReveal && hasTasks && !hasGoalRow && !hasApprovals && extraPods.length === 0,
     expanded: goalExpanded || apvExpanded || taskExpanded || extraOpen,
@@ -119262,7 +119275,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         useFrame,
         useSidebarPref
       }),
-      open: liveVoiceOpen
+      open: liveVoiceOpen,
+      pinVisible: true
     } : null,
     showComputer ? {
       id: "computer",
@@ -119329,23 +119343,38 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     };
   }, [podRows]);
   const headRef = (0, import_react124.useRef)(null);
+  const measuredPodRowsRef = (0, import_react124.useRef)(0);
   const islandExpanded = goalOpen || goalCompose || approvalOpen || extraOpen;
   (0, import_react124.useEffect)(() => {
     if (typeof document === "undefined" || typeof ResizeObserver !== "function") return void 0;
     const head = headRef.current;
     const body = document.body;
     if (!head || !body?.style) return void 0;
-    const targetOf = () => head.querySelector?.(".bt-island, .bt-pill-shell, .bt-pill") ?? head;
+    const clearMeasured = () => {
+      measuredPodRowsRef.current = 0;
+      body.style.removeProperty("--bt-island-height");
+      if (body.dataset) delete body.dataset.btIslandMeasured;
+    };
+    const targetOf = () => head.querySelector?.(".bt-island") ?? head;
     const measure = () => {
-      const target = targetOf();
-      const island = target?.classList?.contains?.("bt-island") ? target : head.querySelector?.(".bt-island");
-      if (island && (island.hasAttribute("data-open") || island.hasAttribute("data-morph") || island.querySelector?.(".bt-island-slot[data-closing]"))) {
+      if (!showIsland) {
+        clearMeasured();
         return;
       }
-      const targetHeight = target?.getBoundingClientRect?.().height ?? 0;
+      const island = head.querySelector?.(".bt-island");
+      if (!island) {
+        clearMeasured();
+        return;
+      }
+      if (island.hasAttribute("data-open") || island.hasAttribute("data-morph") || island.querySelector?.(".bt-island-slot[data-closing]")) {
+        if (measuredPodRowsRef.current !== podRows) clearMeasured();
+        return;
+      }
+      const targetHeight = island.getBoundingClientRect?.().height ?? 0;
       const measured = targetHeight > 0 ? targetHeight : head.getBoundingClientRect?.().height ?? 0;
       const height = Math.ceil(measured);
       if (height <= 0) return;
+      measuredPodRowsRef.current = podRows;
       const next = `${height}px`;
       if (body.style.getPropertyValue?.("--bt-island-height") !== next) {
         body.style.setProperty("--bt-island-height", next);
@@ -119383,6 +119412,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     };
   }, [showIsland, podRows, islandExpanded, memoryNotice]);
   (0, import_react124.useEffect)(() => () => {
+    measuredPodRowsRef.current = 0;
     if (typeof document === "undefined") return;
     document.body?.style?.removeProperty?.("--bt-island-height");
     if (document.body?.dataset) delete document.body.dataset.btIslandMeasured;
