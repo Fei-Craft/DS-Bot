@@ -211,9 +211,9 @@ function buildInitiativePrompt(signal, { tier, approvedByHuman, receiptShortTag 
   if (receiptShortTag) lines.push(`Delivery receipt tag: ${receiptShortTag}`)
   lines.push(
     'Requirements:',
-    '- Verify your result with real checks before finishing and include an honest "Not tried" line for anything unverified.',
-    '- Keep changes locally reversible (use draft files or an isolated feature branch if in a Git repository).',
-    '- Never cross L3 redlines without explicit user approval (no unapproved external/public messages, deleting user data, spending money, escaping workspace boundaries, pushing protected branches, or auto-merging into main).',
+    '- Work strictly inside the Bot workspace using built-in file read/edit/apply_patch tools and read-only inspection commands (e.g. `git status`, `git diff`, `rg`, `grep`).',
+    '- Self-check your deliverable before finishing, summarize concrete evidence, and include an honest "Not tried" line for anything requiring explicit user execution (such as Git branch/commit/push, external test runners, peer-Bot delegation, or external sends).',
+    '- Never cross L3 redlines without explicit user approval (no unapproved external/public messages, deleting user data, spending money, escaping workspace boundaries, mutating Git commands/pushes, or unverified shell interpreters).',
   )
   return lines.join('\n\n')
 }
@@ -421,6 +421,13 @@ export function install(rt) {
           finalizeActiveTurn(botId, item, { status: 'failed', error: delivery.turnEndKind ?? delivery.error ?? delivery.status })
           continue
         }
+        if (delivery.status === 'aborted' && delivery.cancelCause === 'interrupted') {
+          // Host crash / process interruption (`cancelCause: 'interrupted'` from `dsh-adapter.js`)
+          // is NOT a user Stop cancellation; recover cleanly instead of burying as terminal `cancelled`.
+          removeActiveTurn(botId, item.oppId)
+          evicted.push({ ...item, interruptedByCrash: true })
+          continue
+        }
         if (delivery.status === 'aborted' || delivery.status === 'canceled' || delivery.status === 'cancelled') {
           finalizeActiveTurn(botId, item, { status: 'cancelled', error: 'aborted_before_eviction' })
           continue
@@ -436,12 +443,13 @@ export function install(rt) {
     if (existsSync(dbPath) && rt.readOnly?.() === undefined) {
       try {
         const conn = ensureDb({ write: true })
-        const stopStmt = conn.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = 'turn_orphaned', updated_at = ? WHERE id = ? AND status IN ('running', 'approved_running')")
-        const reopenStmt = conn.prepare("UPDATE opportunities SET status = 'pending', deferred_reason = 'turn_orphaned', exchange_id = NULL, updated_at = ? WHERE id = ? AND status IN ('running', 'approved_running')")
+        const stopStmt = conn.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = ?, updated_at = ? WHERE id = ? AND status IN ('running', 'approved_running')")
+        const reopenStmt = conn.prepare("UPDATE opportunities SET status = 'pending', deferred_reason = ?, exchange_id = NULL, updated_at = ? WHERE id = ? AND status IN ('running', 'approved_running')")
         for (const item of evicted) {
           if (!item.oppId) continue
-          if (item.approvedByHuman === true) reopenStmt.run(nowMs, item.oppId)
-          else stopStmt.run(nowMs, item.oppId)
+          const reason = item.interruptedByCrash ? 'host_restarted' : 'turn_orphaned'
+          if (item.approvedByHuman === true) reopenStmt.run(reason, nowMs, item.oppId)
+          else stopStmt.run(reason, nowMs, item.oppId)
         }
         rt.inboxChanged?.()
       } catch {}
@@ -683,6 +691,18 @@ export function install(rt) {
       } else if (delivery.status === 'failed') {
         finalizeActiveTurn(row.bot_id, entryShape, { status: 'failed', error: delivery.error ?? 'turn_failed_before_restart' })
         reconciled += 1
+      } else if (delivery.status === 'aborted' && delivery.cancelCause === 'interrupted') {
+        // Unclean host crash / process interruption (`cancelCause: 'interrupted'` in `dsh-adapter.js`)
+        // MUST NOT be misclassified as user-initiated terminal `cancelled`: reopen human-approved
+        // proposals to Inbox and mark unprompted rows `stopped` (`host_restarted`) so work is not lost.
+        if (approvedByHuman) {
+          conn.prepare("UPDATE opportunities SET status = 'pending', deferred_reason = 'host_restarted', exchange_id = NULL, updated_at = ? WHERE id = ?")
+            .run(nowMs, row.id)
+        } else {
+          conn.prepare("UPDATE opportunities SET status = 'stopped', deferred_reason = 'host_restarted', updated_at = ? WHERE id = ?")
+            .run(nowMs, row.id)
+        }
+        reconciled += 1
       } else if (delivery.status === 'aborted' || delivery.status === 'canceled' || delivery.status === 'cancelled') {
         finalizeActiveTurn(row.bot_id, entryShape, { status: 'cancelled', error: 'aborted_before_restart' })
         reconciled += 1
@@ -888,10 +908,10 @@ export function install(rt) {
 
     const recent = conn.prepare(`
       SELECT outcome FROM trust_events
-      WHERE bot_id = ?
+      WHERE bot_id = ? AND autonomy_at_event = ?
       ORDER BY created_at DESC
       LIMIT 12
-    `).all(botId)
+    `).all(botId, currentTier)
     // Only count explicit user acceptances (`accepted`), NEVER unreviewed automatic runs.
     const accepted = recent.filter(r => r.outcome === 'accepted').length
     const rejects = recent.filter(r => r.outcome === 'dismissed' || r.outcome === 'failed').length
@@ -1670,9 +1690,13 @@ export function install(rt) {
         }
       }
 
-      // Check per-category preference demotion (visible & reversible)
+      // Check per-category preference demotion (visible & reversible) AND local-agent CLI
+      // enforcement boundary: local CLI Bots (Claude Code / Codex / OpenCode) execute tools
+      // outside DSH's `tools/pre-execute` (`autonomyGate`), so unprompted work ALWAYS surfaces
+      // as an explicit proposal card (`controlled`) for user confirmation instead of auto-waking!
+      const isLocalCliBot = rt.isLocalAgentRef?.(bot.model ?? bot.appliedModel) === true
       const catPref = getCategoryPref(conn, bot.id, signal.category)
-      const effectiveTier = catPref?.demoted_to === 'controlled' ? 'controlled' : autonomy
+      const effectiveTier = (isLocalCliBot || catPref?.demoted_to === 'controlled') ? 'controlled' : autonomy
 
       // Route A: `controlled` mode OR L2 high-impact/ambiguous trade-off -> surface proposal card only!
       if (effectiveTier === 'controlled' || signal.riskTier === 'L2') {

@@ -214,6 +214,14 @@ export function evaluateAutonomyBoundary(actionRequest, {
   // L3 constitutional redlines: sealed in code even in `autonomous` mode.
   if (action === 'public_message' || action === 'public_comment' || action === 'external_send') {
     if (!approvedByHuman) {
+      if (req.reason === 'autonomy_delegation_or_config_mutation') {
+        return {
+          allowed: false,
+          riskTier: 'L3',
+          code: 'boundary/l3-delegation-blocked',
+          reason: 'Delegating to peer Bots, changing team/Bot configuration, or creating deferred schedules is blocked during autonomous turns.',
+        }
+      }
       return {
         allowed: false,
         riskTier: 'L3',
@@ -224,6 +232,22 @@ export function evaluateAutonomyBoundary(actionRequest, {
   }
   if (action === 'delete_user_data' || action === 'destructive_overwrite') {
     if (!approvedByHuman) {
+      if (req.reason === 'git_hook_capable_subcommand' || req.reason === 'git_config_override' || req.reason === 'git_unsafe_global_flag' || req.reason === 'git_unsafe_repo_config' || req.reason === 'git_unverified_subcommand' || req.reason === 'git_grep_pager_exec' || req.reason === 'git_unsafe_subcommand_flag') {
+        return {
+          allowed: false,
+          riskTier: 'L3',
+          code: 'boundary/l3-unverified-git',
+          reason: 'Mutating or hook-capable Git commands are blocked in raw shell during autonomous turns; edit workspace files directly and ask the user for Git branch/commit/push actions.',
+        }
+      }
+      if (req.reason === 'unverified_shell_executable' || req.reason === 'unverified_interpreter_exec' || req.reason === 'unverified_code_execution' || req.reason === 'nested_shell_eval' || req.reason === 'unverified_write_flag' || req.reason === 'unverified_pwsh_flag' || req.reason === 'pwsh_unverified_syntax' || req.reason === 'dynamic_shell_expansion' || req.reason === 'compound_shell_syntax' || req.reason === 'unclosed_shell_quote' || req.reason === 'shell_heredoc_blocked' || req.reason === 'unsafe_env_override' || req.reason === 'wrapper_flags_blocked' || req.reason === 'shell_function_indirection' || req.reason === 'fd_exec_blocked' || req.reason === 'sort_exec_blocked') {
+        return {
+          allowed: false,
+          riskTier: 'L3',
+          code: 'boundary/l3-unverified-shell',
+          reason: 'Unverified shell executables, interpreters, and dynamic shell syntax are blocked during autonomous turns; use built-in file tools or allowlisted read-only inspection commands.',
+        }
+      }
       return {
         allowed: false,
         riskTier: 'L3',
@@ -304,6 +328,7 @@ export function evaluateAutonomyBoundary(actionRequest, {
 // (e.g. `git push origin "main"`, `git push origin 'master'`, `rm -rf /data && rm -rf /tmp/ok`)
 // cannot bypass constitutional L3 redlines. When `powerShell` is true (`pwsh`), `\` is a
 // literal character (never an escape), preventing backslash-quote desynchronization.
+// Unquoted `#` comments skip to end-of-line so unpaired quotes in comments cannot desync lines.
 function splitShellSegments(command, { powerShell = false } = {}) {
   const segments = []
   let current = ''
@@ -329,6 +354,10 @@ function splitShellSegments(command, { powerShell = false } = {}) {
     if (quote === 2) {
       current += ch
       if (ch === '"') quote = 0
+      continue
+    }
+    if (ch === '#' && (powerShell || i === 0 || /[\s;|&()]/.test(command[i - 1]))) {
+      while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
       continue
     }
     if (ch === '\'') { quote = 1; current += ch; continue }
@@ -436,8 +465,9 @@ function basenameLower(tok) {
 }
 
 // Quote-aware detector for dynamic shell expansion (`$(...)`, backticks, `<(...)`, `>(...)`,
-// unquoted/double-quoted `$VAR` / `${VAR}`, and unquoted Windows `%VAR%`).
-// Single-quoted POSIX literals (`'Price $10, `code`, $(text)'`) do NOT expand and are allowed.
+// POSIX `$'...'` ANSI-C / `$"..."` locale quoting, unquoted/double-quoted `$VAR` / `${VAR}` / `$$`,
+// and unquoted Windows `%VAR%`). Single-quoted POSIX literals (`'Price $10, `code`, $(text)'`)
+// do NOT expand and are allowed.
 function hasUnquotedDynamicShellExpansion(command, { powerShell = false } = {}) {
   let quote = 0 // 0 none, 1 single, 2 double
   let escaped = false
@@ -452,15 +482,51 @@ function hasUnquotedDynamicShellExpansion(command, { powerShell = false } = {}) 
     if (quote === 2) {
       if (ch === '"') { quote = 0; continue }
       if (ch === '`') return true
-      if (ch === '$' && i + 1 < command.length && /[({\w@*#?!-]/.test(command[i + 1])) return true
+      if (ch === '$' && i + 1 < command.length && /[({\w@*#?!$-]/.test(command[i + 1])) return true
+      continue
+    }
+    if (ch === '#' && (powerShell || i === 0 || /[\s;|&()]/.test(command[i - 1]))) {
+      while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
       continue
     }
     if (ch === '\'') { quote = 1; continue }
     if (ch === '"') { quote = 2; continue }
     if (ch === '`') return true
     if ((ch === '<' || ch === '>') && command[i + 1] === '(') return true
-    if (ch === '$' && i + 1 < command.length && /[({\w@*#?!-]/.test(command[i + 1])) return true
+    if (ch === '$' && i + 1 < command.length && /[({\w@*#?!'"$-]/.test(command[i + 1])) return true
     if (ch === '%' && /^%[A-Za-z_][A-Za-z0-9_]*%/.test(command.slice(i))) return true
+  }
+  return false
+}
+
+// Fail closed on PowerShell-specific syntax that can desynchronize quote boundaries or inject
+// hidden arguments: here-strings (`@'...'@`, `@"..."@`), block comments (`<#...#>`), array/hash
+// subexpressions (`@(...)`, `@{...}`), and parameter splatting (`@params`).
+function hasUnquotedPowerShellUnsafeSyntax(command) {
+  let quote = 0
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]
+    if (quote === 1) {
+      if (ch === '\'') quote = 0
+      continue
+    }
+    if (quote === 2) {
+      if (ch === '"') quote = 0
+      continue
+    }
+    if (ch === '<' && command[i + 1] === '#') return true
+    if (ch === '#' && command[i + 1] === '>') return true
+    if (ch === '#') {
+      while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
+      continue
+    }
+    if (ch === '@') {
+      const next = command[i + 1] ?? ''
+      if (next === '\'' || next === '"' || next === '(' || next === '{') return true
+      if ((i === 0 || /[\s;|&]/.test(command[i - 1])) && /[A-Za-z_]/.test(next)) return true
+    }
+    if (ch === '\'') { quote = 1; continue }
+    if (ch === '"') { quote = 2; continue }
   }
   return false
 }
@@ -484,6 +550,10 @@ function hasUnquotedCompoundSyntax(command, { powerShell = false } = {}) {
     if (!powerShell && ch === '\\' && quote !== 1) { escaped = true; continue }
     if (quote === 1) { if (ch === '\'') quote = 0; continue }
     if (quote === 2) { if (ch === '"') quote = 0; continue }
+    if (ch === '#' && (powerShell || i === 0 || /[\s;|&()]/.test(command[i - 1]))) {
+      while (i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') i += 1
+      continue
+    }
     if (ch === '\'') { quote = 1; continue }
     if (ch === '"') { quote = 2; continue }
     if (ch === '(' || ch === ')' || ch === '{' || ch === '}') return true
@@ -768,6 +838,13 @@ export function inspectShellRedlinesAll(command, {
   const requests = []
   let currentCwd = typeof cwd === 'string' && cwd.trim() !== '' ? cwd.trim() : null
 
+  // Fail closed on PowerShell here-strings (`@'...'@`/`@"..."@`), block comments (`<#...#>`),
+  // and `@splat` parameter injection BEFORE quote/segment splitting.
+  if (powerShell && hasUnquotedPowerShellUnsafeSyntax(cmd)) {
+    requests.push({ action: 'delete_user_data', reason: 'pwsh_unverified_syntax' })
+    return requests
+  }
+
   // Fail closed on unclosed quotes/dangling escapes (prevents quote desynchronization across POSIX & pwsh).
   if (topUnclosedQuote) {
     requests.push({ action: 'delete_user_data', reason: 'unclosed_shell_quote' })
@@ -912,15 +989,60 @@ export function inspectShellRedlinesAll(command, {
         requests.push({ action: 'delete_user_data', reason: 'unverified_interpreter_exec' })
         continue
       }
+      // Validate ALL write surfaces of DS Bot's bundled `office.js` CLI:
+      // `-o`/`--output`/`--out` (including attached `-o<val>`), `--in-place` positional target,
+      // `unpack <file> <dir>` positional `<dir>`, and `pack <dir> <file>` positional `<file>`.
+      const OFFICE_COMMANDS = new Set(['unpack', 'pack', 'check', 'docx', 'pptx', 'xlsx', 'sheet'])
+      const OFFICE_SUBCOMMANDS = new Set(['read', 'fields', 'edit', 'inventory', 'layout', 'slides', 'clean'])
+      const OFFICE_VALUE_FLAGS = new Set(['--against', '--ops', '--slides', '--order', '--sheet', '--range', '--cols', '--width'])
+      const officePos = []
+      let officeInPlace = false
+      let officeBlocked = false
       for (let k = 2; k < segTokens.length; k += 1) {
         const t = segTokens[k]
+        if (t === '--') { officePos.push(...segTokens.slice(k + 1)); break }
+        if (t === '--in-place') { officeInPlace = true; continue }
         if (t === '-o' || t === '--output' || t === '--out') {
           const val = segTokens[k + 1]
-          if (val && !val.startsWith('-')) pushWriteTarget(val)
+          if (!val || val.startsWith('-')) { officeBlocked = true; break }
+          pushWriteTarget(val)
           k += 1
-        } else if (t.startsWith('--output=') || t.startsWith('--out=')) {
+          continue
+        }
+        if (t.startsWith('--output=') || t.startsWith('--out=') || t.startsWith('--o=')) {
           const val = t.slice(t.indexOf('=') + 1)
-          if (val) pushWriteTarget(val)
+          if (!val) { officeBlocked = true; break }
+          pushWriteTarget(val)
+          continue
+        }
+        if (t.startsWith('-o') && t.length > 2) {
+          const rawVal = t.slice(2)
+          pushWriteTarget(rawVal.startsWith('=') ? rawVal.slice(1) : rawVal)
+          continue
+        }
+        if (OFFICE_VALUE_FLAGS.has(t)) { k += 1; continue }
+        const eqIdx = t.indexOf('=')
+        if (eqIdx > 2 && OFFICE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
+        if (t.startsWith('-')) continue
+        officePos.push(t)
+      }
+      const officeCmd = officePos[0] ?? ''
+      if (officeBlocked || !OFFICE_COMMANDS.has(officeCmd)) {
+        requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+        continue
+      }
+      const officeFiles = (officePos[1] && OFFICE_SUBCOMMANDS.has(officePos[1])) ? officePos.slice(2) : officePos.slice(1)
+      if (officeCmd === 'unpack' || officeCmd === 'pack') {
+        if (officeFiles.length < 2) {
+          requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'office_write_target_missing' })
+        } else {
+          for (const outPath of officeFiles.slice(1)) pushWriteTarget(outPath)
+        }
+      } else if (officeInPlace) {
+        if (officeFiles.length === 0) {
+          requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'office_write_target_missing' })
+        } else {
+          for (const outPath of officeFiles) pushWriteTarget(outPath)
         }
       }
       continue
@@ -1782,16 +1904,16 @@ export function autonomyPromptContract(level) {
   if (resolved === 'autonomous') {
     return [
       '## Autonomy: Very proactive',
-      '- Go directly from a brief idea, open clue, or verified problem to a complete, verified ready deliverable (document, analysis, plan, script, design, or isolated code branch/PR) without pausing for unnecessary confirmation.',
-      '- State key assumptions, concrete verification evidence, and an honest "Not tried" note when anything could not be verified.',
+      '- Go directly from a brief idea, open clue, or verified problem to a complete, verified ready deliverable inside the Bot workspace (document, analysis, plan, design, or workspace code edits) without pausing for unnecessary confirmation.',
+      '- State key assumptions, concrete verification evidence, and an honest "Not tried" note when anything could not be verified (such as Git commits/pushes, external test suites, or external actions reserved for explicit user sign-off during autonomous turns).',
       '- Still pause and ask the user for mutually exclusive direction trade-offs or breaking changes, and never cross hard redlines without explicit approval (external/public messages, deleting user data, spending money, escaping workspace boundaries, pushing protected Git branches, or auto-merging into main).',
     ].join('\n')
   }
   // Default: `proactive`
   return [
     '## Autonomy: More proactive (default)',
-    '- When given a brief idea, rough prompt, or verified open task, make reasonable locally-reversible assumptions and drive straight to a concrete, verified draft deliverable (report, draft doc, analysis, prototype, or isolated branch/draft PR) ready for the user to review instead of stalling on back-and-forth questions.',
-    '- Verify your work before presenting it, clearly list any assumptions made, and note what was not tried.',
+    '- When given a brief idea, rough prompt, or verified open task, make reasonable locally-reversible assumptions and drive straight to a concrete, verified draft deliverable inside the Bot workspace (report, draft doc, analysis, prototype, or reversible file edits) ready for the user to review instead of stalling on back-and-forth questions.',
+    '- Verify your work before presenting it, clearly list any assumptions made, and note what was not tried (such as Git commits/pushes or external checks requiring explicit user confirmation during autonomous turns).',
     '- Pause only for genuine mutually exclusive product/direction trade-offs or external/irreversible actions (sending messages to others, deleting user data, spending money, pushing protected branches, or merging releases).',
   ].join('\n')
 }

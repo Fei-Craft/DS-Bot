@@ -1456,7 +1456,7 @@ test('round-6 dual-review + Devin Review hardening: shell var/func indirection, 
 
   // Bundled Office CLI allowed ONLY when exact path matches with zero Node flags; arbitrary scripts stay blocked!
   const officeCli = officeCliPath()
-  assert.deepEqual(inspectShellRedlinesAll(`node "${officeCli}" inspect report.docx`, { allowedNodeScripts: [officeCli] }), [])
+  assert.deepEqual(inspectShellRedlinesAll(`node "${officeCli}" docx read report.docx`, { allowedNodeScripts: [officeCli] }), [])
   assert.ok(inspectShellRedlinesAll(`node -e "process.exit(0)" "${officeCli}"`, { allowedNodeScripts: [officeCli] }).length > 0)
   assert.ok(inspectShellRedlinesAll('node ./other-script.js', { allowedNodeScripts: [officeCli] }).length > 0)
 
@@ -1536,7 +1536,7 @@ test('round-6 dual-review + Devin Review hardening: shell var/func indirection, 
   assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'apply_patch', arguments: { rawPatch: 'unknown key' } })).kind, 'deny')
   assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'write', arguments: { unknown_key: '/outside' } })).kind, 'deny')
   assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'browser_open', arguments: { url: 'https://example.com' } })).kind, 'allow')
-  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'bash', arguments: { command: `node "${officeCli}" inspect report.docx` } })).kind, 'allow')
+  assert.equal((await runPreExecute({ agent: { id: 'b1' }, name: 'bash', arguments: { command: `node "${officeCli}" docx read report.docx` } })).kind, 'allow')
 
   // Real DSH single-L `canceled` turn/end MUST mark terminal `cancelled` (NEVER `delivered`, and never auto-redispatch!)
   emitSession({ id: 'b1' }, { type: 'turn/end', data: { turn: 21, reason: { kind: 'canceled' } } })
@@ -1689,7 +1689,7 @@ test('round-8 dual-review hardening: strict fail-closed shell executable & env a
   assert.deepEqual(inspectShellRedlinesAll('NO_COLOR=1 git status 2>&1'), [])
   assert.deepEqual(inspectShellRedlinesAll('CI=1 ls -la 2>&1'), [])
   assert.deepEqual(inspectShellRedlinesAll('git diff --stat'), [])
-  assert.deepEqual(inspectShellRedlinesAll(`NO_COLOR=1 node "${officeCli}" inspect report.docx`, { allowedNodeScripts: [officeCli] }), [])
+  assert.deepEqual(inspectShellRedlinesAll(`NO_COLOR=1 node "${officeCli}" check report.docx`, { allowedNodeScripts: [officeCli] }), [])
 
   // 2. Live session cwd symlink enforcement (working_directory + relative write/bash) & in-flight rt.deliver() 30s orphan protection & turns.js automatic retry L3 continuity
   const nowRef = { value: Date.UTC(2026, 11, 21, 14, 0, 0) }
@@ -2515,6 +2515,80 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.ok(c2.rt.autonomyView('b1').counters.cleanCacheHits >= 1, 'on-demand status still tracks cleanCacheHits')
   const liveSnap2 = JSON.stringify(c2.rt.autonomyView(null, { live: true }))
   assert.equal(liveSnap2, liveSnap1, 'idle zero-action heartbeat scan must produce identical live() projection')
+
+  // Round-19 hardening: POSIX `$'...'` / `$"..."` quoting, multiline `#` comment quote desync,
+  // PowerShell `@'...'@` here-strings, `<# ... #>` block comments, `@splat`, bundled Office CLI
+  // positional/`--in-place` write targets, crash `cancelCause: 'interrupted'` recovery,
+  // per-tier trust recommendation scoping, accurate boundary error codes, and local-agent proposal-only cap!
+  assert.equal(inspectShellRedlines("echo $'\\'; echo \"' ; rm -rf /important # \"")?.reason, 'dynamic_shell_expansion')
+  assert.equal(inspectShellRedlines('echo $"hello" ; rm -rf /important')?.reason, 'dynamic_shell_expansion')
+  assert.equal(inspectShellRedlines('echo hi # "\nrm -rf /important # "')?.action, 'delete_user_data')
+  assert.equal(inspectShellRedlines("echo @'\n' ; echo \"\n'@ ; Remove-Item -Recurse -Force /important # \"", { powerShell: true })?.reason, 'pwsh_unverified_syntax')
+  assert.equal(inspectShellRedlines('echo <# ; echo " #> ; Remove-Item -Recurse -Force /important # "', { powerShell: true })?.reason, 'pwsh_unverified_syntax')
+  assert.equal(inspectShellRedlines('cp @params', { powerShell: true })?.reason, 'pwsh_unverified_syntax')
+  assert.equal(inspectShellRedlines('git log --author=dev@example.com', { powerShell: true }), null)
+  // Accurate boundary codes (NOT misleading data-deletion text for unverified git/shell/delegation)
+  assert.equal(evaluateAutonomyBoundary({ action: 'delete_user_data', reason: 'git_hook_capable_subcommand' }, { autonomy: 'autonomous' }).code, 'boundary/l3-unverified-git')
+  assert.equal(evaluateAutonomyBoundary({ action: 'delete_user_data', reason: 'unverified_shell_executable' }, { autonomy: 'autonomous' }).code, 'boundary/l3-unverified-shell')
+  assert.equal(evaluateAutonomyBoundary({ action: 'external_send', reason: 'autonomy_delegation_or_config_mutation' }, { autonomy: 'autonomous' }).code, 'boundary/l3-delegation-blocked')
+  // Bundled Office CLI: unpack/pack positional destinations, `--in-place`, and attached `-o` targets checked!
+  const officePath = officeCliPath()
+  if (officePath) {
+    assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: ch.teamPath, command: `node "${officePath}" unpack doc.docx "${join(tmpdir(), 'r19-office-out')}"` } })).kind, 'deny')
+    assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: ch.teamPath, command: `node "${officePath}" pack ./unpacked "${join(ch.teamPath, '.git', 'hooks', 'pre-commit')}"` } })).kind, 'deny')
+    assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: ch.teamPath, command: `node "${officePath}" docx edit "${join(tmpdir(), 'outside.docx')}" --in-place --ops '[]'` } })).kind, 'deny')
+    assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: ch.teamPath, command: `node "${officePath}" docx edit doc.docx -o"${join(tmpdir(), 'outside-attached.docx')}" --ops '[]'` } })).kind, 'deny')
+  }
+  // Crash-interrupted `{ status: 'aborted', cancelCause: 'interrupted' }` recovers approved proposal to `pending` (NOT terminal `cancelled`)!
+  const intrHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r19-intr-'))
+  t.after(() => rmSync(intrHome, { recursive: true, force: true, maxRetries: 5 }))
+  const i1 = startHost(t, {
+    home: intrHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await i1.rt.load()
+  delete i1.rt.config.autonomyDispatcher
+  let i1ExId = null
+  i1.rt.deliver = async (opts) => { i1ExId = opts.exchangeId; return opts.exchangeId }
+  writeBotMemory(intrHome, 'b1', '# Memory\n- TODO: Crash-interrupted approval [id: r19_intr; added: 2026-12-20]\n')
+  const i1Scan = await i1.rt.autonomyScan('b1')
+  await i1.rt.autonomyAnswer({ id: i1Scan.proposals[0].id, approve: true })
+  await i1.ctx.dispose()
+  const i2 = startHost(t, { home: intrHome, nowRef })
+  i2.rt.queryDeliveryStatus = async (_sid, q) => (
+    q.exchangeId === i1ExId ? { status: 'aborted', consumed: true, cancelCause: 'interrupted', turn: 1 } : { status: 'not_found' }
+  )
+  await i2.rt.load()
+  assert.equal(i2.rt.autonomyView('b1').pending.some(p => p.id === i1Scan.proposals[0].id), true, 'crash-interrupted approved proposal MUST recover to pending, never terminal cancelled')
+  // Trust progression scoping: 5 controlled acceptances MUST NOT trigger immediate proactive->autonomous double-step!
+  const trustDb = new DatabaseSync(join(intrHome, 'autonomy.sqlite'))
+  try {
+    for (let idx = 0; idx < 5; idx += 1) {
+      trustDb.prepare("INSERT INTO trust_events (id, bot_id, outcome, autonomy_at_event, detail_json, created_at) VALUES (?, 'b1', 'accepted', 'controlled', '{}', ?)")
+        .run(`tr_r19_${idx}`, nowRef.value + idx)
+    }
+  } finally {
+    trustDb.close()
+  }
+  const recBefore = i2.rt.autonomyView('b1').trustRecommendation
+  assert.equal(recBefore?.id, 'step:controlled->proactive')
+  await i2.rt.autonomyUpdatePolicy({ botId: 'b1', applyTrustRecommendation: recBefore.id })
+  assert.equal(i2.rt.autonomyView('b1').autonomy, 'proactive')
+  assert.equal(i2.rt.autonomyView('b1').trustRecommendation, null, 'upgrading controlled->proactive MUST NOT immediately surface proactive->autonomous from old controlled events')
+  // Local-agent CLI Bot in proactive/autonomous mode MUST surface proposal cards only (0 unprompted auto-dispatches)!
+  const origIsLocal = i2.rt.isLocalAgentRef
+  i2.rt.isLocalAgentRef = ref => String(ref ?? '').startsWith('local-cli/')
+  i2.rt.state.bots.b1.model = 'local-cli/claude'
+  i2.rt.state.bots.b1.autonomy = 'autonomous'
+  writeBotMemory(intrHome, 'b1', '# Memory\n- TODO: Local CLI Bot task [id: r19_cli; added: 2026-12-20]\n')
+  const cliScan = await i2.rt.autonomyScan('b1')
+  assert.equal(cliScan.actions.length, 0, 'local-agent CLI Bot MUST NOT auto-dispatch unprompted turns outside autonomyGate')
+  assert.equal(cliScan.proposals.length, 1, 'local-agent CLI Bot surfaces proposal card for explicit user approval')
+  i2.rt.isLocalAgentRef = origIsLocal
 
   // Stopping a running unprompted turn MUST mark terminal `cancelled` and NEVER re-dispatch on the next idle scan!
   const stopHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r12-stop-'))
