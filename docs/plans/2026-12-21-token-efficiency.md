@@ -16,13 +16,13 @@
 ### 1. Feature Packs 目录按 Compaction Window 冻结与预算封顶（`capabilities.js`、`time-context.js`、`context-messages.js`）
 
 - 会话在首轮提交 `system/message` 之前（无缓存前缀）保持轮界刷新；一旦 node-0 系统提示词已提交，在同一 Compaction Window（`contextRuntime.epochOf(sessionId)`）内保持 `feature-packs` 段落字节级冻结，不再在 `turn/start` 或 `turn/end` 原地删除重写。
-- 增量变更通知在 `time-context.js` 的 `agent/pre-step` 最终非中止返回点通过 `rt.consumeFeaturePackDelta(sessionId, session)` 惰性计算（归入 `CONTEXT_ONLY_SOURCE_KINDS` 与 `INCREMENTAL_CONTEXT_KINDS`，避免被 Local-Agent 适配器误作用户提示词，并在 `source.entries` 记录投递基线）——始终对比「上次实际投递给模型的目录快照 `deliveredEntries`」与当前实时目录：
-  - 进程冷重启或会话重载时从已提交的 `nodes[0]` 与最近一条同窗口增量通知的 `source.entries` 重建基线，既保持 node-0 字节冻结，又不漏发或重发重启前后的变更；
-  - `agent/pre-step` 在扫描历史或等待期间若被 `signal.aborted` 中止，不提前消费增量，保留至下一次有效步骤投递；
+- 增量变更通知在 `time-context.js` 的 `agent/pre-step` 最终非中止返回点通过 `rt.consumeFeaturePackDelta(sessionId, session)` 惰性计算（归入 `CONTEXT_ONLY_SOURCE_KINDS` 与 `INCREMENTAL_CONTEXT_KINDS`，避免被 Local-Agent 适配器误作用户提示词，并在 `source.entries` 记录投递基线），**仅在 `session/event` 观测到该 `user/message` 真正写入会话日志后才推进 `deliveredEntries`**——始终对比「上次实际已提交的目录快照 `deliveredEntries`」与当前实时目录：
+  - 外层 `parts.js` 拒绝本步或 `agent/pre-step` 返回后被中止时，不提前消费增量，自动保留至下一次有效步骤重试；
+  - 进程冷重启或会话重载时从最新已提交 `system/message` 与同窗口内最近一条增量通知的 `source.entries` 重建基线（跳过仅改其他段落的 `in-history` `system/message`），既保持前缀字节冻结，又不漏发或重发重启前后的变更；
+  - 原地压缩（`compaction/summary` 保留原 `nodes[0]`）若尚未触发 `system-prompt/assemble` 刷新，则从保留的 `nodes[0]` 基线重新发出增量，避免被摘要折叠的增量丢失；发生 `system-prompt/assemble` 换窗刷新时再刷新冻结基线；
   - 未投递前「先加后删」自动抵消，不产生幽灵通知；
   - 已投递后再回滚到冻结基线，仍准确发出 `Removed` 通知；
-  - 目录超预算被折叠成仅包名后修改描述，仍准确发出 `Updated` 通知；
-  - 发生压缩/换段（`compaction/summary` 或 `epoch` 推进）时刷新冻结基线。
+  - 目录超预算被折叠成仅包名后修改描述（含冷重启后修改），仍准确发出 `Updated` 通知。
 - 目录总估算 Token 受 `featurePacksCatalogBudgetTokens`（默认 `3_000`）约束：超预算时优先折叠最长描述并保留全部包名，提示模型调用 `list_capabilities` 查完整说明，绝不静默隐藏功能包。
 
 ### 2. Bot Browser 开放 `browser_exec` 批处理与紧凑 ARIA 快照（`browser-plugins.js`、`browser/mount.js`、`browser/session.js`、`script-schedules.js`、`code-mode/sdk-gen.js`）

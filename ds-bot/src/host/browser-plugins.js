@@ -19,7 +19,11 @@ const browserExecDef = rawBrowserExecDef
       description: 'Run a JavaScript function body in this Bot\'s browser. Async helpers in scope: goto, snapshot(opts?), items, findRef(text, role?), click, hover, type, fill, select, upload, press, scroll, wait(msOrText), tabs("list"|"select"|"close", index?), screenshot, back, done. Batch multi-step actions into one script and return or call done(value). For login, payment, or captcha handoff, stop and call browser_handoff.',
       execute: (args, ctx) => rawBrowserExecDef.execute(args, {
         ...ctx,
-        origin: { ...ctx.origin, allowHandoff: false, handoffHint: 'top-level' },
+        origin: {
+          ...ctx.origin,
+          allowHandoff: false,
+          ...(ctx.origin?.allowHandoff === false ? {} : { handoffHint: 'top-level' }),
+        },
       }),
     }
   : undefined

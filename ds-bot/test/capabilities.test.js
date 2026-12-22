@@ -2201,8 +2201,22 @@ test('feature catalog freezes across a committed compaction window, emits exact 
     eventAt: seq => events[seq],
   }
   const commitHead = (text) => {
-    events[0] = { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text }] } } }
+    events[0] = { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text }], source: { kind: 'system-prompt' } } } }
     if (committedSession.surface.nodes.length === 0) committedSession.surface.nodes.push(0)
+  }
+  const commitDelta = async (delta) => {
+    const seq = events.length
+    const ev = {
+      type: 'user/message',
+      data: {
+        role: 'user',
+        content: [{ type: 'text', text: delta.text }],
+        source: { kind: 'ds-bot-feature-packs-update', form: 'snapshot', entries: delta.entries },
+      },
+    }
+    events.push(ev)
+    committedSession.surface.nodes.push(seq)
+    await finish(committedSession, ev)
   }
   const render = () => ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: committedSession } })
   const finish = ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
@@ -2225,13 +2239,32 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   assert.equal(render(), initial, 'committed session must keep feature-packs byte-identical within epoch')
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined, 'reverted undelivered pack change must not emit a phantom notice')
 
-  // 2. Delivered add followed by revert back to frozen baseline still emits Removed.
+  // 2. Uncommitted delta (outer pre-step reject / abort before session commit) is NOT lost
+  //    on retry; once committed via session/event, subsequent step is quiet, and reverting
+  //    to the frozen baseline emits Removed.
   rt.state.bots.chief.packs = ['alpha', 'beta']
   await finish(committedSession, { type: 'turn/end' })
   assert.equal(render(), initial)
-  const delta1 = rt.consumeFeaturePackDelta('chief', committedSession)
-  assert.match(delta1.text, /Added.*beta/)
-  assert.deepEqual(delta1.entries, { alpha: 'Echo service', beta: 'Echo service' })
+  const delta1Uncommitted = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(delta1Uncommitted.text, /Added.*beta/)
+  assert.deepEqual(delta1Uncommitted.entries, { alpha: 'Echo service', beta: 'Echo service' })
+  // Simulate outer parts.js rejecting the step before DSH commits user/message: retry must still emit delta1!
+  const delta1Retry = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(delta1Retry.text, /Added.*beta/, 'uncommitted delta must be re-emitted on retry')
+  await commitDelta(delta1Retry)
+  assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
+
+  // 2b. In-place compaction replaces prior user/message deltas with compaction/summary
+  //     while keeping nodes[0] unchanged; calling consumeFeaturePackDelta without a
+  //     system-prompt/assemble refresh must re-emit beta rather than snapping to live packs.
+  const compactSeq = events.length
+  events.push({ type: 'compaction/summary', data: { summary: 'compacted' } })
+  committedSession.surface.nodes = [0, compactSeq]
+  epoch = 1
+  await finish(committedSession, { type: 'compaction/summary' })
+  const postInPlaceCompactDelta = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(postInPlaceCompactDelta.text, /Added.*beta/, 'in-place compaction with unchanged node-0 must re-emit packs dropped by summary')
+  await commitDelta(postInPlaceCompactDelta)
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 
   rt.state.bots.chief.packs = ['alpha']
@@ -2240,16 +2273,18 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   const revertDelta = rt.consumeFeaturePackDelta('chief', committedSession)
   assert.match(revertDelta.text, /Removed.*beta/, 'reverting to the frozen baseline after delivery must still announce removal')
   assert.deepEqual(revertDelta.entries, { alpha: 'Echo service' })
+  await commitDelta(revertDelta)
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 
-  // 3. Compaction / epoch advance unfreezes and refreshes node-0 catalog cleanly.
+  // 3. Compaction / epoch advance followed by system-prompt/assemble refreshes node-0 catalog cleanly.
   rt.state.bots.chief.packs = ['alpha', 'beta']
-  epoch = 1
+  epoch = 2
   await finish(committedSession, { type: 'compaction/summary' })
   const refreshed = render()
   assert.match(refreshed, /- alpha: Echo service/)
   assert.match(refreshed, /- beta: Echo service/)
   commitHead(refreshed)
+  assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 
   // 4. Large catalogs enforce token budget while keeping every pack name discoverable,
   //    and editing a budget-folded pack description still emits an Updated delta.
@@ -2261,7 +2296,7 @@ test('feature catalog freezes across a committed compaction window, emits exact 
     many.push(name)
   }
   rt.state.bots.chief.packs = many
-  epoch = 2
+  epoch = 3
   const budgeted = render()
   for (const name of many) assert.ok(budgeted.includes(`- ${name}`), `every pack name (${name}) must remain listed`)
   assert.match(budgeted, /list_capabilities for full descriptions/)
@@ -2295,11 +2330,14 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   const committedAfter = {
     id: 'chief',
     surface: { nodes: [0] },
-    eventAt: seq => (seq === 0 ? { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: secondPre }] } } } : undefined),
+    eventAt: seq => (seq === 0
+      ? { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: secondPre }], source: { kind: 'system-prompt' } } } }
+      : undefined),
   }
   assert.equal(preEnv.rt.consumeFeaturePackDelta('chief', committedAfter), undefined, 'pre-commit folded description edit must not leave stale deliveredEntries')
 
-  // 2. Cold restart with no in-memory frozenCatalogs reconstructs node-0 text & deliveredEntries from committed history.
+  // 2. Cold restart with real flattened DSH createSystemMessage shape reconstructs node-0 text
+  //    & deliveredEntries from committed history.
   const coldState = team()
   coldState.capabilities = {
     items: {
@@ -2311,7 +2349,9 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   coldState.bots.chief.packs = ['beta', 'folded']
   const coldEnv = await setup({ state: coldState })
   t.after(() => coldEnv.dispose())
+  const coldFinish = coldEnv.ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
   const frozenHead = '# Feature packs\n- alpha: Echo service\n- folded\nCall use_pack when a task needs one of these packs, or list_capabilities for full descriptions.'
+  const flatPrompt = `# Preamble\nHello\n\n${frozenHead}\n\n# Footer\nDone`
   const coldSessionA = {
     id: 'chief',
     surface: { nodes: [0] },
@@ -2321,8 +2361,8 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
           data: {
             message: {
               role: 'system',
-              content: [{ type: 'text', text: '# Preamble\nHello' }, { type: 'text', text: frozenHead }],
-              source: { sections: [{ name: 'preamble', contentIndex: 0 }, { name: 'feature-packs', contentIndex: 1 }] },
+              content: [{ type: 'text', text: flatPrompt }],
+              source: { kind: 'system-prompt' },
             },
           },
         }
@@ -2337,6 +2377,10 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   assert.match(coldDelta.text, /Added.*beta: Echo service/)
   assert.match(coldDelta.text, /Removed: alpha/)
   assert.doesNotMatch(coldDelta.text, /Updated.*folded/, 'budget-collapsed line from node-0 must not emit a spurious Updated notice on restart')
+  await coldFinish(coldSessionA, {
+    type: 'user/message',
+    data: { role: 'user', content: [{ type: 'text', text: coldDelta.text }], source: { kind: 'ds-bot-feature-packs-update', entries: coldDelta.entries } },
+  })
 
   // Editing a budget-collapsed pack after a cold restart (even without a prior delta) still emits Updated.
   await coldEnv.rt.capabilitySave({ name: 'folded', kind: 'skill', content: 'body', description: 'Edited after cold restart' }, { ui: true })
@@ -2347,23 +2391,23 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   //     turn/end must mark a refresh so the next window renders the live catalog instead of re-freezing old nodes[0].
   let cliEpoch = 0
   coldEnv.rt.contextRuntime = { epochOf: () => cliEpoch }
-  const cliFinish = coldEnv.ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
   assert.equal(coldEnv.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionA } }), frozenHead)
   cliEpoch = 1
-  await cliFinish(coldSessionA, { type: 'turn/end' })
+  await coldFinish(coldSessionA, { type: 'turn/end' })
   const afterCliCompact = coldEnv.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionA } })
   assert.match(afterCliCompact, /- beta: Echo service/, 'CLI epoch advance without compaction/summary must refresh node-0 catalog')
   assert.doesNotMatch(afterCliCompact, /- alpha:/)
 
-  // 3. Cold restart with a prior committed delta message restores deliveredEntries from source.entries
-  //    so already-delivered changes are never duplicated after restart.
+  // 3. Cold restart with a prior committed delta FOLLOWED BY an unrelated in-history
+  //    system/message (real flattened DSH shape, no source.sections) still recovers
+  //    source.entries so already-delivered changes are never duplicated after restart.
   const coldEnv2 = await setup({ state: coldState })
   t.after(() => coldEnv2.dispose())
   const coldSessionB = {
     id: 'chief',
-    surface: { nodes: [0, 1] },
+    surface: { nodes: [0, 1, 2] },
     eventAt: seq => {
-      if (seq === 0) return { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: frozenHead }] } } }
+      if (seq === 0) return { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: flatPrompt }], source: { kind: 'system-prompt' } } } }
       if (seq === 1) {
         return {
           type: 'user/message',
@@ -2378,11 +2422,40 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
           },
         }
       }
+      if (seq === 2) {
+        return {
+          type: 'system/message',
+          data: {
+            message: {
+              role: 'system',
+              content: [{ type: 'text', text: `# Preamble\nIdentity updated\n\n${frozenHead}\n\n# Footer\nDone` }],
+              source: { kind: 'system-prompt' },
+            },
+          },
+        }
+      }
       return undefined
     },
   }
-  assert.equal(coldEnv2.rt.consumeFeaturePackDelta('chief', coldSessionB), undefined, 'committed source.entries must prevent duplicate deltas after restart')
+  assert.equal(coldEnv2.rt.consumeFeaturePackDelta('chief', coldSessionB), undefined, 'later unrelated in-history system/message must not mask committed source.entries')
   coldEnv2.rt.state.bots.chief.packs = ['folded']
   const postRestartRemoval = coldEnv2.rt.consumeFeaturePackDelta('chief', coldSessionB)
   assert.match(postRestartRemoval.text, /Removed: beta/)
+
+  // 4. Newer plain system/message where all packs were detached must NOT retain stale
+  //    packs from earlier nodes[0].
+  const coldEnv3 = await setup({ state: coldState })
+  t.after(() => coldEnv3.dispose())
+  coldEnv3.rt.state.bots.chief.packs = []
+  const coldSessionC = {
+    id: 'chief',
+    surface: { nodes: [0, 1] },
+    eventAt: seq => {
+      if (seq === 0) return { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: flatPrompt }], source: { kind: 'system-prompt' } } } }
+      if (seq === 1) return { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: '# Preamble\nNo packs left' }], source: { kind: 'system-prompt' } } } }
+      return undefined
+    },
+  }
+  assert.equal(coldEnv3.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionC } }), '', 'newer plain system/message without # Feature packs must supersede stale nodes[0]')
+  assert.equal(coldEnv3.rt.consumeFeaturePackDelta('chief', coldSessionC), undefined)
 })

@@ -2396,43 +2396,42 @@ export function install(rt) {
   }
   const parseCommittedFeaturePacks = (target) => {
     const nodes = target?.surface?.nodes
-    let headText = ''
-    let fallbackEntries = new Map()
     if (!Array.isArray(nodes) || nodes.length === 0 || typeof target?.eventAt !== 'function') {
-      return { text: headText, deliveredEntries: fallbackEntries }
+      return { text: '', deliveredEntries: new Map() }
     }
     try {
-      let sectionText
-      for (const seq of nodes) {
-        const ev = target.eventAt(seq)
-        if (ev?.type !== 'system/message') continue
-        const msg = ev?.data?.message ?? ev?.data
-        const sections = msg?.source?.sections
-        if (Array.isArray(sections)) {
-          for (const sec of sections) {
-            if (sec?.name !== 'feature-packs') continue
-            if (typeof sec.contentIndex === 'number' && Array.isArray(msg?.content)) {
-              const block = msg.content[sec.contentIndex]
-              sectionText = typeof block?.text === 'string' ? block.text : ''
-            } else if (typeof sec.text === 'string') {
-              sectionText = sec.text
-            } else {
-              sectionText = ''
-            }
-          }
+      let latestSystemIdx = -1
+      let latestSystemParsed = { text: '', entries: new Map() }
+      for (let i = nodes.length - 1; i >= 0; i -= 1) {
+        const ev = target.eventAt(nodes[i])
+        if (ev?.type === 'system/message') {
+          latestSystemIdx = i
+          latestSystemParsed = parseFeaturePackBlock(textOfSessionEvent(ev))
+          break
         }
       }
-      const raw = sectionText !== undefined ? sectionText : textOfSessionEvent(target.eventAt(nodes[0]))
-      const parsed = parseFeaturePackBlock(raw)
-      headText = parsed.text
-      fallbackEntries = parsed.entries
+      if (latestSystemIdx < 0) return { text: '', deliveredEntries: new Map() }
+      const headText = latestSystemParsed.text
+      // Scan backward for the latest committed feature-pack delta in this compaction
+      // window. Stop at compaction/summary (which condenses prior user/message deltas)
+      // or at a system/message that actually changed the # Feature packs block itself;
+      // unrelated in-history system/message updates keep the same frozen block and
+      // must not mask committed source.entries deltas.
       for (let i = nodes.length - 1; i >= 1; i -= 1) {
         const ev = target.eventAt(nodes[i])
         if (ev?.type === 'compaction/summary') break
         if (ev?.type === 'system/message') {
-          const msg = ev?.data?.message ?? ev?.data
-          const sections = msg?.source?.sections
-          if (!Array.isArray(sections) || sections.some(sec => sec?.name === 'feature-packs')) break
+          const blockText = parseFeaturePackBlock(textOfSessionEvent(ev)).text
+          if (blockText !== headText) break
+          let prevSystemText
+          for (let j = i - 1; j >= 0; j -= 1) {
+            const prevEv = target.eventAt(nodes[j])
+            if (prevEv?.type === 'system/message') {
+              prevSystemText = parseFeaturePackBlock(textOfSessionEvent(prevEv)).text
+              break
+            }
+          }
+          if (prevSystemText !== undefined && prevSystemText !== blockText) break
           continue
         }
         const src = ev?.data?.source ?? ev?.data?.message?.source
@@ -2444,8 +2443,10 @@ export function install(rt) {
           return { text: headText, deliveredEntries: delivered }
         }
       }
-    } catch { /* fall back to parsed head entries */ }
-    return { text: headText, deliveredEntries: fallbackEntries }
+      return { text: headText, deliveredEntries: latestSystemParsed.entries }
+    } catch {
+      return { text: '', deliveredEntries: new Map() }
+    }
   }
   const formatPackDeltaNotice = (prevEntries, nextEntries) => {
     const added = []
@@ -2515,18 +2516,20 @@ export function install(rt) {
     ].join('\n')
     return { text, entries }
   }
-  const ensureFrozenCatalog = (sessionId, session) => {
+  const ensureFrozenCatalog = (sessionId, session, { allowEpochRefresh = false } = {}) => {
     const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
     const cached = frozenCatalogs.get(sessionId)
     if (cached !== undefined && cached.epoch === epoch) return cached
-    const isEpochAdvance = (cached !== undefined && cached.epoch !== epoch) || pendingCompactionRefresh.delete(sessionId)
+    const isEpochAdvance = allowEpochRefresh && ((cached !== undefined && cached.epoch !== epoch) || pendingCompactionRefresh.delete(sessionId))
     const target = sessionTargetOf(sessionId, session)
     if (!isEpochAdvance && hasCommittedSystemHead(sessionId, target)) {
-      // Cold restart or reload on a committed session: reconstruct the frozen node-0
-      // catalog and last delivered entries from committed history instead of snapping
-      // post-restart packs into `deliveredEntries`. For legacy/name-only collapsed rows
-      // without a prior delta, hydrate their summary once from the live catalog so
-      // unchanged rows stay quiet on restart while subsequent edits still emit Updated.
+      // Cold restart, reload, or in-place compaction where system/message was NOT
+      // rewritten by system-prompt/assemble: reconstruct frozen text and last
+      // delivered entries from committed history instead of snapping live packs
+      // into `deliveredEntries`. For name-only collapsed rows without a prior delta,
+      // hydrate their summary once from the live catalog so unchanged rows stay quiet
+      // on restart while subsequent edits still emit Updated.
+      if (!allowEpochRefresh) pendingCompactionRefresh.delete(sessionId)
       const restored = parseCommittedFeaturePacks(target)
       let liveEntries
       for (const [name, summary] of restored.deliveredEntries) {
@@ -2545,7 +2548,7 @@ export function install(rt) {
   }
   const catalogFor = (sessionId, session) => {
     if (!botOfSession(sessionId)) return ''
-    return ensureFrozenCatalog(sessionId, session).text
+    return ensureFrozenCatalog(sessionId, session, { allowEpochRefresh: true }).text
   }
   ctx.systemPrompt.section({ name: 'feature-packs', order: 10310, text: ({ agent }) => {
     if (agent?.ctx) trackAgent(agent)
@@ -2601,6 +2604,20 @@ export function install(rt) {
   ctx.on('session/event', async function finishFeaturePacks(session, event) {
     if (stopped) return
     const sessionId = session?.id
+    if (event.type === 'user/message') {
+      const src = event.data?.source ?? event.data?.message?.source
+      if (src?.kind === FEATURE_PACKS_UPDATE_SOURCE_KIND && src.entries && typeof src.entries === 'object' && !Array.isArray(src.entries)) {
+        const cached = frozenCatalogs.get(sessionId)
+        if (cached !== undefined) {
+          const delivered = new Map()
+          for (const [k, v] of Object.entries(src.entries)) {
+            if (typeof k === 'string' && typeof v === 'string') delivered.set(k, v)
+          }
+          cached.deliveredEntries = delivered
+        }
+      }
+      return
+    }
     if (event.type === 'compaction/summary') {
       frozenCatalogs.delete(sessionId)
       pendingCompactionRefresh.add(sessionId)
@@ -2639,17 +2656,17 @@ export function install(rt) {
     }
   })
   // Computes the pack delta lazily at delivery time against the last entries actually
-  // sent to the model in this compaction window. Reconstructs baseline from committed
-  // session history across cold restarts, cancels add-then-remove before delivery,
-  // emits Removed on reverts to baseline, and emits Updated on budget-folded edits.
+  // committed to the session log in this compaction window. Never mutates
+  // `deliveredEntries` speculatively — `finishFeaturePacks` advances it only when DSH
+  // commits the `FEATURE_PACKS_UPDATE_SOURCE_KIND` `user/message` event, so outer
+  // pre-step rejections or post-return aborts never drop undelivered pack updates.
   rt.consumeFeaturePackDelta = (sessionId, session) => {
     if (stopped || typeof sessionId !== 'string' || sessionId === '') return undefined
     if (!hasCommittedSystemHead(sessionId, session)) return undefined
-    const cached = ensureFrozenCatalog(sessionId, session)
+    const cached = ensureFrozenCatalog(sessionId, session, { allowEpochRefresh: false })
     const current = renderCatalogData(sessionId)
     const delta = formatPackDeltaNotice(cached.deliveredEntries, current.entries)
     if (delta === null) return undefined
-    cached.deliveredEntries = current.entries
     return { text: delta, entries: Object.fromEntries(current.entries) }
   }
   // Creation waits for these listeners, so a new Agent's first request already has its

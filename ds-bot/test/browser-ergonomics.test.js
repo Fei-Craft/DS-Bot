@@ -471,6 +471,13 @@ test('runScript rejects handoff() when origin.allowHandoff is false (background 
     }),
     /Call the top-level browser_handoff tool instead of handoff\(\) inside browser_exec/,
   )
+  await assert.rejects(
+    execDef.execute({ script: 'await handoff("login", "Sign in")' }, {
+      session,
+      origin: { sessionId: 'bg-task-1', callId: 'call-2', allowHandoff: false },
+    }),
+    /Browser handoff is unavailable in background tasks or scheduled checks/,
+  )
   assert.equal(held, null)
   await session.close()
 })
