@@ -1097,7 +1097,7 @@ test('P2-8: Folder probe refuses all symlinks (escape + internal + circular) and
   symlinkSync(join(b1Dir, 'real-01.txt'), join(b1Dir, 'internal-link.txt'))
   symlinkSync(b1Dir, join(b1Dir, 'sub', 'circular-loop'))
 
-  const walk1 = h.rt.events.probes.walkFolderSafe(realB1, { maxDepth: 8, maxFiles: 100 })
+  const walk1 = await h.rt.events.probes.walkFolderSafe(realB1, { maxDepth: 8, maxFiles: 100 })
   assert.deepEqual(Object.keys(walk1.snapshot).sort(), ['real-01.txt', 'sub/real-02.txt'])
   assert.equal(walk1.truncated, false)
 
@@ -1107,7 +1107,7 @@ test('P2-8: Folder probe refuses all symlinks (escape + internal + circular) and
   for (let i = 0; i < 30; i += 1) {
     writeFileSync(join(bulkDir, `file-${String(i).padStart(2, '0')}.txt`), `data-${i}`)
   }
-  const walkVisitedCap = h.rt.events.probes.walkFolderSafe(realpathSync(bulkDir), {
+  const walkVisitedCap = await h.rt.events.probes.walkFolderSafe(realpathSync(bulkDir), {
     maxVisitedEntries: 12,
     maxFiles: 500,
     maxWalkMs: 5000,
@@ -1118,7 +1118,7 @@ test('P2-8: Folder probe refuses all symlinks (escape + internal + circular) and
 
   // Hard cap 2: maxWalkMs stops traversal deterministically when clock exceeds budget.
   let fakeClock = 1_000_000
-  const walkTimeCap = h.rt.events.probes.walkFolderSafe(realpathSync(bulkDir), {
+  const walkTimeCap = await h.rt.events.probes.walkFolderSafe(realpathSync(bulkDir), {
     maxVisitedEntries: 10_000,
     maxFiles: 500,
     maxWalkMs: 50,
@@ -4691,9 +4691,9 @@ test('R11-6: idle work stale, lowercase w2 private check, folder max_files trunc
   await assert.rejects(
     async () => {
       const privRes = await watchTool.execute({ kind: 'work', config: { workRef: 'w88' } }, { agent: { id: 'b1' } })
-      if (/private|cannot|refused|denied/i.test(toolOut(privRes))) throw new Error(toolOut(privRes))
+      if (/not found|private|cannot|refused|denied/i.test(toolOut(privRes))) throw new Error(toolOut(privRes))
     },
-    /private|cannot|refused|denied/i,
+    /not found|private|cannot|refused|denied/i,
   )
 
   // 3) Folder watch truncated by maxFiles never falsely emits deleted files
@@ -6721,4 +6721,615 @@ test('R17-P2-3: POST /v1/events forwards valid http(s) body.url to meta.url and 
       `expected 400 api/invalid for url=${JSON.stringify(badUrl)}`,
     )
   }
+})
+
+// =============================================================================
+// R18-P1-1: Atomic folded coalesced_into commit before pending record removal +
+//           leader decision foldedDeliveryKeys prevents crash redelivery
+// =============================================================================
+test('R18-P1-1: coalesced batch preserves pending until folded coalesced_into commits and settles folded keys atomically via leader decision', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r18-p1-1-'))
+  const wRoot = mkdtempSync(join(tmpdir(), 'dsb-r18-p1-1-ws-'))
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(wRoot)
+  const clean = { ...team }
+  delete clean._dirs
+  writeFileSync(join(home, 'state.json'), JSON.stringify(clean))
+
+  const h1 = createHost(t, { home, workRoot: wRoot, seed: team })
+  await h1.rt.load()
+
+  const watch = await h1.rt.events.saveWatch({
+    name: 'Coalesced Crash Guard',
+    kind: 'push',
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    config: {
+      match: { sourceId: 'r18-coal' },
+      fastPath: { coalesceMs: 5000, maxPerHour: 20 },
+    },
+  }, { isUser: true })
+
+  const r1 = await h1.rt.events.acceptEvent({
+    source: { kind: 'push', id: 'r18-coal' },
+    eventType: 'build.step',
+    entityKey: 'job-atomic',
+    title: 'Step 1',
+    summary: 'Step 1',
+  })
+  const r2 = await h1.rt.events.acceptEvent({
+    source: { kind: 'push', id: 'r18-coal' },
+    eventType: 'build.step',
+    entityKey: 'job-atomic',
+    title: 'Step 2',
+    summary: 'Step 2',
+  })
+  const dKey1 = h1.rt.events.router.deliveryKeyOf(r1.ledgerEventId, watch.id, 'bot:b1')
+  const dKey2 = h1.rt.events.router.deliveryKeyOf(r2.ledgerEventId, watch.id, 'bot:b1')
+
+  // Intercept ledger.recordDecision so we can assert:
+  // 1) Leader's terminal decision records foldedDeliveryKeys: [dKey1]
+  // 2) Pending record for dKey2 is STILL persisted on disk when E1's coalesced_into is written
+  // 3) Simulate a crash right BEFORE E1's explicit coalesced_into commits.
+  const origRecordDecision = h1.rt.events.ledger.recordDecision
+  let sawLeaderWithFoldedKeys = false
+  let pendingStillPresentBeforeFolded = false
+  h1.rt.events.ledger.recordDecision = async (decision, opts) => {
+    if (decision.deliveryKey === dKey2 && decision.outcome === 'delivered') {
+      sawLeaderWithFoldedKeys = Array.isArray(decision.foldedDeliveryKeys) && decision.foldedDeliveryKeys.includes(dKey1)
+      return await origRecordDecision(decision, opts)
+    }
+    if (decision.deliveryKey === dKey1 && decision.outcome === 'coalesced_into') {
+      const pendingPath = join(home, 'events', 'pending-deliveries.json')
+      const onDisk = JSON.parse(readFileSync(pendingPath, 'utf8'))
+      pendingStillPresentBeforeFolded = onDisk.some(p => p.deliveryKey === dKey2)
+      throw Object.assign(new Error('Simulated crash before folded coalesced_into'), { code: 'ELOCKLOST' })
+    }
+    return await origRecordDecision(decision, opts)
+  }
+
+  // Trigger coalesce flush directly via recoverPendingDeliveries at dueAt + 10s
+  await assert.rejects(
+    () => h1.rt.events.router.recoverPendingDeliveries({ nowMs: Date.now() + 10_000 }),
+    /Simulated crash before folded coalesced_into/,
+  )
+  assert.equal(sawLeaderWithFoldedKeys, true, 'leader terminal decision must record foldedDeliveryKeys atomically')
+  assert.equal(pendingStillPresentBeforeFolded, true, 'pending record must remain on disk until folded coalesced_into commits')
+  assert.equal(h1.followups.length, 1, 'leader E2 must have been delivered once before simulated crash')
+
+  await h1.dispose()
+
+  // Restart host and run recovery:
+  // 1) E1 must NOT be redelivered standalone (settled atomically via leader's foldedDeliveryKeys)
+  // 2) Pending record for dKey2 is finalized (backfilling explicit coalesced_into for E1) and pruned.
+  const h2 = createHost(t, { home, workRoot: wRoot, seed: team })
+  await h2.rt.load()
+  await h2.rt.events.router.recoverPendingDeliveries({ nowMs: Date.now() + 15_000 })
+
+  assert.equal(h2.followups.length, 0, 'folded E1 must NEVER be redelivered standalone after crash')
+  const readE1 = h2.rt.events.ledger.readEvent(r1.ledgerEventId)
+  assert.equal(
+    readE1.decisions.some(d => d.outcome === 'coalesced_into' && d.reason === dKey2),
+    true,
+    'recovery must backfill explicit coalesced_into decision for folded E1 before pruning pending',
+  )
+  assert.equal(h2.rt.events.router.listPendingDeliveries().length, 0, 'pending record must be pruned after folded outcomes commit')
+
+  // Also verify orphan scanner treats foldedDeliveryKeys as settled even without pending-deliveries.json
+  const orphans = await h2.rt.events.ledger.findOrphanedEventsAsync({ privateBotIds: ['priv1'] })
+  assert.equal(orphans.some(ev => ev.id === r1.ledgerEventId), false, 'E1 must not appear as orphaned event')
+})
+
+// =============================================================================
+// R18-P1-2: isWorkPrivateForWatch unwraps resolveWork/closedWorkOf and checks
+//           privacyScoped/visibility; private folder watches hidden in list_watches
+// =============================================================================
+test('R18-P1-2: list_watches hides privacyScoped/visibility=private works, resolveWork wrappers, closedWorkOf works, and private Bot folder watches', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // 1) Privacy-scoped work assigned to non-private Bot b2, delegated by priv1
+  h.rt.coordDb.createWork({
+    workId: 'work_priv_scoped_1',
+    workRef: 'W301',
+    botId: 'b2',
+    sessionId: 'b2',
+    kind: 'task',
+    status: 'running',
+    visibility: 'private',
+    privacyScoped: true,
+    meta: { callerBotId: 'priv1' },
+  })
+  const wScoped = await h.rt.events.saveWatch({
+    name: 'Scoped Priv Work Watch',
+    kind: 'work',
+    mode: 'notify',
+    target: null,
+    config: { workRef: 'W301', events: ['completed'] },
+  }, { isUser: true })
+
+  // 2) Work only resolvable via rt.resolveWork returning wrapped { dbWork, work }
+  const origResolveWork = h.rt.resolveWork
+  h.rt.resolveWork = (ref) => {
+    if (String(ref).toUpperCase() === 'W302') {
+      return {
+        dbWork: {
+          workId: 'work_wrapped_302',
+          workRef: 'W302',
+          botId: 'b2',
+          visibility: 'private',
+          privacyScoped: true,
+          meta: { callerBotId: 'priv1' },
+        },
+        work: { ref: 'W302', toId: 'b2', fromId: 'priv1' },
+      }
+    }
+    return origResolveWork?.(ref)
+  }
+  const wWrapped = await h.rt.events.saveWatch({
+    name: 'Wrapped Priv Work Watch',
+    kind: 'watchdog',
+    mode: 'notify',
+    target: null,
+    config: { workRef: 'W302', staleAfterSec: 60 },
+  }, { isUser: true })
+
+  // 3) Closed private work only resolvable via rt.closedWorkOf
+  const origClosedWorkOf = h.rt.closedWorkOf
+  h.rt.closedWorkOf = (ref) => {
+    if (String(ref).toUpperCase() === 'W303') {
+      return {
+        dbWork: {
+          workId: 'work_closed_303',
+          workRef: 'W303',
+          botId: 'priv1',
+          status: 'done',
+          visibility: 'private',
+          privacyScoped: true,
+          meta: { callerBotId: 'priv1' },
+        },
+      }
+    }
+    return origClosedWorkOf?.(ref)
+  }
+  const wClosed = await h.rt.events.saveWatch({
+    name: 'Closed Priv Work Watch',
+    kind: 'work',
+    mode: 'notify',
+    target: null,
+    config: { workRef: 'W303', events: ['completed'] },
+  }, { isUser: true })
+
+  // 4) User-created notify folder watch on priv1's private directory
+  const wPrivFolder = await h.rt.events.saveWatch({
+    name: 'Priv Folder Notify Watch',
+    kind: 'folder',
+    mode: 'notify',
+    target: null,
+    config: { path: h.dirs.privDir },
+  }, { isUser: true })
+
+  const listTool = h.rt.teamTools.find(tool => tool.name === 'list_watches')
+
+  // Unrelated non-private Bot b1 MUST NOT see any of the 4 private watches
+  const b1List = await listTool.execute({}, { agent: { id: 'b1' } })
+  const b1Ids = new Set((b1List.watches ?? []).map(w => w.id))
+  assert.equal(b1Ids.has(wScoped.id), false, 'b1 must not see privacyScoped work watch')
+  assert.equal(b1Ids.has(wWrapped.id), false, 'b1 must not see wrapped resolveWork private watch')
+  assert.equal(b1Ids.has(wClosed.id), false, 'b1 must not see closedWorkOf private watch')
+  assert.equal(b1Ids.has(wPrivFolder.id), false, 'b1 must not see private Bot folder watch')
+
+  // Authorized participant Bot b2 CAN see W301/W302 (assigned to b2) but NOT W303 or priv1's folder
+  const b2List = await listTool.execute({}, { agent: { id: 'b2' } })
+  const b2Ids = new Set((b2List.watches ?? []).map(w => w.id))
+  assert.equal(b2Ids.has(wScoped.id), true, 'assignee b2 may see its own delegated work watch W301')
+  assert.equal(b2Ids.has(wWrapped.id), true, 'assignee b2 may see its own delegated work watch W302')
+  assert.equal(b2Ids.has(wClosed.id), false, 'b2 must not see priv1-only closed work W303')
+  assert.equal(b2Ids.has(wPrivFolder.id), false, 'b2 must not see priv1 folder watch')
+
+  // Owner private Bot priv1 CAN see all 4 watches
+  const privList = await listTool.execute({}, { agent: { id: 'priv1' } })
+  const privIds = new Set((privList.watches ?? []).map(w => w.id))
+  assert.equal(privIds.has(wScoped.id), true)
+  assert.equal(privIds.has(wWrapped.id), true)
+  assert.equal(privIds.has(wClosed.id), true)
+  assert.equal(privIds.has(wPrivFolder.id), true)
+})
+
+// =============================================================================
+// R18-P1-3: Eliminate private Bot and private work existence oracle in internal.js
+// =============================================================================
+test('R18-P1-3: non-private Bot receives identical bot/invalid not-found error for missing vs private Bots and works', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  h.rt.coordDb.createWork({
+    workId: 'work_oracle_priv',
+    workRef: 'W401',
+    botId: 'priv1',
+    sessionId: 'priv1',
+    kind: 'task',
+    status: 'running',
+    visibility: 'private',
+    privacyScoped: true,
+    meta: { callerBotId: 'priv1' },
+  })
+
+  const catchErr = async (fn) => {
+    try {
+      await fn()
+      assert.fail('expected call to reject')
+    } catch (err) {
+      return err
+    }
+  }
+
+  // 1) session watch: missing Bot vs private Bot -> identical code & message
+  const sessMissing = await catchErr(() => h.rt.events.saveWatch({
+    kind: 'session',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { botId: 'no_such_bot' },
+  }, { isUser: false, callerBotId: 'b1' }))
+  const sessPriv = await catchErr(() => h.rt.events.saveWatch({
+    kind: 'session',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { botId: 'priv1' },
+  }, { isUser: false, callerBotId: 'b1' }))
+  assert.equal(sessMissing.code, 'bot/invalid')
+  assert.equal(sessPriv.code, sessMissing.code)
+  assert.equal(sessPriv.message, sessMissing.message)
+
+  // 2) watchdog on botId: missing Bot vs private Bot -> identical code & message pattern
+  const wdBotMissing = await catchErr(() => h.rt.events.saveWatch({
+    kind: 'watchdog',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { botId: 'ghost_bot' },
+  }, { isUser: false, callerBotId: 'b1' }))
+  const wdBotPriv = await catchErr(() => h.rt.events.saveWatch({
+    kind: 'watchdog',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { botId: 'priv1' },
+  }, { isUser: false, callerBotId: 'b1' }))
+  assert.equal(wdBotMissing.code, 'bot/invalid')
+  assert.equal(wdBotPriv.code, 'bot/invalid')
+  assert.equal(wdBotMissing.message.replace('ghost_bot', '<X>'), wdBotPriv.message.replace('priv1', '<X>'))
+
+  // 3) work watch: missing W999 vs private W401 -> identical code & message pattern
+  const workMissing = await catchErr(() => h.rt.events.saveWatch({
+    kind: 'work',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { workRef: 'W999' },
+  }, { isUser: false, callerBotId: 'b1' }))
+  const workPriv = await catchErr(() => h.rt.events.saveWatch({
+    kind: 'work',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { workRef: 'W401' },
+  }, { isUser: false, callerBotId: 'b1' }))
+  assert.equal(workMissing.code, 'bot/invalid')
+  assert.equal(workPriv.code, 'bot/invalid')
+  assert.equal(workMissing.message.replace('W999', '<W>'), workPriv.message.replace('W401', '<W>'))
+
+  // 4) watchdog on workRef: missing W999 vs private W401 -> identical code & message pattern
+  const wdWorkMissing = await catchErr(() => h.rt.events.saveWatch({
+    kind: 'watchdog',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { workRef: 'W999' },
+  }, { isUser: false, callerBotId: 'b1' }))
+  const wdWorkPriv = await catchErr(() => h.rt.events.saveWatch({
+    kind: 'watchdog',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { workRef: 'W401' },
+  }, { isUser: false, callerBotId: 'b1' }))
+  assert.equal(wdWorkMissing.code, 'bot/invalid')
+  assert.equal(wdWorkPriv.code, 'bot/invalid')
+  assert.equal(wdWorkMissing.message.replace('W999', '<W>'), wdWorkPriv.message.replace('W401', '<W>'))
+})
+
+// =============================================================================
+// R18-P1-4: Controllable Watch count limits, global probe concurrency cap, and
+//           async event-loop-yielding folder traversal
+// =============================================================================
+test('R18-P1-4: enforces configurable Watch limits, caps concurrent probes without dropping, and walks folders asynchronously', async (t) => {
+  let inFlight = 0
+  let peakInFlight = 0
+  let completedFetches = 0
+  const { baseUrl } = await startHttpServer(t, (_req, res) => {
+    inFlight += 1
+    if (inFlight > peakInFlight) peakInFlight = inFlight
+    setTimeout(() => {
+      inFlight -= 1
+      completedFetches += 1
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end('ok')
+    }, 35)
+  })
+
+  const h = createHost(t, {
+    eventsConfig: {
+      allowLoopbackHttp: true,
+      maxWatchesPerBot: 2,
+      maxActiveWatches: 3,
+      maxConcurrentProbes: 2,
+    },
+  })
+  await h.rt.load()
+
+  // 1) Per-Bot active Watch limit (maxWatchesPerBot = 2) throws explicit bot/refused with counts
+  const b1w1 = await h.rt.events.saveWatch({
+    name: 'B1 Watch 1',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: `${baseUrl}/1`, mode: 'health' },
+  }, { isUser: false, callerBotId: 'b1' })
+  const b1w2 = await h.rt.events.saveWatch({
+    name: 'B1 Watch 2',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: `${baseUrl}/2`, mode: 'health' },
+  }, { isUser: false, callerBotId: 'b1' })
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'B1 Watch 3',
+      kind: 'http',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { url: `${baseUrl}/3`, mode: 'health' },
+    }, { isUser: false, callerBotId: 'b1' }),
+    err => err?.code === 'bot/refused' && /2\/2/.test(err.message) && /maxWatchesPerBot/.test(err.message),
+  )
+
+  // Editing an already-active watch at the limit must still succeed
+  const updated = await h.rt.events.saveWatch({
+    id: b1w1.id,
+    name: 'B1 Watch 1 Renamed',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: `${baseUrl}/1`, mode: 'health' },
+  }, { isUser: false, callerBotId: 'b1' })
+  assert.equal(updated.name, 'B1 Watch 1 Renamed')
+
+  // 2) Global active Watch limit (maxActiveWatches = 3) enforced across creators & toggleWatch
+  const b2w1 = await h.rt.events.saveWatch({
+    name: 'B2 Watch 1',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b2' },
+    config: { url: `${baseUrl}/4`, mode: 'health' },
+  }, { isUser: false, callerBotId: 'b2' })
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'B2 Watch 2',
+      kind: 'http',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { url: `${baseUrl}/5`, mode: 'health' },
+    }, { isUser: false, callerBotId: 'b2' }),
+    err => err?.code === 'bot/refused' && /3\/3/.test(err.message) && /maxActiveWatches/.test(err.message),
+  )
+
+  // Raising config.events.maxActiveWatches dynamically makes the limit controllable without restart
+  h.rt.config.events.maxActiveWatches = 10
+  const u1 = await h.rt.events.saveWatch({
+    name: 'User Watch 4',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: `${baseUrl}/6`, mode: 'health' },
+  }, { isUser: true })
+  const u2 = await h.rt.events.saveWatch({
+    name: 'User Watch 5',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: `${baseUrl}/7`, mode: 'health' },
+  }, { isUser: true })
+
+  // 3) Global maxConcurrentProbes = 2 queues excess polls in FIFO order without dropping any watch
+  const pollResults = await Promise.all([
+    h.rt.events.pollWatch(b1w1.id),
+    h.rt.events.pollWatch(b1w2.id),
+    h.rt.events.pollWatch(b2w1.id),
+    h.rt.events.pollWatch(u1.id),
+    h.rt.events.pollWatch(u2.id),
+  ])
+  assert.equal(pollResults.every(r => r.ok === true && !r.skipped), true, 'all 5 queued probes must complete cleanly')
+  assert.equal(completedFetches, 5, 'zero watches may be dropped by the concurrency limiter')
+  assert.ok(peakInFlight <= 2, `peak concurrent probes (${peakInFlight}) must not exceed maxConcurrentProbes (2)`)
+
+  // 4) Async walkFolderSafe yields to the event loop during traversal while enforcing symlink non-following
+  const walkDir = join(h.dirs.b1Dir, 'async-walk')
+  mkdirSync(walkDir, { recursive: true })
+  for (let i = 0; i < 80; i += 1) {
+    writeFileSync(join(walkDir, `item-${String(i).padStart(3, '0')}.txt`), `v${i}`)
+  }
+  symlinkSync(h.dirs.privDir, join(walkDir, 'escape-priv'))
+  let immediateRanDuringWalk = false
+  const walkPromise = h.rt.events.probes.walkFolderSafe(realpathSync(walkDir), { maxFiles: 200 })
+  setImmediate(() => { immediateRanDuringWalk = true })
+  const walkRes = await walkPromise
+  assert.equal(immediateRanDuringWalk, true, 'async folder walk must yield to the event loop')
+  assert.equal(Object.keys(walkRes.snapshot).length, 80)
+  assert.equal(Object.keys(walkRes.snapshot).some(k => k.includes('escape-priv')), false)
+})
+
+// =============================================================================
+// R18-P2-1: Cold-boot time-context agent/pre-step awaits rt.load() before
+//           rt.eventsPreStep claims queued mode='context' items
+// =============================================================================
+test('R18-P2-1: cold-boot agent/pre-step awaits rt.load() before eventsPreStep so queued context items inject on the first step', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-r18-p2-1-'))
+  const wRoot = mkdtempSync(join(tmpdir(), 'dsb-r18-p2-1-ws-'))
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(wRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+  const team = makeBaseTeam(wRoot)
+  const clean = { ...team }
+  delete clean._dirs
+  writeFileSync(join(home, 'state.json'), JSON.stringify(clean))
+
+  // Host 1 enqueues a durable mode='context' event for b1 and shuts down cleanly.
+  const h1 = createHost(t, { home, workRoot: wRoot, seed: team })
+  await h1.rt.load()
+  await h1.rt.events.saveWatch({
+    name: 'Cold Boot Context Watch',
+    kind: 'push',
+    mode: 'context',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { match: { sourceId: 'cold-ctx' }, fastPath: { coalesceMs: 0 } },
+  }, { isUser: true })
+  await h1.rt.events.acceptEvent({
+    source: { kind: 'push', id: 'cold-ctx' },
+    eventType: 'ci.note',
+    title: 'Cold boot context note',
+    summary: 'Queued before cold restart',
+  })
+  assert.equal(h1.rt.events.router.listPendingContext('bot:b1').length, 1)
+  await h1.dispose()
+
+  // Host 2 simulates a cold start where chatOwners/groupOwners are NOT populated until rt.load() resolves.
+  const h2 = createHost(t, { home, workRoot: wRoot, seed: team })
+  const savedChatOwners = new Map(h2.rt.chatOwners)
+  const savedGroupOwners = new Map(h2.rt.groupOwners)
+  h2.rt.chatOwners.clear()
+  h2.rt.groupOwners.clear()
+  const callOrder = []
+  const origLoad = h2.rt.load
+  h2.rt.load = async (...args) => {
+    callOrder.push('load')
+    const res = await origLoad.apply(h2.rt, args)
+    for (const [k, v] of savedChatOwners) h2.rt.chatOwners.set(k, v)
+    for (const [k, v] of savedGroupOwners) h2.rt.groupOwners.set(k, v)
+    return res
+  }
+  const origClaim = h2.rt.events.router.claimContextForSession
+  h2.rt.events.router.claimContextForSession = (...args) => {
+    callOrder.push('claim')
+    return origClaim.apply(h2.rt.events.router, args)
+  }
+  assert.equal(h2.rt.chatOwners.size, 0, 'chatOwners must be empty before cold-boot rt.load()')
+  const hooks = h2.ctx.listeners.get('agent/pre-step') ?? []
+  assert.ok(hooks.length > 0, 'time-context pre-step hook must be registered')
+  const baseDecision = {
+    kind: 'enter',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello after restart' }], source: { kind: 'user' } }],
+  }
+  const invoke = async (idx) => {
+    if (idx >= hooks.length) return baseDecision
+    return await hooks[idx]({
+      agent: { id: 'b1', session: { id: 'b1' } },
+      signal: new AbortController().signal,
+    }, () => invoke(idx + 1))
+  }
+  const out = await invoke(0)
+  assert.ok(callOrder.includes('load'), 'rt.load() must be called during cold-boot agent/pre-step')
+  assert.ok(
+    callOrder.indexOf('load') < callOrder.indexOf('claim'),
+    `rt.load() must run before claimContextForSession (got order: ${callOrder.join(' -> ')})`,
+  )
+  const injected = out.messages.find(m => m?.source?.contextId && m?.source?.eventType === 'ci.note')
+  assert.ok(injected, 'queued context item must be injected on the very first cold-boot pre-step')
+  assert.match(injected.content[0].text, /Cold boot context note/)
+})
+
+// =============================================================================
+// R18-P2-2: User mode='notify' folder watch on private Bot workspace succeeds
+//           and tags emitted events with privateBotId in the private shard
+// =============================================================================
+test('R18-P2-2: user-created mode=notify folder watch on private Bot workspace succeeds and stores events in the private shard', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // User creates mode='notify' (target: null) folder watch on priv1's workspace -> MUST succeed.
+  const notifyWatch = await h.rt.events.saveWatch({
+    name: 'Private Vault Notify',
+    kind: 'folder',
+    mode: 'notify',
+    target: null,
+    config: { path: h.dirs.privDir, fastPath: { coalesceMs: 0 } },
+  }, { isUser: true })
+  assert.equal(notifyWatch.target, null)
+
+  // Baseline poll
+  const p1 = await h.rt.events.pollWatch(notifyWatch.id, { manual: true })
+  assert.equal(p1.ok, true)
+  assert.equal(p1.emitted, 0)
+
+  // Mutate private directory and poll again
+  writeFileSync(join(h.dirs.privDir, 'secret-note.txt'), 'top-secret-change')
+  const p2 = await h.rt.events.pollWatch(notifyWatch.id, { manual: true })
+  assert.equal(p2.ok, true)
+  assert.equal(p2.emitted, 1)
+
+  // Emitted event MUST live in priv1's private ledger shard (with privateBotId='priv1'), NOT shared shard!
+  const sharedEvents = h.rt.events.ledger.listEvents({ includeShared: true })
+  assert.equal(sharedEvents.some(ev => ev.watchId === notifyWatch.id), false, 'private folder event must never land in shared ledger')
+  const privEvents = h.rt.events.ledger.listEvents({ privateBotId: 'priv1', includeShared: false })
+  const folderEv = privEvents.find(ev => ev.watchId === notifyWatch.id)
+  assert.ok(folderEv, 'private folder event must be persisted in priv1 private ledger shard')
+  assert.equal(folderEv.privateBotId, 'priv1')
+
+  // Non-owner targets (other Bot or group chat) on priv1's workspace MUST still be rejected.
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Leak Private Folder to B1',
+      kind: 'folder',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { path: h.dirs.privDir },
+    }, { isUser: true }),
+    err => err?.code === 'bot/refused',
+  )
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Leak Private Folder to Room',
+      kind: 'folder',
+      mode: 'wake',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { path: h.dirs.privDir },
+    }, { isUser: false, callerBotId: 'priv1' }),
+    err => err?.code === 'bot/refused',
+  )
+})
+
+// =============================================================================
+// R18-P2-3: Self-targeted Bot watches NEVER escalate to isUser at save time
+// =============================================================================
+test('R18-P2-3: Bot self-targeted folder/http/github watches enforce Bot save-time restrictions (never escalated to user)', async (t) => {
+  const h = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  await h.rt.load()
+
+  const outsideDir = mkdtempSync(join(tmpdir(), 'dsb-r18-outside-'))
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true }))
+
+  // 1) Self-targeted folder watch outside Bot b1's workspace MUST fail at save time
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Self-target outside folder',
+      kind: 'folder',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { path: outsideDir },
+    }, { isUser: false, callerBotId: 'b1' }),
+    err => err?.code === 'bot/refused',
+  )
+
+  // 2) Self-targeted HTTP watch with authSecret MUST fail at save time
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Self-target secret HTTP',
+      kind: 'http',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { url: 'http://127.0.0.1:18080/health', mode: 'health', authSecret: 'MY_API_KEY' },
+    }, { isUser: false, callerBotId: 'b1' }),
+    err => err?.code === 'bot/refused',
+  )
+
+  // 3) Self-targeted GitHub watch with custom apiBase + tokenSecret MUST fail at save time
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Self-target custom GitHub apiBase',
+      kind: 'github',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { repo: 'org/repo', apiBase: 'https://evil.example.com/api', tokenSecret: 'GITHUB_TOKEN' },
+    }, { isUser: false, callerBotId: 'b1' }),
+    err => err?.code === 'bot/refused',
+  )
 })

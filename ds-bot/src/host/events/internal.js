@@ -168,11 +168,15 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     }
   }
 
-  function resolveBotId(raw) {
+  function resolveBotId(raw, { isUser = true, callerBotId } = {}) {
     const text = String(raw ?? '').trim()
     if (!text) return null
     const bot = rt.botOf?.(text) ?? rt.findBot?.(text)
-    return bot ? bot.id : null
+    if (!bot) return null
+    // When called by a Bot, hide unauthorized private Bots so missing and private
+    // Bot refs produce the exact same not-found error (no existence oracle).
+    if (!isUser && bot.private === true && bot.id !== callerBotId) return null
+    return bot.id
   }
 
   function resolveRoomId(raw) {
@@ -284,8 +288,8 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     const { isUser = true, callerBotId, target } = ctx
 
     if (kind === 'session') {
-      const botId = resolveBotId(cfg.botId ?? cfg.bot ?? cfg.botName)
-      if (!botId) throw invalid('Session watch requires a valid botId or Bot name')
+      const botId = resolveBotId(cfg.botId ?? cfg.bot ?? cfg.botName, { isUser, callerBotId })
+      if (!botId) throw invalid('Session watch requires a valid botId or Bot name (not found)')
       validatePrivateBotAccess(botId, { isUser, callerBotId, target })
       const rawEvents = Array.isArray(cfg.events) && cfg.events.length > 0 ? cfg.events.map(String) : DEFAULT_SESSION_EVENTS
       const events = [...new Set(rawEvents.filter(e => SESSION_EVENTS.has(e)))]
@@ -308,10 +312,13 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
       const workId = typeof cfg.workId === 'string' ? cfg.workId.trim() : ''
       if (!workRef && !workId) throw invalid('Work watch requires workRef (e.g. "W12") or workId')
       const work = lookupWorkRecord({ workRef, workId })
-      if (work && isWorkPrivate(work)) {
-        if (!isUser && !isBotAuthorizedForWork(work, callerBotId)) {
-          throw forbidden('You cannot watch a private Bot work')
+      if (!isUser) {
+        if (!work || (isWorkPrivate(work) && !isBotAuthorizedForWork(work, callerBotId))) {
+          // Uniform not-found error prevents Bots from enumerating private works.
+          throw invalid(`Work "${workRef || workId}" not found`)
         }
+      }
+      if (work && isWorkPrivate(work)) {
         if (target !== null && target !== undefined && !(target.kind === 'bot' && isBotAuthorizedForWork(work, target.botId))) {
           throw forbidden('A private Bot work can only notify the user or an authorized participant Bot')
         }
@@ -371,7 +378,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     if (kind === 'watchdog') {
       let botId = null
       if (cfg.botId || cfg.bot || cfg.botName) {
-        botId = resolveBotId(cfg.botId ?? cfg.bot ?? cfg.botName)
+        botId = resolveBotId(cfg.botId ?? cfg.bot ?? cfg.botName, { isUser, callerBotId })
         if (!botId) throw invalid(`Unknown Bot "${cfg.botId ?? cfg.bot ?? cfg.botName}" for watchdog`)
         validatePrivateBotAccess(botId, { isUser, callerBotId, target })
       }
@@ -379,10 +386,13 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
       const workId = typeof cfg.workId === 'string' ? cfg.workId.trim() : ''
       if (workRef || workId) {
         const work = lookupWorkRecord({ workRef, workId })
-        if (work && isWorkPrivate(work)) {
-          if (!isUser && !isBotAuthorizedForWork(work, callerBotId)) {
-            throw forbidden('You cannot attach a watchdog to a private Bot work')
+        if (!isUser) {
+          if (!work || (isWorkPrivate(work) && !isBotAuthorizedForWork(work, callerBotId))) {
+            // Uniform not-found error prevents Bots from enumerating private works.
+            throw invalid(`Work "${workRef || workId}" not found`)
           }
+        }
+        if (work && isWorkPrivate(work)) {
           if (target !== null && target !== undefined && !(target.kind === 'bot' && isBotAuthorizedForWork(work, target.botId))) {
             throw forbidden('A private work watchdog can only notify the user or an authorized participant Bot')
           }

@@ -11,18 +11,19 @@
 //   - 401/403 auth errors or consecutive failures pause the Watch (`status: 'error'`) instead of spinning.
 import { createHash } from 'node:crypto'
 import {
-  closeSync,
   constants as fsConstants,
-  fstatSync,
-  lstatSync,
   mkdirSync,
-  openSync,
-  readdirSync,
   readFileSync,
   realpathSync,
-  statSync,
   unlinkSync,
 } from 'node:fs'
+import {
+  lstat as lstatAsync,
+  open as openAsync,
+  readdir as readdirAsync,
+  realpath as realpathAsync,
+  stat as statAsync,
+} from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { within } from '../folders.js'
 import { writeJsonAtomic } from './router.js'
@@ -58,6 +59,8 @@ const DEFAULT_FOLDER_MAX_VISITED = 20_000
 const MAX_FOLDER_VISITED = 100_000
 const DEFAULT_FOLDER_MAX_WALK_MS = 2_000
 const MAX_FOLDER_WALK_MS = 15_000
+const FOLDER_WALK_YIELD_EVERY = 32
+const DEFAULT_MAX_CONCURRENT_PROBES = 8
 const DEFAULT_FOLDER_IGNORES = new Set(['.git', 'node_modules', '.DS_Store', '.svn', '.hg'])
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
@@ -543,6 +546,18 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     return false
   }
 
+  function findPrivateOwnerBotIdForFolder(candidatePath) {
+    const bots = valuesOf(rt.state?.bots)
+    for (const b of bots) {
+      if (!b?.private) continue
+      const privDirs = [b.workDir, ...(Array.isArray(b.extraDirs) ? b.extraDirs : [])].filter(Boolean)
+      for (const dirPath of privDirs) {
+        if (pathsOverlap(candidatePath, dirPath)) return b.id
+      }
+    }
+    return undefined
+  }
+
   async function assertSafeFolderPath(rawPath, { isUser = true, callerBotId, target } = {}) {
     if (typeof rawPath !== 'string' || rawPath.trim() === '' || rawPath.includes('\0')) {
       throw invalid('Folder watch requires a valid directory path')
@@ -588,7 +603,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           if (!isUser && callerBotId !== b.id) {
             throw forbidden('Folder watch cannot access another private Bot directory')
           }
-          if (isUser && resolvedTargetBotId !== b.id) {
+          if (target !== null && target !== undefined && resolvedTargetBotId !== b.id) {
             throw forbidden('Cannot attach a private Bot directory watch to a shared or non-owner target')
           }
         }
@@ -616,7 +631,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
     let st
     try {
-      st = statSync(absPath)
+      st = await statAsync(absPath)
     } catch {
       throw invalid(`Folder watch path does not exist: ${trimmed}`)
     }
@@ -624,7 +639,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
     let realPath
     try {
-      realPath = realpathSync(absPath)
+      realPath = await realpathAsync(absPath)
     } catch {
       throw invalid(`Folder watch path cannot be resolved: ${trimmed}`)
     }
@@ -1533,7 +1548,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
   // --- Local Folder Snapshot Watch (strict path + symlink TOCTOU + budget fences) ---
 
-  function walkFolderSafe(rootReal, cfg = {}) {
+  async function walkFolderSafe(rootReal, cfg = {}) {
     const extSet = Array.isArray(cfg.extensions) && cfg.extensions.length > 0 ? new Set(cfg.extensions) : null
     const ignores = new Set([...DEFAULT_FOLDER_IGNORES, ...(cfg.ignore ?? [])])
     const maxDepth = cfg.maxDepth ?? DEFAULT_FOLDER_MAX_DEPTH
@@ -1553,33 +1568,34 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     let truncatedReason = null
 
     const canNoFollowDir = fsConstants.O_NOFOLLOW !== undefined && fsConstants.O_DIRECTORY !== undefined
+    const yieldToEventLoop = () => new Promise(resolveYield => setImmediate(resolveYield))
 
-    function verifyRealDir(dirPath, expectedParentReal, entryName) {
+    async function verifyRealDir(dirPath, expectedParentReal, entryName) {
       let lst
-      try { lst = lstatSync(dirPath) } catch { return null }
+      try { lst = await lstatAsync(dirPath) } catch { return null }
       if (lst.isSymbolicLink() || !lst.isDirectory()) return null
       if (canNoFollowDir) {
-        let fd = -1
+        let handle = null
         try {
-          fd = openSync(dirPath, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
-          const fst = fstatSync(fd)
+          handle = await openAsync(dirPath, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+          const fst = await handle.stat()
           if (!fst.isDirectory() || fst.dev !== lst.dev || fst.ino !== lst.ino) return null
         } catch {
           return null
         } finally {
-          if (fd >= 0) {
-            try { closeSync(fd) } catch { /* ignore */ }
+          if (handle !== null) {
+            try { await handle.close() } catch { /* ignore */ }
           }
         }
       }
       let real
-      try { real = realpathSync(dirPath) } catch { return null }
+      try { real = await realpathAsync(dirPath) } catch { return null }
       if (!within(real, rootReal) || isGuardedDataPath(real)) return null
       if (expectedParentReal !== null && real !== resolve(expectedParentReal, entryName)) return null
       return { real, key: `${lst.dev}:${lst.ino}` }
     }
 
-    function visit(dirReal, depth) {
+    async function visit(dirReal, depth) {
       if (depth > maxDepth) return
       if (count >= maxFiles) {
         truncated = true
@@ -1597,20 +1613,20 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         return
       }
 
-      const dirInfo = verifyRealDir(dirReal, null, null)
+      const dirInfo = await verifyRealDir(dirReal, null, null)
       if (!dirInfo || dirInfo.real !== dirReal) return
       if (visitedDirs.has(dirInfo.key)) return
       visitedDirs.add(dirInfo.key)
 
       let entries
       try {
-        entries = readdirSync(dirReal, { withFileTypes: true })
+        entries = await readdirAsync(dirReal, { withFileTypes: true })
       } catch {
         return
       }
       // Post-readdir realpath check closes symlink-swap TOCTOU windows.
       try {
-        const afterReal = realpathSync(dirReal)
+        const afterReal = await realpathAsync(dirReal)
         if (afterReal !== dirReal || !within(afterReal, rootReal) || isGuardedDataPath(afterReal)) return
       } catch {
         return
@@ -1618,6 +1634,9 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
       for (const entry of entries) {
         visitedEntries += 1
+        if ((visitedEntries % FOLDER_WALK_YIELD_EVERY) === 0) {
+          await yieldToEventLoop()
+        }
         if (visitedEntries > maxVisited) {
           truncated = true
           truncatedReason ??= 'max_visited'
@@ -1640,23 +1659,23 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         const full = join(dirReal, entry.name)
         let lst
         try {
-          lst = lstatSync(full)
+          lst = await lstatAsync(full)
         } catch {
           continue
         }
         if (lst.isSymbolicLink()) continue
 
         if (lst.isDirectory()) {
-          const child = verifyRealDir(full, dirReal, entry.name)
+          const child = await verifyRealDir(full, dirReal, entry.name)
           if (!child) continue
-          visit(child.real, depth + 1)
+          await visit(child.real, depth + 1)
           continue
         }
         if (!lst.isFile()) continue
         if (extSet && !extSet.has(extOf(entry.name))) continue
 
         let fileReal
-        try { fileReal = realpathSync(full) } catch { continue }
+        try { fileReal = await realpathAsync(full) } catch { continue }
         if (fileReal !== resolve(dirReal, entry.name) || !within(fileReal, rootReal) || isGuardedDataPath(fileReal)) {
           continue
         }
@@ -1666,7 +1685,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       }
     }
 
-    visit(rootReal, 0)
+    await visit(rootReal, 0)
     return {
       snapshot,
       truncated,
@@ -1687,7 +1706,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const callerBotId = isUser ? undefined : watchObj.createdBy
     // Re-validate path on EVERY poll against symlink swaps or deleted/moved roots.
     const realRoot = await assertSafeFolderPath(cfg.path, { isUser, callerBotId, target: watchObj.target })
-    const walk = walkFolderSafe(realRoot, cfg)
+    const privateOwnerBotId = findPrivateOwnerBotIdForFolder(realRoot)
+    const walk = await walkFolderSafe(realRoot, cfg)
     const current = walk.snapshot
     const prev = rtState.folderSnapshot
 
@@ -1754,6 +1774,10 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         title: `${watchObj.name}: ${parts.join(', ')}`,
         summary: `Folder ${watchObj.name} changed (${parts.join(', ')})`,
         body: bodyLines.join('\n'),
+        ...(privateOwnerBotId ? {
+          privateBotId: privateOwnerBotId,
+          sourceScope: { kind: 'folder', botId: privateOwnerBotId, private: true },
+        } : {}),
         meta: {
           path: realRoot,
           created: created.slice(0, 50),
@@ -1983,27 +2007,118 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
   // --- Polling execution + scheduling (lock-holding host only) ---
 
-  async function pollWatch(id, { nowMs = Date.now(), manual = false, token: explicitToken } = {}) {
+  const queuedPollIds = new Set()
+  const probeWaiters = []
+  let activeProbeCount = 0
+
+  function maxConcurrentProbes() {
+    const raw = eventsCfg().maxConcurrentProbes
+    if (raw === Infinity || raw === false) return Infinity
+    if (raw === undefined || raw === null) return DEFAULT_MAX_CONCURRENT_PROBES
+    const n = Number(raw)
+    if (!Number.isFinite(n) || n < 1) return DEFAULT_MAX_CONCURRENT_PROBES
+    return Math.floor(n)
+  }
+
+  async function acquireProbeSlot(watchId) {
+    const cap = maxConcurrentProbes()
+    if (activeProbeCount < cap) {
+      activeProbeCount += 1
+      return true
+    }
+    queuedPollIds.add(watchId)
+    let granted = false
+    try {
+      granted = await new Promise((resolveSlot) => {
+        probeWaiters.push({ watchId, resolve: resolveSlot })
+      })
+    } finally {
+      queuedPollIds.delete(watchId)
+    }
+    return granted
+  }
+
+  function releaseProbeSlot() {
+    if (disposed) {
+      activeProbeCount = Math.max(0, activeProbeCount - 1)
+      while (probeWaiters.length > 0) {
+        const waiter = probeWaiters.shift()
+        waiter.resolve(false)
+      }
+      return
+    }
+    const cap = maxConcurrentProbes()
+    if (probeWaiters.length > 0 && activeProbeCount <= cap) {
+      // Transfer the slot directly to the next FIFO waiter without decrementing
+      // activeProbeCount so concurrent arrivals cannot overtake or exceed cap.
+      const waiter = probeWaiters.shift()
+      waiter.resolve(true)
+      return
+    }
+    activeProbeCount = Math.max(0, activeProbeCount - 1)
+  }
+
+  function drainProbeWaiters() {
+    while (probeWaiters.length > 0) {
+      const waiter = probeWaiters.shift()
+      waiter.resolve(false)
+    }
+    queuedPollIds.clear()
+  }
+
+  async function pollWatch(id, { nowMs, manual = false, token: explicitToken } = {}) {
     const token = captureToken(explicitToken)
-    const watchObj = router.getWatch(id)
-    if (!watchObj || !EXTERNAL_WATCH_KINDS.has(watchObj.kind)) {
+    const initialWatch = router.getWatch(id)
+    if (!initialWatch || !EXTERNAL_WATCH_KINDS.has(initialWatch.kind)) {
       throw invalid(`Unknown external watch "${id}"`)
     }
-    if (!watchObj.enabled || watchObj.status !== 'active') {
+    if (!initialWatch.enabled || initialWatch.status !== 'active') {
+      return { ok: true, skipped: 'inactive', emitted: 0, watch: initialWatch }
+    }
+    if (running.has(id)) return { ok: true, skipped: 'in_flight', emitted: 0, watch: initialWatch }
+    if (!manual && queuedPollIds.has(id)) {
+      return { ok: true, skipped: 'queued', emitted: 0, watch: initialWatch }
+    }
+
+    const granted = await acquireProbeSlot(id)
+    if (!granted) {
+      return { ok: false, skipped: 'stale_lease', emitted: 0 }
+    }
+
+    let slotReleased = false
+    const releaseOnce = () => {
+      if (!slotReleased) {
+        slotReleased = true
+        releaseProbeSlot()
+      }
+    }
+
+    if (!isTokenValid(token)) {
+      releaseOnce()
+      return { ok: false, skipped: 'stale_lease', emitted: 0 }
+    }
+    const watchObj = router.getWatch(id)
+    if (!watchObj || !EXTERNAL_WATCH_KINDS.has(watchObj.kind) || !watchObj.enabled || watchObj.status !== 'active') {
+      releaseOnce()
       return { ok: true, skipped: 'inactive', emitted: 0, watch: watchObj }
     }
+    if (running.has(id)) {
+      releaseOnce()
+      return { ok: true, skipped: 'in_flight', emitted: 0, watch: watchObj }
+    }
+
+    const effectiveNowMs = nowMs ?? Date.now()
     const startVersion = watchObj.version
-    if (running.has(id)) return { ok: true, skipped: 'in_flight', emitted: 0, watch: watchObj }
     running.add(id)
     const rtState = readRuntime(id)
-    rtState.lastRunAt = nowMs
+    rtState.lastRunAt = effectiveNowMs
     // Work on a deep clone during probing so any mid-poll API failure NEVER persists
     // mutated cursors/seen-sets/trackedPrs for events that were never delivered.
     const workingRtState = structuredClone(rtState)
 
     try {
       let result
-      if (watchObj.kind === 'github') result = await probeGithub(watchObj, workingRtState, nowMs)
+      if (watchObj.kind === 'github') result = await probeGithub(watchObj, workingRtState, effectiveNowMs)
       else if (watchObj.kind === 'http') result = await probeHttp(watchObj, workingRtState)
       else if (watchObj.kind === 'folder') result = await probeFolder(watchObj, workingRtState)
       else if (watchObj.kind === 'mail') result = await probeMail(watchObj, workingRtState)
@@ -2028,7 +2143,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           return { ok: false, skipped: 'stale_lease', emitted: deliveredCount }
         }
         if (!router.isWatchCurrent(id, startVersion)) break
-        const intakeRes = await onEvent?.(ev, watchObj, { nowMs, expectedVersion: startVersion, token })
+        const intakeRes = await onEvent?.(ev, watchObj, { nowMs: effectiveNowMs, expectedVersion: startVersion, token })
         const decisions = Array.isArray(intakeRes?.decisions) ? intakeRes.decisions : []
         if (intakeRes?.skipped || (decisions.length > 0 && decisions.every(d => d?.outcome === 'skipped_stale_watch'))) {
           break
@@ -2058,7 +2173,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
             }
             if (typeof onPausedTrailingEvent === 'function') {
               await onPausedTrailingEvent(result.events[j], watchObj, {
-                nowMs,
+                nowMs: effectiveNowMs,
                 pauseReason: pollPauseReason,
                 reason: pollPauseDetail,
                 token,
@@ -2086,7 +2201,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         return { ok: true, skipped: 'stale_watch', emitted: deliveredCount, watch: afterWatch }
       }
 
-      workingRtState.lastOkAt = nowMs
+      workingRtState.lastOkAt = effectiveNowMs
       workingRtState.errorCount = 0
       if (pausedByThisPoll) {
         workingRtState.pausedReason = pollPauseDetail
@@ -2096,7 +2211,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (!result.rateLimited) workingRtState.backoffUntilMs = 0
       saveRuntime(id, workingRtState, token)
       router.recordWatchCheck(id, {
-        nowMs,
+        nowMs: effectiveNowMs,
         ...(pausedByThisPoll ? {} : { lastError: null }),
         expectedVersion: afterWatch.version,
         token,
@@ -2123,22 +2238,22 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (error?.authRevoked === true) {
         rtState.pausedReason = `Authorization revoked: ${msg}`
         saveRuntime(id, rtState, token)
-        router.pauseWatch(id, 'auth_revoked', { status: 'paused', lastError: msg, nowMs, token })
+        router.pauseWatch(id, 'auth_revoked', { status: 'paused', lastError: msg, nowMs: effectiveNowMs, token })
         unschedule(id)
         await onPauseAlert?.(router.getWatch(id) ?? watchObj, rtState.pausedReason)
         return { ok: false, error: msg, paused: true, pauseReason: 'auth_revoked', emitted: 0, watch: router.getWatch(id) }
       }
       if (error?.rateLimited === true) {
-        rtState.backoffUntilMs = nowMs + (error.backoffMs ?? 60_000)
+        rtState.backoffUntilMs = effectiveNowMs + (error.backoffMs ?? 60_000)
         saveRuntime(id, rtState, token)
-        router.recordWatchCheck(id, { nowMs, lastError: msg, expectedVersion: startVersion, token })
+        router.recordWatchCheck(id, { nowMs: effectiveNowMs, lastError: msg, expectedVersion: startVersion, token })
         return { ok: false, error: msg, rateLimited: true, emitted: 0, watch: router.getWatch(id) }
       }
       rtState.errorCount = (rtState.errorCount ?? 0) + 1
       if (error?.authFailed === true) {
         rtState.pausedReason = `Authentication failed: ${msg}`
         saveRuntime(id, rtState, token)
-        router.pauseWatch(id, 'auth_failed', { status: 'error', lastError: msg, nowMs, token })
+        router.pauseWatch(id, 'auth_failed', { status: 'error', lastError: msg, nowMs: effectiveNowMs, token })
         unschedule(id)
         await onPauseAlert?.(router.getWatch(id) ?? watchObj, rtState.pausedReason)
         return { ok: false, error: msg, paused: true, emitted: 0, watch: router.getWatch(id) }
@@ -2146,17 +2261,18 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (rtState.errorCount >= MAX_CONSECUTIVE_ERRORS) {
         rtState.pausedReason = `Paused after ${rtState.errorCount} consecutive errors: ${msg}`
         saveRuntime(id, rtState, token)
-        router.pauseWatch(id, 'consecutive_errors', { status: 'error', lastError: msg, nowMs, token })
+        router.pauseWatch(id, 'consecutive_errors', { status: 'error', lastError: msg, nowMs: effectiveNowMs, token })
         unschedule(id)
         await onPauseAlert?.(router.getWatch(id) ?? watchObj, rtState.pausedReason)
         return { ok: false, error: msg, paused: true, emitted: 0, watch: router.getWatch(id) }
       }
       saveRuntime(id, rtState, token)
-      router.recordWatchCheck(id, { nowMs, lastError: msg, expectedVersion: startVersion, token })
+      router.recordWatchCheck(id, { nowMs: effectiveNowMs, lastError: msg, expectedVersion: startVersion, token })
       if (!manual) rt.warn?.('ds-bot: external watch %s (%s) error: %s', watchObj.name, watchObj.id, msg)
       return { ok: false, error: msg, emitted: 0, watch: router.getWatch(id) }
     } finally {
       running.delete(id)
+      releaseOnce()
     }
   }
 
@@ -2179,6 +2295,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         unschedule(watchObj.id)
         return
       }
+      if (running.has(watchObj.id) || queuedPollIds.has(watchObj.id)) return
       void pollWatch(watchObj.id, { token: boundToken }).catch(err => rt.warn?.('ds-bot: watch poll crashed: %s', err))
     }, ms)
     timer.unref?.()
@@ -2242,12 +2359,14 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
   function stopForLostLease() {
     for (const id of Array.from(timers.keys())) unschedule(id)
+    drainProbeWaiters()
   }
 
   function dispose() {
     disposed = true
     for (const t of timers.values()) clearInterval(t)
     timers.clear()
+    drainProbeWaiters()
   }
 
   function getProbe(id) {

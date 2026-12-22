@@ -44,6 +44,14 @@ export function install(rt) {
         rt.warn?.('ds-bot: browser pre-step failed: %s', error)
       }
     }
+    if (!signal?.aborted && typeof rt.eventsPreStep === 'function') {
+      try {
+        await rt.load?.()
+      } catch (error) {
+        if (signal?.aborted) throw error
+        rt.warn?.('ds-bot: pre-step load failed before eventsPreStep: %s', error)
+      }
+    }
     const runNext = typeof rt.eventsPreStep === 'function'
       ? () => rt.eventsPreStep({ agent, signal }, next)
       : next

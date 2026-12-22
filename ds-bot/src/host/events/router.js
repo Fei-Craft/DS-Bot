@@ -9,10 +9,11 @@
 //   (pauses watch with `status: 'paused', pauseReason: 'rate_limit'` + writes DLQ, never silently drops),
 //   dead-letter replay, and read-only host enforcement.
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { writeFileFlushedSync } from '../files.js'
+import { within } from '../folders.js'
 import {
   MAX_CAUSAL_HOPS,
   canWatchReceiveEvent,
@@ -21,7 +22,7 @@ import {
   extendCausalChain,
   formatEventEnvelope,
 } from './envelope.js'
-import { monthKey, prevMonthKey } from './ledger.js'
+import { TERMINAL_DECISION_OUTCOMES, monthKey, prevMonthKey } from './ledger.js'
 
 export const WATCH_KINDS = Object.freeze([
   'session',
@@ -45,6 +46,8 @@ export const DEFAULT_MAX_COALESCE_PER_WATCH = 32
 export const DEFAULT_MAX_COALESCE_GLOBAL = 256
 export const DEFAULT_MAX_DEFERRED_PER_WATCH = 100
 export const DEFAULT_MAX_DEFERRED_GLOBAL = 1_000
+export const DEFAULT_MAX_WATCHES_PER_BOT = 32
+export const DEFAULT_MAX_ACTIVE_WATCHES = 200
 const PENDING_DELIVERIES_MAX = 2_000
 const DEAD_LETTERS_LIST_MAX = 1_000
 const CONTEXT_QUEUE_MAX_PER_TARGET = 50
@@ -811,34 +814,105 @@ export function createEventRouter(rt, eventLedger, {
     return watch?.config?.fastPath ?? watch?.fastPath ?? { maxPerHour: DEFAULT_MAX_PER_HOUR, coalesceMs: DEFAULT_COALESCE_MS }
   }
 
+  function realOrResolve(p) {
+    const abs = resolve(String(p))
+    try { return realpathSync(abs) } catch { return abs }
+  }
+
+  function pathsOverlap(a, b) {
+    const ra = realOrResolve(a)
+    const rb = realOrResolve(b)
+    const aa = resolve(String(a))
+    const ab = resolve(String(b))
+    return within(ra, rb) || within(rb, ra) || within(aa, ab) || within(ab, aa)
+  }
+
+  function unwrapWorkRecord(raw, fallbackId) {
+    if (!raw || typeof raw !== 'object') return null
+    const inner = raw.dbWork ?? raw.work ?? raw
+    const compat = raw.work ?? {}
+    const innerMeta = inner.meta && typeof inner.meta === 'object' ? inner.meta : null
+    const compatMeta = compat.meta && typeof compat.meta === 'object' ? compat.meta : null
+    const rawMeta = raw.meta && typeof raw.meta === 'object' ? raw.meta : null
+    const callerBotId = innerMeta?.callerBotId
+      ?? compatMeta?.callerBotId
+      ?? rawMeta?.callerBotId
+      ?? inner.callerBotId
+      ?? compat.callerBotId
+      ?? raw.callerBotId
+      ?? innerMeta?.fromId
+      ?? compatMeta?.fromId
+      ?? rawMeta?.fromId
+      ?? inner.fromId
+      ?? compat.fromId
+      ?? raw.fromId
+      ?? null
+    const fromId = innerMeta?.fromId
+      ?? compatMeta?.fromId
+      ?? rawMeta?.fromId
+      ?? inner.fromId
+      ?? compat.fromId
+      ?? raw.fromId
+      ?? null
+    return {
+      workId: inner.workId ?? raw.workId ?? raw.id ?? fallbackId,
+      botId: inner.botId ?? inner.toId ?? compat.botId ?? compat.toId ?? raw.botId ?? raw.toId ?? null,
+      visibility: inner.visibility ?? compat.visibility ?? raw.visibility ?? 'team',
+      privacyScoped: Boolean(inner.privacyScoped || compat.privacyScoped || raw.privacyScoped),
+      meta: {
+        ...rawMeta,
+        ...compatMeta,
+        ...innerMeta,
+        ...(callerBotId ? { callerBotId } : {}),
+        ...(fromId ? { fromId } : {}),
+      },
+    }
+  }
+
   function isWorkPrivateForWatch(watch, callerBotId) {
     const workId = watch?.config?.workId ? String(watch.config.workId).trim() : ''
     const rawRef = watch?.config?.workRef ? String(watch.config.workRef).trim().replace(/^#/, '').toUpperCase() : ''
     const workRef = /^W\d+$/.test(rawRef) ? rawRef : ''
     if (!workId && !workRef) return false
+    const ref = workRef || workId
     let work = null
     if (rt.coordDb) {
-      if (workId) work = rt.coordDb.getWork?.(workId) ?? null
-      if (!work && workRef) work = rt.coordDb.getWorkByRef?.(workRef) ?? rt.coordDb.getWork?.(workRef) ?? null
+      if (workId) work = unwrapWorkRecord(rt.coordDb.getWork?.(workId), workId)
+      if (!work && workRef) work = unwrapWorkRecord(rt.coordDb.getWorkByRef?.(workRef) ?? rt.coordDb.getWork?.(workRef), workRef)
     }
     if (!work && typeof rt.resolveWork === 'function') {
-      const resolved = rt.resolveWork(workRef || workId)
-      if (resolved) {
-        work = {
-          workId: resolved.workId ?? resolved.id ?? (workRef || workId),
-          botId: resolved.botId ?? resolved.toId,
-          meta: { callerBotId: resolved.callerBotId ?? resolved.fromId, fromId: resolved.fromId },
-        }
-      }
+      work = unwrapWorkRecord(rt.resolveWork(ref), ref)
+    }
+    if (!work && typeof rt.closedWorkOf === 'function') {
+      work = unwrapWorkRecord(rt.closedWorkOf(ref), ref)
     }
     if (!work) return false
-    const isPriv = work.botId && rt.botOf?.(work.botId)?.private === true
+    const isPriv = work.privacyScoped === true
+      || work.visibility === 'private'
+      || (Boolean(work.botId) && rt.botOf?.(work.botId)?.private === true)
     if (!isPriv) return false
     if (work.botId === callerBotId) return false
     if (work.meta?.callerBotId === callerBotId || work.meta?.fromId === callerBotId) return false
     const call = rt.coordDb?.getIncomingCallForChildWork?.(work.workId)
     if (call?.callerBotId === callerBotId) return false
     return true
+  }
+
+  function isFolderPrivateForWatch(watch, callerBotId) {
+    if (watch?.kind !== 'folder') return false
+    const folderPath = typeof watch?.config?.path === 'string' ? watch.config.path.trim() : ''
+    if (!folderPath) return false
+    const bots = Array.isArray(rt.state?.bots)
+      ? rt.state.bots
+      : (rt.state?.bots && typeof rt.state.bots === 'object' ? Object.values(rt.state.bots) : [])
+    for (const b of bots) {
+      if (!b?.private || b.id === callerBotId) continue
+      const privDirs = [b.workDir, ...(Array.isArray(b.extraDirs) ? b.extraDirs : [])].filter(Boolean)
+      for (const dirPath of privDirs) {
+        if (pathsOverlap(folderPath, dirPath)) return true
+      }
+    }
+    return false
   }
 
   function watchVisibleTo(watch, { isUser = true, callerBotId } = {}) {
@@ -851,6 +925,9 @@ export function createEventRouter(rt, eventLedger, {
     }
     if (watch.kind === 'work' || watch.kind === 'watchdog') {
       if (isWorkPrivateForWatch(watch, callerBotId)) return false
+    }
+    if (watch.kind === 'folder') {
+      if (isFolderPrivateForWatch(watch, callerBotId)) return false
     }
     if (watch.target?.kind === 'room') {
       const room = rt.roomOf(watch.target.roomId)
@@ -906,6 +983,45 @@ export function createEventRouter(rt, eventLedger, {
     reloadIfReadOnly()
     const found = watches.find(w => w.id === id)
     return found ? { ...found } : undefined
+  }
+
+  function resolveWatchLimit(raw, fallback) {
+    if (raw === Infinity || raw === false) return Infinity
+    if (raw === undefined || raw === null) return fallback
+    const n = Number(raw)
+    if (!Number.isFinite(n) || n < 1) return fallback
+    return Math.floor(n)
+  }
+
+  function assertWatchLimits({ watchId = null, createdBy, willBeActive = true, isNew = false, isUser = true } = {}) {
+    const others = watchId ? watches.filter(w => w.id !== watchId) : watches
+    const maxActive = resolveWatchLimit(rt.config?.events?.maxActiveWatches, DEFAULT_MAX_ACTIVE_WATCHES)
+    const maxPerBot = resolveWatchLimit(rt.config?.events?.maxWatchesPerBot, DEFAULT_MAX_WATCHES_PER_BOT)
+    if (willBeActive) {
+      const activeCount = others.filter(w => w.enabled && w.status === 'active').length
+      if (activeCount >= maxActive) {
+        throw forbidden(
+          `Active watch limit reached (${activeCount}/${maxActive}). Disable or remove an existing watch, or raise config.events.maxActiveWatches.`,
+        )
+      }
+      if (createdBy && createdBy !== 'user') {
+        const botActiveCount = others.filter(w => w.createdBy === createdBy && w.enabled && w.status === 'active').length
+        if (botActiveCount >= maxPerBot) {
+          throw forbidden(
+            `Bot "${createdBy}" active watch limit reached (${botActiveCount}/${maxPerBot}). Disable or remove an existing watch, or raise config.events.maxWatchesPerBot.`,
+          )
+        }
+      }
+    }
+    if (isNew && !isUser && createdBy && createdBy !== 'user' && Number.isFinite(maxPerBot)) {
+      const maxTotalPerBot = resolveWatchLimit(rt.config?.events?.maxWatchesPerBotTotal, maxPerBot * 2)
+      const botTotalCount = others.filter(w => w.createdBy === createdBy).length
+      if (botTotalCount >= maxTotalPerBot) {
+        throw forbidden(
+          `Bot "${createdBy}" total watch limit reached (${botTotalCount}/${maxTotalPerBot}). Remove an existing watch, or raise config.events.maxWatchesPerBot.`,
+        )
+      }
+    }
   }
 
   function saveWatch(input, { isUser = true, callerBotId, validateConfig, token: explicitToken } = {}) {
@@ -1061,6 +1177,14 @@ export function createEventRouter(rt, eventLedger, {
       updatedAt: now,
     }
 
+    assertWatchLimits({
+      watchId: existing?.id ?? null,
+      createdBy: record.createdBy,
+      willBeActive: Boolean(record.enabled && record.status === 'active'),
+      isNew: existingIdx < 0,
+      isUser,
+    })
+
     if (existingIdx >= 0) watches[existingIdx] = record
     else watches.push(record)
 
@@ -1084,8 +1208,17 @@ export function createEventRouter(rt, eventLedger, {
       throw forbidden('You can only toggle watches that you created')
     }
     const nextEnabled = Boolean(enabled)
-    if (nextEnabled && typeof verifyWatchEnable === 'function') {
-      verifyWatchEnable(watch, { isUser, callerBotId })
+    if (nextEnabled) {
+      assertWatchLimits({
+        watchId: watch.id,
+        createdBy: watch.createdBy,
+        willBeActive: true,
+        isNew: false,
+        isUser,
+      })
+      if (typeof verifyWatchEnable === 'function') {
+        verifyWatchEnable(watch, { isUser, callerBotId })
+      }
     }
     const wasEnabled = watch.enabled
     watch.enabled = nextEnabled
@@ -1116,6 +1249,13 @@ export function createEventRouter(rt, eventLedger, {
     if (!isUser && watch.createdBy !== callerBotId) {
       throw forbidden('You can only resume watches that you created')
     }
+    assertWatchLimits({
+      watchId: watch.id,
+      createdBy: watch.createdBy,
+      willBeActive: true,
+      isNew: false,
+      isUser,
+    })
     if (typeof verifyWatchEnable === 'function') {
       verifyWatchEnable(watch, { isUser, callerBotId })
     }
@@ -2519,6 +2659,8 @@ export function createEventRouter(rt, eventLedger, {
     skipRateLimit = false,
     skipDlqOnError = false,
     keepPendingKeys,
+    deferPendingRemoval = false,
+    foldedDeliveryKeys,
     nowMs = Date.now(),
     coalescedCount = 0,
     token: explicitToken,
@@ -2528,6 +2670,13 @@ export function createEventRouter(rt, eventLedger, {
     const dKey = deliveryKey || deliveryKeyOf(event.id, watch.id, tKey)
     const targetPrivate = isTargetPrivate(watch.target)
     const decisionPrivateBotId = privateBotId ?? (targetPrivate ? watch.target.botId : undefined)
+    const normalizedFoldedKeys = Array.isArray(foldedDeliveryKeys)
+      ? [...new Set(foldedDeliveryKeys.filter(k => typeof k === 'string' && k !== '' && k !== dKey))]
+      : []
+    const foldedDecisionField = normalizedFoldedKeys.length > 0 ? { foldedDeliveryKeys: normalizedFoldedKeys } : {}
+    const removeOwnPending = () => {
+      if (!deferPendingRemoval) removePending(dKey, activeToken)
+    }
 
     if (!skipIdempotencyCheck && eventLedger.hasTerminalDecision?.(dKey, {
       eventId: event.id,
@@ -2537,7 +2686,7 @@ export function createEventRouter(rt, eventLedger, {
       nowMs,
     })) {
       if (!isVirtual) finalizeClaimedOneShotIfMatches(watch.id, dKey, { nowMs, token: activeToken })
-      removePending(dKey, activeToken)
+      removeOwnPending()
       return { ok: true, outcome: 'already_delivered', skipped: true, deduplicated: true, targetKey: tKey, privateTarget: targetPrivate }
     }
     if (inFlightDeliveries.has(dKey)) {
@@ -2593,9 +2742,10 @@ export function createEventRouter(rt, eventLedger, {
             target: watch.target,
             ...(alreadyAccepted.sessionId ? { sessionId: alreadyAccepted.sessionId } : {}),
             ...(coalescedCount > 1 ? { coalescedCount } : {}),
+            ...foldedDecisionField,
           }, { privateBotId: decisionPrivateBotId, nowMs })
           if (!isVirtual) finalizeClaimedOneShotIfMatches(watch.id, dKey, { nowMs, token: activeToken })
-          removePending(dKey, activeToken)
+          removeOwnPending()
           return {
             ok: true,
             outcome: alreadyAccepted.outcome,
@@ -2632,8 +2782,9 @@ export function createEventRouter(rt, eventLedger, {
             outcome: 'skipped_stale_watch',
             reason,
             target: watch.target,
+            ...foldedDecisionField,
           }, { privateBotId: decisionPrivateBotId, nowMs })
-          removePending(dKey, activeToken)
+          removeOwnPending()
           return { outcome: 'skipped_stale_watch', skipped: true, reason, targetKey: tKey, privateTarget: targetPrivate }
         }
         liveWatch = live
@@ -2652,11 +2803,12 @@ export function createEventRouter(rt, eventLedger, {
           outcome: 'denied_source_scope',
           reason: access.reason,
           target: liveWatch.target,
+          ...foldedDecisionField,
         }, { privateBotId: decisionPrivateBotId, nowMs })
         if (resumedClaimedOneShot) {
           completeWatch(liveWatch.id, { nowMs, token: activeToken })
         }
-        removePending(dKey, activeToken)
+        removeOwnPending()
         return { outcome: 'denied_source_scope', denied: true, reason: access.reason, targetKey: tKey, privateTarget: targetPrivate }
       }
 
@@ -2681,8 +2833,9 @@ export function createEventRouter(rt, eventLedger, {
           outcome: 'blocked_causal_loop',
           reason: loop.detail,
           target: liveWatch.target,
+          ...foldedDecisionField,
         }, { privateBotId: decisionPrivateBotId, nowMs })
-        removePending(dKey, activeToken)
+        removeOwnPending()
         await onCircuitBreak?.(liveWatch, event, loop.detail)
         return {
           outcome: 'blocked_causal_loop',
@@ -2755,7 +2908,7 @@ export function createEventRouter(rt, eventLedger, {
               reason: detail,
               target: liveWatch.target,
             }, { privateBotId: decisionPrivateBotId, nowMs })
-            removePending(dKey, activeToken)
+            removeOwnPending()
             await onCircuitBreak?.(liveWatch, event, detail)
             return { outcome: 'paused_rate_limit', reason: detail, pauseReason: 'rate_limit', privateTarget: targetPrivate }
           }
@@ -2846,7 +2999,7 @@ export function createEventRouter(rt, eventLedger, {
             reason: detail,
             target: liveWatch.target,
           }, { privateBotId: decisionPrivateBotId, nowMs })
-          removePending(dKey, activeToken)
+          removeOwnPending()
           if (!isVirtual) {
             await onCircuitBreak?.(liveWatch, event, detail)
           }
@@ -2872,12 +3025,13 @@ export function createEventRouter(rt, eventLedger, {
           target: liveWatch.target,
           ...(sessionId ? { sessionId } : {}),
           ...(coalescedCount > 1 ? { coalescedCount } : {}),
+          ...foldedDecisionField,
           ...(deduplicated ? { deduplicated: true } : {}),
         }, { privateBotId: decisionPrivateBotId, nowMs })
         if (!isVirtual && liveWatch.persistent === false) {
           completeWatch(liveWatch.id, { nowMs, token: activeToken })
         }
-        removePending(dKey, activeToken)
+        removeOwnPending()
         return {
           ok: true,
           outcome,
@@ -2927,11 +3081,12 @@ export function createEventRouter(rt, eventLedger, {
           outcome: 'failed_dlq',
           reason,
           target: liveWatch.target,
+          ...foldedDecisionField,
         }, { privateBotId: decisionPrivateBotId, nowMs })
         if (!isVirtual && liveWatch.persistent === false) {
           completeWatch(liveWatch.id, { nowMs, token: activeToken })
         }
-        removePending(dKey, activeToken)
+        removeOwnPending()
         return { outcome: 'failed_dlq', reason, privateTarget: targetPrivate }
       }
     } finally {
@@ -3047,6 +3202,7 @@ export function createEventRouter(rt, eventLedger, {
         }
         const recoveryAccess = createRecoveryAccessChecker(item.event)
         if (typeof recoveryAccess === 'function' && !recoveryAccess(watch.target)) {
+          const deniedFoldedKeys = (item.folded ?? []).map(f => f?.deliveryKey).filter(Boolean)
           await eventLedger.recordDecision({
             eventId: item.event.id,
             deliveryKey: item.deliveryKey,
@@ -3055,6 +3211,7 @@ export function createEventRouter(rt, eventLedger, {
             outcome: 'denied_source_scope',
             reason: 'Principal is no longer authorized to deliver to this target',
             target: watch.target,
+            ...(deniedFoldedKeys.length > 0 ? { foldedDeliveryKeys: deniedFoldedKeys } : {}),
           }, { privateBotId: item.privateBotId, nowMs })
           for (const prevItem of item.folded ?? []) {
             if (!eventLedger.hasTerminalDecision?.(prevItem.deliveryKey, {
@@ -3063,6 +3220,7 @@ export function createEventRouter(rt, eventLedger, {
               targetKey: targetKey(watch.target),
               privateBotId: prevItem.privateBotId,
               nowMs,
+              includeFolded: false,
             })) {
               await eventLedger.recordDecision({
                 eventId: prevItem.eventId,
@@ -3079,11 +3237,14 @@ export function createEventRouter(rt, eventLedger, {
           removePendingKeys(item.deliveryKeys, token)
           continue
         }
+        const itemFoldedKeys = (item.folded ?? []).map(f => f?.deliveryKey).filter(Boolean)
         const res = await deliverNow(item.event, watch, {
           privateBotId: item.privateBotId,
           expectedVersion: item.watchVersion,
           deliveryKey: item.deliveryKey,
           keepPendingKeys: remainingDrainKeys,
+          deferPendingRemoval: true,
+          foldedDeliveryKeys: itemFoldedKeys,
           nowMs,
           coalescedCount: item.count,
           token,
@@ -3118,7 +3279,7 @@ export function createEventRouter(rt, eventLedger, {
           drained += 1
         } else if (res?.outcome === 'deferred_status_unknown') {
           unresolvedRawItems.push(...item.rawItems)
-        } else if (res?.outcome !== 'aborted_lease_lost') {
+        } else if (res?.outcome !== 'aborted_lease_lost' && res?.outcome !== 'in_flight') {
           await recordFoldedTerminalOutcomes(item.folded, res, {
             watchId: watch.id,
             deliveryKey: item.deliveryKey,
@@ -3162,6 +3323,7 @@ export function createEventRouter(rt, eventLedger, {
         ...(tKey ? { targetKey: tKey } : {}),
         privateBotId: prevItem.privateBotId ?? undefined,
         nowMs,
+        includeFolded: false,
       })) {
         await eventLedger.recordDecision({
           eventId: prevItem.eventId,
@@ -3268,6 +3430,7 @@ export function createEventRouter(rt, eventLedger, {
         removePendingKeys(coalesceEntryKeys(entry), token)
         return { outcome: pauseOutcomeFor(pauseReason), pauseReason, reason: detail }
       }
+      const staleFoldedKeys = (entry.folded ?? []).map(f => f?.deliveryKey).filter(Boolean)
       await eventLedger.recordDecision({
         eventId: entry.latestEvent.id,
         deliveryKey: entry.deliveryKey,
@@ -3276,6 +3439,7 @@ export function createEventRouter(rt, eventLedger, {
         outcome: 'skipped_stale_watch',
         reason: 'Watch disabled, deleted, or modified before coalesced flush',
         target: liveWatch?.target ?? null,
+        ...(staleFoldedKeys.length > 0 ? { foldedDeliveryKeys: staleFoldedKeys } : {}),
       }, { privateBotId: entry.privateBotId, nowMs })
       for (const prevItem of entry.folded ?? []) {
         if (!eventLedger.hasTerminalDecision?.(prevItem.deliveryKey, {
@@ -3283,6 +3447,7 @@ export function createEventRouter(rt, eventLedger, {
           watchId: entry.watchId,
           privateBotId: prevItem.privateBotId ?? undefined,
           nowMs,
+          includeFolded: false,
         })) {
           await eventLedger.recordDecision({
             eventId: prevItem.eventId,
@@ -3300,6 +3465,7 @@ export function createEventRouter(rt, eventLedger, {
     }
     const recoveryAccess = createRecoveryAccessChecker(entry.latestEvent)
     if (typeof recoveryAccess === 'function' && !recoveryAccess(liveWatch.target)) {
+      const deniedFoldedKeys = (entry.folded ?? []).map(f => f?.deliveryKey).filter(Boolean)
       await eventLedger.recordDecision({
         eventId: entry.latestEvent.id,
         deliveryKey: entry.deliveryKey,
@@ -3308,6 +3474,7 @@ export function createEventRouter(rt, eventLedger, {
         outcome: 'denied_source_scope',
         reason: 'Principal is no longer authorized to deliver to this target',
         target: liveWatch.target,
+        ...(deniedFoldedKeys.length > 0 ? { foldedDeliveryKeys: deniedFoldedKeys } : {}),
       }, { privateBotId: entry.privateBotId, nowMs })
       for (const prevItem of entry.folded ?? []) {
         if (!eventLedger.hasTerminalDecision?.(prevItem.deliveryKey, {
@@ -3316,6 +3483,7 @@ export function createEventRouter(rt, eventLedger, {
           targetKey: targetKey(liveWatch.target),
           privateBotId: prevItem.privateBotId ?? undefined,
           nowMs,
+          includeFolded: false,
         })) {
           await eventLedger.recordDecision({
             eventId: prevItem.eventId,
@@ -3332,11 +3500,14 @@ export function createEventRouter(rt, eventLedger, {
       removePending(entry.deliveryKey, token)
       return { outcome: 'denied_source_scope', denied: true, targetKey: targetKey(liveWatch.target) }
     }
+    const entryFoldedKeys = (entry.folded ?? []).map(f => f?.deliveryKey).filter(Boolean)
     const res = await deliverNow(entry.latestEvent, liveWatch, {
       privateBotId: entry.privateBotId,
       expectedVersion: entry.watchVersion ?? liveWatch.version,
       deliveryKey: entry.deliveryKey,
       keepPendingKeys,
+      deferPendingRemoval: true,
+      foldedDeliveryKeys: entryFoldedKeys,
       nowMs,
       coalescedCount: entry.count,
       token,
@@ -3356,13 +3527,14 @@ export function createEventRouter(rt, eventLedger, {
       removePendingKeys(coalesceEntryKeys(entry), token)
     } else if (res?.outcome === 'deferred_status_unknown') {
       requeueCoalescedForStatusRetry(entry, token)
-    } else if (res?.outcome !== 'aborted_lease_lost') {
+    } else if (res?.outcome !== 'aborted_lease_lost' && res?.outcome !== 'in_flight') {
       await recordFoldedTerminalOutcomes(entry.folded, res, {
         watchId: entry.watchId,
         deliveryKey: entry.deliveryKey,
         target: liveWatch.target,
         nowMs,
       })
+      removePendingKeys(coalesceEntryKeys(entry), token)
     }
     return res
   }
@@ -4453,6 +4625,44 @@ export function createEventRouter(rt, eventLedger, {
         privateBotId: item.privateBotId ?? undefined,
         nowMs,
       })) {
+        if (Array.isArray(item.folded) && item.folded.length > 0) {
+          const leaderDecision = eventLedger.findDecisionByDeliveryKey?.(item.deliveryKey, {
+            outcomes: TERMINAL_DECISION_OUTCOMES,
+            privateBotId: item.privateBotId ?? undefined,
+            nowMs,
+          })
+          const liveWatch = watches.find(w => w.id === item.watchId)
+          const fallbackTarget = liveWatch?.target ?? item.target ?? (item.targetKey?.startsWith('room:')
+            ? { kind: 'room', roomId: item.targetKey.slice(5) }
+            : (item.targetKey?.startsWith('bot:') ? { kind: 'bot', botId: item.targetKey.slice(4) } : null))
+          if (
+            leaderDecision?.outcome === 'paused_rate_limit'
+            || leaderDecision?.outcome === 'paused_context_queue_full'
+          ) {
+            const pauseReason = leaderDecision.outcome === 'paused_context_queue_full' ? 'context_queue_full' : 'rate_limit'
+            const pausedWatch = liveWatch ?? {
+              id: item.watchId,
+              name: '',
+              kind: 'push',
+              mode: item.mode ?? 'wake',
+              target: fallbackTarget,
+              createdBy: 'user',
+            }
+            await preserveEventsOnCircuitBreak(pausedWatch, coalesceFoldedCandidates(item), {
+              pauseReason,
+              reason: leaderDecision.reason || pausedWatch.lastError || `Watch paused (${pauseReason})`,
+              nowMs,
+              token: activeToken,
+            })
+          } else {
+            await recordFoldedTerminalOutcomes(item.folded, leaderDecision ?? { outcome: 'delivered' }, {
+              watchId: item.watchId,
+              deliveryKey: item.deliveryKey,
+              target: fallbackTarget,
+              nowMs,
+            })
+          }
+        }
         if (!item.isVirtual) {
           finalizeClaimedOneShotIfMatches(item.watchId, item.deliveryKey, { nowMs, token: activeToken })
         }
@@ -4559,6 +4769,8 @@ export function createEventRouter(rt, eventLedger, {
           pruned += 1
           continue
         }
+        const hasFolded = Array.isArray(item.folded) && item.folded.length > 0
+        const itemFoldedKeys = hasFolded ? item.folded.map(f => f?.deliveryKey).filter(Boolean) : undefined
         const res = await deliverNow(item.event, targetWatch, {
           privateBotId: item.privateBotId ?? undefined,
           isVirtual: Boolean(item.isVirtual),
@@ -4566,11 +4778,13 @@ export function createEventRouter(rt, eventLedger, {
           deliveryKey: item.deliveryKey,
           attemptedSessionIds: item.attemptedSessionIds,
           targetAccepted: item.targetAccepted,
+          deferPendingRemoval: hasFolded,
+          foldedDeliveryKeys: itemFoldedKeys,
           nowMs,
           coalescedCount: Math.max(1, Number(item.coalescedCount) || 1),
           token: activeToken,
         })
-        if (Array.isArray(item.folded) && item.folded.length > 0) {
+        if (hasFolded) {
           if (res?.outcome === 'paused_rate_limit' || res?.outcome === 'paused_context_queue_full') {
             const pauseReason = res.pauseReason || (res.outcome === 'paused_context_queue_full' ? 'context_queue_full' : 'rate_limit')
             const pausedWatch = watches.find(w => w.id === item.watchId) ?? targetWatch
@@ -4580,13 +4794,15 @@ export function createEventRouter(rt, eventLedger, {
               nowMs,
               token: activeToken,
             })
-          } else if (res?.outcome !== 'aborted_lease_lost' && res?.outcome !== 'deferred_status_unknown') {
+            removePending(item.deliveryKey, activeToken)
+          } else if (res?.outcome !== 'aborted_lease_lost' && res?.outcome !== 'deferred_status_unknown' && res?.outcome !== 'in_flight') {
             await recordFoldedTerminalOutcomes(item.folded, res, {
               watchId: item.watchId,
               deliveryKey: item.deliveryKey,
               target: targetWatch.target,
               nowMs,
             })
+            removePending(item.deliveryKey, activeToken)
           }
         }
         recovered += 1

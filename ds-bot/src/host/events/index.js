@@ -854,7 +854,15 @@ export function install(rt) {
 
   rt.eventsPreStep = async ({ agent, signal }, next) => {
     const sid = agent?.id
-    if (sid && router.hasReconcilableContextClaims?.(sid)) {
+    if (!signal?.aborted) {
+      try {
+        await rt.load?.()
+      } catch (err) {
+        if (signal?.aborted) throw err
+        rt.warn?.('ds-bot: pre-step load failed for %s: %s', sid, err)
+      }
+    }
+    if (!signal?.aborted && sid && router.hasReconcilableContextClaims?.(sid)) {
       try {
         await router.reconcileContextClaims({ sessionId: sid })
       } catch (err) {

@@ -253,6 +253,9 @@ export function createEventLedger(rt) {
     const deliveryKey = typeof decision.deliveryKey === 'string' && decision.deliveryKey !== ''
       ? decision.deliveryKey
       : undefined
+    const foldedDeliveryKeys = Array.isArray(decision.foldedDeliveryKeys)
+      ? [...new Set(decision.foldedDeliveryKeys.filter(k => typeof k === 'string' && k !== ''))]
+      : []
     const record = {
       recordKind: 'decision',
       seq: rt.ledger.lastSeq(book) + 1,
@@ -266,12 +269,18 @@ export function createEventLedger(rt) {
       ...(decision.target ? { target: decision.target } : {}),
       ...(decision.sessionId ? { sessionId: String(decision.sessionId) } : {}),
       ...(Number.isInteger(decision.coalescedCount) ? { coalescedCount: decision.coalescedCount } : {}),
+      ...(foldedDeliveryKeys.length > 0 ? { foldedDeliveryKeys } : {}),
       ...(decision.deduplicated === true ? { deduplicated: true } : {}),
     }
     rt.ledger.append(book, record)
     await rt.ledger.written?.(book)
-    if (deliveryKey && TERMINAL_DECISION_OUTCOMES.has(record.outcome)) {
-      rememberCompletedDelivery(`${privateBotId ?? 'shared'}\u0000${deliveryKey}`)
+    if (TERMINAL_DECISION_OUTCOMES.has(record.outcome)) {
+      if (deliveryKey) {
+        rememberCompletedDelivery(`${privateBotId ?? 'shared'}\u0000${deliveryKey}`)
+      }
+      for (const fk of foldedDeliveryKeys) {
+        rememberCompletedDelivery(`${privateBotId ?? 'shared'}\u0000${fk}`)
+      }
     }
     return record
   }
@@ -281,9 +290,9 @@ export function createEventLedger(rt) {
     return target.kind === 'room' ? `room:${target.roomId}` : `bot:${target.botId}`
   }
 
-  function hasTerminalDecision(deliveryKey, { eventId, watchId, targetKey, privateBotId, nowMs = Date.now() } = {}) {
+  function hasTerminalDecision(deliveryKey, { eventId, watchId, targetKey, privateBotId, nowMs = Date.now(), includeFolded = true } = {}) {
     const cacheKey = deliveryKey ? `${privateBotId ?? 'shared'}\u0000${deliveryKey}` : ''
-    if (cacheKey && completedDeliveryCache.has(cacheKey)) return true
+    if (includeFolded && cacheKey && completedDeliveryCache.has(cacheKey)) return true
     const books = []
     if (privateBotId) books.push(...booksToScan({ privateBotId, nowMs }))
     books.push(...booksToScan({ nowMs }))
@@ -297,6 +306,10 @@ export function createEventLedger(rt) {
         const rec = records[i]
         if (rec?.recordKind !== 'decision' || !TERMINAL_DECISION_OUTCOMES.has(rec.outcome)) continue
         if (deliveryKey && rec.deliveryKey === deliveryKey) {
+          rememberCompletedDelivery(cacheKey)
+          return true
+        }
+        if (includeFolded && deliveryKey && Array.isArray(rec.foldedDeliveryKeys) && rec.foldedDeliveryKeys.includes(deliveryKey)) {
           rememberCompletedDelivery(cacheKey)
           return true
         }
@@ -392,6 +405,11 @@ export function createEventLedger(rt) {
           terminalEventIds.add(rec.eventId)
           if (typeof rec.deliveryKey === 'string' && rec.deliveryKey !== '') {
             terminalDeliveryKeys.add(rec.deliveryKey)
+          }
+          if (Array.isArray(rec.foldedDeliveryKeys)) {
+            for (const fk of rec.foldedDeliveryKeys) {
+              if (typeof fk === 'string' && fk !== '') terminalDeliveryKeys.add(fk)
+            }
           }
           const recWatchId = rec.watchId ?? rec.subId ?? null
           if (recWatchId) {
