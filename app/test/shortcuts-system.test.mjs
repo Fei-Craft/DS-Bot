@@ -1030,7 +1030,8 @@ test('ShortcutsPage renders Global shortcuts section, handles OS conflicts inlin
     await new Promise(r => setImmediate(r))
     assert.equal(resetCalls, 1)
 
-    // Linux Wayland state renders the Wayland fallback notice without misreporting an OS conflict alert.
+    // Linux Wayland state renders the Wayland fallback notice AND surfaces an inline alert
+    // mentioning both app conflict and Wayland restriction (since Electron register() returns only a boolean).
     emitState({
       ...state,
       platform: 'linux',
@@ -1047,8 +1048,9 @@ test('ShortcutsPage renders Global shortcuts section, handles OS conflicts inlin
     })
     tree = pageInst.render()
     assert.match(textOf(tree), /Wayland/i)
-    assert.doesNotMatch(textOf(tree), /already used by another app/i)
-    assert.equal(all(tree, n => n.props?.role === 'alert').length, 0)
+    const waylandAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(waylandAlert)
+    assert.match(textOf(waylandAlert), /already used by another app or restricted on Wayland/i)
 
     // When main process explicitly reports os-conflict (even on Wayland), surface the conflict alert.
     emitState({

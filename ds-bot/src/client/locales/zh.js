@@ -2759,6 +2759,7 @@ export const ZH = {
   "Quick Assistant": "快捷助手",
   "Use keyboard keys for global shortcuts": "全局快捷键仅支持键盘按键",
   "Could not register {shortcut} — already used by another app": "无法注册 {shortcut} — 已被其他应用占用",
+  "Could not register {shortcut} — already used by another app or restricted on Wayland": "无法注册 {shortcut} — 可能已被其他应用占用，或受 Wayland 会话限制",
   "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} 不支持作为全局快捷键",
   "Could not update global shortcut": "无法更新全局快捷键",
   "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland 会话下全局快捷键受限，请通过系统托盘菜单打开快捷助手。",

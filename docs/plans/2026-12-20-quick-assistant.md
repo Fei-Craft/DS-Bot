@@ -14,7 +14,7 @@
 ### 1. 全局热键与设置
 - **默认热键**：`Alt+Shift+Space`（macOS 为 `Option+Shift+Space`），可在「设置 → 通用 → 快捷键 → Global shortcuts」重新录制、清空（解绑）或恢复默认。
 - **冲突回滚与提示**：通过 Electron `globalShortcut` 注册；若新绑定被其他应用占用或系统拒绝，立即回滚到上一个有效绑定并在行内展示错误提示（区分 `os-conflict`、`invalid` 与通用 IPC 失败）。
-- **Linux Wayland 降级**：在 Wayland 会话下展示受限提示，并始终保留系统托盘菜单「Quick Assistant」作为备用入口。
+- **Linux Wayland 降级**：在 Wayland 会话下展示受限提示，并始终保留系统托盘菜单「Quick Assistant」作为备用入口。由于 Electron `globalShortcut.register()` 仅返回布尔值且无错误码，在 Wayland 上尚未成功注册任何热键前，注册失败会返回 `restricted` 并在行内同时提示「可能已被其他应用占用，或受 Wayland 会话限制」；一旦会话内有热键注册成功，后续失败则精确报告 `os-conflict`。
 - **作用域清理**：退出时仅注销本模块注册的快捷键，不调用 `globalShortcut.unregisterAll()` 误伤其他模块。
 
 ### 2. 悬浮窗口与最小权限边界

@@ -201,6 +201,28 @@ describe('global shortcut manager', () => {
     assert.equal(conflictOnWayland.ok, false)
     assert.equal(conflictOnWayland.reason, 'os-conflict')
     waylandWorkingMgr.dispose()
+
+    // On Linux Wayland when the default shortcut is already occupied at startup, install() reports
+    // 'restricted' (ambiguous boolean return), rebinding to a free shortcut succeeds, and subsequent
+    // conflicts report 'os-conflict'.
+    const gsWaylandFirstConflict = fakeGlobalShortcut({ reject: new Set(['Alt+Shift+Space', 'Alt+Shift+Q']) })
+    const waylandFirstConflictMgr = createGlobalShortcutManager({
+      globalShortcut: gsWaylandFirstConflict,
+      platform: 'linux',
+      env: { XDG_SESSION_TYPE: 'wayland' },
+      log: { warn: () => {} },
+    })
+    const firstInstall = waylandFirstConflictMgr.install()
+    assert.equal(firstInstall.items['quick-assistant'].registered, false)
+    assert.equal(firstInstall.items['quick-assistant'].error, 'restricted')
+    const rebindFree = waylandFirstConflictMgr.set('quick-assistant', { code: 'KeyA', mod: false, ctrl: false, alt: true, shift: true })
+    assert.equal(rebindFree.ok, true)
+    assert.equal(rebindFree.state.items['quick-assistant'].registered, true)
+    assert.equal(rebindFree.state.items['quick-assistant'].error, null)
+    const laterConflict = waylandFirstConflictMgr.set('quick-assistant', { code: 'KeyQ', mod: false, ctrl: false, alt: true, shift: true })
+    assert.equal(laterConflict.ok, false)
+    assert.equal(laterConflict.reason, 'os-conflict')
+    waylandFirstConflictMgr.dispose()
   })
 
   test('rejects bare keys, shift-only keys, mouse buttons, and reserved shortcuts in main-process set()', () => {

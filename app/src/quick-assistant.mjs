@@ -257,6 +257,11 @@ export function createGlobalShortcutManager({
     }
   }
 
+  // Electron's globalShortcut.register() returns only a boolean without a platform error code.
+  // On Linux Wayland, before any shortcut succeeds in this session, a false return is ambiguous
+  // between compositor restriction and an OS shortcut conflict, so we report 'restricted'
+  // (surfaced inline as "already used by another app or restricted on Wayland") and switch to
+  // 'os-conflict' once any registration succeeds in the session.
   const failureReason = () => (wayland && !anyRegistered ? 'restricted' : 'os-conflict')
 
   const tryUnregister = (accelerator) => {

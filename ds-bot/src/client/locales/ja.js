@@ -2992,6 +2992,7 @@ export const JA = {
   "Quick Assistant": "クイックアシスタント",
   "Use keyboard keys for global shortcuts": "グローバルショートカットにはキーボードのキーを使用してください",
   "Could not register {shortcut} — already used by another app": "{shortcut} を登録できませんでした — 他のアプリで使用されています",
+  "Could not register {shortcut} — already used by another app or restricted on Wayland": "{shortcut} を登録できませんでした — 他のアプリで使用されているか、Wayland で制限されています",
   "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} はグローバルショートカットとしてサポートされていません",
   "Could not update global shortcut": "グローバルショートカットを更新できませんでした",
   "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland ではグローバルショートカットが制限されています。システムトレイメニューからクイックアシスタントを開いてください。",

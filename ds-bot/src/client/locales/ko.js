@@ -3025,6 +3025,7 @@ export const KO = {
   "Quick Assistant": "빠른 도우미",
   "Use keyboard keys for global shortcuts": "전역 단축키에는 키보드 키를 사용하세요",
   "Could not register {shortcut} — already used by another app": "{shortcut}을(를) 등록할 수 없습니다 — 다른 앱에서 사용 중입니다",
+  "Could not register {shortcut} — already used by another app or restricted on Wayland": "{shortcut}을(를) 등록할 수 없습니다 — 다른 앱에서 사용 중이거나 Wayland에서 제한되었습니다",
   "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut}은(는) 전역 단축키로 지원되지 않습니다",
   "Could not update global shortcut": "전역 단축키를 업데이트할 수 없습니다",
   "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland에서는 전역 단축키가 제한됩니다. 시스템 트레이 메뉴에서 빠른 도우미를 열어주세요.",

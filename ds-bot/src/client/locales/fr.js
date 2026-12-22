@@ -2992,6 +2992,7 @@ export const FR = {
   "Quick Assistant": "Assistant rapide",
   "Use keyboard keys for global shortcuts": "Utilisez des touches du clavier pour les raccourcis globaux",
   "Could not register {shortcut} — already used by another app": "Impossible d’enregistrer {shortcut} — déjà utilisé par une autre application",
+  "Could not register {shortcut} — already used by another app or restricted on Wayland": "Impossible d’enregistrer {shortcut} — déjà utilisé par une autre application ou restreint sous Wayland",
   "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} n’est pas pris en charge comme raccourci global",
   "Could not update global shortcut": "Impossible de mettre à jour le raccourci global",
   "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Les raccourcis globaux sont restreints sous Wayland. Utilisez le menu de la barre d’état système pour ouvrir l’Assistant rapide.",

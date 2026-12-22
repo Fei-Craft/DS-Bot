@@ -2815,6 +2815,7 @@ var init_zh = __esm({
       "Quick Assistant": "快捷助手",
       "Use keyboard keys for global shortcuts": "全局快捷键仅支持键盘按键",
       "Could not register {shortcut} — already used by another app": "无法注册 {shortcut} — 已被其他应用占用",
+      "Could not register {shortcut} — already used by another app or restricted on Wayland": "无法注册 {shortcut} — 可能已被其他应用占用，或受 Wayland 会话限制",
       "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} 不支持作为全局快捷键",
       "Could not update global shortcut": "无法更新全局快捷键",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland 会话下全局快捷键受限，请通过系统托盘菜单打开快捷助手。",
@@ -7353,6 +7354,7 @@ var init_ja = __esm({
       "Quick Assistant": "クイックアシスタント",
       "Use keyboard keys for global shortcuts": "グローバルショートカットにはキーボードのキーを使用してください",
       "Could not register {shortcut} — already used by another app": "{shortcut} を登録できませんでした — 他のアプリで使用されています",
+      "Could not register {shortcut} — already used by another app or restricted on Wayland": "{shortcut} を登録できませんでした — 他のアプリで使用されているか、Wayland で制限されています",
       "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} はグローバルショートカットとしてサポートされていません",
       "Could not update global shortcut": "グローバルショートカットを更新できませんでした",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland ではグローバルショートカットが制限されています。システムトレイメニューからクイックアシスタントを開いてください。",
@@ -12111,6 +12113,7 @@ var init_ko = __esm({
       "Quick Assistant": "빠른 도우미",
       "Use keyboard keys for global shortcuts": "전역 단축키에는 키보드 키를 사용하세요",
       "Could not register {shortcut} — already used by another app": "{shortcut}을(를) 등록할 수 없습니다 — 다른 앱에서 사용 중입니다",
+      "Could not register {shortcut} — already used by another app or restricted on Wayland": "{shortcut}을(를) 등록할 수 없습니다 — 다른 앱에서 사용 중이거나 Wayland에서 제한되었습니다",
       "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut}은(는) 전역 단축키로 지원되지 않습니다",
       "Could not update global shortcut": "전역 단축키를 업데이트할 수 없습니다",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Wayland에서는 전역 단축키가 제한됩니다. 시스템 트레이 메뉴에서 빠른 도우미를 열어주세요.",
@@ -16870,6 +16873,7 @@ var init_es = __esm({
       "Quick Assistant": "Asistente rápido",
       "Use keyboard keys for global shortcuts": "Usa teclas del teclado para los atajos globales",
       "Could not register {shortcut} — already used by another app": "No se pudo registrar {shortcut}: ya lo usa otra aplicación",
+      "Could not register {shortcut} — already used by another app or restricted on Wayland": "No se pudo registrar {shortcut}: ya lo usa otra aplicación o está restringido en Wayland",
       "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} no es compatible como atajo global",
       "Could not update global shortcut": "No se pudo actualizar el atajo global",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Los atajos globales están restringidos en Wayland. Usa el menú de la bandeja del sistema para abrir el Asistente rápido.",
@@ -21585,6 +21589,7 @@ var init_fr = __esm({
       "Quick Assistant": "Assistant rapide",
       "Use keyboard keys for global shortcuts": "Utilisez des touches du clavier pour les raccourcis globaux",
       "Could not register {shortcut} — already used by another app": "Impossible d’enregistrer {shortcut} — déjà utilisé par une autre application",
+      "Could not register {shortcut} — already used by another app or restricted on Wayland": "Impossible d’enregistrer {shortcut} — déjà utilisé par une autre application ou restreint sous Wayland",
       "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} n’est pas pris en charge comme raccourci global",
       "Could not update global shortcut": "Impossible de mettre à jour le raccourci global",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Les raccourcis globaux sont restreints sous Wayland. Utilisez le menu de la barre d’état système pour ouvrir l’Assistant rapide.",
@@ -26343,6 +26348,7 @@ var init_de = __esm({
       "Quick Assistant": "Schnellassistent",
       "Use keyboard keys for global shortcuts": "Verwende Tastaturtasten für globale Tastenkürzel",
       "Could not register {shortcut} — already used by another app": "{shortcut} konnte nicht registriert werden — wird bereits von einer anderen App verwendet",
+      "Could not register {shortcut} — already used by another app or restricted on Wayland": "{shortcut} konnte nicht registriert werden — wird bereits von einer anderen App verwendet oder ist unter Wayland eingeschränkt",
       "Shortcut {shortcut} is not supported as a global shortcut": "{shortcut} wird nicht als globales Tastenkürzel unterstützt",
       "Could not update global shortcut": "Globales Tastenkürzel konnte nicht aktualisiert werden",
       "Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.": "Globale Tastenkürzel sind unter Wayland eingeschränkt. Nutze das Systembereich-Menü, um den Schnellassistenten zu öffnen.",
@@ -106389,7 +106395,7 @@ var isGlobalRecordId = (id) => typeof id === "string" && id.startsWith(GLOBAL_PR
 var stripGlobalPrefix = (id) => isGlobalRecordId(id) ? id.slice(GLOBAL_PREFIX.length) : id;
 function globalShortcutErrorMessage(reason, shortcutText) {
   if (reason === "restricted") {
-    return t("Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.");
+    return t("Could not register {shortcut} — already used by another app or restricted on Wayland", { shortcut: shortcutText });
   }
   if (reason === "os-conflict") {
     return t("Could not register {shortcut} — already used by another app", { shortcut: shortcutText });
@@ -106779,7 +106785,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
         const customized = !bindingsEqual(binding, def.defaultBinding, mac);
         const isRecording = recordingId === rowId;
         const rowNotice = notice?.id === rowId ? notice : null;
-        const registrationError = !rowNotice && entry?.error && binding && !(globalState?.wayland && entry.error === "restricted") ? globalShortcutErrorMessage(entry.error, caps.map(displayCap).join(" + ")) : null;
+        const registrationError = !rowNotice && entry?.error && binding ? globalShortcutErrorMessage(entry.error, caps.map(displayCap).join(" + ")) : null;
         const label = labelForDef(def, classic);
         return (0, import_react104.createElement)(
           "div",

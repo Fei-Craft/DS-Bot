@@ -59,7 +59,7 @@ const stripGlobalPrefix = id => (isGlobalRecordId(id) ? id.slice(GLOBAL_PREFIX.l
 
 function globalShortcutErrorMessage(reason, shortcutText) {
   if (reason === 'restricted') {
-    return t('Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.')
+    return t('Could not register {shortcut} — already used by another app or restricted on Wayland', { shortcut: shortcutText })
   }
   if (reason === 'os-conflict') {
     return t('Could not register {shortcut} — already used by another app', { shortcut: shortcutText })
@@ -465,7 +465,6 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
           const isRecording = recordingId === rowId
           const rowNotice = notice?.id === rowId ? notice : null
           const registrationError = !rowNotice && entry?.error && binding
-            && !(globalState?.wayland && entry.error === 'restricted')
             ? globalShortcutErrorMessage(entry.error, caps.map(displayCap).join(' + '))
             : null
           const label = labelForDef(def, classic)
