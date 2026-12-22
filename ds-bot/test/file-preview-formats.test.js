@@ -1275,4 +1275,44 @@ test('Deferred image resolution preserves MAX_DOC_BLOCKS budget, DOCX hr fallbac
   assert.equal(overBudgetParaText, 'Caption trailing text')
   const corruptParaText = epubParas[1].runs.map(r => r.text).join('').replace(/\s+/g, ' ').trim()
   assert.equal(corruptParaText, 'Before after corrupt')
+
+  // 5. DOCX keeps the image attached to the 800th paragraph (801 blocks total, matching baseline)
+  const boundaryDocxParas = []
+  for (let i = 0; i < 799; i += 1) {
+    boundaryDocxParas.push(`<w:p><w:r><w:t>B${i}</w:t></w:r></w:p>`)
+  }
+  boundaryDocxParas.push('<w:p><w:r><w:t>B799</w:t></w:r><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p>')
+  boundaryDocxParas.push('<w:p><w:r><w:t>B800-dropped</w:t></w:r></w:p>')
+  const boundaryDocx = buildZip({
+    'word/_rels/document.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/>
+    </Relationships>`,
+    'word/media/pic.png': TINY_PNG,
+    'word/document.xml': `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <w:body>${boundaryDocxParas.join('')}</w:body>
+    </w:document>`,
+  })
+  const parsedBoundaryDocx = await parseDocxBuffer(boundaryDocx)
+  assert.equal(parsedBoundaryDocx.truncated, true)
+  assert.equal(parsedBoundaryDocx.blocks.length, 801)
+  assert.equal(parsedBoundaryDocx.blocks[799].type, 'paragraph')
+  assert.equal(parsedBoundaryDocx.blocks[800].type, 'image')
+
+  // 6. ODT preserves consecutive tables after 799 paragraphs without hard-capping at 800 (matching baseline)
+  const boundaryOdtParts = []
+  for (let i = 0; i < 799; i += 1) {
+    boundaryOdtParts.push(`<text:p>T${i}</text:p>`)
+  }
+  boundaryOdtParts.push('<table:table><table:table-row><table:table-cell><text:p>Tbl1</text:p></table:table-cell></table:table-row></table:table>')
+  boundaryOdtParts.push('<table:table><table:table-row><table:table-cell><text:p>Tbl2</text:p></table:table-cell></table:table-row></table:table>')
+  const boundaryOdt = buildZip({
+    'content.xml': `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+      <office:body><office:text>${boundaryOdtParts.join('')}</office:text></office:body>
+    </office:document-content>`,
+  })
+  const parsedBoundaryOdt = await parseOdtBuffer(boundaryOdt)
+  assert.equal(parsedBoundaryOdt.truncated, false)
+  assert.equal(parsedBoundaryOdt.blocks.length, 801)
+  assert.equal(parsedBoundaryOdt.blocks[799].type, 'table')
+  assert.equal(parsedBoundaryOdt.blocks[800].type, 'table')
 })

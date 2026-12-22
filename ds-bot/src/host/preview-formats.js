@@ -510,9 +510,7 @@ export async function parseDocxBuffer(buf) {
   const coreEntry = entries.get('docProps/core.xml')
   const meta = coreEntry ? parseDocxCoreMeta(await readZipEntryText(buf, coreEntry, zipBudget)) : { title: '', author: '' }
 
-  const blocks = []
-  const pendingImages = []
-  const pendingHrs = []
+  const units = []
   let confirmedBlockCount = 0
   let inBody = false
   let skipDepth = 0
@@ -569,39 +567,32 @@ export async function parseDocxBuffer(buf) {
         curCell.text = curCell.text ? `${curCell.text}\n${plain}` : plain
       }
     } else if (tblDepth === 0) {
-      let hrGroup = null
+      let textBlock = null
+      let hrFallback = false
       if (plain !== '') {
         const heading = headingLevelForStyle(paraStyleId, styles)
         const styleLabel = (styles.styleNames.get(paraStyleId) ?? paraStyleId ?? '').toLowerCase()
         if (heading > 0) {
-          blocks.push({ type: 'heading', level: heading, runs })
+          textBlock = { type: 'heading', level: heading, runs }
         } else if (paraNumId !== '') {
-          blocks.push({
+          textBlock = {
             type: 'list-item',
             ordered: numbering.listTypeOf(paraNumId, String(paraIlvl)) === 'ordered',
             level: Math.min(4, Math.max(0, paraIlvl)),
             runs,
-          })
+          }
         } else if (styleLabel.includes('quote')) {
-          blocks.push({ type: 'quote', runs })
+          textBlock = { type: 'quote', runs }
         } else {
-          blocks.push({ type: 'paragraph', runs })
+          textBlock = { type: 'paragraph', runs }
         }
         confirmedBlockCount += 1
       } else if (paraHasBorderBottom) {
-        const hrBlock = { type: 'hr' }
-        blocks.push(hrBlock)
-        if (paraImages.length === 0) {
-          confirmedBlockCount += 1
-        } else {
-          hrGroup = { hrBlock, resolvedCount: 0 }
-          pendingHrs.push(hrGroup)
-        }
+        hrFallback = true
+        confirmedBlockCount += 1
       }
-      for (const img of paraImages) {
-        const block = { type: 'image', src: '', alt: img.alt }
-        blocks.push(block)
-        pendingImages.push({ block, member: img.member, hrGroup })
+      if (textBlock || hrFallback || paraImages.length > 0) {
+        units.push({ textBlock, hrFallback, images: paraImages })
       }
       if (confirmedBlockCount >= MAX_DOC_BLOCKS || textBudget.truncated) {
         textBudget.truncated = true
@@ -793,10 +784,12 @@ export async function parseDocxBuffer(buf) {
       }
       if (tag === 'tbl') {
         if (tblDepth === 1 && curTable && curTable.rows.length > 0) {
-          blocks.push({
-            type: 'table',
-            rows: curTable.rows,
-            ...(curTable.truncatedRows ? { truncated: true } : {}),
+          units.push({
+            block: {
+              type: 'table',
+              rows: curTable.rows,
+              ...(curTable.truncatedRows ? { truncated: true } : {}),
+            },
           })
           confirmedBlockCount += 1
           if (confirmedBlockCount >= MAX_DOC_BLOCKS) {
@@ -810,25 +803,29 @@ export async function parseDocxBuffer(buf) {
     },
   })
 
-  for (const slot of pendingImages) {
-    if (imageBudget.count >= imageBudget.maxCount || imageBudget.bytes >= imageBudget.maxBytes) break
-    const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
-    if (src) {
-      slot.block.src = src
-      if (slot.hrGroup) slot.hrGroup.resolvedCount += 1
+  const resolvedBlocks = []
+  for (const unit of units) {
+    if (unit.block) {
+      resolvedBlocks.push(unit.block)
+    } else {
+      if (unit.textBlock) resolvedBlocks.push(unit.textBlock)
+      let resolvedImageCount = 0
+      for (const img of unit.images) {
+        if (imageBudget.count >= imageBudget.maxCount || imageBudget.bytes >= imageBudget.maxBytes) break
+        const src = await extractRasterDataUrl(buf, entries, img.member, zipBudget, imageBudget)
+        if (src) {
+          resolvedBlocks.push({ type: 'image', src, alt: img.alt })
+          resolvedImageCount += 1
+        }
+      }
+      if (!unit.textBlock && unit.hrFallback && resolvedImageCount === 0) {
+        resolvedBlocks.push({ type: 'hr' })
+      }
     }
-  }
-  let resolvedBlocks = blocks
-  if (pendingImages.length > 0 || pendingHrs.length > 0) {
-    const dropBlocks = new Set()
-    for (const hrGroup of pendingHrs) {
-      if (hrGroup.resolvedCount > 0) dropBlocks.add(hrGroup.hrBlock)
+    if (resolvedBlocks.length >= MAX_DOC_BLOCKS) {
+      textBudget.truncated = true
+      break
     }
-    resolvedBlocks = blocks.filter(b => !dropBlocks.has(b) && (b.type !== 'image' || b.src !== ''))
-  }
-  if (resolvedBlocks.length > MAX_DOC_BLOCKS) {
-    resolvedBlocks.length = MAX_DOC_BLOCKS
-    textBudget.truncated = true
   }
 
   const footnotesEntry = entries.get('word/footnotes.xml')
@@ -867,8 +864,7 @@ export async function parseOdtBuffer(buf) {
   const metaEntry = entries.get('meta.xml')
   const meta = metaEntry ? parseDocxCoreMeta(await readZipEntryText(buf, metaEntry, zipBudget)) : { title: '', author: '' }
 
-  const blocks = []
-  const pendingImages = []
+  const units = []
   let confirmedBlockCount = 0
   let inTextBody = false
   let listDepth = 0
@@ -964,16 +960,15 @@ export async function parseOdtBuffer(buf) {
         if (tblDepth > 0 && curCell) {
           if (plain) curCell.text = curCell.text ? `${curCell.text}\n${plain}` : plain
         } else if (tblDepth === 0) {
+          let textBlock = null
           if (plain) {
-            if (paraKind === 'heading') blocks.push({ type: 'heading', level: headingLevel, runs })
-            else if (paraKind === 'list-item') blocks.push({ type: 'list-item', ordered: false, level: Math.min(4, Math.max(0, listDepth - 1)), runs })
-            else blocks.push({ type: 'paragraph', runs })
+            if (paraKind === 'heading') textBlock = { type: 'heading', level: headingLevel, runs }
+            else if (paraKind === 'list-item') textBlock = { type: 'list-item', ordered: false, level: Math.min(4, Math.max(0, listDepth - 1)), runs }
+            else textBlock = { type: 'paragraph', runs }
             confirmedBlockCount += 1
           }
-          for (const img of paraImages) {
-            const block = { type: 'image', src: '', alt: img.alt }
-            blocks.push(block)
-            pendingImages.push({ block, member: img.member })
+          if (textBlock || paraImages.length > 0) {
+            units.push({ textBlock, images: paraImages, checkCap: true })
           }
           if (confirmedBlockCount >= MAX_DOC_BLOCKS || textBudget.truncated) {
             textBudget.truncated = true
@@ -993,7 +988,10 @@ export async function parseOdtBuffer(buf) {
       }
       if (tag === 'table') {
         if (tblDepth === 1 && curTable && curTable.rows.length > 0) {
-          blocks.push({ type: 'table', rows: curTable.rows, ...(curTable.truncatedRows ? { truncated: true } : {}) })
+          units.push({
+            block: { type: 'table', rows: curTable.rows, ...(curTable.truncatedRows ? { truncated: true } : {}) },
+            checkCap: false,
+          })
           confirmedBlockCount += 1
         }
         if (tblDepth === 1) curTable = null
@@ -1002,17 +1000,22 @@ export async function parseOdtBuffer(buf) {
     },
   })
 
-  for (const slot of pendingImages) {
-    if (imageBudget.count >= imageBudget.maxCount || imageBudget.bytes >= imageBudget.maxBytes) break
-    const src = await extractRasterDataUrl(buf, entries, slot.member, zipBudget, imageBudget)
-    if (src) slot.block.src = src
-  }
-  const resolvedBlocks = pendingImages.length > 0
-    ? blocks.filter(b => b.type !== 'image' || b.src !== '')
-    : blocks
-  if (resolvedBlocks.length > MAX_DOC_BLOCKS) {
-    resolvedBlocks.length = MAX_DOC_BLOCKS
-    textBudget.truncated = true
+  const resolvedBlocks = []
+  for (const unit of units) {
+    if (unit.block) {
+      resolvedBlocks.push(unit.block)
+    } else {
+      if (unit.textBlock) resolvedBlocks.push(unit.textBlock)
+      for (const img of unit.images) {
+        if (imageBudget.count >= imageBudget.maxCount || imageBudget.bytes >= imageBudget.maxBytes) break
+        const src = await extractRasterDataUrl(buf, entries, img.member, zipBudget, imageBudget)
+        if (src) resolvedBlocks.push({ type: 'image', src, alt: img.alt })
+      }
+    }
+    if (unit.checkCap && resolvedBlocks.length >= MAX_DOC_BLOCKS) {
+      textBudget.truncated = true
+      break
+    }
   }
 
   return {
