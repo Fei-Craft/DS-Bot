@@ -143,24 +143,28 @@ export function install(rt) {
     if (turn !== undefined && info?.exchangeId === turn.exchangeId) {
       delete bot.pace.turn
       changed = true
-      if (turn.own === true) void release(bot)
+      // Also after the user joined: a CLI goes back to its mode only once the turn is over.
+      if (turn.own === true || turn.joined === true) void release(bot)
       // Stopping what the Bot began on its own also calls off what it planned from there.
       if (stoppedByUser && turn.joined !== true) delete bot.pace.next
     }
     if (userTurn) {
       const pace = bot.pace ??= {}
-      const owed = stoppedByUser || failed ? false : worked || pace.owed === true
-      if (owed !== (pace.owed === true)) {
-        if (owed) pace.owed = true
-        else delete pace.owed
-        changed = true
-      }
+      if (stoppedByUser || failed) delete pace.owed
+      else if (worked) pace.owed = true
       // A user who talks to the Bot from a messaging app gets its results there too.
       const imOrigin = rt.captureImOrigin?.(id)
       if (imOrigin === undefined) delete pace.imOrigin
       else pace.imOrigin = imOrigin
+      changed = true
     }
     if (changed) save()
+  }
+
+  // The turn is tried again under the same exchange, so it is still the one started here.
+  function initiativeTurnRetried(id, info) {
+    const turn = ownChatOf(id)?.pace?.turn
+    if (turn !== undefined && info?.exchangeId === turn.exchangeId) turn.at = Date.now()
   }
 
   const waitingOnUser = () => new Set((rt.inboxView?.()?.items ?? []).filter(item => item.group === 'decide' && item.roomId === undefined).map(item => item.botId))
@@ -188,18 +192,21 @@ export function install(rt) {
     if (back === undefined) delete pace.owed
     else delete pace.next
     let delivered = false
+    // The user may write, switch this off or delete the Bot while it is being prepared.
+    const wanted = () => !stopped && turn.joined !== true && rt.botOf(bot.id) === bot && bot.pace?.turn === turn
+      && (turn.own !== true || enabled(bot))
     try {
       await rt.save()
       if (turn.own === true) await rt.holdOwnWork?.(bot)
-      // The user wrote, or the Bot went away, while this was being prepared.
-      if (!stopped && turn.joined !== true && rt.botOf(bot.id) === bot) {
+      if (wanted()) {
         await rt.deliver({
           toId: bot.id, role: kind, exchangeId: turn.exchangeId,
           text: back === undefined ? ownTimeText() : comeBackText(back, turn.at),
           ...(back === undefined ? {} : { note: back.for }),
           ...(imOrigin === undefined ? {} : { imOrigin }),
+          // Waking the Bot can take a while: asked again right before the message goes in.
+          shouldEnqueue: () => (delivered = wanted()),
         })
-        delivered = true
       }
     } catch (error) {
       // Enqueued before it failed: the turn runs.
@@ -331,5 +338,5 @@ export function install(rt) {
     }
   }, 'ds-bot: initiative')
 
-  Object.assign(rt, { initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded })
+  Object.assign(rt, { initiativeUserWrote, initiativeUserQueued, initiativeTurnEnded, initiativeTurnRetried })
 }

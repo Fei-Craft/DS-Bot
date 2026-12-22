@@ -81,32 +81,6 @@ const find = (node, test) => {
   return test(node) ? node : find(node.children ?? [], test)
 }
 
-test('the details show whether a Bot finds its own work, and the return it set', () => {
-  const calls = []
-  const actions = {
-    updateBot: (id, patch) => { calls.push([id, { ...patch }]); return Promise.resolve() },
-    cancelComeBack: (id, at) => { calls.push([id, at]); return Promise.resolve() },
-  }
-  const rowOf = (own, prefs = {}) => {
-    const live = { ...bot, ...own }
-    const node = find(drawer('a', actions, { ...roster, prefs, byId: { a: live }, bots: [live] }), entry => entry.type?.name === 'InitiativeRow')
-    return node.type(node.props)
-  }
-  const flip = (row) => { const toggle = find(row, node => typeof node.props?.on === 'boolean'); return toggle.props }
-  assert.equal(flip(rowOf({})).on, true)
-  assert.equal(flip(rowOf({}, { initiative: false })).on, false)
-  assert.equal(flip(rowOf({ initiative: true }, { initiative: false })).on, true)
-  // Back to what the team has keeps no pick of the Bot's own.
-  flip(rowOf({})).onChange(false)
-  flip(rowOf({ initiative: false })).onChange(true)
-  assert.deepEqual(calls.splice(0), [['a', { initiative: false }], ['a', { initiative: null }]])
-  assert.equal(find(rowOf({}), node => node.props?.className === 'bt-own-back'), undefined)
-  const back = find(rowOf({ comeBack: { at: 5, for: 'See if the build passed' } }), node => node.props?.className === 'bt-own-back')
-  assert.ok(find(back, node => (node.children ?? []).includes('See if the build passed')))
-  find(back, node => node.type === 'button').props.onClick()
-  assert.deepEqual(calls, [['a', 5]])
-})
-
 const runStatsBundle = await build({
   entryPoints: [fileURLToPath(new URL('../src/client/details-drawer.js', import.meta.url))],
   bundle: true, format: 'cjs', platform: 'node', write: false,
@@ -136,6 +110,32 @@ runInNewContext(runStatsBundle.outputFiles[0].text, {
   },
 })
 const { RunStats } = runStatsModule.exports
+
+test('the details show whether a Bot finds its own work, and the return it set', () => {
+  const calls = []
+  const actions = {
+    updateBot: (id, patch) => { calls.push([id, { ...patch }]); return Promise.resolve() },
+    cancelComeBack: (id, at) => { calls.push([id, at]); return Promise.resolve() },
+  }
+  const rowOf = (own, prefs = {}) => {
+    const live = { ...bot, ...own }
+    const node = find(drawer('a', actions, { ...roster, prefs, byId: { a: live }, bots: [live] }), entry => entry.type?.name === 'InitiativeRow')
+    return node.type(node.props)
+  }
+  const flip = (row) => { const toggle = find(row, node => typeof node.props?.on === 'boolean'); return toggle.props }
+  assert.equal(flip(rowOf({})).on, true)
+  assert.equal(flip(rowOf({}, { initiative: false })).on, false)
+  assert.equal(flip(rowOf({ initiative: true }, { initiative: false })).on, true)
+  // Back to what the team has keeps no pick of the Bot's own.
+  flip(rowOf({})).onChange(false)
+  flip(rowOf({ initiative: false })).onChange(true)
+  assert.deepEqual(calls.splice(0), [['a', { initiative: false }], ['a', { initiative: null }]])
+  assert.equal(find(rowOf({}), node => node.props?.className === 'bt-own-back'), undefined)
+  const back = find(rowOf({ comeBack: { at: 5, for: 'See if the build passed' } }), node => node.props?.className === 'bt-own-back')
+  assert.ok(find(back, node => (node.children ?? []).includes('See if the build passed')))
+  find(back, node => node.type === 'button').props.onClick()
+  assert.deepEqual(calls, [['a', 5]])
+})
 
 // 公开#456: the Bot drawer and DSH's right column never share the window; whichever
 // the user asked for last wins. The column's state lives on the frame's attributes.

@@ -388,7 +388,7 @@ function MemorySummary({ bot, onOpen }: { bot: Bot; onOpen: () => void }) {
 
 const formatTokens = (count: number) => (count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count))
 
-// text.js usageOf: every prompt-side bucket plus output, and the cache hit share.
+// bot-figures.js usageOf: every prompt-side bucket plus output, and the cache hit share.
 function UsageSummary({ bot, onOpen }: { bot: Bot; onOpen: () => void }) {
   const { p } = useTheme()
   const { call, team } = useTeam()

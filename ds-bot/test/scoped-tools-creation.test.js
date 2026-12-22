@@ -1274,12 +1274,12 @@ test('real DSH ReactLoopAgent: background tasks prune task-blocked tools (team +
 
   // Forked and foreground-handoff tasks preserve the parent's tool prefix (no tool-removal KV reset)
   // while still blocking execution of foreground-only tools via defense-in-depth guards.
-  // A forked group task keeps prepare_ds_bot_issue hidden to match its parent group session prefix.
+  // A forked group task keeps prepare_ds_bot_issue and come_back hidden to match its parent group session prefix.
   for (const kept of [...TASK_HIDDEN_TEAM_TOOLS, 'schedule_create', 'schedule_edit', 'browser_handoff']) {
     assert.equal(forkedTaskTools.includes(kept), true, `forked task must preserve ${kept} for KV cache prefix`)
     assert.equal(handoffTaskTools.includes(kept), true, `fg-handoff task must preserve ${kept} for KV cache prefix`)
-    if (kept === 'prepare_ds_bot_issue') {
-      assert.equal(forkedGrpTaskTools.includes(kept), false, 'forked group task must keep prepare_ds_bot_issue hidden like parent group session')
+    if (kept === 'prepare_ds_bot_issue' || kept === 'come_back') {
+      assert.equal(forkedGrpTaskTools.includes(kept), false, `forked group task must keep ${kept} hidden like parent group session`)
     } else {
       assert.equal(forkedGrpTaskTools.includes(kept), true, `forked group task must preserve ${kept} for KV cache prefix`)
     }

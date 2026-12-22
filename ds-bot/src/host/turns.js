@@ -287,7 +287,10 @@ export function install(rt) {
   // The retry goes where the turn's trigger came from: a group round's waiter or a
   // Bot's request keeps its exchange; anything else is a nudge in the Bot's own chat.
   const retryTurn = (id, info, note, text, { retryDeliveryKey } = {}) => {
-    const keeps = info !== undefined && (info.role === 'room' || info.role === 'reply' || info.role === 'ask_back' || expectsReply(info))
+    // A turn the Bot started itself stays that turn: its permission, its return and its silence hang on it.
+    const selfStarted = info?.role === 'own-time' || info?.role === 'come-back'
+    if (selfStarted) rt.initiativeTurnRetried?.(id, info)
+    const keeps = info !== undefined && (selfStarted || info.role === 'room' || info.role === 'reply' || info.role === 'ask_back' || expectsReply(info))
     const hasCoordWork = typeof info?.coordWorkId === 'string' && info.coordWorkId !== ''
     const hasCoordClaim = hasCoordClaimOnInfo(info)
     const nextCoordKey = hasCoordClaim && typeof retryDeliveryKey === 'string' && retryDeliveryKey !== ''
@@ -300,7 +303,8 @@ export function install(rt) {
       role: keeps ? info.role : 'retry',
       ...(keeps && info.roomId ? { roomId: info.roomId } : {}),
       ...(keeps && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
-      ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' ? { idempotencyKey: randomUUID() } : {})),
+      ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' || selfStarted ? { idempotencyKey: randomUUID() } : {})),
+      ...(selfStarted && info.imOrigin ? { imOrigin: info.imOrigin } : {}),
       ...(info?.work ? { work: info.work } : {}),
       ...(info?.askWork ? { askWork: info.askWork } : {}),
       ...(keeps && info.audience ? { audience: info.audience } : {}),
@@ -3763,6 +3767,7 @@ export function install(rt) {
               // flush error; retain the active claim and let the queued retry turn settle it.
               return
             }
+            rt.initiativeTurnEnded?.({ id, info, failed: true })
             if (typeof info?.coordWorkId === 'string' && info.coordWorkId !== '') {
               try {
                 const work = rt.coordDb?.getWork?.(info.coordWorkId)

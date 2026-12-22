@@ -519,7 +519,7 @@ export function install(rt) {
       ...(fromPart ? { senderPart: fromPart } : {}),
       ...(replyTo ? { replyTo } : {}),
       ...(roomId ? { roomId } : {}),
-      ...(role === 'come-back' && note ? { note } : {}),
+      ...(role === 'come-back' && note && !retried ? { note } : {}),
       ...(audience === 'user' ? { audience } : {}),
       ...(deferred ? { deferred: true } : {}),
       ...(resumed ? { resumed: true } : {}),

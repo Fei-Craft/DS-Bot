@@ -16,7 +16,7 @@ import { ClaudeEngine } from '../src/host/local-agents/claude.js'
 import { ENGINES } from '../src/host/local-agents/engines.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { install as partsInstall } from '../src/host/parts.js'
-import { runStatsOf } from '../src/client/text.js'
+import { runStatsOf } from '../src/client/bot-figures.js'
 import { fakeContext } from './fake-ctx.js'
 
 const FIXTURE = name => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url))
@@ -802,7 +802,7 @@ test('ask() finishing on a shared ACP engine does not close it underneath an in-
 
 // The model card's share is what the Session used over the window resolveModel reports:
 // the loop stamps that figure into request/context and the contextPressure view hands it
-// to `text.js`'s runStatsOf. Every local route answered DEFAULT_CONTEXT_WINDOW there, so a
+// to `bot-figures.js`'s runStatsOf. Every local route answered DEFAULT_CONTEXT_WINDOW there, so a
 // CLI that reports 1M -- antigravity-acp-1.5.9.json has 1048576 in every usage_update --
 // read "Context 100%" from 200K up, with 200.0K on hover (#1823).
 test('the window a CLI reports is the one its model card shows', async (t) => {
