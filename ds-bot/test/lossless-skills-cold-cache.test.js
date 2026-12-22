@@ -100,11 +100,14 @@ describe('tool-result-normalize (lossless ingestion)', () => {
     assert.equal(stripAnsiAndProgress(crDates), crDates)
     const crFractions = 'Batch 1/10 failed: timeout\rBatch 2/10 failed: 502\rBatch 3/10 ok'
     assert.equal(stripAnsiAndProgress(crFractions), crFractions)
-    // Distinct CR-delimited completed transfer records with transfer rates (MiB/s) must NOT be collapsed!
+    // Distinct CR-delimited completed transfer records with transfer rates or bracketed times/rates must NOT be collapsed!
     const crTransfers = 'backup customer-media.tar copied to staging in 1h at 2.5MiB/s\rbackup finance-reports.tar copied to staging in 2h at 1.1MiB/s\rbackup finished'
     assert.equal(stripAnsiAndProgress(crTransfers), crTransfers)
     assert.equal(normalizeToolResultContent('bash', [{ type: 'text', text: crTransfers }]), null)
-    // Unknown-total tqdm progress (`[00:01, 120.00it/s]`) DOES collapse cleanly to the final frame.
+    const crBracketedTransfers = 'media-archive.tar copied to staging [00:10, 12.50MiB/s]\rfinance-archive.tar copied to staging [00:20, 10.50MiB/s]\rbackup finished'
+    assert.equal(stripAnsiAndProgress(crBracketedTransfers), crBracketedTransfers)
+    assert.equal(normalizeToolResultContent('bash', [{ type: 'text', text: crBracketedTransfers }]), null)
+    // Unknown-total tqdm progress (`[00:01, 120.00it/s]`) with identical stream template DOES collapse cleanly.
     const tqdmUnknown = '120it [00:01, 120.00it/s]\r240it [00:02, 120.00it/s]\r360it [00:03, 120.00it/s]'
     assert.equal(stripAnsiAndProgress(tqdmUnknown), '360it [00:03, 120.00it/s]')
     // Multi-frame progress updates (with % or ANSI erase) still collapse to final frame.

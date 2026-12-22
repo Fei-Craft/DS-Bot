@@ -33,20 +33,30 @@ const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)
 const ANSI_PROGRESS_CTRL_RE = /\x1b(?:\[\d*[KJGABCD]|\[\?\d+[hl])/
 // Only treat bare `\r` sequences as terminal progress bars when unambiguous
 // progress signals are present (percentages, braille spinners, bracketed
-// progress bars, or tqdm-style `[mm:ss, rate/s]` elapsed-time counters). Bare
-// dates (`2024/01/01`), fractions (`1/10`), and standalone transfer-rate logs
-// (`2.5MiB/s`) are intentionally excluded so CR-delimited records stay verbatim.
-const PROGRESS_FRAME_RE = /(?:\d+\s*%|[\u2800-\u28ff]|\[[=#\-.\s>]{3,}\]|\[\d{1,2}:\d{2}(?::\d{2})?(?:<\d{1,2}:\d{2}(?::\d{2})?)?,\s*\d+(?:\.\d+)?\s*(?:[a-zA-Z]+\/s|s\/[a-zA-Z]+)\])/
+// progress bars, or whole-line tqdm counters with identical templates across
+// frames). Distinct CR-delimited records (dates, fractions, transfer logs) are
+// preserved verbatim in durable archives.
+const PROGRESS_FRAME_RE = /(?:\d+\s*%|[\u2800-\u28ff]|\[[=#\-.\s>]{3,}\])/
+const TQDM_FRAME_RE = /^(?:[^[\r\n]*?:\s*)?\d+(?:\.\d+)?[a-zA-Z]*\s*\[\d{1,2}:\d{2}(?::\d{2})?(?:<\d{1,2}:\d{2}(?::\d{2})?)?,\s*\d+(?:\.\d+)?\s*(?:[a-zA-Z]+\/s|s\/[a-zA-Z]+)\]\s*$/
 const MIN_JSON_CHARS = 256
 const MIN_SAVED_CHARS = 64
 const MIN_REPEAT_RUN = 5
 const MAX_CONSECUTIVE_BLANK_LINES = 2
 const BLANK_FLOOD_THRESHOLD = 6
 
+function progressFrameTemplate(frame) {
+  return frame.trim().replace(/\d+(?:\.\d+)?/g, '#').replace(/[=#\-.\u2800-\u28ff>]+/g, '#')
+}
+
 function looksLikeProgressFrames(nonEmptyFrames) {
   if (nonEmptyFrames.length < 3) return false
   const earlier = nonEmptyFrames.slice(0, -1)
-  return earlier.every(frame => PROGRESS_FRAME_RE.test(frame))
+  if (earlier.every(frame => PROGRESS_FRAME_RE.test(frame))) return true
+  if (earlier.every(frame => TQDM_FRAME_RE.test(frame))) {
+    const tpl = progressFrameTemplate(earlier[0])
+    return earlier.every(frame => progressFrameTemplate(frame) === tpl)
+  }
+  return false
 }
 
 export function stripAnsiAndProgress(text) {
