@@ -562,3 +562,85 @@ test('the sync record and its exclusions survive a restart', async t => {
   assert.deepEqual(second.models().map(model => model.id), ['a', 'new'], 'the removed model is not resurrected, the new one is appended')
   second.dispose()
 })
+
+test('rotating the key under the same reference starts a fresh baseline instead of merging accounts', async t => {
+  const profile = { ...customRoute.providers.magpie, apiKeyEnv: 'MAGPIE_API_KEY' }
+  let key = 'first-account-mock-key'
+  const host = makeHost({
+    user: { providers: { magpie: profile } },
+    credentials: { resolve: async () => ({ value: key }) },
+    discover: async () => [{ id: 'a' }, { id: 'b' }],
+  })
+  t.after(host.dispose)
+  await host.rt.modelRefreshRound()
+  host.rt.modelSyncRecordManual('magpie', ['a'], ['a', 'b'])
+  const firstIdentity = host.state.providerSync.magpie.identity
+  assert.deepEqual(host.state.providerSync.magpie.excluded, ['b'])
+
+  // The same key keeps the same route: the exclusion still holds.
+  await host.rt.modelRefreshRound()
+  assert.equal(host.state.providerSync.magpie.identity, firstIdentity)
+  assert.deepEqual(host.state.providerSync.magpie.excluded, ['b'])
+
+  // A different key under the same reference is another account: nothing of the old one
+  // may merge into its list, and its exclusions no longer apply.
+  key = 'second-account-mock-key'
+  host.rt.ctx.llm.discoverModels = async () => [{ id: 'a' }, { id: 'x' }, { id: 'y' }]
+  await host.rt.modelRefreshRound()
+  const record = host.state.providerSync.magpie
+  assert.notEqual(record.identity, firstIdentity)
+  assert.deepEqual(host.models(), profile.models, 'the new account only builds a baseline')
+  assert.deepEqual(record.baseline, { a: {}, x: {}, y: {} })
+  assert.deepEqual(record.excluded, [])
+  assert.doesNotMatch(JSON.stringify(record), /account-mock-key/, 'the key itself is never stored')
+
+  // Only ids the new account adds after its baseline exists come in; the ones its
+  // first round already listed count as not chosen.
+  host.rt.ctx.llm.discoverModels = async () => [{ id: 'a' }, { id: 'x' }, { id: 'y' }, { id: 'z' }]
+  await host.rt.modelRefreshRound()
+  assert.deepEqual(host.models().map(model => model.id), ['a', 'z'])
+})
+
+test('an unchanged key keeps the route identity and its exclusions across a restart', async t => {
+  const profile = { ...customRoute.providers.magpie, apiKeyEnv: 'MAGPIE_API_KEY' }
+  const credentials = { resolve: async () => ({ value: 'restart-account-mock-key' }) }
+  const first = makeHost({
+    user: { providers: { magpie: profile } },
+    credentials,
+    discover: async () => [{ id: 'a', contextWindow: 100 }, { id: 'b' }],
+  })
+  t.after(first.dispose)
+  await first.rt.modelRefreshRound()
+  first.rt.modelSyncRecordManual('magpie', ['a'], ['a', 'b'])
+  const persisted = structuredClone(first.state.providerSync)
+  first.dispose()
+
+  const second = makeHost({
+    user: { providers: { magpie: profile } },
+    credentials,
+    providerSync: persisted,
+    discover: async () => [{ id: 'a', contextWindow: 200 }, { id: 'b' }, { id: 'c' }],
+  })
+  t.after(second.dispose)
+  await second.rt.modelRefreshRound()
+  assert.equal(second.state.providerSync.magpie.identity, persisted.magpie.identity)
+  assert.deepEqual(second.state.providerSync.magpie.excluded, ['b'])
+  assert.deepEqual(second.models(), [{ id: 'a', contextWindow: 200 }, { id: 'c' }])
+})
+
+test('an answer without any usable id never ends the first sync', async t => {
+  const host = makeHost({
+    discover: async () => [{ error: 'rate_limited' }, { id: '   ' }, { id: 42 }],
+  })
+  t.after(host.dispose)
+  await host.rt.modelRefreshRound()
+  assert.deepEqual(host.state.providerSync, {}, 'no identity is bound to an answer that lists nothing')
+  assert.deepEqual(host.saves, [])
+  assert.deepEqual(host.mutations, [])
+
+  // The gateway recovers: this round is still the first sync, so it only builds a baseline.
+  host.rt.ctx.llm.discoverModels = async () => [{ id: 'a' }, { id: 'b' }]
+  await host.rt.modelRefreshRound()
+  assert.deepEqual(host.models(), customRoute.providers.magpie.models)
+  assert.deepEqual(host.state.providerSync.magpie.baseline, { a: {}, b: {} })
+})

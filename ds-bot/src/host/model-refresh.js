@@ -51,7 +51,11 @@ export function effectiveRouteLayer(profile, user) {
   return { ...(profile ?? {}), ...(user ?? {}) }
 }
 
-export function routeIdentity(entry, profile, headerFingerprint) {
+// What binds a sync record to one route. The key reference names a slot, not the
+// account behind it: rotating the key under the same `apiKeyEnv` switches account, so the
+// fingerprint of the resolved key belongs in the identity as well. Only the digest is
+// ever stored or compared — the key itself never leaves the request.
+export function routeIdentity(entry, profile, headerFingerprint, keyFingerprint) {
   return JSON.stringify({
     provider: entry.provider,
     baseURL: typeof profile?.baseURL === 'string' ? profile.baseURL : '',
@@ -59,7 +63,12 @@ export function routeIdentity(entry, profile, headerFingerprint) {
     declared: entry.declared === true,
     apiKeyEnv: profile?.apiKeyEnv,
     headerFingerprint,
+    keyFingerprint,
   })
+}
+
+function keyFingerprintOf(apiKey) {
+  return apiKey === undefined ? undefined : createHash('sha256').update(apiKey).digest('hex')
 }
 
 function discoveryHeaderVersion(entry, profile) {
@@ -342,11 +351,15 @@ export function install(rt) {
       const beforeEffective = effectiveRouteLayer(beforeProfile, beforeUser)
       const headerVersion = discoveryHeaderVersion(entry, beforeProfile)
       const headerFingerprint = headerVersion === undefined ? undefined : createHash('sha256').update(headerVersion).digest('hex')
-      const identity = routeIdentity(entry, beforeEffective, headerFingerprint)
       const defaultContextWindow = beforeProfile.defaultContextWindow
       const stored = beforeUser.models.map(model => typeof model === 'string' ? { id: model.trim() } : model)
       if (stored.length === 0 || stored.some(model => typeof model?.id !== 'string' || model.id === '')) return
       const readKey = profile => resolveStoredKey(entry, profile, ctx.get?.('credentials'))
+      // The key decides which account answers, so the identity is only known once it is
+      // resolved. A different key under the same reference is a different route.
+      const apiKey = await readKey(beforeProfile)
+      const keyFingerprint = keyFingerprintOf(apiKey)
+      const identity = routeIdentity(entry, beforeEffective, headerFingerprint, keyFingerprint)
 
       const controller = new AbortController()
       const timeoutMs = rt.config?.providerTestTimeoutMs ?? 20_000
@@ -354,7 +367,6 @@ export function install(rt) {
       timeout.unref?.()
       activeControllers.add(controller)
       let discovered
-      let apiKey
       try {
         // The same request shape as the page's own refresh (providers.js discoverModels):
         // a custom route goes with provider + endpoint + protocol so pi-ai resolves its
@@ -364,7 +376,6 @@ export function install(rt) {
         // the page's manual refresh uses (derived ref and native auth hints alike).
         const baseURL = typeof beforeEffective?.baseURL === 'string' ? beforeEffective.baseURL : ''
         const api = effectiveApi(entry, beforeEffective)
-        apiKey = await readKey(beforeProfile)
         let request
         if (entry.declared === true) {
           request = { provider, ...(baseURL ? { baseURL } : {}), api }
@@ -383,6 +394,10 @@ export function install(rt) {
       }
       if (stopped || !enabled()) return
       if (!Array.isArray(discovered) || discovered.length === 0) return
+      // Rows without a usable id are as useless as an empty answer: persisting their empty
+      // baseline would end the first sync, and the next round would append everything the
+      // gateway serves over the list the user chose.
+      if (!discovered.some(model => typeof model?.id === 'string' && model.id.trim() !== '')) return
 
       // The network answered; everything the write depends on is re-read now. A manual
       // save, removal, key change or endpoint edit that landed meanwhile wins: this
@@ -396,7 +411,7 @@ export function install(rt) {
         const user = profileOf(entry, map, 'user')
         if (!refreshableRoute(entry, profile, user) || !materializedList(user)) return
         if (discoveryHeaderVersion(entry, profile) !== headerVersion) return
-        if (routeIdentity(entry, effectiveRouteLayer(profile, user), headerFingerprint) !== identity || profile.defaultContextWindow !== defaultContextWindow) return
+        if (routeIdentity(entry, effectiveRouteLayer(profile, user), headerFingerprint, keyFingerprint) !== identity || profile.defaultContextWindow !== defaultContextWindow) return
         if (!sameValue(user.models, beforeUser.models)) return
         rt.assertTeamWriteLease?.(lease, 'automatic model refresh')
         return map.get('llm-pi-ai')
