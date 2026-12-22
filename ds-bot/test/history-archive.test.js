@@ -11,6 +11,7 @@ import { install as installContextRuntime } from '../src/host/context-runtime.js
 import { install as installGroups } from '../src/host/groups.js'
 import { install as installParts } from '../src/host/parts.js'
 import { install as installPrompt } from '../src/host/prompt.js'
+import { redactor } from '../src/host/secrets.js'
 import { install as installStore } from '../src/host/store.js'
 
 function makeMockCtx() {
@@ -214,6 +215,9 @@ test('read_own_chat structured archive: overview, tool/file/error search, browse
     ledger: { importer() {}, append() {}, tail() { return [] }, read() { return [] }, after() { return [] }, records() { return [] }, lastSeq() { return 0 } },
     warn() {},
     redactSecrets: text => String(text).replace(/TOKEN_SECRET_42/g, '[REDACTED]'),
+    groupVaultMask: id => id === 'grp-r1-1'
+      ? redactor([], { anonymous: true, metadata: [{ name: 'PRIVATE_KEY', purpose: 'private vault purpose' }] })
+      : undefined,
     pickRoom(ref, self) {
       const room = Object.values(rt.state.rooms).find(r => r.id === ref || r.name === ref)
       if (!room) return { error: `Unknown group "${ref}".` }
@@ -242,6 +246,21 @@ test('read_own_chat structured archive: overview, tool/file/error search, browse
   assert.doesNotMatch(overview, /t-left-room/, 'tasks from groups the Bot left must not appear')
   assert.doesNotMatch(overview, /b2-task/, 'other Bot tasks must never appear')
   assert.match(overview, /"CoreTeam" \(1 part\)/)
+
+  sessionEvents.get('grp-r1-1').push(
+    { seq: 2, time: 202, type: 'tool/call', data: { callId: 'vault-call', name: 'vault_shell', arguments: JSON.stringify({ command: 'echo $DSH_SECRET_PRIVATE_KEY', description: 'private vault purpose' }) } },
+    { seq: 3, time: 203, type: 'tool/result', data: { message: { toolCallId: 'vault-call', ok: true, content: [{ type: 'text', text: '[secret]' }] } } },
+    { seq: 4, time: 204, type: 'tool/call', data: { callId: 'native-call', name: 'bash', arguments: JSON.stringify({ command: 'echo $DSH_SECRET_PRIVATE_KEY', description: 'private vault purpose' }) } },
+    { seq: 5, time: 205, type: 'tool/result', data: { message: { toolCallId: 'native-call', ok: false, content: [{ type: 'text', text: 'Use vault_shell in the foreground.' }] } } },
+  )
+  const vault = await readOwnChat.execute({ call_id: 'vault-call', group: 'CoreTeam' }, dmExec)
+  assert.match(vault, /vault_shell/)
+  assert.match(vault, /\[secret\]/)
+  assert.doesNotMatch(vault, /PRIVATE_KEY|private vault purpose/)
+  const native = await readOwnChat.execute({ call_id: 'native-call', group: 'CoreTeam' }, dmExec)
+  assert.match(native, /bash \(native-call, error\) · echo \$\[secret\]/)
+  assert.match(native, /Use vault_shell in the foreground\./)
+  assert.doesNotMatch(native, /PRIVATE_KEY|private vault purpose/)
 
   // 2) Tool search by Chinese/English query, tool name, normalized file path, and only_errors — with redaction.
   const byChineseTool = await readOwnChat.execute({ view: 'tools', query: '令牌校验' }, dmExec)
@@ -799,7 +818,7 @@ test('Follow-up review regressions: PTC subcalls, read_own_chat self-exclusion, 
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
 
-  // Seed a v6 database with existing messages to verify v6 -> v7 upgrades in place without wiping messages.
+  // Seed a v6 database with existing messages to verify v6 -> v8 upgrades in place without wiping messages.
   const preDb = new DatabaseSync(join(home, 'chat-index.sqlite'))
   preDb.exec(`
     CREATE TABLE messages (id INTEGER PRIMARY KEY, text, session, seq, time, who);
@@ -906,10 +925,10 @@ test('Follow-up review regressions: PTC subcalls, read_own_chat self-exclusion, 
   const selfRecall = await readOwnChat.execute({ call_id: 'c-lookup-self' }, dmExec)
   assert.match(selfRecall, /read_own_chat \(c-lookup-self, ok\)/)
 
-  // Verify v6 -> v7 in-place upgrade preserved existing `messages` row and bumped user_version to 7.
+  // Verify v6 -> v8 in-place upgrade preserved existing `messages` row and bumped user_version to 8.
   const dbCheck = new DatabaseSync(join(home, 'chat-index.sqlite'))
   try {
-    assert.equal(dbCheck.prepare('PRAGMA user_version').get().user_version, 7)
+    assert.equal(dbCheck.prepare('PRAGMA user_version').get().user_version, 8)
     const msgRow = dbCheck.prepare('SELECT text FROM messages WHERE session = ? AND seq = 1').get('dm-p1')
     assert.equal(msgRow?.text, 'Preserved v6 message')
   } finally {
@@ -1075,4 +1094,75 @@ test('Follow-up review regressions: PTC subcalls, read_own_chat self-exclusion, 
   assert.equal(ptcRecallNoDb.name, 'bash')
   assert.equal(ptcRecallNoDb.ok, false)
   assert.match(ptcRecallNoDb.text, /BUILD_ONLY_TOKEN/)
+})
+
+test('indexedParts skips catchUpToolOutputs on parts where message catchUp already failed', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-idx-skip-tool-'))
+  const ctx = makeMockCtx()
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    bots: {
+      b1: {
+        id: 'b1',
+        name: 'Bot1',
+        sessionId: 'ok-p2',
+        segments: [
+          { number: 1, sessionId: 'corrupt-p1', endedAt: 1000 },
+          { number: 2, sessionId: 'ok-p2' },
+        ],
+      },
+    },
+    rooms: {},
+    works: {},
+    switching: {},
+    prefs: {},
+  }))
+  const pageCalls = []
+  const warnings = []
+  ctx.sessionController = {
+    async page({ address }) {
+      pageCalls.push(address.sessionId)
+      if (address.sessionId === 'corrupt-p1') {
+        throw Object.assign(new Error('corrupt session archive'), { code: 'SESSION_QUERY_CORRUPT_SESSION' })
+      }
+      return {
+        records: [{
+          event: {
+            seq: 0,
+            time: 1_700_000_000_000,
+            type: 'user/message',
+            data: { content: [{ type: 'text', text: 'Healthy message' }] },
+          },
+        }],
+        hasMore: false,
+        cursor: 0,
+      }
+    },
+  }
+  const rt = {
+    ctx,
+    home,
+    statePath: join(home, 'state.json'),
+    config: {},
+    teamTools: [],
+    roomProgress: new Map(),
+    ledger: { importer() {}, append() {}, tail() { return [] }, read() { return [] }, after() { return [] }, records() { return [] }, lastSeq() { return 0 } },
+    warn: (...args) => warnings.push(args),
+    pickRoom() { return { error: 'no rooms' } },
+  }
+  installStore(rt)
+  installContextRuntime(rt)
+  installChatIndex(rt)
+  installParts(rt)
+  installGroups(rt)
+  await rt.load()
+
+  const res = await rt.searchToolsOwnChat('b1', { query: 'anything', askingId: 'ok-p2' })
+  assert.deepEqual(res.failedParts, [1])
+  assert.equal(pageCalls.filter(id => id === 'corrupt-p1').length, 1, 'failed part should not be scanned a second time by catchUpToolOutputs')
+  assert.equal(warnings.length, 1, 'failed part should emit a single indexing warning instead of two')
 })

@@ -112,10 +112,14 @@ const ACTIVITY = '▸ '
 const IGNORED_ACTIVITY = new Set(['userMessage', 'user_message', 'developerMessage', 'developer_message', 'contextCompaction', 'context_compaction'])
 const isActivity = line => line.startsWith(ACTIVITY)
 
+// New Codex activity lines are already unwrapped on the host by `codex.js`
+// `unwrapShellCommand`. Client-side cleanup only strips legacy absolute-path
+// login-shell wrappers (e.g. `/bin/zsh -lc ...`) so an already-unwrapped nested
+// command like `sh -c "echo hi"` is never stripped a second time.
 export function cleanActivityLine(raw) {
   const text = String(raw ?? '').trim()
   if (text === '' || IGNORED_ACTIVITY.has(text)) return ''
-  const match = /^(?:\/\S+\/)?(?:ba|z|da|k)?sh\s+-[a-z]*c\s+([\s\S]+)$/i.exec(text)
+  const match = /^\/\S+\/(?:ba|z|da|k)?sh\s+-[a-z]*c\s+([\s\S]+)$/i.exec(text)
   if (!match) return text
   const body = match[1].trim()
   if ((body.startsWith('"') && body.endsWith('"')) || (body.startsWith("'") && body.endsWith("'"))) {

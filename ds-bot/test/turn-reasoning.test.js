@@ -326,7 +326,35 @@ test('local agent CLI activity strips shell wrappers, drops non-activity tags, a
   assert.equal(sameBubbles({ ...baseProps, indexOffset: 0 }, { ...baseProps, indexOffset: 0 }), true)
   assert.equal(sameBubbles({ ...baseProps, indexOffset: 0 }, { ...baseProps, indexOffset: 1 }), false)
 
-  // ActivityFold does not double-unwrap an already-cleaned nested shell command.
+  // Legacy absolute-path shell wrappers unwrap once while host-unwrapped nested `sh -c` stays intact.
+  assert.equal(cleanActivityLine('/bin/zsh -lc \'sh -c "echo hi"\''), 'sh -c "echo hi"')
+  assert.equal(cleanActivityLine('sh -c "echo hi"'), 'sh -c "echo hi"')
+  const legacyNestedStep = step(0, [{ kind: 'text', text: 'Run' }, think('▸ /bin/zsh -lc \'sh -c "echo hi"\'\n'), { kind: 'text', text: 'Done' }])
+  const hostNestedStep = step(0, [{ kind: 'text', text: 'Run' }, think('▸ sh -c "echo hi"\n'), { kind: 'text', text: 'Done' }])
+  assert.deepEqual(stepActivity(legacyNestedStep), ['sh -c "echo hi"'])
+  assert.deepEqual(stepActivity(hostNestedStep), ['sh -c "echo hi"'])
+  const legacyNestedTree = render(AssistantCell({
+    node: { key: 'nested-legacy', data: legacyNestedStep },
+    groupPart: 'response',
+    sessionId: 'b1',
+    useRoster: hook(roster),
+    useUi: hook({}),
+    useTurnSteps: () => [legacyNestedStep],
+    useTurnContext: () => [],
+    actions: { noteLive() {} },
+  }))
+  const hostNestedTree = render(AssistantCell({
+    node: { key: 'nested-host', data: hostNestedStep },
+    groupPart: 'response',
+    sessionId: 'b1',
+    useRoster: hook(roster),
+    useUi: hook({}),
+    useTurnSteps: () => [hostNestedStep],
+    useTurnContext: () => [],
+    actions: { noteLive() {} },
+  }))
+  assert.equal(textOf(legacyNestedTree).includes('sh -c "echo hi"'), true)
+  assert.equal(textOf(hostNestedTree).includes('sh -c "echo hi"'), true)
   const nestedFold = render(ActivityFold({ lines: ['sh -c "echo hi"'], live: false, viewKey: 'nested:1' }))
   assert.equal(textOf(nestedFold).includes('sh -c "echo hi"'), true)
 
@@ -623,14 +651,16 @@ test('scoped thinkingStep keeps earlier non-interleaved rows settled while a lat
   assert.equal(textOf(s3Tree).includes('Thinking'), true)
   assert.equal(fetches.length, 1)
 
-  // Live interleaved ThinkingRow also carries a ticking Elapsed clock when thought prose is trailing.
-  const liveInterleaved = { ...step(4, [{ kind: 'text', text: 'Checking' }, think('▸ pwd\nAnalyzing output')], 'running'), time: 4000 }
+  // Live interleaved ThinkingRow also carries a ticking Elapsed clock when thought prose is trailing,
+  // falling back to server turn start time via useWork when step.time is 0/missing.
+  const liveInterleaved = { ...step(4, [{ kind: 'text', text: 'Checking' }, think('▸ pwd\nAnalyzing output')], 'running'), time: 0 }
   const liveInterleavedTree = render(AssistantCell({
     node: { key: 's4', data: liveInterleaved },
     groupPart: 'response',
     sessionId: 'b1',
     useRoster: hook(roster),
     useUi: hook({}),
+    useWork: hook({ turns: { b1: 4000 } }),
     useTurnSteps: () => [liveInterleaved],
     useTurnContext: () => [],
     actions: { noteLive() {} },
