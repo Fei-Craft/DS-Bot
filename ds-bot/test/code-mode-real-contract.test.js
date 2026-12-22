@@ -86,8 +86,14 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
   assert.deepEqual(ghostHot, [], `HOT_DATA_PLANE_TOOLS contains nonexistent ghost tools: ${ghostHot.join(', ')}`)
   assert.deepEqual(ghostTopLevel, [], `TOP_LEVEL_ONLY_TOOLS contains nonexistent ghost tools: ${ghostTopLevel.join(', ')}`)
 
-  // Every real DS-Bot TEAM_TOOL must be explicitly classified into control or hot-data (except browser/doc long-tail).
-  const allowedLongTailTeamTools = new Set(['read_browser', 'read_document'])
+  // A team tool leaves the prompt only by decision: these follow an explicit request from the user.
+  const allowedLongTailTeamTools = new Set([
+    'read_browser', 'read_document',
+    'update_bot', 'list_bot_models', 'create_group', 'update_group', 'delete_group', 'delete_section',
+    'list_capabilities', 'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
+    'list_connectors', 'retry_connector', 'list_secrets',
+    'group_schedule_create', 'schedule_script', 'prepare_ds_bot_issue',
+  ])
   const unclassifiedTeamTools = TEAM_TOOLS.filter(
     name => !allowedLongTailTeamTools.has(name) && classifyToolTier(name) === 'long-tail',
   )
@@ -333,7 +339,7 @@ test('P2 regressions: custom mcp tool collision, Chinese multi-word search, DAG 
   assert.doesNotThrow(() => JSON.parse(firstJsonLine), `compacted JSON was sliced under maxResultChars=512: ${rBig.content[0].text}`)
 })
 
-test('P1/P2 review regressions: O(head+tail) multi-MB compaction speed, sync disposeSync on off->active, and ephemeral task-* store eviction', async (t) => {
+test('P1/P2 review regressions: O(head+tail) multi-MB compaction speed, sync disposeSync on off->active, and ephemeral task-* stores', async (t) => {
   // 1. Multi-MB string Stage 1 binary search stays fast (<500ms) and surrogate-pair safe without Array.from(str) freeze.
   const multiMb = {
     status: 'ok',
@@ -349,7 +355,7 @@ test('P1/P2 review regressions: O(head+tail) multi-MB compaction speed, sync dis
   assert.ok(parsed.log.startsWith('START🚀'))
   assert.ok(parsed.log.endsWith('END✅'))
 
-  // 2. releaseEntry detaches executor synchronously on off->active, and task-* stores are evicted + unlinked on release.
+  // 2. releaseEntry detaches executor synchronously on off->active, and task-* stores never reach the disk.
   const dir = mkdtempSync(join(tmpdir(), 'dsb-store-evict-'))
   t.after(() => { try { rmSync(dir, { recursive: true, force: true }) } catch {} })
 
@@ -411,7 +417,7 @@ test('P1/P2 review regressions: O(head+tail) multi-MB compaction speed, sync dis
   assert.deepEqual(disposeEvents, ['sync:1'], 'releaseEntry must synchronously detach executor before async scope disposal')
   await pendingOff
 
-  // Ephemeral task-* store persists while alive, then evicts & unlinks disk file on release.
+  // A task's store is gone once the task is released, so it stays in memory.
   const taskAgent = makeAgent('sess-task')
   modeSetting = 'layered'
   rt.scopeCodeMode(taskAgent)
@@ -419,8 +425,7 @@ test('P1/P2 review regressions: O(head+tail) multi-MB compaction speed, sync dis
   const tx = taskStore.beginTransaction()
   tx.set('tmp', { x: 1 })
   tx.commit()
-  const taskFile = taskStore.filePath
-  assert.ok(taskFile && existsSync(taskFile), 'task store file written while task active')
+  assert.equal(taskStore.filePath, null)
   await releaseCb('sess-task', { agent: taskAgent })
-  assert.equal(existsSync(taskFile), false, 'ephemeral task-* store file must be unlinked on release')
+  assert.equal(existsSync(join(dir, 'script-stores')), false, 'a task store must not write a file')
 })

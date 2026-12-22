@@ -456,8 +456,9 @@ test('compact SDK is smaller than stock on the same 23 tool schemas', () => {
     assert.ok(!compact.includes('Record<string, JsonValue>'))
     assert.ok(compact.includes('declare const tools:'))
     assert.ok(compact.includes('// @input:'))
-    assert.equal(compact.includes('subagent('), mode === 'code-only')
-    assert.equal(compact.includes('workflow('), mode === 'code-only')
+    // Hybrid keeps these at top level; the other modes have no other way to call them.
+    assert.equal(compact.includes('subagent('), mode !== 'hybrid')
+    assert.equal(compact.includes('workflow('), mode !== 'hybrid')
   }
   const extra = [
     ...definitions,

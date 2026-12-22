@@ -1895,6 +1895,7 @@ function toolActivity(name, arg, findBot, self) {
     case 'ask_user': return null
     case 'request_secret': return null
     case 'capabilities': return { label: t('Preparing tools'), state: 'working' }
+    case 'tool_search': return { label: t('Preparing tools'), state: 'searching' }
     case 'list_secrets': return { label: t('Checking the keys'), state: 'searching' }
     case 'ask_user_question': return { label: t('Waiting for your answer'), state: 'alert' }
     case 'group_relay': return { relay: true, state: 'orbit' }

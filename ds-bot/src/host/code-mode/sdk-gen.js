@@ -91,6 +91,10 @@ export const DEFAULT_PROGRAM_TOOLS = new Set([
   'bot_remember',
   'bot_forget',
   'bot_recall',
+  // Office tools: `document_*` since DSH 0.3.0, `office_*` before it.
+  'document_render',
+  'document_convert',
+  'document_recalculate',
   'office_render',
   'office_convert',
   'office_recalculate',
@@ -146,6 +150,8 @@ export function isProgramTool(tool, mode = 'script') {
   if (mode === 'code-only') return true
   if (mode === 'layered') return !CONTROL_PLANE_TOOLS.has(name)
   if (TOP_LEVEL_ONLY_TOOLS.has(name)) return false
+  // Script mode shows nothing else at top level, so a tool left out here could not be called at all.
+  if (mode === 'script') return true
   if (DEFAULT_PROGRAM_TOOLS.has(name)) return true
   if (name.startsWith('mcp__')) return true
   if (name.startsWith('browser_')) return true
@@ -213,27 +219,15 @@ const NAMESPACE_TEAM_TOOLS = new Set([
   'group_task',
   'group_todo',
   'group_relay',
-  'group_schedule_create',
   'read_own_chat',
   'read_group_chat',
   'bot_remember',
   'bot_recall',
   'bot_forget',
-  'list_capabilities',
-  'save_capability',
-  'delete_capability',
-  'attach_capability',
-  'detach_capability',
   'use_pack',
   'drop_pack',
-  'list_connectors',
-  'request_connector',
-  'retry_connector',
-  'list_secrets',
-  'request_secret',
   'open_canvas',
   'open_reader',
-  'prepare_ds_bot_issue',
   'approve_agent_action',
   'team_task_create',
   'team_task_get',
@@ -243,6 +237,13 @@ const NAMESPACE_TEAM_TOOLS = new Set([
   'send_message',
   'wait_agent',
   'interrupt_agent',
+])
+const NAMESPACE_CONNECTOR_TOOLS = new Set([
+  'list_connectors',
+  'request_connector',
+  'retry_connector',
+  'list_secrets',
+  'request_secret',
 ])
 const NAMESPACE_BROWSER_EXTRAS = new Set(['read_browser', 'open_browser'])
 const NAMESPACE_OFFICE_EXTRAS = new Set(['read_document'])
@@ -262,14 +263,18 @@ export function classifyToolNamespace(toolName) {
   if (name.startsWith('x_')) return 'x'
   if (name.startsWith('terminal_') || name.startsWith('user_terminal_')) return 'terminal'
   if (name.startsWith('session_')) return 'session'
-  if (name.startsWith('schedule_')) return 'schedule'
+  if (name.startsWith('schedule_') || name === 'group_schedule_create') return 'schedule'
   if (name.startsWith('job_')) return 'jobs'
   if (name.startsWith('plugin_')) return 'plugins'
   if (name.startsWith('cordis_')) return 'cordis'
+  if (name.endsWith('_capability') || name === 'list_capabilities') return 'capabilities'
+  if (NAMESPACE_CONNECTOR_TOOLS.has(name)) return 'connectors'
   if (NAMESPACE_TEAM_TOOLS.has(name)) return 'team'
   if (DEFAULT_PROGRAM_TOOLS.has(name)) return 'core'
   return 'other'
 }
+
+const isExternalNamespace = ns => ns === 'mcp' || ns.startsWith('mcp.') || ns === 'other' || ns === 'plugins'
 
 function renderCompactNamespaceIndex(tools, maxSamplesPerNamespace = 4) {
   const groups = new Map()
@@ -289,8 +294,10 @@ function renderCompactNamespaceIndex(tools, maxSamplesPerNamespace = 4) {
   const lines = []
   for (const ns of [...groups.keys()].sort(cmpCodeUnit)) {
     const leaves = groups.get(ns)
-    const sample = leaves.slice(0, maxSamplesPerNamespace).join(', ')
-    const more = leaves.length > maxSamplesPerNamespace ? ', ...' : ''
+    // The rest of the prompt names built-in tools, so the index lists them all.
+    const limit = isExternalNamespace(ns) ? maxSamplesPerNamespace : leaves.length
+    const sample = leaves.slice(0, limit).join(', ')
+    const more = leaves.length > limit ? ', ...' : ''
     lines.push(`- ${ns} (${leaves.length} ${leaves.length === 1 ? 'tool' : 'tools'}): ${sample}${more}`)
   }
   return lines.join('\n')
@@ -798,7 +805,7 @@ export function renderScriptSdk(tools, { mode = 'script', includeGuidance = true
       if (indexText) {
         parts.push(
           [
-            'Additional long-tail tools (discover via top-level `tool_search({ query })` or in-script `searchTools(query)` / `describeTool(name)` / `ALL_TOOLS`; invoke via `tools.mcp.<server>.<tool>(args)` or `tools["mcp__<server>__<tool>"](args)`):',
+            'More tools, listed by name only. Get their parameters with top-level `tool_search({ query })` or in-script `describeTool(name)` / `searchTools(query)`, then call them inside `run_code` as `tools.<name>(args)`, or `tools.mcp.<server>.<tool>(args)` for MCP:',
             indexText,
           ].join('\n'),
         )

@@ -415,7 +415,7 @@ describe('discovery.js', () => {
     assert.equal(byName.get('cua_click').namespace, 'computer')
     assert.equal(byName.get('mail_search').namespace, 'mail')
     assert.equal(byName.get('delegate_work').namespace, 'team')
-    assert.equal(byName.get('list_connectors').namespace, 'team')
+    assert.equal(byName.get('list_connectors').namespace, 'connectors')
     assert.equal(byName.get('ask_user').namespace, 'other')
 
     for (const entry of catalogA) {

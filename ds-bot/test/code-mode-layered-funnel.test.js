@@ -220,7 +220,7 @@ test('classifyToolTier maps control, hot-data, and long-tail tools accurately wi
     assert.equal(classifyToolTier(name), 'long-tail', `expected long-tail for ${name}`)
   }
   // Confirm key sunk real polling tools live in hot-data, not control.
-  for (const sunk of ['list_bots', 'job_list', 'job_output', 'job_kill', 'schedule_list', 'schedule_view', 'wait_agent']) {
+  for (const sunk of ['list_bots', 'job_list', 'job_output', 'job_kill', 'wait_agent']) {
     assert.equal(classifyToolTier(sunk), 'hot-data')
   }
 })

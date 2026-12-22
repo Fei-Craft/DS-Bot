@@ -83590,6 +83590,8 @@ function toolActivity(name, arg, findBot2, self) {
       return null;
     case "capabilities":
       return { label: t("Preparing tools"), state: "working" };
+    case "tool_search":
+      return { label: t("Preparing tools"), state: "searching" };
     case "list_secrets":
       return { label: t("Checking the keys"), state: "searching" };
     case "ask_user_question":

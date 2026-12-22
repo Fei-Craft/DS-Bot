@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto'
 
+// Top level: tools that talk to the user, change the conversation, or that a Bot must think of
+// by itself (delegating, creating a Bot, keeping a to-do list). Management that only follows an
+// explicit request (editing Bots, groups, capabilities or schedules) is long tail instead: its
+// names stay in the namespace index, and its schemas would cost every request about 11 KB.
 export const CONTROL_PLANE_TOOLS = new Set([
   // Interactive / UI / handoffs / secrets / connectors / approvals
   'ask_user',
@@ -8,7 +12,6 @@ export const CONTROL_PLANE_TOOLS = new Set([
   'present',
   'request_secret',
   'request_connector',
-  'retry_connector',
   'browser_handoff',
   'browser_resume',
   'computer_handoff',
@@ -17,8 +20,7 @@ export const CONTROL_PLANE_TOOLS = new Set([
   'open_browser',
   'mail_send',
   'approve_agent_action',
-  'prepare_ds_bot_issue',
-  // Real DS-Bot team dispatch, coordination, group & capability management
+  // Team dispatch and coordination
   'delegate_work',
   'ask_back',
   'answer_work',
@@ -28,23 +30,11 @@ export const CONTROL_PLANE_TOOLS = new Set([
   'post_to_group',
   'group_relay',
   'create_bot',
-  'update_bot',
-  'create_group',
-  'update_group',
-  'delete_group',
-  'delete_section',
   'group_goal',
   'group_task',
   'group_todo',
-  'group_schedule_create',
-  'schedule_script',
-  'save_capability',
-  'delete_capability',
-  'attach_capability',
-  'detach_capability',
-  // Real DSH scheduling, planning, packs, skills & subagent control
+  // Scheduling, planning, packs, skills and subagent control
   'schedule_create',
-  'schedule_edit',
   'todo_write',
   'create_goal',
   'update_goal',
@@ -77,23 +67,17 @@ export const HOT_DATA_PLANE_TOOLS = new Set([
   'vault_shell',
   'web_fetch',
   'web_search',
-  // Team chat, memory & inventory reads
+  // Team chat and memory
   'read_own_chat',
   'read_group_chat',
   'bot_recall',
   'bot_remember',
   'bot_forget',
   'list_bots',
-  'list_bot_models',
-  'list_capabilities',
-  'list_connectors',
-  'list_secrets',
-  // Sunk background job, schedule, goal & subagent polling
+  // Background job, goal and subagent polling
   'job_list',
   'job_output',
   'job_kill',
-  'schedule_list',
-  'schedule_view',
   'get_goal',
   'list_agents',
   'wait_agent',
