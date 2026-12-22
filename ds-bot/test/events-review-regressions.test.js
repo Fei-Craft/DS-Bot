@@ -2855,7 +2855,7 @@ test('R7-P1-5: watchVisibleTo and canBotReadEvent fail closed for deleted rooms,
   const b2Watches = h.rt.events.router.listWatches({ isUser: false, callerBotId: 'b2' })
   assert.equal(b2Watches.some(w => w.id === roomW.id), false, 'deleted room watch must fail closed for non-main Bots')
 
-  // 2. User-created notify work watch on a Private Bot work -> non-authorized b2 must NOT see it!
+  // 2. Work watch on a Private Bot work -> non-authorized b2 must NOT see it!
   const origResolveWork = h.rt.resolveWork
   h.rt.resolveWork = (ref) => (ref === 'W99' ? { workId: 'w_priv_99', botId: 'priv1', fromId: 'priv1' } : origResolveWork?.(ref))
   const privWorkW = (await h.call('events-watch-save', {
@@ -2863,7 +2863,7 @@ test('R7-P1-5: watchVisibleTo and canBotReadEvent fail closed for deleted rooms,
       name: 'Private work watch',
       kind: 'work',
       mode: 'notify',
-      target: null,
+      target: { kind: 'bot', botId: 'priv1' },
       config: { workRef: 'W99' },
     },
   })).value.watch
@@ -6847,7 +6847,7 @@ test('R18-P1-2: list_watches hides privacyScoped/visibility=private works, resol
     name: 'Scoped Priv Work Watch',
     kind: 'work',
     mode: 'notify',
-    target: null,
+    target: { kind: 'bot', botId: 'b2' },
     config: { workRef: 'W301', events: ['completed'] },
   }, { isUser: true })
 
@@ -6873,7 +6873,7 @@ test('R18-P1-2: list_watches hides privacyScoped/visibility=private works, resol
     name: 'Wrapped Priv Work Watch',
     kind: 'watchdog',
     mode: 'notify',
-    target: null,
+    target: { kind: 'bot', botId: 'b2' },
     config: { workRef: 'W302', staleAfterSec: 60 },
   }, { isUser: true })
 
@@ -6899,16 +6899,16 @@ test('R18-P1-2: list_watches hides privacyScoped/visibility=private works, resol
     name: 'Closed Priv Work Watch',
     kind: 'work',
     mode: 'notify',
-    target: null,
+    target: { kind: 'bot', botId: 'priv1' },
     config: { workRef: 'W303', events: ['completed'] },
   }, { isUser: true })
 
-  // 4) User-created notify folder watch on priv1's private directory
+  // 4) User-created notify folder watch on priv1's private directory targeting priv1
   const wPrivFolder = await h.rt.events.saveWatch({
     name: 'Priv Folder Notify Watch',
     kind: 'folder',
     mode: 'notify',
-    target: null,
+    target: { kind: 'bot', botId: 'priv1' },
     config: { path: h.dirs.privDir },
   }, { isUser: true })
 
@@ -7332,4 +7332,277 @@ test('R18-P2-3: Bot self-targeted folder/http/github watches enforce Bot save-ti
     }, { isUser: false, callerBotId: 'b1' }),
     err => err?.code === 'bot/refused',
   )
+})
+
+// =============================================================================
+// R19-P1: list_watches / listWatches hides mail.offFor, user-only target:null,
+//         and outside-workspace folder watches for !isUser callers, and redacts
+//         config.headers values and config.url query/userinfo on visible watches
+// =============================================================================
+test('R19-P1: listWatches(!isUser) hides mail.offFor, user-only target:null, and outside-workspace folder watches, and redacts HTTP headers/URLs', async (t) => {
+  const h = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  await h.rt.load()
+
+  // Configure mail connector with b2 in offFor (b1 allowed, b2 blocked)
+  h.rt.state.connectors = {
+    ...h.rt.state.connectors,
+    mail: {
+      accounts: [{ id: 'acc_work', email: 'alerts@corp.test', host: 'imap.corp.test' }],
+      offFor: ['b2'],
+    },
+  }
+
+  const outsideDir = mkdtempSync(join(tmpdir(), 'dsb-r19-outside-'))
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  // 1) Mail watch targeting b1 (allowed for b1, MUST be hidden from b2 due to mail.offFor)
+  const wMailB1 = await h.rt.events.saveWatch({
+    name: 'Corp Mail Watch',
+    kind: 'mail',
+    mode: 'notify',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { account: 'acc_work', folder: 'INBOX', from: 'boss@corp.test', subject: 'Secrets' },
+  }, { isUser: true })
+
+  // 2) User-only notify watch (target: null, createdBy: 'user') -> hidden from ALL Bots
+  const wUserOnlyHttp = await h.rt.events.saveWatch({
+    name: 'User Only HTTP Notify',
+    kind: 'http',
+    mode: 'notify',
+    target: null,
+    config: {
+      url: 'https://example.com/private-feed?token=user_secret_123',
+      mode: 'health',
+      headers: { 'X-API-Key': 'test-user-dummy', 'X-Custom': 'custom-val' },
+    },
+  }, { isUser: true })
+
+  // 3) User-created HTTP watch targeting b1 (visible to Bots, but headers & url query/fragment MUST be redacted for !isUser)
+  const wVisibleHttp = await h.rt.events.saveWatch({
+    name: 'Shared Feed HTTP Watch',
+    kind: 'http',
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    config: {
+      url: 'https://example.com/feed?api_key=dummy_query_999&env=prod#frag_dummy',
+      mode: 'health',
+      headers: { 'X-API-Key': 'test-header-dummy', 'X-Tenant': 'acme' },
+    },
+  }, { isUser: true })
+
+  // 3b) Defense-in-depth: legacy/unvalidated HTTP watch record carrying URL userinfo -> also stripped for !isUser
+  const wLegacyUserInfoHttp = h.rt.events.router.saveWatch({
+    name: 'Legacy UserInfo HTTP Watch',
+    kind: 'http',
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    config: {
+      url: 'https://alice:hunter2@example.com/legacy?tok=legacy_secret',
+      mode: 'health',
+    },
+  }, { isUser: true })
+
+  // 4) Folder watches:
+  //    - outsideDir (user-created targeting b1): outside BOTH b1 and b2 workspaces -> hidden from both!
+  //    - b1Dir (user-created targeting b1): inside b1's workspace, outside b2's workspace -> visible to b1, hidden from b2!
+  //    - b2Dir (created by b2): visible to b2 (creator), hidden from b1 (outside b1's workspace)!
+  const wOutsideFolder = await h.rt.events.saveWatch({
+    name: 'Outside Host Folder Watch',
+    kind: 'folder',
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: outsideDir },
+  }, { isUser: true })
+  const wB1Folder = await h.rt.events.saveWatch({
+    name: 'B1 Workspace Folder Watch',
+    kind: 'folder',
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: h.dirs.b1Dir },
+  }, { isUser: true })
+  const wB2Folder = await h.rt.events.saveWatch({
+    name: 'B2 Own Folder Watch',
+    kind: 'folder',
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b2' },
+    config: { path: h.dirs.b2Dir },
+  }, { isUser: false, callerBotId: 'b2' })
+
+  const listTool = h.rt.teamTools.find(tool => tool.name === 'list_watches')
+
+  // --- Bot b2 (in mail.offFor) ---
+  const b2Res = await listTool.execute({}, { agent: { id: 'b2' } })
+  const b2ById = new Map(b2Res.watches.map(w => [w.id, w]))
+  assert.equal(b2ById.has(wMailB1.id), false, 'b2 in mail.offFor must NOT see mail watches')
+  assert.equal(b2ById.has(wUserOnlyHttp.id), false, 'b2 must NOT see user-only target:null watch')
+  assert.equal(b2ById.has(wOutsideFolder.id), false, 'b2 must NOT see outside-workspace folder watch')
+  assert.equal(b2ById.has(wB1Folder.id), false, 'b2 must NOT see b1 workspace folder watch')
+  assert.equal(b2ById.has(wB2Folder.id), true, 'b2 CAN see its own folder watch')
+
+  const b2Http = b2ById.get(wVisibleHttp.id)
+  assert.ok(b2Http, 'b2 can see non-private shared HTTP watch')
+  assert.equal(b2Http.config.headers['X-API-Key'], '[redacted]', 'HTTP header value must be redacted for !isUser')
+  assert.equal(b2Http.config.headers['X-Tenant'], '[redacted]', 'all HTTP header values must be redacted for !isUser')
+  assert.equal(b2Http.config.url, 'https://example.com/feed?[redacted]', 'HTTP URL query and fragment must be redacted for !isUser')
+  assert.equal(JSON.stringify(b2Http).includes('dummy_query_999'), false)
+  assert.equal(JSON.stringify(b2Http).includes('frag_dummy'), false)
+  assert.equal(JSON.stringify(b2Http).includes('test-header-dummy'), false)
+
+  const b2LegacyHttp = b2ById.get(wLegacyUserInfoHttp.id)
+  assert.ok(b2LegacyHttp)
+  assert.equal(b2LegacyHttp.config.url, 'https://example.com/legacy?[redacted]', 'URL userinfo and query must be redacted for !isUser')
+  assert.equal(JSON.stringify(b2LegacyHttp).includes('hunter2'), false)
+  assert.equal(JSON.stringify(b2LegacyHttp).includes('legacy_secret'), false)
+
+  // --- Bot b1 (NOT in mail.offFor) ---
+  const b1Res = await listTool.execute({}, { agent: { id: 'b1' } })
+  const b1ById = new Map(b1Res.watches.map(w => [w.id, w]))
+  assert.equal(b1ById.has(wMailB1.id), true, 'b1 not in mail.offFor can see mail watch')
+  assert.equal(b1ById.has(wUserOnlyHttp.id), false, 'b1 must NOT see user-only target:null watch')
+  assert.equal(b1ById.has(wOutsideFolder.id), false, 'b1 must NOT see outside-workspace folder watch')
+  assert.equal(b1ById.has(wB1Folder.id), true, 'b1 CAN see folder watch inside its own workDir')
+  assert.equal(b1ById.has(wB2Folder.id), false, 'b1 must NOT see b2 folder watch outside b1 workDir')
+  assert.equal(b1ById.get(wVisibleHttp.id).config.headers['X-API-Key'], '[redacted]')
+  assert.equal(b1ById.get(wVisibleHttp.id).config.url, 'https://example.com/feed?[redacted]')
+
+  // --- Bot b3 with NO permitted workspace at all -> fails closed on all other folder watches ---
+  const origTeamFolder = h.rt.teamFolder
+  const origDefaultTeamFolder = h.rt.defaultTeamFolder
+  h.rt.teamFolder = () => undefined
+  h.rt.defaultTeamFolder = () => undefined
+  t.after(() => {
+    h.rt.teamFolder = origTeamFolder
+    h.rt.defaultTeamFolder = origDefaultTeamFolder
+  })
+  const b3Res = await listTool.execute({}, { agent: { id: 'b3' } })
+  const b3ById = new Map(b3Res.watches.map(w => [w.id, w]))
+  assert.equal(b3ById.has(wOutsideFolder.id), false)
+  assert.equal(b3ById.has(wB1Folder.id), false)
+  assert.equal(b3ById.has(wB2Folder.id), false)
+
+  // --- User (isUser: true) MUST remain completely unaffected with raw unredacted config ---
+  const userWatches = h.rt.events.router.listWatches({ isUser: true })
+  const userById = new Map(userWatches.map(w => [w.id, w]))
+  assert.equal(userById.has(wMailB1.id), true)
+  assert.equal(userById.has(wUserOnlyHttp.id), true)
+  assert.equal(userById.has(wOutsideFolder.id), true)
+  assert.equal(userById.has(wVisibleHttp.id), true)
+  assert.equal(userById.get(wVisibleHttp.id).config.headers['X-API-Key'], 'test-header-dummy', 'isUser must retain full header value')
+  assert.equal(
+    userById.get(wVisibleHttp.id).config.url,
+    'https://example.com/feed?api_key=dummy_query_999&env=prod#frag_dummy',
+    'isUser must retain full unredacted URL',
+  )
+  assert.equal(
+    userById.get(wLegacyUserInfoHttp.id).config.url,
+    'https://alice:hunter2@example.com/legacy?tok=legacy_secret',
+    'isUser must retain legacy unredacted URL',
+  )
+})
+
+// =============================================================================
+// R19-P2: Transactional write-before-publish in pushNotifyAlert and enqueueContext
+//         so transient disk write failure never poisons in-memory dedupe
+// =============================================================================
+test('R19-P2: disk write failure in pushNotifyAlert and enqueueContext leaves in-memory dedupe clean so DLQ replay and retry deliver once disk recovers', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const proactiveCalls = []
+  h.rt.imDeliverProactiveNotify = (binding, text, opts) => {
+    proactiveCalls.push({ binding, text, opts })
+  }
+
+  await h.rt.events.saveWatch({
+    name: 'Transactional Notify Watch',
+    kind: 'push',
+    mode: 'notify',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { match: { sourceId: 'tx-notify' }, fastPath: { coalesceMs: 0 } },
+  }, { isUser: true })
+
+  await h.rt.events.saveWatch({
+    name: 'Transactional Context Watch',
+    kind: 'push',
+    mode: 'context',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { match: { sourceId: 'tx-context' }, fastPath: { coalesceMs: 0 } },
+  }, { isUser: true })
+
+  const eventsDir = join(h.home, 'events')
+  const notifyAlertsPath = join(eventsDir, 'notify-alerts.json')
+  const contextQueuePath = join(eventsDir, 'context-queue.json')
+
+  // --- Part 1: pushNotifyAlert write failure (real OS EISDIR on atomic renameSync) ---
+  rmSync(notifyAlertsPath, { recursive: true, force: true })
+  mkdirSync(notifyAlertsPath, { recursive: true })
+
+  const notifyAcc = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'tx-notify', name: 'TxNotify' },
+    eventType: 'alert.fired',
+    summary: 'Notify surviving transient disk error',
+    dedupeKey: 'r19-p2-notify-1',
+  })
+  const notifyDlq = h.rt.events.router.listDeadLetters().find(d => d.eventId === notifyAcc.event.id)
+  assert.ok(notifyDlq, 'failed notify write must land in DLQ')
+  assert.equal(h.rt.events.router.inboxItems().length, 0, 'failed write must NOT publish alert to in-memory notifyAlerts')
+  assert.equal(proactiveCalls.length, 0, 'failed write must NOT invoke imDeliverProactiveNotify')
+
+  // Even a first DLQ replay attempt while disk is STILL broken must fail WITHOUT poisoning `replay:${dlq.id}` in memory!
+  const notifyReplayBroken = await h.rt.events.router.replayDeadLetter(notifyDlq.id)
+  assert.equal(notifyReplayBroken.outcome, 'failed_dlq')
+  assert.equal(h.rt.events.router.inboxItems().length, 0)
+  assert.equal(proactiveCalls.length, 0)
+
+  // Recover disk -> DLQ replay MUST deliver cleanly (NOT falsely deduplicated!)
+  rmSync(notifyAlertsPath, { recursive: true, force: true })
+  const notifyReplayOk = await h.rt.events.router.replayDeadLetter(notifyDlq.id)
+  assert.equal(notifyReplayOk.outcome, 'notified')
+  assert.notEqual(notifyReplayOk.deduplicated, true, 'recovered DLQ replay must NOT be falsely deduplicated')
+  assert.equal(h.rt.events.router.inboxItems().length, 1)
+  assert.equal(proactiveCalls.length, 1, 'recovered DLQ replay must deliver proactive IM once')
+  assert.equal(h.rt.events.router.listDeadLetters().some(d => d.id === notifyDlq.id), false)
+  const persistedNotify = JSON.parse(readFileSync(notifyAlertsPath, 'utf8'))
+  assert.equal(persistedNotify.items.length, 1)
+  assert.ok(persistedNotify.receivedKeys.includes(`replay:${notifyDlq.id}`))
+
+  // --- Part 2: enqueueContext write failure (real OS EISDIR on atomic renameSync) ---
+  rmSync(contextQueuePath, { recursive: true, force: true })
+  mkdirSync(contextQueuePath, { recursive: true })
+
+  const ctxAcc = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'tx-context', name: 'TxContext' },
+    eventType: 'note.queued',
+    summary: 'Context surviving transient disk error',
+    dedupeKey: 'r19-p2-context-1',
+  })
+  const ctxDlq = h.rt.events.router.listDeadLetters().find(d => d.eventId === ctxAcc.event.id)
+  assert.ok(ctxDlq, 'failed context write must land in DLQ')
+  assert.equal(
+    h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true }).length,
+    0,
+    'failed write must NOT publish item to in-memory contextQueue',
+  )
+
+  // First DLQ replay while disk is STILL broken must fail WITHOUT poisoning `replay:${ctxDlq.id}` in memory!
+  const ctxReplayBroken = await h.rt.events.router.replayDeadLetter(ctxDlq.id)
+  assert.equal(ctxReplayBroken.outcome, 'failed_dlq')
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1', { includeHandedOff: true }).length, 0)
+
+  // Recover disk -> DLQ replay MUST enqueue cleanly and persist to disk!
+  rmSync(contextQueuePath, { recursive: true, force: true })
+  const ctxReplayOk = await h.rt.events.router.replayDeadLetter(ctxDlq.id)
+  assert.equal(ctxReplayOk.outcome, 'context_queued')
+  assert.notEqual(ctxReplayOk.deduplicated, true, 'recovered context DLQ replay must NOT be falsely deduplicated')
+  assert.equal(h.rt.events.router.listPendingContext('bot:b1').length, 1)
+  assert.equal(h.rt.events.router.listDeadLetters().some(d => d.id === ctxDlq.id), false)
+  const persistedCtx = JSON.parse(readFileSync(contextQueuePath, 'utf8'))
+  assert.equal(persistedCtx.items.length, 1)
+  assert.equal(persistedCtx.items[0].deliveryKey, `replay:${ctxDlq.id}`)
+
+  // Pre-step injects the recovered context item cleanly
+  const preOut = await h.runPreStep('b1', [{ role: 'user', content: [{ type: 'text', text: 'Next turn' }] }])
+  const injected = preOut.messages.find(m => m?.source?.role === 'event' && m?.source?.silent === true)
+  assert.ok(injected, 'recovered context item must inject cleanly in agent/pre-step')
+  assert.match(injected.content[0].text, /Context surviving transient disk error/)
 })

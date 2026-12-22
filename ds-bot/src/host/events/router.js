@@ -493,20 +493,24 @@ export function createEventRouter(rt, eventLedger, {
     }
     return removed
   }
-  const saveContextQueue = (token) => {
-    writeFenced(contextQueuePath, {
+  const saveContextQueue = (token, { items = contextQueue, consumedKeys = contextConsumedKeys } = {}) => writeFenced(
+    contextQueuePath,
+    {
       version: 3,
-      items: contextQueue,
-      consumedKeys: [...contextConsumedKeys],
-    }, token)
-  }
-  const saveNotifyAlerts = (token) => {
-    writeFenced(notifyAlertsPath, {
+      items,
+      consumedKeys: [...consumedKeys],
+    },
+    token,
+  )
+  const saveNotifyAlerts = (token, { items = notifyAlerts, receivedKeys = notifyReceivedKeys } = {}) => writeFenced(
+    notifyAlertsPath,
+    {
       version: 2,
-      items: notifyAlerts,
-      receivedKeys: [...notifyReceivedKeys],
-    }, token)
-  }
+      items,
+      receivedKeys: [...receivedKeys],
+    },
+    token,
+  )
   const savePendingDeliveries = (token) => { writeFenced(pendingPath, pendingDeliveries, token) }
   const saveRateHits = (token, nowMs = Date.now()) => {
     const hits = {}
@@ -915,8 +919,86 @@ export function createEventRouter(rt, eventLedger, {
     return false
   }
 
+  function isFolderPermittedForBot(watch, callerBotId) {
+    if (watch?.kind !== 'folder') return true
+    if (callerBotId && watch.createdBy === callerBotId) return true
+    const folderPath = typeof watch?.config?.path === 'string' ? watch.config.path.trim() : ''
+    if (!folderPath || !callerBotId) return false
+    const bot = rt.botOf?.(callerBotId)
+    const teamRaw = rt.teamFolder?.() ?? rt.defaultTeamFolder?.() ?? rt.workDirOf?.()
+    const rawAllowed = [
+      rt.workDirOf?.({ botId: callerBotId }) ?? bot?.workDir ?? teamRaw,
+      ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : []),
+    ]
+    if (watch.target?.kind === 'room' && watch.target.roomId) {
+      const room = rt.roomOf?.(watch.target.roomId)
+      if (room && Array.isArray(room.members) && room.members.includes(callerBotId)) {
+        const roomDir = rt.workDirOf?.({ botId: callerBotId, roomId: room.id })
+        if (roomDir) rawAllowed.push(roomDir)
+      }
+    }
+    const allowed = rawAllowed.filter(Boolean).map(realOrResolve)
+    if (allowed.length === 0) return false
+    const candidateReal = realOrResolve(folderPath)
+    return allowed.some(root => within(candidateReal, root))
+  }
+
+  function redactUrlForBot(rawUrl) {
+    if (typeof rawUrl !== 'string' || rawUrl.trim() === '') return rawUrl
+    try {
+      const parsed = new URL(rawUrl)
+      const hasUserInfo = parsed.username !== '' || parsed.password !== ''
+      const hasSearch = parsed.search !== ''
+      const hasHash = parsed.hash !== ''
+      if (!hasUserInfo && !hasSearch && !hasHash) return rawUrl
+      parsed.username = ''
+      parsed.password = ''
+      parsed.search = ''
+      parsed.hash = ''
+      const base = parsed.toString()
+      return hasSearch ? `${base}?[redacted]` : base
+    } catch {
+      const stripped = rawUrl.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/@?#]*@/, '$1')
+      const qIdx = stripped.indexOf('?')
+      const hIdx = stripped.indexOf('#')
+      const cut = qIdx >= 0 && hIdx >= 0 ? Math.min(qIdx, hIdx) : (qIdx >= 0 ? qIdx : hIdx)
+      if (cut < 0) return stripped
+      return qIdx >= 0 && (hIdx < 0 || qIdx < hIdx)
+        ? `${stripped.slice(0, qIdx)}?[redacted]`
+        : stripped.slice(0, hIdx)
+    }
+  }
+
+  function sanitizeWatchForCaller(watch, { isUser = true } = {}) {
+    if (isUser) return { ...watch }
+    const clone = { ...watch }
+    if (watch.config && typeof watch.config === 'object' && !Array.isArray(watch.config)) {
+      const cfg = { ...watch.config }
+      if (cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers)) {
+        const redactedHeaders = {}
+        for (const key of Object.keys(cfg.headers)) {
+          redactedHeaders[key] = '[redacted]'
+        }
+        cfg.headers = redactedHeaders
+      }
+      if (typeof cfg.url === 'string') {
+        cfg.url = redactUrlForBot(cfg.url)
+      }
+      if (typeof cfg.apiBase === 'string') {
+        cfg.apiBase = redactUrlForBot(cfg.apiBase)
+      }
+      clone.config = cfg
+    }
+    return clone
+  }
+
   function watchVisibleTo(watch, { isUser = true, callerBotId } = {}) {
     if (isUser) return true
+    if (watch.target == null && (watch.createdBy === 'user' || watch.createdBy !== callerBotId)) return false
+    if (watch.kind === 'mail') {
+      const offFor = Array.isArray(rt.state?.connectors?.mail?.offFor) ? rt.state.connectors.mail.offFor : []
+      if (!callerBotId || offFor.includes(callerBotId)) return false
+    }
     if (isTargetPrivate(watch.target) && watch.target.botId !== callerBotId) return false
     if (watch.createdBy !== 'user' && rt.botOf(watch.createdBy)?.private === true && watch.createdBy !== callerBotId) return false
     if (watch.kind === 'session' || watch.kind === 'watchdog') {
@@ -928,6 +1010,7 @@ export function createEventRouter(rt, eventLedger, {
     }
     if (watch.kind === 'folder') {
       if (isFolderPrivateForWatch(watch, callerBotId)) return false
+      if (!isFolderPermittedForBot(watch, callerBotId)) return false
     }
     if (watch.target?.kind === 'room') {
       const room = rt.roomOf(watch.target.roomId)
@@ -950,7 +1033,7 @@ export function createEventRouter(rt, eventLedger, {
         if (filterTargetKey && targetKey(w.target) !== filterTargetKey) return false
         return true
       })
-      .map(w => ({ ...w }))
+      .map(w => sanitizeWatchForCaller(w, { isUser }))
   }
 
   function summarizeWatches(list) {
@@ -1815,25 +1898,40 @@ export function createEventRouter(rt, eventLedger, {
   // prune it and remember its deliveryKey as consumed so stale room entries never block capacity.
   function pruneCompletedRoomContextEntries({ token, targetKeyFilter } = {}) {
     if (contextQueue.length === 0) return 0
+    const nextQueue = []
+    const nextConsumedKeys = new Set(contextConsumedKeys)
     let pruned = 0
-    for (let i = contextQueue.length - 1; i >= 0; i -= 1) {
-      const item = contextQueue[i]
-      if (!item || typeof item.targetKey !== 'string' || !item.targetKey.startsWith('room:')) continue
-      if (targetKeyFilter && item.targetKey !== targetKeyFilter) continue
+    for (const item of contextQueue) {
+      if (!item || typeof item.targetKey !== 'string' || !item.targetKey.startsWith('room:')) {
+        nextQueue.push(item)
+        continue
+      }
+      if (targetKeyFilter && item.targetKey !== targetKeyFilter) {
+        nextQueue.push(item)
+        continue
+      }
       const claims = item.claims && typeof item.claims === 'object' && !Array.isArray(item.claims) ? item.claims : {}
-      if (Object.keys(claims).length > 0) continue
+      if (Object.keys(claims).length > 0) {
+        nextQueue.push(item)
+        continue
+      }
       const targetRoom = rt.roomOf?.(item.targetKey.slice(5))
       const seen = Array.isArray(item.consumedBy) ? item.consumedBy : []
       const memberSessions = liveRoomMemberSessions(targetRoom)
       const done = !targetRoom || (memberSessions.length > 0 && memberSessions.every(sid => seen.includes(sid)))
       if (done) {
-        if (item.deliveryKey) rememberBoundedKey(contextConsumedKeys, item.deliveryKey)
-        contextQueue.splice(i, 1)
+        if (item.deliveryKey) rememberBoundedKey(nextConsumedKeys, item.deliveryKey)
         pruned += 1
+      } else {
+        nextQueue.push(item)
       }
     }
-    if (pruned > 0 && token !== undefined && (!leaseFence || token) && isTokenValid(token)) {
-      saveContextQueue(token)
+    if (pruned > 0) {
+      if (token !== undefined && (!leaseFence || token) && isTokenValid(token)) {
+        saveContextQueue(token, { items: nextQueue, consumedKeys: nextConsumedKeys })
+      }
+      contextQueue = nextQueue
+      contextConsumedKeys = nextConsumedKeys
     }
     return pruned
   }
@@ -1887,8 +1985,15 @@ export function createEventRouter(rt, eventLedger, {
       claims: {},
       createdAt: nowMs,
     }
-    contextQueue.push(entry)
-    saveContextQueue(token)
+    // Transactionally stage, persist to disk, and only then publish contextQueue to memory
+    // so a transient disk write failure never poisons in-memory dedupe (`checkTargetAlreadyAccepted`).
+    const nextQueue = [...contextQueue, entry]
+    if (!saveContextQueue(token, { items: nextQueue, consumedKeys: contextConsumedKeys })) {
+      throw Object.assign(new Error(rt.readOnly?.() || 'Context queue write rejected (host not writable)'), {
+        code: rt.readOnly?.() !== undefined ? 'bot/read-only' : 'ELOCKLOST',
+      })
+    }
+    contextQueue = nextQueue
     return { entry, deduplicated: false, overflow: false }
   }
 
@@ -2395,11 +2500,20 @@ export function createEventRouter(rt, eventLedger, {
       ...(roomId ? { roomId, sessionId: rt.roomOf?.(roomId) ? rt.sessionOfRoom?.(rt.roomOf(roomId)) : undefined } : {}),
       text,
     }
-    notifyAlerts.unshift(item)
-    if (notifyAlerts.length > NOTIFY_ALERTS_MAX) notifyAlerts.length = NOTIFY_ALERTS_MAX
-    if (deliveryKey) rememberBoundedKey(notifyReceivedKeys, deliveryKey)
-    // Persist durable target receipt atomically BEFORE triggering external proactive IM side-effect.
-    saveNotifyAlerts(token)
+    // Transactionally stage, persist to disk, and only then publish notifyAlerts /
+    // notifyReceivedKeys to memory so a transient disk write error never poisons
+    // in-memory dedupe or triggers external proactive IM before durable receipt.
+    const nextAlerts = [item, ...notifyAlerts]
+    if (nextAlerts.length > NOTIFY_ALERTS_MAX) nextAlerts.length = NOTIFY_ALERTS_MAX
+    const nextReceivedKeys = new Set(notifyReceivedKeys)
+    if (deliveryKey) rememberBoundedKey(nextReceivedKeys, deliveryKey)
+    if (!saveNotifyAlerts(token, { items: nextAlerts, receivedKeys: nextReceivedKeys })) {
+      throw Object.assign(new Error(rt.readOnly?.() || 'Notify alerts write rejected (host not writable)'), {
+        code: rt.readOnly?.() !== undefined ? 'bot/read-only' : 'ELOCKLOST',
+      })
+    }
+    notifyAlerts = nextAlerts
+    notifyReceivedKeys = nextReceivedKeys
     rt.inboxChanged?.()
 
     if (watch.target && typeof rt.imDeliverProactiveNotify === 'function') {
