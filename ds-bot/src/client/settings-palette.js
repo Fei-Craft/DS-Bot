@@ -481,6 +481,17 @@ export function settingEntries({ roster, extra = [], dsh = null, pageAvailable =
   return [...baseSettings, ...dshExtraEntries, ...dshGeneralEntries, ...engineEntries, ...shortcutEntries]
 }
 
+const IM_PLATFORM_KEYWORDS = {
+  weixin: 'wechat weixin wx 微信',
+  feishu: 'feishu lark 飞书',
+  wecom: 'wecom 企微 企业微信',
+  dingtalk: 'dingtalk 钉钉',
+  telegram: 'telegram tg 电报',
+  qq: 'qq 企鹅',
+  discord: 'discord',
+  slack: 'slack',
+}
+
 /**
  * Each app, plugin, IM platform and model provider by its own name, so "connect GitHub"
  * leads to GitHub and not to a list that has it somewhere.
@@ -494,6 +505,27 @@ export function entityEntries({ roster, dsh, device, pageAvailable = () => true 
   const apps = (roster.connectors?.connectors ?? []).filter(app => app.id !== 'mail')
   const providers = new Map((roster.models ?? []).filter(model => model.provider && !isLocalRoute(model.ref)).map(model => [model.provider, model.providerName ?? model.provider]))
   const mail = roster.connectors ? [entry('app', 'mail', t('Mailbox'), 'Connectors', 'connectors', { only: 'mail', words: 'mailbox mail email imap gmail qq 163 126 icloud 邮箱 邮件' })] : []
+  const imAvailable = pageAvailable('im')
+  const imConns = imAvailable ? (roster.im?.connections ?? []) : []
+  const imPlatforms = imAvailable ? (roster.im?.platforms ?? []).flatMap((id) => {
+    const platform = IM_PLATFORMS.find(one => one.id === id)
+    if (!platform) return []
+    const aliases = IM_PLATFORM_KEYWORDS[id] ?? ''
+    const accountNames = imConns.filter(conn => conn.platform === id).map(conn => conn.account?.name).filter(Boolean).join(' ')
+    return [entry('im', id, t(platform.name), 'IM', 'im', { only: id, words: `${platform.name} ${id} ${aliases} ${accountNames}` })]
+  }) : []
+  const imBotEntries = imConns.flatMap((conn) => {
+    const name = typeof conn.account?.name === 'string' ? conn.account.name.trim() : ''
+    if (name === '') return []
+    const platform = IM_PLATFORMS.find(one => one.id === conn.platform)
+    const platformLabel = platform ? t(platform.name) : conn.platform
+    if (normalize(name) === normalize(platform?.name ?? '') || normalize(name) === normalize(platformLabel)) return []
+    const aliases = IM_PLATFORM_KEYWORDS[conn.platform] ?? ''
+    return [entry('im', `conn:${conn.id}`, name, platform?.name ?? 'IM', 'im', {
+      only: conn.platform,
+      words: `${name} ${platform?.name ?? ''} ${platformLabel} ${conn.platform} ${aliases}`,
+    })]
+  })
   return [
     ...mail,
     ...apps.map(app => entry('app', app.id, app.name, 'Connectors', 'connectors', { only: app.id, words: app.id })),
@@ -510,10 +542,8 @@ export function entityEntries({ roster, dsh, device, pageAvailable = () => true 
           ...(Array.isArray(plugin.tags) ? plugin.tags : []),
         ].filter(Boolean).join(' '),
       })),
-    ...(roster.im?.platforms ?? []).flatMap((id) => {
-      const platform = IM_PLATFORMS.find(one => one.id === id)
-      return platform ? [entry('im', id, t(platform.name), 'IM', 'im', { only: id, words: `${platform.name} ${id}` })] : []
-    }),
+    ...imPlatforms,
+    ...imBotEntries,
     ...(pageAvailable('models') ? [...providers].map(([id, name]) => entry('provider', id, name, 'Providers', 'models', { target: `provider:${id}`, words: `${id} api key` })) : []),
   ]
 }

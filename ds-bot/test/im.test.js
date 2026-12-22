@@ -6698,3 +6698,575 @@ test('#3337: Telegram bound group reply survives workspace instruction load/refr
   await s.flush()
   assert.equal(s.fake.sent.length, beforeRebind, 'rebound group must still not receive the old room reply')
 })
+
+test('imStatusView exposes structured connection, failedSends, offReason and im-clear-failed clears per-chat or all failures', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  await dm(s, 'u1', 'hi', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+  await dm(s, 'u2', 'hi', { chat: { key: 'c2', kind: 'direct', title: 'Bob' } })
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u2', allow: true })
+  await s.flush()
+
+  // Fail one send permanently on c1 and one on c2.
+  await dm(s, 'u1', 'ping1', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  s.imTurn('a')
+  s.fake.fails.push(Object.assign(new Error('chat c1 blocked'), { status: 403, permanent: true }))
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'reply-c1' }] } })
+  await s.rt.imWhenIdle()
+
+  await dm(s, 'u2', 'ping2', { chat: { key: 'c2', kind: 'direct', title: 'Bob' } })
+  s.imTurn('a')
+  s.fake.fails.push(Object.assign(new Error('chat c2 blocked'), { status: 403, permanent: true }))
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'reply-c2' }] } })
+  await s.rt.imWhenIdle()
+
+  const statusBoth = s.rt.imStatusView()[conn.id]
+  assert.equal(statusBoth.state, 'error', 'top-level state remains backward-compatible')
+  assert.equal(statusBoth.connection.state, 'ready', 'pure connection state stays ready')
+  assert.equal(statusBoth.failedSends.length, 2)
+  const c1Fail = statusBoth.failedSends.find(item => item.chatKey === 'c1')
+  assert.equal(c1Fail.count, 1)
+  assert.equal(c1Fail.permanent, true)
+  assert.match(c1Fail.error, /chat c1 blocked/)
+  assert.equal(typeof c1Fail.at, 'number')
+
+  // Clear only c1: c2 remains, then clear all -> exits error state immediately.
+  await s.rt.imEndpoint('im-clear-failed', { id: conn.id, chatKey: 'c1' })
+  const statusOne = s.rt.imStatusView()[conn.id]
+  assert.equal(statusOne.state, 'error')
+  assert.deepEqual(statusOne.failedSends.map(item => item.chatKey), ['c2'])
+
+  await s.rt.imEndpoint('im-clear-failed', { id: conn.id })
+  const statusClear = s.rt.imStatusView()[conn.id]
+  assert.equal(statusClear.state, 'ready')
+  assert.equal(statusClear.connection.state, 'ready')
+  assert.equal(statusClear.failedSends, undefined)
+
+  // offReason reports read-only and missing-secrets when enabled connection is off.
+  s.rt.readOnly = () => 'Locked in another window'
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await s.flush()
+  assert.equal(s.rt.imStatusView()[conn.id].offReason, 'read-only')
+
+  s.rt.readOnly = () => undefined
+  const secretKey = s.rt.state.im.connections[conn.id].secrets.token
+  await s.rt.secretEndpoint('secret-delete', { name: secretKey })
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await s.flush()
+  assert.equal(s.rt.imStatusView()[conn.id].offReason, 'missing-secrets')
+  assert.equal(s.rt.imView().connections.find(c => c.id === conn.id).needsCredentials, true, 'deleted secret on unlocked store sets needsCredentials')
+  const origStatusFn = s.rt.secretStoreStatus
+  s.rt.secretStoreStatus = () => ({ mode: 'encrypted', locked: true, source: null })
+  assert.equal(s.rt.imStatusView()[conn.id].offReason, 'secrets-locked', 'locked store reports secrets-locked instead of missing-secrets')
+  assert.equal(s.rt.imView().connections.find(c => c.id === conn.id).needsCredentials, false, 'locked store does not claim credentials are missing')
+  s.rt.secretStoreStatus = origStatusFn
+})
+
+test('viewOf reports needsCredentials when pendingAccountSwap is unmatched', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  assert.equal(s.rt.imView().connections.find(c => c.id === conn.id).needsCredentials, false)
+
+  s.rt.state.im.connections[conn.id].pendingAccountSwap = { account: 'other-account', accountEpoch: 99 }
+  assert.equal(s.rt.imView().connections.find(c => c.id === conn.id).needsCredentials, true)
+
+  delete s.rt.state.im.connections[conn.id].pendingAccountSwap
+  assert.equal(s.rt.imView().connections.find(c => c.id === conn.id).needsCredentials, false)
+})
+
+test('weixin QR login supports im-login-cancel and in-place re-auth preserving paired accounts and chats', async (t) => {
+  const cancelled = []
+  let round = 0
+  const baseFake = fakeAdapter()
+  let lastRuntimeEnv
+  const adapter = {
+    ...baseFake,
+    id: 'weixin',
+    connect(fields, env, handlers) {
+      lastRuntimeEnv = env.runtime
+      const handle = baseFake.connect(fields, env, {
+        ...handlers,
+        onStatus: next => handlers.onStatus(next?.state === 'ready' ? { state: 'ready' } : next),
+      })
+      return handle
+    },
+    async loginStart() {
+      round += 1
+      return { loginId: `wx-${round}`, qr: `weixin://qr/${round}`, expiresAt: Date.now() + 60_000 }
+    },
+    loginCancel(loginId) {
+      cancelled.push(loginId)
+      return true
+    },
+    async loginWait(loginId) {
+      if (loginId === 'wx-1') {
+        return {
+          status: 'done',
+          connection: { settings: { baseUrl: 'https://ilink-1.weixin.qq.com/' }, secrets: { token: 'wx-tok-1' }, account: { id: 'bot-1', name: 'WeChat' } },
+          owner: { id: 'owner-1', name: 'Owner One' },
+        }
+      }
+      if (loginId === 'wx-4' || loginId === 'wx-5') {
+        return {
+          status: 'done',
+          connection: { settings: { baseUrl: 'https://ilink-3.weixin.qq.com/' }, secrets: { token: 'wx-tok-3' }, account: { id: 'bot-3', name: 'WeChat' } },
+          owner: { id: 'owner-2', name: 'Owner Two' },
+        }
+      }
+      return {
+        status: 'done',
+        connection: { settings: { baseUrl: 'https://ilink-2.weixin.qq.com/' }, secrets: { token: 'wx-tok-2' }, account: { id: 'bot-2', name: 'WeChat' } },
+        owner: { id: 'owner-2', name: 'Owner Two' },
+      }
+    },
+  }
+  const s = await start({ platform: 'weixin', adapter })
+  t.after(s.stop)
+
+  // Initial QR login creates the connection.
+  const firstStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', botId: 'a' })
+  const firstDone = await s.rt.imEndpoint('im-login-wait', { platform: 'weixin', botId: 'a', loginId: firstStart.loginId })
+  assert.equal(firstDone.status, 'done')
+  const connId = firstDone.id
+  const conn = s.rt.state.im.connections[connId]
+  await s.flush()
+  conn.chats['extra-chat'] = { kind: 'direct', title: 'Keep Me', at: 1 }
+  conn.pendingAccountSwap = { account: 'stale', accountEpoch: 5 }
+  // Seed Account A cursor + WeChat contextTokens/contextTokenTimes via real env.runtime.set()
+  // so we verify account swap strips all of them atomically on disk AND in memory.
+  const runtimePath = join(s.home, 'im', `${connId}.json`)
+  lastRuntimeEnv.set({
+    cursor: 'old-buf-1',
+    contextTokens: { 'owner-1': 'old-ctx-token' },
+    contextTokenTimes: { 'owner-1': 9_999_999_999_999 },
+  })
+
+  // Cancel delegates cleanly to adapter.loginCancel.
+  const cancelStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  assert.equal(cancelStart.connId, connId)
+  await s.rt.imEndpoint('im-login-cancel', { platform: 'weixin', loginId: cancelStart.loginId })
+  assert.deepEqual(cancelled, [cancelStart.loginId])
+
+  // In-place re-auth updates credentials, baseUrl, account, clears fences + WeChat session tokens, and preserves paired + chats.
+  const reauthStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  const reauthDone = await s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: reauthStart.loginId })
+  assert.deepEqual(reauthDone, { status: 'done', id: connId })
+  assert.equal(Object.keys(s.rt.state.im.connections).length, 1, 're-auth must update in place without duplicating connection')
+  assert.equal(conn.settings.baseUrl, 'https://ilink-2.weixin.qq.com/')
+  assert.equal(s.rt.secretValue(conn.secrets.token), 'wx-tok-2')
+  assert.equal(conn.account.id, 'bot-2')
+  assert.equal(conn.pendingAccountSwap, undefined)
+  assert.equal(conn.pendingCursorReset, undefined)
+  const swappedRuntime = JSON.parse(readFileSync(runtimePath, 'utf8')).runtime
+  assert.equal(swappedRuntime.cursor, undefined, 'account swap strips old WeChat cursor on disk')
+  assert.equal(swappedRuntime.contextTokens, undefined, 'account swap strips old WeChat contextTokens on disk')
+  assert.equal(swappedRuntime.contextTokenTimes, undefined, 'account swap strips old WeChat contextTokenTimes on disk')
+  assert.equal(lastRuntimeEnv.get().cursor, undefined, 'account swap strips old WeChat cursor in memory')
+  assert.equal(lastRuntimeEnv.get().contextTokens, undefined, 'account swap strips old WeChat contextTokens in memory')
+  assert.equal(lastRuntimeEnv.get().contextTokenTimes, undefined, 'account swap strips old WeChat contextTokenTimes in memory')
+  assert.deepEqual(conn.paired.map(p => p.id), ['owner-1', 'owner-2'])
+  assert.ok(conn.chats['owner-1'], 'existing owner chat preserved')
+  assert.ok(conn.chats['extra-chat'], 'existing chats preserved')
+  assert.ok(conn.chats['owner-2'], 'new owner chat added')
+
+  // In-place re-auth failing cursor reset fences the connection instead of swallowing the error,
+  // and re-auth rebinding botId tracks pastBotIds & rejects deleted botId after loginWait.
+  s.rt.imRuntimeWriteBarrier = () => { throw new Error('injected cursor reset io failure') }
+  const failStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: failStart.loginId }),
+    /injected cursor reset io failure/i,
+  )
+  assert.equal(conn.pendingCursorReset, true, 'cursor reset failure must keep pendingCursorReset fenced')
+  assert.ok(conn.pendingAccountSwap !== undefined, 'cursor reset failure must keep pendingAccountSwap fenced')
+  // Remove fault injection so recovery re-auth succeeds cleanly, clears stale cursor, and tracks pastBotIds.
+  delete s.rt.imRuntimeWriteBarrier
+  s.rt.state.bots.b = { id: 'b', name: 'Second', role: '', model: '', workspace: s.home }
+  await s.rt.save()
+  const recoverStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId, botId: 'b' })
+  await s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, botId: 'b', loginId: recoverStart.loginId })
+  assert.equal(conn.botId, 'b')
+  assert.deepEqual(conn.pastBotIds, ['a'])
+  assert.equal(conn.pendingCursorReset, undefined)
+  assert.equal(conn.pendingAccountSwap, undefined)
+  const diskRuntime = JSON.parse(readFileSync(runtimePath, 'utf8'))
+  assert.equal(diskRuntime.runtime.cursor, undefined, 'recovered QR swap durably cleared stale cursor')
+
+  // Cleanly rolled-back in-place QR re-login immediately resumes the previously running adapter via sync().
+  let connectsCount = 0
+  const origConnect = adapters.weixin.connect
+  adapters.weixin.connect = (...args) => {
+    connectsCount += 1
+    return origConnect(...args)
+  }
+  await s.rt.imEndpoint('im-update', { id: connId, enabled: false })
+  await s.rt.imEndpoint('im-update', { id: connId, enabled: true })
+  const connectsBeforeRollback = connectsCount
+  let failNextSecret = true
+  const origSecretEndpoint = s.rt.secretEndpoint
+  s.rt.secretEndpoint = async (op, body) => {
+    if (op === 'secret-set' && failNextSecret) {
+      failNextSecret = false
+      throw new Error('injected secret store failure')
+    }
+    return origSecretEndpoint(op, body)
+  }
+  const rbStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: rbStart.loginId }),
+    /injected secret store failure/i,
+  )
+  s.rt.secretEndpoint = origSecretEndpoint
+  for (let i = 0; i < 40 && connectsCount <= connectsBeforeRollback; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(connectsCount > connectsBeforeRollback, 'clean QR rollback resumes previously running adapter immediately')
+
+  // Missing secrets emits offReason: 'missing-secrets' even if a stale transport error existed.
+  await s.rt.secretEndpoint('secret-delete', { name: conn.secrets.token })
+  await s.rt.imEndpoint('im-retry', { id: connId })
+  assert.equal(s.rt.imStatusView()[connId]?.offReason, 'missing-secrets', 'missing-secrets surfaces cleanly even after prior errors')
+
+  // Same-account QR re-login clears pendingAccountSwap atomically in Phase 3 so a published:true
+  // durability failure recovers cleanly via im-retry instead of stranding pendingAccountSwap forever.
+  await s.rt.secretEndpoint('secret-set', { name: conn.secrets.token, value: 'wx-tok-restored', purpose: 'WeChat IM bot', scope: [] })
+  const sameAccountId = conn.account.id
+  const origLoginWait = adapters.weixin.loginWait
+  adapters.weixin.loginWait = async () => ({
+    status: 'done',
+    connection: {
+      settings: { baseUrl: 'https://ilink-same.weixin.qq.com/' },
+      secrets: { token: 'wx-tok-same' },
+      account: { id: sameAccountId, name: 'WeChat' },
+    },
+    owner: { id: 'owner-same', name: 'owner-same' },
+  })
+  const realSave = s.rt.save
+  let durableSaves = 0
+  s.rt.save = async (opts) => {
+    const res = await realSave(opts)
+    // Inject published:true fsync error on Phase 3 (the 2nd durable save inside im-login-wait).
+    if (opts?.requireDurable === true) {
+      durableSaves += 1
+      if (durableSaves === 2) {
+        throw Object.assign(new Error('dir fsync failed'), { code: 'EDURABILITY', published: true })
+      }
+    }
+    return res
+  }
+  const sameStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: sameStart.loginId }),
+    err => err?.published === true,
+  )
+  assert.equal(conn.pendingAccountSwap, undefined, 'same-account Phase 3 cleared pendingAccountSwap atomically before publish')
+  s.rt.save = realSave
+  const connectsBeforeRetry = connectsCount
+  await s.rt.imEndpoint('im-retry', { id: connId })
+  for (let i = 0; i < 40 && connectsCount <= connectsBeforeRetry; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(connectsCount > connectsBeforeRetry, 'im-retry recovers same-account published:true QR re-login cleanly')
+
+  // Rollback clearSwapIntent published:true fsync failure fences polling instead of restarting immediately.
+  let failRollbackSecret = true
+  const origSec = s.rt.secretEndpoint
+  s.rt.secretEndpoint = async (op, body) => {
+    if (op === 'secret-set' && failRollbackSecret) {
+      failRollbackSecret = false
+      throw new Error('phase2 secret fail')
+    }
+    return origSec(op, body)
+  }
+  let clearDurableSaves = 0
+  s.rt.save = async (opts) => {
+    const res = await realSave(opts)
+    // 1st durable save = Phase 1 intent; 2nd durable save = clearSwapIntent after Phase 2 rollback.
+    if (opts?.requireDurable === true) {
+      clearDurableSaves += 1
+      if (clearDurableSaves === 2) {
+        throw Object.assign(new Error('clearSwapIntent dir fsync failed'), { code: 'EDURABILITY', published: true })
+      }
+    }
+    return res
+  }
+  const connectsBeforeClearFail = connectsCount
+  const clearFailStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: clearFailStart.loginId }),
+    /phase2 secret fail/,
+  )
+  s.rt.save = realSave
+  s.rt.secretEndpoint = origSec
+  adapters.weixin.loginWait = origLoginWait
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(connectsCount, connectsBeforeClearFail, 'published:true clearSwapIntent fsync failure keeps polling fenced until explicit retry')
+
+  // Phase 3 rollback must NOT resurrect a paired account or chat removed concurrently during rt.save.
+  await s.rt.imEndpoint('im-retry', { id: connId })
+  conn.paired.push({ id: 'revoke-me', name: 'Revoke Me', at: 1 })
+  conn.chats['remove-chat'] = { kind: 'direct', title: 'Remove Chat', at: 1 }
+  await s.rt.save()
+  let phase3SaveCalls = 0
+  s.rt.save = async (opts) => {
+    if (opts?.requireDurable === true) {
+      phase3SaveCalls += 1
+      if (phase3SaveCalls === 2) {
+        // Run stage, then simulate concurrent im-unpair and im-chat removal before save fails and rolls back.
+        const undo = opts.stage?.()
+        conn.paired = conn.paired.filter(entry => entry.id !== 'revoke-me')
+        delete conn.chats['remove-chat']
+        undo?.()
+        throw new Error('injected phase3 disk write failure')
+      }
+    }
+    return realSave(opts)
+  }
+  const origWait2 = adapters.weixin.loginWait
+  adapters.weixin.loginWait = async () => ({
+    status: 'done',
+    connection: {
+      settings: { baseUrl: 'https://ilink-rb.weixin.qq.com/' },
+      secrets: { token: 'wx-tok-rb' },
+      account: { id: 'bot-rb', name: 'WeChat' },
+    },
+    owner: { id: 'owner-rb', name: 'Owner RB' },
+  })
+  const rbRaceStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: rbRaceStart.loginId }),
+    /injected phase3 disk write failure/i,
+  )
+  s.rt.save = realSave
+  adapters.weixin.loginWait = origWait2
+  assert.equal(conn.paired.some(entry => entry.id === 'revoke-me'), false, 'Phase 3 rollback must not resurrect concurrently unpaired account')
+  assert.equal(conn.paired.some(entry => entry.id === 'owner-rb'), false, 'Phase 3 rollback still removes the new owner added by the failed tx')
+  assert.equal(conn.chats['remove-chat'], undefined, 'Phase 3 rollback must not resurrect concurrently removed chat')
+  assert.equal(conn.chats['owner-rb'], undefined, 'Phase 3 rollback still removes the new owner chat added by the failed tx')
+
+  // New QR connection creation failing rt.save() must NOT leave a ghost connection or orphan secret in memory.
+  await s.rt.imEndpoint('im-retry', { id: connId })
+  const countBeforeGhost = Object.keys(s.rt.state.im.connections).length
+  const origWaitGhost = adapters.weixin.loginWait
+  adapters.weixin.loginWait = async () => ({
+    status: 'done',
+    connection: {
+      settings: { baseUrl: 'https://ilink-ghost.weixin.qq.com/' },
+      secrets: { token: 'wx-tok-ghost' },
+      account: { id: 'bot-ghost', name: 'WeChat' },
+    },
+    owner: { id: 'owner-ghost', name: 'Owner Ghost' },
+  })
+  s.rt.save = async (opts) => {
+    const undo = opts?.stage?.()
+    undo?.()
+    throw new Error('injected new QR save failure')
+  }
+  const ghostStart = await s.rt.imEndpoint('im-login-start', { platform: 'weixin', botId: 'a' })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', botId: 'a', loginId: ghostStart.loginId }),
+    /injected new QR save failure/i,
+  )
+  assert.equal(Object.keys(s.rt.state.im.connections).length, countBeforeGhost, 'failed QR create leaves no ghost connection')
+  s.rt.save = realSave
+  adapters.weixin.loginWait = origWaitGhost
+
+  // Ordinary im-update (enabled toggle) failing rt.save() must roll back live conn.enabled so reconcile never starts it.
+  await s.rt.imEndpoint('im-update', { id: connId, enabled: false })
+  assert.equal(conn.enabled, false)
+  s.rt.save = async (opts) => {
+    const undo = opts?.stage?.()
+    undo?.()
+    throw new Error('injected enable save failure')
+  }
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-update', { id: connId, enabled: true }),
+    /injected enable save failure/i,
+  )
+  assert.equal(conn.enabled, false, 'failed im-update rolls back conn.enabled cleanly')
+  s.rt.save = realSave
+
+  // Locked secret store must reject QR start/wait early BEFORE persisting pendingAccountSwap.
+  await s.rt.imEndpoint('im-update', { id: connId, enabled: true })
+  const origStoreStatus = s.rt.secretStoreStatus
+  s.rt.secretStoreStatus = () => ({ mode: 'encrypted', locked: true, source: null })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId }),
+    /secrets store is locked/i,
+  )
+  assert.equal(conn.pendingAccountSwap, undefined, 'locked secret store does not write pendingAccountSwap on start')
+  const origWaitLocked = adapters.weixin.loginWait
+  adapters.weixin.loginWait = async () => ({
+    status: 'done',
+    connection: {
+      settings: { baseUrl: 'https://ilink-locked.weixin.qq.com/' },
+      secrets: { token: 'wx-tok-locked' },
+      account: { id: 'bot-locked', name: 'WeChat' },
+    },
+    owner: { id: 'owner-locked', name: 'Owner Locked' },
+  })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: 'locked-login' }),
+    /secrets store is locked/i,
+  )
+  assert.equal(conn.pendingAccountSwap, undefined, 'locked secret store does not fence healthy connection with pendingAccountSwap on wait')
+  adapters.weixin.loginWait = origWaitLocked
+  s.rt.secretStoreStatus = origStoreStatus
+})
+
+test('im-retry scopes to chatKey when provided and im-clear-failed does not re-queue dismissed cards', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  await dm(s, 'u1', 'hi', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+  await dm(s, 'u2', 'hi', { chat: { key: 'c2', kind: 'direct', title: 'Bob' } })
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u2', allow: true })
+  await s.flush()
+  s.fake.sent.length = 0
+
+  // Permanently fail sends on both c1 and c2.
+  await dm(s, 'u1', 'from u1', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  s.imTurn('a')
+  s.fake.fails.push(Object.assign(new Error('blocked c1'), { status: 403, permanent: true }))
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'reply u1' }] } })
+  await s.rt.imWhenIdle()
+  await dm(s, 'u2', 'from u2', { chat: { key: 'c2', kind: 'direct', title: 'Bob' } })
+  s.imTurn('a')
+  s.fake.fails.push(Object.assign(new Error('blocked c2'), { status: 403, permanent: true }))
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'reply u2' }] } })
+  await s.rt.imWhenIdle()
+
+  const beforeRetry = s.rt.imStatusView()[conn.id]?.failedSends ?? []
+  assert.deepEqual(beforeRetry.map(x => x.chatKey).sort(), ['c1', 'c2'])
+
+  // Retry ONLY c1: c1 delivers while c2 remains failed untouched.
+  s.fake.sent.length = 0
+  await s.rt.imEndpoint('im-retry', { id: conn.id, chatKey: 'c1' })
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [['c1', 'reply u1']])
+  const afterScopedRetry = s.rt.imStatusView()[conn.id]?.failedSends ?? []
+  assert.deepEqual(afterScopedRetry.map(x => x.chatKey), ['c2'], 'scoped im-retry must not touch other failed chats')
+
+  // Scoped im-retry when runner restarts (adapter non-ready while runner still exists):
+  // fail a new message on c1 while c2 still holds its pre-existing failure, mark adapter retrying,
+  // then retry ONLY c1 — runner restarts, c1 delivers, and c2's pre-existing failure stays untouched.
+  await dm(s, 'u1', 'from u1 again', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  s.imTurn('a')
+  s.fake.fails.push(Object.assign(new Error('blocked c1 again'), { status: 403, permanent: true }))
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'reply u1 restart' }] } })
+  await s.rt.imWhenIdle()
+  assert.deepEqual((s.rt.imStatusView()[conn.id]?.failedSends ?? []).map(x => x.chatKey).sort(), ['c1', 'c2'])
+  s.fake.handlers.onStatus({ state: 'retrying', error: 'socket blip' })
+  const stopsBefore = s.fake.stopped ?? 0
+  const connectsBefore = s.fake.connects ?? 0
+  s.fake.sent.length = 0
+  await s.rt.imEndpoint('im-retry', { id: conn.id, chatKey: 'c1' })
+  await s.rt.imWhenIdle()
+  assert.ok((s.fake.stopped ?? 0) > stopsBefore && (s.fake.connects ?? 0) > connectsBefore, 'non-ready runner was restarted')
+  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [['c1', 'reply u1 restart']], 'scoped retry across runner restart only retries target chatKey')
+  assert.deepEqual((s.rt.imStatusView()[conn.id]?.failedSends ?? []).map(x => x.chatKey), ['c2'], 'sibling pre-existing failedSends stay untouched after runner restart')
+
+  // Clear c2, then fail a pending question card on c1 and Dismiss it via im-clear-failed.
+  await s.rt.imEndpoint('im-clear-failed', { id: conn.id, chatKey: 'c2' })
+  s.fake.sent.length = 0
+  await dm(s, 'u1', 'ask me', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  s.imTurn('a')
+  s.fake.fails.push(Object.assign(new Error('forbidden card'), { status: 403, permanent: true }))
+  s.rt.state.questions.a = { id: 'q-dismiss-1', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  assert.equal((s.rt.imStatusView()[conn.id]?.failedSends ?? []).length, 1, 'card failed permanently and entered failedSends')
+
+  // Dismiss the failed card delivery, then trigger another reconcile save — card must NOT re-queue.
+  await s.rt.imEndpoint('im-clear-failed', { id: conn.id, chatKey: 'c1' })
+  assert.equal((s.rt.imStatusView()[conn.id]?.failedSends ?? []).length, 0)
+  s.fake.sent.length = 0
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0, 'dismissed failed card must not be re-queued on next reconcile')
+  assert.equal((s.rt.imStatusView()[conn.id]?.failedSends ?? []).length, 0)
+
+  // A subsequent numeric message ("1") must NOT answer the undelivered dismissed card.
+  const promptsBefore = s.prompts.length
+  await dm(s, 'u1', '1', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  assert.ok(s.rt.state.questions.a !== undefined, 'dismissed undelivered question card must not be answered by "1"')
+  assert.equal(s.prompts.length, promptsBefore + 1, '"1" falls through as an ordinary user message instead of answering a dismissed card')
+})
+
+test('non-swap im-update stages account and settings transactionally so failed saves never leak through concurrent writes', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const liveConn = s.rt.state.im.connections[conn.id]
+  const origAccount = liveConn.account
+  const origSave = s.rt.save
+  let seenDuringPriorSave
+  let failNextRequired = false
+  s.rt.save = async (opts = {}) => {
+    if (failNextRequired && opts.required === true) {
+      seenDuringPriorSave = { account: liveConn.account, settings: { ...liveConn.settings } }
+      throw new Error('simulated required save failure')
+    }
+    return origSave(opts)
+  }
+  const origCheck = s.fake.check
+  s.fake.check = async () => ({ account: { id: origAccount.id, name: '@renamed-bot' } })
+  failNextRequired = true
+  await assert.rejects(
+    s.rt.imEndpoint('im-update', { id: conn.id, fields: { token: '123456:fake-token' } }),
+    /simulated required save failure/,
+  )
+  assert.deepEqual(seenDuringPriorSave.account, origAccount, 'conn.account must not be mutated before rt.save stage/commit executes')
+  assert.deepEqual(liveConn.account, origAccount, 'failed non-swap im-update keeps original conn.account')
+  s.fake.check = origCheck
+  s.rt.save = origSave
+})
+
+test('adapter startup failure preserves queued outbound jobs in failedSends and stops abandoned handles cleanly', async (t) => {
+  let failConnect = false
+  let connectAttempt = 0
+  let onBeforeConnect
+  const flakyAdapter = fakeAdapter()
+  const baseConnect = flakyAdapter.connect
+  flakyAdapter.connect = (fields, env, handlers) => {
+    connectAttempt += 1
+    onBeforeConnect?.()
+    if (failConnect) throw new Error('connect boom')
+    return baseConnect(fields, env, handlers)
+  }
+  const s = await start({ adapter: flakyAdapter })
+  t.after(s.stop)
+  const conn = await add(s)
+  await dm(s, 'u1', 'hi', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+  await s.flush()
+  await dm(s, 'u1', 'start turn', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  s.imTurn('a')
+  flakyAdapter.sent.length = 0
+
+  // Force the runner to restart with a failing connect(), and queue an outbound reply
+  // right while start() holds the reserved runner slot before connect() throws.
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+  failConnect = true
+  onBeforeConnect = () => {
+    onBeforeConnect = null
+    s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'queued during startup' }] } })
+  }
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await s.rt.imWhenIdle()
+  const failedAfterBoom = s.rt.imStatusView()[conn.id]
+  assert.equal(failedAfterBoom?.connection?.state, 'error', 'startup error status is preserved after cleanup')
+  assert.deepEqual((failedAfterBoom?.failedSends ?? []).map(x => x.chatKey), ['c1'], 'job queued before startup failure is retained in failedSends instead of silently dropped')
+
+  // Once connect() recovers, im-retry delivers the preserved job cleanly.
+  failConnect = false
+  await s.rt.imEndpoint('im-retry', { id: conn.id, chatKey: 'c1' })
+  await s.rt.imWhenIdle()
+  assert.deepEqual(flakyAdapter.sent.map(x => [x.chat.key, x.text]), [['c1', 'queued during startup']])
+  assert.equal((s.rt.imStatusView()[conn.id]?.failedSends ?? []).length, 0)
+  assert.ok(connectAttempt >= 3)
+})

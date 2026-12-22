@@ -1,12 +1,12 @@
 import { createElement as h, useEffect, useState } from 'react'
 import { BotAvatar } from './mark.js'
-import { ChevronRightIcon, PlusIcon } from './icons.js'
+import { ChevronRightIcon, PlusIcon, SendIcon } from './icons.js'
 import { KeyIcon } from './secret-card.js'
 import { KeyEditor, UsedBy, translated, usersOf } from './providers-page.js'
 import { modelLine } from './bot-models-page.js'
 import { modelRefOf } from './bot-model-batch.js'
 import { nextText, useSchedules } from './schedules.js'
-import { platformOf } from './im-page.js'
+import { ImMark, connTitle, failedSendsOf, platformOf, stateOf as imStateOf, stateText as imStateText } from './im-page.js'
 import { RANGES, compact, summarize } from '../shared/usage-data.js'
 import { effectsOf, layoutOf, themesOf } from './themes.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
@@ -76,8 +76,13 @@ function Attention({ roster, actions, run, view, setView, loaded, needsModel, ke
   // answer, the roster's keyless models stand in, so the row does not flash as a failure.
   const keyed = new Set(missing.flatMap(entry => entry.users).map(bot => bot.id))
   const stuck = (roster.bots ?? []).filter(bot => bot.blocked !== undefined && !keyed.has(bot.id) && (loaded || !needsKey(bot, roster)))
+  const imConns = roster.im?.connections ?? []
+  const imStatuses = roster.imStatus ?? {}
+  const imWaiting = imConns.filter(conn => (conn.requests?.length ?? 0) > 0)
+  const imRequestCount = imWaiting.reduce((sum, conn) => sum + conn.requests.length, 0)
+  const imErrored = imConns.filter(conn => conn.enabled && (imStateOf(conn, imStatuses[conn.id]) === 'error' || failedSendsOf(imStatuses[conn.id]).length > 0))
   const canOpen = typeof actions.openSession === 'function'
-  if (missing.length === 0 && !needsModel && !blind && stuck.length === 0) return null
+  if (missing.length === 0 && !needsModel && !blind && stuck.length === 0 && imRequestCount === 0 && imErrored.length === 0) return null
   return h('section', { className: 'bt-ov-attention', 'aria-label': t('Needs your attention') },
     missing.map(({ provider, users }) => h('div', { key: provider.id, className: 'bt-ov-alert' },
       h('span', { className: 'bt-ov-alert-icon', 'aria-hidden': true }, h(KeyIcon)),
@@ -87,6 +92,18 @@ function Attention({ roster, actions, run, view, setView, loaded, needsModel, ke
       provider.key.writable && !readOnly
         ? h(KeyEditor, { provider, apply, actions, compact: true })
         : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => navigate('models') }, t('Open')))),
+    imRequestCount > 0 ? h('div', { key: 'im:requests', className: 'bt-ov-alert' },
+      h('span', { className: 'bt-ov-alert-icon', 'aria-hidden': true }, h(SendIcon)),
+      h('span', { className: 'bt-ov-alert-copy' },
+        h('span', { className: 'bt-ov-alert-title' }, imRequestCount === 1 ? t('1 IM pairing request') : t('{count} IM pairing requests', { count: imRequestCount })),
+        h('span', { className: 'bt-ov-alert-meta' }, uniq(imWaiting.map(conn => connTitle(conn))).join(t(', ')))),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => navigate('im') }, t('Review'))) : null,
+    imErrored.map(conn => h('div', { key: `im:err:${conn.id}`, className: 'bt-ov-alert' },
+      h('span', { className: 'bt-ov-alert-icon', 'aria-hidden': true }, h(ImMark, { id: conn.platform, size: 18 })),
+      h('span', { className: 'bt-ov-alert-copy' },
+        h('span', { className: 'bt-ov-alert-title' }, connTitle(conn)),
+        h('span', { className: 'bt-ov-alert-meta' }, imStateText(conn, imStatuses[conn.id], { includeFailed: true }))),
+      h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => navigate('im') }, t('Open')))),
     // Close Settings before opening the conversation that reported the failure.
     stuck.map(bot => h('div', { key: `blocked:${bot.id}`, className: 'bt-ov-alert' },
       h(BotAvatar, { bot, size: 32, main: (roster.mainBotIds ?? []).includes(bot.id), live: false }),
@@ -163,9 +180,17 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
   const mail = connectors.mail?.accounts ?? []
   const apps = (connectors.connectors ?? []).filter(app => app.id !== 'mail' && app.state !== 'off')
   const im = roster.im?.connections ?? []
+  const imStatuses = roster.imStatus ?? {}
+  const imReady = im.filter(conn => imStateOf(conn, imStatuses[conn.id]) === 'ready')
+  const imPlatforms = uniq(im.map(conn => conn.platform)).map((platformId) => {
+    const own = im.filter(conn => conn.platform === platformId)
+    const warn = own.some(conn => (conn.requests?.length ?? 0) > 0 || (conn.enabled && (imStateOf(conn, imStatuses[conn.id]) === 'error' || failedSendsOf(imStatuses[conn.id]).length > 0)))
+    const ok = !warn && own.some(conn => imStateOf(conn, imStatuses[conn.id]) === 'ready')
+    return { id: platformId, name: t(platformOf(platformId).name), tone: warn ? 'warn' : ok ? 'ok' : null }
+  })
   const phone = roster.phone ?? {}
   const phoneOnline = Boolean(phone.on && phone.status === 'online' && (phone.phones ?? []).some(entry => entry.connected))
-  const connected = im.length + (phoneOnline ? 1 : 0)
+  const connected = imReady.length + (phoneOnline ? 1 : 0)
   const plugins = roster.plugins?.installedCount ?? 0
 
   const capabilities = roster.capabilities ?? []
@@ -189,7 +214,7 @@ function Tiles({ roster, actions, icons, view, hasProviders, narrow, onNavigate 
       mail.length > 0 ? h(Chip, null, t('Mailbox')) : null),
     h(Tile, { icon: icons.connectors, title: t('Connect'), onOpen: () => navigate('im'), value: connected, unit: t('connected') },
       phone.on ? h(Chip, { tone: phoneOnline ? 'ok' : null }, t('Phone')) : null,
-      uniq(im.map(conn => t(platformOf(conn.platform).name))).slice(0, 2).map(name => h(Chip, { key: `im:${name}` }, name))),
+      imPlatforms.slice(0, 2).map(item => h(Chip, { key: `im:${item.id}`, tone: item.tone }, item.name))),
     h(Tile, { icon: icons.capabilities, title: t('Tools'), onOpen: () => navigate('computer'), value: capabilities.length, unit: t('capabilities') },
       roster.browser ? h(Chip, null, t('Browser')) : null,
       roster.computer?.enabled ? h(Chip, null, t('Computer use')) : null,

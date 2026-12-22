@@ -12,6 +12,7 @@ import { isLocalRoute } from '../shared/agent-routes.js'
 import { t } from './i18n.js'
 import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
 import { OverviewPage, UsagePage } from './settings-pages.js'
+import { failedSendsOf, stateOf as imStateOf } from './im-page.js'
 import { settingSelector } from './settings-live.js'
 import { FILLS } from './settings-look.js'
 import { dshPages, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
@@ -281,6 +282,10 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const needsModel = hasProviders && usableModels.length === 0
   const keyMissing = (roster.models ?? []).some(entry => entry.needsKey === true && (roster.bots ?? []).some(one => (one.model ?? one.appliedModel) === entry.ref))
   const phoneConnected = Boolean(roster.phone?.on && roster.phone?.status === 'online' && (roster.phone?.phones ?? []).some(entry => entry.connected))
+  const imConnections = roster.im?.connections ?? []
+  const imStatuses = roster.imStatus ?? {}
+  const imPendingCount = imConnections.reduce((sum, conn) => sum + (conn.requests?.length ?? 0), 0)
+  const imHasError = imConnections.some(conn => conn.enabled && (imStateOf(conn, imStatuses[conn.id]) === 'error' || failedSendsOf(imStatuses[conn.id]).length > 0))
 
   const pickHit = (hit) => {
     if (!hit) return
@@ -737,7 +742,12 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
 
   const groupStatus = (groupId) => {
     if (groupId === 'models' && (needsModel || keyMissing)) return h('span', { className: 'bt-settings-dot', 'data-tone': 'warn', role: 'img', 'aria-label': t('Needs your attention') })
-    if (groupId === 'connect' && phoneConnected) return h('span', { className: 'bt-settings-dot', 'data-tone': 'ok', role: 'img', 'aria-label': t('Phone online') })
+    if (groupId === 'connect') {
+      if (imPendingCount > 0) return h('span', { className: 'bt-settings-count', 'data-tone': 'warn', 'aria-label': t('{count} waiting for approval', { count: imPendingCount }) }, imPendingCount)
+      if (imHasError) return h('span', { className: 'bt-settings-dot', 'data-tone': 'warn', role: 'img', 'aria-label': t('Needs your attention') })
+      if (phoneConnected) return h('span', { className: 'bt-settings-dot', 'data-tone': 'ok', role: 'img', 'aria-label': t('Phone online') })
+      return null
+    }
     if (groupId === 'team' && (roster.bots?.length ?? 0) > 0) return h('span', { className: 'bt-settings-count' }, roster.bots.length)
     if (groupId === 'plugins' && roster.plugins?.pendingRestart) return h('span', { className: 'bt-settings-dot', 'data-tone': 'warn', role: 'img', 'aria-label': t('Restart required') })
     if (groupId === 'about' && update.available) return h('span', { className: 'bt-settings-chip' }, t('Update'))

@@ -421,7 +421,7 @@ test('connect opens the session with msg/notifystart before polling', async (t) 
 
 test('the QR login requests carry the same client identity', async () => {
   const fake = await fakeIlink()
-  fake.replies.statuses = ['confirmed']
+  fake.replies.statuses = [{ status: 'confirmed', bot_token: 'wx-tok', ilink_bot_id: 'bot-1', ilink_user_id: 'owner-1' }]
   const { loginId } = await weixin.loginStart(env(fake))
   await weixin.loginWait(loginId, env(fake))
   for (const path of ['/ilink/bot/get_bot_qrcode', '/ilink/bot/get_qrcode_status']) {
@@ -1397,4 +1397,63 @@ test('oversized HTTP 200 acknowledgement on sendmessage marks unknown:true to pr
   assert.equal(caught.overLimit, true)
   assert.equal(caught.afterHeaders, true)
   assert.equal(caught.unknown, true, 'oversized HTTP 200 sendmessage ack must be marked unknown to prevent duplicate send retries')
+})
+
+test('loginCancel removes loginId and aborts an in-flight loginWait poll cleanly', async (t) => {
+  let reqAborted = false
+  let releasePending
+  const server = createServer((req, res) => {
+    if (req.url.startsWith('/ilink/bot/get_bot_qrcode')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ qrcode: 'qr-cancel-1', qrcode_img_content: 'weixin://qr/cancel' }))
+      return
+    }
+    if (req.url.startsWith('/ilink/bot/get_qrcode_status')) {
+      res.on('close', () => {
+        if (!res.writableEnded) reqAborted = true
+        releasePending?.()
+      })
+      // Hold open until client aborts.
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}/`
+  t.after(() => {
+    server.closeAllConnections?.()
+    server.close()
+  })
+
+  const e = { fetch: globalThis.fetch, config: { qr: base, api: base, fetchTimeoutMs: 10_000 }, log: { warn: () => {} } }
+  const { loginId } = await weixin.loginStart(e)
+  const abortedSignal = new Promise(resolve => { releasePending = resolve })
+  const waitPromise = weixin.loginWait(loginId, e)
+  // Give the HTTP request a tick to land, then cancel.
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(weixin.loginCancel(loginId), true)
+  assert.equal(weixin.loginCancel(loginId), false, 'second cancel is a clean no-op')
+  const result = await waitPromise
+  assert.deepEqual(result, { status: 'expired' })
+  await abortedSignal
+  assert.equal(reqAborted, true, 'in-flight get_qrcode_status request was aborted')
+})
+
+test('loginWait rejects confirmed QR responses missing required bot_token, ilink_bot_id, or ilink_user_id', async (t) => {
+  for (const payload of [
+    { status: 'confirmed', bot_token: '', ilink_bot_id: 'bot-1', ilink_user_id: 'owner-1' },
+    { status: 'confirmed', ilink_bot_id: 'bot-1', ilink_user_id: 'owner-1' },
+    { status: 'confirmed', bot_token: 'wx-tok', ilink_bot_id: '   ', ilink_user_id: 'owner-1' },
+    { status: 'confirmed', bot_token: 'wx-tok', ilink_bot_id: 'bot-1', ilink_user_id: '' },
+  ]) {
+    const fake = await fakeIlink()
+    t.after(() => fake.close())
+    fake.replies.statuses = [payload]
+    const { loginId } = await weixin.loginStart(env(fake))
+    await assert.rejects(
+      () => weixin.loginWait(loginId, env(fake)),
+      error => /valid credentials/i.test(error?.message ?? '') && error.permanent === true,
+    )
+  }
 })

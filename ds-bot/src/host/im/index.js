@@ -397,7 +397,7 @@ export function install(rt) {
           viewCodeSeq = Math.max(viewCodeSeq, number)
         }
         const incomplete = entry.delivered === false || entry.delivered !== true && entry.messageId === undefined
-        if (code !== null && entry.answer === undefined && (entry.replyVersion !== VIEW_REPLY_VERSION || incomplete)) resendCards.add(entry)
+        if (code !== null && entry.answer === undefined && entry.dismissed !== true && (entry.replyVersion !== VIEW_REPLY_VERSION || incomplete)) resendCards.add(entry)
       }
     }
     const hasLegacyCutoff = Number.isSafeInteger(data?.legacyViewCodeCutoff) && data.legacyViewCodeCutoff >= 0
@@ -452,6 +452,7 @@ export function install(rt) {
     if (held === undefined || runtimeWritesClosed || rt.readOnly() !== undefined) return Promise.resolve()
     return queueRuntimeWrite(id, held)
   }
+  const SWAP_CLEARED_RUNTIME_KEYS = new Set(['offset', 'cursor', 'contextTokens', 'contextTokenTimes', 'untimedTokenMsgIds'])
   const persistRuntime = async (id, held, { force = false, clearRuntimeKeys = false, durable = false } = {}) => {
     if (!force && runtimeWritesClosed) return
     if (!runtimeOwnsFile(id)) return
@@ -461,13 +462,13 @@ export function install(rt) {
     // with no recorded messages is written exactly like an older one, without
     // the empty object. Reading still defaults a missing `sent` to {}.
     const { cards, sent } = held.data
-    // `clearRuntimeKeys` writes the adapter-state object minus its cursor keys
-    // WITHOUT mutating the in-memory copy: the account swap's cursor reset is
-    // atomic exactly because no write that executes before it can ever see —
-    // and persist — the cleared state, so a failed reset leaves the disk
-    // carrying the old account's cursor exactly as it was.
+    // `clearRuntimeKeys` writes the adapter-state object minus its cursor and
+    // account-scoped session token keys WITHOUT mutating the in-memory copy:
+    // the account swap's reset is atomic exactly because no write that executes
+    // before it can ever see — and persist — the cleared state, so a failed
+    // reset leaves the disk carrying the old account's state exactly as it was.
     const runtime = clearRuntimeKeys === true
-      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => key !== 'offset' && key !== 'cursor'))
+      ? Object.fromEntries(Object.entries(held.data.runtime).filter(([key]) => !SWAP_CLEARED_RUNTIME_KEYS.has(key)))
       : held.data.runtime
     const data = Object.keys(sent).length > 0 ? { runtime, cards, sent } : { runtime, cards }
     if (held.data.viewCodeSeq > 0) data.viewCodeSeq = held.data.viewCodeSeq
@@ -1464,13 +1465,17 @@ export function install(rt) {
     if (!queue.draining && queue.jobs.length === 1) void drain(conn, chatKey)
   }
   const failMessage = error => String(error?.message ?? error).slice(0, 300)
-  const retainFailed = (id, chatKey, job, errorText, insertBefore) => {
+  const retainFailed = (id, chatKey, job, errorText, insertBefore, permanent = false) => {
+    const safeError = typeof errorText === 'string' && errorText !== '' ? rt.redactSecrets(errorText) : String(errorText ?? '')
+    job.failedError = safeError
+    job.failedPermanent = Boolean(permanent)
+    job.failedAt = Date.now()
     const list = failedFor(id, chatKey)
     const idx = insertBefore !== undefined ? list.indexOf(insertBefore) : -1
     if (idx !== -1) list.splice(idx, 0, job)
     else list.push(job)
     trimFailedSends(id, chatKey)
-    setSendStatus(id, chatKey, { state: 'error', error: errorText })
+    setSendStatus(id, chatKey, { state: 'error', error: safeError })
   }
   const clearSettledSendStatus = (id, chatKey, runner, settled) => {
     if (connections()[id] === undefined || (failedSends.get(id)?.get(chatKey)?.length ?? 0) > 0) return
@@ -1547,7 +1552,7 @@ export function install(rt) {
               clearPendingSend(conn.id, chatKey, settled)
               if (!nextQueue.draining) void drain(replay.conn, chatKey)
             } else {
-              retainFailed(conn.id, chatKey, job, failMessage(error), settled?.firstRetained ?? queue.firstRetained)
+              retainFailed(conn.id, chatKey, job, failMessage(error), settled?.firstRetained ?? queue.firstRetained, how === 'permanent')
               clearPendingSend(conn.id, chatKey, settled)
             }
             break
@@ -1568,13 +1573,13 @@ export function install(rt) {
             // A failed job keeps its delivery callback: Try again resumes the same
             // message and card instead of dropping it or creating a second card.
             queue.jobs.shift()
-            retainFailed(conn.id, chatKey, job, `Send failed after ${job.attempts} attempts: ${failMessage(error)}`)
+            retainFailed(conn.id, chatKey, job, `Send failed after ${job.attempts} attempts: ${failMessage(error)}`, undefined, false)
             rt.warn('ds-bot: im send to %s failed after %d attempts: %s', chatKey, job.attempts, failMessage(error))
             continue
           }
           queue.jobs.shift()
           if (how === 'permanent') {
-            retainFailed(conn.id, chatKey, job, failMessage(error))
+            retainFailed(conn.id, chatKey, job, failMessage(error), undefined, true)
             rt.warn('ds-bot: im send to %s failed: %s', chatKey, failMessage(error))
           } else {
             await Promise.resolve(job.onDrop?.()).catch(() => {})
@@ -1769,7 +1774,7 @@ export function install(rt) {
     const binding = bindingOf(conn, chatKey)
     if (binding === undefined) return undefined
     const entries = runtimes.get(conn.id)?.data?.cards[cardKey]
-    const entry = entries?.find(item => item.chatKey === chatKey && item.answer === undefined
+    const entry = entries?.find(item => item.chatKey === chatKey && item.answer === undefined && item.dismissed !== true
       && (item.binding ?? legacyCardBinding(cardKey)) === binding)
     return entry === undefined ? undefined : { cardKey, entry }
   }
@@ -2207,7 +2212,7 @@ export function install(rt) {
       const isPrivacy = isPrivacyApprovalId(id)
       const isLocalOnly = isPrivacy || isLocalOnlyApprovalId(id)
       if (!isLocalOnly) continue
-      if (entries?.some(item => item.chatKey === chatKey && item.answer === undefined
+      if (entries?.some(item => item.chatKey === chatKey && item.answer === undefined && item.dismissed !== true
         && (item.binding ?? legacyCardBinding(cardKey)) === binding)) {
         if (isPrivacy) return 'privacy'
         foundLocal = true
@@ -2848,6 +2853,14 @@ export function install(rt) {
         }),
         after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message),
         onDrop: () => unmarkCard(conn.id, cardKey, chatKey),
+        onDismiss: () => {
+          inFlightCards.delete(inFlightCardKey(conn.id, cardKey, chatKey))
+          const entry = data.cards[cardKey]?.find(item => item.chatKey === chatKey)
+          if (entry !== undefined) {
+            entry.dismissed = true
+            scheduleWrite(conn.id)
+          }
+        },
       })
     }
   }
@@ -3073,8 +3086,7 @@ export function install(rt) {
       if (held.write === pending) break
     }
     await queueRuntimeWrite(id, held, { force: true, clearRuntimeKeys: true, durable: true })
-    delete held.data.runtime.offset
-    delete held.data.runtime.cursor
+    for (const key of SWAP_CLEARED_RUNTIME_KEYS) delete held.data.runtime[key]
     return true
   }
 
@@ -3251,7 +3263,7 @@ export function install(rt) {
     try {
       const env = await envFor(conn)
       if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
-        if (runners.get(conn.id) === runner) runners.delete(conn.id)
+        if (runners.get(conn.id) === runner) await stop(conn.id)
         return
       }
       // The adapter writes its polling position (offset/cursor) into the shared
@@ -3317,8 +3329,12 @@ export function install(rt) {
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
       if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
-        if (runners.get(conn.id) === runner) runners.delete(conn.id)
-        void Promise.resolve(handle?.stop?.()).catch(() => {})
+        if (runners.get(conn.id) === runner) {
+          runner.handle = handle
+          await stop(conn.id)
+        } else {
+          void Promise.resolve(handle?.stop?.()).catch(() => {})
+        }
         return
       }
       runner.handle = handle
@@ -3338,8 +3354,13 @@ export function install(rt) {
       }
       await diffCards()
     } catch (error) {
-      runners.delete(conn.id)
-      setStatus(conn.id, { state: 'error', error: String(error?.message ?? error).slice(0, 300), at: Date.now() })
+      if (runners.get(conn.id) === runner) {
+        setStatus(conn.id, { state: 'error', error: String(error?.message ?? error).slice(0, 300), at: Date.now() })
+        await stop(conn.id)
+      } else {
+        if (runner.typing !== undefined) clearInterval(runner.typing)
+        await Promise.resolve(runner.handle?.stop?.()).catch(() => {})
+      }
     }
   }
   const stop = async (id) => {
@@ -3382,11 +3403,18 @@ export function install(rt) {
         continue
       }
       const prevError = sendStatuses.get(id)?.get(chatKey)?.error
+      const stopError = rt.redactSecrets(prevError || 'Stopped before delivery')
+      const stopAt = Date.now()
+      for (const job of rest) {
+        job.failedError = stopError
+        job.failedPermanent = false
+        job.failedAt = stopAt
+      }
       queue.firstRetained = rest[0]
       if (pending !== undefined) pending.firstRetained ??= rest[0]
       failedFor(id, chatKey).push(...rest)
       trimFailedSends(id, chatKey)
-      setSendStatus(id, chatKey, { state: 'error', error: prevError || 'Stopped before delivery' })
+      setSendStatus(id, chatKey, { state: 'error', error: stopError })
     }
     await Promise.all(dropped)
     await Promise.resolve(runner.handle?.stop?.()).catch(() => {})
@@ -3474,6 +3502,9 @@ export function install(rt) {
     settings: conn.settings ?? {},
     secrets: Object.keys(conn.secrets ?? {}),
     enabled: conn.enabled !== false,
+    needsCredentials: (conn.enabled !== false && rt.secretStoreStatus?.().locked !== true && !hasSecrets(conn))
+      || (conn.pendingAccountSwap !== undefined
+        && !(conn.pendingCursorReset === true && swapMarkerMatches(conn, conn.pendingAccountSwap))),
     paired: conn.paired ?? [],
     requests: conn.requests ?? [],
     chats: Object.fromEntries(Object.entries(conn.chats ?? {}).map(([key, chat]) => [key, { ...chat }])),
@@ -3526,21 +3557,51 @@ export function install(rt) {
       nextBotId = bot.id
     }
     const nextEnabled = body.enabled !== undefined ? body.enabled === true : undefined
+    let hasNextAccount = false
+    let nextAccount
+    const nextSettingsPatch = {}
     let mutationsStaged = false
     const applyStagedMutations = () => {
-      if (mutationsStaged) return
+      if (mutationsStaged) return () => {}
       mutationsStaged = true
+      const hadBotId = Object.hasOwn(conn, 'botId')
+      const prevBotId = conn.botId
+      const hadPastBotIds = Object.hasOwn(conn, 'pastBotIds')
+      const prevPastBotIds = Array.isArray(conn.pastBotIds) ? [...conn.pastBotIds] : conn.pastBotIds
+      const hadEnabled = Object.hasOwn(conn, 'enabled')
+      const prevEnabled = conn.enabled
+      const hadAccount = Object.hasOwn(conn, 'account')
+      const prevAccount = conn.account
+      const prevSettings = Object.keys(nextSettingsPatch).map(key => ({
+        key,
+        had: Object.hasOwn(conn.settings, key),
+        value: conn.settings[key],
+      }))
       if (nextBotId !== undefined && nextBotId !== conn.botId) {
         if (typeof conn.botId === 'string' && conn.botId !== '') {
-          const past = Array.isArray(conn.pastBotIds) ? conn.pastBotIds : (conn.pastBotIds = [])
+          const past = Array.isArray(conn.pastBotIds) ? [...conn.pastBotIds] : []
           const idx = past.indexOf(conn.botId)
           if (idx !== -1) past.splice(idx, 1)
           past.push(conn.botId)
           while (past.length > 16) past.shift()
+          conn.pastBotIds = past
         }
         conn.botId = nextBotId
       }
       if (nextEnabled !== undefined) conn.enabled = nextEnabled
+      if (hasNextAccount) conn.account = nextAccount
+      for (const [key, value] of Object.entries(nextSettingsPatch)) conn.settings[key] = value
+      return () => {
+        mutationsStaged = false
+        if (hadBotId) conn.botId = prevBotId; else delete conn.botId
+        if (hadPastBotIds) conn.pastBotIds = prevPastBotIds; else delete conn.pastBotIds
+        if (hadEnabled) conn.enabled = prevEnabled; else delete conn.enabled
+        if (hadAccount) conn.account = prevAccount; else delete conn.account
+        for (const item of prevSettings) {
+          if (item.had) conn.settings[item.key] = item.value
+          else delete conn.settings[item.key]
+        }
+      }
     }
     let swapCompletedDurably = false
     if (body.fields !== undefined) {
@@ -3560,7 +3621,7 @@ export function install(rt) {
           throw new Error('an interrupted account swap left the credentials in an unverifiable state; re-enter all credentials in Settings → IM')
         }
         for (const field of platform.fields) {
-          if (!field.secret && fields[field.key] !== undefined) conn.settings[field.key] = fields[field.key]
+          if (!field.secret && fields[field.key] !== undefined) nextSettingsPatch[field.key] = fields[field.key]
         }
       } else {
         const env = await envFor(conn)
@@ -4052,10 +4113,11 @@ export function install(rt) {
           swappingConnections.delete(conn.id)
         }
       } else {
-        conn.account = account
         await saveSecrets(conn, platform, fields)
+        hasNextAccount = true
+        nextAccount = account
         for (const field of platform.fields) {
-          if (!field.secret && fields[field.key] !== undefined) conn.settings[field.key] = fields[field.key]
+          if (!field.secret && fields[field.key] !== undefined) nextSettingsPatch[field.key] = fields[field.key]
         }
       }
       }
@@ -4068,8 +4130,11 @@ export function install(rt) {
       fencedSwaps.delete(conn.id)
       swapErrorReported.delete(conn.id)
     } else {
-      applyStagedMutations()
-      await rt.save()
+      await rt.save({
+        required: true,
+        stage: () => applyStagedMutations(),
+        commit: () => { applyStagedMutations() },
+      })
     }
     if (runners.has(conn.id)) await stop(conn.id)
     return conn
@@ -4303,58 +4368,532 @@ export function install(rt) {
     async 'im-retry'(body) {
       const conn = connections()[String(body.id ?? '')]
       if (conn === undefined) throw new Error('No such IM bot')
+      const targetChatKey = body.chatKey !== undefined && body.chatKey !== null && String(body.chatKey) !== ''
+        ? String(body.chatKey)
+        : undefined
+      // Snapshot pre-existing failed sends and stopped-send waiters before any
+      // runner restart so a chat-scoped retry only replays sibling chats' live
+      // jobs displaced by stop(conn.id), never unrelated pre-existing failures.
+      const preExistingFailed = new Map()
+      for (const [chatKey, jobs] of failedSends.get(conn.id) ?? []) {
+        preExistingFailed.set(chatKey, new Set(jobs))
+      }
+      const preExistingPending = new Map(pendingSends.get(conn.id) ?? [])
+      const preExistingSendErrors = new Map()
+      for (const [chatKey, entry] of sendStatuses.get(conn.id) ?? []) {
+        if (entry?.error !== undefined) preExistingSendErrors.set(chatKey, entry.error)
+      }
+      let restartedRunner = false
       if (statuses.get(conn.id)?.state !== 'ready') {
-        if (runners.has(conn.id)) await stop(conn.id)
+        if (runners.has(conn.id)) {
+          await stop(conn.id)
+          restartedRunner = true
+        }
         await sync({ retryRecoveryId: conn.id })
       }
       if (!runners.has(conn.id)) return true
       const chats = failedSends.get(conn.id)
-      failedSends.delete(conn.id)
       const runner = runners.get(conn.id)
-      for (const [chatKey, pending] of pendingSends.get(conn.id) ?? []) {
-        pending.firstRetained = undefined
-        pending.waiter = { conn, runner }
-        setSendStatus(conn.id, chatKey, { state: 'retrying' })
+      const pendingMap = pendingSends.get(conn.id)
+      const retryChat = (chatKey) => {
+        const pending = pendingMap?.get(chatKey)
+        if (pending !== undefined) {
+          pending.firstRetained = undefined
+          pending.waiter = { conn, runner }
+          setSendStatus(conn.id, chatKey, { state: 'retrying' })
+        }
+        const jobs = chats?.get(chatKey)
+        if (jobs !== undefined) {
+          chats.delete(chatKey)
+          setSendStatus(conn.id, chatKey, { state: 'retrying' })
+          for (const job of jobs) {
+            delete job.failedError
+            delete job.failedPermanent
+            delete job.failedAt
+            enqueue(conn, chatKey, job)
+          }
+        }
+        const queue = runner?.queues?.get(chatKey)
+        if (queue !== undefined && queue.retry !== undefined && !queue.draining && queue.jobs.length > 0) {
+          clearSendRetry(queue)
+          queue.jobs[0].attempts = 0
+          setSendStatus(conn.id, chatKey, { state: 'retrying' })
+          void drain(conn, chatKey)
+        }
       }
-      for (const [chatKey, jobs] of chats ?? []) {
-        setSendStatus(conn.id, chatKey, { state: 'retrying' })
-        for (const job of jobs) enqueue(conn, chatKey, job)
+      const replayDisplacedSibling = (chatKey) => {
+        const priorFailed = preExistingFailed.get(chatKey)
+        const jobs = chats?.get(chatKey)
+        const kept = []
+        const displaced = []
+        if (jobs !== undefined) {
+          for (const job of jobs) {
+            if (priorFailed?.has(job)) kept.push(job)
+            else displaced.push(job)
+          }
+        }
+        const pending = pendingMap?.get(chatKey)
+        const displacedPending = pending !== undefined && pending !== preExistingPending.get(chatKey)
+        if (!displacedPending && displaced.length === 0) return
+        if (displacedPending) {
+          pending.firstRetained = undefined
+          pending.waiter = { conn, runner }
+        }
+        if (jobs !== undefined) {
+          if (kept.length > 0) chats.set(chatKey, kept)
+          else chats.delete(chatKey)
+        }
+        if (kept.length === 0) {
+          setSendStatus(conn.id, chatKey, { state: 'retrying' })
+        } else {
+          const keptError = kept.at(-1)?.failedError ?? preExistingSendErrors.get(chatKey)
+          setSendStatus(conn.id, chatKey, { state: 'error', ...(keptError !== undefined ? { error: keptError } : {}) })
+        }
+        for (const job of displaced) {
+          delete job.failedError
+          delete job.failedPermanent
+          delete job.failedAt
+          enqueue(conn, chatKey, job)
+        }
       }
-      for (const [chatKey, queue] of runner?.queues ?? []) {
-        if (queue.retry === undefined || queue.draining || queue.jobs.length === 0) continue
-        clearSendRetry(queue)
-        queue.jobs[0].attempts = 0
-        setSendStatus(conn.id, chatKey, { state: 'retrying' })
-        void drain(conn, chatKey)
+      if (targetChatKey !== undefined) {
+        retryChat(targetChatKey)
+        if (restartedRunner) {
+          const siblingKeys = new Set([
+            ...(pendingMap?.keys() ?? []),
+            ...(chats?.keys() ?? []),
+          ])
+          siblingKeys.delete(targetChatKey)
+          for (const chatKey of siblingKeys) replayDisplacedSibling(chatKey)
+        }
+      } else {
+        const keys = new Set([
+          ...(pendingMap?.keys() ?? []),
+          ...(chats?.keys() ?? []),
+          ...(runner?.queues?.keys() ?? []),
+        ])
+        for (const chatKey of keys) retryChat(chatKey)
       }
+      if (chats !== undefined && chats.size === 0) failedSends.delete(conn.id)
+      return true
+    },
+    async 'im-clear-failed'(body) {
+      const conn = connections()[String(body.id ?? '')]
+      if (conn === undefined) throw new Error('No such IM bot')
+      const chats = failedSends.get(conn.id)
+      const dismissed = []
+      const clearChat = (chatKey) => {
+        const jobs = chats?.get(chatKey)
+        if (jobs !== undefined) {
+          chats.delete(chatKey)
+          // Release in-flight tracking without unmarking card deliveries: calling
+          // onDrop/unmarkCard would make the next dispatchCards() reconcile re-queue
+          // the exact failed card the user explicitly dismissed.
+          for (const job of jobs) dismissed.push(Promise.resolve(job.onDismiss?.()).catch(() => {}))
+        }
+        const pending = pendingSends.get(conn.id)?.get(chatKey)
+        if (pending !== undefined) pending.firstRetained = undefined
+        setSendStatus(conn.id, chatKey, undefined)
+      }
+      const targetChatKey = body.chatKey !== undefined && body.chatKey !== null && String(body.chatKey) !== ''
+        ? String(body.chatKey)
+        : undefined
+      if (targetChatKey !== undefined) {
+        clearChat(targetChatKey)
+      } else {
+        const keys = new Set([
+          ...(chats?.keys() ?? []),
+          ...(sendStatuses.get(conn.id)?.keys() ?? []),
+        ])
+        for (const chatKey of keys) clearChat(chatKey)
+      }
+      if (chats !== undefined && chats.size === 0) failedSends.delete(conn.id)
+      await Promise.all(dismissed)
       return true
     },
     async 'im-login-start'(body) {
       const platform = imPlatform(String(body.platform ?? ''))
       const adapter = platform === undefined ? undefined : adapters[platform.id]
       if (platform === undefined || typeof adapter?.loginStart !== 'function') throw new Error('This platform has no QR login')
-      const bot = rt.botOf(String(body.botId ?? ''))
-      if (bot === undefined) throw new Error('Choose a Bot first')
+      if (rt.secretStoreStatus?.().locked === true) {
+        throw new Error('The secrets store is locked. Unlock it in Settings → Secrets.')
+      }
+      const connId = typeof body.connId === 'string' && body.connId.trim() !== '' ? body.connId.trim() : undefined
+      if (connId !== undefined) {
+        const existing = connections()[connId]
+        if (existing === undefined) throw new Error('No such IM bot')
+        if (existing.platform !== platform.id) throw new Error('No such platform')
+      }
+      let bot
+      if (connId === undefined || (body.botId !== undefined && body.botId !== null && String(body.botId) !== '')) {
+        bot = rt.botOf(String(body.botId ?? ''))
+        if (bot === undefined) throw new Error('Choose a Bot first')
+      }
       const env = await envFor({ id: 'im_login', platform: platform.id, settings: {}, secrets: {} }, { get: () => ({}), set: () => {} })
       const login = await adapter.loginStart(env)
-      return { loginId: login.loginId, qr: login.qr, expiresAt: login.expiresAt, botId: bot.id }
+      return {
+        loginId: login.loginId,
+        qr: login.qr,
+        expiresAt: login.expiresAt,
+        ...(bot !== undefined ? { botId: bot.id } : {}),
+        ...(connId !== undefined ? { connId } : {}),
+      }
+    },
+    async 'im-login-cancel'(body) {
+      const platform = imPlatform(String(body.platform ?? 'weixin'))
+      const adapter = platform === undefined ? undefined : adapters[platform.id]
+      if (platform === undefined || typeof adapter?.loginStart !== 'function') throw new Error('This platform has no QR login')
+      await Promise.resolve(adapter.loginCancel?.(String(body.loginId ?? '')))
+      return true
     },
     async 'im-login-wait'(body) {
       const platform = imPlatform(String(body.platform ?? 'weixin'))
       const adapter = platform === undefined ? undefined : adapters[platform.id]
       if (platform === undefined || typeof adapter?.loginWait !== 'function') throw new Error('This platform has no QR login')
-      const bot = rt.botOf(String(body.botId ?? ''))
-      if (bot === undefined) throw new Error('Choose a Bot first')
+      const connId = typeof body.connId === 'string' && body.connId.trim() !== '' ? body.connId.trim() : undefined
+      if (connId !== undefined) {
+        const existing = connections()[connId]
+        if (existing === undefined) throw new Error('No such IM bot')
+        if (existing.platform !== platform.id) throw new Error('No such platform')
+      }
+      let bot
+      if (connId === undefined || (body.botId !== undefined && body.botId !== null && String(body.botId) !== '')) {
+        bot = rt.botOf(String(body.botId ?? ''))
+        if (bot === undefined) throw new Error('Choose a Bot first')
+      }
       const env = await envFor({ id: 'im_login', platform: platform.id, settings: {}, secrets: {} }, { get: () => ({}), set: () => {} })
       const login = await adapter.loginWait(String(body.loginId ?? ''), env)
       if (login.status !== 'done') return { status: login.status }
+      if (rt.secretStoreStatus?.().locked === true) {
+        throw new Error('The secrets store is locked. Unlock it in Settings → Secrets.')
+      }
+      if (connId !== undefined) {
+        const requestedBotId = body.botId !== undefined && body.botId !== null && String(body.botId) !== ''
+          ? String(body.botId)
+          : undefined
+        try {
+          await serializedConnectionOp(connId, async () => {
+          const conn = connections()[connId]
+          if (conn === undefined) throw new Error('No such IM bot')
+          if (conn.platform !== platform.id) throw new Error('No such platform')
+          if (rt.secretStoreStatus?.().locked === true) {
+            throw new Error('The secrets store is locked. Unlock it in Settings → Secrets.')
+          }
+          const liveBot = requestedBotId !== undefined ? rt.botOf(requestedBotId) : undefined
+          if (requestedBotId !== undefined && liveBot === undefined) throw new Error('Choose a Bot first')
+          swappingConnections.add(conn.id)
+          try {
+            if (runners.has(conn.id)) await stop(conn.id)
+            const prevAccountId = conn.account?.id === undefined || conn.account?.id === null ? null : String(conn.account.id)
+            const nextAccountId = login.connection.account?.id === undefined || login.connection.account?.id === null ? null : String(login.connection.account.id)
+            const accountChanged = prevAccountId !== nextAccountId
+            const needsSwapReset = accountChanged || conn.pendingCursorReset === true || conn.pendingAccountSwap !== undefined
+            const preExistingIntent = conn.pendingAccountSwap !== undefined ? { ...conn.pendingAccountSwap } : undefined
+            const previousSecrets = { ...conn.secrets }
+            const previousSecretValues = new Map()
+            const secretEntries = Object.entries(login.connection.secrets ?? {})
+            const rollbackSecrets = async () => {
+              let complete = true
+              for (const [key] of [...secretEntries].reverse()) {
+                const name = previousSecrets[key] ?? conn.secrets?.[key] ?? secretName(conn, key)
+                if (!previousSecretValues.has(name)) continue
+                const prior = previousSecretValues.get(name)
+                try {
+                  if (prior === undefined) {
+                    await rt.secretEndpoint('secret-delete', { name, durable: true, ensureAbsent: true })
+                  } else {
+                    await rt.secretEndpoint('secret-set', { name, value: prior, purpose: `${platform.name} IM bot`, scope: [], durable: true })
+                  }
+                } catch (rollbackError) {
+                  complete = false
+                  rt.warn('ds-bot: im QR re-login secret rollback failed for %s: %s', name, rollbackError)
+                }
+              }
+              return complete
+            }
+            const clearSwapIntent = async ({ rollbackComplete, intentSnapshot }) => {
+              if (!rollbackComplete) {
+                conn.pendingAccountSwap = { ...intentSnapshot }
+                return
+              }
+              try {
+                await rt.save({
+                  required: true,
+                  stage: () => {
+                    const had = Object.hasOwn(conn, 'pendingAccountSwap')
+                    const prev = conn.pendingAccountSwap
+                    if (preExistingIntent !== undefined) conn.pendingAccountSwap = { ...preExistingIntent }
+                    else delete conn.pendingAccountSwap
+                    return () => {
+                      if (had) conn.pendingAccountSwap = prev
+                      else delete conn.pendingAccountSwap
+                    }
+                  },
+                  commit: () => {
+                    if (preExistingIntent !== undefined) conn.pendingAccountSwap = { ...preExistingIntent }
+                    else delete conn.pendingAccountSwap
+                  },
+                  syncRename: true,
+                  requireDurable: true,
+                })
+              } catch (clearError) {
+                if (clearError?.published === true) {
+                  pendingDurableStateSwaps.add(conn.id)
+                  recoveryAwaitingRetry.add(conn.id)
+                  fenceSwap(conn, `the rolled-back QR re-login could not be proven durable: ${String(clearError?.cause?.message ?? clearError?.message ?? clearError).slice(0, 160)}`)
+                  return
+                }
+                conn.pendingAccountSwap = { ...intentSnapshot }
+                rt.warn('ds-bot: im QR re-login intent clear failed for %s: %s', conn.id, clearError)
+              }
+            }
+
+            // Phase 1: durably record swap intent before touching any stored secret.
+            const nextEpoch = needsSwapReset
+              ? (Number.isSafeInteger(conn.accountEpoch) ? conn.accountEpoch : 0) + 1
+              : conn.accountEpoch
+            const intentSnapshot = {
+              account: nextAccountId,
+              accountEpoch: Number.isSafeInteger(nextEpoch) && nextEpoch > 0 ? nextEpoch : 1,
+              at: Date.now(),
+            }
+            let phase1Committed = false
+            try {
+              await rt.save({
+                required: true,
+                stage: () => {
+                  const hadIntent = Object.hasOwn(conn, 'pendingAccountSwap')
+                  const prev = conn.pendingAccountSwap
+                  conn.pendingAccountSwap = { ...intentSnapshot }
+                  return () => {
+                    if (hadIntent) conn.pendingAccountSwap = prev
+                    else delete conn.pendingAccountSwap
+                  }
+                },
+                commit: () => {
+                  phase1Committed = true
+                  conn.pendingAccountSwap = { ...intentSnapshot }
+                },
+                syncRename: true,
+                requireDurable: true,
+              })
+              if (!phase1Committed) throw new Error('QR re-login intent did not execute its transaction commit')
+            } catch (error) {
+              if (error?.published !== true) {
+                if (preExistingIntent !== undefined) conn.pendingAccountSwap = { ...preExistingIntent }
+                else delete conn.pendingAccountSwap
+              }
+              throw error
+            }
+
+            // Phase 2: write new secrets durably, capturing prior values for rollback.
+            try {
+              conn.secrets ??= {}
+              for (const [key, value] of secretEntries) {
+                const name = conn.secrets[key] ?? secretName(conn, key)
+                if (!previousSecretValues.has(name)) previousSecretValues.set(name, rt.secretValue(name))
+                await rt.secretEndpoint('secret-set', { name, value, purpose: `${platform.name} IM bot`, scope: [], durable: true })
+                conn.secrets[key] = name
+              }
+            } catch (error) {
+              conn.secrets = { ...previousSecrets }
+              const rollbackComplete = await rollbackSecrets()
+              await clearSwapIntent({ rollbackComplete, intentSnapshot })
+              throw error
+            }
+
+            // Phase 3: durably commit new account/settings/botId/owner; when no cursor reset is
+            // required (same-account session refresh), atomically clear `pendingAccountSwap` here
+            // so `im-retry` can confirm durability without leaving an orphaned swap marker.
+            // Snapshot owner auto-pair/chat additions once before rt.save so a concurrent unpair
+            // or chat removal during disk I/O is never resurrected during commit().
+            const ownerId = login.owner !== undefined && String(login.owner.id ?? '') !== '' ? String(login.owner.id) : ''
+            const addOwnerPair = ownerId !== '' && !(Array.isArray(conn.paired) && conn.paired.some(entry => entry.id === ownerId))
+            const addOwnerChat = ownerId !== '' && conn.chats?.[ownerId] === undefined
+            const phase3At = Date.now()
+            const applyPhase3 = () => {
+              const hadEpoch = Object.hasOwn(conn, 'accountEpoch')
+              const prevEpoch = conn.accountEpoch
+              const hadAccount = Object.hasOwn(conn, 'account')
+              const prevAccount = conn.account
+              const hadReset = Object.hasOwn(conn, 'pendingCursorReset')
+              const prevReset = conn.pendingCursorReset
+              const hadIntent = Object.hasOwn(conn, 'pendingAccountSwap')
+              const prevIntent = conn.pendingAccountSwap
+              const hadSeen = Object.hasOwn(conn, 'seenInbound')
+              const prevSeen = conn.seenInbound
+              const hadBotId = Object.hasOwn(conn, 'botId')
+              const prevBotId = conn.botId
+              const hadPastBotIds = Object.hasOwn(conn, 'pastBotIds')
+              const prevPastBotIds = Array.isArray(conn.pastBotIds) ? [...conn.pastBotIds] : conn.pastBotIds
+              const hadSettings = Object.hasOwn(conn, 'settings')
+              const prevSettings = conn.settings ? { ...conn.settings } : conn.settings
+              const hadPaired = Object.hasOwn(conn, 'paired')
+              const hadChats = Object.hasOwn(conn, 'chats')
+
+              conn.account = login.connection.account
+              conn.settings = { ...conn.settings, ...login.connection.settings }
+              if (needsSwapReset) {
+                conn.accountEpoch = nextEpoch
+                conn.pendingCursorReset = true
+                conn.seenInbound = []
+              } else {
+                delete conn.pendingAccountSwap
+              }
+              if (liveBot !== undefined && liveBot.id !== conn.botId) {
+                if (conn.botId !== undefined) {
+                  const past = Array.isArray(conn.pastBotIds) ? conn.pastBotIds : []
+                  conn.pastBotIds = [...past.filter(existingId => existingId !== conn.botId && existingId !== liveBot.id), conn.botId].slice(-16)
+                }
+                conn.botId = liveBot.id
+              }
+              // Mutate paired/chats additively and roll back ONLY the entry added
+              // by this transaction so a concurrent im-unpair or im-chat removal
+              // during rt.save disk I/O is never overwritten or resurrected.
+              let addedPair = false
+              if (addOwnerPair) {
+                if (!Array.isArray(conn.paired)) conn.paired = []
+                if (!conn.paired.some(entry => entry.id === ownerId)) {
+                  conn.paired = [...conn.paired, { id: ownerId, name: login.owner.name, at: phase3At }]
+                  addedPair = true
+                }
+              }
+              let addedChat = false
+              if (addOwnerChat) {
+                if (!conn.chats) conn.chats = {}
+                if (conn.chats[ownerId] === undefined) {
+                  conn.chats = { ...conn.chats, [ownerId]: { kind: 'direct', title: login.owner.name, at: phase3At } }
+                  addedChat = true
+                }
+              }
+              return () => {
+                if (hadEpoch) conn.accountEpoch = prevEpoch; else delete conn.accountEpoch
+                if (hadAccount) conn.account = prevAccount; else delete conn.account
+                if (hadReset) conn.pendingCursorReset = prevReset; else delete conn.pendingCursorReset
+                if (hadIntent) conn.pendingAccountSwap = prevIntent; else delete conn.pendingAccountSwap
+                if (hadSeen) conn.seenInbound = prevSeen; else delete conn.seenInbound
+                if (hadBotId) conn.botId = prevBotId; else delete conn.botId
+                if (hadPastBotIds) conn.pastBotIds = prevPastBotIds; else delete conn.pastBotIds
+                if (hadSettings) conn.settings = prevSettings; else delete conn.settings
+                if (addedPair && Array.isArray(conn.paired)) {
+                  const nextPaired = conn.paired.filter(entry => !(entry.id === ownerId && entry.at === phase3At))
+                  if (!hadPaired && nextPaired.length === 0) delete conn.paired
+                  else conn.paired = nextPaired
+                }
+                if (addedChat && conn.chats?.[ownerId]?.at === phase3At) {
+                  const nextChats = { ...conn.chats }
+                  delete nextChats[ownerId]
+                  if (!hadChats && Object.keys(nextChats).length === 0) delete conn.chats
+                  else conn.chats = nextChats
+                }
+              }
+            }
+            let phase3Committed = false
+            try {
+              await rt.save({
+                required: true,
+                stage: () => applyPhase3(),
+                commit: () => {
+                  phase3Committed = true
+                  applyPhase3()
+                  if (needsSwapReset) {
+                    for (const key of seenInboundIds) if (key.startsWith(`${conn.id}:`)) seenInboundIds.delete(key)
+                    for (const key of seenActionIds) if (key.startsWith(`${conn.id}:`)) seenActionIds.delete(key)
+                  }
+                },
+                syncRename: true,
+                requireDurable: true,
+              })
+              if (!phase3Committed) throw new Error('QR re-login commit did not execute its transaction commit')
+            } catch (error) {
+              if (error?.published === true) {
+                if (!needsSwapReset) pendingDurableStateSwaps.add(conn.id)
+                recoveryAwaitingRetry.add(conn.id)
+                fenceSwap(conn, `QR re-login committed on disk but could not be proven durable (${String(error?.cause?.message ?? error?.message ?? error).slice(0, 160)}); polling stays parked until a retry confirms it`)
+                throw error
+              }
+              conn.secrets = { ...previousSecrets }
+              conn.pendingAccountSwap = { ...intentSnapshot }
+              const rollbackComplete = await rollbackSecrets()
+              await clearSwapIntent({ rollbackComplete, intentSnapshot })
+              throw error
+            }
+
+            // Phase 4 & Phase 5: only when switching accounts or clearing an existing cursor reset.
+            if (needsSwapReset || conn.pendingCursorReset === true) {
+              try {
+                await clearSwapCursor(conn.id)
+              } catch (error) {
+                recoveryAwaitingRetry.add(conn.id)
+                fenceSwap(conn, `QR re-login is committed to its new account but the cursor reset failed (${String(error?.message ?? error).slice(0, 160)}); polling stays parked until it lands`)
+                throw error
+              }
+
+              // Phase 5: durably clear pending markers before lifting swap fences and resuming polling.
+              let phase5Committed = false
+              try {
+                await rt.save({
+                  required: true,
+                  stage: () => {
+                    const hadReset = Object.hasOwn(conn, 'pendingCursorReset')
+                    const prevReset = conn.pendingCursorReset
+                    const hadIntent = Object.hasOwn(conn, 'pendingAccountSwap')
+                    const prevIntent = conn.pendingAccountSwap
+                    delete conn.pendingCursorReset
+                    delete conn.pendingAccountSwap
+                    return () => {
+                      if (hadReset) conn.pendingCursorReset = prevReset; else delete conn.pendingCursorReset
+                      if (hadIntent) conn.pendingAccountSwap = prevIntent; else delete conn.pendingAccountSwap
+                    }
+                  },
+                  commit: () => {
+                    phase5Committed = true
+                    delete conn.pendingCursorReset
+                    delete conn.pendingAccountSwap
+                  },
+                  syncRename: true,
+                  requireDurable: true,
+                })
+                if (!phase5Committed) throw new Error('QR re-login completion did not execute its transaction commit')
+              } catch (error) {
+                if (error?.published === true) pendingDurableStateSwaps.add(conn.id)
+                recoveryAwaitingRetry.add(conn.id)
+                fenceSwap(conn, `QR re-login completion could not be proven durable (${String(error?.cause?.message ?? error?.message ?? error).slice(0, 160)}); polling stays parked until a retry confirms it`)
+                throw error
+              }
+            }
+
+            pendingDurableStateSwaps.delete(conn.id)
+            recoveryAwaitingRetry.delete(conn.id)
+            fencedSwaps.delete(conn.id)
+            swapErrorReported.delete(conn.id)
+            if (statuses.get(conn.id)?.state === 'error') statuses.delete(conn.id)
+          } finally {
+            swappingConnections.delete(conn.id)
+          }
+        })
+        } catch (error) {
+          const liveConn = connections()[connId]
+          if (!fencedSwaps.has(connId) && !pendingDurableStateSwaps.has(connId)
+            && liveConn?.pendingAccountSwap === undefined && liveConn?.pendingCursorReset !== true
+            && liveConn?.enabled !== false) {
+            void sync()
+          }
+          throw error
+        }
+        await sync()
+        return { status: 'done', id: connId }
+      }
+      // Re-validate bot after the up-to-35s loginWait before persisting a new connection.
+      const freshBot = rt.botOf(bot.id)
+      if (freshBot === undefined) throw new Error('Choose a Bot first')
       // Confirmed: create the connection with the platform credentials the
       // login returned, paired with the scanning owner — no review needed.
       const conn = {
         id: `im_${randomBytes(4).toString('hex')}`,
         platform: platform.id,
         account: login.connection.account,
-        botId: bot.id,
+        botId: freshBot.id,
         settings: login.connection.settings ?? {},
         secrets: {},
         enabled: true,
@@ -4363,13 +4902,32 @@ export function install(rt) {
         chats: login.owner === undefined ? {} : { [login.owner.id]: { kind: 'direct', title: login.owner.name, at: Date.now() } },
         createdAt: Date.now(),
       }
-      for (const [key, value] of Object.entries(login.connection.secrets ?? {})) {
-        const name = secretName(conn, key)
-        await rt.secretEndpoint('secret-set', { name, value, purpose: `${platform.name} IM bot`, scope: [] })
-        conn.secrets[key] = name
+      const writtenSecrets = []
+      try {
+        for (const [key, value] of Object.entries(login.connection.secrets ?? {})) {
+          const name = secretName(conn, key)
+          await rt.secretEndpoint('secret-set', { name, value, purpose: `${platform.name} IM bot`, scope: [] })
+          conn.secrets[key] = name
+          writtenSecrets.push(name)
+        }
+        await rt.save({
+          required: true,
+          stage: () => {
+            const conns = connections()
+            conns[conn.id] = conn
+            return () => { delete conns[conn.id] }
+          },
+          commit: () => { connections()[conn.id] = conn },
+        })
+      } catch (error) {
+        if (error?.published !== true) {
+          delete connections()[conn.id]
+          for (const name of writtenSecrets) {
+            await rt.secretEndpoint('secret-delete', { name }).catch(() => {})
+          }
+        }
+        throw error
       }
-      connections()[conn.id] = conn
-      await rt.save()
       await sync()
       return { status: 'done', id: conn.id }
     },
@@ -4378,8 +4936,8 @@ export function install(rt) {
   const dispatchEndpoint = async (endpoint, body) => {
     const result = await endpoints[endpoint]?.(body ?? {})
     if (result === undefined) throw new Error(`Unknown endpoint ${endpoint}`)
-    if (endpoint !== 'im-retry') void sync()
-    void diffCards()
+    if (endpoint !== 'im-retry' && endpoint !== 'im-clear-failed' && endpoint !== 'im-login-cancel') void sync()
+    if (endpoint !== 'im-clear-failed' && endpoint !== 'im-login-cancel') void diffCards()
     return result
   }
   const imEndpoint = (endpoint, body) => trackOutbound(dispatchEndpoint(endpoint, body))
@@ -4994,10 +5552,52 @@ export function install(rt) {
   }, 'ds-bot: im')
 
   const imView = () => ({ connections: Object.values(connections()).map(viewOf), platforms: IM_PLATFORMS.filter(platform => adaptersFor().includes(platform.id)).map(platform => platform.id) })
-  const imStatusView = () => Object.fromEntries([...new Set([...statuses.keys(), ...sendStatuses.keys()])].map((id) => {
-    const status = combinedStatus(id)
-    return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
-  }))
+  const imStatusView = () => {
+    const ids = [...new Set([...statuses.keys(), ...sendStatuses.keys(), ...failedSends.keys()])]
+    const entries = []
+    for (const id of ids) {
+      const status = combinedStatus(id)
+      if (status === undefined) continue
+      const adapter = statuses.get(id)
+      const conn = connections()[id]
+      const failedChats = failedSends.get(id)
+      const failedList = []
+      if (failedChats !== undefined) {
+        for (const [chatKey, jobs] of failedChats) {
+          if (!Array.isArray(jobs) || jobs.length === 0) continue
+          const latest = jobs.at(-1)
+          const sendEntry = sendStatuses.get(id)?.get(chatKey)
+          failedList.push({
+            chatKey,
+            count: jobs.length,
+            error: latest?.failedError ?? sendEntry?.error ?? '',
+            permanent: jobs.some(job => job?.failedPermanent === true),
+            at: latest?.failedAt ?? sendEntry?.at ?? status.at,
+          })
+        }
+      }
+      const offReason = conn !== undefined && conn.enabled !== false && !runners.has(id)
+        ? (!hasSecrets(conn) ? (rt.secretStoreStatus?.().locked === true ? 'secrets-locked' : 'missing-secrets')
+          : rt.readOnly() !== undefined ? 'read-only'
+            : undefined)
+        : undefined
+      entries.push([id, {
+        state: status.state,
+        ...(status.error !== undefined ? { error: status.error } : {}),
+        at: status.at,
+        ...(adapter !== undefined ? {
+          connection: {
+            state: adapter.state,
+            ...(adapter.error !== undefined ? { error: adapter.error } : {}),
+            at: adapter.at,
+          },
+        } : {}),
+        ...(failedList.length > 0 ? { failedSends: failedList } : {}),
+        ...(offReason !== undefined ? { offReason } : {}),
+      }])
+    }
+    return Object.fromEntries(entries)
+  }
 
   Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
     taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
