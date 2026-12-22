@@ -47,9 +47,14 @@ export function scanSurfaceCatalogState(session) {
     if (isBaselineCompleteCatalog(source) && entries !== undefined) {
       hasBaseline = true
       latestEntries = entries
+      latestCompactDiffEntries = undefined
     } else if (source.compactDiff === true && entries !== undefined) {
       latestEntries = entries
       latestCompactDiffEntries = entries
+    } else {
+      // A newer non-archived catalog (e.g. `incomplete: true`) supersedes any older
+      // compactDiff so we never roll back to stale entries.
+      latestCompactDiffEntries = undefined
     }
   }
   return {

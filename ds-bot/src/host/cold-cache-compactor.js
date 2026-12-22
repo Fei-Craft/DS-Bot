@@ -186,7 +186,11 @@ export function planColdCacheCompaction(session, {
     surfaceRecords.push({ index, seq, event, message })
 
     if (event.type === 'user/message' && event.data?.source?.kind === 'skill-catalog') {
-      if (event.data.source.compactDiff !== true && event.data.source.archived !== true) {
+      if (
+        event.data.source.compactDiff !== true
+        && event.data.source.archived !== true
+        && event.data.source.incomplete !== true
+      ) {
         latestCompleteCatalogSeq = seq
       }
       continue

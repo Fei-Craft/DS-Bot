@@ -44,10 +44,7 @@ const BLANK_FLOOD_THRESHOLD = 6
 function looksLikeProgressFrames(nonEmptyFrames) {
   if (nonEmptyFrames.length < 3) return false
   const earlier = nonEmptyFrames.slice(0, -1)
-  if (earlier.every(frame => PROGRESS_FRAME_RE.test(frame))) return true
-  const firstPrefix = nonEmptyFrames[0].slice(0, 6)
-  if (firstPrefix.length === 6 && nonEmptyFrames.every(frame => frame.startsWith(firstPrefix))) return true
-  return false
+  return earlier.every(frame => PROGRESS_FRAME_RE.test(frame))
 }
 
 export function stripAnsiAndProgress(text) {

@@ -90,6 +90,9 @@ describe('tool-result-normalize (lossless ingestion)', () => {
   test('preserves raw bare carriage returns that are not terminal progress bars', () => {
     const rawData = `${'A'.repeat(100)}\rB`
     assert.equal(stripAnsiAndProgress(rawData), rawData)
+    // Shared-prefix CR-delimited records (e.g. URLs/CSV/dates) must NOT be collapsed without progress indicators.
+    const crUrls = 'https://example.com/1\rhttps://example.com/2\rhttps://example.com/3'
+    assert.equal(stripAnsiAndProgress(crUrls), crUrls)
     // Multi-frame progress updates (with % or ANSI erase) still collapse to final frame.
     const progress = 'Downloading 10%\rDownloading 50%\rDownloading 100%'
     assert.equal(stripAnsiAndProgress(progress), 'Downloading 100%')
@@ -378,6 +381,25 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'diff only' }],
       source: { kind: 'skill-catalog', form: 'catalog', update: true, compactDiff: true, entries: [{ name: 's1', description: 'd1' }, { name: 's2', description: 'd2' }] },
+    }), { surfaceOp: 'append' })
+    const turn3 = session.append('turn/start', { turn: 3 })
+
+    const plan = planColdCacheCompaction(session, { beforeSeq: turn3.seq })
+    assert.equal(plan.items.some(i => i.seq === baseline.seq), false)
+  })
+
+  test('never archives a complete baseline skill-catalog when only an incomplete catalog follows it', () => {
+    const { session } = createFakeSession()
+    session.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    session.append('turn/start', { turn: 1 })
+    const baseline = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'baseline catalog '.repeat(80) }],
+      source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 's1', description: 'd1' }] },
+    }), { surfaceOp: 'append' })
+    session.append('turn/start', { turn: 2 })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'incomplete catalog update' }],
+      source: { kind: 'skill-catalog', form: 'catalog', update: true, incomplete: true, entries: [{ name: 's1', description: 'd1' }] },
     }), { surfaceOp: 'append' })
     const turn3 = session.append('turn/start', { turn: 3 })
 
