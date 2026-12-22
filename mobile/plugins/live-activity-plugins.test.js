@@ -429,9 +429,10 @@ test('Android native notification channels and live activity support all 8 local
   assert.match(notifyKt, /trimmed == "auto" \|\| trimmed == "system"/, 'DsBotNotifyHelper.kt must treat auto and system as follow-system')
   assert.match(notifyKt, /KEY_LOCALE_SCHEMA_VERSION/, 'DsBotNotifyHelper.kt must migrate legacy v1 KEY_LOCALE on upgrade')
   assert.match(notifyKt, /migrateLegacyLocaleIfNeeded\(p\)/, 'DsBotNotifyHelper.kt must run legacy locale migration before reading or updating channels')
+  assert.match(notifyKt, /if \(stored != null && stored == legacyFollowSystem\)/, 'DsBotNotifyHelper.kt must only clear legacy KEY_LOCALE when it matches v1 follow-system mapping')
   assert.match(liveContentKt, /DsBotNotifyHelper\.normalizeLocale\(/, 'DsBotLiveContent.kt must use DsBotNotifyHelper.normalizeLocale()')
   assert.doesNotMatch(liveActivityKt, /DsBotNotifyHelper\.ensureChannels\(ctx,\s*(?:locale|content\.locale)\)/, 'DsBotLiveActivity.kt must not overwrite persisted KEY_LOCALE with resolved payload locale')
   assert.match(bridgeTs, /pref === 'system' \? 'auto' : pref/, 'refreshNativeLocaleChannels must pass auto in follow-system mode')
-  assert.match(appTsx, /applyBackgroundDeliveryPrefs\(computer\?\.name\)[\s\S]*?\},\s*\[computer,\s*lang\]\)/, 'App.tsx must re-sync background delivery subtitle when lang changes')
+  assert.match(appTsx, /refreshBackgroundSubtitle\(computer\?\.name,\s*computer\?\.hostDeviceId\)[\s\S]*?applyBackgroundDeliveryPrefs\(computer\?\.name,\s*computer\?\.hostDeviceId\)[\s\S]*?\},\s*\[computer,\s*lang\]\)/, 'App.tsx must refresh background subtitle without resetting connection status when only lang changes')
 })
 

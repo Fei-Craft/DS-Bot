@@ -17,7 +17,7 @@ import { ReleaseNotesModal } from './src/ui/ReleaseNotesModal.tsx'
 import { stopBackgroundSync, stopHeadlessKeepalive } from './src/team/background-task.ts'
 import { errorText } from './src/team/link.ts'
 import { refreshNativeLocaleChannels } from './src/team/live-activity-bridge.ts'
-import { applyBackgroundDeliveryPrefs } from './src/team/notification-bridge.ts'
+import { applyBackgroundDeliveryPrefs, refreshBackgroundSubtitle } from './src/team/notification-bridge.ts'
 import { parseOpenChatUrl, type OpenChatLink } from './src/team/notifications.ts'
 import { clearIosBadge, setNativeUiState } from './src/team/notifications-native'
 import { loadSeen } from './src/team/seen.ts'
@@ -152,6 +152,7 @@ function Boot({ lang }: { lang?: string }) {
   const [seenReady, setSeenReady] = useState(false)
   const releaseNotesCheckedRef = useRef(false)
   const uiReadyRef = useRef<Promise<unknown>>(Promise.resolve())
+  const bgPrefsScopeRef = useRef<string | null>(null)
 
   useEffect(() => {
     let active = true
@@ -293,9 +294,14 @@ function Boot({ lang }: { lang?: string }) {
 
   useEffect(() => {
     if (Platform.OS !== 'android') return
-    if (lang !== undefined && (DEMO || computer !== undefined)) {
-      void uiReadyRef.current.then(() => applyBackgroundDeliveryPrefs(computer?.name))
+    if (lang === undefined || (!DEMO && computer === undefined)) return
+    const scopeKey = DEMO ? 'demo' : (computer ? `${computer.hostDeviceId}:${computer.name}` : 'none')
+    if (bgPrefsScopeRef.current === scopeKey) {
+      void uiReadyRef.current.then(() => refreshBackgroundSubtitle(computer?.name, computer?.hostDeviceId))
+      return
     }
+    bgPrefsScopeRef.current = scopeKey
+    void uiReadyRef.current.then(() => applyBackgroundDeliveryPrefs(computer?.name, computer?.hostDeviceId))
   }, [computer, lang])
 
   const actions = useMemo<ComputerActions>(() => ({

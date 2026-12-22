@@ -97,13 +97,18 @@ object DsBotNotifyHelper {
 
   private fun migrateLegacyLocaleIfNeeded(p: SharedPreferences) {
     if (p.getInt(KEY_LOCALE_SCHEMA_VERSION, 0) >= LOCALE_SCHEMA_VERSION) return
-    // v1 persisted resolved locales ("zh"/"en") even in follow-system mode.
-    // Clear stale KEY_LOCALE once on upgrade so boot/notification/Live Activity
-    // paths follow the system locale until JS syncs an explicit preference.
-    p.edit()
-      .remove(KEY_LOCALE)
-      .putInt(KEY_LOCALE_SCHEMA_VERSION, LOCALE_SCHEMA_VERSION)
-      .apply()
+    // v1 only persisted "zh" (for zh* system locales) or "en" (for all other system locales)
+    // even in follow-system mode. Clear KEY_LOCALE only when the stored value matches what v1
+    // follow-system would have written for the current system locale; preserve any explicit
+    // override (such as non-v1 locales like "ja"/"zh-TW", or "en" on a zh device / "zh" on
+    // a non-zh device) until JS runs and syncs the authoritative preference.
+    val stored = normalizeLocale(p.getString(KEY_LOCALE, null))
+    val legacyFollowSystem = if (resolveSystemLocale().startsWith("zh")) "zh" else "en"
+    val editor = p.edit().putInt(KEY_LOCALE_SCHEMA_VERSION, LOCALE_SCHEMA_VERSION)
+    if (stored != null && stored == legacyFollowSystem) {
+      editor.remove(KEY_LOCALE)
+    }
+    editor.apply()
   }
 
   fun resolveEffectiveLocale(context: Context): String {
