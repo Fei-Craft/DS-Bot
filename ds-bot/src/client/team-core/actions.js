@@ -58,7 +58,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       settings: { page, id },
       menu: null,
       palette: null,
-      ...(options?.keepNewChat ? {} : { newChat: null }),
+      ...(options?.keepNewChat || state.settings ? {} : { newChat: null, newChatSection: null }),
     }))
   }
   const MAX_TURN_CLOCK_SESSIONS = 40
@@ -215,7 +215,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     claimReleaseNotes: version => after(call('release-notes-claim', { version })),
     openMemory: (id) => { ui.set(state => ({ ...state, memory: id, menu: null, palette: null })) },
     closeMemory: () => { ui.set(state => (state.memory ? { ...state, memory: null } : state)) },
-    openConnectors: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page: 'connectors', id: null }, menu: null, palette: null, newChat: null })) },
+    openConnectors: () => openSettings('connectors'),
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings('plugins', focus),
     signIn: () => ui.set(state => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),

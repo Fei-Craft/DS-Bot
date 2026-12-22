@@ -2,25 +2,6 @@
 import { agentAvatar, botEngineOf, isLocalRoute, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { t } from './i18n.js'
 
-// In-memory draft stash used when leaving CreateBot to configure a model in Settings
-// so inline Settings navigation (or any unmounting host) restores unsaved fields on return.
-let pendingCreateDraft = null
-
-export function stashCreateBotDraft(draft) {
-  pendingCreateDraft = draft ? { ...draft } : null
-}
-
-export function takeCreateBotDraft(inline = false) {
-  if (!pendingCreateDraft || pendingCreateDraft.inline !== Boolean(inline)) return null
-  const draft = pendingCreateDraft
-  pendingCreateDraft = null
-  return draft
-}
-
-export function clearCreateBotDraft() {
-  pendingCreateDraft = null
-}
-
 export function freshBotName(roster, base = 'New Bot') {
   const taken = new Set(roster.bots.map(bot => bot.name.toLowerCase()))
   if (!taken.has(base.toLowerCase())) return base

@@ -6,7 +6,7 @@ import { DEFAULT_SHAPES, DEFAULT_COLORS } from '../shared/characters.js'
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon } from './icons.js'
 import { useCloseLayer, useEscape } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
-import { clearCreateBotDraft, createPayload, freshBotName, stashCreateBotDraft, startModel, takeCreateBotDraft } from './bot-draft.js'
+import { createPayload, freshBotName, startModel } from './bot-draft.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { defaultPreset, presetState } from './agent-preset.js'
 import { FolderMenu } from './folder-menu.js'
@@ -25,21 +25,21 @@ const randomLook = (avoid = {}) => {
 
 // The new-Bot form: look, identity, workspace, then engine and model. Nothing exists until Create.
 // `inline` drops the pane's header for a form shown inside Settings.
-export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBack, onCreated, inline = false, modal = true }) {
-  const [restored] = useState(() => takeCreateBotDraft(inline))
-  const [look, setLook] = useState(() => restored?.look ?? randomLook())
-  const [image, setImage] = useState(() => restored?.image ?? null)
+export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBack, onCreated, inline = false, modal = true, initialDraft = null, onDraftChange = null }) {
+  const [look, setLook] = useState(() => initialDraft?.look ?? randomLook())
+  const [image, setImage] = useState(() => initialDraft?.image ?? null)
   const [library, setLibrary] = useState(false)
-  const [moreOpen, setMoreOpen] = useState(() => Boolean(restored?.moreOpen))
+  const [moreOpen, setMoreOpen] = useState(() => Boolean(initialDraft?.moreOpen))
   const moreId = useId()
-  const [name, setName] = useState(() => restored?.name ?? start?.name ?? '')
-  const [mode, setMode] = useState(() => restored?.mode ?? 'model')
-  const [model, setModel] = useState(() => restored?.model || startModel(roster))
-  const [agentModel, setAgentModel] = useState(() => restored?.agentModel ?? '')
-  const [ownLook, setOwnLook] = useState(() => Boolean(restored?.ownLook))
-  const [effort, setEffort] = useState(() => restored?.effort)
-  const [agentEffort, setAgentEffort] = useState(() => restored?.agentEffort)
-  const [pickedPreset, setPickedPreset] = useState(() => restored?.pickedPreset)
+  const [name, setName] = useState(() => initialDraft?.name ?? start?.name ?? '')
+  const [mode, setMode] = useState(() => initialDraft?.mode ?? 'model')
+  const defaultModel = startModel(roster)
+  const [model, setModel] = useState(() => initialDraft?.model || defaultModel)
+  const [agentModel, setAgentModel] = useState(() => initialDraft?.agentModel ?? '')
+  const [ownLook, setOwnLook] = useState(() => Boolean(initialDraft?.ownLook))
+  const [effort, setEffort] = useState(() => initialDraft?.effort)
+  const [agentEffort, setAgentEffort] = useState(() => initialDraft?.agentEffort)
+  const [pickedPreset, setPickedPreset] = useState(() => initialDraft?.pickedPreset)
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
   const inheritedPreset = presetState(roster.prefs?.defaultBotPreset, presets, dsBotDefault)
   const usableInheritedPreset = !inheritedPreset.pending && !inheritedPreset.missing && inheritedPreset.broken === undefined
@@ -51,19 +51,20 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const portalRef = inline ? undefined : dialogRef
   const localAgents = useLocalAgents(mode === 'local')
   const [reading, readModels] = useAgentModels(actions)
-  const [role, setRole] = useState(() => restored?.role ?? '')
-  const [instructions, setInstructions] = useState(() => restored?.instructions ?? '')
-  const [workDir, setWorkDir] = useState(() => restored?.workDir ?? '')
-  const [extraDirs, setExtraDirs] = useState(() => restored?.extraDirs ?? [])
+  const [role, setRole] = useState(() => initialDraft?.role ?? '')
+  const [instructions, setInstructions] = useState(() => initialDraft?.instructions ?? '')
+  const [workDir, setWorkDir] = useState(() => initialDraft?.workDir ?? '')
+  const [extraDirs, setExtraDirs] = useState(() => initialDraft?.extraDirs ?? [])
   const local = mode === 'local'
-  const chosen = local ? agentModel : model
+  const activeModel = model || defaultModel
+  const chosen = local ? agentModel : activeModel
   const chosenEffort = local ? agentEffort : effort
   const cancel = () => {
-    clearCreateBotDraft()
+    onDraftChange?.(null)
     onBack?.()
   }
   const closeSheet = () => {
-    clearCreateBotDraft()
+    onDraftChange?.(null)
     actions.closeOverlay()
   }
   useEscape(cancel, inline || modal)
@@ -83,7 +84,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setBusy(true)
     try {
       const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId }))
-      clearCreateBotDraft()
+      onDraftChange?.(null)
       onCreated(bot)
     } catch (failure) {
       setError(failure?.message ?? String(failure))
@@ -120,12 +121,11 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const showConfigureModel = !local && !chosen && !hasApiModels && Boolean(openModels)
   const configureModel = () => {
     if (!openModels) return
-    stashCreateBotDraft({
-      inline: Boolean(inline),
-      look, image, moreOpen, name, mode, model, agentModel, ownLook,
-      effort, agentEffort, pickedPreset, role, instructions, workDir, extraDirs,
-    })
     if (inline) {
+      onDraftChange?.({
+        look, image, moreOpen, name, mode, model: activeModel, agentModel, ownLook,
+        effort, agentEffort, pickedPreset, role, instructions, workDir, extraDirs,
+      })
       openModels()
       return
     }
@@ -164,7 +164,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         if (ref !== agentModel) { setAgentModel(ref); setAgentEffort(undefined) }
         return
       }
-      if (ref !== model) { setModel(ref); setEffort(undefined) }
+      if (ref !== activeModel) { setModel(ref); setEffort(undefined) }
     },
     onPickEffort: picked => (local ? setAgentEffort(picked ?? null) : setEffort(picked ?? null)),
   })

@@ -559,7 +559,7 @@ export function settingsRoutePage(route, env) {
   const { bot, room, section, provider } = route
   if (section) return h('div', { className: 'bt-dsh-section', 'data-page': section.id }, dsh.renderSlot('settings.section', { close, subTarget: route.sub, openModels: () => actions.openSettings('models') }, { only: section.id }))
   if (route.engine) return h('div', { className: 'bt-dsh-section' }, dsh.renderSlot('settings.section', { close, subTarget: route.sub, jump: env.jump }, { only: 'plugins' }))
-  if (route.creatingBot) return h('div', { className: 'bt-settings-form' }, h(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings('bots'), onCreated: created => actions.openSettings('bots', created.id) }))
+  if (route.creatingBot) return h('div', { className: 'bt-settings-form' }, h(CreateBot, { roster, actions, inline: true, initialDraft: env.createBotDraft, onDraftChange: env.setCreateBotDraft, onBack: () => actions.openSettings('bots'), onCreated: created => actions.openSettings('bots', created.id) }))
   if (provider) return h(ProviderPage, { key: provider, route: provider, actions, roster })
   if (route.connector) return h(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster })
   if (bot) return h('div', { className: 'bt-settings-form' }, h(BotSettingsForm, { key: bot.id, bot, roster, actions, run }))

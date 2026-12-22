@@ -187,17 +187,25 @@ test('expanding More options reveals Label, Working folder, Engine, and Agent pr
   assert.deepEqual(localOrder, ['Name', 'Instructions', 'Label', 'Working folder', 'Engine', 'Local agent'])
 })
 
-test('empty model catalog renders inline Configure a model button that keeps New Chat mounted and preserves inline drafts', () => {
+test('empty model catalog renders inline Configure a model button, auto-selects newly configured models on overlay return, and preserves inline drafts via draftRef', () => {
   const openedModels = []
   render({ models: [] }, { actions: { openModels: opts => openedModels.push(opts) } })
+  const field = label => collect(n => (n.type === 'input' || n.type === 'textarea') && n.props['aria-label'] === label)[0]
+  field('Name').props.onChange({ target: { value: 'OverlayBot' } })
   const configure = button('Configure a model')
   assert.ok(configure)
   configure.props.onClick()
   assert.equal(openedModels.length, 1)
   assert.equal(openedModels[0]?.keepNewChat, true)
   assert.match(flatten(concrete).join(' '), /Or pick a model in chat later\./)
-  // Clear stashed draft via Cancel so the next test starts fresh.
-  button('Cancel').props.onClick()
+
+  // While the overlay stays mounted, configuring a model updates roster.models:
+  // CreateBot automatically selects the new default model and hides Configure a model.
+  props.roster = { ...props.roster, models: MODELS }
+  rerender()
+  assert.equal(field('Name').props.value, 'OverlayBot')
+  assert.equal(modelMenuProps.bot.model, MODELS[0].ref)
+  assert.equal(button('Configure a model'), undefined)
 
   const settingsOpened = []
   render({ models: [] }, { actions: { openSettings: (page, id, opts) => settingsOpened.push([page, id, opts]) } })
@@ -208,26 +216,35 @@ test('empty model catalog renders inline Configure a model button that keeps New
   assert.equal(settingsOpened[0][0], 'models')
   assert.equal(settingsOpened[0][1], null)
   assert.equal(settingsOpened[0][2]?.keepNewChat, true)
-  button('Cancel').props.onClick()
 
-  // Inline mode (Settings -> Team -> Bots -> New Bot) stashes the draft before navigating
-  // to Models and restores Name, Instructions, and More options when remounted.
+  // Inline mode (Settings -> Team -> Bots -> New Bot) hands the draft to its host via
+  // onDraftChange before navigating to Models and restores fields from initialDraft on remount.
+  let hostDraft = null
   let inlineOpened = 0
-  render({ models: [] }, { inline: true, actions: { openModels: () => { inlineOpened += 1 } } })
-  const field = label => collect(n => (n.type === 'input' || n.type === 'textarea') && n.props['aria-label'] === label)[0]
+  render({ models: [] }, { inline: true, initialDraft: hostDraft, onDraftChange: next => { hostDraft = next }, actions: { openModels: () => { inlineOpened += 1 } } })
   field('Name').props.onChange({ target: { value: 'DraftBot' } })
   field('Instructions').props.onChange({ target: { value: 'Keep my draft.' } })
   expandMore()
   button('Configure a model').props.onClick()
   assert.equal(inlineOpened, 1)
+  assert.equal(hostDraft?.name, 'DraftBot')
 
-  // Remount inline CreateBot after configuring a model: draft is restored and the new model is picked.
-  render({ models: MODELS }, { inline: true, actions: { openModels: () => {} } })
+  // Remount inline CreateBot with the host's initialDraft after configuring a model:
+  // draft is restored and the newly configured model is picked.
+  render({ models: MODELS }, { inline: true, initialDraft: hostDraft, onDraftChange: next => { hostDraft = next }, actions: { openModels: () => {} } })
   assert.equal(field('Name').props.value, 'DraftBot')
   assert.equal(field('Instructions').props.value, 'Keep my draft.')
   assert.equal(moreButton().props['aria-expanded'], true)
+  assert.equal(modelMenuProps.bot.model, MODELS[0].ref)
   assert.equal(button('Configure a model'), undefined)
   button('Cancel').props.onClick()
+  assert.equal(hostDraft, null)
+
+  // A fresh host (e.g. after Settings closes via X/Escape/backdrop) passes initialDraft: null
+  // and starts clean with no leaked draft.
+  render({ models: [] }, { inline: true, initialDraft: null, onDraftChange: next => { hostDraft = next }, actions: { openModels: () => {} } })
+  assert.equal(field('Name').props.value, '')
+  assert.equal(field('Instructions').props.value, '')
 
   // When a model is already configured, Configure a model is not shown.
   render({ models: MODELS }, { actions: { openSettings: page => settingsOpened.push(page) } })

@@ -14,7 +14,6 @@ import { closeActiveQuotaPopover, warmClientQuotas } from './quota-strip.js'
 import { OverviewPage, UsagePage } from './settings-pages.js'
 import { settingSelector } from './settings-live.js'
 import { FILLS } from './settings-look.js'
-import { clearCreateBotDraft } from './bot-draft.js'
 import { dshPages, hasSection, PageBoundary, settingsPage, settingsPageAvailable, settingsRoute, settingsRoutePage } from './settings-part.js'
 export { dshPages, GeneralPage, settingsPageAvailable } from './settings-part.js'
 
@@ -149,6 +148,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   const scrollRef = useRef(null)
   const pluginsView = useRef(null)
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
+  const [createBotDraft, setCreateBotDraft] = useState(null)
   const tourNonceRef = useRef(1)
   const tourRef = useRef(tour)
   tourRef.current = tour
@@ -205,7 +205,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   }, [])
   // Closing Settings under a first walkthrough counts as having seen it.
   const close = useCallback(() => {
-    clearCreateBotDraft()
+    setCreateBotDraft(null)
     connectorStateRef.current.nav = null
     connectorStateRef.current.scrollTop = null
     dismissTour()
@@ -355,6 +355,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   useEffect(() => {
     if (leaving) {
       pendingSettingRef.current = null
+      setCreateBotDraft(null)
       connectorStateRef.current.nav = null
       connectorStateRef.current.scrollTop = null
       clearSearchHighlight()
@@ -782,7 +783,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   }))
 
   const env = {
-    roster, actions, run, dsh, useUpdate, close, deviceSaves, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'),
+    roster, actions, run, dsh, useUpdate, close, deviceSaves, jump, pluginsView, connectorStateRef, createBotDraft, setCreateBotDraft, startTour: () => startTour('full'),
     openAdvanced: advancedToken, openMoreColors: moreColorsToken, resetShortcuts: shortcutsResetToken,
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }

@@ -40674,7 +40674,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       settings: { page, id },
       menu: null,
       palette: null,
-      ...options?.keepNewChat ? {} : { newChat: null }
+      ...options?.keepNewChat || state.settings ? {} : { newChat: null, newChatSection: null }
     }));
   };
   const MAX_TURN_CLOCK_SESSIONS = 40;
@@ -40854,9 +40854,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     closeMemory: () => {
       ui.set((state) => state.memory ? { ...state, memory: null } : state);
     },
-    openConnectors: () => {
-      ui.set((state) => ({ ...state, ...clearShortcutsPatch(state), settings: { page: "connectors", id: null }, menu: null, palette: null, newChat: null }));
-    },
+    openConnectors: () => openSettings("connectors"),
     hasPlugins: () => true,
     openPlugins: (focus = null) => openSettings("plugins", focus),
     signIn: () => ui.set((state) => ({ ...state, signIn: (state.signIn ?? 0) + 1 })),
@@ -71251,19 +71249,6 @@ var SECRET_CSS = `
 
 // src/client/bot-draft.js
 init_i18n();
-var pendingCreateDraft = null;
-function stashCreateBotDraft(draft) {
-  pendingCreateDraft = draft ? { ...draft } : null;
-}
-function takeCreateBotDraft(inline = false) {
-  if (!pendingCreateDraft || pendingCreateDraft.inline !== Boolean(inline)) return null;
-  const draft = pendingCreateDraft;
-  pendingCreateDraft = null;
-  return draft;
-}
-function clearCreateBotDraft() {
-  pendingCreateDraft = null;
-}
 function freshBotName(roster, base = "New Bot") {
   const taken = new Set(roster.bots.map((bot) => bot.name.toLowerCase()));
   if (!taken.has(base.toLowerCase())) return base;
@@ -92850,21 +92835,21 @@ var randomLook = (avoid = {}) => {
   const colors = DEFAULT_COLORS.filter((color) => color !== avoid.color);
   return { shape: pick(shapes), color: pick(colors) };
 };
-function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCreated, inline = false, modal = true }) {
-  const [restored] = (0, import_react84.useState)(() => takeCreateBotDraft(inline));
-  const [look, setLook] = (0, import_react84.useState)(() => restored?.look ?? randomLook());
-  const [image, setImage] = (0, import_react84.useState)(() => restored?.image ?? null);
+function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCreated, inline = false, modal = true, initialDraft: initialDraft2 = null, onDraftChange = null }) {
+  const [look, setLook] = (0, import_react84.useState)(() => initialDraft2?.look ?? randomLook());
+  const [image, setImage] = (0, import_react84.useState)(() => initialDraft2?.image ?? null);
   const [library, setLibrary] = (0, import_react84.useState)(false);
-  const [moreOpen, setMoreOpen] = (0, import_react84.useState)(() => Boolean(restored?.moreOpen));
+  const [moreOpen, setMoreOpen] = (0, import_react84.useState)(() => Boolean(initialDraft2?.moreOpen));
   const moreId = (0, import_react84.useId)();
-  const [name, setName] = (0, import_react84.useState)(() => restored?.name ?? start?.name ?? "");
-  const [mode, setMode] = (0, import_react84.useState)(() => restored?.mode ?? "model");
-  const [model, setModel] = (0, import_react84.useState)(() => restored?.model || startModel(roster));
-  const [agentModel, setAgentModel] = (0, import_react84.useState)(() => restored?.agentModel ?? "");
-  const [ownLook, setOwnLook] = (0, import_react84.useState)(() => Boolean(restored?.ownLook));
-  const [effort, setEffort] = (0, import_react84.useState)(() => restored?.effort);
-  const [agentEffort, setAgentEffort] = (0, import_react84.useState)(() => restored?.agentEffort);
-  const [pickedPreset, setPickedPreset] = (0, import_react84.useState)(() => restored?.pickedPreset);
+  const [name, setName] = (0, import_react84.useState)(() => initialDraft2?.name ?? start?.name ?? "");
+  const [mode, setMode] = (0, import_react84.useState)(() => initialDraft2?.mode ?? "model");
+  const defaultModel = startModel(roster);
+  const [model, setModel] = (0, import_react84.useState)(() => initialDraft2?.model || defaultModel);
+  const [agentModel, setAgentModel] = (0, import_react84.useState)(() => initialDraft2?.agentModel ?? "");
+  const [ownLook, setOwnLook] = (0, import_react84.useState)(() => Boolean(initialDraft2?.ownLook));
+  const [effort, setEffort] = (0, import_react84.useState)(() => initialDraft2?.effort);
+  const [agentEffort, setAgentEffort] = (0, import_react84.useState)(() => initialDraft2?.agentEffort);
+  const [pickedPreset, setPickedPreset] = (0, import_react84.useState)(() => initialDraft2?.pickedPreset);
   const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions);
   const inheritedPreset = presetState(roster.prefs?.defaultBotPreset, presets, dsBotDefault);
   const usableInheritedPreset = !inheritedPreset.pending && !inheritedPreset.missing && inheritedPreset.broken === void 0;
@@ -92876,19 +92861,20 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const portalRef = inline ? void 0 : dialogRef;
   const localAgents = useLocalAgents(mode === "local");
   const [reading, readModels] = useAgentModels(actions);
-  const [role, setRole] = (0, import_react84.useState)(() => restored?.role ?? "");
-  const [instructions, setInstructions] = (0, import_react84.useState)(() => restored?.instructions ?? "");
-  const [workDir, setWorkDir] = (0, import_react84.useState)(() => restored?.workDir ?? "");
-  const [extraDirs, setExtraDirs] = (0, import_react84.useState)(() => restored?.extraDirs ?? []);
+  const [role, setRole] = (0, import_react84.useState)(() => initialDraft2?.role ?? "");
+  const [instructions, setInstructions] = (0, import_react84.useState)(() => initialDraft2?.instructions ?? "");
+  const [workDir, setWorkDir] = (0, import_react84.useState)(() => initialDraft2?.workDir ?? "");
+  const [extraDirs, setExtraDirs] = (0, import_react84.useState)(() => initialDraft2?.extraDirs ?? []);
   const local = mode === "local";
-  const chosen = local ? agentModel : model;
+  const activeModel = model || defaultModel;
+  const chosen = local ? agentModel : activeModel;
   const chosenEffort = local ? agentEffort : effort;
   const cancel = () => {
-    clearCreateBotDraft();
+    onDraftChange?.(null);
     onBack?.();
   };
   const closeSheet = () => {
-    clearCreateBotDraft();
+    onDraftChange?.(null);
     actions.closeOverlay();
   };
   useEscape(cancel, inline || modal);
@@ -92908,7 +92894,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
     setBusy(true);
     try {
       const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? void 0 : pickedPreset, ownLook, sectionId: start?.sectionId }));
-      clearCreateBotDraft();
+      onDraftChange?.(null);
       onCreated(bot);
     } catch (failure) {
       setError(failure?.message ?? String(failure));
@@ -92944,25 +92930,24 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const showConfigureModel = !local && !chosen && !hasApiModels && Boolean(openModels);
   const configureModel = () => {
     if (!openModels) return;
-    stashCreateBotDraft({
-      inline: Boolean(inline),
-      look,
-      image,
-      moreOpen,
-      name,
-      mode,
-      model,
-      agentModel,
-      ownLook,
-      effort,
-      agentEffort,
-      pickedPreset,
-      role,
-      instructions,
-      workDir,
-      extraDirs
-    });
     if (inline) {
+      onDraftChange?.({
+        look,
+        image,
+        moreOpen,
+        name,
+        mode,
+        model: activeModel,
+        agentModel,
+        ownLook,
+        effort,
+        agentEffort,
+        pickedPreset,
+        role,
+        instructions,
+        workDir,
+        extraDirs
+      });
       openModels();
       return;
     }
@@ -92991,7 +92976,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         }
         return;
       }
-      if (ref !== model) {
+      if (ref !== activeModel) {
         setModel(ref);
         setEffort(void 0);
       }
@@ -108897,7 +108882,7 @@ function settingsRoutePage(route, env) {
   const { bot, room: room2, section, provider } = route;
   if (section) return (0, import_react107.createElement)("div", { className: "bt-dsh-section", "data-page": section.id }, dsh.renderSlot("settings.section", { close, subTarget: route.sub, openModels: () => actions.openSettings("models") }, { only: section.id }));
   if (route.engine) return (0, import_react107.createElement)("div", { className: "bt-dsh-section" }, dsh.renderSlot("settings.section", { close, subTarget: route.sub, jump: env.jump }, { only: "plugins" }));
-  if (route.creatingBot) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(CreateBot, { roster, actions, inline: true, onBack: () => actions.openSettings("bots"), onCreated: (created) => actions.openSettings("bots", created.id) }));
+  if (route.creatingBot) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(CreateBot, { roster, actions, inline: true, initialDraft: env.createBotDraft, onDraftChange: env.setCreateBotDraft, onBack: () => actions.openSettings("bots"), onCreated: (created) => actions.openSettings("bots", created.id) }));
   if (provider) return (0, import_react107.createElement)(ProviderPage, { key: provider, route: provider, actions, roster });
   if (route.connector) return (0, import_react107.createElement)(ConnectorsPage, { key: route.connector, route: route.connector, routeStateRef: env.connectorStateRef, actions, roster });
   if (bot) return (0, import_react107.createElement)("div", { className: "bt-settings-form" }, (0, import_react107.createElement)(BotSettingsForm, { key: bot.id, bot, roster, actions, run: run2 }));
@@ -108955,6 +108940,7 @@ function useLive2({ env, start }) {
   const [error, setError] = (0, import_react108.useState)("");
   const pluginsView = (0, import_react108.useRef)(env.plugins ?? null);
   const connectorStateRef = (0, import_react108.useRef)({ nav: null, scrollTop: null });
+  const [createBotDraft, setCreateBotDraft] = (0, import_react108.useState)(null);
   const at3 = trail.at(-1);
   const go = (0, import_react108.useCallback)((page, id = null) => setTrail((list) => {
     const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
@@ -108977,7 +108963,7 @@ function useLive2({ env, start }) {
       setError("");
       setTrail((list) => list.slice(0, -1));
     },
-    env: { ...env, actions, run: run2, pluginsView, connectorStateRef, jump: trail.length },
+    env: { ...env, actions, run: run2, pluginsView, connectorStateRef, createBotDraft, setCreateBotDraft, jump: trail.length },
     error: error ? (0, import_react108.createElement)("div", { className: "bt-error", role: "alert" }, error) : null
   };
 }
@@ -109242,6 +109228,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const scrollRef = (0, import_react109.useRef)(null);
   const pluginsView = (0, import_react109.useRef)(null);
   const connectorStateRef = (0, import_react109.useRef)({ nav: null, scrollTop: null });
+  const [createBotDraft, setCreateBotDraft] = (0, import_react109.useState)(null);
   const tourNonceRef = (0, import_react109.useRef)(1);
   const tourRef = (0, import_react109.useRef)(tour);
   tourRef.current = tour;
@@ -109291,7 +109278,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     setTour(null);
   }, []);
   const close = (0, import_react109.useCallback)(() => {
-    clearCreateBotDraft();
+    setCreateBotDraft(null);
     connectorStateRef.current.nav = null;
     connectorStateRef.current.scrollTop = null;
     dismissTour();
@@ -109419,6 +109406,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   (0, import_react109.useEffect)(() => {
     if (leaving) {
       pendingSettingRef.current = null;
+      setCreateBotDraft(null);
       connectorStateRef.current.nav = null;
       connectorStateRef.current.scrollTop = null;
       clearSearchHighlight();
@@ -109855,6 +109843,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     jump,
     pluginsView,
     connectorStateRef,
+    createBotDraft,
+    setCreateBotDraft,
     startTour: () => startTour("full"),
     openAdvanced: advancedToken,
     openMoreColors: moreColorsToken,

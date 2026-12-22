@@ -121,17 +121,32 @@ test('Retry after a failed turn asks the host to resume the Bot, with nothing bu
 
 test('openModels opens DS Bot settings on the Models page and closes the menus', () => {
   const { actions, ui } = bench()
-  actions.openNewChat('create')
+  actions.openNewChat('create', 'sec-1')
   assert.equal(ui.getSnapshot().newChat, 'create')
   // Opening Models with keepNewChat preserves the Create Bot overlay underneath Settings.
   actions.openModels({ keepNewChat: true })
   assert.deepEqual(ui.getSnapshot().settings, { page: 'models', id: null })
   assert.equal(ui.getSnapshot().menu, null)
   assert.equal(ui.getSnapshot().newChat, 'create')
-  // Default openModels / openSettings still clears newChat.
+  // Navigating within already-open Settings (provider row, other pages, connectors) keeps newChat alive.
+  actions.openSettings('models', 'provider:deepseek')
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'models', id: 'provider:deepseek' })
+  assert.equal(ui.getSnapshot().newChat, 'create')
+  actions.openSettings('local-agents')
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'local-agents', id: null })
+  assert.equal(ui.getSnapshot().newChat, 'create')
+  actions.openConnectors()
+  assert.deepEqual(ui.getSnapshot().settings, { page: 'connectors', id: null })
+  assert.equal(ui.getSnapshot().newChat, 'create')
+  // Closing Settings returns to the kept-alive Create Bot overlay.
+  actions.closeSettings()
+  assert.equal(ui.getSnapshot().settings, null)
+  assert.equal(ui.getSnapshot().newChat, 'create')
+  // Opening Settings fresh (when Settings is closed) without keepNewChat still clears newChat.
   actions.openModels()
   assert.deepEqual(ui.getSnapshot().settings, { page: 'models', id: null })
   assert.equal(ui.getSnapshot().newChat, null)
+  assert.equal(ui.getSnapshot().newChatSection, null)
   // Without a destination Settings opens on its front page, the input.
   actions.openSettings()
   assert.deepEqual(ui.getSnapshot().settings, { page: 'overview', id: null })
