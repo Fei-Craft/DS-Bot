@@ -30,7 +30,7 @@ const bare = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: 'n
 
 export const DIALOG_VARIANTS = Object.freeze({
   modal: mask('MODAL', 'dim', ESCAPE_PRIORITY.DIALOG),
-  confirm: { ...mask('ALERT', 'dim', ESCAPE_PRIORITY.MODAL_CHILD), role: 'alertdialog', trap: true, size: 'sm' },
+  confirm: { ...mask('ALERT', 'dim', ESCAPE_PRIORITY.MODAL_CHILD), role: 'alertdialog', size: 'sm' },
   console: mask('CONSOLE', 'blur', ESCAPE_PRIORITY.DIALOG),
   palette: mask('PALETTE', 'dim', ESCAPE_PRIORITY.PALETTE),
   sheet: bare(null, ESCAPE_PRIORITY.DIALOG, 'none'),

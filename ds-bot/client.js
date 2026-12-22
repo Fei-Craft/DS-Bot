@@ -47973,16 +47973,20 @@ function useInert(ref, active) {
     return () => releaseInert(element);
   }, [ref, active]);
 }
+var containsNode = (parent, node) => Boolean(parent?.contains?.(node));
+var focusNoScroll = (el) => {
+  el?.focus?.({ preventScroll: true });
+};
 var FOCUSABLE_SELECTOR = "button,input,select,textarea,a[href],[tabindex],[contenteditable],summary,audio[controls],video[controls]";
 function isElementFocusable(element, doc, requireRects) {
   if (!element || typeof element.focus !== "function") return false;
   if (element.tabIndex < 0) return false;
-  if (typeof element.matches === "function" && element.matches(":disabled")) return false;
+  if (element.matches?.(":disabled")) return false;
   if (element.disabled === true || element.hidden === true) return false;
-  if (typeof element.closest === "function" && (element.closest("[inert]") || element.closest("[hidden]"))) return false;
+  if (element.closest?.("[inert],[hidden]")) return false;
   const style = doc?.defaultView?.getComputedStyle?.(element);
   if (style && (style.display === "none" || style.visibility === "hidden")) return false;
-  if (requireRects && typeof element.getClientRects === "function" && element.getClientRects().length === 0) return false;
+  if (requireRects && element.getClientRects?.().length === 0) return false;
   return true;
 }
 function collectFocusableControls(roots, doc) {
@@ -48007,30 +48011,11 @@ function activeModalsIn(doc) {
 }
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc);
-  if (modals.length === 0) return false;
-  let selfIdx = modals.indexOf(container);
-  if (selfIdx >= 0) {
-    for (let i = selfIdx + 1; i < modals.length; i += 1) {
-      const modal = modals[i];
-      if (modal === container) continue;
-      if (typeof container.contains === "function" && container.contains(modal) && modal.getAttribute?.("aria-modal") !== "true") continue;
-      return true;
-    }
-    return false;
-  }
-  for (let i = 0; i < modals.length; i += 1) {
-    const modal = modals[i];
-    if (typeof container.contains === "function" && container.contains(modal)) {
-      selfIdx = i;
-    }
-  }
-  if (selfIdx < 0) return modals.length > 0;
-  for (let i = selfIdx + 1; i < modals.length; i += 1) {
-    const modal = modals[i];
-    if (modal === container || typeof container.contains === "function" && container.contains(modal)) continue;
-    return true;
-  }
-  return false;
+  if (!modals.length) return false;
+  const selfIdx = modals.indexOf(container);
+  if (selfIdx >= 0) return modals.slice(selfIdx + 1).some((m) => !containsNode(container, m) || m.getAttribute?.("aria-modal") === "true");
+  const last = modals.findLastIndex((m) => containsNode(container, m));
+  return last < 0 || last < modals.length - 1;
 }
 function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isolateRootRef, autoFocus = true } = {}) {
   const trapActiveRef = (0, import_react6.useRef)(false);
@@ -48043,20 +48028,18 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     const returnFocus = doc.activeElement;
     const restorePreviousFocus = () => {
       const activeEl = doc.activeElement;
-      const insideClosing = Boolean(container && typeof container.contains === "function" && container.contains(activeEl));
-      const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || insideClosing;
+      const shouldRestore = !activeEl || activeEl === doc.body || activeEl === doc.documentElement || containsNode(container, activeEl);
       if (!shouldRestore) return;
-      const remainingModals = activeModalsIn(doc).filter((m) => m !== container && !(container && typeof container.contains === "function" && container.contains(m)));
+      const remainingModals = activeModalsIn(doc).filter((m) => m !== container && !containsNode(container, m));
       if (returnFocus && returnFocus.isConnected !== false && typeof returnFocus.focus === "function" && !returnFocus.closest?.("[inert]")) {
-        if (remainingModals.length === 0 || remainingModals.some((m) => typeof m.contains === "function" && m.contains(returnFocus))) {
-          returnFocus.focus({ preventScroll: true });
+        if (remainingModals.length === 0 || remainingModals.some((m) => containsNode(m, returnFocus))) {
+          focusNoScroll(returnFocus);
           return;
         }
       }
       const fallbackModal = remainingModals.at(-1);
       if (fallbackModal && !fallbackModal.closest?.("[inert]")) {
-        const controls2 = collectFocusableControls([fallbackModal], doc);
-        (controls2[0] ?? fallbackModal).focus?.({ preventScroll: true });
+        focusNoScroll(collectFocusableControls([fallbackModal], doc)[0] ?? fallbackModal);
       }
     };
     const restoreAfterCommit = () => {
@@ -48069,7 +48052,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       }
     };
     if (!container || !doc.body || typeof doc.addEventListener !== "function") {
-      initialFocusRef?.current?.focus?.({ preventScroll: true });
+      focusNoScroll(initialFocusRef?.current);
       return () => {
         trapActiveRef.current = false;
         restoreAfterCommit();
@@ -48086,7 +48069,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       const nextHeld = /* @__PURE__ */ new Set();
       const walk2 = (element) => {
         if (!element || roots.includes(element)) return;
-        if (roots.some((root) => typeof element.contains === "function" && element.contains(root))) {
+        if (roots.some((root) => containsNode(element, root))) {
           for (const child of element.children ?? []) walk2(child);
         } else {
           nextHeld.add(element);
@@ -48109,15 +48092,10 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
     const focusInside = () => {
       const preferred = initialFocusRef?.current;
       if (preferred && container.contains(preferred) && !preferred.closest?.("[inert]")) {
-        preferred.focus?.({ preventScroll: true });
+        focusNoScroll(preferred);
         return;
       }
-      if (!autoFocus) {
-        container.focus?.({ preventScroll: true });
-        return;
-      }
-      const controls2 = collectFocusableControls(allowedRoots, doc);
-      (controls2[0] ?? container).focus?.({ preventScroll: true });
+      focusNoScroll(autoFocus ? collectFocusableControls(allowedRoots, doc)[0] ?? container : container);
     };
     const isAllowed = (element) => Boolean(element) && allowedRoots.some((root) => root.contains(element));
     const sync2 = () => {
@@ -48130,7 +48108,7 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       const popups = ownedPopups([container]);
       allowedRoots = [container, ...popups];
       const isolationRoot = isolateRootRef?.current;
-      const isolationRoots = isolationRoot && typeof isolationRoot.contains === "function" && isolationRoot.contains(container) ? [isolationRoot, ...popups] : allowedRoots;
+      const isolationRoots = containsNode(isolationRoot, container) ? [isolationRoot, ...popups] : allowedRoots;
       isolateBody(isolationRoots);
       if (!isAllowed(doc.activeElement)) focusInside();
     };
@@ -48149,12 +48127,12 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       event.preventDefault();
       if (popups.length === 0) event.stopPropagation();
       if (controls2.length === 0) {
-        container.focus?.({ preventScroll: true });
+        focusNoScroll(container);
         return;
       }
       const current2 = controls2.indexOf(doc.activeElement);
       const nextIndex = current2 < 0 ? event.shiftKey ? controls2.length - 1 : 0 : (current2 + (event.shiftKey ? -1 : 1) + controls2.length) % controls2.length;
-      controls2[nextIndex]?.focus?.({ preventScroll: true });
+      focusNoScroll(controls2[nextIndex]);
     };
     sync2();
     let observer2 = null;
@@ -49697,7 +49675,7 @@ var mask = (layer, scrim, escapePriority) => ({ layer, scrim, frame: "card", mas
 var bare2 = (layer, escapePriority, dismiss, extra = {}) => ({ layer, scrim: "none", frame: "none", mask: false, trap: false, ariaModal: false, autoFocus: false, escapePriority, dismiss, ...extra });
 var DIALOG_VARIANTS = Object.freeze({
   modal: mask("MODAL", "dim", ESCAPE_PRIORITY.DIALOG),
-  confirm: { ...mask("ALERT", "dim", ESCAPE_PRIORITY.MODAL_CHILD), role: "alertdialog", trap: true, size: "sm" },
+  confirm: { ...mask("ALERT", "dim", ESCAPE_PRIORITY.MODAL_CHILD), role: "alertdialog", size: "sm" },
   console: mask("CONSOLE", "blur", ESCAPE_PRIORITY.DIALOG),
   palette: mask("PALETTE", "dim", ESCAPE_PRIORITY.PALETTE),
   sheet: bare2(null, ESCAPE_PRIORITY.DIALOG, "none"),
