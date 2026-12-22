@@ -1398,3 +1398,320 @@ test('oversized HTTP 200 acknowledgement on sendmessage marks unknown:true to pr
   assert.equal(caught.afterHeaders, true)
   assert.equal(caught.unknown, true, 'oversized HTTP 200 sendmessage ack must be marked unknown to prevent duplicate send retries')
 })
+
+test('WeChat unifies errcode/ret across send, poll, check, and request (including -14 status & -1/429 transient)', async (t) => {
+  const fake = await fakeIlink()
+  t.after(() => fake.close())
+
+  // check() treats errcode -2 identically to ret -2.
+  fake.replies.updates = { errcode: -2, errmsg: 'bad token' }
+  await assert.rejects(
+    () => weixin.check(FIELDS, env(fake)),
+    error => error.permanent === true && /answered -2/.test(error.message),
+  )
+
+  // request() treats errcode 429 as rate-limit with Retry-After.
+  const rateEnv = {
+    ...env(fake),
+    fetch: async () => new Response(JSON.stringify({ errcode: 429 }), { status: 200, headers: { 'retry-after': '3' } }),
+  }
+  await assert.rejects(
+    () => weixin.check(FIELDS, rateEnv),
+    error => error.permanent !== true && error.retryAfter === 3,
+  )
+
+  // send() treats errcode -1 as transient, errcode -14 as permanent + immediately emits session error,
+  // and resumes multi-chunk retries from done.count while reading latest context_token per chunk.
+  const runtime = { cursor: 'c1', contextTokens: { u1: 'tok-1' } }
+  fake.replies.updates = { ret: 0, msgs: [], get_updates_buf: 'c1' }
+  const { env: watched, statuses } = tracked(fake, runtime)
+  const handle = weixin.connect(FIELDS, watched, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+  t.after(() => handle.stop())
+  await until(() => statuses.some(s => s.state === 'ready'))
+
+  let attempts = 0
+  fake.replies['/ilink/bot/sendmessage'] = () => {
+    attempts += 1
+    if (attempts === 1) return { ret: 0, msg_id: 'srv-1' }
+    if (attempts === 2) return { errcode: -1, errmsg: 'system busy' }
+    return { ret: 0, msg_id: 'srv-2' }
+  }
+  const job = { text: `${'A'.repeat(1800)}${'B'.repeat(200)}` }
+  await assert.rejects(
+    () => handle.send({ key: 'u1', kind: 'direct' }, job),
+    error => error.permanent === false && error.parts?.length === 1 && error.parts[0].ids.includes('srv-1'),
+  )
+  const sent = await handle.send({ key: 'u1', kind: 'direct' }, job)
+  assert.equal(attempts, 3, 'retry resumed at chunk 2 without duplicating chunk 1')
+  assert.equal(sent.parts.length, 2)
+  assert.ok(sent.parts[0].ids.includes('srv-1') && sent.parts[1].ids.includes('srv-2'))
+
+  // errcode -14 on send() immediately notifies session-expired error status.
+  fake.replies['/ilink/bot/sendmessage'] = { errcode: -14, errmsg: 'session timeout' }
+  await assert.rejects(
+    () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'expired' }),
+    error => error.permanent === true && /session expired/i.test(error.message),
+  )
+  assert.ok(statuses.some(s => s.state === 'error' && /session expired/i.test(s.error)))
+
+  // getuploadurl transient -1 is retryable (permanent: false).
+  fake.replies['/ilink/bot/getuploadurl'] = { errcode: -1, errmsg: 'busy' }
+  await assert.rejects(
+    () => handle.sendImage({ key: 'u1', kind: 'direct' }, { data: Buffer.from([1, 2, 3]) }),
+    error => error.permanent === false && /busy/.test(error.message),
+  )
+
+  // Pre-stop guard on send/sendImage/sendFile rejects with stopped=true before wire.
+  handle.stop()
+  for (const fn of [
+    () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'late' }),
+    () => handle.sendImage({ key: 'u1', kind: 'direct' }, { data: Buffer.from([1]) }),
+    () => handle.sendFile({ key: 'u1', kind: 'direct' }, { name: 'a.txt', data: Buffer.from('x') }),
+  ]) {
+    await assert.rejects(fn, error => error.stopped === true)
+  }
+})
+
+test('WeChat rejects HTTP 200 HTML on sendmessage (as unknown), getuploadurl, notifystart, and HTTP errors on QR login', async (t) => {
+  const fake = await fakeIlink()
+  t.after(() => fake.close())
+  assert.equal(weixin.imageMaxBytes, 20 * 1024 * 1024)
+
+  // HTML 200 on sendmessage rejects with unknown: true instead of resolving silently.
+  const runtime = { cursor: 'c1', contextTokens: { u1: 'tok-u1' } }
+  fake.replies.updates = { ret: 0, msgs: [], get_updates_buf: 'c1' }
+  const handle = weixin.connect(FIELDS, env(fake, runtime), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => handle.stop())
+  await until(() => fake.calls.some(c => c.path === '/ilink/bot/getupdates'))
+  fake.replies.raw = { '/ilink/bot/sendmessage': '<html>502 gateway</html>', '/ilink/bot/getuploadurl': '<html>proxy</html>' }
+  await assert.rejects(
+    () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'hello' }),
+    error => error.unknown === true && /unreadable/.test(error.message),
+  )
+  await assert.rejects(
+    () => handle.sendImage({ key: 'u1', kind: 'direct' }, { data: Buffer.from([1, 2, 3]) }),
+    error => /unreadable/.test(error.message),
+  )
+
+  // loginStart / loginWait fail cleanly on HTTP 500/403 and HTML 200 instead of looping waiting forever.
+  const qr500Env = {
+    fetch: async () => new Response('<html>500</html>', { status: 500, headers: { 'content-type': 'text/html' } }),
+    config: { qr: fake.base },
+    runtime: { get: () => ({}), set: () => {} },
+    log: { warn: () => {} },
+  }
+  await assert.rejects(() => weixin.loginStart(qr500Env), error => error.status === 500 && error.permanent === false)
+
+  const qr403Env = { ...qr500Env, fetch: async () => new Response('forbidden', { status: 403 }) }
+  await assert.rejects(() => weixin.loginStart(qr403Env), error => error.status === 403 && error.permanent === true)
+
+  const { loginId } = await weixin.loginStart(env(fake))
+  await assert.rejects(() => weixin.loginWait(loginId, qr500Env), error => error.status === 500 && error.permanent === false)
+  const html200Env = { ...qr500Env, fetch: async () => new Response('<html>login page</html>', { status: 200 }) }
+  await assert.rejects(() => weixin.loginWait(loginId, html200Env), error => /unreadable/.test(error.message))
+})
+
+test('WeChat same-second messages advance context_token, poll ready waits for array msgs, and typing caches ticket + stopTyping', async (t) => {
+  const fake = await fakeIlink()
+  t.after(() => fake.close())
+  const runtime = {}
+  const messages = []
+  const statuses = []
+  let pollIndex = 0
+  fake.replies.updates = () => {
+    pollIndex += 1
+    if (pollIndex === 1) return { ret: 0, get_updates_buf: 'bad-no-msgs' } // malformed: no msgs array
+    if (pollIndex === 2) {
+      return {
+        ret: 0,
+        get_updates_buf: 'c1',
+        msgs: [
+          { from_user_id: 'u1', client_id: 'same-sec-1', create_time: 1700000000, context_token: 'ct-1', item_list: [{ type: 1, text_item: { text: 'first' } }] },
+          { from_user_id: 'u1', client_id: 'same-sec-2', create_time: 1700000000, context_token: 'ct-2', item_list: [{ type: 1, text_item: { text: 'second' } }] },
+        ],
+      }
+    }
+    return { ret: 0, msgs: [], get_updates_buf: 'c1' }
+  }
+  fake.replies['/ilink/bot/getconfig'] = { ret: 0, typing_ticket: 'tk-typing-1' }
+  fake.replies['/ilink/bot/sendtyping'] = { ret: 0 }
+  const handle = weixin.connect(FIELDS, { ...env(fake, runtime), config: { ...env(fake, runtime).config, pollRetryMs: 10 } }, {
+    onMessage: async msg => { messages.push(msg) },
+    onAction: () => {},
+    onStatus: s => statuses.push(s),
+  })
+  t.after(() => handle.stop())
+  await until(() => messages.length === 2 && runtime.cursor === 'c1')
+  assert.equal(runtime.contextTokens.u1, 'ct-2', 'second message in the same Unix second updates context_token')
+  await until(() => pollIndex >= 4)
+  assert.equal(statuses.filter(s => s.state === 'ready').length, 1, 'ready is emitted once after valid array msgs, not flooded per idle poll')
+
+  // typing caches typing_ticket across calls; stopTyping sends status: 2 reusing cached ticket.
+  await handle.typing({ key: 'u1', kind: 'direct' })
+  await handle.typing({ key: 'u1', kind: 'direct' })
+  await handle.stopTyping({ key: 'u1', kind: 'direct' })
+  assert.equal(fake.calls.filter(c => c.path === '/ilink/bot/getconfig').length, 1, 'getconfig cached per chat')
+  const typingCalls = fake.calls.filter(c => c.path === '/ilink/bot/sendtyping')
+  assert.deepEqual(typingCalls.map(c => c.params.status), [1, 1, 2])
+  assert.ok(typingCalls.every(c => c.params.typing_ticket === 'tk-typing-1'))
+})
+
+test('WeChat marks pre-headers TCP reset on sendmessage as unknown: true while preserving parts and keeping ECONNREFUSED retryable', async (t) => {
+  const fake = await fakeIlink()
+  const resetServer = createServer((req) => {
+    req.resume()
+    req.on('end', () => req.socket.destroy())
+  })
+  await new Promise(resolve => resetServer.listen(0, '127.0.0.1', resolve))
+  const resetUrl = `http://127.0.0.1:${resetServer.address().port}/reset`
+  t.after(() => { resetServer.close(); fake.close() })
+
+  const base = env(fake, { contextTokens: { u1: 'ct-1' } })
+  let sendCount = 0
+  let mode = 'chunk2-reset'
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/ilink/bot/sendmessage')) {
+      sendCount += 1
+      if (mode === 'chunk2-reset' && sendCount === 2) return globalThis.fetch(resetUrl, init)
+      if (mode === 'refused') {
+        throw Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' }),
+        })
+      }
+    }
+    return base.fetch(url, init)
+  }
+  const handle = weixin.connect(FIELDS, { ...base, fetch: fetchImpl }, { onMessage() {}, onAction() {}, onStatus() {} })
+  t.after(() => handle.stop())
+  await until(() => fake.calls.some(c => c.path === '/ilink/bot/getupdates'))
+
+  // Two-chunk reply: chunk 1 succeeds, chunk 2 resets TCP before headers -> unknown: true with chunk 1 preserved in parts.
+  const longText = `${'a'.repeat(3900)}\n${'b'.repeat(200)}`
+  await assert.rejects(
+    () => handle.send({ key: 'u1', kind: 'direct' }, { text: longText }),
+    error => error.unknown === true && error.cause !== undefined && Array.isArray(error.parts) && error.parts.length === 1,
+  )
+
+  // Pre-connect ECONNREFUSED stays retryable (unknown !== true).
+  mode = 'refused'
+  await assert.rejects(
+    () => handle.send({ key: 'u1', kind: 'direct' }, { text: 'retryable' }),
+    error => error.unknown !== true && error.permanent !== true,
+  )
+
+  // Pre-connect timeout whose message matches /timed out/i (e.g. UND_ERR_CONNECT_TIMEOUT) stays retryable.
+  mode = 'connect-timeout'
+  const origFetch = fetchImpl
+  const ctHandle = weixin.connect(FIELDS, {
+    ...base,
+    fetch: async (url, init) => {
+      if (String(url).includes('/ilink/bot/sendmessage')) {
+        throw Object.assign(new Error('Connect Timeout Error: timed out'), { code: 'UND_ERR_CONNECT_TIMEOUT' })
+      }
+      return origFetch(url, init)
+    },
+  }, { onMessage() {}, onAction() {}, onStatus() {} })
+  t.after(() => ctHandle.stop())
+  await assert.rejects(
+    () => ctHandle.send({ key: 'u1', kind: 'direct' }, { text: 'connect-timeout-retryable' }),
+    error => error.unknown !== true && error.permanent !== true,
+  )
+})
+
+test('WeChat prevents a cross-restart redelivered untimed message from rolling back a newer persisted context_token', async (t) => {
+  const fake = await fakeIlink()
+  t.after(() => fake.close())
+  const runtime = {}
+
+  // Process 1: deliver an untimed message U (Tu), then a timed message M at t=200 (T2).
+  let p1 = 0
+  fake.replies.updates = () => {
+    p1 += 1
+    if (p1 === 1) {
+      return {
+        ret: 0,
+        get_updates_buf: 'c1',
+        msgs: [
+          { from_user_id: 'u1', client_id: 'untimed-old', context_token: 'ct-old-untimed', item_list: [{ type: 1, text_item: { text: 'untimed' } }] },
+        ],
+      }
+    }
+    if (p1 === 2) {
+      return {
+        ret: 0,
+        get_updates_buf: 'c2',
+        msgs: [
+          { from_user_id: 'u1', client_id: 'timed-new', create_time: 200, context_token: 'ct-new-200', item_list: [{ type: 1, text_item: { text: 'newer' } }] },
+        ],
+      }
+    }
+    return { ret: 0, msgs: [], get_updates_buf: 'c2' }
+  }
+  const h1 = weixin.connect(FIELDS, env(fake, runtime), { onMessage: async () => {}, onAction() {}, onStatus() {} })
+  await until(() => runtime.cursor === 'c2')
+  h1.stop()
+  assert.equal(runtime.contextTokens.u1, 'ct-new-200')
+  assert.equal(runtime.contextTokenTimes.u1, 200)
+
+  // Process 2 (fresh restart, empty in-memory deliveredMsgIds): platform redelivers old untimed U.
+  let p2 = 0
+  fake.replies.updates = () => {
+    p2 += 1
+    if (p2 === 1) {
+      return {
+        ret: 0,
+        get_updates_buf: 'c3',
+        msgs: [
+          { from_user_id: 'u1', client_id: 'untimed-old', context_token: 'ct-old-untimed', item_list: [{ type: 1, text_item: { text: 'untimed redelivery' } }] },
+        ],
+      }
+    }
+    return { ret: 0, msgs: [], get_updates_buf: 'c3' }
+  }
+  const h2 = weixin.connect(FIELDS, env(fake, runtime), { onMessage: async () => {}, onAction() {}, onStatus() {} })
+  t.after(() => h2.stop())
+  await until(() => runtime.cursor === 'c3')
+  assert.equal(runtime.contextTokens.u1, 'ct-new-200', 'redelivered untimed message after restart must not roll back persisted token')
+  await h2.send({ key: 'u1', kind: 'direct' }, { text: 'after redelivery' })
+  const lastSend = fake.calls.filter(c => c.path === '/ilink/bot/sendmessage').at(-1)
+  assert.equal(lastSend.params.msg.context_token, 'ct-new-200', 'live outbound send still uses the newer context_token')
+})
+
+test('WeChat sendMedia stop() during upload cleanup rejects retryably without sending sendmessage or marking unknown', async (t) => {
+  const fake = await fakeIlink()
+  t.after(() => fake.close())
+  const base = env(fake, { contextTokens: { u1: 'ct-1' } })
+  let sendMessageCalls = 0
+  let onUploadBodyCancel
+  const fetchImpl = async (url, init) => {
+    const raw = String(url)
+    if (raw.endsWith('/ilink/bot/getuploadurl')) {
+      return new Response(JSON.stringify({ ret: 0, upload_full_url: `${base.config.cdn}/cdn-upload` }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (raw.endsWith('/cdn-upload')) {
+      const body = new ReadableStream({
+        start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])) },
+        cancel() { onUploadBodyCancel?.() },
+      })
+      return new Response(body, { status: 200, headers: { 'x-encrypted-param': 'enc-param-1' } })
+    }
+    if (raw.endsWith('/ilink/bot/sendmessage')) sendMessageCalls += 1
+    return base.fetch(url, init)
+  }
+  const handle = weixin.connect(FIELDS, { ...base, fetch: fetchImpl }, { onMessage() {}, onAction() {}, onStatus() {} })
+  t.after(() => handle.stop())
+  await until(() => fake.calls.some(c => c.path === '/ilink/bot/getupdates'))
+  onUploadBodyCancel = () => {
+    onUploadBodyCancel = null
+    handle.stop()
+  }
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  await assert.rejects(
+    () => handle.sendImage({ key: 'u1', kind: 'direct' }, { data: png, mediaType: 'image/png', name: 'x.png' }),
+    err => err?.unknown !== true && err?.stopped !== true && err?.permanent !== true && /stopped before delivery/i.test(err?.message ?? ''),
+  )
+  assert.equal(sendMessageCalls, 0, 'sendmessage POST never ran after stop() during upload cleanup')
+})
