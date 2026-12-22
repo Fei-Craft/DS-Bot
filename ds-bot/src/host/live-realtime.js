@@ -191,11 +191,19 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
   return { blocked: false, refs: allowedRefs, blockedEnvRefs }
 }
 
+// The launch environment snapshot has three source layer ids (see
+// @deepseek-ai/dsh-credentials-local's local provider): the inherited process env and
+// the project/user .env fallbacks. When a gateway base URL is active in any layer, a
+// default ref from the same environment carries that gateway's key and must not be
+// sent to the official Realtime origins.
+const ENV_LAYER_CREDENTIAL_SOURCES = new Set(['env', 'project-env', 'user-env'])
+
 const isAllowedCredentialSource = (ref, source, blockedEnvRefs) => {
   if (!blockedEnvRefs.has(ref)) return true
-  // Fail closed when a gateway env URL is active: only explicitly non-env stored
-  // credentials (e.g. source: 'file') may be sent to official Realtime origins.
-  return typeof source === 'string' && source !== '' && source !== 'env'
+  // Fail closed when a gateway env URL is active: only persistent stored credentials
+  // (e.g. source: 'file') may be sent to official Realtime origins. A missing/empty
+  // source still fails closed; non-env provider sources keep their existing behavior.
+  return typeof source === 'string' && source !== '' && !ENV_LAYER_CREDENTIAL_SOURCES.has(source)
 }
 
 async function describeCredential(ctx, refs, blockedEnvRefs = new Set()) {
