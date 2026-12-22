@@ -16,7 +16,7 @@ import {
 import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
-import { isSameLiveTarget } from './live/context-collector.js'
+import { isSameLiveTarget } from './live/target.js'
 
 // -------------------------------------------------------------------------
 // Composer: dictation mic and the voice-chat button. The shell's send

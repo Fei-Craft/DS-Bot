@@ -116567,19 +116567,7 @@ async function openLiveAudioCapture({ preRollMs = 300, maxUtteranceSeconds = 120
   };
 }
 
-// src/client/live/context-collector.js
-var MAX_SELECTION = 400;
-var MAX_TITLE = 120;
-var MAX_URL = 240;
-var clip5 = (value, max) => {
-  const s = typeof value === "string" ? value.trim() : "";
-  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
-};
-var baseName = (filePath) => {
-  const clean = String(filePath ?? "").replace(/[\\/]+$/, "");
-  const sep = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
-  return sep >= 0 ? clean.slice(sep + 1) : clean;
-};
+// src/client/live/target.js
 var resolveRosterBot = (roster, id) => {
   if (!roster || !id) return null;
   if (roster.byId?.[id]) return roster.byId[id];
@@ -116602,6 +116590,20 @@ var isSameLiveTarget = (roster, sessionId, voiceTarget) => {
   if (voiceTarget === currentBot.id || currentBot.sessionId && voiceTarget === currentBot.sessionId) return true;
   const targetBot = resolveRosterBot(roster, voiceTarget);
   return Boolean(targetBot?.id && targetBot.id === currentBot.id);
+};
+
+// src/client/live/context-collector.js
+var MAX_SELECTION = 400;
+var MAX_TITLE = 120;
+var MAX_URL = 240;
+var clip5 = (value, max) => {
+  const s = typeof value === "string" ? value.trim() : "";
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+};
+var baseName = (filePath) => {
+  const clean = String(filePath ?? "").replace(/[\\/]+$/, "");
+  const sep = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  return sep >= 0 ? clean.slice(sep + 1) : clean;
 };
 function collectWorkspaceContext({ ui, roster, sessionId, browserPages, panelVisible } = {}) {
   const context = {};
