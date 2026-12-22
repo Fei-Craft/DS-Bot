@@ -2592,12 +2592,36 @@ describe('update channels and anti-rollback', () => {
       relaunchOptionsForApp({
         platform: 'linux',
         env: { APPIMAGE: '/home/user/Applications/DS-Bot.AppImage' },
-        argv: ['/tmp/.mount_DS-Bot123/ds-bot', '--foo', 'bar'],
+        argv: ['/tmp/.mount_DS-Bot123/ds-bot', '--foo', 'bar', '--', 'extra'],
       }),
-      { execPath: '/home/user/Applications/DS-Bot.AppImage', args: ['--foo', 'bar'] },
+      { execPath: '/home/user/Applications/DS-Bot.AppImage', args: ['--foo', 'bar', '--', 'extra'] },
+    )
+    assert.deepEqual(
+      relaunchOptionsForApp({
+        platform: 'linux',
+        env: { APPIMAGE: '/opt/DS-Bot.AppImage' },
+        argv: ['/tmp/.mount_DS-Bot123/ds-bot'],
+      }),
+      { execPath: '/opt/DS-Bot.AppImage', args: [] },
+    )
+    assert.deepEqual(
+      relaunchOptionsForApp({
+        platform: 'linux',
+        env: { APPIMAGE: '/opt/DS-Bot.AppImage' },
+        argv: null,
+      }),
+      { execPath: '/opt/DS-Bot.AppImage', args: [] },
     )
     assert.equal(
       relaunchOptionsForApp({ platform: 'linux', env: { APPIMAGE: '' }, argv: ['/usr/bin/ds-bot'] }),
+      undefined,
+    )
+    assert.equal(
+      relaunchOptionsForApp({ platform: 'linux', env: { APPIMAGE: '   ' }, argv: ['/usr/bin/ds-bot'] }),
+      undefined,
+    )
+    assert.equal(
+      relaunchOptionsForApp({ platform: 'linux', env: {}, argv: ['/usr/bin/ds-bot'] }),
       undefined,
     )
     assert.equal(
@@ -2605,7 +2629,7 @@ describe('update channels and anti-rollback', () => {
       undefined,
     )
     assert.equal(
-      relaunchOptionsForApp({ platform: 'win32', env: {}, argv: ['C:\\DS Bot\\DS Bot.exe'] }),
+      relaunchOptionsForApp({ platform: 'win32', env: { APPIMAGE: '/ignored' }, argv: ['C:\\DS Bot\\DS Bot.exe'] }),
       undefined,
     )
   })

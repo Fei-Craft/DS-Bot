@@ -2095,6 +2095,18 @@ async function moveRefused(to, workspace) {
   return true
 }
 
+// Self-relaunch after data migration or an aborted update install. On Linux AppImage, bare
+// app.relaunch() spawns process.execPath inside the ephemeral FUSE mount (/tmp/.mount_...) that
+// unmounts as soon as this process quits, so relaunchOptionsForApp() redirects execPath to the
+// persistent $APPIMAGE path.
+function relaunchApp() {
+  relaunching = true
+  writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
+  const options = relaunchOptionsForApp?.()
+  if (options !== undefined) app.relaunch(options)
+  else app.relaunch()
+}
+
 // The move itself, on the start window's moving page. What keeps it from going through is said on
 // a card there, 「没有搬成」, and the app starts again on the old folder: a folder that cannot be
 // used after all, another DSH on the data (the move goes on by itself once it is closed), a copy
@@ -2110,16 +2122,11 @@ async function runMove(to, workspace) {
     await stopHost()
     const from = places.dataDir
     const stay = { kind: 'moveFailed', dataDir: from }
-    const relaunchSelf = () => {
-      relaunching = true
-      writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
-      app.relaunch()
-    }
     // The app may have heard of a team workspace change while the Host stopped.
     const reason = moveReason(to, workspace)
     if (reason !== undefined) {
       await askCard({ ...stay, why: 'place', place: reason, path: to }, { signal })
-      if (!signal.aborted) relaunchSelf()
+      if (!signal.aborted) relaunchApp()
       return
     }
     // Another DSH on the same data would go on writing while the copy is made.
@@ -2128,7 +2135,7 @@ async function runMove(to, workspace) {
       const answer = await askCard({ ...stay, why: 'inUse' }, { signal, settle: until(() => !teamInUse(from), free.signal) })
       free.abort()
       if (answer !== 'settled') {
-        if (!signal.aborted) relaunchSelf()
+        if (!signal.aborted) relaunchApp()
         return
       }
       startWindow.card(undefined)
@@ -2158,7 +2165,7 @@ async function runMove(to, workspace) {
         setProgress(-1)
       }
     }
-    relaunchSelf()
+    relaunchApp()
   })()
   await copying
   copying = undefined
@@ -2186,11 +2193,7 @@ function startUpdates() {
       app.quit()
       return
     }
-    relaunching = true
-    writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
-    const relaunchOpts = relaunchOptionsForApp()
-    if (relaunchOpts !== undefined) app.relaunch(relaunchOpts)
-    else app.relaunch()
+    relaunchApp()
     app.quit()
   }
   if (process.platform === 'darwin') {
