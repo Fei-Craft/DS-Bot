@@ -3354,32 +3354,39 @@ export function install(rt) {
     const route = splitRef(state.prefs.auxiliaryModel)
     if (!route?.model || rt.isLocalAgentRoute?.(route.provider) === true) return undefined
     if (bot !== undefined) {
-      const ownProvider = splitRef(bot.model ?? bot.appliedModel ?? state.prefs.defaultBotModel)?.provider
+      const ownRef = splitRef(bot.model ?? bot.appliedModel ?? state.prefs.defaultBotModel)
+      const ownProvider = ownRef?.provider
       // Local-agent Bots always stay on their own CLI (avoiding duplicate CLI retries
       // and mismatched summary failure cache keys).
       if (ownProvider !== undefined && rt.isLocalAgentRoute?.(ownProvider) === true) return undefined
       // Fail closed for Private Bots: never route to a cross-provider or unknown-provider auxiliary model.
       if (rt.isPrivate?.(bot.id) === true && ownProvider !== route.provider) return undefined
+      // Avoid duplicate retries when auxiliaryModel equals the Bot's own model.
+      if (ownRef !== undefined && ownRef.provider === route.provider && ownRef.model === route.model) return undefined
     }
     return route
   }
 
   const auxiliaryShot = async (bot, system, text, tag, options = {}) => {
     const auxRoute = auxiliaryModelRoute(bot)
-    if (auxRoute === undefined) return botShot(bot, system, text, tag, options)
+    const { validate, ...shotOpts } = options
+    if (auxRoute === undefined) return botShot(bot, system, text, tag, shotOpts)
     try {
-      return await botShot(bot, system, text, tag, { ...options, reviewRoute: auxRoute })
+      const raw = await botShot(bot, system, text, tag, { ...shotOpts, reviewRoute: auxRoute })
+      if (typeof validate !== 'function' || validate(raw)) return raw
+      rt.warn?.('ds-bot: auxiliary model %s/%s returned unparseable reply for memory task, falling back to Bot model', auxRoute.provider, auxRoute.model)
     } catch (error) {
-      if (options.signal?.aborted) throw error
+      if (shotOpts.signal?.aborted) throw error
       rt.warn?.('ds-bot: auxiliary model %s/%s failed for memory task, falling back to Bot model: %s', auxRoute.provider, auxRoute.model, error?.message ?? error)
-      return botShot(bot, system, text, tag, options)
     }
+    return botShot(bot, system, text, tag, shotOpts)
   }
 
   const reviewShot = (bot, system, text, tag, signal, options = {}) => {
     const explicit = splitRef(state.prefs.memoryReviewModel)
     if (explicit?.model && !rt.isLocalAgentRoute?.(explicit.provider)) {
-      return botShot(bot, system, text, tag, { ...options, reviewRoute: explicit, signal })
+      const { validate: _validate, ...shotOpts } = options
+      return botShot(bot, system, text, tag, { ...shotOpts, reviewRoute: explicit, signal })
     }
     return auxiliaryShot(bot, system, text, tag, { ...options, signal })
   }
@@ -3572,7 +3579,18 @@ export function install(rt) {
     const loadedScopes = await settled(async () => Promise.all(Object.entries(panel.scopes).map(async ([tag, scope]) => [tag, await loadScopeAsync(scope)])))
     const { numbered, left } = boundedAskEntries(loadedScopes, text, budget)
     const request = askRequest({ name: panel.name, group: panel.group, numbered, left, language: languageNow(), text })
-    const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), projectMemory(panel.group ? panel.id : undefined, request), panel.tag))
+    const isUsableAskReply = (raw) => {
+      const trimmed = String(raw ?? '').trim()
+      if (trimmed === '') return false
+      const parsed = parseAsk(trimmed)
+      if (parsed.changes.length > 0) return true
+      // If the auxiliary model attempted JSON (starts with `{` or ```json) and parseAsk
+      // fell back to echoing the raw broken JSON as `reply`, reject it so the Bot's own
+      // model can answer cleanly.
+      if ((trimmed.startsWith('{') || /^```(?:json)?\b/i.test(trimmed)) && parsed.reply === trimmed) return false
+      return parsed.reply !== ''
+    }
+    const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), projectMemory(panel.group ? panel.id : undefined, request), panel.tag, { validate: isUsableAskReply }))
     const meta = { source: 'memory panel', by: 'user', added: today() }
     const home = panel.group ? 'group' : 'own'
     const changes = []

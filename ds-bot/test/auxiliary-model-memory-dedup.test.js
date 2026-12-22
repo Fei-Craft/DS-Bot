@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -205,16 +206,20 @@ test('Private Bot inheriting default model fails closed against cross-provider a
   assert.deepEqual(requests.map(r => `${r.provider}/${r.model}`), ['deepseek/v4'])
 })
 
-test('memory-ask, summary, and memory review fallback transparently fall back to Bot own model when auxiliaryModel fails', async (t) => {
+test('memory-ask, summary, and memory review fallback transparently fall back on errors or unparseable replies, and skip duplicate call when auxiliaryModel equals Bot own model', async (t) => {
   const replies = [
     // 1. Auxiliary model fails on memory-ask
     { text: '', finish: 'error', failure: '503 Service Unavailable' },
     // 2. Transparent fallback to Bot own model (deepseek/v4) succeeds
     JSON.stringify({ reply: 'Recovered via own model.', changes: [] }),
-    // 3. Auxiliary model fails on automatic memory review (when memoryReviewModel is unset)
-    { text: '', finish: 'error', failure: 'provider removed' },
-    // 4. Automatic memory review transparently falls back to Bot own model (deepseek/v4)
-    JSON.stringify({ changes: [] }),
+    // 3. Auxiliary model returns broken truncated JSON on memory-ask -> falls back to Bot own model!
+    '{"reply": "truncated json without closing',
+    JSON.stringify({ reply: 'Recovered from broken ask JSON.', changes: [] }),
+    // 4. Auxiliary model returns unparseable non-JSON on automatic memory review -> falls back to Bot own model!
+    'Sorry, I cannot format JSON right now.',
+    JSON.stringify({ changes: [{ op: 'add', text: 'Prefers concise release checklists' }] }),
+    // 5. Same-route guard: auxiliaryModel === Bot own model (deepseek/v4) fails -> called ONCE, NOT twice!
+    { text: '', finish: 'error', failure: '503 own model down' },
   ]
   const { ctx, call, tool, requests, warnings, stop } = start({ replies, config: { memoryReviewDelayMs: 0 } })
   t.after(() => stop())
@@ -222,19 +227,38 @@ test('memory-ask, summary, and memory review fallback transparently fall back to
   await tool('bot_remember', { text: 'Uses Neovim for editing' }, 'b2')
   assert.equal((await call('set-prefs', { auxiliaryModel: 'deepseek/flash' })).ok, true)
 
+  // Error fallback on memory-ask
   const res = await call('memory-ask', { botId: 'b2', text: 'What editor?' })
   assert.equal(res.ok, true)
   assert.equal(res.value.reply, 'Recovered via own model.')
 
-  ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
-  await waitFor(() => requests.length >= 4)
+  // Unparseable JSON fallback on memory-ask
+  const res2 = await call('memory-ask', { botId: 'b2', text: 'What editor again?' })
+  assert.equal(res2.ok, true)
+  assert.equal(res2.value.reply, 'Recovered from broken ask JSON.')
 
-  assert.deepEqual(requests.map(r => `${r.provider}/${r.model}`), ['deepseek/flash', 'deepseek/v4', 'deepseek/flash', 'deepseek/v4'])
+  // Unparseable reply fallback on automatic memory review actually persists the fallback review's entry!
+  ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
+  await waitFor(() => requests.length >= 6)
+  await waitFor(async () => (await call('memory-view', { botId: 'b2' })).value.entries.some(e => e.text.includes('concise release checklists')))
+
+  // Same-route guard: when auxiliaryModel === Bot own model (deepseek/v4), a failure must NOT call deepseek/v4 twice!
+  assert.equal((await call('set-prefs', { auxiliaryModel: 'deepseek/v4' })).ok, true)
+  const beforeSameRoute = requests.length
+  const failedSame = await call('memory-ask', { botId: 'b2', text: 'Will fail once' })
+  assert.equal(failedSame.ok, false)
+  assert.equal(requests.length - beforeSameRoute, 1, 'must NOT retry the exact same route twice when auxiliaryModel === bot.model')
+
+  assert.deepEqual(
+    requests.map(r => `${r.provider}/${r.model}`),
+    ['deepseek/flash', 'deepseek/v4', 'deepseek/flash', 'deepseek/v4', 'deepseek/flash', 'deepseek/v4', 'deepseek/v4'],
+  )
   assert.ok(warnings.some(line => /auxiliary model deepseek\/flash failed/.test(line)))
+  assert.ok(warnings.some(line => /auxiliary model deepseek\/flash returned unparseable reply/.test(line)))
 })
 
 test('autoRecallAsync skips entries already injected by MEMORY_UPDATE_SOURCE in the current epoch', async (t) => {
-  const { ctx, tool, stop } = start()
+  const { ctx, home, call, tool, stop } = start()
   t.after(() => stop())
 
   const preStep = ctx.listeners.get('agent/pre-step').find(listener => /isGroupMemory|memoryUpdate/.test(String(listener)))
@@ -294,10 +318,24 @@ test('autoRecallAsync skips entries already injected by MEMORY_UPDATE_SOURCE in 
   const recallMsg2 = decision2.messages.find(m => m.source?.kind === 'ds-bot-memory-recall')
   assert.equal(recallMsg2, undefined, 'historical ds-bot-memory-update in current epoch must deduplicate autoRecallAsync')
 
-  // Step 4: If that same entry is moved to a topic and edited (preserving entryId!), its text fingerprint changes
-  // so autoRecallAsync MUST recall the updated text instead of suppressing it!
-  const editedId = updateMsg.source.shownKeys[0].split('|')[1]
-  await tool('bot_remember', { text: 'Deploy pipeline uses ArgoCD GitOps rollout on Kubernetes clusters', scope: 'team', topic: 'ops', replace_id: editedId }, 'm1')
+  // Step 4 (REAL, non-vacuous): Move that exact resident team entry to a topic (`memory-layer`)
+  // and edit its text in place (`memory-edit`), verifying on disk that the EXACT SAME entryId
+  // is preserved, then prove autoRecallAsync recalls the edited text because the text fingerprint changed!
+  const [origScope, origId] = updateMsg.source.shownKeys[0].split('|')
+  assert.equal(origScope, 'team')
+  const origText = 'Deploy pipeline uses blue-green canary rollout on Kubernetes clusters'
+  const movedRes = await call('memory-layer', { botId: 'm1', text: origText, always: false })
+  assert.equal(movedRes.ok, true, `memory-layer failed: ${JSON.stringify(movedRes)}`)
+  const sharedTopicPath = join(home, 'memory', 'team', 'shared.md')
+  assert.ok(readFileSync(sharedTopicPath, 'utf8').includes(`id: ${origId}`), 'memory-layer must preserve exact entryId on disk')
+
+  const editedText = 'Deploy pipeline uses ArgoCD GitOps rollout on Kubernetes clusters'
+  const editedRes = await call('memory-edit', { botId: 'm1', scope: 'team', topic: 'shared', text: origText, next: editedText })
+  assert.equal(editedRes.ok, true, `memory-edit failed: ${JSON.stringify(editedRes)}`)
+  const editedDisk = readFileSync(sharedTopicPath, 'utf8')
+  assert.ok(editedDisk.includes(`id: ${origId}`), 'memory-edit must preserve the EXACT same entryId on disk (non-vacuous proof)')
+  assert.ok(editedDisk.includes(editedText))
+
   const editedTurn = createUserMessage({
     content: [{ type: 'text', text: 'How does our Kubernetes ArgoCD GitOps rollout deploy pipeline work?' }],
     source: { kind: 'user' },
@@ -307,35 +345,55 @@ test('autoRecallAsync skips entries already injected by MEMORY_UPDATE_SOURCE in 
     async () => ({ kind: 'enter', messages: [editedTurn] }),
   )
   const recallEdited = decisionEdited.messages.find(m => m.source?.kind === 'ds-bot-memory-recall')
-  assert.ok(recallEdited, 'edited entry with changed text must remain eligible for recall even when entryId is preserved')
+  assert.ok(recallEdited, 'edited entry with changed text must remain eligible for recall even when entryId is identical')
   assert.match(recallEdited.content[0].text, /ArgoCD GitOps rollout/)
 
-  // Step 5: Cross-scope ID collision guard — a bot:b2 entry sharing the same entryId as a team update must NOT be suppressed.
-  await tool('bot_remember', { text: 'Personal Kubernetes cluster credential rotation notes', topic: 'personal' }, 'b2')
+  // Step 5 (REAL, non-vacuous cross-scope collision proof): read the REAL entryId and REAL text hash
+  // of b2's personal entry, inject a team-scoped shownKey with the EXACT SAME entryId AND EXACT SAME
+  // text hash, and prove: (a) team|<id>|<hash> does NOT suppress bot:b2 recall, while (b) bot:b2|<id>|<hash> DOES!
+  const personalText = 'Personal Kubernetes cluster credential rotation notes'
+  await tool('bot_remember', { text: personalText, topic: 'personal' }, 'b2')
+  const personalDisk = readFileSync(join(home, 'memory', 'bots', 'b2', 'personal.md'), 'utf8')
+  const personalIdMatch = /\bid:\s*([a-z0-9]+)/i.exec(personalDisk)
+  assert.ok(personalIdMatch, `expected real entryId on disk in personal.md, got: ${personalDisk}`)
+  const personalId = personalIdMatch[1]
+  const personalHash = createHash('sha256').update(personalText).digest('hex').slice(0, 12)
+
   const botPersonalTurn = createUserMessage({
     content: [{ type: 'text', text: 'What are my personal Kubernetes cluster credential rotation notes?' }],
     source: { kind: 'user' },
   })
-  const fakeSameIdTeamUpdate = createUserMessage({
-    content: [{ type: 'text', text: 'fake team update' }],
-    source: { kind: 'ds-bot-memory-update', form: 'snapshot', epoch: 0, shownKeys: [`team|${editedId}|000000000000`] },
+  const collidingTeamUpdate = createUserMessage({
+    content: [{ type: 'text', text: 'colliding team update' }],
+    source: { kind: 'ds-bot-memory-update', form: 'snapshot', epoch: 0, shownKeys: [`team|${personalId}|${personalHash}`] },
   })
   const decisionCrossScope = await preStep(
-    { agent: { id: 'b2', session: { deriveMessages: () => [ownSnap, warmupUser, fakeSameIdTeamUpdate, botPersonalTurn] } }, messages: [botPersonalTurn], step: 5, signal: AbortSignal.timeout(10_000) },
+    { agent: { id: 'b2', session: { deriveMessages: () => [ownSnap, warmupUser, collidingTeamUpdate, botPersonalTurn] } }, messages: [botPersonalTurn], step: 5, signal: AbortSignal.timeout(10_000) },
     async () => ({ kind: 'enter', messages: [botPersonalTurn] }),
   )
   const recallCrossScope = decisionCrossScope.messages.find(m => m.source?.kind === 'ds-bot-memory-recall')
-  assert.ok(recallCrossScope, 'team-scoped shownKey must not suppress bot-scoped recall')
+  assert.ok(recallCrossScope, 'team-scoped shownKey with IDENTICAL id and text hash must NOT suppress bot:b2 recall')
   assert.match(recallCrossScope.content[0].text, /credential rotation notes/)
 
-  // Control check (non-vacuous): WITHOUT updateMsg in history, autoRecallAsync DOES recall that omitted entry!
+  // Control: same exact id + hash under matching scope `bot:b2` MUST suppress it!
+  const matchingBotUpdate = createUserMessage({
+    content: [{ type: 'text', text: 'matching bot update' }],
+    source: { kind: 'ds-bot-memory-update', form: 'snapshot', epoch: 0, shownKeys: [`bot:b2|${personalId}|${personalHash}`] },
+  })
+  const decisionSameScope = await preStep(
+    { agent: { id: 'b2', session: { deriveMessages: () => [ownSnap, warmupUser, matchingBotUpdate, botPersonalTurn] } }, messages: [botPersonalTurn], step: 6, signal: AbortSignal.timeout(10_000) },
+    async () => ({ kind: 'enter', messages: [botPersonalTurn] }),
+  )
+  assert.equal(decisionSameScope.messages.find(m => m.source?.kind === 'ds-bot-memory-recall'), undefined, 'control: matching bot:b2 scope with exact id+hash must suppress recall')
+
+  // Control check (non-vacuous): WITHOUT updateMsg in history, autoRecallAsync DOES recall that omitted/topic entry!
   const decisionControl = await preStep(
-    { agent: { id: 'b2', session: { deriveMessages: () => [ownSnap, warmupUser, userTurn] } }, messages: [userTurn], step: 6, signal: AbortSignal.timeout(10_000) },
-    async () => ({ kind: 'enter', messages: [userTurn] }),
+    { agent: { id: 'b2', session: { deriveMessages: () => [ownSnap, warmupUser, editedTurn] } }, messages: [editedTurn], step: 7, signal: AbortSignal.timeout(10_000) },
+    async () => ({ kind: 'enter', messages: [editedTurn] }),
   )
   const recallControl = decisionControl.messages.find(m => m.source?.kind === 'ds-bot-memory-recall')
-  assert.ok(recallControl, 'control check: without MEMORY_UPDATE_SOURCE in history, autoRecallAsync must recall the omitted entry')
-  assert.match(recallControl.content[0].text, /blue-green canary rollout|ArgoCD GitOps rollout/)
+  assert.ok(recallControl, 'control check: without MEMORY_UPDATE_SOURCE in history, autoRecallAsync must recall the entry')
+  assert.match(recallControl.content[0].text, /ArgoCD GitOps rollout/)
 })
 
 test('parts.js steward routes to auxiliaryModel with transparent fallback on error', async (t) => {
