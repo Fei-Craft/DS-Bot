@@ -111,6 +111,27 @@ export function canWatchReceiveEvent(rt, watch, event) {
   const scope = inferSourceScope(rt, event)
   const sourceKind = String(event.source?.kind ?? '').toLowerCase()
   const isInternal = normalizeTrust(event.trust, sourceKind) === 'internal' || INTERNAL_SOURCE_KINDS.has(sourceKind)
+  const originatingWatch = event.watchId ? rt?.events?.router?.getWatch?.(event.watchId) : null
+
+  // 0. Mail connector offFor isolation (enforced live on every fan-out and delivery).
+  if (sourceKind === 'mail' || originatingWatch?.kind === 'mail') {
+    const offFor = Array.isArray(rt?.state?.connectors?.mail?.offFor) ? rt.state.connectors.mail.offFor : []
+    if (offFor.length > 0) {
+      if (watch.createdBy && watch.createdBy !== 'user' && offFor.includes(watch.createdBy)) {
+        return { allowed: false, reason: `Mail connector access is disabled for watch creator "${watch.createdBy}"` }
+      }
+      if (watch.target?.kind === 'bot' && offFor.includes(watch.target.botId)) {
+        return { allowed: false, reason: `Mail connector access is disabled for target Bot "${watch.target.botId}"` }
+      }
+      if (watch.target?.kind === 'room') {
+        const targetRoom = rt?.roomOf?.(watch.target.roomId)
+        const targetMembers = Array.isArray(targetRoom?.members) ? targetRoom.members : null
+        if (!targetRoom || !targetMembers || targetMembers.some(m => offFor.includes(m))) {
+          return { allowed: false, reason: `Mail connector access is disabled for a member of group chat "${watch.target.roomId}"` }
+        }
+      }
+    }
+  }
 
   const liveBotPrivate = scope?.botId && rt?.botOf?.(scope.botId)?.private === true
   const isPrivateWork = scope?.kind === 'work' && (scope.private === true || liveBotPrivate)
@@ -163,6 +184,74 @@ export function canWatchReceiveEvent(rt, watch, event) {
       const targetMembers = Array.isArray(targetRoom?.members) ? targetRoom.members : null
       if (!targetRoom || !targetMembers || !targetMembers.every(m => members.includes(m))) {
         return { allowed: false, reason: `Target group chat ${watch.target.roomId} includes non-members of source group chat ${room.id}` }
+      }
+    }
+  }
+
+  // 3b. External event target & user-only notify isolation (prevents wildcard push fan-out
+  //     or Bot-created push watches from redirecting another Bot's, group chat's, or user-only
+  //     watch event; user-created watches with explicit match filters remain authorized unless
+  //     blocked by mail offFor, private Bot/work, or room membership rules above).
+  if (!isInternal) {
+    const isOriginating = Boolean(event.watchId && watch.id === event.watchId)
+    const matchObj = watch.config?.match ?? watch.match ?? {}
+    const hasExplicitMatch = Boolean(
+      (typeof matchObj.sourceId === 'string' && matchObj.sourceId.trim() !== '')
+      || (typeof matchObj.sourceKind === 'string' && matchObj.sourceKind.trim() !== '')
+      || (Array.isArray(matchObj.eventTypes) && matchObj.eventTypes.length > 0)
+      || (typeof matchObj.threadKey === 'string' && matchObj.threadKey.trim() !== '')
+      || (Array.isArray(matchObj.actorsAllow) && matchObj.actorsAllow.length > 0)
+      || (Array.isArray(matchObj.keywords) && matchObj.keywords.length > 0),
+    )
+    const isBotOwned = Boolean(watch.createdBy && watch.createdBy !== 'user')
+    const isWildcardPush = watch.kind === 'push' && !hasExplicitMatch
+    const enforceExternalIsolation = !isOriginating && (isBotOwned || isWildcardPush)
+
+    if (enforceExternalIsolation) {
+      if ((event.target === null || event.target === undefined) && event.watchId) {
+        const owner = originatingWatch?.createdBy
+        if (!owner || owner === 'user') {
+          return { allowed: false, reason: 'Cannot fan out another watch\'s user-only external event' }
+        }
+        if (isBotOwned && watch.createdBy !== owner) {
+          return { allowed: false, reason: 'Cannot fan out another Bot\'s user-only external event' }
+        }
+        if (watch.target?.kind === 'room') {
+          return { allowed: false, reason: 'User-only external watch events cannot fan out to a group chat' }
+        }
+        if (watch.target?.kind === 'bot' && watch.target.botId !== owner) {
+          return { allowed: false, reason: 'User-only external watch events cannot fan out to another Bot' }
+        }
+      } else if (event.target?.kind === 'bot') {
+        const targetBotId = event.target.botId
+        if (isBotOwned && watch.createdBy !== targetBotId) {
+          return { allowed: false, reason: 'Cannot fan out external event targeting another Bot' }
+        }
+        if (watch.target?.kind === 'room') {
+          return { allowed: false, reason: 'External event targeting a Bot cannot fan out to a group chat' }
+        }
+        if (watch.target?.kind === 'bot' && watch.target.botId !== targetBotId) {
+          return { allowed: false, reason: 'External event targeting a Bot cannot fan out to another Bot' }
+        }
+      } else if (event.target?.kind === 'room') {
+        const room = rt?.roomOf?.(event.target.roomId)
+        if (!room) {
+          return { allowed: false, reason: `Target group chat ${event.target.roomId} no longer exists` }
+        }
+        const members = Array.isArray(room.members) ? room.members : []
+        if (isBotOwned && !members.includes(watch.createdBy)) {
+          return { allowed: false, reason: `Watch creator ${watch.createdBy} is not a current member of group chat ${room.id}` }
+        }
+        if (watch.target?.kind === 'bot' && !members.includes(watch.target.botId)) {
+          return { allowed: false, reason: `Target Bot ${watch.target.botId} is not a current member of group chat ${room.id}` }
+        }
+        if (watch.target?.kind === 'room' && watch.target.roomId !== room.id) {
+          const targetRoom = rt?.roomOf?.(watch.target.roomId)
+          const targetMembers = Array.isArray(targetRoom?.members) ? targetRoom.members : null
+          if (!targetRoom || !targetMembers || !targetMembers.every(m => members.includes(m))) {
+            return { allowed: false, reason: `Target group chat ${watch.target.roomId} includes non-members of source group chat ${room.id}` }
+          }
+        }
       }
     }
   }

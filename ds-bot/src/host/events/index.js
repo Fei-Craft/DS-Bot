@@ -603,7 +603,7 @@ export function install(rt) {
     const mode = normalizeMode(input.mode, existing?.mode ?? 'wake')
     const rawConfig = input.config !== undefined ? input.config : (existing?.config ?? {})
     const rawTarget = input.target !== undefined ? input.target : existing?.target
-    const normalizedTarget = router.validateTarget(rawTarget, { required: mode !== 'notify' })
+    const normalizedTarget = router.validateTarget(rawTarget, { required: mode !== 'notify', isUser, callerBotId })
     const rawInterval = input.intervalSec ?? input.interval_sec ?? existing?.intervalSec
 
     let validatedConfig = rawConfig

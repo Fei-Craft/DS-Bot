@@ -5769,3 +5769,153 @@ test('R13-P2-4/5: multi-account mail searchUnread preserves account.address as a
   assert.equal(osEvents[0].meta.uid, 'os-b-1001', 'one-shot multi-account watch must trigger on the oldest arrival (10:01)')
   assert.equal(rt.events.router.getWatch(oneShotMail.id).status, 'completed')
 })
+
+test('R14-P1-1: push watch fan-out enforces mail offFor and external target/user-only isolation', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const b1 = h.rt.botOf('b1')
+  const b2 = h.rt.botOf('b2') ?? { id: 'b2' }
+  assert.ok(b1 && b2)
+
+  // Enable mail offFor for b2
+  h.rt.state.connectors = h.rt.state.connectors || {}
+  h.rt.state.connectors.mail = { ...(h.rt.state.connectors.mail || {}), offFor: ['b2'] }
+
+  const userMailWatch = await h.rt.events.saveWatch({
+    name: 'User mail watch',
+    kind: 'mail',
+    mode: 'notify',
+    config: { folder: 'INBOX', limit: 5, fastPath: { coalesceMs: 0 } },
+  }, { isUser: true })
+
+  const b2WildcardPush = await h.rt.events.saveWatch({
+    name: 'b2 wildcard push',
+    kind: 'push',
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'b2' },
+    config: { match: {}, fastPath: { coalesceMs: 0 } },
+  }, { isUser: false, callerBotId: 'b2' })
+
+  const mailEvent = {
+    id: 'evt-mail-offfor',
+    trust: 'external_untrusted',
+    source: { kind: 'mail', id: 'm1', name: 'Mail' },
+    watchId: userMailWatch.id,
+    target: null,
+  }
+  assert.equal(envelopeMod.canWatchReceiveEvent(h.rt, b2WildcardPush, mailEvent).allowed, false, 'mail offFor creator/target must block push fan-out')
+
+  // External event targeting b1 must NOT fan out to b2's wildcard push watch
+  const b1External = {
+    id: 'evt-ext-b1',
+    trust: 'external_untrusted',
+    source: { kind: 'webhook', id: 'gh-1', name: 'GH' },
+    target: { kind: 'bot', botId: 'b1' },
+  }
+  assert.equal(envelopeMod.canWatchReceiveEvent(h.rt, b2WildcardPush, b1External).allowed, false, 'external event targeting b1 must not fan out to b2')
+
+  // External user-only event tied to a user watch must NOT fan out to another Bot's push watch
+  const userExtWatch = await h.rt.events.saveWatch({
+    name: 'User webhook watch',
+    kind: 'push',
+    mode: 'notify',
+    config: { match: { sourceId: 'user-only-src' }, fastPath: { coalesceMs: 0 } },
+  }, { isUser: true })
+  const userOnlyExt = {
+    id: 'evt-ext-user-only',
+    trust: 'external_untrusted',
+    source: { kind: 'webhook', id: 'user-only-src', name: 'WH' },
+    watchId: userExtWatch.id,
+    target: null,
+  }
+  assert.equal(envelopeMod.canWatchReceiveEvent(h.rt, userExtWatch, userOnlyExt).allowed, true, 'originating user watch still receives its own event')
+  assert.equal(envelopeMod.canWatchReceiveEvent(h.rt, b2WildcardPush, userOnlyExt).allowed, false, 'user-only external watch event must not fan out to Bot push watch')
+})
+
+test('R14-P1-2: Bot watch target validation returns uniform error for nonexistent, private, and other Bots', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  h.rt.state.bots.priv = { id: 'priv', name: 'Secret', private: true, sessionId: 'priv', createdAt: 99 }
+  h.rt.chatOwners.set('priv', 'priv')
+
+  const msgs = []
+  for (const ref of ['does-not-exist', 'priv', 'b2']) {
+    let errMsg = ''
+    try {
+      await h.rt.events.saveWatch({
+        name: `probe-${ref}`,
+        kind: 'push',
+        mode: 'wake',
+        target: { kind: 'bot', botId: ref },
+        config: { match: { sourceId: 'probe' } },
+      }, { isUser: false, callerBotId: 'b1' })
+    } catch (e) {
+      errMsg = e.message
+    }
+    assert.ok(errMsg, `expected refusal for target ${ref}`)
+    msgs.push(errMsg)
+  }
+  assert.equal(msgs[0], msgs[1], 'nonexistent and private Bot must return identical error to Bot caller')
+  assert.equal(msgs[1], msgs[2], 'private and non-private other Bot must return identical error to Bot caller')
+
+  // User caller still receives clear Unknown Bot error
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'user-probe',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'does-not-exist' },
+      config: { match: { sourceId: 'probe' } },
+    }, { isUser: true }),
+    /Unknown Bot/,
+  )
+})
+
+test('R14-P2: DLQ record and replay preserve mandate scope and speculative guardrail even after watch deletion', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const w = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Mandated speculative watch',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        match: { sourceId: 'dlq-mandate-src' },
+        mandate: { scope: 'read-only PR triage', createdBy: 'user' },
+        speculative: true,
+        fastPath: { maxPerHour: 10, coalesceMs: 0 },
+      },
+    },
+  })).value.watch
+
+  const accepted = await h.rt.events.acceptEvent({
+    trust: 'external_untrusted',
+    source: { kind: 'webhook', id: 'dlq-mandate-src', name: 'GH' },
+    eventType: 'pr.opened',
+    entityKey: 'pr-99',
+    title: 'External PR #99',
+    summary: 'External PR opened',
+    body: 'body text',
+  })
+  const ev = accepted.event
+  assert.ok(ev?.id)
+
+  const dlqEntry = h.rt.events.router.recordDeadLetter(ev, h.rt.events.router.getWatch(w.id), {
+    reason: 'simulated failure',
+  })
+  assert.equal(dlqEntry.mandate?.scope, 'read-only PR triage', 'DLQ entry must persist mandate.scope')
+  assert.equal(dlqEntry.speculative, true, 'DLQ entry must persist speculative flag')
+
+  // Delete original watch to force fallback to persisted DLQ metadata on replay
+  await h.rt.events.deleteWatch(w.id, { isUser: true })
+  assert.equal(h.rt.events.router.getWatch(w.id), undefined)
+
+  const beforeCount = h.followups.length
+  const rep = await h.rt.events.router.replayDeadLetter(dlqEntry.id)
+  assert.equal(rep.outcome, 'delivered')
+  const replayed = h.followups.slice(beforeCount).map(f => JSON.stringify(f)).join('\n')
+  assert.match(replayed, /read-only PR triage/, 'replayed external event must retain Mandate scope')
+  assert.match(replayed, /Speculative mode: read-only research only/, 'replayed external event must retain Speculative guardrail')
+})

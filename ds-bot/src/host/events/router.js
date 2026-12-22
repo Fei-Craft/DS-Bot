@@ -727,7 +727,7 @@ export function createEventRouter(rt, eventLedger, {
 
   const isTargetPrivate = target => target?.kind === 'bot' && rt.botOf(target.botId)?.private === true
 
-  function validateTarget(target, { required = true } = {}) {
+  function validateTarget(target, { required = true, isUser = true, callerBotId } = {}) {
     if (target === null || target === undefined) {
       if (required) throw invalid('Watch target is required for wake and context modes')
       return null
@@ -736,6 +736,13 @@ export function createEventRouter(rt, eventLedger, {
     if (target.kind === 'bot') {
       const rawRef = String(target.botId ?? target.id ?? '').trim()
       const bot = rt.botOf(rawRef) ?? rt.findBot?.(rawRef)
+      if (!isUser && callerBotId) {
+        if (!bot || bot.id !== callerBotId) {
+          // Uniform error prevents Bot callers from probing whether another/private Bot exists.
+          throw forbidden('Bots can only create watches targeting themselves or a group chat they belong to')
+        }
+        return { kind: 'bot', botId: bot.id }
+      }
       if (!bot) throw invalid(`Unknown Bot ${rawRef}`)
       return { kind: 'bot', botId: bot.id }
     }
@@ -911,12 +918,9 @@ export function createEventRouter(rt, eventLedger, {
 
     const mode = normalizeMode(input.mode, existing?.mode ?? 'wake')
     const rawTarget = input.target !== undefined ? input.target : existing?.target
-    const target = validateTarget(rawTarget, { required: mode !== 'notify' })
+    const target = validateTarget(rawTarget, { required: mode !== 'notify', isUser, callerBotId })
 
     if (!isUser) {
-      if (target?.kind === 'bot' && rt.botOf(target.botId)?.private === true && target.botId !== callerBotId) {
-        throw forbidden('Only the user or that private Bot can create watches targeting a private Bot')
-      }
       if (target?.kind === 'bot' && callerBotId && target.botId !== callerBotId) {
         throw forbidden('Bots can only create watches targeting themselves or a group chat they belong to')
       }
@@ -1752,6 +1756,12 @@ export function createEventRouter(rt, eventLedger, {
       mode: watch.mode,
       privateBotId: decisionPrivateBotId ?? null,
       eventPrivateBotId: event?.privateBotId ?? null,
+      ...(watch?.config?.mandate && typeof watch.config.mandate === 'object'
+        ? { mandate: { ...watch.config.mandate } }
+        : {}),
+      ...(watch?.config?.speculative === true || watch?.speculative === true
+        ? { speculative: true }
+        : {}),
       summary: event.summary,
       reason: String(reason ?? pauseReason ?? 'paused').slice(0, 300),
       ...(pauseReason ? { pauseReason } : {}),
@@ -4344,18 +4354,28 @@ export function createEventRouter(rt, eventLedger, {
     inFlightDeadLetterReplays.add(dlqId)
     try {
       const liveWatch = watches.find(w => w.id === (entry.watchId || entry.subId))
+      const createdBy = liveWatch?.createdBy ?? entry.createdBy ?? 'user'
+      const srcMandate = (liveWatch?.config?.mandate && typeof liveWatch.config.mandate === 'object')
+        ? liveWatch.config.mandate
+        : ((entry.mandate && typeof entry.mandate === 'object') ? entry.mandate : null)
+      const isSpeculative = liveWatch?.config?.speculative === true || liveWatch?.speculative === true || entry.speculative === true
       const replayWatch = {
         id: entry.watchId || entry.subId || 'replay',
         name: entry.watchName || entry.subName || 'Replay',
         kind: liveWatch?.kind ?? entry.watchKind ?? 'replay',
         enabled: true,
         persistent: true,
-        createdBy: liveWatch?.createdBy ?? entry.createdBy ?? 'user',
+        createdBy,
         target: entry.target,
         mode: entry.mode === 'drive' ? 'wake' : (entry.mode || 'wake'),
         config: {
           fastPath: { maxPerHour: 100, coalesceMs: 0 },
-          mandate: { scope: '', createdBy: liveWatch?.createdBy ?? entry.createdBy ?? 'user' },
+          mandate: {
+            ...(srcMandate || {}),
+            scope: typeof srcMandate?.scope === 'string' ? srcMandate.scope : '',
+            createdBy: srcMandate?.createdBy ?? createdBy,
+          },
+          ...(isSpeculative ? { speculative: true } : {}),
         },
       }
       const replayKey = `replay:${entry.id}`
