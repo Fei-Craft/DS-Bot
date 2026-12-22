@@ -72,7 +72,27 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
   const sections = settings?.describe
     ? new Map(settings.describe({ redactSecrets: true }).map(section => [section.ns, section]))
     : null
-  const envGet = key => ctx.get?.('launchEnvironment')?.get?.(key)?.value
+  const launchEnvironment = ctx.get?.('launchEnvironment')
+  const envGet = key => launchEnvironment?.get?.(key)?.value
+  // `launchEnvironment.get()` returns only the highest-precedence layer. The local
+  // credential provider can still fall back to a LOWER layer for a credential while a
+  // higher layer's official base URL masks a lower layer's gateway URL, so check every
+  // launch-environment layer explicitly: process -> credential source 'env', and the
+  // project/user .env files -> 'project-env' / 'user-env'.
+  const ENV_URL_LAYERS = ['process', 'project-env', 'user-env']
+  const envGetLayers = (key) => {
+    if (typeof launchEnvironment?.getFrom === 'function') {
+      const values = []
+      for (const layer of ENV_URL_LAYERS) {
+        const value = launchEnvironment.getFrom(key, [layer])?.value
+        if (typeof value === 'string' && value.trim() !== '') values.push(value)
+      }
+      return values
+    }
+    // Lightweight test doubles may expose only the aggregate get().
+    const value = envGet(key)
+    return typeof value === 'string' && value.trim() !== '' ? [value] : []
+  }
 
   const matched = entries.filter(item => item && providerIds.includes(item.provider))
   const blockedRefs = new Set()
@@ -136,7 +156,7 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     const urlCandidates = [
       profile?.baseURL,
       profile?.baseUrl,
-      ...(Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv.map(envGet) : []),
+      ...(Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv.flatMap(name => envGetLayers(name)) : []),
       entry.defaultBaseURL,
       entry.defaultBaseUrl,
     ]
@@ -162,10 +182,11 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
     ...(baseUrlEnv ? [baseUrlEnv] : []),
     ...matched.flatMap(entry => (Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv : [])),
   ])]
-  const envGatewayActive = allEnvUrlNames.some((name) => {
-    const origin = originOf(envGet(name))
-    return origin !== undefined && origin !== officialOrigin
-  })
+  const envGatewayActive = allEnvUrlNames.some((name) =>
+    envGetLayers(name).some((value) => {
+      const origin = originOf(value)
+      return origin !== undefined && origin !== officialOrigin
+    }))
   const blockedEnvRefs = new Set(envGatewayActive ? defaultRefs : [])
   const explicitUsesDefault = explicitOfficialRefs.some(ref => defaultRefs.includes(ref))
   if (envGatewayActive && !sawDefaultOfficialProfile && !explicitUsesDefault) {
@@ -198,12 +219,16 @@ function resolveProviderKeySpec(ctx, { providerIds, defaultRefs, officialOrigin,
 // sent to the official Realtime origins.
 const ENV_LAYER_CREDENTIAL_SOURCES = new Set(['env', 'project-env', 'user-env'])
 
-const isAllowedCredentialSource = (ref, source, blockedEnvRefs) => {
+const isAllowedCredentialSource = (ref, source, blockedEnvRefs, writable) => {
   if (!blockedEnvRefs.has(ref)) return true
+  // An explicitly non-writable credential is not a persistent store value.
+  if (writable === false) return false
   // Fail closed when a gateway env URL is active: only persistent stored credentials
-  // (e.g. source: 'file') may be sent to official Realtime origins. A missing/empty
-  // source still fails closed; non-env provider sources keep their existing behavior.
-  return typeof source === 'string' && source !== '' && !ENV_LAYER_CREDENTIAL_SOURCES.has(source)
+  // (e.g. source: 'file') may be sent to official Realtime origins. A missing/empty or
+  // whitespace-only source still fails closed; non-env provider sources keep their
+  // existing behavior.
+  const cleanSource = typeof source === 'string' ? source.trim() : ''
+  return cleanSource !== '' && !ENV_LAYER_CREDENTIAL_SOURCES.has(cleanSource)
 }
 
 async function describeCredential(ctx, refs, blockedEnvRefs = new Set()) {
@@ -213,7 +238,7 @@ async function describeCredential(ctx, refs, blockedEnvRefs = new Set()) {
     try {
       if (typeof credentials?.describe === 'function') {
         const info = await credentials.describe(ref)
-        if (info?.configured === true && isAllowedCredentialSource(ref, info?.source, blockedEnvRefs)) {
+        if (info?.configured === true && isAllowedCredentialSource(ref, info?.source, blockedEnvRefs, info?.writable)) {
           return { ref, configured: true }
         }
       } else if (typeof credentials?.get === 'function' && !blockedEnvRefs.has(ref)) {
@@ -238,7 +263,7 @@ async function resolveCredential(ctx, refs, blockedEnvRefs = new Set()) {
     try {
       if (typeof credentials?.resolve === 'function') {
         const resolved = await credentials.resolve(ref)
-        if (typeof resolved?.value === 'string' && resolved.value.trim() !== '' && isAllowedCredentialSource(ref, resolved?.source, blockedEnvRefs)) {
+        if (typeof resolved?.value === 'string' && resolved.value.trim() !== '' && isAllowedCredentialSource(ref, resolved?.source, blockedEnvRefs, resolved?.writable)) {
           return { ref, value: resolved.value.trim() }
         }
       } else if (typeof credentials?.get === 'function' && !blockedEnvRefs.has(ref)) {
