@@ -52,9 +52,16 @@ const react = {
 const copied = []
 // Timers the card set, for a test to run.
 const timers = []
+const storageMap = new Map()
+const mockStorage = {
+  getItem: key => (storageMap.has(key) ? storageMap.get(key) : null),
+  setItem: (key, value) => { storageMap.set(key, String(value)) },
+  removeItem: (key) => { storageMap.delete(key) },
+}
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
+  localStorage: mockStorage,
   navigator: { clipboard: { writeText: async (text) => { copied.push(text) } } },
   setTimeout: (run) => { timers.push(run); return timers.length },
   clearTimeout: () => {},
@@ -1160,6 +1167,8 @@ function groupCell({
     groupNewPart: async (roomId, options) => {
       calls.push(['groupNewPart', roomId, options ? { ...options, ...(Array.isArray(options.botIds) ? { botIds: [...options.botIds] } : {}) } : undefined])
       if (actions.failNewPart) throw new Error(actions.failNewPart)
+      if ('groupNewPartResult' in actions) return actions.groupNewPartResult
+      return { switched: [{ id: bot.id, name: bot.name }], alreadyClean: [], skipped: [] }
     },
     updateBot: async (id, patch) => { calls.push(['updateBot', id, { ...patch }]) },
     signIn: () => calls.push(['signIn']),
@@ -1320,4 +1329,74 @@ test('clicking Dismiss calls dismissBlocked and settles GroupFailureEvent into r
   // Historical / non-live failure renders settled read-only mode directly.
   const historical = groupCell({ code: 'RATE_LIMIT', status: 429, liveFailure: false })
   assert.equal(historical.actionButtons(historical.render()).length, 0)
+})
+
+test('GroupFailureEvent startCleanPart resets button and surfaces error when groupNewPart skips busy member or reports alreadyClean', async () => {
+  // Busy member skipped: button re-enables and displays formatted busy outcome message.
+  const busySide = groupCell({ code: 'CONTEXT_WINDOW_EXCEEDED', time: 201 })
+  busySide.actions.groupNewPartResult = { switched: [], alreadyClean: [], skipped: [{ reason: 'busy' }] }
+  busySide.actionButtons(busySide.render())[0].node.props.onClick()
+  await tick()
+  const busyTree = busySide.render()
+  assert.equal(busySide.actionButtons(busyTree)[0].label, 'Start a new part')
+  assert.equal(busySide.actionButtons(busyTree)[0].node.props.disabled, false)
+  assert.equal(
+    textOf(walk(busyTree, node => node.props?.className === 'bt-fail-error')[0]),
+    'Wait for Coder to finish before starting a new part',
+  )
+
+  // Already clean: button re-enables and displays formatted already-clean outcome message.
+  const cleanSide = groupCell({ code: 'CONTEXT_WINDOW_EXCEEDED', time: 202 })
+  cleanSide.actions.groupNewPartResult = { switched: [], alreadyClean: [{ id: 'coder', name: 'Coder' }], skipped: [] }
+  cleanSide.actionButtons(cleanSide.render())[0].node.props.onClick()
+  await tick()
+  const cleanTree = cleanSide.render()
+  assert.equal(cleanSide.actionButtons(cleanTree)[0].label, 'Start a new part')
+  assert.equal(cleanSide.actionButtons(cleanTree)[0].node.props.disabled, false)
+  assert.equal(
+    textOf(walk(cleanTree, node => node.props?.className === 'bt-fail-error')[0]),
+    'Coder is already in a clean part',
+  )
+
+  // Switched successfully: button stays disabled in sent state with no error.
+  const okSide = groupCell({ code: 'CONTEXT_WINDOW_EXCEEDED', time: 203 })
+  okSide.actionButtons(okSide.render())[0].node.props.onClick()
+  await tick()
+  const okTree = okSide.render()
+  assert.equal(okSide.actionButtons(okTree)[0].label, 'Starting a new part…')
+  assert.equal(okSide.actionButtons(okTree)[0].node.props.disabled, true)
+  assert.equal(walk(okTree, node => node.props?.className === 'bt-fail-error').length, 0)
+})
+
+test('GroupFailureEvent Dismiss does not clear unrelated DM bot.blocked and persists across remount without hiding newer failures', async () => {
+  // Unrelated DM AUTH blocked must NOT be cleared when dismissing a group RATE_LIMIT card.
+  const dmBlocked = { code: 'AUTH', provider: 'deepseek-official', sessionId: 'coder-part', at: 999 }
+  const side = groupCell({ code: 'RATE_LIMIT', status: 429, time: 301, blocked: dmBlocked })
+  const dismissBtn = side.actionButtons(side.render()).find(b => b.label === 'Dismiss')
+  assert.ok(dismissBtn)
+  dismissBtn.node.props.onClick()
+  await tick()
+  assert.deepEqual(side.calls, [])
+  assert.deepEqual(side.bot.blocked, dmBlocked)
+  assert.equal(side.actionButtons(side.render()).length, 0)
+
+  // Remounting the same failure (fresh component state) stays settled and persists in storage.
+  const stored = JSON.parse(storageMap.get('ds-bot.dismissed-group-failures.v1') ?? '[]')
+  assert.ok(stored.includes('room-1:coder:RATE_LIMIT:301:1'))
+  const remounted = groupCell({ code: 'RATE_LIMIT', status: 429, time: 301, blocked: dmBlocked })
+  assert.equal(remounted.actionButtons(remounted.render()).length, 0)
+
+  // A newer failure for the same bot in the same room remains interactive.
+  const newer = groupCell({ code: 'RATE_LIMIT', status: 429, time: 302, blocked: dmBlocked })
+  assert.deepEqual(newer.actionButtons(newer.render()).map(b => b.label), ['Retry', 'Dismiss'])
+
+  // Even when the failure code matches (AUTH), an unrelated DM blocked (different sessionId, no roomId) is not dismissed.
+  const sameCodeDm = groupCell({ code: 'AUTH', status: 401, time: 303, blocked: dmBlocked, signIn: false })
+  const sameCodeDismiss = sameCodeDm.actionButtons(sameCodeDm.render()).find(b => b.label === 'Dismiss')
+  assert.ok(sameCodeDismiss)
+  sameCodeDismiss.node.props.onClick()
+  await tick()
+  assert.deepEqual(sameCodeDm.calls, [])
+  assert.deepEqual(sameCodeDm.bot.blocked, dmBlocked)
+  assert.equal(sameCodeDm.actionButtons(sameCodeDm.render()).length, 0)
 })

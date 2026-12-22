@@ -7,6 +7,8 @@ import { hostText, t } from './i18n.js'
 import { useRosterPick } from './memo.js'
 import { DeepViewRow } from './ui/deep-view.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
+import { formatGroupNewPartOutcome } from './new-part-model.js'
+import { STORAGE } from './storage.js'
 
 export { isConsecutiveRecoverableCode }
 
@@ -431,6 +433,78 @@ function groupFailureHint(code) {
   }
 }
 
+const DISMISSED_GROUP_FAILURES_MAX = 200
+const dismissedGroupFailuresMemory = new Set()
+
+function dismissedFailureStorage() {
+  try {
+    if (typeof globalThis.localStorage?.getItem === 'function' && typeof globalThis.localStorage?.setItem === 'function') {
+      return globalThis.localStorage
+    }
+  } catch { /* storage unavailable */ }
+  try {
+    if (typeof globalThis.sessionStorage?.getItem === 'function' && typeof globalThis.sessionStorage?.setItem === 'function') {
+      return globalThis.sessionStorage
+    }
+  } catch { /* storage unavailable */ }
+  return null
+}
+
+function readDismissedGroupFailures() {
+  const storage = dismissedFailureStorage()
+  if (storage === null) return dismissedGroupFailuresMemory
+  try {
+    const raw = storage.getItem(STORAGE.dismissedGroupFailures)
+    if (!raw) return dismissedGroupFailuresMemory
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return dismissedGroupFailuresMemory
+    const merged = new Set()
+    for (const item of parsed) {
+      if (typeof item === 'string' && item !== '') merged.add(item)
+    }
+    for (const item of dismissedGroupFailuresMemory) merged.add(item)
+    return merged
+  } catch {
+    return dismissedGroupFailuresMemory
+  }
+}
+
+function isGroupFailureDismissed(key) {
+  if (!key) return false
+  if (dismissedGroupFailuresMemory.has(key)) return true
+  return readDismissedGroupFailures().has(key)
+}
+
+function recordDismissedGroupFailure(key) {
+  if (!key) return
+  dismissedGroupFailuresMemory.delete(key)
+  dismissedGroupFailuresMemory.add(key)
+  while (dismissedGroupFailuresMemory.size > DISMISSED_GROUP_FAILURES_MAX) {
+    const oldest = dismissedGroupFailuresMemory.values().next().value
+    if (oldest === undefined) break
+    dismissedGroupFailuresMemory.delete(oldest)
+  }
+  const storage = dismissedFailureStorage()
+  if (storage === null) return
+  try {
+    const next = readDismissedGroupFailures()
+    next.delete(key)
+    next.add(key)
+    const list = Array.from(next).slice(-DISMISSED_GROUP_FAILURES_MAX)
+    storage.setItem(STORAGE.dismissedGroupFailures, JSON.stringify(list))
+  } catch { /* storage unavailable or quota exceeded */ }
+}
+
+function groupBlockedForFailure(bot, code, roomId, memberSessionId) {
+  const blocked = bot?.blocked
+  if (blocked == null || blocked.code !== code) return undefined
+  if (roomId !== undefined && blocked.roomId === roomId) return blocked
+  if (memberSessionId !== undefined && blocked.sessionId === memberSessionId && (blocked.roomId === undefined || blocked.roomId === roomId)) {
+    return blocked
+  }
+  return undefined
+}
+
 export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions, liveFailure = false }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -438,7 +512,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const [retry, setRetry] = useState('idle')
   const [switching, setSwitching] = useState('idle')
   const [dismissing, setDismissing] = useState('idle')
-  const [dismissedToken, setDismissedToken] = useState(null)
+  const [dismissedKey, setDismissedKey] = useState(null)
   const [joining, setJoining] = useState(null)
   const [error, setError] = useState('')
   const account = useAccountView(actions)
@@ -446,6 +520,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const topUp = topUpOf(account)
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1
   const failureToken = `${reply.code ?? ''}:${reply.time ?? ''}:${repeatCount}`
+  const dismissKey = room?.id !== undefined && bot?.id !== undefined ? `${room.id}:${bot.id}:${failureToken}` : null
   useEffect(() => {
     setRetry('idle')
     setSwitching('idle')
@@ -455,8 +530,7 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
   const memberSessionId = room?.memberSessions?.[bot?.id]
     ?? room?.sessions?.[bot?.id]
     ?? (room?.id !== undefined && bot?.blocked?.roomId === room.id ? bot.blocked.sessionId : undefined)
-  const blocked = blockedForFailure(bot, reply.code, memberSessionId)
-    ?? (bot?.blocked?.code === reply.code && room?.id !== undefined && bot.blocked.roomId === room.id ? bot.blocked : undefined)
+  const blocked = groupBlockedForFailure(bot, reply.code, room?.id, memberSessionId)
   const host = memberSessionId ? bot?.failures?.[memberSessionId] : undefined
   const provider = blocked?.provider ?? host?.provider ?? providerOf(bot, roster)
   const status = reply.status ?? blocked?.status
@@ -520,8 +594,9 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
       h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy'))))
   }
   const memberInRoom = !Array.isArray(room?.members) || room.members.includes(bot?.id)
+  const dismissed = dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey))
   const interactive = liveFailure
-    && dismissedToken !== failureToken
+    && !dismissed
     && room?.id !== undefined
     && bot?.id !== undefined
     && memberInRoom
@@ -539,12 +614,30 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     setJoining({ from: bot.model })
     actions.signIn()
   }
+  const withBotName = (list) => (Array.isArray(list)
+    ? list.map(entry => (entry && typeof entry === 'object' && !entry.name && bot?.name ? { ...entry, name: bot.name } : entry))
+    : [])
   const startCleanPart = () => {
     if (switching !== 'idle' || typeof actions.groupNewPart !== 'function') return
     setSwitching('busy')
     setError('')
     void Promise.resolve(actions.groupNewPart(room.id, { botIds: [bot.id] }))
-      .then(() => setSwitching('sent'), (failure) => { setSwitching('idle'); setError(hostText(failure?.message ?? String(failure))) })
+      .then((result) => {
+        const switched = Array.isArray(result?.switched) ? result.switched : []
+        if (switched.length > 0) {
+          setSwitching('sent')
+          return
+        }
+        const normalized = result && typeof result === 'object'
+          ? {
+              ...result,
+              alreadyClean: withBotName(result.alreadyClean),
+              skipped: withBotName(result.skipped),
+            }
+          : result
+        setSwitching('idle')
+        setError(formatGroupNewPartOutcome(normalized).text)
+      }, (failure) => { setSwitching('idle'); setError(hostText(failure?.message ?? String(failure))) })
   }
   const runs = {
     key: keyHere ? () => setKeying(value => !value) : keyElsewhere,
@@ -571,16 +664,20 @@ export function GroupFailureEvent({ reply, bot, room, sessionId, roster, actions
     void Promise.resolve(actions.resume(bot.id, { ...(memberSessionId === undefined ? {} : { sessionId: memberSessionId }), roomId: room.id }))
       .then(() => setRetry('sent'), (failure) => { setRetry('idle'); setError(hostText(failure?.message ?? String(failure))) })
   }
+  const markDismissed = () => {
+    recordDismissedGroupFailure(dismissKey)
+    setDismissedKey(dismissKey)
+  }
   const dismiss = () => {
     if (dismissing !== 'idle') return
-    if (typeof actions.dismissBlocked !== 'function') {
-      setDismissedToken(failureToken)
+    if (blocked === undefined || typeof actions.dismissBlocked !== 'function') {
+      markDismissed()
       return
     }
     setDismissing('busy')
     setError('')
-    void Promise.resolve(actions.dismissBlocked(bot.id, bot.blocked?.at))
-      .then(() => { setDismissing('idle'); setDismissedToken(failureToken) }, (failure) => { setDismissing('idle'); setError(hostText(failure?.message ?? String(failure))) })
+    void Promise.resolve(actions.dismissBlocked(bot.id, blocked.at))
+      .then(() => { setDismissing('idle'); markDismissed() }, (failure) => { setDismissing('idle'); setError(hostText(failure?.message ?? String(failure))) })
   }
   const button = (fix, primary) => {
     const className = primary ? 'bt-send bt-fail-go' : 'bt-soft bt-soft-sm'

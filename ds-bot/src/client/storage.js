@@ -24,6 +24,7 @@ export const STORAGE = Object.freeze({
   previewWrap: 'dsb.preview.wrap',
   previewAutoRefresh: 'dsb.preview.autoRefresh',
   workspaceTabs: 'dsb.workspace.tabs.v1',
+  dismissedGroupFailures: 'ds-bot.dismissed-group-failures.v1',
 })
 
 // Session-scoped browser storage keys (window.sessionStorage).

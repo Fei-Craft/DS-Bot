@@ -29613,7 +29613,7 @@ __export(new_part_model_exports, {
   runGroupNewPart: () => runGroupNewPart,
   submitNewPart: () => submitNewPart
 });
-function joinNames2(entries3) {
+function joinNames(entries3) {
   const names2 = entries3.map((entry) => typeof entry === "string" ? entry : entry?.name).filter(Boolean);
   const sep = CJK_LIST_LOCALES.has(language()) ? "、" : ", ";
   return names2.join(sep);
@@ -29687,7 +29687,7 @@ function formatGroupNewPartOutcome(result) {
   if (switched.length > 0 && skipped.length === 0) {
     return {
       tone: "success",
-      text: t("Started a clean part for {names}", { names: joinNames2(switched) })
+      text: t("Started a clean part for {names}", { names: joinNames(switched) })
     };
   }
   if (switched.length > 0 && skipped.length > 0) {
@@ -29695,9 +29695,9 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("Started a clean part for {switched}; skipped busy: {busy}; could not switch: {failed}", {
-          switched: joinNames2(switched),
-          busy: joinNames2(busySkipped),
-          failed: joinNames2(failedSkipped)
+          switched: joinNames(switched),
+          busy: joinNames(busySkipped),
+          failed: joinNames(failedSkipped)
         })
       };
     }
@@ -29705,16 +29705,16 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("Started a clean part for {switched}; could not switch: {failed}", {
-          switched: joinNames2(switched),
-          failed: joinNames2(failedSkipped)
+          switched: joinNames(switched),
+          failed: joinNames(failedSkipped)
         })
       };
     }
     return {
       tone: "warn",
       text: t("Started a clean part for {switched}; skipped busy: {busy}", {
-        switched: joinNames2(switched),
-        busy: joinNames2(busySkipped)
+        switched: joinNames(switched),
+        busy: joinNames(busySkipped)
       })
     };
   }
@@ -29723,9 +29723,9 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("{clean} already in a clean part; skipped busy: {busy}; could not switch: {failed}", {
-          clean: joinNames2(alreadyClean),
-          busy: joinNames2(busySkipped),
-          failed: joinNames2(failedSkipped)
+          clean: joinNames(alreadyClean),
+          busy: joinNames(busySkipped),
+          failed: joinNames(failedSkipped)
         })
       };
     }
@@ -29733,16 +29733,16 @@ function formatGroupNewPartOutcome(result) {
       return {
         tone: "warn",
         text: t("{clean} already in a clean part; could not switch: {failed}", {
-          clean: joinNames2(alreadyClean),
-          failed: joinNames2(failedSkipped)
+          clean: joinNames(alreadyClean),
+          failed: joinNames(failedSkipped)
         })
       };
     }
     return {
       tone: "warn",
       text: t("{clean} already in a clean part; skipped busy: {busy}", {
-        clean: joinNames2(alreadyClean),
-        busy: joinNames2(busySkipped)
+        clean: joinNames(alreadyClean),
+        busy: joinNames(busySkipped)
       })
     };
   }
@@ -29755,22 +29755,22 @@ function formatGroupNewPartOutcome(result) {
     }
     return {
       tone: "info",
-      text: t("{names} are already in a clean part", { names: joinNames2(alreadyClean) })
+      text: t("{names} are already in a clean part", { names: joinNames(alreadyClean) })
     };
   }
   if (busySkipped.length > 0 && failedSkipped.length > 0) {
     return {
       tone: "error",
       text: t("Wait for busy Bots: {busy}; could not switch: {failed}", {
-        busy: joinNames2(busySkipped),
-        failed: joinNames2(failedSkipped)
+        busy: joinNames(busySkipped),
+        failed: joinNames(failedSkipped)
       })
     };
   }
   if (failedSkipped.length > 0) {
     return {
       tone: "error",
-      text: t("Could not start a new part for {names}", { names: joinNames2(failedSkipped) })
+      text: t("Could not start a new part for {names}", { names: joinNames(failedSkipped) })
     };
   }
   if (busySkipped.length > 0) {
@@ -29782,7 +29782,7 @@ function formatGroupNewPartOutcome(result) {
     }
     return {
       tone: "error",
-      text: t("Wait for busy Bots to finish before starting a new part: {names}", { names: joinNames2(busySkipped) })
+      text: t("Wait for busy Bots to finish before starting a new part: {names}", { names: joinNames(busySkipped) })
     };
   }
   return {
@@ -29802,25 +29802,25 @@ async function runGroupNewPart({ room: room2, actions, botIds }) {
   actions.notice?.(outcome.text, { tone: outcome.tone });
   return { result, outcome };
 }
-function liveRoster2(roster) {
+function liveRoster(roster) {
   if (typeof roster?.getSnapshot === "function" && typeof roster?.subscribe === "function") return roster;
   return void 0;
 }
-function readRoster2(roster) {
+function readRoster(roster) {
   return typeof roster?.getSnapshot === "function" ? roster.getSnapshot() : roster;
 }
-function abortError2(signal) {
+function abortError(signal) {
   if (signal?.reason instanceof Error) return signal.reason;
   return new Error("slash adjudication aborted");
 }
-function whenRosterReady2(roster, signal) {
-  const current2 = readRoster2(roster);
+function whenRosterReady(roster, signal) {
+  const current2 = readRoster(roster);
   if (current2?.ready) return Promise.resolve(current2);
-  const live2 = liveRoster2(roster);
-  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL2)));
+  const live2 = liveRoster(roster);
+  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL)));
   return new Promise((resolve2, reject) => {
     if (signal?.aborted) {
-      reject(abortError2(signal));
+      reject(abortError(signal));
       return;
     }
     let gate = true;
@@ -29840,7 +29840,7 @@ function whenRosterReady2(roster, signal) {
     };
     const onAbort = () => {
       stop();
-      reject(abortError2(signal));
+      reject(abortError(signal));
     };
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
     off = live2.subscribe(() => {
@@ -29853,9 +29853,9 @@ function whenRosterReady2(roster, signal) {
 function resolveNewPartCommand(roster, sessionId, parsed, envelope2 = {}) {
   const surface = newPartSurface(roster, sessionId);
   if (surface === "other") return void 0;
-  if (surface !== "bot" && surface !== "group") throw new Error(t(LOADING_REFUSAL2));
+  if (surface !== "bot" && surface !== "group") throw new Error(t(LOADING_REFUSAL));
   if ((envelope2.attachments ?? 0) > 0 || (envelope2.quotes ?? 0) > 0) {
-    throw new Error(t(ATTACHMENT_REFUSAL2));
+    throw new Error(t(ATTACHMENT_REFUSAL));
   }
   if (surface === "bot") {
     const bot = roster.byId?.[sessionId];
@@ -29868,7 +29868,7 @@ function resolveNewPartCommand(roster, sessionId, parsed, envelope2 = {}) {
   const parsedArgs = parseGroupNewPartArgs(parsed.args, room2, roster);
   if (!parsedArgs.ok) {
     if (parsedArgs.error === "unknown-member") {
-      throw new Error(t("Unknown group member: {names}", { names: joinNames2(parsedArgs.unknown) }));
+      throw new Error(t("Unknown group member: {names}", { names: joinNames(parsedArgs.unknown) }));
     }
     throw new Error(t(GROUP_ARGS_REFUSAL));
   }
@@ -29884,7 +29884,7 @@ function newPartQueryMatches(query) {
 function matchNewPartSpace(roster, sessionId, token) {
   const parsed = parseNewPartLine(token);
   if (!parsed || !parsed.bare) return void 0;
-  const snap = readRoster2(roster);
+  const snap = readRoster(roster);
   if (!snap?.ready) return void 0;
   const surface = newPartSurface(snap, sessionId);
   if (surface !== "bot" && surface !== "group") return void 0;
@@ -29895,7 +29895,7 @@ function matchNewPartSpace(roster, sessionId, token) {
 async function matchNewPartClaim(roster, sessionId, token, signal) {
   const parsed = parseNewPartLine(token);
   if (!parsed || !parsed.bare) return void 0;
-  const snap = readRoster2(roster)?.ready ? readRoster2(roster) : await whenRosterReady2(roster, signal);
+  const snap = readRoster(roster)?.ready ? readRoster(roster) : await whenRosterReady(roster, signal);
   const surface = newPartSurface(snap, sessionId);
   if (surface !== "bot" && surface !== "group") return void 0;
   const entry = surface === "group" ? snap.roomsById?.[sessionId] : snap.byId?.[sessionId];
@@ -29907,7 +29907,7 @@ async function matchNewPartEnter(roster, sessionId, line, envelope2, signal) {
   if (!parsed) return void 0;
   const attachments = envelope2?.attachments ?? 0;
   const quotes = envelope2?.quotes ?? 0;
-  const snap = readRoster2(roster)?.ready ? readRoster2(roster) : await whenRosterReady2(roster, signal);
+  const snap = readRoster(roster)?.ready ? readRoster(roster) : await whenRosterReady(roster, signal);
   const resolved = resolveNewPartCommand(snap, sessionId, parsed, { attachments, quotes });
   if (resolved === void 0) return void 0;
   return { claim: true, resolved };
@@ -29915,7 +29915,7 @@ async function matchNewPartEnter(roster, sessionId, line, envelope2, signal) {
 async function submitNewPart({ roster, sessionId, line, args, attachments = [], quotes = 0, actions }) {
   const parsed = line !== void 0 ? parseNewPartLine(line) : { token: "/new-part", args: String(args ?? ""), bare: String(args ?? "").trim() === "", isAlias: false };
   if (!parsed) throw new Error(t(UNAVAILABLE_REFUSAL));
-  const snap = readRoster2(roster);
+  const snap = readRoster(roster);
   const resolved = resolveNewPartCommand(snap, sessionId, parsed, {
     attachments: Array.isArray(attachments) ? attachments.length : Number(attachments) || 0,
     quotes
@@ -29930,7 +29930,7 @@ async function submitNewPart({ roster, sessionId, line, args, attachments = [], 
   await runGroupNewPart({ room: resolved.room, actions, botIds: resolved.botIds });
   return { kind: "success" };
 }
-var NEW_PART_SOURCE, LOADING_REFUSAL2, ATTACHMENT_REFUSAL2, OLDER_PART_REFUSAL, DM_ARGS_REFUSAL, GROUP_ARGS_REFUSAL, CHAT_GONE_REFUSAL, UNAVAILABLE_REFUSAL, CJK_LIST_LOCALES;
+var NEW_PART_SOURCE, LOADING_REFUSAL, ATTACHMENT_REFUSAL, OLDER_PART_REFUSAL, DM_ARGS_REFUSAL, GROUP_ARGS_REFUSAL, CHAT_GONE_REFUSAL, UNAVAILABLE_REFUSAL, CJK_LIST_LOCALES;
 var init_new_part_model = __esm({
   "src/client/new-part-model.js"() {
     init_text();
@@ -29938,8 +29938,8 @@ var init_new_part_model = __esm({
     init_mentions();
     init_new_part_syntax();
     NEW_PART_SOURCE = "ds-bot-new-part";
-    LOADING_REFUSAL2 = "DS Bot is still loading this chat.";
-    ATTACHMENT_REFUSAL2 = "/new-part does not take attachments.";
+    LOADING_REFUSAL = "DS Bot is still loading this chat.";
+    ATTACHMENT_REFUSAL = "/new-part does not take attachments.";
     OLDER_PART_REFUSAL = "Open the current part to start a new part.";
     DM_ARGS_REFUSAL = "Use /new-part with no arguments in a direct chat.";
     GROUP_ARGS_REFUSAL = "Use /new-part for all idle Bots, or /new-part @Bot to pick specific members.";
@@ -30865,7 +30865,8 @@ var STORAGE = Object.freeze({
   shortcuts: "ds-bot.shortcuts.v1",
   previewWrap: "dsb.preview.wrap",
   previewAutoRefresh: "dsb.preview.autoRefresh",
-  workspaceTabs: "dsb.workspace.tabs.v1"
+  workspaceTabs: "dsb.workspace.tabs.v1",
+  dismissedGroupFailures: "ds-bot.dismissed-group-failures.v1"
 });
 var SESSION_STORAGE = Object.freeze({
   desktopSession: "ds-bot:desktop-session",
@@ -79798,6 +79799,7 @@ function isConsecutiveRecoverableCode(code, status) {
 var import_react63 = require("react");
 init_text();
 init_i18n();
+init_new_part_model();
 var OFFICIAL = "deepseek-official";
 var ACCOUNT = "deepseek-account";
 var TOP_UP_URL = "https://platform.deepseek.com/top_up";
@@ -80236,6 +80238,75 @@ function groupFailureHint(code) {
       return t("Switch its model or ask it to go on.");
   }
 }
+var DISMISSED_GROUP_FAILURES_MAX = 200;
+var dismissedGroupFailuresMemory = /* @__PURE__ */ new Set();
+function dismissedFailureStorage() {
+  try {
+    if (typeof globalThis.localStorage?.getItem === "function" && typeof globalThis.localStorage?.setItem === "function") {
+      return globalThis.localStorage;
+    }
+  } catch {
+  }
+  try {
+    if (typeof globalThis.sessionStorage?.getItem === "function" && typeof globalThis.sessionStorage?.setItem === "function") {
+      return globalThis.sessionStorage;
+    }
+  } catch {
+  }
+  return null;
+}
+function readDismissedGroupFailures() {
+  const storage = dismissedFailureStorage();
+  if (storage === null) return dismissedGroupFailuresMemory;
+  try {
+    const raw = storage.getItem(STORAGE.dismissedGroupFailures);
+    if (!raw) return dismissedGroupFailuresMemory;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return dismissedGroupFailuresMemory;
+    const merged = /* @__PURE__ */ new Set();
+    for (const item of parsed) {
+      if (typeof item === "string" && item !== "") merged.add(item);
+    }
+    for (const item of dismissedGroupFailuresMemory) merged.add(item);
+    return merged;
+  } catch {
+    return dismissedGroupFailuresMemory;
+  }
+}
+function isGroupFailureDismissed(key) {
+  if (!key) return false;
+  if (dismissedGroupFailuresMemory.has(key)) return true;
+  return readDismissedGroupFailures().has(key);
+}
+function recordDismissedGroupFailure(key) {
+  if (!key) return;
+  dismissedGroupFailuresMemory.delete(key);
+  dismissedGroupFailuresMemory.add(key);
+  while (dismissedGroupFailuresMemory.size > DISMISSED_GROUP_FAILURES_MAX) {
+    const oldest = dismissedGroupFailuresMemory.values().next().value;
+    if (oldest === void 0) break;
+    dismissedGroupFailuresMemory.delete(oldest);
+  }
+  const storage = dismissedFailureStorage();
+  if (storage === null) return;
+  try {
+    const next = readDismissedGroupFailures();
+    next.delete(key);
+    next.add(key);
+    const list = Array.from(next).slice(-DISMISSED_GROUP_FAILURES_MAX);
+    storage.setItem(STORAGE.dismissedGroupFailures, JSON.stringify(list));
+  } catch {
+  }
+}
+function groupBlockedForFailure(bot, code, roomId, memberSessionId) {
+  const blocked = bot?.blocked;
+  if (blocked == null || blocked.code !== code) return void 0;
+  if (roomId !== void 0 && blocked.roomId === roomId) return blocked;
+  if (memberSessionId !== void 0 && blocked.sessionId === memberSessionId && (blocked.roomId === void 0 || blocked.roomId === roomId)) {
+    return blocked;
+  }
+  return void 0;
+}
 function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions, liveFailure = false }) {
   const [open, setOpen] = (0, import_react63.useState)(false);
   const [copied, setCopied] = (0, import_react63.useState)(false);
@@ -80243,7 +80314,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   const [retry, setRetry] = (0, import_react63.useState)("idle");
   const [switching, setSwitching] = (0, import_react63.useState)("idle");
   const [dismissing, setDismissing] = (0, import_react63.useState)("idle");
-  const [dismissedToken, setDismissedToken] = (0, import_react63.useState)(null);
+  const [dismissedKey, setDismissedKey] = (0, import_react63.useState)(null);
   const [joining, setJoining] = (0, import_react63.useState)(null);
   const [error, setError] = (0, import_react63.useState)("");
   const account = useAccountView(actions);
@@ -80251,6 +80322,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
   const topUp = topUpOf(account);
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1;
   const failureToken = `${reply.code ?? ""}:${reply.time ?? ""}:${repeatCount}`;
+  const dismissKey = room2?.id !== void 0 && bot?.id !== void 0 ? `${room2.id}:${bot.id}:${failureToken}` : null;
   (0, import_react63.useEffect)(() => {
     setRetry("idle");
     setSwitching("idle");
@@ -80258,7 +80330,7 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
     setError("");
   }, [failureToken]);
   const memberSessionId = room2?.memberSessions?.[bot?.id] ?? room2?.sessions?.[bot?.id] ?? (room2?.id !== void 0 && bot?.blocked?.roomId === room2.id ? bot.blocked.sessionId : void 0);
-  const blocked = blockedForFailure(bot, reply.code, memberSessionId) ?? (bot?.blocked?.code === reply.code && room2?.id !== void 0 && bot.blocked.roomId === room2.id ? bot.blocked : void 0);
+  const blocked = groupBlockedForFailure(bot, reply.code, room2?.id, memberSessionId);
   const host = memberSessionId ? bot?.failures?.[memberSessionId] : void 0;
   const provider = blocked?.provider ?? host?.provider ?? providerOf(bot, roster);
   const status = reply.status ?? blocked?.status;
@@ -80343,7 +80415,8 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
     );
   };
   const memberInRoom = !Array.isArray(room2?.members) || room2.members.includes(bot?.id);
-  const interactive = liveFailure && dismissedToken !== failureToken && room2?.id !== void 0 && bot?.id !== void 0 && memberInRoom && roster?.readOnly !== true && actions !== void 0 && actions !== null;
+  const dismissed = dismissKey !== null && (dismissedKey === dismissKey || isGroupFailureDismissed(dismissKey));
+  const interactive = liveFailure && !dismissed && room2?.id !== void 0 && bot?.id !== void 0 && memberInRoom && roster?.readOnly !== true && actions !== void 0 && actions !== null;
   if (!interactive) return settled();
   const official = provider === OFFICIAL;
   const canSignIn = typeof actions.signIn === "function" && actions.canSignIn?.() === true;
@@ -80357,11 +80430,25 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
     setJoining({ from: bot.model });
     actions.signIn();
   };
+  const withBotName = (list) => Array.isArray(list) ? list.map((entry) => entry && typeof entry === "object" && !entry.name && bot?.name ? { ...entry, name: bot.name } : entry) : [];
   const startCleanPart = () => {
     if (switching !== "idle" || typeof actions.groupNewPart !== "function") return;
     setSwitching("busy");
     setError("");
-    void Promise.resolve(actions.groupNewPart(room2.id, { botIds: [bot.id] })).then(() => setSwitching("sent"), (failure) => {
+    void Promise.resolve(actions.groupNewPart(room2.id, { botIds: [bot.id] })).then((result) => {
+      const switched = Array.isArray(result?.switched) ? result.switched : [];
+      if (switched.length > 0) {
+        setSwitching("sent");
+        return;
+      }
+      const normalized2 = result && typeof result === "object" ? {
+        ...result,
+        alreadyClean: withBotName(result.alreadyClean),
+        skipped: withBotName(result.skipped)
+      } : result;
+      setSwitching("idle");
+      setError(formatGroupNewPartOutcome(normalized2).text);
+    }, (failure) => {
       setSwitching("idle");
       setError(hostText(failure?.message ?? String(failure)));
     });
@@ -80389,17 +80476,21 @@ function GroupFailureEvent({ reply, bot, room: room2, sessionId, roster, actions
       setError(hostText(failure?.message ?? String(failure)));
     });
   };
+  const markDismissed = () => {
+    recordDismissedGroupFailure(dismissKey);
+    setDismissedKey(dismissKey);
+  };
   const dismiss = () => {
     if (dismissing !== "idle") return;
-    if (typeof actions.dismissBlocked !== "function") {
-      setDismissedToken(failureToken);
+    if (blocked === void 0 || typeof actions.dismissBlocked !== "function") {
+      markDismissed();
       return;
     }
     setDismissing("busy");
     setError("");
-    void Promise.resolve(actions.dismissBlocked(bot.id, bot.blocked?.at)).then(() => {
+    void Promise.resolve(actions.dismissBlocked(bot.id, blocked.at)).then(() => {
       setDismissing("idle");
-      setDismissedToken(failureToken);
+      markDismissed();
     }, (failure) => {
       setDismissing("idle");
       setError(hostText(failure?.message ?? String(failure)));
@@ -84648,11 +84739,11 @@ var minutesLabel = (at3, now3) => {
   const rest = minutes % 60;
   return hours === 0 ? `${minutes}m` : rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
 };
-var joinNames = (names2) => [...new Set(names2.filter(Boolean))].join(t(" and "));
+var joinNames2 = (names2) => [...new Set(names2.filter(Boolean))].join(t(" and "));
 var timeOf = (at3) => Number.isFinite(at3) ? { at: at3 } : {};
 var waitName = (roster, wait) => (wait.to !== void 0 ? roster.byId?.[wait.to]?.name : roster.roomsById?.[wait.room]?.name) ?? wait.name;
 var waitText = (names2) => {
-  const joined = joinNames(names2);
+  const joined = joinNames2(names2);
   return joined === "" ? "" : t("Waiting for {names} to hand back", { names: joined });
 };
 var awayText = (roster, entry, more = 0) => `${roster.roomsById?.[entry.roomId]?.name ?? t("a group chat")} · ${workPhrase(entry)}…${more > 0 ? ` +${more}` : ""}`;
@@ -84671,7 +84762,7 @@ function statusFacts(bot, work, roster, { running = false } = {}) {
       facts2.push({ kind: "wait", text: waitText([name]), name, ...wait.to !== void 0 ? { botId: wait.to } : { roomId: wait.room }, ...timeOf(wait.at) });
     }
   }
-  const forNames = joinNames((waiting?.for ?? []).map((id) => roster.byId?.[id]?.name));
+  const forNames = joinNames2((waiting?.for ?? []).map((id) => roster.byId?.[id]?.name));
   if (forNames !== "") facts2.push({ kind: "for", text: t("For {names}", { names: forNames }) });
   return facts2;
 }
@@ -117260,9 +117351,9 @@ init_i18n();
 var SIDE_SOURCE = "ds-bot-side";
 var SIDE_TOKEN = "/side ";
 var GROUP_REFUSAL = "Side chat is only available in a Bot's private chat.";
-var ATTACHMENT_REFUSAL = "/side does not take attachments.";
+var ATTACHMENT_REFUSAL2 = "/side does not take attachments.";
 var EMPTY_REFUSAL = "Write a question after /side.";
-var LOADING_REFUSAL = "DS Bot is still loading this chat.";
+var LOADING_REFUSAL2 = "DS Bot is still loading this chat.";
 function sideSurface(roster, sessionId) {
   if (!roster?.ready) return "unknown";
   if (roster.roomsById?.[sessionId]) return "group";
@@ -117294,26 +117385,26 @@ function matchSideClaim(roster, sessionId, token) {
   if (token !== "/side" || sideSurface(roster, sessionId) !== "bot") return void 0;
   return true;
 }
-function liveRoster(roster) {
+function liveRoster2(roster) {
   if (typeof roster?.getSnapshot === "function" && typeof roster?.subscribe === "function") return roster;
   return void 0;
 }
-function readRoster(roster) {
-  const live2 = liveRoster(roster);
+function readRoster2(roster) {
+  const live2 = liveRoster2(roster);
   return live2 ? live2.getSnapshot() : roster;
 }
-function abortError(signal) {
+function abortError2(signal) {
   if (signal?.reason instanceof Error) return signal.reason;
   return new Error("slash adjudication aborted");
 }
-function whenRosterReady(roster, signal) {
-  const current2 = readRoster(roster);
+function whenRosterReady2(roster, signal) {
+  const current2 = readRoster2(roster);
   if (current2?.ready) return Promise.resolve(current2);
-  const live2 = liveRoster(roster);
-  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL)));
+  const live2 = liveRoster2(roster);
+  if (!live2) return Promise.reject(new Error(t(LOADING_REFUSAL2)));
   return new Promise((resolve2, reject) => {
     if (signal?.aborted) {
-      reject(abortError(signal));
+      reject(abortError2(signal));
       return;
     }
     let gate = true;
@@ -117333,7 +117424,7 @@ function whenRosterReady(roster, signal) {
     };
     const onAbort = () => {
       stop();
-      reject(abortError(signal));
+      reject(abortError2(signal));
     };
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
     off = live2.subscribe(() => {
@@ -117346,19 +117437,19 @@ function whenRosterReady(roster, signal) {
 async function matchSideEnter(roster, sessionId, line, envelope2, signal) {
   const parsed = parseSideLine(line);
   if (!parsed) return void 0;
-  const snap = readRoster(roster)?.ready ? readRoster(roster) : await whenRosterReady(roster, signal);
+  const snap = readRoster2(roster)?.ready ? readRoster2(roster) : await whenRosterReady2(roster, signal);
   const surface = sideSurface(snap, sessionId);
   if (surface === "other") return void 0;
   if (surface === "group") throw new Error(t(GROUP_REFUSAL));
-  if (surface !== "bot") throw new Error(t(LOADING_REFUSAL));
-  if ((envelope2?.attachments ?? 0) > 0) throw new Error(t(ATTACHMENT_REFUSAL));
+  if (surface !== "bot") throw new Error(t(LOADING_REFUSAL2));
+  if ((envelope2?.attachments ?? 0) > 0) throw new Error(t(ATTACHMENT_REFUSAL2));
   if (parsed.bare) throw new Error(t(EMPTY_REFUSAL));
   return { claim: true };
 }
 async function submitSide({ call: call2, roster, sessionId, args, attachments, open }) {
   const text = String(args ?? "").trim();
   if (sideSurface(roster, sessionId) === "group") throw new Error(t(GROUP_REFUSAL));
-  if (Array.isArray(attachments) && attachments.length > 0) throw new Error(t(ATTACHMENT_REFUSAL));
+  if (Array.isArray(attachments) && attachments.length > 0) throw new Error(t(ATTACHMENT_REFUSAL2));
   if (text === "") throw new Error(t(EMPTY_REFUSAL));
   const value = await call2("side-ask", { sessionId, recent: true, text });
   open?.(value?.chatId);
