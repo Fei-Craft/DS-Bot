@@ -6,7 +6,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
-import { lstat as lstatAsync, readdir as readdirAsync, readFile as readFileAsync, stat as statAsync } from 'node:fs/promises'
+import { lstat as lstatAsync, readdir as readdirAsync, readFile as readFileAsync, readlink as readlinkAsync, stat as statAsync } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -760,14 +760,24 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
   }
 
   // Ensure every dirty Git path has a stat token in `fileStats` even when the BFS walk hit
-  // `MAX_SCAN_DIR_ENTRIES` / `MAX_SCAN_MS`, so mid-scan and mid-turn stat checks never miss edits.
+  // `MAX_SCAN_DIR_ENTRIES` / `MAX_SCAN_MS` OR when the dirty path is an uncommitted deletion
+  // (` D old.txt` -> `'missing'`), dirty symlink (`symlink:<target>`), or directory entry, so
+  // mid-scan and mid-turn B3 checks recognize unchanged pre-existing dirty states while still
+  // failing closed if a deleted file is recreated or a symlink target changes.
   if (dirtyFiles.length > 0) {
     const recentSet = new Set(recentFiles)
     for (const rel of dirtyFiles) {
       if (typeof fileStats[rel] === 'string') continue
+      const entryPath = resolve(root, rel)
       try {
-        const st = await lstatAsync(resolve(root, rel))
-        if (!st.isSymbolicLink() && st.isFile()) {
+        const st = await lstatAsync(entryPath)
+        if (st.isSymbolicLink()) {
+          let linkTarget = ''
+          try { linkTarget = await readlinkAsync(entryPath) } catch {}
+          const token = `symlink:${linkTarget}`
+          fileStats[rel] = token
+          statTokens.push(`${rel}:${token}`)
+        } else if (st.isFile()) {
           const token = `${st.size}:${Math.trunc(st.mtimeMs)}`
           fileStats[rel] = token
           statTokens.push(`${rel}:${token}`)
@@ -775,8 +785,17 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
             recentFiles.push(rel)
             recentSet.add(rel)
           }
+        } else if (st.isDirectory()) {
+          const token = `dir:${Math.trunc(st.mtimeMs)}`
+          fileStats[rel] = token
+          statTokens.push(`${rel}:${token}`)
         }
-      } catch {}
+      } catch (err) {
+        if (err?.code === 'ENOENT') {
+          fileStats[rel] = 'missing'
+          statTokens.push(`${rel}:missing`)
+        }
+      }
     }
   }
 

@@ -3,7 +3,7 @@
 // adaptive idle heartbeat, reversible preference learning, and stepped non-auto
 // trust recommendations.
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { classify as classifyComputerCall } from './computer/catalog.js'
@@ -810,9 +810,16 @@ export function install(rt) {
     if (typeof absPath !== 'string' || absPath === '') return null
     try {
       const st = lstatSync(absPath)
-      if (st.isSymbolicLink() || !st.isFile()) return null
+      if (st.isSymbolicLink()) {
+        let linkTarget = ''
+        try { linkTarget = readlinkSync(absPath) } catch {}
+        return `symlink:${linkTarget}`
+      }
+      if (st.isDirectory()) return `dir:${Math.trunc(st.mtimeMs)}`
+      if (!st.isFile()) return null
       return `${st.size}:${Math.trunc(st.mtimeMs)}`
-    } catch {
+    } catch (err) {
+      if (err?.code === 'ENOENT') return 'missing'
       return null
     }
   }
@@ -933,10 +940,15 @@ export function install(rt) {
 
   function normalizeWorkspaceRoot(dir) {
     if (typeof dir !== 'string' || dir.trim() === '') return null
+    const trimmed = dir.trim()
     try {
-      return realpathSync(dir.trim())
+      return realpathSync.native(trimmed)
     } catch {
-      return resolve(dir.trim())
+      try {
+        return realpathSync(trimmed)
+      } catch {
+        return resolve(trimmed)
+      }
     }
   }
 
@@ -958,7 +970,9 @@ export function install(rt) {
           stack.push(full)
         } else if (entry.isFile()) {
           let realAbs = full
-          try { realAbs = realpathSync(full) } catch {}
+          try { realAbs = realpathSync.native(full) } catch {
+            try { realAbs = realpathSync(full) } catch {}
+          }
           out.push(realAbs)
         }
       }
@@ -1036,10 +1050,8 @@ export function install(rt) {
 
   function recordAutonomyArtifacts(conn, { botId, oppId, workspaceDir, createdFiles, nowMs }) {
     if (!conn || !workspaceDir) return
-    const wsRoot = normalizeWorkspaceRoot(workspaceDir)
-    if (!wsRoot) return
-    let wsReal = wsRoot
-    try { wsReal = realpathSync.native(wsRoot) } catch {}
+    const wsReal = normalizeWorkspaceRoot(workspaceDir)
+    if (!wsReal) return
     const wsRootKey = normalizeComparePath(wsReal)
     const wsRootPrefix = wsRootKey.endsWith(sep) ? wsRootKey : wsRootKey + sep
     const upsert = conn.prepare(`
@@ -1749,11 +1761,12 @@ export function install(rt) {
     const segments = normalized.split('/').filter(s => s !== '' && s !== '.')
     if (segments.length === 0) return false
     const startDir = resolvePathThroughSymlinks(baseDir) ?? resolve(baseDir)
-    const MAX_VISITS = 256
-    const MAX_DEPTH = 6
+    const MAX_VISITS = 512
+    const MAX_DEPTH = 12
     const queue = [{ dir: startDir, segIdx: 0, depth: 0 }]
     const seen = new Set()
     let visited = 0
+    let truncated = false
 
     const isEscapingSymlinkDir = (fullPath) => {
       try {
@@ -1763,7 +1776,11 @@ export function install(rt) {
       }
     }
 
-    while (queue.length > 0 && visited < MAX_VISITS) {
+    while (queue.length > 0) {
+      if (visited >= MAX_VISITS) {
+        truncated = true
+        break
+      }
       const { dir, segIdx, depth } = queue.shift()
       if (segIdx >= segments.length) continue
       const stateKey = `${dir}\0${segIdx}`
@@ -1791,7 +1808,8 @@ export function install(rt) {
               if (nextIdx >= segments.length) return true
               if (globSegmentMatchesLiteral(segments[nextIdx], entry.name)) return true
               if (isEscapingSymlinkDir(full)) return true
-            } else if (depth < MAX_DEPTH && isEscapingSymlinkDir(full)) {
+            } else if (isEscapingSymlinkDir(full)) {
+              if (depth >= MAX_DEPTH) { truncated = true; continue }
               const resolved = resolvePathThroughSymlinks(full, { baseDir: dir })
               if (resolved) queue.push({ dir: resolved, segIdx, depth: depth + 1 })
             }
@@ -1801,6 +1819,8 @@ export function install(rt) {
           if (entry.name === '.git' || entry.name === 'node_modules') continue
           if (depth < MAX_DEPTH) {
             queue.push({ dir: full, segIdx, depth: depth + 1 })
+          } else {
+            truncated = true
           }
         }
         continue
@@ -1809,12 +1829,12 @@ export function install(rt) {
       if (!/[*?[\]{}]/.test(seg)) {
         const nextPath = join(dir, seg)
         if (!isPathInsideRoots(nextPath, roots, { baseDir: dir })) return true
-        if (segIdx + 1 < segments.length && depth < MAX_DEPTH) {
+        if (segIdx + 1 < segments.length) {
           let st = null
           try { st = statSync(nextPath) } catch {}
           if (st?.isDirectory()) {
             const resolved = resolvePathThroughSymlinks(nextPath, { baseDir: dir }) ?? nextPath
-            queue.push({ dir: resolved, segIdx: segIdx + 1, depth: depth + 1 })
+            queue.push({ dir: resolved, segIdx: segIdx + 1, depth })
           }
         }
         continue
@@ -1829,19 +1849,26 @@ export function install(rt) {
         const full = join(dir, entry.name)
         if (entry.isSymbolicLink()) {
           if (!isPathInsideRoots(full, roots, { baseDir: dir })) return true
-          if (segIdx + 1 < segments.length && depth < MAX_DEPTH && isEscapingSymlinkDir(full)) {
+          if (segIdx + 1 < segments.length && isEscapingSymlinkDir(full)) {
+            if (depth >= MAX_DEPTH) { truncated = true; continue }
             const resolved = resolvePathThroughSymlinks(full, { baseDir: dir })
             if (resolved) queue.push({ dir: resolved, segIdx: segIdx + 1, depth: depth + 1 })
           }
           continue
         }
-        if (entry.isDirectory() && segIdx + 1 < segments.length && depth < MAX_DEPTH) {
+        if (entry.isDirectory() && segIdx + 1 < segments.length) {
           if (entry.name === '.git' || entry.name === 'node_modules') continue
-          queue.push({ dir: full, segIdx: segIdx + 1, depth: depth + 1 })
+          if (depth < MAX_DEPTH) {
+            queue.push({ dir: full, segIdx: segIdx + 1, depth: depth + 1 })
+          } else {
+            truncated = true
+          }
         }
       }
     }
-    return false
+    // Fail closed when the bounded walk could not inspect every matching subdirectory (caller
+    // can scope the glob to a narrower directory prefix inside the workspace).
+    return truncated
   }
 
   function evaluateBotBoundary(botId, actionRequest, options = {}) {
@@ -4199,11 +4226,11 @@ export function install(rt) {
             if (isPathOwnedOrInFlightForB3(absP, evidenceTargets)) continue
             if (isUntouchedAutonomyArtifact(relPath, liveWs.fileStats, artifactsMap, wsDir)) continue
             if (active.proposalApproved === true && baselineDirty.has(relPath)) {
-              // Compare OS lstat `${size}:${Math.trunc(mtimeMs)}` tokens from the SAME clock
-              // domain (never mixing float OS mtimeMs with integer/mocked `capturedAt`).
+              // Compare OS lstat tokens (`${size}:${mtimeMs}`, `'missing'`, or `'symlink:<target>'`)
+              // from the SAME clock domain using the raw workspace entry path (never dereferencing symlinks).
               const baseToken = rootBase.fileStats?.[relPath] ?? null
               const liveToken = (typeof liveWs.fileStats?.[relPath] === 'string' ? liveWs.fileStats[relPath] : null)
-                ?? statTokenForFile(absP)
+                ?? statTokenForFile(resolve(wsDir, relPath))
               if (baseToken !== null && liveToken !== null && baseToken === liveToken) continue
             }
             humanEditedDuringTurn = true
@@ -4220,7 +4247,7 @@ export function install(rt) {
             if (isPathOwnedOrInFlightForB3(absP, evidenceTargets)) continue
             if (isUntouchedAutonomyArtifact(relPath, liveStats, artifactsMap, wsDir)) continue
             if (liveStats[relPath] === undefined && baseStats[relPath] !== undefined) {
-              const liveDirect = statTokenForFile(absP)
+              const liveDirect = statTokenForFile(resolve(wsDir, relPath))
               if (liveDirect !== null && liveDirect === baseStats[relPath]) continue
             }
             if (baseStats[relPath] === undefined && liveStats[relPath] !== undefined) {

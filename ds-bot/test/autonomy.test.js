@@ -5472,3 +5472,105 @@ test('round-40 dual-review hardening: git remote show network egress blocked and
   assert.equal((await gate({ agent: { id: 'b1' }, callId: 'r40-d1', name: 'glob', arguments: { pattern: '**/*.md' } }, async () => ({ kind: 'allow' }))).kind, 'deny')
   assert.equal((await gate({ agent: { id: 'b1' }, callId: 'r40-d2', name: 'grep', arguments: { pattern: 'secret', glob: '**/*.md' } }, async () => ({ kind: 'allow' }))).kind, 'deny')
 })
+
+test('round-41 dual-review hardening: human-approved B3 tolerates unchanged deleted tracked files & dirty symlinks, detects recreation/retarget, and glob symlink guard fails closed on BFS truncation', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r41-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const nowRef = { value: new Date(2026, 11, 21, 14, 0, 0).getTime() }
+  const oldSec = (nowRef.value - 2 * 3600_000) / 1000
+
+  const host = startHost(t, {
+    home,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        b1: { id: 'b1', sessionId: 'b1', name: 'Delta', role: 'Engineer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 },
+      },
+    }),
+  })
+  await host.rt.load()
+
+  // Initialize a real Git repo with:
+  // 1) A tracked file `old.txt` that the user deleted (` D old.txt` -> ENOENT) before approving
+  // 2) An untracked symlink `ref-link -> keep.txt` (`?? ref-link`) before approving
+  const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' }
+  execFileSync('git', ['init', '-q'], { cwd: host.teamPath, env: gitEnv })
+  writeFileSync(join(host.teamPath, 'old.txt'), 'original\n', 'utf8')
+  writeFileSync(join(host.teamPath, 'keep.txt'), 'keep\n', 'utf8')
+  writeFileSync(join(host.teamPath, 'alt.txt'), 'alt\n', 'utf8')
+  execFileSync('git', ['add', 'old.txt', 'keep.txt', 'alt.txt'], { cwd: host.teamPath, env: gitEnv })
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: host.teamPath, env: gitEnv })
+  rmSync(join(host.teamPath, 'old.txt'))
+  symlinkSync('keep.txt', join(host.teamPath, 'ref-link'))
+  utimesSync(join(host.teamPath, 'keep.txt'), oldSec, oldSec)
+  utimesSync(join(host.teamPath, 'alt.txt'), oldSec, oldSec)
+
+  // Also create a 14-level deep clean directory chain (`d1/d2/.../d14/leaf.md`) to test BFS truncation fail-closed!
+  let deepCur = host.teamPath
+  for (let i = 1; i <= 14; i += 1) {
+    deepCur = join(deepCur, `d${i}`)
+    mkdirSync(deepCur, { recursive: true })
+  }
+  const deepLeaf = join(deepCur, 'leaf.md')
+  writeFileSync(deepLeaf, '# Deep\n', 'utf8')
+  utimesSync(deepLeaf, oldSec, oldSec)
+  execFileSync('git', ['add', 'd1'], { cwd: host.teamPath, env: gitEnv })
+  execFileSync('git', ['commit', '-q', '-m', 'add deep tree'], { cwd: host.teamPath, env: gitEnv })
+
+  writeBotMemory(home, 'b1', '# Memory\n- TODO: Draft summary despite pre-existing deletion and symlink [id: r41_del; added: 2026-12-20]\n')
+  const scan = await host.rt.autonomyScan('b1')
+  assert.equal(scan.proposals.length, 1)
+  const propId = scan.proposals[0].id
+  await host.rt.autonomyAnswer({ id: propId, approve: true })
+  const db = new DatabaseSync(join(home, 'autonomy.sqlite'))
+  const exId = db.prepare('SELECT exchange_id FROM opportunities WHERE id = ?').get(propId)?.exchange_id
+  db.close()
+  for (const fn of host.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: exId, role: 'autonomy-approved' } } })
+  }
+
+  // [P1] With unchanged ` D old.txt` and `?? ref-link -> keep.txt`, the human-approved write MUST SUCCEED!
+  const draft1 = join(host.teamPath, 'draft-1.md')
+  const write1 = await runAutonomyExec(
+    host.ctx,
+    { agent: { id: 'b1' }, callId: 'r41-w1', name: 'write', arguments: { file_path: draft1, content: '# Draft 1\n' } },
+    async () => { writeFileSync(draft1, '# Draft 1\n', 'utf8'); return { ok: true } },
+  )
+  assert.equal(write1.kind, 'allow', 'human-approved write MUST NOT falsely fail B3 on unchanged pre-existing deletion or dirty symlink')
+
+  // [P2-2] Broad `**/*.md` from root exceeds MAX_DEPTH (12) on the 14-level tree -> MUST fail closed (`deny`),
+  // while scoping to a narrower subtree (`d1/d2/d3/d4/d5/d6/d7/d8/d9/d10`) stays within budget (`allow`)!
+  const gate = (host.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  assert.equal(
+    (await gate({ agent: { id: 'b1' }, callId: 'r41-trunc-root', name: 'glob', arguments: { pattern: '**/*.md' } }, async () => ({ kind: 'allow' }))).kind,
+    'deny',
+    'broad recursive glob hitting MAX_DEPTH truncation MUST fail closed',
+  )
+  assert.equal(
+    (await gate({ agent: { id: 'b1' }, callId: 'r41-trunc-scoped', name: 'glob', arguments: { path: 'd1/d2/d3/d4/d5/d6/d7/d8/d9/d10', pattern: '**/*.md' } }, async () => ({ kind: 'allow' }))).kind,
+    'allow',
+    'narrowly scoped recursive glob within depth/visit budget MUST stay allowed',
+  )
+
+  // [P1 cont.] If the human now RETARGETS `ref-link -> alt.txt`, the next write MUST immediately trip B3!
+  rmSync(join(host.teamPath, 'ref-link'))
+  symlinkSync('alt.txt', join(host.teamPath, 'ref-link'))
+  const writeAfterRetarget = await gate(
+    { agent: { id: 'b1' }, callId: 'r41-w2', name: 'write', arguments: { file_path: join(host.teamPath, 'draft-2.md'), content: '# Blocked\n' } },
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(writeAfterRetarget.kind, 'deny', 'retargeting dirty symlink mid-turn MUST immediately trigger B3 pause')
+
+  // Restore `ref-link -> keep.txt` and instead RECREATE the deleted file `old.txt` -> MUST ALSO trigger B3!
+  rmSync(join(host.teamPath, 'ref-link'))
+  symlinkSync('keep.txt', join(host.teamPath, 'ref-link'))
+  writeFileSync(join(host.teamPath, 'old.txt'), 'recreated by human\n', 'utf8')
+  const writeAfterRecreate = await gate(
+    { agent: { id: 'b1' }, callId: 'r41-w3', name: 'write', arguments: { file_path: join(host.teamPath, 'draft-3.md'), content: '# Blocked\n' } },
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(writeAfterRecreate.kind, 'deny', 'recreating previously deleted file mid-turn MUST immediately trigger B3 pause')
+})
