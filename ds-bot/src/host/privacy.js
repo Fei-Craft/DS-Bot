@@ -4,7 +4,7 @@
 // a shell can still reach any file the account can (see docs/plans).
 import { accessSync, constants as fsConstants, lstatSync, opendirSync, readFileSync, readlinkSync, statSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { VAULT_SHELL_TOOL } from './constants.js'
 import { manualDirectory } from './manual-skills.js'
 import { within } from './folders.js'
@@ -4976,23 +4976,24 @@ export function install(rt) {
     }
   }
 
-  // The Bot a call speaks for. A subagent speaks for the Bot at the root of its
-  // parent chain, however many subagents sit between them.
-  const callerOf = async (exec) => {
-    const own = rt.selfOf(exec.agent?.id) ?? rt.selfOf(exec.agent?.session?.id)
-    if (own !== undefined) return own
+  // The Bot and root session a call speaks for. A subagent inherits the Bot and
+  // session at the root of its parent chain, however many subagents sit between them.
+  const callerContextOf = async (exec) => {
+    const directId = exec.agent?.id ?? exec.agent?.session?.id
+    if (rt.selfOf(exec.agent?.id) !== undefined) return { botId: rt.selfOf(exec.agent.id), sessionId: exec.agent.id }
+    if (rt.selfOf(exec.agent?.session?.id) !== undefined) return { botId: rt.selfOf(exec.agent.session.id), sessionId: exec.agent.session.id }
     let parent = exec.agent?.session?.header?.parentSession
     const seen = new Set()
     while (parent !== undefined && !seen.has(parent)) {
       seen.add(parent)
       const owner = rt.selfOf(parent)
-      if (owner !== undefined) return owner
+      if (owner !== undefined) return { botId: owner, sessionId: parent }
       const header = rt.readSessionHeader !== undefined
         ? await rt.readSessionHeader(parent).catch(() => undefined)
         : (await rt.resolveAgent(parent).catch(() => undefined))?.session?.header
       parent = header?.parentSession
     }
-    return undefined
+    return { botId: undefined, sessionId: directId }
   }
 
   const teamFolder = () => rt.teamFolder() ?? resolve(rt.defaultTeamFolder())
@@ -5292,7 +5293,7 @@ export function install(rt) {
   // The private Bot that `path` belongs to, other than `self`; undefined when it is open.
   // `search` is for tools that walk a folder: a folder that holds a closed one is closed
   // too, and so are the data folders, where the walk cannot be told which files to skip.
-  async function ownerOfPath(path, { self, search = false, globDir = false, base, memo = new Map(), lexical = false } = {}) {
+  async function ownerOfPath(path, { self, sessionId, search = false, globDir = false, base, memo = new Map(), allowSkillResource = false, lexical = false } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     const expanded = expandHome(path)
@@ -5316,6 +5317,10 @@ export function install(rt) {
       }
       for (const dir of dirs) {
         if (keys.some(key => within(key, dir) || (search && within(dir, key)))) return other
+      }
+      if (allowSkillResource) {
+        const target = base === undefined ? expanded : resolve(base, expanded)
+        if (await rt.canReadSkillResource?.({ botId: self, sessionId }, target)) return undefined
       }
       const ownBot = rt.botOf(self)
       const ownIds = ownBot === undefined ? [] : sessionsOf(ownBot).map(fold)
@@ -5576,7 +5581,7 @@ export function install(rt) {
     return { hit: undefined, truncated, truncatedReason, truncatedItems, unexpandedSymlinks }
   }
 
-  async function ownerOfShellGlob(raw, { self, base, search = false, memo = new Map() } = {}) {
+  async function ownerOfShellGlob(raw, { self, sessionId, base, search = false, memo = new Map(), allowSkillResource = false } = {}) {
     const bots = protectedBots()
     if (bots.length === 0) return undefined
     const normalized = raw.replace(/\\/g, '/')
@@ -5600,7 +5605,7 @@ export function install(rt) {
         patternTail = normalized.slice(lastSlash + 1)
       }
     }
-    const dirBot = await ownerOfPath(dirPart, { self, search: false, globDir: true, base, memo })
+    const dirBot = await ownerOfPath(dirPart, { self, sessionId, search: false, globDir: true, base, memo, allowSkillResource: allowSkillResource && !hasTraversal })
     if (dirBot) return dirBot
     const dirKeys = await spellings(dirPart, memo, base)
     const rawGlobSegs = patternTail.split('/').filter(Boolean)
@@ -5961,9 +5966,26 @@ export function install(rt) {
     .map(file => (typeof file?.path === 'string' && file.path.trim() !== '' ? expandHome(file.path) : ''))
     .filter(Boolean)
 
+  const isNormalizedAbsolutePath = (raw) => {
+    if (typeof raw !== 'string' || raw === '') return false
+    const expanded = expandHome(raw)
+    const operand = sep === '\\' ? expanded.replaceAll('/', sep) : expanded
+    const absolute = resolve(expanded)
+    return operand === absolute || operand === absolute + sep
+  }
+  const globPrefixDir = (raw) => {
+    const normalized = raw.replace(/\\/g, '/')
+    const metaAt = normalized.search(SHELL_GLOB_RE)
+    if (metaAt === -1) return raw
+    const prefix = normalized.slice(0, metaAt)
+    if (prefix.endsWith('/')) return prefix
+    const lastSlash = prefix.lastIndexOf('/')
+    return lastSlash === -1 ? '.' : prefix.slice(0, lastSlash + 1)
+  }
+
   // The file tools, the shell and the session search: where the path or text names a
   // closed place, the call fails before it runs.
-  async function guardFiles(exec, self, termCtx, execCache) {
+  async function guardFiles(exec, self, termCtx, execCache, sessionId) {
     const args = exec.arguments ?? {}
     const folder = () => rt.sessionFolder(exec.agent?.session ?? exec.agent)
     const refuse = (bot) => { throw closed(bot, 'files') }
@@ -5981,7 +6003,7 @@ export function install(rt) {
     if (name in FILE_TOOLS) {
       const path = args[FILE_TOOLS[name]]
       if (typeof path !== 'string' || path === '') return
-      const bot = await ownerOfPath(path, { self, base: folder(), memo })
+      const bot = await ownerOfPath(path, { self, sessionId, base: folder(), memo, allowSkillResource: !WRITE_TOOLS.includes(name) })
       if (bot) refuse(bot)
       // A private Bot's file changes stay in its own folder unless the user allows them.
       if (isPrivate(self) && WRITE_TOOLS.includes(name)) {
@@ -6056,7 +6078,10 @@ export function install(rt) {
     if (SEARCH_TOOLS.includes(name)) {
       const where = typeof args.path === 'string' && args.path !== '' ? args.path : '.'
       const base = folder()
-      let bot = await ownerOfPath(where, { self, search: true, base, memo })
+      // DSH passes the original operand to ripgrep. Only grant the skill exception
+      // for a full path that resolve did not reinterpret.
+      const whereAllowed = isNormalizedAbsolutePath(where)
+      let bot = await ownerOfPath(where, { self, sessionId, search: true, base, memo, allowSkillResource: whereAllowed })
       if (!bot) {
         const expandedWhere = expandHome(where)
         const searchBase = (hasDotDotSegment(expandedWhere) || hasDotDotSegment(base))
@@ -6066,14 +6091,17 @@ export function install(rt) {
           const vars = cache.getVars()
           const patMeta = expandShellTokenVariantsWithMeta(pathPattern.replace(/\\/g, '/'), vars, searchBase)
           const expandedPat = patMeta.values[0] ?? pathPattern.replace(/\\/g, '/')
+          const hasTraversal = /(?:^|\/)\.\.(?:$|\/)/.test(expandedPat)
           if (patMeta.indeterminate) {
             bot = await ownerOfShellGlob(patMeta.indeterminateWildcard ?? '/**', { self, base: searchBase, search: true, memo })
           }
           if (!bot) {
             if (SHELL_GLOB_RE.test(expandedPat)) {
-              bot = await ownerOfShellGlob(expandedPat, { self, base: searchBase, search: true, memo })
+              const patAllowed = !hasTraversal && (whereAllowed || isNormalizedAbsolutePath(globPrefixDir(expandedPat)))
+              bot = await ownerOfShellGlob(expandedPat, { self, sessionId, base: searchBase, search: true, memo, allowSkillResource: patAllowed })
             } else {
-              bot = await ownerOfPath(expandedPat, { self, search: true, base: searchBase, memo })
+              const patAllowed = !hasTraversal && (whereAllowed || isNormalizedAbsolutePath(expandedPat))
+              bot = await ownerOfPath(expandedPat, { self, sessionId, search: true, base: searchBase, memo, allowSkillResource: patAllowed })
             }
           }
         }
@@ -6512,6 +6540,32 @@ export function install(rt) {
       filePrefixes: [],
       dirs: [...new Set(dirLists.flat())],
       containers: [...new Set(containerLists.flat())],
+    }
+  }
+
+  // Managed skill snapshots belong to the host, not to a Bot: they are read-only copies of
+  // a folder the user imported. Personal privacy is not involved, so this runs for every
+  // team and every Bot; the folder is sealed on disk too, this closes the tools earlier.
+  async function guardManagedSkillSnapshots(exec, memo = new Map()) {
+    const args = exec.arguments ?? {}
+    const paths = []
+    if (exec.name in FILE_TOOLS) {
+      if (!WRITE_TOOLS.includes(exec.name)) return
+      paths.push(args[FILE_TOOLS[exec.name]])
+    } else if (exec.name === 'apply_patch') {
+      paths.push(...patchPathsOf(args))
+    } else {
+      return
+    }
+    const targets = paths.filter(path => typeof path === 'string' && path !== '')
+    if (targets.length === 0) return
+    const root = await spellings(join(rt.home, 'capability-skills'), memo)
+    const base = rt.sessionFolder(exec.agent?.session ?? exec.agent)
+    for (const path of targets) {
+      const keys = await spellings(expandHome(path), memo, base)
+      if (keys.some(key => root.some(dir => within(key, dir)))) {
+        throw new Error('Skill folders are managed by DS Bot. Edit the source folder and re-import it in DS Bot settings.')
+      }
     }
   }
 
@@ -7070,7 +7124,7 @@ export function install(rt) {
 
   // Before the tools' own hooks, so that a closed call never reaches a card they show.
   ctx.on('tools/execute', async (exec, next) => {
-    const self = await callerOf(exec)
+    const { botId: self, sessionId } = await callerContextOf(exec)
     const runExecution = async () => {
       const execCache = createExecCache()
       const termCtx = exec.name === 'terminal_send'
@@ -7097,12 +7151,13 @@ export function install(rt) {
 
       if (protectedBots().length > 0) {
         await guardTeam(exec, self)
-        await guardFiles(exec, self, termCtx, execCache)
+        await guardFiles(exec, self, termCtx, execCache, sessionId)
       }
       if (self !== undefined) {
         await guardApiFiles(exec, execCache.memo, termCtx, execCache)
         await guardSecretFiles(exec, self, execCache.memo, termCtx, execCache)
         await guardPresentData(exec)
+        await guardManagedSkillSnapshots(exec, execCache.memo)
         await guardHostDataFiles(exec, execCache.memo, termCtx, execCache)
       }
       if (termCtx?.uncertainCwdBlocked && hasGuardedScope) {

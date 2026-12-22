@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
+import { makeRemovable } from '../src/host/capability-skill-directories.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
 
 let rt
@@ -122,6 +123,8 @@ async function start({ services = {}, privateBot = true, archives, memberPick = 
     await ctx.dispose()
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome
+    // Imported skill bundles are sealed read-only; unseal before the tree goes away.
+    await makeRemovable(join(home, 'capability-skills')).catch(() => {})
     rmSync(root, { recursive: true, force: true, maxRetries: 5 })
   }
   // Loading once fills the Session-owner indexes.
@@ -4254,6 +4257,112 @@ test('X connector credential store: inline-interpreter and run_code bypass vecto
 
   await runMatrix(false) // non-private team
   await runMatrix(true) // private team, including the private Bot itself
+})
+
+test('read, glob, and grep access managed skill bundles only for always skills or active session packs while keeping bash fenced', async (t) => {
+  const { rt, home, project, run, agentOf, stop } = await start()
+  t.after(stop)
+  const sep = process.platform === 'win32' ? '\\' : '/'
+
+  const srcAlways = join(project, 'src-always')
+  mkdirSync(join(srcAlways, 'references'), { recursive: true })
+  mkdirSync(join(srcAlways, 'scripts'), { recursive: true })
+  writeFileSync(join(srcAlways, 'SKILL.md'), '---\nname: always-skill\ndescription: Always guide.\n---\nRead references/guide.txt.\n')
+  writeFileSync(join(srcAlways, 'references', 'guide.txt'), 'Always guide body')
+  writeFileSync(join(srcAlways, 'scripts', 'run.sh'), '#!/bin/sh\necho hi\n')
+
+  const srcPack = join(project, 'src-pack')
+  mkdirSync(join(srcPack, 'references'), { recursive: true })
+  writeFileSync(join(srcPack, 'SKILL.md'), '---\nname: pack-skill\ndescription: Pack guide.\n---\nRead references/pack.txt.\n')
+  writeFileSync(join(srcPack, 'references', 'pack.txt'), 'Pack guide body')
+
+  const srcOther = join(project, 'src-other')
+  mkdirSync(join(srcOther, 'references'), { recursive: true })
+  writeFileSync(join(srcOther, 'SKILL.md'), '---\nname: other-skill\ndescription: Other guide.\n---\nRead references/other.txt.\n')
+  writeFileSync(join(srcOther, 'references', 'other.txt'), 'Other guide body')
+
+  await rt.capabilitySave({ name: 'always-skill', kind: 'skill', source: 'directory', directory: srcAlways }, { ui: true })
+  await rt.capabilitySave({ name: 'pack-skill', kind: 'skill', source: 'directory', directory: srcPack }, { ui: true })
+  await rt.capabilitySave({ name: 'other-skill', kind: 'skill', source: 'directory', directory: srcOther }, { ui: true })
+  await rt.capabilitySave({ name: 'guides', kind: 'pack', items: ['pack-skill'] }, { ui: true })
+
+  await rt.capabilityEndpoint('bot-capability', { botId: 'b', name: 'always-skill', attached: true, mode: 'always' })
+  await rt.capabilityEndpoint('bot-capability', { botId: 'b', name: 'guides', attached: true, mode: 'catalog' })
+
+  const library = join(home, 'capability-skills')
+  const alwaysBundle = join(library, rt.state.capabilities.items['always-skill'].bundleId)
+  const packBundle = join(library, rt.state.capabilities.items['pack-skill'].bundleId)
+  const otherBundle = join(library, rt.state.capabilities.items['other-skill'].bundleId)
+
+  // Always skill: read/glob/grep (including pattern-only glob without explicit path) and ENOENT child pass; sibling/write/bash fail.
+  assert.deepEqual(await run('read', { file_path: join(alwaysBundle, 'references', 'guide.txt') }, 'b'), { ran: true })
+  assert.deepEqual(await run('read', { file_path: join(alwaysBundle, 'references', 'missing.md') }, 'b'), { ran: true })
+  assert.deepEqual(await run('glob', { pattern: `${alwaysBundle}/**/*.txt` }, 'b'), { ran: true })
+  for (const [tool, pattern] of [['glob', '**/*.txt'], ['grep', 'Always']]) {
+    for (const path of [alwaysBundle, alwaysBundle + sep, join(alwaysBundle, 'references')]) {
+      assert.deepEqual(await run(tool, { path, pattern }, 'b'), { ran: true })
+      assert.match((await run(tool, { path, pattern }, 'a')).error, CLOSED)
+    }
+    for (const path of [library, otherBundle, `${alwaysBundle}/missing/../references`]) {
+      assert.match((await run(tool, { path, pattern }, 'b')).error, CLOSED)
+    }
+  }
+  assert.match((await run('glob', { pattern: `${alwaysBundle}/../**/*.txt` }, 'b')).error, CLOSED)
+  assert.match((await run('write', { file_path: join(alwaysBundle, 'references', 'guide.txt'), content: 'x' }, 'b')).error, CLOSED)
+  assert.match((await run('bash', { command: `cat ${join(alwaysBundle, 'scripts', 'run.sh')}` }, 'b')).error, CLOSED)
+
+  // Catalog pack skill: denied in both own chat 'b' and group session 'gb' until usePack in that specific session.
+  assert.match((await run('read', { file_path: join(packBundle, 'references', 'pack.txt') }, 'b')).error, CLOSED)
+  assert.match((await run('read', { file_path: join(packBundle, 'references', 'pack.txt') }, 'gb')).error, CLOSED)
+  assert.match((await run('glob', { pattern: `${packBundle}/**/*.txt` }, 'gb')).error, CLOSED)
+
+  await rt.usePack('gb', 'guides')
+  assert.deepEqual(await run('read', { file_path: join(packBundle, 'references', 'pack.txt') }, 'gb'), { ran: true })
+  assert.deepEqual(await run('glob', { pattern: `${packBundle}/**/*.txt` }, 'gb'), { ran: true })
+  assert.deepEqual(await run('grep', { path: packBundle, pattern: 'Pack' }, 'gb'), { ran: true })
+  // Own chat 'b' remains denied because the pack was only loaded in group session 'gb'.
+  assert.match((await run('read', { file_path: join(packBundle, 'references', 'pack.txt') }, 'b')).error, CLOSED)
+
+  // A DSH subagent inherits its parentSession's loaded pack authorization.
+  const subagent = {
+    id: 'sub-gb',
+    session: { id: 'sub-gb', header: { cwd: agentOf('gb').session.header.cwd, parentSession: 'gb' } },
+  }
+  const deniedSubagent = {
+    id: 'sub-b',
+    session: { id: 'sub-b', header: { cwd: agentOf('b').session.header.cwd, parentSession: 'b' } },
+  }
+  assert.deepEqual(await run('read', { file_path: join(packBundle, 'references', 'pack.txt') }, 'sub-gb', subagent), { ran: true })
+  assert.deepEqual(await run('glob', { pattern: `${packBundle}/**/*.txt` }, 'sub-gb', subagent), { ran: true })
+  assert.match((await run('read', { file_path: join(packBundle, 'references', 'pack.txt') }, 'sub-b', deniedSubagent)).error, CLOSED)
+})
+
+test('managed skill snapshots stay read-only for a Bot even on a team without private Bots', async t => {
+  const { rt, home, project, run, stop } = await start({ privateBot: false })
+  t.after(stop)
+
+  const src = join(project, 'src-guard')
+  mkdirSync(join(src, 'references'), { recursive: true })
+  writeFileSync(join(src, 'SKILL.md'), '---\nname: write-guard\ndescription: Guard guide.\n---\nRead references/guide.txt.\n')
+  writeFileSync(join(src, 'references', 'guide.txt'), 'Guide body')
+  await rt.capabilitySave({ name: 'write-guard', kind: 'skill', source: 'directory', directory: src }, { ui: true })
+  const bundle = join(home, 'capability-skills', rt.state.capabilities.items['write-guard'].bundleId)
+  const guide = join(bundle, 'references', 'guide.txt')
+
+  // Reading the snapshot the Bot may use stays allowed.
+  assert.deepEqual(await run('read', { file_path: guide }, 'b'), { ran: true })
+
+  // Writing it, however, is the host's job: the folder is re-imported, not patched.
+  const MANAGED = /managed by DS Bot/i
+  assert.match((await run('write', { file_path: guide, content: 'changed' }, 'b')).error, MANAGED)
+  assert.match((await run('edit', { file_path: guide, old_string: 'Guide body', new_string: 'changed' }, 'b')).error, MANAGED)
+  assert.match((await run('write', { file_path: join(bundle, 'references', 'new.txt'), content: 'new' }, 'b')).error, MANAGED)
+  assert.match((await run('apply_patch', { input: `*** Begin Patch\n*** Update File: ${guide}\n@@\n-Guide body\n+changed\n*** End Patch` }, 'b')).error, MANAGED)
+  // A path that climbs out and back in is still inside the snapshot.
+  assert.match((await run('write', { file_path: `${bundle}/references/../references/guide.txt`, content: 'changed' }, 'b')).error, MANAGED)
+
+  // Nothing else in the workspace is affected.
+  assert.deepEqual(await run('write', { file_path: join(project, 'notes.txt'), content: 'mine' }, 'b'), { ran: true })
 })
 
 test('plainPowerShellAsPosix only translates the plain PowerShell subset', () => {

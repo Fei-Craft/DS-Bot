@@ -493,3 +493,36 @@ test('runtime rt.registerChannelRoutes enforces collisions, read-only policy, an
     error: { code: 'bot/read-only', message: 'Locked elsewhere', details: {} },
   })
 })
+
+test('capabilities channel routes register skill-directory-preview as readOnly outside inline switch', async (t) => {
+  const skillDir = mkdtempSync(join(tmpdir(), 'dsb-registry-skill-'))
+  writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: preview-skill\ndescription: Preview.\n---\nBody.\n')
+  const privDir = mkdtempSync(join(tmpdir(), 'dsb-registry-priv-'))
+  writeFileSync(join(privDir, 'SKILL.md'), '---\nname: secret-skill\ndescription: Private.\n---\nBody.\n')
+  t.after(() => {
+    rmSync(skillDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(privDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const home = mkdtempSync(join(tmpdir(), 'dsb-registry-cap-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    bots: { ...TEAM.bots, sec: { id: 'sec', sessionId: 'sec', name: 'Secret', role: 'Secret', private: true, workDir: privDir, createdAt: 2 } },
+  }))
+  const { ctx, rt, call } = openRuntime(home)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const byName = new Map(rt.channelRoutes().map(entry => [entry.endpoint, entry]))
+  assert.deepEqual(byName.get('skill-directory-preview'), {
+    endpoint: 'skill-directory-preview', domain: 'capabilities', kind: 'registered', readOnly: true,
+  })
+
+  rt.readOnly = () => 'Locked elsewhere'
+  const okRes = await call('skill-directory-preview', { directory: skillDir })
+  assert.equal(okRes.ok, true)
+  assert.equal(okRes.value.name, 'preview-skill')
+
+  const blockedRes = await call('skill-directory-preview', { directory: privDir })
+  assert.equal(blockedRes.ok, false)
+  assert.match(blockedRes.error.message, /private Bot/i)
+})

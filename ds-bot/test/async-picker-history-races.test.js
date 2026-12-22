@@ -329,6 +329,20 @@ test('FolderMenu: unmounting before pending folders, folderList, and folderMkdir
   assert.equal(getStateUpdates(), 0)
 })
 
+test('FolderMenu: chooseLabel trigger title stays empty until a folder is picked', async () => {
+  const { FolderMenu, h, render, unmount } = createHarness()
+  const actions = { folders: () => Promise.resolve({ team: '/team', picker: 'browse', folders: [] }) }
+  const el = () => h(FolderMenu, { value: '', chooseLabel: 'Choose a skill folder', actions, onPick() {} })
+  let tree = render(el())
+  await flush()
+  tree = render(el())
+  const trigger = findAll(tree, n => n.type === 'button' && n.props.className?.includes('bt-folder-trigger'))[0]
+  assert.ok(trigger)
+  assert.equal(trigger.props.title, undefined, 'the team workspace must not look like a picked folder')
+  assert.equal(trigger.props['aria-label'], 'Choose a skill folder')
+  unmount()
+})
+
 const modelDetail = {
   id: 'custom-1',
   family: 'openai',

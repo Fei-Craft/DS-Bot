@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -11,6 +11,7 @@ import { SkillRegistry } from '@deepseek-ai/dsh-skill'
 import * as skillFilesystem from '@deepseek-ai/dsh-skill-filesystem'
 import { createRuntime } from '../index.js'
 import { canBotEditCapability, capabilityEditBlocker, capabilityUsedByOthers, expandCapabilityNames, validateCapabilityName } from '../src/host/capabilities.js'
+import { makeRemovable } from '../src/host/capability-skill-directories.js'
 import { fakeContext } from './fake-ctx.js'
 
 let rt
@@ -92,6 +93,8 @@ async function setup({ state = team(), secret, beforeLoad } = {}) {
       ctx.dispose()
       await rt.scheduleCapabilitiesReconcile()
       await new Promise(resolve => setImmediate(resolve))
+      // Imported skill bundles are sealed read-only; unseal before the tree goes away.
+      await makeRemovable(home).catch(() => {})
       rmSync(home, { recursive: true, force: true, maxRetries: 5 })
     },
   }
@@ -1285,6 +1288,251 @@ test('a throwing unregistration during detach warns and never leaks a rejection'
   for (let index = 0; index < 4; index += 1) await new Promise(resolve => setImmediate(resolve))
   assert.equal(skillsMap.has('guide'), false)
   assert.deepEqual(rejections, [])
+})
+
+test('directory skills import once, mount with resourceBase, strip bundleId, and skip Bot learning edits', async t => {
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { home, rt, mounts, skills } = env
+  const workspace = mkdtempSync(join(tmpdir(), 'dsb-skill-src-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const dir = join(workspace, 'folder-guide')
+  mkdirSync(join(dir, 'references'), { recursive: true })
+  writeFileSync(join(dir, 'SKILL.md'), `---
+name: folder-guide
+description: Folder guide.
+disable-model-invocation: true
+metadata:
+  topic: ref
+---
+Open references/guide.txt.
+`)
+  writeFileSync(join(dir, 'references', 'guide.txt'), 'Ref content')
+
+  await assert.rejects(
+    rt.capabilitySave({ name: 'folder-guide', kind: 'skill', source: 'directory', directory: dir }, { botId: 'chief' }),
+    /DS Bot settings/i,
+  )
+
+  const saved = await rt.capabilitySave({ name: 'folder-guide', kind: 'skill', source: 'directory', directory: dir }, { ui: true })
+  assert.equal(saved.name, 'folder-guide')
+  assert.equal(saved.source, 'directory')
+  assert.equal('bundleId' in saved, false, 'bundleId must not be exposed to clients')
+  assert.equal(rt.capabilityLibraryView().some(item => item.name === 'folder-guide' && 'bundleId' in item), false)
+
+  const stored = rt.state.capabilities.items['folder-guide']
+  assert.ok(stored.bundleId)
+  assert.equal(existsSync(join(home, 'capability-skills', stored.bundleId, 'references', 'guide.txt')), true)
+
+  const canEdit = (name, botId) => canBotEditCapability({ isMain: id => rt.isMain(id), bots: rt.state.bots, savedItems: rt.state.capabilities?.items }, name, botId)
+  assert.equal(canEdit('folder-guide', 'chief'), false)
+  assert.equal(canEdit('folder-guide', 'worker'), false)
+  assert.equal(capabilityEditBlocker({ isMain: () => true, bots: rt.state.bots, library: rt.state.capabilities.items }, stored, 'chief'), 'directory')
+  await assert.rejects(rt.capabilitySave({ name: 'folder-guide', kind: 'skill', content: 'overwrite' }, { botId: 'chief' }), /DS Bot settings/i)
+  await assert.rejects(rt.capabilitySave({ name: 'other-name', kind: 'skill', source: 'directory', directory: dir }, { ui: true }), /does not match/i)
+
+  await rt.changeCapabilityAttachment('attach', { name: 'folder-guide' }, 'chief')
+  const chief = testAgent('chief', mounts, skills)
+  rt.resolveAgent = async () => chief
+  await created(env)({ agent: chief })
+  const registered = skills.get('chief').get('folder-guide')
+  assert.equal(registered.description, 'Folder guide.')
+  assert.deepEqual(registered.invocation, { modelInvocable: false, userInvocable: true })
+  assert.deepEqual(registered.metadata, { topic: 'ref' })
+  assert.equal(registered.resourceBase?.kind, 'directory')
+  assert.ok(registered.resourceBase?.path.endsWith(stored.bundleId))
+})
+
+test('a paired remote client cannot import a Skill folder and never sees its host path', async t => {
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { rt } = env
+  const workspace = mkdtempSync(join(tmpdir(), 'dsb-skill-remote-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const dir = join(workspace, 'folder-guide')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'SKILL.md'), '---\nname: folder-guide\ndescription: Folder guide.\n---\nUse it.\n')
+  await rt.capabilitySave({ name: 'folder-guide', kind: 'skill', source: 'directory', directory: dir }, { ui: true })
+
+  // The computer sees the folder to re-import from; a phone or browser never gets the host path.
+  const local = await rt.channelCall('state', {})
+  assert.equal(typeof local.value.capabilities.find(item => item.name === 'folder-guide').directory, 'string')
+  assert.equal(rt.capabilityLibraryView({ remote: false }).find(item => item.name === 'folder-guide').directory, realpathSync(dir))
+  const remote = await rt.channelCall('state', {}, undefined, { remote: true })
+  const seen = remote.value.capabilities.find(item => item.name === 'folder-guide')
+  assert.equal('directory' in seen, false, 'a remote client must not learn the host folder')
+  assert.equal(seen.source, 'directory', 'the remote client still knows it is a Skill folder')
+  assert.equal('bundleId' in seen, false, 'the remote snapshot keeps hiding the internal bundle id')
+
+  // Importing re-reads the host folder, so it stays a computer-only action.
+  const body = { name: 'folder-guide', kind: 'skill', source: 'directory', directory: dir, originalName: 'folder-guide' }
+  const refused = await rt.channelCall('capability-save', body, undefined, { remote: true })
+  assert.equal(refused.ok, false)
+  assert.match(refused.error.message, /computer that runs DS Bot/i)
+  await assert.rejects(rt.capabilityEndpoint('capability-save', body, { remote: true }), /computer that runs DS Bot/i)
+  // Saving this name as a plain skill would still edit the folder skill, so it is refused too.
+  const plainOverwrite = await rt.channelCall('capability-save', { name: 'folder-guide', kind: 'skill', content: 'overwrite' }, undefined, { remote: true })
+  assert.equal(plainOverwrite.ok, false)
+  assert.match(plainOverwrite.error.message, /Manage this directory skill in DS Bot settings/i)
+  const afterOverwrite = await rt.channelCall('state', {}, undefined, { remote: true })
+  assert.equal(afterOverwrite.value.capabilities.find(item => item.name === 'folder-guide').source, 'directory')
+  // A text skill from a remote client keeps working.
+  assert.equal((await rt.channelCall('capability-save', { name: 'remote-note', kind: 'skill', content: 'Hi.' }, undefined, { remote: true })).ok, true)
+})
+
+test('hot reimport preserves active-turn bundles until turn/end and writable startup sweeps orphans', async t => {
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { home, ctx, rt, mounts, skills } = env
+  const workspace = mkdtempSync(join(tmpdir(), 'dsb-skill-hot-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const dir = join(workspace, 'hot-skill')
+  mkdirSync(join(dir, 'references'), { recursive: true })
+  writeFileSync(join(dir, 'SKILL.md'), '---\nname: hot-skill\ndescription: v1\n---\nRead v1.\n')
+  writeFileSync(join(dir, 'references', 'v1.txt'), 'one')
+  await rt.capabilitySave({ name: 'hot-skill', kind: 'skill', source: 'directory', directory: dir }, { ui: true })
+  await rt.changeCapabilityAttachment('attach', { name: 'hot-skill' }, 'chief')
+
+  const chief = testAgent('chief', mounts, skills)
+  rt.resolveAgent = async () => chief
+  await created(env)({ agent: chief })
+  const bundle1 = rt.state.capabilities.items['hot-skill'].bundleId
+
+  const finish = ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
+  chief.status = 'running'
+  await finish(chief.session, { type: 'turn/start' })
+
+  writeFileSync(join(dir, 'SKILL.md'), '---\nname: hot-skill\ndescription: v2\n---\nRead v2.\n')
+  writeFileSync(join(dir, 'references', 'v2.txt'), 'two')
+  await rt.capabilitySave({ name: 'hot-skill', kind: 'skill', source: 'directory', directory: dir, originalName: 'hot-skill' }, { ui: true })
+  await rt.scheduleCapabilitiesReconcile()
+  for (let i = 0; i < 6; i += 1) await new Promise(resolve => setImmediate(resolve))
+
+  const bundle2 = rt.state.capabilities.items['hot-skill'].bundleId
+  assert.notEqual(bundle2, bundle1)
+  assert.equal(existsSync(join(home, 'capability-skills', bundle1, 'references', 'v1.txt')), true, 'old bundle remains on disk mid-turn')
+  assert.ok(skills.get('chief').get('hot-skill').resourceBase.path.endsWith(bundle1), 'active mount stays pinned mid-turn')
+  assert.equal(await rt.canReadSkillResource({ botId: 'chief', sessionId: 'chief' }, join(home, 'capability-skills', bundle1, 'references', 'v1.txt')), true)
+
+  // turn/end can arrive before the host flips agent.status back to idle; the
+  // retired bundle must still be swept and the new snapshot mounted.
+  await finish(chief.session, { type: 'turn/end' })
+  await rt.scheduleCapabilitiesReconcile()
+  for (let i = 0; i < 4; i += 1) await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(existsSync(join(home, 'capability-skills', bundle1)), false, 'retired bundle is swept after turn/end')
+  assert.ok(skills.get('chief').get('hot-skill').resourceBase.path.endsWith(bundle2), 'mount updates to v2 after turn/end')
+  assert.equal(await rt.canReadSkillResource({ botId: 'chief', sessionId: 'chief' }, join(home, 'capability-skills', bundle2, 'references', 'v2.txt')), true)
+  assert.equal(await rt.canReadSkillResource({ botId: 'chief', sessionId: 'chief' }, join(home, 'capability-skills', bundle1, 'references', 'v1.txt')), false)
+
+  // Startup sweeps orphan UUIDs and stale .import-* when writable, skips when read-only.
+  const sweepHome = mkdtempSync(join(tmpdir(), 'dsb-skill-sweep-'))
+  t.after(() => rmSync(sweepHome, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(sweepHome, 'state.json'), JSON.stringify(rt.state))
+  const orphan = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const staleImport = join(sweepHome, 'capability-skills', '.import-stale')
+  mkdirSync(join(sweepHome, 'capability-skills', orphan), { recursive: true })
+  mkdirSync(join(sweepHome, 'capability-skills', bundle2), { recursive: true })
+  mkdirSync(staleImport, { recursive: true })
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
+  utimesSync(staleImport, old, old)
+
+  const roCtx = fakeContext()
+  const roRt = createRuntime(roCtx, { home: sweepHome, github: false, diagnosticsFile: false })
+  roRt.resolveAgent = async id => ({ session: { id } })
+  roRt.readOnly = () => 'Read-only window'
+  await roRt.load()
+  await roRt.scheduleCapabilitiesReconcile()
+  assert.equal(existsSync(join(sweepHome, 'capability-skills', orphan)), true, 'read-only host must not delete orphans')
+  await roCtx.dispose()
+
+  const rwCtx = fakeContext()
+  const rwRt = createRuntime(rwCtx, { home: sweepHome, github: false, diagnosticsFile: false })
+  rwRt.resolveAgent = async id => ({ session: { id } })
+  await rwRt.load()
+  assert.equal(rwRt.readOnly(), undefined)
+  await rwRt.scheduleCapabilitiesReconcile()
+  assert.equal(existsSync(join(sweepHome, 'capability-skills', orphan)), false, 'writable startup sweeps orphaned bundles')
+  assert.equal(existsSync(staleImport), false, 'writable startup sweeps stale .import-* dirs')
+  assert.equal(existsSync(join(sweepHome, 'capability-skills', bundle2)), true, 'live bundle survives startup sweep')
+  await rwCtx.dispose()
+})
+
+test('turn/end applies a directory skill uninstall even while agent status is still running', async t => {
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { home, ctx, rt, mounts, skills } = env
+  const workspace = mkdtempSync(join(tmpdir(), 'dsb-skill-uninstall-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const dir = join(workspace, 'drop-skill')
+  mkdirSync(join(dir, 'references'), { recursive: true })
+  writeFileSync(join(dir, 'SKILL.md'), '---\nname: drop-skill\ndescription: v1\n---\nRead v1.\n')
+  writeFileSync(join(dir, 'references', 'v1.txt'), 'one')
+  await rt.capabilitySave({ name: 'drop-skill', kind: 'skill', source: 'directory', directory: dir }, { ui: true })
+  await rt.changeCapabilityAttachment('attach', { name: 'drop-skill' }, 'chief')
+
+  const chief = testAgent('chief', mounts, skills)
+  rt.resolveAgent = async () => chief
+  await created(env)({ agent: chief })
+  const bundle = rt.state.capabilities.items['drop-skill'].bundleId
+
+  const finish = ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
+  chief.status = 'running'
+  await finish(chief.session, { type: 'turn/start' })
+
+  await rt.capabilityDelete('drop-skill', { ui: true })
+  await rt.scheduleCapabilitiesReconcile()
+  for (let i = 0; i < 6; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(skills.get('chief').has('drop-skill'), true, 'active turn keeps the skill mounted')
+  assert.equal(existsSync(join(home, 'capability-skills', bundle)), true, 'active turn keeps the bundle on disk')
+
+  await finish(chief.session, { type: 'turn/end' })
+  await rt.scheduleCapabilitiesReconcile()
+  for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(skills.get('chief').has('drop-skill'), false, 'turn/end removes the uninstalled skill while status is running')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(existsSync(join(home, 'capability-skills', bundle)), false, 'turn/end sweeps the removed bundle while status is running')
+})
+
+test('canReadSkillResource authorizes always skills and session-loaded packs only', async t => {
+  const env = await setup()
+  t.after(() => env.dispose())
+  const { home, rt, mounts, skills } = env
+  const workspace = mkdtempSync(join(tmpdir(), 'dsb-skill-acl-'))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const alwaysDir = join(workspace, 'always-skill')
+  mkdirSync(join(alwaysDir, 'references'), { recursive: true })
+  writeFileSync(join(alwaysDir, 'SKILL.md'), '---\nname: always-skill\ndescription: Always\n---\nBody\n')
+  writeFileSync(join(alwaysDir, 'references', 'a.txt'), 'a')
+  await rt.capabilitySave({ name: 'always-skill', kind: 'skill', source: 'directory', directory: alwaysDir }, { ui: true })
+
+  const packDir = join(workspace, 'pack-skill')
+  mkdirSync(join(packDir, 'references'), { recursive: true })
+  writeFileSync(join(packDir, 'SKILL.md'), '---\nname: pack-skill\ndescription: Packed\n---\nBody\n')
+  writeFileSync(join(packDir, 'references', 'b.txt'), 'b')
+  await rt.capabilitySave({ name: 'pack-skill', kind: 'skill', source: 'directory', directory: packDir }, { ui: true })
+  await rt.capabilitySave({ name: 'ref-pack', kind: 'pack', items: ['pack-skill'] }, { ui: true })
+
+  await rt.changeCapabilityAttachment('attach', { name: 'always-skill' }, 'chief')
+  await rt.changeCapabilityAttachment('attach', { name: 'ref-pack', mode: 'catalog' }, 'chief')
+
+  const alwaysRes = join(home, 'capability-skills', rt.state.capabilities.items['always-skill'].bundleId, 'references', 'a.txt')
+  const packRes = join(home, 'capability-skills', rt.state.capabilities.items['pack-skill'].bundleId, 'references', 'b.txt')
+
+  assert.equal(await rt.canReadSkillResource({ botId: 'chief', sessionId: 'chief' }, alwaysRes), true)
+  assert.equal(await rt.canReadSkillResource({ botId: 'chief', sessionId: 'chief' }, packRes), false)
+
+  const roomChief = testAgent('room-chief', mounts, skills)
+  rt.resolveAgent = async sessionId => (sessionId === 'room-chief' ? roomChief : { session: { id: sessionId } })
+  await rt.usePack('room-chief', 'ref-pack')
+
+  assert.equal(await rt.canReadSkillResource({ botId: 'chief', sessionId: 'room-chief' }, packRes), true)
+  assert.equal(await rt.canReadSkillResource({ botId: 'chief', sessionId: 'chief' }, packRes), false, 'pack load in room must not leak to own chat')
 })
 
 test('list_capabilities exposes peer Bot MCPs, skills, packs, session skills, and capability details while enforcing privacy', async t => {

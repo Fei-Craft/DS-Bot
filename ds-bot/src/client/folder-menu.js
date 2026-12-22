@@ -118,6 +118,7 @@ export function FolderMenu({
   group = false,
   team = false,
   multiple = false,
+  chooseLabel,
   actions,
   run,
   onPick,
@@ -226,7 +227,7 @@ export function FolderMenu({
 
   const menuSel = activeRef.current || leaving ? draftSel : committedSel
   const multi = allowMultiple && multiMode
-  const fallback = group ? t("Each Bot's own folder") : t('Team workspace')
+  const fallback = chooseLabel ?? (group ? t("Each Bot's own folder") : t('Team workspace'))
   const menuUsingDefault = !menuSel.workDir
   const defaultChecked = multi
     ? (menuUsingDefault || (Boolean(teamPath) && menuSel.extraDirs.includes(teamPath)))
@@ -304,7 +305,7 @@ export function FolderMenu({
       }
       return
     }
-    if (path !== (value ?? '')) void onPick?.(path)
+    if (chooseLabel || path !== (value ?? '')) void onPick?.(path)
   }
 
   const toggleMode = () => {
@@ -460,7 +461,7 @@ export function FolderMenu({
 
   const folders = teamPath ? sessionFolders.filter(folder => folder.path !== teamPath) : sessionFolders
   const parsedDraft = multi ? parsePathLines(typedDraft) : []
-  const hasTopItems = !team || folders.length > 0
+  const hasTopItems = (!team && !chooseLabel) || folders.length > 0
 
   const modeBar = allowMultiple
     ? h(Fragment, null,
@@ -481,7 +482,7 @@ export function FolderMenu({
   const defaultBlockedByLimit = multi && !defaultChecked && atLimit
   const listView = h('div', { key: 'list', className: 'bt-folder-view' },
     modeBar,
-    team ? null : h('button', {
+    team || chooseLabel ? null : h('button', {
       type: 'button',
       role: multi ? 'menuitemcheckbox' : 'menuitemradio',
       'aria-checked': defaultChecked,
@@ -670,22 +671,26 @@ export function FolderMenu({
   const triggerSub = committedExtraCount > 0
     ? committedExtras.map(folderName).join(', ')
     : committedSel.workDir || null
-  const triggerTitle = committedExtraCount > 0
-    ? [committedSel.workDir || info?.team || fallback, ...committedExtras].join('\n')
-    : (committedSel.workDir || (!group && !team ? info?.team : undefined) || undefined)
+  const triggerTitle = chooseLabel
+    ? (committedSel.workDir
+      ? (committedExtraCount > 0 ? [committedSel.workDir, ...committedExtras].join('\n') : committedSel.workDir)
+      : undefined)
+    : committedExtraCount > 0
+      ? [committedSel.workDir || info?.team || fallback, ...committedExtras].join('\n')
+      : (committedSel.workDir || (!group && !team ? info?.team : undefined) || undefined)
 
   return h(Fragment, null,
     h('button', {
       ref: button, type: 'button', className: 'bt-model-trigger bt-folder-trigger', 'data-wide': wide || undefined,
       'aria-haspopup': 'menu', 'aria-expanded': isOpen,
-      'aria-label': team ? t('Team workspace: {folder}', { folder: value ?? '' }) : t('Working folder: {folder}', { folder: triggerName }),
+      'aria-label': chooseLabel ? (committedSel.workDir ? `${chooseLabel}: ${triggerName}` : chooseLabel) : (team ? t('Team workspace: {folder}', { folder: value ?? '' }) : t('Working folder: {folder}', { folder: triggerName })),
       title: triggerTitle, onClick: toggle, disabled,
     },
     h('span', { className: 'bt-model-copy' },
       h('span', { className: 'bt-model-name' }, triggerName),
       triggerSub ? h('span', { className: 'bt-model-provider' }, triggerSub) : null),
     h(Caret)),
-    shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: 'menu', 'aria-label': team ? t('Team workspace') : t('Working folder'), style: shownPlace, 'data-leaving': leaving || undefined },
+    shownPlace ? createPortal(h('div', { ref: menu, className: `bt-menu bt-model-menu bt-folder-menu${shownPlace.bottom !== undefined ? ' bt-menu-up' : ''}`, role: 'menu', 'aria-label': chooseLabel ?? (team ? t('Team workspace') : t('Working folder')), style: shownPlace, 'data-leaving': leaving || undefined },
       shownView,
       problem ? h('div', { className: 'bt-folder-error', role: 'alert' }, problem) : null), portalRef?.current ?? document.body) : null)
 }

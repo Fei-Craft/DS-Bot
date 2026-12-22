@@ -1,4 +1,14 @@
 import { createHash } from 'node:crypto'
+import {
+  abortStagedDirectorySkill,
+  commitStagedDirectorySkill,
+  discardDirectorySkill,
+  isManagedSkillResource,
+  loadDirectorySkill,
+  previewDirectorySkill,
+  stageDirectorySkill,
+  sweepSkillBundles,
+} from './capability-skill-directories.js'
 import { BUILTIN_CAPABILITIES, mergeCapabilityLibrary } from './catalog-skills.js'
 export { mergeCapabilityLibrary }
 import { encodeUrlComponent, externalSecretMetaDigest } from './secrets.js'
@@ -11,6 +21,25 @@ import { activeTasksOf, isMissingSessionError } from './threads.js'
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 const SECRET_REFERENCE = /\$\{DSH_SECRET_([A-Z][A-Z0-9_]*)\}|\$DSH_SECRET_([A-Z][A-Z0-9_]*)/g
 const ENSURE_TIMEOUT_MS = 15_000
+const directorySkill = item => item?.kind === 'skill' && item.source === 'directory'
+const viewItem = ({ bundleId: _bundleId, ...item }) => item
+// A remote client cannot read host paths, so a directory skill shows as managed elsewhere.
+const remoteViewItem = item => {
+  const { directory: _directory, ...rest } = viewItem(item)
+  return rest
+}
+
+export function capabilityRoutes(rt) {
+  return {
+    'skill-directory-preview': {
+      readOnly: true,
+      handler: async ({ body }) => {
+        await rt.load()
+        return previewDirectorySkill(rt, body?.directory, validateCapabilityName)
+      },
+    },
+  }
+}
 const STARTUP_BOT_CONCURRENCY = 4
 const PREPARE_CONCURRENCY = 4
 const MOUNT_CONCURRENCY = 4
@@ -90,6 +119,7 @@ export const capabilityUsedByOthers = ({ bots, library }, name, botId) => Object
 export const capabilityEditBlocker = ({ isMain, bots, library }, item, botId) => {
   if (!item) return 'missing'
   if (item.builtin === true) return 'builtin'
+  if (directorySkill(item)) return 'directory'
   if (isMain(botId)) return undefined
   if (typeof botId !== 'string' || botId === '' || item.createdBy !== botId) return 'creator'
   if (capabilityUsedByOthers({ bots, library }, item.name, botId)) return 'shared'
@@ -196,12 +226,22 @@ export function install(rt) {
   const loaded = new Map()
   const pendingDrops = new Map()
   const frozenCatalogs = new Map()
+  const retiredBundles = new Set()
+  // Bundles staged for an import: they are live on disk before state.json records them.
+  const inFlightBundles = new Set()
+  const turnPinnedBundles = new Map()
+  const deferredDirReconcile = new Set()
+  // A turn/end event can arrive while agent.status is still 'running'. Mark that
+  // session's turn as ended so reconciliation retires or swaps directory mounts
+  // now instead of pinning them for a turn that is already over.
+  const endedTurns = new Set()
   let statusesCache
   let statusesKey
   let scheduled = null
   let syncLoadingSecrets = 0
   let secretRevision = 0
   let stopped = false
+  let startupSweepPromise = null
   let startupTelemetry = null
   let activeStartupMetrics = null
   const stopWaiters = new Set()
@@ -558,6 +598,7 @@ export function install(rt) {
   // A creator that is not a Main Bot could otherwise rewrite what a Main Bot runs.
   const editCheck = (item, botId, verb) => {
     const blocker = editBlocker(item, botId)
+    if (blocker === 'directory') throw new Error(`Manage directory skill ${item.name} in DS Bot settings.`)
     if (blocker === 'creator') throw new Error(`Only ${item.createdBy ? 'its creator or a Main Bot' : 'a Main Bot'} can ${verb} ${item.name}.`)
     if (blocker === 'shared') throw new Error(`Another Bot uses ${item.name}, so only a Main Bot can ${verb} it.`)
   }
@@ -598,6 +639,7 @@ export function install(rt) {
         Object.assign(item, { transport, url, headers: stringMap(body.headers, 'Headers'), approved: true })
       }
     } else if (kind === 'skill') {
+      if (directorySkill(previous)) throw new Error('Manage this directory skill in DS Bot settings.')
       item.content = String(body.content ?? '').trim()
     } else {
       const names = [...new Set(strings(body.items))]
@@ -712,10 +754,129 @@ export function install(rt) {
     }
     return { body: next, createdSecrets }
   }
-  const capabilitySave = async (body, options = {}) => serializeMutation(async () => {
+  const isSessionMountUsingBundle = (bundleId) => {
+    for (const agentMounts of mounts.values()) {
+      for (const mount of agentMounts.values()) {
+        if (mount.bundleId === bundleId) return true
+      }
+    }
+    for (const pinned of turnPinnedBundles.values()) {
+      if (pinned.has(bundleId)) return true
+    }
+    return false
+  }
+  const isSavedUsingBundle = (bundleId) => {
+    for (const entry of Object.values(state.capabilities?.items ?? {})) {
+      if (directorySkill(entry) && entry.bundleId === bundleId) return true
+    }
+    return false
+  }
+  const allReferencedBundleIds = () => {
+    const ids = new Set()
+    for (const entry of Object.values(state.capabilities?.items ?? {})) {
+      if (directorySkill(entry) && entry.bundleId) ids.add(entry.bundleId)
+    }
+    for (const agentMounts of mounts.values()) {
+      for (const mount of agentMounts.values()) {
+        if (mount.bundleId) ids.add(mount.bundleId)
+      }
+    }
+    for (const pinned of turnPinnedBundles.values()) {
+      for (const bundleId of pinned) ids.add(bundleId)
+    }
+    for (const bundleId of retiredBundles) ids.add(bundleId)
+    for (const bundleId of inFlightBundles) ids.add(bundleId)
+    return ids
+  }
+  const isBundleInUse = bundleId => isSavedUsingBundle(bundleId) || isSessionMountUsingBundle(bundleId)
+  const retireBundle = async (bundleId) => {
+    if (typeof bundleId !== 'string' || bundleId === '') return
+    if (isBundleInUse(bundleId)) {
+      retiredBundles.add(bundleId)
+      return
+    }
+    retiredBundles.delete(bundleId)
+    await discardDirectorySkill(rt, bundleId)
+      .catch(error => rt.warn('ds-bot: could not remove a managed skill: %s', error))
+  }
+  const flushRetiredBundles = async () => {
+    for (const bundleId of [...retiredBundles]) {
+      if (!isBundleInUse(bundleId)) await retireBundle(bundleId)
+    }
+  }
+  const saveDirectoryCapability = async (input, { ui, remote = false } = {}) => {
     await rt.load()
     writeCheck()
+    if (!ui) throw new Error('Import directory skills in DS Bot settings.')
+    if (remote) throw new Error('Skill folders are managed on the computer that runs DS Bot. Import them there.')
+    const name = validateCapabilityName(input.name)
+    if (builtinOnly(name)) throw new Error(`${name} is a built-in DS Bot capability and cannot be changed. Save a copy under another name.`)
+    const prePrevious = own(ensureLibrary(), name)
+    if (input.originalName === undefined && prePrevious) throw new Error(`A capability named ${name} already exists.`)
+    if (input.originalName !== undefined && (input.originalName !== name || !directorySkill(prePrevious))) {
+      throw new Error(`No directory skill named ${name}.`)
+    }
+    if (typeof input.directory !== 'string' || input.directory.trim() === '') {
+      throw new Error('Choose a skill folder or enter its full path.')
+    }
+    const staged = await stageDirectorySkill(rt, input.directory, name, validateCapabilityName)
+    inFlightBundles.add(staged.bundleId)
+    try {
+      return await serializeMutation(async () => {
+        try {
+          await rt.load()
+          writeCheck()
+          if (builtinOnly(name)) throw new Error(`${name} is a built-in DS Bot capability and cannot be changed. Save a copy under another name.`)
+          const lib = ensureLibrary()
+          const previous = own(lib, name)
+          if (input.originalName === undefined && previous) throw new Error(`A capability named ${name} already exists.`)
+          if (input.originalName !== undefined && (input.originalName !== name || !directorySkill(previous))) {
+            throw new Error(`No directory skill named ${name}.`)
+          }
+          await commitStagedDirectorySkill(staged)
+          const now = Date.now()
+          const item = {
+            name,
+            kind: 'skill',
+            source: 'directory',
+            directory: staged.directory,
+            bundleId: staged.bundleId,
+            description: staged.description,
+            createdBy: previous?.createdBy ?? null,
+            createdAt: previous?.createdAt ?? now,
+            updatedAt: now,
+          }
+          await commitMutation({
+            apply: () => { ensureLibrary()[item.name] = item },
+            rollback: () => {
+              const current = ensureLibrary()
+              if (current[item.name] === item) {
+                if (previous !== undefined) current[item.name] = previous
+                else delete current[item.name]
+              }
+            },
+          })
+          if (directorySkill(previous) && previous.bundleId !== item.bundleId) {
+            await retireBundle(previous.bundleId)
+          }
+          return viewItem(item)
+        } catch (error) {
+          await abortStagedDirectorySkill(staged)
+          throw error
+        }
+      })
+    } finally {
+      inFlightBundles.delete(staged.bundleId)
+    }
+  }
+  const capabilitySave = async (body, options = {}) => {
     const input = body ?? {}
+    if (input.kind === 'skill' && input.source === 'directory') {
+      return saveDirectoryCapability(input, options)
+    }
+    return serializeMutation(async () => {
+    await rt.load()
+    writeCheck()
     // Validate the full capability payload BEFORE consuming any one-time secret-ref handles.
     buildItemInput(input, options)
     const { body: resolvedBody, createdSecrets } = await consumeSecretRefsInBody(input, options)
@@ -755,8 +916,9 @@ export function install(rt) {
         await rt.secretEndpoint('secret-delete', { name: stale }).catch(() => {})
       }
     }
-    return item
+    return viewItem(item)
   })
+  }
   const capabilityDeleteHooks = new Set()
   const onCapabilityDelete = (hook) => {
     if (typeof hook !== 'function') return () => {}
@@ -816,6 +978,7 @@ export function install(rt) {
       for (const owned of item.ownedSecrets ?? []) {
         await rt.secretEndpoint('secret-delete', { name: owned }).catch(() => {})
       }
+      if (directorySkill(item)) await retireBundle(item.bundleId)
       return item.name
     })
     for (const hook of [...capabilityDeleteHooks]) await hook(deletedName)
@@ -1038,8 +1201,8 @@ export function install(rt) {
     statusesCache = result
     return result
   }
-  const libraryView = () => Object.values(library()).map(item => ({
-    ...item,
+  const libraryView = ({ remote = false } = {}) => Object.values(library()).map(item => ({
+    ...(remote ? remoteViewItem(item) : viewItem(item)),
     ...(item.env ? { env: { ...item.env } } : {}),
     ...(item.headers ? { headers: { ...item.headers } } : {}),
     ...(item.items ? { items: [...item.items] } : {}),
@@ -1063,6 +1226,7 @@ export function install(rt) {
   const resolveUrl = (url, botId, item) => replaceSecretReferences(url, name => encodeUrlComponent(secretFor(name, botId, item)))
   const resolveList = (list, botId, item) => (list ?? []).map(raw => replaceSecretReferences(raw, name => secretFor(name, botId, item)))
   const configFor = (item, botId) => {
+    if (directorySkill(item)) return loadDirectorySkill(rt, item, validateCapabilityName)
     if (item.kind === 'skill') return { name: item.name, description: item.description, content: item.content }
     if (item.transport === 'stdio') return { transport: 'stdio', serverName: item.name, command: item.command, args: resolveList(item.args, botId, item), env: resolveValues(item.env, botId, item), failOnStartupError: true }
     return { transport: 'streamable-http', serverName: item.name, url: resolveUrl(item.url, botId, item), headers: resolveValues(item.headers, botId, item), failOnStartupError: true }
@@ -1095,6 +1259,7 @@ export function install(rt) {
   }
   const mountOne = (agent, bot, agentMounts, name, generation = agentGenerations.get(agent)) => {
     const sessionId = agent.session.id
+    const activeTurn = () => agent.status === 'running' && !endedTurns.has(sessionId)
     if (!isAgentTracked(agent, sessionId) || mounts.get(agent) !== agentMounts || agentGenerations.get(agent) !== generation) {
       return Promise.resolve()
     }
@@ -1111,6 +1276,14 @@ export function install(rt) {
         return Promise.resolve()
       }
     } catch {
+      return Promise.resolve()
+    }
+    const currentMount = agentMounts.get(name)
+    if (directorySkill(item) && activeTurn() && currentMount?.bundleId && currentMount.bundleId !== item.bundleId) {
+      let pinned = turnPinnedBundles.get(sessionId)
+      if (!pinned) turnPinnedBundles.set(sessionId, pinned = new Set())
+      pinned.add(currentMount.bundleId)
+      deferredDirReconcile.add(sessionId)
       return Promise.resolve()
     }
     const existing = reusableInflightMount(agent, bot, name, item)
@@ -1180,7 +1353,7 @@ export function install(rt) {
         }
         let config
         try {
-          config = configFor(activeItem, bot.id)
+          config = await configFor(activeItem, bot.id)
         } catch (error) {
           const previous = agentMounts.get(name)
           if (previous !== undefined) await drop(previous)
@@ -1232,6 +1405,7 @@ export function install(rt) {
           entry,
           settled: false,
           done: mountDone.promise,
+          bundleId: directorySkill(activeItem) ? activeItem.bundleId : undefined,
         }
         agentMounts.set(name, mounted)
         try {
@@ -1250,7 +1424,7 @@ export function install(rt) {
               name: `ds-bot-capability-skill-${name}`,
               inject: ['skills'],
               apply(c) {
-                c.effect(() => register(() => c.skills.register({ name: config.name, description: config.description, source: 'runtime', content: config.content })))
+                c.effect(() => register(() => c.skills.register({ ...config, source: 'runtime' })))
               },
             }
             : await loadMcpPlugin()
@@ -1277,6 +1451,11 @@ export function install(rt) {
             if (agentMounts.get(name) === mounted) agentMounts.delete(name)
             if (mounted.active) await disposeMount(mounted)
             return
+          }
+          if (activeTurn() && mounted.bundleId) {
+            let pinned = turnPinnedBundles.get(sessionId)
+            if (!pinned) turnPinnedBundles.set(sessionId, pinned = new Set())
+            pinned.add(mounted.bundleId)
           }
           statusSet(bot.id, name, sessionId, { state: 'ready' })
         } catch (error) {
@@ -1308,7 +1487,7 @@ export function install(rt) {
     const desired = bot ? expandCapabilityNames(bot.capabilities, library()) : new Set()
     for (const name of catalogOnlyIn(desired)) desired.delete(name)
     const entries = loaded.get(sessionId)
-    if (agent.status !== 'running') {
+    if (agent.status !== 'running' || endedTurns.has(sessionId)) {
       for (const root of entries?.keys() ?? []) {
         if (!bot?.packs?.includes(root) || !own(library(), root)) entries.delete(root)
         else entries.set(root, expandCapabilityNames([root], library()))
@@ -1338,9 +1517,16 @@ export function install(rt) {
     const agentMounts = mounts.get(agent)
     for (const [name, mount] of agentMounts ?? []) {
       if (desired.has(name)) continue
+      if (agent.status === 'running' && !endedTurns.has(sessionId) && mount.bundleId) {
+        let pinned = turnPinnedBundles.get(sessionId)
+        if (!pinned) turnPinnedBundles.set(sessionId, pinned = new Set())
+        pinned.add(mount.bundleId)
+        deferredDirReconcile.add(sessionId)
+        continue
+      }
       invalidateMountAttempt(agent, name)
       agentMounts.delete(name)
-      void disposeMount(mount)
+      void disposeMount(mount).finally(() => { if (!stopped) void flushRetiredBundles() })
     }
     const attempts = mountAttempts.get(agent)
     if (attempts) {
@@ -1436,6 +1622,7 @@ export function install(rt) {
       if (trackStartupMount && activeStartupMetrics !== null) {
         activeStartupMetrics.onMountEnd(performance.now())
       }
+      if (!stopped) await flushRetiredBundles()
     }
   }
   const botOfSession = sessionId => (rt.isBotSession(sessionId) ? rt.botOf(rt.selfOf(sessionId)) : undefined)
@@ -1483,6 +1670,15 @@ export function install(rt) {
     if (stopped) return
     await loadInputs()
     if (stopped) return
+    if (startupSweepPromise === null && rt.readOnly?.() === undefined) {
+      // Resolved per candidate so an import that commits mid-sweep keeps its bundle.
+      startupSweepPromise = sweepSkillBundles(rt, allReferencedBundleIds)
+        .catch((error) => {
+          startupSweepPromise = null
+          rt.warn('ds-bot: skill bundle sweep failed: %s', error)
+        })
+    }
+    if (stopped) return
     lastReconcileFingerprint = capabilityFingerprint()
     const readyAgents = []
     const busyAgents = []
@@ -1526,6 +1722,7 @@ export function install(rt) {
         reconcileStalled.add(agent)
       }
     })
+    if (startupSweepPromise !== null) await startupSweepPromise
   }
   const scheduleReconcile = () => {
     if (!scheduled) {
@@ -2041,13 +2238,19 @@ export function install(rt) {
     if (tracked === undefined || target === tracked) {
       agents.delete(sessionId)
       clearSession(sessionId)
+      turnPinnedBundles.delete(sessionId)
+      deferredDirReconcile.delete(sessionId)
+      endedTurns.delete(sessionId)
       if (rt.isIdleUnloading?.(sessionId) !== true) {
         loaded.delete(sessionId)
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
       }
     }
-    if (target === undefined) return undefined
+    if (target === undefined) {
+      if (!stopped) void flushRetiredBundles()
+      return undefined
+    }
     bumpAgentGeneration(target)
     const preparation = preparations.get(target)
     if (preparation) {
@@ -2068,7 +2271,11 @@ export function install(rt) {
     activeReconciles.delete(target)
     reconcileStalled.delete(target)
     notifyAgentReleased(target)
-    return pending.length > 0 ? Promise.allSettled(pending).then(() => {}) : undefined
+    if (pending.length === 0) {
+      if (!stopped) void flushRetiredBundles()
+      return undefined
+    }
+    return Promise.allSettled(pending).then(() => { if (!stopped) return flushRetiredBundles() })
   }
   const trackAgent = agent => {
     const sessionId = agent?.session?.id
@@ -2102,6 +2309,9 @@ export function install(rt) {
     loaded.delete(sessionId)
     pendingDrops.delete(sessionId)
     frozenCatalogs.delete(sessionId)
+    turnPinnedBundles.delete(sessionId)
+    deferredDirReconcile.delete(sessionId)
+    endedTurns.delete(sessionId)
     if (tracked) {
       bumpAgentGeneration(tracked)
       const preparation = preparations.get(tracked)
@@ -2120,6 +2330,7 @@ export function install(rt) {
       queued.delete(tracked)
       notifyAgentReleased(tracked)
     }
+    if (!stopped) void flushRetiredBundles()
   })
   const liveAgentsService = () => {
     const svc = serviceOf(ctx, 'agents')
@@ -2286,8 +2497,8 @@ export function install(rt) {
     recordStartupSummary()
   }
 
-  async function capabilityEndpoint(endpoint, body = {}) {
-    if (endpoint === 'capability-save') return capabilitySave(body, { ui: true })
+  async function capabilityEndpoint(endpoint, body = {}, options = {}) {
+    if (endpoint === 'capability-save') return capabilitySave(body, { ui: true, remote: options.remote === true })
     if (endpoint === 'capability-delete') return capabilityDelete(body.name, { ui: true })
     if (endpoint === 'capability-approve') return serializeMutation(async () => {
       await rt.load()
@@ -2423,25 +2634,49 @@ export function install(rt) {
     if (event.type !== 'turn/start' && event.type !== 'turn/end') return
     const sessionId = session?.id
     if (frozenCatalogs.has(sessionId) && frozenCatalogs.get(sessionId) !== renderCatalog(sessionId)) frozenCatalogs.delete(sessionId)
-    if (event.type !== 'turn/end') return
-    const entries = loaded.get(sessionId)
-    if (!entries) return
-    const bot = botOfSession(sessionId)
-    for (const name of entries.keys()) {
-      if (pendingDrops.get(sessionId)?.has(name) || !bot?.packs?.includes(name) || !own(library(), name)) entries.delete(name)
-      else entries.set(name, expandCapabilityNames([name], library()))
+    if (event.type === 'turn/start') {
+      endedTurns.delete(sessionId)
+      const startAgent = agents.get(sessionId)?.deref()
+      const startMounts = startAgent ? mounts.get(startAgent) : undefined
+      if (startMounts) {
+        for (const mount of startMounts.values()) {
+          if (mount.bundleId) {
+            let pinned = turnPinnedBundles.get(sessionId)
+            if (!pinned) turnPinnedBundles.set(sessionId, pinned = new Set())
+            pinned.add(mount.bundleId)
+          }
+        }
+      }
+      return
     }
-    pendingDrops.delete(sessionId)
-    if (!entries.size) {
-      loaded.delete(sessionId)
-      rt.syncScopedSession?.(sessionId)
+    endedTurns.add(sessionId)
+    turnPinnedBundles.delete(sessionId)
+    const needsDirReconcile = deferredDirReconcile.delete(sessionId)
+    const entries = loaded.get(sessionId)
+    if (!entries && !needsDirReconcile) {
+      void flushRetiredBundles()
+      return
+    }
+    if (entries) {
+      const bot = botOfSession(sessionId)
+      for (const name of entries.keys()) {
+        if (pendingDrops.get(sessionId)?.has(name) || !bot?.packs?.includes(name) || !own(library(), name)) entries.delete(name)
+        else entries.set(name, expandCapabilityNames([name], library()))
+      }
+      pendingDrops.delete(sessionId)
+      if (!entries.size) {
+        loaded.delete(sessionId)
+        rt.syncScopedSession?.(sessionId)
+      }
     }
     const agent = agents.get(sessionId)?.deref()
     if (agent) {
       safePruneAgent(agent)
-      void reconcileOne(agent).catch(error => {
-        if (!stopped) rt.warn('ds-bot: capability reconcile for %s failed: %s', sessionId, redact(error))
-      })
+      void reconcileOne(agent)
+        .catch(error => { if (!stopped) rt.warn('ds-bot: capability reconcile for %s failed: %s', sessionId, redact(error)) })
+        .finally(() => { if (!stopped) void flushRetiredBundles() })
+    } else {
+      void flushRetiredBundles()
     }
   })
   // Creation waits for these listeners, so a new Agent's first request already has its
@@ -2464,6 +2699,52 @@ export function install(rt) {
       if (!stopped && !signal?.aborted) rt.warn('ds-bot: capability load failed: %s', redact(error))
     }
   })
+  const canReadSkillResource = async (caller, targetPath) => {
+    const botId = typeof caller === 'string' ? caller : caller?.botId
+    const sessionId = typeof caller === 'string' ? undefined : caller?.sessionId
+    const bot = botId !== undefined ? rt.botOf(botId) : (typeof sessionId === 'string' ? botOfSession(sessionId) : undefined)
+    const allowedBundles = new Set()
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      for (const bundleId of turnPinnedBundles.get(sessionId) ?? []) allowedBundles.add(bundleId)
+    }
+    if (bot) {
+      const lib = library()
+      const allowedNames = new Set()
+      const addExpanded = (names) => {
+        for (const capName of names ?? []) {
+          const item = own(lib, capName)
+          if (!item) continue
+          if (item.kind === 'pack') {
+            for (const child of item.items ?? []) {
+              const childItem = own(lib, child)
+              if (childItem && ['mcp', 'skill'].includes(childItem.kind)) allowedNames.add(child)
+            }
+          } else if (['mcp', 'skill'].includes(item.kind)) {
+            allowedNames.add(capName)
+          }
+        }
+      }
+      addExpanded(bot.capabilities)
+      for (const name of catalogOnlyIn(allowedNames)) allowedNames.delete(name)
+      if (typeof sessionId === 'string' && sessionId !== '') {
+        const entries = loaded.get(sessionId)
+        for (const [root, leaves] of entries ?? []) {
+          if (bot.packs?.includes(root) && own(lib, root)) {
+            addExpanded([root])
+            for (const leaf of leaves) allowedNames.add(leaf)
+          }
+        }
+      }
+      for (const name of allowedNames) {
+        const item = own(lib, name)
+        if (directorySkill(item) && item.bundleId) allowedBundles.add(item.bundleId)
+      }
+    }
+    for (const bundleId of allowedBundles) {
+      if (await isManagedSkillResource(rt, bundleId, targetPath)) return true
+    }
+    return false
+  }
   ctx.effect(() => {
     void prewarmCapabilities().catch(error => {
       if (!stopped) rt.warn('ds-bot: capability startup failed: %s', redact(error))
@@ -2512,6 +2793,12 @@ export function install(rt) {
       loaded.clear()
       pendingDrops.clear()
       frozenCatalogs.clear()
+      retiredBundles.clear()
+      inFlightBundles.clear()
+      turnPinnedBundles.clear()
+      deferredDirReconcile.clear()
+      endedTurns.clear()
+      startupSweepPromise = null
       statusesCache = undefined
       await Promise.all(live.flatMap(agentMounts => [...agentMounts.values()].map(disposeMount)))
     }
@@ -2580,6 +2867,7 @@ export function install(rt) {
     dropPack,
     hasLoadedPacks: sessionId => (loaded.get(sessionId)?.size ?? 0) > 0,
     loadedPacksOf: sessionId => new Set(loaded.get(sessionId)?.keys() ?? []),
+    canReadSkillResource,
     loadedPackStatusesOf,
   })
 }
