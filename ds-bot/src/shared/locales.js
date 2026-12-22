@@ -10,19 +10,25 @@
 
 const freeze = Object.freeze
 
+const CATALOG_ROWS = [
+  ['en', 'English', 'en-US'],
+  ['zh', '简体中文', 'zh-CN', 'en'],
+  ['zh-TW', '繁體中文', 'zh-TW', 'zh'],
+  ['ja', '日本語', 'ja-JP', 'en'],
+  ['ko', '한국어', 'ko-KR', 'en'],
+  ['es', 'Español', 'es-ES', 'en'],
+  ['fr', 'Français', 'fr-FR', 'en'],
+  ['de', 'Deutsch', 'de-DE', 'en'],
+]
+
 /**
  * @type {readonly { id: LocaleId, label: string, fallback?: LocaleId, dateLocale: string }[]}
  */
-export const LOCALE_CATALOG = /* @__PURE__ */ (() => freeze([
-  freeze({ id: 'en', label: 'English', dateLocale: 'en-US' }),
-  freeze({ id: 'zh', label: '简体中文', fallback: 'en', dateLocale: 'zh-CN' }),
-  freeze({ id: 'zh-TW', label: '繁體中文', fallback: 'zh', dateLocale: 'zh-TW' }),
-  freeze({ id: 'ja', label: '日本語', fallback: 'en', dateLocale: 'ja-JP' }),
-  freeze({ id: 'ko', label: '한국어', fallback: 'en', dateLocale: 'ko-KR' }),
-  freeze({ id: 'es', label: 'Español', fallback: 'en', dateLocale: 'es-ES' }),
-  freeze({ id: 'fr', label: 'Français', fallback: 'en', dateLocale: 'fr-FR' }),
-  freeze({ id: 'de', label: 'Deutsch', fallback: 'en', dateLocale: 'de-DE' }),
-]))()
+export const LOCALE_CATALOG = /* @__PURE__ */ (() => freeze(
+  CATALOG_ROWS.map(([id, label, dateLocale, fallback]) => freeze(
+    fallback ? { id, label, fallback, dateLocale } : { id, label, dateLocale },
+  )),
+))()
 
 /** @type {readonly LocaleId[]} */
 export const SUPPORTED_LOCALES = /* @__PURE__ */ (() => freeze(LOCALE_CATALOG.map(entry => entry.id)))()
@@ -60,8 +66,8 @@ export const MOBILE_LANGUAGE_OPTIONS = /* @__PURE__ */ (() => freeze([
   ...LOCALE_CATALOG.map(entry => freeze({ id: entry.id, label: entry.label })),
 ]))()
 
-const SUPPORTED_SET = /* @__PURE__ */ (() => new Set(SUPPORTED_LOCALES))()
-const PRIMARY_SET = /* @__PURE__ */ new Set(['en', 'ja', 'ko', 'es', 'fr', 'de'])
+const ZH_HANT_RE = /^zh-(?:hant|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/
+const PRIMARY_RE = /^(?:en|ja|ko|es|fr|de)(?:-|$)/
 
 /**
  * Matches a BCP-47 / POSIX language tag to one of the 8 supported locale IDs, or null.
@@ -71,21 +77,11 @@ const PRIMARY_SET = /* @__PURE__ */ new Set(['en', 'ja', 'ko', 'es', 'fr', 'de']
  */
 export function matchSupportedLocale(tag) {
   const lower = String(tag ?? '').trim().replaceAll('_', '-').toLowerCase()
-  if (lower === '') return null
-  if (
-    lower === 'zh-tw'
-    || lower === 'zh-hk'
-    || lower === 'zh-mo'
-    || lower.startsWith('zh-hant')
-    || lower.startsWith('zh-tw-')
-    || lower.startsWith('zh-hk-')
-    || lower.startsWith('zh-mo-')
-  ) {
-    return 'zh-TW'
-  }
+  if (!lower) return null
+  if (ZH_HANT_RE.test(lower)) return 'zh-TW'
   if (lower === 'zh' || lower.startsWith('zh-')) return 'zh'
-  const primary = lower.split('-')[0]
-  return PRIMARY_SET.has(primary) ? /** @type {LocaleId} */ (primary) : null
+  const match = PRIMARY_RE.exec(lower)
+  return match ? /** @type {LocaleId} */ (match[0].slice(0, 2)) : null
 }
 
 /**
@@ -103,7 +99,7 @@ export function resolveLocale(tag) {
  * @returns {value is LocaleId}
  */
 export function isSupportedLocale(value) {
-  return typeof value === 'string' && SUPPORTED_SET.has(/** @type {LocaleId} */ (value))
+  return typeof value === 'string' && LOCALE_CATALOG.some(entry => entry.id === value)
 }
 
 /**

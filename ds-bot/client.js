@@ -28485,45 +28485,45 @@ var init_de = __esm({
 // src/shared/locales.js
 function matchSupportedLocale(tag) {
   const lower = String(tag ?? "").trim().replaceAll("_", "-").toLowerCase();
-  if (lower === "") return null;
-  if (lower === "zh-tw" || lower === "zh-hk" || lower === "zh-mo" || lower.startsWith("zh-hant") || lower.startsWith("zh-tw-") || lower.startsWith("zh-hk-") || lower.startsWith("zh-mo-")) {
-    return "zh-TW";
-  }
+  if (!lower) return null;
+  if (ZH_HANT_RE.test(lower)) return "zh-TW";
   if (lower === "zh" || lower.startsWith("zh-")) return "zh";
-  const primary = lower.split("-")[0];
-  return PRIMARY_SET.has(primary) ? (
+  const match = PRIMARY_RE.exec(lower);
+  return match ? (
     /** @type {LocaleId} */
-    primary
+    match[0].slice(0, 2)
   ) : null;
 }
 function resolveLocale(tag) {
   return matchSupportedLocale(tag) ?? "en";
 }
 function isSupportedLocale(value) {
-  return typeof value === "string" && SUPPORTED_SET.has(
-    /** @type {LocaleId} */
-    value
-  );
+  return typeof value === "string" && LOCALE_CATALOG.some((entry) => entry.id === value);
 }
 function normalizeMobileLangPref(value) {
   if (value === "system" || value === "auto") return "system";
   if (isSupportedLocale(value)) return value;
   return "system";
 }
-var freeze, LOCALE_CATALOG, SUPPORTED_LOCALES, NON_ENGLISH_LOCALES, LOCALE_LABELS, DATE_LOCALES, DESKTOP_LANGUAGE_OPTIONS, MOBILE_LANGUAGE_OPTIONS, SUPPORTED_SET, PRIMARY_SET;
+var freeze, CATALOG_ROWS, LOCALE_CATALOG, SUPPORTED_LOCALES, NON_ENGLISH_LOCALES, LOCALE_LABELS, DATE_LOCALES, DESKTOP_LANGUAGE_OPTIONS, MOBILE_LANGUAGE_OPTIONS, ZH_HANT_RE, PRIMARY_RE;
 var init_locales = __esm({
   "src/shared/locales.js"() {
     freeze = Object.freeze;
-    LOCALE_CATALOG = /* @__PURE__ */ (() => freeze([
-      freeze({ id: "en", label: "English", dateLocale: "en-US" }),
-      freeze({ id: "zh", label: "简体中文", fallback: "en", dateLocale: "zh-CN" }),
-      freeze({ id: "zh-TW", label: "繁體中文", fallback: "zh", dateLocale: "zh-TW" }),
-      freeze({ id: "ja", label: "日本語", fallback: "en", dateLocale: "ja-JP" }),
-      freeze({ id: "ko", label: "한국어", fallback: "en", dateLocale: "ko-KR" }),
-      freeze({ id: "es", label: "Español", fallback: "en", dateLocale: "es-ES" }),
-      freeze({ id: "fr", label: "Français", fallback: "en", dateLocale: "fr-FR" }),
-      freeze({ id: "de", label: "Deutsch", fallback: "en", dateLocale: "de-DE" })
-    ]))();
+    CATALOG_ROWS = [
+      ["en", "English", "en-US"],
+      ["zh", "简体中文", "zh-CN", "en"],
+      ["zh-TW", "繁體中文", "zh-TW", "zh"],
+      ["ja", "日本語", "ja-JP", "en"],
+      ["ko", "한국어", "ko-KR", "en"],
+      ["es", "Español", "es-ES", "en"],
+      ["fr", "Français", "fr-FR", "en"],
+      ["de", "Deutsch", "de-DE", "en"]
+    ];
+    LOCALE_CATALOG = /* @__PURE__ */ (() => freeze(
+      CATALOG_ROWS.map(([id, label, dateLocale2, fallback]) => freeze(
+        fallback ? { id, label, fallback, dateLocale: dateLocale2 } : { id, label, dateLocale: dateLocale2 }
+      ))
+    ))();
     SUPPORTED_LOCALES = /* @__PURE__ */ (() => freeze(LOCALE_CATALOG.map((entry) => entry.id)))();
     NON_ENGLISH_LOCALES = /* @__PURE__ */ (() => freeze(
       LOCALE_CATALOG.filter((entry) => entry.id !== "en").map((entry) => entry.id)
@@ -28542,8 +28542,8 @@ var init_locales = __esm({
       freeze({ id: "system", label: null }),
       ...LOCALE_CATALOG.map((entry) => freeze({ id: entry.id, label: entry.label }))
     ]))();
-    SUPPORTED_SET = /* @__PURE__ */ (() => new Set(SUPPORTED_LOCALES))();
-    PRIMARY_SET = /* @__PURE__ */ new Set(["en", "ja", "ko", "es", "fr", "de"]);
+    ZH_HANT_RE = /^zh-(?:hant|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/;
+    PRIMARY_RE = /^(?:en|ja|ko|es|fr|de)(?:-|$)/;
   }
 });
 
@@ -28611,7 +28611,7 @@ function isLocaleLoaded(tag) {
   return lang === "en" || loadedPacks.has(lang);
 }
 function registerLocalePack(langId, pack) {
-  if (!SUPPORTED_LOCALES2.has(langId) || !pack?.dict) return;
+  if (!Object.hasOwn(LOCALE_LOADERS, langId) || !pack?.dict) return;
   loadedPacks.set(langId, pack);
   DICTIONARY[langId] = pack.dict;
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors;
@@ -28845,63 +28845,50 @@ function mdLabels() {
   }
   return labels;
 }
-var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES2, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, dateLocale, labels;
+var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, loadStdLocale, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, dateLocale, labels;
 var init_i18n = __esm({
   "src/client/i18n.js"() {
     init_locales();
     NAMESPACE = "ds-bot";
-    LANGUAGES = LOCALE_CATALOG.filter((entry) => entry.id !== "en" && entry.id !== "zh").map(({ id, label, fallback }) => ({ id, label, fallback }));
+    LANGUAGES = /* @__PURE__ */ (() => LOCALE_CATALOG.filter((entry) => entry.id !== "en" && entry.id !== "zh").map(({ id, label, fallback }) => ({ id, label, fallback })))();
     DICTIONARY = {};
     HOST_ERROR_TABLE = {};
     LOCAL_AGENT_HOST_ERROR_TABLE = {};
     DSH_LOCALE_PACKS = {};
-    SUPPORTED_LOCALES2 = new Set(NON_ENGLISH_LOCALES);
     DEFAULT_LOCALE_RETRIES = 2;
     DEFAULT_LOCALE_RETRY_DELAY_MS = 150;
     lastFailedChunkUrls = /* @__PURE__ */ new Map();
     localeAttempts = /* @__PURE__ */ new Map();
     localeTestHooks = null;
+    loadStdLocale = (key, tag, loader) => async (attempt = 0) => {
+      const mod = await importLocaleChunk(key, loader, attempt);
+      return {
+        dict: mod[tag],
+        hostErrors: mod[`HOST_ERRORS_${tag}`],
+        localAgentHostErrors: mod[`LOCAL_AGENT_HOST_ERRORS_${tag}`],
+        dsh: mod[`DSH_${tag}`]
+      };
+    };
     LOCALE_LOADERS = {
       zh: async (attempt = 0) => {
-        const { ZH: ZH2, HOST_ERRORS: HOST_ERRORS2, LOCAL_AGENT_HOST_ERRORS: LOCAL_AGENT_HOST_ERRORS2 } = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt);
-        return { dict: ZH2, hostErrors: HOST_ERRORS2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS2 };
+        const mod = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt);
+        return { dict: mod.ZH, hostErrors: mod.HOST_ERRORS, localAgentHostErrors: mod.LOCAL_AGENT_HOST_ERRORS };
       },
       "zh-TW": async (attempt = 0) => {
-        const {
-          ZH_TW: ZH_TW2,
-          HOST_ERRORS_TW: HOST_ERRORS_TW2,
-          LOCAL_AGENT_HOST_ERRORS_TW: LOCAL_AGENT_HOST_ERRORS_TW2,
-          convertDict: convertDict2,
-          toTraditional: toTraditional2
-        } = await importLocaleChunk("zh-tw", () => Promise.resolve().then(() => (init_zh_tw(), zh_tw_exports)), attempt);
+        const mod = await importLocaleChunk("zh-tw", () => Promise.resolve().then(() => (init_zh_tw(), zh_tw_exports)), attempt);
         return {
-          dict: ZH_TW2,
-          hostErrors: HOST_ERRORS_TW2,
-          localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_TW2,
-          convertDict: convertDict2,
-          toTraditional: toTraditional2
+          dict: mod.ZH_TW,
+          hostErrors: mod.HOST_ERRORS_TW,
+          localAgentHostErrors: mod.LOCAL_AGENT_HOST_ERRORS_TW,
+          convertDict: mod.convertDict,
+          toTraditional: mod.toTraditional
         };
       },
-      ja: async (attempt = 0) => {
-        const { DSH_JA: DSH_JA2, HOST_ERRORS_JA: HOST_ERRORS_JA2, LOCAL_AGENT_HOST_ERRORS_JA: LOCAL_AGENT_HOST_ERRORS_JA2, JA: JA2 } = await importLocaleChunk("ja", () => Promise.resolve().then(() => (init_ja(), ja_exports)), attempt);
-        return { dict: JA2, hostErrors: HOST_ERRORS_JA2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_JA2, dsh: DSH_JA2 };
-      },
-      ko: async (attempt = 0) => {
-        const { DSH_KO: DSH_KO2, HOST_ERRORS_KO: HOST_ERRORS_KO2, LOCAL_AGENT_HOST_ERRORS_KO: LOCAL_AGENT_HOST_ERRORS_KO2, KO: KO2 } = await importLocaleChunk("ko", () => Promise.resolve().then(() => (init_ko(), ko_exports)), attempt);
-        return { dict: KO2, hostErrors: HOST_ERRORS_KO2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_KO2, dsh: DSH_KO2 };
-      },
-      es: async (attempt = 0) => {
-        const { DSH_ES: DSH_ES2, HOST_ERRORS_ES: HOST_ERRORS_ES2, LOCAL_AGENT_HOST_ERRORS_ES: LOCAL_AGENT_HOST_ERRORS_ES2, ES: ES2 } = await importLocaleChunk("es", () => Promise.resolve().then(() => (init_es(), es_exports)), attempt);
-        return { dict: ES2, hostErrors: HOST_ERRORS_ES2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_ES2, dsh: DSH_ES2 };
-      },
-      fr: async (attempt = 0) => {
-        const { DSH_FR: DSH_FR2, HOST_ERRORS_FR: HOST_ERRORS_FR2, LOCAL_AGENT_HOST_ERRORS_FR: LOCAL_AGENT_HOST_ERRORS_FR2, FR: FR2 } = await importLocaleChunk("fr", () => Promise.resolve().then(() => (init_fr(), fr_exports)), attempt);
-        return { dict: FR2, hostErrors: HOST_ERRORS_FR2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_FR2, dsh: DSH_FR2 };
-      },
-      de: async (attempt = 0) => {
-        const { DSH_DE: DSH_DE2, HOST_ERRORS_DE: HOST_ERRORS_DE2, LOCAL_AGENT_HOST_ERRORS_DE: LOCAL_AGENT_HOST_ERRORS_DE2, DE: DE2 } = await importLocaleChunk("de", () => Promise.resolve().then(() => (init_de(), de_exports)), attempt);
-        return { dict: DE2, hostErrors: HOST_ERRORS_DE2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_DE2, dsh: DSH_DE2 };
-      }
+      ja: loadStdLocale("ja", "JA", () => Promise.resolve().then(() => (init_ja(), ja_exports))),
+      ko: loadStdLocale("ko", "KO", () => Promise.resolve().then(() => (init_ko(), ko_exports))),
+      es: loadStdLocale("es", "ES", () => Promise.resolve().then(() => (init_es(), es_exports))),
+      fr: loadStdLocale("fr", "FR", () => Promise.resolve().then(() => (init_fr(), fr_exports))),
+      de: loadStdLocale("de", "DE", () => Promise.resolve().then(() => (init_de(), de_exports)))
     };
     loadedPacks = /* @__PURE__ */ new Map();
     pendingLoads = /* @__PURE__ */ new Map();
@@ -28910,7 +28897,7 @@ var init_i18n = __esm({
     fill = (text, params) => params ? text.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match) : text;
     service = null;
     bound = null;
-    dateLocale = () => DATE_LOCALES[resolveLangKey(language())] ?? "en-US";
+    dateLocale = () => LOCALE_CATALOG.find((entry) => entry.id === resolveLangKey(language()))?.dateLocale ?? "en-US";
     labels = null;
   }
 });

@@ -3,21 +3,19 @@
 // Single-file consumers (such as the DSH plugin bundle) import `./locales/all.js` to
 // pre-register every pack synchronously.
 
-import { DATE_LOCALES, LOCALE_CATALOG, NON_ENGLISH_LOCALES, resolveLocale } from '../shared/locales.js'
+import { LOCALE_CATALOG, resolveLocale } from '../shared/locales.js'
 
 export const NAMESPACE = 'ds-bot'
 
-export const LANGUAGES = LOCALE_CATALOG
+export const LANGUAGES = /* @__PURE__ */ (() => LOCALE_CATALOG
   .filter(entry => entry.id !== 'en' && entry.id !== 'zh')
-  .map(({ id, label, fallback }) => ({ id, label, fallback }))
+  .map(({ id, label, fallback }) => ({ id, label, fallback })))()
 
 export const DICTIONARY = {}
 
 const HOST_ERROR_TABLE = {}
 const LOCAL_AGENT_HOST_ERROR_TABLE = {}
 const DSH_LOCALE_PACKS = {}
-
-const SUPPORTED_LOCALES = new Set(NON_ENGLISH_LOCALES)
 
 const DEFAULT_LOCALE_RETRIES = 2
 const DEFAULT_LOCALE_RETRY_DELAY_MS = 150
@@ -73,47 +71,36 @@ function importLocaleChunk(chunkKey, defaultImport, attempt) {
   })
 }
 
+const loadStdLocale = (key, tag, loader) => async (attempt = 0) => {
+  const mod = await importLocaleChunk(key, loader, attempt)
+  return {
+    dict: mod[tag],
+    hostErrors: mod[`HOST_ERRORS_${tag}`],
+    localAgentHostErrors: mod[`LOCAL_AGENT_HOST_ERRORS_${tag}`],
+    dsh: mod[`DSH_${tag}`],
+  }
+}
+
 const LOCALE_LOADERS = {
   zh: async (attempt = 0) => {
-    const { ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS } = await importLocaleChunk('zh', () => import('../shared/locales/zh.js'), attempt)
-    return { dict: ZH, hostErrors: HOST_ERRORS, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS }
+    const mod = await importLocaleChunk('zh', () => import('../shared/locales/zh.js'), attempt)
+    return { dict: mod.ZH, hostErrors: mod.HOST_ERRORS, localAgentHostErrors: mod.LOCAL_AGENT_HOST_ERRORS }
   },
   'zh-TW': async (attempt = 0) => {
-    const {
-      ZH_TW,
-      HOST_ERRORS_TW,
-      LOCAL_AGENT_HOST_ERRORS_TW,
-      convertDict,
-      toTraditional,
-    } = await importLocaleChunk('zh-tw', () => import('../shared/locales/zh-tw.js'), attempt)
+    const mod = await importLocaleChunk('zh-tw', () => import('../shared/locales/zh-tw.js'), attempt)
     return {
-      dict: ZH_TW,
-      hostErrors: HOST_ERRORS_TW,
-      localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_TW,
-      convertDict,
-      toTraditional,
+      dict: mod.ZH_TW,
+      hostErrors: mod.HOST_ERRORS_TW,
+      localAgentHostErrors: mod.LOCAL_AGENT_HOST_ERRORS_TW,
+      convertDict: mod.convertDict,
+      toTraditional: mod.toTraditional,
     }
   },
-  ja: async (attempt = 0) => {
-    const { DSH_JA, HOST_ERRORS_JA, LOCAL_AGENT_HOST_ERRORS_JA, JA } = await importLocaleChunk('ja', () => import('../shared/locales/ja.js'), attempt)
-    return { dict: JA, hostErrors: HOST_ERRORS_JA, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_JA, dsh: DSH_JA }
-  },
-  ko: async (attempt = 0) => {
-    const { DSH_KO, HOST_ERRORS_KO, LOCAL_AGENT_HOST_ERRORS_KO, KO } = await importLocaleChunk('ko', () => import('../shared/locales/ko.js'), attempt)
-    return { dict: KO, hostErrors: HOST_ERRORS_KO, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_KO, dsh: DSH_KO }
-  },
-  es: async (attempt = 0) => {
-    const { DSH_ES, HOST_ERRORS_ES, LOCAL_AGENT_HOST_ERRORS_ES, ES } = await importLocaleChunk('es', () => import('../shared/locales/es.js'), attempt)
-    return { dict: ES, hostErrors: HOST_ERRORS_ES, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_ES, dsh: DSH_ES }
-  },
-  fr: async (attempt = 0) => {
-    const { DSH_FR, HOST_ERRORS_FR, LOCAL_AGENT_HOST_ERRORS_FR, FR } = await importLocaleChunk('fr', () => import('../shared/locales/fr.js'), attempt)
-    return { dict: FR, hostErrors: HOST_ERRORS_FR, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_FR, dsh: DSH_FR }
-  },
-  de: async (attempt = 0) => {
-    const { DSH_DE, HOST_ERRORS_DE, LOCAL_AGENT_HOST_ERRORS_DE, DE } = await importLocaleChunk('de', () => import('../shared/locales/de.js'), attempt)
-    return { dict: DE, hostErrors: HOST_ERRORS_DE, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_DE, dsh: DSH_DE }
-  },
+  ja: loadStdLocale('ja', 'JA', () => import('../shared/locales/ja.js')),
+  ko: loadStdLocale('ko', 'KO', () => import('../shared/locales/ko.js')),
+  es: loadStdLocale('es', 'ES', () => import('../shared/locales/es.js')),
+  fr: loadStdLocale('fr', 'FR', () => import('../shared/locales/fr.js')),
+  de: loadStdLocale('de', 'DE', () => import('../shared/locales/de.js')),
 }
 
 const loadedPacks = new Map()
@@ -146,7 +133,7 @@ export function isLocaleLoaded(tag) {
 }
 
 export function registerLocalePack(langId, pack) {
-  if (!SUPPORTED_LOCALES.has(langId) || !pack?.dict) return
+  if (!Object.hasOwn(LOCALE_LOADERS, langId) || !pack?.dict) return
   loadedPacks.set(langId, pack)
   DICTIONARY[langId] = pack.dict
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors
@@ -401,7 +388,7 @@ export function localeKey() {
   return `${active}:${rev}:${loadedPacks.size}`
 }
 
-export const dateLocale = () => DATE_LOCALES[resolveLangKey(language())] ?? 'en-US'
+export const dateLocale = () => LOCALE_CATALOG.find(entry => entry.id === resolveLangKey(language()))?.dateLocale ?? 'en-US'
 
 // MarkdownText re-parses when `labels` changes identity, and a streaming message starts
 // over, so one object serves until the language changes the text.

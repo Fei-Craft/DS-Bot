@@ -4,7 +4,7 @@ import { noteClientError } from '../../../ds-bot/src/client/diagnostics.js'
 import { ensureLocale, installLocale } from '../../../ds-bot/src/client/i18n.js'
 import { readSavedPrefs } from '../../../ds-bot/src/client/team-core/store.js'
 import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
-import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from './locale.js'
+import { createLocale, setAppLocaleService } from './locale.js'
 import { App } from './app.js'
 import { openSessionFollow } from './api.js'
 import { startInitialStatePrefetch } from './boot-prefetch.js'
@@ -42,7 +42,7 @@ globalThis.dsBotApp?.onSystemLanguage?.((tag) => {
   appLocale.syncSystemTag(tag)
 })
 setAppLocaleService(appLocale)
-registerBuiltinPresetLocales(appLocale)
+void import('./preset-locales.js').then(mod => mod.registerBuiltinPresetLocales(appLocale)).catch(() => {})
 installLocale(appLocale, {
   onError: (_lang, err) => { noteClientError('i18n-load', err) },
 })
