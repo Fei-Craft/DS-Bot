@@ -150,6 +150,8 @@ function identifiesMissingModel(status, detail, code, type) {
   if (String(code ?? '').toLowerCase() === 'model_not_found') return true
   const message = String(detail ?? '').trim()
   if (String(type ?? '').toLowerCase() === 'not_found_error' && /^model:\s+\S+/i.test(message)) return true
+  // In "endpoint for this model is not found", the missing resource is the route.
+  if (/(?<![\w-])(?:endpoints?|routes?|paths?|urls?|methods?)(?![\w-])[^\r\n.!?]{0,80}\bfor\s+(?:this\s+)?model\b/i.test(message)) return false
   return /^\s*unknown model(?:\s*[:.]\s*|\s*$)|\bmodel_not_found\b|\bmodel(?:\s+['"\x60][^'"\x60\r\n]{1,200}['"\x60])?\s+(?:does not exist|not exist|(?:is\s+)?not found)\b|(?<![\w/-])models\/[\w./:-]+\s+(?:is\s+)?not found\b/i.test(message)
 }
 

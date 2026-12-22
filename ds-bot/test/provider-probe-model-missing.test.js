@@ -12,6 +12,9 @@ const cases = [
   ['prefixed unknown model', 400, { error: 'unknown model' }, true],
   ['model-specific code', 404, { error: { code: 'model_not_found', message: 'unavailable' } }, true],
   ['Gemini model name', 404, { error: { message: 'models/manual is not found' } }, true],
+  ['endpoint for this model', 404, { error: { message: 'The /v1/messages endpoint for this model is not found' } }, false],
+  ['missing route', 404, { error: { message: 'The route for model does not exist' } }, false],
+  ['model id containing a route word', 404, { error: { message: "The model 'my-endpoint-v2' does not exist" } }, true],
   ['route echo', 404, { error: { message: 'Cannot POST /v1/models/responses: not found' } }, false],
   ['Gemini route echo', 404, { error: { message: '/v1beta/models/manual:generateContent not found' } }, false],
   ['forbidden response', 403, { error: { code: 'model_not_found', message: 'Forbidden' } }, false, 'AUTH'],
@@ -80,6 +83,7 @@ test('pinned Responses adapter matches direct HTTP diagnostics', async t => {
 
   const outcomes = [
     [404, { error: { type: 'not_found_error', message: 'model: manual' } }, true],
+    [404, { error: { message: 'The endpoint for this model does not exist' } }, false],
     [400, '400 unknown model', true],
     [500, { error: { code: 'model_not_found', message: 'internal failure' } }, false],
     [429, { error: { code: 'model_not_found', message: 'rate limited' } }, false],
