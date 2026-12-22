@@ -5322,9 +5322,13 @@ test('FilePreview renders rich multi-format views (document, presentation, noteb
     assert.equal(slideBtns[0].props['aria-current'], 'step')
     assert.equal(slideBtns[1].props['aria-current'], undefined)
     const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+    const slideHeadingRule = appCss.match(/\.dsb-pv-slide-heading\{([^}]*)\}/)?.[1] ?? ''
+    assert.match(slideHeadingRule, /\bfont:\s*inherit\b/, '.dsb-pv-slide-heading must reset UA h3 font styling')
     const slideBtnRule = appCss.match(/\.dsb-pv-slide-btn\{([^}]*)\}/)?.[1] ?? ''
     const slideBtnMinH = Number(slideBtnRule.match(/min-height:\s*(\d+)px/)?.[1] ?? 0)
     assert.ok(slideBtnMinH >= 28, `.dsb-pv-slide-btn must meet 28px min-height target (got ${slideBtnMinH}px)`)
+    const slideNumRule = appCss.match(/\.dsb-pv-slide-num\{([^}]*)\}/)?.[1] ?? ''
+    assert.match(slideNumRule, /\bfont-weight:\s*(400|normal)\b/, '.dsb-pv-slide-num must keep normal font-weight inside h3')
     slideBtns[1].props.onClick()
     tree = presView.render()
     assert.match(textOf(tree), /Slide 2 of 2/)
@@ -5578,6 +5582,10 @@ test('FilePreview renders rich multi-format views (document, presentation, noteb
     const leafBtns = all(tree, n => n.type === 'button' && n.props?.className === 'dsb-pv-json-leaf')
     assert.ok(leafBtns.length >= 1, 'JSON leaves render as native <button> elements')
     assert.equal(leafBtns[0].props.type, 'button')
+    const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+    const jsonLeafRule = appCss.match(/\.dsb-pv-json-leaf\{([^}]*)\}/)?.[1] ?? ''
+    const jsonLeafMinH = Number(jsonLeafRule.match(/min-height:\s*(\d+)px/)?.[1] ?? 0)
+    assert.ok(jsonLeafMinH >= 28, `.dsb-pv-json-leaf must meet 28px min-height target (got ${jsonLeafMinH}px)`)
     leafBtns[0].props.onClick()
     await new Promise(resolve => setImmediate(resolve))
     tree = jsonView.render()
