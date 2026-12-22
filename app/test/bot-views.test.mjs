@@ -1954,14 +1954,23 @@ test('detached child session tombstones survive client reconnect while native de
   // Disconnect first client and reconnect a second client before native detach completes.
   socket1.close()
   await new Promise(resolve => setTimeout(resolve, 20))
+  // A sibling OOPIF detaching while entry.sessions.size === 0 must still be tombstoned.
+  dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'sibling-s2', targetId: 'f2' }, '')
+  dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'sibling-child-s3', targetInfo: { targetId: 'f3', type: 'iframe' } }, 'sibling-s2')
   const socket2 = await openSocket(endpoint)
   t.after(() => socket2.close())
   await request(socket2, 1, 'Target.attachToTarget', { targetId: entry.tabId, flatten: true })
 
-  // Late message on parent-s1 must NOT resurrect it across reconnect while debugger stayed attached.
+  // Late messages on parent-s1, sibling-s2, and sibling-child-s3 must NOT resurrect across reconnect.
   dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f1', url: 'https://other.example/' } }, 'parent-s1')
+  dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f2', url: 'https://other.example/' } }, 'sibling-s2')
+  dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f3', url: 'https://other.example/' } }, 'sibling-child-s3')
   const stale = await request(socket2, 2, 'Runtime.evaluate', { expression: '1' }, 'parent-s1')
   assert.match(stale.error?.message ?? '', /Unknown target session/u)
+  const staleSibling = await request(socket2, 3, 'Runtime.evaluate', { expression: '1' }, 'sibling-s2')
+  assert.match(staleSibling.error?.message ?? '', /Unknown target session/u)
+  const staleSiblingChild = await request(socket2, 4, 'Runtime.evaluate', { expression: '1' }, 'sibling-child-s3')
+  assert.match(staleSiblingChild.error?.message ?? '', /Unknown target session/u)
 
   releaseDetach()
   await detachPromise.catch(() => {})

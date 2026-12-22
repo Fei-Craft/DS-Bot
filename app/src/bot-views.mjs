@@ -765,7 +765,9 @@ export class BotViews {
           url = redactDiagnosticUrl(this.#urlOf(entry))
           loading = (contents?.isLoading?.() ?? false) || entry.initialLoading === true
         } catch {
+          contents = null
           url = redactDiagnosticUrl(entry.fallbackUrl || 'about:blank')
+          loading = entry.initialLoading === true
         }
         const attached = entry.sessions.size > 0
         const recentlyAttached = !attached && entry.lastAttachedAt > 0 && now - entry.lastAttachedAt <= RECENT_ATTACH_MS
@@ -1175,7 +1177,6 @@ export class BotViews {
     if (!entry.debuggerWired) {
       entry.debuggerWired = true
       debuggerApi.on('message', (_event, method, params, childSessionId) => {
-        if (entry.sessions.size === 0) return
         if (method === 'Target.attachedToTarget' && params?.sessionId) {
           const alreadyDetached = entry.detachedChildSessions.has(params.sessionId)
             || Boolean(childSessionId && entry.detachedChildSessions.has(childSessionId))
@@ -1183,6 +1184,7 @@ export class BotViews {
             this.#rememberDetachedChildSession(entry, params.sessionId)
             return
           }
+          if (entry.sessions.size === 0) return
           const parentNativeId = childSessionId && childSessionId !== params.sessionId ? childSessionId : undefined
           for (const [socket, sessionMap] of entry.sessionMaps) {
             if (params.sessionId !== entry.sessions.get(socket)) {
@@ -1191,11 +1193,12 @@ export class BotViews {
           }
         } else if (method === 'Target.detachedFromTarget' && params?.sessionId) {
           this.#rememberDetachedChildSession(entry, params.sessionId)
-          for (const sessionMap of entry.sessionMaps.values()) {
-            const removed = new Set([params.sessionId])
-            let changed = true
-            while (changed) {
-              changed = false
+          if (entry.sessions.size === 0) return
+          const removed = new Set([params.sessionId])
+          let changed = true
+          while (changed) {
+            changed = false
+            for (const sessionMap of entry.sessionMaps.values()) {
               for (const [id, route] of sessionMap) {
                 if (removed.has(id) || (route.parentNativeId && removed.has(route.parentNativeId))) {
                   sessionMap.delete(id)
@@ -1206,6 +1209,8 @@ export class BotViews {
               }
             }
           }
+        } else if (entry.sessions.size === 0) {
+          return
         }
         const isChildSession = Boolean(childSessionId)
         this.#sendToSessions(
@@ -1548,10 +1553,11 @@ export class BotViews {
             if (route.nativeId) {
               const removed = new Set([route.nativeId])
               this.#rememberDetachedChildSession(route.entry, route.nativeId)
+              const targetMaps = new Set([sessions, ...route.entry.sessionMaps.values()])
               let changed = true
               while (changed) {
                 changed = false
-                for (const sessionMap of route.entry.sessionMaps.values()) {
+                for (const sessionMap of targetMaps) {
                   for (const [id, candidate] of sessionMap) {
                     if (candidate.entry === route.entry && (removed.has(id) || (candidate.parentNativeId && removed.has(candidate.parentNativeId)))) {
                       sessionMap.delete(id)
