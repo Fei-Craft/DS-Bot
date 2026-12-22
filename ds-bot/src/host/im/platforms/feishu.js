@@ -25,6 +25,7 @@ const PARTS_TTL_MS = 30_000
 const PARTS_MAX = 500
 const PARTS_MAX_SUM = 128
 const PARTS_MAX_BYTES = 4 * 1024 * 1024
+const PARTS_MAX_TOTAL_BYTES = 16 * 1024 * 1024
 const CHAT_KINDS_MAX = 500
 const GATEWAY_RETRY_DELAYS = [5_000, 15_000]
 const POLICY_ERROR = 'Feishu denied long-connection discovery under its platform policy. Contact Feishu support if the problem persists.'
@@ -236,7 +237,21 @@ export default {
     const stoppedError = () => Object.assign(new Error('stopped'), { stopped: true })
     const interruptedByStopError = () => new Error('Feishu connection stopped before delivery')
     // Split data frames reassemble by (sum, seq) until all parts arrive.
+    // All mutations go through these helpers so `partsTotalBytes` stays exact
+    // across inserts, duplicate overwrites, TTL pruning, LRU eviction, completion,
+    // and teardown.
     const parts = new Map()
+    let partsTotalBytes = 0
+    const deletePartsEntry = (id) => {
+      const entry = parts.get(id)
+      if (entry === undefined) return
+      parts.delete(id)
+      partsTotalBytes = Math.max(0, partsTotalBytes - entry.bytes)
+    }
+    const clearParts = () => {
+      parts.clear()
+      partsTotalBytes = 0
+    }
     // Remember each chat_id's kind (direct/group) from inbound messages so
     // card.action.trigger events carry the real chat kind instead of hardcoding direct.
     const chatKinds = new Map()
@@ -457,7 +472,7 @@ export default {
     }
     const pruneParts = (now = Date.now()) => {
       for (const [id, entry] of parts) {
-        if (now - entry.at > PARTS_TTL_MS) parts.delete(id)
+        if (now - entry.at > PARTS_TTL_MS) deletePartsEntry(id)
       }
     }
     const retry = (gen, error, delay = retryDelay(openFailures)) => {
@@ -628,17 +643,16 @@ export default {
         const seqHeader = frame.headers.find(h => h.key === 'seq')?.value
         const sum = sumHeader === undefined ? 1 : parseHeaderInt(sumHeader)
         const seq = seqHeader === undefined ? Number.NaN : parseHeaderInt(seqHeader)
-        ack(gen, next, frame, 0)
-        if (!current()) return
+        if (!ack(gen, next, frame, 0) || !current()) return
         if (!Number.isInteger(sum) || sum < 1 || sum > PARTS_MAX_SUM) {
-          if (messageId !== '') parts.delete(messageId)
+          if (messageId !== '') deletePartsEntry(messageId)
           env.log?.warn?.('ds-bot im: feishu dropped frame with invalid sum %s for %s', String(sumHeader ?? ''), messageId)
           return
         }
         let rawPayload = Buffer.isBuffer(frame.payload) ? frame.payload : Buffer.alloc(0)
         if (sum > 1) {
           if (messageId === '' || !Number.isInteger(seq) || seq < 0 || seq > sum) {
-            if (messageId !== '') parts.delete(messageId)
+            if (messageId !== '') deletePartsEntry(messageId)
             env.log?.warn?.('ds-bot im: feishu dropped invalid fragment (message_id=%s sum=%d seq=%s)', messageId, sum, String(seqHeader ?? ''))
             return
           }
@@ -646,32 +660,49 @@ export default {
           pruneParts(now)
           const existing = parts.get(messageId)
           if (existing !== undefined && existing.sum !== sum) {
-            parts.delete(messageId)
+            deletePartsEntry(messageId)
             env.log?.warn?.('ds-bot im: feishu dropped conflicting fragment sum %d !== %d for %s', sum, existing.sum, messageId)
             return
           }
-          const held = existing ?? { received: new Map(), sum, bytes: 0, at: now }
-          if ((seq === 0 && held.received.has(sum)) || (seq === sum && held.received.has(0))) {
-            parts.delete(messageId)
+          if (existing !== undefined && ((seq === 0 && existing.received.has(sum)) || (seq === sum && existing.received.has(0)))) {
+            deletePartsEntry(messageId)
             env.log?.warn?.('ds-bot im: feishu dropped mixed-index fragment seq=%d for %s (sum=%d)', seq, messageId, sum)
             return
           }
-          const previous = held.received.get(seq)
-          const nextBytes = held.bytes - (previous?.length ?? 0) + rawPayload.length
+          const previous = existing?.received.get(seq)
+          const deltaBytes = rawPayload.length - (previous?.length ?? 0)
+          const nextBytes = (existing?.bytes ?? 0) + deltaBytes
           if (nextBytes > PARTS_MAX_BYTES) {
-            parts.delete(messageId)
+            deletePartsEntry(messageId)
             env.log?.warn?.('ds-bot im: feishu dropped oversized fragmented message %s (%d bytes > %d)', messageId, nextBytes, PARTS_MAX_BYTES)
             return
           }
+          // Enforce global aggregate fragment budget by evicting oldest unrelated
+          // partial messages (LRU) before admitting new bytes.
+          if (partsTotalBytes + deltaBytes > PARTS_MAX_TOTAL_BYTES) {
+            for (const oldestId of parts.keys()) {
+              if (partsTotalBytes + deltaBytes <= PARTS_MAX_TOTAL_BYTES) break
+              if (oldestId === messageId) continue
+              deletePartsEntry(oldestId)
+            }
+          }
+          if (partsTotalBytes + deltaBytes > PARTS_MAX_TOTAL_BYTES) {
+            deletePartsEntry(messageId)
+            env.log?.warn?.('ds-bot im: feishu dropped fragmented message %s exceeding aggregate budget (%d bytes > %d)', messageId, partsTotalBytes + deltaBytes, PARTS_MAX_TOTAL_BYTES)
+            return
+          }
+          const held = existing ?? { received: new Map(), sum, bytes: 0, at: now }
           held.at = now
           held.bytes = nextBytes
           held.received.set(seq, rawPayload)
+          partsTotalBytes += deltaBytes
+          // Refresh LRU recency without altering `partsTotalBytes`.
           parts.delete(messageId)
           parts.set(messageId, held)
-          while (parts.size > PARTS_MAX) parts.delete(parts.keys().next().value)
+          while (parts.size > PARTS_MAX) deletePartsEntry(parts.keys().next().value)
           if (held.received.size !== sum) return
           const seqs = [...held.received.keys()].sort((a, b) => a - b)
-          parts.delete(messageId)
+          deletePartsEntry(messageId)
           const validZeroBased = seqs[0] === 0 && seqs[sum - 1] === sum - 1
           const validOneBased = seqs[0] === 1 && seqs[sum - 1] === sum
           if (!validZeroBased && !validOneBased) {
@@ -957,7 +988,7 @@ export default {
         generation += 1
         clearTimeout(reconnectTimer)
         clearSocketTimers()
-        parts.clear()
+        clearParts()
         chatKinds.clear()
         const previous = socket
         socket = undefined

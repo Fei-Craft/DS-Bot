@@ -59,6 +59,7 @@ function createFeishuFixture(t) {
   const warnings = []
   const statuses = []
   const messages = []
+  const actions = []
 
   class ScriptedSocket {
     constructor(url) {
@@ -146,7 +147,7 @@ function createFeishuFixture(t) {
     {
       onStatus: next => statuses.push(next),
       onMessage: async msg => { messages.push(msg) },
-      onAction: async () => {},
+      onAction: async act => { actions.push(act) },
     },
   )
   t.after(() => handle.stop())
@@ -157,6 +158,7 @@ function createFeishuFixture(t) {
     warnings,
     statuses,
     messages,
+    actions,
     readySocket: async () => {
       await until(() => statuses.some(s => s.state === 'ready'))
       return sockets[0]
@@ -419,4 +421,133 @@ test('invalid, conflicting, mixed-index, empty-id, and oversized fragments are s
   })))
   await until(() => fx.messages.length === 1)
   assert.equal(fx.messages[0].text, 'valid-split-payload')
+})
+
+test('aggregate fragment byte budget (16 MiB) evicts oldest incomplete messages via LRU while healthy messages still complete', async (t) => {
+  const fx = createFeishuFixture(t)
+  const sock = await fx.readySocket()
+
+  // Construct ~4 MiB padded JSON prefixes whose closing suffix completes a valid event.
+  const makeLargeSplit = (label, messageId) => {
+    const suffix = Buffer.from('\\"}"}}}')
+    const prefixHead = Buffer.from(
+      `{"header":{"event_type":"im.message.receive_v1"},"event":{"sender":{"sender_id":{"open_id":"ou_u1"}},"message":{"chat_type":"p2p","chat_id":"oc_1","message_id":"${messageId}","message_type":"text","content":"{\\"text\\":\\"${label}`,
+    )
+    // Pad with leading JSON whitespace before the object so total stays valid JSON and < 4 MiB.
+    const padLen = (4 * 1024 * 1024) - prefixHead.length - suffix.length - 16
+    const pad = Buffer.alloc(padLen, 0x20)
+    return {
+      part0: Buffer.concat([pad, prefixHead]),
+      part1: suffix,
+    }
+  }
+
+  const m1 = makeLargeSplit('evicted-m1', 'om_lru_1')
+  const m2 = makeLargeSplit('kept-m2', 'om_lru_2')
+  const m3 = makeLargeSplit('kept-m3', 'om_lru_3')
+  const m4 = makeLargeSplit('kept-m4', 'om_lru_4')
+  const m5 = makeLargeSplit('new-m5', 'om_lru_5')
+
+  // Fill aggregate fragment budget to ~16 MiB across 4 distinct incomplete messages (m1..m4).
+  for (const [id, item] of [['fm_lru_1', m1], ['fm_lru_2', m2], ['fm_lru_3', m3], ['fm_lru_4', m4]]) {
+    assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+      method: 1,
+      headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: id }, { key: 'sum', value: '2' }, { key: 'seq', value: '0' }],
+      payload: item.part0,
+    })))
+  }
+
+  // Admitting a 5th 4 MiB incomplete message must evict the oldest entry (`fm_lru_1`) via LRU.
+  assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+    method: 1,
+    headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: 'fm_lru_5' }, { key: 'sum', value: '2' }, { key: 'seq', value: '0' }],
+    payload: m5.part0,
+  })))
+
+  // Sending `fm_lru_1`'s tail must NOT reassemble because its seq=0 part was evicted.
+  assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+    method: 1,
+    headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: 'fm_lru_1' }, { key: 'sum', value: '2' }, { key: 'seq', value: '1' }],
+    payload: m1.part1,
+  })))
+  await new Promise(done => setTimeout(done, 40))
+  assert.equal(fx.messages.length, 0, 'oldest incomplete message was evicted once aggregate 16 MiB budget filled')
+
+  // Completing `fm_lru_2` (still retained within budget) succeeds and releases its 4 MiB budget.
+  assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+    method: 1,
+    headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: 'fm_lru_2' }, { key: 'sum', value: '2' }, { key: 'seq', value: '1' }],
+    payload: m2.part1,
+  })))
+  await until(() => fx.messages.length === 1)
+  assert.equal(fx.messages[0].text, 'kept-m2')
+
+  // Fresh split message after eviction and completion reassembles cleanly.
+  const fresh = textEventPayload('after-lru-eviction', 'om_after_lru')
+  const cut = Math.floor(fresh.length / 2)
+  assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+    method: 1,
+    headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: 'fm_after_lru' }, { key: 'sum', value: '2' }, { key: 'seq', value: '0' }],
+    payload: fresh.subarray(0, cut),
+  })))
+  assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+    method: 1,
+    headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: 'fm_after_lru' }, { key: 'sum', value: '2' }, { key: 'seq', value: '1' }],
+    payload: fresh.subarray(cut),
+  })))
+  await until(() => fx.messages.length === 2)
+  assert.equal(fx.messages[1].text, 'after-lru-eviction')
+})
+
+test('un-ACKed inbound event/card frames on non-OPEN socket (readyState !== 1) are not dispatched or buffered', async (t) => {
+  const fx = createFeishuFixture(t)
+  const sock = await fx.readySocket()
+  const sentBefore = sock.sent.length
+
+  // Simulate CLOSING socket where `sendFrame` returns false without throwing or calling `retry()`.
+  sock.readyState = 2
+
+  assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+    method: 1,
+    headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: 'fm_closing_event' }],
+    payload: textEventPayload('must-not-dispatch-closing', 'om_closing_event'),
+  })))
+
+  const cardPayload = Buffer.from(JSON.stringify({
+    header: { event_type: 'card.action.trigger', event_id: 'ev_card_1' },
+    event: {
+      operator: { open_id: 'ou_u1' },
+      context: { open_chat_id: 'oc_1', open_message_id: 'om_card_1' },
+      action: { value: { v: 'approve' } },
+    },
+  }))
+  assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+    method: 1,
+    headers: [{ key: 'type', value: 'card' }, { key: 'message_id', value: 'fm_closing_card' }],
+    payload: cardPayload,
+  })))
+
+  // Un-ACKed fragment on a closing socket must not be buffered in `parts`.
+  const split = textEventPayload('must-not-buffer-closing', 'om_closing_split')
+  const mid = Math.floor(split.length / 2)
+  assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+    method: 1,
+    headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: 'fm_closing_frag' }, { key: 'sum', value: '2' }, { key: 'seq', value: '0' }],
+    payload: split.subarray(0, mid),
+  })))
+
+  assert.equal(sock.sent.length, sentBefore, 'no ACK sent while readyState !== 1')
+  assert.equal(fx.statuses.some(s => s.state === 'retrying'), false, 'readyState !== 1 alone does not call retry()')
+
+  // Restoring OPEN and delivering only seq=1 proves seq=0 was never buffered while un-ACKed.
+  sock.readyState = 1
+  assert.doesNotThrow(() => sock.emitMessage(rawFrame({
+    method: 1,
+    headers: [{ key: 'type', value: 'event' }, { key: 'message_id', value: 'fm_closing_frag' }, { key: 'sum', value: '2' }, { key: 'seq', value: '1' }],
+    payload: split.subarray(mid),
+  })))
+
+  await new Promise(done => setTimeout(done, 40))
+  assert.equal(fx.messages.length, 0, 'un-ACKed event and fragment were not dispatched')
+  assert.equal(fx.actions.length, 0, 'un-ACKed card action was not dispatched')
 })
