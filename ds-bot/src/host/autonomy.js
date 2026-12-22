@@ -300,8 +300,25 @@ export function install(rt) {
     'ask_back', 'answer_work', 'cancel_work', 'group_task', 'group_todo', 'group_goal', 'stop_bot',
     'create_bot', 'update_bot', 'delete_section', 'create_group', 'update_group', 'delete_group',
     'save_capability', 'delete_capability',
+    'schedule_create', 'schedule_edit', 'schedule_delete', 'schedule_cancel', 'schedule_remove',
     'group_schedule_create', 'schedule_script', 'wait_for_script',
+    'plugin_manager', 'browser_handoff', 'browser_resume',
+    'ask_user', 'ask_user_question', 'bot_remember', 'bot_forget', 'prepare_ds_bot_issue', 'job_kill',
     'approve_agent_action', 'request_secret', 'request_connector', 'retry_connector', 'computer_handoff',
+  ])
+  // Explicit fail-closed allowlist of verified read-only DSH and DS Bot built-in tools permitted
+  // during active autonomy turns. Any unclassified or future state-mutating tool fails closed.
+  const SAFE_READONLY_BUILTIN_TOOLS = new Set([
+    'read', 'read_file', 'read_image', 'read_document', 'view_file',
+    'glob', 'grep', 'ls', 'list_dir', 'list_files', 'find_files', 'search_files',
+    'web_search', 'web_fetch', 'fetch_url', 'search_web',
+    'session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read',
+    'job_output', 'job_status', 'job_list',
+    'schedule_list', 'get_schedule', 'list_schedules',
+    'todo_read', 'get_goal',
+    'read_browser', 'open_browser', 'browser_open',
+    'read_own_chat', 'read_group_chat', 'bot_recall',
+    'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'list_secrets',
   ])
   const WORKING_DIR_TOOL_NAMES = new Set(['working_directory', 'change_working_directory', 'set_working_directory'])
   const SHELL_TOOL_NAMES = new Set([
@@ -469,7 +486,11 @@ export function install(rt) {
         // Re-verify write lease after async durable delivery probe before mutating SQLite.
         try { assertWriteLease('autonomy-orphan') } catch { return }
         if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
-          finalizeActiveTurn(botId, item, { status: 'delivered' })
+          if (typeof delivery.assistantText === 'string' && DELIVERY_REFUSAL_RE.test(delivery.assistantText) && !(delivery.toolCalls > 0)) {
+            finalizeActiveTurn(botId, item, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
+          } else {
+            finalizeActiveTurn(botId, item, { status: 'delivered' })
+          }
           continue
         }
         if (delivery.status === 'yielded' || delivery.turnEndKind === 'max-tokens' || delivery.turnEndKind === 'yielded' || delivery.status === 'failed') {
@@ -743,7 +764,11 @@ export function install(rt) {
         }
         reconciled += 1
       } else if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
-        finalizeActiveTurn(row.bot_id, entryShape, { status: 'delivered' })
+        if (typeof delivery.assistantText === 'string' && DELIVERY_REFUSAL_RE.test(delivery.assistantText) && !(delivery.toolCalls > 0)) {
+          finalizeActiveTurn(row.bot_id, entryShape, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
+        } else {
+          finalizeActiveTurn(row.bot_id, entryShape, { status: 'delivered' })
+        }
         reconciled += 1
       } else if (delivery.status === 'yielded' || delivery.turnEndKind === 'max-tokens' || delivery.turnEndKind === 'yielded') {
         // Incomplete/paused turns MUST NOT reopen to pending (avoiding duplicate execution) AND
@@ -1218,7 +1243,13 @@ export function install(rt) {
             reqs.push(
               op === 'Delete File'
                 ? { action: 'delete_user_data', targetPath, tool: name, reason: 'apply_patch_delete' }
-                : { action: 'file_write', targetPath, ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name },
+                : {
+                  action: 'file_write',
+                  targetPath,
+                  ...(sessionCwd ? { cwd: sessionCwd } : {}),
+                  ...(op === 'Add File' || op === 'Move to' ? { fullOverwrite: true } : {}),
+                  tool: name,
+                },
             )
           }
         }
@@ -1294,7 +1325,12 @@ export function install(rt) {
       }
       return reqs
     }
-    return []
+    // Explicit fail-closed read-only allowlist: permit ONLY verified read-only built-in tools
+    // and read-only MCP/connector tools already cleared by `isExternalMutatingTool` above.
+    // Unclassified or future mutating tools fail closed during active autonomy turns.
+    if (SAFE_READONLY_BUILTIN_TOOLS.has(name)) return []
+    if ((name.includes('__') || EXTERNAL_MUTATION_PREFIX_RE.test(name)) && !isExternalMutatingTool(name)) return []
+    return [{ action: 'delete_user_data', tool: name, reason: 'unverified_autonomy_tool' }]
   }
 
   function finalizeActiveTurn(botId, entry, { status, error = null }) {

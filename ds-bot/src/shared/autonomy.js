@@ -1010,19 +1010,19 @@ export function inspectShellRedlinesAll(command, {
         if (t === '-o' || t === '--output' || t === '--out') {
           const val = segTokens[k + 1]
           if (!val || val.startsWith('-')) { officeBlocked = true; break }
-          pushWriteTarget(val)
+          pushWriteTarget(val, null, { fullOverwrite: true })
           k += 1
           continue
         }
         if (t.startsWith('--output=') || t.startsWith('--out=') || t.startsWith('--o=')) {
           const val = t.slice(t.indexOf('=') + 1)
           if (!val) { officeBlocked = true; break }
-          pushWriteTarget(val)
+          pushWriteTarget(val, null, { fullOverwrite: true })
           continue
         }
         if (t.startsWith('-o') && t.length > 2) {
           const rawVal = t.slice(2)
-          pushWriteTarget(rawVal.startsWith('=') ? rawVal.slice(1) : rawVal)
+          pushWriteTarget(rawVal.startsWith('=') ? rawVal.slice(1) : rawVal, null, { fullOverwrite: true })
           continue
         }
         if (OFFICE_VALUE_FLAGS.has(t)) { k += 1; continue }
@@ -1041,13 +1041,13 @@ export function inspectShellRedlinesAll(command, {
         if (officeFiles.length < 2) {
           requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'office_write_target_missing' })
         } else {
-          for (const outPath of officeFiles.slice(1)) pushWriteTarget(outPath)
+          for (const outPath of officeFiles.slice(1)) pushWriteTarget(outPath, null, { fullOverwrite: true })
         }
       } else if (officeInPlace) {
         if (officeFiles.length === 0) {
           requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'office_write_target_missing' })
         } else {
-          for (const outPath of officeFiles) pushWriteTarget(outPath)
+          for (const outPath of officeFiles) pushWriteTarget(outPath, null, { fullOverwrite: true })
         }
       }
       continue
@@ -1093,12 +1093,21 @@ export function inspectShellRedlinesAll(command, {
           requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
           break
         }
-        if (t === '-o' || t === '--output' || t === '-T' || t === '--temporary-directory') {
+        if (t === '-o' || t === '--output') {
+          if (sortArgs[k + 1]) pushWriteTarget(sortArgs[k + 1], null, { fullOverwrite: true })
+          k += 1
+          continue
+        }
+        if (t === '-T' || t === '--temporary-directory') {
           if (sortArgs[k + 1]) pushWriteTarget(sortArgs[k + 1])
           k += 1
           continue
         }
-        if (t.startsWith('--output=') || t.startsWith('--temporary-directory=')) {
+        if (t.startsWith('--output=')) {
+          pushWriteTarget(t.slice(t.indexOf('=') + 1), null, { fullOverwrite: true })
+          continue
+        }
+        if (t.startsWith('--temporary-directory=')) {
           pushWriteTarget(t.slice(t.indexOf('=') + 1))
           continue
         }
@@ -1123,12 +1132,12 @@ export function inspectShellRedlinesAll(command, {
           break
         }
         if (t === '-o' || t === '--output') {
-          if (treeArgs[k + 1]) pushWriteTarget(treeArgs[k + 1])
+          if (treeArgs[k + 1]) pushWriteTarget(treeArgs[k + 1], null, { fullOverwrite: true })
           k += 1
           continue
         }
         if (t.startsWith('--output=')) {
-          pushWriteTarget(t.slice('--output='.length))
+          pushWriteTarget(t.slice('--output='.length), null, { fullOverwrite: true })
           continue
         }
         if (t.startsWith('-') && t !== '-') {
@@ -1168,7 +1177,7 @@ export function inspectShellRedlinesAll(command, {
       if (!blockedUniq) {
         // POSIX `uniq [INPUT [OUTPUT]]`: 2nd (and any trailing) positional operand writes a file!
         for (const outPath of pos.slice(1)) {
-          if (outPath !== '-') pushWriteTarget(outPath)
+          if (outPath !== '-') pushWriteTarget(outPath, null, { fullOverwrite: true })
         }
       }
       continue
@@ -1177,7 +1186,7 @@ export function inspectShellRedlinesAll(command, {
     // 4. `git`: strict global-flag + subcommand allowlist, cumulative `-C` workdir checks,
     //    protected-branch push, and destructive subcommand blocks (no config/alias/clone/submodule/worktree/archive escapes).
     if (headBase === 'git' || headBase === 'git.exe') {
-      const pushGitTarget = (rawTarget, baseDir, reason) => {
+      const pushGitTarget = (rawTarget, baseDir, reason, { fullOverwrite = false } = {}) => {
         const target = String(rawTarget ?? '').trim()
         if (target === '') return
         const resolvedTarget = resolveWithCwd(target, baseDir)
@@ -1185,6 +1194,7 @@ export function inspectShellRedlinesAll(command, {
           ? { action: 'file_write', targetPath: resolvedTarget, outsideWorkspace: true }
           : { action: 'file_write', targetPath: resolvedTarget }
         if (reason) req.reason = reason
+        if (fullOverwrite) req.fullOverwrite = true
         requests.push(req)
       }
       if (includeGitWorkdirCheck) {
@@ -1361,12 +1371,12 @@ export function inspectShellRedlinesAll(command, {
           break
         }
         if (t === '--output') {
-          if (gitRest[k + 1]) pushGitTarget(gitRest[k + 1], gitCwd, 'git_output_write')
+          if (gitRest[k + 1]) pushGitTarget(gitRest[k + 1], gitCwd, 'git_output_write', { fullOverwrite: true })
           k += 1
           continue
         }
         if (t.startsWith('--output=')) {
-          pushGitTarget(t.slice('--output='.length), gitCwd, 'git_output_write')
+          pushGitTarget(t.slice('--output='.length), gitCwd, 'git_output_write', { fullOverwrite: true })
           continue
         }
         if (t === '--ext-diff' || t === '--textconv' || t === '--upload-pack' || t.startsWith('--upload-pack=')
@@ -1509,26 +1519,37 @@ export function inspectShellRedlinesAll(command, {
     //    and strictly flag-allowlisted read-only `curl`/`wget` with output verification.
     //    (`sed` is intentionally excluded — Bots use the path-checked `edit` / `apply_patch` tools.)
     const writeTargets = []
+    const addWriteTarget = (path, fullOverwrite = false) => {
+      if (path) writeTargets.push({ path, fullOverwrite: fullOverwrite === true })
+    }
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
       if (headBase === 'tee') {
         const teeArgs = expandPosixShortFlags(segTokens.slice(1), { powerShell })
+        let teeAppend = false
+        const teeFiles = []
+        let teeBlocked = false
         for (let k = 0; k < teeArgs.length; k += 1) {
           const t = teeArgs[k]
-          if (t === '--') { writeTargets.push(...teeArgs.slice(k + 1)); break }
+          if (t === '--') { teeFiles.push(...teeArgs.slice(k + 1).filter(f => f !== '-')); break }
           if (t.startsWith('-') && t !== '-') {
             if (powerShell || !TEE_SAFE_BOOL_FLAGS.has(t)) {
               requests.push({ action: 'delete_user_data', reason: powerShell ? 'unverified_pwsh_flag' : 'unverified_write_flag' })
+              teeBlocked = true
               break
             }
+            if (t === '-a' || t === '--append') teeAppend = true
             continue
           }
-          if (t !== '-') writeTargets.push(t)
+          if (t !== '-') teeFiles.push(t)
+        }
+        if (!teeBlocked) {
+          for (const f of teeFiles) addWriteTarget(f, !teeAppend)
         }
       } else if (headBase === 'mkdir') {
         const mkdirArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: MKDIR_VALUE_SHORT_FLAGS, powerShell })
         for (let k = 0; k < mkdirArgs.length; k += 1) {
           const t = mkdirArgs[k]
-          if (t === '--') { writeTargets.push(...mkdirArgs.slice(k + 1)); break }
+          if (t === '--') { for (const d of mkdirArgs.slice(k + 1)) addWriteTarget(d, false); break }
           if (t.startsWith('-')) {
             if (powerShell) {
               requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
@@ -1541,13 +1562,13 @@ export function inspectShellRedlinesAll(command, {
             requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
             break
           }
-          writeTargets.push(t)
+          addWriteTarget(t, false)
         }
       } else if (headBase === 'touch') {
         const touchArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TOUCH_VALUE_SHORT_FLAGS, powerShell })
         for (let k = 0; k < touchArgs.length; k += 1) {
           const t = touchArgs[k]
-          if (t === '--') { writeTargets.push(...touchArgs.slice(k + 1)); break }
+          if (t === '--') { for (const f of touchArgs.slice(k + 1)) if (f !== '-') addWriteTarget(f, false); break }
           if (t.startsWith('-') && t !== '-') {
             if (powerShell) {
               requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
@@ -1560,13 +1581,14 @@ export function inspectShellRedlinesAll(command, {
             requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
             break
           }
-          if (t !== '-') writeTargets.push(t)
+          if (t !== '-') addWriteTarget(t, false)
         }
       } else {
         // cp / mv: strict flag allowlist (rejects PowerShell `-Param:Value` and recursive `-r`/`-R`/`-a`
         // directory copies whose nested targets cannot be statically validated), AND resolves BOTH
-        // destination AND `<destDir>/<basename(src)>` for every source so `cp sub/.gitattributes .`
-        // or `cp payload sub` (where `sub/payload` is a symlink) cannot bypass `.git`/workspace fences!
+        // destination AND `<destDir>/<basename(src)>` for every source with `fullOverwrite: true` so
+        // `cp /dev/null notes.md`, `mv empty.txt notes.md`, `cp sub/.gitattributes .`, or `cp payload sub`
+        // can never clobber existing user files or bypass `.git`/workspace fences!
         const cpMvArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CP_MV_VALUE_SHORT_FLAGS, powerShell })
         const safeBoolFlags = headBase === 'mv' ? MV_SAFE_BOOL_FLAGS : CP_SAFE_BOOL_FLAGS
         const pos = []
@@ -1588,13 +1610,13 @@ export function inspectShellRedlinesAll(command, {
                 break
               }
               explicitTargetDir = cpMvArgs[k + 1]
-              writeTargets.push(explicitTargetDir)
+              addWriteTarget(explicitTargetDir, true)
               k += 1
               continue
             }
             if (t.startsWith('--target-directory=')) {
               explicitTargetDir = t.slice('--target-directory='.length)
-              writeTargets.push(explicitTargetDir)
+              addWriteTarget(explicitTargetDir, true)
               continue
             }
             if (t === '-S' || t === '--suffix') { k += 1; continue }
@@ -1610,9 +1632,9 @@ export function inspectShellRedlinesAll(command, {
           const destDir = explicitTargetDir ?? (pos.length > 0 ? pos.at(-1) : null)
           const sources = explicitTargetDir !== null ? pos : pos.slice(0, -1)
           if (headBase === 'mv') {
-            writeTargets.push(...pos)
+            for (const p of pos) addWriteTarget(p, true)
           } else if (explicitTargetDir === null && destDir !== null) {
-            writeTargets.push(destDir)
+            addWriteTarget(destDir, true)
           }
           if (destDir !== null) {
             const resolvedDestBase = resolveWithCwd(destDir, currentCwd)
@@ -1621,7 +1643,7 @@ export function inspectShellRedlinesAll(command, {
               if (srcBase === '' || srcBase === '.' || srcBase === '..') {
                 requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'cp_mv_unverified_source' })
               } else {
-                writeTargets.push(resolveWithCwd(srcBase, resolvedDestBase))
+                addWriteTarget(resolveWithCwd(srcBase, resolvedDestBase), true)
               }
             }
           }
@@ -1644,10 +1666,10 @@ export function inspectShellRedlinesAll(command, {
         }
         const destBase = outputDir ? resolveWithCwd(outputDir, currentCwd) : (currentCwd || '.')
         for (const outFile of segmentOutFiles) {
-          writeTargets.push(outputDir ? resolveWithCwd(outFile, destBase) : outFile)
+          addWriteTarget(outputDir ? resolveWithCwd(outFile, destBase) : outFile, true)
         }
         if (writesToCwd) {
-          writeTargets.push(destBase)
+          addWriteTarget(destBase, false)
           if (segmentUrls.length === 0) {
             requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'curl_remote_output_unparsed' })
           } else {
@@ -1656,7 +1678,7 @@ export function inspectShellRedlinesAll(command, {
               if (!fname) {
                 requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'curl_remote_output_unparsed' })
               } else {
-                writeTargets.push(resolveWithCwd(fname, destBase))
+                addWriteTarget(resolveWithCwd(fname, destBase), true)
               }
             }
           }
@@ -1691,7 +1713,7 @@ export function inspectShellRedlinesAll(command, {
         if (t === '--output-dir') {
           if (curlArgs[k + 1] && curlArgs[k + 1] !== '-') {
             outputDir = curlArgs[k + 1]
-            writeTargets.push(curlArgs[k + 1])
+            addWriteTarget(curlArgs[k + 1], false)
           }
           k += 1
           continue
@@ -1700,7 +1722,7 @@ export function inspectShellRedlinesAll(command, {
           const val = t.slice('--output-dir='.length)
           if (val && val !== '-') {
             outputDir = val
-            writeTargets.push(val)
+            addWriteTarget(val, false)
           }
           continue
         }
@@ -1717,13 +1739,13 @@ export function inspectShellRedlinesAll(command, {
         if (t === '-D' || t === '--dump-header'
           || t === '-c' || t === '--cookie-jar' || t === '--trace' || t === '--trace-ascii'
           || t === '--stderr' || t === '--etag-save' || t === '--hsts' || t === '--alt-svc') {
-          if (curlArgs[k + 1] && curlArgs[k + 1] !== '-') writeTargets.push(curlArgs[k + 1])
+          if (curlArgs[k + 1] && curlArgs[k + 1] !== '-') addWriteTarget(curlArgs[k + 1], true)
           k += 1
           continue
         }
         if (/^--(?:dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t)) {
           const val = t.slice(t.indexOf('=') + 1)
-          if (val && val !== '-') writeTargets.push(val)
+          if (val && val !== '-') addWriteTarget(val, true)
           continue
         }
         // `-O` / `--remote-name` writes to current directory under the remote basename (NOT the next URL arg!).
@@ -1801,6 +1823,7 @@ export function inspectShellRedlinesAll(command, {
         }
         if (t === '-O' || t === '--output-document' || t === '-o' || t === '--output-file' || t === '-a' || t === '--append-output' || t === '-P' || t === '--directory-prefix') {
           const val = wgetArgs[k + 1]
+          const isOverwritingFlag = t === '-O' || t === '--output-document' || t === '-o' || t === '--output-file'
           if (t === '-O' || t === '--output-document') {
             hasExplicitOut = true
             if (val === '-') stdoutOnly = true
@@ -1808,12 +1831,13 @@ export function inspectShellRedlinesAll(command, {
           if ((t === '-P' || t === '--directory-prefix') && val && val !== '-' && !val.startsWith('-')) {
             dirPrefix = val
           }
-          if (val && val !== '-' && !val.startsWith('-')) writeTargets.push(val)
+          if (val && val !== '-' && !val.startsWith('-')) addWriteTarget(val, isOverwritingFlag)
           k += 1
           continue
         }
         if (t.startsWith('--output-document=') || t.startsWith('--output-file=') || t.startsWith('--append-output=') || t.startsWith('--directory-prefix=')) {
           const val = t.slice(t.indexOf('=') + 1)
+          const isOverwritingFlag = t.startsWith('--output-document=') || t.startsWith('--output-file=')
           if (t.startsWith('--output-document=')) {
             hasExplicitOut = true
             if (val === '-') stdoutOnly = true
@@ -1821,7 +1845,7 @@ export function inspectShellRedlinesAll(command, {
           if (t.startsWith('--directory-prefix=') && val && val !== '-') {
             dirPrefix = val
           }
-          if (val && val !== '-') writeTargets.push(val)
+          if (val && val !== '-') addWriteTarget(val, isOverwritingFlag)
           continue
         }
         if (t === '--method') {
@@ -1860,7 +1884,7 @@ export function inspectShellRedlinesAll(command, {
         }
         if (!hasExplicitOut && !stdoutOnly && !isSpider) {
           const destBase = dirPrefix ? resolveWithCwd(dirPrefix, currentCwd) : (currentCwd || '.')
-          writeTargets.push(destBase)
+          addWriteTarget(destBase, false)
           if (wgetUrls.length === 0) {
             requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'wget_remote_output_unparsed' })
           } else {
@@ -1869,7 +1893,7 @@ export function inspectShellRedlinesAll(command, {
               if (!fname) {
                 requests.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, reason: 'wget_remote_output_unparsed' })
               } else {
-                writeTargets.push(resolveWithCwd(fname, destBase))
+                addWriteTarget(resolveWithCwd(fname, destBase), true)
               }
             }
           }
@@ -1887,7 +1911,9 @@ export function inspectShellRedlinesAll(command, {
       continue
     }
 
-    for (const rawTarget of writeTargets) pushWriteTarget(rawTarget)
+    for (const target of writeTargets) {
+      pushWriteTarget(target.path, null, { fullOverwrite: target.fullOverwrite === true })
+    }
   }
   return requests
 }

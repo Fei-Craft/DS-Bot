@@ -73392,7 +73392,7 @@ function inspectShellRedlinesAll(command, {
             officeBlocked = true;
             break;
           }
-          pushWriteTarget(val);
+          pushWriteTarget(val, null, { fullOverwrite: true });
           k += 1;
           continue;
         }
@@ -73402,12 +73402,12 @@ function inspectShellRedlinesAll(command, {
             officeBlocked = true;
             break;
           }
-          pushWriteTarget(val);
+          pushWriteTarget(val, null, { fullOverwrite: true });
           continue;
         }
         if (t2.startsWith("-o") && t2.length > 2) {
           const rawVal = t2.slice(2);
-          pushWriteTarget(rawVal.startsWith("=") ? rawVal.slice(1) : rawVal);
+          pushWriteTarget(rawVal.startsWith("=") ? rawVal.slice(1) : rawVal, null, { fullOverwrite: true });
           continue;
         }
         if (OFFICE_VALUE_FLAGS.has(t2)) {
@@ -73429,13 +73429,13 @@ function inspectShellRedlinesAll(command, {
         if (officeFiles.length < 2) {
           requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "office_write_target_missing" });
         } else {
-          for (const outPath of officeFiles.slice(1)) pushWriteTarget(outPath);
+          for (const outPath of officeFiles.slice(1)) pushWriteTarget(outPath, null, { fullOverwrite: true });
         }
       } else if (officeInPlace) {
         if (officeFiles.length === 0) {
           requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "office_write_target_missing" });
         } else {
-          for (const outPath of officeFiles) pushWriteTarget(outPath);
+          for (const outPath of officeFiles) pushWriteTarget(outPath, null, { fullOverwrite: true });
         }
       }
       continue;
@@ -73475,12 +73475,21 @@ function inspectShellRedlinesAll(command, {
           requests.push({ action: "delete_user_data", reason: "unverified_pwsh_flag" });
           break;
         }
-        if (t2 === "-o" || t2 === "--output" || t2 === "-T" || t2 === "--temporary-directory") {
+        if (t2 === "-o" || t2 === "--output") {
+          if (sortArgs[k + 1]) pushWriteTarget(sortArgs[k + 1], null, { fullOverwrite: true });
+          k += 1;
+          continue;
+        }
+        if (t2 === "-T" || t2 === "--temporary-directory") {
           if (sortArgs[k + 1]) pushWriteTarget(sortArgs[k + 1]);
           k += 1;
           continue;
         }
-        if (t2.startsWith("--output=") || t2.startsWith("--temporary-directory=")) {
+        if (t2.startsWith("--output=")) {
+          pushWriteTarget(t2.slice(t2.indexOf("=") + 1), null, { fullOverwrite: true });
+          continue;
+        }
+        if (t2.startsWith("--temporary-directory=")) {
           pushWriteTarget(t2.slice(t2.indexOf("=") + 1));
           continue;
         }
@@ -73508,12 +73517,12 @@ function inspectShellRedlinesAll(command, {
           break;
         }
         if (t2 === "-o" || t2 === "--output") {
-          if (treeArgs[k + 1]) pushWriteTarget(treeArgs[k + 1]);
+          if (treeArgs[k + 1]) pushWriteTarget(treeArgs[k + 1], null, { fullOverwrite: true });
           k += 1;
           continue;
         }
         if (t2.startsWith("--output=")) {
-          pushWriteTarget(t2.slice("--output=".length));
+          pushWriteTarget(t2.slice("--output=".length), null, { fullOverwrite: true });
           continue;
         }
         if (t2.startsWith("-") && t2 !== "-") {
@@ -73561,18 +73570,19 @@ function inspectShellRedlinesAll(command, {
       }
       if (!blockedUniq) {
         for (const outPath of pos.slice(1)) {
-          if (outPath !== "-") pushWriteTarget(outPath);
+          if (outPath !== "-") pushWriteTarget(outPath, null, { fullOverwrite: true });
         }
       }
       continue;
     }
     if (headBase === "git" || headBase === "git.exe") {
-      const pushGitTarget = (rawTarget, baseDir, reason) => {
+      const pushGitTarget = (rawTarget, baseDir, reason, { fullOverwrite = false } = {}) => {
         const target = String(rawTarget ?? "").trim();
         if (target === "") return;
         const resolvedTarget = resolveWithCwd(target, baseDir);
         const req = resolvedTarget.startsWith("~") || /[$*?]/.test(resolvedTarget) ? { action: "file_write", targetPath: resolvedTarget, outsideWorkspace: true } : { action: "file_write", targetPath: resolvedTarget };
         if (reason) req.reason = reason;
+        if (fullOverwrite) req.fullOverwrite = true;
         requests.push(req);
       };
       if (includeGitWorkdirCheck) {
@@ -73730,12 +73740,12 @@ function inspectShellRedlinesAll(command, {
           break;
         }
         if (t2 === "--output") {
-          if (gitRest[k + 1]) pushGitTarget(gitRest[k + 1], gitCwd, "git_output_write");
+          if (gitRest[k + 1]) pushGitTarget(gitRest[k + 1], gitCwd, "git_output_write", { fullOverwrite: true });
           k += 1;
           continue;
         }
         if (t2.startsWith("--output=")) {
-          pushGitTarget(t2.slice("--output=".length), gitCwd, "git_output_write");
+          pushGitTarget(t2.slice("--output=".length), gitCwd, "git_output_write", { fullOverwrite: true });
           continue;
         }
         if (t2 === "--ext-diff" || t2 === "--textconv" || t2 === "--upload-pack" || t2.startsWith("--upload-pack=") || t2 === "--receive-pack" || t2.startsWith("--receive-pack=") || t2 === "--exec" || t2.startsWith("--exec=")) {
@@ -73859,30 +73869,41 @@ function inspectShellRedlinesAll(command, {
       continue;
     }
     const writeTargets = [];
+    const addWriteTarget = (path2, fullOverwrite = false) => {
+      if (path2) writeTargets.push({ path: path2, fullOverwrite: fullOverwrite === true });
+    };
     if (SHELL_WRITE_TARGET_TOOLS.has(headBase)) {
       if (headBase === "tee") {
         const teeArgs = expandPosixShortFlags(segTokens.slice(1), { powerShell });
+        let teeAppend = false;
+        const teeFiles = [];
+        let teeBlocked = false;
         for (let k = 0; k < teeArgs.length; k += 1) {
           const t2 = teeArgs[k];
           if (t2 === "--") {
-            writeTargets.push(...teeArgs.slice(k + 1));
+            teeFiles.push(...teeArgs.slice(k + 1).filter((f) => f !== "-"));
             break;
           }
           if (t2.startsWith("-") && t2 !== "-") {
             if (powerShell || !TEE_SAFE_BOOL_FLAGS.has(t2)) {
               requests.push({ action: "delete_user_data", reason: powerShell ? "unverified_pwsh_flag" : "unverified_write_flag" });
+              teeBlocked = true;
               break;
             }
+            if (t2 === "-a" || t2 === "--append") teeAppend = true;
             continue;
           }
-          if (t2 !== "-") writeTargets.push(t2);
+          if (t2 !== "-") teeFiles.push(t2);
+        }
+        if (!teeBlocked) {
+          for (const f of teeFiles) addWriteTarget(f, !teeAppend);
         }
       } else if (headBase === "mkdir") {
         const mkdirArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: MKDIR_VALUE_SHORT_FLAGS, powerShell });
         for (let k = 0; k < mkdirArgs.length; k += 1) {
           const t2 = mkdirArgs[k];
           if (t2 === "--") {
-            writeTargets.push(...mkdirArgs.slice(k + 1));
+            for (const d of mkdirArgs.slice(k + 1)) addWriteTarget(d, false);
             break;
           }
           if (t2.startsWith("-")) {
@@ -73900,14 +73921,14 @@ function inspectShellRedlinesAll(command, {
             requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
             break;
           }
-          writeTargets.push(t2);
+          addWriteTarget(t2, false);
         }
       } else if (headBase === "touch") {
         const touchArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: TOUCH_VALUE_SHORT_FLAGS, powerShell });
         for (let k = 0; k < touchArgs.length; k += 1) {
           const t2 = touchArgs[k];
           if (t2 === "--") {
-            writeTargets.push(...touchArgs.slice(k + 1));
+            for (const f of touchArgs.slice(k + 1)) if (f !== "-") addWriteTarget(f, false);
             break;
           }
           if (t2.startsWith("-") && t2 !== "-") {
@@ -73925,7 +73946,7 @@ function inspectShellRedlinesAll(command, {
             requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
             break;
           }
-          if (t2 !== "-") writeTargets.push(t2);
+          if (t2 !== "-") addWriteTarget(t2, false);
         }
       } else {
         const cpMvArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CP_MV_VALUE_SHORT_FLAGS, powerShell });
@@ -73952,13 +73973,13 @@ function inspectShellRedlinesAll(command, {
                 break;
               }
               explicitTargetDir = cpMvArgs[k + 1];
-              writeTargets.push(explicitTargetDir);
+              addWriteTarget(explicitTargetDir, true);
               k += 1;
               continue;
             }
             if (t2.startsWith("--target-directory=")) {
               explicitTargetDir = t2.slice("--target-directory=".length);
-              writeTargets.push(explicitTargetDir);
+              addWriteTarget(explicitTargetDir, true);
               continue;
             }
             if (t2 === "-S" || t2 === "--suffix") {
@@ -73977,9 +73998,9 @@ function inspectShellRedlinesAll(command, {
           const destDir = explicitTargetDir ?? (pos.length > 0 ? pos.at(-1) : null);
           const sources = explicitTargetDir !== null ? pos : pos.slice(0, -1);
           if (headBase === "mv") {
-            writeTargets.push(...pos);
+            for (const p of pos) addWriteTarget(p, true);
           } else if (explicitTargetDir === null && destDir !== null) {
-            writeTargets.push(destDir);
+            addWriteTarget(destDir, true);
           }
           if (destDir !== null) {
             const resolvedDestBase = resolveWithCwd(destDir, currentCwd);
@@ -73988,7 +74009,7 @@ function inspectShellRedlinesAll(command, {
               if (srcBase === "" || srcBase === "." || srcBase === "..") {
                 requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "cp_mv_unverified_source" });
               } else {
-                writeTargets.push(resolveWithCwd(srcBase, resolvedDestBase));
+                addWriteTarget(resolveWithCwd(srcBase, resolvedDestBase), true);
               }
             }
           }
@@ -74011,10 +74032,10 @@ function inspectShellRedlinesAll(command, {
         }
         const destBase = outputDir ? resolveWithCwd(outputDir, currentCwd) : currentCwd || ".";
         for (const outFile of segmentOutFiles) {
-          writeTargets.push(outputDir ? resolveWithCwd(outFile, destBase) : outFile);
+          addWriteTarget(outputDir ? resolveWithCwd(outFile, destBase) : outFile, true);
         }
         if (writesToCwd) {
-          writeTargets.push(destBase);
+          addWriteTarget(destBase, false);
           if (segmentUrls.length === 0) {
             requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "curl_remote_output_unparsed" });
           } else {
@@ -74023,7 +74044,7 @@ function inspectShellRedlinesAll(command, {
               if (!fname) {
                 requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "curl_remote_output_unparsed" });
               } else {
-                writeTargets.push(resolveWithCwd(fname, destBase));
+                addWriteTarget(resolveWithCwd(fname, destBase), true);
               }
             }
           }
@@ -74057,7 +74078,7 @@ function inspectShellRedlinesAll(command, {
         if (t2 === "--output-dir") {
           if (curlArgs[k + 1] && curlArgs[k + 1] !== "-") {
             outputDir = curlArgs[k + 1];
-            writeTargets.push(curlArgs[k + 1]);
+            addWriteTarget(curlArgs[k + 1], false);
           }
           k += 1;
           continue;
@@ -74066,7 +74087,7 @@ function inspectShellRedlinesAll(command, {
           const val = t2.slice("--output-dir=".length);
           if (val && val !== "-") {
             outputDir = val;
-            writeTargets.push(val);
+            addWriteTarget(val, false);
           }
           continue;
         }
@@ -74081,13 +74102,13 @@ function inspectShellRedlinesAll(command, {
           continue;
         }
         if (t2 === "-D" || t2 === "--dump-header" || t2 === "-c" || t2 === "--cookie-jar" || t2 === "--trace" || t2 === "--trace-ascii" || t2 === "--stderr" || t2 === "--etag-save" || t2 === "--hsts" || t2 === "--alt-svc") {
-          if (curlArgs[k + 1] && curlArgs[k + 1] !== "-") writeTargets.push(curlArgs[k + 1]);
+          if (curlArgs[k + 1] && curlArgs[k + 1] !== "-") addWriteTarget(curlArgs[k + 1], true);
           k += 1;
           continue;
         }
         if (/^--(?:dump-header|cookie-jar|trace|trace-ascii|stderr|etag-save|hsts|alt-svc)=/.test(t2)) {
           const val = t2.slice(t2.indexOf("=") + 1);
-          if (val && val !== "-") writeTargets.push(val);
+          if (val && val !== "-") addWriteTarget(val, true);
           continue;
         }
         if (t2 === "-O" || t2 === "--remote-name" || t2 === "--remote-name-all") {
@@ -74160,6 +74181,7 @@ function inspectShellRedlinesAll(command, {
         }
         if (t2 === "-O" || t2 === "--output-document" || t2 === "-o" || t2 === "--output-file" || t2 === "-a" || t2 === "--append-output" || t2 === "-P" || t2 === "--directory-prefix") {
           const val = wgetArgs[k + 1];
+          const isOverwritingFlag = t2 === "-O" || t2 === "--output-document" || t2 === "-o" || t2 === "--output-file";
           if (t2 === "-O" || t2 === "--output-document") {
             hasExplicitOut = true;
             if (val === "-") stdoutOnly = true;
@@ -74167,12 +74189,13 @@ function inspectShellRedlinesAll(command, {
           if ((t2 === "-P" || t2 === "--directory-prefix") && val && val !== "-" && !val.startsWith("-")) {
             dirPrefix = val;
           }
-          if (val && val !== "-" && !val.startsWith("-")) writeTargets.push(val);
+          if (val && val !== "-" && !val.startsWith("-")) addWriteTarget(val, isOverwritingFlag);
           k += 1;
           continue;
         }
         if (t2.startsWith("--output-document=") || t2.startsWith("--output-file=") || t2.startsWith("--append-output=") || t2.startsWith("--directory-prefix=")) {
           const val = t2.slice(t2.indexOf("=") + 1);
+          const isOverwritingFlag = t2.startsWith("--output-document=") || t2.startsWith("--output-file=");
           if (t2.startsWith("--output-document=")) {
             hasExplicitOut = true;
             if (val === "-") stdoutOnly = true;
@@ -74180,7 +74203,7 @@ function inspectShellRedlinesAll(command, {
           if (t2.startsWith("--directory-prefix=") && val && val !== "-") {
             dirPrefix = val;
           }
-          if (val && val !== "-") writeTargets.push(val);
+          if (val && val !== "-") addWriteTarget(val, isOverwritingFlag);
           continue;
         }
         if (t2 === "--method") {
@@ -74223,7 +74246,7 @@ function inspectShellRedlinesAll(command, {
         }
         if (!hasExplicitOut && !stdoutOnly && !isSpider) {
           const destBase = dirPrefix ? resolveWithCwd(dirPrefix, currentCwd) : currentCwd || ".";
-          writeTargets.push(destBase);
+          addWriteTarget(destBase, false);
           if (wgetUrls.length === 0) {
             requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "wget_remote_output_unparsed" });
           } else {
@@ -74232,7 +74255,7 @@ function inspectShellRedlinesAll(command, {
               if (!fname) {
                 requests.push({ action: "file_write", targetPath: "", outsideWorkspace: true, reason: "wget_remote_output_unparsed" });
               } else {
-                writeTargets.push(resolveWithCwd(fname, destBase));
+                addWriteTarget(resolveWithCwd(fname, destBase), true);
               }
             }
           }
@@ -74246,7 +74269,9 @@ function inspectShellRedlinesAll(command, {
       requests.push({ action: "delete_user_data", reason: "unverified_shell_executable" });
       continue;
     }
-    for (const rawTarget of writeTargets) pushWriteTarget(rawTarget);
+    for (const target of writeTargets) {
+      pushWriteTarget(target.path, null, { fullOverwrite: target.fullOverwrite === true });
+    }
   }
   return requests;
 }
