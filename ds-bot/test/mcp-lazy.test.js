@@ -1655,4 +1655,66 @@ test('review regressions: blocked plugin MCP never leaks or latches, Path 1 stri
     'async resolveHost returning a Promise is rejected fail-closed',
   )
   dsh030Ctx.tools.get = prevGet030
+
+  // 30. Concurrent assembly with lazy disabled (`ds_bot_connector_scope` returns `''`)
+  //     sharing one `assembleContext` never steals another assembly's pending `lazySlot`.
+  const mixedCtx = { agent: dsh022Agent, scope: dsh022Agent }
+  dsh022LiveDefs = [dsh022CoreRead, dsh022Search, dsh022Call, dsh022McpPing]
+  const activeTokenA = vars022.get('ds_bot_connector_scope')(mixedCtx)
+  mixedCtx.toolSet.view(dsh022Agent)
+  await Promise.resolve()
+  // Concurrent Assembly B runs on the same `mixedCtx` when lazy mode is disabled:
+  dsh022Rt.state.bots.a.mcpToolLoading = 'eager'
+  const inactiveTokenB = vars022.get('ds_bot_connector_scope')(mixedCtx)
+  delete dsh022Rt.state.bots.a.mcpToolLoading
+  assert.equal(inactiveTokenB, '', 'inactive ds_bot_connector_scope returns empty string token instead of undefined')
+  assert.equal(dsh022Rt.claimLazyMcpSnapshot(mixedCtx, inactiveTokenB), undefined, 'Assembly B empty token does not steal Assembly A slot')
+  const stillIntactA = dsh022Rt.claimLazyMcpSnapshot(mixedCtx, activeTokenA)
+  assert.deepEqual(
+    stillIntactA?.mcpTools?.map(tool => tool.name),
+    ['mcp__github__ping'],
+    'Assembly A retains its own lazySlot snapshot even after concurrent non-lazy Assembly B on shared context',
+  )
+
+  // 31. Mid-assembly switch from lazy -> eager restores folded MCP schemas into `assembled.tools`
+  //     instead of dropping both meta tools and direct MCP schemas for that turn.
+  const midSwitchCtx = { agent: switchAgent, scope: switchAgent }
+  const midSwitchSlot = rt.beginLazyMcpAssembly(midSwitchCtx)
+  const midSwitchKept = rt.filterLazyMcpDefinitions('a', [coreTool, ...metaPair, ghTool], midSwitchSlot)
+  const midSwitchClaimed = rt.claimLazyMcpSnapshot(midSwitchCtx, midSwitchSlot.token)
+  rt.state.bots.a.mcpToolLoading = 'eager'
+  try {
+    const midSwitched = rt.foldLazyMcpAssembly(
+      switchAgent,
+      'a',
+      { tools: midSwitchKept.filter(tool => !LAZY_MCP_TOOLS.includes(tool.name)), sections: [] },
+      undefined,
+      midSwitchClaimed,
+    )
+    assert.ok(
+      midSwitched.tools.some(tool => tool.name === 'mcp__github__list'),
+      'mid-assembly switch from lazy to eager restores folded MCP schemas into assembled.tools',
+    )
+  } finally {
+    delete rt.state.bots.a.mcpToolLoading
+  }
+
+  // 32. Single oversized tool schema exceeding SINGLE_TOOL_SCHEMA_MAX_BYTES (64 KiB)
+  //     is degraded to a summary with explicit notice rather than unbounded injection.
+  const giantTool = {
+    name: 'mcp__giant__monolith',
+    description: 'Single tool with huge schema',
+    parameters: {
+      type: 'object',
+      properties: Object.fromEntries(
+        Array.from({ length: 300 }, (_, idx) => [
+          `prop_${idx}`,
+          { type: 'string', description: 'Very verbose schema documentation '.repeat(8) },
+        ]),
+      ),
+    },
+  }
+  const giantRes = searchMcpTools([giantTool], { names: ['mcp__giant__monolith'] })
+  assert.match(giantRes, /exceeds the 64000-byte single-tool safety cap/, 'single oversized schema degrades cleanly with explicit cap notice')
+  assert.ok(Buffer.byteLength(giantRes, 'utf8') < 4096, 'degraded oversized single-tool response stays compact')
 })

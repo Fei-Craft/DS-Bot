@@ -3579,11 +3579,11 @@ export function install(rt) {
   // one `context` object never clobber a newer assembly's filter. Keep
   // registered names intact for toolOrder.
   systemPrompt?.variable?.('ds_bot_connector_scope', (context) => {
-    if (context === null || typeof context !== 'object') return
+    if (context === null || typeof context !== 'object') return ''
     const { agent, scope } = context
     const { toolSet, toolStep } = restoreAssemblyTools(context)
     const id = scope?.session?.id ?? agent?.session?.id ?? agent?.id
-    if (scope === undefined || !rt.isBotSession(id)) return
+    if (scope === undefined || !rt.isBotSession(id)) return ''
     flushPendingToolMasks()
     const prefixes = connectorPrefixesFor(rt.selfOf(id))
     const hasConnectorOff = prefixes.some(Boolean)
@@ -3660,16 +3660,16 @@ export function install(rt) {
     if (setRecord === undefined && stepRecord === undefined) {
       if (lazySlot !== undefined && lazySlot.snapshot === undefined) {
         rt.discardLazyMcpSlot?.(context, lazySlot)
-        return
+        return ''
       }
-      return lazySlot?.token
+      return lazySlot?.token ?? ''
     }
     const entry = { set: setRecord, step: stepRecord, lazySlot }
     if (setRecord !== undefined) context.toolSet = setRecord.filtered
     if (stepRecord !== undefined) context.toolStep = stepRecord.filtered
     assemblyOverrides.set(context, entry)
     queueMicrotask(() => restoreAssemblyTools(context, entry))
-    return lazySlot?.token
+    return lazySlot?.token ?? ''
   })
 
   const filterAssembled = (agent, id, assembled) => {
@@ -3709,8 +3709,12 @@ export function install(rt) {
     // tool-provider pass BEFORE the first await using the per-assembly token
     // carried on `assembly.variables.ds_bot_connector_scope`, so concurrent
     // assemblies sharing one `context` object (even with async `{ prepend: true }`
-    // hooks) never cross-claim or drop each other's snapshot.
-    const lazySnapshot = rt.claimLazyMcpSnapshot?.(context, assembly?.variables?.ds_bot_connector_scope)
+    // hooks or lazy disabled on one assembly) never cross-claim each other's slot.
+    const hasVarToken = assembly?.variables !== null
+      && typeof assembly?.variables === 'object'
+      && Object.hasOwn(assembly.variables, 'ds_bot_connector_scope')
+    const lazyToken = hasVarToken ? (assembly.variables.ds_bot_connector_scope ?? '') : undefined
+    const lazySnapshot = rt.claimLazyMcpSnapshot?.(context, lazyToken)
     flushPendingToolMasks()
     const agent = context?.agent
     if (agent === undefined) return next()

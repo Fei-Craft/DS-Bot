@@ -36,6 +36,7 @@ const DEFAULT_SEARCH_LIMIT = 15
 const MAX_SEARCH_LIMIT = 50
 const INLINE_SCHEMA_MAX_COUNT = 8
 const INLINE_SCHEMA_MAX_BYTES = 16_000
+const SINGLE_TOOL_SCHEMA_MAX_BYTES = 64_000
 const SUMMARY_DESC_MAX_CHARS = 140
 const ARGS_ERROR_RE = /invalid arguments|tool_args_invalid|toolargserror|required property|must be (?:a|an) |additional properties|unknown property/i
 // Align transient 0-MCP reconnect grace window with `DEFAULT_TRANSIENT_ABSENCE_STEPS`
@@ -240,20 +241,29 @@ export function searchMcpTools(tools, { query, server, names, limit } = {}) {
     const blocks = []
     let detailBytes = 0
     let degraded = 0
+    let oversizedFirst = false
     for (let i = 0; i < found.length; i += 1) {
       const tool = found[i]
       const detailed = formatDetailedTool(tool)
       const bytes = Buffer.byteLength(detailed, 'utf8')
-      if (i === 0 || detailBytes + bytes <= INLINE_SCHEMA_MAX_BYTES) {
+      const allowed = i === 0
+        ? bytes <= SINGLE_TOOL_SCHEMA_MAX_BYTES
+        : detailBytes + bytes <= INLINE_SCHEMA_MAX_BYTES
+      if (allowed) {
         blocks.push(detailed)
         detailBytes += bytes
       } else {
         blocks.push(formatSummaryTool(tool))
         degraded += 1
+        if (i === 0) oversizedFirst = true
       }
     }
     if (degraded > 0) {
-      blocks.push(`(${degraded} additional matched ${degraded === 1 ? 'tool' : 'tools'} shown as summaries to stay within the schema byte budget; call mcp_search with fewer names to inspect full parameter schemas.)`)
+      blocks.push(
+        oversizedFirst
+          ? `(${degraded} matched ${degraded === 1 ? 'tool' : 'tools'} shown as summaries because the parameter schema exceeds the ${SINGLE_TOOL_SCHEMA_MAX_BYTES}-byte single-tool safety cap.)`
+          : `(${degraded} additional matched ${degraded === 1 ? 'tool' : 'tools'} shown as summaries to stay within the schema byte budget; call mcp_search with fewer names to inspect full parameter schemas.)`,
+      )
     }
     if (missing.length > 0) {
       const suggestions = []
@@ -1016,11 +1026,32 @@ export function install(rt) {
     }
 
     if (!isLazyEnabledFor(sessionId)) {
-      if (!wasLatched) return assembled
+      let next = assembled
+      // If this in-flight assembly folded MCP tools out while lazy mode was on,
+      // then switched to eager mid-assembly before `foldLazyMcpAssembly` ran,
+      // restore the still-allowed folded MCP schemas into `assembled.tools` so
+      // the turn does not lose both meta tools and direct MCP schemas.
+      if (snapshot?.active === true && Array.isArray(snapshot.mcpTools) && snapshot.mcpTools.length > 0 && Array.isArray(assembled.tools)) {
+        const botId = rt.selfOf?.(sessionId)
+        const present = new Set(assembled.tools.map(tool => tool?.name))
+        const restored = []
+        for (const tool of snapshot.mcpTools) {
+          if (!tool || present.has(tool.name) || isDeniedMcpForBot(botId, tool.name)) continue
+          const entry = projectToolSchemaEntry(tool)
+          if (entry !== undefined) {
+            present.add(entry.name)
+            restored.push(entry)
+          }
+        }
+        if (restored.length > 0) {
+          next = { ...next, tools: [...assembled.tools, ...restored] }
+        }
+      }
+      if (!wasLatched) return next
       // Explicit empty-text clear retires the pinned node-0 catalog immediately
       // when a session switches from lazy to eager or code-mode mid-epoch.
       forgetSession(sessionId)
-      return clearPinnedCatalogSection(assembled)
+      return clearPinnedCatalogSection(next)
     }
 
     // Path 1: real DSH `dsh-system-prompt.assemble` already filtered provider-owned
