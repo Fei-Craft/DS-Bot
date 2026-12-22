@@ -20,6 +20,19 @@ const waitFor = async (fn, { tries = 80, step = 15, label = 'condition' } = {}) 
   throw new Error(`timed out waiting for ${label}`)
 }
 
+// Keep a ref'd timer alive while awaiting a bare Promise resolved by an unref'd
+// production debounce timer (e.g. IM runtime persistence) so Node 22 does not drain
+// the event loop prematurely before the debounce fires.
+const awaitWithKeepAlive = (promise, label, ms = 10_000) => {
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), ms)
+    }),
+  ]).finally(() => { clearTimeout(timer) })
+}
+
 const makeFakeAdapter = ({
   id = 'telegram',
   buttons = true,
@@ -233,7 +246,7 @@ test('lock-loss stops runners, blocks in-flight persistRuntime writes, and takeo
     await gate
   }
   s.fake.env.runtime.set({ offset: 11 })
-  await atBarrier
+  await awaitWithKeepAlive(atBarrier, 'imRuntimeWriteBarrier (lock-loss)')
 
   // Simulate another host taking over state.lock and updating im/<id>.json to offset 99 & viewCodeSeq 42.
   const otherLockPath = join(s.home, 'state.lock')
@@ -893,7 +906,7 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
       }
     })
     const disposePromise = s.ctx.dispose()
-    await barrierEntered
+    await awaitWithKeepAlive(barrierEntered, 'imRuntimeWriteBarrier (dispose drain)')
     // Simulate Host B taking over state.lock and updating im/<id>.json while Host A
     // is mid-dispose flush (right before replaceFile).
     const hostBState = { runtime: { offset: 777 }, cards: {}, sent: {}, legacyViewCodeCutoff: 0, privacyCardsScrubbed: true }
@@ -935,7 +948,7 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
     })
     // Trigger an in-flight write via adapter runtime update + debounce wait.
     s.fake.env.runtime.set({ offset: 55 })
-    await barrierEntered
+    await awaitWithKeepAlive(barrierEntered, 'imRuntimeWriteBarrier (remove race)')
     // Force external state adoption to clear `runtimes` while the write stays in `runtimeWriteChains`.
     const statePath = join(s.home, 'state.json')
     const diskState = JSON.parse(readFileSync(statePath, 'utf8'))
@@ -1050,7 +1063,7 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
       }
     })
     s.fake.env.runtime.set({ offset: 11 })
-    await barrierEntered
+    await awaitWithKeepAlive(barrierEntered, 'imRuntimeWriteBarrier (lease reclaim)')
 
     // Simulate lock loss -> Host B updates im/<id>.json -> Host B exits -> Host A reclaims lock
     // via a normal save() (lockLeaseSerial bumps without touching state.json or firing onRefresh!).
