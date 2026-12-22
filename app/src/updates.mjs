@@ -445,7 +445,7 @@ export function relaunchOptionsForApp({ platform = process.platform, env = proce
   return undefined
 }
 
-export function watchUpdates({ updater, current, beforeInstall, onInstallAborted, ask, feed, log = console, autoUpdate = true, channel, createCancellationToken = defaultCancellationToken, inFlightWaitMs = DEFAULT_IN_FLIGHT_WAIT_MS }) {
+export function watchUpdates({ updater, current, beforeInstall, onInstallAborted, shouldInstallOnQuit, ask, feed, log = console, autoUpdate = true, channel, createCancellationToken = defaultCancellationToken, inFlightWaitMs = DEFAULT_IN_FLIGHT_WAIT_MS }) {
   const currentVersion = typeof current === 'string' && current !== ''
     ? current
     : typeof updater?.currentVersion === 'string'
@@ -465,10 +465,12 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   let autoInstallReady = false
   let installing = false
   let stopped = false
+  let quitInstallDisarmed = false
   let checkSeq = 0
   const hasStaging = () => typeof updater.getStagedVersion === 'function'
+  const canInstallOnQuit = () => !quitInstallDisarmed && (typeof shouldInstallOnQuit !== 'function' || shouldInstallOnQuit() !== false)
   const applyQuitInstall = (disarmed) => {
-    updater.autoInstallOnAppQuit = auto && !disarmed
+    updater.autoInstallOnAppQuit = auto && !disarmed && canInstallOnQuit()
   }
   const isCandidateEligible = (version, targetChannel = activeChannel) => {
     if (typeof version !== 'string' || version === '') return currentVersion === ''
@@ -600,7 +602,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     set({
       phase: 'downloaded',
       version,
-      autoInstall: auto && autoInstallReady && !readyDownload.disarmed,
+      autoInstall: auto && autoInstallReady && !readyDownload.disarmed && canInstallOnQuit(),
       ...(notes ? { notes } : {}),
     })
   }
@@ -789,8 +791,8 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     // armed and reads autoInstallOnAppQuit dynamically at quit.
     autoInstallReady = autoInstallReady || updater.autoInstallOnAppQuit === true
     log.info(`DS Bot: update ${version} downloaded`)
-    set({ phase: 'downloaded', version, autoInstall: auto && autoInstallReady, ...(notes ? { notes } : {}) })
-    if (!auto || ask === undefined || asked === version) return
+    set({ phase: 'downloaded', version, autoInstall: auto && autoInstallReady && canInstallOnQuit(), ...(notes ? { notes } : {}) })
+    if (!auto || !canInstallOnQuit() || ask === undefined || asked === version) return
     asked = version
     void (notes ? ask(version, { notes }) : ask(version)).then(now => (now ? install() : undefined))
       .catch((error) => { log.error(`DS Bot: update ${version} not installed: ${error instanceof Error ? error.message : String(error)}`) })
@@ -1114,9 +1116,14 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     if (!installing) run({ waitInFlight: true })
     return holder.state()
   }
+  const disarmQuitInstall = () => {
+    quitInstallDisarmed = true
+    updater.autoInstallOnAppQuit = false
+    if (!stopped && holder.state().phase === 'downloaded') setDownloadedState()
+  }
   if (auto) {
     run()
     startTimer()
   }
-  return { stop, latest: () => latest, install, download, state: holder.state, subscribe: holder.subscribe, check, setAutoUpdate, setChannel }
+  return { stop, latest: () => latest, install, download, state: holder.state, subscribe: holder.subscribe, check, setAutoUpdate, setChannel, disarmQuitInstall }
 }

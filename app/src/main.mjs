@@ -415,6 +415,7 @@ app.on('login', (event, _webContents, details, authInfo, callback) => {
 })
 // The tray icon goes away with the app, and a late answer to the close notice hides nothing.
 app.once('will-quit', () => {
+  if (relaunching || shell.isSessionEnding()) updates?.disarmQuitInstall?.()
   clearPendingMenuActions()
   chatgptGates.get(host)?.cancel()
   shell.dispose()
@@ -2095,14 +2096,17 @@ async function moveRefused(to, workspace) {
   return true
 }
 
-// Self-relaunch after data migration or an aborted update install. On Linux AppImage, bare
-// app.relaunch() spawns process.execPath inside the ephemeral FUSE mount (/tmp/.mount_...) that
-// unmounts as soon as this process quits, so relaunchOptionsForApp() redirects execPath to the
-// persistent $APPIMAGE path.
+// Self-relaunch after data migration or an aborted update install. Disarm any pending
+// quit-install synchronously before app.quit() so electron-updater does not unlink/replace a
+// versioned Linux AppImage (or spawn a Windows installer) while Electron relaunches. On Linux
+// AppImage, bare app.relaunch() spawns process.execPath inside the ephemeral FUSE mount
+// (/tmp/.mount_...) that unmounts on quit, so relaunchOptionsForApp() redirects execPath to
+// the persistent $APPIMAGE path.
 function relaunchApp() {
   relaunching = true
+  updates?.disarmQuitInstall?.()
   writeUpdateHandoffMarker(app.getPath('userData'), { reason: 'relaunch' })
-  const options = relaunchOptionsForApp?.()
+  const options = relaunchOptionsForApp()
   if (options !== undefined) app.relaunch(options)
   else app.relaunch()
 }
@@ -2190,12 +2194,14 @@ function startUpdates() {
   }
   const abortInstallUpdate = () => {
     if (shell.isSessionEnding()) {
+      updates?.disarmQuitInstall?.()
       app.quit()
       return
     }
     relaunchApp()
     app.quit()
   }
+  const shouldInstallOnQuit = () => !relaunching && !shell.isSessionEnding()
   if (process.platform === 'darwin') {
     const bundle = resolveMacAppBundle(process.execPath)
     if (bundle.eligible) {
@@ -2209,12 +2215,13 @@ function startUpdates() {
         channel,
         quit: () => { app.quit() },
         onWillQuit: (fn) => { app.once('will-quit', fn) },
-        shouldInstallOnQuit: () => !relaunching && !shell.isSessionEnding(),
+        shouldInstallOnQuit,
       })
       return watchUpdates({
         updater: macUpdater, current: currentVersion, channel, feed, autoUpdate, ask: throwaway ? undefined : (version, info) => restartPrompt.prompt(version, info),
         beforeInstall: beforeInstallUpdate,
         onInstallAborted: abortInstallUpdate,
+        shouldInstallOnQuit,
       })
     }
     console.log(`DS Bot: macOS in-place update unavailable (${bundle.reason}); falling back to release page`)
@@ -2251,6 +2258,7 @@ function startUpdates() {
       createCancellationToken: typeof electronUpdater?.CancellationToken === 'function' ? () => new electronUpdater.CancellationToken() : undefined,
       beforeInstall: beforeInstallUpdate,
       onInstallAborted: abortInstallUpdate,
+      shouldInstallOnQuit,
     })
   }
   return undefined
