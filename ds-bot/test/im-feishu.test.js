@@ -329,6 +329,39 @@ test('send posts text and an interactive card, edit patches the message', async 
   assert.equal(patchedCard.body.elements.length, 1)
 })
 
+test('Markdown uses a post, but literal mentions and image markup stay inert', async (t) => {
+  const fake = await fakeFeishu()
+  const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  const text = '## Ocean\n**Reef**\n- blue\n- green'
+  const chat = { key: 'oc_1', kind: 'direct' }
+  await handle.send(chat, { text })
+  await handle.send(chat, { text: '**Hi** <at id=all>all</at>' })
+  await handle.send(chat, { text: '![photo](https://example.org/a.png)' })
+  const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?'))
+  assert.deepEqual(posts.map(call => call.params.msg_type), ['post', 'text', 'text'])
+  assert.deepEqual(JSON.parse(posts[0].params.content).zh_cn.content, [[{ tag: 'md', text }]])
+})
+
+test('only an explicit Feishu content rejection falls back to text', async (t) => {
+  const fake = await scriptableFeishu(({ json, canned }) => {
+    if (canned()) return
+    const count = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?')).length
+    if (count === 1) return json({ code: 230001, msg: 'Invalid message content' }, { status: 400 })
+    if (count === 2) return json({ code: 0, data: { message_id: 'om_plain' } })
+    json({ code: 999, msg: 'Unavailable' }, { status: 503 })
+  })
+  t.after(() => fake.close())
+  const { handle } = await boot(t, fake)
+  const send = () => handle.send({ key: 'oc_1', kind: 'direct' }, { text: '**Hello**' })
+  assert.deepEqual(await send(), { messageId: 'om_plain' })
+  await assert.rejects(send(), /Unavailable/)
+  const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?'))
+  assert.deepEqual(posts.map(call => call.params.msg_type), ['post', 'text', 'post'])
+  assert.deepEqual(JSON.parse(posts[1].params.content), { text: '**Hello**' })
+})
+
 test('send drops blank lines at the start and end of the text', async (t) => {
   const fake = await fakeFeishu()
   const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })

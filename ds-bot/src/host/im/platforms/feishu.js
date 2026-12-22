@@ -12,6 +12,9 @@ import { parseRetryAfter, retryDelay, retryWait } from './retry.js'
 import { closeOrTerminate, socketClass } from './socket.js'
 
 const TEXT_LIMIT = 4000
+const markdownSyntax = /(?:^\s*(?:#{1,6}\s|[-*+>]\s|\d+[.)]\s|\|.*\|)|\*\*|__|~~|\x60|\[[^\]\n]+\]\(|\*[^*\n]+\*)/m
+// Avoid turning model-generated mentions or embedded images into active markup.
+const unsafePost = /<(?:at|person|img)\b|!\[/i
 // The shared outbound reply caps all files in one reply at 20 MiB; Feishu's
 // own upload endpoint accepts up to 30 MiB per file.
 const FILE_MAX_BYTES = 20 * 1024 * 1024
@@ -617,19 +620,31 @@ export default {
       send: async (chat, { text, buttons }) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
         const chunks = chunkMarkdown(String(text ?? ''), TEXT_LIMIT)
+        const markdown = markdownSyntax.test(text) && !unsafePost.test(text)
         let messageId
         try {
           for (const [index, chunk] of chunks.entries()) {
             if (stopped || stopping.signal.aborted) throw interruptedByStopError()
             const interactive = buttons !== undefined && index === chunks.length - 1
-            const sent = await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
-              body: {
-                receive_id: chat.key,
-                msg_type: interactive ? 'interactive' : 'text',
-                content: interactive ? card(chunk, buttons) : JSON.stringify({ text: chunk }),
-              },
+            const sendPart = (msgType, content) => rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
+              body: { receive_id: chat.key, msg_type: msgType, content: typeof content === 'string' ? content : JSON.stringify(content) },
               delivery: true,
             })
+            let sent
+            if (interactive) {
+              sent = await sendPart('interactive', card(chunk, buttons))
+            } else if (markdown) {
+              try {
+                sent = await sendPart('post', { zh_cn: { title: '', content: [[{ tag: 'md', text: chunk }]] } })
+              } catch (error) {
+                // Only resend after a definite content rejection. A timeout may have delivered the post.
+                if (error?.unknown || stopped || stopping.signal.aborted ||
+                    ![200, 400].includes(error?.status) || error?.feishuCode !== 230001) throw error
+                sent = await sendPart('text', { text: chunk })
+              }
+            } else {
+              sent = await sendPart('text', { text: chunk })
+            }
             messageId = String(sent?.data?.message_id ?? messageId ?? '')
           }
           return { messageId }
@@ -802,6 +817,7 @@ function apiError(response, json, fallback) {
   const body = json && typeof json === 'object' ? json : {}
   const error = new Error(String(body.msg ?? fallback ?? `Feishu answered ${response.status}`))
   error.status = response.status
+  error.feishuCode = body.code
   error.permanent = response.status >= 400 && response.status < 500 && response.status !== 429
   if (!error.permanent) {
     const retryAfter = parseRetryAfter(response.headers)
