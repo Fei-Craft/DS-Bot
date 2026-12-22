@@ -340,9 +340,10 @@ export function install(rt) {
   let runtimeEpoch = 0
   const hasWriteLease = () => rt.readOnly?.() === undefined
     && !(rt.hasLoaded?.() === true && typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess({ allowDisposing: stopped }) === undefined)
+  const isLeaseEnforced = () => rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function'
   const captureWriteLease = () => {
     if (rt.readOnly?.() !== undefined) return undefined
-    if (rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function') {
+    if (isLeaseEnforced()) {
       return rt.teamWriteLease({ allowDisposing: stopped })
     }
     return hasWriteLease() ? { fallback: true } : undefined
@@ -369,6 +370,12 @@ export function install(rt) {
       return false
     }
     return true
+  }
+  const isHeldLeaseStale = (id, held) => {
+    if (held === undefined) return false
+    if (held.lease !== undefined) return !verifyWriteLease(held.lease, id, false)
+    if (held.leaseEnforced === true || isLeaseEnforced()) return true
+    return false
   }
   const resendCards = new WeakSet()
   const inFlightCards = new Set()
@@ -413,7 +420,8 @@ export function install(rt) {
         return held
       }
       const epoch = runtimeEpoch
-      const loadLease = (rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function')
+      const leaseEnforced = isLeaseEnforced()
+      const loadLease = leaseEnforced
         ? rt.teamWriteLease({ allowDisposing: stopped })
         : undefined
       let data
@@ -473,6 +481,7 @@ export function install(rt) {
         timer: undefined,
         epoch,
         lease: loadLease,
+        leaseEnforced,
       }
       if (runtimeEpoch !== epoch) {
         if (stopped || !runtimeOwnsFile(id)) {
@@ -579,7 +588,14 @@ export function install(rt) {
         }
         return false
       }
-      if (held.lease !== undefined && !verifyWriteLease(held.lease, id, strict)) return false
+      if (held.lease !== undefined) {
+        if (!verifyWriteLease(held.lease, id, strict)) return false
+      } else if (held.leaseEnforced === true || isLeaseEnforced()) {
+        if (strict) {
+          throw Object.assign(new Error(`This host cannot write IM runtime (im/${id}.json): read-only or lock lost`), { code: 'ELOCKLOST' })
+        }
+        return false
+      }
       return verifyWriteLease(activeLease, id, strict)
     }
     if (!checkWritable()) return
@@ -646,10 +662,16 @@ export function install(rt) {
   }
   const runtimeEnv = async (id) => {
     const held = await runtimeOf(id)
+    const epoch = held.epoch
     return {
-      get: () => held.data.runtime,
+      get: () => {
+        const current = runtimes.get(id)
+        return current !== undefined && current.epoch === epoch ? current.data.runtime : held.data.runtime
+      },
       set: (patch) => {
-        Object.assign(held.data.runtime, patch)
+        const current = runtimes.get(id)
+        if (current === undefined || current !== held || current.epoch !== runtimeEpoch || isHeldLeaseStale(id, current) || !hasWriteLease()) return
+        Object.assign(current.data.runtime, patch)
         scheduleWrite(id)
       },
     }
@@ -1669,7 +1691,7 @@ export function install(rt) {
           // A partial send (e.g. WeChat accepted earlier chunks before one failed)
           // carries the delivered parts on the error. Remember them so quoting a
           // delivered message still works, without treating the send as successful.
-          if (remembersSent && Array.isArray(error?.parts) && error.parts.length > 0) {
+          if (remembersSent && runner.dropOnLockChange !== true && hasWriteLease() && Array.isArray(error?.parts) && error.parts.length > 0) {
             await rememberSent(conn.id, chatKey, job.text, { parts: error.parts }).catch(e => rt.warn('ds-bot: im partial sent message not remembered: %s', e))
           }
           const settled = queue.stoppedSend
@@ -1679,7 +1701,7 @@ export function install(rt) {
             queue.jobs.shift()
             const waiter = settled?.waiter
             const replay = waiter !== undefined && !waiter.runner.stopped && runners.get(conn.id) === waiter.runner ? waiter : undefined
-            if (queue.removed || connections()[conn.id] === undefined || stopped || how === 'drop') {
+            if (queue.removed || connections()[conn.id] === undefined || stopped || runner.dropOnLockChange === true || !hasWriteLease() || how === 'drop') {
               await Promise.resolve(job.onDrop?.()).catch(() => {})
               clearSettledSendStatus(conn.id, chatKey, runner, settled)
               clearPendingSend(conn.id, chatKey, settled)
@@ -1736,12 +1758,12 @@ export function install(rt) {
         queue.jobs.shift()
         // Failing to remember the message must not look like a failed send: it
         // would be retried and the chat would get the message twice.
-        if (remembersSent) {
+        if (remembersSent && runner.dropOnLockChange !== true && hasWriteLease()) {
           await rememberSent(conn.id, chatKey, job.text, sent).catch(error => rt.warn('ds-bot: im sent message not remembered: %s', error))
         }
         const settled = queue.stoppedSend
         queue.stoppedSend = undefined
-        if (connections()[conn.id] !== undefined && !queue.removed) {
+        if (connections()[conn.id] !== undefined && !queue.removed && runner.dropOnLockChange !== true && hasWriteLease()) {
           await Promise.resolve(job.after?.(sent)).catch(error => rt.warn('ds-bot: im card delivery not remembered: %s', error))
         } else if (job.inFlightCard !== undefined) {
           inFlightCards.delete(job.inFlightCard)
@@ -3168,7 +3190,7 @@ export function install(rt) {
   }
 
   const dispatchCards = async () => {
-    if (rt.readOnly() !== undefined) return
+    if (!hasWriteLease()) return
     for (const conn of Object.values(connections())) {
       const runner = runners.get(conn.id)
       if (runner === undefined) continue
@@ -3651,7 +3673,7 @@ export function install(rt) {
     if (current === undefined) return undefined
     if (stopped === true || removingConnections.has(id) || swappingConnections.has(id)) return undefined
     if (adapters[current.platform] === undefined || current.enabled === false) return undefined
-    if (rt.readOnly() !== undefined || !hasSecrets(current)) return undefined
+    if (!hasWriteLease() || !hasSecrets(current)) return undefined
     if (fencedSwaps.has(id) || pendingDurableStateSwaps.has(id) || current.pendingAccountSwap !== undefined || current.pendingCursorReset === true) return undefined
     return current
   }
@@ -3676,7 +3698,9 @@ export function install(rt) {
     setStatus(conn.id, { state: 'connecting', at: Date.now() })
     try {
       const env = await envFor(conn)
-      if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
+      const envHeld = runtimes.get(conn.id)
+      const envEpoch = envHeld?.epoch
+      if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn || envEpoch === undefined || envEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, envHeld)) {
         runner.stopped = true
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
         return
@@ -3685,7 +3709,7 @@ export function install(rt) {
       // connection runtime. A runner that was stopped or replaced must never
       // write through it anymore: its late write would move the cursor the
       // replacement runner reads, skipping or re-reading updates behind it.
-      const adapterAlive = () => runners.get(conn.id) === runner && runner.stopped !== true
+      const adapterAlive = () => runners.get(conn.id) === runner && runner.stopped !== true && runtimeEpoch === envEpoch
       const runtimeWrite = env.runtime?.set
       env.runtime = {
         get: env.runtime?.get ?? (() => ({})),
@@ -3744,7 +3768,7 @@ export function install(rt) {
       })
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
-      if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
+      if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn || runtimes.get(conn.id)?.epoch !== envEpoch || envEpoch !== runtimeEpoch) {
         runner.stopped = true
         if (runners.get(conn.id) === runner) runners.delete(conn.id)
         void Promise.resolve(handle?.stop?.()).catch(() => {})
@@ -3782,7 +3806,8 @@ export function install(rt) {
       runner.resolveReady()
     }
   }
-  const stop = async (id) => {
+  const stop = async (id, opts) => {
+    const forceDrop = opts?.forceDrop === true
     const runner = runners.get(id)
     runners.delete(id)
     for (const key of typingInFlight) if (key.startsWith(`${id}\0`)) typingInFlight.delete(key)
@@ -3794,7 +3819,9 @@ export function install(rt) {
     runner.stopped = true
     runner.resolveReady?.()
     if (runner.typing !== undefined) clearInterval(runner.typing)
-    const dropOnly = stopped || connections()[id] === undefined || !hasWriteLease()
+    const dropOnLockChange = forceDrop || !hasWriteLease()
+    const dropOnly = dropOnLockChange || stopped || connections()[id] === undefined
+    runner.dropOnLockChange = dropOnLockChange
     if (dropOnly) {
       sendStatuses.delete(id)
     } else {
@@ -3842,21 +3869,32 @@ export function install(rt) {
   // fire while a sync is still starting an adapter, and they must see its
   // reserved slots rather than start a second adapter.
   let syncing = Promise.resolve()
+  let lockResetPromise
+  let lockResetNeedsSync = false
   const sync = ({ retryRecovery = false, retryRecoveryId } = {}) => {
     if (stopped) return Promise.resolve()
     const run = syncing.then(async () => {
       if (stopped) return
-      for (const [id, held] of runtimes.entries()) {
-        if (held.lease !== undefined && !verifyWriteLease(held.lease, id, false)) {
-          await resetForLockChange()
-          break
+      if (!hasWriteLease()) {
+        if (runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0) {
+          await resetForLockChangeLocked()
+        } else if (Object.keys(connections()).length > 0) {
+          lockResetNeedsSync = true
+        }
+      } else {
+        for (const [id, held] of runtimes.entries()) {
+          if (isHeldLeaseStale(id, held)) {
+            await resetForLockChangeLocked()
+            break
+          }
         }
       }
       if (stopped) return
+      if (hasWriteLease()) lockResetNeedsSync = false
       const conns = connections()
       for (const conn of Object.values(conns)) {
         const wants = stopped !== true && !removingConnections.has(conn.id) && !swappingConnections.has(conn.id) && adapters[conn.platform] !== undefined && conn.enabled !== false
-          && rt.readOnly() === undefined && hasSecrets(conn)
+          && hasWriteLease() && hasSecrets(conn)
         if (wants && !runners.has(conn.id)) {
           const allowRetry = retryRecovery === true || retryRecoveryId === conn.id
           if (!allowRetry && recoveryAwaitingRetry.has(conn.id)) continue
@@ -3870,6 +3908,7 @@ export function install(rt) {
           if (statuses.get(conn.id)?.state !== 'error') setStatus(conn.id, { state: 'off', at: Date.now() })
         }
       }
+      if (!hasWriteLease() && Object.keys(conns).length > 0) lockResetNeedsSync = true
       await diffCards()
     })
     syncing = run.catch(() => {})
@@ -5491,7 +5530,26 @@ export function install(rt) {
     // still await them before unlinking the runtime file.
     return pendingWrites
   }
-  const resetForLockChange = async () => {
+  const clearFailedAndPendingSendsForLockChange = async () => {
+    const dropped = []
+    for (const chats of failedSends.values()) {
+      for (const jobs of chats.values()) {
+        for (const job of jobs) {
+          if (job?.inFlightCard !== undefined) inFlightCards.delete(job.inFlightCard)
+          dropped.push(Promise.resolve(job.onDrop?.()).catch(() => {}))
+        }
+      }
+    }
+    failedSends.clear()
+    for (const chats of pendingSends.values()) {
+      for (const entry of chats.values()) entry.resolve()
+    }
+    pendingSends.clear()
+    sendStatuses.clear()
+    if (dropped.length > 0) await Promise.all(dropped)
+  }
+  const resetForLockChangeLocked = async () => {
+    lockResetNeedsSync = true
     runtimeEpoch += 1
     const pendingWrites = [...runtimeWriteChains.values()]
     for (const held of runtimes.values()) {
@@ -5501,25 +5559,62 @@ export function install(rt) {
       }
       if (held.write !== undefined) pendingWrites.push(held.write)
     }
-    if (runners.size > 0) {
-      await Promise.all([...runners.keys()].map(stop))
+    const idsToStop = [...runners.keys()]
+    if (idsToStop.length > 0) {
+      await Promise.all(idsToStop.map(id => stop(id, { forceDrop: true })))
     }
+    await clearFailedAndPendingSendsForLockChange()
     pendingWrites.push(...clearRuntimeCacheSync())
     if (pendingWrites.length > 0) await Promise.allSettled(pendingWrites)
   }
+  const resetForLockChange = () => {
+    if (stopped) return Promise.resolve()
+    if (lockResetPromise !== undefined) return lockResetPromise
+    const run = syncing.then(async () => {
+      if (stopped) return
+      await resetForLockChangeLocked()
+    })
+    syncing = run.catch(() => {})
+    const tracked = trackOutbound(run)
+    lockResetPromise = tracked
+    const clear = () => {
+      if (lockResetPromise === tracked) lockResetPromise = undefined
+    }
+    tracked.then(clear, clear)
+    return tracked
+  }
   const offAdopted = rt.onAdopted?.(() => {
     if (stopped) return
+    const hadActive = runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
     clearRuntimeCacheSync()
-    if (runners.size > 0) {
-      void trackOutbound(resetForLockChange().catch(() => {}))
+    if (hadActive) {
+      lockResetNeedsSync = true
+      void resetForLockChange().catch(() => {})
     }
   })
   const offRefresh = rt.onRefresh?.(async ({ wasWritable, writable, tookOver } = {}) => {
     if (stopped) return
-    const leaseChanged = [...runtimes.entries()].some(([id, held]) => held.lease !== undefined && !verifyWriteLease(held.lease, id, false))
-    if (tookOver === true || leaseChanged || (wasWritable === true && writable === false) || (writable === false && (runners.size > 0 || runtimes.size > 0))) {
+    const inFlightReset = lockResetPromise
+    const hadPendingReset = lockResetNeedsSync || inFlightReset !== undefined
+    const leaseChanged = [...runtimes.entries()].some(([id, held]) => isHeldLeaseStale(id, held))
+    const hasActiveState = runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
+    const needsReset = tookOver === true
+      || leaseChanged
+      || (wasWritable === true && writable === false)
+      || (writable === false && hasActiveState)
+    if (inFlightReset !== undefined) {
+      await inFlightReset.catch(() => {})
+      if (stopped) return
+    }
+    const stillStale = [...runtimes.entries()].some(([id, held]) => isHeldLeaseStale(id, held))
+    const stillActive = runners.size > 0 || runtimes.size > 0 || failedSends.size > 0 || pendingSends.size > 0 || sendStatuses.size > 0
+    const needsFollowUpReset = stillStale || (writable === false && stillActive)
+    if ((inFlightReset === undefined && needsReset) || needsFollowUpReset) {
       await resetForLockChange()
-      if ((tookOver === true || (writable === true && leaseChanged)) && !stopped) void trackOutbound(sync({ retryRecovery: true }).catch(() => {}))
+    }
+    if (stopped) return
+    if (writable === true && hasWriteLease() && (tookOver === true || leaseChanged || hadPendingReset || lockResetNeedsSync)) {
+      void sync({ retryRecovery: true }).catch(() => {})
     }
   })
 
@@ -5556,7 +5651,7 @@ export function install(rt) {
     withheldQuestions.clear()
     sentQuestions.clear()
     typingInFlight.clear()
-    disposePromise = Promise.all([...runners.keys()].map(stop)).then(async () => {
+    disposePromise = Promise.all([...runners.keys()].map(id => stop(id))).then(async () => {
       await drainOutboundBounded()
       inFlightCards.clear()
       inFlightEdits.clear()
