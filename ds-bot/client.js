@@ -33022,8 +33022,9 @@ function createQuestionDrafts({ storage = globalThis.localStorage, storageKey = 
     if (!roster?.ready) return [];
     const pendingById = /* @__PURE__ */ new Map();
     for (const [sessionId, question] of Object.entries(roster.questions ?? {})) {
-      if (typeof question?.id === "string" && question.id !== "") {
-        pendingById.set(question.id, { sessionId, chatId: chatOfSession(roster, sessionId)?.id ?? null });
+      const owner = { sessionId, chatId: chatOfSession(roster, sessionId)?.id ?? null };
+      for (const card of [question, ...question?.queued ?? []]) {
+        if (typeof card?.id === "string" && card.id !== "") pendingById.set(card.id, owner);
       }
     }
     const results = [];

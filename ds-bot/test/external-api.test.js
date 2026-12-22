@@ -978,8 +978,8 @@ test('a queued API chat claims only questions created after its own prompt enter
   assert.equal(h.rt.state.questions[sid].id, 'first')
 })
 
-for (const overlap of [false, true]) {
-  test(`an API chat can answer its moved question when handoff resumes ${overlap ? 'before' : 'after'} the old turn ends`, async t => {
+for (const [overlap, callId] of [[false, 'my-call'], [true, 'my-call'], [false, undefined], [true, undefined]]) {
+  test(`an API chat can answer its moved question ${callId ? 'with' : 'without'} a call ID when handoff resumes ${overlap ? 'before' : 'after'} the old turn ends`, async t => {
     const fresh = 'b1-part2'
     const h = createHarness(undefined, {
       async onPrompt({ sessionId, text, emitSessionEvent, rt, ensureSession, nextSeq }) {
@@ -987,7 +987,7 @@ for (const overlap of [false, true]) {
         const end = sid => emit(sid, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
         if (text !== 'Ask then switch') return end(sessionId)
         rt.state.questionBacklog ??= {}
-        rt.state.questionBacklog[sessionId] = [{ id: 'mine', callId: 'my-call', question: 'Proceed?', options: [{ label: 'Yes' }] }]
+        rt.state.questionBacklog[sessionId] = [{ id: 'mine', callId, question: 'Proceed?', options: [{ label: 'Yes' }] }]
         ensureSession(fresh)
         rt.botOf('b1').sessionId = fresh
         rt.chatOwners.set(fresh, 'b1')
@@ -1205,10 +1205,10 @@ test('a linked phone owner can type an answer on a waiting API run', async t => 
   assert.equal(stopped.output.text, '')
 })
 
-async function moveWaitingCard(t, kind = 'question') {
+async function moveWaitingCard(t, kind = 'question', hasCallId = true) {
   const h = createHarness(undefined, {
     async onPrompt({ sessionId, rt, emitSessionEvent, nextSeq }) {
-      const card = { id: 'q-rollover', callId: 'call-rollover' }
+      const card = { id: 'q-rollover', ...(hasCallId ? { callId: 'call-rollover' } : {}) }
       if (kind === 'view') {
         rt.state.views[sessionId] = { ...card, title: 'Pick', view: { type: 'options', id: 'pick', options: [{ label: 'A' }] } }
       } else {
@@ -1254,9 +1254,9 @@ async function moveWaitingCard(t, kind = 'question') {
   return { h, freshId, run, view, headers }
 }
 
-for (const kind of ['question', 'view']) {
-  test(`API can answer a waiting ${kind} after idle part recovery`, async t => {
-    const { freshId, run, view, headers } = await moveWaitingCard(t, kind)
+for (const [kind, hasCallId] of [['question', true], ['view', true], ['question', false], ['view', false]]) {
+  test(`API can answer a waiting ${kind} ${hasCallId ? 'with' : 'without'} a call ID after idle part recovery`, async t => {
+    const { freshId, run, view, headers } = await moveWaitingCard(t, kind, hasCallId)
     const url = `${view.baseUrl}/v1/runs/${run.runId}`
     const waiting = await fetch(url, { headers }).then(r => r.json())
     const respond = actionId => fetch(`${url}/respond`, {

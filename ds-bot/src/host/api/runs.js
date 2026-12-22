@@ -2064,7 +2064,7 @@ export function createRunCoordinator(rt, auth) {
     if (!sid || sid === action.sessionId) return
     const moved = { ...action, sessionId: sid }
     const card = actionCard(moved)
-    if (!card || !belongsToRun(tracker, card) || card.callId !== waitingReply?.callId) return
+    if (!card || !belongsToRun(tracker, card) || (card.callId ?? card.id) !== waitingReply?.callId) return
     run.pendingAction = moved
     run.sessionId = sid
     run.partId = sid

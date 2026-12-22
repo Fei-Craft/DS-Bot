@@ -90,7 +90,9 @@ export function moveCards(state, kind, from, to) {
   const cards = pendingCards(state, kind, from)
   if (!cards.length || from === to) return
   const ids = new Set(cards.map(card => card.id))
-  const moved = cards.map(card => card.callId && !card.callSessionId ? { ...card, callSessionId: from } : card)
+  // API handoffs also need the original session for cards that have an
+  // action ID but no tool call ID. Keep it through consecutive switches.
+  const moved = cards.map(card => (card.callId || card.id) && !card.callSessionId ? { ...card, callSessionId: from } : card)
   writeCards(state, kind, to, [...moved, ...pendingCards(state, kind, to).filter(card => !ids.has(card.id))])
   writeCards(state, kind, from, [])
 }
