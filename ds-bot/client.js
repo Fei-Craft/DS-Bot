@@ -106387,8 +106387,8 @@ function labelForDef(def, classic = false) {
 var GLOBAL_PREFIX = "global:";
 var isGlobalRecordId = (id) => typeof id === "string" && id.startsWith(GLOBAL_PREFIX);
 var stripGlobalPrefix = (id) => isGlobalRecordId(id) ? id.slice(GLOBAL_PREFIX.length) : id;
-function globalShortcutErrorMessage(reason, shortcutText, wayland = false) {
-  if (reason === "restricted" || wayland && reason === "os-conflict") {
+function globalShortcutErrorMessage(reason, shortcutText) {
+  if (reason === "restricted") {
     return t("Global shortcuts are restricted on Wayland. Use the system tray menu to open Quick Assistant.");
   }
   if (reason === "os-conflict") {
@@ -106463,7 +106463,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
               setNotice({
                 id: currentId,
                 kind: "error",
-                message: globalShortcutErrorMessage(res.reason, shortcutText, Boolean(res.state?.wayland ?? globalState?.wayland))
+                message: globalShortcutErrorMessage(res.reason, shortcutText)
               });
             }
           }).catch(() => {
@@ -106706,7 +106706,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
           setNotice({
             id: rowId,
             kind: "error",
-            message: globalShortcutErrorMessage(res.reason, shortcutText, Boolean(res.state?.wayland ?? globalState?.wayland))
+            message: globalShortcutErrorMessage(res.reason, shortcutText)
           });
         }
       }).catch(() => {
@@ -106779,7 +106779,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
         const customized = !bindingsEqual(binding, def.defaultBinding, mac);
         const isRecording = recordingId === rowId;
         const rowNotice = notice?.id === rowId ? notice : null;
-        const registrationError = !rowNotice && entry?.error && binding && !(globalState?.wayland && (entry.error === "restricted" || entry.error === "os-conflict")) ? globalShortcutErrorMessage(entry.error, caps.map(displayCap).join(" + "), Boolean(globalState?.wayland)) : null;
+        const registrationError = !rowNotice && entry?.error && binding && !(globalState?.wayland && entry.error === "restricted") ? globalShortcutErrorMessage(entry.error, caps.map(displayCap).join(" + ")) : null;
         const label = labelForDef(def, classic);
         return (0, import_react104.createElement)(
           "div",

@@ -142,6 +142,12 @@ function resolveDarkForMode(mode) {
   }
 }
 
+function registeredBindingOf(state) {
+  const item = state?.items?.['quick-assistant']
+  if (!item || item.registered !== true) return null
+  return item.binding ?? null
+}
+
 export function QuickAssistantApp({
   bridge = globalThis.dsBotApp,
   rpc = call,
@@ -153,7 +159,9 @@ export function QuickAssistantApp({
   const [roster, setRoster] = useState(null)
   const [selectedBotId, setSelectedBotId] = useState(() => readSavedBotId())
   const [pinned, setPinned] = useState(false)
-  const [shortcutBinding, setShortcutBinding] = useState(DEFAULT_QUICK_ASSISTANT_BINDING)
+  const [shortcutBinding, setShortcutBinding] = useState(() => (
+    typeof bridge?.globalShortcuts?.getState === 'function' ? null : DEFAULT_QUICK_ASSISTANT_BINDING
+  ))
   const [sessionLog, setSessionLog] = useState(() => emptyLog())
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
@@ -166,7 +174,7 @@ export function QuickAssistantApp({
   logRef.current = sessionLog
   const activeSessionRef = useRef('')
   const sendSeqRef = useRef(0)
-  const pendingRequestRef = useRef(null)
+  const pendingRequestsRef = useRef(new Map())
   const copyTimerRef = useRef(null)
   const mountedRef = useRef(true)
   const pinnedRef = useRef(pinned)
@@ -246,8 +254,8 @@ export function QuickAssistantApp({
     }
     if (typeof gs?.getState === 'function') {
       Promise.resolve(gs.getState()).then((s) => {
-        if (!alive || !s?.items?.['quick-assistant']) return
-        setShortcutBinding(s.items['quick-assistant'].binding)
+        if (!alive || !s || typeof s !== 'object') return
+        setShortcutBinding(registeredBindingOf(s))
       }).catch(() => {})
     }
     const offShown = qa?.onShown?.((s) => {
@@ -260,7 +268,7 @@ export function QuickAssistantApp({
       if (typeof s?.pinned === 'boolean') setPinned(s.pinned)
     })
     const offGlobal = gs?.onChange?.((s) => {
-      if (s?.items?.['quick-assistant']) setShortcutBinding(s.items['quick-assistant'].binding)
+      if (s && typeof s === 'object') setShortcutBinding(registeredBindingOf(s))
     })
     focusInput()
     return () => {
@@ -306,7 +314,6 @@ export function QuickAssistantApp({
   // and persist in the shared conversation history.
   useEffect(() => {
     sendSeqRef.current += 1
-    pendingRequestRef.current = null
     const freshLog = emptyLog()
     logRef.current = freshLog
     setSending(false)
@@ -389,12 +396,12 @@ export function QuickAssistantApp({
     const targetSessionId = activeSessionId
     if (!text || !targetSessionId || sending) return
     const seq = ++sendSeqRef.current
-    const existing = pendingRequestRef.current
-    const isRetry = Boolean(existing && existing.sessionId === targetSessionId && existing.text === text)
+    const existing = pendingRequestsRef.current.get(targetSessionId)
+    const isRetry = Boolean(existing && existing.text === text)
     const requestId = isRetry
       ? existing.requestId
       : `qa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-    pendingRequestRef.current = { sessionId: targetSessionId, text, requestId }
+    pendingRequestsRef.current.set(targetSessionId, { text, requestId })
     setSending(true)
     setSendError('')
     setDraft('')
@@ -404,7 +411,9 @@ export function QuickAssistantApp({
         : { sessionId: targetSessionId, text, requestId, fresh: true }
       const ok = await rpc('send', payload)
       if (ok !== true) throw new Error(t('Request failed'))
-      if (pendingRequestRef.current?.requestId === requestId) pendingRequestRef.current = null
+      if (pendingRequestsRef.current.get(targetSessionId)?.requestId === requestId) {
+        pendingRequestsRef.current.delete(targetSessionId)
+      }
     } catch (error) {
       if (mountedRef.current && sendSeqRef.current === seq && activeSessionRef.current === targetSessionId) {
         setDraft(prev => (prev === '' ? text : prev))
@@ -537,7 +546,6 @@ export function QuickAssistantApp({
           placeholder: t('Ask {name} anything…', { name: botName }),
           'aria-label': t('Ask {name} anything…', { name: botName }),
           onChange: (event) => {
-            pendingRequestRef.current = null
             setDraft(event.target.value)
           },
           onKeyDown: onComposerKeyDown,

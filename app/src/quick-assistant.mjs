@@ -20,6 +20,16 @@ const MODIFIER_CODES = new Set([
   'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight',
   'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'OSLeft', 'OSRight', 'CapsLock',
 ])
+// Keep `RESERVED_MOD_CODES`, `RESERVED_MAC_MOD_CODES`, and `validateGlobalBinding` in sync with
+// `ds-bot/src/client/shortcuts-model.js` (`validateBinding`) and
+// `ds-bot/src/client/global-shortcuts-model.js` (`validateGlobalBinding`).
+// Maintained separately to respect the `app/src/` -> `ds-bot/src/client/` package boundary.
+const RESERVED_MOD_CODES = new Set([
+  'KeyC', 'KeyV', 'KeyX', 'KeyA', 'KeyZ', 'KeyQ', 'KeyW', 'KeyH',
+  'Digit0', 'Numpad0', 'NumpadAdd', 'NumpadSubtract',
+])
+const RESERVED_MAC_MOD_CODES = new Set(['KeyM', 'KeyR', 'Minus', 'Equal'])
+const MOUSE_CODES = new Set(['MouseBack', 'MouseForward'])
 // Keep `ELECTRON_CODE_MAP` and `bindingToAccelerator` in sync with
 // `ds-bot/src/client/global-shortcuts-model.js` (`bindingToElectronAccelerator`).
 // Maintained separately to respect the `app/src/` -> `ds-bot/src/client/` package boundary.
@@ -59,7 +69,8 @@ const ELECTRON_CODE_MAP = {
 export function isWaylandSession(platform = process.platform, env = process.env) {
   if (platform !== 'linux') return false
   const sessionType = String(env?.XDG_SESSION_TYPE ?? '').trim().toLowerCase()
-  return sessionType === 'wayland' || Boolean(env?.WAYLAND_DISPLAY)
+  if (sessionType !== '') return sessionType === 'wayland'
+  return Boolean(env?.WAYLAND_DISPLAY)
 }
 
 export function normalizeGlobalBinding(raw) {
@@ -73,6 +84,47 @@ export function normalizeGlobalBinding(raw) {
     alt: raw.alt === true,
     shift: raw.shift === true,
   }
+}
+
+export function validateGlobalBinding(binding, platform = process.platform) {
+  if (!binding || typeof binding.code !== 'string' || !binding.code || MODIFIER_CODES.has(binding.code)) {
+    return { ok: false, reason: 'modifier-only' }
+  }
+  if (MOUSE_CODES.has(binding.code)) {
+    return { ok: false, reason: 'keyboard-only' }
+  }
+  const mac = platform === 'darwin'
+  const meta = mac ? binding.mod === true : false
+  const ctrl = mac ? binding.ctrl === true : (binding.mod === true || binding.ctrl === true)
+  const alt = binding.alt === true
+  const shift = binding.shift === true
+  const hasPrimary = meta || ctrl
+  const hasAnyMod = hasPrimary || alt || shift
+  if (binding.code === 'Escape' && !hasAnyMod) {
+    return { ok: false, reason: 'reserved' }
+  }
+  if (binding.code === 'Enter' || binding.code === 'NumpadEnter') {
+    return { ok: false, reason: 'reserved' }
+  }
+  if (!mac && ctrl && alt && !FUNCTION_CODE.test(binding.code)) {
+    return { ok: false, reason: 'reserved' }
+  }
+  const onlyShift = shift && !hasPrimary && !alt
+  if ((!hasAnyMod || onlyShift) && !FUNCTION_CODE.test(binding.code)) {
+    return { ok: false, reason: 'need-modifier' }
+  }
+  if (hasPrimary && !alt && !shift) {
+    if (RESERVED_MOD_CODES.has(binding.code) && (!mac || (meta && !ctrl))) {
+      return { ok: false, reason: 'reserved' }
+    }
+    if (mac && meta && !ctrl && RESERVED_MAC_MOD_CODES.has(binding.code)) {
+      return { ok: false, reason: 'reserved' }
+    }
+  }
+  if (!bindingToAccelerator(binding, platform)) {
+    return { ok: false, reason: 'invalid' }
+  }
+  return { ok: true }
 }
 
 export function bindingToAccelerator(binding, platform = process.platform) {
@@ -110,8 +162,10 @@ export function computeQuickAssistantBounds(workArea, size = DEFAULT_QUICK_ASSIS
   const areaHeight = Number.isFinite(workArea?.height) && workArea.height > 0 ? workArea.height : 800
   const desiredWidth = Number.isFinite(size?.width) && size.width > 0 ? size.width : DEFAULT_QUICK_ASSISTANT_SIZE.width
   const desiredHeight = Number.isFinite(size?.height) && size.height > 0 ? size.height : DEFAULT_QUICK_ASSISTANT_SIZE.height
-  const width = Math.min(Math.round(desiredWidth), Math.max(320, areaWidth - 24))
-  const height = Math.min(Math.round(desiredHeight), Math.max(300, areaHeight - 24))
+  const maxWidth = areaWidth > 24 ? Math.min(areaWidth, Math.max(320, areaWidth - 24)) : areaWidth
+  const maxHeight = areaHeight > 24 ? Math.min(areaHeight, Math.max(300, areaHeight - 24)) : areaHeight
+  const width = Math.max(1, Math.min(Math.round(desiredWidth), Math.floor(maxWidth)))
+  const height = Math.max(1, Math.min(Math.round(desiredHeight), Math.floor(maxHeight)))
   const x = Math.max(areaX, Math.min(areaX + areaWidth - width, areaX + Math.round((areaWidth - width) / 2)))
   const y = Math.max(areaY, Math.min(areaY + areaHeight - height, areaY + Math.round((areaHeight - height) / 2)))
   return { x, y, width, height }
@@ -163,6 +217,7 @@ export function createGlobalShortcutManager({
     : { ...DEFAULT_QUICK_ASSISTANT_BINDING }
 
   let disposed = false
+  let anyRegistered = false
   let entry = {
     id: 'quick-assistant',
     binding: initialBinding,
@@ -191,14 +246,18 @@ export function createGlobalShortcutManager({
   const tryRegister = (accelerator, id) => {
     if (!accelerator || !globalShortcut || typeof globalShortcut.register !== 'function') return false
     try {
-      return globalShortcut.register(accelerator, () => {
+      const ok = globalShortcut.register(accelerator, () => {
         if (!disposed) onTrigger(id)
       }) === true
+      if (ok) anyRegistered = true
+      return ok
     } catch (error) {
       log.warn(`DS Bot: failed to register global shortcut ${accelerator}: ${error instanceof Error ? error.message : String(error)}`)
       return false
     }
   }
+
+  const failureReason = () => (wayland && !anyRegistered ? 'restricted' : 'os-conflict')
 
   const tryUnregister = (accelerator) => {
     if (!accelerator || !globalShortcut || typeof globalShortcut.unregister !== 'function') return
@@ -216,7 +275,8 @@ export function createGlobalShortcutManager({
       emitChange()
       return snapshot()
     }
-    const accelerator = bindingToAccelerator(entry.binding, platform)
+    const validation = validateGlobalBinding(entry.binding, platform)
+    const accelerator = validation.ok ? bindingToAccelerator(entry.binding, platform) : null
     if (!accelerator) {
       entry = { ...entry, accelerator: null, registered: false, error: 'invalid' }
       emitChange()
@@ -227,7 +287,7 @@ export function createGlobalShortcutManager({
       ...entry,
       accelerator,
       registered: ok,
-      error: ok ? null : (wayland ? 'restricted' : 'os-conflict'),
+      error: ok ? null : failureReason(),
     }
     if (!ok) {
       log.warn(`DS Bot: global shortcut ${accelerator} could not be registered (already in use or restricted)`)
@@ -240,6 +300,9 @@ export function createGlobalShortcutManager({
     if (id !== 'quick-assistant') return { ok: false, reason: 'unknown', state: snapshot() }
     const nextBinding = normalizeGlobalBinding(rawBinding)
     if (nextBinding === undefined) return { ok: false, reason: 'invalid', state: snapshot() }
+    if (nextBinding !== null && !validateGlobalBinding(nextBinding, platform).ok) {
+      return { ok: false, reason: 'invalid', state: snapshot() }
+    }
 
     const prevEntry = { ...entry }
     if (prevEntry.registered && prevEntry.accelerator) {
@@ -274,7 +337,7 @@ export function createGlobalShortcutManager({
       }
       const state = snapshot()
       emitChange()
-      return { ok: false, reason: wayland ? 'restricted' : 'os-conflict', accelerator: nextAccelerator, state }
+      return { ok: false, reason: failureReason(), accelerator: nextAccelerator, state }
     }
 
     entry = {

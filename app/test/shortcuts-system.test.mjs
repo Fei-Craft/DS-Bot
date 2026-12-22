@@ -1049,6 +1049,26 @@ test('ShortcutsPage renders Global shortcuts section, handles OS conflicts inlin
     assert.match(textOf(tree), /Wayland/i)
     assert.doesNotMatch(textOf(tree), /already used by another app/i)
     assert.equal(all(tree, n => n.props?.role === 'alert').length, 0)
+
+    // When main process explicitly reports os-conflict (even on Wayland), surface the conflict alert.
+    emitState({
+      ...state,
+      platform: 'linux',
+      wayland: true,
+      items: {
+        'quick-assistant': {
+          id: 'quick-assistant',
+          binding: { code: 'KeyQ', mod: false, ctrl: false, alt: true, shift: true },
+          accelerator: 'Alt+Shift+Q',
+          registered: false,
+          error: 'os-conflict',
+        },
+      },
+    })
+    tree = pageInst.render()
+    const conflictAlertOnWayland = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(conflictAlertOnWayland)
+    assert.match(textOf(conflictAlertOnWayland), /already used by another app/i)
   } finally {
     pageInst.unmount()
   }

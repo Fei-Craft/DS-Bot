@@ -11,6 +11,7 @@ import {
   createGlobalShortcutManager,
   createQuickAssistant,
   isWaylandSession,
+  validateGlobalBinding,
 } from '../src/quick-assistant.mjs'
 
 class FakeQuickWindow extends EventEmitter {
@@ -163,6 +164,7 @@ describe('global shortcut manager', () => {
   test('detects Linux Wayland sessions and converts bindings to Electron accelerators', () => {
     assert.equal(isWaylandSession('linux', { XDG_SESSION_TYPE: 'wayland' }), true)
     assert.equal(isWaylandSession('linux', { WAYLAND_DISPLAY: 'wayland-0' }), true)
+    assert.equal(isWaylandSession('linux', { XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' }), false)
     assert.equal(isWaylandSession('linux', { XDG_SESSION_TYPE: 'x11' }), false)
     assert.equal(isWaylandSession('darwin', { XDG_SESSION_TYPE: 'wayland' }), false)
 
@@ -170,7 +172,7 @@ describe('global shortcut manager', () => {
     assert.equal(bindingToAccelerator({ code: 'KeyJ', mod: true, ctrl: false, alt: false, shift: true }, 'darwin'), 'Shift+Command+J')
     assert.equal(bindingToAccelerator({ code: 'KeyJ', mod: true, ctrl: false, alt: false, shift: true }, 'win32'), 'Control+Shift+J')
 
-    // On Linux Wayland, registration failure reports 'restricted' instead of 'os-conflict'.
+    // On Linux Wayland when no shortcut can register at all, failure reports 'restricted'.
     const gsWayland = fakeGlobalShortcut({ reject: new Set(['Alt+Shift+Space', 'Alt+Shift+A']) })
     const waylandMgr = createGlobalShortcutManager({
       globalShortcut: gsWayland,
@@ -185,6 +187,55 @@ describe('global shortcut manager', () => {
     assert.equal(setRes.ok, false)
     assert.equal(setRes.reason, 'restricted')
     waylandMgr.dispose()
+
+    // On Linux Wayland where globalShortcut works (e.g. XWayland/portal), a conflicting shortcut reports 'os-conflict'.
+    const gsWaylandWorking = fakeGlobalShortcut({ reject: new Set(['Alt+Shift+Q']) })
+    const waylandWorkingMgr = createGlobalShortcutManager({
+      globalShortcut: gsWaylandWorking,
+      platform: 'linux',
+      env: { XDG_SESSION_TYPE: 'wayland' },
+      log: { warn: () => {} },
+    })
+    assert.equal(waylandWorkingMgr.install().items['quick-assistant'].registered, true)
+    const conflictOnWayland = waylandWorkingMgr.set('quick-assistant', { code: 'KeyQ', mod: false, ctrl: false, alt: true, shift: true })
+    assert.equal(conflictOnWayland.ok, false)
+    assert.equal(conflictOnWayland.reason, 'os-conflict')
+    waylandWorkingMgr.dispose()
+  })
+
+  test('rejects bare keys, shift-only keys, mouse buttons, and reserved shortcuts in main-process set()', () => {
+    assert.equal(validateGlobalBinding({ code: 'KeyA', mod: false, ctrl: false, alt: false, shift: false }, 'darwin').ok, false)
+    assert.equal(validateGlobalBinding({ code: 'KeyA', mod: false, ctrl: false, alt: false, shift: true }, 'win32').ok, false)
+    assert.equal(validateGlobalBinding({ code: 'KeyC', mod: true, ctrl: false, alt: false, shift: false }, 'darwin').ok, false)
+    assert.equal(validateGlobalBinding({ code: 'KeyC', mod: true, ctrl: false, alt: false, shift: false }, 'win32').ok, false)
+    assert.equal(validateGlobalBinding({ code: 'KeyA', mod: true, ctrl: false, alt: true, shift: false }, 'win32').ok, false)
+    assert.equal(validateGlobalBinding({ code: 'Enter', mod: false, ctrl: false, alt: true, shift: false }, 'darwin').ok, false)
+    assert.equal(validateGlobalBinding({ code: 'MouseBack', mod: false, ctrl: false, alt: false, shift: false }, 'darwin').ok, false)
+    assert.equal(validateGlobalBinding({ code: 'F8', mod: false, ctrl: false, alt: false, shift: false }, 'win32').ok, true)
+
+    const gs = fakeGlobalShortcut()
+    const mgr = createGlobalShortcutManager({
+      globalShortcut: gs,
+      platform: 'darwin',
+      env: {},
+      log: { warn: () => {} },
+    })
+    mgr.install()
+    assert.equal(mgr.getAccelerator('quick-assistant'), 'Alt+Shift+Space')
+
+    const bare = mgr.set('quick-assistant', { code: 'KeyA', mod: false, ctrl: false, alt: false, shift: false })
+    assert.equal(bare.ok, false)
+    assert.equal(bare.reason, 'invalid')
+    assert.equal(gs.handlers.has('A'), false)
+    // Existing working shortcut must remain registered undisturbed.
+    assert.equal(mgr.getAccelerator('quick-assistant'), 'Alt+Shift+Space')
+    assert.equal(gs.handlers.has('Alt+Shift+Space'), true)
+
+    const reserved = mgr.set('quick-assistant', { code: 'KeyC', mod: true, ctrl: false, alt: false, shift: false })
+    assert.equal(reserved.ok, false)
+    assert.equal(reserved.reason, 'invalid')
+    assert.equal(gs.handlers.has('Command+C'), false)
+    mgr.dispose()
   })
 })
 
@@ -281,6 +332,13 @@ describe('floating Quick Assistant window', () => {
     assert.ok(bounds.height <= 376)
     assert.ok(bounds.x >= 100)
     assert.ok(bounds.y >= 50)
+
+    // Work areas smaller than 320x300 must still clamp completely within the visible area.
+    const tinyBounds = computeQuickAssistantBounds({ x: 10, y: 20, width: 260, height: 220 }, { width: 640, height: 460 })
+    assert.ok(tinyBounds.width <= 260)
+    assert.ok(tinyBounds.height <= 220)
+    assert.ok(tinyBounds.x >= 10 && tinyBounds.x + tinyBounds.width <= 270)
+    assert.ok(tinyBounds.y >= 20 && tinyBounds.y + tinyBounds.height <= 240)
 
     const created = []
     const qa = createQuickAssistant({

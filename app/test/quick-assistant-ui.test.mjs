@@ -391,7 +391,7 @@ describe('Quick Assistant renderer real contracts', () => {
       globalShortcuts: {
         getState: async () => ({
           wayland: false,
-          items: { 'quick-assistant': { binding: { code: 'Space', mod: false, ctrl: false, alt: true, shift: true } } },
+          items: { 'quick-assistant': { binding: { code: 'Space', mod: false, ctrl: false, alt: true, shift: true }, registered: true } },
         }),
         onChange: () => () => {},
       },
@@ -606,6 +606,31 @@ describe('Quick Assistant renderer real contracts', () => {
     assert.ok(typeof sendPayloads[0].requestId === 'string' && sendPayloads[0].requestId.startsWith('qa-'))
     const firstRequestId = sendPayloads[0].requestId
 
+    // Retry after editing draft and reverting back to the original prompt, AND after switching Bots and back:
+    // must still reuse the exact same requestId and omit fresh: true.
+    const textareaEdit = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+    textareaEdit.props.onChange({ target: { value: 'Check deployment status now' } })
+    tree = app.render()
+    const textareaRevert = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+    textareaRevert.props.onChange({ target: { value: 'Check deployment status' } })
+    tree = app.render()
+
+    // Switch away to Main Bot and back to Vault Bot
+    const pill2 = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]
+    pill2.props.onClick()
+    tree = app.render()
+    tree = app.render()
+    const mainItem = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Main Bot'))[0]
+    mainItem.props.onClick()
+    tree = app.render()
+    const pill3 = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]
+    pill3.props.onClick()
+    tree = app.render()
+    tree = app.render()
+    const secretItem2 = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Vault Bot'))[0]
+    secretItem2.props.onClick()
+    tree = app.render()
+
     // Retry with restored draft
     const retryBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0]
     retryBtn.props.onClick()
@@ -627,6 +652,70 @@ describe('Quick Assistant renderer real contracts', () => {
     assert.equal(sendPayloads.length, 3)
     assert.notEqual(sendPayloads[2].requestId, firstRequestId)
     assert.equal(sendPayloads[2].fresh, true)
+
+    app.unmount()
+  })
+
+  test('footer hotkey hint is hidden when the global shortcut is not registered', async () => {
+    const { mod, mount } = createHarness()
+    let onChangeHandler = null
+    const bridge = {
+      quickAssistant: {
+        isQuickAssistant: true,
+        hide: () => {},
+        setPinned: async p => ({ pinned: p }),
+        setContentProtection: () => {},
+        setTheme: () => {},
+        getState: async () => ({ pinned: false }),
+        openInMain: () => {},
+        onShown: () => () => {},
+        onState: () => () => {},
+      },
+      globalShortcuts: {
+        getState: async () => ({
+          wayland: false,
+          items: {
+            'quick-assistant': {
+              binding: { code: 'Space', mod: false, ctrl: false, alt: true, shift: true },
+              registered: false,
+              error: 'os-conflict',
+            },
+          },
+        }),
+        onChange: (fn) => { onChangeHandler = fn; return () => {} },
+      },
+    }
+
+    const app = mount(mod.QuickAssistantApp, {
+      bridge,
+      rpc: async () => ({ mainBotId: 'bot-main', bots: [{ id: 'bot-main', name: 'Main Bot', sessionId: 'sess-1' }] }),
+      followFeed: () => () => {},
+      followSession: () => ({ close: () => {}, reopen: () => {} }),
+      applyMode: () => {},
+    })
+
+    app.render()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    let tree = app.render()
+    const hintsUnregistered = findAll(tree, n => n.props?.className === 'bt-qa-hints')[0]
+    assert.ok(hintsUnregistered)
+    assert.doesNotMatch(textOf(hintsUnregistered), /to toggle/i)
+    assert.match(textOf(hintsUnregistered), /Esc/i)
+
+    // Once registered becomes true, the toggle hint appears.
+    onChangeHandler?.({
+      wayland: false,
+      items: {
+        'quick-assistant': {
+          binding: { code: 'Space', mod: false, ctrl: false, alt: true, shift: true },
+          registered: true,
+          error: null,
+        },
+      },
+    })
+    tree = app.render()
+    const hintsRegistered = findAll(tree, n => n.props?.className === 'bt-qa-hints')[0]
+    assert.match(textOf(hintsRegistered), /to toggle/i)
 
     app.unmount()
   })
