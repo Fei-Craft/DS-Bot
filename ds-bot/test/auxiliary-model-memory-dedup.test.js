@@ -215,11 +215,19 @@ test('memory-ask, summary, and memory review fallback transparently fall back on
     // 3. Auxiliary model returns broken truncated JSON on memory-ask -> falls back to Bot own model!
     '{"reply": "truncated json without closing',
     JSON.stringify({ reply: 'Recovered from broken ask JSON.', changes: [] }),
+    // 3b. Auxiliary model returns unlabeled fenced broken JSON on memory-ask -> falls back to Bot own model!
+    '```\n{"reply": "You use Neovim", "changes": [}\n```',
+    JSON.stringify({ reply: 'Recovered from unlabeled fenced JSON.', changes: [] }),
+    // 3c. Auxiliary model returns prose preamble + broken ```json fence -> falls back to Bot own model!
+    'Here is the answer:\n```json\n{"reply": "broken", "changes": [\n```',
+    JSON.stringify({ reply: 'Recovered from preamble fenced JSON.', changes: [] }),
     // 4. Auxiliary model returns unparseable non-JSON on automatic memory review -> falls back to Bot own model!
     'Sorry, I cannot format JSON right now.',
     JSON.stringify({ changes: [{ op: 'add', text: 'Prefers concise release checklists' }] }),
     // 5. Same-route guard: auxiliaryModel === Bot own model (deepseek/v4) fails -> called ONCE, NOT twice!
     { text: '', finish: 'error', failure: '503 own model down' },
+    // 6. Inherited catalog-default Bot (no bot.model/appliedModel/defaultBotModel) with auxiliaryModel === defaultModel -> called ONCE!
+    { text: '', finish: 'error', failure: '503 inherited catalog default down' },
   ]
   const { ctx, call, tool, requests, warnings, stop } = start({ replies, config: { memoryReviewDelayMs: 0 } })
   t.after(() => stop())
@@ -232,14 +240,22 @@ test('memory-ask, summary, and memory review fallback transparently fall back on
   assert.equal(res.ok, true)
   assert.equal(res.value.reply, 'Recovered via own model.')
 
-  // Unparseable JSON fallback on memory-ask
+  // Unparseable JSON fallback on memory-ask (raw, unlabeled fence, and preamble + labeled fence)
   const res2 = await call('memory-ask', { botId: 'b2', text: 'What editor again?' })
   assert.equal(res2.ok, true)
   assert.equal(res2.value.reply, 'Recovered from broken ask JSON.')
 
+  const res2b = await call('memory-ask', { botId: 'b2', text: 'What editor unlabeled fence?' })
+  assert.equal(res2b.ok, true)
+  assert.equal(res2b.value.reply, 'Recovered from unlabeled fenced JSON.')
+
+  const res2c = await call('memory-ask', { botId: 'b2', text: 'What editor preamble fence?' })
+  assert.equal(res2c.ok, true)
+  assert.equal(res2c.value.reply, 'Recovered from preamble fenced JSON.')
+
   // Unparseable reply fallback on automatic memory review actually persists the fallback review's entry!
   ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
-  await waitFor(() => requests.length >= 6)
+  await waitFor(() => requests.length >= 10)
   await waitFor(async () => (await call('memory-view', { botId: 'b2' })).value.entries.some(e => e.text.includes('concise release checklists')))
 
   // Same-route guard: when auxiliaryModel === Bot own model (deepseek/v4), a failure must NOT call deepseek/v4 twice!
@@ -249,9 +265,24 @@ test('memory-ask, summary, and memory review fallback transparently fall back on
   assert.equal(failedSame.ok, false)
   assert.equal(requests.length - beforeSameRoute, 1, 'must NOT retry the exact same route twice when auxiliaryModel === bot.model')
 
+  // Inherited catalog-default Bot (p2 has no bot.model / appliedModel / defaultBotModel; catalog default is deepseek/v4)
+  // must ALSO skip duplicate retry when auxiliaryModel === deepseek/v4!
+  const beforeInherited = requests.length
+  const failedInherited = await call('memory-ask', { botId: 'p2', text: 'Will also fail once' })
+  assert.equal(failedInherited.ok, false)
+  assert.equal(requests.length - beforeInherited, 1, 'inherited catalog-default Bot must NOT retry the exact same route twice')
+
   assert.deepEqual(
     requests.map(r => `${r.provider}/${r.model}`),
-    ['deepseek/flash', 'deepseek/v4', 'deepseek/flash', 'deepseek/v4', 'deepseek/flash', 'deepseek/v4', 'deepseek/v4'],
+    [
+      'deepseek/flash', 'deepseek/v4',
+      'deepseek/flash', 'deepseek/v4',
+      'deepseek/flash', 'deepseek/v4',
+      'deepseek/flash', 'deepseek/v4',
+      'deepseek/flash', 'deepseek/v4',
+      'deepseek/v4',
+      'deepseek/v4',
+    ],
   )
   assert.ok(warnings.some(line => /auxiliary model deepseek\/flash failed/.test(line)))
   assert.ok(warnings.some(line => /auxiliary model deepseek\/flash returned unparseable reply/.test(line)))

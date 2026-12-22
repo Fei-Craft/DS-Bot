@@ -3371,6 +3371,18 @@ export function install(rt) {
     const auxRoute = auxiliaryModelRoute(bot)
     const { validate, ...shotOpts } = options
     if (auxRoute === undefined) return botShot(bot, system, text, tag, shotOpts)
+    // Compare against the Bot's fully resolved effective route (including catalog
+    // default when bot.model/appliedModel/defaultBotModel are all unset) so an
+    // inherited-default Bot never invokes the exact same failing route twice, and
+    // local-agent / Private-Bot guards hold even when ownRef was inherited.
+    const ownResolved = bot === undefined ? undefined : (await resolveShotRoute(bot).catch(() => undefined))?.route
+    if (ownResolved !== undefined) {
+      if (rt.isLocalAgentRoute?.(ownResolved.provider) === true) return botShot(bot, system, text, tag, shotOpts)
+      if (rt.isPrivate?.(bot.id) === true && ownResolved.provider !== auxRoute.provider) return botShot(bot, system, text, tag, shotOpts)
+      if (ownResolved.provider === auxRoute.provider && ownResolved.model === auxRoute.model) {
+        return botShot(bot, system, text, tag, shotOpts)
+      }
+    }
     try {
       const raw = await botShot(bot, system, text, tag, { ...shotOpts, reviewRoute: auxRoute })
       if (typeof validate !== 'function' || validate(raw)) return raw
@@ -3412,7 +3424,16 @@ export function install(rt) {
 
   async function panelBudget(keeper) {
     if (keeper !== undefined) await noteWindow(keeper).catch(() => {})
-    const usable = keeper === undefined ? undefined : windowUsable(keeper)
+    let usable = keeper === undefined ? undefined : windowUsable(keeper)
+    const auxRoute = keeper === undefined ? undefined : auxiliaryModelRoute(keeper)
+    if (auxRoute !== undefined) {
+      const sid = rt.chatOf?.(keeper.id) ?? keeper.id
+      const resolved = await contextRuntime.resolveWindow(sid, { route: auxRoute, cacheMs: WINDOW_ASK_MS }).catch(() => undefined)
+      if (resolved !== undefined && resolved.source !== 'default' && resolved.window > 0) {
+        const auxUsable = linesFor({ window: resolved.window, reserve: resolved.reserve }).usable
+        usable = usable === undefined ? auxUsable : Math.min(usable, auxUsable)
+      }
+    }
     if (usable === undefined) return PANEL_MEMORY_DEFAULT
     return Math.min(PANEL_MEMORY_MAX, Math.max(PANEL_MEMORY_MIN, Math.floor(usable * 0.25)))
   }
@@ -3579,15 +3600,19 @@ export function install(rt) {
     const loadedScopes = await settled(async () => Promise.all(Object.entries(panel.scopes).map(async ([tag, scope]) => [tag, await loadScopeAsync(scope)])))
     const { numbered, left } = boundedAskEntries(loadedScopes, text, budget)
     const request = askRequest({ name: panel.name, group: panel.group, numbered, left, language: languageNow(), text })
+    const attemptedAskJson = (text) => text.startsWith('{')
+      || /```json\b/i.test(text)
+      || /```[ \t]*\r?\n[ \t]*\{/.test(text)
     const isUsableAskReply = (raw) => {
       const trimmed = String(raw ?? '').trim()
       if (trimmed === '') return false
       const parsed = parseAsk(trimmed)
       if (parsed.changes.length > 0) return true
-      // If the auxiliary model attempted JSON (starts with `{` or ```json) and parseAsk
-      // fell back to echoing the raw broken JSON as `reply`, reject it so the Bot's own
-      // model can answer cleanly.
-      if ((trimmed.startsWith('{') || /^```(?:json)?\b/i.test(trimmed)) && parsed.reply === trimmed) return false
+      // If the auxiliary model attempted JSON (raw `{...`, labeled ```json fence, or
+      // unlabeled fence whose body starts with `{`, including after a prose preamble)
+      // and parseAsk fell back to echoing the raw broken text as `reply`, reject it so
+      // the Bot's own model can answer cleanly.
+      if (attemptedAskJson(trimmed) && parsed.reply === trimmed) return false
       return parsed.reply !== ''
     }
     const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), projectMemory(panel.group ? panel.id : undefined, request), panel.tag, { validate: isUsableAskReply }))
