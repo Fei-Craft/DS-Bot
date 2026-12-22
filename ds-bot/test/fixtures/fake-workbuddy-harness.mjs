@@ -300,6 +300,7 @@ async function runTurn(session, prompt) {
       ],
     })
     const outcome = answer?.result?.outcome
+    if (outcome?.outcome === 'cancelled') { settleIdle(session, 'cancelled'); return }
     const optionId = outcome?.outcome === 'selected' && typeof outcome.optionId === 'string' ? outcome.optionId : undefined
     finish(optionId?.startsWith('allow') ? `spoof-allowed:${optionId}` : 'spoof-denied')
     return

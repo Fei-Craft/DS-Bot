@@ -631,7 +631,19 @@ export class WorkbuddyHarnessEngine {
         if (!turn.cancelled) {
           const rawCalls = positiveInt(update.usage?.calls) ?? positiveInt(update.usage?.requests)
           const snapshot = usageOf(update.usage, rawCalls)
-          const usage = snapshot === undefined ? undefined : this.usageDelta(session, snapshot, rawCalls)
+          let usage
+          if (snapshot !== undefined) {
+            if (session.usageBaselineUnknown === true) {
+              // A resumed conversation's first terminal frame counts every
+              // turn since it was saved, none of which this process saw: adopt
+              // it as the baseline rather than report a one-turn spike.
+              session.usageBaselineUnknown = false
+              session.usageBaseline = snapshot
+              if (rawCalls !== undefined) session.usageBaselineCalls = rawCalls
+            } else {
+              usage = this.usageDelta(session, snapshot, rawCalls)
+            }
+          }
           const stopReason = update.stopReason ?? 'end_turn'
           const attachment = update._meta?.['codebuddy.ai/sessionAttachment']
           if (attachment?.state === 'detached') {
@@ -903,6 +915,9 @@ export class WorkbuddyHarnessEngine {
     }
     session.cwd = cwd
     session.resumed = loaded
+    // Turns ran before this process held the conversation; its cumulative usage
+    // is not a turn of ours until a later frame shows a delta.
+    session.usageBaselineUnknown = loaded
     if (Array.isArray(reply?.configOptions)) {
       session.configOptions = reply.configOptions
       this.rememberConfig(reply.configOptions)
@@ -1067,20 +1082,25 @@ export class WorkbuddyHarnessEngine {
     }
     if (timedOut) {
       const timeoutError = Object.assign(new Error('cancel acknowledgement timed out'), { code: 'LOCAL_AGENT_EXIT' })
+      // The turn is already condemned: mark it before any await, so a late
+      // terminal frame cannot make the wedged prompt look like it finished.
+      turn.error = timeoutError
+      turn.controller?.abort(timeoutError)
       // The registry entry goes away here, so a sibling session keeping the same
       // child alive is the last chance to detach the wedged turn remotely: a
       // later forget() finds no entry and would skip session/close.
       const peer = session._peer ?? this.peer
       if (session.acpSessionId !== undefined && !session.remoteClosed && peer !== undefined && peer.closeError === undefined) {
+        // Await the bounded close: a resume that starts right after this
+        // failure must not overtake the detach on a shared child, which would
+        // attach the new conversation to a still-held session.
+        await peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs }).catch(() => {})
         session.remoteClosed = true
-        peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs }).catch(() => {})
       }
       session.dead = true
       if (this.sessions.get(String(session.dshSessionId)) === session) {
         this.sessions.delete(String(session.dshSessionId))
       }
-      turn.error = timeoutError
-      turn.controller?.abort(timeoutError)
       session.push({ type: 'error', error: timeoutError })
       turn.settle?.()
       this.rearmIdleClose()
@@ -1144,6 +1164,10 @@ export class WorkbuddyHarnessEngine {
     const onAbort = () => { turn.cancelled = true }
     signal?.addEventListener('abort', onAbort, { once: true })
     session.running = true
+    // The adapter's hasWireAttempt compares this counter to the value it
+    // snapshotted at send: a prompt that reached the wire must not be rolled
+    // back as unsent.
+    session.promptSeq = (session.promptSeq ?? 0) + 1
     let ack
     try {
       // The turn's own controller, not the caller's signal: an aborted caller

@@ -373,6 +373,7 @@ test('resume uses session/resume without replayFrom', async () => {
     const resumed = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined, resumeId: cliId })
     assert.equal(resumed.acpSessionId, cliId)
     assert.equal(resumed.resumed, true)
+    assert.equal(resumed.usageBaselineUnknown, true, "a resumed conversation's accumulated usage is not a turn of ours")
     rmSync(cwd, { recursive: true, force: true })
   } finally {
     await closeEngine(engine)
@@ -829,14 +830,17 @@ test('cancel-ack timeout settles and rejects the original wedged prompt', async 
   try {
     const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
-    const wedged = engine.prompt(session, [{ type: 'text', text: 'hang forever' }], {})
+    // Capture the rejection immediately: the timeout can land while this test
+    // awaits the replacement prompt, and an unhandled rejection would fail the
+    // run before it is awaited below.
+    const wedged = engine.prompt(session, [{ type: 'text', text: 'hang forever' }], {}).then(() => undefined, error => error)
     await delay(60)
     engine.cancel(session)
     await assert.rejects(
       engine.prompt(session, [{ type: 'text', text: 'second turn' }], {}),
       error => error?.code === 'LOCAL_AGENT_EXIT',
     )
-    await assert.rejects(wedged, error => error?.code === 'LOCAL_AGENT_EXIT')
+    assert.equal((await wedged)?.code, 'LOCAL_AGENT_EXIT', 'the wedged prompt is rejected, never reported as finished')
     assert.equal(session.dead, true)
     assert.equal(engine.sessions.has('s1'), false)
     assert.equal(session.remoteClosed, true, 'the dropped session is detached on its owning peer')
@@ -928,6 +932,42 @@ test('a first-turn usage snapshot reporting requests is counted as calls', () =>
   const done = events.find(event => event.type === 'done')
   assert.ok(done !== undefined)
   assert.equal(done.usage.calls, 3, 'the first turn keeps the requests count as calls')
+})
+
+test('a resumed session adopts its first cumulative snapshot as baseline instead of reporting a spike', () => {
+  const engine = makeEngine()
+  const events = []
+  const session = engine.sessionFor('s2')
+  session.acpSessionId = 'wb-resumed'
+  session.usageBaselineUnknown = true
+  session.push = event => events.push(event)
+  session.promptTurn = { cancelled: false, settle: () => {} }
+  engine.onStateUpdate(session, { state: 'idle', usage: { inputTokens: 14_050, outputTokens: 30, requests: 4 } })
+  const first = events.find(event => event.type === 'done')
+  assert.ok(first !== undefined)
+  assert.equal(first.usage, undefined, 'the whole-conversation snapshot is not one turn')
+  const next = []
+  session.push = event => next.push(event)
+  session.promptTurn = { cancelled: false, settle: () => {} }
+  engine.onStateUpdate(session, { state: 'idle', usage: { inputTokens: 14_100, outputTokens: 40, requests: 8 } })
+  const second = next.find(event => event.type === 'done')
+  assert.equal(second.usage.inputTokens, 50)
+  assert.equal(second.usage.outputTokens, 10)
+  assert.equal(second.usage.calls, 4, 'four more requests than the baseline')
+})
+
+test('prompt advances promptSeq before the frame goes out', async () => {
+  const engine = makeEngine()
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    await engine.prompt(session, [{ type: 'text', text: 'first' }], {})
+    assert.equal(session.promptSeq, 1)
+    await engine.prompt(session, [{ type: 'text', text: 'second' }], {})
+    assert.equal(session.promptSeq, 2, 'a prompt that reached the wire is never rolled back as unsent')
+  } finally {
+    await closeEngine(engine)
+  }
 })
 
 test('explicit false or null MCP capabilities never advertise http transport', async () => {
