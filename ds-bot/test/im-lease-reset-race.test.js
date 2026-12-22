@@ -39,6 +39,7 @@ const makeFakeAdapter = ({
     allEnvs: [],
     connects: 0,
     stopped: 0,
+    stopTypings: 0,
     async check() {
       return { account: { id: 'bot1', name: '@fakebot' } }
     },
@@ -68,6 +69,9 @@ const makeFakeAdapter = ({
         stop: async () => {
           adapter.stopped += 1
           if (onStop) await onStop(connIndex)
+        },
+        stopTyping: async () => {
+          adapter.stopTypings += 1
         },
       }
       adapter.handle = handle
@@ -683,4 +687,335 @@ test('R1-Devin2: adopting a snapshot that disables a connection synchronously fe
   await Promise.all([addConn2, refreshing])
   await s.rt.imWhenIdle()
   assert.equal(sendCount, 1, 'disabled connection must never resend after reset completes')
+})
+
+test('R2-P1-1: retry timer firing after silent lock loss clears retry.promise so imWhenIdle() never hangs and triggers lock-change reset', async (t) => {
+  let retryArmed = false
+  let sendCount = 0
+  const adapter = makeFakeAdapter({
+    onSend: async (record) => {
+      if (record.text === 'lock-loss retry msg') {
+        sendCount += 1
+        retryArmed = true
+        throw Object.assign(new Error('429 rate limited'), { status: 429, retryAfter: 0.08 })
+      }
+      return { messageId: record.messageId }
+    },
+  })
+
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'hi')
+  s.imTurn('a')
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'lock-loss retry msg' }] } })
+  await waitFor(() => retryArmed === true, { label: 'retry timer armed' })
+
+  // Silently lose disk lock BEFORE rt.refresh()/sync() runs, then let the 80ms retry timer fire.
+  stealLock(s.home)
+  await delay(140)
+
+  // imWhenIdle() MUST resolve promptly (retry.promise was resolved by clearSendRetry) and runner must be stopped without resending.
+  const idleResult = await Promise.race([
+    s.rt.imWhenIdle().then(() => 'idle'),
+    delay(1500).then(() => 'hung'),
+  ])
+  assert.equal(idleResult, 'idle', 'imWhenIdle() must not hang on an unresolved retry.promise')
+  assert.equal(sendCount, 1, 'retry timer must not fire another send after lock loss')
+  assert.equal(s.fake.stopped, 1, 'lock-lost retry timer triggers resetForLockChange')
+})
+
+test('R2-P1-1b: retry timer firing during transient conn.enabled pause clears retry.promise and resumes draining via sync() once re-enabled', async (t) => {
+  let retryArmed = false
+  let sendCount = 0
+  let secondConnConnectingResolve
+  const secondConnConnecting = new Promise(resolve => { secondConnConnectingResolve = resolve })
+  let releaseSecondConnect
+  const adapter = makeFakeAdapter({
+    onSend: async (record) => {
+      if (record.text === 'transient pause msg') {
+        sendCount += 1
+        if (sendCount === 1) {
+          retryArmed = true
+          throw Object.assign(new Error('429 rate limited'), { status: 429, retryAfter: 0.08 })
+        }
+      }
+      return { messageId: record.messageId }
+    },
+  })
+
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  t.after(() => releaseSecondConnect?.())
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'hi')
+  s.imTurn('a')
+
+  // Park syncing on a second connection so the retry timer fires while sync() is queued behind it.
+  s.rt.imRuntimeWriteBarrier = async (id) => {
+    if (id === conn.id) return
+    secondConnConnectingResolve()
+    await new Promise(resolve => { releaseSecondConnect = resolve })
+  }
+  const addConn2 = s.addConn()
+  await secondConnConnecting
+
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'transient pause msg' }] } })
+  await waitFor(() => retryArmed === true, { label: 'retry timer armed' })
+
+  // Simulate an in-flight staged mutation temporarily marking conn.enabled = false across the retry timer fire,
+  // then rolling back conn.enabled = true before the queued sync() runs.
+  one.enabled = false
+  await delay(140)
+  one.enabled = true
+
+  releaseSecondConnect()
+  s.rt.imRuntimeWriteBarrier = undefined
+  await addConn2
+
+  const idleResult = await Promise.race([
+    s.rt.imWhenIdle().then(() => 'idle'),
+    delay(1500).then(() => 'hung'),
+  ])
+  assert.equal(idleResult, 'idle', 'imWhenIdle() must resolve cleanly after transient pause recovery')
+  assert.equal(sendCount, 2, 'sync() must un-wedge and drain the queued message once conn.enabled recovers')
+})
+
+test('R2-P1-4: silent disk lock loss immediately rejects inbound onMessage and onAction before refresh/sync without admitting turns or approving tools', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'open approval')
+  s.imTurn('a')
+  const approvalPromise = s.rt.requestActionApproval(
+    { agent: s.agentOf('a'), toolName: 'bash', reason: 'sensitive op' },
+    { kind: 'tool', arguments: { command: 'rm -rf /tmp/demo' } },
+  )
+  await waitFor(() => s.fake.sent.some(m => /sensitive op/.test(String(m.text ?? ''))), { label: 'approval card delivered' })
+  const approvalId = s.rt.approvalsView()[0].id
+  const promptsBefore = s.prompts.length
+
+  // Host B steals state.lock on disk before Host A runs rt.refresh() or sync().
+  stealLock(s.home)
+  assert.equal(s.rt.readOnly(), undefined, 'cached readOnly() is still undefined')
+  assert.equal(s.rt.teamWriteAccess(), undefined, 'live lock ownership is lost')
+
+  // Inbound button action to allow approval MUST reject retryably and NOT settle the approval.
+  await assert.rejects(
+    () => s.fake.handlers.onAction({
+      id: 'act-1',
+      chat: { key: 'dm-u1', kind: 'direct', title: 'u1' },
+      sender: { id: 'u1', name: 'u1' },
+      data: `a:${approvalId}:allow`,
+    }),
+    err => err?.staleRunner === true,
+    'lock-lost host must reject inbound onAction retryably',
+  )
+  assert.equal(s.rt.approvalsView().length, 1, 'lock-lost host must NOT settle pending approval')
+
+  // Inbound text/numeric message MUST also reject retryably and NOT admit a prompt or answer the approval.
+  await assert.rejects(
+    () => s.dm('u1', '1'),
+    err => err?.staleRunner === true,
+    'lock-lost host must reject inbound onMessage retryably',
+  )
+  assert.equal(s.prompts.length, promptsBefore, 'lock-lost host must NOT admit inbound user prompts')
+  assert.equal(s.rt.approvalsView().length, 1, 'numeric reply on lock-lost host must NOT answer approval')
+
+  // Clean up pending approval after restoring lock.
+  rmSync(join(s.home, 'state.lock'), { force: true })
+  await s.rt.refresh()
+  s.rt.answerApproval(approvalId, 'reject', { channel: 'local' })
+  await approvalPromise
+})
+
+test('R2-P1-5: transient write failure in markCard re-arms debounced write so delivered=true still persists to disk', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'approve task')
+  s.imTurn('a')
+  const runtimeFile = join(s.home, 'im', `${conn.id}.json`)
+
+  // Delay the approval send past RUNTIME_SAVE_MS so the pre-send `delivered: false` reservation flushes first,
+  // then fail ONLY markCard's immediate writeRuntime() once with a transient EBUSY error.
+  let releaseSend
+  let sendEntered
+  const sendWaiting = new Promise(resolve => { sendEntered = resolve })
+  const origSend = s.fake.handle.send
+  s.fake.handle.send = async (chat, body) => {
+    if (/transient markCard/.test(String(body?.text ?? ''))) {
+      sendEntered()
+      await new Promise(resolve => { releaseSend = resolve })
+    }
+    return origSend(chat, body)
+  }
+
+  const approvalPromise = s.rt.requestActionApproval(
+    { agent: s.agentOf('a'), toolName: 'bash', reason: 'transient markCard' },
+    { kind: 'tool', arguments: { command: 'echo ok' } },
+  )
+  await sendWaiting
+  const approvalId = s.rt.approvalsView()[0].id
+  await waitFor(() => existsSync(runtimeFile) && JSON.parse(readFileSync(runtimeFile, 'utf8')).cards?.[`a:${approvalId}`]?.[0]?.delivered === false, { label: 'delivered=false reservation flushed before send returns' })
+
+  let failedOnce = false
+  s.rt.imRuntimeWriteBarrier = async () => {
+    if (!failedOnce) {
+      failedOnce = true
+      throw Object.assign(new Error('transient EBUSY on markCard flush'), { code: 'EBUSY' })
+    }
+  }
+  releaseSend()
+  await s.rt.imWhenIdle()
+  assert.equal(failedOnce, true, 'immediate writeRuntime in markCard hit transient EBUSY')
+
+  // Debounced retry armed by markCard catch must persist delivered: true automatically.
+  await waitFor(() => JSON.parse(readFileSync(runtimeFile, 'utf8')).cards?.[`a:${approvalId}`]?.[0]?.delivered === true, { label: 'debounced retry persisted delivered=true after transient markCard write failure' })
+  s.rt.imRuntimeWriteBarrier = undefined
+
+  s.rt.answerApproval(approvalId, 'allow', { channel: 'local' })
+  await approvalPromise
+})
+
+test('R2-P1-2: sendCard resuming after await writeRuntime across lock loss does not call stopTyping, enqueue stale jobs, or block settleGone', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'show form')
+  s.imTurn('a')
+  const runtimeFile = join(s.home, 'im', `${conn.id}.json`)
+
+  // Park tokenView sendCard inside writeRuntime() right before atomic rename completes.
+  let barrierHit
+  const atBarrier = new Promise(resolve => { barrierHit = resolve })
+  let releaseBarrier
+  const gate = new Promise(resolve => { releaseBarrier = resolve })
+  let armed = true
+  s.rt.imRuntimeWriteBarrier = async () => {
+    if (!armed) return
+    armed = false
+    barrierHit()
+    await gate
+  }
+
+  const showTool = s.rt.teamTools.find(tool => tool.name === 'show_view')
+  const showPromise = showTool.execute({
+    title: 'Reset Race Form',
+    view: {
+      type: 'stack',
+      children: [
+        { type: 'number', id: 'n', label: 'Count', min: 1, max: 5, value: 1 },
+        { type: 'submit', id: 'ok' },
+      ],
+    },
+  }, { agent: { id: 'a' }, concludeTurn() {} })
+  await atBarrier
+  const stopTypingsBefore = s.fake.stopTypings
+
+  // Model Host B stealing state.lock during the atomic replaceFile() syscall
+  // right after persistRuntime()'s pre-rename checkWritable() passes (2 assertTeamWriteLease checks),
+  // so writeRuntime({ required: true }) resolves while the host has already lost the lock.
+  const origAssertTeamWriteLease = s.rt.assertTeamWriteLease
+  let preRenameChecksRemaining = 2
+  s.rt.assertTeamWriteLease = (...args) => {
+    const result = origAssertTeamWriteLease(...args)
+    if (preRenameChecksRemaining > 0) {
+      preRenameChecksRemaining -= 1
+      if (preRenameChecksRemaining === 0) {
+        s.rt.assertTeamWriteLease = origAssertTeamWriteLease
+        stealLock(s.home)
+      }
+    }
+    return result
+  }
+  t.after(() => { s.rt.assertTeamWriteLease = origAssertTeamWriteLease })
+
+  releaseBarrier()
+  s.rt.imRuntimeWriteBarrier = undefined
+  await Promise.allSettled([showPromise])
+  await delay(40)
+
+  // Resuming sendCard after lock loss must NOT touch stopTypingFor, inFlightCards, or enqueue on the dead runner.
+  assert.equal(s.fake.stopTypings, stopTypingsBefore, 'lock-lost sendCard resuming after writeRuntime must not call stopTypingFor or enqueue')
+  assert.equal(s.fake.sent.filter(m => /Reset Race Form/.test(String(m.text ?? ''))).length, 0, 'lock-lost sendCard must not send form card')
+
+  // Release the stolen lock and let refresh() reset + reconnect a fresh runner that dispatches the form once.
+  rmSync(join(s.home, 'state.lock'), { force: true })
+  await s.rt.refresh()
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.connects >= 2, true, 'replacement runner connected cleanly after lock reclaim')
+  await waitFor(
+    () => s.fake.sent.filter(m => /Reset Race Form/.test(String(m.text ?? ''))).length === 1,
+    { label: 'replacement runner dispatches Reset Race Form once' },
+  )
+
+  // Clear the view (answered elsewhere) and verify settleGone flushes entry.answer cleanly.
+  const viewId = s.rt.state.views.a?.id
+  assert.ok(viewId !== undefined)
+  delete s.rt.state.views.a
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  await waitFor(
+    () => existsSync(runtimeFile) && JSON.parse(readFileSync(runtimeFile, 'utf8')).cards?.[`v:${viewId}`]?.[0]?.answer !== undefined,
+    { tries: 150, step: 20, label: 'card settled cleanly without inFlightCards deadlock' },
+  )
+})
+
+test('R2-P1-3: drainQueue refuses to send through a runner whose cached runtime lease is stale even when hasWriteLease() is true', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'hello')
+  s.imTurn('a')
+  const sentBefore = s.fake.sent.length
+
+  // Simulate Host B briefly taking and releasing state.lock (without modifying state.json),
+  // then Host A reclaiming the lock via rt.save() (bumping lockLeaseSerial while hasWriteLease() === true).
+  // Fire an outbound reply inside an onSaved listener BEFORE the async sync() reset runs.
+  stealLock(s.home)
+  rmSync(join(s.home, 'state.lock'), { force: true })
+
+  let emittedDuringStaleLease = false
+  const offProbe = s.rt.onSaved(() => {
+    if (emittedDuringStaleLease) return
+    emittedDuringStaleLease = true
+    // Right here, hasWriteLease() is true (serial 2) while runner1's cached held.lease is stale (serial 1).
+    s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'must not send on stale lease' }] } })
+  })
+  t.after(offProbe)
+
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+
+  assert.equal(emittedDuringStaleLease, true)
+  assert.equal(
+    s.fake.sent.slice(sentBefore).some(m => m.text === 'must not send on stale lease'),
+    false,
+    'drainQueue must not send through a runner whose cached runtime lease is already stale',
+  )
 })

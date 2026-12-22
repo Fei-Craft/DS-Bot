@@ -707,7 +707,16 @@ export function install(rt) {
       // Persist acknowledged card delivery immediately (not after RUNTIME_SAVE_MS)
       // so a lock loss or crash right after platform acknowledgement cannot leave
       // the pre-send `delivered: false` reservation on disk and duplicate the card.
-      await writeRuntime(id)
+      // If the immediate write fails transiently while this epoch/lease is still live,
+      // re-arm debounced persistence so `delivered: true` still flushes to disk.
+      try {
+        await writeRuntime(id)
+      } catch (error) {
+        if ((expectedEpoch === undefined || runtimeEpoch === expectedEpoch) && runtimes.get(id) === held && !isHeldLeaseStale(id, held) && hasWriteLease()) {
+          scheduleWrite(id)
+        }
+        throw error
+      }
       // If the card was already settled while its platform send was in-flight,
       // immediately run settledEdits now that `messageId` is recorded so IM does
       // not keep showing a stale "needs approval" card. Keep `inFlightCards` set
@@ -1637,7 +1646,7 @@ export function install(rt) {
     if (queue === undefined) runner.queues.set(chatKey, queue = { jobs: [] })
     job.attempts = 0
     queue.jobs.push(job)
-    if (!queue.draining && queue.jobs.length === 1) void drain(conn, chatKey)
+    if (!queue.draining && queue.retry === undefined && queue.jobs.length > 0) void drain(conn, chatKey)
   }
   const failMessage = error => String(error?.message ?? error).slice(0, 300)
   const retainFailed = (id, chatKey, job, errorText, insertBefore) => {
@@ -1667,19 +1676,35 @@ export function install(rt) {
     const current = connections()[connId]
     if (current === undefined || current.enabled === false) return false
     if (removingConnections.has(connId) || swappingConnections.has(connId)) return false
-    return hasWriteLease()
+    if (!hasWriteLease()) return false
+    const held = runtimes.get(connId)
+    if (held !== undefined && isHeldLeaseStale(connId, held)) return false
+    return true
+  }
+  const assertInboundWriteLease = (connId, expectedEpoch) => {
+    const runner = runners.get(connId)
+    const held = runtimes.get(connId)
+    if (stopped
+      || runner === undefined
+      || runner.stopped === true
+      || (expectedEpoch !== undefined && runtimeEpoch !== expectedEpoch)
+      || !hasWriteLease()
+      || (held !== undefined && isHeldLeaseStale(connId, held))) {
+      throw Object.assign(new Error('the connection lost its write lease'), { code: 'ELOCKLOST', staleRunner: true })
+    }
   }
   const drainQueue = async (conn, chatKey) => {
     const runner = runners.get(conn.id)
     const queue = runner?.queues.get(chatKey)
     // A reserved slot has no handle until connect() lands; start() re-kicks
     // anything queued in the meantime.
-    if (runner?.handle === undefined || queue === undefined || queue.draining || !isRunnerEpochLive(conn.id, runner)) return
+    if (runner?.handle === undefined || queue === undefined || queue.draining) return
+    clearSendRetry(queue)
+    if (!isRunnerEpochLive(conn.id, runner)) return
     // Only a platform that hands back a quoted reply (the adapter's `quote`
     // flag, weixin today) needs what it sent kept; elsewhere the reply text
     // would sit in the runtime file and never be read.
     const remembersSent = adapters[conn.platform]?.quote === true
-    clearSendRetry(queue)
     queue.draining = true
     try {
       while (isRunnerEpochLive(conn.id, runner) && !queue.removed && queue.jobs.length > 0) {
@@ -1760,7 +1785,19 @@ export function install(rt) {
                 : backoff
               setSendStatus(conn.id, chatKey, { state: 'retrying', error: failMessage(error) })
               const retry = Promise.withResolvers()
-              const timer = setTimeout(() => { if (isRunnerEpochLive(conn.id, runner)) void drain(conn, chatKey) }, asked)
+              const timer = setTimeout(() => {
+                clearSendRetry(queue)
+                if (isRunnerEpochLive(conn.id, runner)) {
+                  void drain(conn, chatKey)
+                  return
+                }
+                if (stopped || runner.stopped || queue.removed || runners.get(conn.id) !== runner) return
+                if (!hasWriteLease() || isHeldLeaseStale(conn.id, runtimes.get(conn.id)) || (runner.epoch !== undefined && runner.epoch !== runtimeEpoch)) {
+                  void resetForLockChange().catch(() => {})
+                } else {
+                  void sync().catch(() => {})
+                }
+              }, asked)
               timer.unref?.()
               queue.retry = { timer, resolve: retry.resolve }
               trackOutbound(retry.promise)
@@ -2299,6 +2336,7 @@ export function install(rt) {
     return submitViewCard(conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef)
   }
   const submitViewCard = async (conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef) => {
+    const inboundEpoch = runtimeEpoch
     if (openCard(conn, chat.key, cardKey, { requireDelivered: true }) === undefined || found.view.issueDraft !== undefined) return false
     if (!canAnswerCard(found.sessionId, found.view, conn, chat)) return false
     const deterministic = typeof actionId === 'string' && actionId.trim() !== ''
@@ -2317,6 +2355,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
+    assertInboundWriteLease(conn.id, inboundEpoch)
     rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.view.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
@@ -2411,6 +2450,7 @@ export function install(rt) {
   // gone and only the stale text was sent, so this chat claims nothing. false: the pick
   // was not an answer to this card at all.
   const answerQuestionCard = async (conn, chat, cardKey, labels, senderId, actionId, accountPin, proofRef) => {
+    const inboundEpoch = runtimeEpoch
     const held = openCard(conn, chat.key, cardKey)
     if (held === undefined) return false
     const found = questionById(held.cardKey.slice(2))
@@ -2443,6 +2483,7 @@ export function install(rt) {
       }
       if (prior.status === 'unconfirmed') throw undurableActionError()
     }
+    assertInboundWriteLease(conn.id, inboundEpoch)
     rememberRequest(requestId, conn, chat.key, senderId, { roomCardOrigin: found.question.imOrigin, sessionId: found.sessionId })
     let confirmedProof
     try {
@@ -2469,6 +2510,7 @@ export function install(rt) {
     return 'answered'
   }
   const answerApprovalCard = async (conn, chat, cardKey, choice) => {
+    assertInboundWriteLease(conn.id)
     const id = cardKey.slice(2)
     if (isLocalOnlyApprovalId(id)) {
       await sendCardReply(conn, chat, refusedApprovalText(id))
@@ -2477,6 +2519,7 @@ export function install(rt) {
     const held = openCard(conn, chat.key, cardKey)
     if (held === undefined) return false
     try {
+      assertInboundWriteLease(conn.id)
       rt.answerApproval(held.cardKey.slice(2), choice, { channel: 'im' })
       await settleCard(conn.id, held.cardKey, choice === 'allow' ? text('allow') : text('reject'))
       await settledEdits(conn)
@@ -2604,6 +2647,8 @@ export function install(rt) {
     }
   }
   const processInboundInner = async (conn, msg, inboundKey, legacyKey = '', accountPin) => {
+    const inboundEpoch = runtimeEpoch
+    assertInboundWriteLease(conn.id, inboundEpoch)
     if (!paired(conn, msg.sender.id)) {
       if (msg.chat.kind === 'group' && !msg.mentioned) return
       if (!requested(conn, msg)) return
@@ -2921,8 +2966,10 @@ export function install(rt) {
           ? `im:${conn.platform}:${inboundKey}`
           : `im:${conn.platform}:${randomUUID()}`
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
+        assertInboundWriteLease(conn.id, inboundEpoch)
         if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id, attribution)
         else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id, { attribution })
+        assertInboundWriteLease(conn.id, inboundEpoch)
         const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
         if (!waitingForUser(target)) pulseTyping(conn, msg.chat.key, chat)
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
@@ -3112,7 +3159,11 @@ export function install(rt) {
   const sendCard = async (conn, cardKey, targets, body, buttons, numbered = false, tokenView) => {
     const cardHeld = await runtimeOf(conn.id)
     const cardEpoch = cardHeld.epoch
-    if (!runners.has(conn.id) || cardEpoch !== runtimeEpoch || isHeldLeaseStale(conn.id, cardHeld) || !hasWriteLease()) return
+    const cardEpochStillLive = () => isRunnerEpochLive(conn.id, runners.get(conn.id))
+      && cardEpoch === runtimeEpoch
+      && runtimes.get(conn.id) === cardHeld
+      && !isHeldLeaseStale(conn.id, cardHeld)
+    if (!cardEpochStillLive()) return
     const data = cardHeld.data
     const entries = data.cards[cardKey] = (data.cards[cardKey] ?? []).filter(entry => entry.binding !== undefined && (tokenView === undefined || entry.code !== undefined))
     const recorded = new Set(entries.filter(entry => !resendCards.has(entry)).map(entry => entry.chatKey))
@@ -3147,8 +3198,10 @@ export function install(rt) {
         await Promise.all(pending.map(({ chatKey }) => unmarkCard(conn.id, cardKey, chatKey, cardEpoch)))
         throw error
       }
+      if (!cardEpochStillLive()) return
     }
     for (const { chatKey, chat, senderId } of pending) {
+      if (!cardEpochStillLive()) return
       if (tokenView !== undefined) {
         const found = viewById(cardKey.slice(2))
         const origin = found === undefined ? undefined : cardOrigin(found.sessionId, found.view)
@@ -3157,10 +3210,11 @@ export function install(rt) {
           continue
         }
       }
+      if (!cardEpochStillLive()) return
       const message = entries.find(entry => entry.chatKey === chatKey).text
       const flightKey = inFlightCardKey(conn.id, cardKey, chatKey)
       const cardAliveBeforeSend = () => {
-        if (!hasWriteLease() || runtimeEpoch !== cardEpoch) return false
+        if (!cardEpochStillLive()) return false
         const liveConn = fresh(conn.id)
         if (liveConn === undefined || liveConn.chats?.[chatKey] === undefined) return false
         if (senderId !== undefined && !paired(liveConn, senderId)) return false
@@ -3304,8 +3358,11 @@ export function install(rt) {
   // Buttons drop and the answer shows wherever the card was settled.
   const settledEdits = async (conn) => {
     const runner = runners.get(conn.id)
-    const data = runtimes.get(conn.id)?.data
+    const editHeld = runtimes.get(conn.id)
+    const data = editHeld?.data
     if (!isRunnerEpochLive(conn.id, runner) || runner?.handle?.edit === undefined || data === undefined) return
+    const editEpoch = runtimeEpoch
+    const editStillLive = () => runtimeEpoch === editEpoch && runtimes.get(conn.id) === editHeld && !isHeldLeaseStale(conn.id, editHeld) && hasWriteLease()
     const pending = []
     for (const [cardKey, entries] of Object.entries(data.cards)) {
       for (const entry of entries) {
@@ -3341,15 +3398,16 @@ export function install(rt) {
           editPromise = Promise.reject(error)
         }
         const tracked = trackOutbound(editPromise.then(() => {
+          if (!editStillLive()) return
           entry.edited = true
           scheduleWrite(conn.id)
         }, (error) => {
-          if (isPermanentEditError(error)) {
+          if (isPermanentEditError(error) && editStillLive()) {
             entry.edited = true
             scheduleWrite(conn.id)
           }
         }).finally(() => {
-          inFlightEdits.delete(editKey)
+          if (runtimeEpoch === editEpoch) inFlightEdits.delete(editKey)
         }))
         pending.push(tracked)
       }
@@ -3358,9 +3416,11 @@ export function install(rt) {
   }
   // A card answered on the computer leaves the state; its IM copy settles too.
   const settleGone = async () => {
+    if (!hasWriteLease()) return
     for (const conn of Object.values(connections())) {
-      const data = runtimes.get(conn.id)?.data
-      if (data === undefined) continue
+      const held = runtimes.get(conn.id)
+      if (held === undefined || isHeldLeaseStale(conn.id, held)) continue
+      const data = held.data
       let touched = false
       let needsEdit = false
       const openIds = new Set(Object.values(state.questions ?? {}).map(question => `q:${question.id}`))
@@ -3745,7 +3805,12 @@ export function install(rt) {
       // connection runtime. A runner that was stopped or replaced must never
       // write through it anymore: its late write would move the cursor the
       // replacement runner reads, skipping or re-reading updates behind it.
-      const adapterAlive = () => runners.get(conn.id) === runner && runner.stopped !== true && runtimeEpoch === envEpoch
+      const adapterAlive = () => runners.get(conn.id) === runner
+        && runner.stopped !== true
+        && runtimeEpoch === envEpoch
+        && hasWriteLease()
+        && runtimes.get(conn.id) === envHeld
+        && !isHeldLeaseStale(conn.id, envHeld)
       const runtimeWrite = env.runtime?.set
       env.runtime = {
         get: env.runtime?.get ?? (() => ({})),
@@ -3941,7 +4006,18 @@ export function install(rt) {
           const allowRetry = retryRecovery === true || retryRecoveryId === conn.id
           if (!allowRetry && recoveryAwaitingRetry.has(conn.id)) continue
           await start(conn, { retryRecovery: allowRetry })
-        } else if (!wants && runners.has(conn.id)) await stop(conn.id)
+        } else if (!wants && runners.has(conn.id)) {
+          await stop(conn.id)
+        } else if (wants && runners.has(conn.id)) {
+          const liveRunner = runners.get(conn.id)
+          if (isRunnerEpochLive(conn.id, liveRunner) && liveRunner?.handle !== undefined) {
+            for (const [chatKey, queue] of liveRunner.queues.entries()) {
+              if (!queue.draining && queue.retry === undefined && !queue.removed && queue.jobs.length > 0) {
+                void drain(conn, chatKey)
+              }
+            }
+          }
+        }
       }
       for (const id of [...runners.keys()]) if (conns[id] === undefined) await stop(id)
       for (const id of [...statuses.keys()]) if (conns[id] === undefined) { statuses.delete(id); sendStatuses.delete(id) }
