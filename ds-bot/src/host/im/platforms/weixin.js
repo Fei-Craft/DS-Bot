@@ -71,17 +71,33 @@ const classifyIlinkCode = (raw) => {
   return { zero: false, numeric: Number.NaN, code: typeof raw === 'boolean' ? String(raw) : 'invalid' }
 }
 
+// Priority for selecting a single actionable error code when an iLink envelope
+// carries non-zero values in both `ret` and `errcode`:
+//   4: SESSION_EXPIRED (-14) — session is dead, must stop immediately
+//   3: auth refusal (401/403) — token refused, poll() must stop instead of retrying
+//   2: other permanent / unreadable errors
+//   1: rate limit (429) — transient with Retry-After
+//   0: other transient errors (-1)
+// Within the same tier, `errcode` (business code) wins over `ret` (RPC envelope).
+const ilinkCodePriority = (numeric) => {
+  if (numeric === SESSION_EXPIRED) return 4
+  if (numeric === 401 || numeric === 403) return 3
+  if (!isTransientCode(numeric)) return 2
+  if (numeric === 429) return 1
+  return 0
+}
+
 // iLink JSON envelopes can carry both `ret` and `errcode` (for example
 // `{ ret: 0, errcode: -14 }` or `{ ret: 0, errcode: -2 }`). Plain `ret ?? errcode`
 // stops at `ret: 0` and masks a non-zero `errcode`. Inspect both fields: return
-// any non-zero/unreadable code (preferring SESSION_EXPIRED over other codes,
-// permanent errors over transient ones, 429 over -1, and `errcode` over `ret`),
-// return `0` only when at least one field is present and every present field is
-// zero, and return `undefined` when neither field is set.
+// the highest-priority non-zero/unreadable code, return `0` only when at least
+// one field is present and every present field is zero, and return `undefined`
+// when neither field is set.
 const ilinkErrorCode = (answer) => {
   if (answer === null || typeof answer !== 'object') return undefined
   let sawZero = false
   let chosen
+  let chosenPriority = -1
   for (const raw of [answer.errcode, answer.ret]) {
     const parsed = classifyIlinkCode(raw)
     if (parsed === null) continue
@@ -89,11 +105,10 @@ const ilinkErrorCode = (answer) => {
       sawZero = true
       continue
     }
-    if (parsed.numeric === SESSION_EXPIRED) return parsed.code
-    if (chosen === undefined) {
+    const priority = ilinkCodePriority(parsed.numeric)
+    if (priority > chosenPriority) {
       chosen = parsed
-    } else if (isTransientCode(chosen.numeric) && (!isTransientCode(parsed.numeric) || parsed.numeric === 429)) {
-      chosen = parsed
+      chosenPriority = priority
     }
   }
   if (chosen !== undefined) return chosen.code
@@ -911,7 +926,10 @@ export default {
           } else if (wait !== undefined) {
             env.log?.warn?.('ds-bot im: weixin session start failed, retrying: %s', reason)
           }
-          await sleep(wait ?? (hasCustomDelays ? delays.at(-1) : retryDelay(attempt)), stopping.signal)
+          const retryAfterMs = Number.isFinite(error?.retryAfter) && error.retryAfter > 0
+            ? Math.min(error.retryAfter * 1000, 5 * 60_000)
+            : undefined
+          await sleep(retryAfterMs ?? wait ?? (hasCustomDelays ? delays.at(-1) : retryDelay(attempt)), stopping.signal)
         }
       }
       if (!stopped) void poll()

@@ -1794,7 +1794,8 @@ test('WeChat surfaces non-zero errcode even when ret is 0 across send, media, po
     assert.equal(startFake.calls.filter(c => c.path === '/ilink/bot/getupdates').length, 0, 'poll must not start when notifystart returns ret:0 errcode:-14')
   }
 
-  // 4) poll(): { ret: 0, errcode: -14 } emits SESSION_EXPIRED error once and stops cleanly (no malformed-msgs spin).
+  // 4) poll(): { ret: 0, errcode: -14 } emits SESSION_EXPIRED error once and stops cleanly (no malformed-msgs spin);
+  //    { ret: 401, errcode: -2 } and { ret: 403, errcode: -2 } preserve token refusal priority and stop polling once.
   {
     const pollFake = await fakeIlink()
     t.after(() => pollFake.close())
@@ -1806,6 +1807,55 @@ test('WeChat surfaces non-zero errcode even when ret is 0 across send, media, po
     assert.match(String(failed?.error), /session expired/i)
     assert.equal(warns.some(line => /malformed message list/i.test(line)), false)
     assert.equal(pollFake.calls.filter(c => c.path === '/ilink/bot/getupdates').length, 1)
+  }
+  for (const authCode of [401, 403]) {
+    const authFake = await fakeIlink()
+    t.after(() => authFake.close())
+    authFake.replies.updates = { ret: authCode, errcode: -2, errmsg: 'token refused' }
+    const { env: watched, statuses } = tracked(authFake)
+    const handle = weixin.connect(FIELDS, watched, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => handle.stop())
+    const failed = await until(() => statuses.find(s => s.state === 'error'))
+    assert.match(String(failed?.error), new RegExp(String(authCode)))
+    await new Promise(done => setTimeout(done, 80))
+    assert.equal(authFake.calls.filter(c => c.path === '/ilink/bot/getupdates').length, 1, `poll must stop after single ${authCode} refusal even with errcode:-2`)
+  }
+
+  // 4b) startSession(): { ret: 0, errcode: 429 } with Retry-After honors server delay instead of immediate 10ms retry.
+  {
+    const retryFake = await fakeIlink()
+    t.after(() => retryFake.close())
+    retryFake.replies.updates = { ret: 0, errcode: 0, msgs: [], get_updates_buf: 'c1' }
+    const baseRetryEnv = env(retryFake)
+    const startTimes = []
+    let startAttempts = 0
+    const statuses = []
+    const rateStartEnv = {
+      ...baseRetryEnv,
+      log: { warn: () => {} },
+      fetch: async (url, init) => {
+        if (String(url).endsWith('/ilink/bot/msg/notifystart')) {
+          startTimes.push(Date.now())
+          startAttempts += 1
+          if (startAttempts === 1) {
+            return new Response(JSON.stringify({ ret: 0, errcode: 429 }), {
+              status: 200,
+              headers: { 'content-type': 'application/json', 'retry-after': '1' },
+            })
+          }
+          return new Response(JSON.stringify({ ret: 0, errcode: 0 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return baseRetryEnv.fetch(url, init)
+      },
+    }
+    const handle = weixin.connect(FIELDS, rateStartEnv, { onMessage: () => {}, onAction: () => {}, onStatus: s => statuses.push(s) })
+    t.after(() => handle.stop())
+    await until(() => statuses.some(s => s.state === 'ready'))
+    assert.equal(startAttempts, 2)
+    assert.ok(startTimes[1] - startTimes[0] >= 700, `expected Retry-After delay >= 700ms before retry, got ${startTimes[1] - startTimes[0]}ms`)
   }
 
   // 5) send(), sendImage(), sendFile(), getuploadurl, typing: { ret: 0, errcode: ... } never silently succeeds.
