@@ -2323,7 +2323,7 @@ export function install(rt) {
     const auxAllowed = auxParsed?.model
       && rt.isLocalAgentRoute?.(auxParsed.provider) !== true
       && (rt.isPrivate?.(botId) !== true || auxParsed.provider === own.provider)
-    const askStewardOn = async (route) => {
+    const askStewardOn = async (route, timeoutMs = STEWARD_TIMEOUT_MS) => {
       const askOnce = async (plan) => {
         const { effort, limit } = plan
         const callOptions = {
@@ -2338,7 +2338,7 @@ export function install(rt) {
           // checkpoint itself, so gateways that refuse 'compaction' still answer it,
           // while its usage stays in the "Compaction and handoff" bucket through the tag.
           purpose: 'steward',
-          signal: AbortSignal.timeout(STEWARD_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         }
         const assembler = await (rt.assembleLlm ? rt.assembleLlm(callOptions) : assembleLlmStream(ctx, callOptions, { backoff: rt.config?.llmRetryBackoff }))
         const finish = assembler.finish
@@ -2359,8 +2359,11 @@ export function install(rt) {
       }
     }
     if (auxAllowed && (auxParsed.provider !== own.provider || auxParsed.model !== own.model)) {
+      // Cap the optional auxiliary attempt to half the steward budget so a hung
+      // auxiliary provider never doubles total steward latency before fallback.
+      const auxTimeoutMs = Math.min(STEWARD_TIMEOUT_MS, Math.max(5_000, Math.floor(STEWARD_TIMEOUT_MS / 2)))
       try {
-        const decision = await askStewardOn(auxParsed)
+        const decision = await askStewardOn(auxParsed, auxTimeoutMs)
         if (decision !== undefined) return decision
         rt.warn('ds-bot: steward on auxiliary model %s/%s returned unparseable reply, falling back to session model', auxParsed.provider, auxParsed.model)
       } catch (error) {

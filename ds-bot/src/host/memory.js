@@ -3369,8 +3369,11 @@ export function install(rt) {
 
   const auxiliaryShot = async (bot, system, text, tag, options = {}) => {
     const auxRoute = auxiliaryModelRoute(bot)
-    const { validate, fallbackText, ...shotOpts } = options
-    const resolveFallback = async () => (typeof fallbackText === 'function' ? await fallbackText() : (fallbackText ?? text))
+    const { validate, fallbackText, onFallback, ...shotOpts } = options
+    const resolveFallback = async () => {
+      onFallback?.()
+      return typeof fallbackText === 'function' ? await fallbackText() : (fallbackText ?? text)
+    }
     if (auxRoute === undefined) return botShot(bot, system, await resolveFallback(), tag, shotOpts)
     // Compare against the Bot's fully resolved effective route (including catalog
     // default when bot.model/appliedModel/defaultBotModel are all unset) so an
@@ -3529,7 +3532,11 @@ export function install(rt) {
       const budget = await panelBudget(keeper)
       const fullBudget = await panelBudget(keeper, { includeAuxiliary: false })
       if (panel.group && rt.groupVaultUnavailable?.()) return
-      const buildSummaryPrompt = (limit) => projectMemory(panel.group ? panel.id : undefined, panel.group
+      // Pre-redact both the auxiliary prompt and the expanded fallback prompt using the
+      // live group session ID BEFORE the async auxiliary call, so even if the group is
+      // deleted mid-flight the fallback model never receives unredacted vault text.
+      const redactGroup = value => (panel.group ? (rt.redactGroupVault?.(panel.tag.sessionId, value) ?? value) : value)
+      const buildSummaryPrompt = (limit) => redactGroup(panel.group
         ? groupSummaryRequest({ name: panel.name, lines: boundedSummaryLines(loaded.group, limit, day), language })
         : summaryRequest({
             name: panel.name,
@@ -3538,7 +3545,7 @@ export function install(rt) {
             language,
           }))
       const request = buildSummaryPrompt(budget)
-      const fallbackText = fullBudget > budget ? () => buildSummaryPrompt(fullBudget) : undefined
+      const fallbackText = fullBudget > budget ? buildSummaryPrompt(fullBudget) : undefined
       const raw = await auxiliaryShot(keeper, SUMMARY_SYSTEM, request, panel.tag, { fallbackText })
       if (panel.group && rt.groupVaultUnavailable?.()) return
       const text = panel.group ? rt.redactGroupVault?.(panel.tag.sessionId, raw) ?? raw : raw
@@ -3604,13 +3611,17 @@ export function install(rt) {
     const fullBudget = await panelBudget(panel.keeper, { includeAuxiliary: false })
     const loadedScopes = await settled(async () => Promise.all(Object.entries(panel.scopes).map(async ([tag, scope]) => [tag, await loadScopeAsync(scope)])))
     let { numbered, left } = boundedAskEntries(loadedScopes, text, budget)
-    const buildAskPrompt = (entries, omitted) => projectMemory(panel.group ? panel.id : undefined, askRequest({ name: panel.name, group: panel.group, numbered: entries, left: omitted, language: languageNow(), text }))
+    // Pre-redact both the auxiliary prompt and the expanded fallback prompt using the
+    // live group session ID BEFORE the async auxiliary call so mid-flight group deletion
+    // can never expose unredacted group vault text on fallback.
+    const redactGroup = value => (panel.group ? (rt.redactGroupVault?.(panel.tag.sessionId, value) ?? value) : value)
+    const buildAskPrompt = (entries, omitted) => redactGroup(askRequest({ name: panel.name, group: panel.group, numbered: entries, left: omitted, language: languageNow(), text }))
     const request = buildAskPrompt(numbered, left)
-    const fallbackText = fullBudget > budget ? () => {
-      const expanded = boundedAskEntries(loadedScopes, text, fullBudget)
-      numbered = expanded.numbered
-      left = expanded.left
-      return buildAskPrompt(numbered, left)
+    const expandedPlan = fullBudget > budget ? boundedAskEntries(loadedScopes, text, fullBudget) : undefined
+    const fallbackText = expandedPlan !== undefined ? buildAskPrompt(expandedPlan.numbered, expandedPlan.left) : undefined
+    const onFallback = expandedPlan !== undefined ? () => {
+      numbered = expandedPlan.numbered
+      left = expandedPlan.left
     } : undefined
     const attemptedAskJson = (rawText) => rawText.startsWith('{')
       || /```json\b/i.test(rawText)
@@ -3627,7 +3638,7 @@ export function install(rt) {
       if (attemptedAskJson(trimmed) && parsed.reply === trimmed) return false
       return parsed.reply !== ''
     }
-    const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), request, panel.tag, { validate: isUsableAskReply, fallbackText }))
+    const answer = parseAsk(await auxiliaryShot(panel.keeper, askSystem(panel.group), request, panel.tag, { validate: isUsableAskReply, fallbackText, onFallback }))
     const meta = { source: 'memory panel', by: 'user', added: today() }
     const home = panel.group ? 'group' : 'own'
     const changes = []
