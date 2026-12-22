@@ -855,6 +855,31 @@ test('chunkMarkdown closes and reopens fenced code blocks across splits preservi
   // Tiny limit (1 UTF-16 unit) with astral emoji makes forward progress without looping or splitting surrogate pairs.
   const tiny = chunkMarkdown('\u{1F600}\u{1F601}', 1, { unit: 'utf16' })
   assert.deepEqual(tiny, ['\u{1F600}', '\u{1F601}'])
+
+  // Single-line triple-backtick inline code span exceeding `limit` must NOT be misclassified as a fenced code block.
+  const longInlineCode = '```' + 'a '.repeat(995) + 'a ' + 'b'.repeat(500) + '```'
+  const inlineChunks = chunkMarkdown(longInlineCode, 2000, { unit: 'utf16' })
+  assert.equal(inlineChunks.length, 2, 'single-line inline code span splits cleanly without bogus fences or chunk amplification')
+  assert.ok(!inlineChunks[0].endsWith('\n```'), 'must not inject bogus closing fence into inline code span')
+  assert.ok(!inlineChunks[1].startsWith('```a '), 'must not inject bogus reopening fence into inline code span')
+  assert.equal(inlineChunks.join(' '), longInlineCode)
+
+  // Real fenced block whose opening info line exceeds `limit` must not inject bogus fences mid-info-line.
+  const hugeInfoLine = '```' + 'info '.repeat(500) + '\nconsole.log(1)\n```'
+  const hugeInfoChunks = chunkMarkdown(hugeInfoLine, 2000, { unit: 'utf16' })
+  assert.ok(hugeInfoChunks.length <= 3, `huge info-string fence should not amplify chunks (got ${hugeInfoChunks.length})`)
+  for (const c of hugeInfoChunks) assert.ok(c.length <= 2000)
+
+  // Real fenced block whose opening info line nearly fills `limit` drops the info string on continuation chunks
+  // instead of repeating ~1990 chars per chunk and amplifying a ~6 KB message into hundreds of chunks.
+  const nearLimitFence = '```' + 'x'.repeat(1985) + '\n' + 'const y = 1;\n'.repeat(300) + '```'
+  const nearLimitChunks = chunkMarkdown(nearLimitFence, 2000, { unit: 'utf16' })
+  assert.ok(nearLimitChunks.length <= 6, `near-limit info-string fence must not amplify chunks (got ${nearLimitChunks.length})`)
+  for (const c of nearLimitChunks) {
+    assert.ok(c.length <= 2000, `chunk exceeded 2000: ${c.length}`)
+    assert.ok(c.endsWith('\n```') || c.endsWith('```'), 'every chunk remains properly closed')
+  }
+  assert.ok(nearLimitChunks[1].startsWith('```\n'), 'continuation chunk reopens with bare marker to avoid amplification')
 })
 
 test('chunkTelegram closes CRLF fenced code blocks cleanly so following prose formats normally', () => {

@@ -1365,13 +1365,11 @@ export function install(rt) {
   const refresh = async () => {
     const readOnlyState = () => (typeof rt.readOnly === 'function' ? rt.readOnly() : readOnly())
     const wasWritable = readOnlyState() === undefined
-    const serialBefore = lockLeaseSerial
     await refreshCore()
     const isWritable = readOnlyState() === undefined
     const tookOver = !wasWritable && isWritable
-    const leaseChanged = lockLeaseSerial !== serialBefore
     for (const hook of [...refreshHooks]) {
-      await hook({ wasWritable, writable: isWritable, tookOver, leaseChanged })
+      await hook({ wasWritable, writable: isWritable, tookOver })
     }
   }
 

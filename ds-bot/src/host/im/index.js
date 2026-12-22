@@ -5514,11 +5514,12 @@ export function install(rt) {
       void trackOutbound(resetForLockChange().catch(() => {}))
     }
   })
-  const offRefresh = rt.onRefresh?.(async ({ wasWritable, writable, tookOver, leaseChanged } = {}) => {
+  const offRefresh = rt.onRefresh?.(async ({ wasWritable, writable, tookOver } = {}) => {
     if (stopped) return
-    if (tookOver === true || leaseChanged === true || (wasWritable === true && writable === false) || (writable === false && (runners.size > 0 || runtimes.size > 0))) {
+    const leaseChanged = [...runtimes.entries()].some(([id, held]) => held.lease !== undefined && !verifyWriteLease(held.lease, id, false))
+    if (tookOver === true || leaseChanged || (wasWritable === true && writable === false) || (writable === false && (runners.size > 0 || runtimes.size > 0))) {
       await resetForLockChange()
-      if ((tookOver === true || (writable === true && leaseChanged === true)) && !stopped) void trackOutbound(sync({ retryRecovery: true }).catch(() => {}))
+      if ((tookOver === true || (writable === true && leaseChanged)) && !stopped) void trackOutbound(sync({ retryRecovery: true }).catch(() => {}))
     }
   })
 

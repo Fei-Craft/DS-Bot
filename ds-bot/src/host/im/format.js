@@ -723,10 +723,10 @@ function withoutBlankEdges(text) {
 
 const measureLength = (text, unit) => (unit === 'utf16' ? text.length : points(text))
 
-function activeMarkdownFence(text) {
+function activeMarkdownFence(text, upto = text.length) {
   let fence = null
   let lineStart = 0
-  while (lineStart < text.length) {
+  while (lineStart < upto) {
     const nl = text.indexOf('\n', lineStart)
     const rawEnd = nl === -1 ? text.length : nl
     const lineEnd = rawEnd > lineStart && text[rawEnd - 1] === '\r' ? rawEnd - 1 : rawEnd
@@ -741,11 +741,12 @@ function activeMarkdownFence(text) {
           closeLine: `${open[1]}${open[2]}`,
           start: lineStart,
           bodyStart: nl === -1 ? text.length : nl + 1,
+          hasNewline: nl !== -1,
         }
       }
     } else {
       const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
-      if (close !== null && close[1][0] === fence.ch && close[1].length >= fence.len) {
+      if (close !== null && close[1][0] === fence.ch && close[1].length >= fence.len && lineEnd <= upto) {
         fence = null
       }
     }
@@ -828,17 +829,23 @@ export function chunkMarkdown(markdown, limit, { unit = 'code-point' } = {}) {
       const space = rest.lastIndexOf(' ', at)
       if (space > half) at = space
     }
-    const fence = activeMarkdownFence(rest.slice(0, at))
+    const fence = activeMarkdownFence(rest, at)
     if (fence !== null) {
       const closeSuffix = `\n${fence.closeLine}`
-      const reopenPrefix = `${fence.openLine}\n`
       const closeCost = measureLength(closeSuffix, unit)
+      const fullReopenPrefix = `${fence.openLine}\n`
+      const fullReopenCost = measureLength(fullReopenPrefix, unit)
+      // Drop an oversized info string on reopened continuation chunks so a huge
+      // opening line cannot consume almost the whole budget and amplify chunk count.
+      const reopenPrefix = fullReopenCost + closeCost > Math.floor(limit / 2)
+        ? `${fence.closeLine}\n`
+        : fullReopenPrefix
       const reopenCost = measureLength(reopenPrefix, unit)
       const canBreakBeforeFence = fence.start > 0 && rest.slice(0, fence.start).trim() !== ''
-      const wholeFenceEnd = canBreakBeforeFence ? findMarkdownFenceEnd(rest, fence.bodyStart, fence) : -1
-      const wholeFenceFits = canBreakBeforeFence && fits(rest.slice(fence.start, wholeFenceEnd))
+      const wholeFenceEnd = canBreakBeforeFence && fence.hasNewline ? findMarkdownFenceEnd(rest, fence.bodyStart, fence) : -1
+      const wholeFenceFits = canBreakBeforeFence && fence.hasNewline && fits(rest.slice(fence.start, wholeFenceEnd))
       const innerBudget = limit - closeCost
-      const canSplitFence = innerBudget > 0 && reopenCost + closeCost < limit
+      const canSplitFence = fence.hasNewline && innerBudget > 0 && reopenCost + closeCost < limit
       if (wholeFenceFits) {
         at = fence.start
       } else if (canSplitFence) {
