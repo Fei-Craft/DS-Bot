@@ -19,6 +19,7 @@ import { reducedMotion, useLinger } from './motion.js'
 import { OpeningCover, openingModel } from './opening.js'
 import { OverlayBoundary } from './overlay-boundary.js'
 import { SideAppOpens } from './side-app-opens.js'
+import { mainViewSessionOf } from './text.js'
 import { settingsOwnsKeyboard } from './overlay-hooks.js'
 
 // How long a closing dialog or menu stays for its exit (see their [data-leaving] CSS).
@@ -47,7 +48,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const frameSnap = useReadFrame(value => value)
   const pref = useReadSidebarPref(value => value)
   const updateNotesUrl = useReadUpdate(value => value?.notesUrl ?? null)
-  const current = useSessions(list => Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
+  const current = useSessions(list => mainViewSessionOf(list)?.id ?? null)
   // An open panel follows the conversation in the main view. Only a change of the
   // main view moves it, so opening details for another id (Rename) is not undone.
   const previous = useRef(current)
