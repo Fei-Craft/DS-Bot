@@ -82894,7 +82894,7 @@ function earlierCursorKey(cursor) {
     return null;
   }
 }
-function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
+function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null, onProgrammaticScroll = null }) {
   const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards);
   const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null;
   const partIndexFor = (cursor) => {
@@ -83033,10 +83033,17 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
     }
     return void 0;
   }, [jumpState, view, sessionId]);
+  const onProgrammaticScrollRef = (0, import_react67.useRef)(onProgrammaticScroll);
+  onProgrammaticScrollRef.current = onProgrammaticScroll;
   (0, import_react67.useLayoutEffect)(() => {
     const pending = restore.current;
     restore.current = null;
-    if (pending) pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd;
+    if (pending) {
+      const beforeTop = pending.scroller.scrollTop;
+      pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd;
+      const applied = pending.scroller.scrollTop - beforeTop;
+      if (applied !== 0) onProgrammaticScrollRef.current?.(applied);
+    }
   }, [view.pages]);
   (0, import_react67.useEffect)(() => {
     const node = top.current;
@@ -83057,6 +83064,38 @@ function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot 
     ...current2,
     pages: current2.pages.map((page) => ({ ...page, btw: page.btw.filter((card) => card?.id !== cardId) }))
   })), []);
+  const viewRef = (0, import_react67.useRef)(view);
+  viewRef.current = view;
+  const loadRef = (0, import_react67.useRef)(load);
+  loadRef.current = load;
+  if (restoreRef) {
+    restoreRef.current = {
+      sessionId,
+      loading: view.loading || view.sessionId !== sessionId,
+      failed: view.failed && view.sessionId === sessionId,
+      hasMore: view.sessionId === sessionId && Boolean(view.cursor),
+      isBusy: () => busy.current,
+      loadMore: () => {
+        const cur = viewRef.current;
+        if (busy.current || cur.sessionId !== sessionId || cur.loading || cur.failed || !cur.cursor) return false;
+        loadRef.current(cur.cursor);
+        return true;
+      }
+    };
+  }
+  (0, import_react67.useEffect)(() => {
+    if (typeof onRestoreState === "function") {
+      onRestoreState({
+        sessionId,
+        loading: view.loading || view.sessionId !== sessionId,
+        failed: view.failed && view.sessionId === sessionId,
+        hasMore: view.sessionId === sessionId && Boolean(view.cursor)
+      });
+    }
+  }, [sessionId, view.sessionId, view.loading, view.failed, view.cursor, view.pages, onRestoreState]);
+  (0, import_react67.useEffect)(() => () => {
+    if (restoreRef?.current?.sessionId === sessionId) restoreRef.current = null;
+  }, [sessionId, restoreRef]);
   const { items, hasContent } = earlierItems(view.pages, view);
   return (0, import_react67.createElement)(
     "div",
@@ -118580,6 +118619,127 @@ function installHeaderNavigation(slots, face2, component, priority, {
   };
 }
 
+// src/client/bot-conversation-active.js
+init_text();
+var BOT_ACTIVE_VIEW_TARGET = "ds-bot:active";
+var NOOP = () => {
+};
+var isTeamSession = (snap, sessionId) => Boolean(
+  sessionId !== void 0 && (snap?.byId?.[sessionId] !== void 0 || snap?.roomsById?.[sessionId] !== void 0)
+);
+function installBotConversationActive({ uiConversation, sessions: sessions2, roster }) {
+  if (typeof uiConversation?.views?.register !== "function" || typeof uiConversation?.binding !== "function" || typeof sessions2?.binding !== "function") {
+    return NOOP;
+  }
+  let disposed = false;
+  const activated = /* @__PURE__ */ new WeakSet();
+  const sessionUnsubs = /* @__PURE__ */ new Map();
+  const disposeView = uiConversation.views.register({
+    target: BOT_ACTIVE_VIEW_TARGET,
+    create: () => ({
+      empty: true,
+      replace: () => true,
+      apply: () => true
+    }),
+    isActive: () => true
+  });
+  const stopWatchingSession = (sessionId) => {
+    const entry = sessionUnsubs.get(sessionId);
+    if (entry !== void 0) {
+      sessionUnsubs.delete(sessionId);
+      entry.off();
+    }
+  };
+  const activateIfBlank = (sessionId, row) => {
+    if (disposed || !sessionId) return;
+    let binding;
+    try {
+      binding = sessions2.binding(sessionId);
+    } catch {
+      return;
+    }
+    if (binding === void 0) return;
+    const existingWatch = sessionUnsubs.get(sessionId);
+    if (existingWatch !== void 0 && existingWatch.binding !== binding) {
+      stopWatchingSession(sessionId);
+    }
+    if (activated.has(binding)) {
+      stopWatchingSession(sessionId);
+      return;
+    }
+    const snap = binding.session?.getSnapshot?.();
+    const summaryBlank = row?.blank;
+    const isBlank = summaryBlank === true || snap?.blank === true && snap?.openState === "open";
+    if (isBlank) {
+      stopWatchingSession(sessionId);
+      activated.add(binding);
+      try {
+        uiConversation.binding(binding).activate(BOT_ACTIVE_VIEW_TARGET);
+      } catch {
+        activated.delete(binding);
+      }
+      return;
+    }
+    const unsettled = snap?.openState === "cold" || snap?.openState === "loading" || snap?.openState === "error";
+    if (unsettled && typeof binding.session?.subscribe === "function" && !sessionUnsubs.has(sessionId)) {
+      const off = binding.session.subscribe(() => {
+        if (disposed) return;
+        if (sessionUnsubs.get(sessionId)?.binding !== binding) return;
+        const latest = binding.session?.getSnapshot?.();
+        if (latest?.openState === "open") {
+          stopWatchingSession(sessionId);
+        }
+        sync2();
+      });
+      sessionUnsubs.set(sessionId, { binding, off });
+    }
+  };
+  const sync2 = () => {
+    if (disposed) return;
+    const rosterSnap = roster?.getSnapshot?.();
+    if (!rosterSnap?.ready) return;
+    const byId = sessions2.list?.getSnapshot?.()?.byId ?? {};
+    const candidateIds = /* @__PURE__ */ new Set();
+    for (const row of Object.values(byId)) {
+      if (isTeamSession(rosterSnap, row?.id)) candidateIds.add(row.id);
+    }
+    for (const bot of rosterSnap.bots ?? []) {
+      const id = currentPart(bot);
+      if (id) candidateIds.add(id);
+    }
+    for (const room2 of rosterSnap.rooms ?? []) {
+      const id = room2?.sessionId ?? room2?.id;
+      if (id) candidateIds.add(id);
+    }
+    const activeIds = /* @__PURE__ */ new Set();
+    for (const id of candidateIds) {
+      let binding;
+      try {
+        binding = sessions2.binding(id);
+      } catch {
+        continue;
+      }
+      if (binding === void 0) continue;
+      activeIds.add(id);
+      activateIfBlank(id, byId[id]);
+    }
+    for (const id of Array.from(sessionUnsubs.keys())) {
+      if (!activeIds.has(id)) stopWatchingSession(id);
+    }
+  };
+  const offList = sessions2.list?.subscribe?.(sync2) ?? NOOP;
+  const offRoster = roster?.subscribe?.(sync2) ?? NOOP;
+  sync2();
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    offList();
+    offRoster();
+    for (const id of Array.from(sessionUnsubs.keys())) stopWatchingSession(id);
+    disposeView();
+  };
+}
+
 // src/client/file-target.js
 function presentedFileTarget(actionUrl) {
   if (typeof actionUrl !== "string" || !actionUrl.includes("?")) return null;
@@ -130313,6 +130473,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => installCompiledStyles(ANNOTATION_CSS, "text-annotation"),
     () => installMentions(),
     () => installAtMenu(),
+    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, roster }),
     installHeader,
     () => shadow("conversation.chat.text-interaction", { key: "quote", priority: BOT_PRIORITY, locale: "messageQuotes", inject: face2 }, TextSelectionAction),
     () => shadow("conversation.chat.node", { key: "assistant-step", priority: BOT_PRIORITY, locale: "chat", inject: assistantFace }, AssistantCell),
