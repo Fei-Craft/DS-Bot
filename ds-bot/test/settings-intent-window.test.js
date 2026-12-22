@@ -684,3 +684,41 @@ test('the rim map bends only the edge, toward the middle', () => {
   assert.ok(at(0, 20)[0] > 128 && at(99, 20)[0] < 128)
   assert.ok(at(50, 0)[1] > 128 && at(50, 39)[1] < 128)
 })
+
+test('full settings keeps a fixed console height across pages and never uses SVG refraction', async () => {
+  const prevWidth = window.innerWidth
+  const prevHeight = window.innerHeight
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+  try {
+    const ui = await open({ page: 'appearance' })
+    const pane = ui.$('.bt-liquid')
+    const sheet = ui.$('.bt-intent-sheet.bt-settings')
+    assert.ok(pane.hasAttribute('data-plain'), 'full settings uses a plain solid surface without backdrop blur')
+    assert.equal(ui.$('.bt-liquid-defs'), null, 'no SVG displacement filter overhead')
+    assert.equal(ui.$('.bt-intent-aura'), null, 'no hidden blurred aura layer in full settings mode')
+    const initialHeight = sheet.style.height
+    assert.equal(initialHeight, '820px')
+    // Typing and clearing in full settings never changes the console frame height.
+    await ui.type('show thinking')
+    await ui.wait(220)
+    assert.equal(sheet.style.height, initialHeight)
+    await ui.escape()
+    assert.equal(sheet.style.height, initialHeight)
+    // Stylesheet is installed once in document.head rather than remounted per open.
+    assert.equal(window.document.head.querySelectorAll('style[data-ds-bot="settings-intent"]').length, 1)
+  } finally {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })
+  }
+})
+
+test('intentCatalog builds a reusable searchIndex shared by previewRows', () => {
+  const context = { roster: makeRoster(withApps), actions: { providers: async () => {} }, extra: [], hasSurface: true, pageAvailable: () => true }
+  const catalog = intentCatalog(context)
+  assert.ok(Array.isArray(catalog.searchIndex?.settings) && catalog.searchIndex.settings.length > 0)
+  assert.ok(Array.isArray(catalog.searchIndex?.entities) && catalog.searchIndex.entities.length > 0)
+  assert.ok(Array.isArray(catalog.namedEntries) && catalog.namedEntries.length > 0)
+  const ids = previewRows('font size 16, github', context, catalog).map(row => row.id)
+  assert.deepEqual(ids, ['font-size', 'go:app:github'])
+})

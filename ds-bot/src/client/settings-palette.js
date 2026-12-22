@@ -521,15 +521,15 @@ export function entityEntries({ roster, dsh, device, pageAvailable = () => true 
 // The hits for one query, in the order the list shows them: settings (exact/title hits before
 // keyword-only hits), apps and plugins, Bots, group chats, then models with the batch switch
 // beside each one.
-export function searchHits(query, context) {
+export function searchHits(query, context, index = null) {
   const plan = buildQueryPlan(query)
   if (plan.tokens.length === 0) return []
   const { roster } = context
   const named = text => matchesTokens(text, plan.tokens) || (plan.core !== '' && text.includes(plan.core))
-  const entities = entityEntries(context).filter(entry => named(entry.haystack)).slice(0, PER_KIND)
+  const entities = (index?.entities ?? entityEntries(context)).filter(entry => named(entry.haystack)).slice(0, PER_KIND)
   // A page that came up for a word in its keywords gives way to the thing of that name.
   const covered = new Set(entities.map(entry => entry.page))
-  const scoredSettings = settingEntries(context)
+  const scoredSettings = (index?.settings ?? settingEntries(context))
     .map((entry, order) => ({ entry, score: matchSetting(entry, plan), order }))
     .filter(item => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page)))
     .sort((a, b) => (b.score - a.score) || (a.order - b.order))

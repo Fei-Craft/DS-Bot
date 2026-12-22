@@ -28,6 +28,13 @@ const defaultLoadEngineSettings = createChunkLoader(
   () => import('./engine-settings.js'),
   ENGINE_SETTINGS_CHUNK_RE,
 )
+let registeredEngineLazies = []
+export function preloadEngineSettingsChunk() {
+  if (registeredEngineLazies.length > 0) {
+    return Promise.all(registeredEngineLazies.map(lazy => lazy.preload?.().catch(() => null)))
+  }
+  return defaultLoadEngineSettings(0).catch(() => null)
+}
 const LazySelectMenu = createRetryableLazy(
   createChunkLoader(
     () => import('../../../ds-bot/src/client/select-menu.js'),
@@ -165,6 +172,18 @@ export function applyEngineSettingsPlugin(ctx, { loadEngineSettings = defaultLoa
   const LazyArchivedSessionsSection = createRetryableLazy(loadWithRetry, mod => mod.ArchivedSessionsPage)
   const LazyDefaultPermissionItem = createRetryableLazy(loadWithRetry, mod => mod.DefaultPermissionPresetItem)
   const LazyNotificationsItem = createRetryableLazy(loadWithRetry, mod => mod.NotificationsRow)
+  if (loadEngineSettings === defaultLoadEngineSettings) {
+    registeredEngineLazies = [
+      LazyAccountSection,
+      LazyWebSearchSection,
+      LazyPluginsSection,
+      LazyEngineDiagnosticsSection,
+      LazyAgentPresetsSection,
+      LazyArchivedSessionsSection,
+      LazyDefaultPermissionItem,
+      LazyNotificationsItem,
+    ]
+  }
 
   ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'account', priority: 10, meta: { labelKey: 'Account' } }, LazyAccountSection)
   ctx.slot({ name: SETTINGS_SECTION_SLOT, id: 'web-search', priority: 15, meta: { labelKey: 'Web search' } }, LazyWebSearchSection)

@@ -6,7 +6,7 @@
 // typing there covers the page with what was found, and clearing the words brings the page
 // back. A control the user moves by hand saves at
 // once, like everywhere else in Settings; what the model proposes waits for one Enter.
-import { createElement as h, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUpIcon, CheckIcon, ChevronLeftIcon, CloseIcon, SearchIcon, SlidersIcon } from './icons.js'
 import { BotAvatar, RoomAvatar } from './mark.js'
@@ -26,7 +26,7 @@ import { Slider } from './ui/slider.js'
 import { acceptValue } from '../shared/settings-intent.js'
 import { liveBlocks, LiveFold, LiveSettings, LiveThing, PlaceRow, SETTINGS_LIVE_CSS } from './settings-live.js'
 import { SETTINGS_LOOK_CSS } from './settings-look.js'
-import { holdsSecret, impliedChange, intentCatalog, intentSpecs, namedRows, planRows, previewRows, proposedChanges, saveChanges, valueText } from './settings-intent-model.js'
+import { holdsSecret, impliedChange, intentCatalog, intentModels, intentSpecs, namedRows, planRows, previewRows, proposedChanges, saveChanges, valueText } from './settings-intent-model.js'
 
 const PREVIEW_DELAY = 140
 const DONE_MS = 6_000
@@ -40,10 +40,29 @@ const PHONE = 768
 // The input's own width, and the width a page needs when one opens under it.
 const NARROW = 620
 const ROOMY = 780
-// The least height of the window with a page in it, and how long a page that got shorter is
-// given to fill again: while it loads, the window waits for it.
-const SHORTEST = 460
-const SHRINK_AFTER = 260
+
+const EMPTY_CATALOG = Object.freeze({
+  controls: new Map(),
+  places: new Map(),
+  homes: new Map(),
+  namedEntries: [],
+  searchIndex: null,
+  models: [],
+})
+
+const styledDocs = new WeakSet()
+function ensureIntentStyles() {
+  if (typeof document === 'undefined' || !document.head) return
+  if (styledDocs.has(document)) return
+  styledDocs.add(document)
+  if (document.head.querySelector('style[data-ds-bot="settings-intent"]')) return
+  const style = document.createElement('style')
+  style.dataset.dsBot = 'settings-intent'
+  style.textContent = LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS
+  const userSheet = document.head.querySelector('style[data-dsh-bot="user-stylesheet"]')
+  if (userSheet) document.head.insertBefore(style, userSheet)
+  else document.head.appendChild(style)
+}
 
 const isMac = () => typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? '')
 const hasKeyboard = () => typeof window.matchMedia !== 'function' || !window.matchMedia('(pointer: coarse)').matches
@@ -59,25 +78,27 @@ function useWindowSize() {
   return size
 }
 
-// The pane while the settings pages are open: as tall as the page in view needs, its top edge
-// always in one place; the whole window at phone width.
-function pagesBox({ width, height }, fit) {
+// The pane while the settings pages are open: a stable console frame sized to the
+// viewport so switching pages or toggling sections never bounces the window; full screen
+// at phone width.
+function pagesBox({ width, height }) {
   const style = getComputedStyle(document.body)
   const read = name => Number.parseFloat(style.getPropertyValue(name)) || 0
   if (width <= PHONE) return { width, height: height - read('--bt-chrome-top'), y: 0, radius: 0 }
   const tall = Math.min(820, height - 2 * Math.max(32, read('--bt-overlay-top')))
-  return { width: Math.min(1100, width - 48), height: fit === null ? tall : Math.min(tall, Math.max(SHORTEST, INPUT_HEIGHT + fit + 10)), y: Math.round((height - read('--bt-chrome-top') - tall) / 2), radius: 26 }
+  return { width: Math.min(1100, width - 48), height: tall, y: Math.round((height - read('--bt-chrome-top') - tall) / 2), radius: 26 }
 }
 
 // A value that lives outside the team's settings, kept as saved. The page below has its own
 // copy, so it is read again each time the user turns to the input.
-function useHeld(read, deps) {
+function useHeld(read, epoch, deps) {
   const [value, setValue] = useState(null)
   useEffect(() => {
+    if (epoch === 0) return undefined
     let live = true
     void Promise.resolve().then(read).then((next) => { if (live && next) setValue(next) }, () => {})
     return () => { live = false }
-  }, deps)
+  }, [epoch, ...deps])
   return [value, setValue]
 }
 
@@ -85,13 +106,19 @@ const proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? 'sy
 /**
  * The computer's proxy and notifications, the app's updates, what it may report, and the
  * plugins there are.
- * `asking` is whether the input holds words; `onSaved` tells the page below to read again.
+ * `asking` is whether the input holds words; `eager` reads on mount (compact input entry);
+ * `onSaved` tells the page below to read again.
  */
-function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
+function useDevice({ actions, ownWindow, useUpdate, asking, eager, onSaved }) {
   const bridge = globalThis.dsBotApp
-  const [proxy, setProxy] = useHeld(() => bridge?.proxy?.get().then(proxyOf), [bridge, asking])
-  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), [actions.telemetryStatus, asking])
-  const [plugins] = useHeld(() => (asking ? actions.pluginsList?.(false) : undefined), [actions.pluginsList, asking])
+  const askState = useRef({ was: false, count: 0 })
+  if (asking && !askState.current.was) askState.current.count += 1
+  askState.current.was = asking
+  const askEpoch = askState.current.count
+  const deviceEpoch = askEpoch === 0 ? (eager ? 1 : 0) : askEpoch + (eager ? 1 : 0)
+  const [proxy, setProxy] = useHeld(() => bridge?.proxy?.get().then(proxyOf), deviceEpoch, [bridge])
+  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus])
+  const [plugins] = useHeld(() => actions.pluginsList?.(false), askEpoch, [actions.pluginsList])
   const notify = useNotifyPrefs()
   const update = useUpdate?.(value => value)
   return useMemo(() => ({
@@ -189,11 +216,12 @@ const firstFocusable = (item) => {
  * @param {object} props
  * @param {object} props.context - what the search and the controls read: roster, actions, dsh, extra, pageAvailable, hasSurface
  * @param {(hit: object | null) => void} props.onOpen - opens the settings pages, on a hit or on Overview
- * @param {null | ((view: { covered: boolean, leave: () => void, deviceSaves: number, onFit: (height: number) => void }) => unknown)} props.pages - draws the open settings pages; `covered` while what was found lies over them, `deviceSaves` grows when a value the pages read by themselves was saved here, `onFit` takes the height the page in view needs
+ * @param {null | ((view: { covered: boolean, leave: () => void, deviceSaves: number }) => unknown)} props.pages - draws the open settings pages; `covered` while what was found lies over them, `deviceSaves` grows when a value the pages read by themselves was saved here
  * @param {{ current: HTMLElement | null }} props.frameRef - the box that holds the input and the pages
  * @param {{ current: { dismissTour?: () => void } | null }} props.pagesRef
  */
 export function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, pages = null, frameRef, pagesRef }) {
+  useLayoutEffect(ensureIntentStyles, [])
   const { roster, actions, dsh } = base
   const paged = pages !== null
   const readOnly = Boolean(roster.readOnly)
@@ -201,10 +229,6 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const [text, setText] = useState('')
   const [deviceSaves, setDeviceSaves] = useState(0)
   const onDeviceSaved = useCallback(() => setDeviceSaves(count => count + 1), [])
-  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? (dsh === undefined), useUpdate, asking: text !== '', onSaved: onDeviceSaved })
-  const context = useMemo(() => ({ ...base, device, dark }), [base, device, dark])
-  const catalog = useMemo(() => intentCatalog(context), [context])
-  const screen = useWindowSize()
   const [entry] = useState(paged ? 'pages' : 'input')
   // idle · preview (found while typing) · thinking · plan · saving · done
   const [phase, setPhase] = useState('idle')
@@ -214,15 +238,14 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const [done, setDone] = useState(null)
   // Pages the user opened or closed by hand among the rows, by row.
   const [folds, setFolds] = useState({})
-  const [fit, setFit] = useState(null)
-  const shrink = useRef(0)
-  const onFit = useCallback((height) => {
-    clearTimeout(shrink.current)
-    if (height <= 0) return
-    setFit(now => (now === null || height > now ? height : now))
-    shrink.current = setTimeout(() => setFit(height), SHRINK_AFTER)
-  }, [])
-  useEffect(() => () => clearTimeout(shrink.current), [])
+  const catalogNeeded = !paged || text !== '' || phase !== 'idle' || rows.length > 0
+  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? (dsh === undefined), useUpdate, asking: text !== '', eager: !paged, onSaved: onDeviceSaved })
+  const context = useMemo(() => ({ ...base, device, dark }), [base, device, dark])
+  const catalog = useMemo(() => (catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG), [catalogNeeded, context])
+  const screen = useWindowSize()
+  const wasPaged = useRef(paged)
+  const snapPages = paged && wasPaged.current
+  useEffect(() => { wasPaged.current = paged }, [paged])
   const dialog = useRef(null)
   const barRef = useRef(null)
   const input = useRef(null)
@@ -230,7 +253,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const asked = useRef({ text: '', at: Infinity, abort: null })
   const latest = useRef({})
   Object.assign(latest.current, { context, catalog, phase, rows, paged })
-  const needsModel = catalog.models.length === 0 && typeof actions.providers === 'function'
+  const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === 'function'
 
   const toInput = useCallback((select = false) => {
     input.current?.focus({ preventScroll: true })
@@ -486,8 +509,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     return () => observer.disconnect()
   }, [drop, phase])
   const top = Math.round(roomy ? Math.max(36, screen.height * 0.07) : Math.max(56, screen.height * 0.22))
-  // A list found while typing is given all the room there is.
-  const box = paged ? pagesBox(screen, filled ? null : fit) : null
+  const box = useMemo(() => (paged ? pagesBox(screen) : null), [paged, screen])
   const shape = box ?? (drop ? { width: dropWidth, height: 48, radius: 24, y: top + 6 }
     : { width: roomy ? Math.min(ROOMY, screen.width - 24) : full, radius: filled || needsModel ? 26 : INPUT_HEIGHT / 2, y: top })
 
@@ -564,15 +586,14 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     className: 'bt-intent',
     dataAttrs: { 'data-shortcut-modal': 'settings', 'data-phase': phase, 'data-entry': entry, 'data-pages': paged ? '' : undefined },
   },
-  h('style', { 'data-ds-bot': 'settings-intent' }, LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS),
-  h('span', { className: 'bt-intent-aura', 'aria-hidden': true, style: { top: shape.y, width: Math.min(shape.width, full), height: drop ? 48 : INPUT_HEIGHT } }),
-  h(LiquidSurface, { ...shape, follow: barRef, plain: paged, className: 'bt-intent-pane' },
+  !paged ? h('span', { className: 'bt-intent-aura', 'aria-hidden': true, style: { top: shape.y, width: Math.min(shape.width, full), height: drop ? 48 : INPUT_HEIGHT } }) : null,
+  h(LiquidSurface, { ...shape, follow: barRef, plain: paged, snap: snapPages, className: 'bt-intent-pane' },
     drop
       ? h('div', { key: `drop:${phase}`, ref: dropRef, className: 'bt-intent-drop', role: 'status', style: { maxWidth: full } },
           phase === 'done' ? doneLine : h('span', { className: 'bt-shimmer' }, text.trim() || t('Saving…')))
       : h('div', { key: 'sheet', ref: frameRef, className: paged ? 'bt-intent-sheet bt-settings' : 'bt-intent-sheet', style: box ? { height: box.height } : undefined },
           askBar,
-          paged ? pages({ covered: results !== null, leave: clear, deviceSaves, onFit }) : null,
+          paged ? pages({ covered: results !== null, leave: clear, deviceSaves }) : null,
           results)))
 }
 
@@ -580,7 +601,7 @@ export const SETTINGS_INTENT_CSS = `
 .bt-ui-dialog-mask[data-variant=console]:has(>.bt-intent){background:color-mix(in srgb,var(--bt-main) 58%,transparent);animation:none;transition:background-color .28s ease-out}
 .bt-ui-dialog-mask[data-variant=console]:has(>.bt-intent[data-pages]){background:color-mix(in srgb,rgba(0,0,0,.34) 46%,color-mix(in srgb,var(--bt-main) 58%,transparent))}
 .bt-ui-dialog-mask[data-variant=console]>.bt-intent{position:absolute;inset:0;width:auto;height:auto;pointer-events:none;outline:none}
-.bt-intent[data-pages] .bt-liquid-glass{background:color-mix(in srgb,var(--bt-sidebar) 82%,transparent)}
+.bt-intent[data-pages] .bt-liquid-glass{background:linear-gradient(var(--bt-sidebar),var(--bt-sidebar)),var(--bt-main)}
 .bt-intent-aura{position:absolute;left:50%;translate:-50% 0;border-radius:999px;background:linear-gradient(100deg,transparent 4%,color-mix(in srgb,var(--bt-accent) 42%,transparent) 30%,color-mix(in srgb,var(--bt-accent) 16%,transparent) 58%,color-mix(in srgb,var(--bt-accent) 34%,transparent) 80%,transparent 98%);filter:blur(16px);opacity:.7;transition:opacity .22s ease-out;animation:bt-fade .22s ease-out}
 .bt-intent:is([data-phase=thinking],[data-phase=done]) .bt-intent-aura{opacity:1}
 .bt-intent[data-pages] .bt-intent-aura,.bt-ui-dialog-mask[data-leaving] .bt-intent-aura{opacity:0}

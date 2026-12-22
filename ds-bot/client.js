@@ -50609,13 +50609,7 @@ var SLIDER_CSS = `
 // src/client/ui/liquid.js
 var import_react14 = require("react");
 var RIM = 22;
-var BEND = 46;
 var MAP_SCALE = 0.5;
-var canRefract = () => {
-  if (typeof document === "undefined" || typeof navigator === "undefined") return false;
-  if (document.body?.dataset?.btOs === "windows" || reducedEffects()) return false;
-  return (navigator.userAgentData?.brands ?? []).some((brand) => brand.brand === "Chromium");
-};
 function drawRimMap(width, height, radius, rim = RIM) {
   const w = Math.max(2, Math.round(width * MAP_SCALE));
   const h210 = Math.max(2, Math.round(height * MAP_SCALE));
@@ -50648,62 +50642,69 @@ function drawRimMap(width, height, radius, rim = RIM) {
   }
   return { width: w, height: h210, data };
 }
-function mapUrl(width, height, radius) {
-  const map = drawRimMap(width, height, radius);
-  const canvas = document.createElement("canvas");
-  canvas.width = map.width;
-  canvas.height = map.height;
-  const context = canvas.getContext("2d");
-  if (!context) return void 0;
-  context.putImageData(new ImageData(map.data, map.width, map.height), 0, 0);
-  return canvas.toDataURL("image/png");
-}
-function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = false, className = "", children, ...rest }) {
-  const id = `bt-liquid-${(0, import_react14.useId)().replace(/[^\w-]/g, "")}`;
+function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = false, snap = false, className = "", children, ...rest }) {
   const pane = (0, import_react14.useRef)(null);
   const inner = (0, import_react14.useRef)(null);
-  const image = (0, import_react14.useRef)(null);
-  const [refract] = (0, import_react14.useState)(canRefract);
   const aim2 = (0, import_react14.useRef)({ width, height, radius, y });
   aim2.current = { width, height, radius, y };
-  const bends = refract && !plain2;
-  const bending = (0, import_react14.useRef)(bends);
-  bending.current = bends;
   const wide = (0, import_react14.useRef)(0);
+  const lastLead = (0, import_react14.useRef)({ node: null, width: "" });
   const springs = (0, import_react14.useRef)(null);
   const lead = () => {
     const node = follow?.current;
     if (!node || wide.current === 0) return;
-    node.style.width = `${wide.current}px`;
+    const nextW = `${wide.current}px`;
+    if (lastLead.current.node === node && lastLead.current.width === nextW) return;
+    lastLead.current = { node, width: nextW };
+    node.style.width = nextW;
     node.style.marginLeft = `${-wide.current / 2}px`;
   };
   if (springs.current === null) {
-    let drawn = "";
-    const redraw = ({ w, h: tall, r }) => {
-      const key = `${Math.round(w)}x${Math.round(tall)}/${Math.round(r)}`;
-      if (key === drawn || !image.current) return;
-      drawn = key;
-      const url = mapUrl(w, tall, r);
-      if (url) image.current.setAttribute("href", url);
-    };
+    let lastW = "";
+    let lastH = "";
+    let lastR = "";
+    let lastTranslate = "";
+    let lastLeft = "";
+    let lastTop = "";
     springs.current = liveSprings((now3, moving) => {
       const node = pane.current;
       if (!node) return;
-      const w = Math.max(1, now3.w);
-      const tall = Math.max(1, now3.h);
-      node.style.width = `${w}px`;
-      node.style.height = `${tall}px`;
-      node.style.setProperty("--bt-liquid-corner", `${Math.min(now3.r, w / 2, tall / 2)}px`);
+      const w = Math.max(1, Math.round(now3.w * 2) / 2);
+      const tall = Math.max(1, Math.round(now3.h * 2) / 2);
+      const corner = Math.round(Math.min(now3.r, w / 2, tall / 2) * 2) / 2;
+      const topY = Math.round(now3.y * 2) / 2;
+      const wCss = `${w}px`;
+      const hCss = `${tall}px`;
+      const rCss = `${corner}px`;
+      if (wCss !== lastW) {
+        lastW = wCss;
+        node.style.width = wCss;
+      }
+      if (hCss !== lastH) {
+        lastH = hCss;
+        node.style.height = hCss;
+      }
+      if (rCss !== lastR) {
+        lastR = rCss;
+        node.style.setProperty("--bt-liquid-corner", rCss);
+      }
       wide.current = w;
       lead();
       if (node.hasAttribute("data-moving") !== moving) node.toggleAttribute("data-moving", moving);
-      node.style.translate = moving ? `-50% ${now3.y}px` : "none";
-      node.style.left = moving ? "50%" : `calc(50% - ${w / 2}px)`;
-      node.style.top = moving ? "0" : `${now3.y}px`;
-      if (image.current && bending.current) {
-        image.current.setAttribute("width", String(w));
-        image.current.setAttribute("height", String(tall));
-        if (!moving) redraw({ w, h: tall, r: now3.r });
+      const nextTranslate = moving ? `-50% ${topY}px` : "none";
+      const nextLeft = moving ? "50%" : `calc(50% - ${w / 2}px)`;
+      const nextTop = moving ? "0" : `${topY}px`;
+      if (nextTranslate !== lastTranslate) {
+        lastTranslate = nextTranslate;
+        node.style.translate = nextTranslate;
+      }
+      if (nextLeft !== lastLeft) {
+        lastLeft = nextLeft;
+        node.style.left = nextLeft;
+      }
+      if (nextTop !== lastTop) {
+        lastTop = nextTop;
+        node.style.top = nextTop;
       }
     });
   }
@@ -50718,16 +50719,18 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
     springs.current.set({ w, h: tall, r, y: top }, { w: SPRING_STRETCH, h: SPRING_SHAPE, r: SPRING_SHAPE, y: SPRING_SHAPE }, jump || before === null || reducedMotion() || reducedEffects());
   };
   (0, import_react14.useLayoutEffect)(() => {
-    pour();
-  }, [width, height, radius, y]);
+    pour(snap);
+  }, [width, height, radius, y, snap]);
   (0, import_react14.useLayoutEffect)(lead);
+  const fixedHeight = height !== void 0;
   (0, import_react14.useEffect)(() => {
+    if (fixedHeight) return void 0;
     const content = inner.current;
     if (!content || typeof ResizeObserver !== "function") return void 0;
     const observer2 = new ResizeObserver(() => pour());
     observer2.observe(content);
     return () => observer2.disconnect();
-  }, []);
+  }, [fixedHeight]);
   (0, import_react14.useEffect)(() => () => springs.current.stop(), []);
   return (0, import_react14.createElement)(
     "div",
@@ -50735,19 +50738,8 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
       ...rest,
       ref: pane,
       className: className ? `bt-liquid ${className}` : "bt-liquid",
-      "data-refract": bends ? "" : void 0,
-      style: bends ? { "--bt-liquid-bend": `url(#${id})` } : void 0
+      "data-plain": plain2 ? "" : void 0
     },
-    refract ? (0, import_react14.createElement)(
-      "svg",
-      { className: "bt-liquid-defs", width: 0, height: 0, "aria-hidden": true },
-      (0, import_react14.createElement)(
-        "filter",
-        { id, x: 0, y: 0, width: "100%", height: "100%", colorInterpolationFilters: "sRGB", primitiveUnits: "userSpaceOnUse" },
-        (0, import_react14.createElement)("feImage", { ref: image, x: 0, y: 0, width, height: height ?? 64, preserveAspectRatio: "none", result: "rim" }),
-        (0, import_react14.createElement)("feDisplacementMap", { in: "SourceGraphic", in2: "rim", scale: BEND, xChannelSelector: "R", yChannelSelector: "G" })
-      )
-    ) : null,
     (0, import_react14.createElement)("span", { className: "bt-liquid-glass", "aria-hidden": true }),
     (0, import_react14.createElement)(
       "div",
@@ -50759,21 +50751,20 @@ function LiquidSurface({ width, height, radius, y = 0, follow, plain: plain2 = f
 }
 var LIQUID_CSS = `
 @property --bt-liquid-corner{syntax:"<length>";inherits:false;initial-value:24px}
-.bt-liquid{--bt-liquid-bend:opacity(1);--bt-liquid-corner:24px;position:absolute;left:50%;top:0;border-radius:var(--bt-liquid-corner);color:var(--bt-ink);box-shadow:var(--bt-island-shadow)}
-.bt-liquid[data-moving]{contain:layout;will-change:width,height,translate}
-.bt-liquid[data-moving] .bt-liquid-in{will-change:transform}
-.bt-liquid-defs{position:absolute}
+.bt-liquid{--bt-liquid-corner:24px;position:absolute;left:50%;top:0;border-radius:var(--bt-liquid-corner);color:var(--bt-ink);box-shadow:var(--bt-island-shadow)}
+.bt-liquid[data-moving]{contain:layout style}
 .bt-liquid-glass,.bt-liquid-rim,.bt-liquid-clip{position:absolute;inset:0;border-radius:inherit}
-.bt-liquid-glass{background:color-mix(in srgb,var(--bt-main) 72%,transparent);-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%)}
-.bt-liquid[data-refract] .bt-liquid-glass{background:color-mix(in srgb,var(--bt-main) 56%,transparent);-webkit-backdrop-filter:blur(5px) var(--bt-liquid-bend) saturate(190%);backdrop-filter:blur(5px) var(--bt-liquid-bend) saturate(190%)}
+.bt-liquid-glass{background:color-mix(in srgb,var(--bt-main) 78%,transparent);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%)}
+.bt-liquid[data-plain] .bt-liquid-glass{background:var(--bt-main);-webkit-backdrop-filter:none;backdrop-filter:none}
 /* Not hidden: while the pane is smaller than its content, bringing something into view
    would scroll the content off its place. */
 .bt-liquid-clip{overflow:clip}
 .bt-liquid-in{position:absolute;left:50%;top:0}
 .bt-liquid-rim{pointer-events:none;border:.5px solid var(--bt-island-rim);box-shadow:inset 0 1px 1px var(--bt-island-rim),inset 0 -1px 1px var(--bt-island-rim),inset 0 0 14px color-mix(in srgb,var(--bt-island-rim) 40%,transparent)}
-/* As strong as the bent rim's rule: the effects can be turned down while the pane is open. */
+.bt-liquid[data-plain] .bt-liquid-rim{border-color:var(--bt-glass-rim);box-shadow:inset 0 1px 0 var(--bt-island-rim)}
+/* Effects can be turned down while the pane is open. */
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid .bt-liquid-glass{background:var(--bt-main);-webkit-backdrop-filter:none;backdrop-filter:none}
-body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid-rim{background:none;border-color:var(--bt-line-2);opacity:1}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid-rim{background:none;border-color:var(--bt-line-2);box-shadow:none;opacity:1}
 `;
 
 // src/client/ui/hover.js
@@ -108932,47 +108923,6 @@ var SETTINGS_LIVE_CSS = `
 .bt-live-body .bt-error{margin:0 0 12px}
 `;
 
-// src/client/settings-look.js
-var LINE = "linear-gradient(to right,transparent 16px,var(--bt-line) 16px,var(--bt-line) calc(100% - 16px),transparent calc(100% - 16px)) 1";
-var CARD = ":is(.bt-set-card,.bt-connectors-card)";
-var GROUP = ":is(.bt-set-section,.bt-la-sec-head,.bt-ov-head,.bt-plg-sec-head,.bt-app-section-head,.dsb-preset-group)>h3";
-var FILLS = ":is([data-page]:not(:has(.dsb-engine-page)))";
-var SETTINGS_LOOK_CSS = `
-/* Text lines up with the page's title; the line under the pointer reaches past it. */
-.bt-intent ${CARD}{margin-inline:-16px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent ${CARD}>*+*,.bt-intent .bt-dsh-item>.bt-set-row+*,.bt-intent-item+.bt-intent-item{border-image:${LINE}}
-.bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
-/* Three sizes of heading and no more: the page, a part of it, a group of rows. */
-.bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
-.bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
-.bt-intent .bt-settings-scroll{gap:28px}
-.bt-intent .bt-set-part{gap:24px}
-.bt-intent .bt-set-part>.bt-part-head:first-child{margin-bottom:-12px}
-.bt-intent .bt-set-part+.bt-set-part{margin-top:16px;padding-top:0;border-top:0}
-/* A page is as tall as what it holds, so the window can be too. A plugin's own page may
-   count on the height it is given instead (a list that scrolls by itself), so it gets it. */
-.bt-intent .bt-dsh-section:not(${FILLS}){flex:none}
-.bt-live-page .bt-dsh-section${FILLS}{height:min(560px,60vh)}
-.bt-intent .bt-about-hero{padding:4px 0;border:0;background:none;box-shadow:none}
-.bt-intent :is(.bt-plugins-page,.bt-apps){gap:24px}
-/* The form for a new Bot: its looks in two lines instead of a screen of them. */
-.bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
-.bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
-.bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
-.bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
-/* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
-.bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
-.bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
-.bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
-.bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
-.bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
-.bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
-.bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
-`;
-
 // src/client/settings.js
 var import_react109 = require("react");
 init_i18n();
@@ -109024,42 +108974,10 @@ function partAt(box) {
   for (const part of parts) if (part.getBoundingClientRect().top <= top) found = part;
   return found.dataset.part;
 }
-function useFit(frameRef, mainRef, onFit, pageKey) {
-  (0, import_react109.useLayoutEffect)(() => {
-    const main = mainRef.current;
-    if (!onFit || !main || typeof ResizeObserver !== "function") return void 0;
-    const lowest = (box, over2) => Math.max(0, ...[...box.children].map((node) => node.offsetTop + node.offsetHeight - (node.offsetParent === box ? 0 : over2)));
-    const measure = () => {
-      const scroll = main.querySelector(".bt-settings-scroll:not([data-off])");
-      if (!scroll) return;
-      if (scroll.querySelector(`.bt-dsh-section${FILLS}`)) {
-        onFit(Number.MAX_SAFE_INTEGER);
-        return;
-      }
-      const pad2 = Number.parseFloat(getComputedStyle(scroll).paddingBottom) || 0;
-      const nav = frameRef.current?.querySelector(".bt-settings-nav");
-      const page = scroll.offsetTop + lowest(scroll, scroll.offsetTop) + pad2;
-      onFit(Math.ceil(Math.max(page, nav ? lowest(nav, 0) + 12 : 0)));
-    };
-    const sizes2 = new ResizeObserver(measure);
-    const watch2 = () => {
-      sizes2.disconnect();
-      for (const node of main.querySelectorAll(".bt-settings-scroll:not([data-off])>*")) sizes2.observe(node);
-      measure();
-    };
-    watch2();
-    const tree = new MutationObserver(watch2);
-    for (const node of [main, ...main.querySelectorAll(".bt-settings-scroll")]) tree.observe(node, { childList: true });
-    return () => {
-      sizes2.disconnect();
-      tree.disconnect();
-    };
-  }, [pageKey, onFit]);
-}
 var SCROLL_KEYS = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
-function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, onFit, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
+function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   (0, import_react109.useEffect)(() => {
     if (leaving) {
       closeActiveQuotaPopover();
@@ -109163,13 +109081,13 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     queryList.addEventListener?.("change", sync2);
     return () => queryList.removeEventListener?.("change", sync2);
   }, []);
-  const run2 = (promise) => Promise.resolve(promise).then(() => {
+  const run2 = (0, import_react109.useCallback)((promise) => Promise.resolve(promise).then(() => {
     setError("");
     return true;
   }).catch((failure) => {
     setError(failure?.message ?? String(failure));
     return false;
-  });
+  }), []);
   const hasProviders = actions.providers !== void 0;
   const hasServices = actions.deepseekServices !== void 0;
   const hasAnyAccount = hasSection(dsh, "account") || typeof actions.cloudAuthStatus === "function";
@@ -109569,13 +109487,23 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       observer2?.disconnect();
     };
   }, [shown, pageKey, jump]);
+  const scrollSpyRaf = (0, import_react109.useRef)(0);
+  (0, import_react109.useEffect)(() => () => {
+    if (scrollSpyRaf.current && typeof cancelAnimationFrame === "function") cancelAnimationFrame(scrollSpyRaf.current);
+  }, []);
   const onPartsScroll = () => {
-    const next = partAt(scrollRef.current);
-    if (heading.current !== null) {
-      if (next !== heading.current) return;
-      heading.current = null;
-    }
-    if (next && next !== spied) setSpied(next);
+    if (scrollSpyRaf.current) return;
+    const check = () => {
+      scrollSpyRaf.current = 0;
+      const next = partAt(scrollRef.current);
+      if (heading.current !== null) {
+        if (next !== heading.current) return;
+        heading.current = null;
+      }
+      if (next) setSpied((prev) => prev === next ? prev : next);
+    };
+    if (typeof requestAnimationFrame === "function") scrollSpyRaf.current = requestAnimationFrame(check);
+    else check();
   };
   const takeOver = () => {
     userScrolled.current = true;
@@ -109642,7 +109570,6 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const [usageOpened, setUsageOpened] = (0, import_react109.useState)(shown === "usage");
   if (shown === "usage" && !usageOpened) setUsageOpened(true);
   const mainRef = (0, import_react109.useRef)(null);
-  useFit(dialogRef, mainRef, onFit, `${pageKey}|${shown}`);
   const errorLine = error ? (0, import_react109.createElement)(
     "div",
     { className: domainPages ? "bt-error bt-set-error-pin" : "bt-error", role: "alert", style: domainPages ? void 0 : { padding: 0 } },
@@ -110505,6 +110432,47 @@ function readPlan(text, specs, models2 = []) {
   return { items: [...items.values()], note: clip4(answer.note, NOTE_MAX), dropped };
 }
 
+// src/client/settings-look.js
+var LINE = "linear-gradient(to right,transparent 16px,var(--bt-line) 16px,var(--bt-line) calc(100% - 16px),transparent calc(100% - 16px)) 1";
+var CARD = ":is(.bt-set-card,.bt-connectors-card)";
+var GROUP = ":is(.bt-set-section,.bt-la-sec-head,.bt-ov-head,.bt-plg-sec-head,.bt-app-section-head,.dsb-preset-group)>h3";
+var FILLS = ":is([data-page]:not(:has(.dsb-engine-page)))";
+var SETTINGS_LOOK_CSS = `
+/* Text lines up with the page's title; the line under the pointer reaches past it. */
+.bt-intent ${CARD}{margin-inline:-16px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent ${CARD}>*+*,.bt-intent .bt-dsh-item>.bt-set-row+*,.bt-intent-item+.bt-intent-item{border-image:${LINE}}
+.bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
+/* Three sizes of heading and no more: the page, a part of it, a group of rows. */
+.bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
+.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
+.bt-intent .bt-settings-scroll{gap:28px}
+.bt-intent .bt-set-part{gap:24px}
+.bt-intent .bt-set-part>.bt-part-head:first-child{margin-bottom:-12px}
+.bt-intent .bt-set-part+.bt-set-part{margin-top:16px;padding-top:0;border-top:0}
+/* A page is as tall as what it holds, so the window can be too. A plugin's own page may
+   count on the height it is given instead (a list that scrolls by itself), so it gets it. */
+.bt-intent .bt-dsh-section:not(${FILLS}){flex:none}
+.bt-live-page .bt-dsh-section${FILLS}{height:min(560px,60vh)}
+.bt-intent .bt-about-hero{padding:4px 0;border:0;background:none;box-shadow:none}
+.bt-intent :is(.bt-plugins-page,.bt-apps){gap:24px}
+/* The form for a new Bot: its looks in two lines instead of a screen of them. */
+.bt-intent :is(.bt-create-looks,.bt-create-section){padding:0;border:0;border-radius:0;background:none}
+.bt-intent .bt-create-looks .bt-shapes{grid-template-columns:repeat(auto-fill,minmax(80px,1fr))}
+.bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
+.bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
+/* Apps and plugins: a list in two columns, each a name and what can be done with it. */
+.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
+.bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
+.bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
+.bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
+.bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
+.bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
+.bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
+`;
+
 // src/client/settings-palette.js
 init_i18n();
 var SEARCH_ENTRIES = [
@@ -110935,14 +110903,14 @@ function entityEntries({ roster, dsh, device, pageAvailable = () => true }) {
     ...pageAvailable("models") ? [...providers].map(([id, name]) => entry("provider", id, name, "Providers", "models", { target: `provider:${id}`, words: `${id} api key` })) : []
   ];
 }
-function searchHits(query, context) {
+function searchHits(query, context, index = null) {
   const plan = buildQueryPlan(query);
   if (plan.tokens.length === 0) return [];
   const { roster } = context;
   const named = (text) => matchesTokens(text, plan.tokens) || plan.core !== "" && text.includes(plan.core);
-  const entities = entityEntries(context).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
+  const entities = (index?.entities ?? entityEntries(context)).filter((entry) => named(entry.haystack)).slice(0, PER_KIND);
   const covered = new Set(entities.map((entry) => entry.page));
-  const scoredSettings = settingEntries(context).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
+  const scoredSettings = (index?.settings ?? settingEntries(context)).map((entry, order) => ({ entry, score: matchSetting(entry, plan), order })).filter((item) => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page))).sort((a, b2) => b2.score - a.score || a.order - b2.order).slice(0, MAX_SETTING_HITS);
   const settingsIn = (close) => scoredSettings.filter((item) => item.score >= TITLE_SCORE === close).map((item) => item.entry);
   const bots = (roster.bots ?? []).map((bot) => ({
     id: `bot:${bot.id}`,
@@ -111139,14 +111107,17 @@ function intentCatalog(context) {
   const controls2 = settingControls(context);
   const places = /* @__PURE__ */ new Map();
   const homes = /* @__PURE__ */ new Map();
-  for (const entry of settingEntries(context)) {
+  const settings = settingEntries(context);
+  const entities = entityEntries(context);
+  for (const entry of settings) {
     if (controls2.has(entry.id)) homes.set(entry.id, entry);
     else if (!places.has(entry.id)) places.set(entry.id, entry);
   }
-  for (const entry of entityEntries(context)) places.set(`go:${entry.id}`, entry);
+  for (const entry of entities) places.set(`go:${entry.id}`, entry);
   for (const bot of context.roster.bots ?? []) places.set(`go:bot:${bot.id}`, { id: `bot:${bot.id}`, kind: "bot", bot, title: bot.name, meta: t("Bot settings"), page: "bots", target: bot.id });
   for (const room2 of context.roster.rooms ?? []) places.set(`go:room:${room2.id}`, { id: `room:${room2.id}`, kind: "room", room: room2, title: room2.name, meta: t("Group settings"), page: "groups", target: room2.id });
-  return { controls: controls2, places, homes, models: intentModels(context.roster) };
+  const namedEntries = [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit }));
+  return { controls: controls2, places, homes, namedEntries, searchIndex: { settings, entities }, models: intentModels(context.roster) };
 }
 var both2 = (source, shown) => source && source !== shown ? `${source} (${shown})` : shown;
 var PLACE_NAMES = {
@@ -111205,13 +111176,23 @@ var byValue = (clause, controls2) => [...controls2.values()].filter((control) =>
 function previewRows(text, context, catalog, limit = PREVIEW_ROWS) {
   const rows2 = [];
   const clauses = String(text ?? "").split(CLAUSE).map((part) => part?.trim()).filter(Boolean);
-  const finds = (words) => words !== "" && searchHits(words, context).length > 0;
+  const hitCache = /* @__PURE__ */ new Map();
+  const lookup = (words) => {
+    if (words === "") return [];
+    let cached = hitCache.get(words);
+    if (cached === void 0) {
+      cached = searchHits(words, context, catalog.searchIndex);
+      hitCache.set(words, cached);
+    }
+    return cached;
+  };
+  const finds = (words) => lookup(words).length > 0;
   const phrases = clauses.flatMap((clause) => {
     const words = clause.replace(FIGURE, "").replace(ASK, "").trim();
     return finds(clause) ? [clause] : finds(words) ? [words] : (words || clause).split(/\s+/);
   });
   const found = phrases.map((phrase) => {
-    const hits = searchHits(phrase, context).map((hit) => ({ id: placeId(hit), hit }));
+    const hits = lookup(phrase).map((hit) => ({ id: placeId(hit), hit }));
     const named = namedRows(phrase, catalog);
     if (named.length > 0) return named;
     const model = rowsNamed(phrase, hits);
@@ -111236,7 +111217,7 @@ function rowsNamed(text, rows2) {
   if (page) return [page];
   return named.length > 0 ? named : rows2.filter(({ hit }) => hit.isPage && has(text, hit.group, hit.meta));
 }
-var namedRows = (text, { homes, places }) => plain(text) === "" ? [] : rowsNamed(text, [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit })));
+var namedRows = (text, { homes, places, namedEntries }) => plain(text) === "" ? [] : rowsNamed(text, namedEntries ?? [...homes.values(), ...places.values()].map((hit) => ({ id: placeId(hit), hit })));
 var holdsSecret = (text) => detectSecrets(String(text ?? "")).length > 0;
 async function saveChanges(changes) {
   const batches2 = /* @__PURE__ */ new Map();
@@ -111282,8 +111263,27 @@ var PAGE_ROWS = 10;
 var PHONE = 768;
 var NARROW = 620;
 var ROOMY = 780;
-var SHORTEST = 460;
-var SHRINK_AFTER = 260;
+var EMPTY_CATALOG = Object.freeze({
+  controls: /* @__PURE__ */ new Map(),
+  places: /* @__PURE__ */ new Map(),
+  homes: /* @__PURE__ */ new Map(),
+  namedEntries: [],
+  searchIndex: null,
+  models: []
+});
+var styledDocs = /* @__PURE__ */ new WeakSet();
+function ensureIntentStyles() {
+  if (typeof document === "undefined" || !document.head) return;
+  if (styledDocs.has(document)) return;
+  styledDocs.add(document);
+  if (document.head.querySelector('style[data-ds-bot="settings-intent"]')) return;
+  const style = document.createElement("style");
+  style.dataset.dsBot = "settings-intent";
+  style.textContent = LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS;
+  const userSheet = document.head.querySelector('style[data-dsh-bot="user-stylesheet"]');
+  if (userSheet) document.head.insertBefore(style, userSheet);
+  else document.head.appendChild(style);
+}
 var isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? "");
 var hasKeyboard = () => typeof window.matchMedia !== "function" || !window.matchMedia("(pointer: coarse)").matches;
 var viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
@@ -111296,16 +111296,17 @@ function useWindowSize() {
   }, []);
   return size;
 }
-function pagesBox({ width, height }, fit3) {
+function pagesBox({ width, height }) {
   const style = getComputedStyle(document.body);
   const read = (name) => Number.parseFloat(style.getPropertyValue(name)) || 0;
   if (width <= PHONE) return { width, height: height - read("--bt-chrome-top"), y: 0, radius: 0 };
   const tall = Math.min(820, height - 2 * Math.max(32, read("--bt-overlay-top")));
-  return { width: Math.min(1100, width - 48), height: fit3 === null ? tall : Math.min(tall, Math.max(SHORTEST, INPUT_HEIGHT + fit3 + 10)), y: Math.round((height - read("--bt-chrome-top") - tall) / 2), radius: 26 };
+  return { width: Math.min(1100, width - 48), height: tall, y: Math.round((height - read("--bt-chrome-top") - tall) / 2), radius: 26 };
 }
-function useHeld(read, deps) {
+function useHeld(read, epoch, deps) {
   const [value, setValue] = (0, import_react111.useState)(null);
   (0, import_react111.useEffect)(() => {
+    if (epoch === 0) return void 0;
     let live2 = true;
     void Promise.resolve().then(read).then((next) => {
       if (live2 && next) setValue(next);
@@ -111314,15 +111315,20 @@ function useHeld(read, deps) {
     return () => {
       live2 = false;
     };
-  }, deps);
+  }, [epoch, ...deps]);
   return [value, setValue];
 }
 var proxyOf = (info, before = {}) => ({ mode: info?.mode ?? before.mode ?? "system", url: info?.url ?? before.url ?? "", bypass: info?.bypass ?? before.bypass ?? "" });
-function useDevice({ actions, ownWindow, useUpdate, asking, onSaved }) {
+function useDevice({ actions, ownWindow, useUpdate, asking, eager, onSaved }) {
   const bridge3 = globalThis.dsBotApp;
-  const [proxy, setProxy] = useHeld(() => bridge3?.proxy?.get().then(proxyOf), [bridge3, asking]);
-  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), [actions.telemetryStatus, asking]);
-  const [plugins] = useHeld(() => asking ? actions.pluginsList?.(false) : void 0, [actions.pluginsList, asking]);
+  const askState = (0, import_react111.useRef)({ was: false, count: 0 });
+  if (asking && !askState.current.was) askState.current.count += 1;
+  askState.current.was = asking;
+  const askEpoch = askState.current.count;
+  const deviceEpoch = askEpoch === 0 ? eager ? 1 : 0 : askEpoch + (eager ? 1 : 0);
+  const [proxy, setProxy] = useHeld(() => bridge3?.proxy?.get().then(proxyOf), deviceEpoch, [bridge3]);
+  const [telemetry, setTelemetry] = useHeld(() => actions.telemetryStatus?.(), deviceEpoch, [actions.telemetryStatus]);
+  const [plugins] = useHeld(() => actions.pluginsList?.(false), askEpoch, [actions.pluginsList]);
   const notify2 = useNotifyPrefs();
   const update = useUpdate?.((value) => value);
   return (0, import_react111.useMemo)(() => ({
@@ -111424,6 +111430,7 @@ var firstFocusable = (item) => {
   return all.find((node) => node.getClientRects().length > 0) ?? all[0];
 };
 function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, pages = null, frameRef, pagesRef }) {
+  (0, import_react111.useLayoutEffect)(ensureIntentStyles, []);
   const { roster, actions, dsh } = base;
   const paged = pages !== null;
   const readOnly = Boolean(roster.readOnly);
@@ -111431,10 +111438,6 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const [text, setText] = (0, import_react111.useState)("");
   const [deviceSaves, setDeviceSaves] = (0, import_react111.useState)(0);
   const onDeviceSaved = (0, import_react111.useCallback)(() => setDeviceSaves((count) => count + 1), []);
-  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, asking: text !== "", onSaved: onDeviceSaved });
-  const context = (0, import_react111.useMemo)(() => ({ ...base, device, dark }), [base, device, dark]);
-  const catalog = (0, import_react111.useMemo)(() => intentCatalog(context), [context]);
-  const screen = useWindowSize();
   const [entry] = (0, import_react111.useState)(paged ? "pages" : "input");
   const [phase, setPhase] = (0, import_react111.useState)("idle");
   const [rows2, setRows] = (0, import_react111.useState)([]);
@@ -111442,15 +111445,16 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const [failures, setFailures] = (0, import_react111.useState)({});
   const [done, setDone] = (0, import_react111.useState)(null);
   const [folds, setFolds] = (0, import_react111.useState)({});
-  const [fit3, setFit] = (0, import_react111.useState)(null);
-  const shrink = (0, import_react111.useRef)(0);
-  const onFit = (0, import_react111.useCallback)((height) => {
-    clearTimeout(shrink.current);
-    if (height <= 0) return;
-    setFit((now3) => now3 === null || height > now3 ? height : now3);
-    shrink.current = setTimeout(() => setFit(height), SHRINK_AFTER);
-  }, []);
-  (0, import_react111.useEffect)(() => () => clearTimeout(shrink.current), []);
+  const catalogNeeded = !paged || text !== "" || phase !== "idle" || rows2.length > 0;
+  const device = useDevice({ actions, ownWindow: dsh?.ownWindow ?? dsh === void 0, useUpdate, asking: text !== "", eager: !paged, onSaved: onDeviceSaved });
+  const context = (0, import_react111.useMemo)(() => ({ ...base, device, dark }), [base, device, dark]);
+  const catalog = (0, import_react111.useMemo)(() => catalogNeeded ? intentCatalog(context) : EMPTY_CATALOG, [catalogNeeded, context]);
+  const screen = useWindowSize();
+  const wasPaged = (0, import_react111.useRef)(paged);
+  const snapPages = paged && wasPaged.current;
+  (0, import_react111.useEffect)(() => {
+    wasPaged.current = paged;
+  }, [paged]);
   const dialog = (0, import_react111.useRef)(null);
   const barRef = (0, import_react111.useRef)(null);
   const input = (0, import_react111.useRef)(null);
@@ -111458,7 +111462,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const asked = (0, import_react111.useRef)({ text: "", at: Infinity, abort: null });
   const latest = (0, import_react111.useRef)({});
   Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged });
-  const needsModel = catalog.models.length === 0 && typeof actions.providers === "function";
+  const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === "function";
   const toInput = (0, import_react111.useCallback)((select = false) => {
     input.current?.focus({ preventScroll: true });
     if (select) input.current?.select();
@@ -111723,15 +111727,15 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   (0, import_react111.useEffect)(() => {
     const node = dropRef.current;
     if (!drop || !node) return void 0;
-    const fit4 = () => setDropWidth(Math.ceil(node.offsetWidth));
-    fit4();
+    const fit3 = () => setDropWidth(Math.ceil(node.offsetWidth));
+    fit3();
     if (typeof ResizeObserver !== "function") return void 0;
-    const observer2 = new ResizeObserver(fit4);
+    const observer2 = new ResizeObserver(fit3);
     observer2.observe(node);
     return () => observer2.disconnect();
   }, [drop, phase]);
   const top = Math.round(roomy ? Math.max(36, screen.height * 0.07) : Math.max(56, screen.height * 0.22));
-  const box = paged ? pagesBox(screen, filled ? null : fit3) : null;
+  const box = (0, import_react111.useMemo)(() => paged ? pagesBox(screen) : null, [paged, screen]);
   const shape = box ?? (drop ? { width: dropWidth, height: 48, radius: 24, y: top + 6 } : { width: roomy ? Math.min(ROOMY, screen.width - 24) : full2, radius: filled || needsModel ? 26 : INPUT_HEIGHT / 2, y: top });
   const env = {
     roster,
@@ -111841,11 +111845,10 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       className: "bt-intent",
       dataAttrs: { "data-shortcut-modal": "settings", "data-phase": phase, "data-entry": entry, "data-pages": paged ? "" : void 0 }
     },
-    (0, import_react111.createElement)("style", { "data-ds-bot": "settings-intent" }, LIQUID_CSS + THEME_CARD_CSS + SETTINGS_INTENT_CSS + SETTINGS_LIVE_CSS + SETTINGS_LOOK_CSS),
-    (0, import_react111.createElement)("span", { className: "bt-intent-aura", "aria-hidden": true, style: { top: shape.y, width: Math.min(shape.width, full2), height: drop ? 48 : INPUT_HEIGHT } }),
+    !paged ? (0, import_react111.createElement)("span", { className: "bt-intent-aura", "aria-hidden": true, style: { top: shape.y, width: Math.min(shape.width, full2), height: drop ? 48 : INPUT_HEIGHT } }) : null,
     (0, import_react111.createElement)(
       LiquidSurface,
-      { ...shape, follow: barRef, plain: paged, className: "bt-intent-pane" },
+      { ...shape, follow: barRef, plain: paged, snap: snapPages, className: "bt-intent-pane" },
       drop ? (0, import_react111.createElement)(
         "div",
         { key: `drop:${phase}`, ref: dropRef, className: "bt-intent-drop", role: "status", style: { maxWidth: full2 } },
@@ -111854,7 +111857,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
         "div",
         { key: "sheet", ref: frameRef, className: paged ? "bt-intent-sheet bt-settings" : "bt-intent-sheet", style: box ? { height: box.height } : void 0 },
         askBar,
-        paged ? pages({ covered: results !== null, leave: clear, deviceSaves, onFit }) : null,
+        paged ? pages({ covered: results !== null, leave: clear, deviceSaves }) : null,
         results
       )
     )
@@ -111864,7 +111867,7 @@ var SETTINGS_INTENT_CSS = `
 .bt-ui-dialog-mask[data-variant=console]:has(>.bt-intent){background:color-mix(in srgb,var(--bt-main) 58%,transparent);animation:none;transition:background-color .28s ease-out}
 .bt-ui-dialog-mask[data-variant=console]:has(>.bt-intent[data-pages]){background:color-mix(in srgb,rgba(0,0,0,.34) 46%,color-mix(in srgb,var(--bt-main) 58%,transparent))}
 .bt-ui-dialog-mask[data-variant=console]>.bt-intent{position:absolute;inset:0;width:auto;height:auto;pointer-events:none;outline:none}
-.bt-intent[data-pages] .bt-liquid-glass{background:color-mix(in srgb,var(--bt-sidebar) 82%,transparent)}
+.bt-intent[data-pages] .bt-liquid-glass{background:linear-gradient(var(--bt-sidebar),var(--bt-sidebar)),var(--bt-main)}
 .bt-intent-aura{position:absolute;left:50%;translate:-50% 0;border-radius:999px;background:linear-gradient(100deg,transparent 4%,color-mix(in srgb,var(--bt-accent) 42%,transparent) 30%,color-mix(in srgb,var(--bt-accent) 16%,transparent) 58%,color-mix(in srgb,var(--bt-accent) 34%,transparent) 80%,transparent 98%);filter:blur(16px);opacity:.7;transition:opacity .22s ease-out;animation:bt-fade .22s ease-out}
 .bt-intent:is([data-phase=thinking],[data-phase=done]) .bt-intent-aura{opacity:1}
 .bt-intent[data-pages] .bt-intent-aura,.bt-ui-dialog-mask[data-leaving] .bt-intent-aura{opacity:0}
@@ -111930,6 +111933,8 @@ body:is([data-bt-effects=reduced],[data-bt-effects=off]) .bt-intent :is(.bt-inte
 
 // src/client/settings-home.js
 var import_react112 = require("react");
+var memoize = (fn2) => typeof import_react112.memo === "function" ? (0, import_react112.memo)(fn2) : fn2;
+var MemoSettingsPages = /* @__PURE__ */ memoize(SettingsPages);
 var isFrontPage = (page, id) => (page === void 0 || page === null || page === "overview" || page === "guide") && !id;
 function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false, dsh }) {
   const direct = !isFrontPage(page, id);
@@ -111962,7 +111967,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
     pagesRef,
     onOpen: open,
     onClose: close,
-    pages: opened || direct ? ({ covered, leave, deviceSaves, onFit }) => (0, import_react112.createElement)(SettingsPages, { deviceSaves, onFit, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
+    pages: opened || direct ? ({ covered, leave, deviceSaves }) => (0, import_react112.createElement)(MemoSettingsPages, { deviceSaves, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
   });
 }
 
