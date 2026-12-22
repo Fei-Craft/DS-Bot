@@ -29,7 +29,7 @@ import { ArrowUpIcon, CloseIcon, StopIcon } from '../../../ds-bot/src/client/ico
 import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
-import { DELIVERY_PHASE } from '../../../ds-bot/src/client/rpc-error.js'
+import { DELIVERY_PHASE, classifyRpcFailure } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId } from '../../../ds-bot/src/client/send-request.js'
 import { STORAGE } from '../../../ds-bot/src/client/storage.js'
 import { parseNewPartLine } from '../../../ds-bot/src/shared/new-part-syntax.js'
@@ -2435,14 +2435,21 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     // `/目标`, `/权限`, `/导出`, `/反馈`), decorating bare `/permission` and bare `/feedback`
     // with interactive pickers/dialogs and executing host commands via `session-command-run`.
     if (isAgentChat && stagedQuotes.length === 0 && rawValue.startsWith('/')) {
-      if (runningCommandForRef.current === originChatKey) return
-      runningCommandForRef.current = originChatKey
+      if (runningCommandForRef.current?.chatKey === originChatKey) return
+      const commandToken = { chatKey: originChatKey }
+      runningCommandForRef.current = commandToken
       const submitEditSeq = draftEditSeqRef.current
       const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
       let handled = false
+      let tokenLost = false
       try {
         const mod = await ensureComposerActions()
-        if (!mountedRef.current || chatKeyRef.current !== originChatKey || draftEditSeqRef.current !== submitEditSeq) {
+        if (
+          runningCommandForRef.current !== commandToken
+          || !mountedRef.current
+          || chatKeyRef.current !== originChatKey
+          || draftEditSeqRef.current !== submitEditSeq
+        ) {
           return
         }
         handled = await mod.tryClassicSubmitCommandAction({
@@ -2461,6 +2468,8 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
           mountedRef,
           chatKeyRef,
           draftEditSeqRef,
+          runningCommandForRef,
+          commandToken,
           ownedUrlsRef,
           attachmentsRef,
           setComposerText,
@@ -2474,15 +2483,16 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
           writeDraft,
           revokeUrl,
         })
+        if (runningCommandForRef.current !== commandToken) tokenLost = true
       } catch (failure) {
-        if (mountedRef.current && chatKeyRef.current === originChatKey) {
+        if (runningCommandForRef.current === commandToken && mountedRef.current && chatKeyRef.current === originChatKey) {
           setError(hostText(failure?.message ?? String(failure)))
         }
         return
       } finally {
-        if (runningCommandForRef.current === originChatKey) runningCommandForRef.current = null
+        if (runningCommandForRef.current === commandToken) runningCommandForRef.current = null
       }
-      if (handled) return
+      if (handled || tokenLost) return
     }
     const sentAt = Date.now()
     const files = draftFilesOf(items)
@@ -2599,111 +2609,125 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
         uploadResultsRef.current.delete(item.id)
       }
     } catch (failure) {
-      let mod
-      try {
-        mod = await ensureComposerActions()
-      } catch {
-        const effectiveRequestId = typeof failure?.details?.requestId === 'string' && failure.details.requestId.trim() !== ''
-          ? failure.details.requestId.trim()
-          : request.requestId
-        const { confirmed } = finishInFlightSend(originChatKey, requestId, {
-          succeeded: false,
-          confirmedRequestId: effectiveRequestId,
-          unconfirm: failure?.code === 'bot/unavailable',
-        })
-        if (confirmed) {
-          for (const item of items) {
-            if (!item.previewUrl) continue
-            ownedUrlsRef.current.delete(item.previewUrl)
-            if (!heldFailedUrls.has(item.previewUrl) && !inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl)
+      const effectiveRequestId = typeof failure?.details?.requestId === 'string' && failure.details.requestId.trim() !== ''
+        ? failure.details.requestId.trim()
+        : request.requestId
+      const { confirmed } = finishInFlightSend(originChatKey, requestId, {
+        succeeded: false,
+        confirmedRequestId: effectiveRequestId,
+        unconfirm: failure?.code === 'bot/unavailable',
+      })
+      if (confirmed) {
+        // Durable session/room SSE receipt already confirmed delivery before the unary RPC
+        // dropped: composer is already cleared, just release unused attachment previews.
+        for (const item of items) {
+          if (!item.previewUrl) continue
+          ownedUrlsRef.current.delete(item.previewUrl)
+          if (!heldFailedUrls.has(item.previewUrl) && !inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl)
+        }
+        return
+      }
+      const errMsg = hostText(failure?.message ?? String(failure))
+      const { code: errCode, transport: isTransport, phase: failurePhase, aborted } = classifyRpcFailure(failure)
+      const phase = request.phase === DELIVERY_PHASE.DELIVERED_UNKNOWN
+        ? DELIVERY_PHASE.DELIVERED_UNKNOWN
+        : failurePhase
+      if (phase === DELIVERY_PHASE.DELIVERED_UNKNOWN) request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN
+      const keepInFailedBar = !aborted && (
+        isTransport
+        || (phase === DELIVERY_PHASE.DELIVERED_UNKNOWN && errCode !== 'bot/unavailable')
+      )
+      const failedItems = items.map((item) => {
+        const settled = uploadResultsRef.current.get(item.id)
+        uploadResultsRef.current.delete(item.id)
+        if (settled) return { ...item, ...settled }
+        return item.status === 'uploading'
+          ? { ...item, status: 'error', progress: 0, stagedId: null, uploadError: errMsg }
+          : { ...item }
+      })
+      const pendingSendMeta = (phase === DELIVERY_PHASE.DELIVERED_UNKNOWN || errCode === 'bot/error')
+        ? {
+            requestId: effectiveRequestId,
+            phase,
+            ...(mode ? { mode } : {}),
+            ...(files.length > 0 ? { attachmentCount: files.length } : {}),
           }
-          return
-        }
-        const errMsg = hostText(failure?.message ?? String(failure))
-        const failedItems = items.map((item) => {
-          const settled = uploadResultsRef.current.get(item.id)
-          uploadResultsRef.current.delete(item.id)
-          if (settled) return { ...item, ...settled }
-          return item.status === 'uploading'
-            ? { ...item, status: 'error', progress: 0, stagedId: null, uploadError: errMsg }
-            : { ...item }
-        })
-        for (const item of failedItems) {
-          if (item.previewUrl) ownedUrlsRef.current.delete(item.previewUrl)
-        }
-        const failedEntry = {
-          id: `fail-${++failedSendSeq}-${createSendRequestId().slice(0, 8)}`,
-          request,
-          requestId: effectiveRequestId,
-          text: value,
-          rawText: rawValue,
-          quotes: stagedQuotes.map(item => ({ quote: item.quote, note: item.note ?? '' })),
-          items: failedItems,
-          ...(mode ? { mode } : {}),
-          error: errMsg,
-          ...(failure?.code ? { code: failure.code } : {}),
-          phase: request.phase ?? DELIVERY_PHASE.NOT_DELIVERED,
-          transport: true,
-          time: sentAt,
-        }
-        const persistedFailed = pushFailedSend(originChatKey, failedEntry)
-        const live = liveDraftsByChat.get(originChatKey)
-        if (!persistedFailed && live?.isEmpty?.()) {
+        : null
+      const live = liveDraftsByChat.get(originChatKey)
+      if (!keepInFailedBar) {
+        if (live?.isEmpty?.()) {
+          // Transfer previewUrl ownership from this submit's instance before restoring into
+          // `live` (which may be a remounted instance; same instance re-adds immediately).
+          for (const item of failedItems) {
+            if (item.previewUrl) ownedUrlsRef.current.delete(item.previewUrl)
+          }
           live.restoreFailed({
             text: rawText,
             quotes: stagedQuotes,
             items: failedItems,
             draft: { ...draft, files: draftFilesOf(failedItems) },
             errMsg,
-            pendingSend: null,
+            pendingSend: pendingSendMeta,
           })
-        } else if (isLive()) {
-          setError(errMsg)
+          return
         }
-        return
+        if (!isLive() && liveRollover()) {
+          const rekeyedItems = failedItems.map(item => ({ ...item, id: `att-${++seqRef.current}` }))
+          for (const item of rekeyedItems) if (item.previewUrl) ownedUrlsRef.current.add(item.previewUrl)
+          quotesRef.current = stagedQuotes
+          attachmentsRef.current = rekeyedItems
+          setComposerText(rawText, { caret: rawText.length })
+          setQuotes(stagedQuotes)
+          setAttachments(rekeyedItems)
+          persistRestoredFailedDraft({
+            targetChatKey: chatKeyRef.current,
+            scopeId: draftScopeIdRef.current,
+            restoreText: rawText,
+            restoreQuotes: stagedQuotes,
+            rekeyedItems,
+            failedDraft: draft,
+            pendingSend: pendingSendMeta,
+            errMsg,
+          })
+          return
+        }
       }
-      mod.handleSubmitFailureAction({
-        failure,
+      for (const item of failedItems) {
+        if (item.previewUrl) ownedUrlsRef.current.delete(item.previewUrl)
+      }
+      const failedEntry = {
+        id: `fail-${++failedSendSeq}-${createSendRequestId().slice(0, 8)}`,
         request,
-        requestId,
-        originChatKey,
-        originDraftId,
-        items,
-        files,
-        rawText,
-        rawValue,
-        value,
-        stagedQuotes,
-        draft,
-        mode,
-        sentAt,
-        isLive,
-        liveRollover,
-        uploadResultsRef,
-        ownedUrlsRef,
-        seqRef,
-        quotesRef,
-        attachmentsRef,
-        chatKeyRef,
-        draftScopeIdRef,
-        setComposerText,
-        setQuotes,
-        setAttachments,
-        setError,
-        pushFailedSend,
-        persistRestoredFailedDraft,
-        helpers: {
-          createSendRequestId,
-          draftFilesOf,
-          finishInFlightSend,
-          heldFailedUrls,
-          inFlightUrls,
-          liveDraftsByChat,
-          nextFailedSendSeq: () => ++failedSendSeq,
-          readDraftSnapshot,
-          revokeUrl,
-        },
-      })
+        requestId: effectiveRequestId,
+        text: value,
+        rawText: rawValue,
+        quotes: stagedQuotes.map(item => ({ quote: item.quote, note: item.note ?? '' })),
+        items: failedItems,
+        ...(mode ? { mode } : {}),
+        error: errMsg,
+        ...(errCode ? { code: errCode } : {}),
+        phase,
+        transport: isTransport,
+        time: sentAt,
+      }
+      const hasSerializableCopy = value.trim() !== '' || rawValue.trim() !== '' || stagedQuotes.length > 0
+      const persistedFailed = pushFailedSend(originChatKey, failedEntry)
+      if (!persistedFailed && hasSerializableCopy && live?.isEmpty?.()) {
+        // When `ds-bot:failed-sends` cannot persist, keep the in-memory failed entry & reload
+        // guard AND restore the draft into the empty composer only when no other window has
+        // saved a newer draft to `ds-bot:drafts`, so we never clobber another window's draft.
+        const diskDraft = originDraftId ? readDraftSnapshot(originDraftId) : null
+        if (!diskDraft) {
+          live.restoreFailed({
+            text: rawText,
+            quotes: stagedQuotes,
+            items: failedItems,
+            draft: { ...draft, files: draftFilesOf(failedItems) },
+            errMsg,
+            pendingSend: pendingSendMeta,
+          })
+        }
+      }
     } finally {
       trackInFlightUrls(items, false)
     }

@@ -824,29 +824,43 @@ test('restoring a saved draft ending with / or @ initializes caret to 0 so trigg
   }
 }))
 
-test('submit failure still recovers into FailedSendBar when composer-actions chunk fails to load, and restoreFailedSend deduplicates concurrent clicks', () => withMemoryLocalStorage(async () => {
+test('submit failure preserves failure classification (transport -> FailedSendBar, bot/read-only -> composer) even when composer-actions chunk fails to load, and restoreFailedSend deduplicates concurrent clicks', () => withMemoryLocalStorage(async () => {
   globalThis.CSS = { supports: () => true }
   __resetComposerActionsCache()
   globalThis.__loadComposerActions = async () => {
     throw new Error('chunk 404')
   }
+  let nextFailure = Object.assign(new Error('read only'), { code: 'bot/read-only' })
   const mounted = mountComposer({
-    onSend: async () => { throw new Error('network timeout') },
+    onSend: async () => { throw nextFailure },
   }, { agent: false })
   try {
     const ta = mounted.getTextarea()
+    // 1. Non-transport host refusal (bot/read-only) must restore into empty composer, NOT FailedSendBar
+    act(() => { setReactInputValue(ta, 'restore me to composer', 22) })
+    await act(async () => {
+      fireReactEvent(mounted.getSendBtn(), 'onClick')
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    assert.equal(ta.value, 'restore me to composer', 'bot/read-only failure must restore draft to empty composer instead of FailedSendBar')
+    assert.equal(globalThis.__lastFailedSendBarProps?.items?.length ?? 0, 0, 'bot/read-only must not create FailedSendBar entry')
+    const errorBanner1 = findInTree(mounted.container, n => n.className === 'dsb-composer-error')
+    assert.ok(errorBanner1, 'bot/read-only error must be displayed')
+
+    // 2. Transport failure must preserve message in FailedSendBar even when composer-actions chunk fails to load
+    nextFailure = Object.assign(new Error('network timeout'), { code: 'NETWORK', transport: true })
     act(() => { setReactInputValue(ta, 'do not lose this message', 24) })
     await act(async () => {
       fireReactEvent(mounted.getSendBtn(), 'onClick')
       await new Promise(resolve => setTimeout(resolve, 20))
     })
     const failedProps = globalThis.__lastFailedSendBarProps
-    assert.ok(Array.isArray(failedProps?.items) && failedProps.items.length === 1, 'failed message must be preserved in FailedSendBar even when composer-actions chunk fails to load')
+    assert.ok(Array.isArray(failedProps?.items) && failedProps.items.length === 1, 'transport failed message must be preserved in FailedSendBar even when composer-actions chunk fails to load')
     assert.equal(failedProps.items[0].text, 'do not lose this message')
-    const errorBanner = findInTree(mounted.container, n => n.className === 'dsb-composer-error')
-    assert.ok(errorBanner, 'original send failure error must still be displayed')
+    assert.equal(failedProps.items[0].transport, true)
+    assert.equal(failedProps.items[0].phase, 'delivered-unknown')
 
-    // Now defer chunk load and invoke onRestore twice on the failed entry — must only restore once!
+    // 3. Defer chunk load and invoke onRestore twice on the failed entry — must only restore once!
     __resetComposerActionsCache()
     let releaseChunk
     let restoreCalls = 0
@@ -919,3 +933,82 @@ test('Classic /terminal command deduplicates concurrent submits while composer-a
     mounted.unmount()
   }
 })
+
+test('Classic / command per-submit token prevents duplicate execution across subagent session switch (A -> B -> A)', () => withMemoryLocalStorage(async () => {
+  globalThis.CSS = { supports: () => true }
+  __resetComposerActionsCache()
+  let releaseChunk
+  globalThis.__loadComposerActions = (realImport) => new Promise((resolve) => {
+    releaseChunk = () => resolve(realImport())
+  })
+  let terminalOpens = 0
+  const mounted = mountComposer({
+    actions: {
+      canOpenTerminal: () => true,
+      newTerminal: () => { terminalOpens += 1 },
+      runSessionCommand: async () => ({ matched: false }),
+    },
+  }, { agent: true })
+  try {
+    const ta = mounted.getTextarea()
+    // 1. Submit /terminal in session A while composer-actions chunk is pending
+    act(() => { setReactInputValue(ta, '/terminal', 9) })
+    await act(async () => {
+      fireReactEvent(mounted.getSendBtn(), 'onClick')
+      await Promise.resolve()
+    })
+    // 2. Switch same Composer instance to subagent session B and submit /files
+    mounted.rerender({ sessionId: 'sess-sub', isSubagent: true })
+    act(() => { setReactInputValue(mounted.getTextarea(), '/files', 6) })
+    await act(async () => {
+      fireReactEvent(mounted.getSendBtn(), 'onClick')
+      await Promise.resolve()
+    })
+    // 3. Switch back to session A (draft '/terminal' restored without incrementing draftEditSeq) and submit again
+    mounted.rerender({ sessionId: 'sess-1', isSubagent: false })
+    assert.equal(mounted.getTextarea().value, '/terminal')
+    await act(async () => {
+      fireReactEvent(mounted.getSendBtn(), 'onClick')
+      await Promise.resolve()
+    })
+    assert.equal(terminalOpens, 0)
+    await act(async () => {
+      releaseChunk()
+      await new Promise(resolve => setTimeout(resolve, 30))
+    })
+    assert.equal(terminalOpens, 1, 'A -> B -> A session switch during chunk load must invoke newTerminal only once')
+
+    // 4. Same A -> B -> A interleaving for unrecognized /foo must send only once
+    __resetComposerActionsCache()
+    releaseChunk = null
+    globalThis.__loadComposerActions = (realImport) => new Promise((resolve) => {
+      releaseChunk = () => resolve(realImport())
+    })
+    act(() => { setReactInputValue(mounted.getTextarea(), '/foo', 4) })
+    await act(async () => {
+      fireReactEvent(mounted.getSendBtn(), 'onClick')
+      await Promise.resolve()
+    })
+    mounted.rerender({ sessionId: 'sess-sub', isSubagent: true })
+    act(() => { setReactInputValue(mounted.getTextarea(), '/bar', 4) })
+    await act(async () => {
+      fireReactEvent(mounted.getSendBtn(), 'onClick')
+      await Promise.resolve()
+    })
+    mounted.rerender({ sessionId: 'sess-1', isSubagent: false })
+    assert.equal(mounted.getTextarea().value, '/foo')
+    await act(async () => {
+      fireReactEvent(mounted.getSendBtn(), 'onClick')
+      await Promise.resolve()
+    })
+    await act(async () => {
+      releaseChunk()
+      await new Promise(resolve => setTimeout(resolve, 30))
+    })
+    assert.deepEqual(mounted.sent, ['/foo'], 'A -> B -> A session switch for unrecognized /foo must send only once')
+  } finally {
+    delete globalThis.__loadComposerActions
+    __resetComposerActionsCache()
+    mounted.unmount()
+  }
+}))
