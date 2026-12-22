@@ -45,6 +45,7 @@ import {
   validateSshTarget,
 } from './phone-transports.js'
 import { replaceFileSync, syncDirRequiredSync, syncDirSync, writeFileFlushedSync } from './files.js'
+import { errorCode } from './errors.js'
 import { BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
 import {
   DEFAULT_CLOUD_AUTH_ISSUER,
@@ -252,6 +253,58 @@ const REMOTE_LOCAL_FIELDS = [
 ]
 const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening']
 const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards']
+const BROWSER_SESSION_ENDPOINTS = new Set([
+  'send',
+  'image',
+  'file-download',
+  'markdown-image',
+  'file-text',
+  'answer-question',
+  'dismiss-question',
+  'view-reply',
+  'dismiss-view',
+  'btw-delete',
+  'side-new',
+  'side-ask',
+  'schedule-delete',
+  'schedule-pause',
+])
+
+function collectStateTeamIds(state) {
+  const ids = new Set()
+  if (Array.isArray(state?.bots)) {
+    for (const bot of state.bots) {
+      if (!bot || typeof bot !== 'object') continue
+      if (typeof bot.id === 'string' && bot.id !== '') ids.add(bot.id)
+      if (typeof bot.sessionId === 'string' && bot.sessionId !== '') ids.add(bot.sessionId)
+      if (Array.isArray(bot.parts)) {
+        for (const sid of bot.parts) if (typeof sid === 'string' && sid !== '') ids.add(sid)
+      }
+      if (Array.isArray(bot.tasks)) {
+        for (const task of bot.tasks) {
+          if (typeof task?.sessionId === 'string' && task.sessionId !== '') ids.add(task.sessionId)
+        }
+      }
+    }
+  }
+  if (Array.isArray(state?.rooms)) {
+    for (const room of state.rooms) {
+      if (!room || typeof room !== 'object') continue
+      if (typeof room.id === 'string' && room.id !== '') ids.add(room.id)
+      if (typeof room.sessionId === 'string' && room.sessionId !== '') ids.add(room.sessionId)
+      for (const list of [room.ownParts, room.parts]) {
+        if (!Array.isArray(list)) continue
+        for (const sid of list) if (typeof sid === 'string' && sid !== '') ids.add(sid)
+      }
+      if (room.memberSessions && typeof room.memberSessions === 'object') {
+        for (const sid of Object.values(room.memberSessions)) {
+          if (typeof sid === 'string' && sid !== '') ids.add(sid)
+        }
+      }
+    }
+  }
+  return ids
+}
 
 function omitKeys(record, predicate) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) return { changed: false, value: record }
@@ -267,7 +320,7 @@ function omitKeys(record, predicate) {
   return { changed, value: changed ? out : record }
 }
 
-export function remoteState(state, { browser = false, isAgentSession } = {}) {
+export function remoteState(state, { browser = false, isAgentSession, isTeamSession } = {}) {
   if (!state || typeof state !== 'object') return state
   let next = state
   const ensureCopy = () => {
@@ -310,9 +363,20 @@ export function remoteState(state, { browser = false, isAgentSession } = {}) {
   const isAgent = browser
     ? (id) => typeof id === 'string' && id !== '' && (agentSessionIds.has(id) || isAgentSession?.(id) === true)
     : () => false
+  const stateTeamIds = browser && typeof isTeamSession !== 'function' && Array.isArray(next.bots)
+    ? collectStateTeamIds(next)
+    : undefined
+  const isAllowedTeamSession = browser
+    ? (typeof isTeamSession === 'function'
+        ? isTeamSession
+        : (stateTeamIds !== undefined ? (id) => stateTeamIds.has(id) : undefined))
+    : undefined
+  const omitForBrowser = browser
+    ? (id) => isAgent(id) || (isAllowedTeamSession !== undefined && isAllowedTeamSession(id) !== true)
+    : () => false
   if (browser) {
     for (const mapKey of BROWSER_SESSION_CARD_MAPS) {
-      const filtered = omitKeys(next[mapKey], isAgent)
+      const filtered = omitKeys(next[mapKey], omitForBrowser)
       if (filtered.changed) {
         ensureCopy()
         next[mapKey] = filtered.value
@@ -330,7 +394,7 @@ export function remoteState(state, { browser = false, isAgentSession } = {}) {
     }
     if (browser) {
       for (const mapKey of ['turns', 'steered']) {
-        const filtered = omitKeys(work[mapKey], isAgent)
+        const filtered = omitKeys(work[mapKey], omitForBrowser)
         if (filtered.changed) {
           ensureWorkCopy()
           work[mapKey] = filtered.value
@@ -341,7 +405,13 @@ export function remoteState(state, { browser = false, isAgentSession } = {}) {
       let approvalsChanged = false
       const approvals = []
       for (const entry of work.approvals) {
-        if (browser && (entry?.botId === undefined || isAgent(entry?.sessionId) || isAgent(entry?.ownerSessionId))) {
+        const hasSessionId = typeof entry?.sessionId === 'string' && entry.sessionId.trim() !== ''
+        const hasOwnerSessionId = typeof entry?.ownerSessionId === 'string' && entry.ownerSessionId.trim() !== ''
+        if (browser && (
+          entry?.botId === undefined
+          || (hasSessionId && omitForBrowser(entry.sessionId))
+          || (hasOwnerSessionId && omitForBrowser(entry.ownerSessionId))
+        )) {
           approvalsChanged = true
           continue
         }
@@ -596,6 +666,38 @@ export function install(rt, {
     }
     return false
   }
+  const hasTeamOwnershipIndex = () => typeof rt.botOf === 'function' && typeof rt.roomOf === 'function'
+  const isTeamChatTarget = (raw) => {
+    const id = typeof raw === 'string' ? raw.trim() : ''
+    if (id === '' || isAgentTarget(raw)) return false
+    return rt.botOf?.(id) !== undefined
+      || rt.chatOwners?.has?.(id) === true
+      || rt.selfOf?.(id) !== undefined
+      || rt.roomOf?.(id) !== undefined
+      || rt.roomOwners?.has?.(id) === true
+      || rt.pastOwners?.has?.(id) === true
+      || rt.taskOwners?.has?.(id) === true
+  }
+  const isTeamSession = (raw) => {
+    const id = typeof raw === 'string' ? raw.trim() : ''
+    if (id === '' || isAgentTarget(raw)) return false
+    return isTeamChatTarget(id) || rt.groupOwners?.has?.(id) === true
+  }
+  const isNonTeamSession = (raw) => {
+    if (isAgentTarget(raw)) return true
+    if (!hasTeamOwnershipIndex()) return false
+    return !isTeamSession(raw)
+  }
+  const isNonTeamChatTarget = (raw) => {
+    if (isAgentTarget(raw)) return true
+    if (!hasTeamOwnershipIndex()) return false
+    return !isTeamChatTarget(raw)
+  }
+  const remoteStateOpts = (browser) => ({
+    browser,
+    isAgentSession: isAgentTarget,
+    ...(hasTeamOwnershipIndex() ? { isTeamSession } : {}),
+  })
 
   // Forwards one feed event to the connected devices. Live rapid stream deltas are
   // coalesced per attempt (see the flush helpers above); replayed frames bypass the
@@ -632,14 +734,14 @@ export function install(rt, {
           flushAllStreams(running)
         }
         if (event === 'live') {
-          running.emit(event, remoteState(payload, { browser: true, isAgentSession: isAgentTarget }), (targetDeviceId) => {
+          running.emit(event, remoteState(payload, remoteStateOpts(true)), (targetDeviceId) => {
             const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
-            return remoteState(payload, { browser: target?.kind !== 'phone', isAgentSession: isAgentTarget })
+            return remoteState(payload, remoteStateOpts(target?.kind !== 'phone'))
           })
-        } else if (event === 'send-confirmed' && isAgentTarget(payload?.sessionId)) {
-          running.emit(event, {}, (targetDeviceId) => {
+        } else if (event === 'send-confirmed' && isNonTeamChatTarget(payload?.sessionId)) {
+          running.emit(event, undefined, (targetDeviceId) => {
             const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
-            return target?.kind === 'phone' ? payload : {}
+            return target?.kind === 'phone' ? payload : undefined
           })
         } else {
           running.emit(event, payload)
@@ -853,17 +955,6 @@ export function install(rt, {
   // When the call carries `state` (the payload the phone would send `state`) and
   // it moved the team, the reply carries the new state too — one round trip
   // through the relay instead of waiting for the revision event and a read.
-  const isTeamChatTarget = (raw) => {
-    if (typeof raw !== 'string' || raw === '') return false
-    if (isAgentTarget(raw)) return false
-    return rt.botOf?.(raw) !== undefined
-      || rt.chatOwners?.has?.(raw) === true
-      || rt.selfOf?.(raw) !== undefined
-      || rt.roomOf?.(raw) !== undefined
-      || rt.roomOwners?.has?.(raw) === true
-      || rt.pastOwners?.has?.(raw) === true
-      || rt.taskOwners?.has?.(raw) === true
-  }
   const payloadTargetsAgent = (payload) => {
     if (!payload || typeof payload !== 'object') return false
     if (isAgentTarget(payload.sessionId)
@@ -893,7 +984,7 @@ export function install(rt, {
         : (typeof payload?.id === 'string' ? payload.id : '')
       if (cardId !== '') {
         for (const [sid, card] of Object.entries(rt.state?.questions ?? {})) {
-          if (card?.id === cardId && isAgentTarget(sid)) return true
+          if (card?.id === cardId && isNonTeamSession(sid)) return true
         }
       }
     }
@@ -903,7 +994,7 @@ export function install(rt, {
         : (typeof payload?.id === 'string' ? payload.id : '')
       if (cardId !== '') {
         for (const [sid, card] of Object.entries(rt.state?.views ?? {})) {
-          if (card?.id === cardId && isAgentTarget(sid)) return true
+          if (card?.id === cardId && isNonTeamSession(sid)) return true
         }
       }
     }
@@ -914,7 +1005,12 @@ export function install(rt, {
     const id = String(payload?.id ?? '')
     if (id === '') return false
     const entry = rt.approvalById?.(id) ?? rt.approvalsView?.()?.find(item => item.id === id)
-    return entry !== undefined && (entry.botId === undefined || isAgentTarget(entry.sessionId) || isAgentTarget(entry.ownerSessionId))
+    if (entry === undefined) return false
+    const hasSessionId = typeof entry.sessionId === 'string' && entry.sessionId.trim() !== ''
+    const hasOwnerSessionId = typeof entry.ownerSessionId === 'string' && entry.ownerSessionId.trim() !== ''
+    return entry.botId === undefined
+      || (hasSessionId && isNonTeamSession(entry.sessionId))
+      || (hasOwnerSessionId && isNonTeamSession(entry.ownerSessionId))
   }
   const hasParentArg = payload => payload?.parent !== undefined && payload?.parent !== null && String(payload.parent).trim() !== ''
   const agentAccessError = (device, endpoint, payload) => {
@@ -933,28 +1029,53 @@ export function install(rt, {
       if (payloadTargetsAgent(payload) || agentApprovalDenied(endpoint, payload) || agentCardDenied(endpoint, payload)) {
         return BROWSER_DENIED
       }
-      // Browsers may only send into DS Bot or Group chats — never into Classic DSH Agent
-      // sessions or unadopted standalone DSH sessions.
-      if (endpoint === 'send'
-        && typeof payload?.sessionId === 'string'
-        && payload.sessionId.trim() !== ''
-        && typeof rt.botOf === 'function'
-        && typeof rt.roomOf === 'function'
-        && !isTeamChatTarget(payload.sessionId)) {
-        return BROWSER_DENIED
+      // Browsers may only operate on DS Bot or Group sessions — never on Classic DSH
+      // Agent sessions, Classic subagent sessions, or unadopted standalone DSH sessions.
+      if (BROWSER_SESSION_ENDPOINTS.has(endpoint) && hasTeamOwnershipIndex()) {
+        if (typeof payload?.sessionId === 'string' && payload.sessionId.trim() !== '') {
+          const allowed = endpoint === 'send'
+            ? isTeamChatTarget(payload.sessionId)
+            : isTeamSession(payload.sessionId)
+          if (!allowed) return BROWSER_DENIED
+        }
+        if (endpoint === 'file-text'
+          && typeof payload?.file?.sessionId === 'string'
+          && payload.file.sessionId.trim() !== ''
+          && !isTeamSession(payload.file.sessionId)) {
+          return BROWSER_DENIED
+        }
       }
     }
     return undefined
   }
+  const lookupDevice = (deviceId) => (
+    typeof deviceId === 'string' && deviceId !== ''
+      ? registry.list().find(entry => entry.deviceId === deviceId)
+      : undefined
+  )
   const callBot = async (params, signal, deviceId, { binary, supportsBinary = false } = {}) => {
     const endpoint = String(params?.endpoint ?? '')
     // Fail closed if the calling device is missing, unknown, or was revoked.
-    const device = typeof deviceId === 'string' && deviceId !== ''
-      ? registry.list().find(entry => entry.deviceId === deviceId)
-      : undefined
+    let device = lookupDevice(deviceId)
     const remoteDenied = remoteAccessError(device, endpoint)
     if (remoteDenied !== undefined) return { ok: false, error: remoteDenied }
-    await rt.load?.()
+    try {
+      await rt.load?.()
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: errorCode(error),
+          message: error?.message ?? String(error),
+          details: error?.details && typeof error.details === 'object' ? error.details : {},
+        },
+      }
+    }
+    // Re-check device membership after awaiting load() so a revocation during the
+    // async yield cannot proceed with a stale device snapshot.
+    device = lookupDevice(deviceId)
+    const recheckDenied = remoteAccessError(device, endpoint)
+    if (recheckDenied !== undefined) return { ok: false, error: recheckDenied }
     const agentDenied = agentAccessError(device, endpoint, params?.payload)
     if (agentDenied !== undefined) return { ok: false, error: agentDenied }
     const browser = device.kind !== 'phone'
@@ -989,7 +1110,7 @@ export function install(rt, {
       supportsBinary,
     })
     const result = endpoint === 'state' && answer?.ok === true
-      ? { ...answer, value: remoteState(answer.value, { browser, isAgentSession: isAgentTarget }) }
+      ? { ...answer, value: remoteState(answer.value, remoteStateOpts(browser)) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
         : answer
@@ -999,7 +1120,7 @@ export function install(rt, {
     const wrap = (payload) => (rawBytes !== undefined ? withBinary(payload, rawBytes) : payload)
     if (wanted === undefined || result?.ok !== true || rt.state.revision === before) return wrap(result)
     const state = await serve('state', wanted, signal, { deviceId: device.deviceId }).then(answer => (answer?.ok === true ? answer.value : undefined), () => undefined)
-    return wrap(state === undefined ? result : { ...result, state: remoteState(state, { browser, isAgentSession: isAgentTarget }) })
+    return wrap(state === undefined ? result : { ...result, state: remoteState(state, remoteStateOpts(browser)) })
   }
 
   const clearDirectRetry = () => {

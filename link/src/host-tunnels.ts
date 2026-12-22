@@ -111,7 +111,7 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
     }
   }
 
-  /** Tells every connected phone that something changed. */
+  /** Tells every connected phone that something changed. Returning undefined from forDevice skips that device. */
   emit(event: string, data: unknown, forDevice?: (deviceId: string) => unknown): void {
     let shared: Uint8Array | undefined
     for (const tunnel of this.readyTunnels.values()) {
@@ -119,9 +119,14 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
         this.options.dropTunnel(tunnel, 'SEND_FAILED')
         continue
       }
-      const message = forDevice === undefined
-        ? (shared ??= encodeMessage(createMessage('event', { event, data })))
-        : encodeMessage(createMessage('event', { event, data: forDevice(tunnel.deviceId) }))
+      let message: Uint8Array
+      if (forDevice === undefined) {
+        message = (shared ??= encodeMessage(createMessage('event', { event, data })))
+      } else {
+        const deviceData = forDevice(tunnel.deviceId)
+        if (deviceData === undefined) continue
+        message = encodeMessage(createMessage('event', { event, data: deviceData }))
+      }
       tunnel.emitPending = (tunnel.emitPending ?? 0) + 1
       void this.sendSecure(tunnel, message)
         .catch(() => this.options.dropTunnel(tunnel, 'SEND_FAILED'))

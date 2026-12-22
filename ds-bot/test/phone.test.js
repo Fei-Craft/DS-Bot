@@ -1151,18 +1151,58 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
   const home = mkdtempSync(join(tmpdir(), 'dsb-browser-agent-iso-'))
   const agentSessionId = 'agent-s1'
   const agentId = 'a1'
+  const classicSubagentId = 'classic-subagent-s1'
+  const rawStandaloneId = 'raw-unadopted-dsh-session'
+  const pastBotPartId = 'm1-old-part'
+  const roomId = 'r1'
+  const roomMemberSessionId = 'r1-m1'
   writeFileSync(join(home, 'state.json'), JSON.stringify({
     ...TEAM,
+    bots: {
+      m1: {
+        ...TEAM.bots.m1,
+        segments: [{ sessionId: pastBotPartId, endedAt: 1 }],
+      },
+    },
+    rooms: {
+      [roomId]: {
+        id: roomId,
+        name: 'Team Room',
+        members: ['m1'],
+        sessions: { m1: roomMemberSessionId },
+        createdAt: 1,
+      },
+    },
     agents: {
       [agentId]: { id: agentId, name: 'DSH Agent', sessions: [agentSessionId], createdAt: 1 },
     },
     questions: {
       [agentSessionId]: { id: 'q-agent', callId: 'c-qa', callSessionId: agentSessionId, question: 'Agent question?', options: ['Yes'], askedAt: 1 },
+      [classicSubagentId]: { id: 'q-subagent', callId: 'c-qs', callSessionId: classicSubagentId, question: 'Subagent question?', options: ['Yes'], askedAt: 1 },
+      [rawStandaloneId]: { id: 'q-raw', callId: 'c-qr', callSessionId: rawStandaloneId, question: 'Raw question?', options: ['Yes'], askedAt: 1 },
       m1: { id: 'q-bot', callId: 'c-qb', callSessionId: 'm1', question: 'Bot question?', options: ['Yes'], askedAt: 1 },
+      [roomMemberSessionId]: { id: 'q-group', callId: 'c-qg', callSessionId: roomMemberSessionId, question: 'Group question?', options: ['Yes'], askedAt: 1 },
     },
     views: {
       [agentSessionId]: { id: 'v-agent', callId: 'c-va', callSessionId: agentSessionId, title: 'Agent view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
+      [classicSubagentId]: { id: 'v-subagent', callId: 'c-vs', callSessionId: classicSubagentId, title: 'Subagent view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
+      [rawStandaloneId]: { id: 'v-raw', callId: 'c-vr', callSessionId: rawStandaloneId, title: 'Raw view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
       m1: { id: 'v-bot', callId: 'c-vb', callSessionId: 'm1', title: 'Bot view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
+      [roomMemberSessionId]: { id: 'v-group', callId: 'c-vg', callSessionId: roomMemberSessionId, title: 'Group view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
+    },
+    resolvedViews: {
+      [agentSessionId]: { 'c-ra': { title: 'Agent resolved' } },
+      [classicSubagentId]: { 'c-rs': { title: 'Subagent resolved' } },
+      [rawStandaloneId]: { 'c-rr': { title: 'Raw resolved' } },
+      m1: { 'c-rb': { title: 'Bot resolved' } },
+      [roomMemberSessionId]: { 'c-rg': { title: 'Group resolved' } },
+    },
+    closedCards: {
+      [agentSessionId]: { 'c-ca': 'dismissed' },
+      [classicSubagentId]: { 'c-cs': 'dismissed' },
+      [rawStandaloneId]: { 'c-cr': 'dismissed' },
+      m1: { 'c-cb': 'dismissed' },
+      [roomMemberSessionId]: { 'c-cg': 'dismissed' },
     },
   }))
 
@@ -1198,10 +1238,10 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
   const call = async (endpoint, payload) => (await (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json())
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
 
-  // Expose live agent activity in state to verify browser filtering on both state and live feed.
+  // Expose live agent/non-team activity in state to verify browser allowlist filtering on both state and live feed.
   rt.agentWorkView = () => ({ [agentId]: { tool: 'bash', said: 'running' } })
-  rt.turnsView = () => ({ [agentSessionId]: 1000, m1: 2000 })
-  rt.steeredView = () => ({ [agentSessionId]: 1001, m1: 2001 })
+  rt.turnsView = () => ({ [agentSessionId]: 1000, [classicSubagentId]: 1002, [rawStandaloneId]: 1003, m1: 2000, [roomMemberSessionId]: 2002 })
+  rt.steeredView = () => ({ [agentSessionId]: 1001, [classicSubagentId]: 1004, [rawStandaloneId]: 1005, m1: 2001, [roomMemberSessionId]: 2003 })
 
   await call('phone-set', { server: server.url, on: true })
   await until(() => call('state', {}), state => state.value.phone.status === 'online')
@@ -1216,20 +1256,33 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
   const phoneLink = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Pixel' })
   await phoneLink.client.connect()
 
-  // 1. State hides Classic DSH Agent metadata, live work, and cards from paired browsers,
-  //    while paired phones keep full Classic DSH Agent access.
+  // 1. State hides Classic DSH Agent, Classic subagent, and unadopted standalone DSH sessions
+  //    from paired browsers across agents/work/turns/steered/cards, while keeping Bot and Group
+  //    member sessions intact and preserving full Classic Agent visibility for paired phones.
   const browserState = await browserLink.client.rpc('bot', { endpoint: 'state', payload: {} })
   assert.equal(browserState.ok, true)
   assert.deepEqual(browserState.value.agents, [])
   assert.deepEqual(browserState.value.work.agents, {})
-  assert.equal(Object.hasOwn(browserState.value.work.turns, agentSessionId), false)
+  for (const forbiddenSid of [agentSessionId, classicSubagentId, rawStandaloneId]) {
+    assert.equal(Object.hasOwn(browserState.value.work.turns, forbiddenSid), false, `browser turns must omit ${forbiddenSid}`)
+    assert.equal(Object.hasOwn(browserState.value.work.steered, forbiddenSid), false, `browser steered must omit ${forbiddenSid}`)
+    assert.equal(Object.hasOwn(browserState.value.questions, forbiddenSid), false, `browser questions must omit ${forbiddenSid}`)
+    assert.equal(Object.hasOwn(browserState.value.views, forbiddenSid), false, `browser views must omit ${forbiddenSid}`)
+    assert.equal(Object.hasOwn(browserState.value.resolvedViews, forbiddenSid), false, `browser resolvedViews must omit ${forbiddenSid}`)
+    assert.equal(Object.hasOwn(browserState.value.closedCards, forbiddenSid), false, `browser closedCards must omit ${forbiddenSid}`)
+  }
   assert.equal(browserState.value.work.turns.m1, 2000)
-  assert.equal(Object.hasOwn(browserState.value.work.steered, agentSessionId), false)
+  assert.equal(browserState.value.work.turns[roomMemberSessionId], 2002)
   assert.equal(browserState.value.work.steered.m1, 2001)
-  assert.equal(Object.hasOwn(browserState.value.questions, agentSessionId), false)
+  assert.equal(browserState.value.work.steered[roomMemberSessionId], 2003)
   assert.equal(browserState.value.questions.m1.id, 'q-bot')
-  assert.equal(Object.hasOwn(browserState.value.views, agentSessionId), false)
+  assert.equal(browserState.value.questions[roomMemberSessionId].id, 'q-group')
   assert.equal(browserState.value.views.m1.id, 'v-bot')
+  assert.equal(browserState.value.views[roomMemberSessionId].id, 'v-group')
+  assert.ok(browserState.value.resolvedViews.m1)
+  assert.ok(browserState.value.resolvedViews[roomMemberSessionId])
+  assert.ok(browserState.value.closedCards.m1)
+  assert.ok(browserState.value.closedCards[roomMemberSessionId])
 
   const phoneState = await phoneLink.client.rpc('bot', { endpoint: 'state', payload: {} })
   assert.equal(phoneState.ok, true)
@@ -1239,49 +1292,89 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
   assert.equal(phoneState.value.questions[agentSessionId].id, 'q-agent')
   assert.equal(phoneState.value.views[agentSessionId].id, 'v-agent')
 
-  // 2. Paired browser is refused on `send` (steer & queue) targeting a Classic DSH Agent
-  //    session or an unowned raw DSH session, and `sessionController.prompt` is never called.
+  // 2. Paired browser is refused on `send` and all session/card-scoped BROWSER_ALLOWED endpoints
+  //    targeting Classic DSH Agent sessions, Classic subagent sessions, or unadopted standalone DSH
+  //    sessions, and `sessionController.prompt` / `agent.followup` are never called.
   const deniedExpected = {
     ok: false,
     error: { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} },
   }
-  const browserAgentEndpoints = [
+  const browserNonTeamEndpoints = [
     ['send', { sessionId: agentSessionId, text: 'hijack steer', mode: 'steer' }],
     ['send', { sessionId: agentSessionId, text: 'hijack queue', mode: 'queue' }],
     ['send', { sessionId: ` ${agentSessionId} `, text: 'hijack trimmed' }],
-    ['send', { sessionId: 'raw-unadopted-dsh-session', text: 'hijack raw' }],
+    ['send', { sessionId: classicSubagentId, text: 'hijack subagent' }],
+    ['send', { sessionId: rawStandaloneId, text: 'hijack raw' }],
     ['answer-question', { sessionId: agentSessionId, questionId: 'q-agent', answer: 'Yes' }],
     ['answer-question', { sessionId: 'm1', questionId: 'q-agent', answer: 'Yes' }],
+    ['answer-question', { sessionId: classicSubagentId, questionId: 'q-subagent', answer: 'Yes' }],
+    ['answer-question', { sessionId: 'm1', questionId: 'q-subagent', answer: 'Yes' }],
+    ['answer-question', { sessionId: rawStandaloneId, questionId: 'q-raw', answer: 'Yes' }],
+    ['answer-question', { sessionId: 'm1', questionId: 'q-raw', answer: 'Yes' }],
     ['dismiss-question', { sessionId: agentSessionId }],
     ['dismiss-question', { questionId: 'q-agent' }],
+    ['dismiss-question', { sessionId: classicSubagentId }],
+    ['dismiss-question', { questionId: 'q-subagent' }],
+    ['dismiss-question', { sessionId: rawStandaloneId }],
+    ['dismiss-question', { questionId: 'q-raw' }],
     ['view-reply', { sessionId: agentSessionId, viewId: 'v-agent', action: 'ok', values: {} }],
     ['view-reply', { sessionId: 'm1', viewId: 'v-agent', action: 'ok', values: {} }],
+    ['view-reply', { sessionId: classicSubagentId, viewId: 'v-subagent', action: 'ok', values: {} }],
+    ['view-reply', { sessionId: 'm1', viewId: 'v-subagent', action: 'ok', values: {} }],
+    ['view-reply', { sessionId: rawStandaloneId, viewId: 'v-raw', action: 'ok', values: {} }],
+    ['view-reply', { sessionId: 'm1', viewId: 'v-raw', action: 'ok', values: {} }],
     ['dismiss-view', { sessionId: agentSessionId }],
     ['dismiss-view', { viewId: 'v-agent' }],
+    ['dismiss-view', { sessionId: classicSubagentId }],
+    ['dismiss-view', { viewId: 'v-subagent' }],
+    ['dismiss-view', { sessionId: rawStandaloneId }],
+    ['dismiss-view', { viewId: 'v-raw' }],
     ['image', { sessionId: agentSessionId, attachmentId: 'att-1' }],
+    ['image', { sessionId: classicSubagentId, attachmentId: 'att-1' }],
+    ['image', { sessionId: rawStandaloneId, attachmentId: 'att-1' }],
     ['file-download', { sessionId: agentSessionId, attachmentId: 'att-1' }],
+    ['file-download', { sessionId: classicSubagentId, attachmentId: 'att-1' }],
+    ['file-download', { sessionId: rawStandaloneId, attachmentId: 'att-1' }],
     ['markdown-image', { sessionId: agentSessionId, path: 'plot.png' }],
+    ['markdown-image', { sessionId: classicSubagentId, path: 'plot.png' }],
+    ['markdown-image', { sessionId: rawStandaloneId, path: 'plot.png' }],
     ['file-text', { file: { attachmentId: 'att-1', sessionId: agentSessionId } }],
+    ['file-text', { file: { attachmentId: 'att-1', sessionId: classicSubagentId } }],
+    ['file-text', { file: { attachmentId: 'att-1', sessionId: rawStandaloneId } }],
     ['btw-delete', { sessionId: agentSessionId, cardId: 'card-1' }],
+    ['btw-delete', { sessionId: classicSubagentId, cardId: 'card-1' }],
+    ['btw-delete', { sessionId: rawStandaloneId, cardId: 'card-1' }],
     ['side-new', { sessionId: agentSessionId }],
+    ['side-new', { sessionId: classicSubagentId }],
+    ['side-new', { sessionId: rawStandaloneId }],
     ['side-ask', { sessionId: agentSessionId, text: 'leak context' }],
+    ['side-ask', { sessionId: classicSubagentId, text: 'leak context' }],
+    ['side-ask', { sessionId: rawStandaloneId, text: 'leak context' }],
     ['chat', { botId: agentSessionId }],
     ['chat', { botId: agentId }],
     ['stop-chat', { botId: agentSessionId }],
     ['stop-chat', { botId: agentId }],
     ['schedule-delete', { sessionId: agentSessionId, id: 'sched-1' }],
+    ['schedule-delete', { sessionId: classicSubagentId, id: 'sched-1' }],
+    ['schedule-delete', { sessionId: rawStandaloneId, id: 'sched-1' }],
     ['schedule-pause', { sessionId: agentSessionId, id: 'sched-1', active: false }],
+    ['schedule-pause', { sessionId: classicSubagentId, id: 'sched-1', active: false }],
+    ['schedule-pause', { sessionId: rawStandaloneId, id: 'sched-1', active: false }],
   ]
-  for (const [endpoint, payload] of browserAgentEndpoints) {
+  for (const [endpoint, payload] of browserNonTeamEndpoints) {
     const res = await browserLink.client.rpc('bot', { endpoint, payload })
     assert.deepEqual(res, deniedExpected, `browser must be refused ${endpoint} with ${JSON.stringify(payload)}`)
   }
   assert.equal(prompts.length, 0, 'blocked browser sends must never invoke sessionController.prompt')
   assert.equal(followups.length, 0, 'blocked browser card replies must never invoke agent.followup')
-  assert.ok(rt.state.questions[agentSessionId], 'blocked browser dismiss-question must not clear agent question')
-  assert.ok(rt.state.views[agentSessionId], 'blocked browser dismiss-view must not clear agent view')
+  for (const sid of [agentSessionId, classicSubagentId, rawStandaloneId]) {
+    assert.ok(rt.state.questions[sid], `blocked browser dismiss-question must not clear question on ${sid}`)
+    assert.ok(rt.state.views[sid], `blocked browser dismiss-view must not clear view on ${sid}`)
+  }
 
-  // 3. `send-confirmed` feed events for Classic DSH Agent sessions must not leak sessionId to browsers.
+  // 3. `send-confirmed` feed events for Classic DSH Agent, Classic subagent, and unadopted standalone
+  //    sessions are completely suppressed for paired browsers (zero frames, not even `{}`), while
+  //    paired phones still receive them.
   const browserEvents = []
   const phoneEvents = []
   const offB = browserLink.client.onEvent(e => browserEvents.push(e))
@@ -1296,17 +1389,24 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
   assert.equal(prompts.length, 1)
   assert.equal(prompts[0].sessionId, agentSessionId)
 
-  await until(() => phoneEvents.find(e => e.event === 'send-confirmed' && e.data?.sessionId === agentSessionId), Boolean)
-  await new Promise(resolve => setTimeout(resolve, 60))
-  assert.equal(
-    browserEvents.some(e => e.event === 'send-confirmed' && JSON.stringify(e.data).includes(agentSessionId)),
-    false,
-    'browser must never receive Classic DSH Agent sessionId in send-confirmed feed events',
-  )
-  offB()
-  offP()
+  rt.publishFeed('send-confirmed', { requestId: 'req-subagent', sessionId: classicSubagentId })
+  rt.publishFeed('send-confirmed', { requestId: 'req-raw', sessionId: rawStandaloneId })
 
-  // 5. Paired browser can still send to a Bot session normally.
+  await until(
+    () => phoneEvents.filter(e => e.event === 'send-confirmed'),
+    list => list.some(e => e.data?.sessionId === agentSessionId)
+      && list.some(e => e.data?.sessionId === classicSubagentId)
+      && list.some(e => e.data?.sessionId === rawStandaloneId),
+  )
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.deepEqual(
+    browserEvents.filter(e => e.event === 'send-confirmed'),
+    [],
+    'paired browser must receive zero send-confirmed frames for Classic Agent or non-team sessions',
+  )
+
+  // 5. Paired browser can still send to Bot, Group, and archived Bot past-part sessions and receives
+  //    `send-confirmed` for team sessions, and can dismiss team cards (Bot & group member).
   const browserBotSend = await browserLink.client.rpc('bot', {
     endpoint: 'send',
     payload: { sessionId: 'm1', text: 'hello bot from browser', requestId: 'req-browser-bot' },
@@ -1315,6 +1415,93 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
   assert.equal(prompts.length, 2)
   assert.equal(prompts[1].sessionId, 'm1')
 
+  await until(
+    () => browserEvents.find(e => e.event === 'send-confirmed' && e.data?.sessionId === 'm1' && e.data?.requestId === 'req-browser-bot'),
+    Boolean,
+  )
+  offB()
+  offP()
+
+  const browserPastPartSend = await browserLink.client.rpc('bot', {
+    endpoint: 'send',
+    payload: { sessionId: pastBotPartId, text: 'hello via past part', requestId: 'req-browser-past' },
+  })
+  assert.equal(browserPastPartSend.ok, true)
+  assert.equal(prompts.length, 3)
+  assert.equal(prompts[2].sessionId, 'm1')
+
+  const browserDismissGroupQ = await browserLink.client.rpc('bot', {
+    endpoint: 'dismiss-question',
+    payload: { sessionId: roomMemberSessionId },
+  })
+  assert.equal(browserDismissGroupQ.ok, true)
+  assert.equal(rt.state.questions[roomMemberSessionId], undefined)
+
   await browserLink.client.close()
   await phoneLink.client.close()
+})
+
+test('callBot normalizes rt.load() rejections and blocks a device revoked while rt.load() is pending', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-callbot-load-'))
+  const ctx = fakeContext()
+  let loadImpl = async () => {}
+  const served = []
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 0 },
+    load: () => loadImpl(),
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+  }
+  installPhone(rt)
+  rt.phoneServe(async (endpoint) => {
+    served.push(endpoint)
+    return { ok: true, value: endpoint }
+  })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+  await until(async () => rt.phoneView(), view => view.status === 'online')
+
+  const paired = await rt.phoneEndpoint('phone-pair', {})
+  const offer = parsePairingUri(paired.pairing.browserUri)
+  const link = phone(offer, { pairingCode: offer.code, name: 'Chrome' })
+  await link.client.connect()
+
+  // 1. Storage/load rejection returns normalized `{ ok: false, error }` instead of escaping callBot.
+  loadImpl = async () => {
+    throw Object.assign(new Error('disk read failed'), { code: 'EIO' })
+  }
+  const failedLoad = await link.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(failedLoad.ok, false)
+  assert.equal(failedLoad.error.code, 'bot/internal')
+  assert.equal(failedLoad.error.message, 'disk read failed')
+  assert.deepEqual(served, [])
+
+  // 2. A device revoked while `rt.load()` is pending must never reach `serve` after load resolves.
+  const deviceId = rt.phoneView().phones[0].id
+  let enteredLoad
+  const loadEntered = new Promise(resolve => { enteredLoad = resolve })
+  let releaseLoad
+  const loadGate = new Promise(resolve => { releaseLoad = resolve })
+  loadImpl = async () => {
+    enteredLoad()
+    await loadGate
+  }
+
+  const inflight = link.client.rpc('bot', { endpoint: 'state', payload: {} }).catch(err => ({ caught: err }))
+  await loadEntered
+  await rt.phoneEndpoint('phone-remove', { id: deviceId })
+  releaseLoad()
+  const settled = await inflight
+  // Revocation disconnects the tunnel (or, if the reply races ahead of disconnect, fails closed
+  // with bot/refused); either way `serve` must never be invoked for the revoked device.
+  if (!settled.caught) {
+    assert.equal(settled.ok, false)
+    assert.equal(settled.error.code, 'bot/refused')
+  }
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.deepEqual(served, [], 'revoked device must never reach serve after pending rt.load() resolves')
+  await link.client.close()
 })
