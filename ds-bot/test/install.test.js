@@ -53,7 +53,8 @@ test('approval context reads full group messages through the ledger interface', 
 // Listeners run in registration order; the team tools are not in this list
 // because they are registered per Bot session scope, not globally.
 test('apply registers listeners and effects in a fixed order', (t) => {
-  const { ctx, stop } = start()
+  // Registration needs a configured provider even on runners without local Chromium.
+  const { ctx, stop } = start(undefined, { config: { playwrightUrl: 'ws://browser.invalid' } })
   t.after(stop)
   assert.deepEqual(ctx.calls, [
     'effect ds-bot: diagnostics log',
@@ -378,7 +379,7 @@ const TEAM = {
 }
 
 test('in the Desktop profile read_browser and open_browser are registered alongside default Bot Browser and read_browser reads through the window', async (t) => {
-  const { ctx, call, stop } = start(TEAM, { services: { profileContext: { name: 'desktop' } } })
+  const { ctx, call, stop } = start(TEAM, { config: { playwrightUrl: 'ws://browser.invalid' }, services: { profileContext: { name: 'desktop' } } })
   t.after(stop)
   const readIdx = rt.teamTools.findIndex(d => d.name === 'read_browser')
   const openIdx = rt.teamTools.findIndex(d => d.name === 'open_browser')

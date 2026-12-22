@@ -56,7 +56,7 @@ export const ymLabel = (n) => {
 // ---------------------------------------------------------------------------
 const TYPE_RULES = [
   ['config', /(^|\/)(cmakelists\.txt|requirements[^/]*\.txt|constraints\.txt|go\.(mod|sum|work)|codeowners)$/i],
-  ['doc', /(^|\/)(readme|license|licence|changelog|changes|history|authors|contributing|notice|copying|code_of_conduct)([._-][\w.-]+)?$|\.(md|mdx|markdown|rst|txt|adoc|org|tex)$/i],
+  ['doc', /(^|\/)(readme|license|licence|changelog|changes|history|authors|contributing|notice|copying|code_of_conduct)(?:[-_][\w-]+)?$|\.(md|mdx|markdown|rst|txt|adoc|org|tex)$/i],
   ['ts', /\.(ts|tsx|mts|cts)$/i],
   ['js', /\.(js|jsx|mjs|cjs)$/i],
   ['py', /\.(py|pyi|pyx|ipynb)$/i],
@@ -83,8 +83,8 @@ const TEST_SEG = /(^|\/)(test|tests|__tests__|spec|specs|e2e|testdata|__mocks__|
 const TEST_FILE = /[._-](test|spec)s?\.[a-z0-9]+$|^test_[^/]*\.py$/i;
 export const isTestPath = (p) => TEST_SEG.test(p) || TEST_FILE.test(p.slice(p.lastIndexOf('/') + 1));
 /** Bookkeeping that rides along with most changes: changelogs, release notes, lock files. */
-const PROCESS = /(^|\/)(changelogs?|\.changeset|release-notes?)(\/|$)|(^|\/)(changelog|history|changes|news|releases?)(\.[a-z]+)?$|(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|cargo\.lock|go\.sum|poetry\.lock|gemfile\.lock|composer\.lock|uv\.lock|pdm\.lock)$/i;
-export const isProcessPath = (p) => PROCESS.test(p);
+const PROCESS = /(^|\/)(changelogs?|\.changeset|release-notes?)(\/|$)|(^|\/)(changelog|history|changes|news|releases?)(\.(md|mdx|markdown|rst|txt|adoc|org|tex))?$|(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|cargo\.lock|go\.sum|poetry\.lock|gemfile\.lock|composer\.lock|uv\.lock|pdm\.lock)$/i;
+export const isProcessPath = (p) => PROCESS.test(p) && !CODE_TYPES.has(typeOf(p));
 const MANIFEST = /^(package\.json|cargo\.toml|go\.mod|pyproject\.toml|setup\.py|pom\.xml|build\.gradle(\.kts)?|composer\.json|gemfile|mix\.exs|pubspec\.yaml|deno\.jsonc?|.+\.csproj)$/i;
 
 // ---------------------------------------------------------------------------
@@ -168,20 +168,6 @@ function headIndex(model) {
   const pkgOf = (p) => pkgRoots.find((r) => r === '' || p === r || p.startsWith(`${r}/`)) ?? '';
   model._head = { root, dirs, fileNodes, home, gone, pkgOf };
   return model._head;
-}
-
-function lastActivity(model, identity) {
-  model._lastAct ??= {};
-  if (model._lastAct[identity]) return model._lastAct[identity];
-  const ident = model.ids[identity] || model.ids.merged;
-  const arr = new Float64Array(ident.names.length);
-  for (const c of model.commits) {
-    if (c.merge) continue;
-    const id = ident.idOf[c.a];
-    if (c.ct > arr[id]) arr[id] = c.ct;
-  }
-  model._lastAct[identity] = arr;
-  return arr;
 }
 
 /** "process" / "test" / "normal" for a co-change partner b of a. */
@@ -288,7 +274,7 @@ export function mapView(model, o = {}) {
   const lite = Boolean(o.lite);
   const size = o.size === 'churn' ? 'churn' : 'files';
   const now = Number.isFinite(o.now) ? o.now : Math.floor(Date.now() / 1000);
-  const commits = model.commits;
+  const commits = model.commits.filter((c) => c.ct <= now);
   let minCt = Infinity;
   let maxCt = -Infinity;
   for (const c of commits) {
@@ -404,6 +390,7 @@ export function mapView(model, o = {}) {
   // One pass over the whole history.
   const R = B + 1;
   const ident = model.ids[o.identity] || model.ids.merged;
+  const lastAct = lite ? null : new Float64Array(ident.names.length);
   const churn = new Int32Array(R);
   const bug = new Int32Array(R);
   const last = new Float64Array(R);
@@ -419,13 +406,14 @@ export function mapView(model, o = {}) {
   let delBug = 0;
   let focusCommits = 0;
   for (const c of commits) {
+    const who = ident.idOf[c.a];
+    if (lastAct && !c.merge && c.ct > lastAct[who]) lastAct[who] = c.ct;
     const f = c.files;
     if (!f.length) continue;
     const ct = clampTs(c.ct, now);
     const inRange = ct >= since;
     const rawMi = inRange && !lite ? ym(ct) - m0 : -1;
     const mi = rawMi >= 0 && rawMi < M ? rawMi : -1;
-    const who = ident.idOf[c.a];
     const human = !c.merge && !ident.bot[who];
     const touched = new Set();
     let inFocus = false;
@@ -545,7 +533,6 @@ export function mapView(model, o = {}) {
   }
 
   // ---- full view: owners, loss, monthly series, co-change -----------------
-  const lastAct = lastActivity(model, o.identity || 'merged');
   const cutoff = minusMonths(now, 3);
   const aIdx = new Map();
   const authors = [];

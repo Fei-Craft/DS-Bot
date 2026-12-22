@@ -398,16 +398,16 @@ const tagOf = root => `ra-${createHash('sha256').update(root).digest('hex').slic
 const internals = new WeakMap()
 export const repoAnalysisInternalsOf = rt => internals.get(rt)
 
-export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
-  const runner = createGitRunner(spawn ? { spawn } : undefined)
+export function repoAnalysisRoutes(rt, { spawn, findGit, isPrivateUserGroup, listRoot = readdir } = {}) {
+  const runner = createGitRunner({ spawn, findGit })
   const privateGroupAllowed = typeof isPrivateUserGroup === 'function' ? isPrivateUserGroup : detectPrivateUserGroup
   // On POSIX, fail closed on directories/files owned by another OS user or world-writable
   // (0o002), and reject group-writable (0o020) entries unless owned by the current user's
   // verified single-member User Private Group (matching OpenSSH / pam_umask). Symlinks
   // themselves always report mode 0o777 on Linux, so mode bits are checked on non-symlinks.
   function isTrustedPosixStat(st) {
-    if (SELF_UID === null) return true
     if (st === undefined) return false
+    if (SELF_UID === null) return true
     if (Number(st.uid) !== SELF_UID) return false
     if (st.isSymbolicLink()) return true
     const mode = Number(st.mode)
@@ -965,12 +965,35 @@ export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
     return { root: real, gitDir: pre.gitDirReal, commonDir: pre.commonDirReal, shallow, snapshot }
   }
 
+  // Only serve materialized views here. Any Git or blob read still requires full inspection.
+  // Packed, symbolic and reftable refs fall back to Git when a loose tip cannot prove HEAD.
+  async function cachedView(real, scope, ready) {
+    const cached = models.get(real)
+    if (!cached || Date.now() - cached.at >= MODEL_TTL_MS || !ready(cached.model)) return
+    const { repo, head } = cached
+    if (!(await verifyRepoIdentity(repo.snapshot, scope))) return
+    const readTip = async path => {
+      const entry = await capturePathIdentity(path, { scope, noSymlink: true, hashContent: true, includeBytes: true, contentLimit: 1024 })
+      return entry?.bytes?.toString('utf8').trim()
+    }
+    let tip = await readTip(join(repo.gitDir, 'HEAD'))
+    if (tip?.startsWith('ref: refs/heads/')) {
+      const ref = tip.slice(5)
+      if (!/^refs\/heads\/[\w./-]+$/.test(ref) || ref.includes('..')) return
+      tip = await readTip(join(repo.commonDir, ref))
+    }
+    if (tip !== head || models.get(real) !== cached) return
+    models.delete(real)
+    models.set(real, cached)
+    return { ...repo, cachedModel: cached.model }
+  }
+
   // A root that is itself a repository, plus one level of subdirectories that hold one.
   // Every candidate is resolved and re-checked against the authorized roots, so a symlinked
   // directory cannot widen what a conversation may read. When `targetTag` is supplied, only
   // the candidate whose canonical path matches `targetTag` is inspected and discovery stops
   // as soon as it is found.
-  async function discover(scope, signal, { targetTag } = {}) {
+  async function discover(scope, signal, { targetTag, ready } = {}) {
     const found = []
     const seen = new Set()
     const done = () => found.length >= MAX_REPOS || (targetTag !== undefined && found.length > 0)
@@ -981,7 +1004,8 @@ export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
       if (seen.has(real)) return
       if (!(await readable(real, scope))) return
       if (targetTag !== undefined && tagOf(real) !== targetTag) return
-      const repo = await inspectRepo(real, scope, signal)
+      const hit = ready && await cachedView(real, scope, ready)
+      const repo = hit ?? await inspectRepo(real, scope, signal)
       if (repo === null) return
       seen.add(real)
       found.push(repo)
@@ -993,7 +1017,7 @@ export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
       if (done()) break
       let entries = []
       try {
-        entries = await readdir(root, { withFileTypes: true })
+        entries = await listRoot(root, { withFileTypes: true })
       } catch {
         continue
       }
@@ -1001,17 +1025,22 @@ export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
       for (const entry of entries) {
         if (signal?.aborted) throw abortedError()
         if (done() || scanned >= MAX_SUBDIRS) break
-        if ((!entry.isDirectory() && !entry.isSymbolicLink()) || entry.name.startsWith('.') || SKIP_DIR.test(entry.name)) continue
+        if (entry.name.startsWith('.') || SKIP_DIR.test(entry.name) || entry.isFile()) continue
+        const candidate = join(root, entry.name)
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) {
+          const info = await lstat(candidate).catch(() => undefined)
+          if (!info?.isDirectory() && !info?.isSymbolicLink()) continue
+        }
         scanned++
-        await add(join(root, entry.name))
+        await add(candidate)
       }
     }
     return found
   }
 
-  async function repoOfTag(tag, scope, signal) {
+  async function repoOfTag(tag, scope, signal, ready) {
     if (typeof tag !== 'string' || tag === '') throw invalid('A repository id is needed')
-    const repos = await discover(scope, signal, { targetTag: tag })
+    const repos = await discover(scope, signal, { targetTag: tag, ready })
     const repo = repos[0]
     if (repo === undefined) throw notFound('That repository is not available in this conversation')
     return repo
@@ -1046,7 +1075,7 @@ export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
         }
         // Cached with the head the model was built from, and with the time it finished.
         models.delete(repo.root)
-        models.set(repo.root, { head: model.head, gitDir: repo.gitDir, shallow: repo.shallow, at: Date.now(), model })
+        models.set(repo.root, { repo, head: model.head, gitDir: repo.gitDir, shallow: repo.shallow, at: Date.now(), model })
         while (models.size > MAX_MODELS) models.delete(models.keys().next().value)
         return model
       })
@@ -1094,7 +1123,7 @@ export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
       throw invalid('A file path is needed')
     }
     const bad = () => invalid('That path is not inside the repository')
-    if (value.includes('\0') || isAbsolute(value) || (process.platform === 'win32' && /^[A-Za-z]:/.test(value))) throw bad()
+    if (value.includes('\0') || isAbsolute(value) || /^[A-Za-z]:/.test(value)) throw bad()
     const parts = value.split(process.platform === 'win32' ? /[\\/]/ : '/').filter(part => part !== '' && part !== '.')
     if (parts.length === 0 || parts.some(part => part === '..')) throw bad()
     return parts.join('/')
@@ -1106,7 +1135,7 @@ export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
     const scope = await authorizeSession(body.sessionId)
     if (signal?.aborted) throw abortedError()
     const now = Date.now()
-    if (gitProbe === undefined || now - gitProbe.at > GIT_PROBE_TTL_MS) gitProbe = { at: now, ok: await probeGit({ signal }) }
+    if (gitProbe === undefined || now - gitProbe.at > GIT_PROBE_TTL_MS) gitProbe = { at: now, ok: await probeGit({ signal, findGit }) }
     // The probe can take seconds, and a cached answer skips it: a request cancelled while it
     // ran, or before it started, is refused before any answer, whatever the probe said.
     if (signal?.aborted) throw abortedError()
@@ -1144,10 +1173,11 @@ export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
     return { gitAvailable: true, repos: list }
   }
 
-  async function withModel(body, signal, read) {
+  async function withModel(body, signal, read, ready = () => true) {
     const scope = await authorizeSession(body.sessionId)
-    const repo = await repoOfTag(body.tag, scope, signal)
-    return read(repo, scope, await modelOf(repo, scope, signal))
+    const repo = await repoOfTag(body.tag, scope, signal, ready)
+    if (signal?.aborted) throw abortedError()
+    return read(repo, scope, repo.cachedModel ?? await modelOf(repo, scope, signal))
   }
 
   // A git failure carries its own code inside the analysis; the channel answers with the
@@ -1177,7 +1207,7 @@ export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
         const view = mapView(model, { focus, size, range, maxBlocks, descs: await descsOf(repo, scope, model, signal) })
         if (view === null) throw notFound('That folder is not in this repository')
         return view
-      })
+      }, model => model.descs !== undefined)
     }),
     'repo-analysis-file': route((body, signal) => {
       const path = repoRelative(body.path)
@@ -1202,8 +1232,11 @@ export function repoAnalysisRoutes(rt, { spawn, isPrivateUserGroup } = {}) {
       return withModel(body, signal, (repo, scope, model) => search(model, q, { limit }))
     }),
     'repo-analysis-tech': route((body, signal) => withModel(body, signal, async (repo, scope, model) => {
-      const manifests = pickManifests(model.tree)
-      return buildTechStack(model.tree, await blobsOf(repo, scope, manifests, signal), manifests)
-    })),
+      if (model.tech === undefined) {
+        const manifests = pickManifests(model.tree)
+        model.tech = buildTechStack(model.tree, await blobsOf(repo, scope, manifests, signal), manifests)
+      }
+      return model.tech
+    }, model => model.tech !== undefined)),
   }
 }

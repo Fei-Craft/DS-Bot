@@ -92,8 +92,8 @@ sentence clipping in `codemap.js`) still match Chinese punctuation.
   `GIT_ASKPASS=''`, `GIT_NO_LAZY_FETCH=1` and `LC_ALL=C`. Names are compared upper-cased,
   because Windows environment names are case-insensitive, and a name the runner sets is
   dropped from the inherited environment first, so no two spellings of one name reach the
-  child. `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` keep working, because mailmap and
-  `safe.directory` matter.
+  child. `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` keep working, to honor `safe.directory`.
+  Git overrides disable mailmap files and blobs, and history uses `--no-use-mailmap`.
 - The only network-free probe is `git --version`, used once a minute for `gitAvailable`. It
   takes the request signal: an already cancelled request never starts it and a running one is
   killed, and `repo-analysis-repos` checks the signal again after the probe and before any
@@ -108,7 +108,7 @@ sentence clipping in `codemap.js`) still match Chinese punctuation.
 | File changes in one model | 500,000 (the streaming pass aborts past it) |
 | Git output | 32 MiB by default, 64 MiB for streaming history and `ls-tree`, 8 MiB for the fix-commit list |
 | Loose objects checked during discovery | 65,536 per object directory, including each alternate |
-| Git timeout | 20 s for refs, 60 s for counts, 120 s for `ls-tree`, the fix-commit list and blob reads, 180 s for the history pass |
+| Git timeout | 20 s for rev-parse and symbolic-ref, 30 s for listing refs and counts, 60 s for model refs, model counts and `--batch-check`, 120 s for `ls-tree`, the fix-commit list and `--batch`, 180 s for the history pass |
 | Blob text read for descriptions and manifests | 512 KiB per blob, 16 MiB per read (planned from the `cat-file --batch-check` sizes), 400 blobs per view |
 | Repositories listed | 20, scanning at most 200 subdirectories per root |
 | Search | query 200 characters, at most 50 results |

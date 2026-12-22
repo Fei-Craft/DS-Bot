@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { after, test } from 'node:test'
 import { MAX_FILE_ENTRIES, MAX_STREAM_BYTES, buildModel, buildReport, fileDetail, personDetail } from '../src/host/repo-analysis/analyze.js'
-import { MAX_MONTH_BUCKETS, buildDescs, mapView, maxTs, minusMonths, ym, ymLabel } from '../src/host/repo-analysis/codemap.js'
+import { MAX_MONTH_BUCKETS, buildDescs, isProcessPath, typeOf, mapView, maxTs, minusMonths, ym, ymLabel } from '../src/host/repo-analysis/codemap.js'
 import { createFlights } from '../src/host/repo-analysis/flights.js'
 import { GitError, abortedError, childEnv, createGitRunner, friendlyGitError, gitArgv, hostError, parseBlobs, probeGit, resolveGitExecutable, selectBlobs } from '../src/host/repo-analysis/git.js'
 import { buildTechStack } from '../src/host/repo-analysis/techstack.js'
@@ -16,6 +16,7 @@ import { isSingleMemberPrivateGroup, parseGitConfigIncludes } from '../src/host/
 // becomes at the route boundary, how a blob read is bounded, that a model is built from one
 // commit, and that a packageManager field adds to the count its lock file started.
 
+const findGit = () => 'git'
 const gitMissing = (() => {
   try {
     execFileSync('git', ['--version'], { stdio: 'ignore' })
@@ -122,7 +123,7 @@ test('the child environment drops every spelling of a scrubbed or fixed name', (
 })
 
 test('the runner refuses anything but a read-only subcommand', async () => {
-  const runner = createGitRunner({ spawn: () => { throw new Error('must not start') } })
+  const runner = createGitRunner({ findGit, spawn: () => { throw new Error('must not start') } })
   for (const args of [['fetch', 'origin'], ['-C', '/repo', 'push'], ['-c', 'core.pager=sh', 'clone', 'x']]) {
     await assert.rejects(() => runner.git(args), error => error instanceof GitError && error.code === 'forbidden')
   }
@@ -141,7 +142,7 @@ test('disposing a runner kills the git processes it started', async () => {
     started.push(child)
     return child
   }
-  const runner = createGitRunner({ spawn: spawnImpl })
+  const runner = createGitRunner({ findGit, spawn: spawnImpl })
   const pending = runner.git(['-C', '/repo', 'log', '--name-status', 'HEAD'], { timeout: 5_000 })
   assert.equal(runner.running, 1)
   runner.dispose()
@@ -198,16 +199,16 @@ test('the git probe answers, and a cancelled request takes it with it', async ()
     }, 0)
     return child
   }
-  assert.equal(await probeGit({ spawn: answering(0) }), true)
-  assert.equal(await probeGit({ spawn: answering(1) }), false)
-  assert.equal(await probeGit({ spawn: answering('error') }), false)
+  assert.equal(await probeGit({ findGit, spawn: answering(0) }), true)
+  assert.equal(await probeGit({ findGit, spawn: answering(1) }), false)
+  assert.equal(await probeGit({ findGit, spawn: answering('error') }), false)
 
   // An already cancelled request never starts the probe.
   const cancelled = new AbortController()
   cancelled.abort()
   let started = 0
   await assert.rejects(
-    () => probeGit({ signal: cancelled.signal, spawn: () => { started += 1; return new EventEmitter() } }),
+    () => probeGit({ findGit, signal: cancelled.signal, spawn: () => { started += 1; return new EventEmitter() } }),
     error => error instanceof GitError && error.code === 'aborted',
   )
   assert.equal(started, 0)
@@ -217,7 +218,7 @@ test('the git probe answers, and a cancelled request takes it with it', async ()
   hanging.killed = false
   hanging.kill = () => { hanging.killed = true }
   const controller = new AbortController()
-  const pending = probeGit({ signal: controller.signal, spawn: () => hanging })
+  const pending = probeGit({ findGit, signal: controller.signal, spawn: () => hanging })
   controller.abort()
   await assert.rejects(pending, error => error instanceof GitError && error.code === 'aborted')
   assert.equal(hanging.killed, true)
@@ -316,6 +317,47 @@ test('Python manifests keep extras and parse the setuptools options block', () =
   assert.deepEqual(buildTechStack([], new Map(), []).otherDeps, [])
 })
 
+test('setup.cfg separates inline packages and skips file directives and environment markers', () => {
+  const tree = [{ path: 'setup.cfg', oid: 'a'.repeat(40) }]
+  const deps = value => buildTechStack(tree, new Map([[tree[0].oid, `[options]\ninstall_requires = ${value}`]]), tree).otherDeps.map(d => d.name).sort()
+  assert.deepEqual(deps('file: requirements.txt'), [])
+  assert.deepEqual(deps('first-widget; second-widget[extra]>=1;third-widget'), ['first-widget', 'second-widget', 'third-widget'])
+  assert.deepEqual(deps('\n  first-widget; python_version < "3.9"'), ['first-widget'])
+})
+
+test('source paths keep their type even when named after release documents', () => {
+  for (const name of ['history', 'changes', 'notice', 'release', 'changelog', 'release-notes']) {
+    for (const path of [`src/${name}.ts`, `src/${name}/index.ts`]) {
+      assert.equal(typeOf(path), 'ts', path)
+      assert.equal(isProcessPath(path), false, path)
+    }
+  }
+  for (const path of ['NOTICE', 'HISTORY.rst', 'CHANGES.md', 'release-notes/v1.md']) assert.equal(typeOf(path), 'doc')
+  for (const path of ['HISTORY.rst', 'CHANGES.md', 'release-notes/v1.md']) assert.equal(isProcessPath(path), true)
+})
+
+test('future commits neither wake a dormant repository nor make a contributor active', () => {
+  const now = 1_797_724_800
+  const old = 1_500_000_000
+  const path = 'a.ts'
+  const commit = { a: 0, ad: '2017-07-14', ct: old, at: old, files: [0, 77] }
+  const model = {
+    paths: [path], tree: [{ path }], treeSet: new Set([path]), pathIdx: new Map([[path, 0]]), pathCount: [501],
+    ids: { merged: { names: ['Ada'], idOf: [0], bot: [false], aliases: [[]] } },
+    commits: [...Array(500).fill(commit), { ...commit, ct: now + 1 }],
+  }
+  const report = buildReport(model, { now })
+  assert.equal(report.vitals.anchorFallback, true)
+  assert.equal(report.vitals.since, minusMonths(old, 12))
+  assert.equal(report.vitals.windowCommits, 500)
+  assert.equal(report.busFactor.active3m, 0)
+  const view = mapView(model, { now, range: 12 })
+  assert.equal(view.latest, old)
+  assert.equal(view.totals.commits, 500)
+  assert.equal(view.focusInfo.loss, 1)
+  assert.equal(mapView(model, { now: now + 1, range: 12 }).focusInfo.loss, 0)
+})
+
 test('git() uses ignore stdin without input and handles stdin EPIPE without crashing', async () => {
   const stdios = []
   const spawnImpl = (_cmd, _args, options) => {
@@ -347,7 +389,7 @@ test('git() uses ignore stdin without input and handles stdin EPIPE without cras
     return child
   }
 
-  const runner = createGitRunner({ spawn: spawnImpl })
+  const runner = createGitRunner({ findGit, spawn: spawnImpl })
   const out = await runner.git(['-C', '/repo', 'rev-parse', 'HEAD'])
   assert.equal(out.trim(), 'ok')
   assert.deepEqual(stdios[0], ['ignore', 'pipe', 'pipe'])
@@ -399,7 +441,7 @@ test('mapView and buildReport bound month buckets for extreme commit timestamps'
   const runner = createGitRunner()
   const model = await buildModel(skewed, { run: runner.git })
   const now = 1_797_724_800 // 2026-12-20T00:00:00Z
-  const expectedMaxMonth = ymLabel(ym(maxTs(now)))
+  const expectedMaxMonth = ymLabel(ym(1_750_000_000))
 
   const t0 = performance.now()
   const view = mapView(model, { now })
@@ -415,9 +457,9 @@ test('mapView and buildReport bound month buckets for extreme commit timestamps'
   assert.equal(Object.hasOwn(view.focusInfo.mo, '-1'), false)
 
   assert.equal(report.momentum.months.length > 0 && report.momentum.months.length <= MAX_MONTH_BUCKETS, true, `report months=${report.momentum.months.length}`)
-  assert.equal(report.momentum.months[report.momentum.months.length - 1].m, expectedMaxMonth)
+  assert.equal(report.momentum.months[report.momentum.months.length - 1].m, ymLabel(ym(now)))
   assert.equal(report.vitals.first, '1970-01-01')
-  assert.equal(report.vitals.latest, '274968-06-25')
+  assert.equal(report.vitals.latest, '2025-06-15')
   // Far-future commits must not sneak into the 365-day daily activity map.
   assert.equal(Object.keys(report.activity.daily).some(d => d.startsWith('9999') || d.startsWith('274968')), false)
 })
@@ -677,7 +719,7 @@ test('friendlyGitError scrubs host filesystem paths and credentials from git std
     })
     return child
   }
-  const runner = createGitRunner({ spawn: spawnImpl })
+  const runner = createGitRunner({ findGit, spawn: spawnImpl })
   await assert.rejects(
     () => runner.git(['-C', '/repo', 'rev-parse', 'HEAD']),
     error => error instanceof GitError && !error.message.includes(fixtureRoot) && error.message.includes('<path>'),

@@ -276,12 +276,12 @@ test('no field the plugin renders carries CJK text', { skip }, async (t) => {
 test('a path that leaves the repository is refused, and so is an unknown session', { skip }, async (t) => {
   const { call, root } = start(t)
   const { tag } = await tagOf(call)
-  for (const path of ['../outside.js', 'src/../../outside.js', join(root, 'src/hot.js'), '/etc/passwd', 'src/hot.js\0.txt']) {
+  for (const path of ['C:/foo/bar', 'd:relative', '../outside.js', 'src/../../outside.js', join(root, 'src/hot.js'), '/etc/passwd', 'src/hot.js\0.txt']) {
     const res = await call('repo-analysis-file', { sessionId: 's1', tag, path })
     assert.equal(res.ok, false, path)
     assert.equal(res.error.code, 'bot/invalid', path)
   }
-  const map = await call('repo-analysis-map', { sessionId: 's1', tag, focus: '../..' })
+  const map = await call('repo-analysis-map', { sessionId: 's1', tag, focus: 'C:/foo' })
   assert.equal(map.error.code, 'bot/invalid')
 
   const unknown = await call('repo-analysis-repos', { sessionId: 'nope' })
@@ -362,20 +362,12 @@ test('a cancelled request stops at once', { skip }, async (t) => {
 })
 
 test('a cancelled request is refused even when no Git is on PATH', { skip }, async (t) => {
-  const { call } = start(t)
-  const controller = new AbortController()
-  controller.abort()
-  const savedPath = process.env.PATH
-  const empty = mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-nogit-'))
-  process.env.PATH = empty
-  try {
-    const res = await call('repo-analysis-repos', { sessionId: 's1' }, controller.signal)
-    assert.equal(res.ok, false)
-    assert.equal(res.error.code, 'bot/aborted')
-  } finally {
-    process.env.PATH = savedPath
-    rmSync(empty, { recursive: true, force: true, maxRetries: 5 })
-  }
+  const { rt } = start(t)
+  const routes = repoAnalysisRoutes(rt, { findGit: () => undefined })
+  const list = routes['repo-analysis-repos'].handler
+  const body = { sessionId: 's1' }
+  assert.equal((await list({ body })).gitAvailable, false)
+  await assert.rejects(list({ body, signal: AbortSignal.abort() }), { code: 'bot/aborted' })
 })
 
 test('a repository inside host data or another Bot\'s private folder is not read', { skip }, async (t) => {
@@ -1236,6 +1228,10 @@ test('repoOfTag short-circuits discovery and does not spawn git for unrelated wo
     sessionFolder: () => work,
   }
   const routes = repoAnalysisRoutes(fakeRt, {
+    // DT_UNKNOWN still needs to discover both repositories through lstat.
+    listRoot: async () => ['repo-a', 'repo-b'].map(name => ({
+      name, isFile: () => false, isDirectory: () => false, isSymbolicLink: () => false,
+    })),
     spawn: (cmd, args, opts) => {
       spawnedArgs.push(args)
       return nodeSpawn(cmd, args, opts)
@@ -1252,6 +1248,10 @@ test('repoOfTag short-circuits discovery and does not spawn git for unrelated wo
 
   const found = await routes['repo-analysis-search'].handler({ body: { sessionId: 's1', tag: tagA, q: 'alpha' } })
   assert.deepEqual(found.files.map(entry => entry.path), ['alpha.js'])
+  assert.deepEqual(spawnedArgs, [], 'a materialized search needs no Git inspection')
+  commit(repoA, ADA, 'add gamma', { 'gamma.js': 'export const gamma = 1\n' })
+  const changed = await routes['repo-analysis-search'].handler({ body: { sessionId: 's1', tag: tagA, q: 'gamma' } })
+  assert.deepEqual(changed.files.map(entry => entry.path), ['gamma.js'])
   assert.equal(
     spawnedArgs.some(args => args.some(arg => arg.includes('repo-b'))),
     false,

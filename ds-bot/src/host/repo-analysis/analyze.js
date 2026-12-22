@@ -2,7 +2,7 @@
 import { StringDecoder } from 'node:string_decoder';
 import { COUPLE, MAX_MONTH_BUCKETS, MIN_TS, clampTs, coKind, mapView, maxTs, minusMonths, ym, ymLabel } from './codemap.js';
 
-export const ALGO_VERSION = 8;
+export const ALGO_VERSION = 9;
 // A repository larger than these is refused with a clear error instead of read without bound.
 export const MAX_COMMITS = 200_000;
 export const MAX_PATHS = 100_000;
@@ -300,7 +300,7 @@ const ymdOf = (sec) => {
 };
 
 /** Daily commit counts (author date, merges included like momentum) for the 365 days ending at anchor. */
-function buildActivity(commits, anchor) {
+function buildActivity(commits, anchor, refNow) {
   const end = ymdOf(anchor);
   const start = ymdOf(anchor - 364 * DAY);
   const startP = parseYmd(start);
@@ -308,6 +308,7 @@ function buildActivity(commits, anchor) {
   /** @type {Record<string, number>} */
   const daily = {};
   for (const c of commits) {
+    if (c.ct > refNow) continue;
     const p = parseYmd(c.ad);
     if (p && startP && endP && compareYmd(p, startP) >= 0 && compareYmd(p, endP) <= 0) {
       daily[c.ad] = (daily[c.ad] || 0) + 1;
@@ -327,13 +328,14 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
 
   // Phase 1: Probe — compute actual min/max valid author dates across commits rather than
   // assuming commits[0].ad >= commits[commits.length - 1].ad.
-  let latest = commits[0]?.ad ?? '';
-  let first = commits[commits.length - 1]?.ad ?? '';
+  let latest = '';
+  let first = '';
   let firstParsed = null;
   let latestParsed = null;
   let maxCt = -Infinity;
   for (const c of commits) {
     const ct = clampTs(c.ct, refNow);
+    if (ct > refNow) continue;
     if (ct > maxCt) maxCt = ct;
     const p = parseYmd(c.ad);
     if (!p) continue;
@@ -352,13 +354,13 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
   let anchor = clampTs(refNow, refNow);
   let anchorFallback = false;
   let since = windowMonths ? minusMonths(anchor, windowMonths) : -Infinity;
-  if (windowMonths && !commits.some((c) => clampTs(c.ct, refNow) >= since)) {
-    anchor = Number.isFinite(maxCt) ? maxCt : anchor;
+  if (windowMonths && Number.isFinite(maxCt) && maxCt < since) {
+    anchor = maxCt;
     since = minusMonths(anchor, windowMonths);
     anchorFallback = true;
   }
   const windowLabel = windowMonths ? (windowMonths === 12 ? '1 year ago' : '6 months ago') : 'all time';
-  const inWin = (c) => clampTs(c.ct, refNow) >= since;
+  const inWin = (c) => c.ct <= refNow && clampTs(c.ct, refNow) >= since;
 
   // 2a hotspots / 2c bug magnets / 2f recently added
   const hot = new Map();
@@ -448,11 +450,11 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
       }
     }
     if (ct > p.lastCt) p.lastCt = ct;
-    if (ct >= cutoff3m) p.active = true;
+    if (ct <= refNow && ct >= cutoff3m) p.active = true;
     if (inWin(c)) p.window++;
     if (c.fix) p.fixes++;
     const mi = m12Index.get(monthOf(c.ad));
-    if (mi !== undefined) p.monthly[mi]++;
+    if (ct <= refNow && mi !== undefined) p.monthly[mi]++;
     const f = c.files;
     const seen = new Set();
     for (let i = 0; i < f.length; i += 2) {
@@ -505,6 +507,7 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
   let minBucketYm = Infinity;
   let maxBucketYm = -Infinity;
   for (const c of commits) {
+    if (c.ct > refNow) continue;
     const p = parseYmd(c.ad);
     const rawYm = p ? p.ym : ym(clampTs(Number.isFinite(c.at) ? c.at : c.ct, refNow));
     const bucketYm = Math.max(minYm, Math.min(maxYm, rawYm));
@@ -599,7 +602,7 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
     firefighting,
     problems,
     recommendations,
-    activity: buildActivity(commits, anchor),
+    activity: buildActivity(commits, anchor, refNow),
     // Overview thumbnail of the code map: HEAD structure (files), window activity, small budget.
     codemap: mapView(model, { since: Number.isFinite(since) ? since : null, lite: true, maxBlocks: 20, risk: new Set(highRisk.map((h) => h.path)), now: refNow }),
     generatedAt: Date.now(),

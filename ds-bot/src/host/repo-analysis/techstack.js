@@ -211,8 +211,12 @@ function depsFrom(path, text) {
       let options = false;
       let indent = -1;
       const add = (requirement) => {
-        const pkg = requirement.match(/^([A-Za-z0-9_.-]+)/)?.[1];
-        if (pkg) out.push(pkg.toLowerCase());
+        if (/^file\s*:/i.test(requirement)) return;
+        for (const part of requirement.split(';')) {
+          if (/^\s*(python_version|python_full_version|os_name|sys_platform|platform_\w+|implementation_\w+|extra)\s*(?:[<>=!~]|(?:not\s+)?in\b)/i.test(part)) break;
+          const pkg = part.trim().match(/^([A-Za-z0-9_.-]+)/)?.[1];
+          if (pkg) out.push(pkg.toLowerCase());
+        }
       };
       for (const raw of text.split('\n')) {
         const line = raw.trim();
