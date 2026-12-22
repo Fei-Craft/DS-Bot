@@ -483,14 +483,15 @@ export async function openIsolatedBotBrowser({
   function performHandoff(reason, note, origin) {
     ready()
     const kind = REASONS.has(reason) ? reason : 'other'
-    hold = { reason: kind, note: String(note ?? '').slice(0, 300) }
-    onHold?.({ by: 'bot', reason: kind, note: hold.note, ...origin })
+    const noteText = String(note ?? '').slice(0, 300)
+    hold = { reason: kind, note: noteText }
+    onHold?.({ by: 'bot', reason: kind, note: noteText, ...origin })
     send({ type: 'hold-sync', hold: activeHoldOf() })
     const recorded = getHold?.()
     const guidance = origin?.callId !== undefined && recorded && recorded.callId === undefined
       ? 'There is no handoff card in this conversation. Stop calling browser tools now. Tell the user here what you need them to do. After they reply, call browser_resume, then browser_snapshot to check the page.'
       : 'Stop calling browser tools now and ask the user to act; do not call browser_resume until after they reply. Call browser_resume when they have finished.'
-    return `Waiting for the user (${kind}). ${hold.note || 'Ask them to take over.'} ${guidance}`
+    return `Waiting for the user (${kind}). ${noteText || 'Ask them to take over.'} ${guidance}`
   }
 
   function performResume() {
@@ -514,8 +515,8 @@ export async function openIsolatedBotBrowser({
     opened = await requestOpen()
   } catch (error) {
     stopHoldSync()
-    intentionalClose = true
-    await terminateChild()
+    if (!fatalInfo) intentionalClose = true
+    await terminateChild(fatalInfo ? { graceful: true, graceMs: 1_800 } : undefined)
     throw error
   }
 
