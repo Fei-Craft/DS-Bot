@@ -1390,21 +1390,38 @@ export function inspectShellRedlinesAll(command, {
         requests.push({ action: 'delete_user_data', reason: 'unverified_interpreter_exec' })
         continue
       }
-      // Validate ALL write surfaces of DS Bot's bundled `office.js` CLI:
-      // `-o`/`--output`/`--out` (including attached `-o<val>`), `--in-place` positional target,
-      // `unpack <file> <dir>` positional `<dir>`, and `pack <dir> <file>` positional `<file>`.
+      // Validate ALL write & read surfaces of DS Bot's bundled `office.js` CLI (`src/office/cli.js`):
+      // `-o`/`--o`/`--output`/`--out` (space-separated, `=`, and attached `-o<val>`), `--in-place`,
+      // `unpack <file> <dir>`, `pack <dir> <file>`, `--against <path>`, and `--ops <json|@file>`.
+      // Uses an explicit flag allowlist matching `src/office/cli.js`'s `parseArgs` schema so ANY
+      // unknown flag fails closed (`officeBlocked = true`).
       const OFFICE_COMMANDS = new Set(['unpack', 'pack', 'check', 'docx', 'pptx', 'xlsx', 'sheet'])
       const OFFICE_SUBCOMMANDS = new Set(['read', 'fields', 'edit', 'inventory', 'layout', 'slides', 'clean'])
-      const OFFICE_PATH_FLAGS = new Set(['--against', '--ops'])
+      const OFFICE_BOOL_FLAGS = new Set(['--json', '--in-place', '--fix', '--changes', '--autofit', '--dry-run'])
+      const OFFICE_PATH_FLAGS = new Set(['--against'])
       const OFFICE_VALUE_FLAGS = new Set(['--slides', '--order', '--sheet', '--range', '--cols', '--width'])
       const officePos = []
       let officeInPlace = false
       let officeBlocked = false
+      const validateOfficeOps = (rawVal) => {
+        if (typeof rawVal !== 'string' || rawVal === '') return false
+        if (rawVal.startsWith('@')) {
+          const opsPath = rawVal.slice(1)
+          if (!opsPath) return false
+          pushReadTarget(opsPath)
+          return true
+        }
+        const trimmed = rawVal.trim()
+        return trimmed.startsWith('[') || trimmed.startsWith('{')
+      }
       for (let k = 2; k < segTokens.length; k += 1) {
         const t = segTokens[k]
         if (t === '--') { officePos.push(...segTokens.slice(k + 1)); break }
-        if (t === '--in-place') { officeInPlace = true; continue }
-        if (t === '-o' || t === '--output' || t === '--out') {
+        if (OFFICE_BOOL_FLAGS.has(t)) {
+          if (t === '--in-place') officeInPlace = true
+          continue
+        }
+        if (t === '-o' || t === '--o' || t === '--output' || t === '--out') {
           const val = segTokens[k + 1]
           if (!val || val.startsWith('-')) { officeBlocked = true; break }
           pushWriteTarget(val, null, { fullOverwrite: true, directoryOverwrite: true })
@@ -1419,7 +1436,20 @@ export function inspectShellRedlinesAll(command, {
         }
         if (t.startsWith('-o') && t.length > 2) {
           const rawVal = t.slice(2)
-          pushWriteTarget(rawVal.startsWith('=') ? rawVal.slice(1) : rawVal, null, { fullOverwrite: true, directoryOverwrite: true })
+          const cleanVal = rawVal.startsWith('=') ? rawVal.slice(1) : rawVal
+          if (!cleanVal) { officeBlocked = true; break }
+          pushWriteTarget(cleanVal, null, { fullOverwrite: true, directoryOverwrite: true })
+          continue
+        }
+        if (t === '--ops') {
+          const val = segTokens[k + 1]
+          if (!val || !validateOfficeOps(val)) { officeBlocked = true; break }
+          k += 1
+          continue
+        }
+        if (t.startsWith('--ops=')) {
+          const val = t.slice('--ops='.length)
+          if (!validateOfficeOps(val)) { officeBlocked = true; break }
           continue
         }
         if (OFFICE_PATH_FLAGS.has(t)) {
@@ -1436,9 +1466,18 @@ export function inspectShellRedlinesAll(command, {
           pushReadTarget(val)
           continue
         }
-        if (OFFICE_VALUE_FLAGS.has(t)) { k += 1; continue }
-        if (eqIdx > 2 && OFFICE_VALUE_FLAGS.has(t.slice(0, eqIdx))) continue
-        if (t.startsWith('-')) continue
+        if (OFFICE_VALUE_FLAGS.has(t)) {
+          const val = segTokens[k + 1]
+          if (!val || val.startsWith('-')) { officeBlocked = true; break }
+          k += 1
+          continue
+        }
+        if (eqIdx > 2 && OFFICE_VALUE_FLAGS.has(t.slice(0, eqIdx))) {
+          const val = t.slice(eqIdx + 1)
+          if (!val) { officeBlocked = true; break }
+          continue
+        }
+        if (t.startsWith('-')) { officeBlocked = true; break }
         officePos.push(t)
       }
       const officeCmd = officePos[0] ?? ''

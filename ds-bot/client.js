@@ -73913,22 +73913,34 @@ function inspectShellRedlinesAll(command, {
       }
       const OFFICE_COMMANDS = /* @__PURE__ */ new Set(["unpack", "pack", "check", "docx", "pptx", "xlsx", "sheet"]);
       const OFFICE_SUBCOMMANDS = /* @__PURE__ */ new Set(["read", "fields", "edit", "inventory", "layout", "slides", "clean"]);
-      const OFFICE_PATH_FLAGS = /* @__PURE__ */ new Set(["--against", "--ops"]);
+      const OFFICE_BOOL_FLAGS = /* @__PURE__ */ new Set(["--json", "--in-place", "--fix", "--changes", "--autofit", "--dry-run"]);
+      const OFFICE_PATH_FLAGS = /* @__PURE__ */ new Set(["--against"]);
       const OFFICE_VALUE_FLAGS = /* @__PURE__ */ new Set(["--slides", "--order", "--sheet", "--range", "--cols", "--width"]);
       const officePos = [];
       let officeInPlace = false;
       let officeBlocked = false;
+      const validateOfficeOps = (rawVal) => {
+        if (typeof rawVal !== "string" || rawVal === "") return false;
+        if (rawVal.startsWith("@")) {
+          const opsPath = rawVal.slice(1);
+          if (!opsPath) return false;
+          pushReadTarget(opsPath);
+          return true;
+        }
+        const trimmed2 = rawVal.trim();
+        return trimmed2.startsWith("[") || trimmed2.startsWith("{");
+      };
       for (let k = 2; k < segTokens.length; k += 1) {
         const t2 = segTokens[k];
         if (t2 === "--") {
           officePos.push(...segTokens.slice(k + 1));
           break;
         }
-        if (t2 === "--in-place") {
-          officeInPlace = true;
+        if (OFFICE_BOOL_FLAGS.has(t2)) {
+          if (t2 === "--in-place") officeInPlace = true;
           continue;
         }
-        if (t2 === "-o" || t2 === "--output" || t2 === "--out") {
+        if (t2 === "-o" || t2 === "--o" || t2 === "--output" || t2 === "--out") {
           const val = segTokens[k + 1];
           if (!val || val.startsWith("-")) {
             officeBlocked = true;
@@ -73949,7 +73961,29 @@ function inspectShellRedlinesAll(command, {
         }
         if (t2.startsWith("-o") && t2.length > 2) {
           const rawVal = t2.slice(2);
-          pushWriteTarget(rawVal.startsWith("=") ? rawVal.slice(1) : rawVal, null, { fullOverwrite: true, directoryOverwrite: true });
+          const cleanVal = rawVal.startsWith("=") ? rawVal.slice(1) : rawVal;
+          if (!cleanVal) {
+            officeBlocked = true;
+            break;
+          }
+          pushWriteTarget(cleanVal, null, { fullOverwrite: true, directoryOverwrite: true });
+          continue;
+        }
+        if (t2 === "--ops") {
+          const val = segTokens[k + 1];
+          if (!val || !validateOfficeOps(val)) {
+            officeBlocked = true;
+            break;
+          }
+          k += 1;
+          continue;
+        }
+        if (t2.startsWith("--ops=")) {
+          const val = t2.slice("--ops=".length);
+          if (!validateOfficeOps(val)) {
+            officeBlocked = true;
+            break;
+          }
           continue;
         }
         if (OFFICE_PATH_FLAGS.has(t2)) {
@@ -73973,11 +74007,26 @@ function inspectShellRedlinesAll(command, {
           continue;
         }
         if (OFFICE_VALUE_FLAGS.has(t2)) {
+          const val = segTokens[k + 1];
+          if (!val || val.startsWith("-")) {
+            officeBlocked = true;
+            break;
+          }
           k += 1;
           continue;
         }
-        if (eqIdx > 2 && OFFICE_VALUE_FLAGS.has(t2.slice(0, eqIdx))) continue;
-        if (t2.startsWith("-")) continue;
+        if (eqIdx > 2 && OFFICE_VALUE_FLAGS.has(t2.slice(0, eqIdx))) {
+          const val = t2.slice(eqIdx + 1);
+          if (!val) {
+            officeBlocked = true;
+            break;
+          }
+          continue;
+        }
+        if (t2.startsWith("-")) {
+          officeBlocked = true;
+          break;
+        }
         officePos.push(t2);
       }
       const officeCmd = officePos[0] ?? "";

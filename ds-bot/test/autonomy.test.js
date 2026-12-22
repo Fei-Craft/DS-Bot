@@ -5631,3 +5631,74 @@ test('round-42 dual-review hardening: privacy.js fences autonomy-receipt.key and
     assert.match(res.error ?? '', /cannot read or modify DS Bot host state/i)
   }
 })
+
+test('round-43 dual-review hardening: office.js --ops @<path> read fencing, inline JSON --ops, space-separated --o write fencing, and fail-closed unknown flags', async (t) => {
+  const cli = officeCliPath()
+  assert.ok(cli, 'bundled office.js CLI path must resolve')
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r43-'))
+  const outsideDir = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r43-out-'))
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(outsideDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const outsideOps = join(outsideDir, 'secret-ops.json')
+  writeFileSync(outsideOps, '[{"op":"replace","target":"p1","text":"leaked"}]\n', 'utf8')
+
+  const nowRef = { value: new Date(2026, 11, 21, 14, 0, 0).getTime() }
+  const oldSec = (nowRef.value - 2 * 3600_000) / 1000
+  const host = startHost(t, {
+    home,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        b1: { id: 'b1', sessionId: 'b1', name: 'OfficeBot', role: 'Editor', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 },
+      },
+    }),
+  })
+  await host.rt.load()
+  const existingPptx = join(host.teamPath, 'existing-deck.pptx')
+  const existingDocx = join(host.teamPath, 'in.docx')
+  const localOps = join(host.teamPath, 'ops.json')
+  mkdirSync(join(host.teamPath, '.git'), { recursive: true })
+  writeFileSync(join(host.teamPath, '.git', 'config'), '[core]\n  bare = false\n', 'utf8')
+  writeFileSync(existingPptx, 'existing pptx\n', 'utf8')
+  writeFileSync(existingDocx, 'existing docx\n', 'utf8')
+  writeFileSync(localOps, '[{"op":"replace","target":"p1","text":"ok"}]\n', 'utf8')
+  for (const p of [existingPptx, existingDocx, localOps]) utimesSync(p, oldSec, oldSec)
+
+  writeBotMemory(home, 'b1', '# Memory\n- TODO: Edit office deck safely [id: r43_office; added: 2026-12-20]\n')
+  const scan = await host.rt.autonomyScan('b1')
+  await host.rt.autonomyAnswer({ id: scan.proposals[0].id, approve: true })
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, 'autonomy.sqlite'))
+  const exId = db.prepare('SELECT exchange_id FROM opportunities WHERE id = ?').get(scan.proposals[0].id)?.exchange_id
+  db.close()
+  for (const fn of host.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: exId, role: 'autonomy-approved' } } })
+  }
+  const gate = (host.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  const runCmd = async (command) => gate(
+    { agent: { id: 'b1' }, callId: `r43-${command.slice(0, 12)}`, name: 'bash', arguments: { cwd: host.teamPath, command } },
+    async () => ({ kind: 'allow' }),
+  )
+
+  // [P1-1] `--ops @<outside>` and `--ops @.git/config` MUST be denied (strip `@` before workspace & `.git` check!)
+  assert.equal((await runCmd(`node "${cli}" docx edit in.docx --o out-draft.docx --ops "@${outsideOps}"`)).kind, 'deny')
+  assert.equal((await runCmd(`node "${cli}" docx edit in.docx --o out-draft.docx --ops="@${outsideOps}"`)).kind, 'deny')
+  assert.equal((await runCmd(`node "${cli}" docx edit in.docx --o out-draft.docx --ops @.git/config`)).kind, 'deny')
+  assert.equal((await runCmd(`node "${cli}" docx edit in.docx --o out-draft.docx --ops @../secret.json`)).kind, 'deny')
+  assert.equal((await runCmd(`node "${cli}" docx edit in.docx --o out-draft.docx --ops @`)).kind, 'deny')
+  // Legitimate inline JSON `--ops` AND in-workspace `--ops @ops.json` MUST be allowed!
+  assert.equal((await runCmd(`node "${cli}" docx edit in.docx --o out-draft.docx --ops '[{"op":"replace","target":"p1","text":"hi"}]'`)).kind, 'allow')
+  assert.equal((await runCmd(`node "${cli}" docx edit in.docx --o out-draft.docx --ops @ops.json`)).kind, 'allow')
+
+  // [P1-2] Space-separated `--o <existing-file>` MUST be treated as a write target and blocked by L3 pre-existing file fence,
+  // AND unknown office CLI flags MUST fail closed!
+  assert.equal((await runCmd(`node "${cli}" pptx clean existing-deck.pptx --o existing-deck.pptx`)).kind, 'deny')
+  assert.equal((await runCmd(`node "${cli}" pptx clean existing-deck.pptx --o "${outsideDir}/escape.pptx"`)).kind, 'deny')
+  assert.equal((await runCmd(`node "${cli}" pptx clean existing-deck.pptx --o new-clean-deck.pptx`)).kind, 'allow')
+  assert.equal((await runCmd(`node "${cli}" pptx clean existing-deck.pptx --unknown-flag --o new-clean-deck.pptx`)).kind, 'deny')
+  assert.equal((await runCmd(`node "${cli}" docx read in.docx --json --changes`)).kind, 'allow')
+})
