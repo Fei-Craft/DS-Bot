@@ -13,7 +13,6 @@ import { registerMathStyleLoader } from './math-render.js'
 import { paintMode } from './mode.js'
 import { pluginRuntime, setExternalServicePreparer } from './plugin-runtime.js'
 import { loadEngineSettingsBridgeChunk } from './settings-entry-lazy.js'
-import { installShortInputSpellcheck } from './desktop-native.js'
 import { slots } from './slots.js'
 import { createTeam } from './team.js'
 import './app.css'
@@ -26,9 +25,14 @@ registerMathStyleLoader(() => import('katex/dist/katex.min.css'))
 // Keep liveSystemTag empty until main-process IPC reports an OS language so browser
 // `navigator.language` updates on `languagechange` are never shadowed when IPC is absent.
 let liveSystemTag = ''
+const setLiveSystemTag = (tag) => {
+  if (typeof tag !== 'string' || tag.trim() === '') return false
+  liveSystemTag = tag
+  return true
+}
 const refreshSystemTag = typeof globalThis.dsBotApp?.systemLanguage === 'function'
   ? () => Promise.resolve(globalThis.dsBotApp.systemLanguage()).then((tag) => {
-    if (typeof tag === 'string' && tag.trim() !== '') liveSystemTag = tag
+    setLiveSystemTag(tag)
     return tag
   }).catch(() => undefined)
   : null
@@ -37,9 +41,7 @@ const appLocale = createLocale(navigator.language, {
   refreshSystemTag,
 })
 globalThis.dsBotApp?.onSystemLanguage?.((tag) => {
-  if (typeof tag !== 'string' || tag.trim() === '') return
-  liveSystemTag = tag
-  appLocale.syncSystemTag(tag)
+  if (setLiveSystemTag(tag)) appLocale.syncSystemTag(tag)
 })
 setAppLocaleService(appLocale)
 registerBuiltinPresetLocales(appLocale)
@@ -47,16 +49,18 @@ installLocale(appLocale, {
   onError: (_lang, err) => { noteClientError('i18n-load', err) },
 })
 
+const logBootError = (tag, msg) => (err) => {
+  console.error(`ds-bot: ${msg}`, err)
+  noteClientError(tag, err)
+}
+
 // Start prefetching both the active locale pack and the initial team `state` (plus its
 // opening DM session stream) immediately at T=0 so network/chunk I/O overlaps with IPC,
 // plugin setup, and initial React mount.
 const isQuickAssistantView = new URLSearchParams(window.location.search).get('view') === 'quick-assistant'
 const guessedLang = appLocale.getLocale().active
 if (!isQuickAssistantView) startInitialStatePrefetch(guessedLang, openSessionFollow)
-const guessedLocaleLoad = ensureLocale(guessedLang).catch((err) => {
-  console.error(`ds-bot: failed to load initial locale "${guessedLang}"`, err)
-  noteClientError('i18n-load', err)
-})
+const guessedLocaleLoad = ensureLocale(guessedLang).catch(logBootError('i18n-load', `failed to load initial locale "${guessedLang}"`))
 
 pluginRuntime.provide('slots', slots)
 pluginRuntime.provide('locale', appLocale)
@@ -92,7 +96,6 @@ globalThis.dsBotPlugins = pluginRuntime
 document.documentElement.lang = guessedLang
 // Mark desktop runtime so shared DS Bot views skip DSH plugin-only document.body style writes.
 document.documentElement.dataset.dsbDesktop = ''
-installShortInputSpellcheck(document)
 // macOS puts the window buttons at the band's left end, over the sidebar (app.css).
 if (/mac/iu.test(navigator.userAgentData?.platform ?? navigator.platform)) document.documentElement.dataset.mac = ''
 
@@ -111,99 +114,76 @@ const onPluginsChange = ({ action } = {}) => import('./ui-plugin-loader.js')
       noteClientError('ui-plugin-loader', new Error(meta.error))
     }
   })
-  .catch((err) => {
-    console.error('ds-bot: failed to sync external UI plugins', err)
-    noteClientError('ui-plugin-loader', err)
-  })
+  .catch(logBootError('ui-plugin-loader', 'failed to sync external UI plugins'))
+const waitWithin = (promise, ms) => {
+  let timer = null
+  return Promise.race([
+    promise,
+    new Promise((resolve) => { timer = setTimeout(resolve, ms) }),
+  ]).finally(() => { if (timer !== null) clearTimeout(timer) })
+}
 const initialSystemLanguage = refreshSystemTag
-  ? (() => {
-    let timer = null
-    return Promise.race([
-      refreshSystemTag().then((tag) => {
-        if (typeof tag === 'string' && tag.trim() !== '') appLocale.syncSystemTag(tag)
-      }),
-      new Promise((resolve) => { timer = setTimeout(resolve, INITIAL_SYSTEM_LANG_WAIT_MS) }),
-    ]).finally(() => { if (timer !== null) clearTimeout(timer) })
-  })()
+  ? waitWithin(refreshSystemTag().then((tag) => {
+    if (setLiveSystemTag(tag)) appLocale.syncSystemTag(tag)
+  }), INITIAL_SYSTEM_LANG_WAIT_MS)
   : Promise.resolve()
 
 void initialSystemLanguage.then(async () => {
   const initialLang = appLocale.getLocale().active
-  let localeTimer = null
   const initialLoad = initialLang === guessedLang
     ? guessedLocaleLoad
-    : ensureLocale(initialLang).catch((err) => {
-      console.error(`ds-bot: failed to load initial locale "${initialLang}"`, err)
-      noteClientError('i18n-load', err)
-    })
-  await Promise.race([
-    initialLoad,
-    new Promise((resolve) => { localeTimer = setTimeout(resolve, INITIAL_LOCALE_WAIT_MS) }),
-  ]).finally(() => { if (localeTimer !== null) clearTimeout(localeTimer) })
+    : ensureLocale(initialLang).catch(logBootError('i18n-load', `failed to load initial locale "${initialLang}"`))
+  await waitWithin(initialLoad, INITIAL_LOCALE_WAIT_MS)
   if (isQuickAssistantView) {
     const { QuickAssistantApp } = await import('./quick-assistant.js')
     document.documentElement.lang = appLocale.getLocale().active
     root.render(h(ChatErrorBoundary, { name: 'quick-assistant', variant: 'pane' }, h(QuickAssistantApp)))
-    return { quickAssistant: true }
+    return false
   }
   // Start the team store immediately before first render (without blocking FCP) so
   // already-prefetched state and session streams connect without waiting for post-paint useEffect.
   const team = createTeam({ onPluginsChange })
   let prestartedStop = team.start()
-  const safetyTimer = setTimeout(() => {
-    if (prestartedStop) {
-      const stop = prestartedStop
-      prestartedStop = null
-      stop()
-    }
-  }, 5_000)
-  return {
-    team,
-    takeStop() {
-      clearTimeout(safetyTimer)
-      const stop = prestartedStop
-      prestartedStop = null
-      return stop
-    },
+  const takeStop = () => {
+    clearTimeout(safetyTimer)
+    const stop = prestartedStop
+    prestartedStop = null
+    return stop
   }
+  const safetyTimer = setTimeout(() => { takeStop()?.() }, 5_000)
+  return { team, takeStop }
 }).catch((err) => {
-  console.error('ds-bot: boot setup failed', err)
-  noteClientError('boot-setup', err)
+  logBootError('boot-setup', 'boot setup failed')(err)
   return null
 }).then((initialTeam) => {
-  if (initialTeam?.quickAssistant) return
+  if (initialTeam === false) return
   initialTeam ??= { team: createTeam({ onPluginsChange }) }
   const targetTeam = initialTeam.team
   let dshServicesReady = null
-  setExternalServicePreparer(pluginRuntime, () => {
+  setExternalServicePreparer(pluginRuntime, () => (
     dshServicesReady ??= import('./dsh-session-services.js').then(({ createDshSessionServices }) => {
-      const { uiSession, sessions, workspaces } = targetTeam.attachDshSessionServices(createDshSessionServices)
-      pluginRuntime.provide('uiSession', uiSession)
-      pluginRuntime.provide('sessions', sessions)
-      pluginRuntime.provide('workspaces', workspaces)
+      for (const [k, v] of Object.entries(targetTeam.attachDshSessionServices(createDshSessionServices))) {
+        pluginRuntime.provide(k, v)
+      }
     }).catch((err) => {
       dshServicesReady = null
       throw err
     })
-    return dshServicesReady
-  })
+  ))
   document.documentElement.lang = appLocale.getLocale().active
   root.render(h(ChatErrorBoundary, { name: 'app', variant: 'pane' }, h(App, { initialTeam })))
   // Defer post-paint helpers past first render so their chunks stay out of eager JS.
   // Fall back to setTimeout when hidden because requestAnimationFrame pauses in background windows.
   const runDeferredBoot = () => {
+    void import('./desktop-native.js')
+      .then(mod => mod.installShortInputSpellcheck(document))
+      .catch(logBootError('desktop-native', 'failed to install short input spellcheck'))
     void import('../../../ds-bot/src/client/motion-rest.js')
       .then(mod => mod.installMotionRest())
-      .catch((err) => {
-        console.error('ds-bot: failed to install motion rest', err)
-        noteClientError('motion-rest', err)
-      })
+      .catch(logBootError('motion-rest', 'failed to install motion rest'))
     void import('./ui-plugin-loader.js')
       .then(mod => mod.loadExternalUiPlugins(pluginRuntime))
-      .catch((err) => {
-        console.error('ds-bot: failed to load external UI plugins', err)
-        noteClientError('ui-plugin-loader', err)
-      })
+      .catch(logBootError('ui-plugin-loader', 'failed to load external UI plugins'))
   }
   if (!document.hidden && typeof requestAnimationFrame === 'function') requestAnimationFrame(runDeferredBoot)
   else setTimeout(runDeferredBoot, 0)
