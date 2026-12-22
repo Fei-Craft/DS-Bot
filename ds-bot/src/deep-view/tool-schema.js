@@ -76,6 +76,12 @@ function collectDslConstructors(text, into) {
   }
 }
 
+function canonicalSpecType(rawType) {
+  if (typeof rawType !== 'string') return undefined
+  const key = rawType.trim().toLowerCase()
+  return Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, key) ? key : undefined
+}
+
 // Follow validator error paths like `root.children[4].categories`, `view.children[1].label`,
 // or bare root-level errors like `root: tabs needs at least 2 panels` back to the exact
 // failing component in `rawView` so its spec is always placed first.
@@ -83,7 +89,7 @@ function resolveFailingPathTypes(rawView, errorText) {
   const types = new Set()
   if (rawView === null || typeof rawView !== 'object') return types
   const errStr = String(errorText ?? '')
-  const rootType = typeof rawView.type === 'string' && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, rawView.type) ? rawView.type : undefined
+  const rootType = canonicalSpecType(rawView.type)
   const pathMatch = /\b(?:root|view)((?:\.[a-zA-Z0-9_]+|\[\d+\])+)/.exec(errStr)
   if (!pathMatch) {
     if (rootType !== undefined && /(?:^|\b)(?:root|view)\s*:/.test(errStr)) {
@@ -110,9 +116,10 @@ function resolveFailingPathTypes(rawView, errorText) {
     } else {
       break
     }
-    if (cur !== null && typeof cur === 'object' && typeof cur.type === 'string' && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, cur.type)) {
+    const nextType = cur !== null && typeof cur === 'object' ? canonicalSpecType(cur.type) : undefined
+    if (nextType !== undefined) {
       parentType = lastType
-      lastType = cur.type
+      lastType = nextType
     }
   }
   // Tab panel labels are required by `tabs` (`checkPanels`), whereas standalone
@@ -158,9 +165,8 @@ function collectMentionedTypes(rawView, errorText, existingView) {
   const fromFallback = new Set()
   const scan = (node, target, depth = 0) => {
     if (depth > 8 || node === null || typeof node !== 'object') return
-    if (typeof node.type === 'string' && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, node.type)) {
-      target.add(node.type)
-    }
+    const specType = canonicalSpecType(node.type)
+    if (specType !== undefined) target.add(specType)
     if (Object.hasOwn(node, '=')) target.add('formula')
     for (const val of Object.values(node)) {
       if (Array.isArray(val)) for (const item of val) scan(item, target, depth + 1)

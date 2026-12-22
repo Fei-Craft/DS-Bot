@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, test } from 'node:test'
+import { createRuntime } from '../index.js'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from '../src/host/tool-schema.js'
 import { orderToolsByStability, stabilityBucketOf } from '../src/host/tool-bucket-order.js'
 import { resolveViewInput } from '../src/deep-view/core.js'
-import { DEEP_VIEW_COMPONENT_SPECS, deepViewErrorHint, showViewDescription, showViewParameters } from '../src/deep-view/tool-schema.js'
+import { DEEP_VIEW_COMPONENT_SPECS, deepViewErrorHint, showViewParameters } from '../src/deep-view/tool-schema.js'
+import { fakeContext } from './fake-ctx.js'
 
 describe('compactToolSchema (lossless schema normalization)', () => {
   test('strips schema-meta keys, key-duplicate titles, empty required arrays, and excess whitespace while preserving all semantics', () => {
@@ -163,15 +168,53 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
 })
 
 describe('show_view compact schema & self-correcting error reference', () => {
-  test('keeps show_view schema concise while exposing full component specs on validation error', () => {
-    // Measure full assembled show_view tool definition (including production IM suffix and report_issue param).
-    const assembledDesc = `${showViewDescription({ where: 'your own chat or an IM-origin group' })} IM forms and multi-select views show instructions for replying with !card <code> and typed values. Group replies must mention the Bot. Bare codes never answer cards.`
-    const assembledParams = {
-      ...showViewParameters,
-      report_issue: { type: 'string', description: 'Only for DS Bot issue approval: use the exact arguments from prepare_ds_bot_issue' },
-    }
-    const schemaBytes = JSON.stringify(assembledParams).length + assembledDesc.length
-    assert.ok(schemaBytes < 2_500, `expected concise assembled show_view schema (<2500 chars), got ${schemaBytes}`)
+  test('real registered show_view tool stays within size budget and returns self-correcting hints end-to-end (including mixed-case JSON types)', async (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'dsb-prompt-schema-real-'))
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      mainBotIds: ['m1'],
+      revision: 1,
+      bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief', instructions: '', createdAt: 1 } },
+      rooms: {},
+      exchanges: [],
+      exchangeTurns: {},
+      questions: {},
+    }))
+    const ctx = fakeContext()
+    const rt = createRuntime(ctx, { home })
+    t.after(async () => {
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    })
+
+    // Measure the ACTUAL compiled production `show_view` tool registered by `tools.js` (NOT a copied string!).
+    const showViewTool = rt.teamTools.find(def => def.name === 'show_view')
+    assert.ok(showViewTool, 'real show_view tool must be registered on rt.teamTools')
+    const schemaBytes = JSON.stringify(showViewTool.parameters).length + String(showViewTool.description ?? '').length
+    assert.ok(schemaBytes < 2_600, `expected concise real registered show_view tool (<2600 chars), got ${schemaBytes}`)
+    assert.ok(Object.hasOwn(showViewTool.parameters?.properties ?? {}, 'report_issue'), 'must include production report_issue param')
+    assert.ok(showViewTool.description.includes('!card'), 'must include production IM suffix')
+
+    // Execute the REAL show_view tool end-to-end with a mixed-case JSON type (`"Chart"`)
+    // accepted by views.js `normalizeComponent` and prove deepViewErrorHint puts `- chart:` FIRST!
+    const execResult = await showViewTool.execute(
+      { title: 'Sales', view: { type: 'Chart', kind: 'line', categories: [], series: [] } },
+      { agent: { id: 'm1' } },
+    )
+    assert.ok(typeof execResult === 'string')
+    assert.ok((execResult.split('Component spec reference:\n')[1] ?? '').startsWith('- chart: { type: "chart"'), `real show_view execute must return chart spec FIRST for mixed-case "Chart", got: ${execResult}`)
+
+    // Verify ACTUAL registered `bot-team-rules` system prompt section preserves archive cues cleanly.
+    const rulesSection = ctx.sections.get('bot-team-rules')
+    assert.ok(rulesSection, 'bot-team-rules section must be registered')
+    const renderedRules = rulesSection.text({ agent: { id: 'm1' } })
+    assert.match(renderedRules, /view "overview"/)
+    assert.match(renderedRules, /view "browse"/)
+    assert.match(renderedRules, /only_errors/)
+    assert.match(renderedRules, /call_id/)
+  })
+
+  test('exposes full component specs on validation error with strict failing-path priority', () => {
     assert.ok(showViewParameters.view.description.includes('mathPoints'))
     assert.ok(showViewParameters.view.description.includes('locations'))
     assert.ok(showViewParameters.view.description.includes('values'))
