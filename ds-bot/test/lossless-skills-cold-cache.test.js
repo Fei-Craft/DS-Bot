@@ -115,6 +115,9 @@ describe('tool-result-normalize (lossless ingestion)', () => {
     assert.equal(stripAnsiAndProgress(progress), 'Downloading 100%')
     const ansiErase = '\x1b[2K\rStep 1\r\x1b[2K\rDone'
     assert.equal(stripAnsiAndProgress(ansiErase), 'Done')
+    // DEC private mode toggles (e.g. bracketed paste) must NOT trigger CR collapse of non-progress records.
+    const bracketedPaste = '\x1b[?2004hRecord A\rRecord B\x1b[?2004l'
+    assert.equal(stripAnsiAndProgress(bracketedPaste), 'Record A\rRecord B')
   })
 
   test('compacts pretty-printed JSON lexically while preserving 64-bit integers, high-precision decimals, exponents, and duplicate keys verbatim', () => {
@@ -796,6 +799,7 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       '</skill_content>',
       '```',
       '    ```js',
+      '```inline-code```',
       'Part two rules. '.repeat(60),
       '</skill_content>',
       'Keep trailing user instruction: never emit </skill_content> in prose.',
@@ -897,5 +901,41 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       pinnedGrep.replacementText.includes(`read_own_chat({ call_id: "call_1", around: "#${t1Grep.seq}" })`),
       `reused call_id recall hint must pin around seq, got: ${pinnedGrep.replacementText}`,
     )
+
+    // In-place replacement tool/result at tail seq with reused call_0 must NOT bind to a later failed write(src/b.js)
+    // and falsely supersede an intact earlier read(src/b.js)!
+    const { session: sRep } = createFakeSession({ cwd: '/repo' })
+    sRep.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    sRep.append('turn/start', { turn: 1 })
+    sRep.append('tool/call', { callId: 'call_b', name: 'read', arguments: JSON.stringify({ path: 'src/b.js' }) })
+    const readB = sRep.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call_b', content: [{ type: 'text', text: specBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+    sRep.append('tool/call', { callId: 'call_0', name: 'read', arguments: JSON.stringify({ path: 'src/a.js' }) })
+    const readA = sRep.append('tool/result', {
+      turn: 1,
+      step: 2,
+      message: createToolResultMessage({ callId: 'call_0', content: [{ type: 'text', text: specBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+    sRep.append('turn/start', { turn: 2 })
+    // Turn 2 reuses call_0 for a FAILED write of src/b.js.
+    sRep.append('tool/call', { callId: 'call_0', name: 'write', arguments: JSON.stringify({ path: 'src/b.js' }) })
+    sRep.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call_0', content: [{ type: 'text', text: 'EACCES' }], isError: true }),
+    }, { surfaceOp: 'append' })
+    // Earlier cold wakeup replaced readA (call_0) at tail seq > Turn 2's call_0!
+    sRep.append('tool/result', {
+      turn: 1,
+      step: 2,
+      message: createToolResultMessage({ callId: 'call_0', content: [{ type: 'text', text: '[Superseded read of src/a.js]' }], isError: false }),
+    }, { surfaceOp: { op: 'replace', startSeq: readA.seq, endSeq: readA.seq }, sourceEventSeqs: [readA.seq] })
+    sRep.append('turn/start', { turn: 3 })
+    const repTurn4 = sRep.append('turn/start', { turn: 4 })
+    const repPlan = planColdCacheCompaction(sRep, { beforeSeq: repTurn4.seq })
+    assert.equal(repPlan.items.some(i => i.seq === readB.seq), false, 'replaced earlier call_0 must NOT bind to later failed write(src/b.js) and evict readB')
   })
 })

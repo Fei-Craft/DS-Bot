@@ -53,6 +53,12 @@ function findSkillContentBlocks(text) {
     if (fenceMatch) {
       const marker = fenceMatch[2]
       if (fenceChar === '') {
+        // CommonMark §4.5: backtick fence info strings cannot contain backticks
+        // (so inline code spans like ```` ```foo``` ```` at line start never open a fence).
+        if (marker[0] === '`' && line.slice(fenceMatch[0].length).includes('`')) {
+          offset = lineEnd + 1
+          continue
+        }
         fenceChar = marker[0]
         fenceLen = marker.length
       } else if (marker[0] === fenceChar && marker.length >= fenceLen && line.trim() === marker) {
@@ -254,6 +260,27 @@ function resolveToolCallForResult(callsById, callId, resultSeq) {
   return { call: undefined, reused }
 }
 
+function resolveOriginalSeq(session, event, fallbackSeq) {
+  let cur = event
+  let seq = fallbackSeq
+  const seen = new Set([seq])
+  for (let hops = 0; hops < 8; hops += 1) {
+    const isReplace = cur?.surfaceOp === 'replace' || cur?.surfaceOp?.op === 'replace'
+    if (!isReplace) break
+    const srcSeq = Array.isArray(cur.sourceEventSeqs) ? cur.sourceEventSeqs[0] : undefined
+    if (!Number.isInteger(srcSeq) || srcSeq < 0 || seen.has(srcSeq)) break
+    seen.add(srcSeq)
+    seq = srcSeq
+    try {
+      cur = session.eventAt(srcSeq)
+    } catch {
+      break
+    }
+    if (cur === undefined || cur === null) break
+  }
+  return seq
+}
+
 export function planColdCacheCompaction(session, {
   beforeSeq,
   meter,
@@ -306,7 +333,8 @@ export function planColdCacheCompaction(session, {
       continue
     }
     if (message === undefined || message === null) continue
-    surfaceRecords.push({ index, seq, event, message })
+    const originSeq = resolveOriginalSeq(session, event, seq)
+    surfaceRecords.push({ index, seq, originSeq, event, message })
 
     if (event.type === 'user/message' && event.data?.source?.kind === 'skill-catalog') {
       const source = event.data.source
@@ -324,10 +352,12 @@ export function planColdCacheCompaction(session, {
     }
 
     if (event.type === 'tool/result') {
+      const isReplacement = event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
+      if (isReplacement) continue
       const isError = message.isError === true || message.ok === false
       if (isError) continue
       const callId = message.toolCallId ?? event.data?.message?.source?.callId
-      const { call } = resolveToolCallForResult(callsById, callId, seq)
+      const { call } = resolveToolCallForResult(callsById, callId, originSeq)
       if (!call) continue
       if (call.name === 'read') {
         const textOnly = isTextOnlyContent(message.content)
@@ -362,7 +392,7 @@ export function planColdCacheCompaction(session, {
   let savedTokens = 0
   let savedChars = 0
 
-  for (const { index, seq, event, message } of surfaceRecords) {
+  for (const { index, seq, originSeq, event, message } of surfaceRecords) {
     if (index === 0 || seq >= cutoff) continue
     if (!isTextOnlyContent(message.content)) continue
     const rawText = textOf(message.content)
@@ -414,7 +444,7 @@ export function planColdCacheCompaction(session, {
       }
     } else if (event.type === 'tool/result') {
       const callId = message.toolCallId ?? event.data?.message?.source?.callId
-      const { call, reused: callIdReused } = resolveToolCallForResult(callsById, callId, seq)
+      const { call, reused: callIdReused } = resolveToolCallForResult(callsById, callId, originSeq)
       const isError = message.isError === true || message.ok === false
 
       if (!isError && call?.name === 'skill' && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
@@ -438,7 +468,7 @@ export function planColdCacheCompaction(session, {
           )
           if (superseder !== undefined) {
             const byRef = superseder.callId ? ` (call_id: ${superseder.callId})` : ''
-            const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq: callIdReused ? seq : undefined })
+            const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq: callIdReused ? originSeq : undefined })
             const recallHint = recallCall ? ` Call ${recallCall} if you need the earlier snapshot.` : ''
             replacementText = `[Superseded read of ${rawPath} (${rawChars} chars) — superseded by later ${superseder.kind}${byRef}.${recallHint}]`
             reason = 'superseded-read'
@@ -447,7 +477,7 @@ export function planColdCacheCompaction(session, {
       } else if (!isError && call !== undefined && EXPLORE_TOOLS.has(call.name) && rawChars >= MIN_EXPLORE_FOLD_CHARS) {
         if (!rawText.includes('archived from earlier') && !rawText.includes('[... tool result middle pruned ...]')) {
           const { preview, totalLines } = buildExplorePreview(rawText)
-          const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq: callIdReused ? seq : undefined })
+          const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq: callIdReused ? originSeq : undefined })
           const recallHint = recallCall ? ` Call ${recallCall} for the full output.` : ''
           replacementText = `${preview}\n[... ${totalLines} lines / ${rawChars} chars archived from earlier ${call.name}.${recallHint}]`
           reason = 'stale-explore'

@@ -30,7 +30,10 @@ const EXACT_TEXT_TOOLS = new Set([
 ])
 
 const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
-const ANSI_PROGRESS_CTRL_RE = /\x1b(?:\[\d*[KJGABCD]|\[\?\d+[hl])/
+// Only match line-erase / cursor-column overwrite CSI controls (`\x1b[K`, `\x1b[2K`,
+// `\x1b[J`, `\x1b[G`). Unrelated DEC private mode toggles (e.g. bracketed paste
+// `\x1b[?2004h`) must not cause non-progress `\r` records to be collapsed.
+const ANSI_PROGRESS_CTRL_RE = /\x1b\[\d*[KJG]/
 // Only treat bare `\r` sequences as terminal progress bars when unambiguous
 // progress signals are present (percentages, braille spinners, bracketed
 // progress bars, or whole-line tqdm counters with identical templates across
