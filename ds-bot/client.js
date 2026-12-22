@@ -114456,10 +114456,24 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
     })
   ];
   if (carrier?.protocolVersion === 1) {
-    disposers.push(slots.inject("sidebar.toggle.badge", () => slots.register({
-      name: "sidebar.toggle.badge",
-      inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } })
-    }, DesktopUpdateBadge)));
+    disposers.push(slots.inject("sidebar.toggle.badge", () => {
+      const existing = typeof slots.entries === "function" ? slots.entries("sidebar.toggle.badge") : [];
+      const priority = Math.max(
+        100,
+        ...existing.map((entry) => Number.isFinite(entry?.options?.priority) ? entry.options.priority + 1 : 1)
+      );
+      try {
+        return slots.register({
+          name: "sidebar.toggle.badge",
+          priority,
+          inject: () => ({ hooks: { desktopUpdate: update.store, connectionState } })
+        }, DesktopUpdateBadge);
+      } catch (error) {
+        console.warn("[ds-bot] sidebar.toggle.badge is already occupied; keeping existing badge", error);
+        return () => {
+        };
+      }
+    }));
   }
   const fibers = [
     ctx.inject(["shortcuts"], (scope) => {
