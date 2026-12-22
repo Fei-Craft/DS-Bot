@@ -3370,7 +3370,7 @@ export function install(rt) {
     try {
       return await botShot(bot, system, text, tag, { ...options, reviewRoute: auxRoute })
     } catch (error) {
-      if (options.signal?.aborted || error?.code === 'MEMORY_CROSS_PROVIDER_SKIPPED') throw error
+      if (options.signal?.aborted) throw error
       rt.warn?.('ds-bot: auxiliary model %s/%s failed for memory task, falling back to Bot model: %s', auxRoute.provider, auxRoute.model, error?.message ?? error)
       return botShot(bot, system, text, tag, options)
     }
@@ -3487,10 +3487,15 @@ export function install(rt) {
   const panelBody = panel => (panel.group ? { roomId: panel.id } : { botId: panel.id })
   const panelLabel = (panel, scope) => (scope.kind === 'team' ? 'the team memory' : panel.group ? 'the group memory' : `${panel.name}'s memory`)
 
+  const summaryModelKeyOf = (keeper) => {
+    if (keeper === undefined) return undefined
+    const auxRoute = auxiliaryModelRoute(keeper)
+    return auxRoute ? `${auxRoute.provider}/${auxRoute.model}|${keeper.model ?? ''}` : keeper.model
+  }
+
   function startSummary(panel, loaded, language, hash, day) {
     const { keeper } = panel
-    const auxRoute = auxiliaryModelRoute(keeper)
-    const model = auxRoute ? `${auxRoute.provider}/${auxRoute.model}` : keeper.model
+    const model = summaryModelKeyOf(keeper)
     const job = (async () => {
       const budget = await panelBudget(keeper)
       if (panel.group && rt.groupVaultUnavailable?.()) return
@@ -3531,8 +3536,7 @@ export function install(rt) {
     const hash = createHash('sha256').update(JSON.stringify([language, ...Object.values(loaded).map(files => activeLinesFor(files, day))])).digest('hex')
     const [saved, tidy] = await Promise.all([savedSummaryAsync(panel.id), tidyViewAsync(panel.scopes)])
     const prior = summaryFailures.get(panel.id)
-    const summaryAux = panel.keeper === undefined ? undefined : auxiliaryModelRoute(panel.keeper)
-    const summaryModel = summaryAux ? `${summaryAux.provider}/${summaryAux.model}` : panel.keeper?.model
+    const summaryModel = summaryModelKeyOf(panel.keeper)
     const failed = prior?.hash === hash && prior.model === summaryModel ? prior : undefined
     const wanted = body.regenerate === true || (body.summarize === true && saved?.hash !== hash && failed === undefined)
     if (wanted && activeCount > 0 && panel.keeper !== undefined && !summarizing.has(panel.id)) startSummary(panel, loaded, language, hash, day)
