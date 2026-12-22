@@ -3,39 +3,63 @@
 // Keeps the always-resident schema concise while attaching exact component-level
 // property specs on validation failure so complex views self-correct in one step.
 
-export const DEEP_VIEW_COMPONENT_SPECS = Object.freeze({
-  stack: 'stack: { type: "stack", children: [...], let?: { var: val } } (1-16 children; outermost may define let)',
-  row: 'row: { type: "row", children: [...], let?: { var: val } } (1-16 children)',
-  tabs: 'tabs: { type: "tabs", tabs: [{ label, content: stack|row }] } (2-8 panels)',
-  text: 'text: { type: "text", text }',
-  callout: 'callout: { type: "callout", title?, text, tone?: "neutral"|"good"|"warn"|"bad"|"accent" }',
-  badge: 'badge: { type: "badge", label, tone?: "neutral"|"good"|"warn"|"bad"|"accent" } (also valid in table cells)',
+export const DEEP_VIEW_COMPONENT_SPECS = /* @__PURE__ */ Object.freeze({
+  stack: 'stack: { type: "stack", children: [...], let?: { var: val }, label? } (1-16 children; outermost may define let)',
+  row: 'row: { type: "row", children: [...], let?: { var: val }, label? } (1-16 children)',
+  tabs: 'tabs: { type: "tabs", label?, children: [stack|row with label] } (2-8 panels)',
+  text: 'text: { type: "text", text, tone?: "neutral"|"good"|"warn"|"bad"|"accent" }',
+  callout: 'callout: { type: "callout", text, tone?: "neutral"|"good"|"warn"|"bad"|"accent" }',
+  badge: 'badge: { type: "badge", text, tone?: "neutral"|"good"|"warn"|"bad"|"accent" } (also valid in table cells)',
   metric: 'metric: { type: "metric", label, value, unit?, tone?, caption?, delta?, deltaLabel?, deltaTone?, trend?, target? }',
   progress: 'progress: { type: "progress", label?, percent | (value + max) | segments, valueLabel?, tone?, variant?: "bar"|"ring" }',
   table: 'table: { type: "table", columns: [{ key, label, format?, currency? }], rows, caption?, sortable?, highlightRows?, freezeFirstColumn? }',
-  chart: 'chart: { type: "chart", kind?: "bar"|"hbar"|"line"|"area"|"donut"|"scatter"|"sparkline"|"histogram"|"waterfall", categories, series, unit?, caption?, stacked?, target?, annotations? } or scatter { id, data, xKey, yKey, colorKey?, select? }',
+  chart: 'chart: { type: "chart", kind?: "bar"|"hbar"|"line"|"area"|"donut"|"scatter"|"sparkline"|"histogram"|"waterfall", categories, series, unit?, caption?, stacked?, target?, annotations? } or scatter { id?, data, xKey, yKey, colorKey?, select? }',
   steps: 'steps: { type: "steps", items: [{ label, status?: "done"|"active"|"pending"|"blocked", detail?, time? }], collapsible? }',
   sources: 'sources: { type: "sources", items: [{ label, url }], numbered? }',
   image: 'image: { type: "image", src, alt, caption? }',
   html: 'html: { type: "html", html, summary, height? }',
-  flow: 'flow: { type: "flow", id, nodes, edges?, direction?, groups?, caption? }',
-  math: 'math: { type: "math", id, mathPoints, curves?, domain?, range?, panZoom?, vectors?, intervals?, caption? }',
-  map: 'map: { type: "map", id, locations, center?, zoom?, routes?, caption? }',
-  slider: 'slider: { type: "slider", id, label, min, max, step?, value? }',
-  number: 'number: { type: "number", id, label, value?, min?, max?, step? }',
-  choice: 'choice: { type: "choice", id, label, options, value?, multi?, allowCustom? }',
-  toggle: 'toggle: { type: "toggle", id, label, value? }',
-  input: 'input: { type: "input", id, label, placeholder?, value?, multiline?, readOnly?, maxLength? }',
-  options: 'options: { type: "options", id, options, multi?, allowCustom? } (ends turn)',
-  confirm: 'confirm: { type: "confirm", id, confirmLabel?, cancelLabel? } (ends turn)',
-  form: 'form: { type: "form", id, fields, submitLabel?, cancelLabel? } (ends turn)',
-  submit: 'submit: { type: "submit", id, label? } (ends turn)',
+  flow: 'flow: { type: "flow", id?, nodes, edges?, direction?, groups?, caption? }',
+  math: 'math: { type: "math", id?, mathPoints, curves?, domain?, range?, panZoom?, vectors?, intervals?, caption? }',
+  map: 'map: { type: "map", id?, locations, center?, zoom?, routes?, caption? }',
+  slider: 'slider: { type: "slider", id?, label?, min, max, value, step?, unit? }',
+  number: 'number: { type: "number", id?, label?, value, min?, max?, step?, unit? }',
+  choice: 'choice: { type: "choice", id?, label?, options, value?, multi?, allowCustom?, customPlaceholder? }',
+  toggle: 'toggle: { type: "toggle", id?, label?, value? }',
+  input: 'input: { type: "input", id?, label, placeholder?, value?, multiline?, readOnly?, maxLength? }',
+  options: 'options: { type: "options", id?, options, multi?, allowCustom?, customPlaceholder? } (ends turn)',
+  confirm: 'confirm: { type: "confirm", id?, confirmLabel?, cancelLabel? } (ends turn)',
+  form: 'form: { type: "form", id?, fields, submitLabel?, cancelLabel? } (ends turn)',
+  submit: 'submit: { type: "submit", id?, label? } (ends turn)',
   formula: 'Formulas ({ "=": "expr" } or inline DSL): + - * / % ** ^, comparisons, && || !, ? :, PI, E, min max abs floor ceil sqrt pow round clamp fixed format percent count sum mean avg join contains length sin cos tan exp ln log log2',
 })
 
-const LAYOUT_TYPES = new Set(['stack', 'row', 'tabs'])
+const LAYOUT_TYPES = /* @__PURE__ */ new Set(['stack', 'row', 'tabs'])
+
+// Follow validator error paths like `root.children[4].categories` or `view.children[1]`
+// back to the exact failing component in `rawView` so its spec is always placed first.
+function resolveFailingPathTypes(rawView, errorText) {
+  const types = new Set()
+  if (rawView === null || typeof rawView !== 'object') return types
+  const pathMatch = /\b(?:root|view)((?:\.[a-zA-Z0-9_]+|\[\d+\])+)/.exec(String(errorText ?? ''))
+  if (!pathMatch) return types
+  let cur = rawView
+  let lastType = typeof cur?.type === 'string' && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, cur.type) ? cur.type : undefined
+  const segments = [...pathMatch[1].matchAll(/\.([a-zA-Z0-9_]+)|\[(\d+)\]/g)]
+  for (const seg of segments) {
+    if (cur === null || typeof cur !== 'object') break
+    const key = seg[1] !== undefined ? seg[1] : Number(seg[2])
+    if (!Object.hasOwn(cur, key)) break
+    cur = cur[key]
+    if (cur !== null && typeof cur === 'object' && typeof cur.type === 'string' && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, cur.type)) {
+      lastType = cur.type
+    }
+  }
+  if (lastType !== undefined) types.add(lastType)
+  return types
+}
 
 function collectMentionedTypes(rawView, errorText) {
+  const fromPath = resolveFailingPathTypes(rawView, errorText)
   const fromError = new Set()
   const errLower = String(errorText ?? '').toLowerCase()
   for (const key of Object.keys(DEEP_VIEW_COMPONENT_SPECS)) {
@@ -62,13 +86,15 @@ function collectMentionedTypes(rawView, errorText) {
     }
   }
 
-  // Prioritize: (1) non-layout types named in the validation error, (2) layout types
-  // named in the error, (3) non-layout leaf types from the view, (4) layout containers.
+  // Prioritize: (1) exact failing node resolved from validator path, (2) non-layout
+  // types named in the error, (3) layout types named in the error, (4) non-layout
+  // leaf types from the view, (5) layout containers.
   const ordered = [
-    ...[...fromError].filter(t => !LAYOUT_TYPES.has(t)),
-    ...[...fromError].filter(t => LAYOUT_TYPES.has(t)),
-    ...[...fromView].filter(t => !fromError.has(t) && !LAYOUT_TYPES.has(t)),
-    ...[...fromView].filter(t => !fromError.has(t) && LAYOUT_TYPES.has(t)),
+    ...fromPath,
+    ...[...fromError].filter(t => !fromPath.has(t) && !LAYOUT_TYPES.has(t)),
+    ...[...fromError].filter(t => !fromPath.has(t) && LAYOUT_TYPES.has(t)),
+    ...[...fromView].filter(t => !fromPath.has(t) && !fromError.has(t) && !LAYOUT_TYPES.has(t)),
+    ...[...fromView].filter(t => !fromPath.has(t) && !fromError.has(t) && LAYOUT_TYPES.has(t)),
   ]
   return ordered.slice(0, 4)
 }

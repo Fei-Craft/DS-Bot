@@ -265,6 +265,10 @@ function isRedundantTitle(title, propKey) {
   return t !== '' && t === normalizeIdentTokens(propKey)
 }
 
+function setOwn(target, key, value) {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
+}
+
 function compactNode(node, propKey, seen) {
   if (!isSchemaObject(node) || seen.has(node)) return node
   seen.add(node)
@@ -292,7 +296,7 @@ function compactNode(node, propKey, seen) {
           continue
         }
         if (cleaned !== value) changed = true
-        out[key] = cleaned
+        setOwn(out, key, cleaned)
         continue
       }
       if (key === 'required' && Array.isArray(value) && value.length === 0) {
@@ -302,7 +306,7 @@ function compactNode(node, propKey, seen) {
       if (SCHEMA_UNION_KEYS.includes(key) && Array.isArray(value)) {
         const nextList = value.map(branch => compactNode(branch, undefined, seen))
         if (nextList.some((item, i) => item !== value[i])) changed = true
-        out[key] = nextList
+        setOwn(out, key, nextList)
         continue
       }
       if (SCHEMA_MAP_KEYS.includes(key) && isSchemaObject(value)) {
@@ -311,10 +315,10 @@ function compactNode(node, propKey, seen) {
         for (const [childKey, childSchema] of Object.entries(value)) {
           const nextChild = compactNode(childSchema, key === 'properties' ? childKey : undefined, seen)
           if (nextChild !== childSchema) mapChanged = true
-          nextMap[childKey] = nextChild
+          setOwn(nextMap, childKey, nextChild)
         }
         if (mapChanged) changed = true
-        out[key] = mapChanged ? nextMap : value
+        setOwn(out, key, mapChanged ? nextMap : value)
         continue
       }
       if (key === 'dependencies' && isSchemaObject(value)) {
@@ -323,10 +327,10 @@ function compactNode(node, propKey, seen) {
         for (const [depKey, depVal] of Object.entries(value)) {
           const nextVal = isSchemaObject(depVal) ? compactNode(depVal, undefined, seen) : depVal
           if (nextVal !== depVal) depsChanged = true
-          nextDeps[depKey] = nextVal
+          setOwn(nextDeps, depKey, nextVal)
         }
         if (depsChanged) changed = true
-        out[key] = depsChanged ? nextDeps : value
+        setOwn(out, key, depsChanged ? nextDeps : value)
         continue
       }
       if (SCHEMA_CHILD_KEYS.includes(key) && value !== undefined) {
@@ -337,10 +341,10 @@ function compactNode(node, propKey, seen) {
           ? nextVal.some((item, i) => item !== value[i])
           : nextVal !== value
         if (childChanged) changed = true
-        out[key] = childChanged ? nextVal : value
+        setOwn(out, key, childChanged ? nextVal : value)
         continue
       }
-      out[key] = value
+      setOwn(out, key, value)
     }
     return changed ? out : node
   } finally {

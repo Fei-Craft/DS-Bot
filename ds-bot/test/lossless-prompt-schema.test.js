@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from '../src/host/tool-schema.js'
 import { orderToolsByStability, stabilityBucketOf } from '../src/host/tool-bucket-order.js'
+import { resolveViewInput } from '../src/deep-view/core.js'
 import { DEEP_VIEW_COMPONENT_SPECS, deepViewErrorHint, showViewDescription, showViewParameters } from '../src/deep-view/tool-schema.js'
 
 describe('compactToolSchema (lossless schema normalization)', () => {
@@ -137,29 +138,49 @@ describe('show_view compact schema & self-correcting error reference', () => {
     assert.ok(hint.includes('metric: { type: "metric"'))
     assert.ok(hint.includes('Formulas ({ "=": "expr" }'))
 
-    // Complex view with >4 earlier component types: failing component named in error MUST still appear!
-    const deepHint = deepViewErrorHint('chart requires categories and series', {
+    // Complex view with >4 earlier non-layout component types: run REAL resolveViewInput validator!
+    // Validator emits `root.children[4].categories: ...` (without naming "chart");
+    // deepViewErrorHint must resolve the failing path and return `chart` spec first!
+    const complexView = {
       type: 'stack',
       children: [
-        { type: 'row', children: [{ type: 'text', text: 'hi' }, { type: 'badge', label: 'ok' }] },
+        { type: 'text', text: 'hi' },
+        { type: 'badge', text: 'ok' },
         { type: 'callout', text: 'note' },
         { type: 'metric', label: 'M', value: 1 },
-        { type: 'chart', kind: 'line' },
+        { type: 'chart', kind: 'line', categories: [], series: [{ name: 's', data: [] }] },
+      ],
+    }
+    const realValidation = resolveViewInput('Demo', complexView)
+    assert.ok(typeof realValidation.error === 'string' && realValidation.error.length > 0)
+    const deepHint = deepViewErrorHint(realValidation.error, complexView)
+    assert.ok(deepHint.includes('chart: { type: "chart"'), `expected chart spec for real error "${realValidation.error}", got: ${deepHint}`)
+
+    // Verify corrected specs for tabs, badge, callout, slider, number match real validator.
+    const validRes = resolveViewInput('Tabs Demo', {
+      type: 'tabs',
+      children: [
+        { type: 'stack', label: 'A', children: [{ type: 'badge', text: 'New' }, { type: 'callout', text: 'Info' }] },
+        { type: 'stack', label: 'B', children: [{ type: 'slider', min: 0, max: 10, value: 5 }, { type: 'number', value: 3 }] },
       ],
     })
-    assert.ok(deepHint.includes('chart: { type: "chart"'), 'failing component named in error must be prioritized over earlier containers')
+    assert.equal(validRes.error, undefined, `expected valid view, got error: ${validRes.error}`)
+    assert.ok(DEEP_VIEW_COMPONENT_SPECS.tabs.includes('children: [stack|row with label]'))
+    assert.ok(DEEP_VIEW_COMPONENT_SPECS.badge.includes('text'))
+    assert.ok(!DEEP_VIEW_COMPONENT_SPECS.badge.includes('label'))
+    assert.ok(!DEEP_VIEW_COMPONENT_SPECS.callout.includes('title?'))
+    assert.ok(DEEP_VIEW_COMPONENT_SPECS.slider.includes('min, max, value,'))
+    assert.ok(DEEP_VIEW_COMPONENT_SPECS.number.includes('label?, value,'))
   })
 
-  test('compactToolSchema preserves multiline Markdown and indented code examples verbatim', () => {
+  test('compactToolSchema preserves multiline Markdown, indented code examples, and __proto__ property keys', () => {
     const multilineDesc = 'Configure query:\n```yaml\nfilter:\n  status: open\n  limit: 10\n```\n- Keep indentation'
-    const out = compactToolSchema({
-      type: 'object',
-      properties: {
-        query: { type: 'string', description: multilineDesc },
-        simple: { type: 'string', description: '  Single   line   prose  ' },
-      },
-    })
+    const rawWithProto = JSON.parse('{"type":"object","required":[],"properties":{"__proto__":{"type":"string","description":"  Proto   field  "},"query":{"type":"string","description":' + JSON.stringify(multilineDesc) + '},"simple":{"type":"string","description":"  Single   line   prose  "}}}')
+    const out = compactToolSchema(rawWithProto)
     assert.equal(out.properties.query.description, multilineDesc)
     assert.equal(out.properties.simple.description, 'Single line prose')
+    assert.equal(Object.hasOwn(out.properties, '__proto__'), true, '__proto__ property must remain an own enumerable property')
+    assert.equal(out.properties['__proto__'].description, 'Proto field')
+    assert.equal(Object.getPrototypeOf(out.properties), Object.prototype)
   })
 })

@@ -6,9 +6,9 @@
 // per-Bot tail tools last while remaining 100% deterministic.
 
 // Universal core tools shared by every Bot on the same model/engine.
+// (`ask_user` and `show_view` are registered via `rt.teamTools` and land in bucket 1.)
 const UNIVERSAL_BASE_TOOLS = new Set([
   'apply_patch',
-  'ask_user',
   'bash',
   'edit',
   'glob',
@@ -16,7 +16,6 @@ const UNIVERSAL_BASE_TOOLS = new Set([
   'pwsh',
   'read',
   'read_image',
-  'show_view',
   'skill',
   'terminal_read',
   'terminal_send',
