@@ -95,11 +95,15 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return undefined
     let contextMenuOpen = false
+    let contextSelection = null
+    const readRawSelection = () => window.getSelection?.()?.toString?.() ?? ''
     const isInHost = (node) => Boolean(hostRef.current && node && hostRef.current.contains(node))
     const capture = (event) => {
       if (event?.type === 'mouseup' && isContextClick(event)) return
       if (event?.type === 'keyup' && (isContextMenuKey(event) || (event.key === 'Shift' && contextMenuOpen))) return
+      if (contextMenuOpen && readRawSelection() === contextSelection) return
       contextMenuOpen = false
+      contextSelection = null
       if (isInHost(event?.target) || isInHost(document.activeElement) || interactingRef.current) return
       const found = readContainerSelection(containerRef.current, window.getSelection?.())
       if (!found) {
@@ -126,11 +130,18 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
     const onContextMenu = (event) => {
       if (isInHost(event?.target) || isInHost(document.activeElement) || interactingRef.current) return
       contextMenuOpen = true
+      contextSelection = readRawSelection()
       setSelection(prev => (prev ? null : prev))
       setBox(prev => (prev ? null : prev))
     }
     const onMouseDown = (event) => {
-      if (!isContextClick(event)) contextMenuOpen = false
+      if (isContextClick(event)) {
+        contextMenuOpen = true
+        contextSelection = readRawSelection()
+      } else {
+        contextMenuOpen = false
+        contextSelection = null
+      }
     }
     document.addEventListener('mouseup', capture)
     document.addEventListener('keyup', capture)
@@ -141,7 +152,12 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
     if (skipMountCaptureRef) skipMountCaptureRef.current = false
     // If mounted lazily after the user already finished a text selection, capture it immediately,
     // unless a right-click / contextmenu just opened the native menu.
-    if (!skipMountCapture) capture({ type: 'mount' })
+    if (skipMountCapture) {
+      contextMenuOpen = true
+      contextSelection = readRawSelection()
+    } else {
+      capture({ type: 'mount' })
+    }
     return () => {
       document.removeEventListener('mouseup', capture)
       document.removeEventListener('keyup', capture)

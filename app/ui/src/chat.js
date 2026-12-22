@@ -438,7 +438,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   }, [viewingSubagent, subagentStack, activeSessionId])
   const openSubagent = useCallback((entry) => {
     if (!entry?.sessionId || !entry?.parentSessionId) return
-    transcriptRef.current?.resetFollow?.()
+    transcriptRef.current?.resetFollow?.({ preserveCache: true })
     setSubagentStack(prev => (prev.at(-1)?.sessionId === entry.sessionId ? prev : [...prev, entry]))
   }, [])
   useEffect(() => {
@@ -461,15 +461,15 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
     seenQueuedIdsRef.current = new Set()
   }, [viewedSessionId, activeSessionId])
   const popSubagent = useCallback(() => {
-    transcriptRef.current?.resetFollow?.()
+    transcriptRef.current?.resetFollow?.({ preserveCache: true })
     setSubagentStack(prev => prev.slice(0, -1))
   }, [])
   const selectSubagentDepth = useCallback((depth) => {
-    transcriptRef.current?.resetFollow?.()
+    transcriptRef.current?.resetFollow?.({ preserveCache: true })
     setSubagentStack(prev => prev.slice(0, Math.max(0, depth)))
   }, [])
   const selectClassicSubagent = useCallback((path) => {
-    transcriptRef.current?.resetFollow?.()
+    transcriptRef.current?.resetFollow?.({ preserveCache: true })
     setSubagentStack(path)
   }, [])
 

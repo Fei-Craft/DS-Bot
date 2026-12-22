@@ -24,9 +24,14 @@ function isContextMenuKey(event) {
   return Boolean(event && (event.key === 'ContextMenu' || event.key === 'F10' || event.key === 'Control'))
 }
 
+function readRawSelection() {
+  return typeof window === 'undefined' ? '' : (window.getSelection?.()?.toString?.() ?? '')
+}
+
 export function TextSelectionOverlay(props) {
   const [armed, setArmed] = useState(false)
   const skipMountCaptureRef = useRef(false)
+  const contextSelectionRef = useRef(null)
   const cleanupContextRef = useRef(null)
 
   const onOverlayMount = useCallback(() => {
@@ -40,9 +45,16 @@ export function TextSelectionOverlay(props) {
     if (typeof document === 'undefined' || typeof window === 'undefined') return undefined
     const onContextMenu = () => {
       skipMountCaptureRef.current = true
+      contextSelectionRef.current = readRawSelection()
     }
     const onMouseDown = (event) => {
-      skipMountCaptureRef.current = isContextClick(event)
+      if (isContextClick(event)) {
+        skipMountCaptureRef.current = true
+        contextSelectionRef.current = readRawSelection()
+      } else {
+        skipMountCaptureRef.current = false
+        contextSelectionRef.current = null
+      }
     }
     document.addEventListener('contextmenu', onContextMenu)
     document.addEventListener('mousedown', onMouseDown)
@@ -68,15 +80,20 @@ export function TextSelectionOverlay(props) {
     const onSelectEvent = (event) => {
       if (event?.type === 'mouseup' && isContextClick(event)) {
         skipMountCaptureRef.current = true
+        contextSelectionRef.current = readRawSelection()
         return
       }
       if (event?.type === 'keyup' && (isContextMenuKey(event) || (event.key === 'Shift' && skipMountCaptureRef.current))) {
         skipMountCaptureRef.current = true
+        contextSelectionRef.current = readRawSelection()
         return
       }
+      const raw = readRawSelection()
+      if (skipMountCaptureRef.current && raw === contextSelectionRef.current) return
       const sel = window.getSelection?.()
-      if (sel && !sel.isCollapsed && sel.toString().trim() !== '') {
+      if (sel && !sel.isCollapsed && raw.trim() !== '') {
         skipMountCaptureRef.current = false
+        contextSelectionRef.current = null
         arm()
       }
     }

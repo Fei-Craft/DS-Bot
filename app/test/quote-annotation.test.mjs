@@ -850,25 +850,59 @@ test('TextSelectionOverlay skips mount capture after right-click/contextmenu and
     assert.equal(mountedCount, 1, 'onMount is called once the overlay mounts')
     assert.equal(skipMountCaptureRef.current, false, 'skipMountCaptureRef is consumed and reset on mount')
     assert.equal(document.body.querySelector('.bt-selection-action'), null, 'floating pill must not appear over native context menu on mount')
-    // A subsequent normal left mouseup still shows the floating pill.
-    await React.act(async () => { document.dispatchEvent(makeEvent('mouseup', { button: 0 })) })
-    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mouseup after skipped mount capture still opens pill')
+    // A trailing mouseup (e.g. Mac Ctrl+click where Control was released before mouseup and idle mounted in between)
+    // without a new non-context mousedown must not redraw the pill over the native menu.
+    await React.act(async () => { document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: false })) })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'trailing mouseup after skipped mount capture must not open pill')
+    // A subsequent normal left mousedown + mouseup still shows the floating pill.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mousedown+mouseup after skipped mount capture still opens pill')
+    // Mac Ctrl+click where Control is released BEFORE mouseup (so mouseup.ctrlKey is false)
+    // must keep contextMenuOpen active and not redraw the pill over the native menu.
+    const origDirectPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+    try {
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mousedown', { button: 0, ctrlKey: true }))
+        document.dispatchEvent(makeEvent('contextmenu', { button: 0, ctrlKey: true }))
+        document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+        document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: false }))
+      })
+      assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Mac Ctrl+click with Control released before mouseup must not redraw pill')
+    } finally {
+      if (origDirectPlatform) Object.defineProperty(navigator, 'platform', origDirectPlatform)
+      else delete navigator.platform
+    }
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mousedown+mouseup reopens pill after Mac Ctrl+click')
     // Keyboard contextmenu (ContextMenu key or Shift+F10) hides the pill and its keyup must not redraw it.
     await React.act(async () => {
       document.dispatchEvent(makeEvent('contextmenu'))
       document.dispatchEvent(makeEvent('keyup', { key: 'ContextMenu' }))
     })
     assert.equal(document.body.querySelector('.bt-selection-action'), null, 'ContextMenu keyup must not redraw pill over native menu')
-    await React.act(async () => { document.dispatchEvent(makeEvent('mouseup', { button: 0 })) })
-    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mouseup reopens pill before Shift+F10 check')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mousedown+mouseup reopens pill before Shift+F10 check')
     await React.act(async () => {
       document.dispatchEvent(makeEvent('contextmenu'))
       document.dispatchEvent(makeEvent('keyup', { key: 'F10', shiftKey: true }))
       document.dispatchEvent(makeEvent('keyup', { key: 'Shift' }))
     })
     assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Shift+F10 keyup must not redraw pill over native menu')
-    await React.act(async () => { document.dispatchEvent(makeEvent('mouseup', { button: 0 })) })
-    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mouseup reopens pill before Control keyup check')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'left mousedown+mouseup reopens pill before Control keyup check')
     await React.act(async () => {
       document.dispatchEvent(makeEvent('contextmenu'))
       document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
@@ -895,7 +929,16 @@ test('TextSelectionOverlay skips mount capture after right-click/contextmenu and
     useRoster: select => select({ byId: { 's-rc-2': { id: 'bot-1' } }, roomsById: {} }),
   }))
   try {
-    // Mac Ctrl+click followed by releasing Control before idle mount must not arm or clear skipMountCaptureRef.
+    // Mac Ctrl+click where Control is released BEFORE mouseup (mouseup.ctrlKey === false)
+    // must not arm the lazy wrapper or clear skipMountCaptureRef.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0, ctrlKey: true }))
+      document.dispatchEvent(makeEvent('contextmenu', { button: 0, ctrlKey: true }))
+      document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: false }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'Mac Ctrl+click with Control released before mouseup must not arm or open pill')
+    // Mac Ctrl+click followed by releasing Control after mouseup must also stay suppressed.
     await React.act(async () => {
       document.dispatchEvent(makeEvent('mousedown', { button: 0, ctrlKey: true }))
       document.dispatchEvent(makeEvent('contextmenu', { button: 0, ctrlKey: true }))
@@ -919,12 +962,22 @@ test('TextSelectionOverlay skips mount capture after right-click/contextmenu and
     })
     assert.equal(document.body.querySelector('.bt-selection-action'), null, 'right-click mouseup must not open pill')
     // Even if idle preload subsequently mounts the overlay while the native context menu is open,
-    // mount capture must stay suppressed.
+    // mount capture and a trailing ctrlKey:false mouseup must stay suppressed.
     await React.act(async () => {
       scheduledIdle?.()
       await new Promise(resolve => setImmediate(resolve))
     })
     assert.equal(document.body.querySelector('.bt-selection-action'), null, 'idle mount after contextmenu must not draw pill over native menu')
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mouseup', { button: 0, ctrlKey: false }))
+    })
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'trailing mouseup after idle mount while context menu is open must not draw pill')
+    // Once the user starts a fresh left-click/selection (mousedown + mouseup), the pill opens normally.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'fresh left mousedown+mouseup after context menu opens pill')
   } finally {
     lazyView.unmount()
     if (origPlatform) Object.defineProperty(navigator, 'platform', origPlatform)
