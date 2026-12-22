@@ -94,7 +94,8 @@ test('local Agent Plugins preview returns a summary without accessing execution 
 })
 
 test('managed install is local, lease-bound and separate from native consent and manual capabilities', async t => {
-  const { rt, call, stop, home } = startRuntime()
+  const network = t.mock.fn(() => { throw new Error('Unexpected registry fetch') })
+  const { rt, call, stop, home } = startRuntime({ config: { pluginFetch: network } })
   t.after(stop)
   await rt.load()
   const path = join(realpathSync(home), 'candidate')
@@ -103,11 +104,14 @@ test('managed install is local, lease-bound and separate from native consent and
   writeFileSync(join(path, 'plugin.json'), JSON.stringify({ $schema: schemas + 'plugin.schema.json', name: 'sample' }))
   writeFileSync(join(path, 'mcp.json'), JSON.stringify({
     $schema: schemas + 'mcp.schema.json',
-    mcpServers: { existing: { type: 'stdio', command: 'never-start' }, fresh: { type: 'stdio', command: 'never-start' } },
+    mcpServers: { 'dsbp-legacy': { type: 'stdio', command: 'never-start' }, existing: { type: 'stdio', command: 'never-start' }, fresh: { type: 'stdio', command: 'never-start' } },
   }))
   rt.state.capabilities.items.existing = { name: 'existing', kind: 'skill', text: 'keep' }
+  rt.state.plugins.custom['mcp:legacy'] = { id: 'mcp:legacy', kind: 'mcp', mcp: { transport: 'stdio', command: 'never-start' } }
+  network.mock.resetCalls()
   const before = structuredClone(rt.state.capabilities)
   const { preview } = (await call('plugins-preview', { path })).value
+  assert.equal(network.mock.callCount(), 0)
   const payload = { path, fingerprint: preview.fingerprint, grants: ['all'] }
   const endpoint = 'plugins-install-managed'
   assert.equal((await rt.channelCall(endpoint, payload, undefined, true)).error.code, 'bot/refused')
@@ -115,16 +119,17 @@ test('managed install is local, lease-bound and separate from native consent and
   assert.equal((await call(endpoint, payload)).ok, false)
   lease.mock.restore()
   assert.deepEqual((await call('plugins-list', {})).value.managed, [])
+  network.mock.resetCalls()
   const { ChildProcess } = await import('node:child_process')
   const forbidden = () => { throw new Error('Unexpected execution during install') }
-  const guards = [t.mock.method(ChildProcess.prototype, 'spawn', forbidden), t.mock.method(rt, 'secretValue', forbidden),
+  const guards = [network, t.mock.method(ChildProcess.prototype, 'spawn', forbidden), t.mock.method(rt, 'secretValue', forbidden),
     t.mock.method(globalThis, 'fetch', forbidden)]
   const result = await call(endpoint, payload)
   assert.equal(result.ok, true, result.error?.message)
   for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
   t.mock.restoreAll()
   const [record] = result.value.managed
-  assert.notEqual(record.sourceId, 'forged')
+  assert.deepEqual(record.components.find(c => c.id === 'dsbp-legacy').conflict, { kind: 'plugin' })
   assert.equal(record.packageId, 'sample')
   assert.deepEqual(record.components.find(c => c.id === 'existing').conflict, { kind: 'manual' })
   assert.ok(!record.components.find(c => c.id === 'fresh').conflict)

@@ -304,15 +304,16 @@ export function install(rt) {
     return createManagedInstallStore({
       root: join(rt.home, 'managed-plugins'),
       assertWritable: () => rt.assertTeamWriteLease(lease, 'managed plugin installation'),
-      occupied() {
+      async occupied() {
+        const catalog = await hydrateCatalog()
         const names = []
         for (const [owner, items] of [['builtin', BUILTIN_CAPABILITIES], ['manual', state.capabilities?.items]]) {
           for (const [id, item] of Object.entries(items ?? {})) names.push({ type: item?.kind, id, owner })
         }
         const store = pluginStore()
-        for (const entries of [store.custom, store.snapshots, peekCatalog().entries]) {
+        for (const entries of [store.custom, store.snapshots, catalog.entries]) {
           for (const entry of Object.values(entries)) {
-            if (entry.install?.mcp) names.push({ type: 'mcp', id: mcpServerNameOf(entry.id), owner: entry.id })
+            if (entry.install?.mcp ?? entry.mcp) names.push({ type: 'mcp', id: mcpServerNameOf(entry.id), owner: entry.id })
           }
         }
         return names

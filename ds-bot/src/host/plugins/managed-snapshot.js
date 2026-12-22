@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, opendir, realpath, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
+import { syncDirRequired } from '../files.js'
 
 export async function stagePlugin(source, destination, signal) {
   const root = await lstat(source)
@@ -45,6 +46,7 @@ export async function stagePlugin(source, destination, signal) {
         await file.close()
       }
     }
+    await syncDirRequired(target)
   }
   await copy(source, destination, 0)
 }

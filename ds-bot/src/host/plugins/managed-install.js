@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CONNECTOR_IDS, validateCapabilityName } from '../capabilities.js'
-import { replaceFile } from '../files.js'
+import { replaceFile, syncDirRequired } from '../files.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { stagePlugin } from './managed-snapshot.js'
 
@@ -149,7 +149,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     try {
       assertWritable()
       await writeFile(temp, JSON.stringify({ format: 1, records }), { flag: 'wx', mode: 0o600, flush: true, signal })
-      await replaceFile(temp, index, assertWritable, { signal })
+      await replaceFile(temp, index, assertWritable, { sync: true, signal })
     } catch (error) {
       await rm(temp, { force: true })
       throw error
@@ -157,6 +157,8 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
   }
 
   async function cleanSnapshots(root, records) {
+    // A prior publication may have failed to flush. Retry the barrier before retiring either snapshot.
+    if (records.length) await syncDirRequired(root)
     const referenced = new Set(records.map(record => pathKey(record.snapshot)))
     const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
@@ -238,6 +240,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     record.grants = grants
     record.generation++
     await commit(root, records, signal)
+    await syncDirRequired(root)
     return record
   }
 
@@ -255,8 +258,10 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
   async function resolveComponent(root, key, signal) {
     for (const record of await list(root)) {
       const component = record.components.find(c => c.key === key)
-      if (!component || component.conflict || CONNECTOR_IDS.has(component.shortName)) continue
-      if ((await occupied()).some(entry => entry.id.toLowerCase() === component.shortName)) return null
+      if (!component || component.conflict) continue
+      const names = new Set([component.id.toLowerCase(), component.shortName])
+      if ([...names].some(name => CONNECTOR_IDS.has(name)) ||
+        (await occupied()).some(entry => names.has(entry.id.toLowerCase()))) return null
       const directory = await verify(root, record, signal)
       return { directory, component, revision: record.fingerprint, generation: record.generation }
     }

@@ -104,6 +104,35 @@ test('a connector registered later blocks runtime resolution without renaming th
   assert.equal(await store.resolveComponent(original.key), null)
 })
 
+test('mixed packages keep both components when a skill and server share an ID', async t => {
+  const { candidate, store } = await fixture(t)
+  const { path } = await candidate('mixed')
+  const dir = join(path, 'skills', 'review')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'SKILL.md'), '---\nname: review\ndescription: Review\n---\n')
+  const { components } = await store.install(await preview(path))
+  const skill = components.find(c => c.type === 'skill')
+  const server = components.find(c => c.type === 'mcp')
+  assert.equal(skill.shortName, 'review')
+  assert.notEqual(server.shortName, skill.shortName)
+  assert.equal(server.conflict, skill.key)
+  assert.equal(await store.resolveComponent(server.key), null)
+})
+
+test('a hashed short name cannot hide a later connector or manual ID collision', async t => {
+  const { open, candidate } = await fixture(t)
+  const occupied = []
+  const store = open({ occupied: () => occupied })
+  const { components: [component] } = await store.install(await candidate('kit', ['ExampleTool']))
+  assert.ok(await store.resolveComponent(component.key))
+  occupied.push({ id: 'exampletool', owner: 'manual' })
+  assert.equal(await store.resolveComponent(component.key), null)
+  occupied.pop()
+  CONNECTOR_IDS.add('exampletool')
+  t.after(() => CONNECTOR_IDS.delete('exampletool'))
+  assert.equal(await store.resolveComponent(component.key), null)
+})
+
 test('case-insensitive IDs are owned even when the first ID needs a hashed short name', async t => {
   const { store, candidate } = await fixture(t)
   const first = await store.install(await candidate('a', ['Review']))
