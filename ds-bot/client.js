@@ -72660,12 +72660,14 @@ var SHELL_READ_TOOL_SPECS = Object.freeze({
   ls: {
     boolFlags: /* @__PURE__ */ new Set(["-a", "-A", "-l", "-h", "-1", "-R", "-r", "-t", "-S", "-d", "-F", "-i", "-s", "-n", "-g", "-G", "-o", "-p", "-U", "-c", "-u", "-m", "-C", "-x", "-k", "--all", "--almost-all", "--human-readable", "--recursive", "--reverse", "--directory", "--classify", "--inode", "--size", "--numeric-uid-gid", "--no-group", "--full-time", "--group-directories-first", "--color"]),
     valueFlags: /* @__PURE__ */ new Set(["-w", "-I", "-T", "--width", "--ignore", "--tabsize", "--sort", "--time", "--time-style", "--format", "--color", "--quoting-style", "--indicator-style"]),
-    shortValueFlags: /* @__PURE__ */ new Set(["w", "I", "T"])
+    shortValueFlags: /* @__PURE__ */ new Set(["w", "I", "T"]),
+    defaultCwdRead: true
   },
   dir: {
     boolFlags: /* @__PURE__ */ new Set(["-a", "-A", "-l", "-h", "-1", "-R", "-r", "-t", "-S", "-d", "-F", "--all", "--almost-all", "--human-readable", "--recursive", "--reverse"]),
     valueFlags: /* @__PURE__ */ new Set(["-w", "-I", "--width", "--ignore", "--sort", "--color"]),
-    shortValueFlags: /* @__PURE__ */ new Set(["w", "I"])
+    shortValueFlags: /* @__PURE__ */ new Set(["w", "I"]),
+    defaultCwdRead: true
   },
   wc: {
     boolFlags: /* @__PURE__ */ new Set(["-c", "-m", "-l", "-L", "-w", "--bytes", "--chars", "--lines", "--max-line-length", "--words"]),
@@ -72772,7 +72774,8 @@ var SHELL_READ_TOOL_SPECS = Object.freeze({
     boolFlags: /* @__PURE__ */ new Set(["-a", "-b", "-c", "-h", "-k", "-m", "-s", "-S", "-x", "-P", "-0", "--all", "--bytes", "--total", "--human-readable", "--summarize", "--separate-dirs", "--one-file-system", "--apparent-size"]),
     valueFlags: /* @__PURE__ */ new Set(["-d", "-B", "--max-depth", "--block-size", "--exclude"]),
     shortValueFlags: /* @__PURE__ */ new Set(["d", "B"]),
-    pathFlags: /* @__PURE__ */ new Set(["-X", "--exclude-from"])
+    pathFlags: /* @__PURE__ */ new Set(["-X", "--exclude-from"]),
+    defaultCwdRead: true
   },
   df: {
     boolFlags: /* @__PURE__ */ new Set(["-a", "-h", "-H", "-i", "-k", "-l", "-m", "-P", "-T", "--all", "--human-readable", "--si", "--inodes", "--local", "--portability", "--print-type"]),
@@ -74089,7 +74092,11 @@ function inspectShellRedlinesAll(command, {
         pos.push(t2);
       }
       if (!blockedRead) {
-        for (const p of pos) pushReadTarget(p, "shell_read_target", { filesOnly: spec.filesOnly === true });
+        if (pos.length === 0 && spec.defaultCwdRead === true) {
+          pushReadTarget(currentCwd || ".");
+        } else {
+          for (const p of pos) pushReadTarget(p, "shell_read_target", { filesOnly: spec.filesOnly === true });
+        }
       }
       continue;
     }

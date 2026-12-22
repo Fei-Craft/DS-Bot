@@ -502,11 +502,13 @@ const SHELL_READ_TOOL_SPECS = Object.freeze({
     boolFlags: new Set(['-a', '-A', '-l', '-h', '-1', '-R', '-r', '-t', '-S', '-d', '-F', '-i', '-s', '-n', '-g', '-G', '-o', '-p', '-U', '-c', '-u', '-m', '-C', '-x', '-k', '--all', '--almost-all', '--human-readable', '--recursive', '--reverse', '--directory', '--classify', '--inode', '--size', '--numeric-uid-gid', '--no-group', '--full-time', '--group-directories-first', '--color']),
     valueFlags: new Set(['-w', '-I', '-T', '--width', '--ignore', '--tabsize', '--sort', '--time', '--time-style', '--format', '--color', '--quoting-style', '--indicator-style']),
     shortValueFlags: new Set(['w', 'I', 'T']),
+    defaultCwdRead: true,
   },
   dir: {
     boolFlags: new Set(['-a', '-A', '-l', '-h', '-1', '-R', '-r', '-t', '-S', '-d', '-F', '--all', '--almost-all', '--human-readable', '--recursive', '--reverse']),
     valueFlags: new Set(['-w', '-I', '--width', '--ignore', '--sort', '--color']),
     shortValueFlags: new Set(['w', 'I']),
+    defaultCwdRead: true,
   },
   wc: {
     boolFlags: new Set(['-c', '-m', '-l', '-L', '-w', '--bytes', '--chars', '--lines', '--max-line-length', '--words']),
@@ -614,6 +616,7 @@ const SHELL_READ_TOOL_SPECS = Object.freeze({
     valueFlags: new Set(['-d', '-B', '--max-depth', '--block-size', '--exclude']),
     shortValueFlags: new Set(['d', 'B']),
     pathFlags: new Set(['-X', '--exclude-from']),
+    defaultCwdRead: true,
   },
   df: {
     boolFlags: new Set(['-a', '-h', '-H', '-i', '-k', '-l', '-m', '-P', '-T', '--all', '--human-readable', '--si', '--inodes', '--local', '--portability', '--print-type']),
@@ -1534,7 +1537,11 @@ export function inspectShellRedlinesAll(command, {
         pos.push(t)
       }
       if (!blockedRead) {
-        for (const p of pos) pushReadTarget(p, 'shell_read_target', { filesOnly: spec.filesOnly === true })
+        if (pos.length === 0 && spec.defaultCwdRead === true) {
+          pushReadTarget(currentCwd || '.')
+        } else {
+          for (const p of pos) pushReadTarget(p, 'shell_read_target', { filesOnly: spec.filesOnly === true })
+        }
       }
       continue
     }

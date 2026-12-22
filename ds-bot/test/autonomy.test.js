@@ -1769,7 +1769,7 @@ test('round-8 dual-review hardening: strict fail-closed shell executable & env a
   assert.ok(cpMasked.some(r => r.targetPath === '/outside/pwn.txt'), 'cp destination must not be masked by trailing > redirection')
   // Safe commands & benign env vars & `2>&1` remain allowed
   assert.deepEqual(inspectShellRedlinesAll('NO_COLOR=1 git status 2>&1'), [])
-  assert.deepEqual(inspectShellRedlinesAll('CI=1 ls -la 2>&1'), [])
+  assert.deepEqual(inspectShellRedlinesAll('CI=1 ls -la 2>&1'), [{ action: 'file_read', targetPath: '.', reason: 'shell_read_target' }])
   assert.deepEqual(inspectShellRedlinesAll('git diff --stat'), [])
   assert.deepEqual(
     inspectShellRedlinesAll(`NO_COLOR=1 node "${officeCli}" check report.docx`, { allowedNodeScripts: [officeCli] }),
@@ -4702,4 +4702,88 @@ test('autonomy round-34 hardening: conditional cd CWD desync, recursive diff/gre
   writeFileSync(join(malformedRepo, '.git'), 'not-a-valid-gitdir-pointer\n', 'utf8')
   const badSnap = await inspectWorkspacePresence(malformedRepo, { nowMs: nowRef.value, recentEditWindowMs: 10 * 60_000 })
   assert.equal(badSnap.gitStatusIndeterminate, true, 'malformed .git pointer file without valid gitdir: MUST fail closed')
+})
+
+test('autonomy round-35 polish: .git cwd/cd block, str_replace_editor view read-only, corrupt receipt key fail-closed, and atomic policy save order', async (t) => {
+  const nowRef = { value: new Date(2026, 11, 21, 14, 0, 0).getTime() }
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r35-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const h = startHost(t, {
+    home,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await h.rt.load()
+  delete h.rt.config.autonomyDispatcher
+  let exId = null
+  h.rt.deliver = async (opts) => { exId = opts.exchangeId; return opts.exchangeId }
+  mkdirSync(join(h.teamPath, '.git'), { recursive: true })
+  writeFileSync(join(h.teamPath, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n', 'utf8')
+  writeFileSync(join(h.teamPath, 'existing.md'), '# Pre-existing doc\n', 'utf8')
+  writeBotMemory(home, 'b1', '# Memory\n- TODO: Verify round-35 polish [id: r35_p; added: 2026-12-20]\n')
+  const sc = await h.rt.autonomyScan('b1')
+  await h.rt.autonomyAnswer({ id: sc.proposals[0].id, approve: true })
+  for (const fn of h.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: exId, role: 'autonomy-approved' } } })
+  }
+  const exec35 = (exec) => runAutonomyExec(h.ctx, exec)
+
+  // 1) [P2-1] `.git` MUST be blocked on `working_directory`, `bash({ cwd: '.git' })`, and `cd .git && ls`
+  assert.equal((await exec35({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: '.git' } })).kind, 'deny')
+  assert.equal((await exec35({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: '.git', command: 'ls -la' } })).kind, 'deny')
+  assert.equal((await exec35({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'cd .git && ls -aR' } })).kind, 'deny')
+  assert.equal((await exec35({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'ls -la' } })).kind, 'allow', 'normal workspace ls remains allowed')
+
+  // 2) [P2-2] `str_replace_editor({ command: 'view' })` is allowed on existing workspace files,
+  //    blocked on `.git/config` / out-of-workspace paths, while mutating `str_replace` stays blocked on existing files!
+  assert.equal((await exec35({ agent: { id: 'b1' }, name: 'str_replace_editor', arguments: { command: 'view', path: 'existing.md' } })).kind, 'allow')
+  assert.equal((await exec35({ agent: { id: 'b1' }, name: 'str_replace_editor', arguments: { command: 'view', path: '.git/config' } })).kind, 'deny')
+  assert.equal((await exec35({ agent: { id: 'b1' }, name: 'str_replace_editor', arguments: { command: 'view', path: '/etc/passwd' } })).kind, 'deny')
+  assert.equal((await exec35({ agent: { id: 'b1' }, name: 'str_replace_editor', arguments: { command: 'str_replace', path: 'existing.md' } })).kind, 'deny')
+
+  // 3) [P2-4] Failed `rt.save()` in `autonomyUpdatePolicy` MUST NOT leave SQLite recovery mutations committed!
+  const { DatabaseSync } = await import('node:sqlite')
+  const dbCheck = new DatabaseSync(join(home, 'autonomy.sqlite'))
+  try {
+    dbCheck.prepare("INSERT INTO budget_events (bot_id, day_key, delivery_type, fingerprint, created_at) VALUES ('b1', '2026-12-21', 'unprompted', 'fp_r35', ?)").run(nowRef.value)
+  } finally {
+    dbCheck.close()
+  }
+  const origSave = h.rt.save
+  h.rt.save = async () => { throw new Error('disk_full_simulated') }
+  await assert.rejects(
+    () => h.rt.autonomyUpdatePolicy({ botId: 'b1', defaultAutonomy: 'autonomous', resetBudget: true }),
+    /disk_full_simulated/,
+  )
+  h.rt.save = origSave
+  const dbAfter = new DatabaseSync(join(home, 'autonomy.sqlite'))
+  try {
+    const cnt = dbAfter.prepare("SELECT COUNT(*) AS c FROM budget_events WHERE bot_id = 'b1' AND day_key = '2026-12-21' AND delivery_type = 'unprompted'").get().c
+    assert.equal(cnt, 1, 'failed rt.save() MUST NOT leave SQLite resetBudget deletion committed')
+  } finally {
+    dbAfter.close()
+  }
+
+  // 4) [P2-3] Corrupted `autonomy-receipt.key` MUST fail closed instead of silently overwriting the key!
+  const corrHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r35-corrkey-'))
+  t.after(() => rmSync(corrHome, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(corrHome, 'autonomy-receipt.key'), 'corrupted-short-key\n', 'utf8')
+  const ch = startHost(t, {
+    home: corrHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await ch.rt.load()
+  writeBotMemory(corrHome, 'b1', '# Memory\n- TODO: Trigger signing with corrupt key [id: r35_ck; added: 2026-12-20]\n')
+  const corrScan = await ch.rt.autonomyScan('b1')
+  assert.equal(corrScan.pausedReason, 'scan_error', 'corrupted receipt key MUST fail closed instead of silently rotating')
+  const { readFileSync: readFs } = await import('node:fs')
+  assert.equal(readFs(join(corrHome, 'autonomy-receipt.key'), 'utf8'), 'corrupted-short-key\n', 'existing corrupted key file MUST NOT be silently overwritten')
 })

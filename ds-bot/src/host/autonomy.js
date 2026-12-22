@@ -1416,6 +1416,11 @@ export function install(rt) {
         cachedKeyBytes = Buffer.from(raw, 'hex')
         return cachedKeyBytes
       }
+      if (!createIfMissing) return null
+      throw Object.assign(
+        new Error('Autonomy receipt signing key is corrupted; refusing to overwrite existing key.'),
+        { code: 'autonomy/corrupt-receipt-key' },
+      )
     }
     if (!createIfMissing) return null
     if (rt.readOnly?.() !== undefined) return null
@@ -1747,7 +1752,7 @@ export function install(rt) {
       if (
         roots.length === 0
         || !isPathInsideRoots(req.targetPath, roots, { baseDir })
-        || (req.reason !== 'working_directory_check' && req.reason !== 'shell_cwd_check' && req.reason !== 'shell_cd_target' && req.reason !== 'git_workdir_check' && isGitMetadataPath(req.targetPath, { baseDir }))
+        || (req.reason !== 'git_workdir_check' && isGitMetadataPath(req.targetPath, { baseDir }))
       ) {
         req.outsideWorkspace = true
       } else {
@@ -1958,19 +1963,47 @@ export function install(rt) {
       return reqs
     }
     if (FILE_WRITE_TOOL_NAMES.has(name)) {
+      // `str_replace_editor` supports a read-only `command: 'view'` mode; inspect it under the
+      // workspace + `.git` read boundary instead of falsely tripping the L3 overwrite fence.
+      const isReadOnlyEditorView = name === 'str_replace_editor'
+        && typeof payload.command === 'string'
+        && payload.command.trim().toLowerCase() === 'view'
       // Validate EVERY present path alias key (`file_path`, `path`, `filePath`, `target`, `filename`)
       // so a decoy `file_path: 'safe.txt'` can never shadow `str_replace_editor`'s `path` parameter!
       const pathKeys = ['file_path', 'path', 'filePath', 'target', 'filename']
         .filter(k => Object.hasOwn(payload, k) && payload[k] !== undefined)
       if (pathKeys.length === 0) {
-        return [{ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_write_target' }]
+        return [{
+          action: isReadOnlyEditorView ? 'file_read' : 'file_write',
+          targetPath: '',
+          outsideWorkspace: true,
+          tool: name,
+          reason: isReadOnlyEditorView ? 'workspace_read_missing_path' : 'unparsed_write_target',
+        }]
       }
       const reqs = []
-      const isFullOverwrite = FULL_OVERWRITE_TOOL_NAMES.has(name)
+      const isFullOverwrite = !isReadOnlyEditorView && FULL_OVERWRITE_TOOL_NAMES.has(name)
       for (const key of pathKeys) {
         const targetPath = payload[key]
         if (typeof targetPath !== 'string' || targetPath.trim() === '') {
-          reqs.push({ action: 'file_write', targetPath: '', outsideWorkspace: true, tool: name, reason: 'unparsed_write_target' })
+          reqs.push({
+            action: isReadOnlyEditorView ? 'file_read' : 'file_write',
+            targetPath: '',
+            outsideWorkspace: true,
+            tool: name,
+            reason: isReadOnlyEditorView ? 'workspace_read_unparsed' : 'unparsed_write_target',
+          })
+        } else if (isReadOnlyEditorView) {
+          const clean = targetPath.trim()
+          const badRead = clean.startsWith('~') || hasUnsafeColonPath(clean)
+          reqs.push({
+            action: 'file_read',
+            targetPath: badRead ? clean : resolveAgainstCwd(clean, sessionCwd),
+            ...(sessionCwd ? { cwd: sessionCwd } : {}),
+            ...(badRead ? { outsideWorkspace: true } : {}),
+            tool: name,
+            reason: 'workspace_read_check',
+          })
         } else {
           reqs.push({
             action: 'file_write',
@@ -3511,10 +3544,53 @@ export function install(rt) {
       rt.assertTeamWriteLease(rt.teamWriteLease(), 'autonomy-policy')
     }
 
-    // Execute Bot update first (async), then commit all SQLite recovery actions atomically
-    // inside a single transaction, then snapshot `state.prefs` & `state.revision` IMMEDIATELY
-    // before mutating `state.prefs` so a failed `rt.save()` rolls back `state.prefs` cleanly
-    // without rewinding `state.revision` behind an already-persisted `rt.updateBot()`!
+    // Persist `state.prefs` FIRST (with full rollback on save failure), THEN execute any Bot
+    // tier update, THEN commit all SQLite recovery mutations atomically inside a single
+    // transaction so a failed `rt.save()` NEVER leaves committed SQLite deletions or Bot tier
+    // escalations behind.
+    const hadDefaultAutonomy = Object.hasOwn(state.prefs, 'defaultAutonomy')
+    const prevDefaultAutonomy = state.prefs.defaultAutonomy
+    const hadDefaultWorkStyle = Object.hasOwn(state.prefs, 'defaultWorkStyle')
+    const prevDefaultWorkStyle = state.prefs.defaultWorkStyle
+    const hadAutonomyPolicy = Object.hasOwn(state.prefs, 'autonomyPolicy')
+    const prevAutonomyPolicy = hadAutonomyPolicy ? structuredClone(state.prefs.autonomyPolicy) : undefined
+    const prevRevision = state.revision
+
+    let prefsChanged = false
+    if (patch.defaultAutonomy !== undefined) {
+      if (nextDefaultAutonomy === null || nextDefaultAutonomy === 'proactive') delete state.prefs.defaultAutonomy
+      else state.prefs.defaultAutonomy = nextDefaultAutonomy
+      // Clear legacy `defaultWorkStyle` so migrating from `'confirm'` to `'proactive'` never snaps back!
+      delete state.prefs.defaultWorkStyle
+      prefsChanged = true
+    }
+    if (nextPolicy !== null) {
+      state.prefs.autonomyPolicy = {
+        enabled: nextPolicy.enabled,
+        maxUnpromptedPerDay: nextPolicy.maxUnpromptedPerDay,
+        cooldownMs: nextPolicy.cooldownMs,
+        humanIdleMs: nextPolicy.humanIdleMs,
+        quietHours: nextPolicy.quietHours,
+      }
+      prefsChanged = true
+    }
+
+    if (prefsChanged) {
+      state.revision += 1
+      try {
+        await rt.save()
+      } catch (err) {
+        if (hadDefaultAutonomy) state.prefs.defaultAutonomy = prevDefaultAutonomy
+        else delete state.prefs.defaultAutonomy
+        if (hadDefaultWorkStyle) state.prefs.defaultWorkStyle = prevDefaultWorkStyle
+        else delete state.prefs.defaultWorkStyle
+        if (hadAutonomyPolicy) state.prefs.autonomyPolicy = prevAutonomyPolicy
+        else delete state.prefs.autonomyPolicy
+        state.revision = prevRevision
+        throw err
+      }
+    }
+
     if (trustRecToApply) {
       await rt.updateBot(trustRecToApply.bot.id, { autonomy: trustRecToApply.rec.recommendedAutonomy })
     }
@@ -3587,49 +3663,6 @@ export function install(rt) {
         }
       }
     }
-
-    const hadDefaultAutonomy = Object.hasOwn(state.prefs, 'defaultAutonomy')
-    const prevDefaultAutonomy = state.prefs.defaultAutonomy
-    const hadDefaultWorkStyle = Object.hasOwn(state.prefs, 'defaultWorkStyle')
-    const prevDefaultWorkStyle = state.prefs.defaultWorkStyle
-    const hadAutonomyPolicy = Object.hasOwn(state.prefs, 'autonomyPolicy')
-    const prevAutonomyPolicy = hadAutonomyPolicy ? structuredClone(state.prefs.autonomyPolicy) : undefined
-    const prevRevision = state.revision
-
-    let prefsChanged = false
-    if (patch.defaultAutonomy !== undefined) {
-      if (nextDefaultAutonomy === null || nextDefaultAutonomy === 'proactive') delete state.prefs.defaultAutonomy
-      else state.prefs.defaultAutonomy = nextDefaultAutonomy
-      // Clear legacy `defaultWorkStyle` so migrating from `'confirm'` to `'proactive'` never snaps back!
-      delete state.prefs.defaultWorkStyle
-      prefsChanged = true
-    }
-    if (nextPolicy !== null) {
-      state.prefs.autonomyPolicy = {
-        enabled: nextPolicy.enabled,
-        maxUnpromptedPerDay: nextPolicy.maxUnpromptedPerDay,
-        cooldownMs: nextPolicy.cooldownMs,
-        humanIdleMs: nextPolicy.humanIdleMs,
-        quietHours: nextPolicy.quietHours,
-      }
-      prefsChanged = true
-    }
-
-    if (prefsChanged) {
-      state.revision += 1
-      try {
-        await rt.save()
-      } catch (err) {
-        if (hadDefaultAutonomy) state.prefs.defaultAutonomy = prevDefaultAutonomy
-        else delete state.prefs.defaultAutonomy
-        if (hadDefaultWorkStyle) state.prefs.defaultWorkStyle = prevDefaultWorkStyle
-        else delete state.prefs.defaultWorkStyle
-        if (hadAutonomyPolicy) state.prefs.autonomyPolicy = prevAutonomyPolicy
-        else delete state.prefs.autonomyPolicy
-        state.revision = prevRevision
-        throw err
-      }
-    }
     heartbeatStepIndex = 0
     rt.inboxChanged?.()
     return autonomyView(botId)
@@ -3659,10 +3692,24 @@ export function install(rt) {
     runtimeBotState.delete(botId)
     lastUserActivityByBot.delete(botId)
     inFlightScanByBot.delete(botId)
-    for (const sid of [...sessionCwdBySession.keys()]) {
+    const purgeSids = new Set([botId, rt.chatOf?.(botId)].filter(s => typeof s === 'string' && s !== ''))
+    for (const sid of [...sessionCwdBySession.keys(), ...activeTurnBySession.keys()]) {
       if (sid === botId || rt.selfOf?.(sid) === botId || rt.chatOf?.(botId) === sid) {
-        sessionCwdBySession.delete(sid)
+        purgeSids.add(sid)
       }
+    }
+    for (const key of pendingAutonomyExecByCallId.keys()) {
+      const sepIdx = key.indexOf('\0')
+      if (sepIdx <= 0) continue
+      const sid = key.slice(0, sepIdx)
+      if (sid === botId || rt.selfOf?.(sid) === botId || rt.chatOf?.(botId) === sid) {
+        purgeSids.add(sid)
+      }
+    }
+    for (const sid of purgeSids) {
+      sessionCwdBySession.delete(sid)
+      activeTurnBySession.delete(sid)
+      clearPendingAutonomyExecsForSession(sid)
     }
     if (!existsSync(dbPath) || rt.readOnly?.() !== undefined) return
     try {
@@ -4298,12 +4345,14 @@ export function install(rt) {
     } else if (event.type === 'turn/aborted' || event.type === 'turn/cancelled') {
       const turnNo = activeTurnBySession.get(sid) ?? null
       activeTurnBySession.delete(sid)
+      clearPendingAutonomyExecsForSession(sid)
       for (const active of [...activeStartedTurnsForSession(botId, sid, turnNo)]) {
         finalizeActiveTurn(botId, active, { status: 'cancelled', error: event.type })
       }
     } else if (event.type === 'turn/error') {
       const turnNo = activeTurnBySession.get(sid) ?? null
       activeTurnBySession.delete(sid)
+      clearPendingAutonomyExecsForSession(sid)
       for (const active of [...activeStartedTurnsForSession(botId, sid, turnNo)]) {
         finalizeActiveTurn(botId, active, { status: 'failed', error: event.data?.error ?? event.error ?? event.message ?? 'turn_error' })
       }
@@ -4335,6 +4384,8 @@ export function install(rt) {
     const botId = rt.selfOf?.(sid)
     if (!botId) return
     const turnNo = activeTurnBySession.get(sid) ?? null
+    activeTurnBySession.delete(sid)
+    clearPendingAutonomyExecsForSession(sid)
     const activeList = activeStartedTurnsForSession(botId, sid, turnNo)
     if (activeList.length === 0) return
     for (const active of [...activeList]) {
