@@ -5549,6 +5549,8 @@ export function install(rt) {
           ],
           source: {
             ...extraSource,
+            // Requests taken together: one nobody asked for keeps the turn from counting as asked.
+            ...(msgs.some(message => message.payload?.source?.own === true) ? { own: true } : {}),
             kind: SOURCE_KIND,
             form: 'relay',
             role: resolvedRole,

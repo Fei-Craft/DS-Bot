@@ -310,6 +310,8 @@ export interface HostRuntime {
   checkedPreset: any
   /** @owner src/host/privacy.js */
   checkNoPrivate: any
+  /** @owner src/host/permissions.js */
+  checkOwnWork: any
   /** @owner src/host/handoffs.js */
   checkPairLoop: any
   /** @owner src/host/chat-index.js */
@@ -810,8 +812,6 @@ export interface HostRuntime {
   holdImOrigin: any
   /** @owner src/host/roster.js */
   holdKickoffAgain: any
-  /** @owner src/host/permissions.js */
-  holdOwnWork: any
   /** @owner src/host/handoffs.js */
   holdWork: any
   /** @owner index.js */
@@ -842,6 +842,8 @@ export interface HostRuntime {
   inData: any
   /** @owner src/host/agents.js */
   indexAgents: any
+  /** @owner src/host/initiative.js */
+  initiativeOwnTurn: any
   /** @owner src/host/initiative.js */
   initiativeTurnEnded: any
   /** @owner src/host/initiative.js */
@@ -1260,6 +1262,8 @@ export interface HostRuntime {
   ownRequest: any
   /** @owner src/host/handoffs.js */
   ownsWork: any
+  /** @owner src/host/initiative.js */
+  ownWork: any
   /** @owner src/host/threads.js */
   parseLogicalAddress: any
   /** @owner src/host/chat-index.js */
@@ -1476,8 +1480,6 @@ export interface HostRuntime {
   releaseKickoff: any
   /** @owner src/host/release-notes.js */
   releaseNotesView: any
-  /** @owner src/host/permissions.js */
-  releaseOwnWork: any
   /** @owner src/host/session-lifecycle.js */
   releaseSession: any
   /** @owner src/host/handoffs.js */
@@ -1586,6 +1588,8 @@ export interface HostRuntime {
   roomFileTextMask: any
   /** @owner src/host/groups.js */
   roomFolderNotice: any
+  /** @owner src/host/permissions.js */
+  roomHasFullAccess: any
   /** @owner src/host/im/index.js */
   roomHasImOrigin: any
   /** @owner src/host/turns.js */
@@ -1858,6 +1862,8 @@ export interface HostRuntime {
   syncDeepseekTools: any
   /** @owner src/host/models.js */
   syncModels: any
+  /** @owner src/host/permissions.js */
+  syncOwnWork: any
   /** @owner src/host/store.js */
   syncReadOnly: any
   /** @owner src/host/models.js */

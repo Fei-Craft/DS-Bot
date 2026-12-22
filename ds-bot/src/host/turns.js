@@ -286,9 +286,9 @@ export function install(rt) {
 
   // The retry goes where the turn's trigger came from: a group round's waiter or a
   // Bot's request keeps its exchange; anything else is a nudge in the Bot's own chat.
-  const retryTurn = (id, info, note, text, { retryDeliveryKey } = {}) => {
-    // A turn the Bot started itself stays that turn: its permission, its return and, until the
-    // user joins, its silence and its messaging chat hang on it.
+  const retryTurn = (id, info, note, text, { retryDeliveryKey, own } = {}) => {
+    // A turn the Bot started itself stays that turn: its return and, until the user joins, its
+    // silence and its messaging chat hang on it.
     const selfStarted = info?.role === 'own-time' || info?.role === 'come-back'
     const alone = selfStarted && rt.initiativeTurnRetried?.(id, info) === true
     const keeps = info !== undefined && (alone || info.role === 'room' || info.role === 'reply' || info.role === 'ask_back' || expectsReply(info))
@@ -306,6 +306,7 @@ export function install(rt) {
       ...((keeps || selfStarted) && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
       ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' || selfStarted ? { idempotencyKey: randomUUID() } : {})),
       ...(alone && info.imOrigin ? { imOrigin: info.imOrigin } : {}),
+      ...(own ? { own: true } : {}),
       ...(info?.work ? { work: info.work } : {}),
       ...(info?.askWork ? { askWork: info.askWork } : {}),
       ...(keeps && info.audience ? { audience: info.audience } : {}),
@@ -1335,7 +1336,8 @@ export function install(rt) {
               bareHandoffSource = undefined
               if (!opened) {
                 opened = true
-                if (source?.kind === SOURCE_KIND) {
+                if (source?.kind === 'schedule') entry.scheduled = true
+                else if (source?.kind === SOURCE_KIND) {
                   entry.info = source
                 } else if ((source?.kind === 'user' || source?.kind === REPLY_KIND) && rt.chatOwners.has(sessionId) && !rt.taskOwners?.has(sessionId)) {
                   entry.userInput = true
@@ -1991,6 +1993,7 @@ export function install(rt) {
 
   const claimTrigger = (sessionId, entry, info) => {
     entry.info = info
+    if (info.own === true && entry.userInput !== true) rt.initiativeOwnTurn?.(sessionId)
     if (rt.groupOwners.has(sessionId)) {
       if (info.role === 'room') roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
       return
@@ -3138,6 +3141,8 @@ export function install(rt) {
         entry.opened = false
         entry.userInput = entry.pendingUserInput === true
         entry.pendingUserInput = false
+        entry.scheduled = entry.pendingSchedule === true
+        entry.pendingSchedule = false
         entry.steeredAt = undefined
         entry.carried = false
         const claimedPending = entry.pending
@@ -3276,6 +3281,9 @@ export function install(rt) {
         }
         const bare = info => info?.handoff === true && info.resume !== true
         const opened = entry.opened === true
+        // Only a schedule that starts the turn: one that lands in a running turn joins it.
+        if (source?.kind === 'schedule' && entry.turn === undefined) entry.pendingSchedule = true
+        else if (source?.kind === 'schedule' && !opened) entry.scheduled = true
         if (entry.turn !== undefined && !bare(source)
           && (source?.kind === 'user' || source?.kind === REPLY_KIND || source?.kind === 'schedule' || source?.kind === SOURCE_KIND)) {
           entry.opened = true
@@ -3560,6 +3568,7 @@ export function install(rt) {
           entry.carry = { info: entry.info, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, localSideEffectTools: entry.localSideEffectTools ?? 0, workToolCount: entry.workToolCount ?? 0, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
         }
         const info = entry.info
+        const own = rt.ownWork?.(id) === true
         const joined = entry.joined ?? []
         const later = entry.later ?? []
         const claimed = entry.claimed ?? []
@@ -3809,9 +3818,9 @@ export function install(rt) {
             if ((carryRoomSteps && shown) || opening.length > 0) rememberStopped(promisedOpenings, info.exchangeId)
             if (opening.length > 0) void rt.roomStepText?.(id, info, opening, !shown, { local: carryRoomSteps })?.catch(() => {})
             roomWaiters.get(info.exchangeId)?.touch()
-            void retryPromisedWork(id, info, { retryDeliveryKey }).catch(error => onRetryFailed('ds-bot: asking %s to run its promised work failed: %s', error))
+            void retryPromisedWork(id, info, { retryDeliveryKey, own }).catch(error => onRetryFailed('ds-bot: asking %s to run its promised work failed: %s', error))
           } else {
-            void retryWrittenCall(id, info, { retryDeliveryKey }).catch(error => onRetryFailed('ds-bot: asking %s to run its written tool call failed: %s', error))
+            void retryWrittenCall(id, info, { retryDeliveryKey, own }).catch(error => onRetryFailed('ds-bot: asking %s to run its written tool call failed: %s', error))
           }
         }
         const replyText = () => {
@@ -3933,6 +3942,7 @@ export function install(rt) {
             info,
             // Not every turn without a sender is the user's: a scheduled reminder has none either.
             userTurn: userInput || info?.role === 'continue',
+            own,
             worked: workToolCount + localSideEffectTools > 0,
             failed: failure !== undefined,
             stoppedByUser: reasonKind === 'aborted',
@@ -4252,6 +4262,7 @@ export function install(rt) {
             ...(request.files?.length ? { files: request.files } : {}),
             role: request.info.role,
             exchangeId: request.info.exchangeId,
+            ...(request.info.own ? { own: true } : {}),
             ...(request.info.workRef ? { workRef: request.info.workRef } : {}),
             ...(request.info.role === 'room' ? { roomId: request.info.roomId, askedBy: request.info.askedBy, resultRef: request.info.resultRef, ...(request.info.workId ? { work: request.info.workId } : {}), ...(request.info.batchKey ? { batchKey: request.info.batchKey } : {}), ...(request.info.resumedUpstream ? { resumedUpstream: true } : {}), note: 'you read this call during your last task; answer it now' } : {}),
             ...(request.info.senderRoomId ? { fromRoomId: request.info.senderRoomId } : {}),

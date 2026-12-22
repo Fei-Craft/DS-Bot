@@ -27,13 +27,22 @@ export function install(rt) {
     return { options: choices, defaultPreset }
   }
 
-  // Full access says "do not ask me about what I told you to do". What a Bot takes up in its
-  // own time (initiative.js) nobody told it to do, so while such a turn runs its own chat is
-  // on "Review for me" instead, by Bot id: a turn that moves on to a new part stays held.
-  const held = new Set()
+  const defaultPreset = () => {
+    try {
+      return presets()?.catalog?.()?.defaultPreset
+    } catch {
+      return undefined
+    }
+  }
 
-  // What a Session runs on: its group's preset, else its Bot's.
-  const presetFor = (bot, room) => (room === undefined && bot !== undefined && held.has(bot.id) ? 'review' : room?.permission ?? bot?.permission)
+  // What a Session runs on: its group's preset, else its Bot's. Full access says "do not ask
+  // me about what I told you to do", so what nobody told the Bot to do (`ownWork`,
+  // initiative.js) runs on "Review for me" instead. That is read from the running turn each
+  // time and never kept, so there is nothing to give back once the turn is over.
+  const presetFor = (bot, room, sessionId) => {
+    const preset = room?.permission ?? bot?.permission
+    return rt.ownWork?.(sessionId) === true && (preset ?? defaultPreset()) === FULL_ACCESS ? 'review' : preset
+  }
 
   const roomOfSession = sessionId => rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
   const stagedSessions = new WeakMap()
@@ -68,7 +77,7 @@ export function install(rt) {
   // Returns the preset it set, or undefined when it set none.
   async function applyPermission(bot, sessionId, room = roomOfSession(sessionId)) {
     stagedSessions.get(bot)?.sessions.set(sessionId, room)
-    const name = () => presetFor(bot, room)
+    const name = () => room?.permission ?? bot.permission
     if (presets() !== undefined && name()) return setPreset(sessionId, name)
     if (rt.state?.approvalPolicies?.[sessionId] !== undefined) await applyReviewPolicy(await rt.resolveAgent(sessionId))
   }
@@ -179,7 +188,6 @@ export function install(rt) {
         }
         for (const { id } of applied) if (rt.state?.approvalPolicies) delete rt.state.approvalPolicies[id]
         cancelReviews()
-        held.delete(bot.id)
         bot.permission = wanted
         request.applied = wanted
         request.seq = mine
@@ -201,7 +209,6 @@ export function install(rt) {
     // The preset is written before its first await: a request still being applied
     // then reads the one asked for last.
     cancelReviews()
-    held.delete(bot.id)
     bot.permission = wanted
     // The preset for one Session is read once its agent resolves: undefined once a
     // newer request exists, so a superseded request writes no more Sessions — every
@@ -328,7 +335,7 @@ export function install(rt) {
         : (await rt.resolveAgent(parent).catch(() => undefined))?.session?.header
     }
     if (!owner) return
-    const wanted = presetFor(owner.bot, owner.room)
+    const wanted = presetFor(owner.bot, owner.room, owner.id)
     const saved = rt.state.approvalPolicies ??= {}
     if (wanted === 'review') {
       if (!reviewAvailable()) throw new Error('Approval review is unavailable in this DeepSeek Harness')
@@ -349,9 +356,44 @@ export function install(rt) {
     }
   }
   ctx.on?.('tools/pre-execute', async (exec, next) => {
+    syncOwnWork(exec.agent)
     await applyReviewPolicy(exec.agent)
     return next()
   }, { prepend: true })
+  ctx.on?.('agent/pre-step', async ({ agent }, next) => {
+    syncOwnWork(agent)
+    return next()
+  })
+
+  // DSH reads the permission from the Session itself, so it is written there when the Bot's
+  // own chat goes over to work nobody asked for, and when it comes back from it. Checked
+  // before every tool call, so it holds whoever started the turn; the earlier calls are for
+  // what DSH tells the model about it. `bot.pace.held` lists the Sessions written to, so that
+  // one the user made stricter by hand in DSH is never loosened here. A CLI needs nothing: it
+  // compares its mode with `presetFor` whenever a turn starts.
+  function syncOwnWork(agent) {
+    const sessionId = agent?.session?.id ?? agent?.id
+    if (rt.groupOwners?.has(sessionId) || rt.taskOwners?.has(sessionId)) return
+    const bot = rt.botOf?.(rt.chatOwners?.get(sessionId))
+    if (bot === undefined || presets() === undefined) return
+    const wanted = presetFor(bot, undefined, sessionId)
+    const hold = wanted !== bot.permission
+    const held = bot.pace?.held ?? []
+    if (hold === held.includes(sessionId)) return
+    writePreset(agent, sessionId, wanted ?? defaultPreset())
+    const pace = bot.pace ??= {}
+    pace.held = hold ? [...held, sessionId] : held.filter(id => id !== sessionId)
+    if (pace.held.length === 0) delete pace.held
+    void rt.save().catch(error => rt.warn('ds-bot: saving the permission of %s failed: %s', bot.name, error?.message ?? error))
+  }
+
+  // Asked before a turn nobody asked for is started: without review it could not be held.
+  function checkOwnWork(bot) {
+    if ((bot.permission ?? defaultPreset()) === FULL_ACCESS && !reviewAvailable()) throw new Error('Approval review is unavailable in this DeepSeek Harness')
+  }
+
+  // Whether what is asked in this group is done without asking anyone.
+  const roomHasFullAccess = room => room.members.some(id => (room.permission ?? rt.botOf(id)?.permission ?? defaultPreset()) === FULL_ACCESS)
 
   function hasOpenTurn(session) {
     const agents = ctx.get?.('agents')
@@ -373,8 +415,8 @@ export function install(rt) {
     return true
   }
 
-  function configuredPermissionOf(room, bot) {
-    const explicit = presetFor(bot, room)
+  function configuredPermissionOf(room, bot, sessionId) {
+    const explicit = presetFor(bot, room, sessionId)
     if (explicit !== undefined) return explicit
     const service = presets()
     if (service !== undefined) {
@@ -457,7 +499,7 @@ export function install(rt) {
     if (!isDelegatedSubagent(agent, session)) {
       const owner = directOwnerOf(sid)
       if (owner !== undefined) {
-        const configured = configuredPermissionOf(owner.room, owner.bot)
+        const configured = configuredPermissionOf(owner.room, owner.bot, sid)
         if (configured !== undefined && configured !== 'danger-full-access') return false
       }
       return true
@@ -473,7 +515,7 @@ export function install(rt) {
       seen.add(id)
       const owner = directOwnerOf(id)
       if (owner !== undefined) {
-        const configured = configuredPermissionOf(owner.room, owner.bot)
+        const configured = configuredPermissionOf(owner.room, owner.bot, id)
         if (configured !== undefined && configured !== 'danger-full-access') return false
         const ownerSid = owner.room?.sessions?.[owner.bot?.id] ?? owner.bot?.sessionId ?? id
         const ownerAgent = agents?.get?.(ownerSid) ?? agents?.get?.(id)
@@ -492,37 +534,8 @@ export function install(rt) {
     return false
   }
 
-  // A CLI takes its mode when it starts, so one that is open in another mode is started again.
-  const applyHeld = (bot) => {
-    const sessionId = rt.chatOf(bot.id)
-    const wanted = configuredPermissionOf(undefined, bot)
-    const open = rt.localAgentLaunchPreset?.(sessionId)
-    return setPreset(sessionId, () => configuredPermissionOf(undefined, bot), open !== undefined && open !== (wanted === 'review' ? 'workspace-write' : wanted))
-  }
-
-  // Before a turn nobody asked for. A Bot below Full access already asks, so it stays as it is.
-  async function holdOwnWork(bot) {
-    if (configuredPermissionOf(undefined, bot) !== FULL_ACCESS) return
-    if (!reviewAvailable()) throw new Error('Approval review is unavailable in this DeepSeek Harness')
-    held.add(bot.id)
-    await applyHeld(bot)
-  }
-
-  // The turn ended, or the user joined it. A CLI is not restarted under a running turn: it
-  // asks as before and the preset answers, and the turn's end starts it again.
-  async function releaseOwnWork(bot) {
-    held.delete(bot.id)
-    if (configuredPermissionOf(undefined, bot) !== FULL_ACCESS) return
-    const sessionId = rt.chatOf(bot.id)
-    if (rt.live?.get(sessionId)?.turn === undefined) await applyHeld(bot)
-    else await setPreset(sessionId, () => configuredPermissionOf(undefined, bot))
-  }
-
-  const forgetBotPermissions = (botId) => {
-    held.delete(botId)
-    requests.delete(botId)
-  }
+  const forgetBotPermissions = botId => requests.delete(botId)
 
   const prepareBotPermission = (bot, name) => setPermission(bot, name, true)
-  Object.assign(rt, { permissionCatalog, presetFor, holdOwnWork, releaseOwnWork, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy, isFullAccessSession })
+  Object.assign(rt, { permissionCatalog, presetFor, checkOwnWork, syncOwnWork, roomHasFullAccess, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy, isFullAccessSession })
 }

@@ -559,7 +559,7 @@ export function install(rt) {
   const enabled = (owner) => {
     if (owner.botId === undefined || owner.archived === true) return false
     const [bot, room] = [rt.botOf(owner.botId), rt.roomOf(owner.roomId)]
-    return (rt.presetFor?.(bot, room) ?? room?.permission ?? bot?.permission) === 'review'
+    return (rt.presetFor?.(bot, room, owner.ownerSessionId) ?? room?.permission ?? bot?.permission) === 'review'
   }
 
   // Audit truth is single-writer: the in-memory decision settles first and the

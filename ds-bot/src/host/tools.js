@@ -647,6 +647,8 @@ export function install(rt) {
   // Dispatches a delegated work request in a single atomic SQLite transaction + `rt.kickScheduler()`.
   async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request }) {
     const status = rt.statusOf(target.id)
+    // What nobody asked the sender for, nobody asked the target for either.
+    const own = rt.ownWork?.(fromSessionId) === true ? { own: true } : {}
     const long = await rt.attachLong(text, `Work from ${sender.name}.txt`)
     if (long === undefined) {
       if (request !== undefined) request.unsent = true
@@ -677,6 +679,7 @@ export function install(rt) {
           text: long.text,
           renderedText: `[Work from ${sender.name} · the user sees your reply here]\n${long.text}`,
           source: {
+            ...own,
             senderName: sender.name,
             audience: 'user',
             ...(follows ? { follows } : {}),
@@ -797,6 +800,7 @@ export function install(rt) {
               ...(fromPart ? { fromPart } : {}),
               text: long.text,
               source: {
+                ...own,
                 senderName: sender.name,
                 ...(fromPart ? { senderPart: fromPart } : {}),
                 ...(follows ? { follows } : {}),
@@ -926,6 +930,7 @@ export function install(rt) {
       length: long.length,
       ...(Number.isFinite(long.displayLength) ? { displayLength: long.displayLength } : {}),
       role: 'request',
+      ...own,
       ...(follows ? { follows } : {}),
       steer: when !== 'queue' && !toUser,
       exchangeId,
@@ -1989,6 +1994,11 @@ export function install(rt) {
       if (notice && args.report_back === true) return 'A notice calls nobody and cannot report back. Use intent "request" to ask for work.'
       if (!notice && member && named.length === 0 && args.report_back === true) {
         return 'Nobody would answer: your post only calls the members you name. Write "@Name" for each member who should answer, or post with report_back: false.'
+      }
+      // Members answer on their own permission: where that is Full access, work nobody asked for
+      // would run unasked there.
+      if (!notice && rt.ownWork?.(exec.agent?.id) && rt.roomHasFullAccess?.(room)) {
+        return `Not posted: the user has not asked for this, and members of "${room.name}" work with Full access. Do it here, hand it to one Bot with delegate_work, post it as a notice, or ask the user with ask_user first.`
       }
       const reportBack = !notice && !(member && named.length === 0) && args.report_back !== false
       const groupId = rt.sessionOfRoom(room)
@@ -3496,6 +3506,10 @@ export function install(rt) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
+    }
+    // A schedule runs as something the user set up.
+    if ((exec.name === 'schedule_create' || exec.name === 'schedule_script' || (exec.name === 'schedule_edit' && exec.arguments?.action === 'update')) && rt.ownWork?.(exec.agent?.id)) {
+      return 'The user has not asked for this, so it cannot become a schedule. To look again later, use come_back; for a fixed rhythm, ask the user with ask_user.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))
