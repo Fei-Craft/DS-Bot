@@ -9,7 +9,7 @@ const appStubs = {
   'error-boundary.js': 'export const ChatErrorBoundary = ({ children }) => children; export const CardErrorBoundary = ({ children }) => children',
   'enter-key.js': 'export const sendsOnEnter = () => true; export const isImeComposing = () => false',
   'feedback.js': 'export const ErrorToast = () => null',
-  'header.js': 'export const HeaderPill = () => null; export const ConnectionIslandPod = () => null',
+  'header.js': 'export const HeaderPill = () => null; export const ConnectionIslandPod = () => null; export const IslandLiveProvider = ({ children }) => children',
   'todo-island.js': 'export const TodoIslandPod = () => null; export const hasActiveTodos = () => false',
   'classic-goal-island.js': 'export const ClassicGoalIslandPod = () => null',
   'island.js': 'export const DynamicIsland = () => null',
