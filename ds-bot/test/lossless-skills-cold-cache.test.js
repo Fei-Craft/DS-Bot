@@ -267,10 +267,10 @@ describe('skill-catalog-diff (incremental updates)', () => {
     assert.equal(decisionUpdate.messages[0].source.compactDiff, undefined)
     assert.equal(decisionUpdate.messages[0].content[0].text, fullText)
 
-    // Case 2: No incoming update (DSH digest matched compactDiff.source.entries) -> hook self-heals by restoring full baseline text.
+    // Case 2: No incoming update and decision omits `messages` array -> hook still self-heals by restoring full baseline text.
     const decisionHeal = await listener(
       { agent: { id: session.id, session }, signal: new AbortController().signal },
-      async () => ({ kind: 'allow', messages: [] }),
+      async () => ({ kind: 'allow' }),
     )
     assert.equal(decisionHeal.messages.length, 1)
     assert.equal(decisionHeal.messages[0].source.kind, 'skill-catalog')
@@ -280,6 +280,23 @@ describe('skill-catalog-diff (incremental updates)', () => {
     for (const entry of baseEntries) {
       assert.ok(decisionHeal.messages[0].content[0].text.includes(`\`${entry.name}\``))
     }
+
+    // Case 3: A non-archived `incomplete: true` catalog after a baseline invalidates prior baseline.
+    const { session: s2 } = createFakeSession()
+    s2.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    s2.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'full baseline' }],
+      source: { kind: 'skill-catalog', form: 'catalog', entries: baseEntries },
+    }), { surfaceOp: 'append' })
+    s2.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'budget-truncated incomplete catalog' }],
+      source: { kind: 'skill-catalog', form: 'catalog', update: true, incomplete: true, entries: baseEntries.slice(0, 1) },
+    }), { surfaceOp: 'append' })
+    const decisionAfterIncomplete = await listener(
+      { agent: { id: s2.id, session: s2 }, signal: new AbortController().signal },
+      async () => ({ kind: 'allow', messages: [updateMsg] }),
+    )
+    assert.equal(decisionAfterIncomplete.messages[0].source.compactDiff, undefined, 'must emit full catalog after an incomplete replacement')
   })
 })
 

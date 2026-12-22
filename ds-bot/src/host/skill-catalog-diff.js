@@ -52,8 +52,10 @@ export function scanSurfaceCatalogState(session) {
       latestEntries = entries
       latestCompactDiffEntries = entries
     } else {
-      // A newer non-archived catalog (e.g. `incomplete: true`) supersedes any older
-      // compactDiff so we never roll back to stale entries.
+      // A newer non-archived catalog (e.g. `incomplete: true` or unreadable entries)
+      // invalidates prior baselines and compactDiffs so the next complete catalog stays full.
+      hasBaseline = false
+      latestEntries = undefined
       latestCompactDiffEntries = undefined
     }
   }
@@ -155,12 +157,13 @@ export function installSkillCatalogDiff(rt) {
   // `dsh-tool-skill` listener before the step commits it to the session.
   return ctx.on('agent/pre-step', async function compactSkillCatalogUpdates({ agent, signal }, next) {
     const decision = await next()
-    if (decision?.kind === 'reject' || signal?.aborted || !Array.isArray(decision?.messages)) return decision
+    if (decision?.kind === 'reject' || signal?.aborted) return decision
     const sid = agent?.session?.id ?? agent?.id
     if (sid === undefined || !rt.isBotSession?.(sid) || rt.contextRuntime?.isLocal?.(agent?.session ?? sid) === true) {
       return decision
     }
-    const hasUpdate = decision.messages.some(
+    const existingMessages = Array.isArray(decision?.messages) ? decision.messages : []
+    const hasUpdate = existingMessages.some(
       msg => msg?.role === 'user' && msg.source?.kind === 'skill-catalog' && msg.source?.update === true,
     )
     const state = scanSurfaceCatalogState(agent?.session)
@@ -182,7 +185,7 @@ export function installSkillCatalogDiff(rt) {
               entries: state.orphanedCompactDiffEntries,
             },
           })
-          return { ...decision, messages: [...decision.messages, restored] }
+          return { ...(decision ?? { kind: 'allow' }), messages: [...existingMessages, restored] }
         }
       }
       return decision
@@ -191,7 +194,7 @@ export function installSkillCatalogDiff(rt) {
     if (prevEntries === undefined) return decision
 
     let changed = false
-    const messages = decision.messages.map((msg) => {
+    const messages = existingMessages.map((msg) => {
       const compacted = compactSkillCatalogMessage(msg, prevEntries)
       if (compacted === null) return msg
       changed = true

@@ -25,7 +25,19 @@ const EXPLORE_TOOLS = new Set(['glob', 'grep', 'list_bots', 'web_search'])
 // edits (`edit`, `apply_patch`) leave untouched lines needed in working context.
 const FULL_OVERWRITE_TOOLS = new Set(['write'])
 const SKILL_CONTENT_RE = /<skill_content\s+name="([^"]+)">/
-const SKILL_CONTENT_BLOCK_RE = /<skill_content\s+name="([^"]+)">[\s\S]*?<\/skill_content>/
+const SKILL_CLOSE_TAG = '</skill_content>'
+
+// Locate the outer `<skill_content name="...">...</skill_content>` span even if
+// the skill body itself quotes an example `</skill_content>` tag.
+function findSkillContentBlock(text) {
+  const openMatch = SKILL_CONTENT_RE.exec(text)
+  if (!openMatch) return null
+  const start = openMatch.index
+  const closeIdx = text.lastIndexOf(SKILL_CLOSE_TAG)
+  if (closeIdx <= start) return null
+  const end = closeIdx + SKILL_CLOSE_TAG.length
+  return { start, end, length: end - start, name: openMatch[1], raw: text.slice(start, end) }
+}
 
 function isAlreadyCompactedRead(text) {
   return text.includes('[... tool result middle pruned ...]')
@@ -152,7 +164,7 @@ export function planColdCacheCompaction(session, {
   const cutoff = protectedColdCutoff(session, beforeSeq, { protectedTurns })
   if (cutoff === undefined) return { items: [], savedTokens: 0, savedChars: 0 }
 
-  const cwd = session.requestHeader?.()?.cwd ?? session.header?.cwd
+  const cwd = session.requestHeader?.()?.cwd ?? session.header?.cwd ?? session.header?.meta?.cwd
   const callsById = collectToolCalls(session)
   const priceOf = (message) => {
     if (typeof meter?.estimateMessage === 'function') {
@@ -243,14 +255,14 @@ export function planColdCacheCompaction(session, {
     if (event.type === 'user/message') {
       const source = event.data?.source
       if (source?.kind === 'skill-invocation' && source.archived !== true && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
-        const blockMatch = SKILL_CONTENT_BLOCK_RE.exec(rawText)
-        if (blockMatch && blockMatch[0].length >= MIN_SKILL_ARCHIVE_CHARS) {
-          const skillName = extractSkillName(blockMatch[0], undefined, source)
+        const block = findSkillContentBlock(rawText)
+        if (block && block.length >= MIN_SKILL_ARCHIVE_CHARS) {
+          const skillName = extractSkillName(block.raw, undefined, source)
           if (skillName) {
-            const stub = `[Skill "${skillName}" archived from working context (${blockMatch[0].length} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
+            const stub = `[Skill "${skillName}" archived from working context (${block.length} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
             // Replace only the `<skill_content ...>...</skill_content>` block so
             // any surrounding user prompt or arguments stay verbatim.
-            replacementText = rawText.slice(0, blockMatch.index) + stub + rawText.slice(blockMatch.index + blockMatch[0].length)
+            replacementText = rawText.slice(0, block.start) + stub + rawText.slice(block.end)
             reason = 'skill-invocation'
           }
         }
@@ -377,6 +389,7 @@ export function compactColdCacheSurface(session, {
         ? { kind: 'skill-catalog', form: 'catalog', archived: true }
         : { ...baseSource, archived: true }
       const message = createUserMessage({
+        ...(event.data?.id !== undefined ? { id: event.data.id } : {}),
         content: [{ type: 'text', text: replacementText }],
         source: nextSource,
       })
