@@ -401,16 +401,8 @@ export { engineSwitchPatch }
 function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch = false, isOpen = false, workDir }) {
   const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions)
   const scopedRoute = route => workDir !== undefined && (splitProfileRoute(route)?.baseRoute ?? route) === 'local-opencode'
-  // The roster key a workspace read was issued under. A list answered while its
-  // own key was already the current one cannot predate that key, so a route that
-  // first appears after a change needs no extra read; one issued under an older
-  // key may predate the change and is read once more.
   const modelsKey = roster?.modelsKey
-  const readKeysRef = useRef({})
-  const readModels = (route, options) => {
-    if (modelsKey !== undefined) readKeysRef.current[route] = modelsKey
-    return readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options)
-  }
+  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options)
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
   const current = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : undefined)
   const currentEngine = botEngineOf(bot)
@@ -456,11 +448,14 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
         const revision = keys[route] ?? 0
         if (revision === 0) continue
         const known = workspaceKeysRef.current[route]
+        if (known === revision) continue
         workspaceKeysRef.current[route] = revision
-        // The same revision, or a first sighting whose read already ran under the
-        // current key: the list on screen is not older than that revision.
-        if (known === revision || (known === undefined && readKeysRef.current[route] === modelsKey)) continue
-        void readModels(route, { clearWorkspace: true })
+        // A first sighting cannot prove the list on screen carries this revision:
+        // this mirror answers straight from the host, while the roster key waits
+        // for the next poll, so a list read just before a background refresh would
+        // be taken as current and never repaired. Read once to catch up, and keep
+        // the list unless a confirmed change asks for a full invalidation read.
+        void readModels(route, known === undefined ? {} : { clearWorkspace: true })
       }
     }).catch(() => {})
     return () => { live = false }

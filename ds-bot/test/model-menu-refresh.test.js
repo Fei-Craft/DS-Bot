@@ -832,7 +832,7 @@ test('a workspace key that lands before the first list still refreshes that list
   view.unmount()
 })
 
-test('a revision already seen before the first read costs no extra read', async () => {
+test('a first workspace revision is confirmed once and held while it does not move', async () => {
   const codex = 'local-codex-cli'
   const opencode = 'local-opencode'
   let reads = 0
@@ -862,13 +862,68 @@ test('a revision already seen before the first read costs no extra read', async 
   await settle()
   await local().props.onExpand(opencode)
   await settle()
-  assert.equal(reads, 1)
-  // An unrelated key change: the route's revision did not move, so its list
-  // already carries it and no second read is needed.
+  assert.equal(reads, 2, 'the first sighting confirms the list it holds')
+  // An unrelated key change: this route's revision did not move, so nothing is read.
   view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
   await settle()
-  assert.equal(reads, 1, 'a revision already seen before the read costs no extra read')
+  assert.equal(reads, 2, 'the same revision is not requested twice')
   assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/only`))
+  view.unmount()
+})
+
+test('a workspace revision that advances before the roster key still refreshes the open menu', async () => {
+  const codex = 'local-codex-cli'
+  const opencode = 'local-opencode'
+  let revision = 0
+  let models = [{ id: 'default' }, { id: 'old' }]
+  let reads = 0
+  const keyCalls = []
+  const actions = {
+    agentModels: async (route) => {
+      if (route !== opencode) return [{ id: 'default' }]
+      reads += 1
+      return models
+    },
+    efforts: async () => ({ efforts: [] }),
+    workspaceModelKeys: () => {
+      const next = deferred()
+      keyCalls.push(next)
+      return next.promise
+    },
+  }
+  const roster = {
+    models: [
+      { ref: `${codex}/default`, provider: codex, providerName: 'Codex CLI', id: 'default', name: 'CLI default' },
+      { ref: `${opencode}/current`, provider: opencode, providerName: 'OpenCode', id: 'current', name: 'Current' },
+    ],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${codex}/default`, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  await local().props.onExpand(opencode)
+  await settle()
+  assert.equal(reads, 1)
+  // The host's background refresh answers first: its revision mirror already says
+  // 1 while the roster still carries the key the list was read under.
+  revision = 1
+  models = [{ id: 'default' }, { id: 'new' }]
+  keyCalls.at(-1).resolve({ [opencode]: revision })
+  await settle()
+  assert.equal(reads, 2, 'a first sighting reads once even when the roster key lags')
+  assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/new`), 'the open menu takes the refreshed choices')
+  // The roster catches up afterwards and asks nothing more for that revision.
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  keyCalls.at(-1).resolve({ [opencode]: revision })
+  await settle()
+  assert.equal(reads, 2, 'the same revision is not read twice')
+  assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/new`))
   view.unmount()
 })
 

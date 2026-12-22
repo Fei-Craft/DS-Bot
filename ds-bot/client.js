@@ -71059,11 +71059,7 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions);
   const scopedRoute = (route) => workDir !== void 0 && (splitProfileRoute(route)?.baseRoute ?? route) === "local-opencode";
   const modelsKey = roster?.modelsKey;
-  const readKeysRef = (0, import_react45.useRef)({});
-  const readModels = (route, options) => {
-    if (modelsKey !== void 0) readKeysRef.current[route] = modelsKey;
-    return readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options);
-  };
+  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options);
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some((model) => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref));
   const current2 = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : void 0);
   const currentEngine = botEngineOf(bot);
@@ -71102,9 +71098,9 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
         const revision = keys[route] ?? 0;
         if (revision === 0) continue;
         const known = workspaceKeysRef.current[route];
+        if (known === revision) continue;
         workspaceKeysRef.current[route] = revision;
-        if (known === revision || known === void 0 && readKeysRef.current[route] === modelsKey) continue;
-        void readModels(route, { clearWorkspace: true });
+        void readModels(route, known === void 0 ? {} : { clearWorkspace: true });
       }
     }).catch(() => {
     });
