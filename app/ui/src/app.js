@@ -385,6 +385,54 @@ export function StandaloneIsland({ useConnection, onReconnect, sessionId = null,
     }))
 }
 
+function hasActiveDomModal(doc = typeof document === 'undefined' ? null : document) {
+  if (!doc) return false
+  if (typeof doc.querySelectorAll === 'function') {
+    for (const modal of doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')) {
+      if (typeof modal.closest === 'function' && modal.closest('[data-leaving]')) continue
+      return true
+    }
+    return false
+  }
+  return Boolean(typeof doc.querySelector === 'function' && doc.querySelector('[aria-modal="true"], [role="alertdialog"]'))
+}
+
+function useDomModalOpen() {
+  const [open, setOpen] = useState(() => hasActiveDomModal())
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.body) return undefined
+    const sync = () => setOpen(hasActiveDomModal(document))
+    sync()
+    if (typeof MutationObserver !== 'function') return undefined
+    const observer = new MutationObserver(sync)
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['aria-modal', 'role', 'data-leaving'],
+    })
+    return () => observer.disconnect()
+  }, [])
+  return open
+}
+
+function hasCoveringUiOverlay(state, overlaysChunkFailed) {
+  if (!state) return false
+  if (state.shortcuts === true || Boolean(state.signIn)) return true
+  if (overlaysChunkFailed) return false
+  return Boolean(
+    coversConversation(state)
+    || state.settings
+    || state.palette
+    || state.groupSearch
+    || state.exchange
+    || state.groupActivity
+    || state.memory
+    || state.releaseNotes
+    || state.voice,
+  )
+}
+
 export function App({ initialTeam } = {}) {
   const team = useMemo(() => initialTeam?.team ?? createTeam(), [initialTeam])
   useEffect(() => {
@@ -404,6 +452,9 @@ export function App({ initialTeam } = {}) {
   const panelOpen = hooks.useUi(state => Boolean(state.details))
   const overlaysChunkFailed = useOverlaysChunkFailed()
   const conversationCovered = hooks.useUi(coversConversation) && !overlaysChunkFailed
+  const domModalOpen = useDomModalOpen()
+  const uiOverlayCovered = hooks.useUi(state => hasCoveringUiOverlay(state, overlaysChunkFailed))
+  const skipLinkCovered = conversationCovered || uiOverlayCovered || domModalOpen
   const mainRef = useRef(null)
   useInert(mainRef, conversationCovered)
   const rightPanel = hooks.useUi(state => state.rightPanel)
@@ -1166,11 +1217,11 @@ export function App({ initialTeam } = {}) {
   h('a', {
     className: 'dsb-skip-link',
     href: '#main-content',
-    tabIndex: conversationCovered ? -1 : undefined,
-    'aria-hidden': conversationCovered || undefined,
+    tabIndex: skipLinkCovered ? -1 : undefined,
+    'aria-hidden': skipLinkCovered || undefined,
     onClick: (event) => {
       event.preventDefault()
-      if (conversationCovered || mainRef.current?.inert || mainRef.current?.getAttribute?.('aria-hidden') === 'true') return
+      if (skipLinkCovered || hasActiveDomModal() || mainRef.current?.inert || mainRef.current?.getAttribute?.('aria-hidden') === 'true') return
       mainRef.current?.focus?.()
     },
   }, t('Skip to main content')),

@@ -1110,11 +1110,12 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   let settingsOpens = 0
   let inboxOpens = 0
   let chatCovered = false
+  let uiState = {}
   const team = {
     start: () => () => {},
     sessionHook: () => selector => selector({}),
     snapshots: {
-      ui: () => ({}),
+      ui: () => uiState,
       roster: () => ({ bots: [], rooms: [], agents: [], byId: {}, roomsById: {} }),
       sessions: () => ({ byId: {}, ids: [] }),
       status: () => new Map(),
@@ -1127,7 +1128,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
       useSidebarPref: selector => selector('open'),
       useSurface: selector => selector({ mode: surfaceMode }),
       useShown: selector => selector(shownId),
-      useUi: selector => selector({}),
+      useUi: selector => selector(uiState),
       useRoster: selector => selector({ ready: true, readOnly: false, browser: false, bots: [], rooms: [], agents: [], byId: {}, roomsById: {} }),
       useRegistry: selector => selector(0),
       useSessions: selector => selector({ byId: {}, ids: [] }),
@@ -1176,6 +1177,8 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     },
   }
   const docListeners = new Map()
+  const observerCallbacks = []
+  let activeModals = []
   const doc = {
     documentElement: { hasAttribute: () => false, dataset: {}, style: { setProperty() {} } },
     body: { dataset: {}, style: { setProperty() {}, removeProperty() {} } },
@@ -1194,6 +1197,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
       if (at !== -1) list.splice(at, 1)
     },
     querySelector: () => null,
+    querySelectorAll: (selector) => (selector.includes('aria-modal') ? activeModals : []),
   }
   doc.activeElement = doc.body
   const mod = { exports: {} }
@@ -1203,6 +1207,14 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: tree => tree } : {}),
     window: win,
     document: doc,
+    MutationObserver: class {
+      constructor(cb) { this.cb = cb }
+      observe() { observerCallbacks.push(this.cb) }
+      disconnect() {
+        const at = observerCallbacks.indexOf(this.cb)
+        if (at !== -1) observerCallbacks.splice(at, 1)
+      }
+    },
     navigator: { platform: 'MacIntel', userAgent: 'Mac' },
     __testTeam: team,
     __testEscape: null,
@@ -1413,4 +1425,65 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   tree = render()
   assert.equal(panelNode(), undefined)
   assert.equal(chatCovered, false)
+
+  // 10. Skip link is hidden from Tab order and blocks main.focus() whenever a covering UI overlay
+  // (settings, palette, shortcuts, voice, etc.) or an active aria-modal/alertdialog portal is open.
+  const skipLink = () => findAll(tree, n => n.type === 'a' && n.props?.className === 'dsb-skip-link')[0]
+  const mainNode = () => findAll(tree, n => n.type === 'main' && n.props?.id === 'main-content')[0]
+  let mainFocusCalls = 0
+  mainNode().props.ref.current = {
+    inert: false,
+    getAttribute: () => null,
+    focus() { mainFocusCalls += 1 },
+  }
+  const clickSkip = () => {
+    let prevented = false
+    skipLink().props.onClick({ preventDefault() { prevented = true } })
+    assert.equal(prevented, true)
+  }
+
+  assert.equal(skipLink().props.tabIndex, undefined)
+  assert.equal(skipLink().props['aria-hidden'], undefined)
+  clickSkip()
+  assert.equal(mainFocusCalls, 1)
+
+  for (const nextUi of [
+    { settings: { page: 'general' } },
+    { palette: { token: 1, query: '' } },
+    { shortcuts: true },
+    { voice: true },
+    { memory: 'b1' },
+    { releaseNotes: { mode: 'manual' } },
+  ]) {
+    uiState = nextUi
+    tree = render()
+    assert.equal(skipLink().props.tabIndex, -1, JSON.stringify(nextUi))
+    assert.equal(skipLink().props['aria-hidden'], true, JSON.stringify(nextUi))
+    clickSkip()
+    assert.equal(mainFocusCalls, 1, JSON.stringify(nextUi))
+  }
+
+  uiState = {}
+  tree = render()
+  assert.equal(skipLink().props.tabIndex, undefined)
+  assert.equal(skipLink().props['aria-hidden'], undefined)
+
+  // Portaled aria-modal / alertdialog without a ui-store flag:
+  // sync click guard blocks focus even before MutationObserver runs.
+  activeModals = [{ closest: () => null }]
+  clickSkip()
+  assert.equal(mainFocusCalls, 1)
+  for (const cb of [...observerCallbacks]) cb()
+  tree = render()
+  assert.equal(skipLink().props.tabIndex, -1)
+  assert.equal(skipLink().props['aria-hidden'], true)
+
+  // Leaving modal (`data-leaving`) restores skip link availability.
+  activeModals = [{ closest: sel => sel === '[data-leaving]' }]
+  for (const cb of [...observerCallbacks]) cb()
+  tree = render()
+  assert.equal(skipLink().props.tabIndex, undefined)
+  assert.equal(skipLink().props['aria-hidden'], undefined)
+  clickSkip()
+  assert.equal(mainFocusCalls, 2)
 })
