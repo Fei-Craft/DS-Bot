@@ -146,3 +146,63 @@ test('ImageContextMenu runCopy reports error toast via single ErrorToast channel
     globalThis.fetch = prevFetch
   }
 })
+
+test('ImageContextMenu suppresses Details CTA when ImageLightbox opens while async loadFull/copy is in flight', async () => {
+  installMiniDom()
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  const prevBridge = window.dsBotApp
+  const prevFetch = globalThis.fetch
+  window.dsBotApp = null
+  globalThis.fetch = async () => ({ ok: false })
+
+  let resolveLoadFull
+  const loadFull = () => new Promise((resolve) => { resolveLoadFull = resolve })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    const renderTree = ({ menuOpen, lightboxOpen }) => root.render(
+      React.createElement(ToastHarness, null,
+        React.createElement(ImageContextMenu, {
+          menu: menuOpen ? { x: 20, y: 20 } : null,
+          src: 'https://example.invalid/thumb.png',
+          loadFull,
+          filename: 'thumb.png',
+          onClose: () => {},
+        }),
+        React.createElement(ImageLightbox, {
+          open: lightboxOpen,
+          src: 'https://example.invalid/thumb.png',
+          alt: 'thumb.png',
+          onClose: () => {},
+        }),
+      ),
+    )
+
+    await React.act(async () => { renderTree({ menuOpen: true, lightboxOpen: false }) })
+    const copyItem = document.body.querySelector('[data-img-action="copy"]')
+    assert.ok(copyItem, 'Copy image menu item should render')
+
+    // Start async copy from non-lightbox context menu.
+    await React.act(async () => { clickEl(copyItem) })
+
+    // User opens the lightbox before loadFull/copy finishes and fails.
+    await React.act(async () => { renderTree({ menuOpen: false, lightboxOpen: true }) })
+    await React.act(async () => {
+      resolveLoadFull('https://example.invalid/full.png')
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert, 'ErrorToast should render role="alert" for copy failure')
+    assert.match(alert.textContent, /Copy failed/)
+    assert.equal(alert.querySelector('.bt-toast-link'), null, 'Details CTA must be suppressed when a lightbox opened before the error toast emitted')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+    window.dsBotApp = prevBridge
+    globalThis.fetch = prevFetch
+  }
+})

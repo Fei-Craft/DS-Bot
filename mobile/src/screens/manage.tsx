@@ -859,6 +859,7 @@ export function Memory({ route, navigation }: any) {
   const questionRef = useRef(question)
   questionRef.current = question
   const loadGenRef = useRef(0)
+  const appliedLoadGenRef = useRef(0)
   const loadAction = useAsyncAction()
   const forgetAction = useAsyncAction()
   const saveAction = useAsyncAction()
@@ -868,10 +869,16 @@ export function Memory({ route, navigation }: any) {
   const load = useCallback(() => {
     const gen = ++loadGenRef.current
     void loadAction.run('memory-view', isGroup ? { roomId: id } : { botId: id }, (v) => {
-      if (gen === loadGenRef.current) setView(v as typeof view)
+      if (gen > appliedLoadGenRef.current) {
+        appliedLoadGenRef.current = gen
+        setView(v as typeof view)
+      }
     })
   }, [loadAction.run, id, isGroup])
-  useEffect(() => { load() }, [load])
+  useEffect(() => {
+    appliedLoadGenRef.current = loadGenRef.current
+    load()
+  }, [load])
   const forget = (entry: { scope: string; topic: string | null; text: string }) =>
     confirmDanger(t('Remove from memory'), t('Remove'), () => {
       void forgetAction.once('memory-forget', { ...owner, scope: entry.scope, topic: entry.topic, text: entry.text }, () => { load() })
@@ -1003,6 +1010,7 @@ export function Schedules({ route, navigation }: any) {
   const createAction = useAsyncAction({ showFeedback: false })
   const mutateAction = useAsyncAction({ showFeedback: false })
   const loadGenRef = useRef(0)
+  const appliedLoadGenRef = useRef(0)
   const botId = String(route.params?.botId ?? '')
   const sessionId = String(route.params?.sessionId ?? '')
   const [tasks, setTasks] = useState<{ id: string; botId?: string; sessionId: string; title: string; prompt?: string; kind: string; status: string; time?: string; everySeconds?: number; weekdays?: number[]; expression?: string; scheduledAt?: number }[]>([])
@@ -1019,7 +1027,8 @@ export function Schedules({ route, navigation }: any) {
   const load = () => {
     const gen = ++loadGenRef.current
     void loadAction.run('schedules', undefined, (v) => {
-      if (gen !== loadGenRef.current) return
+      if (gen <= appliedLoadGenRef.current) return
+      appliedLoadGenRef.current = gen
       const view = v as { tasks?: typeof tasks, canPause?: boolean }
       setCanPause(view?.canPause === true)
       setTasks((view?.tasks ?? []).filter(t2 => t2.botId === undefined || t2.botId === botId))
@@ -1028,7 +1037,10 @@ export function Schedules({ route, navigation }: any) {
   // As on the desktop: a one-time task whose time has passed is neither paused nor resumed.
   const pausable = (task: typeof tasks[number]) => canPause && (task.status === 'active' || task.status === 'paused')
     && !((task.kind === 'at' || task.kind === 'after') && Date.parse(String(task.scheduledAt)) <= Date.now())
-  useEffect(() => { load() }, [botId])
+  useEffect(() => {
+    appliedLoadGenRef.current = loadGenRef.current
+    load()
+  }, [botId])
   const when = () => {
     if (kind === 'at') { const at = new Date(`${atDate}T${atTime}`); return Number.isNaN(at.getTime()) ? null : { kind, at: at.toISOString() } }
     if (kind === 'every') { const minutes = Math.round(Number(count) * (UNITS.find(([id]) => id === unit)?.[1] ?? 60)); return minutes > 0 ? { kind, minutes } : null }

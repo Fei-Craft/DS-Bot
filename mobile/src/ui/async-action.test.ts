@@ -377,6 +377,79 @@ test('Memory post-save reload runs even while initial load is in flight and disc
   }
 })
 
+test('Memory applies newer successful reload even if a subsequent overlapping reload fails', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveSecondView!: (value: unknown) => void
+  let rejectThirdView!: (err: Error) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      if (viewCalls === 1) {
+        return { entries: [{ scope: 'own', topic: null, text: 'Initial entry' }] }
+      }
+      if (viewCalls === 2) {
+        return new Promise((resolve) => { resolveSecondView = resolve })
+      }
+      return new Promise((_resolve, reject) => { rejectThirdView = reject })
+    }
+    if (name === 'memory-add' || name === 'memory-forget') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Initial entry'))
+
+    // Save a new entry -> triggers reload #2 (kept pending).
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn)
+    await React.act(async () => { clickBtn(addBtn) })
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput)
+    await React.act(async () => { setInputValue(textInput, 'Saved entry') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 2)
+
+    // Trigger a third overlapping reload (via forget) while reload #2 is still in flight.
+    const removeBtn = [...container.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Remove from memory')
+    assert.ok(removeBtn)
+    await React.act(async () => {
+      clickBtn(removeBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 3)
+
+    // Reload #2 succeeds with the saved entry, while reload #3 fails -> UI must still apply reload #2.
+    await React.act(async () => {
+      resolveSecondView({ entries: [{ scope: 'own', topic: null, text: 'Initial entry' }, { scope: 'own', topic: null, text: 'Saved entry' }] })
+      rejectThirdView(new Error('Reload failed'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Saved entry'), 'successful gen 2 response must be applied when gen 3 fails')
+    assert.ok(container.querySelector('[role="alert"]')?.textContent.includes('Reload failed'), 'gen 3 error should still surface')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
 test('Schedules renders inline error without duplicate feedback banner and clears error on form edit', async () => {
   installMiniDom()
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true

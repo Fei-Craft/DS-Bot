@@ -6,7 +6,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, ImageIcon } from '../../../ds-bot/src/client/icons.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { runDesktopAction } from '../../../ds-bot/src/client/action-feedback.js'
+import { reportDesktopActionError, runDesktopAction } from '../../../ds-bot/src/client/action-feedback.js'
 import { ESCAPE_PRIORITY, useCloseLayer, useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { decodeBase64ToBytes, fileSizeText, imageSizeCache, isInlineImageUrl, previewImageCache, reservedImageStyle, revokeBlobUrl } from './image-cache.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
@@ -24,6 +24,22 @@ const MIME_TO_EXT = {
 }
 
 const IMAGE_NAME_RE = /^[^/\\:*?"<>|]+\.(?:png|jpe?g|webp|gif|bmp|avif|svg)$/i
+
+let openLightboxCount = 0
+const isLightboxOpen = () => openLightboxCount > 0
+
+const runImageAction = (fn, { where, fallback, forceNoAction = false }) => runDesktopAction(fn, {
+  where,
+  fallback,
+  silentToast: true,
+  onError: (_message, rawErr) => {
+    reportDesktopActionError(rawErr, {
+      where,
+      fallback,
+      ...(forceNoAction || isLightboxOpen() ? { action: false } : {}),
+    })
+  },
+})
 
 export function defaultImageFilename(src, alt, explicitName) {
   const direct = typeof explicitName === 'string' ? explicitName.trim() : ''
@@ -250,13 +266,11 @@ export function ImageContextMenu({ menu, src, loadFull, filename, inLightbox = f
 
   if (!open) return null
 
-  const toastAction = inLightbox ? { action: false } : {}
-
   const runCopy = async () => {
     onClose?.()
     const { url, owned } = await resolveLatestSrc()
     try {
-      await runDesktopAction(() => copyImageSource(url), { where: 'image-copy', fallback: t('Copy failed'), ...toastAction })
+      await runImageAction(() => copyImageSource(url), { where: 'image-copy', fallback: t('Copy failed'), forceNoAction: inLightbox })
     } finally {
       if (owned) revokeBlobUrl(url)
     }
@@ -266,7 +280,7 @@ export function ImageContextMenu({ menu, src, loadFull, filename, inLightbox = f
     onClose?.()
     const { url, owned } = await resolveLatestSrc()
     try {
-      await runDesktopAction(() => saveImageSource(url, filename), { where: 'image-save', fallback: t('Could not save this file'), ...toastAction })
+      await runImageAction(() => saveImageSource(url, filename), { where: 'image-save', fallback: t('Could not save this file'), forceNoAction: inLightbox })
     } finally {
       if (owned) revokeBlobUrl(url)
     }
@@ -324,6 +338,12 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
 
   useEscape(() => onClose?.(), open && !ctxMenu, { priority: ESCAPE_PRIORITY.LIGHTBOX })
   useCloseLayer(() => onClose?.(), open, { priority: ESCAPE_PRIORITY.LIGHTBOX })
+
+  useEffect(() => {
+    if (!open) return undefined
+    openLightboxCount += 1
+    return () => { openLightboxCount = Math.max(0, openLightboxCount - 1) }
+  }, [open])
 
   useEffect(() => {
     if (open) {
