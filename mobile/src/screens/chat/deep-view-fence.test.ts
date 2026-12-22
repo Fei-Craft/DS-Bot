@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { resolve, viewScope } from '../../../../ds-bot/src/deep-view/core-lite.js'
-import { compileMobileDeepViewFence, fenceAddress, fenceDraftKey, fenceInputs, postFenceAddress } from './deep-view-fence.ts'
+import { compileMobileDeepViewFence, fenceAddress, fenceDraftKey, fenceInputs, postFenceAddress, postFenceAnchor } from './deep-view-fence.ts'
 import { createStreamingStore } from './streaming-store.ts'
 
 const partial = 'root = Stack([qty, Metric("Total", qty * 10), extra])\nqty = Slider("Units", 1, 10, 2, 1)\n'
@@ -54,6 +54,37 @@ test('post drafts use a distinct key for each row and body', () => {
   assert.notEqual(fenceDraftKey('group-part-1', first), fenceDraftKey('group-part-2', first))
   assert.equal(fenceDraftKey(undefined, first), undefined)
   assert.equal(fenceDraftKey('group-part-1', undefined), undefined)
+})
+test('a stacked group post keeps its draft when a later reply moves its row key', () => {
+  const identity = { messageId: 'line:41', relayIndex: 0 }
+  const older = postFenceAddress(postFenceAnchor(identity) ?? 'post-100', 0)
+  const newer = postFenceAddress(postFenceAnchor(identity) ?? 'post-200', 0)
+  assert.ok(older)
+  assert.equal(older, newer)
+  assert.equal(older, postFenceAddress('line:41', 0))
+  assert.equal(fenceDraftKey('group-1', older), fenceDraftKey('group-1', newer))
+  // The row key alone still moves with the last reply's time, which is why the anchor exists.
+  assert.notEqual(postFenceAddress('post-100', 0), postFenceAddress('post-200', 0))
+  assert.notEqual(fenceDraftKey('group-1', older), fenceDraftKey('group-2', older))
+})
+
+test('a slider edit in a stacked group post survives the next reply', () => {
+  const card = compileMobileDeepViewFence(complete, false, {})
+  assert.ok(card)
+  const keyOf = (time: number) => fenceDraftKey('group-1', postFenceAddress(postFenceAnchor({ messageId: 'line:41' }) ?? `post-${time}`, 0))
+  const edits = fenceInputs(card.view, new Map()).update(prev => new Map(prev).set('qty', 4))
+  const store = new Map([[keyOf(100), edits]])
+  const later = fenceInputs(card.view, store.get(keyOf(200)) ?? new Map())
+  assert.equal(later.values.get('qty'), 4)
+})
+test('a post falls back through its own identity, then to the row key', () => {
+  assert.equal(postFenceAnchor({}), undefined)
+  assert.equal(postFenceAnchor({ messageId: '', messageIds: ['line:7', 'line:9'] }), 'line:7')
+  assert.equal(postFenceAnchor({ callId: 'call-3', relayIndex: 2 }), 'call:call-3#2')
+  assert.equal(postFenceAnchor({ callId: 'call-3' }), 'call:call-3#0')
+  assert.equal(postFenceAnchor({ id: 'post-x' }), 'post-x')
+  assert.notEqual(postFenceAddress('line:41', 0), postFenceAddress('line:41', 1))
+  assert.notEqual(postFenceAddress('line:41', 0), postFenceAddress('line:42', 0))
 })
 
 test('each indexed stream block recovers only its own edits after replay and save', () => {

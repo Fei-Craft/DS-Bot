@@ -15,7 +15,7 @@ import { useTeam } from '../../team/context.tsx'
 import { fetchChatImageEntry, originalImageCache, photoFromCachedImage, previewImageCache, retainImageEntry, type CachedImage } from '../../team/image-cache.ts'
 import { formatBytes } from '../../team/upload.ts'
 import { ViewBlueprintBody, ViewCard } from './view.tsx'
-import { fenceAddress, postFenceAddress } from './deep-view-fence.ts'
+import { fenceAddress, postFenceAddress, postFenceAnchor } from './deep-view-fence.ts'
 import { viewHasControls } from './inline-views.ts'
 import { handoffTitleOf, relayReplyText, roundEventText, settledQuestionPicks, settledViewReplies, stripLongNote, type RelayReplyData, type SettledQuestionData } from './settled.ts'
 import type { FileRef } from '../../team/file-preview.ts'
@@ -55,6 +55,9 @@ export interface ChatItem {
   length?: number
   title?: string
   callId?: string
+  messageId?: string
+  messageIds?: string[]
+  relayIndex?: number
   pending?: boolean
   view?: unknown
   views?: { id: string; title: string; view: unknown }[]
@@ -298,7 +301,10 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     ) : bubble
   }
   const replyKey = item.kind === 'bot' ? fenceAddress(item, rowKey) : undefined
-  const bodyReplyKey = (index: number) => item.kind === 'post' ? postFenceAddress(rowKey, index)
+  // A stacked group post moves its row key with the last reply's time, so its drafts
+  // hang on the post's own identity instead.
+  const postAnchor = item.kind === 'post' ? postFenceAnchor(item) ?? rowKey : undefined
+  const bodyReplyKey = (index: number) => item.kind === 'post' ? postFenceAddress(postAnchor, index)
     : replyKey && (bodyTexts.length === 1 ? replyKey : JSON.stringify([replyKey, index]))
   const renderBody = (bg: string) => bodyTexts.length === 0 ? null : item.kind === 'post'
     ? <View style={{ gap: 8 }}>{bodyTexts.map((text, index) => <Markdown key={index} replyKey={bodyReplyKey(index)} streaming={item.live} text={text} p={p} textColor={p.ink} bg={bg} sessionId={rowSessionId} botId={authorBotId} />)}</View>

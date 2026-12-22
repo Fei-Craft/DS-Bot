@@ -6,6 +6,19 @@ export function postFenceAddress(rowKey: string | undefined, bodyIndex: number):
   return rowKey ? JSON.stringify(['post', rowKey, bodyIndex]) : undefined
 }
 
+type PostIdentity = { id?: string; messageId?: string; messageIds?: string[]; callId?: string; relayIndex?: number }
+
+// A group post stacks a Bot's consecutive messages, so its row key follows the last
+// message's time and moves when one more reply lands. Anchor the draft to the post's own
+// identity instead, so an edited control keeps its value across that rebuild.
+export function postFenceAnchor(item: PostIdentity): string | undefined {
+  if (typeof item.messageId === 'string' && item.messageId !== '') return item.messageId
+  const listed = Array.isArray(item.messageIds) ? item.messageIds.find(line => typeof line === 'string' && line !== '') : undefined
+  if (listed !== undefined) return listed
+  if (typeof item.callId === 'string' && item.callId !== '') return `call:${item.callId}#${Number.isInteger(item.relayIndex) ? item.relayIndex : 0}`
+  return item.id
+}
+
 export function fenceDraftKey(sessionId: string | undefined, fenceKey: string | undefined): string | undefined {
   return sessionId && fenceKey ? `fence:${JSON.stringify([sessionId, fenceKey])}` : undefined
 }
