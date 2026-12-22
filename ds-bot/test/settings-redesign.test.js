@@ -1131,6 +1131,62 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
     // Official mode keeps custom relay input hidden.
     assert.equal(findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Server').length, 0)
 
+    // Pending pairing ends when the relay goes offline. Show the cause here,
+    // even when the Phone access row is scrolled out of view.
+    const qrRow = () => findAll(draw(), n => n.type === 'div' && textOf(n.children[0]) === 'Show QR code')[0]
+    const qrButton = row => findAll(row, n => n.type === 'button')[0]
+    const off = phone
+
+    // Access can stay enabled when the host cannot run the link. A pending
+    // click must not request a QR code later, even if the error did not change.
+    for (const status of ['off', 'stopped']) {
+      const error = status === 'off' ? 'This dsh runs on a Node without WebSocket' : undefined
+      phone = { ...off, on: true, status: 'connecting', error }
+      qrButton(qrRow()).props.onClick()
+      assert.match(textOf(qrRow()), /Waiting for connection/)
+      phone = { ...phone, status }
+      const blocked = qrRow()
+      assert.equal(textOf(qrButton(blocked)), 'Not connected')
+      assert.equal(qrButton(blocked).props.disabled, true)
+      if (error) assert.ok(textOf(blocked).includes(error))
+      phone = { ...off, on: true, status: 'online' }
+      draw()
+      assert.deepEqual(calls, [])
+    }
+
+    phone = { ...off, on: true, status: 'connecting' }
+    const connecting = qrButton(qrRow())
+    assert.equal(textOf(connecting), 'Connecting…')
+    assert.equal(connecting.props.disabled, false)
+    connecting.props.onClick()
+    assert.match(textOf(qrRow()), /Waiting for connection/)
+    phone = { ...phone, status: 'offline' }
+    draw()
+    const offline = qrRow()
+    assert.equal(textOf(qrButton(offline)), 'Not connected')
+    assert.equal(qrButton(offline).props.disabled, true)
+    assert.match(textOf(offline), /Cannot reach the Server/)
+    phone = { ...phone, error: 'The Server closed the connection.' }
+    assert.match(textOf(qrRow()), /The Server closed the connection/)
+    actions.openSettings = page => calls.push(['settings', page])
+    phone = { ...phone, authRequired: true }
+    const signIn = qrRow()
+    assert.match(textOf(signIn), /Sign in required for this Relay Server/)
+    assert.equal(textOf(qrButton(signIn)), 'Sign in')
+    assert.equal(qrButton(signIn).props.disabled, false)
+    qrButton(signIn).props.onClick()
+    assert.deepEqual(calls, [['settings', 'account']])
+    phone = { ...off, on: true, status: 'online' }
+    const recovered = qrRow()
+    assert.equal(textOf(qrButton(recovered)), 'Show QR code')
+    assert.equal(qrButton(recovered).props.disabled, false)
+    qrButton(recovered).props.onClick()
+    assert.deepEqual(calls, [['settings', 'account'], ['pair']])
+    await new Promise(resolve => setImmediate(resolve))
+    calls.length = 0
+    phone = off
+    tree = draw()
+
     // Switch to Custom relay via Segmented mode picker.
     const customBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Custom relay')[0]
     assert.ok(customBtn)
@@ -1205,6 +1261,9 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
     tree = draw()
     assert.match(textOf(tree), /Reverse tunnel/)
     assert.match(textOf(tree), /ssh -N -R 127\.0\.0\.1:8787:127\.0\.0\.1:8789 alice@vps\.example/)
+
+    phone = { ...phone, status: 'offline', server: '' }
+    assert.match(textOf(qrRow()), /Set a wss:.*Public address first/)
 
     // Failed phoneSet clears wantPair and keeps error visible.
     harness.unmount()

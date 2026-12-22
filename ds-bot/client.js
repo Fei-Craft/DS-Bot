@@ -96846,9 +96846,13 @@ function effectiveMode(phone) {
   }
   return phone.server && phone.server !== OFFICIAL_RELAY ? "custom-relay" : "official";
 }
+function linkStopped(phone) {
+  return phone.on && (phone.status === "off" || phone.status === "stopped");
+}
 function statusText3(phone, mode) {
   if (phone.error) return hostText(phone.error);
   if (!phone.on) return t("Off");
+  if (linkStopped(phone)) return t("Not connected");
   if (phone.status === "online") {
     return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
   }
@@ -96998,7 +97002,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     const newlyFailed = Boolean(phone.error) && phone.error !== prev.error;
     const newlyOffline = phone.status === "offline" && prev.status !== "offline";
     const turnedOff = !phone.on && prev.on;
-    if (newlyFailed || newlyOffline || turnedOff) {
+    if (newlyFailed || newlyOffline || turnedOff || linkStopped(phone)) {
       wantPairRef.current = false;
       setWantPair(false);
       return;
@@ -97068,13 +97072,18 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       }
     }));
   };
+  const online = phone.on && phone.status === "online";
+  const offline = phone.on && phone.status === "offline";
+  const unavailable = offline || linkStopped(phone);
+  const needsSignIn = offline && showCloudRow && !cloudSignedIn && phone.authRequired;
+  const pairHint = mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? t("Set a wss:// Public address first") : needsSignIn ? t("Sign in required for this Relay Server") : unavailable ? statusText3(phone, mode) : null;
+  const pairLabel = unavailable ? t("Not connected") : online ? t("Show QR code") : phone.on ? t("Connecting…") : t("Turn on & pair");
   const startPair = () => {
-    if (readOnly || busy) return;
-    if (phone.on && phone.status === "online") {
+    if (readOnly || busy || unavailable) return;
+    if (online) {
       void run2(actions.phonePair());
       return;
     }
-    if (phone.on && phone.status === "offline") return;
     wantPairRef.current = true;
     setWantPair(true);
     if (!phone.on) {
@@ -97098,7 +97107,6 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       copyTimer.current = setTimeout(() => setCopiedKey(null), 2e3);
     }));
   };
-  const online = phone.on && phone.status === "online";
   let browserUrl = null;
   if (phone.pairing?.browserUri && phone.webSupported !== false) {
     try {
@@ -97563,10 +97571,10 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         {
           key: "qr",
           label: t("Show QR code"),
-          hint: mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? t("Set a wss:// Public address first") : null,
-          className: mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? "bt-phone-warn" : ""
+          hint: pairHint,
+          className: pairHint ? "bt-phone-warn" : ""
         },
-        wantPair ? [
+        wantPair && !unavailable ? [
           (0, import_react91.createElement)("span", { key: "wait", className: "bt-set-hint" }, t("Waiting for connection…")),
           (0, import_react91.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
             wantPairRef.current = false;
@@ -97575,9 +97583,9 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         ] : (0, import_react91.createElement)("button", {
           type: "button",
           className: "bt-send bt-soft-sm",
-          disabled: busy || readOnly || phone.on && phone.status === "offline" || online && !phone.server,
-          onClick: startPair
-        }, online ? t("Show QR code") : phone.on ? t("Connecting…") : t("Turn on & pair"))
+          disabled: busy || readOnly || unavailable && !needsSignIn || online && !phone.server,
+          onClick: needsSignIn ? () => actions.openSettings("account") : startPair
+        }, needsSignIn ? t("Sign in") : pairLabel)
       ),
       (0, import_react91.createElement)(
         Row4,
