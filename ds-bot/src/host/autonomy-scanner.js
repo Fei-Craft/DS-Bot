@@ -26,6 +26,7 @@ const SAFE_GIT_ARGS = [
   '-c', 'core.fsmonitor=false',
   '-c', 'core.hooksPath=/dev/null',
   '-c', 'core.untrackedCache=false',
+  '-c', 'core.pager=cat',
   '-c', 'protocol.ext.allow=never',
 ]
 const IS_WINDOWS_HOST = process.platform === 'win32'
@@ -36,6 +37,8 @@ function safeGitEnv() {
     GIT_CONFIG_GLOBAL: IS_WINDOWS_HOST ? 'NUL' : '/dev/null',
     GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0',
+    GIT_PAGER: 'cat',
+    GIT_EDITOR: 'true',
   }
 }
 
@@ -229,7 +232,163 @@ export function isGitMetadataPath(targetPath, { baseDir = null } = {}) {
   return false
 }
 
-const UNSAFE_GIT_CONFIG_RE = /\b(?:fsmonitor|hookspath|textconv|sshcommand|askpass|pager|editor|gitproxy)\s*=|^\s*\[(?:filter|include|includeIf|alias|difftool|mergetool|pager)\b|^\s*(?:external|cmd|command|clean|smudge|process)\s*=/im
+const GIT_CONFIG_FALSE_RE = /^(?:false|0|no|off|none)$/i
+const GIT_LFS_CLEAN_RE = /^git-lfs\s+clean(?:\s+--\s+%f)?$/i
+const GIT_LFS_SMUDGE_RE = /^git-lfs\s+smudge(?:\s+--\s+%f)?$/i
+const GIT_LFS_PROCESS_RE = /^git-lfs\s+filter-process$/i
+const SAFE_GIT_PAGER_RE = /^(?:false|0|no|off|cat|less|more|delta|bat|diff-so-fancy)(?:\s+[-A-Za-z0-9_=.,:/+]+)*$/i
+
+// Strip trailing inline comments outside double quotes and unquote simple INI string values.
+function normalizeGitConfigValue(raw) {
+  let out = ''
+  let inQuote = false
+  let escaped = false
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (escaped) { out += ch; escaped = false; continue }
+    if (ch === '\\' && inQuote) { escaped = true; continue }
+    if (ch === '"') { inQuote = !inQuote; continue }
+    if (!inQuote && (ch === '#' || ch === ';')) break
+    out += ch
+  }
+  return out.trim()
+}
+
+// INI-aware safety verifier for `.git/config`, `config.worktree`, `commondir/config`, and any
+// included config files: blocks repo-controlled executable directives (enabled `core.fsmonitor`,
+// custom `core.hooksPath`, `core.sshCommand`, `core.askPass`, `core.gitProxy`, `diff.external`,
+// `diff.*.textconv`/`command`, `merge.*.driver`, `credential.helper`, `gpg.program`, unsafe
+// `core.pager`, arbitrary `filter.*.{clean,smudge,process}`, `protocol.ext.allow = always`)
+// while permitting benign standard settings (`core.fsmonitor = false`, canonical `[filter "lfs"]`,
+// `core.editor`, safe `core.pager` like `less -FRX`/`cat`/`delta`, `[alias]`, `[difftool]`/`[mergetool]`,
+// and `[include]`/`[includeIf]` whose target file is absent or itself verified safe).
+function isGitConfigTextSafe(cfgText, cfgDir, visited, depth = 0) {
+  if (depth > 4) return false
+  let section = ''
+  let subsection = ''
+  const rawLines = String(cfgText ?? '').split(/\r?\n/)
+  const lines = []
+  let acc = ''
+  for (const rawLine of rawLines) {
+    acc = acc !== '' ? acc + rawLine : rawLine
+    if (/(?:^|[^\\])(?:\\\\)*\\$/.test(acc)) {
+      acc = acc.slice(0, -1)
+      continue
+    }
+    lines.push(acc)
+    acc = ''
+  }
+  if (acc !== '') lines.push(acc)
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith(';')) continue
+    const secMatch = /^\[([A-Za-z0-9.-]+)(?:\s+"([^"]*)")?\s*\]/.exec(trimmed)
+    if (secMatch) {
+      section = secMatch[1].toLowerCase()
+      subsection = secMatch[2] ?? ''
+      continue
+    }
+    const eqIdx = trimmed.indexOf('=')
+    const key = (eqIdx === -1 ? trimmed : trimmed.slice(0, eqIdx)).trim().toLowerCase()
+    const val = eqIdx === -1 ? 'true' : normalizeGitConfigValue(trimmed.slice(eqIdx + 1))
+    if (key === '') continue
+
+    if (section === 'include' || section === 'includeif') {
+      if (key === 'path' && val !== '') {
+        if (val.startsWith('~')) continue
+        const incPath = resolve(cfgDir, val)
+        if (!existsSync(incPath)) continue
+        let realInc = incPath
+        try { realInc = realpathSync(incPath) } catch { return false }
+        if (visited.has(realInc)) continue
+        visited.add(realInc)
+        let incText
+        try { incText = readFileSync(realInc, 'utf8') } catch { return false }
+        if (!isGitConfigTextSafe(incText, dirname(realInc), visited, depth + 1)) return false
+      }
+      continue
+    }
+
+    // Benign sections never executed by allowlisted read-only Git subcommands (`status`/`diff`/`log`/`branch`).
+    if (section === 'alias' || section === 'difftool' || section === 'mergetool') continue
+
+    if (section === 'core') {
+      if (key === 'fsmonitor') {
+        if (val !== '' && !GIT_CONFIG_FALSE_RE.test(val)) return false
+        continue
+      }
+      if (key === 'hookspath') {
+        if (val !== '' && val !== '/dev/null' && !GIT_CONFIG_FALSE_RE.test(val)) return false
+        continue
+      }
+      if (key === 'sshcommand' || key === 'askpass' || key === 'gitproxy') {
+        if (val !== '') return false
+        continue
+      }
+      if (key === 'pager') {
+        if (val !== '' && !SAFE_GIT_PAGER_RE.test(val)) return false
+        continue
+      }
+      continue
+    }
+
+    if (section === 'pager') {
+      if (val !== '' && !GIT_CONFIG_FALSE_RE.test(val) && !/^(?:true|1|yes|on)$/i.test(val) && !SAFE_GIT_PAGER_RE.test(val)) {
+        return false
+      }
+      continue
+    }
+
+    if (section === 'filter') {
+      if (key === 'clean' || key === 'smudge' || key === 'process') {
+        if (val === '') continue
+        const isSafeLfs = subsection.toLowerCase() === 'lfs' && (
+          (key === 'clean' && GIT_LFS_CLEAN_RE.test(val))
+          || (key === 'smudge' && GIT_LFS_SMUDGE_RE.test(val))
+          || (key === 'process' && GIT_LFS_PROCESS_RE.test(val))
+        )
+        if (!isSafeLfs) return false
+      }
+      continue
+    }
+
+    if (section === 'diff') {
+      if (key === 'external' || key === 'textconv' || key === 'command') {
+        if (val !== '') return false
+      }
+      continue
+    }
+
+    if (section === 'merge') {
+      if (key === 'driver' && val !== '') return false
+      continue
+    }
+
+    if (section === 'credential') {
+      if ((key === 'helper' || key === 'askpass') && val !== '') return false
+      continue
+    }
+
+    if (section === 'gpg') {
+      if (key === 'program' && val !== '') return false
+      continue
+    }
+
+    if (section === 'remote') {
+      if ((key === 'uploadpack' || key === 'receivepack' || key === 'proxy') && val !== '') return false
+      continue
+    }
+
+    if (section === 'protocol') {
+      if (subsection.toLowerCase() === 'ext' && key === 'allow' && val.toLowerCase() !== 'never') {
+        return false
+      }
+      continue
+    }
+  }
+  return true
+}
 
 function inspectGitDirConfigsSafe(gitDir) {
   const configPaths = [join(gitDir, 'config'), join(gitDir, 'config.worktree')]
@@ -238,10 +397,15 @@ function inspectGitDirConfigsSafe(gitDir) {
     const commonRel = readFileSync(commonDirFile, 'utf8').trim()
     if (commonRel !== '') configPaths.push(join(resolve(gitDir, commonRel), 'config'))
   }
+  const visited = new Set()
   for (const cfgPath of configPaths) {
     if (!existsSync(cfgPath)) continue
-    const cfg = readFileSync(cfgPath, 'utf8')
-    if (UNSAFE_GIT_CONFIG_RE.test(cfg)) return false
+    let realCfg = cfgPath
+    try { realCfg = realpathSync(cfgPath) } catch { return false }
+    if (visited.has(realCfg)) continue
+    visited.add(realCfg)
+    const cfg = readFileSync(realCfg, 'utf8')
+    if (!isGitConfigTextSafe(cfg, dirname(realCfg), visited, 0)) return false
   }
   return true
 }

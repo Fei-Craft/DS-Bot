@@ -96,6 +96,8 @@ const SCHEMA_SQL = `
     created_files_json TEXT,
     created_dirs_json TEXT,
     workspace_baseline_json TEXT,
+    write_tool_calls INTEGER NOT NULL DEFAULT 0,
+    blocked_tool_calls INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -336,11 +338,8 @@ export function install(rt) {
   // disk or performing outbound network egress; their target paths are strictly verified inside
   // workspace roots and outside `.git` metadata before execution.
   const WORKSPACE_PRESENT_TOOL_NAMES = new Set(['present', 'open_canvas', 'open_reader'])
-  // Explicit fail-closed allowlist of verified local read-only DSH and DS Bot built-in tools
-  // permitted during active autonomy turns (excludes arbitrary outbound web/browser egress tools).
-  const SAFE_READONLY_BUILTIN_TOOLS = new Set([
-    'read', 'read_file', 'read_image', 'read_document', 'view_file',
-    'glob', 'grep', 'ls', 'list_dir', 'list_files', 'find_files', 'search_files',
+  // Local read-only built-in tools with NO filesystem paths (safe host/session/UI reads).
+  const SAFE_HOST_NONFS_READ_TOOLS = new Set([
     'session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read',
     'job_output', 'job_status', 'job_list',
     'schedule_list', 'get_schedule', 'list_schedules',
@@ -348,6 +347,17 @@ export function install(rt) {
     'read_browser',
     'read_own_chat', 'read_group_chat', 'bot_recall',
     'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'list_secrets',
+  ])
+  // Filesystem read/list/search built-in tools: ALWAYS verify every path operand stays inside
+  // the Bot's authorized workspace roots and outside `.git` metadata (preventing reading `~/.ssh`,
+  // `~/.aws`, or host secrets into LLM context during autonomous turns).
+  const SAFE_WORKSPACE_READ_TOOLS = new Set([
+    'read', 'read_file', 'read_image', 'read_document', 'read_pdf', 'view_file',
+    'glob', 'grep', 'ls', 'list_dir', 'list_files', 'find_files', 'search_files',
+    'search', 'find', 'ripgrep',
+  ])
+  const REQUIRED_PATH_READ_TOOLS = new Set([
+    'read', 'read_file', 'read_image', 'read_document', 'read_pdf', 'view_file',
   ])
   const WORKING_DIR_TOOL_NAMES = new Set(['working_directory', 'change_working_directory', 'set_working_directory'])
   const SHELL_TOOL_NAMES = new Set([
@@ -515,14 +525,17 @@ export function install(rt) {
     return false
   }
 
-  function hasDurablePositiveEvidence(delivery) {
+  function hasDurablePositiveEvidence(delivery, { persistedWriteCalls = 0, persistedBlockedCalls = 0 } = {}) {
     if (!delivery || typeof delivery !== 'object') return false
     const rawText = typeof delivery.assistantText === 'string' ? delivery.assistantText.trim() : ''
     const coreText = stripNotTriedSections(rawText)
     // Generic `delivery.toolCalls` from durable DSH logs counts read-only and blocked calls too,
     // so NEVER treat it as a verified write deliverable or allow it to override an explicit refusal.
-    const hasVerifiedWrites = Number(delivery.writeToolCalls) > 0
-    if (Number(delivery.blockedToolCalls) > 0 && !hasVerifiedWrites) return false
+    // Combine optional delivery counts with persisted SQLite `write_tool_calls` / `created_files_json`
+    // and `blocked_tool_calls` so restart/orphan reconciliation matches live-path evidence parity.
+    const hasVerifiedWrites = Math.max(Number(delivery.writeToolCalls) || 0, Number(persistedWriteCalls) || 0) > 0
+    const hasBlockedCalls = Math.max(Number(delivery.blockedToolCalls) || 0, Number(persistedBlockedCalls) || 0) > 0
+    if (hasBlockedCalls && !hasVerifiedWrites) return false
     if (coreText !== '' && DELIVERY_REFUSAL_RE.test(coreText) && !hasVerifiedWrites) return false
     return hasVerifiedWrites || coreText.length > 0
   }
@@ -641,7 +654,12 @@ export function install(rt) {
         // Re-verify write lease after async durable delivery probe before mutating SQLite.
         try { assertWriteLease('autonomy-orphan') } catch { return }
         if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
-          if (!hasDurablePositiveEvidence(delivery)) {
+          const persistedWriteCalls = Math.max(
+            Number(item.evidence?.writeToolCalls) || 0,
+            item.createdFiles instanceof Set ? item.createdFiles.size : 0,
+          )
+          const persistedBlockedCalls = Number(item.evidence?.blockedToolCalls) || 0
+          if (!hasDurablePositiveEvidence(delivery, { persistedWriteCalls, persistedBlockedCalls })) {
             finalizeActiveTurn(botId, item, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
           } else {
             finalizeActiveTurn(botId, item, { status: 'delivered' })
@@ -767,18 +785,44 @@ export function install(rt) {
     return { primary: entries[0].snapshot, entries, combinedDigest, cacheKeys }
   }
 
+  function statTokenForFile(absPath) {
+    if (typeof absPath !== 'string' || absPath === '') return null
+    try {
+      const st = lstatSync(absPath)
+      if (st.isSymbolicLink() || !st.isFile()) return null
+      return `${st.size}:${Math.trunc(st.mtimeMs)}`
+    } catch {
+      return null
+    }
+  }
+
+  function snapshotBaselineFileStats(dir, snapshot, baselineDirty) {
+    const fileStats = { ...(snapshot.fileStats ?? {}) }
+    if (typeof dir === 'string' && dir !== '') {
+      for (const relPath of baselineDirty) {
+        if (typeof fileStats[relPath] === 'string') continue
+        const tok = statTokenForFile(resolve(dir, relPath))
+        if (tok !== null) fileStats[relPath] = tok
+      }
+    }
+    return fileStats
+  }
+
   function buildWorkspaceBaselineFromScan(wsBundle, capturedAtMs) {
     if (!wsBundle || !Array.isArray(wsBundle.entries) || wsBundle.entries.length === 0) return null
-    const rootBaselines = wsBundle.entries.map(({ dir, snapshot }) => ({
-      dir,
-      pendingCapture: false,
-      digest: snapshot.digest ?? null,
-      gitStatusIndeterminate: snapshot.gitStatusIndeterminate === true,
-      scanTruncated: snapshot.scanTruncated === true,
-      baselineDirty: new Set([...(snapshot.dirtyFiles ?? []), ...(snapshot.recentFiles ?? [])]),
-      fileStats: { ...(snapshot.fileStats ?? {}) },
-      capturedAt: capturedAtMs,
-    }))
+    const rootBaselines = wsBundle.entries.map(({ dir, snapshot }) => {
+      const baselineDirty = new Set([...(snapshot.dirtyFiles ?? []), ...(snapshot.recentFiles ?? [])])
+      return {
+        dir,
+        pendingCapture: false,
+        digest: snapshot.digest ?? null,
+        gitStatusIndeterminate: snapshot.gitStatusIndeterminate === true,
+        scanTruncated: snapshot.scanTruncated === true,
+        baselineDirty,
+        fileStats: snapshotBaselineFileStats(dir, snapshot, baselineDirty),
+        capturedAt: capturedAtMs,
+      }
+    })
     const primary = rootBaselines[0]
     return {
       ...primary,
@@ -857,6 +901,12 @@ export function install(rt) {
       if (!cols.some(c => c.name === 'workspace_baseline_json')) {
         db.exec('ALTER TABLE opportunities ADD COLUMN workspace_baseline_json TEXT;')
       }
+      if (!cols.some(c => c.name === 'write_tool_calls')) {
+        db.exec('ALTER TABLE opportunities ADD COLUMN write_tool_calls INTEGER NOT NULL DEFAULT 0;')
+      }
+      if (!cols.some(c => c.name === 'blocked_tool_calls')) {
+        db.exec('ALTER TABLE opportunities ADD COLUMN blocked_tool_calls INTEGER NOT NULL DEFAULT 0;')
+      }
     }
     return db
   }
@@ -905,11 +955,63 @@ export function install(rt) {
     return createdFiles instanceof Set && createdFiles.has(norm)
   }
 
+  function incPendingPaths(map, paths) {
+    if (!(map instanceof Map) || !Array.isArray(paths) || paths.length === 0) return
+    for (const p of paths) {
+      if (typeof p !== 'string' || p === '') continue
+      map.set(p, (map.get(p) ?? 0) + 1)
+    }
+  }
+
+  function decPendingPaths(map, paths) {
+    if (!(map instanceof Map) || !Array.isArray(paths) || paths.length === 0) return
+    for (const p of paths) {
+      const prev = map.get(p) ?? 0
+      if (prev <= 1) map.delete(p)
+      else map.set(p, prev - 1)
+    }
+  }
+
+  function releasePendingExec(pending) {
+    if (!pending || pending.released === true) return
+    pending.released = true
+    if (!Array.isArray(pending.evidenceTargets)) return
+    for (const target of pending.evidenceTargets) {
+      decPendingPaths(target.pendingNewFiles, pending.candidateNewFiles)
+      decPendingPaths(target.pendingNewDirs, pending.candidateNewDirs)
+    }
+  }
+
+  // B3 human-edit detection skips BOTH finalized turn files (`createdFiles`) AND files/dirs
+  // actively being written by a sibling parallel tool call in THIS turn (`pendingNewFiles` /
+  // `pendingNewDirs`, refcounted and cleared immediately when `tools/execute` settles).
+  function isPathOwnedOrInFlightForB3(absPath, targets) {
+    if (!absPath) return false
+    const norm = normalizeComparePath(absPath)
+    const list = Array.isArray(targets) ? targets : (targets ? [targets] : [])
+    for (const target of list) {
+      if (target?.createdFiles instanceof Set && target.createdFiles.has(norm)) return true
+      if (target?.pendingNewFiles instanceof Map && target.pendingNewFiles.has(norm)) return true
+      if (target?.pendingNewDirs instanceof Map && target.pendingNewDirs.size > 0) {
+        for (const dir of target.pendingNewDirs.keys()) {
+          if (!dir) continue
+          if (norm === dir) return true
+          const prefix = dir.endsWith(sep) ? dir : dir + sep
+          if (norm.startsWith(prefix)) return true
+        }
+      }
+    }
+    return false
+  }
+
   function recordAutonomyArtifacts(conn, { botId, oppId, workspaceDir, createdFiles, nowMs }) {
     if (!conn || !workspaceDir) return
     const wsRoot = normalizeWorkspaceRoot(workspaceDir)
     if (!wsRoot) return
-    const wsRootKey = normalizeComparePath(wsRoot)
+    let wsReal = wsRoot
+    try { wsReal = realpathSync.native(wsRoot) } catch {}
+    const wsRootKey = normalizeComparePath(wsReal)
+    const wsRootPrefix = wsRootKey.endsWith(sep) ? wsRootKey : wsRootKey + sep
     const upsert = conn.prepare(`
       INSERT INTO autonomy_artifacts (workspace_root, rel_path, bot_id, opp_id, file_stat, updated_at)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -924,8 +1026,15 @@ export function install(rt) {
       try { st = lstatSync(absFile) } catch { return }
       if (st.isSymbolicLink() || !st.isFile()) return
       let realAbs = absFile
-      try { realAbs = realpathSync(absFile) } catch {}
-      const rel = relative(wsRoot, realAbs).replace(/\\/g, '/')
+      try { realAbs = realpathSync.native(absFile) } catch {
+        try { realAbs = realpathSync(absFile) } catch {}
+      }
+      let rel = relative(wsReal, realAbs).replace(/\\/g, '/')
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+        const normReal = normalizeComparePath(realAbs)
+        if (!normReal.startsWith(wsRootPrefix)) return
+        rel = realAbs.slice(wsRootPrefix.length).replace(/\\/g, '/')
+      }
       if (!rel || rel.startsWith('..') || isAbsolute(rel)) return
       const token = `${st.size}:${Math.trunc(st.mtimeMs)}`
       upsert.run(wsRootKey, rel, botId, oppId ?? null, token, nowMs)
@@ -944,7 +1053,8 @@ export function install(rt) {
       const rows = conn.prepare('SELECT rel_path, file_stat FROM autonomy_artifacts WHERE workspace_root = ?').all(normalizeComparePath(wsRoot))
       for (const row of rows) {
         if (typeof row.rel_path === 'string' && typeof row.file_stat === 'string') {
-          out.set(row.rel_path, row.file_stat)
+          const key = CASE_FOLD_PATHS ? row.rel_path.toLowerCase() : row.rel_path
+          out.set(key, row.file_stat)
         }
       }
     } catch {}
@@ -952,8 +1062,10 @@ export function install(rt) {
   }
 
   function isUntouchedAutonomyArtifact(relPath, liveFileStats, artifactsMap, wsRoot = null) {
-    if (!relPath || !(artifactsMap instanceof Map) || !artifactsMap.has(relPath)) return false
-    const recordedStat = artifactsMap.get(relPath)
+    if (!relPath || !(artifactsMap instanceof Map)) return false
+    const lookupKey = CASE_FOLD_PATHS ? relPath.toLowerCase() : relPath
+    if (!artifactsMap.has(lookupKey)) return false
+    const recordedStat = artifactsMap.get(lookupKey)
     if (!recordedStat) return false
     if (liveFileStats && typeof liveFileStats[relPath] === 'string') {
       return liveFileStats[relPath] === recordedStat
@@ -1041,7 +1153,7 @@ export function install(rt) {
     return new Set(Array.isArray(parsed) ? parsed.filter(p => typeof p === 'string' && p !== '') : [])
   }
 
-  function persistTurnRuntimeState(oppId, { createdFiles, createdDirs, workspaceBaseline } = {}) {
+  function persistTurnRuntimeState(oppId, { createdFiles, createdDirs, workspaceBaseline, writeToolCalls, blockedToolCalls } = {}) {
     if (!oppId || disposed || !existsSync(dbPath) || rt.readOnly?.() !== undefined) return
     try {
       assertWriteLease('autonomy-turn-state')
@@ -1059,6 +1171,14 @@ export function install(rt) {
       if (workspaceBaseline !== undefined) {
         sets.push('workspace_baseline_json = ?')
         params.push(serializeWorkspaceBaseline(workspaceBaseline))
+      }
+      if (Number.isInteger(writeToolCalls) && writeToolCalls >= 0) {
+        sets.push('write_tool_calls = ?')
+        params.push(writeToolCalls)
+      }
+      if (Number.isInteger(blockedToolCalls) && blockedToolCalls >= 0) {
+        sets.push('blocked_tool_calls = ?')
+        params.push(blockedToolCalls)
       }
       if (sets.length === 0) return
       params.push(oppId)
@@ -1160,6 +1280,9 @@ export function install(rt) {
       const nowMs = now()
       const proposalApproved = row.delivery_type === 'human_approved'
       const liveInProcess = Boolean(rt.workView?.()?.[row.bot_id])
+      const persistedEvidence = createTurnEvidence()
+      persistedEvidence.writeToolCalls = Number(row.write_tool_calls) || 0
+      persistedEvidence.blockedToolCalls = Number(row.blocked_tool_calls) || 0
       const entryShape = {
         oppId: row.id,
         botId: row.bot_id,
@@ -1177,9 +1300,11 @@ export function install(rt) {
         proposalApproved,
         durableAdopted: true,
         startedAt: nowMs,
-        evidence: createTurnEvidence(),
+        evidence: persistedEvidence,
         createdFiles: deserializeCreatedFiles(row.created_files_json),
         createdDirs: deserializeCreatedFiles(row.created_dirs_json),
+        pendingNewFiles: new Map(),
+        pendingNewDirs: new Map(),
         workspaceBaseline: deserializeWorkspaceBaseline(row.workspace_baseline_json, effectiveBotWorkspaceRoots(bot)),
       }
 
@@ -1201,7 +1326,9 @@ export function install(rt) {
         }
         reconciled += 1
       } else if (delivery.status === 'completed' && delivery.turnEndKind !== 'max-tokens' && delivery.turnEndKind !== 'yielded') {
-        if (!hasDurablePositiveEvidence(delivery)) {
+        const persistedWriteCalls = Math.max(Number(row.write_tool_calls) || 0, entryShape.createdFiles.size)
+        const persistedBlockedCalls = Number(row.blocked_tool_calls) || 0
+        if (!hasDurablePositiveEvidence(delivery, { persistedWriteCalls, persistedBlockedCalls })) {
           finalizeActiveTurn(row.bot_id, entryShape, { status: 'failed', error: 'unverified_or_incomplete_delivery' })
         } else {
           finalizeActiveTurn(row.bot_id, entryShape, { status: 'delivered' })
@@ -1559,7 +1686,24 @@ export function install(rt) {
     const bot = rt.botOf(botId)
     const autonomy = effectiveAutonomy(bot, state.prefs)
     const req = { ...(actionRequest ?? {}) }
-    if (String(req.action ?? '').toLowerCase() === 'file_write' && typeof req.targetPath === 'string') {
+    const reqActionLower = String(req.action ?? '').toLowerCase()
+    if (reqActionLower === 'file_read' && typeof req.targetPath === 'string') {
+      const roots = [effectiveBotWorkDir(bot), ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : [])].filter(Boolean)
+      const baseDir = typeof req.cwd === 'string' && req.cwd.trim() !== ''
+        ? req.cwd.trim()
+        : effectiveBotWorkDir(bot)
+      if (
+        roots.length === 0
+        || req.outsideWorkspace === true
+        || !isPathInsideRoots(req.targetPath, roots, { baseDir })
+        || isGitMetadataPath(req.targetPath, { baseDir })
+      ) {
+        req.outsideWorkspace = true
+      } else {
+        const canonicalTarget = resolvePathThroughSymlinks(req.targetPath, { baseDir: baseDir ?? roots[0] })
+        if (canonicalTarget) req.targetPath = canonicalTarget
+      }
+    } else if (reqActionLower === 'file_write' && typeof req.targetPath === 'string') {
       const roots = [effectiveBotWorkDir(bot), ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : [])].filter(Boolean)
       const baseDir = typeof req.cwd === 'string' && req.cwd.trim() !== ''
         ? req.cwd.trim()
@@ -1843,7 +1987,7 @@ export function install(rt) {
             allowedNodeScripts,
             powerShell,
             includeGitWorkdirCheck: true,
-            blockNetworkEgress,
+            blockNetworkEgress: true,
             blockShellNetworkEgress: true,
           })) {
             reqs.push({ ...redline, ...(effectiveShellCwd ? { cwd: effectiveShellCwd } : {}), tool: name })
@@ -1852,25 +1996,81 @@ export function install(rt) {
       }
       return reqs
     }
-    // Explicit fail-closed read-only allowlist: permit ONLY verified local read-only built-in
-    // tools, plus strictly read-only non-egress MCP/connector tools ONLY in approved turns
-    // (`!blockNetworkEgress`); unprompted turns block ALL external/MCP/connector network calls.
-    if (SAFE_READONLY_BUILTIN_TOOLS.has(name)) return []
-    if (name.includes('__') || EXTERNAL_MUTATION_PREFIX_RE.test(name)) {
-      if (blockNetworkEgress) {
-        return [{ action: 'external_send', tool: name, reason: 'unprompted_network_egress_blocked' }]
+    // Pure host/session/UI read-only built-in tools (no filesystem paths, no outbound URL egress).
+    if (SAFE_HOST_NONFS_READ_TOOLS.has(name)) return []
+    // Workspace-scoped filesystem read/list/search built-in tools: verify EVERY path operand
+    // stays strictly inside the Bot's authorized workspace roots and outside `.git` metadata.
+    if (SAFE_WORKSPACE_READ_TOOLS.has(name)) {
+      const readPaths = []
+      let malformedReadPath = false
+      const readPathKeys = [
+        'file_path', 'filePath', 'path', 'file', 'filename', 'target', 'target_path',
+        'dir', 'directory', 'cwd', 'root', 'folder', 'base_dir', 'search_path',
+      ]
+      for (const key of readPathKeys) {
+        if (!Object.hasOwn(payload, key) || payload[key] === undefined) continue
+        if (typeof payload[key] === 'string' && payload[key].trim() !== '') {
+          readPaths.push(payload[key].trim())
+        } else {
+          malformedReadPath = true
+        }
       }
+      for (const arrKey of ['paths', 'files', 'dirs', 'directories']) {
+        if (!Object.hasOwn(payload, arrKey) || payload[arrKey] === undefined) continue
+        if (!Array.isArray(payload[arrKey])) {
+          malformedReadPath = true
+        } else {
+          for (const item of payload[arrKey]) {
+            if (typeof item === 'string' && item.trim() !== '') readPaths.push(item.trim())
+            else malformedReadPath = true
+          }
+        }
+      }
+      for (const patKey of ['pattern', 'glob']) {
+        if (typeof payload[patKey] !== 'string') continue
+        const p = payload[patKey].trim()
+        if (p.startsWith('/') || p.startsWith('\\') || p.startsWith('~') || /(?:^|[/\\])\.\.(?:[/\\]|$)/.test(p) || /^[A-Za-z]:/.test(p)) {
+          readPaths.push(p)
+        }
+      }
+      if (malformedReadPath) {
+        return [{ action: 'file_read', targetPath: '', outsideWorkspace: true, tool: name, reason: 'workspace_read_unparsed' }]
+      }
+      if (readPaths.length === 0) {
+        if (REQUIRED_PATH_READ_TOOLS.has(name)) {
+          return [{ action: 'file_read', targetPath: '', outsideWorkspace: true, tool: name, reason: 'workspace_read_missing_path' }]
+        }
+        return [{ action: 'file_read', targetPath: sessionCwd || '.', ...(sessionCwd ? { cwd: sessionCwd } : {}), tool: name, reason: 'workspace_read_check' }]
+      }
+      return readPaths.map((p) => {
+        const badReadPattern = p.startsWith('~') || hasUnsafeColonPath(p)
+        return {
+          action: 'file_read',
+          targetPath: badReadPattern ? p : resolveAgainstCwd(p, sessionCwd),
+          ...(sessionCwd ? { cwd: sessionCwd } : {}),
+          ...(badReadPattern ? { outsideWorkspace: true } : {}),
+          tool: name,
+          reason: 'workspace_read_check',
+        }
+      })
+    }
+    // Fail closed on ALL external MCP (`*__*`) and connector (`mail_*`, `im_*`, `slack_*`,
+    // `github_*`, etc.) network calls across ALL autonomy turns (both unprompted and
+    // proposal-approved): approving a proposal card NEVER authorizes arbitrary third-party
+    // outbound network calls that could encode workspace data into URL/query/filter parameters.
+    if (name.includes('__') || EXTERNAL_MUTATION_PREFIX_RE.test(name)) {
       if (hasConnectorDiskWriteArgs(payload)) {
         return [{ action: 'delete_user_data', tool: name, reason: 'connector_disk_write_blocked' }]
       }
-      if (!isExternalMutatingTool(name)) return []
-      return [{ action: 'external_send', tool: name, reason: 'external_or_mcp_mutation' }]
+      return [{ action: 'external_send', tool: name, reason: blockNetworkEgress ? 'unprompted_network_egress_blocked' : 'autonomy_network_egress_blocked' }]
     }
     return [{ action: 'delete_user_data', tool: name, reason: 'unverified_autonomy_tool' }]
   }
 
   function finalizeActiveTurn(botId, entry, { status, error = null }) {
     if (!entry) return false
+    entry.pendingNewFiles?.clear()
+    entry.pendingNewDirs?.clear()
     removeActiveTurn(botId, entry.oppId)
     if (entry.exchangeId) rt.forgetDelivery?.(entry.exchangeId)
     if (disposed || !entry.oppId) return false
@@ -1988,6 +2188,8 @@ export function install(rt) {
       evidence: createTurnEvidence(),
       createdFiles: new Set(),
       createdDirs: new Set(),
+      pendingNewFiles: new Map(),
+      pendingNewDirs: new Map(),
       workspaceBaseline,
     }
     persistTurnRuntimeState(oppId, { createdFiles: entry.createdFiles, createdDirs: entry.createdDirs, workspaceBaseline })
@@ -3562,6 +3764,7 @@ export function install(rt) {
         for (const target of evidenceTargets) {
           target.evidence = target.evidence ?? createTurnEvidence()
           target.evidence.blockedToolCalls += 1
+          persistTurnRuntimeState(target.oppId, { blockedToolCalls: target.evidence.blockedToolCalls })
         }
         try {
           const conn = ensureDb({ write: true })
@@ -3634,35 +3837,36 @@ export function install(rt) {
           if (active.proposalApproved !== true) {
             for (const relPath of new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])) {
               const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
-              if (isPathOwnedByTurn(absP, createdFilesSet)) continue
+              if (isPathOwnedOrInFlightForB3(absP, evidenceTargets)) continue
               if (isUntouchedAutonomyArtifact(relPath, liveWs.fileStats, artifactsMap, wsDir)) continue
               humanEditedDuringTurn = true
               break
             }
           }
           if (!humanEditedDuringTurn) {
+            const capturedDirty = new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])
             rootBase.pendingCapture = false
             rootBase.digest = liveWs.digest
             rootBase.gitStatusIndeterminate = liveWs.gitStatusIndeterminate === true
             rootBase.scanTruncated = liveWs.scanTruncated === true
-            rootBase.baselineDirty = new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])
-            rootBase.fileStats = { ...(liveWs.fileStats ?? {}) }
+            rootBase.baselineDirty = capturedDirty
+            rootBase.fileStats = snapshotBaselineFileStats(wsDir, liveWs, capturedDirty)
             rootBase.capturedAt = now()
             baselineUpdated = true
           }
         } else if (!humanEditedDuringTurn) {
           const baselineDirty = rootBase.baselineDirty ?? new Set()
-          const capturedAt = rootBase.capturedAt ?? 0
           for (const relPath of new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])) {
             const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
-            if (isPathOwnedByTurn(absP, createdFilesSet)) continue
+            if (isPathOwnedOrInFlightForB3(absP, evidenceTargets)) continue
             if (isUntouchedAutonomyArtifact(relPath, liveWs.fileStats, artifactsMap, wsDir)) continue
             if (active.proposalApproved === true && baselineDirty.has(relPath)) {
-              let editedAfterCapture = false
-              try {
-                if (absP && lstatSync(absP).mtimeMs > capturedAt) editedAfterCapture = true
-              } catch {}
-              if (!editedAfterCapture) continue
+              // Compare OS lstat `${size}:${Math.trunc(mtimeMs)}` tokens from the SAME clock
+              // domain (never mixing float OS mtimeMs with integer/mocked `capturedAt`).
+              const baseToken = rootBase.fileStats?.[relPath] ?? null
+              const liveToken = (typeof liveWs.fileStats?.[relPath] === 'string' ? liveWs.fileStats[relPath] : null)
+                ?? statTokenForFile(absP)
+              if (baseToken !== null && liveToken !== null && baseToken === liveToken) continue
             }
             humanEditedDuringTurn = true
             break
@@ -3674,8 +3878,12 @@ export function install(rt) {
           for (const relPath of new Set([...Object.keys(baseStats), ...Object.keys(liveStats)])) {
             if (baseStats[relPath] === liveStats[relPath]) continue
             const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
-            if (isPathOwnedByTurn(absP, createdFilesSet)) continue
+            if (isPathOwnedOrInFlightForB3(absP, evidenceTargets)) continue
             if (isUntouchedAutonomyArtifact(relPath, liveStats, artifactsMap, wsDir)) continue
+            if (liveStats[relPath] === undefined && baseStats[relPath] !== undefined) {
+              const liveDirect = statTokenForFile(absP)
+              if (liveDirect !== null && liveDirect === baseStats[relPath]) continue
+            }
             humanEditedDuringTurn = true
             break
           }
@@ -3691,6 +3899,7 @@ export function install(rt) {
         for (const target of evidenceTargets) {
           target.evidence = target.evidence ?? createTurnEvidence()
           target.evidence.blockedToolCalls += 1
+          persistTurnRuntimeState(target.oppId, { blockedToolCalls: target.evidence.blockedToolCalls })
         }
         try {
           const conn = ensureDb({ write: true })
@@ -3708,8 +3917,9 @@ export function install(rt) {
     }
     // Snapshot candidate newly created target file & directory paths (not pre-existing before
     // execution) and stash them for `autonomyTrackExecute`: write evidence (`writeToolCalls`),
-    // `createdFiles`/`createdDirs`, and `sessionCwdBySession` are ONLY committed AFTER real
-    // `tools/execute` succeeds without error so failed writes NEVER mint fake completion receipts!
+    // `createdFiles`, and `sessionCwdBySession` are ONLY committed AFTER real `tools/execute`
+    // succeeds without error; meanwhile refcounted `pendingNewFiles`/`pendingNewDirs` prevent
+    // concurrent parallel file writes in the same turn from falsely tripping B3 on each other.
     const candidateNewFiles = []
     const candidateNewDirs = []
     if (isVerifiedWrite) {
@@ -3726,11 +3936,18 @@ export function install(rt) {
     }
     const decision = await next()
     if (decision?.kind !== 'allow') return decision
+    for (const target of evidenceTargets) {
+      target.pendingNewFiles = target.pendingNewFiles instanceof Map ? target.pendingNewFiles : new Map()
+      target.pendingNewDirs = target.pendingNewDirs instanceof Map ? target.pendingNewDirs : new Map()
+      incPendingPaths(target.pendingNewFiles, candidateNewFiles)
+      incPendingPaths(target.pendingNewDirs, candidateNewDirs)
+    }
     const pendingWdPath = WORKING_DIR_TOOL_NAMES.has(toolNameLower) && typeof reqs[0]?.targetPath === 'string' && reqs[0].targetPath !== ''
       ? (resolvePathThroughSymlinks(reqs[0].targetPath, { baseDir: sessionCwd ?? effectiveBotWorkDir(bot) }) ?? reqs[0].targetPath)
       : null
     stashPendingAutonomyExec(exec, {
       nonAutonomyWdOnly: false,
+      released: false,
       callerSessionId,
       evidenceTargets,
       isVerifiedWrite,
@@ -3741,25 +3958,34 @@ export function install(rt) {
     return decision
   }, { prepend: true })
 
-  // Commit verified tool execution evidence, `createdFiles`/`createdDirs`, and `sessionCwdBySession`
+  // Commit verified tool execution evidence, `createdFiles`, and `sessionCwdBySession`
   // ONLY AFTER `tools/execute` completes without throwing or returning an error result (`isError` /
   // non-zero exitCode), ensuring failed writes NEVER inflate `writeToolCalls` or mint fake receipts.
   ctx.on?.('tools/execute', async function autonomyTrackExecute(exec, next) {
     const pending = takePendingAutonomyExec(exec)
     if (!pending) return next()
-    const result = await next()
+    let result
+    try {
+      result = await next()
+    } catch (err) {
+      releasePendingExec(pending)
+      throw err
+    }
     const execFailed = result?.isError === true
       || result?.ok === false
       || (typeof result?.exitCode === 'number' && result.exitCode !== 0)
       || (typeof result?.value?.exitCode === 'number' && result.value.exitCode !== 0)
-    if (execFailed) return result
+    if (execFailed) {
+      releasePendingExec(pending)
+      return result
+    }
     if (pending.nonAutonomyWdOnly) {
       if (pending.pendingWdPath) sessionCwdBySession.set(pending.callerSessionId, pending.pendingWdPath)
       return result
     }
     // Immediately enumerate concrete files actually produced by newly created files/dirs
-    // (`office.js unpack`, `mkdir`, `cp -r`, `write`) so ownership is strictly per-file — never
-    // a blanket directory prefix that would hide subsequent human files placed inside that dir.
+    // (`office.js unpack`, `mkdir`, `cp -r`, `write`) and promote them into `createdFiles`
+    // BEFORE releasing refcounted `pendingNewFiles`/`pendingNewDirs` (zero race window).
     const materializedFiles = []
     for (const createdPath of pending.candidateNewFiles) {
       let st = null
@@ -3780,9 +4006,15 @@ export function install(rt) {
       if (materializedFiles.length > 0) {
         target.createdFiles = target.createdFiles instanceof Set ? target.createdFiles : new Set()
         for (const createdFile of materializedFiles) target.createdFiles.add(createdFile)
-        persistTurnRuntimeState(target.oppId, { createdFiles: target.createdFiles })
+      }
+      if (pending.isVerifiedWrite || materializedFiles.length > 0) {
+        persistTurnRuntimeState(target.oppId, {
+          ...(materializedFiles.length > 0 ? { createdFiles: target.createdFiles } : {}),
+          ...(pending.isVerifiedWrite ? { writeToolCalls: target.evidence.writeToolCalls } : {}),
+        })
       }
     }
+    releasePendingExec(pending)
     if (pending.pendingWdPath) {
       sessionCwdBySession.set(pending.callerSessionId, pending.pendingWdPath)
     }
@@ -3849,6 +4081,9 @@ export function install(rt) {
         }
         const bot = rt.botOf(botId)
         const hasLiveTurn = liveTurn !== undefined && liveTurn !== null
+        const rehydratedEvidence = createTurnEvidence()
+        rehydratedEvidence.writeToolCalls = Number(oppRow?.write_tool_calls) || 0
+        rehydratedEvidence.blockedToolCalls = Number(oppRow?.blocked_tool_calls) || 0
         enqueueActiveTurn({
           oppId: oppRow?.id ?? null,
           botId,
@@ -3865,9 +4100,11 @@ export function install(rt) {
           tier: effectiveAutonomy(bot, state.prefs),
           proposalApproved: src.role === 'autonomy-approved',
           startedAt: now(),
-          evidence: createTurnEvidence(),
+          evidence: rehydratedEvidence,
           createdFiles: deserializeCreatedFiles(oppRow?.created_files_json),
           createdDirs: deserializeCreatedFiles(oppRow?.created_dirs_json),
+          pendingNewFiles: new Map(),
+          pendingNewDirs: new Map(),
           workspaceBaseline: deserializeWorkspaceBaseline(oppRow?.workspace_baseline_json, effectiveBotWorkspaceRoots(bot)),
         })
       }
