@@ -181,7 +181,7 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   for (const name of ['api-endpoint.json', 'api-tokens.json', 'api-token-usage.json', 'api-audit.jsonl', 'api-config.json', 'api-runs.json', 'api-uploads']) {
     assert.ok(lists.apiFileNames.includes(name), `apiFileNames missing ${name}`)
   }
-  for (const db of ['chat-index.sqlite', 'usage.sqlite']) {
+  for (const db of ['chat-index.sqlite', 'usage.sqlite', 'autonomy.sqlite']) {
     for (const suffix of ['', ...SQLITE_SIDECAR_SUFFIXES]) {
       assert.ok(lists.hostProtectedBotHomeFiles.includes(`${db}${suffix}`), `hostProtectedBotHomeFiles missing ${db}${suffix}`)
       assert.ok(lists.sharedBotHomeFiles.includes(`${db}${suffix}`), `sharedBotHomeFiles missing ${db}${suffix}`)
@@ -190,7 +190,7 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   for (const suffix of ['', ...SQLITE_SIDECAR_SUFFIXES]) {
     assert.ok(lists.apiProtectedFiles.includes(`coordination.sqlite${suffix}`), `apiProtectedFiles missing coordination.sqlite${suffix}`)
   }
-  for (const file of ['state.json', 'state.lock', 'secrets.json', 'secrets.lock', 'phone.json', 'plugin-kill-list.json', 'ui-plugin-consent.json', '.env']) {
+  for (const file of ['state.json', 'state.lock', 'secrets.json', 'secrets.lock', 'autonomy-receipt.key', 'phone.json', 'plugin-kill-list.json', 'ui-plugin-consent.json', '.env']) {
     assert.ok(lists.hostProtectedBotHomeFiles.includes(file), `hostProtectedBotHomeFiles missing ${file}`)
   }
   assert.equal(manifestEntry('connectors')?.privacyTier, 'host', 'connector credential stores are host-owned in every team')
@@ -202,6 +202,8 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   assert.ok(lists.hostGenericFiles.includes('connectors'), 'hostGenericFiles missing connectors')
   assert.equal(lists.hostRunCodeHomeFileNames.includes('.env'), false, '.env stays excluded from bare run_code fallback')
   assert.ok(lists.hostRunCodeHomeFileNames.includes('phone.json'))
+  assert.ok(lists.hostRunCodeHomeFileNames.includes('autonomy-receipt.key'))
+  assert.ok(lists.hostRunCodeHomeFileNames.includes('autonomy.sqlite'))
   assert.ok(lists.hostRunCodeHomeFileNames.includes('plugin-kill-list.json'))
   assert.ok(lists.hostRunCodeHomeFileNames.includes('ui-plugin-consent.json'))
   assert.ok(lists.hostRunCodeHomeFileNames.includes('connectors'), 'hostRunCodeHomeFileNames covers host-owned dirs, mirroring hostRunCodeDshFileNames')
@@ -248,6 +250,10 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   assert.match(blockedPhone.error, /cannot read or modify DS Bot host state/i)
   const blockedKillList = await runRead(join(home, 'plugin-kill-list.json'))
   assert.equal(blockedKillList.ran, false, '<home>/plugin-kill-list.json must be blocked')
+  writeFileSync(join(home, 'autonomy-receipt.key'), '0'.repeat(64) + '\n')
+  const blockedReceiptKey = await runRead(join(home, 'autonomy-receipt.key'))
+  assert.equal(blockedReceiptKey.ran, false, '<home>/autonomy-receipt.key must be blocked even with no Private Bots')
+  assert.match(blockedReceiptKey.error, /cannot read or modify DS Bot host state/i)
   assert.match(blockedKillList.error, /cannot read or modify DS Bot host state/i)
   mkdirSync(join(home, 'chat-tails'), { recursive: true })
   writeFileSync(join(home, 'chat-tails', 'b2.json'), '{"session":"b2","lastAt":1,"preview":"private preview"}')

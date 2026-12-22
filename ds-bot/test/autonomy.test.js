@@ -5574,3 +5574,60 @@ test('round-41 dual-review hardening: human-approved B3 tolerates unchanged dele
   )
   assert.equal(writeAfterRecreate.kind, 'deny', 'recreating previously deleted file mid-turn MUST immediately trigger B3 pause')
 })
+
+test('round-42 dual-review hardening: privacy.js fences autonomy-receipt.key and autonomy.sqlite across file, shell, and run_code tools even with zero Private Bots', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r42-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  // Standard team with NO Private Bots (`protectedBots().length === 0`) and NO active autonomy turn
+  const host = startHost(t, {
+    home,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        b1: { id: 'b1', sessionId: 'b1', name: 'StandardBot', role: 'Helper', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 },
+      },
+    }),
+  })
+  await host.rt.load()
+  // Trigger autonomy initialization so `<home>/autonomy.sqlite` and `<home>/autonomy-receipt.key` exist on disk
+  writeBotMemory(home, 'b1', '# Memory\n- TODO: Trigger receipt key creation [id: r42_key; added: 2026-12-20]\n')
+  await host.rt.autonomyScan('b1')
+  const keyFile = join(home, 'autonomy-receipt.key')
+  const dbFile = join(home, 'autonomy.sqlite')
+  assert.equal(existsSync(keyFile), true, 'autonomy-receipt.key must be created')
+  assert.equal(existsSync(dbFile), true, 'autonomy.sqlite must be created')
+
+  const execHooks = host.ctx.listeners.get('tools/execute') ?? []
+  assert.ok(execHooks.length > 0, 'tools/execute middleware must be registered')
+  const runInteractiveExec = async (name, args, cwd = host.teamPath) => {
+    let ran = false
+    const exec = { name, arguments: args, agent: { id: 'b1', session: { id: 'b1', cwd, header: { cwd } } } }
+    let idx = 0
+    const next = async () => {
+      if (idx < execHooks.length) return execHooks[idx++](exec, next)
+      ran = true
+      return { ok: true }
+    }
+    try {
+      await next()
+      return { ran, error: null }
+    } catch (err) {
+      return { ran, error: err?.message ?? String(err) }
+    }
+  }
+
+  for (const [toolName, args, cwd] of [
+    ['read', { file_path: keyFile }],
+    ['write', { file_path: keyFile, content: '0'.repeat(64) }],
+    ['edit', { file_path: keyFile, old_string: 'a', new_string: 'b' }],
+    ['bash', { command: `cat "${keyFile}"` }],
+    ['run_code', { code: `require('fs').readFileSync(${JSON.stringify(keyFile)}, 'utf8')` }],
+    ['run_code', { code: 'fs.readFileSync("autonomy-receipt.key", "utf8")' }, home],
+    ['read', { file_path: dbFile }],
+    ['bash', { command: `cat "${dbFile}"` }],
+  ]) {
+    const res = await runInteractiveExec(toolName, args, cwd)
+    assert.equal(res.ran, false, `interactive ${toolName} MUST be blocked from accessing autonomy host state (${JSON.stringify(args)})`)
+    assert.match(res.error ?? '', /cannot read or modify DS Bot host state/i)
+  }
+})

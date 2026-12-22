@@ -174,7 +174,7 @@ export const STORAGE_MANIFEST = Object.freeze([
     hideFromBots: true,
     moveWithData: true,
     privacyClass: 'unambiguous',
-    privacyTier: 'secret',
+    privacyTier: 'host',
     privacyShared: true,
   }),
 
