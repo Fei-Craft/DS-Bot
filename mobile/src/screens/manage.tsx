@@ -912,10 +912,14 @@ export function Memory({ route, navigation }: any) {
     void askAction.execute(async () => {
       const text = questionRef.current.trim()
       if (!text) return
+      const gen = ++loadGenRef.current
       const v = await call('memory-ask', { ...owner, text })
       const r = v as { reply?: string; view?: typeof view }
       setAnswer(typeof r.reply === 'string' ? r.reply : null)
-      if (r.view !== undefined) setView(r.view)
+      if (r.view !== undefined && gen > appliedLoadGenRef.current) {
+        appliedLoadGenRef.current = gen
+        setView(r.view)
+      }
     })
   }
   const summary = memorySummaryText(view?.summary)

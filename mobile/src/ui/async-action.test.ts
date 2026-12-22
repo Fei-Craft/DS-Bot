@@ -450,6 +450,87 @@ test('Memory applies newer successful reload even if a subsequent overlapping re
   }
 })
 
+test('Memory.ask advances appliedLoadGen so an earlier in-flight memory-view cannot overwrite its view after a failed reload', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveInitialView!: (value: unknown) => void
+  let rejectSecondView!: (reason?: unknown) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      if (viewCalls === 1) return await new Promise((resolve) => { resolveInitialView = resolve })
+      return await new Promise((_resolve, reject) => { rejectSecondView = reject })
+    }
+    if (name === 'memory-ask') {
+      return {
+        reply: 'Remembered it.',
+        view: { entries: [{ scope: 'own', topic: null, text: 'Entry from ask' }] },
+      }
+    }
+    if (name === 'memory-add') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 1)
+
+    // Ask while initial memory-view is still in flight -> applies ask's newer view.
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'Remember this') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Entry from ask'), 'Memory.ask should display its updated view')
+
+    // Trigger a subsequent reload (via save) that fails.
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn)
+    await React.act(async () => { clickBtn(addBtn) })
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput)
+    await React.act(async () => { setInputValue(textInput, 'Another entry') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 2)
+
+    await React.act(async () => {
+      rejectSecondView(new Error('Reload failed'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Earlier initial memory-view finally resolves -> must NOT overwrite Memory.ask's view.
+    await React.act(async () => {
+      resolveInitialView({ entries: [{ scope: 'own', topic: null, text: 'Stale initial snapshot' }] })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Entry from ask'), 'Memory.ask view must remain visible')
+    assert.equal(container.textContent.includes('Stale initial snapshot'), false, 'earlier in-flight memory-view must not overwrite Memory.ask view')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
 test('Schedules renders inline error without duplicate feedback banner and clears error on form edit', async () => {
   installMiniDom()
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
