@@ -1,0 +1,321 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { createRuntime } from '../index.js'
+import { hashPluginTree } from '../src/host/plugins/content-hash.js'
+import { fakeContext } from './fake-ctx.js'
+
+const OLD_SEC = Math.floor((Date.now() - 120_000) / 1000)
+
+function createBundleDir(baseDir, pkgName, content = `export default '${pkgName}-v1'\n`) {
+  const dir = join(baseDir, pkgName)
+  mkdirSync(dir, { recursive: true })
+  const pkgPath = join(dir, 'package.json')
+  const indexPath = join(dir, 'index.js')
+  writeFileSync(pkgPath, JSON.stringify({ name: pkgName, version: '1.0.0', main: 'index.js' }))
+  writeFileSync(indexPath, content)
+  utimesSync(pkgPath, OLD_SEC, OLD_SEC)
+  utimesSync(indexPath, OLD_SEC, OLD_SEC)
+  utimesSync(dir, OLD_SEC, OLD_SEC)
+  return dir
+}
+
+function trackFileReads(t) {
+  const reads = []
+  const orig = fs.ReadStream.prototype._construct
+  fs.ReadStream.prototype._construct = function (cb) {
+    reads.push(String(this.path))
+    return orig.call(this, cb)
+  }
+  t.after(() => { fs.ReadStream.prototype._construct = orig })
+  return {
+    reads,
+    clear: () => { reads.length = 0 },
+    countFor: dir => reads.filter(p => p.startsWith(dir)).length,
+  }
+}
+
+function setupBundlesEnv(t, { pkgNames, foreignNames = [], initialKillEntries = () => [] } = {}) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-plugins-4239-')))
+  const home = join(root, 'home')
+  const profileDir = join(root, 'profile')
+  const installAnchor = join(root, 'install')
+  const packagesRoot = join(root, 'packages')
+  for (const d of [home, profileDir, installAnchor, packagesRoot]) mkdirSync(d, { recursive: true })
+
+  const allNames = [...pkgNames, ...foreignNames]
+  const dirs = new Map()
+  const bundles = new Map()
+  const managedBundles = {}
+  for (const name of pkgNames) managedBundles[name] = true
+  for (const name of allNames) {
+    const dir = createBundleDir(packagesRoot, name)
+    dirs.set(name, dir)
+    bundles.set(name, {
+      name,
+      version: '1.0.0',
+      availability: 'profile',
+      installed: true,
+      enabled: true,
+      removable: true,
+      source: `file:${dir}`,
+      rows: [],
+      overrides: [],
+    })
+  }
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['a'],
+    privateArchives: [],
+    workspaceId: 'w1',
+    bots: { a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', createdAt: 1 } },
+    rooms: {},
+    agents: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    prefs: {},
+    revision: 0,
+    plugins: { managedBundles },
+  }))
+
+  let listBundlesCalls = 0
+  let setBundleEnabledCalls = 0
+  let catalogFetchCalls = 0
+  let killIssuedAt = Date.now() - 60_000
+
+  const fakePm = {
+    async listBundles() {
+      listBundlesCalls += 1
+      return [...bundles.values()].map(b => ({ ...b }))
+    },
+    async setBundleEnabled(name, enabled) {
+      setBundleEnabledCalls += 1
+      const entry = bundles.get(name)
+      if (!entry) return { application: 'failed', error: { code: 'not-found' } }
+      entry.enabled = Boolean(enabled)
+      return { application: 'applied' }
+    },
+  }
+
+  const fakeLoader = {
+    async import(specifier) {
+      if (specifier === '@deepseek-ai/dsh-app-boot') {
+        return {
+          resolveBundleDir(_host, pkgName) {
+            return dirs.get(pkgName) ?? null
+          },
+          getDshRuntimeVersion() { return '0.3.0-rc.4' },
+        }
+      }
+      return { apply() {} }
+    },
+    unwrapExports(mod) { return mod },
+  }
+
+  const ctx = fakeContext({
+    services: {
+      pluginManager: fakePm,
+      loader: fakeLoader,
+      profileContext: { installAnchor, dir: profileDir },
+    },
+  })
+  let route
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (options) => {
+    route = options
+    return register(options)
+  }
+
+  const rt = createRuntime(ctx, {
+    home,
+    pluginFetch: async () => {
+      catalogFetchCalls += 1
+      const entries = initialKillEntries()
+      return new Response(JSON.stringify({
+        schemaVersion: 1,
+        killList: { schemaVersion: 1, issuedAt: new Date(killIssuedAt).toISOString(), entries },
+        plugins: [],
+      }), { status: 200 })
+    },
+  })
+
+  const call = async (endpoint, payload = {}) => {
+    const response = await route.fetch(new Request('http://localhost/api/bot', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint, payload }),
+    }))
+    return response.json()
+  }
+
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  return {
+    rt,
+    home,
+    dirs,
+    bundles,
+    call,
+    bumpKillClock: () => { killIssuedAt = Date.now() + 1000 },
+    counters: () => ({ listBundlesCalls, setBundleEnabledCalls, catalogFetchCalls }),
+    resetCounters: () => { listBundlesCalls = 0; setBundleEnabledCalls = 0; catalogFetchCalls = 0 },
+  }
+}
+
+test('approving one managed bundle only hashes the target and deduplicates bundle/catalog refreshes (#4239)', async (t) => {
+  const pkgNames = ['pkg-target', 'pkg-other-1', 'pkg-other-2', 'pkg-other-3', 'pkg-other-4']
+  const env = setupBundlesEnv(t, { pkgNames })
+  const reader = trackFileReads(t)
+  await env.rt.load()
+
+  const init = await env.call('plugins-list', {})
+  assert.equal(init.ok, true)
+
+  reader.clear()
+  env.resetCounters()
+  const approved = await env.call('plugins-consent', { id: 'dsh:pkg-target' })
+  assert.equal(approved.ok, true)
+  assert.equal(approved.value.granted, true)
+  assert.ok(approved.value.fingerprint)
+
+  // Target MUST be live-hashed during explicit approval.
+  assert.ok(reader.countFor(env.dirs.get('pkg-target')) >= 1, 'target package must be live-hashed on approval')
+  // Unrelated managed bundles MUST NOT be hashed during scoped post-approval reconcile.
+  for (const other of pkgNames.slice(1)) {
+    assert.equal(reader.countFor(env.dirs.get(other)), 0, `unrelated bundle ${other} must not be hashed when approving pkg-target`)
+  }
+  const counts = env.counters()
+  assert.ok(counts.listBundlesCalls <= 1, `expected <= 1 listBundles call on approval, got ${counts.listBundlesCalls}`)
+  assert.ok(counts.catalogFetchCalls <= 1, `expected <= 1 catalog fetch on approval, got ${counts.catalogFetchCalls}`)
+})
+
+test('repeated reconciles on aged unchanged bundles hit stat-verified content-hash cache (#4239)', async (t) => {
+  const pkgNames = ['pkg-target', 'pkg-other-1', 'pkg-other-2', 'pkg-other-3', 'pkg-other-4']
+  const env = setupBundlesEnv(t, { pkgNames })
+  const reader = trackFileReads(t)
+  // POSIX ctime cannot be backdated by utimesSync: wait past the 2000ms racy-clean window
+  // so real inode ctime genuinely precedes the initial cache scan timestamp.
+  await new Promise(resolve => setTimeout(resolve, 2150))
+  await env.rt.load()
+
+  await env.call('plugins-list', {})
+  for (const name of pkgNames) {
+    assert.ok(reader.countFor(env.dirs.get(name)) >= 1, `initial reconcile should hash ${name}`)
+  }
+
+  reader.clear()
+  await env.rt.reconcilePlugins()
+  assert.equal(reader.reads.length, 0, `unchanged aged bundles should hit stat-verified hash cache, got reads: ${reader.reads.join(', ')}`)
+})
+
+test('grantPluginConsent always bypasses hash cache even on same-length, same-mtime rewrites (#4239)', async (t) => {
+  const env = setupBundlesEnv(t, { pkgNames: ['pkg-target'] })
+  const reader = trackFileReads(t)
+  await env.rt.load()
+
+  await env.call('plugins-list', {})
+  const first = await env.call('plugins-consent', { id: 'dsh:pkg-target' })
+  assert.equal(first.ok, true)
+  const fp1 = first.value.fingerprint
+
+  const dir = env.dirs.get('pkg-target')
+  const indexPath = join(dir, 'index.js')
+  const original = `export default 'pkg-target-v1'\n`
+  const tampered = `export default 'pkg-target-v2'\n`
+  assert.equal(Buffer.byteLength(original), Buffer.byteLength(tampered))
+  writeFileSync(indexPath, tampered)
+  utimesSync(indexPath, OLD_SEC, OLD_SEC)
+  utimesSync(dir, OLD_SEC, OLD_SEC)
+
+  reader.clear()
+  const second = await env.call('plugins-consent', { id: 'dsh:pkg-target' })
+  assert.equal(second.ok, true)
+  assert.ok(reader.countFor(dir) >= 1, 'approval must always read bytes live')
+  assert.notEqual(second.value.fingerprint, fp1, 'same-length rewrite must yield a new consent fingerprint')
+})
+
+test('cached bundle tampering (same-length rewrite, added/removed file, escaping symlink) fails closed (#4239)', async (t) => {
+  const env = setupBundlesEnv(t, { pkgNames: ['pkg-target'] })
+  await env.rt.load()
+  await env.call('plugins-list', {})
+  const dir = env.dirs.get('pkg-target')
+  const indexPath = join(dir, 'index.js')
+
+  // Baseline approval on aged clean tree.
+  const approve = async () => {
+    const res = await env.call('plugins-consent', { id: 'dsh:pkg-target' })
+    assert.equal(res.ok, true)
+    assert.equal(env.bundles.get('pkg-target').enabled, true)
+  }
+  await approve()
+
+  // 1. Same-length rewrite with fresh timestamp (racy window / mtime change).
+  writeFileSync(indexPath, `export default 'pkg-target-v2'\n`)
+  await env.rt.reconcilePlugins()
+  assert.equal(env.bundles.get('pkg-target').enabled, false)
+  let item = (await env.call('plugins-list', {})).value.plugins.find(p => p.id === 'dsh:pkg-target')
+  assert.equal(item.status, 'consent-required')
+
+  // Re-age and re-approve before next check.
+  utimesSync(indexPath, OLD_SEC, OLD_SEC)
+  utimesSync(dir, OLD_SEC, OLD_SEC)
+  await approve()
+
+  // 2. Added file must invalidate cached hash immediately.
+  const extraPath = join(dir, 'extra.js')
+  writeFileSync(extraPath, 'export const extra = 1\n')
+  utimesSync(extraPath, OLD_SEC, OLD_SEC)
+  utimesSync(dir, OLD_SEC, OLD_SEC)
+  await env.rt.reconcilePlugins()
+  assert.equal(env.bundles.get('pkg-target').enabled, false)
+  item = (await env.call('plugins-list', {})).value.plugins.find(p => p.id === 'dsh:pkg-target')
+  assert.equal(item.status, 'consent-required')
+  await approve()
+
+  // 3. Removed file must invalidate cached hash immediately.
+  unlinkSync(extraPath)
+  utimesSync(dir, OLD_SEC, OLD_SEC)
+  await env.rt.reconcilePlugins()
+  assert.equal(env.bundles.get('pkg-target').enabled, false)
+  item = (await env.call('plugins-list', {})).value.plugins.find(p => p.id === 'dsh:pkg-target')
+  assert.equal(item.status, 'consent-required')
+  await approve()
+
+  // 4. Escaping symlink must fail closed as unverifiable even when tree metadata otherwise matches.
+  const escapeLink = join(dir, 'escape.js')
+  symlinkSync('/etc/hosts', escapeLink)
+  await env.rt.reconcilePlugins()
+  assert.equal(env.bundles.get('pkg-target').enabled, false)
+  item = (await env.call('plugins-list', {})).value.plugins.find(p => p.id === 'dsh:pkg-target')
+  assert.equal(item.status, 'unverifiable')
+})
+
+test('hash-based kill-list revocations still disable foreign shared bundles immediately (#4239)', async (t) => {
+  let killEntries = []
+  const env = setupBundlesEnv(t, {
+    pkgNames: ['pkg-target'],
+    foreignNames: ['pkg-foreign'],
+    initialKillEntries: () => killEntries,
+  })
+  await env.rt.load()
+  await env.call('plugins-list', {})
+  assert.equal(env.bundles.get('pkg-foreign').enabled, true)
+
+  const foreignHash = (await hashPluginTree(env.dirs.get('pkg-foreign'))).hash
+  env.bumpKillClock()
+  killEntries = [{ id: 'dsh:pkg-foreign', contentHashes: [foreignHash], reason: 'Compromised foreign build' }]
+
+  const refreshed = await env.call('plugins-catalog-refresh', {})
+  assert.equal(refreshed.ok, true)
+  assert.equal(env.bundles.get('pkg-foreign').enabled, false)
+  const foreignItem = refreshed.value.plugins.find(p => p.id === 'dsh:pkg-foreign')
+  assert.equal(foreignItem.status, 'killed')
+  assert.equal(foreignItem.killed, true)
+})
