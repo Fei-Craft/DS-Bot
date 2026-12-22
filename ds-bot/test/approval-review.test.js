@@ -974,8 +974,10 @@ test('second review: self-approval, plain Bots and foreign admins cannot grant',
     'self, unknown and invisible ids share one indistinguishable refusal')
   const plain = rt.authorizePendingEscalation('p', { approvalId: entry.id, scope: 'plain member grant' })
   assert.equal(plain.ok, false, 'a plain member holds no granting role')
-  const foreign = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'other group admin' })
-  assert.equal(foreign.ok, true, 'the administrator of this request group may grant')
+  const foreign = rt.authorizePendingEscalation('a2', { approvalId: entry.id, scope: 'other group admin' })
+  assert.equal(foreign.ok, false)
+  const local = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'this group admin' })
+  assert.equal(local.ok, true, 'the administrator of this request group may grant')
   assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'duplicate' }).ok, false,
     'a second grant never enters the chain')
   const missing = rt.authorizePendingEscalation('m', { approvalId: 'nonexistent', scope: 'x' })

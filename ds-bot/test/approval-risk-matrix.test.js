@@ -154,10 +154,13 @@ for (const command of ['npm test', 'npm run build', 'pnpm test', 'pnpm run build
   })
 }
 
-test('end to end: an escalated ordinary build still allows once — escalation never raises risk alone', async t => {
-  const { ask, outcome } = setupV2(t, { events: [] })
+test('end to end: even a low-risk unsandboxed build requires a human answer', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { events: [] })
   const result = ask({ command: 'npm run build', args: { command: 'npm run build', sandbox_permissions: 'danger-full-access' } })
-  assert.equal(await outcome(result), 'allowed-once')
+  const entry = await waitManual()
+  assert.equal(entry.review.reasonCode, 'policy-manual')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
 })
 
 for (const command of ['npm ci --ignore-scripts --no-audit --no-fund', 'pnpm install --frozen-lockfile --ignore-scripts']) {
@@ -710,8 +713,11 @@ test('inspect_context returns only trusted user lines of this context', async t 
 // ---------- the pipeline: capture, validate, settle ----------
 
 test('the review payload carries composite and escalation facts', async t => {
-  const { ask, calls, outcome } = setupV2(t, { events: [] })
+  const { rt, ask, calls, outcome, waitManual } = setupV2(t, { events: [] })
   const result = ask({ command: 'echo ok && npm test', args: { command: 'echo ok && npm test', sandbox_permissions: 'danger-full-access' } })
+  const entry = await waitManual()
+  assert.equal(entry.review.reasonCode, 'policy-manual')
+  rt.answerApproval(entry.id, 'allow')
   assert.equal(await outcome(result), 'allowed-once')
   const payload = payloadOf(calls[0])
   assert.equal(payload.action.analysis.composite, true, 'the analysis tells the model this is a composition')

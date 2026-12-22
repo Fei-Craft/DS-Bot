@@ -1776,6 +1776,11 @@ export function install(rt) {
     room.members = members
     if (admin !== prevAdmin) changes.push(admin ? `made ${rt.botOf(admin).name} the admin` : 'removed the admin')
     room.admin = admin
+    if (admin !== prevAdmin) {
+      for (const grantorId of [prevAdmin, admin]) {
+        if (grantorId !== null) rt.cancelApprovalReviews?.({ grantorId, roomId: room.id })
+      }
+    }
     if (prevAdmin !== null && admin === null) rt.goalAdminCleared?.(room, 'no admin is assigned')
     if (patch.mode !== undefined && patch.mode !== room.mode) {
       room.mode = patch.mode
@@ -2203,11 +2208,14 @@ export function install(rt) {
     }
     // The sidebar shows every Main Bot, so a hidden Bot would vanish again once demoted.
     if (main) delete bot.hidden
-    // A held setup greeting says "you are the Main Bot"; it must not go out after demotion.
-    for (const other of state.mainBotIds.filter(other => !next.includes(other))) {
-      if (rt.botOf(other)?.kickoff?.main) delete rt.botOf(other).kickoff
-    }
+    const previous = state.mainBotIds
     state.mainBotIds = next
+    // A held setup greeting says "you are the Main Bot"; it must not go out after demotion.
+    for (const other of previous.filter(other => !next.includes(other))) {
+      if (rt.botOf(other)?.kickoff?.main) delete rt.botOf(other).kickoff
+      rt.cancelApprovalReviews?.({ grantorId: other })
+    }
+    if (main && !previous.includes(id)) rt.cancelApprovalReviews?.({ grantorId: id })
     if (next[0] && state.bots[next[0]]) {
       delete state.bots[next[0]].sectionId
       delete state.bots[next[0]].pinOrder
@@ -2303,6 +2311,7 @@ export function install(rt) {
           room.members = room.members.filter(member => member !== id)
           if (wasAdmin) {
             room.admin = null
+            rt.cancelApprovalReviews?.({ grantorId: id, roomId: room.id })
             rt.goalAdminCleared?.(room, 'the admin was deleted')
           }
           rt.goalMemberRemoved?.(room, id)

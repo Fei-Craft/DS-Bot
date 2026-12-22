@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { copyFor, parseSecondReview, sandboxEscalationOf } from '../src/host/approval-review.js'
 import { TEAM_TOOLS } from '../src/host/constants.js'
 import { install as installPermissions } from '../src/host/permissions.js'
-import { review, setupV2 as setupReview, ticks, user } from './approval-v2-helpers.js'
+import { inspect, review, setupV2 as setupReview, ticks, user } from './approval-v2-helpers.js'
 
 function setupV2(t, options = {}) {
   const { prefs, nativeMode, botEscalationGrant, ...rest } = options
@@ -179,7 +179,7 @@ test('gate: danger-full-access never enters the grant chain', async t => {
   const { rt, ask, waitManual } = setupV2(t, { script: secondScript(highAllow(), covered) })
   const result = ask({ command: 'npm run build', args: { command: 'npm run build', sandbox_permissions: 'danger-full-access' } })
   const entry = await waitManual()
-  assert.equal(entry.review.reasonCode, 'authorization-insufficient')
+  assert.equal(entry.review.reasonCode, 'policy-manual')
   assert.equal(entry.secondReview, undefined, 'unsandboxed host execution always stays on the human card')
   assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, false)
   rt.answerApproval(entry.id, 'reject')
@@ -533,6 +533,7 @@ test('verdict: the chain timeout falls back to manual and late grants are refuse
   assert.equal(audit.length, 1, 'the chain timeout writes exactly one terminal audit')
   assert.equal(audit[0].reasonCode, 'timeout')
   assert.equal(await settledOrOpen(result), 'unsettled', 'the manual card stays open after the timeout')
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'too late' }).ok, false)
   release()
   await ticks(10)
   assert.equal(auditOf(rt, entry.id).length, 1, 'the late verdict writes nothing more')
@@ -684,6 +685,97 @@ test('binding: a group message during awaiting-grant refreshes first review then
   assert.equal(rt.approvalsView()[0], undefined, 'the grant settles instead of locking the card on stale-context')
 })
 
+
+for (const change of ['seq', 'relay', 'admin']) {
+  test(`binding: ${change} drift during the first grant read invalidates the accepted grant`, async t => {
+    const { rt, ask, waitManual, rooms, calls } = setupV2(t, { script: secondScript(highAllow(), covered) })
+    const result = ask({ sessionId: 'groupChild', args: ESCALATED('npm run build') })
+    const entry = await waitManual()
+    const started = Promise.withResolvers()
+    const read = Promise.withResolvers()
+    rt.groupLinesAfter = () => { started.resolve(); return read.promise }
+    const grant = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' })
+    await started.promise
+    if (change === 'seq') rooms.r.seq = (rooms.r.seq ?? 0) + 1
+    if (change === 'relay') rooms.r.sessionId = 'new-relay'
+    if (change === 'admin') {
+      rooms.r.admin = 'p'
+      rt.cancelApprovalReviews({ roomId: 'r', grantorId: 'a' })
+      rooms.r.admin = 'a'
+    }
+    read.resolve(change === 'seq' ? [{ who: 'OtherBot', botId: 'p', text: 'new message', seq: rooms.r.seq }] : [])
+    assert.equal((await grant.completion).reasonCode, change === 'admin' ? 'grant-expired' : 'stale-context')
+    assert.equal(calls.length, 1)
+    rt.answerApproval(entry.id, 'reject')
+    assert.equal(await result, 'rejected')
+  })
+}
+
+test('an unclaimed own-chat child stays available for a Main Bot grant', async t => {
+  const { rt, ask, waitManual } = setupV2(t, { next: async () => 'unavailable', script: secondScript(highAllow(), covered) })
+  const result = ask({ args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  assert.equal(auditOf(rt, entry.id).length, 0)
+  assert.equal(rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
+  assert.equal(await result, 'allowed-once')
+})
+
+test('a downstream failure closes an own-chat grant candidate with one audit', async t => {
+  const { rt, ask } = setupV2(t, { next: async () => { throw new Error('downstream failed') }, reply: highAllow() })
+  await assert.rejects(ask({ args: ESCALATED('npm run build') }), /downstream failed/)
+  assert.deepEqual(rt.approvalReviewsView().map(item => item.outcome), ['cancelled'])
+  assert.equal(rt.approvalsView().length, 0)
+})
+
+test('restoring a Main Bot cannot reactivate a grant during second review', async t => {
+  const mainBotIds = ['m']
+  const hold = Promise.withResolvers()
+  t.after(() => hold.resolve())
+  const { rt, ask, calls, waitManual } = setupV2(t, { mainBotIds, script: secondScript(highAllow(), { text: covered, hold: hold.promise }) })
+  const result = ask({ args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  await waitSecondModel(calls)
+  mainBotIds.pop()
+  rt.cancelApprovalReviews({ grantorId: 'm' })
+  mainBotIds.push('m')
+  hold.resolve()
+  assert.equal((await grant.completion).reasonCode, 'grant-expired')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('a refreshed manual verdict clears the previous risk and authorization', async t => {
+  let first = true
+  const { rt, ask, waitManual } = setupV2(t, { script: () => {
+    if (!first) return review({ risk: null, auth: null, outcome: 'manual' })
+    first = false
+    return highAllow()
+  } })
+  const result = ask({ args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.cancelApprovalReviews({ botId: 'b' })
+  const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal((await grant.completion).reasonCode, 'evidence-incomplete')
+  const [audit] = await waitAudit(rt, entry.id)
+  assert.equal(audit.riskLevel, undefined)
+  assert.equal(audit.authorization, undefined)
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await result, 'rejected')
+})
+
+test('second review sees the inspected script as untrusted evidence', async t => {
+  const { rt, ask, waitManual, project, calls } = setupV2(t, {
+    script: ({ args, round }) => isSecond(args) ? covered : round ? highAllow() : inspect('inspect_target', 'build.js'),
+  })
+  writeFileSync(join(project, 'build.js'), 'console.log("build effect")')
+  const result = ask({ args: ESCALATED('node build.js') })
+  const entry = await waitManual()
+  rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal(await result, 'allowed-once')
+  assert.match(secondPayloadOf(calls).untrusted_inspections[0].result.text, /build effect/)
+  assert.doesNotMatch(JSON.stringify(auditOf(rt, entry.id)), /build effect/)
+})
 
 test('binding: evidence drift before settlement voids the grant', async t => {
   let release
@@ -1011,13 +1103,15 @@ test('binding: a stale re-review reject settles as reject even if the grantor ro
     if (firstCalls === 1) return highAllow()
     return { text: review({ risk: 'high', auth: 'unknown', outcome: 'reject', rationale: 'The fresh review refused it.' }), hold }
   }
-  const { rt, ask, waitManual, rooms, outcome } = setupV2(t, { script })
+  const { rt, ask, waitManual, rooms, outcome, waitForCalls } = setupV2(t, { script })
   const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
   rt.cancelApprovalReviews({ roomId: 'r' })
   assert.equal(rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' }).ok, true)
   await waitPhase(rt, entry.id, 'reviewing')
+  await waitForCalls(2)
   delete rooms.r.admin
+  rt.cancelApprovalReviews({ roomId: 'r', grantorId: 'a' })
   release()
   assert.equal(await outcome(result), 'rejected', 'a first-review reject is not downgraded to manual when the grantor role drifts')
   const audit = await waitAudit(rt, entry.id)

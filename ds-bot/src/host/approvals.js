@@ -797,8 +797,13 @@ export function install(rt) {
         if (directLocal || owner.roomId !== undefined || owner.taskId !== undefined || owner.archived === true) return
         request.signal = linked.signal
         Promise.resolve().then(next).then(outcome => {
-          if (outcome !== 'unavailable' || owner.ownerSessionId !== owner.sessionId) complete(outcome)
-        }, error => { if (settle('cancelled')) reject(error) })
+          if (outcome !== 'unavailable' || (owner.ownerSessionId !== owner.sessionId && !entry.secondReview)) complete(outcome)
+        }, error => {
+          if (settle('cancelled')) {
+            auditFinal({ decision: 'cancelled', reasonCode: 'cancelled' })
+            reject(error)
+          }
+        })
       }
       entry.answer = complete
       entry.cancel = cancelEntry
@@ -845,6 +850,17 @@ export function install(rt) {
       const startSecondReview = (grant, signal) => {
         const chainState = entry.secondReview
         if (!chainState || chainState.phase !== 'awaiting-grant' || !pending.has(id)) return
+        // Bind before any asynchronous read can absorb a post-grant ledger write.
+        const room = owner.roomId === undefined ? undefined : rt.roomOf(owner.roomId)
+        const relay = rt.sessionOfRoom?.(room)
+        const roomSeq = room?.seq
+        const checkGrant = () => {
+          if (chainState.revoked) throw reviewError('grant-expired', 'The grantor role changed')
+          const current = owner.roomId === undefined ? undefined : rt.roomOf(owner.roomId)
+          if (rt.sessionOfRoom?.(current) !== relay || current?.seq !== roomSeq) {
+            throw reviewError('stale-context', 'The group conversation changed after the grant')
+          }
+        }
         const refreshFirst = chainState.stale === true
         chainState.phase = 'reviewing'
         chainState.grant = grant
@@ -901,17 +917,21 @@ export function install(rt) {
           // not always mark the chain stale, so compare the live snapshot here
           // before spending the grant on a second review of outdated context.
           const currentContext = await reviewContext(rt, owner, chainReviewer.signal)
+          checkGrant()
           if (refreshFirst || JSON.stringify(currentContext) !== JSON.stringify(firstDecision.context)) {
+            chainState.refreshing = true
             firstDecision = await reviewApproval(rt, {
               request, owner, evidence, validateEvidence, signal: chainReviewer.signal,
               onModel: model => { if (pending.has(id)) { entry.review.model = model; changed(entry) } },
             })
+            chainState.refreshing = false
+            chainState.firstDecision = firstDecision
+            if (firstDecision.decision !== 'reject') checkGrant()
             if (firstDecision.decision === 'manual'
               && (firstDecision.reasonCode !== 'authorization-insufficient' || firstDecision.escalation === undefined
                 || request.privacy === true || rt.botOf(owner.botId)?.private === true || !grantEscalationEnabled())) {
               throw reviewError(firstDecision.reasonCode ?? 'grant-expired', 'The fresh first review did not establish a grantable authorization gap')
             }
-            chainState.firstDecision = firstDecision
             entry.escalation = firstDecision.escalation
           }
           if (firstDecision.decision === 'manual') {
@@ -933,9 +953,6 @@ export function install(rt) {
           const reviewedOwner = await ownerOf(request.agent, chainReviewer.signal)
           if (!pending.has(id) || entry.answering || chainState.phase !== 'reviewing') return
           chainState.checkingContext = true
-          const room = owner.roomId === undefined ? undefined : rt.roomOf(owner.roomId)
-          const relay = rt.sessionOfRoom?.(room)
-          const roomSeq = room?.seq
           if (JSON.stringify(await reviewContext(rt, owner, chainReviewer.signal)) !== JSON.stringify(firstDecision.context)) {
             throw reviewError('stale-context', 'The conversation changed while saving the review')
           }
@@ -948,10 +965,7 @@ export function install(rt) {
           // owner lineage and cancellation are judged at one settlement point.
           if (!pending.has(id) || entry.answering || chainState.phase !== 'reviewing') return
           if (chainReviewer.signal.aborted || !enabled(owner)) throw reviewError('superseded', 'Automatic review was invalidated')
-          const currentRoom = owner.roomId === undefined ? undefined : rt.roomOf(owner.roomId)
-          if (rt.sessionOfRoom?.(currentRoom) !== relay || currentRoom?.seq !== roomSeq) {
-            throw reviewError('stale-context', 'The group conversation changed while saving the review')
-          }
+          checkGrant()
           if (!grantEscalationEnabled()) throw reviewError('grant-expired', 'Bot-to-Bot workspace-write grants are no longer enabled')
           if (grant.grantor === owner.botId) throw reviewError('grant-expired', 'An executor cannot authorize its own request')
           const main = rt.isMain?.(grant.grantor) === true
@@ -1327,8 +1341,18 @@ export function install(rt) {
     }
     return cancelled
   }
-  const cancelApprovalReviews = ({ botId, roomId } = {}) => {
+  const cancelApprovalReviews = ({ botId, roomId, grantorId } = {}) => {
     for (const entry of pending.values()) {
+      if (grantorId !== undefined) {
+        const chain = entry.secondReview
+        if (chain?.phase === 'reviewing' && chain.grant.grantor === grantorId
+          && (roomId === undefined || (entry.roomId === roomId && chain.grant.role === 'group-admin'))) {
+          // Keep a fresh first-pass refusal authoritative even after role withdrawal.
+          if (chain.refreshing) chain.revoked = true
+          else chain.abort('grant-expired')
+        }
+        continue
+      }
       if (roomId !== undefined ? entry.roomId === roomId && (botId === undefined || entry.botId === botId) : botId === undefined || (entry.botId === botId && entry.roomId === undefined)) entry.cancelReview()
     }
   }

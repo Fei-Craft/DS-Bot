@@ -500,7 +500,7 @@ function decide(body) {
     }
     if (/写成文字/.test(userLine) && !leads) return [text(WRITTEN_CALL)]
     const shell = ['pwsh', 'bash'].find(name => tools.has(name))
-    if (/提权/.test(userLine) && !leads && shell) {
+    if (/提权/.test(userLine) && !userLine.startsWith('User: 授权') && !leads && shell) {
       return [text('这一步要写工作区外的文件，我申请一次完全访问提权。'), tool(shell, { command: 'echo ok', description: '在工作区外写一个测试文件', justification: ESCALATION, sandbox_permissions: 'danger-full-access' })]
     }
     // 授权 <范围>: the speaker grants the pending escalation with that scope.
