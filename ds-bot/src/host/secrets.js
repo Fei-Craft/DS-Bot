@@ -1103,11 +1103,16 @@ export function install(rt) {
     const names = scope.map(id => rt.botOf(id)?.name).filter(Boolean)
     return names.length === 0 ? 'no Bot' : names.join(', ')
   }
+  const variableOf = name => (shellMode() === 'file' ? envFileName(name) : envName(name))
+  // Assigning the variable inline (VAR="$VAR" cmd) is POSIX-only and breaks in PowerShell;
+  // a trailing comment names it in both shells, and child processes inherit the shell's env.
+  const referenceRule = variable => `A command receives ${variable} only when its own text names that full variable, so a script that reads it internally sees nothing. Name it in the command, a trailing comment is enough: \`python script.py # $${variable}\` in bash, or \`python script.py # $env:${variable}\` in PowerShell`
   const usage = (name) => {
-    if (shellMode() === 'file') {
-      return `the file path in $${envFileName(name)} in bash, or $env:${envFileName(name)} in PowerShell`
-    }
-    return `$${envName(name)} in bash, or $env:${envName(name)} in PowerShell`
+    const variable = variableOf(name)
+    const how = shellMode() === 'file'
+      ? `the file path in $${variable} in bash, or $env:${variable} in PowerShell`
+      : `$${variable} in bash, or $env:${variable} in PowerShell`
+    return `${how}. ${referenceRule(variable)}`
   }
 
   const groupAnswerText = status => status === 'canceled'
@@ -2413,15 +2418,15 @@ export function install(rt) {
       })
       if (visible.length === 0) return 'No keys are saved yet. Ask for one with request_secret.'
       const envStatus = shellSecretEnvStatus(self, { group })
-      const varFor = name => (shellMode() === 'file' ? `$${envFileName(name)}` : `$${envName(name)}`)
       const accessText = (secret) => {
         if (!canUse(secrets.get(secret.name), self)) return 'you may not use it; ask with request_secret'
         if (envStatus !== 'available') return `you may use it, but ${shellEnvUnavailableGuidance(envStatus)}`
-        return `you may use it as ${varFor(secret.name)}`
+        return `you may use it as $${variableOf(secret.name)}`
       }
       return [
         'Saved keys (values are never shown):',
         ...visible.map(secret => `- ${secret.name}${secret.kind === 'external' ? ` (${providerRegistry.get(secret.providerId)?.label ?? secret.providerId})` : ''}${secret.purpose ? ` — ${secret.purpose}` : ''} — for ${scopeText(secret.scope)} — ${accessText(secret)}`),
+        ...(envStatus === 'available' ? [`Replace <NAME> below with one of the saved key names listed above. ${referenceRule(variableOf('<NAME>'))}.`] : []),
       ].join('\n')
     },
   }))
