@@ -643,6 +643,62 @@ test('useSessionFeedbackState handles loader and RPC rejections cleanly with uni
     })
     await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
     assert.equal(latest.available, false)
+
+    // 4. Consecutive queued submit/retract/conflict mutations on the same messageId must
+    // observe the synchronously updated CAS version even before React re-renders.
+    const seenSubmitVersions = []
+    const seenRetractVersions = []
+    let nextVersion = 1
+    let conflictOnce = true
+    const casLoader = () => Promise.resolve({
+      listSessionFeedbackRpc: async () => ({ available: true, items: new Map() }),
+      submitSessionFeedbackRpc: async (_sid, messageId, payload, current) => {
+        seenSubmitVersions.push(current?.version ?? null)
+        if (payload.triggerConflict && conflictOnce) {
+          conflictOnce = false
+          return {
+            ok: false,
+            conflict: true,
+            code: 'version-conflict',
+            current: { messageId, rating: 'up', version: 9 },
+          }
+        }
+        const version = nextVersion++
+        return { ok: true, item: { messageId, rating: payload.rating, version } }
+      },
+      retractSessionFeedbackRpc: async (_sid, _messageId, current) => {
+        seenRetractVersions.push(current?.version ?? null)
+        return { ok: true, absent: true }
+      },
+    })
+    await React.act(async () => {
+      root.render(React.createElement(Harness, { sessionId: 's4', enabled: true, loadRpc: casLoader }))
+    })
+    await React.act(async () => { await new Promise(r => setTimeout(r, 20)) })
+
+    // Queue two submits back-to-back without waiting for a React render in between.
+    const p1 = latest.submit('m-cas', { rating: 'up' })
+    const p2 = latest.submit('m-cas', { rating: 'down' })
+    const [r1, r2] = await Promise.all([p1, p2])
+    assert.equal(r1.ok, true)
+    assert.equal(r2.ok, true)
+    assert.deepEqual(seenSubmitVersions, [null, 1])
+
+    // Queue two retracts back-to-back without waiting for a React render in between.
+    const d1 = latest.retract('m-cas')
+    const d2 = latest.retract('m-cas')
+    const [dr1, dr2] = await Promise.all([d1, d2])
+    assert.equal(dr1.ok, true)
+    assert.equal(dr2.ok, true)
+    assert.deepEqual(seenRetractVersions, [2, null])
+
+    // Queue a conflicting submit followed immediately by a retry; retry must see reconciled version 9.
+    const c1 = latest.submit('m-conflict', { rating: 'down', triggerConflict: true })
+    const c2 = latest.submit('m-conflict', { rating: 'down' })
+    const [cr1, cr2] = await Promise.all([c1, c2])
+    assert.equal(cr1.code, 'version-conflict')
+    assert.equal(cr2.ok, true)
+    assert.deepEqual(seenSubmitVersions.slice(-2), [null, 9])
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()
