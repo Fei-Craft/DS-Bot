@@ -5,6 +5,26 @@
 // cached tool prefix. Grouping by stability places universal tools first and
 // per-Bot tail tools last while remaining 100% deterministic.
 
+// Universal core tools shared by every Bot on the same model/engine.
+const UNIVERSAL_BASE_TOOLS = new Set([
+  'apply_patch',
+  'ask_user',
+  'bash',
+  'edit',
+  'glob',
+  'grep',
+  'pwsh',
+  'read',
+  'read_image',
+  'show_view',
+  'skill',
+  'terminal_read',
+  'terminal_send',
+  'web_fetch',
+  'web_search',
+  'write',
+])
+
 const SHARED_META_TOOLS = new Set([
   'run_code',
   'wait_for_script',
@@ -47,7 +67,10 @@ export function stabilityBucketOf(name, { teamToolNames, mainToolNames } = {}) {
   if (PER_BOT_TAIL_PREFIXES.some(prefix => name.startsWith(prefix))) return 3
   if (ROLE_OR_GROUP_TOOLS.has(name) || mainToolNames?.has(name)) return 2
   if (SHARED_META_TOOLS.has(name) || teamToolNames?.has(name)) return 1
-  return 0
+  if (UNIVERSAL_BASE_TOOLS.has(name)) return 0
+  // Unknown optional / capability-pack tools (e.g. `cua`, `document_render`, custom
+  // plugin tools) belong in the tail bucket so they never shift shared prefixes.
+  return 3
 }
 
 export function orderToolsByStability(tools, options = {}) {

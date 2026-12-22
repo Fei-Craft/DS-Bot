@@ -50,7 +50,7 @@ describe('compactToolSchema (lossless schema normalization)', () => {
     assert.equal(compacted.properties.query.title, 'JQL Filter Expression')
     assert.deepEqual(compacted.properties.query.examples, ['project = APP'])
     // Descriptions cleaned or removed when empty.
-    assert.equal(compacted.properties.sort_order.description, 'Order direction. Defaults to DESC.')
+    assert.equal(compacted.properties.sort_order.description, 'Order   direction.\n\n  Defaults to DESC.')
     assert.equal(compacted.properties.filePath.description, undefined)
     // Empty required array removed; non-empty preserved.
     assert.equal(compacted.properties.nested.required, undefined)
@@ -114,6 +114,10 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     // Both Bots share an identical 5-tool prefix despite Bot A having mcp__airtable__* (alphabetically ahead of `bash`!).
     assert.deepEqual(orderedA.slice(0, 5), orderedB.slice(0, 5))
     assert.equal(stabilityBucketOf('mcp__alpha__z', { teamToolNames, mainToolNames }), 3)
+    // Optional / capability-pack tools without known prefixes also land in tail bucket 3.
+    assert.equal(stabilityBucketOf('cua', { teamToolNames, mainToolNames }), 3)
+    assert.equal(stabilityBucketOf('document_render', { teamToolNames, mainToolNames }), 3)
+    assert.equal(stabilityBucketOf('read', { teamToolNames, mainToolNames }), 0)
   })
 })
 
@@ -132,5 +136,30 @@ describe('show_view compact schema & self-correcting error reference', () => {
     assert.ok(hint.includes('chart: { type: "chart"'))
     assert.ok(hint.includes('metric: { type: "metric"'))
     assert.ok(hint.includes('Formulas ({ "=": "expr" }'))
+
+    // Complex view with >4 earlier component types: failing component named in error MUST still appear!
+    const deepHint = deepViewErrorHint('chart requires categories and series', {
+      type: 'stack',
+      children: [
+        { type: 'row', children: [{ type: 'text', text: 'hi' }, { type: 'badge', label: 'ok' }] },
+        { type: 'callout', text: 'note' },
+        { type: 'metric', label: 'M', value: 1 },
+        { type: 'chart', kind: 'line' },
+      ],
+    })
+    assert.ok(deepHint.includes('chart: { type: "chart"'), 'failing component named in error must be prioritized over earlier containers')
+  })
+
+  test('compactToolSchema preserves multiline Markdown and indented code examples verbatim', () => {
+    const multilineDesc = 'Configure query:\n```yaml\nfilter:\n  status: open\n  limit: 10\n```\n- Keep indentation'
+    const out = compactToolSchema({
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: multilineDesc },
+        simple: { type: 'string', description: '  Single   line   prose  ' },
+      },
+    })
+    assert.equal(out.properties.query.description, multilineDesc)
+    assert.equal(out.properties.simple.description, 'Single line prose')
   })
 })

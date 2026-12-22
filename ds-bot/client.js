@@ -62261,25 +62261,39 @@ var DEEP_VIEW_COMPONENT_SPECS = Object.freeze({
   submit: 'submit: { type: "submit", id, label? } (ends turn)',
   formula: 'Formulas ({ "=": "expr" } or inline DSL): + - * / % ** ^, comparisons, && || !, ? :, PI, E, min max abs floor ceil sqrt pow round clamp fixed format percent count sum mean avg join contains length sin cos tan exp ln log log2'
 });
+var LAYOUT_TYPES2 = /* @__PURE__ */ new Set(["stack", "row", "tabs"]);
 function collectMentionedTypes(rawView, errorText) {
-  const found = /* @__PURE__ */ new Set();
+  const fromError = /* @__PURE__ */ new Set();
+  const errLower = String(errorText ?? "").toLowerCase();
+  for (const key of Object.keys(DEEP_VIEW_COMPONENT_SPECS)) {
+    if (new RegExp(`\\b${key}\\b`, "i").test(errLower)) fromError.add(key);
+  }
+  const fromView = /* @__PURE__ */ new Set();
   const scan = (node, depth = 0) => {
     if (depth > 8 || node === null || typeof node !== "object") return;
     if (typeof node.type === "string" && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, node.type)) {
-      found.add(node.type);
+      fromView.add(node.type);
     }
-    if (Object.hasOwn(node, "=")) found.add("formula");
+    if (Object.hasOwn(node, "=")) fromView.add("formula");
     for (const val of Object.values(node)) {
       if (Array.isArray(val)) for (const item of val) scan(item, depth + 1);
       else if (val !== null && typeof val === "object") scan(val, depth + 1);
     }
   };
   scan(rawView);
-  const text = `${typeof rawView === "string" ? rawView : ""} ${String(errorText ?? "")}`.toLowerCase();
-  for (const key of Object.keys(DEEP_VIEW_COMPONENT_SPECS)) {
-    if (new RegExp(`\\b${key}\\b`, "i").test(text)) found.add(key);
+  if (typeof rawView === "string") {
+    const viewLower = rawView.toLowerCase();
+    for (const key of Object.keys(DEEP_VIEW_COMPONENT_SPECS)) {
+      if (new RegExp(`\\b${key}\\b`, "i").test(viewLower)) fromView.add(key);
+    }
   }
-  return [...found].slice(0, 4);
+  const ordered = [
+    ...[...fromError].filter((t2) => !LAYOUT_TYPES2.has(t2)),
+    ...[...fromError].filter((t2) => LAYOUT_TYPES2.has(t2)),
+    ...[...fromView].filter((t2) => !fromError.has(t2) && !LAYOUT_TYPES2.has(t2)),
+    ...[...fromView].filter((t2) => !fromError.has(t2) && LAYOUT_TYPES2.has(t2))
+  ];
+  return ordered.slice(0, 4);
 }
 var NON_SCHEMA_ERROR_RE = /\b(?:the limit is \d+|cannot be an id|too deep|too many)\b/i;
 function deepViewErrorHint(errorMessage, rawView) {
