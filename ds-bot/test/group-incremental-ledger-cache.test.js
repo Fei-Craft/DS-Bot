@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -137,9 +137,12 @@ function attachDurableMemberDelivery(ctx, rt, delivered, { onDeliver } = {}) {
 
 // Populates a realistic ~5,000-record group room with completed rounds, anchors,
 // user/bot lines, dispatched markers, and matching live session events.
+// Seeds the ledger JSONL in a single write so Windows NTFS does not spend >120s
+// running thousands of individual per-record fsync calls before the benchmark starts.
 function seedLargeRoomHistory(rt, room, admin, { rounds = 1000 } = {}) {
   const book = `group-${room.id}`
   const base = 1_734_000_000_000
+  const lines = []
   const events = []
   let seq = 0
   let evSeq = 0
@@ -150,10 +153,10 @@ function seedLargeRoomHistory(rt, room, admin, { rounds = 1000 } = {}) {
     const anchor = `anc-h-${i}`
     const callId = `call-h-${i}`
     const from = seq + 1
-    rt.ledger.append(book, { event: 'anchor', id: anchor, from, time: at })
+    lines.push(JSON.stringify({ event: 'anchor', id: anchor, from, time: at }))
     seq += 1
     const userSeq = seq
-    rt.ledger.append(book, {
+    lines.push(JSON.stringify({
       seq: userSeq,
       who: 'User',
       text: `Prompt ${i}`,
@@ -161,22 +164,22 @@ function seedLargeRoomHistory(rt, room, admin, { rounds = 1000 } = {}) {
       rpcId,
       messageId: inboxId,
       time: at + 1,
-    })
+    }))
     seq += 1
-    rt.ledger.append(book, {
+    lines.push(JSON.stringify({
       seq,
       who: 'Chief',
       botId: admin.id,
       text: `Reply ${i}`,
       time: at + 2,
-    })
-    rt.ledger.append(book, {
+    }))
+    lines.push(JSON.stringify({
       event: 'dispatched',
       targetSeq: userSeq,
       all: true,
       time: at + 3,
-    })
-    rt.ledger.append(book, {
+    }))
+    lines.push(JSON.stringify({
       event: 'round',
       from,
       to: seq,
@@ -185,7 +188,7 @@ function seedLargeRoomHistory(rt, room, admin, { rounds = 1000 } = {}) {
       passed: [],
       failed: [],
       time: at + 4,
-    })
+    }))
     events.push({
       seq: ++evSeq,
       type: 'user/message',
@@ -209,6 +212,10 @@ function seedLargeRoomHistory(rt, room, admin, { rounds = 1000 } = {}) {
     })
     events.push({ seq: ++evSeq, type: 'turn/end', time: at + 3, data: { reason: { kind: 'completed' } } })
   }
+  const ledgerDir = join(rt.home, 'ledger')
+  mkdirSync(ledgerDir, { recursive: true })
+  writeFileSync(join(ledgerDir, `${book}.jsonl`), `${lines.join('\n')}\n`, 'utf8')
+  rt.ledger.records(book)
   room.seq = seq
   return { book, events, seq, evSeq }
 }
