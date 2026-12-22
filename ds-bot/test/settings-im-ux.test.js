@@ -275,13 +275,21 @@ test('IM helpers: connTitle never translates arbitrary account names, chatDispla
 
     // Connection status vs outbound failedSends & offReason.
     const conn = { id: 'im_1', enabled: true }
-    const lockedStatus = { state: 'off', connection: { state: 'off' }, offReason: 'missing-secrets' }
+    const lockedStatus = { state: 'off', connection: { state: 'off' }, offReason: 'secrets-locked' }
     assert.equal(stateOf(conn, lockedStatus), 'off')
     assert.equal(stateText(conn, lockedStatus), '密钥已锁定')
-    // missing-secrets takes precedence even when a stale transport error remained in connection.state.
-    const staleErrLocked = { state: 'error', error: 'old socket error', connection: { state: 'error', error: 'old socket error' }, offReason: 'missing-secrets' }
+    // secrets-locked takes precedence even when a stale transport error remained in connection.state.
+    const staleErrLocked = { state: 'error', error: 'old socket error', connection: { state: 'error', error: 'old socket error' }, offReason: 'secrets-locked' }
     assert.equal(stateOf(conn, staleErrLocked), 'off')
     assert.equal(stateText(conn, staleErrLocked), '密钥已锁定')
+
+    // Missing/deleted secret on unlocked store surfaces as error + Needs update (not misleading Secrets locked).
+    const missingStatus = { state: 'off', connection: { state: 'off' }, offReason: 'missing-secrets' }
+    assert.equal(stateOf(conn, missingStatus), 'error')
+    assert.equal(stateText(conn, missingStatus), '需要更新')
+    // Parked needsCredentials connection with off status without offReason does not fall through to Connecting.
+    assert.equal(stateOf({ id: 'im_1', enabled: true, needsCredentials: true }, { state: 'off', connection: { state: 'off' } }), 'error')
+    assert.equal(stateText({ id: 'im_1', enabled: true, needsCredentials: true }, { state: 'off', connection: { state: 'off' } }), '需要更新')
 
     const roStatus = { state: 'off', connection: { state: 'off' }, offReason: 'read-only' }
     assert.equal(stateOf(conn, roStatus), 'off')

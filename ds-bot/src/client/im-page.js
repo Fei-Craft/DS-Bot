@@ -87,12 +87,15 @@ export function failedSendsOf(status) {
 
 export function stateOf(conn, status) {
   if (!conn?.enabled) return 'off'
-  if (status?.offReason === 'missing-secrets' || status?.offReason === 'read-only') return 'off'
+  if (status?.offReason === 'secrets-locked' || status?.offReason === 'read-only') return 'off'
+  if (status?.offReason === 'missing-secrets') return 'error'
   const connStatus = status?.connection ?? status
   if (connStatus?.state === 'off' && status?.offReason) return 'off'
-  return connStatus?.state === 'ready' || connStatus?.state === 'error' || connStatus?.state === 'retrying' || connStatus?.state === 'connecting'
-    ? connStatus.state
-    : 'connecting'
+  if (connStatus?.state === 'ready' || connStatus?.state === 'error' || connStatus?.state === 'retrying' || connStatus?.state === 'connecting') {
+    return connStatus.state
+  }
+  if (conn?.needsCredentials) return 'error'
+  return 'connecting'
 }
 
 export function stateText(conn, status, { includeFailed = false } = {}) {
@@ -100,7 +103,7 @@ export function stateText(conn, status, { includeFailed = false } = {}) {
   const connStatus = status?.connection ?? status
   if (state === 'off') {
     if (!conn?.enabled) return t('Disabled')
-    if (status?.offReason === 'missing-secrets') return t('Secrets locked')
+    if (status?.offReason === 'secrets-locked') return t('Secrets locked')
     if (status?.offReason === 'read-only') return t('Active in another window')
     return t('Disabled')
   }
@@ -111,7 +114,12 @@ export function stateText(conn, status, { includeFailed = false } = {}) {
   if (state === 'retrying') {
     return connStatus?.error ? t('Retrying: {error}', { error: hostText(connStatus.error) }) : t('Retrying…')
   }
-  if (state === 'error') return t('Could not connect: {error}', { error: hostText(connStatus?.error ?? '') })
+  if (state === 'error') {
+    if (status?.offReason === 'missing-secrets') return t('Needs update')
+    if (connStatus?.error) return t('Could not connect: {error}', { error: hostText(connStatus.error) })
+    if (conn?.needsCredentials) return t('Needs update')
+    return t('Could not connect: {error}', { error: '' })
+  }
   if (includeFailed && failedSendsOf(status).length > 0) return t('Delivery failed')
   return t('Connecting…')
 }
@@ -393,7 +401,10 @@ function AddView({ platform, roster, actions, onBack }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const mounted = useRef(true)
-  useEffect(() => () => { mounted.current = false }, [])
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   useEscape(onBack, true, { priority: ESCAPE_PRIORITY.DIALOG + 1 })
   const connectStable = useStableBusyWidth(busy)
   const bots = roster.bots ?? []
@@ -463,7 +474,10 @@ function useRun() {
   const [inflight, setInflight] = useState(0)
   const [error, setError] = useState(null)
   const mounted = useRef(true)
-  useEffect(() => () => { mounted.current = false }, [])
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const run = (task, onSuccess, onError) => {
     setInflight(count => count + 1)
     setError(null)
@@ -501,7 +515,10 @@ function CredentialsSection({ conn, shown, actions, disabled, open, onToggle }) 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
   const mounted = useRef(true)
-  useEffect(() => () => { mounted.current = false }, [])
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const settingsKey = JSON.stringify(conn.settings ?? {})
   useEffect(() => {
     setDraft(initialDraft(shown, conn))

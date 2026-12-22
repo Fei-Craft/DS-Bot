@@ -397,7 +397,7 @@ export function install(rt) {
           viewCodeSeq = Math.max(viewCodeSeq, number)
         }
         const incomplete = entry.delivered === false || entry.delivered !== true && entry.messageId === undefined
-        if (code !== null && entry.answer === undefined && (entry.replyVersion !== VIEW_REPLY_VERSION || incomplete)) resendCards.add(entry)
+        if (code !== null && entry.answer === undefined && entry.dismissed !== true && (entry.replyVersion !== VIEW_REPLY_VERSION || incomplete)) resendCards.add(entry)
       }
     }
     const hasLegacyCutoff = Number.isSafeInteger(data?.legacyViewCodeCutoff) && data.legacyViewCodeCutoff >= 0
@@ -452,7 +452,7 @@ export function install(rt) {
     if (held === undefined || runtimeWritesClosed || rt.readOnly() !== undefined) return Promise.resolve()
     return queueRuntimeWrite(id, held)
   }
-  const SWAP_CLEARED_RUNTIME_KEYS = new Set(['offset', 'cursor', 'contextTokens', 'contextTokenTimes'])
+  const SWAP_CLEARED_RUNTIME_KEYS = new Set(['offset', 'cursor', 'contextTokens', 'contextTokenTimes', 'untimedTokenMsgIds'])
   const persistRuntime = async (id, held, { force = false, clearRuntimeKeys = false, durable = false } = {}) => {
     if (!force && runtimeWritesClosed) return
     if (!runtimeOwnsFile(id)) return
@@ -2853,7 +2853,14 @@ export function install(rt) {
         }),
         after: (sent) => markCard(conn.id, cardKey, chatKey, sent?.messageId, message),
         onDrop: () => unmarkCard(conn.id, cardKey, chatKey),
-        onDismiss: () => { inFlightCards.delete(inFlightCardKey(conn.id, cardKey, chatKey)) },
+        onDismiss: () => {
+          inFlightCards.delete(inFlightCardKey(conn.id, cardKey, chatKey))
+          const entry = data.cards[cardKey]?.find(item => item.chatKey === chatKey)
+          if (entry !== undefined) {
+            entry.dismissed = true
+            scheduleWrite(conn.id)
+          }
+        },
       })
     }
   }
@@ -3256,7 +3263,7 @@ export function install(rt) {
     try {
       const env = await envFor(conn)
       if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
-        if (runners.get(conn.id) === runner) runners.delete(conn.id)
+        if (runners.get(conn.id) === runner) await stop(conn.id)
         return
       }
       // The adapter writes its polling position (offset/cursor) into the shared
@@ -3322,8 +3329,12 @@ export function install(rt) {
       // A stop() or disable/swap during connect took the slot or eligibility back:
       // undo the just-started adapter instead of leaving it running unreachable.
       if (runners.get(conn.id) !== runner || canStartConnection(conn.id) !== conn) {
-        if (runners.get(conn.id) === runner) runners.delete(conn.id)
-        void Promise.resolve(handle?.stop?.()).catch(() => {})
+        if (runners.get(conn.id) === runner) {
+          runner.handle = handle
+          await stop(conn.id)
+        } else {
+          void Promise.resolve(handle?.stop?.()).catch(() => {})
+        }
         return
       }
       runner.handle = handle
@@ -3343,8 +3354,13 @@ export function install(rt) {
       }
       await diffCards()
     } catch (error) {
-      runners.delete(conn.id)
-      setStatus(conn.id, { state: 'error', error: String(error?.message ?? error).slice(0, 300), at: Date.now() })
+      if (runners.get(conn.id) === runner) {
+        setStatus(conn.id, { state: 'error', error: String(error?.message ?? error).slice(0, 300), at: Date.now() })
+        await stop(conn.id)
+      } else {
+        if (runner.typing !== undefined) clearInterval(runner.typing)
+        await Promise.resolve(runner.handle?.stop?.()).catch(() => {})
+      }
     }
   }
   const stop = async (id) => {
@@ -3486,8 +3502,9 @@ export function install(rt) {
     settings: conn.settings ?? {},
     secrets: Object.keys(conn.secrets ?? {}),
     enabled: conn.enabled !== false,
-    needsCredentials: conn.pendingAccountSwap !== undefined
-      && !(conn.pendingCursorReset === true && swapMarkerMatches(conn, conn.pendingAccountSwap)),
+    needsCredentials: (conn.enabled !== false && rt.secretStoreStatus?.().locked !== true && !hasSecrets(conn))
+      || (conn.pendingAccountSwap !== undefined
+        && !(conn.pendingCursorReset === true && swapMarkerMatches(conn, conn.pendingAccountSwap))),
     paired: conn.paired ?? [],
     requests: conn.requests ?? [],
     chats: Object.fromEntries(Object.entries(conn.chats ?? {}).map(([key, chat]) => [key, { ...chat }])),
@@ -5554,7 +5571,7 @@ export function install(rt) {
         }
       }
       const offReason = conn !== undefined && conn.enabled !== false && !runners.has(id)
-        ? (!hasSecrets(conn) ? 'missing-secrets'
+        ? (!hasSecrets(conn) ? (rt.secretStoreStatus?.().locked === true ? 'secrets-locked' : 'missing-secrets')
           : rt.readOnly() !== undefined ? 'read-only'
             : undefined)
         : undefined

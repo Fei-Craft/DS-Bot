@@ -6756,6 +6756,12 @@ test('imStatusView exposes structured connection, failedSends, offReason and im-
   await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
   await s.flush()
   assert.equal(s.rt.imStatusView()[conn.id].offReason, 'missing-secrets')
+  assert.equal(s.rt.imView().connections.find(c => c.id === conn.id).needsCredentials, true, 'deleted secret on unlocked store sets needsCredentials')
+  const origStatusFn = s.rt.secretStoreStatus
+  s.rt.secretStoreStatus = () => ({ mode: 'encrypted', locked: true, source: null })
+  assert.equal(s.rt.imStatusView()[conn.id].offReason, 'secrets-locked', 'locked store reports secrets-locked instead of missing-secrets')
+  assert.equal(s.rt.imView().connections.find(c => c.id === conn.id).needsCredentials, false, 'locked store does not claim credentials are missing')
+  s.rt.secretStoreStatus = origStatusFn
 })
 
 test('viewOf reports needsCredentials when pendingAccountSwap is unmatched', async (t) => {
@@ -7183,4 +7189,49 @@ test('im-retry scopes to chatKey when provided and im-clear-failed does not re-q
   await s.rt.imWhenIdle()
   assert.equal(s.fake.sent.length, 0, 'dismissed failed card must not be re-queued on next reconcile')
   assert.equal((s.rt.imStatusView()[conn.id]?.failedSends ?? []).length, 0)
+})
+
+test('adapter startup failure preserves queued outbound jobs in failedSends and stops abandoned handles cleanly', async (t) => {
+  let failConnect = false
+  let connectAttempt = 0
+  let onBeforeConnect
+  const flakyAdapter = fakeAdapter()
+  const baseConnect = flakyAdapter.connect
+  flakyAdapter.connect = (fields, env, handlers) => {
+    connectAttempt += 1
+    onBeforeConnect?.()
+    if (failConnect) throw new Error('connect boom')
+    return baseConnect(fields, env, handlers)
+  }
+  const s = await start({ adapter: flakyAdapter })
+  t.after(s.stop)
+  const conn = await add(s)
+  await dm(s, 'u1', 'hi', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+  await s.flush()
+  await dm(s, 'u1', 'start turn', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  s.imTurn('a')
+  flakyAdapter.sent.length = 0
+
+  // Force the runner to restart with a failing connect(), and queue an outbound reply
+  // right while start() holds the reserved runner slot before connect() throws.
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+  failConnect = true
+  onBeforeConnect = () => {
+    onBeforeConnect = null
+    s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'queued during startup' }] } })
+  }
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await s.rt.imWhenIdle()
+  const failedAfterBoom = s.rt.imStatusView()[conn.id]
+  assert.equal(failedAfterBoom?.connection?.state, 'error', 'startup error status is preserved after cleanup')
+  assert.deepEqual((failedAfterBoom?.failedSends ?? []).map(x => x.chatKey), ['c1'], 'job queued before startup failure is retained in failedSends instead of silently dropped')
+
+  // Once connect() recovers, im-retry delivers the preserved job cleanly.
+  failConnect = false
+  await s.rt.imEndpoint('im-retry', { id: conn.id, chatKey: 'c1' })
+  await s.rt.imWhenIdle()
+  assert.deepEqual(flakyAdapter.sent.map(x => [x.chat.key, x.text]), [['c1', 'queued during startup']])
+  assert.equal((s.rt.imStatusView()[conn.id]?.failedSends ?? []).length, 0)
+  assert.ok(connectAttempt >= 3)
 })
