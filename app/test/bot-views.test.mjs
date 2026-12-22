@@ -1967,6 +1967,7 @@ test('diagnosticViews captures attached, visible, failed-navigation, and torn-do
   const closedDone = closed(socket)
   socket.close()
   await closedDone
+  await waitUntil(() => manager.diagnosticViews()[0]?.attached === false, 'socket close did not detach view')
   const afterClose = manager.diagnosticViews()
   assert.equal(afterClose[0].botId, 'b')
   assert.equal(afterClose[0].attached, false)

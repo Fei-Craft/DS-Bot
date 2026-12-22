@@ -1151,11 +1151,16 @@ export class BotViews {
       debuggerApi.on('message', (_event, method, params, childSessionId) => {
         if (entry.sessions.size === 0) return
         if (method === 'Target.attachedToTarget' && params?.sessionId) {
-          entry.detachedChildSessions.delete(params.sessionId)
-          const parentNativeId = childSessionId && childSessionId !== params.sessionId ? childSessionId : undefined
-          for (const [socket, sessionMap] of entry.sessionMaps) {
-            if (params.sessionId !== entry.sessions.get(socket)) {
-              sessionMap.set(params.sessionId, { entry, nativeId: params.sessionId, parentNativeId })
+          const parentDetached = Boolean(childSessionId && entry.detachedChildSessions.has(childSessionId))
+          if (parentDetached) {
+            entry.detachedChildSessions.add(params.sessionId)
+          } else {
+            entry.detachedChildSessions.delete(params.sessionId)
+            const parentNativeId = childSessionId && childSessionId !== params.sessionId ? childSessionId : undefined
+            for (const [socket, sessionMap] of entry.sessionMaps) {
+              if (params.sessionId !== entry.sessions.get(socket)) {
+                sessionMap.set(params.sessionId, { entry, nativeId: params.sessionId, parentNativeId })
+              }
             }
           }
         } else if (method === 'Target.detachedFromTarget' && params?.sessionId) {
@@ -1521,8 +1526,21 @@ export class BotViews {
           const route = sessions.get(params.sessionId)
           if (route) {
             if (route.nativeId) {
+              const removed = new Set([route.nativeId])
+              route.entry.detachedChildSessions.add(route.nativeId)
+              let changed = true
+              while (changed) {
+                changed = false
+                for (const [id, candidate] of sessions) {
+                  if (candidate.entry === route.entry && (removed.has(id) || (candidate.parentNativeId && removed.has(candidate.parentNativeId)))) {
+                    sessions.delete(id)
+                    removed.add(id)
+                    route.entry.detachedChildSessions.add(id)
+                    changed = true
+                  }
+                }
+              }
               await detachNativeRoute(route)
-              sessions.delete(params.sessionId)
             } else {
               dropEntrySessions(route.entry)
             }
