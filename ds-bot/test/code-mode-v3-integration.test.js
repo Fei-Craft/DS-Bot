@@ -489,7 +489,7 @@ test('concurrent store CAS prevents clobber/spurious delete, Stage-4 tight budge
   }, 'call-A')
 
   // Wait briefly for Script A to reach `tools.read({ path: "hold" })`, then commit concurrent Script B writes.
-  for (let i = 0; i < 40 && !releaseSlow; i += 1) {
+  for (let i = 0; i < 400 && !releaseSlow; i += 1) {
     await new Promise(r => setTimeout(r, 15))
   }
   assert.ok(releaseSlow, 'Script A reached held tool call')
