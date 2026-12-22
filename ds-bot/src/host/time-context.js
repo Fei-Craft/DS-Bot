@@ -1,4 +1,5 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { FEATURE_PACKS_UPDATE_SOURCE_KIND } from './context-messages.js'
 
 const SOURCE = 'ds-bot-time-context'
 const isClock = source => source?.kind === SOURCE || source?.kind === 'time-context'
@@ -54,7 +55,7 @@ export function install(rt) {
     if (typeof packDelta === 'string' && packDelta !== '') {
       messages = [...messages, createUserMessage({
         content: [{ type: 'text', text: packDelta }],
-        source: { kind: 'ds-bot-feature-packs-update', internal: true },
+        source: { kind: FEATURE_PACKS_UPDATE_SOURCE_KIND, form: 'snapshot', sections: [{ name: FEATURE_PACKS_UPDATE_SOURCE_KIND, text: packDelta }] },
       })]
     }
     const base = messages === decision.messages ? decision : { ...decision, messages }

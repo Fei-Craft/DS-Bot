@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { install } from '../src/host/time-context.js'
+import { FEATURE_PACKS_UPDATE_SOURCE_KIND, isContextOnlyMessage, isContextOnlySource, isSnapshotContextSource } from '../src/host/context-messages.js'
 import { historyEntry } from '../src/host/parts.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -176,9 +177,13 @@ test('trailing feature-pack delta is appended once after existing messages', asy
   const first = await preStep({ agent: { id: 'bot-1', session }, signal }, async () => ({ kind: 'enter', messages: [existing] }))
   assert.equal(seenSession, session)
   assert.equal(first.messages[0], existing)
-  assert.equal(first.messages[1].source.kind, 'ds-bot-feature-packs-update')
-  assert.match(first.messages[1].content[0].text, /Added: beta/)
+  const deltaMsg = first.messages[1]
+  assert.equal(deltaMsg.source.kind, FEATURE_PACKS_UPDATE_SOURCE_KIND)
+  assert.equal(isContextOnlySource(deltaMsg.source), true, 'catalog delta must be context-only so local-agent adapters never treat it as user input')
+  assert.equal(isContextOnlyMessage(deltaMsg), true)
+  assert.equal(isSnapshotContextSource(deltaMsg.source), false, 'catalog deltas must be preserved incrementally rather than overwriting earlier notices')
+  assert.match(deltaMsg.content[0].text, /Added: beta/)
 
   const second = await preStep({ agent: { id: 'bot-1', session }, signal }, async () => ({ kind: 'enter', messages: [existing] }))
-  assert.equal(second.messages.some(m => m.source?.kind === 'ds-bot-feature-packs-update'), false)
+  assert.equal(second.messages.some(m => m.source?.kind === FEATURE_PACKS_UPDATE_SOURCE_KIND), false)
 })
