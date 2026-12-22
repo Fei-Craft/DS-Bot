@@ -1901,7 +1901,7 @@ test('nested options preserve script operands and refuse uncertain execution', (
 })
 
 test('timing wrappers and nested scripts preserve the executable boundary', () => {
-  for (const prefix of ['timeout -vs 9 5', 'timeout -vk 2 5', 'timeout -vs9 5', '/usr/bin/time -po log', '/usr/bin/time -polog']) {
+  for (const prefix of ['timeout -vs 9 5', 'timeout -vk 2 5', 'timeout -vs9 5']) {
     assert.deepEqual(classifyCommand(`${prefix} rm notes.txt`).ops?.[0].paths, ['notes.txt'], prefix)
   }
   for (const command of ['xargs --max-lines rm', 'echo notes.txt | xargs --max-lines=2 rm', 'timeout -vz 1 rm notes.txt',
@@ -1909,7 +1909,7 @@ test('timing wrappers and nested scripts preserve the executable boundary', () =
     'cmd /c "set d=del& call %d% notes.txt"', 'cmd /c "%COMSPEC%" /c del notes.txt', 'cmd /c "!verb! notes.txt"']) {
     assert.equal(classifyCommand(command).action, 'refuse', command)
   }
-  for (const command of ['bash -o', "dash -c 'time -p wc -l notes.txt'"]) {
+  for (const command of ['bash -o', 'bash +o', "dash -c 'time -p wc -l notes.txt'"]) {
     assert.equal(classifyCommand(command).action, 'passthrough', command)
   }
 })
@@ -1926,4 +1926,16 @@ test('a writable escalated request still goes through recycle validation', async
   assertShellOutput(pwshTool, result.value)
   assert.equal(result.value.timeoutMs, 5000)
   assert.equal(readFileSync(trashPayloads(env.home)[0].path, 'utf8'), 'hello')
+})
+
+test('timing setup must be predictable before recycling, while reads stay native', () => {
+  for (const prefix of ['/usr/bin/time -po reports/log', '/usr/bin/time -polog', '/usr/bin/time --output=reports/log',
+    '/usr/bin/time -o log', 'timeout -vs bogus 5', 'timeout -vs999 5', 'timeout -vk bad 5',
+    'timeout --kill-after=bad 2', 'timeout --signal=bad 2', 'timeout 5oops']) {
+    assert.equal(classifyCommand(`${prefix} rm notes.txt`).action, 'refuse', prefix)
+    assert.equal(classifyCommand(`${prefix} echo ok`).action, 'passthrough', prefix)
+  }
+  for (const prefix of ['timeout -vk.5s 2m', 'timeout --signal=TERM 1', '/usr/bin/time -fo']) {
+    assert.deepEqual(classifyCommand(`${prefix} rm notes.txt`).ops?.[0].paths, ['notes.txt'], prefix)
+  }
 })

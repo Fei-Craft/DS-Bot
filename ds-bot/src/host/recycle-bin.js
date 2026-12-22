@@ -751,6 +751,22 @@ function assignmentPrefix(token) {
 
 const controlWord = token => !token.quoted && !token.escaped && CONTROL_PREFIXES.has(token.text)
 
+function literalDuration(text) {
+  return /^(?:\d+(?:\.\d*)?|\.\d+)[smhd]?$/.test(text) && Number.isFinite(Number.parseFloat(text))
+}
+
+// Native time opens its report before launching the command. A host move
+// cannot reproduce that precondition, even after a writable-file check.
+function uncertainTiming(name, tokens, i, width) {
+  const option = tokens[i].text
+  if (name === 'time') return /^--output(?:=|$)|^-[apqv]*o/.test(option)
+  const match = /^(?:--(signal|kill-after)(?:=|$)|-v*([sk]))(.*)$/.exec(option)
+  if (!match) return false
+  const value = width === 2 ? tokens[i + 1].text : match[3]
+  if (match[1] === 'kill-after' || match[2] === 'k') return !literalDuration(value)
+  return !/^(?:[1-9]|1[0-5]|(?:SIG)?(?:HUP|INT|QUIT|KILL|TERM))$/.test(value)
+}
+
 function timingOptionWidth(name, option) {
   const timeout = name === 'timeout'
   if (option.startsWith('--')) {
@@ -822,27 +838,33 @@ function peel(tokens, tool) {
         if (tokens[i]?.text === '--') i += 1
         continue
       }
+      let writesReport = false
       while (i < tokens.length && tokens[i].text.startsWith('-') && tokens[i].text !== '-') {
         const option = tokens[i].text
         if (option === '--') { i += 1; break }
         const width = name === 'nice' ? (/^(-n|--adjustment)$/.test(option) ? 2 : 1) : timingOptionWidth(name, option)
         if (!width || i + width > tokens.length) return { problem: 'unsupported or incomplete timing option' }
+        if (name === 'time') writesReport ||= uncertainTiming(name, tokens, i, width)
         i += width
       }
+      if (writesReport) return { name, wrap: 'timing', rest: tokens.slice(i) }
       continue
     }
     if (name === 'timeout') {
+      let uncertain = false
       i += 1
       while (i < tokens.length && tokens[i].text.startsWith('-') && tokens[i].text !== '-') {
         if (tokens[i].text === '--') { i += 1; break }
         const width = timingOptionWidth(name, tokens[i].text)
         if (!width || i + width > tokens.length) return { problem: 'unsupported or incomplete timeout option' }
+        uncertain ||= uncertainTiming(name, tokens, i, width)
         i += width
       }
-      if (i >= tokens.length || !/^(?:\d|\.\d)/.test(tokens[i].text)) return { problem: 'a timeout duration is not literal' }
+      if (!tokens[i] || tokens[i].substitution || tokens[i].opaque || tokens[i].open) return { problem: 'a timeout duration is not literal' }
+      uncertain ||= !literalDuration(tokens[i].text)
       i += 1
       const rest = tokens.slice(i)
-      return { name, rest: rest[0]?.text === '--' ? rest.slice(1) : rest }
+      return { name, wrap: uncertain ? 'timing' : undefined, rest: rest[0]?.text === '--' ? rest.slice(1) : rest }
     }
     if (name === 'env') {
       i += 1
@@ -985,7 +1007,7 @@ function nestedScriptSource(name, rest) {
       if (flag === 'c' && enable) hasCommand = true
       if (flag === 's' && enable) stdin = true
       if (flag !== 'o' && flag !== 'O') continue
-      if (name === 'bash' && text === '-o' && i === rest.length - 1 && !hasCommand) break
+      if (name === 'bash' && flags === 'o' && i === rest.length - 1 && !hasCommand) break
       const value = rest[++i]
       if (!value || /^[+-]/.test(value.text) || value.opaque || value.open || value.substitution) {
         return { problem: 'missing or ambiguous nested shell option value' }
@@ -1885,9 +1907,11 @@ function classifySegment(segment, tool, depth) {
     }
     return passthroughOrSubstitution(segment, tool, depth)
   }
-  if (peeled.wrap === 'chdir') {
+  if (peeled.wrap === 'chdir' || peeled.wrap === 'timing') {
     const inner = classifySegment({ ...segment, tokens: peeled.rest }, tool, depth + 1)
-    if (inner.action !== 'passthrough') return refuse(`${peeled.name} changing directories around a delete was not run`)
+    if (inner.action !== 'passthrough') return refuse(peeled.wrap === 'timing'
+      ? `${peeled.name} setup could not be guaranteed before a delete`
+      : `${peeled.name} changing directories around a delete was not run`)
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if ((segment.redirections ?? []).length > 0 && DELETE_VERBS.has(peeled.name)) {
