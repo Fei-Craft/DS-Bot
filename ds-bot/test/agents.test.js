@@ -81,7 +81,8 @@ function start(team, { config = {}, lock } = {}) {
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home, ...config })
+  // Any file that exists: whether this machine has a browser must not decide the test.
+  rt = createRuntime(ctx, { home, browserExecutablePath: process.execPath, ...config })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
