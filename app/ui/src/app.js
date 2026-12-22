@@ -334,14 +334,17 @@ function ClassicTitleToggle({ hidden, onToggle }) {
 
 const noConn = () => null
 
+function useControlsSlice(store, sessionId, key) {
+  const subscribe = store?.subscribe ?? NO_CONTROLS_SUBSCRIBE
+  const read = useCallback(() => {
+    const snap = store?.getSnapshot()
+    return snap?.sessionId === sessionId ? (snap.value?.[key] ?? null) : null
+  }, [store, sessionId, key])
+  return useSyncExternalStore(subscribe, read, read)
+}
+
 function AppHeaderPill({ sessionControlsStore, controlSessionId, viewingSubagent, ...props }) {
-  const subscribeControls = sessionControlsStore?.subscribe ?? NO_CONTROLS_SUBSCRIBE
-  const getTodos = useCallback(() => {
-    if (!sessionControlsStore || viewingSubagent || !controlSessionId) return null
-    const snap = sessionControlsStore.getSnapshot()
-    return snap.sessionId === controlSessionId ? (snap.value?.todos ?? null) : null
-  }, [sessionControlsStore, controlSessionId, viewingSubagent])
-  const todos = useSyncExternalStore(subscribeControls, getTodos, getTodos)
+  const todos = useControlsSlice(sessionControlsStore, viewingSubagent ? null : controlSessionId, 'todos')
   return h(HeaderPill, { ...props, todos })
 }
 
@@ -360,19 +363,9 @@ export function StandaloneIsland({
   onControlsUpdated = null,
   classic = false,
 }) {
-  const subscribeControls = sessionControlsStore?.subscribe ?? NO_CONTROLS_SUBSCRIBE
-  const getTodos = useCallback(() => {
-    if (!sessionControlsStore || !showControls || !sessionId) return null
-    const snap = sessionControlsStore.getSnapshot()
-    return snap.sessionId === sessionId ? (snap.value?.todos ?? null) : null
-  }, [sessionControlsStore, showControls, sessionId])
-  const getGoal = useCallback(() => {
-    if (!sessionControlsStore || !showControls || !sessionId) return null
-    const snap = sessionControlsStore.getSnapshot()
-    return snap.sessionId === sessionId ? (snap.value?.goal ?? null) : null
-  }, [sessionControlsStore, showControls, sessionId])
-  const storeTodos = useSyncExternalStore(subscribeControls, getTodos, getTodos)
-  const storeGoal = useSyncExternalStore(subscribeControls, getGoal, getGoal)
+  const storeSessionId = sessionControlsStore && showControls ? sessionId : null
+  const storeTodos = useControlsSlice(sessionControlsStore, storeSessionId, 'todos')
+  const storeGoal = useControlsSlice(sessionControlsStore, storeSessionId, 'goal')
   const todos = sessionControlsStore ? storeTodos : propTodos
   const goal = sessionControlsStore ? storeGoal : propGoal
   const useReadConn = useConnection ?? noConn

@@ -286,24 +286,26 @@ export function withdrawQueuedText({ chatId, chatKey, sessionId, text }) {
   keepDraftText({ chatId, part: sessionId, text: merged })
 }
 
-function makeUploadAbortError() {
-  const err = new Error('Upload aborted')
-  err.name = 'AbortError'
-  return err
+function applyIfChanged(ref, setState, next) {
+  const prev = ref.current
+  const resolved = typeof next === 'function' ? next(prev) : next
+  if (sessionControlsEqual(prev, resolved)) return false
+  ref.current = resolved
+  setState(resolved)
+  return true
 }
 
-function markPreSendFailure(error) {
-  if (!error || typeof error !== 'object' || error.name === 'AbortError') return error
-  if (error.phase === DELIVERY_PHASE.NOT_DELIVERED) return error
+const makeUploadAbortError = () => Object.assign(new Error('Upload aborted'), { name: 'AbortError' })
+const hasStagedId = item => typeof item?.stagedId === 'string' && item.stagedId !== ''
+const isReadyStaged = item => item.status === 'ready' && hasStagedId(item)
+
+function markChunkLoadFailure(error) {
+  if (!error || typeof error !== 'object' || error.name === 'AbortError' || error.phase === DELIVERY_PHASE.NOT_DELIVERED) return error
   try {
     error.phase = DELIVERY_PHASE.NOT_DELIVERED
     return error
   } catch {
-    return Object.assign(new Error(error.message ?? String(error)), {
-      ...(error.code !== undefined ? { code: error.code } : {}),
-      ...(error.status !== undefined ? { status: error.status } : {}),
-      ...(error.transport !== undefined ? { transport: error.transport } : {}),
-      ...(error.details !== undefined ? { details: error.details } : {}),
+    return Object.assign(new Error(error.message ?? String(error)), error, {
       cause: error,
       phase: DELIVERY_PHASE.NOT_DELIVERED,
     })
@@ -322,18 +324,11 @@ function ensureComposerUpload() {
     composerUploadPromise = loadComposerUpload(attempt).catch((error) => {
       composerUploadPromise = null
       composerUploadAttempt += 1
-      throw markPreSendFailure(error)
+      throw markChunkLoadFailure(error)
     })
   }
   return composerUploadPromise
 }
-const uploadHelpers = () => ({
-  bytesToBase64,
-  makeUploadAbortError,
-  markPreSendFailure,
-  stagedByteCost,
-  fallbackMaxBatchBytes: FALLBACK_MAX_BATCH_BYTES,
-})
 
 export async function stageSingleAttachment(item, actions, opts = {}) {
   if (opts?.signal?.aborted) throw makeUploadAbortError()
@@ -342,32 +337,35 @@ export async function stageSingleAttachment(item, actions, opts = {}) {
     throw error
   })
   if (opts?.signal?.aborted) throw makeUploadAbortError()
-  return mod.stageSingleAttachment(item, actions, opts, uploadHelpers())
+  return mod.stageSingleAttachment(item, actions, opts)
 }
 
 export async function stageAttachmentItems(items, actions, opts = {}) {
   if (!Array.isArray(items) || items.length === 0) return { images: [], files: [], hadPreStaged: false, stagedById: new Map() }
-  if (!opts.forceReupload && items.every(item => typeof item?.stagedId === 'string' && item.stagedId !== '')) {
-    const maxBatch = opts.limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES
-    const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
-    const imageItems = items.filter(item => item.isImage)
-    const tooManyImages = Number.isFinite(opts.limits?.maxImagesPerMessage) && imageItems.length > opts.limits.maxImagesPerMessage
-    const totalImgBytes = imageItems.reduce((sum, item) => sum + (Number.isFinite(item.size) ? item.size : 0), 0)
-    const imagesTooLarge = Number.isFinite(opts.limits?.maxMessageImageBytes) && totalImgBytes > opts.limits.maxMessageImageBytes
-    if (batchCost <= maxBatch && !tooManyImages && !imagesTooLarge) {
-      const images = []
-      const files = []
-      const stagedById = new Map()
-      for (const item of items) {
-        if (item?.id) stagedById.set(item.id, item.stagedId)
-        if (item.isImage) images.push(item.stagedId)
-        else files.push(item.stagedId)
-      }
+  if (!opts.forceReupload && items.every(hasStagedId)) {
+    const limits = opts.limits
+    const images = []
+    const files = []
+    const stagedById = new Map()
+    let batchCost = 0
+    let imageBytes = 0
+    let imageCount = 0
+    for (const item of items) {
+      batchCost += stagedByteCost(item.size, item.isImage)
+      if (item.id) stagedById.set(item.id, item.stagedId)
+      if (item.isImage) {
+        imageCount += 1
+        imageBytes += Number.isFinite(item.size) ? item.size : 0
+        images.push(item.stagedId)
+      } else files.push(item.stagedId)
+    }
+    if (batchCost <= (limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES)
+      && !(Number.isFinite(limits?.maxImagesPerMessage) && imageCount > limits.maxImagesPerMessage)
+      && !(Number.isFinite(limits?.maxMessageImageBytes) && imageBytes > limits.maxMessageImageBytes)) {
       return { images, files, hadPreStaged: true, stagedById }
     }
   }
-  const mod = await ensureComposerUpload()
-  return mod.stageAttachmentItems(items, actions, opts, uploadHelpers())
+  return (await ensureComposerUpload()).stageAttachmentItems(items, actions, opts)
 }
 
 export function bytesToBase64(bytes) {
@@ -1298,13 +1296,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
   const classicControls = hasExternalControls ? (externalControls ?? null) : localControls
   const setClassicControls = useCallback((value) => {
     if (hasExternalControls) onExternalControlsChange(value)
-    else {
-      const prev = localControlsRef.current
-      const resolved = typeof value === 'function' ? value(prev) : value
-      if (sessionControlsEqual(prev, resolved)) return
-      localControlsRef.current = resolved
-      setLocalControls(resolved)
-    }
+    else applyIfChanged(localControlsRef, setLocalControls, value)
   }, [hasExternalControls, onExternalControlsChange])
   const [stopping, setStopping] = useState(false)
   const [continuingFailure, setContinuingFailure] = useState(false)
@@ -2404,7 +2396,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
           ownedUrlsRef.current.add(item.previewUrl)
         }
         seqRef.current += 1
-        const alreadyStaged = item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== ''
+        const alreadyStaged = isReadyStaged(item)
         return {
           ...item,
           id: `att-${seqRef.current}`,
@@ -2417,7 +2409,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
         return next
       })
       for (const item of rekeyed) {
-        if (!(item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== '')) {
+        if (!isReadyStaged(item)) {
           startAttachmentUpload(item)
         }
       }
@@ -3152,7 +3144,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
         // Always assign fresh IDs from this mounted instance's `seqRef` so a send that
         // started before a remount (A -> B -> A) never collides with newly added files.
         const rekeyedItems = restoreItems.map((item) => {
-          const alreadyStaged = item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== ''
+          const alreadyStaged = isReadyStaged(item)
           return {
             ...item,
             id: `att-${++seqRef.current}`,
@@ -3168,7 +3160,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
         setQuotes(restoreQuotes)
         setAttachments(rekeyedItems)
         for (const item of rekeyedItems) {
-          if (!(item.status === 'ready' && typeof item.stagedId === 'string' && item.stagedId !== '')) {
+          if (!isReadyStaged(item)) {
             startAttachmentUploadRef.current?.(item)
           }
         }
@@ -3653,9 +3645,8 @@ export const ComposerArea = /* @__PURE__ */ memo(function ComposerArea({
   const localFetchSeqRef = useRef(0)
   const subscribeControls = sessionControlsStore?.subscribe ?? NO_CONTROLS_SUBSCRIBE
   const getStoreSessionControls = useCallback(() => {
-    if (!sessionControlsStore || !activeSessionId) return null
-    const snap = sessionControlsStore.getSnapshot()
-    return snap.sessionId === activeSessionId ? (snap.value ?? null) : null
+    const snap = sessionControlsStore?.getSnapshot()
+    return snap?.sessionId === activeSessionId ? (snap.value ?? null) : null
   }, [sessionControlsStore, activeSessionId])
   const storeSessionControls = useSyncExternalStore(subscribeControls, getStoreSessionControls, getStoreSessionControls)
   const sessionControls = sessionControlsStore
@@ -3664,11 +3655,7 @@ export const ComposerArea = /* @__PURE__ */ memo(function ComposerArea({
   const activeSessionRef = useRef(activeSessionId)
   activeSessionRef.current = activeSessionId
   const setLocalSessionControlsIfChanged = useCallback((next) => {
-    const prev = localSessionControlsRef.current
-    const resolved = typeof next === 'function' ? next(prev) : next
-    if (sessionControlsEqual(prev, resolved)) return
-    localSessionControlsRef.current = resolved
-    setLocalSessionControls(resolved)
+    applyIfChanged(localSessionControlsRef, setLocalSessionControls, next)
   }, [])
   const setSessionControls = useCallback((next) => {
     if (typeof onExternalSessionControlsChange === 'function') {

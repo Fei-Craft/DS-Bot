@@ -7,42 +7,25 @@ export const NO_CONTROLS_SUBSCRIBE = () => () => {}
 export function sessionControlsEqual(a, b) {
   if (Object.is(a, b)) return true
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-    for (let i = 0; i < a.length; i += 1) {
-      if (!sessionControlsEqual(a[i], b[i])) return false
-    }
-    return true
-  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  if (Array.isArray(a)) return a.length === b.length && a.every((item, i) => sessionControlsEqual(item, b[i]))
   if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
   if (a instanceof Date) return a.getTime() === b.getTime()
-  const keysA = Object.keys(a)
-  const keysB = Object.keys(b)
-  if (keysA.length !== keysB.length) return false
-  for (let i = 0; i < keysA.length; i += 1) {
-    const key = keysA[i]
-    if (!Object.hasOwn(b, key)) return false
-    if (!sessionControlsEqual(a[key], b[key])) return false
-  }
-  return true
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sessionControlsEqual(a[key], b[key]))
 }
 
 // Reuse unchanged top-level field references (e.g. `todos`, `goal`) so slice subscribers
 // stay referentially stable when unrelated control fields update during streaming.
 export function stabilizeSessionControls(prev, next) {
-  if (!prev || !next || typeof prev !== 'object' || typeof next !== 'object' || Array.isArray(prev) || Array.isArray(next)) {
-    return next
-  }
+  if (!prev || !next || typeof prev !== 'object' || typeof next !== 'object' || Array.isArray(prev) || Array.isArray(next)) return next
   let reused = false
   const out = {}
-  for (const key of Object.keys(next)) {
-    const nextVal = next[key]
-    if (Object.hasOwn(prev, key) && sessionControlsEqual(prev[key], nextVal)) {
-      out[key] = prev[key]
-      if (prev[key] !== nextVal) reused = true
-    } else {
-      out[key] = nextVal
-    }
+  for (const [key, value] of Object.entries(next)) {
+    const old = prev[key]
+    const stable = Object.hasOwn(prev, key) && sessionControlsEqual(old, value)
+    out[key] = stable ? old : value
+    if (stable && old !== value) reused = true
   }
   return reused ? out : next
 }
@@ -58,16 +41,11 @@ export function createSessionControlsStore(initialSessionId = null) {
 
   const applyUpdate = (sessionId, next) => {
     if (!sessionId) return false
-    const prevValue = snapshot.sessionId === sessionId ? snapshot.value : null
-    const resolved = typeof next === 'function' ? next(prevValue) : next
-    const nextValue = resolved ?? null
-    if (snapshot.sessionId === sessionId && sessionControlsEqual(prevValue, nextValue)) {
-      return false
-    }
-    const stabilized = snapshot.sessionId === sessionId
-      ? stabilizeSessionControls(prevValue, nextValue)
-      : nextValue
-    snapshot = { sessionId, value: stabilized }
+    const same = snapshot.sessionId === sessionId
+    const prevValue = same ? snapshot.value : null
+    const nextValue = (typeof next === 'function' ? next(prevValue) : next) ?? null
+    if (same && sessionControlsEqual(prevValue, nextValue)) return false
+    snapshot = { sessionId, value: same ? stabilizeSessionControls(prevValue, nextValue) : nextValue }
     emit()
     return true
   }
