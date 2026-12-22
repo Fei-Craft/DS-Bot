@@ -48,6 +48,19 @@ const MAX_TRANSIENT_ZERO_STEPS = 2
 const UNCLAIMED_SLOT_SWEEP_MS = 30_000
 
 const LAZY_MCP_TOOL_SET = new Set(LAZY_MCP_TOOLS)
+const PTC_EXECUTOR_SECTIONS = new Set(['tools:ptc-only', 'tools:sdk'])
+
+function hasPtcExecutorSection(sections) {
+  return Array.isArray(sections) && sections.some(section => PTC_EXECUTOR_SECTIONS.has(section?.name))
+}
+
+function hasActivePtcPromptSection(sections) {
+  return Array.isArray(sections) && sections.some(section => (
+    PTC_EXECUTOR_SECTIONS.has(section?.name)
+    && typeof section?.text === 'string'
+    && section.text.trim() !== ''
+  ))
+}
 
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -474,7 +487,30 @@ export function install(rt) {
     }
   }
 
-  const isLazyEnabledFor = (sessionId) => {
+  const resolveScopeFor = (sessionId, scope, slotOrContext) => (
+    scope
+    ?? (slotOrContext && typeof slotOrContext === 'object' ? (slotOrContext.scope ?? slotOrContext.agent) : undefined)
+    ?? ctx.get?.('agents')?.get?.(sessionId)
+  )
+
+  // Side-effect-free detection of DSH's built-in PTC executor (e.g. preset-ptc
+  // mounting `@deepseek-ai/dsh-tool-executor-ptc`): on DSH 0.2.2, `run_code` is
+  // synthesized inside `PtcExecutor.describe()` rather than registered on
+  // `ctx.tools`, so `definitions()` never contains `run_code`. Checking the
+  // selected executor's declared prompt sections detects PTC without booting
+  // the PTC runtime or breaking lightweight mocks that omit `selectExecutor`.
+  const isPtcExecutorActive = (scope) => {
+    if (typeof ctx.tools?.selectExecutor !== 'function') return false
+    try {
+      const executor = ctx.tools.selectExecutor(scope)
+      if (!executor || typeof executor !== 'object') return false
+      return hasPtcExecutorSection(executor.sections)
+    } catch {
+      return false
+    }
+  }
+
+  const isLazyEnabledFor = (sessionId, scope) => {
     if (typeof sessionId !== 'string' || !rt.isBotSession(sessionId)) return false
     if (rt.isLocalAgentSession?.(sessionId) === true) return false
     if (rt.contextRuntime?.isLocal?.(sessionId) === true) return false
@@ -485,6 +521,7 @@ export function install(rt) {
     if (rt.isLocalAgentRef?.(bot?.model || bot?.appliedModel) === true) return false
     const codeMode = rt.codeModeFor?.(sessionId)
     if (codeMode !== undefined && codeMode !== 'off') return false
+    if (isPtcExecutorActive(resolveScopeFor(sessionId, scope))) return false
     return true
   }
 
@@ -848,10 +885,13 @@ export function install(rt) {
   const beginLazyMcpAssembly = (assembleContext) => {
     nextSlotId += 1
     const token = `lazy:${nextSlotId}`
+    const scope = assembleContext && typeof assembleContext === 'object'
+      ? (assembleContext.scope ?? assembleContext.agent)
+      : undefined
     const session = assembleContext && typeof assembleContext === 'object'
       ? (assembleContext.agent?.session ?? assembleContext.scope?.session)
       : undefined
-    const slot = { token, session, snapshot: undefined, claimed: false, timer: undefined }
+    const slot = { token, scope, session, snapshot: undefined, claimed: false, timer: undefined }
     slotsByToken.set(token, slot)
     if (assembleContext && typeof assembleContext === 'object') {
       const prior = assemblySlots.get(assembleContext)
@@ -961,13 +1001,14 @@ export function install(rt) {
     return true
   }
 
-  const filterLazyMcpDefinitions = (sessionId, definitions, slotOrContext) => {
+  const filterLazyMcpDefinitions = (sessionId, definitions, slotOrContext, scope) => {
     if (!Array.isArray(definitions)) return definitions
-    if (definitions.some(tool => tool?.name === 'run_code')) {
+    const resolvedScope = resolveScopeFor(sessionId, scope, slotOrContext)
+    if (definitions.some(tool => tool?.name === 'run_code') || isPtcExecutorActive(resolvedScope)) {
       recordSlotSnapshot(slotOrContext, { active: false, mcpTools: [], codeMode: true })
       return definitions.filter(tool => !LAZY_MCP_TOOL_SET.has(tool?.name))
     }
-    if (!isLazyEnabledFor(sessionId)) return definitions
+    if (!isLazyEnabledFor(sessionId, resolvedScope)) return definitions
 
     const botId = rt.selfOf?.(sessionId)
     const mcpTools = []
@@ -1010,8 +1051,11 @@ export function install(rt) {
     if (assembled === undefined || assembled === null) return assembled
     const snapshot = claimedSnapshot !== undefined ? claimedSnapshot : claimLazyMcpSnapshot(assembleContext)
     const wasLatched = isLatched(sessionId)
+    const resolvedScope = resolveScopeFor(sessionId, agent, assembleContext)
     const isCodeModeAssembly = snapshot?.codeMode === true
       || (Array.isArray(assembled.tools) && assembled.tools.some(tool => tool?.name === 'run_code'))
+      || hasActivePtcPromptSection(assembled.sections)
+      || isPtcExecutorActive(resolvedScope)
 
     if (isCodeModeAssembly) {
       const hasMeta = Array.isArray(assembled.tools) && assembled.tools.some(tool => LAZY_MCP_TOOL_SET.has(tool?.name))
@@ -1025,7 +1069,7 @@ export function install(rt) {
       return next
     }
 
-    if (!isLazyEnabledFor(sessionId)) {
+    if (!isLazyEnabledFor(sessionId, resolvedScope)) {
       let next = assembled
       // If this in-flight assembly folded MCP tools out while lazy mode was on,
       // then switched to eager mid-assembly before `foldLazyMcpAssembly` ran,
