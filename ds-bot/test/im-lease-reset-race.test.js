@@ -77,28 +77,30 @@ const makeFakeAdapter = ({
   return adapter
 }
 
-async function startHarness({ platform = 'telegram', adapter } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'dsb-im-lease-race-'))
-  const dataHome = join(root, 'home')
-  const workDir = join(root, 'workspace')
+async function startHarness({ platform = 'telegram', adapter, home, workDir: existingWorkDir } = {}) {
+  const root = home === undefined ? mkdtempSync(join(tmpdir(), 'dsb-im-lease-race-')) : undefined
+  const dataHome = home ?? join(root, 'home')
+  const workDir = existingWorkDir ?? (root !== undefined ? join(root, 'workspace') : mkdtempSync(join(tmpdir(), 'dsb-im-work-')))
   mkdirSync(dataHome, { recursive: true })
   mkdirSync(workDir, { recursive: true })
-  writeFileSync(join(dataHome, 'state.json'), JSON.stringify({
-    version: 1,
-    mainBotIds: ['a'],
-    bots: {
-      a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', workDir, createdAt: 1 },
-    },
-    rooms: {},
-    exchanges: [],
-    questions: {},
-    views: {},
-    secretRequests: {},
-    delegations: [],
-    schedules: [],
-    nextExchange: 1,
-    revision: 0,
-  }))
+  if (!existsSync(join(dataHome, 'state.json'))) {
+    writeFileSync(join(dataHome, 'state.json'), JSON.stringify({
+      version: 1,
+      mainBotIds: ['a'],
+      bots: {
+        a: { id: 'a', name: 'Chief', role: 'Boss', sessionId: 'a', workDir, createdAt: 1 },
+      },
+      rooms: {},
+      exchanges: [],
+      questions: {},
+      views: {},
+      secretRequests: {},
+      delegations: [],
+      schedules: [],
+      nextExchange: 1,
+      revision: 0,
+    }))
+  }
 
   const prompts = []
   const agentMap = new Map()
@@ -178,7 +180,7 @@ async function startHarness({ platform = 'telegram', adapter } = {}) {
   const stop = async () => {
     try { await ctx.dispose() } finally {
       adapters[platform] = originalAdapter
-      rmSync(root, { recursive: true, force: true })
+      if (root !== undefined) rmSync(root, { recursive: true, force: true })
     }
   }
   return { root, home: dataHome, workDir, ctx, rt, fake, prompts, agentOf, emitEvent, addConn, dm, imTurn, stop }
@@ -241,13 +243,30 @@ test('P1-1a: silent disk lock loss before rt.refresh() stops runner on sync() wi
 })
 
 test('P1-1b: runtime loaded without a write lease is rejected as stale after lock reclaim and never overwrites Host B im/<id>.json', async (t) => {
-  const s = await startHarness()
-  t.after(s.stop)
-  const conn = await s.addConn()
-  const runtimeFile = join(s.home, 'im', `${conn.id}.json`)
+  const root = mkdtempSync(join(tmpdir(), 'dsb-im-lease-p11b-'))
+  const dataHome = join(root, 'home')
+  const workDir = join(root, 'workspace')
+  let active
+  t.after(async () => {
+    if (active !== undefined) await active.stop()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const first = await startHarness({ home: dataHome, workDir })
+  active = first
+  const conn = await first.addConn()
+  const runtimeFile = join(dataHome, 'im', `${conn.id}.json`)
 
-  s.fake.env.runtime.set({ offset: 10 })
+  first.fake.env.runtime.set({ offset: 10 })
   await waitFor(() => existsSync(runtimeFile) && JSON.parse(readFileSync(runtimeFile, 'utf8')).runtime?.offset === 10, { label: 'initial offset 10 persisted' })
+
+  // Disable connection and restart Host A on the same home so runtimes starts empty while holder === undefined.
+  await first.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+  await first.stop()
+  active = undefined
+
+  const s = await startHarness({ home: dataHome, workDir })
+  active = s
+  assert.equal(s.fake.connects, 0, 'disabled connection does not load runtime on boot')
 
   // Open a strictly manual pending approval while Host A owns the lock so we can trigger onApproval('settled') later.
   const approvalPromise = s.rt.requestActionApproval(
@@ -257,12 +276,10 @@ test('P1-1b: runtime loaded without a write lease is rejected as stale after loc
   await waitFor(() => s.rt.approvalsView().length === 1, { label: 'approval opened' })
   const approvalId = s.rt.approvalsView()[0].id
 
-  // Host B steals state.lock on disk; Host A's sync() stops runner and empties runtimes.
+  // Host B steals state.lock on disk while Host A's runtimes is empty and rt.readOnly() is still undefined.
   stealLock(s.home)
-  await s.rt.imEndpoint('im-login-start', { platform: 'telegram', botId: 'a' })
-  await s.rt.imWhenIdle()
-  assert.equal(s.fake.connects, 1)
-  assert.equal(s.fake.stopped, 1)
+  assert.equal(s.rt.readOnly(), undefined)
+  assert.equal(s.rt.teamWriteAccess(), undefined)
 
   // Settling the approval while lockless triggers settleCard -> dataOf(conn.id) -> loadRuntime(conn.id),
   // caching offset 10 in runtimes with no write lease (held.lease === undefined, leaseEnforced === true).
@@ -279,12 +296,13 @@ test('P1-1b: runtime loaded without a write lease is rejected as stale after loc
   }))
   rmSync(join(s.home, 'state.lock'), { force: true })
 
-  // Host A reclaims lock via standalone rt.refresh() (tookOver === false, no adopt()).
-  // The unleased cached runtime must be invalidated and reloaded from disk rather than clobbering offset 99.
+  // Host A reclaims lock via standalone rt.refresh() (wasWritable=true, writable=true, tookOver=false, no adopt())
+  // and re-enables the connection. The unleased cached runtime MUST be invalidated and reloaded from disk.
   await s.rt.refresh()
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
   await s.rt.imWhenIdle()
 
-  assert.equal(s.fake.connects, 2, 'reclaim restarts runner after invalidating unleased cache')
+  assert.equal(s.fake.connects, 1, 're-enabled connection starts after reclaiming lock')
   assert.equal(s.fake.env.runtime.get().offset, 99, 'reclaim must reload offset 99 instead of reusing unleased offset 10 cache')
 
   // Writing a follow-up update must preserve offset 99 (not clobber it with stale offset 10).
