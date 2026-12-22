@@ -1575,6 +1575,152 @@ test('paired browsers can see and answer Bot subagent approvals while Classic/fo
   await phoneLink.client.close()
 })
 
+test('paired browsers never receive Classic Agent or non-team stream, message, or notice feed events while phones and team chats still do', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-browser-feed-iso-'))
+  const agentSessionId = 'agent-s1'
+  const agentId = 'a1'
+  const classicSubagentId = 'classic-sub-1'
+  const standaloneId = 'standalone-s1'
+  const roomId = 'r1'
+  const roomMemberSessionId = 'r1-m1'
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    rooms: {
+      [roomId]: {
+        id: roomId,
+        name: 'Team Room',
+        members: ['m1'],
+        sessions: { m1: roomMemberSessionId },
+        createdAt: 1,
+      },
+    },
+    agents: {
+      [agentId]: { id: agentId, name: 'DSH Agent', sessions: [agentSessionId], createdAt: 1 },
+    },
+  }))
+
+  const { ctx, rt, call } = open(home)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  // Register a real Bot subagent approval so we verify Bot subagent approval notices still reach browsers.
+  const subagentApprovals = [{
+    id: 'appr-bot-sub',
+    botId: 'm1',
+    roomId,
+    ownerSessionId: roomMemberSessionId,
+    sessionId: 'bot-sub-child-1',
+    tool: 'write',
+    answerable: true,
+  }]
+  rt.approvalsView = () => subagentApprovals
+
+  await call('phone-set', { server: server.url, on: true })
+  await until(() => call('state', {}), state => state.value.phone.status === 'online')
+
+  const pairBrowser = await call('phone-pair', {})
+  const browserOffer = parsePairingUri(pairBrowser.value.pairing.browserUri)
+  const browserLink = phone(browserOffer, { pairingCode: browserOffer.code, name: 'Chrome' })
+  await browserLink.client.connect()
+
+  const pairPhone = await call('phone-pair', {})
+  const phoneOffer = parsePairingUri(pairPhone.value.pairing.uri)
+  const phoneLink = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Pixel' })
+  await phoneLink.client.connect()
+
+  const browserEvents = []
+  const phoneEvents = []
+  const offB = browserLink.client.onEvent(e => browserEvents.push(e))
+  const offP = phoneLink.client.onEvent(e => phoneEvents.push(e))
+
+  // 1. Emit small coalesced stream deltas, large direct stream deltas, phase frames, message events,
+  //    and notice events for Classic DSH Agent, Classic subagent, and unadopted standalone sessions.
+  const bigChunk = 'S'.repeat(4200)
+  for (const [label, sid] of [
+    ['agent', agentSessionId],
+    ['classic-sub', classicSubagentId],
+    ['standalone', standaloneId],
+  ]) {
+    rt.publishFeed('stream', { sessionId: sid, attemptId: `att-${label}`, phase: 'start' })
+    rt.publishFeed('stream', { sessionId: sid, attemptId: `att-${label}`, text: `secret-small-${label}` })
+    rt.publishFeed('stream', { sessionId: sid, attemptId: `att-${label}`, text: `-${label}` })
+    rt.publishFeed('stream', { sessionId: sid, attemptId: `att-${label}`, phase: 'end' })
+    rt.publishFeed('stream', { sessionId: sid, attemptId: `att-${label}-big`, text: bigChunk })
+    rt.publishFeed('message', { sessionId: sid, item: { id: `msg-${label}`, kind: 'assistant', text: `secret-msg-${label}` } })
+    rt.publishFeed('notice', { seq: 1, kind: 'message', sessionId: sid, name: 'Classic', text: `secret-notice-${label}` })
+  }
+
+  // Wait until paired phone receives every Classic/non-team event across stream, message, and notice.
+  await until(
+    () => phoneEvents,
+    (list) => [agentSessionId, classicSubagentId, standaloneId].every(sid => (
+      list.some(e => e.event === 'stream' && e.data?.sessionId === sid && e.data?.phase === 'end')
+      && list.some(e => e.event === 'stream' && e.data?.sessionId === sid && typeof e.data?.text === 'string' && e.data.text.includes('secret-small'))
+      && list.some(e => e.event === 'stream' && e.data?.sessionId === sid && e.data?.text === bigChunk)
+      && list.some(e => e.event === 'message' && e.data?.sessionId === sid)
+      && list.some(e => e.event === 'notice' && e.data?.sessionId === sid)
+    )),
+  )
+  // Allow stream coalescing timer (50ms) to flush completely before asserting browser silence.
+  await new Promise(resolve => setTimeout(resolve, 100))
+
+  const leakedToBrowser = browserEvents.filter(e => ['stream', 'message', 'notice'].includes(e.event))
+  assert.deepEqual(
+    leakedToBrowser,
+    [],
+    `paired browser must receive zero Classic/non-team stream, message, or notice frames, got: ${JSON.stringify(leakedToBrowser)}`,
+  )
+
+  // 2. Legitimate Bot DM, Group, and Bot subagent approval feed events still reach paired browsers.
+  rt.publishFeed('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-bot', phase: 'start' })
+  rt.publishFeed('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-bot', text: 'hello ' })
+  rt.publishFeed('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-bot', text: 'bot' })
+  rt.publishFeed('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-bot', phase: 'end' })
+  rt.publishFeed('message', { botId: 'm1', sessionId: 'm1', item: { id: 'msg-bot', kind: 'assistant', text: 'hello bot' } })
+  rt.publishFeed('message', { botId: 'm1', sessionId: roomMemberSessionId, item: { id: 'msg-group', kind: 'assistant', text: 'hello group' } })
+  rt.publishFeed('notice', { seq: 10, kind: 'group', botId: 'm1', roomId, name: 'Chief', title: 'Team Room', text: 'group ping' })
+  rt.publishFeed('notice', { seq: 11, kind: 'approval', botId: 'm1', roomId, sessionId: 'bot-sub-child-1', name: 'Chief', title: 'Team Room', text: 'write' })
+
+  await until(
+    () => browserEvents,
+    (list) => list.some(e => e.event === 'stream' && e.data?.sessionId === 'm1' && e.data?.text === 'hello bot')
+      && list.some(e => e.event === 'stream' && e.data?.sessionId === 'm1' && e.data?.phase === 'end')
+      && list.some(e => e.event === 'message' && e.data?.sessionId === 'm1')
+      && list.some(e => e.event === 'message' && e.data?.sessionId === roomMemberSessionId)
+      && list.some(e => e.event === 'notice' && e.data?.kind === 'group' && e.data?.roomId === roomId)
+      && list.some(e => e.event === 'notice' && e.data?.kind === 'approval' && e.data?.sessionId === 'bot-sub-child-1'),
+  )
+
+  // 3. Replaying an in-flight Classic Agent stream when a browser reconnects must also suppress it.
+  offB()
+  await browserLink.client.close()
+  const origReplay = rt.replayFeed
+  rt.replayFeed = (listener) => {
+    listener('hello', { revision: rt.state.revision })
+    listener('stream', { sessionId: agentSessionId, attemptId: 'att-replay-agent', phase: 'start' })
+    listener('stream', { sessionId: agentSessionId, attemptId: 'att-replay-agent', text: 'secret-replay-agent' })
+    listener('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-replay-bot', phase: 'start' })
+    listener('stream', { botId: 'm1', sessionId: 'm1', attemptId: 'att-replay-bot', text: 'visible-replay-bot' })
+  }
+  const reconnected = phone(browserOffer, { name: 'Chrome' }, browserLink.keys, browserLink.token)
+  const replayedBrowserEvents = []
+  const offRe = reconnected.client.onEvent(e => replayedBrowserEvents.push(e))
+  await reconnected.client.connect()
+  await until(
+    () => replayedBrowserEvents,
+    list => list.some(e => e.event === 'stream' && e.data?.sessionId === 'm1' && e.data?.text === 'visible-replay-bot'),
+  )
+  assert.equal(
+    replayedBrowserEvents.some(e => e.event === 'stream' && e.data?.sessionId === agentSessionId),
+    false,
+    'browser reconnect replay must never expose Classic Agent stream frames',
+  )
+  rt.replayFeed = origReplay
+  offRe()
+  offP()
+  await reconnected.client.close()
+  await phoneLink.client.close()
+})
+
 test('callBot normalizes rt.load() rejections and blocks a device revoked while rt.load() is pending', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-callbot-load-'))
   const ctx = fakeContext()

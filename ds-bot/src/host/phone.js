@@ -658,37 +658,11 @@ export function install(rt, {
     }
   }
 
-  const streamBuffers = new Map()
-  let streamFlushTimer = null
-  const clearStreamBuffers = () => {
-    if (streamFlushTimer !== null) {
-      clearTimeout(streamFlushTimer)
-      streamFlushTimer = null
-    }
-    streamBuffers.clear()
-  }
-  const flushStreamKey = (running, key) => {
-    const entry = streamBuffers.get(key)
-    if (entry === undefined) return
-    streamBuffers.delete(key)
-    if (streamBuffers.size === 0 && streamFlushTimer !== null) {
-      clearTimeout(streamFlushTimer)
-      streamFlushTimer = null
-    }
-    if (link === running && readyCount > 0) running.emit('stream', entry)
-  }
-  const flushAllStreams = (running) => {
-    if (streamFlushTimer !== null) {
-      clearTimeout(streamFlushTimer)
-      streamFlushTimer = null
-    }
-    if (streamBuffers.size === 0) return
-    const pending = [...streamBuffers.values()]
-    streamBuffers.clear()
-    if (link !== running || readyCount <= 0) return
-    for (const entry of pending) running.emit('stream', entry)
-  }
-
+  const lookupDevice = (deviceId) => (
+    typeof deviceId === 'string' && deviceId !== ''
+      ? registry?.list().find(entry => entry.deviceId === deviceId)
+      : undefined
+  )
   const isAgentTarget = (raw) => {
     if (typeof raw !== 'string') return false
     const trimmed = raw.trim()
@@ -747,6 +721,145 @@ export function install(rt, {
     ...(hasTeamOwnershipIndex() ? { isTeamSession, isKnownBot } : {}),
   })
 
+  // Per-device visibility gate for every feed event sent to a non-phone (browser) device.
+  // Returning `undefined` causes `HostTunnelController.emit` to skip that tunnel completely
+  // without encoding or transmitting any frame.
+  const browserFeedPayload = (event, payload) => {
+    if (event === 'live') return remoteState(payload, remoteStateOpts(true))
+    if (event === 'hello' || event === 'revision') return payload
+    if (event === 'room') {
+      const roomId = typeof payload?.roomId === 'string' ? payload.roomId.trim() : ''
+      if (roomId === '' || isAgentTarget(roomId)) return undefined
+      if (hasTeamOwnershipIndex() && rt.roomOf?.(roomId) === undefined) return undefined
+      return payload
+    }
+    if (event === 'send-confirmed') {
+      if (isNonTeamChatTarget(payload?.sessionId)) return undefined
+      if (typeof payload?.chatId === 'string' && payload.chatId.trim() !== '' && isAgentTarget(payload.chatId)) return undefined
+      return payload
+    }
+    if (event === 'stream' || event === 'message') {
+      if (!payload || typeof payload !== 'object') return undefined
+      if (isAgentTarget(payload.sessionId)
+        || isAgentTarget(payload.ownerSessionId)
+        || isAgentTarget(payload.chatId)
+        || isAgentTarget(payload.botId)
+        || isAgentTarget(payload.agentId)) {
+        return undefined
+      }
+      if (hasTeamOwnershipIndex()) {
+        const sid = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
+        if (sid === '' || !isTeamSession(sid)) return undefined
+        if (typeof payload.botId === 'string' && payload.botId.trim() !== '' && !isKnownBot(payload.botId)) return undefined
+      } else if (event === 'stream') {
+        const sid = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
+        if (sid === '') return undefined
+      }
+      return payload
+    }
+    if (event === 'notice') {
+      if (!payload || typeof payload !== 'object') return undefined
+      if (isAgentTarget(payload.sessionId)
+        || isAgentTarget(payload.ownerSessionId)
+        || isAgentTarget(payload.chatId)
+        || isAgentTarget(payload.botId)
+        || isAgentTarget(payload.agentId)) {
+        return undefined
+      }
+      if (hasTeamOwnershipIndex()) {
+        const ownerSid = typeof payload.ownerSessionId === 'string' ? payload.ownerSessionId.trim() : ''
+        const sid = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
+        const chatId = typeof payload.chatId === 'string' ? payload.chatId.trim() : ''
+        const botId = typeof payload.botId === 'string' ? payload.botId.trim() : ''
+        const roomId = typeof payload.roomId === 'string' ? payload.roomId.trim() : ''
+        if (botId !== '' && !isKnownBot(botId)) return undefined
+        if (roomId !== '' && rt.roomOf?.(roomId) === undefined) return undefined
+        if (ownerSid !== '') {
+          if (!isTeamSession(ownerSid)) return undefined
+        } else if (sid !== '') {
+          if (!isTeamSession(sid)) {
+            // Bot subagent approval notices carry the subagent child `sessionId` plus `botId`;
+            // admit only when a matching browser-allowed approval exists for that Bot.
+            const matchesAllowedSubagentApproval = payload.kind === 'approval'
+              && botId !== ''
+              && (rt.approvalsView?.() ?? []).some(entry => (
+                entry?.sessionId === sid
+                && entry?.botId === botId
+                && isBrowserApprovalAllowed(entry, {
+                  isAgent: isAgentTarget,
+                  isAllowedTeamSession: isTeamSession,
+                  isKnownBot,
+                })
+              ))
+            if (!matchesAllowedSubagentApproval) return undefined
+          }
+        } else if (chatId !== '') {
+          if (!isTeamSession(chatId)) return undefined
+        } else if (botId === '' && roomId === '') {
+          return undefined
+        }
+      }
+      return payload
+    }
+    if (payload && typeof payload === 'object') {
+      if (isAgentTarget(payload.sessionId)
+        || isAgentTarget(payload.ownerSessionId)
+        || isAgentTarget(payload.chatId)
+        || isAgentTarget(payload.botId)
+        || isAgentTarget(payload.agentId)) {
+        return undefined
+      }
+      if (hasTeamOwnershipIndex()) {
+        const effectiveSid = [payload.ownerSessionId, payload.sessionId, payload.chatId]
+          .find(val => typeof val === 'string' && val.trim() !== '')
+        if (effectiveSid !== undefined && !isTeamSession(effectiveSid)) return undefined
+      }
+    }
+    return payload
+  }
+
+  const emitFeed = (running, event, payload) => {
+    running.emit(event, undefined, (targetDeviceId) => {
+      const target = lookupDevice(targetDeviceId)
+      if (target === undefined) return undefined
+      if (target.kind === 'phone') {
+        return event === 'live' ? remoteState(payload, remoteStateOpts(false)) : payload
+      }
+      return browserFeedPayload(event, payload)
+    })
+  }
+
+  const streamBuffers = new Map()
+  let streamFlushTimer = null
+  const clearStreamBuffers = () => {
+    if (streamFlushTimer !== null) {
+      clearTimeout(streamFlushTimer)
+      streamFlushTimer = null
+    }
+    streamBuffers.clear()
+  }
+  const flushStreamKey = (running, key) => {
+    const entry = streamBuffers.get(key)
+    if (entry === undefined) return
+    streamBuffers.delete(key)
+    if (streamBuffers.size === 0 && streamFlushTimer !== null) {
+      clearTimeout(streamFlushTimer)
+      streamFlushTimer = null
+    }
+    if (link === running && readyCount > 0) emitFeed(running, 'stream', entry)
+  }
+  const flushAllStreams = (running) => {
+    if (streamFlushTimer !== null) {
+      clearTimeout(streamFlushTimer)
+      streamFlushTimer = null
+    }
+    if (streamBuffers.size === 0) return
+    const pending = [...streamBuffers.values()]
+    streamBuffers.clear()
+    if (link !== running || readyCount <= 0) return
+    for (const entry of pending) emitFeed(running, 'stream', entry)
+  }
+
   // Forwards one feed event to the connected devices. Live rapid stream deltas are
   // coalesced per attempt (see the flush helpers above); replayed frames bypass the
   // buffers because they carry the accumulated text as one snapshot, and buffering
@@ -781,19 +894,7 @@ export function install(rt, {
         } else if (coalesce && (event === 'message' || event === 'room')) {
           flushAllStreams(running)
         }
-        if (event === 'live') {
-          running.emit(event, remoteState(payload, remoteStateOpts(true)), (targetDeviceId) => {
-            const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
-            return remoteState(payload, remoteStateOpts(target?.kind !== 'phone'))
-          })
-        } else if (event === 'send-confirmed' && isNonTeamChatTarget(payload?.sessionId)) {
-          running.emit(event, undefined, (targetDeviceId) => {
-            const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
-            return target?.kind === 'phone' ? payload : undefined
-          })
-        } else {
-          running.emit(event, payload)
-        }
+        emitFeed(running, event, payload)
       }
     }
     if (event === 'notice') enqueueOfflinePushes(payload)
@@ -1095,11 +1196,6 @@ export function install(rt, {
     }
     return undefined
   }
-  const lookupDevice = (deviceId) => (
-    typeof deviceId === 'string' && deviceId !== ''
-      ? registry.list().find(entry => entry.deviceId === deviceId)
-      : undefined
-  )
   const callBot = async (params, signal, deviceId, { binary, supportsBinary = false } = {}) => {
     const endpoint = String(params?.endpoint ?? '')
     // Fail closed if the calling device is missing, unknown, or was revoked.
