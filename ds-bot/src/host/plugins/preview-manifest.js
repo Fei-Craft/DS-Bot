@@ -52,6 +52,19 @@ function manifest(bytes, diagnostics) {
   return { name, version, schemaVersion }
 }
 
+const yamlEscapes = new Map(Object.entries({
+  '0': '\0', a: '\x07', v: '\v', e: '\x1b', ' ': ' ', N: '\u0085', _: '\u00a0', L: '\u2028', P: '\u2029',
+}))
+
+function doubleQuotedScalar(scalar) {
+  // Consume escaped backslashes in the same pass so literal \\xNN stays literal.
+  const json = scalar.replace(/\\(x[\da-fA-F]{2}|U[\da-fA-F]{8}|.)/gu, (raw, code) => {
+    if (code.length > 2) return JSON.stringify(String.fromCodePoint(Number.parseInt(code.slice(1), 16))).slice(1, -1)
+    return yamlEscapes.has(code) ? JSON.stringify(yamlEscapes.get(code)).slice(1, -1) : raw
+  })
+  return JSON.parse(json)
+}
+
 // Read only top-level skill fields. Indented metadata cannot supply a missing name.
 export function parsePluginSkill(id, bytes) {
   if (id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) return false
@@ -78,7 +91,7 @@ export function parsePluginSkill(id, bytes) {
       const scalar = quoted[1]
       if (scalar.startsWith("'")) value = scalar.slice(1, -1).replaceAll("''", "'")
       else {
-        try { value = JSON.parse(scalar) } catch { return false }
+        try { value = doubleQuotedScalar(scalar) } catch { return false }
       }
     } else {
       value = value.replace(/\s+#.*$/u, '').trim()

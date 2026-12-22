@@ -12,7 +12,7 @@ import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js
 
 test('lookup cwd selects the workspace winner independently of mount cwd', async t => {
   const { mount, host, home, shortName, scope } = await setup(t)
-  await mount()
+  const handle = await mount()
   const cwd = join(home, 'other')
   let workspace = home
   const skill = { name: shortName, description: 'Local', source: 'project-dsh', provider: 'workspace',
@@ -26,6 +26,9 @@ test('lookup cwd selects the workspace winner independently of mount cwd', async
   workspace = join(home, 'third')
   assert.equal((await host.skills.list({ scope, cwd: workspace })).find(s => s.name === shortName)?.source, 'project-dsh')
   assert.equal((await host.skills.get(shortName, { scope, cwd: workspace }))?.content, 'local')
+  assert.equal((await host.skills.get(shortName, { scope, cwd: home }))?.source, 'runtime')
+  assert.equal((await host.skills.get(shortName, { scope, cwd }))?.source, 'runtime')
+  assert.equal((await handle.readResource('references/guide.md')).toString(), 'original')
 })
 
 test('lookup cancellation reaches pending store work without releasing the mount', async t => {
@@ -49,7 +52,14 @@ test('lookup cancellation reaches pending store work without releasing the mount
   assert.equal((await handle.read()).name, shortName)
 })
 
-async function setup(t, scripts = false) {
+test('YAML escapes survive preview, installation and scoped loading', async t => {
+  const { mount, lookup, scope } = await setup(t, false, String.raw`"A\xA0B\_C\U0001F680\\x41"`)
+  const handle = await mount()
+  assert.equal((await lookup(scope)).description, 'A\u00a0B\u00a0C🚀\\x41')
+  assert.equal((await handle.read()).invocation.userInvocable, false)
+})
+
+async function setup(t, scripts = false, description = 'Notes') {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-skill-'))
   t.after(() => rm(home, { recursive: true, force: true }))
   const path = join(home, 'source')
@@ -59,7 +69,7 @@ async function setup(t, scripts = false) {
   await writeFile(join(path, 'plugin.json'), JSON.stringify({
     $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'kit', version: '1',
   }))
-  await writeFile(join(dir, 'SKILL.md'), '---\nname: notes\ndescription: Notes\nuser-invocable: false\nallowed-tools: Bash\n---\nRead references/guide.md')
+  await writeFile(join(dir, 'SKILL.md'), '---\nname: notes\ndescription: ' + description + '\nuser-invocable: false\nallowed-tools: Bash\n---\nRead references/guide.md')
   await writeFile(join(dir, 'references', 'guide.md'), 'original')
   if (scripts) {
     await mkdir(join(dir, 'scripts'))

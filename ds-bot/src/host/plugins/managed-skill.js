@@ -82,7 +82,7 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     authorize()
     if (!catalog.complete) unavailable()
     if (catalog.skills.some(skill => skill.name === name)) {
-      dispose()
+      // The same scope can still use this mount from other workspaces.
       throw new Error('Workspace Skill already exists')
     }
   }
