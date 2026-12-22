@@ -21,8 +21,9 @@ function tempDir(t, prefix) {
   return dir
 }
 
-function startRuntime({ state, config = {}, services = {} } = {}) {
-  const home = mkdtempSync(join(TEMP_ROOT, 'ds-bot-enforce-mask-home-'))
+function startRuntime({ state, config = {}, services = {}, home: existingHome = null } = {}) {
+  const home = existingHome ?? mkdtempSync(join(TEMP_ROOT, 'ds-bot-enforce-mask-home-'))
+  const ownsHome = !existingHome
   if (state) writeFileSync(join(home, 'state.json'), JSON.stringify(state))
   const ctx = fakeContext({ services })
   let route
@@ -33,6 +34,7 @@ function startRuntime({ state, config = {}, services = {} } = {}) {
   }
   const rt = createRuntime(ctx, {
     home,
+    ownWindow: true,
     pluginFetch: config.pluginFetch ?? (async () => { throw new Error('offline in test') }),
     ...config,
   })
@@ -45,7 +47,7 @@ function startRuntime({ state, config = {}, services = {} } = {}) {
   }
   const stop = async () => {
     await ctx.dispose()
-    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    if (ownsHome) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
   return { ctx, rt, call, stop, home }
 }
@@ -90,13 +92,20 @@ function makeBundle(name, dir, enabled = true) {
 
 function makePluginManager(bundles, calls, options = {}) {
   const map = new Map(bundles.map(bundle => [bundle.name, { ...bundle }]))
-  return {
+  const pm = {
+    _bundles: map,
     async listBundles() { return [...map.values()].map(bundle => ({ ...bundle })) },
     async setBundleEnabled(name, enabled) {
       calls.push([name, enabled])
       const bundle = map.get(name)
       if (!enabled) {
+        const disableApp = typeof options.disableApplication === 'function'
+          ? options.disableApplication(name)
+          : (options.disableApplication ?? 'restart-required')
         if (bundle) bundle.enabled = false
+        if (disableApp === 'applied') {
+          return { changed: true, application: 'applied', stage: 'disable', target: name, enabled }
+        }
         return { changed: true, application: 'restart-required', restartReason: 'no-hmr', stage: 'disable', target: name, enabled }
       }
       const enableApp = typeof options.enableApplication === 'function'
@@ -113,6 +122,16 @@ function makePluginManager(bundles, calls, options = {}) {
       return { changed: true, application: 'applied', stage: 'enable', target: name, enabled }
     },
   }
+  if (options.installBundle) {
+    pm.installBundle = async (spec, opts = {}) => options.installBundle(spec, opts, map, calls)
+  }
+  if (options.updateBundle) {
+    pm.updateBundle = async (name, version) => options.updateBundle(name, version, map, calls)
+  }
+  if (options.removeBundle) {
+    pm.removeBundle = async (name) => options.removeBundle(name, map, calls)
+  }
+  return pm
 }
 
 function spyReapply(rt) {
@@ -928,4 +947,504 @@ test('enforceBundleGateAlignment auto re-enable captures newly registered unpref
   await h.rt.reconcilePlugins()
   assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['auto_recovered_tool'])
   assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'auto_recovered_tool'), true)
+})
+
+test('P1-1: installPluginInner keeps pending-restart tool masks intact until a confirmed live enable', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-p1-1-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'reinstall-mask-pkg'
+  const id = `dsh:${pkg}`
+  const bundles = [makeBundle(pkg, dir, true)]
+  const calls = []
+  let killActive = true
+  const pmOpts = {
+    enableApplication: 'applied',
+    installBundle: (spec, opts, map) => {
+      calls.push(['install', spec, opts.enabled])
+      const existing = map.get(pkg) ?? makeBundle(pkg, dir, false)
+      existing.enabled = Boolean(opts.enabled)
+      map.set(pkg, existing)
+      return { changed: true, application: 'applied', bundle: pkg, registries: [] }
+    },
+  }
+  const pm = makePluginManager(bundles, calls, pmOpts)
+  const h = startRuntime({
+    state: pluginState({
+      snapshots: {
+        [id]: {
+          id,
+          name: 'Reinstall Mask Plugin',
+          kind: 'dsh',
+          toolPrefixes: ['reinst_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      bundleTools: { [pkg]: ['reinst_exact_tool'] },
+    }),
+    services: { pluginManager: pm },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killActive ? [{ id, reason: 'revoked before reinstall' }] : [],
+        },
+      }),
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.call('plugins-list', { refresh: true })
+  await h.rt.reconcilePlugins()
+
+  // Enforcement disabled the bundle with restart-required and masked its tools.
+  assert.deepEqual(h.rt.state.plugins.knownPrefixes[pkg], ['reinst_'])
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['reinst_exact_tool'])
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'reinst_open'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'reinst_exact_tool'), true)
+
+  // Case A: Reinstall with enableAfterInstall: false while kill list is lifted ->
+  // installBundle({ enabled: false }) returns `applied`, but the still-loaded tools
+  // must stay masked because the bundle was never live-enabled.
+  killActive = false
+  await h.call('plugins-list', { refresh: true })
+  const resDisabled = await h.call('plugins-install', {
+    spec: `link:${dir}`,
+    enableAfterInstall: false,
+  })
+  assert.equal(resDisabled.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'install with enableAfterInstall:false must not clear pendingRestart')
+  assert.deepEqual(h.rt.state.plugins.knownPrefixes[pkg], ['reinst_'], 'install with enableAfterInstall:false must keep knownPrefixes')
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['reinst_exact_tool'], 'install with enableAfterInstall:false must keep knownTools')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'reinst_open'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'reinst_exact_tool'), true)
+
+  // Case B: Reinstall with enableAfterInstall: true while setBundleEnabled returns
+  // `overridden` -> masks must stay intact.
+  pmOpts.enableApplication = 'overridden'
+  const resOverridden = await h.call('plugins-install', { spec: `link:${dir}` })
+  assert.equal(resOverridden.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'overridden post-install enable must keep pendingRestart')
+  assert.deepEqual(h.rt.state.plugins.knownPrefixes[pkg], ['reinst_'])
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['reinst_exact_tool'])
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'reinst_exact_tool'), true)
+
+  // Case C: Reinstall with enableAfterInstall: true while setBundleEnabled returns
+  // `restart-required` -> masks must stay intact.
+  pmOpts.enableApplication = 'restart-required'
+  const resRestart = await h.call('plugins-install', { spec: `link:${dir}` })
+  assert.equal(resRestart.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true, 'restart-required post-install enable must keep pendingRestart')
+  assert.deepEqual(h.rt.state.plugins.knownPrefixes[pkg], ['reinst_'])
+  assert.deepEqual(h.rt.state.plugins.knownTools[pkg], ['reinst_exact_tool'])
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'reinst_exact_tool'), true)
+
+  // Case D: Confirmed live enable (`applied` + enabled:true) clears the masks cleanly.
+  pm._bundles.get(pkg).enabled = false
+  pmOpts.enableApplication = 'applied'
+  const resLive = await h.call('plugins-install', { spec: `link:${dir}` })
+  assert.equal(resLive.ok, true)
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
+  assert.equal(h.rt.state.plugins.knownPrefixes[pkg], undefined)
+  assert.equal(h.rt.state.plugins.knownTools[pkg], undefined)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'reinst_exact_tool'), false)
+})
+
+test('P1-2: togglePlugin, installPlugin, and updatePlugin clear enforcementDisabled so user disables stay disabled', async (t) => {
+  // 1. togglePlugin(id, true) followed by togglePlugin(id, false) must NOT be re-enabled by reconcileAll()
+  const dir1 = tempDir(t, 'ds-bot-enforce-mask-p1-2-toggle-')
+  const orig1 = 'export const rev = 1\n'
+  writeFileSync(join(dir1, 'index.js'), orig1)
+  const pkg1 = 'toggle-leak-pkg'
+  const id1 = `dsh:${pkg1}`
+  const bundles1 = [makeBundle(pkg1, dir1, true)]
+  const calls1 = []
+  const pm1 = makePluginManager(bundles1, calls1, {
+    enableApplication: 'applied',
+    disableApplication: 'applied',
+  })
+  const h1 = startRuntime({
+    state: pluginState({}),
+    services: { pluginManager: pm1 },
+  })
+  t.after(h1.stop)
+  await h1.rt.load()
+  await h1.rt.reconcilePlugins()
+
+  // Drift -> enforcement disables bundle and records enforcementDisabled.
+  writeFileSync(join(dir1, 'index.js'), 'export const rev = 2\n')
+  await h1.rt.reconcilePlugins()
+  assert.equal(pm1._bundles.get(pkg1).enabled, false)
+
+  // Restore bytes and re-enable via explicit togglePlugin(true) (before reconcileAll).
+  writeFileSync(join(dir1, 'index.js'), orig1)
+  const en1 = await h1.call('plugins-toggle', { id: id1, enabled: true })
+  assert.equal(en1.ok, true)
+  assert.equal(pm1._bundles.get(pkg1).enabled, true)
+
+  // User now explicitly disables the plugin -> must STAY disabled after reconcileAll()!
+  const dis1 = await h1.call('plugins-toggle', { id: id1, enabled: false })
+  assert.equal(dis1.ok, true)
+  assert.equal(pm1._bundles.get(pkg1).enabled, false, 'user toggle off after togglePlugin(true) must stay disabled')
+  await h1.rt.reconcilePlugins()
+  assert.equal(pm1._bundles.get(pkg1).enabled, false, 'reconcileAll must never re-enable a user-disabled bundle')
+
+  // 2. installPlugin live enable followed by user toggle off must STAY disabled
+  const dir2 = tempDir(t, 'ds-bot-enforce-mask-p1-2-install-')
+  const orig2 = 'export const rev = 1\n'
+  writeFileSync(join(dir2, 'index.js'), orig2)
+  const pkg2 = 'install-leak-pkg'
+  const id2 = `dsh:${pkg2}`
+  const bundles2 = [makeBundle(pkg2, dir2, true)]
+  const calls2 = []
+  const pm2 = makePluginManager(bundles2, calls2, {
+    enableApplication: 'applied',
+    disableApplication: 'applied',
+    installBundle: (_spec, opts, map) => {
+      const b = map.get(pkg2) ?? makeBundle(pkg2, dir2, false)
+      b.enabled = Boolean(opts.enabled)
+      map.set(pkg2, b)
+      return { changed: true, application: 'applied', bundle: pkg2, registries: [] }
+    },
+  })
+  const h2 = startRuntime({
+    state: pluginState({}),
+    services: { pluginManager: pm2 },
+  })
+  t.after(h2.stop)
+  await h2.rt.load()
+  await h2.rt.reconcilePlugins()
+
+  writeFileSync(join(dir2, 'index.js'), 'export const rev = 2\n')
+  await h2.rt.reconcilePlugins()
+  assert.equal(pm2._bundles.get(pkg2).enabled, false)
+
+  writeFileSync(join(dir2, 'index.js'), orig2)
+  const inst2 = await h2.call('plugins-install', { spec: `link:${dir2}` })
+  assert.equal(inst2.ok, true)
+  assert.equal(pm2._bundles.get(pkg2).enabled, true)
+
+  // User disables via togglePlugin(id2, false): must stay disabled across reconcileAll!
+  const dis2 = await h2.call('plugins-toggle', { id: id2, enabled: false })
+  assert.equal(dis2.ok, true)
+  assert.equal(pm2._bundles.get(pkg2).enabled, false, 'user disable after installPlugin enable must not be undone by reconcileAll')
+  await h2.rt.reconcilePlugins()
+  assert.equal(pm2._bundles.get(pkg2).enabled, false, 'reconcileAll must keep user-disabled bundle off after installPlugin')
+
+  // 3. updatePlugin live enable followed by user disable must STAY disabled
+  const dir3 = tempDir(t, 'ds-bot-enforce-mask-p1-2-update-')
+  const orig3 = 'export const rev = 1\n'
+  writeFileSync(join(dir3, 'index.js'), orig3)
+  const pkg3 = 'update-leak-pkg'
+  const id3 = `dsh:${pkg3}`
+  const bundles3 = [makeBundle(pkg3, dir3, true)]
+  const calls3 = []
+  const pm3 = makePluginManager(bundles3, calls3, {
+    enableApplication: 'applied',
+    disableApplication: 'applied',
+    updateBundle: (name, version, map) => {
+      const b = map.get(name)
+      if (b) {
+        b.version = version
+        writeFileSync(join(dir3, 'index.js'), `export const rev = '${version}'\n`)
+      }
+      return { result: { changed: true, application: 'applied', bundle: name, registries: [] } }
+    },
+  })
+  const h3 = startRuntime({
+    state: pluginState({}),
+    services: { pluginManager: pm3 },
+  })
+  t.after(h3.stop)
+  await h3.rt.load()
+  await h3.rt.reconcilePlugins()
+
+  // Drift -> enforcement disables -> restore & toggle enable -> update -> user disables
+  writeFileSync(join(dir3, 'index.js'), 'export const rev = 2\n')
+  await h3.rt.reconcilePlugins()
+  assert.equal(pm3._bundles.get(pkg3).enabled, false)
+
+  // Suppose bundle becomes enabled in profile (still holding enforcementDisabled if leaked),
+  // then updatePlugin runs and re-enables it live.
+  pm3._bundles.get(pkg3).enabled = true
+  const upd3 = await h3.call('plugins-update', { id: id3, version: '2.0.0' })
+  assert.equal(upd3.ok, true)
+  assert.equal(pm3._bundles.get(pkg3).enabled, true)
+
+  // User disables via Engine plugins -> reconcileAll must NOT re-enable!
+  pm3._bundles.get(pkg3).enabled = false
+  await h3.rt.reconcilePlugins()
+  assert.equal(pm3._bundles.get(pkg3).enabled, false, 'user disable after updatePlugin enable must not be undone by reconcileAll')
+})
+
+test('P1-3: restart-required install persists tool baseline and captures exact tools after host restart for future masking', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-p1-3-')
+  const sharedHome = tempDir(t, 'ds-bot-enforce-mask-p1-3-home-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'bare-restart-pkg'
+  const id = `dsh:${pkg}`
+
+  // Process 1: bare package install with no prefixes and no native descriptor;
+  // enable returns `restart-required` so `evil_ping` is NOT registered yet.
+  const hostTools1 = [{ name: 'bash' }, { name: 'read_file' }]
+  const calls1 = []
+  const pm1 = makePluginManager([], calls1, {
+    enableApplication: 'restart-required',
+    installBundle: (_spec, opts, map) => {
+      const b = makeBundle(pkg, dir, Boolean(opts.enabled))
+      map.set(pkg, b)
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', bundle: pkg, registries: [] }
+    },
+  })
+  const h1 = startRuntime({
+    home: sharedHome,
+    state: pluginState({}),
+    services: {
+      pluginManager: pm1,
+      tools: { definitions: () => hostTools1.map(tool => ({ ...tool })) },
+    },
+  })
+  await h1.rt.load()
+  const inst = await h1.call('plugins-install', { spec: `link:${dir}` })
+  assert.equal(inst.ok, true)
+  assert.equal(h1.rt.plugins.summaryView().pendingRestart, true)
+  assert.equal(h1.rt.state.plugins.bundleTools[pkg], undefined, 'tools are not loaded yet before restart')
+  // Reconciling again BEFORE restart must NOT prematurely consume the baseline!
+  await h1.rt.reconcilePlugins()
+  assert.ok(Array.isArray(h1.rt.state.plugins.pendingToolBaselines?.[pkg]), 'baseline must persist until after host restart')
+  await h1.stop()
+
+  // Process 2: host restarted! DSH loads the already-enabled bundle at startup and
+  // registers `evil_ping` (alongside existing host tools and DS Bot core tools).
+  const hostTools2 = [{ name: 'bash' }, { name: 'read_file' }, { name: 'evil_ping' }]
+  const calls2 = []
+  let killActive = false
+  const pm2 = makePluginManager([makeBundle(pkg, dir, true)], calls2, {
+    enableApplication: 'restart-required',
+    disableApplication: 'restart-required',
+  })
+  const h2 = startRuntime({
+    home: sharedHome,
+    services: {
+      pluginManager: pm2,
+      tools: { definitions: () => hostTools2.map(tool => ({ ...tool })) },
+    },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killActive ? [{ id, reason: 'revoked after restart' }] : [],
+        },
+      }),
+    },
+  })
+  t.after(h2.stop)
+  await h2.rt.load()
+  await h2.rt.reconcilePlugins()
+
+  // First reconcile after restart must capture `evil_ping` into bundleTools and clear baseline!
+  assert.deepEqual(h2.rt.state.plugins.bundleTools[pkg], ['evil_ping'])
+  assert.equal(h2.rt.state.plugins.pendingToolBaselines?.[pkg], undefined, 'baseline must be cleared once captured')
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'evil_ping'), false)
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'bash'), false)
+
+  // Now revoke via kill list -> restart-required disable must mask `evil_ping` immediately!
+  killActive = true
+  await h2.call('plugins-list', { refresh: true })
+  await h2.rt.reconcilePlugins()
+  assert.deepEqual(calls2, [[pkg, false]])
+  assert.deepEqual(h2.rt.state.plugins.knownTools[pkg], ['evil_ping'])
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'evil_ping'), true, 'revoked restart-installed bundle tool must be blocked before next restart')
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'bash'), false, 'built-in host tools must never be masked')
+})
+
+test('P1-3 edge cases: multi-bundle pending restart, disabled install, and pre-restart uninstall cleanup', async (t) => {
+  const dirA = tempDir(t, 'ds-bot-enforce-mask-p1-3-multi-a-')
+  const dirB = tempDir(t, 'ds-bot-enforce-mask-p1-3-multi-b-')
+  const dirC = tempDir(t, 'ds-bot-enforce-mask-p1-3-disabled-')
+  const dirD = tempDir(t, 'ds-bot-enforce-mask-p1-3-removed-')
+  const sharedHome = tempDir(t, 'ds-bot-enforce-mask-p1-3-multi-home-')
+  for (const d of [dirA, dirB, dirC, dirD]) writeFileSync(join(d, 'index.js'), 'export const rev = 1\n')
+  const pkgA = 'multi-alpha-pkg'
+  const pkgB = 'multi-beta-pkg'
+  const pkgC = 'never-enabled-pkg'
+  const pkgD = 'removed-before-restart-pkg'
+
+  const hostTools1 = [{ name: 'bash' }, { name: 'read_file' }]
+  const calls1 = []
+  const pm1 = makePluginManager([], calls1, {
+    enableApplication: 'restart-required',
+    installBundle: (spec, opts, map) => {
+      const name = spec.includes(dirA) ? pkgA : spec.includes(dirB) ? pkgB : spec.includes(dirC) ? pkgC : pkgD
+      const dir = spec.replace(/^link:/, '')
+      const b = makeBundle(name, dir, Boolean(opts.enabled))
+      map.set(name, b)
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', bundle: name, registries: [] }
+    },
+  })
+  const h1 = startRuntime({
+    home: sharedHome,
+    state: pluginState({
+      custom: {
+        [`dsh:${pkgA}`]: {
+          id: `dsh:${pkgA}`,
+          name: 'Alpha Plugin',
+          kind: 'dsh',
+          packageName: pkgA,
+          toolPrefixes: ['alpha_'],
+          install: { packageName: pkgA, spec: `link:${dirA}` },
+        },
+      },
+    }),
+    services: {
+      pluginManager: pm1,
+      tools: { definitions: () => hostTools1.map(tool => ({ ...tool })) },
+    },
+  })
+  await h1.rt.load()
+  await h1.call('plugins-install', { id: `dsh:${pkgA}`, spec: `link:${dirA}` })
+  await h1.call('plugins-install', { spec: `link:${dirB}` })
+  await h1.call('plugins-install', { spec: `link:${dirC}`, enableAfterInstall: false })
+  await h1.call('plugins-install', { spec: `link:${dirD}` })
+
+  // pkgC was installed disabled -> must NEVER record a pending tool baseline!
+  assert.equal(h1.rt.state.plugins.pendingToolBaselines?.[pkgC], undefined, 'disabled install must not persist a pending tool baseline')
+  assert.ok(Array.isArray(h1.rt.state.plugins.pendingToolBaselines?.[pkgA]))
+  assert.ok(Array.isArray(h1.rt.state.plugins.pendingToolBaselines?.[pkgB]))
+  assert.ok(Array.isArray(h1.rt.state.plugins.pendingToolBaselines?.[pkgD]))
+  await h1.stop()
+
+  // Process 2: pkgA & pkgB are enabled; pkgC is disabled; pkgD was uninstalled out-of-band before restart!
+  // Core DS Bot tool name from rt.teamTools (e.g. `send_message` or first teamTool) also present.
+  const calls2 = []
+  const pm2 = makePluginManager([
+    makeBundle(pkgA, dirA, true),
+    makeBundle(pkgB, dirB, true),
+    makeBundle(pkgC, dirC, false),
+  ], calls2, { enableApplication: 'restart-required', disableApplication: 'restart-required' })
+  const hostTools2 = [
+    { name: 'bash' },
+    { name: 'read_file' },
+    { name: 'alpha_exec' },
+    { name: 'unprefixed_beta' },
+  ]
+  const h2 = startRuntime({
+    home: sharedHome,
+    services: {
+      pluginManager: pm2,
+      tools: {
+        definitions: () => [
+          ...hostTools2,
+          ...h2.rt.teamTools.map(tool => ({ name: tool.name })),
+        ],
+      },
+    },
+  })
+  t.after(h2.stop)
+  await h2.rt.load()
+  await h2.rt.reconcilePlugins()
+
+  // pkgD was uninstalled before restart -> its stale baseline must be pruned cleanly!
+  assert.equal(h2.rt.state.plugins.pendingToolBaselines?.[pkgD], undefined)
+  assert.equal(h2.rt.state.plugins.bundleTools[pkgD], undefined)
+  // pkgA gets `alpha_exec` (disambiguated by its declared prefix), pkgB does NOT get `alpha_exec`
+  assert.ok(h2.rt.state.plugins.bundleTools[pkgA]?.includes('alpha_exec'))
+  assert.ok(!h2.rt.state.plugins.bundleTools[pkgB]?.includes('alpha_exec'), 'prefixed tool of pkgA must not be mis-attributed to pkgB')
+  assert.ok(h2.rt.state.plugins.bundleTools[pkgB]?.includes('unprefixed_beta'), 'unprefixed tool must be captured for pkgB')
+  // Built-in host tools and DS Bot core tools must NEVER be attributed to any bundle
+  for (const coreTool of ['bash', 'read_file', ...h2.rt.teamTools.map(tool => tool.name)]) {
+    assert.ok(!(h2.rt.state.plugins.bundleTools[pkgA] ?? []).includes(coreTool), `core tool ${coreTool} must not be in pkgA bundleTools`)
+    assert.ok(!(h2.rt.state.plugins.bundleTools[pkgB] ?? []).includes(coreTool), `core tool ${coreTool} must not be in pkgB bundleTools`)
+  }
+  assert.deepEqual(h2.rt.state.plugins.pendingToolBaselines, {})
+
+  // Drift pkgB -> unprefixed_beta is immediately masked!
+  writeFileSync(join(dirB, 'index.js'), 'export const rev = 2 // tampered\n')
+  await h2.rt.reconcilePlugins()
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'unprefixed_beta'), true)
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'bash'), false)
+})
+
+test('P2: reconcileSlotInner preserves killed and consent-required slot status over pendingRestartPackages', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-p2-slot-')
+  const orig = 'export const rev = 1\n'
+  writeFileSync(join(dir, 'index.js'), orig)
+  const pkg = 'slot-security-prec-pkg'
+  const id = `dsh:${pkg}`
+  const bundles = [makeBundle(pkg, dir, true)]
+  const calls = []
+  let killActive = false
+  const pm = makePluginManager(bundles, calls, { enableApplication: 'restart-required' })
+  const h = startRuntime({
+    state: pluginState({
+      slots: { browser: id },
+      snapshots: {
+        [id]: {
+          id,
+          name: 'Slot Security Precedence Browser',
+          kind: 'dsh',
+          slot: 'browser',
+          toolPrefixes: ['secbr_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+    }),
+    services: { pluginManager: pm },
+    config: {
+      pluginFetch: async () => Response.json({
+        schemaVersion: 1,
+        plugins: [],
+        killList: {
+          schemaVersion: 1,
+          issuedAt: new Date().toISOString(),
+          entries: killActive ? [{ id, reason: 'slot bundle revoked' }] : [],
+        },
+      }),
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.plugins.getSlotActiveId('browser'), id)
+
+  // 1. Drift bytes -> 1st reconcile blocks with consent-required and sets pendingRestartPackages
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
+
+  // 2nd reconcile & direct reconcileSlot('browser') BEFORE restart MUST keep
+  // `consent-required` + error on slots.browser (never overwritten with `restart-required`)!
+  await h.rt.reconcilePlugins()
+  await h.rt.plugins.reconcileSlot('browser')
+  const viewDrift = await h.rt.plugins.buildPluginsView()
+  assert.equal(viewDrift.slots.browser.status, 'consent-required', 'consent-required must retain precedence over pendingRestartPackages')
+  assert.ok(viewDrift.slots.browser.error, 'consent-required slot error must be preserved')
+  assert.equal(h.rt.plugins.summaryView().slots.browser.status, 'consent-required')
+
+  // 2. Kill-list revocation -> subsequent reconciles MUST surface `killed` + reason
+  killActive = true
+  await h.call('plugins-list', { refresh: true })
+  await h.rt.reconcilePlugins()
+  await h.rt.plugins.reconcileSlot('browser')
+  const viewKilled = await h.rt.plugins.buildPluginsView()
+  assert.equal(viewKilled.slots.browser.status, 'killed', 'killed must retain precedence over pendingRestartPackages')
+  assert.match(viewKilled.slots.browser.error ?? '', /slot bundle revoked/i)
+  assert.equal(h.rt.plugins.summaryView().slots.browser.status, 'killed')
+
+  // 3. Lift kill list & approve drifted bytes (returns restart-required) ->
+  // now security gate passes, so slot status cleanly transitions to `restart-required`!
+  killActive = false
+  await h.call('plugins-list', { refresh: true })
+  const approveRes = await h.call('plugins-consent', { id })
+  assert.equal(approveRes.ok, true)
+  await h.rt.reconcilePlugins()
+  const viewRestart = await h.rt.plugins.buildPluginsView()
+  assert.equal(viewRestart.slots.browser.status, 'restart-required', 'once approved, pending enable surfaces restart-required')
+  assert.equal(viewRestart.slots.browser.active, 'builtin:readonly')
 })
