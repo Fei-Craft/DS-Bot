@@ -11,6 +11,7 @@ import { createRuntime } from '../index.js'
 import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
+import { WORKER_LIMITS } from '../src/host/worker-journal.js'
 import { workerEnvelope, workerReceipt, workerTurn } from '../src/host/worker-receipt.js'
 import { normalizeWorkerConfig, workerRoute } from '../src/host/worker-routing.js'
 import { install } from '../src/host/worker-sessions.js'
@@ -269,6 +270,58 @@ test('a Worker decision wakes the Router once only after turn end; a late direct
   }
 })
 
+test('a replaced foreground receives direct, IM, question and batch receipts exactly once, even before its first turn', async () => {
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  const origin = { connId: 'test', chatKey: 'from', binding: 'b' }
+  const previous = { ...brief, parentSessionId: 'dm', parentTurn: 9, imOrigin: origin, generation: 'dm' }
+  const posted = []
+  try {
+    db.ensureForegroundWork({ botId: bot.id, sessionId: 'dm' })
+    const jobs = [
+      ...['direct', 'needs_input', 'decision'].map(name => db.workers.accept({ ...previous, title: name }, name).worker),
+      ...db.workers.acceptBatch([previous, previous], 'batch').workers,
+    ]
+    const events = new Map()
+    for (const w of jobs) {
+      const candidate = w.title === 'needs_input' ? { status: 'needs_input', summary: 'Pick one?' }
+        : w.title === 'decision' ? { status: 'blocked', askRouter: true, summary: 'Which quarter?' } : done
+      db.workers.change(w, ['queued'], { status: 'running', sessionId: w.id, candidate })
+      events.set(w.id, [
+        { type: 'user/message', data: { source: { idempotencyKey: w.runId } } },
+        { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      ])
+    }
+    const replacement = { ...bot, sessionId: 'new-part', foregroundNoteGeneration: 'new-part' }
+    const rt = runtime(ctx, db, {
+      chatOf: () => replacement.sessionId, botOf: () => replacement,
+      readSessionEvidence: async sid => ({ status: 'ok', events: events.get(sid) }),
+      sendWorkerToIm: (target, text) => posted.push({ target, text }),
+    })
+    await rt.recoverWorkers()
+    await rt.recoverWorkers()
+    const inbox = db.listInbox('fg:b', { includeNotes: true })
+    assert.equal(inbox.length, 4)
+    assert.ok(inbox.every(m => m.payload.foregroundGeneration === 'new-part'))
+    const wakes = inbox.filter(m => m.kind === 'result')
+    assert.equal(wakes.length, 2)
+    assert.equal(wakes.filter(m => m.payload.senderName === 'Workers').length, 1)
+    assert.ok(wakes.every(m => m.payload.imOrigin.chatKey === origin.chatKey))
+    assert.equal(posted.length, 2)
+    assert.ok(posted.every(m => m.target.binding === origin.binding))
+    assert.ok(posted.some(m => m.text.includes('Pick one?')))
+    const direct = () => db.workers.get(jobs[0].id)
+    assert.equal(direct().parentSessionId, 'dm')
+    assert.equal(direct().resultSessionId, 'new-part')
+    assert.equal(direct().resultTurn, null)
+    for (const turn of [1, 2]) ctx.emit('session/event', { id: 'new-part' }, { type: 'turn/start', data: { turn } })
+    assert.equal(direct().resultTurn, 1)
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
 test('a rejected report cannot turn a fallback answer into an apparent success', async () => {
   const result = await workerReceipt([
     { type: 'tool/call', data: { callId: 'report', name: 'worker_report' } },
@@ -383,6 +436,126 @@ test('stopping or removing the owner during creation archives the new session wi
       await ctx.fiber.dispose()
       db.close()
     }
+  }
+})
+
+test('mixed DSH and CLI dispatch keeps slots through turn end and never launches a cancelled queued job', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  const calls = []
+  const models = new Map()
+  const end = { type: 'turn/end', data: { reason: { kind: 'completed' } } }
+  try {
+    const rt = runtime(ctx, db, {
+      state: { prefs: { workerConfig: { profiles: [{ id: 'research', model: bot.model }, { id: 'coding', model: bot.workerModel }] } } },
+      resolveModel: async ref => ref,
+      createSession: async (_title, { bot: owner }) => {
+        const id = `session-${models.size}`
+        models.set(id, owner.model)
+        return id
+      },
+      withSessionLease: (_id, fn) => fn(), hideBotUnusedTools() {}, refreshToolScopeForSession() {},
+      applyPermission: async () => {}, selectSessionModel: async () => {},
+      resolveAgent: async sid => ({ followup: message => calls.push({ sid, message }) }),
+    })
+    const invoke = (name, args, callId) => rt.teamTools.find(t => t.name === name).execute(args, {
+      agent: { id: 'dm', session: { snapshotEvents: () => [] } }, callId,
+    })
+    const tasks = Array.from({ length: WORKER_LIMITS.perBot + 2 }, (_, i) => ({
+      title: `Task ${i}`, goal: `goal-${i}`, profile: i % 2 ? 'coding' : 'research',
+    }))
+    await assert.rejects(invoke('worker_batch', { tasks: Array(WORKER_LIMITS.batch + 1).fill(tasks[0]) }, 'oversize'), /batch/i)
+    assert.deepEqual(db.workers.list(), [])
+    const accepted = JSON.parse(await invoke('worker_batch', { tasks }, 'batch'))
+    const single = JSON.parse(await invoke('worker_start', tasks[0], 'single'))
+    await delay(0)
+    assert.equal(calls.length, WORKER_LIMITS.perBot)
+    assert.deepEqual(new Set(models.values()), new Set([bot.model, bot.workerModel]))
+    assert.equal(db.workers.get(single.id).status, 'queued')
+    const cancelled = accepted.at(-1).worker_id
+    await rt.stopWorker(bot.id, cancelled)
+    const complete = async ({ sid, message }) => {
+      ctx.emit('session/event', { id: sid, snapshotEvents: () => [
+        { type: 'user/message', data: { source: message.source } }, end,
+      ] }, end)
+      await delay(0)
+    }
+    await complete(calls[0])
+    assert.equal(calls.length, WORKER_LIMITS.perBot + 1)
+    assert.equal(db.workers.get(accepted.at(-2).worker_id).status, 'running')
+    assert.equal(db.workers.get(single.id).status, 'queued')
+    await complete(calls[1])
+    assert.equal(db.workers.get(single.id).status, 'running')
+    assert.equal(db.workers.get(cancelled).status, 'stopped')
+    assert.equal(db.workers.get(cancelled).sessionId, undefined)
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
+test('cold adoption shares one team budget across Bots, skipping a saturated owner without starving peers', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  const gate = Promise.withResolvers()
+  try {
+    for (const id of ['first', 'second', 'third']) {
+      for (let i = 0; i <= WORKER_LIMITS.perBot; i++) {
+        const { worker } = db.workers.accept({ ...brief, botId: id }, `${id}-${i}`)
+        if (i % 2) db.workers.change(worker, ['queued'], { status: 'starting' })
+      }
+    }
+    const rt = runtime(ctx, db, {
+      botOf: id => ({ ...bot, id }), resolveModel: () => gate.promise,
+    })
+    await rt.recoverWorkers()
+    const starting = () => db.workers.list().filter(w => w.status === 'starting')
+    assert.equal(starting().length, WORKER_LIMITS.team)
+    assert.equal(starting().filter(w => w.botId === 'first').length, WORKER_LIMITS.perBot)
+    assert.equal(starting().filter(w => w.botId === 'second').length, WORKER_LIMITS.perBot)
+    await rt.recoverWorkers()
+    assert.equal(starting().length, WORKER_LIMITS.team)
+  } finally {
+    await ctx.fiber.dispose()
+    gate.resolve(bot.model)
+    db.close()
+  }
+})
+
+test('group retirement accounts for late session binding and retains the room of earlier CLI parts', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  const stopped = Promise.withResolvers()
+  const archived = []
+  const closed = []
+  ctx.workspaceRegistry = { archiveSession: async id => archived.push(id) }
+  try {
+    const group = { ...brief, roomId: 'room', model: bot.workerModel }
+    const late = db.workers.accept({ ...group, previousSessions: ['prior'] }, 'late').worker
+    db.workers.change(late, ['queued'], { status: 'starting' })
+    const active = db.workers.accept(group, 'active').worker
+    db.workers.change(active, ['queued'], { status: 'running', sessionId: 'current' })
+    const rt = runtime(ctx, db, {
+      onAdopted: index => { index() }, roomOf: () => ({ id: 'room', members: [bot.id] }),
+      resolveAgent: () => stopped.promise, stopSessionJobs: async () => {},
+      closeLocalAgentSession: async id => closed.push(id),
+    })
+    assert.equal(rt.workerOwners.get('prior').roomId, 'room')
+    const retiring = rt.retireWorkers(bot.id, 'room')
+    assert.equal(db.workers.get(active.id).status, 'stopping')
+    const binding = db.workers.change(late, ['starting'], { sessionId: 'bound-during-stop' })
+    rt.workerOwners.set(binding.sessionId, binding)
+    assert.throws(() => rt.sendWorker(bot.id, late.id, 'race', 'race', undefined, undefined, 'room'), /removed/)
+    stopped.resolve({ cancel() {} })
+    const expected = ['bound-during-stop', 'current', 'prior']
+    assert.deepEqual((await retiring).sort(), expected)
+    assert.deepEqual(archived.sort(), expected)
+    assert.deepEqual(closed.sort(), expected)
+    assert.equal(rt.workerOwners.size, 0)
+    assert.deepEqual(db.workers.list(), [])
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
   }
 })
 
@@ -538,7 +711,7 @@ test('Router hands off to a real DSH loop and ACP adapter, independent of its ow
       resolveModel: async model => model,
       createSession: async () => {
         await gate.promise
-        const agent = await ctx.agentLoop.create(SessionId('ws'), { provider: 'local-acp-fake', model: 'default' }, { cwd: dir.path })
+        const agent = await ctx.agentLoop.create(SessionId(`ws-${agents.size}`), { provider: 'local-acp-fake', model: 'default' }, { cwd: dir.path })
         agents.set(agent.id, agent)
         return agent.id
       },
@@ -588,6 +761,19 @@ test('Router hands off to a real DSH loop and ACP adapter, independent of its ow
     assert.deepEqual(turns.filter(c => c.method === 'session/prompt').map(c => c.params.sessionId),
       [requests[0].params.sessionId, requests[0].params.sessionId])
     assert.equal(turns.filter(c => c.method === 'session/new').length, 1)
+    const other = JSON.parse(await tool('worker_start').execute({ title: 'Another', goal: 'show-mode' }, { ...exec, callId: 'another' }))
+    for (let i = 0; i < 200 && !db.workers.get(other.id).report; i++) await delay(25)
+    const second = db.workers.get(other.id)
+    assert.equal(second.report?.summary, 'mode: ask; refused: 0')
+    assert.notEqual(second.sessionId, w.sessionId)
+    const traceRows = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    const prompts = traceRows.filter(c => c.method === 'session/prompt')
+    // ACP IDs are local to a CLI process. Follow-ups reuse the pair, independent work does not.
+    const address = call => [call.pid, call.params.sessionId]
+    assert.deepEqual(address(prompts[0]), address(prompts[1]))
+    assert.notDeepEqual(address(prompts[0]), address(prompts[2]))
+    assert.equal(records.get(second.sessionId).cliSessionId, prompts[2].params.sessionId)
+    assert.equal(traceRows.filter(c => c.method === 'session/new').length, 2)
   } finally {
     await adapter.dispose()
     await ctx.fiber.dispose()

@@ -6,6 +6,15 @@ const scope = `coalesce('room:' || json_extract(body, '$.roomId'), 'dm:' || bot_
 const finished = `json_extract(body, '$.finishedAt')`
 const pending = `status IN ('queued', 'starting', 'running', 'stopping', 'needs_input', 'blocked')`
 const pageSize = 25
+// One Bot can fill half of the team slots. A single synthesis can therefore
+// cover four waves without producing an unbounded prompt or process burst.
+export const WORKER_LIMITS = Object.freeze({ perBot: 4, team: 8, batch: 16 })
+
+export function checkBatchSize(tasks) {
+  if (!Array.isArray(tasks) || tasks.length < 2 || tasks.length > WORKER_LIMITS.batch) {
+    throw new Error(`A Worker batch needs 2 to ${WORKER_LIMITS.batch} tasks. Split larger requests into smaller batches.`)
+  }
+}
 
 export const WORKER_SCHEMA = `
   CREATE TABLE IF NOT EXISTS worker_sessions (
@@ -88,12 +97,41 @@ export function workerJournal(db, transaction) {
     }))
   }
   function acceptBatch(briefs, key) {
+    checkBatchSize(briefs)
     return transaction(() => {
       const existing = byRequest(key)
       if (existing) return { created: false, workers: list(existing.botId).filter(w => w.batchId === existing.batchId) }
       const batchId = randomUUID()
       const workers = briefs.map((brief, index) => accept({ ...brief, batchId, delivery: 'aggregate' }, index ? undefined : key).worker)
       return { created: true, workers }
+    })
+  }
+  // Account for the entire turn, not just the followup() call. A cancelled
+  // create/flush may still be in flight after its row was stopped or removed.
+  function claimReady(launching, eligible) {
+    return transaction(() => {
+      const busy = new Map(launching)
+      for (const row of db.prepare(`SELECT bot_id, run_id FROM worker_sessions
+        WHERE ${pending} AND status IN ('starting','running','stopping')`).all()) {
+        busy.set(row.run_id, row.bot_id)
+      }
+      const free = WORKER_LIMITS.team - busy.size
+      if (free <= 0) return []
+      const counts = new Map()
+      const reserve = id => counts.set(id, (counts.get(id) ?? 0) + 1)
+      for (const botId of busy.values()) reserve(botId)
+      const ready = []
+      const queued = db.prepare(`SELECT id, bot_id FROM worker_sessions WHERE ${pending} AND status='queued'
+        ORDER BY coalesce(json_extract(body, '$.queuedAt'), json_extract(body, '$.createdAt')), rowid`)
+      for (const row of queued.iterate()) {
+        if (counts.get(row.bot_id) >= WORKER_LIMITS.perBot) continue
+        const w = get(row.id)
+        if (!eligible(w)) continue
+        reserve(row.bot_id)
+        ready.push(w)
+        if (ready.length === free) break
+      }
+      return ready.map(w => put({ ...w, status: 'starting', candidate: undefined }))
     })
   }
   function advance(w) {
@@ -111,7 +149,7 @@ export function workerJournal(db, transaction) {
       ]
       if (edits.length > 1) current.unapplied = [...w.unapplied ?? [], ...edits.slice(0, -1)]
     }
-    return put({ ...current, status: 'queued', runId: randomUUID(), runCount: w.runCount + 1, input })
+    return put({ ...current, status: 'queued', queuedAt: Date.now(), runId: randomUUID(), runCount: w.runCount + 1, input })
   }
   function amend(worker, message, key, imOrigin, expectedRevision) {
     return once(key, () => {
@@ -189,5 +227,5 @@ export function workerJournal(db, transaction) {
   const pendingRooms = () => db.prepare('SELECT body FROM worker_room_receipts ORDER BY rowid').all().map(read)
   const nextRoom = id => read(db.prepare('SELECT body FROM worker_room_receipts WHERE worker_id=? ORDER BY rowid LIMIT 1').get(id))
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
-  return { get, list, page, hasPending, accept, acceptBatch, amend, change, settle, forget, pendingRooms, nextRoom, ackRoom }
+  return { get, list, page, hasPending, accept, acceptBatch, claimReady, amend, change, settle, forget, pendingRooms, nextRoom, ackRoom }
 }
