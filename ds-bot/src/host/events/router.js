@@ -3891,6 +3891,118 @@ export function createEventRouter(rt, eventLedger, {
     return upsertPendingBatch(toStage, token)
   }
 
+  async function reconcilePlanEntryIfAlreadyAccepted(event, entry, {
+    dKey,
+    tKey,
+    priv,
+    liveWatch,
+    nowMs,
+    activeToken,
+  }) {
+    if (inFlightDeliveries.has(dKey)) {
+      return {
+        watchId: entry.watchId,
+        ...(entry.isPrimaryWatch ? {} : { subId: entry.watchId }),
+        outcome: 'in_flight',
+        skipped: true,
+        targetKey: tKey,
+      }
+    }
+
+    const fallbackTarget = entry.target ?? (tKey?.startsWith('room:')
+      ? { kind: 'room', roomId: tKey.slice(5) }
+      : (tKey?.startsWith('bot:') ? { kind: 'bot', botId: tKey.slice(4) } : liveWatch?.target ?? null))
+    const probeWatch = {
+      id: entry.watchId,
+      mode: entry.mode ?? liveWatch?.mode ?? 'wake',
+      target: fallbackTarget,
+    }
+    const pendingEntry = pendingDeliveries.find(p => p.deliveryKey === dKey)
+    const mergedSessions = [
+      ...(Array.isArray(entry.attemptedSessionIds) ? entry.attemptedSessionIds : []),
+      ...(Array.isArray(pendingEntry?.attemptedSessionIds) ? pendingEntry.attemptedSessionIds : []),
+    ]
+    const priorAccepted = entry.targetAccepted ?? pendingEntry?.targetAccepted
+
+    let alreadyAccepted = null
+    try {
+      if (contextQueue.some(item => item.deliveryKey === dKey) || contextConsumedKeys.has(dKey)) {
+        alreadyAccepted = { outcome: 'context_queued', sessionId: liveSessionIdForTarget(fallbackTarget) }
+      } else if (notifyReceivedKeys.has(dKey) || notifyAlerts.some(item => item.deliveryKey === dKey)) {
+        alreadyAccepted = { outcome: 'notified', sessionId: undefined }
+      } else {
+        alreadyAccepted = await checkTargetAlreadyAccepted(probeWatch, dKey, {
+          attemptedSessionIds: mergedSessions,
+          targetAccepted: priorAccepted,
+        })
+      }
+    } catch (queryErr) {
+      if (queryErr?.code === 'ELOCKLOST' || queryErr?.code === 'bot/read-only' || !isTokenValid(activeToken)) {
+        return {
+          watchId: entry.watchId,
+          ...(entry.isPrimaryWatch ? {} : { subId: entry.watchId }),
+          outcome: 'aborted_lease_lost',
+          skipped: true,
+          targetKey: tKey,
+        }
+      }
+      // Fail closed: never misrecord skipped_stale_watch or denied_source_scope while
+      // target delivery status cannot be verified.
+      rt.warn?.('ds-bot: deferring delivery %s because target delivery status could not be verified: %s', dKey, queryErr?.message ?? queryErr)
+      return {
+        watchId: entry.watchId,
+        ...(entry.isPrimaryWatch ? {} : { subId: entry.watchId }),
+        outcome: 'deferred_status_unknown',
+        skipped: true,
+        targetKey: tKey,
+      }
+    }
+    if (!isTokenValid(activeToken)) {
+      return {
+        watchId: entry.watchId,
+        ...(entry.isPrimaryWatch ? {} : { subId: entry.watchId }),
+        outcome: 'aborted_lease_lost',
+        skipped: true,
+        targetKey: tKey,
+      }
+    }
+    if (alreadyAccepted?.uncertain === true) {
+      rt.warn?.('ds-bot: deferring delivery %s because target delivery status is unsettled (%s)', dKey, alreadyAccepted.status)
+      return {
+        watchId: entry.watchId,
+        ...(entry.isPrimaryWatch ? {} : { subId: entry.watchId }),
+        outcome: 'deferred_status_unknown',
+        skipped: true,
+        targetKey: tKey,
+      }
+    }
+    if (!alreadyAccepted) return null
+
+    await eventLedger.recordDecision({
+      eventId: event.id,
+      deliveryKey: dKey,
+      watchId: entry.watchId,
+      subId: entry.watchId,
+      outcome: alreadyAccepted.outcome,
+      deduplicated: true,
+      target: fallbackTarget,
+      ...(alreadyAccepted.sessionId ? { sessionId: alreadyAccepted.sessionId } : {}),
+    }, { privateBotId: priv, nowMs })
+    if (!entry.isVirtual) {
+      finalizeClaimedOneShotIfMatches(entry.watchId, dKey, { nowMs, token: activeToken })
+    }
+    removePending(dKey, activeToken)
+    return {
+      watchId: entry.watchId,
+      ...(entry.isPrimaryWatch ? {} : { subId: entry.watchId }),
+      ok: true,
+      outcome: alreadyAccepted.outcome,
+      sessionId: alreadyAccepted.sessionId,
+      deduplicated: true,
+      targetKey: tKey,
+    }
+  }
+
   async function dispatchPlanEntry(event, entry, { nowMs = Date.now(), token: explicitToken, canAccessTarget } = {}) {
     const activeToken = captureToken(explicitToken)
     const tKey = entry.targetKey ?? targetKey(entry.target)
@@ -3919,6 +4031,15 @@ export function createEventRouter(rt, eventLedger, {
 
     if (entry.isVirtual) {
       if (typeof canAccessTarget === 'function' && entry.target && !canAccessTarget(entry.target)) {
+        const reconciled = await reconcilePlanEntryIfAlreadyAccepted(event, entry, {
+          dKey,
+          tKey,
+          priv,
+          liveWatch: null,
+          nowMs,
+          activeToken,
+        })
+        if (reconciled) return reconciled
         await eventLedger.recordDecision({
           eventId: event.id,
           deliveryKey: dKey,
@@ -3951,6 +4072,15 @@ export function createEventRouter(rt, eventLedger, {
     ))
 
     if (liveWatch && typeof canAccessTarget === 'function' && liveWatch.target && !canAccessTarget(liveWatch.target)) {
+      const reconciled = await reconcilePlanEntryIfAlreadyAccepted(event, entry, {
+        dKey,
+        tKey,
+        priv,
+        liveWatch,
+        nowMs,
+        activeToken,
+      })
+      if (reconciled) return reconciled
       await eventLedger.recordDecision({
         eventId: event.id,
         deliveryKey: dKey,
@@ -3969,6 +4099,20 @@ export function createEventRouter(rt, eventLedger, {
       || claimedForThisKey
     ))
     if (!eligible) {
+      // Target-boundary idempotency check BEFORE watch-stale rejection (matches deliverNow step 0):
+      // if the target already durably accepted `dKey` before a crash and the watch was later
+      // modified, disabled, or deleted, reconcile the ledger and finalize any claimed one-shot
+      // watch instead of misrecording `skipped_stale_watch`.
+      const reconciled = await reconcilePlanEntryIfAlreadyAccepted(event, entry, {
+        dKey,
+        tKey,
+        priv,
+        liveWatch,
+        nowMs,
+        activeToken,
+      })
+      if (reconciled) return reconciled
+      rollbackQuotaSlotByDeliveryKey(entry.watchId, dKey, { token: activeToken, nowMs })
       const reason = !liveWatch
         ? 'Watch was deleted before delivery'
         : (versionMismatch ? 'Watch was modified before delivery'
@@ -3995,6 +4139,15 @@ export function createEventRouter(rt, eventLedger, {
 
     const access = canWatchReceiveEvent(rt, liveWatch, event)
     if (!access.allowed) {
+      const reconciled = await reconcilePlanEntryIfAlreadyAccepted(event, entry, {
+        dKey,
+        tKey,
+        priv,
+        liveWatch,
+        nowMs,
+        activeToken,
+      })
+      if (reconciled) return reconciled
       await eventLedger.recordDecision({
         eventId: event.id,
         deliveryKey: dKey,

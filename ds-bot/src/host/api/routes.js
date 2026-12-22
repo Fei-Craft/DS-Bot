@@ -1259,6 +1259,29 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       const eventId = String(body.eventId ?? idempotencyKey ?? '').trim().slice(0, 200)
       const threadKey = String(body.threadKey ?? '').trim().slice(0, 160)
       const dryRun = body.dryRun === true
+      let eventUrl = ''
+      if (body.url !== undefined && body.url !== null) {
+        if (typeof body.url !== 'string') throw httpError(400, 'api/invalid', 'url must be a string')
+        const trimmedUrl = body.url.trim()
+        if (trimmedUrl !== '') {
+          for (let i = 0; i < trimmedUrl.length; i += 1) {
+            const code = trimmedUrl.charCodeAt(i)
+            if (code <= 0x1f || code === 0x7f) {
+              throw httpError(400, 'api/invalid', 'url must not contain control characters')
+            }
+          }
+          let parsedUrl
+          try {
+            parsedUrl = new URL(trimmedUrl)
+          } catch {
+            throw httpError(400, 'api/invalid', 'url must be a valid http(s) URL')
+          }
+          if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+            throw httpError(400, 'api/invalid', 'url must use http: or https: scheme')
+          }
+          eventUrl = trimmedUrl.slice(0, 500)
+        }
+      }
 
       const hasRawBody = body.body !== undefined && body.body !== null && (typeof body.body !== 'string' || body.body.trim() !== '')
       if (summary === '' && body.payload === undefined && !hasRawBody) {
@@ -1330,6 +1353,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
           ...(body.body !== undefined ? { body: body.body } : {}),
           ...(body.payload !== undefined ? { payload: body.payload } : {}),
           ...(typeof body.actor === 'string' && body.actor !== '' ? { actor: body.actor } : {}),
+          ...(eventUrl !== '' ? { url: eventUrl } : {}),
           dryRun,
           ...(target?.kind === 'bot' ? { botId: target.id } : {}),
           ...(target?.kind === 'group' ? { roomId: target.id } : {}),
@@ -1398,6 +1422,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
             ? JSON.stringify(body.body)
             : (body.payload !== undefined ? JSON.stringify(body.payload) : '')),
         ...(body.payload !== undefined ? { payload: body.payload } : {}),
+        ...(eventUrl !== '' ? { meta: { url: eventUrl } } : {}),
         ...(target ? { target } : {}),
         ...(privateBotId ? { privateBotId } : {}),
         dryRun,

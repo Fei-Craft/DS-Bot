@@ -267,7 +267,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
     if (!isUser && callerBotId !== bot.id) {
       throw forbidden('Private Bot sessions and watchdogs cannot be watched by other Bots')
     }
-    if (isUser && target !== null && target !== undefined && !(target.kind === 'bot' && target.botId === bot.id)) {
+    if (target !== null && target !== undefined && !(target.kind === 'bot' && target.botId === bot.id)) {
       throw forbidden('Events from a private Bot can only target that private Bot or notify the user')
     }
   }
@@ -312,7 +312,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
         if (!isUser && !isBotAuthorizedForWork(work, callerBotId)) {
           throw forbidden('You cannot watch a private Bot work')
         }
-        if (isUser && target !== null && target !== undefined && !(target.kind === 'bot' && isBotAuthorizedForWork(work, target.botId))) {
+        if (target !== null && target !== undefined && !(target.kind === 'bot' && isBotAuthorizedForWork(work, target.botId))) {
           throw forbidden('A private Bot work can only notify the user or an authorized participant Bot')
         }
       }
@@ -383,7 +383,7 @@ export function createInternalWatchRunner(rt, router, { leaseFence, onEvent, get
           if (!isUser && !isBotAuthorizedForWork(work, callerBotId)) {
             throw forbidden('You cannot attach a watchdog to a private Bot work')
           }
-          if (isUser && target !== null && target !== undefined && !(target.kind === 'bot' && isBotAuthorizedForWork(work, target.botId))) {
+          if (target !== null && target !== undefined && !(target.kind === 'bot' && isBotAuthorizedForWork(work, target.botId))) {
             throw forbidden('A private work watchdog can only notify the user or an authorized participant Bot')
           }
         }

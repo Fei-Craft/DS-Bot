@@ -18,6 +18,7 @@ import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime } from '../index.js'
+import { createApiRoutes } from '../src/host/api/routes.js'
 import { mailSecretName } from '../src/host/connectors/mail/presets.js'
 import * as envelopeMod from '../src/host/events/envelope.js'
 import * as routerMod from '../src/host/events/router.js'
@@ -6352,4 +6353,372 @@ test('R16-P1: mail Watch calls rt.loadSecrets() and skips cleanly when secret va
   locked = false
   await h.rt.events.probes.pollWatch(watchId)
   assert.equal(searchCalls, 1, 'mailSearchUnread should run once vault unlocks')
+})
+
+// =============================================================================
+// R17-P2-1: dispatchPlanEntry runs target-boundary idempotency check BEFORE
+// watch-stale rejection (matching deliverNow step 0) and finalizes claimed
+// one-shot watches when target already accepted deliveryKey before crash
+// =============================================================================
+test('R17-P2-1: dispatchPlanEntry reconciles already-accepted target deliveries before skipped_stale_watch and finalizes claimed one-shot watch', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const acceptedKeys = new Set()
+  h.rt.queryDeliveryStatus = async (_sid, query) => {
+    if (query?.idempotencyKey && acceptedKeys.has(query.idempotencyKey)) {
+      return { status: 'queued', consumed: false, toolCalls: 0, interruptedTools: [] }
+    }
+    return { status: 'not_found', consumed: false, toolCalls: 0, interruptedTools: [] }
+  }
+
+  // --- Subcase A: One-shot watch claimed + target accepted dKey + crash before recordDecision + watch version modified ---
+  const oneShot = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R17 One-Shot Crash Watch',
+      kind: 'push',
+      mode: 'wake',
+      persistent: false,
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r17-oneshot' }, fastPath: { coalesceMs: 0, maxPerHour: 20 } },
+    },
+  })).value.watch
+
+  const origRecordDecision = h.rt.events.ledger.recordDecision
+  let blockWatchId = oneShot.id
+  h.rt.events.ledger.recordDecision = async (decision, opts) => {
+    if (blockWatchId && decision?.watchId === blockWatchId) {
+      if (decision?.deliveryKey) acceptedKeys.add(decision.deliveryKey)
+      throw new Error('simulated host crash before ledger decision commit')
+    }
+    return origRecordDecision(decision, opts)
+  }
+
+  // First attempt delivers to target and claims one-shot watch, then crashes before recordDecision commits.
+  let firstOneShotId = null
+  try {
+    const res = await h.rt.events.acceptEvent({
+      trust: 'internal',
+      source: { kind: 'webhook', id: 'r17-oneshot', name: 'OneShotHook' },
+      eventType: 'deploy',
+      dedupeKey: 'r17-oneshot-ev-1',
+      title: 'Deploy ready',
+      summary: 'Deploy ready',
+    })
+    firstOneShotId = res.ledgerEventId
+  } catch {
+    // Expected simulated crash inside recordDecision
+  }
+  blockWatchId = null
+  h.rt.events.ledger.recordDecision = origRecordDecision
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 1, 'initial attempt delivered once to target')
+
+  // Simulate watch version bump while still claimed (versionMismatch -> eligible === false in dispatchPlanEntry).
+  const oneShotEv = firstOneShotId
+    ? h.rt.events.ledger.readEvent(firstOneShotId)
+    : h.rt.events.ledger.listEvents({ limit: 20 }).find(e => e.dedupeKey === 'r17-oneshot-ev-1')
+  assert.ok(oneShotEv, 'event must be persisted in ledger before simulated crash')
+  assert.equal(oneShotEv.decisions.length, 0, 'no terminal decision committed before crash')
+  const planEntryA = oneShotEv.deliveryPlan.find(p => p.watchId === oneShot.id)
+  assert.ok(planEntryA?.deliveryKey, 'event deliveryPlan must record deliveryKey')
+  acceptedKeys.add(planEntryA.deliveryKey)
+  // Restore claimed status with bumped version to exercise claimed one-shot + versionMismatch recovery.
+  const rawWatchesPath = join(h.rt.home, 'events', 'watches.json')
+  const persistedWatches = JSON.parse(readFileSync(rawWatchesPath, 'utf8'))
+  const wEntry = (Array.isArray(persistedWatches) ? persistedWatches : persistedWatches.watches).find(w => w.id === oneShot.id)
+  wEntry.status = 'claimed'
+  wEntry.enabled = false
+  wEntry.claimedDeliveryKey = planEntryA.deliveryKey
+  wEntry.version = (planEntryA.watchVersion ?? 1) + 5
+  writeFileSync(rawWatchesPath, JSON.stringify(persistedWatches, null, 2))
+  h.rt.events.router.reloadForLease()
+
+  // Idempotent retry enters acceptEvent -> executeDeliveryPlan -> dispatchPlanEntry.
+  const retryOneShot = await h.rt.events.acceptEvent({
+    trust: 'internal',
+    source: { kind: 'webhook', id: 'r17-oneshot', name: 'OneShotHook' },
+    eventType: 'deploy',
+    dedupeKey: 'r17-oneshot-ev-1',
+    title: 'Deploy ready',
+    summary: 'Deploy ready',
+  })
+  assert.equal(retryOneShot.recovered, true)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b1').length, 1, 'must NOT duplicate-deliver on recovery')
+  const afterOneShotEv = h.rt.events.ledger.readEvent(oneShotEv.id)
+  assert.equal(afterOneShotEv.decisions.some(d => d.outcome === 'delivered' && d.deduplicated === true), true, 'must reconcile ledger as delivered instead of skipped_stale_watch')
+  assert.equal(afterOneShotEv.decisions.some(d => d.outcome === 'skipped_stale_watch'), false, 'must NOT misrecord skipped_stale_watch')
+  const finalizedWatch = h.rt.events.router.getWatch(oneShot.id)
+  assert.equal(finalizedWatch.status, 'completed', 'claimed one-shot watch must be finalized to completed')
+  assert.equal(finalizedWatch.enabled, false)
+
+  // --- Subcase B: Persistent watch deleted after target accepted dKey before ledger decision ---
+  const delWatch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R17 Deleted After Accept Watch',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'r17-deleted' }, fastPath: { coalesceMs: 0, maxPerHour: 20 } },
+    },
+  })).value.watch
+
+  blockWatchId = delWatch.id
+  h.rt.events.ledger.recordDecision = async (decision, opts) => {
+    if (blockWatchId && decision?.watchId === blockWatchId) {
+      if (decision?.deliveryKey) acceptedKeys.add(decision.deliveryKey)
+      throw new Error('simulated crash after target accept')
+    }
+    return origRecordDecision(decision, opts)
+  }
+  let firstDelId = null
+  try {
+    const res = await h.rt.events.acceptEvent({
+      trust: 'internal',
+      source: { kind: 'webhook', id: 'r17-deleted', name: 'DelHook' },
+      eventType: 'alert',
+      dedupeKey: 'r17-del-ev-1',
+      title: 'Alert 1',
+      summary: 'Alert 1',
+    })
+    firstDelId = res.ledgerEventId
+  } catch {
+    // Expected simulated crash inside recordDecision
+  }
+  blockWatchId = null
+  h.rt.events.ledger.recordDecision = origRecordDecision
+  const delEv = firstDelId
+    ? h.rt.events.ledger.readEvent(firstDelId)
+    : h.rt.events.ledger.listEvents({ limit: 20 }).find(e => e.dedupeKey === 'r17-del-ev-1')
+  assert.ok(delEv, 'deleted-watch event must be persisted in ledger')
+  assert.equal(delEv.decisions.length, 0, 'no terminal decision committed before crash')
+  const planEntryB = delEv.deliveryPlan.find(p => p.watchId === delWatch.id)
+  acceptedKeys.add(planEntryB.deliveryKey)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, 1)
+
+  // Delete the watch before retry runs dispatchPlanEntry.
+  await h.rt.events.deleteWatch(delWatch.id, { isUser: true })
+  const retryDel = await h.rt.events.acceptEvent({
+    trust: 'internal',
+    source: { kind: 'webhook', id: 'r17-deleted', name: 'DelHook' },
+    eventType: 'alert',
+    dedupeKey: 'r17-del-ev-1',
+    title: 'Alert 1',
+    summary: 'Alert 1',
+  })
+  assert.equal(retryDel.recovered, true)
+  assert.equal(h.followups.filter(f => f.sessionId === 'b2').length, 1, 'deleted watch reconciliation must not redeliver')
+  const afterDelEv = h.rt.events.ledger.readEvent(delEv.id)
+  assert.equal(afterDelEv.decisions.some(d => d.outcome === 'delivered' && d.deduplicated === true), true, 'deleted watch with accepted target must reconcile as delivered')
+  assert.equal(afterDelEv.decisions.some(d => d.outcome === 'skipped_stale_watch'), false)
+
+  // --- Subcase C: Deleted watch when target did NOT accept dKey still records skipped_stale_watch ---
+  const staleWatch = (await h.call('events-watch-save', {
+    watch: {
+      name: 'R17 Stale Unaccepted Watch',
+      kind: 'push',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'r17-stale-only' }, fastPath: { coalesceMs: 0, maxPerHour: 20 } },
+    },
+  })).value.watch
+  const stalePlan = h.rt.events.router.planEventDeliveries({
+    id: 'ev_stale_manual',
+    trust: 'internal',
+    source: { kind: 'webhook', id: 'r17-stale-only', name: 'StaleHook' },
+    eventType: 'ping',
+    title: 'Unaccepted',
+    summary: 'Unaccepted',
+  })
+  assert.equal(stalePlan.length, 1, 'planEventDeliveries should match staleWatch')
+  const staleEv = await h.rt.events.ledger.recordEvent({
+    id: 'ev_stale_manual',
+    trust: 'internal',
+    source: { kind: 'webhook', id: 'r17-stale-only', name: 'StaleHook' },
+    eventType: 'ping',
+    dedupeKey: 'r17-stale-only-1',
+    title: 'Unaccepted',
+    summary: 'Unaccepted',
+    deliveryPlan: stalePlan,
+  })
+  await h.rt.events.deleteWatch(staleWatch.id, { isUser: true })
+  const staleDecisions = await h.rt.events.router.executeDeliveryPlan(staleEv, staleEv.deliveryPlan, { recordNoMatchIfEmpty: false })
+  assert.equal(staleDecisions[0]?.outcome, 'skipped_stale_watch', 'unaccepted deleted watch must still record skipped_stale_watch')
+})
+
+// =============================================================================
+// R17-P2-2: Private Bot self-watch target restriction enforced at save time
+// for BOTH user and private-Bot callers across session, work, and watchdog kinds
+// =============================================================================
+test('R17-P2-2: Private Bot cannot save session, work, or watchdog watches targeting a non-self destination (e.g. room or other Bot)', async (t) => {
+  const workRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-r17-priv-ws-'))
+  t.after(() => rmSync(workRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const team = makeBaseTeam(workRoot)
+  // Put priv1 in room r1 so the private Bot could attempt to target r1 from a room context.
+  team.rooms.r1.members = ['b1', 'b2', 'priv1']
+  team.rooms.r1.sessions.priv1 = 'g_priv1'
+  const h = createHost(t, { workRoot, seed: team })
+  await h.rt.load()
+
+  // Seed a private work record owned by priv1.
+  const privWork = {
+    workId: 'wrk_r17_priv',
+    workRef: 'W99',
+    botId: 'priv1',
+    status: 'running',
+    visibility: 'private',
+    privacyScoped: true,
+    createdAt: Date.now() - 5000,
+    updatedAt: Date.now() - 1000,
+  }
+  const origCoordDb = h.rt.coordDb
+  h.rt.coordDb = {
+    ...origCoordDb,
+    getWork: id => (id === privWork.workId ? privWork : origCoordDb?.getWork?.(id)),
+    getWorkByRef: ref => (ref === privWork.workRef ? privWork : origCoordDb?.getWorkByRef?.(ref)),
+    getIncomingCallForChildWork: id => origCoordDb?.getIncomingCallForChildWork?.(id) ?? null,
+  }
+
+  const callerOpts = { isUser: false, callerBotId: 'priv1' }
+
+  // 1) session watch on priv1 targeting room r1 or another Bot b1 MUST fail fast at save time.
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Priv self-session to room',
+      kind: 'session',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { botId: 'priv1', events: ['turn_done'] },
+    }, callerOpts),
+    err => err?.code === 'bot/refused' && /private Bot/i.test(err.message),
+  )
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Priv self-session to other bot',
+      kind: 'session',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { botId: 'priv1', events: ['turn_done'] },
+    }, callerOpts),
+    err => err?.code === 'bot/refused',
+  )
+
+  // 2) work watch on private work W99 targeting room r1 or unauthorized Bot b1 MUST fail fast at save time.
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Priv work to room',
+      kind: 'work',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { workRef: 'W99', events: ['completed'] },
+    }, callerOpts),
+    err => err?.code === 'bot/refused' && /private Bot work/i.test(err.message),
+  )
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Priv work to unauthorized bot',
+      kind: 'work',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { workRef: 'W99', events: ['completed'] },
+    }, callerOpts),
+    err => err?.code === 'bot/refused',
+  )
+
+  // 3) watchdog on priv1 or private work W99 targeting room r1 MUST fail fast at save time.
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Priv bot watchdog to room',
+      kind: 'watchdog',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { botId: 'priv1', staleAfterSec: 60 },
+    }, callerOpts),
+    err => err?.code === 'bot/refused' && /private Bot/i.test(err.message),
+  )
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'Priv work watchdog to room',
+      kind: 'watchdog',
+      target: { kind: 'room', roomId: 'r1' },
+      config: { workRef: 'W99', staleAfterSec: 60 },
+    }, callerOpts),
+    err => err?.code === 'bot/refused' && /private work watchdog/i.test(err.message),
+  )
+
+  // 4) Self-targeted saves by priv1 MUST still succeed.
+  const selfSession = await h.rt.events.saveWatch({
+    name: 'Priv self-session to self',
+    kind: 'session',
+    target: { kind: 'bot', botId: 'priv1' },
+    config: { botId: 'priv1', events: ['turn_done'] },
+  }, callerOpts)
+  assert.equal(selfSession.target.botId, 'priv1')
+
+  const selfWork = await h.rt.events.saveWatch({
+    name: 'Priv work to self',
+    kind: 'work',
+    target: { kind: 'bot', botId: 'priv1' },
+    config: { workRef: 'W99', events: ['completed'] },
+  }, callerOpts)
+  assert.equal(selfWork.target.botId, 'priv1')
+
+  const selfWatchdog = await h.rt.events.saveWatch({
+    name: 'Priv watchdog to self',
+    kind: 'watchdog',
+    target: { kind: 'bot', botId: 'priv1' },
+    config: { botId: 'priv1', workRef: 'W99', staleAfterSec: 60 },
+  }, callerOpts)
+  assert.equal(selfWatchdog.target.botId, 'priv1')
+})
+
+// =============================================================================
+// R17-P2-3: POST /v1/events allowlist forwards body.url to rt.eventsIngest,
+// persists meta.url, renders Link in envelope, and rejects unsafe/invalid URLs
+// =============================================================================
+test('R17-P2-3: POST /v1/events forwards valid http(s) body.url to meta.url and envelope Link while rejecting unsafe schemes', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const routes = createApiRoutes(h.rt, { auth: {}, runs: {}, sseClients: new Set() })
+  t.after(() => routes.dispose())
+
+  const principal = {
+    keyId: 'k-r17-url',
+    name: 'DeployHook',
+    hasScope: () => true,
+    assertBotAccess: () => ({ ok: true }),
+    canAccessBot: () => true,
+    canAccessRoom: () => true,
+  }
+
+  // Valid https URL with surrounding whitespace is trimmed, forwarded to eventsIngest,
+  // persisted in event.meta.url, and rendered as `Link: ...` in the delivered envelope.
+  const res = await routes.service.ingestEvent(principal, {
+    source: 'ci-r17',
+    type: 'deploy.done',
+    eventId: 'ev-url-1',
+    summary: 'Release v1.2.3 deployed',
+    url: '  https://ci.example.com/builds/42?env=prod  ',
+    target: { kind: 'bot', id: 'b1' },
+  })
+  assert.equal(res.status, 'accepted')
+  assert.ok(res.ledgerEventId)
+
+  const stored = h.rt.events.ledger.readEvent(res.ledgerEventId)
+  assert.equal(stored.meta?.url, 'https://ci.example.com/builds/42?env=prod')
+
+  const delivered = h.followups.find(f => f.sessionId === 'b1')
+  assert.ok(delivered, 'target bot must receive event envelope')
+  const deliveredText = delivered.msg.content.map(c => c.text ?? '').join('\n')
+  assert.match(deliveredText, /Link: https:\/\/ci\.example\.com\/builds\/42\?env=prod/)
+
+  // Unsafe schemes, control chars, and non-string URLs MUST fail fast with 400 api/invalid.
+  for (const badUrl of ['javascript:alert(1)', 'file:///etc/passwd', 'https://ci.example.com/a\nInjected', 'not a url', 12345]) {
+    await assert.rejects(
+      () => routes.service.ingestEvent(principal, {
+        source: 'ci-r17',
+        type: 'deploy.done',
+        summary: 'Bad url test',
+        url: badUrl,
+        target: { kind: 'bot', id: 'b1' },
+      }),
+      err => err?.status === 400 && err?.code === 'api/invalid',
+      `expected 400 api/invalid for url=${JSON.stringify(badUrl)}`,
+    )
+  }
 })

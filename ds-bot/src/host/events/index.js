@@ -783,6 +783,30 @@ export function install(rt) {
       directTarget = { kind: 'room', roomId: room.id }
     }
 
+    let normalizedUrl = ''
+    if (payload.url !== undefined && payload.url !== null) {
+      if (typeof payload.url !== 'string') throw apiInvalid('url must be a string')
+      const trimmedUrl = payload.url.trim()
+      if (trimmedUrl !== '') {
+        for (let i = 0; i < trimmedUrl.length; i += 1) {
+          const code = trimmedUrl.charCodeAt(i)
+          if (code <= 0x1f || code === 0x7f) {
+            throw apiInvalid('url must not contain control characters')
+          }
+        }
+        let parsedUrl
+        try {
+          parsedUrl = new URL(trimmedUrl)
+        } catch {
+          throw apiInvalid('url must be a valid http(s) URL')
+        }
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          throw apiInvalid('url must use http: or https: scheme')
+        }
+        normalizedUrl = trimmedUrl.slice(0, 500)
+      }
+    }
+
     return await acceptEvent({
       source: {
         kind: 'api',
@@ -801,7 +825,7 @@ export function install(rt) {
       body,
       ...(normalizedPayload.hasPayload ? { payload: normalizedPayload.payload } : {}),
       meta: {
-        ...(payload.url ? { url: String(payload.url).slice(0, 500) } : {}),
+        ...(normalizedUrl !== '' ? { url: normalizedUrl } : {}),
         ...(principal?.keyId || keyId ? { keyId: String(principal?.keyId ?? keyId).trim() } : {}),
       },
       dryRun,
