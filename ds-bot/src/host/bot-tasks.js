@@ -175,7 +175,6 @@ export function install(rt) {
   const offStop = rt.onStop?.(() => stopRetiringTasks())
   ctx.effect?.(() => () => {
     disposed = true
-    offStop?.()
     for (const finish of [...activeAdmissionWaiters]) finish()
     const stopping = stopRetiringTasks()
     admittedRpcIds.clear()
@@ -188,7 +187,9 @@ export function install(rt) {
     durableSendIndexLoaded = false
     durableSendIndexHealthy = true
     archivedTaskSessions.clear()
-    return stopping
+    return Promise.resolve(stopping).finally(() => {
+      offStop?.()
+    })
   }, 'ds-bot: retired bot-tasks cleanup')
 
   const isLocalCliBot = (bot, session) => {

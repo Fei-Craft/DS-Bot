@@ -1610,14 +1610,15 @@ export function install(rt) {
     return job
   }
 
-  const teamWriteAccess = () => {
-    if (stopped || readOnly() !== undefined) return undefined
+  let lockReleased = false
+  const teamWriteAccess = ({ allowDisposing = false } = {}) => {
+    if (lockReleased || (!allowDisposing && stopped) || readOnly() !== undefined) return undefined
     if (lockBroken) return 'unlocked'
     return ownsLock() ? 'locked' : undefined
   }
 
-  const teamWriteLease = () => {
-    const access = teamWriteAccess()
+  const teamWriteLease = ({ allowDisposing = false } = {}) => {
+    const access = teamWriteAccess({ allowDisposing })
     if (access === undefined) return undefined
     return Object.freeze({
       epoch: lockEpoch,
@@ -1636,9 +1637,9 @@ export function install(rt) {
   // state epoch and continuous lock ownership it was captured under; on filesystems where
   // the lock itself is unusable, the state epoch is still enforced and the existing unlocked
   // fallback remains.
-  const assertTeamWriteLease = (lease, context) => {
+  const assertTeamWriteLease = (lease, context, { allowDisposing = false } = {}) => {
     const suffix = typeof context === 'string' && context !== '' ? ` (${context})` : ''
-    if (stopped) {
+    if (lockReleased || (!allowDisposing && stopped)) {
       throw Object.assign(new Error(`The Bot team cannot be written after this host stopped${suffix}.`), { code: 'ELOCKLOST' })
     }
     const reason = readOnly()
@@ -1675,6 +1676,7 @@ export function install(rt) {
       try { stopTasks.push(listener()) } catch (error) { warn('ds-bot: stop listener failed: %s', error) }
     }
     return Promise.allSettled([writing, retiring, sweeping, ...stopTasks, ...noteOps.values(), ...activePreloads, ...noteReads.values()]).finally(() => {
+      lockReleased = true
       lockOwned = false
       lock.release()
       adoptListeners.clear()
