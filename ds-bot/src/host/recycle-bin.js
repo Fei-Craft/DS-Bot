@@ -107,7 +107,7 @@ function parseUnix(verb, rest) {
       if (value.includes('d') && verb === 'rm') allowEmptyDir = true
       continue
     }
-    if (value.startsWith('~') && (token.quoted || token.escaped)) return refuse('a quoted or escaped home path is ambiguous')
+    if (value.startsWith('~') && !token.homePrefix) return refuse('a quoted or escaped home path is ambiguous')
     const problem = takePath(paths, value, { posix: true })
     if (problem) return refuse(problem)
   }
@@ -461,6 +461,8 @@ function scanCommand(command, tool = 'bash') {
     if (tokenEscaped) built.escaped = true
     if (tokenQuoteAt !== undefined) built.quoteAt = tokenQuoteAt
     if (tokenProcess) built.process = true
+    if (!windows && token.startsWith('~')) built.homePrefix = tokenBraceText.startsWith('~/') || (token === '~' && tokenBraceText === '~')
+    if (hasGlob(tokenBraceText)) built.activeGlob = true
     if (!windows && /\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(tokenBraceText)) built.braceExpansion = true
     resetToken()
     if (redirecting) {
@@ -761,7 +763,7 @@ function assignmentPrefix(token) {
 const controlWord = token => !token.quoted && !token.escaped && CONTROL_PREFIXES.has(token.text)
 
 function dynamicTimingWord(token) {
-  return !token || token.braceExpansion || token.substitution || token.opaque || token.open || hasGlob(token.text)
+  return !token || token.braceExpansion || token.substitution || token.opaque || token.open || token.activeGlob
 }
 
 const hostSignals = new Set(Object.values(constants.signals))
@@ -953,7 +955,12 @@ function nestedScriptSource(name, rest) {
     if (at === -1) return {}
     const parts = rest.slice(at + 1)
     if (rest[at].text.length > 2) parts.unshift({ ...rest[at], text: rest[at].text.slice(2) })
-    if (parts.length > 1 && parts.some(part => /\s/.test(part.text))) return { problem: 'cmd argument boundaries cannot be preserved' }
+    if (parts.length > 1 && parts.some(part => /\s/.test(part.text))) {
+      // Inspect argv directly. Joining decoded arguments would split a quoted filename.
+      if (/^type$/i.test(parts[0].text) && parts.every(part => !part.open && !part.opaque && !part.substitution
+        && !/[&|<>^%!"()\r\n]/.test(part.text))) return {}
+      return { problem: 'cmd argument boundaries cannot be preserved' }
+    }
     return { token: joinedScript(parts) }
   }
   if (name === 'pwsh' || name === 'powershell') {

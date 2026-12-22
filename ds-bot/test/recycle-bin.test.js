@@ -1982,3 +1982,31 @@ test('literal recycle respects host signals and single quoted path boundaries', 
   assert.equal(classifyCommand('echo hello | xargs echo').action, 'passthrough')
   assert.equal(classifyCommand('trap -p').action, 'passthrough')
 })
+
+test('quoted operands preserve an unquoted home prefix', () => {
+  for (const command of ['rm ~/"my file.txt"', 'rm ~/my\\ file.txt']) {
+    assert.deepEqual(classifyCommand(command).ops?.[0].paths, ['~/my file.txt'], command)
+  }
+  for (const command of ['rm "~"/notes', 'rm \\~/notes', 'rm ~"/notes"']) {
+    assert.equal(classifyCommand(command).action, 'refuse', command)
+  }
+})
+
+test('quoted operands distinguish fixed time formats from active globs', () => {
+  for (const format of ["'[%e seconds]'", '"[%e seconds]"', '\\[%e\\]']) {
+    assert.equal(classifyCommand(`/usr/bin/time -f ${format} wc -l notes.txt`).action, 'passthrough', format)
+    assert.deepEqual(classifyCommand(`/usr/bin/time -f ${format} rm notes.txt`).ops?.[0].paths, ['notes.txt'], format)
+  }
+  for (const format of ["'[%e]'*", '"%e"[ab]', '"%e"?']) {
+    assert.equal(classifyCommand(`/usr/bin/time -f ${format} wc notes.txt`).action, 'refuse', format)
+  }
+})
+
+test('quoted operands keep cmd type filenames intact without admitting ambiguous deletes', () => {
+  for (const tool of ['bash', 'pwsh']) {
+    assert.equal(classifyCommand('cmd /c type "build output.txt"', { tool }).action, 'passthrough')
+    for (const command of ['cmd /c del /f "my file.txt"', 'cmd /c type "a & del notes.txt"', 'cmd /c type "%name% file.txt"']) {
+      assert.equal(classifyCommand(command, { tool }).action, 'refuse', command)
+    }
+  }
+})
