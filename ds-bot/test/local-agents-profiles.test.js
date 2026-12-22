@@ -27,6 +27,7 @@ import {
   validateProfileDirUnique,
 } from '../src/host/local-agents/engines.js'
 import { errorCode } from '../src/host/channel.js'
+import { install as installDiagnostics } from '../src/host/diagnostics.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
 import {
   agentAvatar,
@@ -1262,4 +1263,118 @@ test('liveFor re-resolves Codex profile after async secret preparation so retire
   releaseSecrets()
   await assert.rejects(removePending, err => err?.code === 'LOCAL_AGENT_MISSING')
   assert.equal(spawnedSpecs.length, 1, 'removed profile must never spawn a Codex process')
+})
+
+test('profile rename/remove records retiredProfileNames before closeRoute, scrubs diagnostics, and rolls back on save failure (#3813)', async (t) => {
+  await refreshSearchDirs()
+  const root = mkdtempSync(join(tmpdir(), 'dsb-prof-diag-retire-'))
+  const home = join(root, 'home')
+  const savedEngines = { ...ENGINES }
+  const fakeCodex = makeNodeScript(root, 'fake-codex-cli.mjs', `
+    if (process.argv.includes('--version')) { console.log('codex 1.0.0'); process.exit(0) }
+    console.log('Logged in')
+  `)
+  for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+  ENGINES['local-codex-cli'] = { ...savedEngines['local-codex-cli'], command: fakeCodex, commands: [fakeCodex], version: ['--version'] }
+  t.after(() => {
+    for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+    Object.assign(ENGINES, savedEngines)
+  })
+
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const ctx = fakeContext({ services: { llm } })
+  let failNextSave = false
+  const rt = {
+    ctx,
+    home,
+    config: { diagnosticsFile: true },
+    redactSecrets: text => text,
+    state: {
+      bots: {},
+      mainBotIds: [],
+      rooms: {},
+      localAgents: { custom: [], profiles: [], retiredProfiles: [], sessions: {} },
+    },
+    save: async () => {
+      if (failNextSave) {
+        failNextSave = false
+        throw new Error('disk full')
+      }
+    },
+    catalog: async () => [],
+    teamTools: [],
+    botOf: () => undefined,
+    roomOf: () => undefined,
+    selfOf: () => undefined,
+    groupOwners: new Map(),
+  }
+  installDiagnostics(rt)
+  t.after(async () => {
+    try {
+      await ctx.dispose()
+      await owner.fiber.dispose()
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    }
+  })
+
+  installLocalAgents(rt, {
+    probeVersion: async () => ({ ok: true, version: 'codex 1.0.0' }),
+    probeSignIn: async () => true,
+  })
+  await rt.localAgentsEndpoint('local-agents', {})
+  await rt.localAgentsEndpoint('local-agent-profile-add', {
+    baseRoute: 'local-codex-cli',
+    id: 'work',
+    name: 'Work Account',
+  })
+
+  // 1. Failed rename must roll back retiredProfileNames cleanly.
+  failNextSave = true
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-profile-update', { route: 'local-codex-cli@work', name: 'Renamed Account' }),
+    /disk full/,
+  )
+  assert.equal(rt.state.localAgents.retiredProfileNames, undefined)
+
+  // 2. Successful rename preserves the former display name.
+  await rt.localAgentsEndpoint('local-agent-profile-update', { route: 'local-codex-cli@work', name: 'Client Account' })
+  assert.deepEqual(rt.state.localAgents.retiredProfileNames?.['local-codex-cli@work'], ['Work Account'])
+
+  // 3. Failed remove rolls back the newly added display name without losing earlier ones.
+  failNextSave = true
+  await assert.rejects(
+    rt.localAgentsEndpoint('local-agent-profile-remove', { route: 'local-codex-cli@work' }),
+    /disk full/,
+  )
+  assert.equal(rt.state.localAgents.retiredProfiles.includes('local-codex-cli@work'), false)
+  assert.deepEqual(rt.state.localAgents.retiredProfileNames?.['local-codex-cli@work'], ['Work Account'])
+
+  // 4. Successful remove records current display name BEFORE closeRoute while keeping retiredProfiles as string[].
+  let namesBeforeCloseRoute
+  rt.contextRuntime = {
+    clearWindowCache: () => {
+      namesBeforeCloseRoute = [...(rt.state.localAgents.retiredProfileNames?.['local-codex-cli@work'] ?? [])]
+    },
+  }
+  await rt.localAgentsEndpoint('local-agent-profile-remove', { route: 'local-codex-cli@work' })
+  assert.deepEqual(namesBeforeCloseRoute, ['Work Account', 'Client Account'])
+  assert.equal(rt.state.localAgents.retiredProfiles.includes('local-codex-cli@work'), true)
+  assert.deepEqual(rt.state.localAgents.retiredProfileNames?.['local-codex-cli@work'], ['Work Account', 'Client Account'])
+
+  // 5. Close/turn failures naming either the removed or earlier display name are scrubbed cleanly.
+  rt.noteFailure({
+    source: 'turn',
+    text: 'Codex CLI (Client Account) stopped: the local agent profile was removed.',
+    code: 'LOCAL_AGENT_MISSING',
+  })
+  rt.noteFailure({
+    source: 'turn',
+    text: 'Previous warning for Codex CLI (Work Account) outside lifecycle predicate',
+  })
+  const report = await rt.diagnostics.report()
+  assert.equal(report.entries[1].text, 'Codex CLI stopped: the local agent profile was removed.')
+  assert.equal(report.entries[0].text, 'Previous warning for Codex CLI outside lifecycle predicate')
+  assert.doesNotMatch(JSON.stringify(report), /Work Account|Client Account/)
 })

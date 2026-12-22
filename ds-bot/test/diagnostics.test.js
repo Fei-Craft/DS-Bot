@@ -558,13 +558,14 @@ test('CLI diagnostics hide private providers and model IDs without the engine pr
   const provider = 'local-opencode@sample_2'
   rt.state.bots.a.model = provider + '/openrouter/corp-gateway/internal-model'
   rt.noteFailure({
-    provider, model: 'internal-model', appliedModel: 'corp-gateway/internal-model',
-    text: 'Provider corp-gateway failed for internal-model (openrouter/corp-gateway/internal-model)',
+    provider, model: 'corp-gateway/internal-model', appliedModel: 'openrouter/corp-gateway/internal-model',
+    text: 'Provider corp-gateway failed for corp-gateway/internal-model (openrouter/corp-gateway/internal-model)',
   })
   rt.noteFailure({ text: 'Missing engine prefix', modelRef: 'openrouter/corp-gateway/internal-model' })
   const report = await rt.diagnostics.report()
   await rt.stop()
   assert.equal(report.entries.find(entry => entry.provider).model, 'custom/[hidden]')
+  assert.equal(report.entries.find(entry => entry.provider).appliedModel, 'custom/[hidden]')
   assert.equal(report.entries.find(entry => !entry.provider).modelRef, 'custom/[hidden]')
   const disk = readFileSync(join(home, 'logs', 'diagnostics.jsonl'), 'utf8')
   assert.doesNotMatch(JSON.stringify(report) + disk, /sample_2|corp-gateway|internal-model/)
@@ -717,6 +718,137 @@ test('diagnostics keep catalog CLI providers, hide colliding custom local-* prov
   await restarted.stop()
   for (const entry of restored.entries) assert.equal(entry.text, 'failed at [dsh-profile]/config.json')
   assert.doesNotMatch(JSON.stringify(restored), /secret-in-bot|secret-acct-test-only|codex-cli-legacy/)
+})
+
+test('top-level catalog gateway providers stay hidden while public CLI upstreams stay visible (#3813)', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-catalog-scope-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const rt = host(home)
+
+  const topLevelPrivate = [
+    ['cloudflare-ai-gateway', 'acme-internal-llm'],
+    ['cloudflare-workers-ai', 'corp-worker-llm'],
+    ['vercel-ai-gateway', 'corp-vercel-llm'],
+    ['huggingface', 'private-org/internal-model'],
+    ['baseten', 'internal-deploy'],
+    ['cerebras', 'custom-finetune'],
+  ]
+  for (const [provider, leaf] of topLevelPrivate) {
+    const ref = `${provider}/${leaf}`
+    rt.state.bots.a = { model: ref }
+    rt.noteFailure({ provider, model: ref, modelRef: ref, text: `Gateway ${provider} failed for ${ref} (${leaf})` })
+    const report = await rt.diagnostics.report()
+    assert.equal(report.facts.models, 'custom/[hidden]', `${ref} must stay hidden in facts.models`)
+    assert.equal(report.entries[0].provider, 'custom/[hidden]', `${provider} must stay hidden as top-level provider`)
+    assert.equal(report.entries[0].model, 'custom/[hidden]', `${ref} must stay hidden in entry.model`)
+    assert.equal(report.entries[0].modelRef, 'custom/[hidden]', `${ref} must stay hidden in entry.modelRef`)
+    assert.doesNotMatch(JSON.stringify(report), new RegExp(provider.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    assert.doesNotMatch(JSON.stringify(report), new RegExp(leaf.split('/').at(-1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  }
+
+  for (const gateway of ['cloudflare-ai-gateway', 'vercel-ai-gateway', 'huggingface']) {
+    const ref = `local-opencode/${gateway}/acme-nested-llm`
+    rt.state.bots.a = { model: ref }
+    rt.noteFailure({ provider: 'local-opencode', model: ref, modelRef: `${gateway}/acme-nested-llm`, text: `Nested ${ref} failed` })
+    const report = await rt.diagnostics.report()
+    assert.equal(report.facts.models, 'custom/[hidden]', `${ref} must stay hidden in facts.models`)
+    assert.equal(report.entries[0].model, 'custom/[hidden]', `${ref} must stay hidden in entry.model`)
+    assert.equal(report.entries[0].modelRef, 'custom/[hidden]', `${gateway}/acme-nested-llm must stay hidden`)
+    assert.doesNotMatch(JSON.stringify(report), /acme-nested-llm/)
+  }
+
+  const copilotRef = 'local-opencode/github-copilot/gpt-5'
+  rt.state.bots.a = { model: copilotRef }
+  rt.noteFailure({ provider: 'local-opencode', model: copilotRef, modelRef: 'github-copilot/gpt-5', text: `Switch failed for ${copilotRef}` })
+  const report = await rt.diagnostics.report()
+  await rt.stop()
+  assert.equal(report.facts.models, copilotRef)
+  assert.equal(report.entries[0].model, copilotRef)
+  assert.equal(report.entries[0].modelRef, 'github-copilot/gpt-5')
+})
+
+test('deleted and renamed named profiles scrub display names in closeRoute and legacy logs (#3813)', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-retired-names-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const rt = host(home)
+  rt.state.localAgents = {
+    profiles: [],
+    retiredProfiles: ['local-antigravity@work', 'local-antigravity@legacy'],
+    retiredProfileNames: {
+      'local-antigravity@work': ['Work Account', 'Work (EU)'],
+    },
+  }
+  rt.noteFailure({
+    source: 'turn',
+    text: 'Antigravity (Work Account) stopped: the local agent profile was removed.',
+    code: 'LOCAL_AGENT_MISSING',
+  })
+  rt.noteFailure({
+    source: 'turn',
+    text: 'Custom note about Antigravity (Work (EU)) and Codex CLI (exit 1)',
+  })
+  // Pre-upgrade retired profile with no retiredProfileNames metadata: fail-closed on runtime phrases
+  rt.noteFailure({
+    source: 'turn',
+    text: 'Antigravity (Legacy Corp) stopped: the local agent profile was removed.',
+    code: 'LOCAL_AGENT_MISSING',
+  })
+  rt.noteFailure({
+    source: 'turn',
+    text: 'the Antigravity (Legacy Corp) session closed before its prompt was sent',
+    code: 'LOCAL_AGENT_EXIT',
+  })
+  rt.noteFailure({
+    source: 'host',
+    text: 'Could not start Codex CLI (Legacy Corp); Antigravity (Legacy (EU)) exited (1)',
+  })
+  const report = await rt.diagnostics.report()
+  await rt.stop()
+  assert.equal(report.entries[4].text, 'Antigravity stopped: the local agent profile was removed.')
+  assert.equal(report.entries[3].text, 'Custom note about Antigravity and Codex CLI (exit 1)')
+  assert.equal(report.entries[2].text, 'Antigravity stopped: the local agent profile was removed.')
+  assert.equal(report.entries[1].text, 'the Antigravity session closed before its prompt was sent')
+  assert.equal(report.entries[0].text, 'Could not start Codex CLI; Antigravity exited (1)')
+  assert.doesNotMatch(JSON.stringify(report), /Work Account|Work \(EU\)|Legacy Corp|Legacy \(EU\)/)
+  assert.equal(
+    cleanText('Antigravity (Legacy Corp) stopped: the local agent profile was removed. Codex CLI (exit 1)', { home: '' }),
+    'Antigravity stopped: the local agent profile was removed. Codex CLI (exit 1)',
+  )
+})
+
+test('nested private CLI leaf models do not hide sibling public local-agent models (#3813)', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-nested-leaf-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const rt = host(home)
+  rt.state.bots = {
+    a: { id: 'a', name: 'PrivateCliBot', model: 'local-opencode/corp-gateway/gemini-3-pro' },
+    b: { id: 'b', name: 'PublicCliBot', model: 'local-antigravity/gemini-3-pro' },
+  }
+  rt.noteFailure({
+    source: 'turn',
+    bot: 'PrivateCliBot',
+    provider: 'local-opencode',
+    model: 'corp-gateway/gemini-3-pro',
+    text: 'OpenCode did not switch to the model corp-gateway/gemini-3-pro via corp-gateway',
+  })
+  rt.noteFailure({
+    source: 'turn',
+    bot: 'PublicCliBot',
+    provider: 'local-antigravity',
+    model: 'gemini-3-pro',
+    text: 'Antigravity did not switch to the model gemini-3-pro: unavailable',
+  })
+  const report = await rt.diagnostics.report()
+  await rt.stop()
+  assert.equal(report.facts.models, 'custom/[hidden], local-antigravity/gemini-3-pro')
+  const privateEntry = report.entries.find(entry => entry.bot === 'PrivateCliBot')
+  const publicEntry = report.entries.find(entry => entry.bot === 'PublicCliBot')
+  assert.equal(privateEntry.model, 'custom/[hidden]')
+  assert.equal(privateEntry.text, 'OpenCode did not switch to the model custom/[hidden] via custom/[hidden]')
+  assert.doesNotMatch(JSON.stringify(privateEntry), /corp-gateway/)
+  assert.equal(publicEntry.provider, 'local-antigravity')
+  assert.equal(publicEntry.model, 'gemini-3-pro')
+  assert.equal(publicEntry.text, 'Antigravity did not switch to the model gemini-3-pro: unavailable')
 })
 
 test('an entry from a custom provider hides a model that starts with a known provider prefix', async (t) => {

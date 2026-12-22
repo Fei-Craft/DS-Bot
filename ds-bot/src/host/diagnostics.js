@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { redactSecretsForLog } from '../shared/secret-mask.js'
 import { defaultProfileDir, ENGINES, splitProfileRoute } from './local-agents/engines.js'
-import { BUILTIN_PROVIDER_PRESETS, PROVIDER_DIRECTORY_META } from './provider-presets.js'
+import { PROVIDER_DIRECTORY_META } from './provider-presets.js'
 
 export const KEEP = 200
 const LOG_MAX_BYTES = 1 << 20
@@ -626,7 +626,7 @@ export function cleanText(text, { redact = value => value, home = homedir(), max
     out = redactFileUris(out, pathLabels)
     out = redactAbsolutePaths(out)
   }
-  out = replaceNamed(stripLocalProfiles(out), named, { strictNames })
+  out = stripLocalProfileLabels(replaceNamed(stripLocalProfiles(out), named, { strictNames }))
   return Number.isFinite(maxLength) && out.length > maxLength ? `${out.slice(0, maxLength)}…` : out
 }
 
@@ -698,10 +698,12 @@ export const dshVersion = () => {
 }
 
 const EMPTY_SET = new Set()
+// Top-level providers whose model IDs are public in diagnostics. Built-in CLI
+// engines are derived from `ENGINES`; non-engine providers stay on this
+// conservative allowlist so directory entries that commonly front private
+// gateways or custom deployments remain fail-closed at the top level.
 const KNOWN_MODEL_PROVIDERS = new Set([
   ...Object.keys(ENGINES),
-  ...Object.keys(BUILTIN_PROVIDER_PRESETS),
-  ...Object.keys(PROVIDER_DIRECTORY_META),
   'deepseek', 'deepseek-official', 'deepseek-account', 'openai', 'openai-chatgpt', 'anthropic', 'google',
   'openrouter', 'modelgo', 'xai', 'xai-plan', 'mistral', 'groq', 'ollama', 'lmstudio', 'chatgpt',
   'stepfun', 'stepfun-cn', 'stepfun-plan', 'stepfun-plan-cn',
@@ -715,26 +717,70 @@ const KNOWN_MODEL_PROVIDERS = new Set([
   'azure', 'bedrock', 'vertex', 'claude-code', 'codex', 'gemini', 'antigravity',
   'opencode', 'cursor', 'devin', 'qoder',
 ])
+// Directory providers that commonly route custom gateways or private user/org
+// model namespaces stay fail-closed even when nested under a built-in CLI.
+const CLI_PRIVATE_UPSTREAM_PROVIDERS = new Set([
+  'cloudflare-ai-gateway', 'cloudflare-workers-ai', 'vercel-ai-gateway', 'huggingface', 'baseten',
+])
+// Additional public upstream namespaces recognized ONLY inside built-in CLI
+// refs (e.g. `local-opencode/github-copilot/gpt-5`).
+const KNOWN_CLI_UPSTREAM_PROVIDERS = new Set([
+  ...KNOWN_MODEL_PROVIDERS,
+  ...Object.keys(PROVIDER_DIRECTORY_META).filter(id => !CLI_PRIVATE_UPSTREAM_PROVIDERS.has(id)),
+])
 // Old log entries, stack frames and URL-encoded refs can still name a profile
 // after its Bot has been removed. Only the built-in route is public.
 const stripLocalProfiles = text => text.replace(/(?:(?<![\w-])|(?<=%[0-9a-f]{2}))(local-[\w-]+)(?:@|%40)([\w-]+)(?![\w@+-]|\.\w)/gi,
   (match, route, id) => splitProfileRoute((route + '@' + id).toLowerCase())?.baseRoute ?? match)
 
+// Fail-closed scrubbing for local-agent runtime/login error messages that
+// carry `${engine.name} (${profile.name})` even when a profile was removed
+// before its display name was recorded in `retiredProfileNames`.
+const LOCAL_ENGINE_NAMES = [...new Set(Object.values(ENGINES).map(engine => engine.name))]
+  .sort((a, b) => b.length - a.length)
+  .map(escapeRegExp)
+  .join('|')
+const BALANCED_PARENS = '\\((?:[^()\\r\\n]|\\([^()\\r\\n]*\\))+\\)'
+const LOCAL_PROFILE_LABEL_PREDICATE = "(?:'s\\b|\\s+(?:stopped\\b|stalled\\b|session closed\\b|exited\\b|closed\\b|did not\\b|timed out\\b|worker is closed\\b|stdin is closed\\b|model catalog\\b|is not installed\\b|is no longer configured\\b|could not start\\b|no longer has this conversation\\b|expected peer\\b|previous turn\\b|permission mode\\b|needs Grok\\b|does not support\\b|login\\b|logout\\b|signed in\\b|signed out\\b|reported success\\b|produced\\b|has no guided\\b|guided login\\b|still reports signed in\\b))"
+const LOCAL_PROFILE_LABEL_RE = new RegExp(
+  `(?<![A-Za-z0-9_])(${LOCAL_ENGINE_NAMES}) ${BALANCED_PARENS}(?=${LOCAL_PROFILE_LABEL_PREDICATE})`,
+  'g',
+)
+const LOCAL_PROFILE_ACTION_RE = new RegExp(
+  `(?<=\\bCould not (?:start|pass the code to) )(${LOCAL_ENGINE_NAMES}) ${BALANCED_PARENS}`,
+  'g',
+)
+const LOCAL_PROFILE_CONFLICT_RE = new RegExp(
+  `(?<=\\banother )(${LOCAL_ENGINE_NAMES} profile) ${BALANCED_PARENS}`,
+  'g',
+)
+const stripLocalProfileLabels = text => text
+  .replace(LOCAL_PROFILE_LABEL_RE, '$1')
+  .replace(LOCAL_PROFILE_ACTION_RE, '$1')
+  .replace(LOCAL_PROFILE_CONFLICT_RE, '$1')
+
 const isPublicProvider = (provider, declaredLocal = EMPTY_SET) => (
   KNOWN_MODEL_PROVIDERS.has(provider) && !declaredLocal.has(provider)
+)
+
+const isPublicCliUpstream = (provider, declaredLocal = EMPTY_SET) => (
+  KNOWN_CLI_UPSTREAM_PROVIDERS.has(provider) && !declaredLocal.has(provider)
 )
 
 const diagnosticModel = (ref, source, declaredLocal = EMPTY_SET) => {
   const clean = stripLocalProfiles(String(ref ?? ''))
   const parts = clean.split('/')
   const provider = parts[0].trim().toLowerCase()
-  // A drive or UNC path after the route separator isn't at a normal path boundary.
-  if (!isPublicProvider(provider, declaredLocal) || clean.includes('\\')) return 'custom/[hidden]'
-  // A CLI such as OpenCode can itself point to a private gateway.
   const engine = typeof source === 'string' ? stripLocalProfiles(source).trim().toLowerCase() : ''
-  const isEngine = (Object.hasOwn(ENGINES, provider) && !declaredLocal.has(provider))
-    || (Object.hasOwn(ENGINES, engine) && !declaredLocal.has(engine))
-  if (isEngine && parts.slice(1, -1).some(part => !isPublicProvider(part.trim().toLowerCase(), declaredLocal))) return 'custom/[hidden]'
+  const fromEngine = Object.hasOwn(ENGINES, engine) && !declaredLocal.has(engine)
+  const isEngine = (Object.hasOwn(ENGINES, provider) && !declaredLocal.has(provider)) || fromEngine
+  const rootPublic = fromEngine && !Object.hasOwn(ENGINES, provider)
+    ? isPublicCliUpstream(provider, declaredLocal)
+    : isPublicProvider(provider, declaredLocal)
+  // A drive or UNC path after the route separator isn't at a normal path boundary.
+  if (!rootPublic || clean.includes('\\')) return 'custom/[hidden]'
+  // A CLI such as OpenCode can itself point to a private gateway.
+  if (isEngine && parts.slice(1, -1).some(part => !isPublicCliUpstream(part.trim().toLowerCase(), declaredLocal))) return 'custom/[hidden]'
   return clean
 }
 
@@ -851,25 +897,50 @@ export function install(rt) {
   }
 
   function* localProfiles() {
-    const seen = new Set()
+    const seenRoutes = new Set()
+    const seenNames = new Set()
     const agents = rt.state?.localAgents
+    const noteName = (baseRoute, id, name) => {
+      if (typeof name !== 'string' || name.trim() === '') return undefined
+      const key = `${baseRoute}@${id}\0${name}`
+      if (seenNames.has(key)) return undefined
+      seenNames.add(key)
+      return { baseRoute, id, name }
+    }
     for (const profile of agents?.profiles ?? []) {
       if (profile && Object.hasOwn(ENGINES, profile.baseRoute)) {
-        if (profile.id) seen.add(`${profile.baseRoute}@${String(profile.id).toLowerCase()}`)
+        const id = profile.id ? String(profile.id).toLowerCase() : undefined
+        if (id) seenRoutes.add(`${profile.baseRoute}@${id}`)
+        if (id && typeof profile.name === 'string' && profile.name.trim() !== '') {
+          seenNames.add(`${profile.baseRoute}@${id}\0${profile.name}`)
+        }
         yield profile
       }
     }
-    const yieldRoute = function* (route) {
+    const yieldRoute = function* (entry) {
+      const route = typeof entry === 'string' ? entry : entry?.route
+      const name = typeof entry === 'object' && entry !== null && typeof entry.name === 'string' ? entry.name : undefined
       if (typeof route !== 'string' || !route.includes('@')) return
       const split = splitProfileRoute(route.split('/')[0].trim().toLowerCase())
       if (!split) return
       const key = `${split.baseRoute}@${split.profileId}`
-      if (seen.has(key)) return
-      seen.add(key)
-      yield { baseRoute: split.baseRoute, id: split.profileId }
+      if (!seenRoutes.has(key)) {
+        seenRoutes.add(key)
+        const named = noteName(split.baseRoute, split.profileId, name)
+        yield named ?? { baseRoute: split.baseRoute, id: split.profileId }
+        return
+      }
+      const named = noteName(split.baseRoute, split.profileId, name)
+      if (named) yield named
     }
-    // Retired profiles are stored as routes, without their former display names.
-    for (const route of agents?.retiredProfiles ?? []) yield* yieldRoute(route)
+    for (const entry of agents?.retiredProfiles ?? []) yield* yieldRoute(entry)
+    const retiredNames = agents?.retiredProfileNames
+    if (retiredNames && typeof retiredNames === 'object' && !Array.isArray(retiredNames)) {
+      for (const [route, names] of Object.entries(retiredNames)) {
+        const list = Array.isArray(names) ? names : (typeof names === 'string' ? [names] : [])
+        for (const name of list) yield* yieldRoute({ route, name })
+      }
+    }
     for (const bot of Object.values(rt.state?.bots ?? {})) {
       yield* yieldRoute(bot?.model)
       yield* yieldRoute(bot?.appliedModel)
@@ -920,10 +991,11 @@ export function install(rt) {
       refs.add(value)
       refsLower.add(value.toLowerCase())
     }
-    const addProvider = (provider) => {
+    const addProvider = (provider, nestedCli = false) => {
       if (typeof provider !== 'string' || provider.trim() === '') return
       const key = stripLocalProfiles(provider.trim()).toLowerCase()
-      if (!isPublicProvider(key, declaredLocal)) providers.add(provider.trim())
+      const known = nestedCli ? isPublicCliUpstream(key, declaredLocal) : isPublicProvider(key, declaredLocal)
+      if (!known) providers.add(provider.trim())
     }
     const addRef = (ref) => {
       if (typeof ref !== 'string' || ref.trim() === '' || diagnosticModel(ref, undefined, declaredLocal) !== 'custom/[hidden]') return
@@ -933,9 +1005,13 @@ export function install(rt) {
       if (parts.length < 2) return
       const routes = parts.slice(0, -1)
       const lowerRoutes = routes.map(route => route.toLowerCase())
-      for (const route of routes) addProvider(route)
+      const isEngineRef = routes.length > 1 && Object.hasOwn(ENGINES, lowerRoutes[0]) && !declaredLocal.has(lowerRoutes[0])
+      for (let i = 0; i < routes.length; i += 1) addProvider(routes[i], isEngineRef && i > 0)
       const leaf = parts.at(-1)
-      if (leaf) {
+      // Nested private CLI refs (e.g. `local-opencode/corp-gateway/gemini-3-pro`)
+      // often end in an official model leaf shared with another Bot's built-in
+      // engine; keep only the custom gateway and prefixed refs in global scrubbers.
+      if (leaf && !isEngineRef) {
         models.add(leaf)
         modelsLower.add(leaf.toLowerCase())
       }
@@ -947,10 +1023,12 @@ export function install(rt) {
       }
       recordParts(parts)
       // CLI errors can omit the engine and any built-in routing prefix.
-      if (routes.length > 1 && Object.hasOwn(ENGINES, lowerRoutes[0]) && !declaredLocal.has(lowerRoutes[0])) {
-        recordParts(parts.slice(1))
-      }
-      const firstCustom = lowerRoutes.findIndex(route => !isPublicProvider(route, declaredLocal))
+      if (isEngineRef) recordParts(parts.slice(1))
+      const firstCustom = lowerRoutes.findIndex((route, idx) => !(
+        isEngineRef && idx > 0
+          ? isPublicCliUpstream(route, declaredLocal)
+          : isPublicProvider(route, declaredLocal)
+      ))
       if (firstCustom > 0) recordParts(parts.slice(firstCustom))
     }
     for (const bot of Object.values(rt.state?.bots ?? {})) {
