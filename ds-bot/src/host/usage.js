@@ -252,6 +252,7 @@ function memoryLedger() {
       }
     },
     add: row => calls.set(row.key, { ...row, live: true }),
+    owner: session => owners.get(session),
     owners: () => new Map(owners),
     setOwner: (session, owner) => owners.set(session, owner),
     kinds: () => new Map(kinds),
@@ -359,6 +360,7 @@ export function sqliteLedger(DatabaseSync, path) {
     const allMarks = db.prepare('SELECT session, through, fold, sealed, listed, revision FROM marks')
     const setMark = db.prepare('INSERT OR REPLACE INTO marks (session, through, fold, sealed, listed, revision) VALUES (?, ?, ?, ?, ?, ?)')
     const delMark = db.prepare('DELETE FROM marks WHERE session = ?')
+    const getOwner = db.prepare('SELECT owner, name FROM owners WHERE session = ?')
     const allOwners = db.prepare('SELECT session, owner, name FROM owners')
     const putOwner = db.prepare('INSERT OR REPLACE INTO owners (session, owner, name) VALUES (?, ?, ?)')
     const allKinds = db.prepare('SELECT session, kind FROM kinds')
@@ -428,6 +430,10 @@ export function sqliteLedger(DatabaseSync, path) {
         }
       },
       add: row => insert(row, true),
+      owner(session) {
+        const row = getOwner.get(session)
+        return row === undefined ? undefined : { owner: row.owner, name: row.name }
+      },
       owners: () => new Map(allOwners.all().map(row => [row.session, { owner: row.owner, name: row.name }])),
       setOwner: (session, owner) => putOwner.run(session, owner.owner, owner.name),
       kinds: () => new Map(allKinds.all().map(row => [row.session, row.kind])),
@@ -608,6 +614,7 @@ export function install(rt) {
       ledger = undefined
       early.length = 0
       listed = []
+      ownershipCache = undefined
       journaled.clear()
       unreadable.clear()
       corruptRevisions.clear()
@@ -620,11 +627,27 @@ export function install(rt) {
     }
   }, 'ds-bot: usage ledger')
 
-  // Who each Session's calls belong to, from the team as it is now. Sessions forked or
-  // spawned under one belong to the same owner, and a parent the team has lost
-  // (a deleted Bot) still passes its journaled owner down the chain.
-  function liveOwners(listed, stored) {
+  const JOURNALED_MAX = 5_000
+  const UNREADABLE_MAX = 2_000
+  let listed = []
+  let listedVersion = 0
+  let scanning
+  let scannedAt = 0
+  let ownershipCache
+
+  const currentOwnershipRev = () => rt.ownershipRevision?.() ?? (state.revision ?? 0)
+
+  // Who each Session's calls belong to, from the team as it is now, along with the
+  // parent map for listed child Sessions and the set of Sessions speaking in group
+  // chats. Cached against the ownership revision and `listedVersion` so routine
+  // non-ownership workspace saves do not rebuild these maps.
+  function ownershipSnapshot() {
+    const rev = currentOwnershipRev()
+    if (ownershipCache !== undefined && ownershipCache.rev === rev && ownershipCache.listedVersion === listedVersion) {
+      return ownershipCache
+    }
     const owners = new Map()
+    const groupSessions = new Set()
     const botOwner = bot => ({ owner: bot.id, name: bot.name })
     for (const bot of Object.values(state.bots)) {
       // Every part of the Bot's own chat: the foreground chain, and the parts opened
@@ -635,9 +658,15 @@ export function install(rt) {
     for (const room of Object.values(state.rooms)) {
       for (const sessionId of [rt.sessionOfRoom(room), ...(room.parts ?? []).map(segment => segment.sessionId)].filter(Boolean)) owners.set(sessionId, { owner: `room:${room.id}`, name: room.name })
       const memberOwner = botId => ({ owner: botId, name: rt.botOf(botId)?.name ?? '' })
-      for (const [botId, sessionId] of Object.entries(room.sessions ?? {})) owners.set(sessionId, memberOwner(botId))
+      for (const [botId, sessionId] of Object.entries(room.sessions ?? {})) {
+        owners.set(sessionId, memberOwner(botId))
+        groupSessions.add(sessionId)
+      }
       for (const [botId, segments] of Object.entries(room.segments ?? {})) {
-        for (const segment of segments) owners.set(segment.sessionId, memberOwner(botId))
+        for (const segment of segments) {
+          owners.set(segment.sessionId, memberOwner(botId))
+          groupSessions.add(segment.sessionId)
+        }
       }
     }
     // The DSH Agent is part of the team: its Sessions count beside the Bots, not
@@ -645,29 +674,37 @@ export function install(rt) {
     for (const agent of Object.values(state.agents ?? {})) {
       for (const sessionId of agent.sessions ?? []) owners.set(sessionId, { owner: `agent:${agent.id}`, name: agent.name })
     }
-    const parents = new Map((listed ?? []).filter(item => item.parentSessionId).map(item => [item.sessionId, item.parentSessionId]))
+    const parents = new Map()
+    for (const item of listed ?? []) {
+      if (item?.parentSessionId) parents.set(item.sessionId, item.parentSessionId)
+    }
     for (const sessionId of parents.keys()) {
       let root = sessionId
       for (let depth = 0; parents.has(root) && depth < 32; depth += 1) root = parents.get(root)
       if (owners.has(sessionId)) continue
-      const found = owners.get(root) ?? stored?.get(root)
+      const found = owners.get(root)
       if (found !== undefined) owners.set(sessionId, found)
     }
-    return owners
+    ownershipCache = { rev, listedVersion, owners, parents, groupSessions }
+    return ownershipCache
   }
 
-  const JOURNALED_MAX = 5_000
-  const UNREADABLE_MAX = 2_000
-  let listed = []
-  let listedVersion = 0
-  let scanning
-  let scannedAt = 0
-
-  // Sessions that speak inside a group chat, from the rooms as they are now.
-  const inGroup = () => new Set(Object.values(state.rooms).flatMap(room => [
-    ...Object.values(room.sessions ?? {}),
-    ...Object.values(room.segments ?? {}).flat().map(segment => segment.sessionId),
-  ]))
+  // Resolves deleted-parent inheritance from stored SQLite owners on top of the
+  // cached live owner snapshot without mutating the cached base map.
+  function liveOwnersWithStored(snapshot, stored) {
+    if (snapshot.parents.size === 0 || stored === undefined || stored.size === 0) return snapshot.owners
+    let merged
+    for (const sessionId of snapshot.parents.keys()) {
+      if (snapshot.owners.has(sessionId)) continue
+      let root = sessionId
+      for (let depth = 0; snapshot.parents.has(root) && depth < 32; depth += 1) root = snapshot.parents.get(root)
+      const found = stored.get(root)
+      if (found === undefined) continue
+      merged ??= new Map(snapshot.owners)
+      merged.set(sessionId, found)
+    }
+    return merged ?? snapshot.owners
+  }
 
   // DSH reads a subagent Session only through its parent's address; the parent
   // need not exist any more. One with no parent on record cannot be read.
@@ -896,7 +933,9 @@ export function install(rt) {
             const id = header?.id
             if (typeof id !== 'string' || id === '') continue
             let cached
-            if (typeof projectionCache?.cachedSnapshot === 'function') {
+            if (typeof projectionRegistry?.getProjectionsFromCache === 'function') {
+              try { cached = projectionRegistry.getProjectionsFromCache(header, summaryKeys) } catch { /* ignore unready cache */ }
+            } else if (typeof projectionCache?.cachedSnapshot === 'function') {
               try { cached = projectionCache.cachedSnapshot(header, summaryKeys) } catch { /* ignore unready cache */ }
             }
             const metadata = cached?.values?.sessionListMetadata
@@ -972,6 +1011,7 @@ export function install(rt) {
           .filter(item => item?.parentSessionId)
           .map(item => ({ sessionId: item.sessionId, parentSessionId: item.parentSessionId }))
         listedVersion += 1
+        ownershipCache = undefined
       }
       const persistedRevisions = new Map()
       const persistedIds = new Set()
@@ -982,7 +1022,8 @@ export function install(rt) {
         if (typeof snap.revision === 'string' && snap.revision !== '') persistedRevisions.set(id, snap.revision)
       }
       const stored = book.owners()
-      const owners = liveOwners(listed, stored)
+      const snapshot = ownershipSnapshot()
+      const owners = liveOwnersWithStored(snapshot, stored)
       for (const [sessionId, owner] of owners) {
         const before = stored.get(sessionId)
         if (owner.name !== '' && (before?.owner !== owner.owner || before?.name !== owner.name)) book.setOwner(sessionId, owner)
@@ -990,7 +1031,7 @@ export function install(rt) {
       // Group membership vanishes with the room, but a call that happened in a
       // group chat must stay one, so the kind is remembered like the owner is.
       const storedKinds = book.kinds()
-      for (const sessionId of inGroup()) if (storedKinds.get(sessionId) !== 'group') book.setKind(sessionId, 'group')
+      for (const sessionId of snapshot.groupSessions) if (storedKinds.get(sessionId) !== 'group') book.setKind(sessionId, 'group')
       const ended = new Set()
       const longAgo = Date.now() - SEAL_AFTER_MS
       for (const bot of Object.values(state.bots)) for (const segment of bot.segments ?? []) if (segment.endedAt < longAgo && rt.isRetiring?.(segment.sessionId) !== true) ended.add(segment.sessionId)
@@ -1168,7 +1209,8 @@ export function install(rt) {
     const opened = disposed ? memoryLedger() : await openLedger()
     const book = (disposed || opened !== ledger) ? memoryLedger() : opened
     const stored = book.owners()
-    const live = liveOwners(listed, stored)
+    const snapshot = ownershipSnapshot()
+    const live = liveOwnersWithStored(snapshot, stored)
     const hourOf = hourKeys(typeof timeZone === 'string' ? timeZone : undefined)
     // A deleted Bot or group keeps the name it had when its calls were last read.
     const describe = (key, name) => {
@@ -1218,7 +1260,7 @@ export function install(rt) {
       }
       return kindIndex.get(kind)
     }
-    const groupSessions = inGroup()
+    const groupSessions = snapshot.groupSessions
     const buckets = new Map()
     const storedKinds = book.kinds()
     for (const group of book.groups()) {
@@ -1267,12 +1309,15 @@ export function install(rt) {
   }
   const journal = (book, sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
-    const rev = state.revision ?? 0
+    const rev = currentOwnershipRev()
     const cached = journaled.get(sessionId)
     if (cached !== undefined && cached.rev === rev && cached.listedVersion === listedVersion) return
-    let owner = liveOwners(listed).get(sessionId)
-    if (owner === undefined && listed.some(item => item.sessionId === sessionId)) {
-      owner = liveOwners(listed, book.owners()).get(sessionId)
+    const snapshot = ownershipSnapshot()
+    let owner = snapshot.owners.get(sessionId)
+    if (owner === undefined && snapshot.parents.has(sessionId)) {
+      let root = sessionId
+      for (let depth = 0; snapshot.parents.has(root) && depth < 32; depth += 1) root = snapshot.parents.get(root)
+      owner = snapshot.owners.get(root) ?? (typeof book.owner === 'function' ? book.owner(root) : book.owners().get(root))
     }
     let stamp = cached?.stamp
     if (owner !== undefined && owner.name !== '') {
@@ -1283,7 +1328,7 @@ export function install(rt) {
       }
     }
     let group = cached?.group === true
-    if (!group && inGroup().has(sessionId)) {
+    if (!group && snapshot.groupSessions.has(sessionId)) {
       group = true
       book.setKind(sessionId, 'group')
     }
@@ -1295,7 +1340,7 @@ export function install(rt) {
   const noteSession = (sessionId) => {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return
     const cached = journaled.get(sessionId)
-    if (ledger !== undefined && rt.hasLoaded?.() !== false && cached !== undefined && cached.rev === (state.revision ?? 0) && cached.listedVersion === listedVersion) return
+    if (ledger !== undefined && rt.hasLoaded?.() !== false && cached !== undefined && cached.rev === currentOwnershipRev() && cached.listedVersion === listedVersion) return
     void (async () => {
       await rt.load()
       if (disposed) return
@@ -1504,7 +1549,8 @@ export function install(rt) {
       return []
     }
     const stored = book.owners()
-    const live = liveOwners(listed, stored)
+    const snapshot = ownershipSnapshot()
+    const live = liveOwnersWithStored(snapshot, stored)
     const rows = book.groupsInSlots(startSlot, endSlot)
     return rows.map((row) => {
       const found = live.get(row.session) ?? stored.get(row.session)

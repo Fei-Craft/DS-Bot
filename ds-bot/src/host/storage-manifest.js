@@ -80,6 +80,22 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyTier: 'private-shared',
     privacyShared: true,
   }),
+  entry({
+    name: 'chat-tails',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/parts.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Per-Bot persisted own-chat tail cache (<botId>.json) written via temp+replaceFile(sync:true) under assertTeamWriteLease and liveness checks; missing or corrupt files fall back to cold page reads without blocking startup.',
+    rebuildable: true,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'home-generic',
+    privacyTier: 'host',
+    privacyShared: true,
+    bareKnownHostDir: true,
+  }),
 
   // --- SQLite databases (transactional runtime vs mutable rebuildable index/aggregate) ---
   entry({
