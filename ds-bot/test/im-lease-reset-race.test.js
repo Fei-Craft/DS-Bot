@@ -457,3 +457,207 @@ test('P2: lock loss drops in-flight aborted sends and clears stale failedSends/s
   await s.rt.imWhenIdle()
   assert.equal(s.fake.sent.length, sentBeforeRetry, 'im-retry after lock takeover must not resend dropped pre-lock-loss messages')
 })
+
+test('R1-P1: lock-change drop of an in-flight card never calls unmarkCard against post-reclaim im/<id>.json or duplicates Host B delivered cards', async (t) => {
+  let cardSendEntered
+  const cardInFlight = new Promise(resolve => { cardSendEntered = resolve })
+  let rejectInFlightCard
+  let cardAttempts = 0
+
+  const adapter = makeFakeAdapter({
+    onSend: async (record) => {
+      if (/run deploy/.test(String(record.text ?? ''))) {
+        cardAttempts += 1
+        if (cardAttempts === 1) {
+          cardSendEntered()
+          await new Promise((_resolve, reject) => { rejectInFlightCard = reject })
+        }
+      }
+      return { messageId: record.messageId }
+    },
+    onStop: () => {
+      if (rejectInFlightCard !== undefined) {
+        const reject = rejectInFlightCard
+        rejectInFlightCard = undefined
+        // Reject asynchronously right after stop() so drainQueue catch runs while Host A holds the reclaimed lease.
+        setTimeout(() => reject(new Error('socket hang up')), 20)
+      }
+    },
+  })
+
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'deploy now')
+  s.imTurn('a')
+
+  // Open an ordinary (non-privacy) approval card and park runner1's send in-flight.
+  const approvalPromise = s.rt.requestActionApproval(
+    { agent: s.agentOf('a'), toolName: 'bash', reason: 'run deploy' },
+    { kind: 'tool', arguments: { command: 'echo deploy' } },
+  )
+  await cardInFlight
+  const approvalId = s.rt.approvalsView()[0].id
+  const runtimeFile = join(s.home, 'im', `${conn.id}.json`)
+
+  // Host B steals lock, delivers the approval card to dm-u1, persists delivered: true to im/<id>.json, and releases lock.
+  stealLock(s.home)
+  writeFileSync(runtimeFile, JSON.stringify({
+    runtime: {},
+    cards: {
+      [`a:${approvalId}`]: [{
+        chatKey: 'dm-u1',
+        binding: 'bot:a',
+        numbered: true,
+        messageId: 'host-b-card-1',
+        text: 'Chief asks approval: bash — run deploy',
+        delivered: true,
+      }],
+    },
+    legacyViewCodeCutoff: 0,
+    privacyCardsScrubbed: true,
+  }))
+  rmSync(join(s.home, 'state.lock'), { force: true })
+
+  // Host A reclaims lock via refresh() -> resetForLockChange() -> stops runner1 -> rejects in-flight card send
+  // while Host A already holds the new write lease. Stale onDrop/unmarkCard MUST NOT erase Host B's delivered card.
+  await s.rt.refresh()
+  await delay(60)
+  await s.rt.imWhenIdle()
+  await delay(460)
+
+  const diskAfter = JSON.parse(readFileSync(runtimeFile, 'utf8'))
+  assert.equal(diskAfter.cards?.[`a:${approvalId}`]?.[0]?.messageId, 'host-b-card-1', 'Host B delivered card record must not be erased by stale-epoch unmarkCard')
+  assert.equal(diskAfter.cards?.[`a:${approvalId}`]?.[0]?.delivered, true)
+  assert.equal(cardAttempts, 1, 'restarted Host A runner must not duplicate the approval card already delivered by Host B')
+
+  s.rt.answerApproval(approvalId, 'allow', { channel: 'local' })
+  await approvalPromise
+})
+
+test('R1-Devin1: failed non-form approval reservation persisted with delivered=false is recovered and dispatched after lock handoff', async (t) => {
+  let failApprovalOnce = true
+  const adapter = makeFakeAdapter({
+    onSend: async (record) => {
+      if (/approve migration/.test(String(record.text ?? '')) && failApprovalOnce) {
+        failApprovalOnce = false
+        throw Object.assign(new Error('403 temporary refusal'), { status: 403, permanent: true })
+      }
+      return { messageId: record.messageId }
+    },
+  })
+
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  const conn = await s.addConn()
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'migrate db')
+  s.imTurn('a')
+
+  const approvalPromise = s.rt.requestActionApproval(
+    { agent: s.agentOf('a'), toolName: 'bash', reason: 'approve migration' },
+    { kind: 'tool', arguments: { command: 'echo migrate' } },
+  )
+  await waitFor(() => s.rt.imStatusView()[conn.id]?.state === 'error', { label: 'approval card send failed permanently' })
+  const approvalId = s.rt.approvalsView()[0].id
+  const runtimeFile = join(s.home, 'im', `${conn.id}.json`)
+
+  // Wait for the unsent reservation (delivered: false) to flush to disk before lock loss.
+  await waitFor(() => {
+    if (!existsSync(runtimeFile)) return false
+    const saved = JSON.parse(readFileSync(runtimeFile, 'utf8'))
+    return saved.cards?.[`a:${approvalId}`]?.[0]?.delivered === false
+  }, { label: 'undelivered approval reservation persisted to disk' })
+
+  // Host B takes and releases state.lock without modifying im/<id>.json; Host A loses lock then takes over.
+  stealLock(s.home)
+  await s.rt.refresh()
+  await s.rt.imWhenIdle()
+  assert.equal(s.rt.imStatusView()[conn.id]?.state, 'off')
+
+  rmSync(join(s.home, 'state.lock'), { force: true })
+  await s.rt.refresh()
+  await s.rt.imWhenIdle()
+
+  // Restarted Host A reloads the delivered=false reservation into resendCards and dispatches the still-open approval.
+  const sentApprovals = s.fake.sent.filter(m => /approve migration/.test(String(m.text ?? '')))
+  assert.equal(sentApprovals.length, 2, 'still-open undelivered approval must be dispatched once after lock takeover')
+  await waitFor(() => JSON.parse(readFileSync(runtimeFile, 'utf8')).cards?.[`a:${approvalId}`]?.[0]?.delivered === true, { label: 'recovered approval marked delivered on disk' })
+
+  s.rt.answerApproval(approvalId, 'allow', { channel: 'local' })
+  await approvalPromise
+})
+
+test('R1-Devin2: adopting a snapshot that disables a connection synchronously fences queued retry sends even while sync() is busy', async (t) => {
+  let retryArmed = false
+  let sendCount = 0
+  let releaseSecondConnect
+  let secondConnectStarted
+  const secondConnConnecting = new Promise(resolve => { secondConnectStarted = resolve })
+  const secondConnGate = new Promise(resolve => { releaseSecondConnect = resolve })
+
+  const adapter = makeFakeAdapter({
+    onSend: async (record) => {
+      if (record.text === 'retryable reply') {
+        sendCount += 1
+        if (sendCount === 1) {
+          retryArmed = true
+          throw Object.assign(new Error('429 rate limited'), { status: 429, retryAfter: 0.08 })
+        }
+      }
+      return { messageId: record.messageId }
+    },
+  })
+
+  const s = await startHarness({ adapter })
+  t.after(s.stop)
+  const conn1 = await s.addConn()
+  const one = s.rt.state.im.connections[conn1.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+
+  await s.dm('u1', 'trigger rate limit')
+  s.imTurn('a')
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'retryable reply' }] } })
+  await waitFor(() => retryArmed === true, { label: 'c1 retry timer armed' })
+  assert.equal(sendCount, 1)
+
+  // Park syncing inside start(conn2) -> loadRuntime(conn2.id) initial migration write when im-add creates conn2.
+  let barrierEntered = false
+  s.rt.imRuntimeWriteBarrier = async (id) => {
+    if (id !== conn1.id && !barrierEntered) {
+      barrierEntered = true
+      secondConnectStarted()
+      await secondConnGate
+    }
+  }
+  const addConn2 = s.addConn()
+  await secondConnConnecting
+
+  // While syncing is busy on conn2, adopt an external state.json snapshot that disables conn1.
+  stealLock(s.home)
+  const stateFile = join(s.home, 'state.json')
+  const diskState = JSON.parse(readFileSync(stateFile, 'utf8'))
+  diskState.im.connections[conn1.id].enabled = false
+  diskState.updatedAt = (diskState.updatedAt ?? 0) + 1
+  writeFileSync(stateFile, JSON.stringify(diskState))
+  rmSync(join(s.home, 'state.lock'), { force: true })
+
+  const refreshing = s.rt.refresh()
+  // Wait longer than c1's 80ms retryAfter while syncing is STILL parked on conn2!
+  await delay(160)
+  assert.equal(sendCount, 1, 'adopted disabled connection must NOT fire retry send while syncing is busy')
+
+  releaseSecondConnect()
+  s.rt.imRuntimeWriteBarrier = undefined
+  await Promise.all([addConn2, refreshing])
+  await s.rt.imWhenIdle()
+  assert.equal(sendCount, 1, 'disabled connection must never resend after reset completes')
+})
