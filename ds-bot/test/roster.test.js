@@ -702,6 +702,40 @@ test('work mode changes preflight private and member sessions before moving eith
   assert.equal(rt.roomOf('r1').sessions.m1, 'gm1')
 })
 
+test('switching back to Direct keeps Worker history readable but prevents DM and group follow-ups', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, ctx, rt } = start(state)
+  t.after(stop)
+  await rt.adoptLiveWork()
+  installPartAgents(ctx)
+  const journal = rt.coordDb.workers
+  const scopes = [{ botId: 'w1' }, { roomId: 'r1' }]
+  for (const scope of scopes) {
+    const { worker } = journal.accept({ ...scope, botId: 'w1', title: 'Done', model: 'test/model' }, scope.roomId ?? 'dm')
+    journal.settle(worker, { status: 'completed', summary: 'Completed in Router mode' }, () => {})
+    journal.ackRoom(worker.runId)
+  }
+  const switching = rt.updateBot('w1', { workMode: 'direct', changeWorkMode: true })
+  const dm = journal.list('w1').find(row => !row.roomId)
+  assert.throws(() => rt.sendWorker('w1', dm.id, 'Race the switch'), /Router mode/)
+  await switching
+  assert.equal(rt.isSwitchingWorkMode('w1'), false)
+  assert.equal(rt.botOf('w1').workMode, undefined)
+  for (const scope of scopes) {
+    const page = await call('worker-page', scope)
+    const [row] = page.value
+    assert.equal(row.report.summary, 'Completed in Router mode')
+    const target = { ...scope, botId: 'w1', workerId: row.id }
+    assert.equal((await call('worker-inspect', target)).ok, true)
+    const reply = await call('worker-send', { ...target, revision: row.revision, message: 'Run again' })
+    assert.equal(reply.ok, false)
+    assert.match(JSON.stringify(reply.error), /Router mode/)
+    assert.equal(journal.get(row.id).runCount, 1)
+    assert.equal(journal.hasPending('w1'), false)
+  }
+})
+
 test('saving Worker routing registers a previously unseen local profile without restart', async t => {
   const { ctx, call, rt, stop } = start(TEAM_WITH_ROOM_PARTS)
   t.after(stop)

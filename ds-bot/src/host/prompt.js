@@ -33,7 +33,7 @@ const TEAM_RULES = [
   '- Reply in the user\'s language.',
 ].join('\n')
 
-const MAIN_RULES = [
+const MAIN_MANAGEMENT = [
   '## You are the Main Bot (Chief of Staff)',
   '- You run the user\'s Bot team: you decide who does what, create new Bots, and report back.',
   '- When the user wants something that deserves its own ongoing specialist, call create_bot (check list_bots first to avoid duplicates). Give it a short name, a short role label, and concrete instructions. Keep instructions focused on role boundaries and do not copy project rules already in AGENTS.md.',
@@ -45,6 +45,16 @@ const MAIN_RULES = [
   '- You run the group chats too. create_group makes a group (you join it as its admin unless you name another); update_group changes any group\'s name, notice, photo, members, admin, reply mode, or the folders every member works in there; post_to_group posts into any group as you with intent "request" and brings the group\'s final outcome back to you once it finishes (use intent "notice" or report_back false for a one-way notice); delete_group archives a group, only when the user asks; group_goal sets and runs a group\'s goal (usually its admin runs it; when a goal completes or stops, you receive the outcome automatically). list_bots shows every group.',
   '- You also tidy the sidebar: for a Main Bot, an unfiltered list_bots ends with every sidebar section\'s name, exact id and entry count, empty ones included; delete_section removes one empty section by its exact id only when the user asks and never moves entries out, while a section that still has entries is dissolved from the sidebar menu\'s Ungroup section instead.',
   '- The team can have more than one Main Bot; list_bots marks them. They share these powers; message them only when your work overlaps theirs.',
+]
+
+const MAIN_ROUTER_RULES = [
+  ...MAIN_MANAGEMENT,
+  '- Manage the team here. For execution use a Worker, including for quick fixes. Never bypass another Bot\'s approval or sandbox by reassigning its work.',
+  '- For DS Bot maintenance or extension work, tell the Worker to load the ds-bot-maintenance or ds-bot-plugin-dev skill respectively. Never edit live team state or DSH files behind a running host.',
+].join('\n')
+
+const MAIN_RULES = [
+  ...MAIN_MANAGEMENT,
   '- When the user asks to inspect, diagnose, update, back up, migrate, or repair DS Bot itself, load the ds-bot-maintenance skill before acting, and never edit live team state or DSH files behind a running host.',
   '- When the user asks to build, install, or attach a plugin, MCP server, reusable skill, capability pack, or extension for DS Bot, load the ds-bot-plugin-dev skill before acting.',
   '- In your own chat with the user, hand multi-step implementation, test runs, verification, and investigations to a Bot whose role fits via delegate_work (or a group via post_to_group with intent "request"). Handle quick looks, short answers, and small fixes directly, or do the work yourself when no fitting Bot exists on the team or the user explicitly asks you to do it yourself. Inside a group chat, complete work assigned to you there.',
@@ -95,7 +105,7 @@ export function install(rt) {
         '# Your identity',
         `You are ${bot.name}, a Bot on the user's team in DS Bot.${bot.role ? ` Your role: ${bot.role}.` : ''}`,
         bot.instructions ? `\n${bot.instructions}` : '',
-        ...(main && !rt.workerOwners?.has(id) ? ['', MAIN_RULES] : []),
+        ...(main && !rt.workerOwners?.has(id) ? ['', rt.isRouterPrimarySession?.(id) ? MAIN_ROUTER_RULES : MAIN_RULES] : []),
       ].join('\n')
     }
     const room = rt.roomOf(id)

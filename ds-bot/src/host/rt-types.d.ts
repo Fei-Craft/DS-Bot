@@ -954,6 +954,8 @@ export interface HostRuntime {
   isSupersededPart: any
   /** @owner src/host/parts.js */
   isSwitchingPart: any
+  /** @owner src/host/roster.js */
+  isSwitchingWorkMode: any
   /** @owner src/host/bot-tasks.js */
   isTaskSettling: any
   /** @owner src/host/store.js */

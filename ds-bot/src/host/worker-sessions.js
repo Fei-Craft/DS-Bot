@@ -14,7 +14,7 @@ const routerTools = new Set([
   'read_own_chat', 'read_group_chat', 'bot_recall', 'bot_remember', 'bot_forget',
   'list_bots', 'delegate_work', 'cancel_work', 'ask_back', 'answer_work', 'note_bot', 'stop_bot',
   'create_bot', 'update_bot', 'list_bot_models', 'create_group', 'update_group', 'delete_group',
-  'group_todo', 'post_to_group', 'list_capabilities', 'list_connectors',
+  'delete_section', 'group_goal', 'group_todo', 'post_to_group', 'list_capabilities', 'list_connectors',
 ])
 const privateTools = new Set(TEAM_TOOLS.filter(name => ![
   ...workerOnly, 'read_browser', 'open_browser', 'read_document', 'list_capabilities', 'use_pack', 'drop_pack',
@@ -93,10 +93,17 @@ export function install(rt) {
     }
   }, 'ds-bot: worker sessions')
 
-  function current(w) {
+  function ownerActive(w) {
     if (disposed || rt.readOnly() !== undefined || !rt.botOf(w.botId) || retiringOwner(w.botId, w.roomId)) return false
-    if (w.roomId && !rt.roomOf(w.roomId)?.members.includes(w.botId)) return false
-    return journal()?.get(w.id)?.runId === w.runId
+    return !w.roomId || rt.roomOf(w.roomId)?.members.includes(w.botId)
+  }
+  function current(w) {
+    return ownerActive(w) && journal()?.get(w.id)?.runId === w.runId
+  }
+  function requireRouter(botId) {
+    if (rt.botOf(botId)?.workMode !== 'router' || rt.isSwitchingWorkMode?.(botId)) {
+      throw new Error('Switch the Bot to Router mode before starting or continuing work')
+    }
   }
   function changed(w) {
     remember(w)
@@ -181,7 +188,7 @@ export function install(rt) {
     })
   }
   function finish(w, report, attempt = 0) {
-    if (!current(w)) return
+    if (!ownerActive(w)) return
     let settled
     try {
       // Display late results at the current conversation edge, not on a
@@ -190,10 +197,12 @@ export function install(rt) {
       const turn = sessionId && rt.latestTurnOf?.(sessionId)
       const anchor = sessionId && (sessionId !== w.parentSessionId || turn > (w.parentTurn ?? -1))
         ? { sessionId, turn: Number.isInteger(turn) ? turn : null } : undefined
+      // settle checks the run and Session in its transaction. A separate read
+      // outside this guard could throw again on the retry timer.
       settled = journal().settle(w, report, publish, anchor)
     } catch (error) {
       // A storage outage must only retry the atomic receipt, never the execution.
-      if (!current(w) || settlementRetries.has(w.runId)) return
+      if (!ownerActive(w) || settlementRetries.has(w.runId)) return
       rt.warn('ds-bot: retrying worker receipt: %s', error.message)
       const timer = setTimeout(() => {
         settlementRetries.delete(w.runId)
@@ -204,6 +213,8 @@ export function install(rt) {
       return
     }
     if (!settled) return
+    clearTimeout(settlementRetries.get(w.runId))
+    settlementRetries.delete(w.runId)
     changed(settled)
     schedule()
     if (settled.status !== 'queued') {
@@ -265,6 +276,7 @@ export function install(rt) {
     let sent = false
     try {
       const bot = rt.botOf(w.botId)
+      if (bot.workMode !== 'router') throw new Error('This Bot is no longer in Router mode')
       const dir = rt.workDirOf(w) ?? rt.teamFolder()
       if (dir !== w.workDir || (dir && !await rt.isFolder(dir))) throw new Error('Worker folder changed or is unavailable')
       const model = await rt.resolveModel(w.model, { cwd: dir })
@@ -308,7 +320,7 @@ export function install(rt) {
         await ctx.sessions?.flush?.(agent.session)
       })
     } catch (error) {
-      if (!current(w)) return
+      if (!ownerActive(w)) return
       if (sent && ctx.get('agents')?.get(w.sessionId)?.status === 'running') {
         rt.warn('ds-bot: worker flush failed: %s', error.code)
         return
@@ -450,6 +462,7 @@ export function install(rt) {
   function sendWorker(botId, id, message, key, expectedRevision, imOrigin, roomId) {
     if (retiringOwner(botId, roomId)) throw new Error('Worker owner is being removed')
     const work = access(botId, id, roomId)
+    requireRouter(botId)
     if (!message?.trim()) throw new Error('Enter a Worker instruction')
     const { worker, created } = journal().amend(work, message.trim(), key, imOrigin, expectedRevision)
     if (created) {
@@ -459,6 +472,7 @@ export function install(rt) {
     return { worker_id: worker.id, ...briefOf(worker) }
   }
   function makeBrief(bot, args, exec) {
+    requireRouter(bot.id)
     if (!args.goal?.trim()) throw new Error('A Worker needs a goal')
     const route = workerRoute(bot, rt.state?.prefs?.workerConfig, args)
     const roomId = roomIdOf(exec.agent.id)

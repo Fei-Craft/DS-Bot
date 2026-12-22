@@ -559,6 +559,29 @@ test('a Session ds-bot does not own sees none of the team tools', async (t) => {
   assert.equal(host.ctx.registeredTools.get('show_view').description, 'global')
 })
 
+test('Main Router guidance matches scoped management tools without Direct execution instructions', async t => {
+  const team = structuredClone(TEAM)
+  team.bots.a.workMode = 'router'
+  team.bots.b.workMode = 'router'
+  const host = start(team)
+  t.after(host.stop)
+  await host.call('state', {})
+  await host.agentCreated('a')
+  await host.agentCreated('b')
+  const identity = id => host.ctx.sections.get('bot-identity').text({ agent: host.agentOf(id) })
+  const main = identity('a')
+  assert.match(main, /Main Bot/)
+  assert.doesNotMatch(main, /do the work yourself|small fixes directly|take over yourself/)
+  const tools = scopedNames(host, 'a')
+  for (const name of ['delete_section', 'group_goal', 'create_bot', 'delegate_work']) {
+    assert.ok(main.includes(name), name)
+    assert.ok(tools.includes(name), name)
+  }
+  assert.ok(!scopedNames(host, 'b').includes('delete_section'))
+  assert.doesNotMatch(identity('b'), /delete_section/)
+  for (const name of ['mcp_call', 'bash', 'run_code', 'read', 'write']) assert.equal(rt.workerToolAllowed('a', name), false)
+})
+
 test("a group's own Session is scoped to group_relay alone", async (t) => {
   const team = structuredClone(TEAM)
   team.bots.a.workMode = 'router'

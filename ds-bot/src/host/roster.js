@@ -911,7 +911,26 @@ export function install(rt) {
     })
   }
 
+  const switchingModes = new Set()
+  rt.isSwitchingWorkMode = id => switchingModes.has(id)
+
   async function updateBot(id, patch, actorId, fromSessionId, assertApiAccess) {
+    if (patch.workMode === undefined) return applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
+    // Keep new Worker orders out between the all-session idle check and the
+    // mode commit, including concurrent follow-ups from another window.
+    if (switchingModes.has(id)) throw new Error('Work mode change already in progress')
+    if (patch.workMode === (rt.botOf(id)?.workMode ?? 'direct')) {
+      return applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
+    }
+    switchingModes.add(id)
+    try {
+      return await applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
+    } finally {
+      switchingModes.delete(id)
+    }
+  }
+
+  async function applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess) {
     const bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
     const checkAccess = () => {

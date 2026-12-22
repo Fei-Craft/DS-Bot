@@ -322,6 +322,43 @@ test('a replaced foreground receives direct, IM, question and batch receipts exa
   }
 })
 
+test('an unavailable journal during settlement and its timer retry never loses or reruns the finished turn', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const ctx = new Context()
+  const db = openCoordinationDb({ path: ':memory:' })
+  const run = begin(db, 'offline', 'completed-session')
+  let reads = 0
+  let retries = 0
+  try {
+    const rt = runtime(ctx, db, {
+      warn: message => { if (message.includes('retrying worker receipt')) retries++ },
+      createSession: assert.fail,
+      readSessionEvidence: async () => {
+        reads++
+        rt.coordDb = { get workers() { throw Error('SQLite temporarily unavailable') } }
+        return { status: 'ok', events: [
+          { type: 'user/message', data: { source: { idempotencyKey: run.runId } } },
+          { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Already finished' }] } } },
+          { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+        ] }
+      },
+    })
+    await rt.recoverWorkers()
+    assert.equal(retries, 1)
+    t.mock.timers.tick(1000)
+    assert.equal(retries, 2)
+    assert.equal(db.workers.get(run.id).status, 'running')
+    rt.coordDb = db
+    t.mock.timers.tick(2000)
+    assert.equal(db.workers.get(run.id).report.summary, 'Already finished')
+    assert.equal(db.listInbox('fg:b', { includeNotes: true }).length, 1)
+    assert.equal(reads, 1)
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
 test('a rejected report cannot turn a fallback answer into an apparent success', async () => {
   const result = await workerReceipt([
     { type: 'tool/call', data: { callId: 'report', name: 'worker_report' } },
