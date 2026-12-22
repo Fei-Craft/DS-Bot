@@ -118478,6 +118478,127 @@ function installHeaderNavigation(slots, face2, component, priority, {
   };
 }
 
+// src/client/bot-conversation-active.js
+init_text();
+var BOT_ACTIVE_VIEW_TARGET = "ds-bot:active";
+var NOOP = () => {
+};
+var isTeamSession = (snap, sessionId) => Boolean(
+  sessionId !== void 0 && (snap?.byId?.[sessionId] !== void 0 || snap?.roomsById?.[sessionId] !== void 0)
+);
+function installBotConversationActive({ uiConversation, sessions: sessions2, roster }) {
+  if (typeof uiConversation?.views?.register !== "function" || typeof uiConversation?.binding !== "function" || typeof sessions2?.binding !== "function") {
+    return NOOP;
+  }
+  let disposed = false;
+  const activated = /* @__PURE__ */ new WeakSet();
+  const sessionUnsubs = /* @__PURE__ */ new Map();
+  const disposeView = uiConversation.views.register({
+    target: BOT_ACTIVE_VIEW_TARGET,
+    create: () => ({
+      empty: true,
+      replace: () => true,
+      apply: () => true
+    }),
+    isActive: () => true
+  });
+  const stopWatchingSession = (sessionId) => {
+    const entry = sessionUnsubs.get(sessionId);
+    if (entry !== void 0) {
+      sessionUnsubs.delete(sessionId);
+      entry.off();
+    }
+  };
+  const activateIfBlank = (sessionId, row) => {
+    if (disposed || !sessionId) return;
+    let binding;
+    try {
+      binding = sessions2.binding(sessionId);
+    } catch {
+      return;
+    }
+    if (binding === void 0) return;
+    const existingWatch = sessionUnsubs.get(sessionId);
+    if (existingWatch !== void 0 && existingWatch.binding !== binding) {
+      stopWatchingSession(sessionId);
+    }
+    if (activated.has(binding)) {
+      stopWatchingSession(sessionId);
+      return;
+    }
+    const snap = binding.session?.getSnapshot?.();
+    const summaryBlank = row?.blank;
+    const isBlank = summaryBlank === true || snap?.blank === true && snap?.openState === "open";
+    if (isBlank) {
+      stopWatchingSession(sessionId);
+      activated.add(binding);
+      try {
+        uiConversation.binding(binding).activate(BOT_ACTIVE_VIEW_TARGET);
+      } catch {
+        activated.delete(binding);
+      }
+      return;
+    }
+    const unsettled = snap?.openState === "cold" || snap?.openState === "loading" || snap?.openState === "error";
+    if (unsettled && typeof binding.session?.subscribe === "function" && !sessionUnsubs.has(sessionId)) {
+      const off = binding.session.subscribe(() => {
+        if (disposed) return;
+        if (sessionUnsubs.get(sessionId)?.binding !== binding) return;
+        const latest = binding.session?.getSnapshot?.();
+        if (latest?.openState === "open") {
+          stopWatchingSession(sessionId);
+        }
+        sync2();
+      });
+      sessionUnsubs.set(sessionId, { binding, off });
+    }
+  };
+  const sync2 = () => {
+    if (disposed) return;
+    const rosterSnap = roster?.getSnapshot?.();
+    if (!rosterSnap?.ready) return;
+    const byId = sessions2.list?.getSnapshot?.()?.byId ?? {};
+    const candidateIds = /* @__PURE__ */ new Set();
+    for (const row of Object.values(byId)) {
+      if (isTeamSession(rosterSnap, row?.id)) candidateIds.add(row.id);
+    }
+    for (const bot of rosterSnap.bots ?? []) {
+      const id = currentPart(bot);
+      if (id) candidateIds.add(id);
+    }
+    for (const room2 of rosterSnap.rooms ?? []) {
+      const id = room2?.sessionId ?? room2?.id;
+      if (id) candidateIds.add(id);
+    }
+    const activeIds = /* @__PURE__ */ new Set();
+    for (const id of candidateIds) {
+      let binding;
+      try {
+        binding = sessions2.binding(id);
+      } catch {
+        continue;
+      }
+      if (binding === void 0) continue;
+      activeIds.add(id);
+      activateIfBlank(id, byId[id]);
+    }
+    for (const id of Array.from(sessionUnsubs.keys())) {
+      if (!activeIds.has(id)) stopWatchingSession(id);
+    }
+  };
+  const offList = sessions2.list?.subscribe?.(sync2) ?? NOOP;
+  const offRoster = roster?.subscribe?.(sync2) ?? NOOP;
+  sync2();
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    offList();
+    offRoster();
+    for (const id of Array.from(sessionUnsubs.keys())) stopWatchingSession(id);
+    disposeView();
+  };
+}
+
 // src/client/file-target.js
 function presentedFileTarget(actionUrl) {
   if (typeof actionUrl !== "string" || !actionUrl.includes("?")) return null;
@@ -130211,6 +130332,7 @@ ${rules.join("\n")}` : rules.join("\n");
     () => installCompiledStyles(ANNOTATION_CSS, "text-annotation"),
     () => installMentions(),
     () => installAtMenu(),
+    () => installBotConversationActive({ uiConversation: ctx.uiConversation, sessions: ctx.sessions, roster }),
     installHeader,
     () => shadow("conversation.chat.text-interaction", { key: "quote", priority: BOT_PRIORITY, locale: "messageQuotes", inject: face2 }, TextSelectionAction),
     () => shadow("conversation.chat.node", { key: "assistant-step", priority: BOT_PRIORITY, locale: "chat", inject: assistantFace }, AssistantCell),
