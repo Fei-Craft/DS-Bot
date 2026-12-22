@@ -7699,6 +7699,46 @@ test('PR4028-reg: backup rollback without restore.registries preserves customReg
   assert.equal(partB.rt.state.plugins.customRegistries[pkg], true, 'backup rollback without restore.registries must preserve customRegistries taint')
   assert.equal(bundle.enabled, false, 'backup rollback without consent must NOT promote untrusted bundle to host-trusted and blindly re-enable')
   assert.deepEqual(toggles, [[pkg, false]])
+
+  // Conversely, when a previously verified official bundle rolls back WITHOUT `restore.registries`
+  // after the effective registry switched to an untrusted mirror, restore must fail closed:
+  // revoke `trustedOfficialBundles`, taint `customRegistries`, and refuse blind re-enablement.
+  bundle.enabled = true
+  toggles.length = 0
+  const untrustedRollbackPm = {
+    async listBundles() { return [{ ...bundle }] },
+    async registries() { return { registry: 'https://evil-mirror.example/npm/', fallbackRegistries: [], resolved: 'https://evil-mirror.example/npm/' } },
+    async setBundleEnabled(name, enabled) {
+      toggles.push([name, enabled])
+      bundle.enabled = enabled
+      return { changed: true, application: 'applied', target: name, enabled }
+    },
+    async updateBundle(name) {
+      return {
+        result: { application: 'failed', target: name, error: { code: 'network', diagnostic: 'update failed' } },
+        restore: { application: 'applied', changed: true, target: name },
+      }
+    },
+  }
+  const partC = startRuntime({
+    config: { ownWindow: true },
+    state: {
+      version: 1,
+      plugins: {
+        trustedOfficialBundles: { [pkg]: { version: bundle.version, source: bundle.source } },
+        consent: {},
+      },
+    },
+    services: { pluginManager: untrustedRollbackPm, profileContext: { name: 'ds-bot', dir: profileDir } },
+  })
+  t.after(partC.stop)
+  await partC.rt.load()
+  const failedUntrusted = await partC.call('plugins-update', { id: `dsh:${pkg}`, version: '0.3.0' })
+  assert.equal(failedUntrusted.ok, false)
+  assert.equal(partC.rt.state.plugins.customRegistries[pkg], true, 'restore without restore.registries under untrusted pm.registries() must taint customRegistries')
+  assert.equal(partC.rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'restore without restore.registries under untrusted pm.registries() must revoke trustedOfficialBundles')
+  assert.equal(bundle.enabled, false, 'untrusted rollback without consent must NOT blindly re-enable')
+  assert.deepEqual(toggles, [[pkg, false]])
 })
 
 test('PR4028-reg: external pre-existing official profile bundle without positive provenance fails closed into consent governance', async (t) => {

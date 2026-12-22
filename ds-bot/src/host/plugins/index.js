@@ -6039,9 +6039,11 @@ function oversizedConsentMessage(hashError) {
       }
       if (res?.restore) {
         const rollbackProfileDir = typeof ctx.get === 'function' ? (ctx.get('profileContext')?.dir ?? null) : null
-        const restoreDownloaded = res.restore.changed !== false
-          && Array.isArray(res.restore.registries) && res.restore.registries.length > 0
-        if (restoreDownloaded) {
+        const restoreApplied = res.restore.changed !== false
+          && (res.restore.application === 'applied'
+            || res.restore.application === 'overridden'
+            || res.restore.application === 'restart-required')
+        if (restoreApplied) {
           try {
             const restoreUntrusted = await installedFromUntrustedRegistry(null, res.restore, pm, { packageName: bundle.name, profileDir: rollbackProfileDir })
             const store = pluginStore()
@@ -6053,11 +6055,7 @@ function oversizedConsentMessage(hashError) {
             const restoreExplicitSource = hasExplicitOfficialRegistrySource(restoredBundleNow)
             if (restoreUntrusted) {
               recordOfficialRegistryProvenance(store, bundle.name, restoredBundleNow, true)
-            } else if (
-              hadVerifiedOfficialBeforeUpdate
-              && restoreExplicitSource
-              && (res.restore.application === 'applied' || res.restore.application === 'overridden' || res.restore.application === 'restart-required')
-            ) {
+            } else if (hadVerifiedOfficialBeforeUpdate && restoreExplicitSource) {
               recordOfficialRegistryProvenance(store, bundle.name, restoredBundleNow, false)
             } else if (!restoreExplicitSource) {
               delete store.trustedOfficialBundles[bundle.name]
