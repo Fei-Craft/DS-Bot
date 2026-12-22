@@ -432,7 +432,8 @@ test('compactAriaSnapshot inlines multi-child link urls, deduplicates labels, pr
     '    - listitem:',
     '      - link "Badge" [ref=e4]:',
     `        - /url: ${quotedSvgUri}`,
-    '  - paragraph: Status:',
+    '  - group "Billing" [ref=e12]:',
+    '    - paragraph: Status:',
     '  - button "OK" [ref=e5]',
   ].join('\n')
   const compacted = compactAriaSnapshot(raw, { truncateUrls: false })
@@ -444,7 +445,7 @@ test('compactAriaSnapshot inlines multi-child link urls, deduplicates labels, pr
   assert.doesNotMatch(compacted, /- text: Repo/)
   assert.match(compacted, /- link "Preview" \[ref=e3\] -> data:image\/png;base64,A+\.\.\.\(222B\)/)
   assert.match(compacted, /- link "Badge" \[ref=e4\] -> data:image\/svg\+xml,<svg xmlns='h\.\.\.\(\d+B\)/)
-  assert.match(compacted, /- paragraph: Status:\n\s*- button "OK" \[ref=e5\]/, 'childless leaf ending with colon must keep its trailing colon')
+  assert.match(compacted, /- group "Billing":\n\s+- paragraph: Status:\n\s*- button "OK" \[ref=e5\]/, 'labeled non-interactive group must strip ref and childless leaf must keep its trailing colon')
   // Grandchild /url must never be hoisted onto ancestor list/listitem lines.
   assert.doesNotMatch(compacted, /- list ->/)
   assert.doesNotMatch(compacted, /- listitem ->/)

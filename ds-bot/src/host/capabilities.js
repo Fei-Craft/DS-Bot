@@ -200,6 +200,7 @@ export function install(rt) {
   const pendingDrops = new Map()
   const frozenCatalogs = new Map()
   const pendingCompactionRefresh = new Set()
+  const priorDeliveredBySession = new Map()
   let statusesCache
   let statusesKey
   let scheduled = null
@@ -1514,6 +1515,7 @@ export function install(rt) {
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
         pendingCompactionRefresh.delete(sessionId)
+        priorDeliveredBySession.delete(sessionId)
       }
     }
     for (const agent of activeStalledAgents) {
@@ -2051,6 +2053,7 @@ export function install(rt) {
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
         pendingCompactionRefresh.delete(sessionId)
+        priorDeliveredBySession.delete(sessionId)
       }
     }
     if (target === undefined) return undefined
@@ -2109,6 +2112,7 @@ export function install(rt) {
     pendingDrops.delete(sessionId)
     frozenCatalogs.delete(sessionId)
     pendingCompactionRefresh.delete(sessionId)
+    priorDeliveredBySession.delete(sessionId)
     if (tracked) {
       bumpAgentGeneration(tracked)
       const preparation = preparations.get(tracked)
@@ -2381,7 +2385,21 @@ export function install(rt) {
     const entries = new Map()
     if (typeof raw !== 'string' || raw === '') return { text: '', entries }
     const lines = raw.split('\n')
-    const startIdx = lines.findIndex(line => line.trim() === '# Feature packs')
+    // Scan from the end for a `# Feature packs` block terminated by `Call use_pack `
+    // so an earlier user-authored `# Feature packs` heading in identity/memory cannot
+    // shadow the trailing feature-packs section in flattened DSH system prompts.
+    let startIdx = -1
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      if (lines[i].trim() !== '# Feature packs') continue
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (/^#\s/.test(lines[j])) break
+        if (lines[j].startsWith('Call use_pack ')) {
+          startIdx = i
+          break
+        }
+      }
+      if (startIdx >= 0) break
+    }
     if (startIdx < 0) return { text: '', entries }
     const block = [lines[startIdx]]
     for (let i = startIdx + 1; i < lines.length; i += 1) {
@@ -2558,13 +2576,15 @@ export function install(rt) {
     }
     const data = renderCatalogData(sessionId)
     const deliveredEntries = new Map(data.entries)
-    if (isEpochAdvance && cached !== undefined) {
+    const priorDelivered = cached?.deliveredEntries ?? priorDeliveredBySession.get(sessionId)
+    priorDeliveredBySession.delete(sessionId)
+    if (isEpochAdvance && priorDelivered !== undefined) {
       // A pack that remains name-only (collapsed) in the refreshed catalog did not
       // display its new description in the system prompt; preserve its prior baseline
       // so any description edit made before refresh still emits an Updated delta.
       for (const name of data.collapsedNames) {
-        if (cached.deliveredEntries.has(name)) {
-          deliveredEntries.set(name, cached.deliveredEntries.get(name))
+        if (priorDelivered.has(name)) {
+          deliveredEntries.set(name, priorDelivered.get(name))
         }
       }
     }
@@ -2645,6 +2665,8 @@ export function install(rt) {
       return
     }
     if (event.type === 'compaction/summary') {
+      const prev = frozenCatalogs.get(sessionId)
+      if (prev !== undefined) priorDeliveredBySession.set(sessionId, prev.deliveredEntries)
       frozenCatalogs.delete(sessionId)
       pendingCompactionRefresh.add(sessionId)
       return
@@ -2654,6 +2676,7 @@ export function install(rt) {
     if (cached !== undefined) {
       const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
       if (cached.epoch !== epoch) {
+        priorDeliveredBySession.set(sessionId, cached.deliveredEntries)
         frozenCatalogs.delete(sessionId)
         pendingCompactionRefresh.add(sessionId)
       } else if (!hasCommittedSystemHead(sessionId, session)) {
@@ -2764,6 +2787,7 @@ export function install(rt) {
       pendingDrops.clear()
       frozenCatalogs.clear()
       pendingCompactionRefresh.clear()
+      priorDeliveredBySession.clear()
       statusesCache = undefined
       await Promise.all(live.flatMap(agentMounts => [...agentMounts.values()].map(disposeMount)))
     }

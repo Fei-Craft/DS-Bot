@@ -98,12 +98,11 @@ export function compactAriaSnapshot(yaml, { truncateUrls = typeof yaml === 'stri
     if (hasPointer) node.text = node.text.replace(/ \[cursor=pointer\]/g, '')
     const roleMatch = /^- ['"]?([a-z][\w-]*)\b/.exec(node.text)
     const role = roleMatch?.[1] ?? ''
-    if (role === 'generic' || role === 'none' || role === 'presentation' || role === 'group') {
+    if ((role === 'generic' || role === 'none' || role === 'presentation' || role === 'group')
+      && BARE_CONTAINER_RE.test(node.text) && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
       // Collapse bare structural wrappers (no direct text, label, or interaction) by
       // dropping their ref, while keeping refs on nodes with text or pointer interaction.
-      if (BARE_CONTAINER_RE.test(node.text) && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
-        node.text = '- generic:'
-      }
+      node.text = '- generic:'
     } else if (role && NON_INTERACTIVE_ROLES.has(role) && !INTERACTIVE_ROLES.has(role) && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
       node.text = node.text.replace(/ \[ref=(?:f\d+)?e\d+\]/g, '')
     }

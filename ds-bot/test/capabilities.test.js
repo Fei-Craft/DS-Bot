@@ -2329,6 +2329,21 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   commitHead(refreshedBudgeted)
   const postRefreshFoldedDelta = rt.consumeFeaturePackDelta('chief', committedSession)
   assert.match(postRefreshFoldedDelta.text, /Updated.*pack-00: Post-compact folded edit/, 'still-folded pack edit across refresh must still emit Updated')
+  await commitDelta(postRefreshFoldedDelta)
+
+  // 4c. Editing a collapsed pack BEFORE compaction/summary (no intermediate delta lookup)
+  //     must ALSO preserve prior baseline across finishFeaturePacks deletion -> next render().
+  await rt.capabilitySave({ name: 'pack-00', kind: 'skill', content: 'body', description: `Pre-compact folded edit ${'z'.repeat(90)}` }, { ui: true })
+  const directCompactSeq = events.length
+  events.push({ type: 'compaction/summary', data: { summary: 'direct compact' } })
+  committedSession.surface.nodes = [0, directCompactSeq]
+  epoch = 5
+  await finish(committedSession, { type: 'compaction/summary' })
+  const refreshedDirect = render()
+  assert.match(refreshedDirect, /- pack-00\n/)
+  commitHead(refreshedDirect)
+  const directFoldedDelta = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(directFoldedDelta.text, /Updated.*pack-00: Pre-compact folded edit/, 'pre-compaction edit on collapsed pack must not be dropped when finishFeaturePacks clears frozenCatalogs')
 })
 
 test('feature catalog invalidates pre-commit budget-folded edits and recovers committed baseline across cold restarts', async t => {
@@ -2375,7 +2390,7 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   t.after(() => coldEnv.dispose())
   const coldFinish = coldEnv.ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
   const frozenHead = '# Feature packs\n- alpha: Echo service\n- folded\nCall use_pack when a task needs one of these packs, or list_capabilities for full descriptions.'
-  const flatPrompt = `# Preamble\nHello\n\n${frozenHead}\n\n# Footer\nDone`
+  const flatPrompt = `# Preamble\n# Feature packs\nUser memory note about feature packs\n\n${frozenHead}\n\n# Footer\nDone`
   const coldSessionA = {
     id: 'chief',
     surface: { nodes: [0] },
