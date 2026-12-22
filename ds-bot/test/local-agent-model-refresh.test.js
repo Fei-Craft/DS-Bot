@@ -119,6 +119,31 @@ test('a fresh list returns at once and is re-probed in the background only after
   assert.equal(calls.length, 2)
 })
 
+test('identity invalidation keeps saved models unserved until a fresh listing', async (t) => {
+  let listed = [{ id: 'm-a', name: 'A' }]
+  const { adapter } = makeAdapter(t, {
+    usedModels: () => ['m-a'],
+    engines: { [ROUTE_A]: async () => listed },
+  })
+  adapter.modelCache.set(ROUTE_A, [{ provider: ROUTE_A, id: 'm-a', name: 'A' }])
+  assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'm-a'])
+
+  // A confirmed identity change drops the old list. The Bot still uses m-a,
+  // but that old identity's saved model must not re-enter the catalog as served.
+  adapter.dropModelCache(ROUTE_A)
+  assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default'])
+
+  // A targeted probe is not an authoritative listing: the old saved model stays out.
+  listed = [{ id: 'm-b', name: 'B' }]
+  await adapter.probeModels(ROUTE_A, 'm-a')
+  assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'm-b'])
+
+  // A fresh full listing establishes the new identity and clears the guard.
+  await adapter.readModels(ROUTE_A, { refresh: true })
+  assert.equal(adapter.identityInvalidated.has(ROUTE_A), false)
+  assert.deepEqual((await adapter.listModels(ROUTE_A)).map(model => model.id), ['default', 'm-b'])
+})
+
 test('a warm probe failure keeps the old list and waits out a 60-second retry cooldown', async (t) => {
   let fail = false
   let reply = [{ id: 'm-old', name: 'Old' }]

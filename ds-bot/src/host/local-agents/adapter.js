@@ -283,6 +283,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.nextModelEpoch = 0
     this.globalModelEpoch = 0
     this.modelEpochs = new Map() // route -> monotonic epoch for modelCache writes
+    this.identityInvalidated = new Set() // routes whose old identity's saved models stay unserved until a fresh listing
     this.closingRoutes = new Map() // route -> in-flight closeRoute promise
     this.routeGates = new Map() // route -> [{gate, release}] identity-change holds
     this.routeIdentityEpochs = new Map() // route -> monotonic epoch bumped on gateRoute / closeRoute
@@ -440,7 +441,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (scoped?.route === route) return (await scoped.models).map(entry => ({ ...entry, provider: route, inputModalities }))
     const listed = [{ provider: route, id: 'default', name: 'CLI default' }, ...(this.modelCache.get(route) ?? [])]
     const complete = !spec.modelScopedThoughtLevels && this.modelFreshness.get(route)?.listed === true
-    const used = complete ? [] : (this.deps.usedModels?.(route) ?? []).filter(id => !listed.some(model => model.id === id))
+    const used = complete || this.identityInvalidated.has(route)
+      ? []
+      : (this.deps.usedModels?.(route) ?? []).filter(id => !listed.some(model => model.id === id))
     return [...listed, ...used.map(id => ({ provider: route, id, name: id }))]
       .map(entry => ({ ...entry, inputModalities }))
   }
@@ -461,6 +464,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   markModelFresh(route, listed = this.modelFreshness.get(route)?.listed) {
     this.modelFreshness.set(route, { at: this.nowMs(), listed })
+    if (listed === true) this.identityInvalidated.delete(route)
   }
 
   markModelFailure(route) {
@@ -854,6 +858,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       for (const engine of this.engines.values()) engine.invalidateListed?.()
     } else {
       this.bumpModelEpoch(route)
+      this.identityInvalidated.add(route)
       this.modelCache.delete(route)
       this.modelFreshness.delete(route)
       this.modelCatalogCwds.delete(route)
