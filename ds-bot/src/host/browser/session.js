@@ -2097,7 +2097,12 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         : 'Stop calling browser tools now and ask the user to act; do not call browser_resume until after they reply. Call browser_resume when they have finished.'
       return `Waiting for the user (${kind}). ${hold.note || 'Ask them to take over.'} ${guidance}`
     },
-    resume() {
+    resume(origin) {
+      if (origin?.allowHandoff === false) {
+        throw new Error(origin?.handoffHint === 'top-level'
+          ? 'Call the top-level browser_resume tool instead of resume() inside browser_exec.'
+          : 'Browser handoff/resume is unavailable in background tasks or scheduled checks.')
+      }
       if (getHold?.()?.by === 'user') throw new Error('The user has taken over this browser. Only the user can give it back.')
       hold = null
       onHold?.(null)
@@ -2180,12 +2185,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           return message
         },
         resume: () => {
-          if (origin?.allowHandoff === false) {
-            throw new Error(origin?.handoffHint === 'top-level'
-              ? 'Call the top-level browser_resume tool instead of resume() inside browser_exec.'
-              : 'Browser handoff/resume is unavailable in background tasks or scheduled checks.')
-          }
-          const message = this.resume()
+          const message = this.resume(origin)
           lastHandoffText = ''
           return message
         },

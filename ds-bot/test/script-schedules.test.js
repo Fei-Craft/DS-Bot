@@ -360,6 +360,7 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
     { name: 'save_capability', description: 'save cap', parameters: {}, async execute() { return 'cap' } },
     { name: 'delete_section', description: 'delete a section', parameters: {}, async execute() { return 'gone' } },
     { name: 'browser_exec', description: 'run browser script', parameters: {}, async execute() { return 'scripted' } },
+    { name: 'browser_resume', description: 'resume browser handoff', parameters: {}, async execute() { return 'resumed' } },
     { name: 'read', description: 'read file', parameters: {}, async execute() { return 'ok' } },
   ]
   const { home, call } = setupHost(t, { ptcRuntime, tools: fakeTools })
@@ -428,7 +429,7 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
   const checkTools = await call('schedule-test', {
     target: 'm1',
     title: 'Tool surface check',
-    script: 'return JSON.stringify({ hasRead: typeof tools.read, hasWrite: typeof tools.write, hasBash: typeof tools.bash, hasSaveCap: typeof tools.save_capability, hasDeleteSection: typeof tools.delete_section, hasBrowserExec: typeof tools.browser_exec });',
+    script: 'return JSON.stringify({ hasRead: typeof tools.read, hasWrite: typeof tools.write, hasBash: typeof tools.bash, hasSaveCap: typeof tools.save_capability, hasDeleteSection: typeof tools.delete_section, hasBrowserExec: typeof tools.browser_exec, hasBrowserResume: typeof tools.browser_resume });',
   })
   assert.equal(checkTools.ok, true)
   assert.equal(checkTools.value.result.outcome, 'triggered')
@@ -439,6 +440,7 @@ test('security: direct host module imports, privacy.js tools/execute fences, and
     hasSaveCap: 'undefined',
     hasDeleteSection: 'undefined',
     hasBrowserExec: 'undefined',
+    hasBrowserResume: 'undefined',
   })
 })
 

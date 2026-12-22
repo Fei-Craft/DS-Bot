@@ -497,6 +497,17 @@ test('runScript rejects handoff() when origin.allowHandoff is false (background 
     /Browser handoff\/resume is unavailable in background tasks or scheduled checks/,
   )
   assert.equal(held, null)
+
+  // Background task / scheduled check calling top-level browser_resume must NOT clear an active bot handoff hold.
+  const resumeDef = botBrowserToolDefs.find(tool => tool.name === 'browser_resume')
+  assert.ok(resumeDef)
+  session.handoff('login', 'Sign in', { sessionId: 'main-1', callId: 'call-main' })
+  assert.equal(held?.by, 'bot')
+  await assert.rejects(
+    resumeDef.execute({}, { session, origin: { sessionId: 'bg-task-1', allowHandoff: false } }),
+    /Browser handoff\/resume is unavailable in background tasks or scheduled checks/,
+  )
+  assert.equal(held?.by, 'bot', 'refused background browser_resume must keep the active handoff hold intact')
   await session.close()
 })
 
