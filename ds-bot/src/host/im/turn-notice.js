@@ -132,7 +132,6 @@ export function formatTruncationNotice({ usage, maxTokens, wroteText = true, tex
 
 const AUTH_CODES = new Set(['AUTH', 'UNAUTHORIZED', 'FORBIDDEN', 'INVALID_API_KEY', 'AUTHENTICATION_ERROR'])
 const RATE_CODES = new Set(['RATE_LIMIT', 'RATE_LIMITED', 'OVERLOADED', 'TOO_MANY_REQUESTS', 'SERVICE_UNAVAILABLE'])
-const OVERFLOW_CODES = new Set(['CONTEXT_WINDOW_EXCEEDED', 'PROMPT_TOO_LONG'])
 const POLICY_CODES = new Set(['CONTENT_POLICY', 'CONTENT_REFUSED', 'INPUT_CONTENT_BLOCKED', 'SAFETY_BLOCKED'])
 const NETWORK_CODES = new Set(['TIMEOUT', 'ETIMEDOUT', 'NETWORK', 'CONNECTION_ERROR', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'])
 
@@ -144,7 +143,9 @@ export function formatTurnErrorNotice(failure, { redact, text }) {
   if (POLICY_CODES.has(code)) return text('turnErrorContentPolicy')
   if (AUTH_CODES.has(code) || status === 401 || status === 403) return text('turnErrorAuth')
   if (RATE_CODES.has(code) || status === 429 || status === 529) return text('turnErrorRateLimit')
-  if (OVERFLOW_CODES.has(code) || isTokenContextOverflow({ code, status, message: rawMessage })) {
+  // Defer CONTEXT_WINDOW_EXCEEDED to `isTokenContextOverflow` so HTTP 413 byte-payload
+  // rejections mapped to that code by pi-ai are never misreported as context-window overflow.
+  if ((status !== 413 && code === 'PROMPT_TOO_LONG') || isTokenContextOverflow({ code, status, message: rawMessage })) {
     return text('turnErrorOverflow')
   }
   if (NETWORK_CODES.has(code) || status === 408 || status === 504 || /\b(?:timed?\s*out|econnreset|econnrefused|fetch failed|socket hang up|network error)\b/i.test(rawMessage)) {

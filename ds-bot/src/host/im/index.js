@@ -146,7 +146,7 @@ export function install(rt) {
         newPartUnavailable: 'Starting a new conversation part is not available on this host.',
         newPartFailed: `Could not start a new conversation part: ${values.reason}`,
         newPartGroupStarted: `Started a fresh conversation part for ${values.count} group member(s). Memory is kept.`,
-        newPartGroupPartial: `Started a fresh conversation part for ${values.switched} member(s); still busy: ${values.skipped}.`,
+        newPartGroupPartial: `Started a fresh conversation part for ${values.switched} member(s); skipped: ${values.skipped}.`,
         newPartGroupBusy: `Members are still running (${values.skipped}). Send /stop first, then /new.`,
         cutOffPartial: `⚠️ Reply cut off at the output token limit${values.detail ?? ''}. Send "continue" to resume.`,
         cutOffEmpty: `⚠️ Reached the output token limit before writing a reply${values.detail ?? ''}. Send "continue" or /new.`,
@@ -220,7 +220,7 @@ export function install(rt) {
         newPartUnavailable: '当前主机暂不支持开启新对话段。',
         newPartFailed: `开启新对话段失败：${values.reason}`,
         newPartGroupStarted: `已为群内 ${values.count} 位成员开启新对话段，原有记忆已保留。`,
-        newPartGroupPartial: `已为 ${values.switched} 位成员开启新对话段；仍在运行未切换：${values.skipped}。`,
+        newPartGroupPartial: `已为 ${values.switched} 位成员开启新对话段；已跳过：${values.skipped}。`,
         newPartGroupBusy: `群成员仍在运行（${values.skipped}），请先发 /stop 再发 /new。`,
         cutOffPartial: `⚠️ 回复已达到输出 token 上限${values.detail ?? ''}，内容可能不完整。发送「继续」可接着生成。`,
         cutOffEmpty: `⚠️ 尚未输出正文即达到输出 token 上限${values.detail ?? ''}。可发送「继续」或 /new。`,
@@ -294,7 +294,7 @@ export function install(rt) {
         newPartUnavailable: '目前主機暫不支援開啟新對話段。',
         newPartFailed: `開啟新對話段失敗：${values.reason}`,
         newPartGroupStarted: `已為群內 ${values.count} 位成員開啟新對話段，原有記憶已保留。`,
-        newPartGroupPartial: `已為 ${values.switched} 位成員開啟新對話段；仍在執行未切換：${values.skipped}。`,
+        newPartGroupPartial: `已為 ${values.switched} 位成員開啟新對話段；已略過：${values.skipped}。`,
         newPartGroupBusy: `群成員仍在執行（${values.skipped}），請先傳 /stop 再傳 /new。`,
         cutOffPartial: `⚠️ 回覆已達到輸出 token 上限${values.detail ?? ''}，內容可能不完整。傳送「繼續」可接著生成。`,
         cutOffEmpty: `⚠️ 尚未輸出正文即達到輸出 token 上限${values.detail ?? ''}。可傳送「繼續」或 /new。`,
@@ -368,7 +368,7 @@ export function install(rt) {
         newPartUnavailable: 'このホストでは新しい会話パートを開始できません。',
         newPartFailed: `新しい会話パートを開始できませんでした：${values.reason}`,
         newPartGroupStarted: `グループ内 ${values.count} 名の新しい会話パートを開始しました（記憶は保持されます）。`,
-        newPartGroupPartial: `${values.switched} 名を新しいパートに切り替えました。実行中のためスキップ：${values.skipped}。`,
+        newPartGroupPartial: `${values.switched} 名を新しいパートに切り替えました。スキップ：${values.skipped}。`,
         newPartGroupBusy: `メンバーが実行中です（${values.skipped}）。先に /stop を送ってから /new を送ってください。`,
         cutOffPartial: `⚠️ 出力トークン上限に達したため途中で切れました${values.detail ?? ''}。「続けて」と送ると再開します。`,
         cutOffEmpty: `⚠️ 本文出力前に出力トークン上限に達しました${values.detail ?? ''}。「続けて」または /new を送ってください。`,
@@ -442,7 +442,7 @@ export function install(rt) {
         newPartUnavailable: '이 호스트에서는 새 대화 파트를 시작할 수 없습니다.',
         newPartFailed: `새 대화 파트를 시작하지 못했습니다: ${values.reason}`,
         newPartGroupStarted: `그룹 멤버 ${values.count}명의 새 대화 파트를 시작했습니다. 기억은 유지됩니다.`,
-        newPartGroupPartial: `${values.switched}명의 새 대화 파트를 시작했습니다. 실행 중으로 건너뜀: ${values.skipped}.`,
+        newPartGroupPartial: `${values.switched}명의 새 대화 파트를 시작했습니다. 건너뜀: ${values.skipped}.`,
         newPartGroupBusy: `멤버가 아직 실행 중입니다 (${values.skipped}). 먼저 /stop 후 /new를 보내세요.`,
         cutOffPartial: `⚠️ 출력 토큰 한도에 도달하여 답변이 잘렸습니다${values.detail ?? ''}. "계속"을 보내 이어서 받으세요.`,
         cutOffEmpty: `⚠️ 본문을 작성하기 전에 출력 토큰 한도에 도달했습니다${values.detail ?? ''}. "계속" 또는 /new를 보내세요.`,
@@ -516,7 +516,7 @@ export function install(rt) {
         newPartUnavailable: 'Iniciar una nueva parte no está disponible en este equipo.',
         newPartFailed: `No se pudo iniciar una nueva parte: ${values.reason}`,
         newPartGroupStarted: `Se inició una nueva parte para ${values.count} miembro(s) del grupo. La memoria se conserva.`,
-        newPartGroupPartial: `Nueva parte iniciada para ${values.switched} miembro(s); ocupados: ${values.skipped}.`,
+        newPartGroupPartial: `Nueva parte iniciada para ${values.switched} miembro(s); omitidos: ${values.skipped}.`,
         newPartGroupBusy: `Hay miembros en curso (${values.skipped}). Envía /stop primero y luego /new.`,
         cutOffPartial: `⚠️ Respuesta cortada al límite de tokens de salida${values.detail ?? ''}. Envía "continuar" para seguir.`,
         cutOffEmpty: `⚠️ Se alcanzó el límite de tokens de salida antes de responder${values.detail ?? ''}. Envía "continuar" o /new.`,
@@ -590,7 +590,7 @@ export function install(rt) {
         newPartUnavailable: 'Le démarrage d’une nouvelle partie n’est pas disponible sur cet hôte.',
         newPartFailed: `Impossible de démarrer une nouvelle partie : ${values.reason}`,
         newPartGroupStarted: `Nouvelle partie démarrée pour ${values.count} membre(s) du groupe. La mémoire est conservée.`,
-        newPartGroupPartial: `Nouvelle partie démarrée pour ${values.switched} membre(s) ; occupés : ${values.skipped}.`,
+        newPartGroupPartial: `Nouvelle partie démarrée pour ${values.switched} membre(s) ; ignorés : ${values.skipped}.`,
         newPartGroupBusy: `Des membres sont encore actifs (${values.skipped}). Envoyez /stop puis /new.`,
         cutOffPartial: `⚠️ Réponse coupée à la limite de tokens de sortie${values.detail ?? ''}. Envoyez « continuer » pour poursuivre.`,
         cutOffEmpty: `⚠️ Limite de tokens de sortie atteinte avant toute réponse${values.detail ?? ''}. Envoyez « continuer » ou /new.`,
@@ -664,7 +664,7 @@ export function install(rt) {
         newPartUnavailable: 'Neuen Gesprächsabschnitt starten ist auf diesem Host nicht verfügbar.',
         newPartFailed: `Neuer Gesprächsabschnitt fehlgeschlagen: ${values.reason}`,
         newPartGroupStarted: `Neuer Gesprächsabschnitt für ${values.count} Gruppenmitglied(er) gestartet. Erinnerung bleibt erhalten.`,
-        newPartGroupPartial: `Neuer Abschnitt für ${values.switched} Mitglied(er) gestartet; noch aktiv: ${values.skipped}.`,
+        newPartGroupPartial: `Neuer Abschnitt für ${values.switched} Mitglied(er) gestartet; übersprungen: ${values.skipped}.`,
         newPartGroupBusy: `Mitglieder laufen noch (${values.skipped}). Sende zuerst /stop und dann /new.`,
         cutOffPartial: `⚠️ Antwort am Ausgabetoken-Limit abgeschnitten${values.detail ?? ''}. Sende „weiter“ zum Fortsetzen.`,
         cutOffEmpty: `⚠️ Ausgabetoken-Limit vor der Antwort erreicht${values.detail ?? ''}. Sende „weiter“ oder /new.`,
@@ -2227,14 +2227,21 @@ export function install(rt) {
       const switched = Array.isArray(res?.switched) ? res.switched : []
       const skipped = Array.isArray(res?.skipped) ? res.skipped : []
       await persistInboundSeen()
-      const skippedNames = skipped.map(item => item?.name ?? item?.botId).filter(Boolean).join(', ')
+      const namesOf = (list) => list.map(item => item?.name ?? item?.botId).filter(Boolean).join(', ')
+      const busySkipped = skipped.filter(item => item?.reason === 'busy')
+      const switchingSkipped = skipped.filter(item => item?.reason === 'switching')
+      const failedSkipped = skipped.filter(item => item?.reason !== 'busy' && item?.reason !== 'switching')
       const reply = switched.length > 0 && skipped.length === 0
         ? text('newPartGroupStarted', { count: switched.length })
         : switched.length > 0 && skipped.length > 0
-          ? text('newPartGroupPartial', { switched: switched.length, skipped: skippedNames || String(skipped.length) })
-          : skipped.length > 0
-            ? text('newPartGroupBusy', { skipped: skippedNames || String(skipped.length) })
-            : text('newPartAlreadyFresh')
+          ? text('newPartGroupPartial', { switched: switched.length, skipped: namesOf(skipped) || String(skipped.length) })
+          : busySkipped.length > 0
+            ? text('newPartGroupBusy', { skipped: namesOf(busySkipped) || String(busySkipped.length) })
+            : switchingSkipped.length > 0 && failedSkipped.length === 0
+              ? text('newPartSwitching')
+              : failedSkipped.length > 0
+                ? text('newPartFailed', { reason: sanitizeImReason(namesOf(failedSkipped), { redact: rt.redactSecrets, maxLen: 140 }) || 'error' })
+                : text('newPartAlreadyFresh')
       await sendText(conn, chat, reply)
     } catch (error) {
       const msg = String(error?.message ?? error)
@@ -3055,10 +3062,23 @@ export function install(rt) {
         await sendText(conn, msg.chat, text('backgroundRetired'))
         return
       }
-      // Busy-turn default for Bot targets is `steer` (#4090) so quick IM follow-ups
-      // redirect an in-flight turn immediately; `/queue <msg>` opts into next-turn
-      // queuing explicitly, and group room targets always queue.
-      let promptMode = target?.botId !== undefined ? 'steer' : 'queue'
+      // Busy-turn default for Bot targets is `steer` (#4090) ONLY when this exact
+      // connection, chat, and sender already own a clean live IM turn on that Bot's
+      // foreground session. Idle turns, other IM users/chats, Desktop/Web turns, API
+      // turns, and group rooms default to `queue` so ordinary IM messages never trigger
+      // cross-user `mixed` reply drops or hijack/leak concurrent turns from other channels.
+      const targetSid = target?.botId !== undefined ? rt.chatOf(target.botId) : undefined
+      const liveOrigin = targetSid === undefined ? undefined : origins.get(targetSid)
+      const canDefaultSteer = targetSid !== undefined
+        && liveOrigin !== undefined
+        && !mixed.has(targetSid)
+        && !nonImTurn.has(targetSid)
+        && !nonImInput.has(targetSid)
+        && !apiOrigins.has(targetSid)
+        && liveOrigin.connId === conn.id
+        && liveOrigin.chatKey === msg.chat.key
+        && liveOrigin.senderId === msg.sender.id
+      let promptMode = canDefaultSteer ? 'steer' : 'queue'
       let effectiveBody = body
       if (slash?.name === 'queue') {
         if (target === undefined) {
@@ -5176,13 +5196,31 @@ export function install(rt) {
   // Per-session turn signal snapshots for IM truncation/error notices, because
   // `turns.js` clears `entry.usage`/`entry.texts` before `im` sees `turn/end`.
   const TURN_SIGNALS_MAX = 500
+  const MEMBER_CUTOFF_TTL_MS = 30_000
+  const RAW_CUT_OFF_NOTE = '[cut off at the model\'s output limit; the answer is not complete]'
+  const RAW_CUT_OFF_EMPTY_NOTE = '[cut off at the model\'s output limit before it wrote anything]'
   const turnSignals = new Map()
+  const recentMemberCutoffs = new Map()
   const recordTurnSignal = (sessionId, value) => {
     if (turnSignals.has(sessionId)) turnSignals.delete(sessionId)
     turnSignals.set(sessionId, value)
     while (turnSignals.size > TURN_SIGNALS_MAX) {
       turnSignals.delete(turnSignals.keys().next().value)
     }
+  }
+  const recordMemberCutoff = (key, value) => {
+    if (recentMemberCutoffs.has(key)) recentMemberCutoffs.delete(key)
+    recentMemberCutoffs.set(key, value)
+    while (recentMemberCutoffs.size > TURN_SIGNALS_MAX) {
+      recentMemberCutoffs.delete(recentMemberCutoffs.keys().next().value)
+    }
+  }
+  const consumeMemberCutoff = (roomId, botId) => {
+    const key = `${roomId}\0${botId}`
+    const held = recentMemberCutoffs.get(key)
+    if (held === undefined) return undefined
+    recentMemberCutoffs.delete(key)
+    return Date.now() - held.at <= MEMBER_CUTOFF_TTL_MS ? held : undefined
   }
 
   // ----------------------------------------------------------------- outbound
@@ -5381,15 +5419,13 @@ export function install(rt) {
           }
         } else if (groupOwner !== undefined && reason.kind === 'max-tokens'
           && memberRound !== undefined && memberRound.mixed !== true && !roomWebRounds.has(memberRound.roomId)) {
-          const room = rt.roomOf(memberRound.roomId)
-          const roomSid = room === undefined ? undefined : rt.sessionOfRoom(room)
-          const roomOrigin = roomSid === undefined ? undefined : originOf(roomSid)
-          if (roomOrigin !== undefined && sameImChat(memberRound.origin, { connId: roomOrigin.conn.id, chatKey: roomOrigin.chatKey })) {
-            const usage = extractTurnUsage(event.data) ?? sig?.usage
-            const maxTokens = session.requestHeader?.()?.config?.maxTokens
-            const memberName = rt.botOf(groupOwner.botId)?.name ?? 'Bot'
-            sendNotice(roomOrigin, formatTruncationNotice({ usage, maxTokens, wroteText: sig?.wroteText === true, text }), { prefix: `**${memberName}**: ` })
-          }
+          // Group member `max-tokens` replies are published by `turns.js` + `groups.js`
+          // through `onRoomLine` with the raw English bracket marker; stash token usage
+          // here so `onRoomLine` upgrades that single line cleanly instead of posting a
+          // duplicate truncation notice.
+          const usage = extractTurnUsage(event.data) ?? sig?.usage
+          const maxTokens = session.requestHeader?.()?.config?.maxTokens
+          recordMemberCutoff(`${groupOwner.roomId}\0${groupOwner.botId}`, { usage, maxTokens, at: Date.now() })
         }
       }
       // A background job or subagent started in a clean IM turn outlives it: carry
@@ -5549,9 +5585,23 @@ export function install(rt) {
       warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
-    const body = rawImText !== undefined
+    let body = rawImText !== undefined
       ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
       : line.text
+    if (body === RAW_CUT_OFF_EMPTY_NOTE) {
+      const meta = consumeMemberCutoff(room.id, line.botId)
+      sendNotice(origin, formatTruncationNotice({ usage: meta?.usage, maxTokens: meta?.maxTokens, wroteText: false, text }), { prefix: `**${line.who}**: ` })
+      return
+    }
+    if (body === RAW_CUT_OFF_NOTE || body.endsWith(`\n\n${RAW_CUT_OFF_NOTE}`)) {
+      const meta = consumeMemberCutoff(room.id, line.botId)
+      const trimmedBody = body === RAW_CUT_OFF_NOTE ? '' : body.slice(0, -(RAW_CUT_OFF_NOTE.length + 2))
+      if (trimmedBody !== '') {
+        sendReply(origin, trimmedBody, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+      }
+      sendNotice(origin, formatTruncationNotice({ usage: meta?.usage, maxTokens: meta?.maxTokens, wroteText: trimmedBody !== '', text }), { prefix: `**${line.who}**: ` })
+      return
+    }
     sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
   })
 
@@ -5632,6 +5682,7 @@ export function install(rt) {
       stopped = true
       clearInterval(interval)
       turnSignals.clear()
+      recentMemberCutoffs.clear()
       resumedOrigins.clear()
       launchOrigins.clear()
       taintedCoordWorks.clear()

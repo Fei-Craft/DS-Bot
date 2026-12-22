@@ -228,33 +228,33 @@ test('turn-notice pure helpers: slash command parsing, usage extraction, redacti
   assert.match(formatTurnErrorNotice({ code: 'AUTH', status: 401, message: 'sk-secret-value' }, { text: fakeText }), /^turnErrorAuth:/)
   assert.match(formatTurnErrorNotice({ code: 'RATE_LIMIT', status: 429 }, { text: fakeText }), /^turnErrorRateLimit:/)
   assert.match(formatTurnErrorNotice({ code: 'CONTEXT_WINDOW_EXCEEDED' }, { text: fakeText }), /^turnErrorOverflow:/)
-  // HTTP 413 byte payload (non-token) must NOT be misclassified as token overflow.
+  // HTTP 413 byte payload (non-token) must NOT be misclassified as token overflow — even when pi-ai maps it to CONTEXT_WINDOW_EXCEEDED.
   assert.match(formatTurnErrorNotice({ code: 'REQUEST_TOO_LARGE', status: 413, message: 'Payload too large (25 MB)' }, { text: fakeText }), /HTTP 413/)
+  assert.match(formatTurnErrorNotice({ code: 'CONTEXT_WINDOW_EXCEEDED', status: 413, message: 'Payload too large (25 MB)' }, { text: fakeText }), /HTTP 413/)
+  assert.match(formatTurnErrorNotice({ code: 'PROMPT_TOO_LONG', status: 413, message: 'Request body too large' }, { text: fakeText }), /HTTP 413/)
   assert.match(formatHelperErrorNotice({ stopReason: 'max-tokens' }, { text: fakeText }), /^cutOffPartial:/)
   assert.match(formatHelperErrorNotice({ stopReason: 'refusal' }, { text: fakeText }), /^helperErrorRefusal:/)
 })
 
-test('IM busy-turn default is steer (#4090) with /queue override, idle fallback, and group queue preservation', async (t) => {
+test('IM busy-turn default steers same-user live IM turns (#4090) while queuing idle, cross-user, Desktop, API, and group turns', async (t) => {
   const s = await startHarness()
   t.after(s.stop)
   const conn = await s.addPairedConn()
+  conn.paired.push({ id: 'u2', name: 'U2', at: 2 })
+  await s.rt.save()
 
-  // 1. Ordinary Bot DM defaults to mode: 'steer'.
-  await s.dm('u1', 'change direction now', { messageId: 'm1' })
-  assert.equal(s.prompts.at(-1).mode, 'steer')
+  // 1. Idle Bot DM defaults to 'queue' (no wasted steer-unavailable fallback).
+  await s.dm('u1', 'start task 1', { messageId: 'm1' })
+  assert.equal(s.prompts.at(-1).mode, 'queue')
+  assert.equal(s.prompts.at(-1).content[0].text, 'start task 1')
+
+  // 2. While u1's own clean IM turn is running, u1's ordinary follow-up defaults to 'steer' (#4090).
+  s.imTurn('a', 1)
+  await s.dm('u1', 'change direction now', { messageId: 'm2' })
+  assert.equal(s.prompts.at(-1).mode, 'steer', 'same-user follow-up during own live IM turn defaults to steer')
   assert.equal(s.prompts.at(-1).content[0].text, 'change direction now')
 
-  // 2. Idle Bot fallback via channel.js: when DSH throws session/steer-unavailable, channel falls back to 'queue'.
-  const modesTried = []
-  s.setPromptHandler(async (req) => {
-    modesTried.push(req.mode)
-    if (req.mode === 'steer') throw Object.assign(new Error('not running'), { code: 'session/steer-unavailable' })
-  })
-  await s.dm('u1', 'start while idle', { messageId: 'm2' })
-  assert.deepEqual(modesTried, ['steer', 'queue'], 'idle Bot DM falls back transparently from steer to queue')
-  s.setPromptHandler(undefined)
-
-  // 3. Explicit /queue <message> queues for next turn; bare /queue shows usage without prompting.
+  // 3. Explicit /queue <message> queues even while u1's own turn is running; bare /queue shows usage.
   const countBefore = s.prompts.length
   await s.dm('u1', '/queue', { messageId: 'm3' })
   assert.equal(s.prompts.length, countBefore)
@@ -264,12 +264,39 @@ test('IM busy-turn default is steer (#4090) with /queue override, idle fallback,
   assert.equal(s.prompts.at(-1).mode, 'queue')
   assert.equal(s.prompts.at(-1).content[0].text, 'run after current task')
 
-  // 4. Explicit /steer <message> still works for backward compatibility.
-  await s.dm('u1', '/steer urgent fix', { messageId: 'm5' })
-  assert.equal(s.prompts.at(-1).mode, 'steer')
-  assert.equal(s.prompts.at(-1).content[0].text, 'urgent fix')
+  // 4. Another paired IM user (u2) sending an ordinary message during u1's running turn MUST queue
+  //    (never hijack u1's turn and trigger a mixed-origin reply drop).
+  await s.dm('u2', 'separate question from u2', { messageId: 'm-u2-1' })
+  assert.equal(s.prompts.at(-1).mode, 'queue', 'different IM user must queue instead of steering another user turn')
 
-  // 5. Group room target always uses 'queue' (rooms do not steer).
+  // End u1's turn.
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+  // 5. While a Desktop/Web turn is running, an ordinary IM message MUST queue (never hijack/leak Desktop output).
+  s.emitEvent('a', 'turn/start', { turn: 2 })
+  s.emitEvent('a', 'user/message', { turn: 2, source: { kind: 'user', rpcId: 'web:desktop-1' }, content: [{ type: 'text', text: 'desktop work' }] })
+  await s.dm('u1', 'im msg during desktop turn', { messageId: 'm-desk' })
+  assert.equal(s.prompts.at(-1).mode, 'queue', 'IM message during active Desktop/Web turn must queue')
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+  // 6. While an API turn is running, an ordinary IM message MUST queue (never interrupt/black-hole).
+  s.emitEvent('a', 'turn/start', { turn: 3 })
+  s.emitEvent('a', 'user/message', { turn: 3, source: { kind: 'user', rpcId: 'api:req-1' }, content: [{ type: 'text', text: 'api work' }] })
+  await s.dm('u1', 'im msg during api turn', { messageId: 'm-api' })
+  assert.equal(s.prompts.at(-1).mode, 'queue', 'IM message during active API turn must queue')
+  s.emitEvent('a', 'turn/end', { turn: 3, reason: { kind: 'completed' } })
+
+  // 7. Explicit /steer <message> still works for Bot targets (with idle fallback via channel.js).
+  const modesTried = []
+  s.setPromptHandler(async (req) => {
+    modesTried.push(req.mode)
+    if (req.mode === 'steer') throw Object.assign(new Error('not running'), { code: 'session/steer-unavailable' })
+  })
+  await s.dm('u1', '/steer urgent fix', { messageId: 'm5' })
+  assert.deepEqual(modesTried, ['steer', 'queue'], 'explicit /steer falls back cleanly to queue when idle')
+  s.setPromptHandler(undefined)
+
+  // 8. Group room target always uses 'queue' (rooms do not steer).
   await s.gm('u1', 'init group', { messageId: 'g-init' })
   await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g1', target: { roomId: 'r1' } })
   await s.gm('u1', 'group update', { messageId: 'g-msg-1' })
@@ -352,6 +379,17 @@ test('IM slash commands /help, /status, /new (and /new-part) across Bot DM, Grou
   }
   await s.gm('u1', '/new', { messageId: 'g-new-1' })
   assert.match(s.fake.sent.at(-1).text, /1 member\(s\).*Writer/)
+
+  // Group /new differentiates switching and failed reasons instead of falsely telling the user to run /stop.
+  s.rt.recoverGroupNewPart = async () => ({ switched: [], alreadyClean: [], skipped: [{ botId: 'a', name: 'Chief', reason: 'switching' }] })
+  await s.gm('u1', '/new', { messageId: 'g-new-switching' })
+  assert.match(s.fake.sent.at(-1).text, /already being started/i)
+  assert.doesNotMatch(s.fake.sent.at(-1).text, /\/stop/)
+
+  s.rt.recoverGroupNewPart = async () => ({ switched: [], alreadyClean: [], skipped: [{ botId: 'b', name: 'Writer', reason: 'failed' }] })
+  await s.gm('u1', '/new', { messageId: 'g-new-failed' })
+  assert.match(s.fake.sent.at(-1).text, /Could not start.*Writer/i)
+  assert.doesNotMatch(s.fake.sent.at(-1).text, /\/stop/)
 })
 
 test('IM turn error and output-token truncation notices: Bot DM, Group, redaction, and non-IM/abort/auto-switch suppression', async (t) => {
@@ -446,14 +484,25 @@ test('IM turn error and output-token truncation notices: Bot DM, Group, redactio
   s.rt.noteGroupFailure('r1', 'b', { code: 'RATE_LIMIT', status: 429, message: 'too many requests' })
   await s.rt.subagentFailureNotice('grp-r1-b', { stopReason: 'max-tokens', helper: 'research' })
   await s.rt.subagentFailureNotice('grp-r1-b', { stopReason: 'aborted', helper: 'research' })
-  // Also test group member direct max-tokens turn/end in an IM group round.
+  // Group member max-tokens turn/end stashes token usage without duplicate sending, and the
+  // subsequent room line carrying turns.js's raw CUT_OFF_NOTE upgrades into one quantified notice.
   s.emitEvent('grp-r1-b', 'turn/start', { turn: 1 })
   s.emitEvent('grp-r1-b', 'user/message', { turn: 1, source: { kind: 'bot', role: 'room' }, content: [{ type: 'text', text: 'reply' }] })
   s.emitEvent('grp-r1-b', 'assistant/message', { turn: 1, usage: { outputTokens: 4096 }, message: { content: [{ type: 'text', text: 'partial' }] } })
   s.emitEvent('grp-r1-b', 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
   await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.filter(m => m.chat.key === 'g1' && /output token limit/i.test(m.text)).length, 1, 'member turn/end alone does not double-post ahead of room line')
+  s.rt.roomProgress.set('r1', { roomId: 'r1' })
+  try {
+    await s.rt.postRoomStep('grp-r1-b', {}, 'partial\n\n[cut off at the model\'s output limit; the answer is not complete]')
+  } finally {
+    s.rt.roomProgress.delete('r1')
+  }
+  await s.rt.imWhenIdle()
+  assert.ok(s.fake.sent.some(m => m.chat.key === 'g1' && m.text === '**Writer**: partial'), 'partial group reply stays clean without raw English bracket marker')
+  assert.ok(s.fake.sent.some(m => m.chat.key === 'g1' && m.text.includes('**Writer**:') && /output token limit \(4,096 \/ 6,553 tokens\)/i.test(m.text)), 'upgraded group cutoff notice carries exact quantified token counts')
+  assert.ok(s.fake.sent.every(m => !m.text.includes('[cut off at the model\'s output limit')), 'raw internal bracket note is replaced cleanly')
   assert.ok(s.fake.sent.some(m => m.chat.key === 'g1' && m.text.includes('**Writer**:') && /rate-limited|busy/i.test(m.text)), 'IM-originated group member failure notice forwards to IM group')
-  assert.equal(s.fake.sent.filter(m => m.chat.key === 'g1' && /output token limit/i.test(m.text)).length, 2, 'both helper max-tokens and direct member max-tokens forward concise notices (and aborted helper stays silent)')
 
   // Web/Desktop input into the group cuts off IM origin so subsequent room failures NEVER leak to IM.
   s.fake.sent.length = 0
