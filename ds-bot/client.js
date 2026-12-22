@@ -73034,13 +73034,14 @@ function globSegmentMatchesLiteral(seg, literal) {
   }
 }
 var GIT_METADATA_BASENAMES = Object.freeze([".git", ".gitattributes", ".gitmodules"]);
+var GIT_METADATA_SHORTNAME_RE = /^\.?git(?:att|mod)?~[0-9]+(?:\.[a-z0-9]{0,3})?$/i;
 function hasGitMetadataGlobPattern(pat) {
   const normalized2 = String(pat ?? "").trim().replace(/\\/g, "/");
   if (normalized2 === "" || normalized2.startsWith("!")) return false;
   for (const rawSeg of normalized2.split("/")) {
-    const seg = rawSeg.trim().toLowerCase();
+    const seg = rawSeg.trim().toLowerCase().replace(/[. ]+$/, "");
     if (seg === "" || seg === "*" || seg === "**") continue;
-    if (GIT_METADATA_BASENAMES.includes(seg)) return true;
+    if (GIT_METADATA_BASENAMES.includes(seg) || GIT_METADATA_SHORTNAME_RE.test(seg)) return true;
     if (/[*?[\]{}]/.test(seg)) {
       if (GIT_METADATA_BASENAMES.some((name) => globSegmentMatchesLiteral(seg, name))) return true;
     }

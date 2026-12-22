@@ -730,17 +730,19 @@ export function globSegmentMatchesLiteral(seg, literal) {
 }
 
 const GIT_METADATA_BASENAMES = Object.freeze(['.git', '.gitattributes', '.gitmodules'])
+const GIT_METADATA_SHORTNAME_RE = /^\.?git(?:att|mod)?~[0-9]+(?:\.[a-z0-9]{0,3})?$/i
 
 // Detects non-negated glob patterns that target `.git` metadata — including wildcard-obfuscated
 // forms like `.[g]it/config`, `.g?t/config`, `[.]git/config`, `?git/config`, `.*/config`,
-// `.{g,a}it/config`, `.git*`, or `**/.git/**` — without false-positiving on `*.md` / `**/*.ts`.
+// `.{g,a}it/config`, `.git*`, `**/.git/**`, Windows trailing dot/space forms (`.git./**`,
+// `.gitattributes.`), and NTFS 8.3 aliases (`GIT~1/**`) — without false-positiving on `*.md`.
 export function hasGitMetadataGlobPattern(pat) {
   const normalized = String(pat ?? '').trim().replace(/\\/g, '/')
   if (normalized === '' || normalized.startsWith('!')) return false
   for (const rawSeg of normalized.split('/')) {
-    const seg = rawSeg.trim().toLowerCase()
+    const seg = rawSeg.trim().toLowerCase().replace(/[. ]+$/, '')
     if (seg === '' || seg === '*' || seg === '**') continue
-    if (GIT_METADATA_BASENAMES.includes(seg)) return true
+    if (GIT_METADATA_BASENAMES.includes(seg) || GIT_METADATA_SHORTNAME_RE.test(seg)) return true
     if (/[*?[\]{}]/.test(seg)) {
       if (GIT_METADATA_BASENAMES.some(name => globSegmentMatchesLiteral(seg, name))) return true
     }

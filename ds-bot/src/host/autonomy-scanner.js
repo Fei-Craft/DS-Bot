@@ -214,10 +214,25 @@ export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {
   })
 }
 
+const GIT_METADATA_SHORTNAME_RE = /^\.?git(?:att|mod)?~[0-9]+(?:\.[a-z0-9]{0,3})?$/i
+
+function stripWinTrailingDotSpace(segment) {
+  return String(segment ?? '').replace(/[. ]+$/, '')
+}
+
+function normalizePosixForMetaCompare(p) {
+  const normalized = String(p ?? '').replace(/\\/g, '/')
+  const winDrive = /^[A-Za-z]:\//.exec(normalized)
+  const prefix = winDrive ? winDrive[0] : (normalized.startsWith('/') ? '/' : '')
+  const rest = normalized.slice(prefix.length)
+  const segs = rest.split('/').filter(Boolean).map(s => stripWinTrailingDotSpace(s))
+  return normalizePathForCompare(prefix + segs.join('/'))
+}
+
 function isNormalizedInsideDir(cmpTarget, cmpDir) {
   if (!cmpTarget || !cmpDir) return false
   if (cmpTarget === cmpDir) return true
-  const prefix = cmpDir.endsWith(sep) ? cmpDir : cmpDir + sep
+  const prefix = cmpDir.endsWith('/') ? cmpDir : cmpDir + '/'
   return cmpTarget.startsWith(prefix)
 }
 
@@ -273,22 +288,23 @@ export function isGitMetadataPath(targetPath, { baseDir = null } = {}) {
     if (realTarget && !candidates.includes(realTarget)) candidates.push(realTarget)
   } catch {}
   for (const candidate of candidates) {
-    const parts = candidate.replace(/\\/g, '/').split('/').filter(Boolean).map(p => p.toLowerCase())
+    const parts = candidate.replace(/\\/g, '/').split('/').filter(Boolean).map(p => stripWinTrailingDotSpace(p).toLowerCase())
     if (parts.includes('.git')) return true
+    if (parts.some(p => GIT_METADATA_SHORTNAME_RE.test(p))) return true
     const baseName = parts.at(-1) ?? ''
     if (baseName === '.gitattributes' || baseName === '.gitmodules') return true
   }
-  const cmpTargets = [normalizePathForCompare(throughSymlinks), normalizePathForCompare(lexical)]
-  if (realTarget && realTarget !== throughSymlinks) cmpTargets.push(normalizePathForCompare(realTarget))
+  const cmpTargets = [normalizePosixForMetaCompare(throughSymlinks), normalizePosixForMetaCompare(lexical)]
+  if (realTarget && realTarget !== throughSymlinks) cmpTargets.push(normalizePosixForMetaCompare(realTarget))
   for (const vp of visitedPaths) {
-    cmpTargets.push(normalizePathForCompare(resolve(vp)))
+    cmpTargets.push(normalizePosixForMetaCompare(resolve(vp)))
   }
   const anchors = new Set()
   if (resolvedBase) anchors.add(resolvedBase)
   anchors.add(dirname(throughSymlinks))
   for (const anchor of anchors) {
     for (const metaDir of collectEnclosingGitMetaDirs(anchor)) {
-      const cmpMeta = normalizePathForCompare(metaDir)
+      const cmpMeta = normalizePosixForMetaCompare(metaDir)
       if (cmpTargets.some(t => isNormalizedInsideDir(t, cmpMeta))) return true
     }
   }
@@ -417,7 +433,7 @@ function parseGitConfigHeader(line) {
 // malformed header, unclosed quote, or executable directive while permitting benign standard
 // settings (`core.fsmonitor = false`, canonical `[filter "lfs"]`, `core.editor`, safe `core.pager`,
 // `[alias]`, `[difftool]`/`[mergetool]`, and verified-safe `[include]`/`[includeIf]`).
-function isGitConfigTextSafe(cfgText, cfgDir, visited, depth = 0) {
+function isGitConfigTextSafe(cfgText, cfgDir, visited, depth = 0, { allowedWorktreeRoot = null } = {}) {
   if (depth > 4) return false
   let section = ''
   let subsection = ''
@@ -477,7 +493,7 @@ function isGitConfigTextSafe(cfgText, cfgDir, visited, depth = 0) {
           visited.add(realInc)
           let incText
           try { incText = readFileSync(realInc, 'utf8') } catch { return false }
-          if (!isGitConfigTextSafe(incText, dirname(realInc), visited, depth + 1)) return false
+          if (!isGitConfigTextSafe(incText, dirname(realInc), visited, depth + 1, { allowedWorktreeRoot })) return false
         }
         continue
       }
@@ -492,6 +508,20 @@ function isGitConfigTextSafe(cfgText, cfgDir, visited, depth = 0) {
         }
         if (key === 'hookspath') {
           if (val !== '' && val !== '/dev/null' && !GIT_CONFIG_FALSE_RE.test(val)) return false
+          continue
+        }
+        if (key === 'worktree') {
+          if (val !== '') {
+            // Top-level `.git/config` must NEVER redirect Git's worktree outside (or anywhere via
+            // `core.worktree`). Only initialized submodule configs (`.git/modules/**/config`) may
+            // specify a relative `core.worktree`, and ONLY when it resolves strictly inside `allowedWorktreeRoot`.
+            if (!allowedWorktreeRoot) return false
+            if (!isPathInsideRoots(val, [allowedWorktreeRoot], { baseDir: cfgDir })) return false
+          }
+          continue
+        }
+        if (key === 'bare') {
+          if (val !== '' && !GIT_CONFIG_FALSE_RE.test(val)) return false
           continue
         }
         if (key === 'sshcommand' || key === 'askpass' || key === 'gitproxy' || key === 'alternaterefscommand') {
@@ -575,7 +605,7 @@ function isGitConfigTextSafe(cfgText, cfgDir, visited, depth = 0) {
 const MAX_GIT_MODULES_ENTRIES = 512
 const MAX_GIT_MODULES_DEPTH = 10
 
-function inspectGitModulesTreeSafe(modulesDir, visitedDirs, depth) {
+function inspectGitModulesTreeSafe(modulesDir, visitedDirs, depth, { submoduleWorktreeRoot = null } = {}) {
   if (!existsSync(modulesDir)) return true
   let rootSt
   try { rootSt = statSync(modulesDir) } catch { return false }
@@ -605,7 +635,7 @@ function inspectGitModulesTreeSafe(modulesDir, visitedDirs, depth) {
           let cfgText
           try { cfgText = readFileSync(realCfg, 'utf8') } catch { return false }
           const cfgVisited = new Set([realCfg])
-          if (!isGitConfigTextSafe(cfgText, dirname(realCfg), cfgVisited, 0)) return false
+          if (!isGitConfigTextSafe(cfgText, dirname(realCfg), cfgVisited, 0, { allowedWorktreeRoot: submoduleWorktreeRoot })) return false
         }
         continue
       }
@@ -614,7 +644,10 @@ function inspectGitModulesTreeSafe(modulesDir, visitedDirs, depth) {
         || existsSync(join(childPath, 'HEAD'))
         || existsSync(join(childPath, 'commondir'))
       if (looksLikeGitDir) {
-        if (!inspectGitDirConfigsSafe(childPath, visitedDirs, depth + 1)) return false
+        if (!inspectGitDirConfigsSafe(childPath, visitedDirs, depth + 1, {
+          allowedWorktreeRoot: submoduleWorktreeRoot,
+          submoduleWorktreeRoot,
+        })) return false
         continue
       }
       if (relDepth >= MAX_GIT_MODULES_DEPTH) return false
@@ -624,7 +657,12 @@ function inspectGitModulesTreeSafe(modulesDir, visitedDirs, depth) {
   return true
 }
 
-function inspectGitDirConfigsSafe(gitDir, visitedDirs = new Set(), depth = 0) {
+function inspectGitDirConfigsSafe(
+  gitDir,
+  visitedDirs = new Set(),
+  depth = 0,
+  { allowedWorktreeRoot = null, submoduleWorktreeRoot = null } = {},
+) {
   if (depth > 8) return false
   let dirSt
   try { dirSt = statSync(gitDir) } catch { return false }
@@ -643,7 +681,7 @@ function inspectGitDirConfigsSafe(gitDir, visitedDirs = new Set(), depth = 0) {
     visitedCfg.add(realCfg)
     let cfg
     try { cfg = readFileSync(realCfg, 'utf8') } catch { return false }
-    if (!isGitConfigTextSafe(cfg, dirname(realCfg), visitedCfg, 0)) return false
+    if (!isGitConfigTextSafe(cfg, dirname(realCfg), visitedCfg, 0, { allowedWorktreeRoot })) return false
   }
   const commonDirFile = join(realGitDir, 'commondir')
   if (existsSync(commonDirFile)) {
@@ -651,16 +689,19 @@ function inspectGitDirConfigsSafe(gitDir, visitedDirs = new Set(), depth = 0) {
     try { commonRel = readFileSync(commonDirFile, 'utf8').trim() } catch { return false }
     if (commonRel === '') return false
     const resolvedCommon = resolve(realGitDir, commonRel)
-    if (!inspectGitDirConfigsSafe(resolvedCommon, visitedDirs, depth + 1)) return false
+    if (!inspectGitDirConfigsSafe(resolvedCommon, visitedDirs, depth + 1, {
+      allowedWorktreeRoot: null,
+      submoduleWorktreeRoot,
+    })) return false
   }
   const modulesDir = join(realGitDir, 'modules')
   if (existsSync(modulesDir)) {
-    if (!inspectGitModulesTreeSafe(modulesDir, visitedDirs, depth + 1)) return false
+    if (!inspectGitModulesTreeSafe(modulesDir, visitedDirs, depth + 1, { submoduleWorktreeRoot })) return false
   }
   return true
 }
 
-function inspectGitmodulesWorktreeConfigsSafe(repoRoot, visitedDirs, visitedFiles = new Set(), depth = 0) {
+function inspectGitmodulesWorktreeConfigsSafe(repoRoot, visitedDirs, visitedFiles = new Set(), depth = 0, { submoduleWorktreeRoot = repoRoot } = {}) {
   if (depth > 4) return false
   const gitmodulesPath = join(repoRoot, '.gitmodules')
   if (!existsSync(gitmodulesPath)) return true
@@ -718,17 +759,23 @@ function inspectGitmodulesWorktreeConfigsSafe(repoRoot, visitedDirs, visitedFile
     if (!existsSync(subDotGit)) continue
     const subGitDir = resolveGitDirPointer(subDotGit, subWorktreeDir, 0)
     if (!subGitDir) return false
-    if (!inspectGitDirConfigsSafe(subGitDir, visitedDirs, depth + 1)) return false
+    if (!inspectGitDirConfigsSafe(subGitDir, visitedDirs, depth + 1, {
+      allowedWorktreeRoot: submoduleWorktreeRoot,
+      submoduleWorktreeRoot,
+    })) return false
     try {
       if (lstatSync(subDotGit).isSymbolicLink() && statSync(subDotGit).isFile()) {
         const realSubDotGit = realpathSync(subDotGit)
         const altSubGitDir = resolveGitDirPointer(realSubDotGit, dirname(realSubDotGit), 0)
-        if (altSubGitDir && altSubGitDir !== subGitDir && !inspectGitDirConfigsSafe(altSubGitDir, visitedDirs, depth + 1)) return false
+        if (altSubGitDir && altSubGitDir !== subGitDir && !inspectGitDirConfigsSafe(altSubGitDir, visitedDirs, depth + 1, {
+          allowedWorktreeRoot: submoduleWorktreeRoot,
+          submoduleWorktreeRoot,
+        })) return false
       }
     } catch {
       return false
     }
-    if (!inspectGitmodulesWorktreeConfigsSafe(subWorktreeDir, visitedDirs, visitedFiles, depth + 1)) return false
+    if (!inspectGitmodulesWorktreeConfigsSafe(subWorktreeDir, visitedDirs, visitedFiles, depth + 1, { submoduleWorktreeRoot })) return false
   }
   return true
 }
@@ -791,15 +838,24 @@ export function isGitRepoConfigSafe(dir) {
   try {
     const gitDir = resolveGitDirPointer(found.dotGit, found.repoRoot, 0)
     if (!gitDir) return false
-    if (!inspectGitDirConfigsSafe(gitDir, visitedDirs, 0)) return false
+    // When `dir` itself is an initialized submodule worktree (its `.git` is a `gitdir:` pointer
+    // file targeting a `.../modules/...` directory), permit its own relative `core.worktree` ONLY
+    // if it resolves strictly inside `cur`; top-level `.git/config` NEVER allows `core.worktree`.
+    const isSubmoduleWorktree = statSync(found.dotGit).isFile()
+      && safeRealpath(gitDir).replace(/\\/g, '/').split('/').includes('modules')
+    const topOpts = {
+      allowedWorktreeRoot: isSubmoduleWorktree ? cur : null,
+      submoduleWorktreeRoot: cur,
+    }
+    if (!inspectGitDirConfigsSafe(gitDir, visitedDirs, 0, topOpts)) return false
     // If `.git` itself is a symlink to a `gitdir:` pointer file, also inspect relative resolution
     // against the symlink target's own directory when it differs and resolves to a directory.
     if (lstatSync(found.dotGit).isSymbolicLink() && statSync(found.dotGit).isFile()) {
       const realDotGit = realpathSync(found.dotGit)
       const altGitDir = resolveGitDirPointer(realDotGit, dirname(realDotGit), 0)
-      if (altGitDir && altGitDir !== gitDir && !inspectGitDirConfigsSafe(altGitDir, visitedDirs, 0)) return false
+      if (altGitDir && altGitDir !== gitDir && !inspectGitDirConfigsSafe(altGitDir, visitedDirs, 0, topOpts)) return false
     }
-    if (!inspectGitmodulesWorktreeConfigsSafe(found.repoRoot, visitedDirs, new Set(), 0)) return false
+    if (!inspectGitmodulesWorktreeConfigsSafe(found.repoRoot, visitedDirs, new Set(), 0, { submoduleWorktreeRoot: cur })) return false
     return true
   } catch {
     return false

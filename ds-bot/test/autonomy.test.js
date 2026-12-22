@@ -13,6 +13,7 @@ import {
   detectPromptInjection,
   effectiveAutonomy,
   evaluateAutonomyBoundary,
+  hasGitMetadataGlobPattern,
   inspectShellRedlines,
   inspectShellRedlinesAll,
   isWithinQuietHours,
@@ -5981,4 +5982,101 @@ test('round-45 dual-review hardening: block tree -l symlink-following flag and r
     async () => ({ kind: 'allow' }),
   )
   assert.equal(indWriteRes?.kind, 'deny', 'approved turn MUST fail closed on writes when gitStatusIndeterminate is true')
+})
+
+test('round-46 dual-review hardening: block core.worktree/core.bare in .git/config and Windows trailing dot/space & 8.3 .git aliases', async (t) => {
+  // 1) [P1-1] Top-level `[core] worktree = ...` and truthy `[core] bare = true` MUST fail closed,
+  //    while a legitimate initialized submodule's in-workspace `worktree = ...` stays allowed
+  //    AND an escaping submodule `worktree = /outside` fails closed!
+  const wtBase = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r46-wt-'))
+  const outsideDir = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r46-out-'))
+  t.after(() => {
+    rmSync(wtBase, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(outsideDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  }
+  const evilWtRepo = join(wtBase, 'evil-wt')
+  mkdirSync(evilWtRepo, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: evilWtRepo, env: gitEnv })
+  writeFileSync(join(evilWtRepo, '.git', 'config'), `[core]\n\trepositoryformatversion = 0\n\tworktree = ${outsideDir}\n`, 'utf8')
+  assert.equal(isGitRepoConfigSafe(evilWtRepo), false, 'top-level core.worktree pointing outside MUST fail isGitRepoConfigSafe')
+  assert.equal((await inspectWorkspacePresence(evilWtRepo)).gitStatusIndeterminate, true, 'top-level core.worktree MUST mark gitStatusIndeterminate')
+
+  const bareRepo = join(wtBase, 'evil-bare')
+  mkdirSync(bareRepo, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: bareRepo, env: gitEnv })
+  writeFileSync(join(bareRepo, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n\tbare = true\n', 'utf8')
+  assert.equal(isGitRepoConfigSafe(bareRepo), false, 'truthy core.bare MUST fail isGitRepoConfigSafe')
+
+  // Poisoned submodule `core.worktree` pointing outside workspace MUST also fail closed.
+  const subOrigin = join(wtBase, 'sub-origin')
+  const subParent = join(wtBase, 'sub-parent')
+  mkdirSync(subOrigin, { recursive: true })
+  mkdirSync(subParent, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: subOrigin, env: gitEnv })
+  writeFileSync(join(subOrigin, 'a.txt'), 'ok\n', 'utf8')
+  execFileSync('git', ['add', 'a.txt'], { cwd: subOrigin, env: gitEnv })
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: subOrigin, env: gitEnv })
+  execFileSync('git', ['init', '-q'], { cwd: subParent, env: gitEnv })
+  writeFileSync(join(subParent, 'README.md'), '# ok\n', 'utf8')
+  execFileSync('git', ['add', 'README.md'], { cwd: subParent, env: gitEnv })
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: subParent, env: gitEnv })
+  execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', subOrigin, 'deps/sub'], { cwd: subParent, env: gitEnv })
+  execFileSync('git', ['commit', '-q', '-m', 'add sub'], { cwd: subParent, env: gitEnv })
+  assert.equal(isGitRepoConfigSafe(subParent), true, 'legitimate submodule with in-workspace relative core.worktree MUST stay allowed')
+  assert.equal(isGitRepoConfigSafe(join(subParent, 'deps', 'sub')), true, 'submodule workDir itself with self-pointing core.worktree MUST stay allowed')
+  writeFileSync(
+    join(subParent, '.git', 'modules', 'deps', 'sub', 'config'),
+    `[core]\n\trepositoryformatversion = 0\n\tworktree = ${outsideDir}\n`,
+    'utf8',
+  )
+  assert.equal(isGitRepoConfigSafe(subParent), false, 'submodule core.worktree escaping repo root MUST fail closed')
+
+  // 2) [P1-2] Windows Win32 trailing dots/spaces & NTFS 8.3 short-name aliases MUST be caught
+  //    by BOTH `isGitMetadataPath` and `hasGitMetadataGlobPattern`, without false positives.
+  for (const evilMeta of [
+    '.git./hooks/pre-commit',
+    '.git /hooks/pre-commit',
+    '.git../config',
+    '.git . /hooks/post-checkout',
+    '.gitattributes.',
+    '.gitattributes ',
+    '.gitmodules.',
+    '.gitmodules ',
+    'GIT~1/hooks/pre-commit',
+    '.GIT~1/config',
+    'GITATT~1',
+    'GITMOD~1',
+  ]) {
+    assert.equal(isGitMetadataPath(evilMeta, { baseDir: wtBase }), true, `isGitMetadataPath MUST block Win32 alias: ${evilMeta}`)
+    assert.equal(hasGitMetadataGlobPattern(evilMeta), true, `hasGitMetadataGlobPattern MUST block Win32 alias: ${evilMeta}`)
+  }
+  for (const safeMeta of ['.github/workflows/ci.yml', 'src/git-utils.js', 'docs/notes.md', 'a.git/file.txt']) {
+    assert.equal(isGitMetadataPath(safeMeta, { baseDir: wtBase }), false, `isGitMetadataPath MUST allow benign path: ${safeMeta}`)
+    assert.equal(hasGitMetadataGlobPattern(safeMeta), false, `hasGitMetadataGlobPattern MUST allow benign path: ${safeMeta}`)
+  }
+  // Also verify symlinked `.git -> gitstore` blocks Win32 trailing-dot `gitstore./hooks/pre-commit`!
+  const winSymBase = join(wtBase, 'winsym')
+  mkdirSync(join(winSymBase, 'gitstore', 'hooks'), { recursive: true })
+  writeFileSync(join(winSymBase, 'gitstore', 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+  let winSymCreated = false
+  try {
+    symlinkSync('gitstore', join(winSymBase, '.git'))
+    winSymCreated = true
+  } catch (err) {
+    if (!['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(err?.code)) throw err
+  }
+  if (winSymCreated) {
+    assert.equal(
+      isGitMetadataPath('gitstore./hooks/pre-commit', { baseDir: winSymBase }),
+      true,
+      'trailing-dot target inside resolved symlinked gitDir MUST be blocked',
+    )
+  }
 })
