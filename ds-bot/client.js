@@ -142,6 +142,7 @@ function importLocaleChunk(chunkKey, defaultImport, attempt) {
   });
 }
 function notifyLocaleChange() {
+  if (!localeChangeListeners) return;
   for (const listener of Array.from(localeChangeListeners)) {
     try {
       listener();
@@ -152,9 +153,9 @@ function notifyLocaleChange() {
 function onLocaleChange(listener) {
   if (typeof listener !== "function") return () => {
   };
-  localeChangeListeners.add(listener);
+  (localeChangeListeners ??= /* @__PURE__ */ new Set()).add(listener);
   return () => {
-    localeChangeListeners.delete(listener);
+    localeChangeListeners?.delete(listener);
   };
 }
 function setLocaleTestHooks(hooks) {
@@ -418,7 +419,7 @@ function mdLabels() {
   }
   return labels;
 }
-var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, customChunkLoader, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, localeChangeListeners, zhTwTools, fill, service, bound, dateLocale, labels;
+var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, customChunkLoader, dshLocaleLoader, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, localeChangeListeners, zhTwTools, fill, service, bound, dateLocale, labels;
 var init_i18n = __esm({
   "src/client/i18n.js"() {
     NAMESPACE = "ds-bot";
@@ -451,6 +452,11 @@ var init_i18n = __esm({
     localeAttempts = /* @__PURE__ */ new Map();
     localeTestHooks = null;
     customChunkLoader = null;
+    dshLocaleLoader = (key, load) => async (attempt = 0) => {
+      const k = key.toUpperCase();
+      const mod = await importLocaleChunk(key, load, attempt);
+      return { dict: mod[k], hostErrors: mod[`HOST_ERRORS_${k}`], dsh: mod[`DSH_${k}`] };
+    };
     LOCALE_LOADERS = {
       zh: async (attempt = 0) => {
         const { ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS } = await importLocaleChunk("zh", () => Promise.resolve().then(() => __toESM(require_zh(), 1)), attempt);
@@ -469,31 +475,16 @@ var init_i18n = __esm({
           toTraditional: toTraditional2
         };
       },
-      ja: async (attempt = 0) => {
-        const { DSH_JA, HOST_ERRORS_JA, JA } = await importLocaleChunk("ja", () => Promise.resolve().then(() => __toESM(require_ja(), 1)), attempt);
-        return { dict: JA, hostErrors: HOST_ERRORS_JA, dsh: DSH_JA };
-      },
-      ko: async (attempt = 0) => {
-        const { DSH_KO, HOST_ERRORS_KO, KO } = await importLocaleChunk("ko", () => Promise.resolve().then(() => __toESM(require_ko(), 1)), attempt);
-        return { dict: KO, hostErrors: HOST_ERRORS_KO, dsh: DSH_KO };
-      },
-      es: async (attempt = 0) => {
-        const { DSH_ES, HOST_ERRORS_ES, ES } = await importLocaleChunk("es", () => Promise.resolve().then(() => __toESM(require_es(), 1)), attempt);
-        return { dict: ES, hostErrors: HOST_ERRORS_ES, dsh: DSH_ES };
-      },
-      fr: async (attempt = 0) => {
-        const { DSH_FR, HOST_ERRORS_FR, FR } = await importLocaleChunk("fr", () => Promise.resolve().then(() => __toESM(require_fr(), 1)), attempt);
-        return { dict: FR, hostErrors: HOST_ERRORS_FR, dsh: DSH_FR };
-      },
-      de: async (attempt = 0) => {
-        const { DSH_DE, HOST_ERRORS_DE, DE } = await importLocaleChunk("de", () => Promise.resolve().then(() => __toESM(require_de(), 1)), attempt);
-        return { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE };
-      }
+      ja: dshLocaleLoader("ja", () => Promise.resolve().then(() => __toESM(require_ja(), 1))),
+      ko: dshLocaleLoader("ko", () => Promise.resolve().then(() => __toESM(require_ko(), 1))),
+      es: dshLocaleLoader("es", () => Promise.resolve().then(() => __toESM(require_es(), 1))),
+      fr: dshLocaleLoader("fr", () => Promise.resolve().then(() => __toESM(require_fr(), 1))),
+      de: dshLocaleLoader("de", () => Promise.resolve().then(() => __toESM(require_de(), 1)))
     };
     loadedPacks = /* @__PURE__ */ new Map();
     pendingLoads = /* @__PURE__ */ new Map();
     activeSyncHooks = /* @__PURE__ */ new Set();
-    localeChangeListeners = /* @__PURE__ */ new Set();
+    localeChangeListeners = null;
     zhTwTools = null;
     fill = (text, params) => params ? text.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match) : text;
     service = null;
@@ -14143,6 +14134,7 @@ function startComputerBridge({
   store,
   onStop,
   onAllowForeground,
+  onLocaleChange: onLocaleChange2,
   appComputer = globalThis.dsBotApp
 }) {
   if (!appComputer) return () => {
@@ -14184,7 +14176,7 @@ function startComputerBridge({
     };
     syncComputer();
     cleanups.push(computer.subscribe(syncComputer));
-    cleanups.push(onLocaleChange(syncComputer));
+    if (typeof onLocaleChange2 === "function") cleanups.push(onLocaleChange2(syncComputer));
     cleanups.push(roster.subscribe(() => {
       const live2 = computer.getSnapshot();
       if ((live2.leases?.length ?? 0) > 0 || Object.values(live2.bots ?? {}).some((entry) => entry?.waitingFor === "user-idle")) {
@@ -105069,7 +105061,8 @@ ${rules.join("\n")}` : rules.join("\n");
     call,
     store,
     onStop: (botId, all) => actions.computerStop(botId, all),
-    onAllowForeground: (botId) => actions.computerAllowForeground(botId)
+    onAllowForeground: (botId) => actions.computerAllowForeground(botId),
+    onLocaleChange
   }), "ds-bot: computer bridge");
   const face2 = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry: registry2, turnClock, live: live2, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame: frame3, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, mergedSessionStatus: sessionStatus.source } });
   const hostDrawsUserText = typeof ctx.uiConversation.userText?.register === "function";

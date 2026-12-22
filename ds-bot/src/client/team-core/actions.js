@@ -4,7 +4,7 @@ import { blockedAddress, browserAddress, createBotBrowsers, serveBrowserReads } 
 import { noteClientError } from '../diagnostics.js'
 import { chatOfSession } from '../draft-keep.js'
 import { sameVersion } from '../dsh-offer.js'
-import { onLocaleChange, t } from '../i18n.js'
+import { t } from '../i18n.js'
 import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
@@ -1384,6 +1384,7 @@ export function startComputerBridge({
   store,
   onStop,
   onAllowForeground,
+  onLocaleChange,
   appComputer = globalThis.dsBotApp,
 }) {
   if (!appComputer) return () => {}
@@ -1425,7 +1426,7 @@ export function startComputerBridge({
     }
     syncComputer()
     cleanups.push(computer.subscribe(syncComputer))
-    cleanups.push(onLocaleChange(syncComputer))
+    if (typeof onLocaleChange === 'function') cleanups.push(onLocaleChange(syncComputer))
     cleanups.push(roster.subscribe(() => {
       const live = computer.getSnapshot()
       if ((live.leases?.length ?? 0) > 0 || Object.values(live.bots ?? {}).some(entry => entry?.waitingFor === 'user-idle')) {

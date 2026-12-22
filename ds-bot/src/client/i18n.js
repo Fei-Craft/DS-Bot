@@ -94,6 +94,12 @@ function importLocaleChunk(chunkKey, defaultImport, attempt) {
   })
 }
 
+const dshLocaleLoader = (key, load) => async (attempt = 0) => {
+  const k = key.toUpperCase()
+  const mod = await importLocaleChunk(key, load, attempt)
+  return { dict: mod[k], hostErrors: mod[`HOST_ERRORS_${k}`], dsh: mod[`DSH_${k}`] }
+}
+
 const LOCALE_LOADERS = {
   zh: async (attempt = 0) => {
     const { ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS } = await importLocaleChunk('zh', () => import('./locales/zh.js'), attempt)
@@ -112,35 +118,21 @@ const LOCALE_LOADERS = {
       toTraditional,
     }
   },
-  ja: async (attempt = 0) => {
-    const { DSH_JA, HOST_ERRORS_JA, JA } = await importLocaleChunk('ja', () => import('./locales/ja.js'), attempt)
-    return { dict: JA, hostErrors: HOST_ERRORS_JA, dsh: DSH_JA }
-  },
-  ko: async (attempt = 0) => {
-    const { DSH_KO, HOST_ERRORS_KO, KO } = await importLocaleChunk('ko', () => import('./locales/ko.js'), attempt)
-    return { dict: KO, hostErrors: HOST_ERRORS_KO, dsh: DSH_KO }
-  },
-  es: async (attempt = 0) => {
-    const { DSH_ES, HOST_ERRORS_ES, ES } = await importLocaleChunk('es', () => import('./locales/es.js'), attempt)
-    return { dict: ES, hostErrors: HOST_ERRORS_ES, dsh: DSH_ES }
-  },
-  fr: async (attempt = 0) => {
-    const { DSH_FR, HOST_ERRORS_FR, FR } = await importLocaleChunk('fr', () => import('./locales/fr.js'), attempt)
-    return { dict: FR, hostErrors: HOST_ERRORS_FR, dsh: DSH_FR }
-  },
-  de: async (attempt = 0) => {
-    const { DSH_DE, HOST_ERRORS_DE, DE } = await importLocaleChunk('de', () => import('./locales/de.js'), attempt)
-    return { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE }
-  },
+  ja: dshLocaleLoader('ja', () => import('./locales/ja.js')),
+  ko: dshLocaleLoader('ko', () => import('./locales/ko.js')),
+  es: dshLocaleLoader('es', () => import('./locales/es.js')),
+  fr: dshLocaleLoader('fr', () => import('./locales/fr.js')),
+  de: dshLocaleLoader('de', () => import('./locales/de.js')),
 }
 
 const loadedPacks = new Map()
 const pendingLoads = new Map()
 const activeSyncHooks = new Set()
-const localeChangeListeners = new Set()
+let localeChangeListeners = null
 let zhTwTools = null
 
 function notifyLocaleChange() {
+  if (!localeChangeListeners) return
   for (const listener of Array.from(localeChangeListeners)) {
     try { listener() } catch { /* ignore listener errors */ }
   }
@@ -148,8 +140,8 @@ function notifyLocaleChange() {
 
 export function onLocaleChange(listener) {
   if (typeof listener !== 'function') return () => {}
-  localeChangeListeners.add(listener)
-  return () => { localeChangeListeners.delete(listener) }
+  ;(localeChangeListeners ??= new Set()).add(listener)
+  return () => { localeChangeListeners?.delete(listener) }
 }
 
 /** Test seam: override locale chunk import / retry timing in unit tests. */
