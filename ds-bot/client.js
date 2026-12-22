@@ -71004,8 +71004,17 @@ function useAgentModels(actions) {
     return Promise.resolve(request2).then(
       (value) => {
         if (tokensRef.current[route] !== token) return value;
-        if (options.workDir !== void 0 && Array.isArray(value)) {
-          setWorkspaceModels((previous) => ({ ...previous, [route]: { workDir: options.workDir, models: value } }));
+        if (options.workDir !== void 0) {
+          if (Array.isArray(value)) {
+            setWorkspaceModels((previous) => ({ ...previous, [route]: { workDir: options.workDir, models: value } }));
+          } else if (options.clearWorkspace === true) {
+            setWorkspaceModels((previous) => {
+              if (!(route in previous)) return previous;
+              const next = { ...previous };
+              delete next[route];
+              return next;
+            });
+          }
         }
         if (refresh) {
           refreshingRef.current.delete(route);

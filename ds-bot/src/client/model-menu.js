@@ -339,8 +339,19 @@ export function useAgentModels(actions) {
     return Promise.resolve(request).then(
       (value) => {
         if (tokensRef.current[route] !== token) return value
-        if (options.workDir !== undefined && Array.isArray(value)) {
-          setWorkspaceModels(previous => ({ ...previous, [route]: { workDir: options.workDir, models: value } }))
+        if (options.workDir !== undefined) {
+          if (Array.isArray(value)) {
+            setWorkspaceModels(previous => ({ ...previous, [route]: { workDir: options.workDir, models: value } }))
+          } else if (options.clearWorkspace === true) {
+            // A normal read reports a failed probe as a fulfilled undefined:
+            // an invalidation re-read must still drop the old identity's list.
+            setWorkspaceModels((previous) => {
+              if (!(route in previous)) return previous
+              const next = { ...previous }
+              delete next[route]
+              return next
+            })
+          }
         }
         if (refresh) {
           refreshingRef.current.delete(route)

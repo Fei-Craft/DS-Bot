@@ -933,6 +933,50 @@ test('a failed workspace re-read after invalidation removes the old choices', as
   view.unmount()
 })
 
+test('a fulfilled undefined invalidation re-read drops old workspace choices', async () => {
+  const codex = 'local-codex-cli'
+  const opencode = 'local-opencode'
+  let fail = false
+  const actions = teamActions({
+    call: async (endpoint, payload) => {
+      if (endpoint === 'local-agent-workspace-keys') return { [opencode]: 1 }
+      if (endpoint === 'local-agent-models') {
+        if (payload.route === opencode && fail) throw new Error('the new identity is not ready')
+        return payload.route === opencode ? [{ id: 'default' }, { id: 'old' }] : [{ id: 'default' }]
+      }
+      if (endpoint === 'efforts') return { efforts: [] }
+      return undefined
+    },
+    after: promise => promise,
+    partFor: value => value,
+    roster: { getSnapshot: () => ({}), set: () => {} },
+    ui: { set: () => {} },
+  })
+  const roster = {
+    models: [
+      { ref: `${codex}/default`, provider: codex, providerName: 'Codex CLI', id: 'default', name: 'CLI default' },
+      { ref: `${opencode}/current`, provider: opencode, providerName: 'OpenCode', id: 'current', name: 'Current' },
+    ],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${codex}/default`, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  await local().props.onExpand(opencode)
+  await settle()
+  assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/old`))
+  fail = true
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.equal(local().props.rosterModels.some(model => model.ref === `${opencode}/old`), false, 'a fulfilled undefined from the normal action must drop the old choices')
+  view.unmount()
+})
+
 test('Classic compact single-CLI picker inherits the same refresh control', async () => {
   const calls = []
   const pending = []
