@@ -7082,6 +7082,33 @@ test('weixin QR login supports im-login-cancel and in-place re-auth preserving p
   )
   assert.equal(conn.enabled, false, 'failed im-update rolls back conn.enabled cleanly')
   s.rt.save = realSave
+
+  // Locked secret store must reject QR start/wait early BEFORE persisting pendingAccountSwap.
+  await s.rt.imEndpoint('im-update', { id: connId, enabled: true })
+  const origStoreStatus = s.rt.secretStoreStatus
+  s.rt.secretStoreStatus = () => ({ mode: 'encrypted', locked: true, source: null })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-start', { platform: 'weixin', connId }),
+    /secrets store is locked/i,
+  )
+  assert.equal(conn.pendingAccountSwap, undefined, 'locked secret store does not write pendingAccountSwap on start')
+  const origWaitLocked = adapters.weixin.loginWait
+  adapters.weixin.loginWait = async () => ({
+    status: 'done',
+    connection: {
+      settings: { baseUrl: 'https://ilink-locked.weixin.qq.com/' },
+      secrets: { token: 'wx-tok-locked' },
+      account: { id: 'bot-locked', name: 'WeChat' },
+    },
+    owner: { id: 'owner-locked', name: 'Owner Locked' },
+  })
+  await assert.rejects(
+    () => s.rt.imEndpoint('im-login-wait', { platform: 'weixin', connId, loginId: 'locked-login' }),
+    /secrets store is locked/i,
+  )
+  assert.equal(conn.pendingAccountSwap, undefined, 'locked secret store does not fence healthy connection with pendingAccountSwap on wait')
+  adapters.weixin.loginWait = origWaitLocked
+  s.rt.secretStoreStatus = origStoreStatus
 })
 
 test('im-retry scopes to chatKey when provided and im-clear-failed does not re-queue dismissed cards', async (t) => {
@@ -7117,6 +7144,25 @@ test('im-retry scopes to chatKey when provided and im-clear-failed does not re-q
   assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [['c1', 'reply u1']])
   const afterScopedRetry = s.rt.imStatusView()[conn.id]?.failedSends ?? []
   assert.deepEqual(afterScopedRetry.map(x => x.chatKey), ['c2'], 'scoped im-retry must not touch other failed chats')
+
+  // Scoped im-retry when runner restarts (adapter non-ready while runner still exists):
+  // fail a new message on c1 while c2 still holds its pre-existing failure, mark adapter retrying,
+  // then retry ONLY c1 — runner restarts, c1 delivers, and c2's pre-existing failure stays untouched.
+  await dm(s, 'u1', 'from u1 again', { chat: { key: 'c1', kind: 'direct', title: 'Alice' } })
+  s.imTurn('a')
+  s.fake.fails.push(Object.assign(new Error('blocked c1 again'), { status: 403, permanent: true }))
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'reply u1 restart' }] } })
+  await s.rt.imWhenIdle()
+  assert.deepEqual((s.rt.imStatusView()[conn.id]?.failedSends ?? []).map(x => x.chatKey).sort(), ['c1', 'c2'])
+  s.fake.handlers.onStatus({ state: 'retrying', error: 'socket blip' })
+  const stopsBefore = s.fake.stopped ?? 0
+  const connectsBefore = s.fake.connects ?? 0
+  s.fake.sent.length = 0
+  await s.rt.imEndpoint('im-retry', { id: conn.id, chatKey: 'c1' })
+  await s.rt.imWhenIdle()
+  assert.ok((s.fake.stopped ?? 0) > stopsBefore && (s.fake.connects ?? 0) > connectsBefore, 'non-ready runner was restarted')
+  assert.deepEqual(s.fake.sent.map(x => [x.chat.key, x.text]), [['c1', 'reply u1 restart']], 'scoped retry across runner restart only retries target chatKey')
+  assert.deepEqual((s.rt.imStatusView()[conn.id]?.failedSends ?? []).map(x => x.chatKey), ['c2'], 'sibling pre-existing failedSends stay untouched after runner restart')
 
   // Clear c2, then fail a pending question card on c1 and Dismiss it via im-clear-failed.
   await s.rt.imEndpoint('im-clear-failed', { id: conn.id, chatKey: 'c2' })

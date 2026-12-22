@@ -96,6 +96,18 @@ function makeStatefulReact() {
       const out = node.type({ ...node.props, children: node.children })
       return expand(out, compPath)
     }
+    if (node.type === 'button' && node.props?.['aria-haspopup'] === 'menu' && node.props?.ref && typeof node.props.ref === 'object' && node.props.ref.current === null) {
+      node.props.ref.current = {
+        getBoundingClientRect: () => ({ left: 40, top: 40, right: 200, bottom: 72, width: 160, height: 32 }),
+        focus() {},
+        contains: () => false,
+        closest: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        children: [],
+        scrollTop: 0,
+      }
+    }
     return { ...node, children: expand(node.children ?? [], `${path}.${node.type}`) }
   }
 
@@ -309,13 +321,27 @@ test('ImPage UX: PlatformTile single button, Credentials edit, WeChat QR re-auth
     const { ImPage } = mod.exports
 
     const calls = []
+    const qrWaiters = new Map()
+    const resolveQrWait = (loginId, answer) => {
+      const waiter = qrWaiters.get(loginId)
+      if (!waiter) throw new Error(`no pending imLoginWait for ${loginId}`)
+      qrWaiters.delete(loginId)
+      waiter(answer)
+    }
     const actions = {
       imUpdate: (id, patch) => { calls.push(['imUpdate', id, patch]); return Promise.resolve(true) },
       imRemove: (id) => { calls.push(['imRemove', id]); return Promise.resolve(true) },
       imRetry: (id, chatKey) => { calls.push(chatKey === undefined ? ['imRetry', id] : ['imRetry', id, chatKey]); return Promise.resolve(true) },
       imClearFailed: (id, chatKey) => { calls.push(['imClearFailed', id, chatKey]); return Promise.resolve(true) },
-      imLoginStart: (payload) => { calls.push(['imLoginStart', payload]); return Promise.resolve({ loginId: `lid-${calls.length}`, qr: 'weixin://qr/test', expiresAt: Date.now() + 60_000 }) },
-      imLoginWait: () => new Promise(() => {}),
+      imLoginStart: (payload) => {
+        const loginId = `lid-${calls.filter(c => c[0] === 'imLoginStart').length + 1}`
+        calls.push(['imLoginStart', payload, loginId])
+        return Promise.resolve({ loginId, qr: `weixin://qr/${loginId}`, expiresAt: Date.now() + 60_000 })
+      },
+      imLoginWait: (payload) => {
+        calls.push(['imLoginWait', payload])
+        return new Promise(resolve => { qrWaiters.set(payload.loginId, resolve) })
+      },
       imLoginCancel: (payload) => { calls.push(['imLoginCancel', payload]); return Promise.resolve(true) },
       openSettings: (...args) => calls.push(['openSettings', ...args]),
     }
@@ -464,17 +490,74 @@ test('ImPage UX: PlatformTile single button, Credentials edit, WeChat QR re-auth
     assert.ok(rescanBtn, 'errored WeChat offers Scan QR again')
     rescanBtn.props.onClick()
     tree = render()
-    await Promise.resolve()
-    assert.equal(calls.at(-1)[0], 'imLoginStart')
-    assert.deepEqual(calls.at(-1)[1], { platform: 'weixin', connId: 'im_wx' })
+    await new Promise(r => setTimeout(r, 0))
+    tree = render()
+    const reauthStart = calls.filter(c => c[0] === 'imLoginStart').at(-1)
+    assert.deepEqual(reauthStart[1], { platform: 'weixin', connId: 'im_wx' })
+    const reauthWait = calls.filter(c => c[0] === 'imLoginWait').at(-1)
+    assert.deepEqual(reauthWait[1], { platform: 'weixin', connId: 'im_wx', loginId: reauthStart[2] })
 
     // Cancelling QR re-auth triggers imLoginCancel on unmount.
     const cancelQr = findAll(tree, n => n.type === 'button' && textOf(n) === 'Cancel')[0]
     cancelQr.props.onClick()
     tree = render()
-    assert.equal(calls.some(c => c[0] === 'imLoginCancel' && c[1].platform === 'weixin'), true)
+    assert.equal(calls.some(c => c[0] === 'imLoginCancel' && c[1].platform === 'weixin' && c[1].loginId === reauthStart[2]), true)
 
-    // 4. WeChat AddView with 0 Bots shows Create a Bot first without calling imLoginStart.
+    // Re-open QR re-auth and complete with { status: 'done' }: closes QR panel cleanly without calling imUpdate.
+    const rescanBtn2 = findAll(tree, n => n.type === 'button' && textOf(n) === 'Scan QR again')[0]
+    rescanBtn2.props.onClick()
+    tree = render()
+    await new Promise(r => setTimeout(r, 0))
+    tree = render()
+    const reauthStart2 = calls.filter(c => c[0] === 'imLoginStart').at(-1)
+    const updatesBeforeDone = calls.filter(c => c[0] === 'imUpdate').length
+    resolveQrWait(reauthStart2[2], { status: 'done', id: 'im_wx' })
+    await new Promise(r => setTimeout(r, 0))
+    tree = render()
+    assert.equal(findAll(tree, n => n.props?.className === 'bt-im-qr-box').length, 0, 'QR box closes after done')
+    assert.equal(calls.filter(c => c[0] === 'imUpdate').length, updatesBeforeDone, 'QR done does not invoke post-done imUpdate')
+
+    // 4. AddView WeChat QR: switching Talks-to Bot cancels the old loginId and restarts QR bound immutably to the new Bot,
+    //    and completing { status: 'done', id } returns to root without any racy post-done imUpdate.
+    const backFromWx = findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back')[0]
+    backFromWx.props.onClick()
+    tree = render()
+    const wxAddTile = findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-im-tile'))[1]
+    wxAddTile.props.onClick()
+    tree = render()
+    await new Promise(r => setTimeout(r, 0))
+    tree = render()
+    const addStart1 = calls.filter(c => c[0] === 'imLoginStart').at(-1)
+    assert.deepEqual(addStart1[1], { platform: 'weixin', botId: 'b1' }, 'initial QR login bound to b1')
+    // Switch Talks-to Bot from b1 to b2 while QR login is pending.
+    const pickerTrigger = findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Talks to')[0]
+    assert.ok(pickerTrigger, 'Talks to picker rendered in WeChat AddView')
+    pickerTrigger.props.onClick()
+    tree = render()
+    tree = render()
+    const writerItem = findAll(tree, n => n.type === 'button' && textOf(n).includes('Writer'))[0]
+    assert.ok(writerItem, 'Writer bot option present in picker')
+    writerItem.props.onClick()
+    tree = render()
+    await new Promise(r => setTimeout(r, 0))
+    tree = render()
+    assert.equal(
+      calls.some(c => c[0] === 'imLoginCancel' && c[1].platform === 'weixin' && c[1].loginId === addStart1[2]),
+      true,
+      'switching Talks-to Bot cancels the previous QR loginId',
+    )
+    const addStart2 = calls.filter(c => c[0] === 'imLoginStart').at(-1)
+    assert.deepEqual(addStart2[1], { platform: 'weixin', botId: 'b2' }, 'fresh QR login bound immutably to b2')
+    const addWait2 = calls.filter(c => c[0] === 'imLoginWait').at(-1)
+    assert.deepEqual(addWait2[1], { platform: 'weixin', botId: 'b2', loginId: addStart2[2] })
+    const updatesBeforeAddDone = calls.filter(c => c[0] === 'imUpdate').length
+    resolveQrWait(addStart2[2], { status: 'done', id: 'im_wx_new' })
+    await new Promise(r => setTimeout(r, 0))
+    tree = render()
+    assert.equal(calls.filter(c => c[0] === 'imUpdate').length, updatesBeforeAddDone, 'completing QR AddView does not call racy post-done imUpdate')
+    assert.equal(findAll(tree, n => n.type === 'button' && typeof n.props?.className === 'string' && n.props.className.includes('bt-im-tile')).length, 2, 'QR done navigates back to IM root')
+
+    // 5. WeChat AddView with 0 Bots shows Create a Bot first without calling imLoginStart.
     harness.unmount()
     calls.length = 0
     const emptyRoster = { ...roster, bots: [], byId: {}, im: { platforms: ['weixin'], connections: [] }, imStatus: {} }

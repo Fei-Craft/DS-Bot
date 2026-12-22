@@ -4348,6 +4348,18 @@ export function install(rt) {
       const targetChatKey = body.chatKey !== undefined && body.chatKey !== null && String(body.chatKey) !== ''
         ? String(body.chatKey)
         : undefined
+      // Snapshot pre-existing failed sends and stopped-send waiters before any
+      // runner restart so a chat-scoped retry only replays sibling chats' live
+      // jobs displaced by stop(conn.id), never unrelated pre-existing failures.
+      const preExistingFailed = new Map()
+      for (const [chatKey, jobs] of failedSends.get(conn.id) ?? []) {
+        preExistingFailed.set(chatKey, new Set(jobs))
+      }
+      const preExistingPending = new Map(pendingSends.get(conn.id) ?? [])
+      const preExistingSendErrors = new Map()
+      for (const [chatKey, entry] of sendStatuses.get(conn.id) ?? []) {
+        if (entry?.error !== undefined) preExistingSendErrors.set(chatKey, entry.error)
+      }
       let restartedRunner = false
       if (statuses.get(conn.id)?.state !== 'ready') {
         if (runners.has(conn.id)) {
@@ -4386,8 +4398,51 @@ export function install(rt) {
           void drain(conn, chatKey)
         }
       }
-      if (targetChatKey !== undefined && !restartedRunner) {
+      const replayDisplacedSibling = (chatKey) => {
+        const priorFailed = preExistingFailed.get(chatKey)
+        const jobs = chats?.get(chatKey)
+        const kept = []
+        const displaced = []
+        if (jobs !== undefined) {
+          for (const job of jobs) {
+            if (priorFailed?.has(job)) kept.push(job)
+            else displaced.push(job)
+          }
+        }
+        const pending = pendingMap?.get(chatKey)
+        const displacedPending = pending !== undefined && pending !== preExistingPending.get(chatKey)
+        if (!displacedPending && displaced.length === 0) return
+        if (displacedPending) {
+          pending.firstRetained = undefined
+          pending.waiter = { conn, runner }
+        }
+        if (jobs !== undefined) {
+          if (kept.length > 0) chats.set(chatKey, kept)
+          else chats.delete(chatKey)
+        }
+        if (kept.length === 0) {
+          setSendStatus(conn.id, chatKey, { state: 'retrying' })
+        } else {
+          const keptError = kept.at(-1)?.failedError ?? preExistingSendErrors.get(chatKey)
+          setSendStatus(conn.id, chatKey, { state: 'error', ...(keptError !== undefined ? { error: keptError } : {}) })
+        }
+        for (const job of displaced) {
+          delete job.failedError
+          delete job.failedPermanent
+          delete job.failedAt
+          enqueue(conn, chatKey, job)
+        }
+      }
+      if (targetChatKey !== undefined) {
         retryChat(targetChatKey)
+        if (restartedRunner) {
+          const siblingKeys = new Set([
+            ...(pendingMap?.keys() ?? []),
+            ...(chats?.keys() ?? []),
+          ])
+          siblingKeys.delete(targetChatKey)
+          for (const chatKey of siblingKeys) replayDisplacedSibling(chatKey)
+        }
       } else {
         const keys = new Set([
           ...(pendingMap?.keys() ?? []),
@@ -4437,6 +4492,9 @@ export function install(rt) {
       const platform = imPlatform(String(body.platform ?? ''))
       const adapter = platform === undefined ? undefined : adapters[platform.id]
       if (platform === undefined || typeof adapter?.loginStart !== 'function') throw new Error('This platform has no QR login')
+      if (rt.secretStoreStatus?.().locked === true) {
+        throw new Error('The secrets store is locked. Unlock it in Settings → Secrets.')
+      }
       const connId = typeof body.connId === 'string' && body.connId.trim() !== '' ? body.connId.trim() : undefined
       if (connId !== undefined) {
         const existing = connections()[connId]
@@ -4483,6 +4541,9 @@ export function install(rt) {
       const env = await envFor({ id: 'im_login', platform: platform.id, settings: {}, secrets: {} }, { get: () => ({}), set: () => {} })
       const login = await adapter.loginWait(String(body.loginId ?? ''), env)
       if (login.status !== 'done') return { status: login.status }
+      if (rt.secretStoreStatus?.().locked === true) {
+        throw new Error('The secrets store is locked. Unlock it in Settings → Secrets.')
+      }
       if (connId !== undefined) {
         const requestedBotId = body.botId !== undefined && body.botId !== null && String(body.botId) !== ''
           ? String(body.botId)
@@ -4492,6 +4553,9 @@ export function install(rt) {
           const conn = connections()[connId]
           if (conn === undefined) throw new Error('No such IM bot')
           if (conn.platform !== platform.id) throw new Error('No such platform')
+          if (rt.secretStoreStatus?.().locked === true) {
+            throw new Error('The secrets store is locked. Unlock it in Settings → Secrets.')
+          }
           const liveBot = requestedBotId !== undefined ? rt.botOf(requestedBotId) : undefined
           if (requestedBotId !== undefined && liveBot === undefined) throw new Error('Choose a Bot first')
           swappingConnections.add(conn.id)

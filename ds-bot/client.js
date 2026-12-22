@@ -94604,14 +94604,12 @@ function QrLogin({ actions, platform, botId = "", connId = null, onDone }) {
   const [login, setLogin] = (0, import_react87.useState)(null);
   const [status, setStatus] = (0, import_react87.useState)("waiting");
   const [error, setError] = (0, import_react87.useState)(null);
-  const botIdRef = (0, import_react87.useRef)(botId);
-  botIdRef.current = botId;
   const onDoneRef = (0, import_react87.useRef)(onDone);
   onDoneRef.current = onDone;
   const actionsRef = (0, import_react87.useRef)(actions);
   actionsRef.current = actions;
   (0, import_react87.useEffect)(() => {
-    if (!connId && !botIdRef.current) return void 0;
+    if (!connId && !botId) return void 0;
     let live2 = true;
     let activeLoginId = null;
     let finished = false;
@@ -94620,7 +94618,7 @@ function QrLogin({ actions, platform, botId = "", connId = null, onDone }) {
     setError(null);
     void (async () => {
       try {
-        const startPayload = connId ? { platform, connId } : { platform, botId: botIdRef.current };
+        const startPayload = connId ? { platform, connId } : { platform, botId };
         const started = await actionsRef.current.imLoginStart(startPayload);
         if (!live2) {
           if (started?.loginId) void Promise.resolve(actionsRef.current.imLoginCancel?.({ platform, loginId: started.loginId })).catch(() => {
@@ -94630,18 +94628,13 @@ function QrLogin({ actions, platform, botId = "", connId = null, onDone }) {
         activeLoginId = started.loginId;
         setLogin(started);
         for (; ; ) {
-          const sentBotId = connId ? void 0 : botIdRef.current;
-          const waitPayload = connId ? { platform, connId, loginId: started.loginId } : { platform, botId: sentBotId, loginId: started.loginId };
+          const waitPayload = connId ? { platform, connId, loginId: started.loginId } : { platform, botId, loginId: started.loginId };
           const answer = await actionsRef.current.imLoginWait(waitPayload);
           if (!live2) return;
           if (answer.status === "done") {
             finished = true;
             activeLoginId = null;
-            if (!connId && answer.id && botIdRef.current && botIdRef.current !== sentBotId) {
-              await Promise.resolve(actionsRef.current.imUpdate?.(answer.id, { botId: botIdRef.current })).catch(() => {
-              });
-            }
-            if (live2) onDoneRef.current?.();
+            onDoneRef.current?.();
             return;
           }
           setStatus(answer.status);
@@ -94664,7 +94657,7 @@ function QrLogin({ actions, platform, botId = "", connId = null, onDone }) {
         });
       }
     };
-  }, [platform, connId, round2]);
+  }, [platform, connId, botId, round2]);
   const expired2 = status === "expired" || error !== null;
   const caption = error ? hostText(error) : status === "scanned" ? t("Scanned — confirm on the phone") : status === "expired" ? t("Code expired") : login ? t("Scan with WeChat") : t("Getting a code…");
   return (0, import_react87.createElement)(
