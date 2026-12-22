@@ -23,6 +23,8 @@ const FILE_MAX_BYTES = 20 * 1024 * 1024
 const SOCKET_TIMEOUT = 30_000
 const PARTS_TTL_MS = 30_000
 const PARTS_MAX = 500
+const PARTS_MAX_SUM = 128
+const PARTS_MAX_BYTES = 4 * 1024 * 1024
 const CHAT_KINDS_MAX = 500
 const GATEWAY_RETRY_DELAYS = [5_000, 15_000]
 const POLICY_ERROR = 'Feishu denied long-connection discovery under its platform policy. Contact Feishu support if the problem persists.'
@@ -63,25 +65,37 @@ const uvarint = (value) => {
   bytes.push(Number(v))
   return bytes
 }
-const field = (number, wire, bytes) => {
-  const tag = uvarint((number << 3) | wire)
-  if (wire === 0) return [...tag, ...uvarint(bytes)]
-  const body = typeof bytes === 'string' ? [...Buffer.from(bytes, 'utf8')] : [...bytes]
-  return [...tag, ...uvarint(body.length), ...body]
+const parseHeaderInt = (raw) => {
+  if (typeof raw !== 'string') return Number.NaN
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return Number.NaN
+  return Number(trimmed)
 }
-const encodeHeader = ({ key, value }) => [...field(1, 2, key), ...field(2, 2, value)]
+
+const field = (number, wire, bytes) => {
+  const tag = Buffer.from(uvarint((number << 3) | wire))
+  if (wire === 0) return Buffer.concat([tag, Buffer.from(uvarint(bytes))])
+  const raw = bytes ?? Buffer.alloc(0)
+  const body = typeof raw === 'string'
+    ? Buffer.from(raw, 'utf8')
+    : Buffer.isBuffer(raw)
+      ? raw
+      : Buffer.from(raw)
+  return Buffer.concat([tag, Buffer.from(uvarint(body.length)), body])
+}
+const encodeHeader = ({ key, value } = {}) => Buffer.concat([field(1, 2, key ?? ''), field(2, 2, value ?? '')])
 export const encodeFrame = (frame) => {
   const out = []
-  if (frame.SeqID !== undefined) out.push(...field(1, 0, frame.SeqID))
-  if (frame.LogID !== undefined) out.push(...field(2, 0, frame.LogID))
-  if (frame.service !== undefined) out.push(...field(3, 0, frame.service))
-  if (frame.method !== undefined) out.push(...field(4, 0, frame.method))
-  for (const header of frame.headers ?? []) out.push(...field(5, 2, encodeHeader(header)))
-  if (frame.payloadEncoding !== undefined) out.push(...field(6, 2, frame.payloadEncoding))
-  if (frame.payloadType !== undefined) out.push(...field(7, 2, frame.payloadType))
-  if (frame.payload !== undefined) out.push(...field(8, 2, frame.payload))
-  if (frame.LogIDNew !== undefined) out.push(...field(9, 2, frame.LogIDNew))
-  return Buffer.from(out)
+  if (frame.SeqID !== undefined) out.push(field(1, 0, frame.SeqID))
+  if (frame.LogID !== undefined) out.push(field(2, 0, frame.LogID))
+  if (frame.service !== undefined) out.push(field(3, 0, frame.service))
+  if (frame.method !== undefined) out.push(field(4, 0, frame.method))
+  for (const header of frame.headers ?? []) out.push(field(5, 2, encodeHeader(header)))
+  if (frame.payloadEncoding !== undefined) out.push(field(6, 2, frame.payloadEncoding))
+  if (frame.payloadType !== undefined) out.push(field(7, 2, frame.payloadType))
+  if (frame.payload !== undefined) out.push(field(8, 2, frame.payload))
+  if (frame.LogIDNew !== undefined) out.push(field(9, 2, frame.LogIDNew))
+  return Buffer.concat(out)
 }
 export const decodeFrame = (buffer) => {
   const frame = { headers: [] }
@@ -110,7 +124,7 @@ export const decodeFrame = (buffer) => {
   }
   const header = (buf) => {
     let index = 0
-    const out = {}
+    const out = { key: '', value: '' }
     const v = () => {
       let value = 0n
       let shift = 0n
@@ -276,14 +290,41 @@ export default {
       }
     }
 
-    const sendFrame = (buffer) => { if (socket?.readyState === 1) socket.send(buffer) }
-    const pong = (frame) => sendFrame(encodeFrame({ ...frame, headers: frame.headers.map(h => h.key === 'type' ? { key: 'type', value: 'pong' } : h), payload: Buffer.from('pong') }))
-    const ack = (frame, ms) => sendFrame(encodeFrame({
-      ...frame,
-      headers: [...frame.headers.filter(h => h.key !== 'biz_rt'), { key: 'biz_rt', value: String(ms) }],
-      payload: Buffer.from(JSON.stringify({ code: 200, headers: {}, data: '' })),
-      payloadType: 'json',
-    }))
+    const sendFrame = (gen, target, buffer) => {
+      if (stopped || generation !== gen || socket !== target || target?.readyState !== 1) return false
+      try {
+        target.send(buffer)
+        return true
+      } catch {
+        retry(gen, 'Feishu could not send a frame')
+        return false
+      }
+    }
+    const pong = (gen, target, frame) => {
+      let encoded
+      try {
+        encoded = encodeFrame({ ...frame, headers: frame.headers.map(h => h.key === 'type' ? { key: 'type', value: 'pong' } : h), payload: Buffer.from('pong') })
+      } catch (error) {
+        env.log?.warn?.('ds-bot im: feishu pong encode failed: %s', error?.message ?? error)
+        return false
+      }
+      return sendFrame(gen, target, encoded)
+    }
+    const ack = (gen, target, frame, ms) => {
+      let encoded
+      try {
+        encoded = encodeFrame({
+          ...frame,
+          headers: [...frame.headers.filter(h => h.key !== 'biz_rt'), { key: 'biz_rt', value: String(ms) }],
+          payload: Buffer.from(JSON.stringify({ code: 200, headers: {}, data: '' })),
+          payloadType: 'json',
+        })
+      } catch (error) {
+        env.log?.warn?.('ds-bot im: feishu ack encode failed: %s', error?.message ?? error)
+        return false
+      }
+      return sendFrame(gen, target, encoded)
+    }
 
     const downloadResource = async (messageId, key, resourceType) => {
       const limit = resourceType === 'image' ? IMAGE_LIMIT : FILE_LIMIT
@@ -574,7 +615,7 @@ export default {
         let frame
         try { frame = decodeFrame(Buffer.from(event.data)) } catch { return }
         const type = frame.headers.find(h => h.key === 'type')?.value
-        if (frame.method === 0 && type === 'ping') { pong(frame); return }
+        if (frame.method === 0 && type === 'ping') { pong(gen, next, frame); return }
         if (frame.method === 0 && type === 'pong') {
           const interval = pingInterval(safeJson(frame.payload?.toString('utf8'))?.PingInterval)
           if (interval !== undefined) { pingEvery = interval; schedulePing() }
@@ -583,28 +624,71 @@ export default {
         if (frame.method === 1 && type === 'reconnect') { retry(gen, 'Feishu requested a reconnect'); return }
         if (frame.method !== 1 || (type !== 'event' && type !== 'card')) return
         const messageId = frame.headers.find(h => h.key === 'message_id')?.value ?? ''
-        const sum = Number(frame.headers.find(h => h.key === 'sum')?.value ?? 1)
-        const seq = Number(frame.headers.find(h => h.key === 'seq')?.value ?? 1)
-        ack(frame, 0)
+        const sumHeader = frame.headers.find(h => h.key === 'sum')?.value
+        const seqHeader = frame.headers.find(h => h.key === 'seq')?.value
+        const sum = sumHeader === undefined ? 1 : parseHeaderInt(sumHeader)
+        const seq = seqHeader === undefined ? Number.NaN : parseHeaderInt(seqHeader)
+        ack(gen, next, frame, 0)
+        if (!current()) return
+        if (!Number.isInteger(sum) || sum < 1 || sum > PARTS_MAX_SUM) {
+          if (messageId !== '') parts.delete(messageId)
+          env.log?.warn?.('ds-bot im: feishu dropped frame with invalid sum %s for %s', String(sumHeader ?? ''), messageId)
+          return
+        }
+        let rawPayload = Buffer.isBuffer(frame.payload) ? frame.payload : Buffer.alloc(0)
         if (sum > 1) {
-          const now = Date.now()
-          for (const [id, entry] of parts) {
-            if (now - entry.at > PARTS_TTL_MS) parts.delete(id)
+          if (messageId === '' || !Number.isInteger(seq) || seq < 0 || seq > sum) {
+            if (messageId !== '') parts.delete(messageId)
+            env.log?.warn?.('ds-bot im: feishu dropped invalid fragment (message_id=%s sum=%d seq=%s)', messageId, sum, String(seqHeader ?? ''))
+            return
           }
-          const held = parts.get(messageId) ?? { received: new Map(), sum, at: now }
+          const now = Date.now()
+          pruneParts(now)
+          const existing = parts.get(messageId)
+          if (existing !== undefined && existing.sum !== sum) {
+            parts.delete(messageId)
+            env.log?.warn?.('ds-bot im: feishu dropped conflicting fragment sum %d !== %d for %s', sum, existing.sum, messageId)
+            return
+          }
+          const held = existing ?? { received: new Map(), sum, bytes: 0, at: now }
+          if ((seq === 0 && held.received.has(sum)) || (seq === sum && held.received.has(0))) {
+            parts.delete(messageId)
+            env.log?.warn?.('ds-bot im: feishu dropped mixed-index fragment seq=%d for %s (sum=%d)', seq, messageId, sum)
+            return
+          }
+          const previous = held.received.get(seq)
+          const nextBytes = held.bytes - (previous?.length ?? 0) + rawPayload.length
+          if (nextBytes > PARTS_MAX_BYTES) {
+            parts.delete(messageId)
+            env.log?.warn?.('ds-bot im: feishu dropped oversized fragmented message %s (%d bytes > %d)', messageId, nextBytes, PARTS_MAX_BYTES)
+            return
+          }
           held.at = now
-          held.received.set(seq, frame.payload)
+          held.bytes = nextBytes
+          held.received.set(seq, rawPayload)
           parts.delete(messageId)
           parts.set(messageId, held)
           while (parts.size > PARTS_MAX) parts.delete(parts.keys().next().value)
           if (held.received.size !== sum) return
-          frame.payload = Buffer.concat([...held.received.keys()].sort((a, b) => a - b).map(s => held.received.get(s)))
+          const seqs = [...held.received.keys()].sort((a, b) => a - b)
           parts.delete(messageId)
+          const validZeroBased = seqs[0] === 0 && seqs[sum - 1] === sum - 1
+          const validOneBased = seqs[0] === 1 && seqs[sum - 1] === sum
+          if (!validZeroBased && !validOneBased) {
+            env.log?.warn?.('ds-bot im: feishu dropped non-contiguous fragments for %s', messageId)
+            return
+          }
+          try {
+            rawPayload = Buffer.concat(seqs.map(s => held.received.get(s) ?? Buffer.alloc(0)))
+          } catch (error) {
+            env.log?.warn?.('ds-bot im: feishu fragment reassembly failed for %s: %s', messageId, error?.message ?? error)
+            return
+          }
         }
         // The frame is already ACKed above: the queue behind a slow download
         // must never delay the protocol, only the chat's own delivery.
         let payload
-        try { payload = JSON.parse(frame.payload.toString('utf8')) } catch (error) {
+        try { payload = JSON.parse(rawPayload.toString('utf8')) } catch (error) {
           env.log?.warn?.('ds-bot im: feishu event failed: %s', error?.message ?? error)
           return
         }
