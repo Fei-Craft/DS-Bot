@@ -102,6 +102,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Quota probing runs the CLI on this computer against its local credentials.
   'local-agent-quota',
   'local-agent-quotas',
+  // Live Realtime voice mints short-lived tokens for local computer audio sessions.
+  'live-realtime-status',
+  'live-realtime-session',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*
