@@ -213,6 +213,7 @@ export function install(rt) {
         resolve(attached)
       }
       const timer = setTimeout(() => done(service !== null), ms)
+      timer.unref?.()
       attachWaiters.add(done)
     })
   }
