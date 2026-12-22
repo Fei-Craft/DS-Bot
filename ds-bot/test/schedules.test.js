@@ -2824,6 +2824,76 @@ test('PR4028-P1-3: schedule-enable refuses bundles targeted by id/version or has
       await new Promise(resolve => setTimeout(resolve, 400))
       assert.equal(listBundleCalls, callsRightAfter, 'self-emitted { reason: "plugin" } from setPluginEnabled must NOT schedule a redundant 250ms reconcile')
     }
+
+    // F5 (P1): loader row omitting bundleName/version resolves owning bundle via `bundle.rows`
+    // so owning-bundle id/version/hash kill-list rules and module version-range rules all refuse.
+    {
+      const ownerBundlePkg = '@deepseek-ai/dsh-automation-bundle'
+      const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-p1-owner-rows-profile-'))
+      const ownerDir = join(profileDir, 'node_modules', ...ownerBundlePkg.split('/'))
+      mkdirSync(ownerDir, { recursive: true })
+      writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ name: 'dsh-profile', dependencies: { [ownerBundlePkg]: '0.2.2' } }))
+      writeFileSync(join(ownerDir, 'package.json'), JSON.stringify({ name: ownerBundlePkg, version: '0.2.2' }))
+      writeFileSync(join(ownerDir, 'index.js'), 'export const ownerBundle = true\n')
+      const { hash: ownerHash } = await hashPluginTree(ownerDir)
+      t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+
+      for (const [label, killEntry] of [
+        ['owning-bundle version', { id: `dsh:${ownerBundlePkg}`, versions: '0.2.2', reason: 'owner bundle revoked' }],
+        ['module version via owner bundle', { id: `dsh:${schedMod}`, versions: '0.2.2', reason: 'module version revoked via owner' }],
+        ['owning-bundle content hash', { id: `dsh:${ownerBundlePkg}`, contentHashes: [ownerHash], reason: 'owner bundle hash revoked' }],
+      ]) {
+        const home = mkdtempSync(join(tmpdir(), 'ds-bot-p1-owner-rows-home-'))
+        writeFileSync(join(home, 'plugin-kill-list.json'), JSON.stringify({
+          schemaVersion: 1,
+          sources: {
+            official: {
+              schemaVersion: 1,
+              issuedAt: new Date().toISOString(),
+              entries: [killEntry],
+            },
+          },
+        }))
+        const pluginCalls = []
+        const pluginManager = {
+          async listPlugins() {
+            return [{ entryId: 'loader-sched', moduleName: schedMod, patchId: 'schedule', enabled: false }]
+          },
+          async listBundles() {
+            return [{
+              name: ownerBundlePkg,
+              version: '0.2.2',
+              source: `${ownerBundlePkg}@0.2.2`,
+              availability: 'profile',
+              installed: true,
+              enabled: true,
+              rows: [{ entryId: 'loader-sched', rowId: 'schedule', moduleName: schedMod }],
+            }]
+          },
+          async setPluginEnabled(id, next) {
+            pluginCalls.push([id, next])
+            return { changed: true, application: 'applied' }
+          },
+        }
+        const ctx = fakeContext({
+          services: {
+            pluginManager,
+            profileContext: { name: 'dsh-shared', dir: profileDir, installAnchor: join(profileDir, 'package.json') },
+          },
+        })
+        const register = ctx.connection.fetch.register
+        ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+        createRuntime(ctx, { home, pluginFetch: async () => { throw new Error('offline in test') } })
+        const call = async (endpoint, payload = {}) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+        t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+        const res = await call('schedule-enable')
+        assert.equal(res.ok, false, `${label}: schedule-enable must refuse when owning bundle resolved via bundle.rows matches kill-list`)
+        assert.equal(res.error?.code, 'bot/refused')
+        assert.match(res.error?.message ?? '', /kill list/i)
+        assert.deepEqual(pluginCalls, [], `${label}: setPluginEnabled must NEVER run`)
+      }
+    }
   }
 
   // Case G (P2-1): in a shared DSH host, an unmanaged oversized automation bundle verifies

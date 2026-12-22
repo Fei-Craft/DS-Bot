@@ -7193,17 +7193,36 @@ function oversizedConsentMessage(hashError) {
         const moduleName = typeof liveRow?.moduleName === 'string' && liveRow.moduleName.trim()
           ? liveRow.moduleName.trim()
           : (typeof row?.moduleName === 'string' && row.moduleName.trim() ? row.moduleName.trim() : null)
+        const modulePkg = moduleName
+          ? (moduleName.startsWith('@')
+            ? (moduleName.split('/').length >= 2 ? moduleName.split('/').slice(0, 2).join('/') : null)
+            : (moduleName.split('/')[0] || null))
+          : null
         const bundleName = typeof liveRow?.bundleName === 'string' && liveRow.bundleName.trim()
           ? liveRow.bundleName.trim()
-          : (typeof liveRow?.bundle === 'string' && liveRow.bundle.trim() ? liveRow.bundle.trim() : null)
+          : (typeof liveRow?.bundle === 'string' && liveRow.bundle.trim()
+            ? liveRow.bundle.trim()
+            : (typeof row?.bundleName === 'string' && row.bundleName.trim()
+              ? row.bundleName.trim()
+              : (typeof row?.bundle === 'string' && row.bundle.trim() ? row.bundle.trim() : null)))
         const patchId = typeof liveRow?.patchId === 'string' && liveRow.patchId.trim()
           ? liveRow.patchId.trim()
           : (typeof row?.patchId === 'string' && row.patchId.trim() ? row.patchId.trim() : null)
-        const backingBundle = (bundleName ? cachedBundles.get(bundleName) : null)
+        // Mirror `bridge.js` owning-bundle resolution: DSH 0.2.2+ `listPlugins()` rows
+        // often omit `bundleName`/`bundle` while `listBundles()` links them via `bundle.rows`.
+        const backingBundle = [...cachedBundles.values()].find(b =>
+          Array.isArray(b?.rows) && b.rows.some(r =>
+            r?.entryId === cleanEntryId
+            || (patchId && r?.rowId === patchId)
+            || (moduleName && r?.moduleName === moduleName),
+          ),
+        )
+          ?? (bundleName ? cachedBundles.get(bundleName) : null)
           ?? (moduleName ? cachedBundles.get(moduleName) : null)
+          ?? (modulePkg ? cachedBundles.get(modulePkg) : null)
           ?? null
-        const pkgName = backingBundle?.name ?? bundleName ?? moduleName ?? null
-        if (pkgName === RESERVED_CUA_BUNDLE) {
+        const pkgName = backingBundle?.name ?? bundleName ?? modulePkg ?? moduleName ?? null
+        if (pkgName === RESERVED_CUA_BUNDLE || modulePkg === RESERVED_CUA_BUNDLE) {
           throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
         }
         if (backingBundle) assertBundlePlatformSupported(backingBundle)
@@ -7214,74 +7233,115 @@ function oversizedConsentMessage(hashError) {
           targetId,
           cleanEntryId,
           moduleName,
+          modulePkg,
           bundleName,
+          backingBundle?.name ?? null,
           patchId,
           pkgName ? `dsh:${pkgName}` : null,
           moduleName ? `dsh:${moduleName}` : null,
+          modulePkg ? `dsh:${modulePkg}` : null,
         ].filter(Boolean))]
         const version = liveRow?.version ?? row?.version ?? backingBundle?.version ?? null
-        const hasHashRule = () => hasHashKillRuleForTarget(killIds, pkgName)
-          || Boolean(moduleName && moduleName !== pkgName && hasHashKillRuleForTarget(killIds, moduleName))
-
-        let contentHash = null
-        let hashError = null
-        let hashedDir = null
-        let needsHash = hasHashRule()
-        if (needsHash) {
-          if (!pkgName) {
-            const errMsg = unverifiableMessage(new Error(`Plugin "${cleanEntryId}" cannot be resolved to an installed package directory for hash kill-list verification.`))
-            runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
-            throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+        const ownerKillIds = [...new Set([
+          targetId,
+          cleanEntryId,
+          bundleName,
+          backingBundle?.name ?? null,
+          patchId,
+          pkgName,
+          pkgName ? `dsh:${pkgName}` : null,
+        ].filter(Boolean))]
+        const moduleOnlyKillIds = [...new Set([
+          moduleName,
+          modulePkg,
+          moduleName ? `dsh:${moduleName}` : null,
+          modulePkg ? `dsh:${modulePkg}` : null,
+        ].filter(Boolean))]
+        const hashTargetedPackages = () => {
+          const matched = []
+          if (pkgName && hasHashKillRuleForTarget(ownerKillIds, pkgName)) matched.push(pkgName)
+          if (modulePkg && modulePkg !== pkgName && hasHashKillRuleForTarget(moduleOnlyKillIds, modulePkg)) {
+            matched.push(modulePkg)
           }
-          const hashed = await contentHashForPackage(pkgName, backingBundle?.source ?? liveRow?.source ?? null, {
-            allowOversized: true,
-            requireInstalledDir: true,
-          })
-          contentHash = hashed.contentHash
-          hashError = hashed.hashError
-          hashedDir = hashed.dir ?? null
+          return matched
         }
-        if (!needsHash && hasHashRule()) {
-          needsHash = true
-          if (!pkgName) {
+        const hasAnyHashRule = () => hasHashKillRuleForTarget(ownerKillIds, pkgName)
+          || Boolean(modulePkg && modulePkg !== pkgName && hasHashKillRuleForTarget(moduleOnlyKillIds, modulePkg))
+          || hasHashKillRuleForTarget(killIds, null)
+
+        /** @type {Map<string, { contentHash: string | null, hashError: Error | null, dir: string | null }>} */
+        const hashedByPkg = new Map()
+        const hashForPkg = async (targetPkg) => {
+          if (hashedByPkg.has(targetPkg)) return
+          const sourceHint = targetPkg === backingBundle?.name
+            ? (backingBundle?.source ?? liveRow?.source ?? null)
+            : (liveRow?.source ?? null)
+          const hashed = await contentHashForPackage(targetPkg, sourceHint, {
+            allowOversized: true,
+            requireInstalledDir: true,
+          })
+          hashedByPkg.set(targetPkg, {
+            contentHash: hashed.contentHash,
+            hashError: hashed.hashError,
+            dir: hashed.dir ?? null,
+          })
+        }
+
+        if (hasAnyHashRule()) {
+          const targets = hashTargetedPackages()
+          if (targets.length === 0) {
             const errMsg = unverifiableMessage(new Error(`Plugin "${cleanEntryId}" cannot be resolved to an installed package directory for hash kill-list verification.`))
             runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
             throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
           }
-          const hashed = await contentHashForPackage(pkgName, backingBundle?.source ?? liveRow?.source ?? null, {
-            allowOversized: true,
-            requireInstalledDir: true,
-          })
-          contentHash = hashed.contentHash
-          hashError = hashed.hashError
-          hashedDir = hashed.dir ?? null
+          for (const targetPkg of targets) await hashForPkg(targetPkg)
+        }
+        // Re-check once after await in case a concurrent catalog refresh landed a new hash kill rule.
+        if (hasAnyHashRule()) {
+          const targets = hashTargetedPackages()
+          if (targets.length === 0) {
+            const errMsg = unverifiableMessage(new Error(`Plugin "${cleanEntryId}" cannot be resolved to an installed package directory for hash kill-list verification.`))
+            runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
+            throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+          }
+          for (const targetPkg of targets) await hashForPkg(targetPkg)
         }
         // Final synchronous kill-list & hash-rule check in the same microtask turn as `setPluginEnabled(true)`.
-        if (!contentHash && hasHashRule()) {
-          const errMsg = unverifiableMessage(
-            hashError ?? new Error('Plugin files could not be verified against a hash revocation rule.'),
-            { shippedWithApp: backingBundle?.availability === 'installation' || isAsarPath(hashedDir) },
-          )
-          runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
-          throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
-        }
-        if (hashError) {
-          const errMsg = unverifiableMessage(hashError, { shippedWithApp: backingBundle?.availability === 'installation' || isAsarPath(hashedDir) })
-          runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
-          throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+        if (hasAnyHashRule()) {
+          const targets = hashTargetedPackages()
+          if (targets.length === 0) {
+            const errMsg = unverifiableMessage(new Error('Plugin files could not be verified against a hash revocation rule.'))
+            runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
+            throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+          }
+          for (const targetPkg of targets) {
+            const entryHash = hashedByPkg.get(targetPkg)
+            if (!entryHash || entryHash.hashError || !entryHash.contentHash) {
+              const errMsg = unverifiableMessage(
+                entryHash?.hashError ?? new Error('Plugin files could not be verified against a newly loaded hash revocation rule.'),
+                { shippedWithApp: backingBundle?.availability === 'installation' || isAsarPath(entryHash?.dir) },
+              )
+              runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
+              throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+            }
+          }
         }
         const candidateIds = new Set(expandKillIds(killIds, { packageName: pkgName }))
-        if (moduleName && moduleName !== pkgName) {
-          for (const id of expandKillIds(killIds, { packageName: moduleName })) candidateIds.add(id)
+        if (modulePkg && modulePkg !== pkgName) {
+          for (const id of expandKillIds(killIds, { packageName: modulePkg })) candidateIds.add(id)
         }
+        const computedHashes = [...new Set([...hashedByPkg.values()].map(v => v.contentHash).filter(Boolean))]
+        const hashValuesToEval = computedHashes.length > 0 ? computedHashes : [null]
         for (const id of candidateIds) {
-          const hit = killListStore.evaluate({ id, version, contentHash })
-          if (hit) {
-            const errMsg = hit.reason
-              ? `Plugin disabled by the kill list: ${hit.reason}`
-              : 'Plugin disabled by the kill list.'
-            runtimeStatus.set(`plugin:${targetId}`, { status: 'killed', error: errMsg })
-            throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+          for (const evalHash of hashValuesToEval) {
+            const hit = killListStore.evaluate({ id, version, contentHash: evalHash })
+            if (hit) {
+              const errMsg = hit.reason
+                ? `Plugin disabled by the kill list: ${hit.reason}`
+                : 'Plugin disabled by the kill list.'
+              runtimeStatus.set(`plugin:${targetId}`, { status: 'killed', error: errMsg })
+              throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+            }
           }
         }
 
