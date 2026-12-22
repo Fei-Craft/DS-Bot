@@ -462,13 +462,13 @@ test('compact SDK is smaller than stock on the same 23 tool schemas', () => {
   const extra = [
     ...definitions,
     { name: 'mcp__catalog__lookup', description: 'Look up an item', parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } },
-    { name: 'message_bot', parameters: { type: 'object' } },
+    { name: 'delegate_work', parameters: { type: 'object' } },
   ]
   const extraSdk = renderCompactSdk(extra, 'hybrid')
   assert.ok(extraSdk.includes('mcp: {'))
   assert.ok(extraSdk.includes('catalog: {'))
   assert.ok(extraSdk.includes('lookup('))
-  assert.ok(!extraSdk.includes('message_bot'))
+  assert.ok(!extraSdk.includes('delegate_work'))
   const native = [{ name: 'read', description: 'UNIQUE_DESCRIPTION', parameters: { type: 'object', properties: { UNIQUE_ARGUMENT: { type: 'string' } } } }]
   const hybrid = renderCompactSdk(native, 'hybrid')
   assert.ok(hybrid.includes('read(') && hybrid.includes('UNIQUE_ARGUMENT?: string') && hybrid.includes('Promise<string>'))
@@ -548,22 +548,22 @@ test('hybrid native calls and nested program calls use the real policy pipeline 
 test('program bindings exclude native-only tools, respect step admission and observe cancellation', async t => {
   const { ctx, agent, register, run } = await boot(t)
   let calls = 0
-  register('message_bot', async () => { calls++; return 'sent' })
+  register('delegate_work', async () => { calls++; return 'sent' })
   register('read', async () => { calls++; return 'read' }, { when: () => false })
   const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
   t.after(() => toolSet.dispose())
-  assert.match(content(await run([program('return await tools.message_bot({})')])), /top-level tool/)
+  assert.match(content(await run([program('return await tools.delegate_work({})')])), /top-level tool/)
   assert.match(content(await run([program('return await tools.read({})')], { toolSet })), /Unknown tool binding/)
-  const cancelled = await run([call('message_bot'), program('return await tools.message_bot({})')], { signal: AbortSignal.abort() })
+  const cancelled = await run([call('delegate_work'), program('return await tools.delegate_work({})')], { signal: AbortSignal.abort() })
   assert.ok(cancelled.results.every(item => item.result.isError))
   assert.equal(calls, 0)
 })
 
 test('code-only exposes native-only capabilities inside code, but refuses direct calls', async t => {
   const { register, run } = await boot(t, { mode: 'code-only' })
-  register('message_bot', async () => 'sent')
-  assert.match(content(await run([program('return await tools.message_bot({})')])), /^sent\n\[Script completed/)
-  assert.ok((await run([call('message_bot')])).results[0].result.isError)
+  register('delegate_work', async () => 'sent')
+  assert.match(content(await run([program('return await tools.delegate_work({})')])), /^sent\n\[Script completed/)
+  assert.ok((await run([call('delegate_work')])).results[0].result.isError)
 })
 
 test('program output and errors are capped before recording while intermediates remain usable', async t => {

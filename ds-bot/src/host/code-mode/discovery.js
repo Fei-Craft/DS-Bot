@@ -45,10 +45,10 @@ function truncateShort(raw, maxChars = MAX_SHORT_DESC_CHARS) {
 }
 
 function tokenize(text) {
-  return String(text ?? '')
+  const matches = String(text ?? '')
     .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
+    .match(/[a-z0-9]+|[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+/g)
+  return matches ? matches.filter(Boolean) : []
 }
 
 function leafOfDotPath(dotPath) {

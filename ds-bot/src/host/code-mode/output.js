@@ -152,6 +152,8 @@ export class ScriptOutputLedger {
     this.sessionLogDir = logDir ? join(logDir, safeSession) : null
     this.logPath = this.sessionLogDir ? join(this.sessionLogDir, `${safeCall}.log`) : null
     this.hasLog = false
+    this.activeLogBytes = 0
+    this.activeLogCapped = false
     this.closed = false
 
     this.echoIndex = new Map()
@@ -171,15 +173,32 @@ export class ScriptOutputLedger {
   writeLogSection(header, body) {
     if (!this.logPath || !this.sessionLogDir) return
     if (!existsSync(this.sessionLogDir)) mkdirSync(this.sessionLogDir, { recursive: true })
+    if (this.activeLogCapped) return
     const safeHeader = this.redact(header)
     const safeBody = this.redact(body)
     const chunk = `## ${safeHeader}\n${safeBody}\n\n`
+    const chunkBytes = Buffer.byteLength(chunk, 'utf8')
+    if (this.activeLogBytes + chunkBytes > this.maxSessionLogBytes) {
+      this.evictSessionLogs(chunkBytes)
+      if (this.activeLogBytes + chunkBytes > this.maxSessionLogBytes) {
+        const notice = `## ${safeHeader}\n[... active script log capped at ${formatByteSize(this.maxSessionLogBytes)}; additional raw entries omitted ...]\n\n`
+        const noticeBytes = Buffer.byteLength(notice, 'utf8')
+        if (this.activeLogBytes + noticeBytes <= this.maxSessionLogBytes) {
+          appendFileSync(this.logPath, notice, 'utf8')
+          this.activeLogBytes += noticeBytes
+          this.hasLog = true
+        }
+        this.activeLogCapped = true
+        return
+      }
+    }
     appendFileSync(this.logPath, chunk, 'utf8')
+    this.activeLogBytes += chunkBytes
     this.hasLog = true
-    this.evictSessionLogs()
+    this.evictSessionLogs(0)
   }
 
-  evictSessionLogs() {
+  evictSessionLogs(reserveBytes = 0) {
     if (!this.sessionLogDir || !existsSync(this.sessionLogDir)) return
     let names
     try {
@@ -197,15 +216,20 @@ export class ScriptOutputLedger {
         if (!info.isFile()) continue
         totalBytes += info.size
         const isActive = !this.closed && fullPath === this.logPath
-        if (!isActive) files.push({ fullPath, size: info.size, mtimeMs: info.mtimeMs })
+        if (isActive) {
+          this.activeLogBytes = info.size
+        } else {
+          files.push({ fullPath, size: info.size, mtimeMs: info.mtimeMs })
+        }
       } catch {
         // Ignore vanished files.
       }
     }
-    if (totalBytes <= this.maxSessionLogBytes) return
+    const targetLimit = Math.max(0, this.maxSessionLogBytes - Math.max(0, reserveBytes))
+    if (totalBytes <= targetLimit) return
     files.sort((a, b) => a.mtimeMs - b.mtimeMs)
     for (const file of files) {
-      if (totalBytes <= this.maxSessionLogBytes) break
+      if (totalBytes <= targetLimit) break
       try {
         unlinkSync(file.fullPath)
         totalBytes -= file.size
@@ -274,17 +298,26 @@ export class ScriptOutputLedger {
     return redacted
   }
 
-  applyEchoCheckDeep(value, seen = new WeakSet()) {
+  applyEchoCheckDeep(value, seen = new Set()) {
     if (typeof value === 'string') return this.applyEchoCheckToString(value)
     if (!value || typeof value !== 'object') return value
     if (seen.has(value)) return '[Circular]'
     seen.add(value)
-    if (Array.isArray(value)) return value.map(item => this.applyEchoCheckDeep(item, seen))
-    const cloned = {}
-    for (const [key, item] of Object.entries(value)) {
-      cloned[key] = this.applyEchoCheckDeep(item, seen)
+    try {
+      if (Array.isArray(value)) return value.map(item => this.applyEchoCheckDeep(item, seen))
+      const cloned = Object.create(null)
+      for (const [key, item] of Object.entries(value)) {
+        Object.defineProperty(cloned, key, {
+          value: this.applyEchoCheckDeep(item, seen),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      }
+      return cloned
+    } finally {
+      seen.delete(value)
     }
-    return cloned
   }
 
   formatTextValue(value, render, checkEcho) {
@@ -310,7 +343,11 @@ export class ScriptOutputLedger {
       return { delivered: false, textOrdinal, logPath: this.hasLog ? this.logPath : null }
     }
 
-    let rendered = this.formatTextValue(value, render, true)
+    const isStructuredObject = render !== 'execute' && value !== null && typeof value === 'object'
+    const echoCheckedValue = isStructuredObject ? this.applyEchoCheckDeep(value) : null
+    let rendered = isStructuredObject
+      ? this.redact(safeJsonEncode(echoCheckedValue, false))
+      : this.formatTextValue(value, render, true)
     let renderedBytes = Buffer.byteLength(rendered, 'utf8')
     const remaining = Math.max(0, this.sharedTextBudget - this.modelTextBytes)
 
@@ -318,9 +355,9 @@ export class ScriptOutputLedger {
       this.writeLogSection(`text ${textOrdinal}`, fullOriginal)
       this.modelOutputCut = true
       const pointer = `## text ${textOrdinal} in ${this.logPath ?? 'log'}`
-      if (render !== 'execute' && value !== null && typeof value === 'object') {
+      if (isStructuredObject) {
         this.compactedPointers.push(pointer)
-        const target = this.applyEchoCheckDeep(value)
+        const target = echoCheckedValue
         if (remaining >= 128) {
           const compacted = compactStructuredValue(target, remaining)
           const compactedText = this.redact(compacted.text)

@@ -684,7 +684,10 @@ export class ScriptWorkerPool {
           return
         }
 
-        const inputBytes = measureLiftedBytes(liftedPayload)
+        const toolDocsBytes = toolDocs && typeof toolDocs === 'object'
+          ? Buffer.byteLength(JSON.stringify(toolDocs), 'utf8')
+          : 0
+        const inputBytes = measureLiftedBytes(liftedPayload) + toolDocsBytes
         const heldElsewhere = this._heldElsewhere(worker)
         const projected = heldElsewhere + worker.heldBytes + inputBytes
         if (projected > this._maxGlobalHeldBytes) {

@@ -360,10 +360,10 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
   }
 
   function tokenizeSearch(text) {
-    return String(text ?? '')
+    const matches = String(text ?? '')
       .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter(Boolean)
+      .match(/[a-z0-9]+|[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+/g)
+    return matches ? matches.filter(Boolean) : []
   }
 
   function deepFreeze(value) {
@@ -514,6 +514,35 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     return out.slice(0, 6)
   }
 
+  function resolveDocsForSelector(sel) {
+    const lower = sel.toLowerCase()
+    if (Object.hasOwn(toolDocsExact, sel)) return [toolDocsExact[sel]]
+    if (Object.hasOwn(toolDocsLower, lower)) return [toolDocsLower[lower]]
+
+    // Exact path match in ALL_TOOLS -> look up canonical doc by tool name.
+    const byExactPath = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      const entry = ALL_TOOLS[i]
+      if (entry.path === sel || entry.path.toLowerCase() === lower || entry.name.toLowerCase() === lower) {
+        const d = toolDocsExact[entry.name]
+        if (typeof d === 'string' && d.length > 0) byExactPath.push(d)
+      }
+    }
+    if (byExactPath.length > 0) return byExactPath
+
+    // Namespace expansion (e.g. "mcp.github", "browser", or "mcp") lazily assembled from canonical per-tool docs.
+    const byNamespace = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      const entry = ALL_TOOLS[i]
+      const nsLower = entry.namespace.toLowerCase()
+      if (nsLower === lower || (lower === 'mcp' && nsLower.indexOf('mcp.') === 0)) {
+        const d = toolDocsExact[entry.name]
+        if (typeof d === 'string' && d.length > 0) byNamespace.push(d)
+      }
+    }
+    return byNamespace
+  }
+
   function describeTool(namesOrPaths) {
     const rawList = Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths]
     const selectors = []
@@ -528,17 +557,14 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     const missing = []
     for (let i = 0; i < selectors.length; i++) {
       const sel = selectors[i]
-      let doc
-      if (Object.hasOwn(toolDocsExact, sel)) {
-        doc = toolDocsExact[sel]
-      } else {
-        const lower = sel.toLowerCase()
-        if (Object.hasOwn(toolDocsLower, lower)) doc = toolDocsLower[lower]
-      }
-      if (typeof doc === 'string' && doc.length > 0) {
-        if (!seenDocs.has(doc)) {
-          seenDocs.add(doc)
-          docs.push(doc)
+      const matched = resolveDocsForSelector(sel)
+      if (matched.length > 0) {
+        for (let j = 0; j < matched.length; j++) {
+          const doc = matched[j]
+          if (!seenDocs.has(doc)) {
+            seenDocs.add(doc)
+            docs.push(doc)
+          }
         }
       } else {
         missing.push(sel)

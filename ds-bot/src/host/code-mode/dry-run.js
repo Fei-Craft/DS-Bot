@@ -323,13 +323,14 @@ export async function dryRunScript({
   unloadedPacks = [],
   timeoutMs = 500,
   signal,
+  alreadyStripped = false,
 } = {}) {
   if (!workerPool || typeof workerPool.runDryRun !== 'function') {
     return { ok: true, truncated: true, errors: [], calls: [], message: '' }
   }
 
   const source = typeof code === 'string' ? code : ''
-  const { code: jsCode } = stripTypeScriptSyntax(source)
+  const jsCode = alreadyStripped ? source : stripTypeScriptSyntax(source).code
   const { effectiveBindings, flatAliases } = expandBindingsWithFlatMcpAliases(bindings)
 
   let dryRes

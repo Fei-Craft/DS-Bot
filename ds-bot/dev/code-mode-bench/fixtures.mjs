@@ -1,5 +1,7 @@
-// Realistic DS-Bot tool catalog fixtures at three scales (minimal, coding-team, power-user)
-// for head-to-head Code Mode architecture benchmarking.
+// Real DS-Bot + DSH tool catalog fixtures for Code Mode benchmarking:
+//   - realChief: Real default DS-Bot Chief toolset (no external MCP servers)
+//   - realTeamWithMcp: Real DS-Bot Bot + 2 MCP servers (GitHub + Postgres)
+//   - syntheticPowerMcp: Explicitly synthetic heavy stress profile (5 MCPs + Browser + Office + Mail)
 
 function makeTool(name, description, properties = {}, required = [], extra = {}) {
   return {
@@ -14,7 +16,7 @@ function makeTool(name, description, properties = {}, required = [], extra = {})
   }
 }
 
-const CORE_TOOLS = [
+const CORE_DSH_TOOLS = [
   makeTool('read', 'Read a UTF-8 text file from the workspace.', {
     path: { type: 'string', description: 'Workspace-relative or absolute file path.' },
     offset: { type: 'integer', description: '1-based starting line number.' },
@@ -45,6 +47,9 @@ const CORE_TOOLS = [
     path: { type: 'string', description: 'Directory or file path.' },
     glob: { type: 'string', description: 'Optional file filter glob.' },
   }, ['pattern']),
+  makeTool('working_directory', 'Inspect or change the working directory for this session.', {
+    path: { type: 'string', description: 'Optional new working directory.' },
+  }),
   makeTool('bash', 'Execute a shell command in the workspace.', {
     description: { type: 'string', description: 'Short active-voice command summary.' },
     command: { type: 'string', description: 'Shell command to execute.' },
@@ -57,9 +62,38 @@ const CORE_TOOLS = [
   makeTool('web_search', 'Search the public web for up-to-date information.', {
     query: { type: 'string', description: 'Search query string.' },
   }, ['query']),
+  makeTool('job_list', 'List background shell jobs and their current statuses.', {}),
+  makeTool('job_output', 'Read recent output and status of a background job.', {
+    jobId: { type: 'string', description: 'Background job identifier.' },
+    waitMs: { type: 'integer', description: 'Optional wait duration in ms.' },
+  }, ['jobId']),
+  makeTool('job_kill', 'Stop a running background job.', {
+    jobId: { type: 'string', description: 'Background job identifier.' },
+  }, ['jobId']),
+  makeTool('todo_write', 'Update the structured task checklist for this session.', {
+    todos: { type: 'array', items: { type: 'object' }, description: 'Checklist items.' },
+  }, ['todos']),
+  makeTool('schedule_create', 'Create a scheduled reminder or recurring job.', {
+    prompt: { type: 'string', description: 'Instruction to execute when triggered.' },
+    rrule: { type: 'string', description: 'Recurrence rule or schedule time.' },
+  }, ['prompt']),
+  makeTool('schedule_list', 'List active schedules for this session.', {}),
+  makeTool('schedule_view', 'Inspect details of a schedule.', {
+    id: { type: 'string', description: 'Schedule identifier.' },
+  }, ['id']),
+  makeTool('schedule_edit', 'Modify, pause, or delete a schedule.', {
+    id: { type: 'string', description: 'Schedule identifier.' },
+    action: { type: 'string', description: 'Action such as pause, resume, delete, update.' },
+  }, ['id', 'action']),
+  makeTool('skill', 'Load a local skill document into context.', {
+    name: { type: 'string', description: 'Skill name.' },
+  }, ['name']),
+  makeTool('present', 'Present a finished deliverable file to the user.', {
+    path: { type: 'string', description: 'Deliverable file path.' },
+  }, ['path']),
 ]
 
-const TEAM_CONTROL_TOOLS = [
+const REAL_DSBOT_TEAM_CONTROL_TOOLS = [
   makeTool('ask_user', 'Ask the user a structured question or approval prompt.', {
     question: { type: 'string', description: 'Question text for the user.' },
     options: { type: 'array', items: { type: 'string' }, description: 'Choice options.' },
@@ -68,29 +102,121 @@ const TEAM_CONTROL_TOOLS = [
     title: { type: 'string', description: 'Card title.' },
     spec: { type: 'object', description: 'Deep View blueprint spec.' },
   }, ['title', 'spec']),
-  makeTool('message_bot', 'Send a direct message to another Bot in the team.', {
+  makeTool('delegate_work', 'Delegate a work item to another Bot in the team.', {
     bot: { type: 'string', description: 'Target Bot name.' },
-    message: { type: 'string', description: 'Message content.' },
-  }, ['bot', 'message']),
+    task: { type: 'string', description: 'Work instructions.' },
+  }, ['bot', 'task']),
+  makeTool('ask_back', 'Ask a clarifying question back to the delegating Bot.', {
+    workId: { type: 'string', description: 'Delegated work identifier.' },
+    question: { type: 'string', description: 'Clarifying question.' },
+  }, ['workId', 'question']),
+  makeTool('answer_work', 'Reply to an ask_back question from a teammate Bot.', {
+    workId: { type: 'string', description: 'Delegated work identifier.' },
+    answer: { type: 'string', description: 'Answer text.' },
+  }, ['workId', 'answer']),
+  makeTool('cancel_work', 'Cancel a delegated work item.', {
+    workId: { type: 'string', description: 'Delegated work identifier.' },
+  }, ['workId']),
+  makeTool('note_bot', 'Send a brief status note to a teammate Bot.', {
+    bot: { type: 'string', description: 'Target Bot name.' },
+    text: { type: 'string', description: 'Note content.' },
+  }, ['bot', 'text']),
+  makeTool('stop_bot', 'Stop a currently busy Bot.', {
+    bot: { type: 'string', description: 'Target Bot name.' },
+  }, ['bot']),
+  makeTool('create_bot', 'Create a new teammate Bot.', {
+    name: { type: 'string', description: 'Bot name.' },
+    role: { type: 'string', description: 'Bot role.' },
+  }, ['name']),
+  makeTool('update_bot', 'Update a teammate Bot profile or settings.', {
+    bot: { type: 'string', description: 'Bot name.' },
+  }, ['bot']),
+  makeTool('create_group', 'Create a team group chat.', {
+    name: { type: 'string', description: 'Group name.' },
+    members: { type: 'array', items: { type: 'string' }, description: 'Member Bot names.' },
+  }, ['name', 'members']),
+  makeTool('update_group', 'Update group members, notice, or mode.', {
+    group: { type: 'string', description: 'Group name.' },
+  }, ['group']),
+  makeTool('delete_group', 'Delete a team group chat.', {
+    group: { type: 'string', description: 'Group name.' },
+  }, ['group']),
+  makeTool('delete_section', 'Delete a sidebar section.', {
+    name: { type: 'string', description: 'Section name.' },
+  }, ['name']),
   makeTool('post_to_group', 'Post a message to a team group chat.', {
     group: { type: 'string', description: 'Exact group chat name.' },
     message: { type: 'string', description: 'Message body.' },
   }, ['group', 'message']),
+  makeTool('group_relay', 'Relay updates to a group chat.', {
+    group: { type: 'string', description: 'Group name.' },
+    text: { type: 'string', description: 'Relay message.' },
+  }, ['group', 'text']),
+  makeTool('group_todo', 'Manage shared group to-do items.', {
+    group: { type: 'string', description: 'Group name.' },
+    action: { type: 'string', description: 'Todo action.' },
+  }, ['group', 'action']),
+  makeTool('group_goal', 'Manage a group goal and milestones.', {
+    group: { type: 'string', description: 'Group name.' },
+    action: { type: 'string', description: 'Goal action.' },
+  }, ['group', 'action']),
+  makeTool('group_task', 'Manage a structured task in a group chat.', {
+    group: { type: 'string', description: 'Group name.' },
+    action: { type: 'string', description: 'Task action.' },
+  }, ['group', 'action']),
+  makeTool('group_schedule_create', 'Create a scheduled message in a group chat.', {
+    group: { type: 'string', description: 'Group name.' },
+    prompt: { type: 'string', description: 'Scheduled prompt.' },
+  }, ['group', 'prompt']),
+  makeTool('schedule_script', 'Create a scheduled script execution.', {
+    code: { type: 'string', description: 'Script code.' },
+  }, ['code']),
+  makeTool('request_secret', 'Ask the user for a secret or API key.', {
+    name: { type: 'string', description: 'Secret key name.' },
+  }, ['name']),
+  makeTool('request_connector', 'Request user authorization for a connector.', {
+    connector: { type: 'string', description: 'Connector name.' },
+  }, ['connector']),
+  makeTool('retry_connector', 'Retry a failed connector connection.', {
+    connector: { type: 'string', description: 'Connector name.' },
+  }, ['connector']),
   makeTool('use_pack', 'Enable a configured capability or MCP pack for this session.', {
     name: { type: 'string', description: 'Pack or server name.' },
   }, ['name']),
-  makeTool('task_start', 'Start a delegated background task for a Bot.', {
-    prompt: { type: 'string', description: 'Task instructions.' },
-    title: { type: 'string', description: 'Short task title.' },
-  }, ['prompt']),
-  makeTool('task_send', 'Send a follow-up message to a running task.', {
-    id: { type: 'string', description: 'Task identifier.' },
-    message: { type: 'string', description: 'Follow-up text.' },
-  }, ['id', 'message']),
+  makeTool('drop_pack', 'Disable a session-loaded pack.', {
+    name: { type: 'string', description: 'Pack name.' },
+  }, ['name']),
+  makeTool('save_capability', 'Save a reusable capability pack.', {
+    name: { type: 'string', description: 'Capability name.' },
+  }, ['name']),
+  makeTool('delete_capability', 'Delete a capability pack.', {
+    name: { type: 'string', description: 'Capability name.' },
+  }, ['name']),
+  makeTool('attach_capability', 'Attach a capability pack to a Bot.', {
+    bot: { type: 'string', description: 'Target Bot.' },
+    name: { type: 'string', description: 'Capability name.' },
+  }, ['bot', 'name']),
+  makeTool('detach_capability', 'Detach a capability pack from a Bot.', {
+    bot: { type: 'string', description: 'Target Bot.' },
+    name: { type: 'string', description: 'Capability name.' },
+  }, ['bot', 'name']),
+  makeTool('open_canvas', 'Open a file or diagram in the side canvas.', {
+    path: { type: 'string', description: 'Target file path.' },
+  }, ['path']),
+  makeTool('open_reader', 'Open a document in the side reader panel.', {
+    path: { type: 'string', description: 'Document path.' },
+  }, ['path']),
+  makeTool('prepare_ds_bot_issue', 'Prepare a structured DS Bot bug report.', {
+    title: { type: 'string', description: 'Issue title.' },
+  }, ['title']),
 ]
 
-const TEAM_DATA_AND_POLL_TOOLS = [
+const REAL_DSBOT_TEAM_DATA_TOOLS = [
   makeTool('list_bots', 'List all Bots and group chats in the team.', {}),
+  makeTool('list_bot_models', 'List available models for Bots.', {}),
+  makeTool('list_capabilities', 'List available capability packs.', {}),
+  makeTool('list_connectors', 'List configured connectors and their status.', {}),
+  makeTool('list_secrets', 'List configured secret keys (names only).', {}),
   makeTool('read_own_chat', 'Search or read earlier turns of this Bot chat.', {
     query: { type: 'string', description: 'Search keywords.' },
     limit: { type: 'integer', description: 'Maximum messages to return.' },
@@ -105,14 +231,9 @@ const TEAM_DATA_AND_POLL_TOOLS = [
   makeTool('bot_remember', 'Persist a durable fact in Bot memory.', {
     fact: { type: 'string', description: 'Fact to remember.' },
   }, ['fact']),
-  makeTool('task_list', 'List background tasks and their current statuses.', {}),
-  makeTool('task_read', 'Read the latest output and status of a background task.', {
-    id: { type: 'string', description: 'Task identifier.' },
-    waitMs: { type: 'integer', description: 'Optional wait timeout in ms.' },
-  }, ['id']),
-  makeTool('task_stop', 'Cancel a running background task.', {
-    id: { type: 'string', description: 'Task identifier.' },
-  }, ['id']),
+  makeTool('bot_forget', 'Remove an outdated fact from Bot memory.', {
+    query: { type: 'string', description: 'Fact to forget.' },
+  }, ['query']),
 ]
 
 function makeMcpServer(server, actions) {
@@ -200,20 +321,19 @@ const SLACK_MCP = makeMcpServer('slack', [
 ])
 
 const BROWSER_TOOLS = [
-  'browser_open', 'browser_click', 'browser_type', 'browser_scroll', 'browser_snapshot',
-  'browser_screenshot', 'browser_eval', 'browser_tabs', 'browser_wait', 'browser_close',
+  'browser_open', 'browser_snapshot', 'browser_click', 'browser_upload', 'browser_type',
+  'browser_select', 'browser_press', 'browser_tabs', 'browser_back', 'browser_screenshot',
+  'browser_handoff', 'browser_resume',
 ].map(name => makeTool(name, `Bot browser action: ${name.replace('browser_', '')} on the active page.`, {
   target: { type: 'string', description: 'Selector, URL, or element ref.' },
   value: { type: 'string', description: 'Optional text or expression.' },
 }))
 
-const OFFICE_AND_COMPUTER_TOOLS = [
-  'office_render', 'office_read_sheet', 'office_write_sheet', 'document_render',
-  'document_convert', 'document_recalculate', 'document_extract', 'document_diff',
-  'computer_screenshot', 'computer_click', 'computer_type', 'computer_key',
-  'mail_list', 'mail_search', 'mail_read', 'mail_send',
+const OFFICE_AND_MAIL_TOOLS = [
+  'office_render', 'office_convert', 'office_recalculate', 'read_document',
+  'mail_search', 'mail_read', 'mail_draft', 'mail_send', 'mail_update',
 ].map(name => makeTool(name, `Capability tool: ${name.replace(/_/g, ' ')}.`, {
-  path: { type: 'string', description: 'Target file, mailbox, or coordinate.' },
+  path: { type: 'string', description: 'Target file or mailbox.' },
   query: { type: 'string', description: 'Optional parameters or content.' },
 }))
 
@@ -229,32 +349,42 @@ export const LATE_MCP_TOOLS = makeMcpServer('sentry', [
 ])
 
 export const PROFILES = {
-  minimal: {
-    name: 'Minimal Bot (18 tools)',
-    tools: [...CORE_TOOLS, ...TEAM_CONTROL_TOOLS, TEAM_DATA_AND_POLL_TOOLS[0]],
-  },
-  coding: {
-    name: 'Coding Team Bot (46 tools: core + team + GitHub + Postgres MCP)',
-    tools: [...CORE_TOOLS, ...TEAM_CONTROL_TOOLS, ...TEAM_DATA_AND_POLL_TOOLS, ...GITHUB_MCP, ...POSTGRES_MCP],
-  },
-  power: {
-    name: 'Power Bot (102 tools: core + team + 5 MCPs + Browser + Office + Mail)',
+  realChief: {
+    name: 'Real DS-Bot Chief Default (no external MCP)',
     tools: [
-      ...CORE_TOOLS,
-      ...TEAM_CONTROL_TOOLS,
-      ...TEAM_DATA_AND_POLL_TOOLS,
+      ...CORE_DSH_TOOLS,
+      ...REAL_DSBOT_TEAM_CONTROL_TOOLS,
+      ...REAL_DSBOT_TEAM_DATA_TOOLS,
+    ],
+  },
+  realTeamWithMcp: {
+    name: 'Real DS-Bot Coding Bot + GitHub & Postgres MCP',
+    tools: [
+      ...CORE_DSH_TOOLS,
+      ...REAL_DSBOT_TEAM_CONTROL_TOOLS,
+      ...REAL_DSBOT_TEAM_DATA_TOOLS,
+      ...GITHUB_MCP,
+      ...POSTGRES_MCP,
+    ],
+  },
+  syntheticPowerMcp: {
+    name: 'Synthetic Heavy Stress Profile (Real DS-Bot + 5 MCPs + Browser + Office + Mail)',
+    tools: [
+      ...CORE_DSH_TOOLS,
+      ...REAL_DSBOT_TEAM_CONTROL_TOOLS,
+      ...REAL_DSBOT_TEAM_DATA_TOOLS,
       ...GITHUB_MCP,
       ...POSTGRES_MCP,
       ...LINEAR_MCP,
       ...NOTION_MCP,
       ...SLACK_MCP,
       ...BROWSER_TOOLS,
-      ...OFFICE_AND_COMPUTER_TOOLS,
+      ...OFFICE_AND_MAIL_TOOLS,
     ],
   },
 }
 
-// 16 realistic LLM-authored script & interaction stress cases to test ergonomics & resilience
+// 16 executable ergonomics & capability test cases using REAL DS-Bot / DSH tool names.
 export const ERGONOMICS_CASES = [
   { id: 'plain_js', label: 'Plain JS async tool call', kind: 'script', code: 'const f = await tools.read({ path: "a.js" });\nreturn f.length;' },
   { id: 'ts_var_annotation', label: 'TypeScript variable type annotations', kind: 'script', code: 'const files: string[] = await tools.glob({ pattern: "**/*.js" });\nconst count: number = files.length;\nreturn count;' },
@@ -267,9 +397,9 @@ export const ERGONOMICS_CASES = [
   { id: 'heredoc_input', label: 'Heredoc multiline // @input: patch', kind: 'script', code: '// @input: body <<\'EOF\'\nconst s = `hello ${world}`;\nEOF\nreturn inputs.body;' },
   { id: 'pi_options_directive', label: 'Pi-style // @options: directive', kind: 'script', code: '// @options: {"timeout_ms": 30000}\nreturn await tools.glob({ pattern: "*.md" });' },
   { id: 'direct_call_sunk', label: 'Habitual top-level direct call to read', kind: 'direct', toolName: 'read' },
-  { id: 'direct_call_control', label: 'Top-level control-plane call (ask_user / message_bot)', kind: 'direct', toolName: 'message_bot' },
-  { id: 'bg_poll_in_code', label: 'Background task polling inside run_code (task_read)', kind: 'script', code: 'const status = await tools.task_read({ id: "t-1" });\nreturn status;' },
-  { id: 'store_load', label: 'Cross-turn store/load without context dump', kind: 'capability', capability: 'storeLoad' },
-  { id: 'structured_parallel_cap', label: 'Structured compaction preserves last item of Promise.all', kind: 'capability', capability: 'structuredTruncate' },
-  { id: 'lazy_longtail_discovery', label: 'On-demand long-tail tool discovery without startup bloat', kind: 'capability', capability: 'lazyDiscovery' },
+  { id: 'direct_call_control', label: 'Top-level control-plane call (delegate_work)', kind: 'direct', toolName: 'delegate_work' },
+  { id: 'bg_poll_in_code', label: 'Background job polling inside run_code (job_output)', kind: 'script', code: 'const status = await tools.job_output({ jobId: "job-1" });\nreturn status;' },
+  { id: 'store_load', label: 'Transactional cross-turn store/load with rollback', kind: 'capability', capability: 'storeLoad' },
+  { id: 'structured_parallel_cap', label: 'Budget-adaptive structured compaction preserves valid JSON & tail', kind: 'capability', capability: 'structuredTruncate' },
+  { id: 'lazy_longtail_discovery', label: 'On-demand long-tail tool discovery without prefix bloat', kind: 'capability', capability: 'lazyDiscovery' },
 ]

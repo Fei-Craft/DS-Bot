@@ -9,18 +9,30 @@ import {
 export { CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, classifyToolTier }
 
 export const TOP_LEVEL_ONLY_TOOLS = new Set([
-  // Interactive / cards
+  // Interactive / cards / handoffs / secrets / connectors / approvals
   'ask_user',
   'ask_user_question',
   'show_view',
+  'present',
   'request_secret',
   'request_connector',
+  'retry_connector',
   'browser_handoff',
+  'browser_resume',
   'computer_handoff',
+  'open_canvas',
+  'open_reader',
+  'open_browser',
   'group_relay',
   'mail_send',
-  // Team / async / packs
-  'message_bot',
+  'approve_agent_action',
+  'prepare_ds_bot_issue',
+  // Team / async / schedules / todos / packs / skills
+  'delegate_work',
+  'ask_back',
+  'answer_work',
+  'cancel_work',
+  'note_bot',
   'post_to_group',
   'list_bots',
   'stop_bot',
@@ -33,13 +45,27 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'group_goal',
   'group_task',
   'group_todo',
-  'task_start',
-  'task_send',
-  'task_stop',
-  'task_list',
-  'task_read',
+  'group_schedule_create',
+  'schedule_script',
+  'schedule_create',
+  'schedule_edit',
+  'todo_write',
+  'create_goal',
+  'update_goal',
+  'save_capability',
+  'delete_capability',
+  'attach_capability',
+  'detach_capability',
+  'job_list',
+  'job_output',
+  'job_kill',
   'use_pack',
   'drop_pack',
+  'skill',
+  'send_message',
+  'interrupt_agent',
+  'team_task_create',
+  'team_task_update',
   // Code mode itself
   'run_code',
   'wait_for_script',
@@ -48,11 +74,13 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
 export const DEFAULT_PROGRAM_TOOLS = new Set([
   'bash',
   'pwsh',
+  'vault_shell',
   'read',
   'read_image',
   'write',
   'edit',
   'apply_patch',
+  'str_replace_editor',
   'glob',
   'grep',
   'working_directory',
@@ -63,13 +91,9 @@ export const DEFAULT_PROGRAM_TOOLS = new Set([
   'bot_remember',
   'bot_forget',
   'bot_recall',
-  'remember',
-  'forget',
-  'recall',
-  'document_render',
-  'document_convert',
-  'document_recalculate',
   'office_render',
+  'office_convert',
+  'office_recalculate',
 ])
 
 export const ADAPTED_RETURN_TYPES = {
@@ -84,9 +108,6 @@ export const ADAPTED_RETURN_TYPES = {
   pwsh: '{ exitCode: number | null; output: string; stderr?: string; signal?: string | null; timedOut?: boolean; jobId?: string; cwd?: string }',
   web_fetch: '{ url: string; statusCode: number; content: string; truncated: boolean }',
   web_search: '{ content?: string; sources: Array<{ url: string; title?: string; snippet?: string }>; truncated: boolean }',
-  task_list: 'Array<{ taskId: string; status: string; title?: string; summary?: string }>',
-  task_read: '{ taskId: string; status: string; output?: string; result?: unknown }',
-  task_stop: '{ ok: boolean; taskId: string; status?: string }',
 }
 
 const MAIL_DATA_TOOLS = new Set(['mail_read', 'mail_search', 'mail_list'])
@@ -173,9 +194,14 @@ export function dotPathForToolName(toolName) {
 }
 
 const NAMESPACE_TEAM_TOOLS = new Set([
-  'message_bot',
+  'delegate_work',
+  'ask_back',
+  'answer_work',
+  'cancel_work',
+  'note_bot',
   'post_to_group',
   'list_bots',
+  'list_bot_models',
   'stop_bot',
   'create_bot',
   'update_bot',
@@ -187,11 +213,36 @@ const NAMESPACE_TEAM_TOOLS = new Set([
   'group_task',
   'group_todo',
   'group_relay',
-  'task_start',
-  'task_send',
-  'task_stop',
-  'task_list',
-  'task_read',
+  'group_schedule_create',
+  'read_own_chat',
+  'read_group_chat',
+  'bot_remember',
+  'bot_recall',
+  'bot_forget',
+  'list_capabilities',
+  'save_capability',
+  'delete_capability',
+  'attach_capability',
+  'detach_capability',
+  'use_pack',
+  'drop_pack',
+  'list_connectors',
+  'request_connector',
+  'retry_connector',
+  'list_secrets',
+  'request_secret',
+  'open_canvas',
+  'open_reader',
+  'prepare_ds_bot_issue',
+  'approve_agent_action',
+  'team_task_create',
+  'team_task_get',
+  'team_task_list',
+  'team_task_update',
+  'list_agents',
+  'send_message',
+  'wait_agent',
+  'interrupt_agent',
 ])
 const NAMESPACE_BROWSER_EXTRAS = new Set(['read_browser', 'open_browser'])
 const NAMESPACE_OFFICE_EXTRAS = new Set(['read_document'])
@@ -206,8 +257,15 @@ export function classifyToolNamespace(toolName) {
   }
   if (name.startsWith('browser_') || NAMESPACE_BROWSER_EXTRAS.has(name)) return 'browser'
   if (name.startsWith('office_') || name.startsWith('document_') || NAMESPACE_OFFICE_EXTRAS.has(name)) return 'office'
-  if (name.startsWith('computer_') || name.startsWith('cua')) return 'computer'
+  if (name.startsWith('computer_') || name === 'cua' || name.startsWith('cua_')) return 'computer'
   if (name.startsWith('mail_')) return 'mail'
+  if (name.startsWith('x_')) return 'x'
+  if (name.startsWith('terminal_') || name.startsWith('user_terminal_')) return 'terminal'
+  if (name.startsWith('session_')) return 'session'
+  if (name.startsWith('schedule_')) return 'schedule'
+  if (name.startsWith('job_')) return 'jobs'
+  if (name.startsWith('plugin_')) return 'plugins'
+  if (name.startsWith('cordis_')) return 'cordis'
   if (NAMESPACE_TEAM_TOOLS.has(name)) return 'team'
   if (DEFAULT_PROGRAM_TOOLS.has(name)) return 'core'
   return 'other'
@@ -244,6 +302,16 @@ export function buildBindings(tools, mode = 'script') {
     .slice()
     .sort((a, b) => cmpCodeUnit(toolNameOf(a), toolNameOf(b)))
 
+  // Reserve all namespace prefixes (e.g. "mcp", "mcp.github") so a custom/plugin
+  // tool literally named "mcp" cannot collide with nested `tools.mcp.<server>.<tool>`.
+  const reservedNamespaces = new Set()
+  for (const tool of selected) {
+    const basePath = rawPathForTool(toolNameOf(tool))
+    for (let i = 1; i < basePath.length; i++) {
+      reservedNamespaces.add(basePath.slice(0, i).join('.'))
+    }
+  }
+
   const usedDotPaths = new Set()
   const bindings = []
 
@@ -252,10 +320,10 @@ export function buildBindings(tools, mode = 'script') {
     const basePath = rawPathForTool(toolName)
     let path = basePath.slice()
     let dotPath = path.join('.')
-    if (usedDotPaths.has(dotPath)) {
+    if (usedDotPaths.has(dotPath) || reservedNamespaces.has(dotPath)) {
       let suffix = 2
       const stem = path[path.length - 1]
-      while (usedDotPaths.has(dotPath)) {
+      while (usedDotPaths.has(dotPath) || reservedNamespaces.has(dotPath)) {
         path = [...basePath.slice(0, -1), `${stem}_${suffix}`]
         dotPath = path.join('.')
         suffix++
@@ -517,16 +585,26 @@ export function toolFingerprint(tool) {
 }
 
 function buildBindingTree(bindings, toolMap) {
-  const root = new Map()
+  const makeNode = () => ({ children: new Map(), leaf: null })
+  const root = makeNode()
   for (const binding of bindings) {
     let cursor = root
     for (let i = 0; i < binding.path.length - 1; i++) {
       const seg = binding.path[i]
-      if (!cursor.has(seg)) cursor.set(seg, new Map())
-      cursor = cursor.get(seg)
+      let child = cursor.children.get(seg)
+      if (!child) {
+        child = makeNode()
+        cursor.children.set(seg, child)
+      }
+      cursor = child
     }
-    const leaf = binding.path[binding.path.length - 1]
-    cursor.set(leaf, { binding, tool: toolMap.get(binding.toolName) })
+    const leafName = binding.path[binding.path.length - 1]
+    let leafNode = cursor.children.get(leafName)
+    if (!leafNode) {
+      leafNode = makeNode()
+      cursor.children.set(leafName, leafNode)
+    }
+    leafNode.leaf = { binding, tool: toolMap.get(binding.toolName) }
   }
   return root
 }
@@ -599,11 +677,26 @@ function renderMethodLines(leafName, tool, { indent, includeParamDocs, fingerpri
   return lines
 }
 
-function renderTreeNodes(nodeMap, { indent, mode, foldMcpInHybrid, includeFingerprint, forceParamDocs }) {
+function renderTreeNodes(node, { indent, mode, foldMcpInHybrid, includeFingerprint, forceParamDocs }) {
+  const entries = node instanceof Map ? node.entries() : node.children.entries()
   const lines = []
-  for (const [key, entry] of nodeMap.entries()) {
-    if (entry instanceof Map) {
+  for (const [key, entry] of entries) {
+    const hasChildren = entry?.children instanceof Map && entry.children.size > 0
+    const hasLeaf = Boolean(entry?.leaf)
+    if (hasChildren) {
       lines.push(`${indent}${formatPropKey(key)}: {`)
+      if (hasLeaf) {
+        const { tool } = entry.leaf
+        const isDirectInHybrid = mode === 'hybrid' && isDirectTool(tool, mode, { foldMcpInHybrid })
+        const includeParamDocs = forceParamDocs || !isDirectInHybrid
+        const fingerprint = includeFingerprint ? toolFingerprint(tool) : undefined
+        const leafLines = renderMethodLines('__call__', tool, {
+          indent: `${indent}  `,
+          includeParamDocs,
+          fingerprint,
+        })
+        lines.push(...leafLines.map(line => line.replace(/^(\s*)__call__\(/, '$1(')))
+      }
       lines.push(
         ...renderTreeNodes(entry, {
           indent: `${indent}  `,
@@ -614,8 +707,8 @@ function renderTreeNodes(nodeMap, { indent, mode, foldMcpInHybrid, includeFinger
         }),
       )
       lines.push(`${indent}};`)
-    } else {
-      const { tool } = entry
+    } else if (hasLeaf) {
+      const { tool } = entry.leaf
       const isDirectInHybrid = mode === 'hybrid' && isDirectTool(tool, mode, { foldMcpInHybrid })
       const includeParamDocs = forceParamDocs || !isDirectInHybrid
       const fingerprint = includeFingerprint ? toolFingerprint(tool) : undefined
@@ -625,10 +718,31 @@ function renderTreeNodes(nodeMap, { indent, mode, foldMcpInHybrid, includeFinger
   return lines
 }
 
-function buildGuidance(mode) {
+const PREFERRED_CONTROL_EXAMPLES = [
+  'ask_user',
+  'show_view',
+  'delegate_work',
+  'ask_back',
+  'post_to_group',
+  'todo_write',
+  'schedule_create',
+  'tool_search',
+]
+
+function buildGuidance(mode, visibleTools = []) {
   if (mode === 'layered') {
+    const visibleNames = new Set(
+      (Array.isArray(visibleTools) ? visibleTools : [])
+        .map(toolNameOf)
+        .filter(Boolean),
+    )
+    const examples = visibleNames.size > 0
+      ? PREFERRED_CONTROL_EXAMPLES.filter(name => name === 'tool_search' || visibleNames.has(name))
+      : ['ask_user', 'show_view', 'delegate_work', 'post_to_group', 'tool_search']
+    const shownExamples = examples.length > 0 ? examples.slice(0, 6) : ['tool_search']
+    const exampleText = shownExamples.map(name => `\`${name}\``).join(', ')
     return [
-      'Call control-plane tools (`ask_user`, `show_view`, `message_bot`, `post_to_group`, `task_start`, `tool_search`) directly.',
+      `Call control-plane tools (${exampleText}) directly.`,
       'Orchestrate core file, search, shell, web, memory, polling tools, and unlocked long-tail tools inside `run_code` (batch independent read-only calls with `Promise.all([...])`).',
       '- Use `store(key, value, desc?)` / `load(key)` / `storeKeys()` for cross-turn state without dumping large intermediate data into chat context.',
       '- Use `ALL_TOOLS`, `searchTools(query)`, and `describeTool(name)` for in-script tool introspection; both `tools.mcp.<server>.<tool>(args)` and `tools["mcp__<server>__<tool>"](args)` work.',
@@ -655,7 +769,7 @@ export function renderScriptSdk(tools, { mode = 'script', includeGuidance = true
   const toolMap = new Map(list.map(tool => [toolNameOf(tool), tool]))
 
   const parts = []
-  if (includeGuidance) parts.push(buildGuidance(mode))
+  if (includeGuidance) parts.push(buildGuidance(mode, list))
 
   if (mode === 'layered') {
     const hotDataTools = []

@@ -42,6 +42,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const HEX_ID_RE = /^(?:0x)?[0-9a-f]{16,128}$/i
 const PREFIXED_ID_RE = /^(?:sha(?:1|256|384|512):[0-9a-f]{16,128}|(?:req|res|msg|call|tool|run|ses|session|job|task|bot|grp|group|usr|user|org|doc|file|id|pk|sk|ghp|tok|trace|span)[_-][A-Za-z0-9._-]{8,220})$/i
 
+function defineOwn(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
 function clampUtf8Head(buf, maxBytes) {
   let i = Math.min(Math.max(0, Math.floor(maxBytes)), buf.length)
   if (i >= buf.length) return buf.length
@@ -110,11 +119,11 @@ function normalizeClone(value, seen = new Set()) {
     if (Array.isArray(value)) {
       return value.map(item => normalizeClone(item, seen))
     }
-    const out = {}
+    const out = Object.create(null)
     for (const key of Object.keys(value)) {
       const item = value[key]
       if (item === undefined || typeof item === 'function' || typeof item === 'symbol') continue
-      out[key] = normalizeClone(item, seen)
+      defineOwn(out, key, normalizeClone(item, seen))
     }
     return out
   } finally {
@@ -148,6 +157,38 @@ function shortenLeafString(str, { maxShort, maxPreservedChars, headChars, tailCh
   return `${head}…[+${omitted} chars]…${tail}`
 }
 
+function measureStructureStats(value, seen = new Set()) {
+  const stats = { maxStringLen: 0, maxArrayLen: 0, maxObjectKeys: 0 }
+  function visit(node) {
+    if (typeof node === 'string') {
+      if (node.length > stats.maxStringLen) stats.maxStringLen = node.length
+      return
+    }
+    if (node === null || typeof node !== 'object') return
+    if (node instanceof Error) {
+      const len = String(node.message ?? '').length
+      if (len > stats.maxStringLen) stats.maxStringLen = len
+      return
+    }
+    if (seen.has(node)) return
+    seen.add(node)
+    try {
+      if (Array.isArray(node)) {
+        if (node.length > stats.maxArrayLen) stats.maxArrayLen = node.length
+        for (let i = 0; i < node.length; i += 1) visit(node[i])
+      } else {
+        const keys = Object.keys(node)
+        if (keys.length > stats.maxObjectKeys) stats.maxObjectKeys = keys.length
+        for (let i = 0; i < keys.length; i += 1) visit(node[keys[i]])
+      }
+    } finally {
+      seen.delete(node)
+    }
+  }
+  visit(value)
+  return stats
+}
+
 function applyStage1(value, opts, seen = new Set()) {
   if (typeof value === 'string') return shortenLeafString(value, opts)
   if (typeof value === 'bigint') return value.toString()
@@ -164,11 +205,11 @@ function applyStage1(value, opts, seen = new Set()) {
     if (Array.isArray(value)) {
       return value.map(item => applyStage1(item, opts, seen))
     }
-    const out = {}
+    const out = Object.create(null)
     for (const key of Object.keys(value)) {
       const item = value[key]
       if (item === undefined || typeof item === 'function' || typeof item === 'symbol') continue
-      out[key] = applyStage1(item, opts, seen)
+      defineOwn(out, key, applyStage1(item, opts, seen))
     }
     return out
   } finally {
@@ -191,9 +232,9 @@ function applyStage2(value, headItems, tailItems) {
     return [...head, marker, ...tail]
   }
   if (isOmissionMarkerObject(value)) return value
-  const out = {}
+  const out = Object.create(null)
   for (const key of Object.keys(value)) {
-    out[key] = applyStage2(value[key], headItems, tailItems)
+    defineOwn(out, key, applyStage2(value[key], headItems, tailItems))
   }
   return out
 }
@@ -206,22 +247,22 @@ function applyStage3(value, headKeys, tailKeys) {
   if (isOmissionMarkerObject(value)) return value
   const keys = Object.keys(value)
   if (keys.length <= headKeys + tailKeys) {
-    const out = {}
+    const out = Object.create(null)
     for (const key of keys) {
-      out[key] = applyStage3(value[key], headKeys, tailKeys)
+      defineOwn(out, key, applyStage3(value[key], headKeys, tailKeys))
     }
     return out
   }
   const omitted = keys.length - headKeys - tailKeys
-  const out = {}
+  const out = Object.create(null)
   for (const key of keys.slice(0, headKeys)) {
-    out[key] = applyStage3(value[key], headKeys, tailKeys)
+    defineOwn(out, key, applyStage3(value[key], headKeys, tailKeys))
   }
-  out.__omittedKeys = omitted
+  defineOwn(out, '__omittedKeys', omitted)
   const tailStart = tailKeys > 0 ? keys.length - tailKeys : keys.length
   for (const key of keys.slice(tailStart)) {
     if (key === '__omittedKeys') continue
-    out[key] = applyStage3(value[key], headKeys, tailKeys)
+    defineOwn(out, key, applyStage3(value[key], headKeys, tailKeys))
   }
   return out
 }
@@ -239,9 +280,9 @@ function applyStage4(value, maxDepth, depth = 0) {
   if (depth >= maxDepth) {
     return `[Object (${keys.length} keys)]`
   }
-  const out = {}
+  const out = Object.create(null)
   for (const key of keys) {
-    out[key] = applyStage4(value[key], maxDepth, depth + 1)
+    defineOwn(out, key, applyStage4(value[key], maxDepth, depth + 1))
   }
   return out
 }
@@ -257,26 +298,42 @@ function buildResult(value, text, stage, originalBytes) {
   }
 }
 
-function dedupePairs(pairs) {
-  const seen = new Set()
-  const out = []
-  for (const pair of pairs) {
-    const key = `${pair[0]}:${pair[1]}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(pair)
+function makeStage1Opts(capChars, maxPreservedChars, explicitHead, explicitTail, preserveStringLength) {
+  if (capChars <= preserveStringLength) {
+    return {
+      maxShort: preserveStringLength,
+      maxPreservedChars,
+      headChars: Math.max(16, Math.floor(explicitHead ?? preserveStringLength * 0.4)),
+      tailChars: Math.max(12, Math.floor(explicitTail ?? preserveStringLength * 0.25)),
+    }
   }
-  return out
+  const usable = Math.max(32, capChars - 22)
+  return {
+    maxShort: capChars,
+    maxPreservedChars,
+    headChars: Math.max(16, Math.floor(usable * 0.65)),
+    tailChars: Math.max(12, usable - Math.floor(usable * 0.65)),
+  }
 }
 
 export function compactStructuredValue(value, maxBytes, options = {}) {
   const budget = Math.max(0, Math.floor(Number.isFinite(maxBytes) ? maxBytes : 0))
   const pretty = options.pretty === true
   const preserveStringLength = Math.max(24, Math.floor(options.preserveStringLength ?? DEFAULT_PRESERVE_STRING_LENGTH))
-  const headArrayItems = Math.max(1, Math.floor(options.headArrayItems ?? DEFAULT_HEAD_ARRAY_ITEMS))
-  const tailArrayItems = Math.max(1, Math.floor(options.tailArrayItems ?? DEFAULT_TAIL_ARRAY_ITEMS))
-  const headObjectKeys = Math.max(1, Math.floor(options.headObjectKeys ?? DEFAULT_HEAD_OBJECT_KEYS))
-  const tailObjectKeys = Math.max(1, Math.floor(options.tailObjectKeys ?? DEFAULT_TAIL_OBJECT_KEYS))
+  const hasExplicitArrayCap = options.headArrayItems !== undefined || options.tailArrayItems !== undefined
+  const explicitHeadArray = hasExplicitArrayCap
+    ? Math.max(1, Math.floor(options.headArrayItems ?? DEFAULT_HEAD_ARRAY_ITEMS))
+    : null
+  const explicitTailArray = hasExplicitArrayCap
+    ? Math.max(0, Math.floor(options.tailArrayItems ?? DEFAULT_TAIL_ARRAY_ITEMS))
+    : null
+  const hasExplicitObjectCap = options.headObjectKeys !== undefined || options.tailObjectKeys !== undefined
+  const explicitHeadKeys = hasExplicitObjectCap
+    ? Math.max(1, Math.floor(options.headObjectKeys ?? DEFAULT_HEAD_OBJECT_KEYS))
+    : null
+  const explicitTailKeys = hasExplicitObjectCap
+    ? Math.max(0, Math.floor(options.tailObjectKeys ?? DEFAULT_TAIL_OBJECT_KEYS))
+    : null
   const maxDepth = Math.max(0, Math.floor(options.maxDepth ?? DEFAULT_MAX_DEPTH))
 
   const rawText = serializeValue(value, pretty)
@@ -287,52 +344,141 @@ export function compactStructuredValue(value, maxBytes, options = {}) {
     return buildResult(value, rawText, 0, originalBytes)
   }
 
-  // Stage 1: Shorten long leaf strings while preserving short strings, bounded URLs/paths, and IDs.
-  const headChars = Math.max(16, Math.floor(options.headStringChars ?? preserveStringLength * 0.4))
-  const tailChars = Math.max(12, Math.floor(options.tailStringChars ?? preserveStringLength * 0.25))
+  const stats = measureStructureStats(value)
   const maxPreservedChars = Math.min(
     DEFAULT_MAX_PRESERVED_URI_CHARS,
     Math.max(preserveStringLength, Math.floor(budget * 0.25)),
   )
-  const stage1Value = applyStage1(value, { maxShort: preserveStringLength, maxPreservedChars, headChars, tailChars })
-  const stage1Text = serializeValue(stage1Value, pretty)
-  if (utf8Bytes(stage1Text) <= budget) {
-    return buildResult(stage1Value, stage1Text, 1, originalBytes)
+
+  // Stage 1: Budget-adaptive leaf string shortening (maximizes kept text within budget,
+  // while preserving short strings, bounded URLs/paths, and IDs).
+  const minStage1Opts = makeStage1Opts(
+    preserveStringLength,
+    maxPreservedChars,
+    options.headStringChars,
+    options.tailStringChars,
+    preserveStringLength,
+  )
+  const minStage1Value = applyStage1(value, minStage1Opts)
+  const minStage1Text = serializeValue(minStage1Value, pretty)
+  if (utf8Bytes(minStage1Text) <= budget) {
+    // Expand leaf-string cap via binary search so large log fields utilize the available
+    // budget (e.g. ~63 KiB of a 64 KiB budget) instead of collapsing to 160 chars.
+    let bestValue = minStage1Value
+    let bestText = minStage1Text
+    if (
+      options.headStringChars === undefined
+      && options.tailStringChars === undefined
+      && stats.maxStringLen > preserveStringLength
+    ) {
+      let lo = preserveStringLength
+      let hi = Math.min(stats.maxStringLen, budget)
+      while (lo <= hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        if (mid <= preserveStringLength) {
+          lo = mid + 1
+          continue
+        }
+        const candidateOpts = makeStage1Opts(mid, maxPreservedChars, undefined, undefined, preserveStringLength)
+        const candidate = applyStage1(value, candidateOpts)
+        const candidateText = serializeValue(candidate, pretty)
+        if (utf8Bytes(candidateText) <= budget) {
+          bestValue = candidate
+          bestText = candidateText
+          lo = mid + 1
+        } else {
+          hi = mid - 1
+        }
+      }
+    }
+    return buildResult(bestValue, bestText, 1, originalBytes)
   }
 
-  // Stage 2: Trim middle elements of arrays, preserving head + tail (e.g. Promise.all results).
-  const arrayWindows = dedupePairs([
-    [headArrayItems, tailArrayItems],
-    [3, 3],
-    [2, 2],
-    [1, 1],
-  ])
+  const stage1Value = minStage1Value
+
+  // Stage 2: Budget-adaptive array head+tail trimming (keeps as many head+tail items as
+  // fit in budget instead of hard-clamping large arrays to 5+5 items).
   let stage2Value = stage1Value
-  for (const [h, t] of arrayWindows) {
-    const candidate = applyStage2(stage1Value, h, t)
-    const candidateText = serializeValue(candidate, pretty)
-    stage2Value = candidate
-    if (utf8Bytes(candidateText) <= budget) {
-      return buildResult(candidate, candidateText, 2, originalBytes)
+  if (stats.maxArrayLen > 2) {
+    const maxTotalKeep = hasExplicitArrayCap
+      ? Math.min(stats.maxArrayLen - 1, explicitHeadArray + explicitTailArray)
+      : Math.max(2, stats.maxArrayLen - 1)
+    const splitArrayKeep = (totalKeep) => {
+      if (hasExplicitArrayCap) {
+        const h = Math.min(explicitHeadArray, Math.max(1, Math.ceil(totalKeep * (explicitHeadArray / Math.max(1, explicitHeadArray + explicitTailArray)))))
+        const t = Math.min(explicitTailArray, Math.max(0, totalKeep - h))
+        return [h, t]
+      }
+      const h = Math.ceil(totalKeep / 2)
+      const t = totalKeep - h
+      return [h, t]
     }
+
+    const minCandidate = applyStage2(stage1Value, 1, 1)
+    const minCandidateText = serializeValue(minCandidate, pretty)
+    if (utf8Bytes(minCandidateText) <= budget) {
+      let bestValue = minCandidate
+      let bestText = minCandidateText
+      let lo = 2
+      let hi = maxTotalKeep
+      while (lo <= hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        const [h, t] = splitArrayKeep(mid)
+        const candidate = applyStage2(stage1Value, h, t)
+        const candidateText = serializeValue(candidate, pretty)
+        if (utf8Bytes(candidateText) <= budget) {
+          bestValue = candidate
+          bestText = candidateText
+          lo = mid + 1
+        } else {
+          hi = mid - 1
+        }
+      }
+      return buildResult(bestValue, bestText, 2, originalBytes)
+    }
+    stage2Value = minCandidate
   }
 
-  // Stage 3: Trim middle keys of wide objects, preserving first + last keys.
-  const keyWindows = dedupePairs([
-    [headObjectKeys, tailObjectKeys],
-    [4, 2],
-    [3, 2],
-    [2, 1],
-    [1, 1],
-  ])
+  // Stage 3: Budget-adaptive wide object key trimming (keeps maximum head+tail keys).
   let stage3Value = stage2Value
-  for (const [h, t] of keyWindows) {
-    const candidate = applyStage3(stage2Value, h, t)
-    const candidateText = serializeValue(candidate, pretty)
-    stage3Value = candidate
-    if (utf8Bytes(candidateText) <= budget) {
-      return buildResult(candidate, candidateText, 3, originalBytes)
+  if (stats.maxObjectKeys > 2) {
+    const maxKeyKeep = hasExplicitObjectCap
+      ? Math.min(stats.maxObjectKeys - 1, explicitHeadKeys + explicitTailKeys)
+      : Math.max(2, stats.maxObjectKeys - 1)
+    const splitKeyKeep = (totalKeep) => {
+      if (hasExplicitObjectCap) {
+        const h = Math.min(explicitHeadKeys, Math.max(1, Math.ceil(totalKeep * (explicitHeadKeys / Math.max(1, explicitHeadKeys + explicitTailKeys)))))
+        const t = Math.min(explicitTailKeys, Math.max(0, totalKeep - h))
+        return [h, t]
+      }
+      const h = Math.max(1, Math.ceil(totalKeep * 0.6))
+      const t = Math.max(1, totalKeep - h)
+      return [h, t]
     }
+
+    const minCandidate = applyStage3(stage2Value, 1, 1)
+    const minCandidateText = serializeValue(minCandidate, pretty)
+    if (utf8Bytes(minCandidateText) <= budget) {
+      let bestValue = minCandidate
+      let bestText = minCandidateText
+      let lo = 2
+      let hi = maxKeyKeep
+      while (lo <= hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        const [h, t] = splitKeyKeep(mid)
+        const candidate = applyStage3(stage2Value, h, t)
+        const candidateText = serializeValue(candidate, pretty)
+        if (utf8Bytes(candidateText) <= budget) {
+          bestValue = candidate
+          bestText = candidateText
+          lo = mid + 1
+        } else {
+          hi = mid - 1
+        }
+      }
+      return buildResult(bestValue, bestText, 3, originalBytes)
+    }
+    stage3Value = minCandidate
   }
 
   // Stage 4: Collapse deeply nested structures (depth > maxDepth), then fall back to UTF-8 head/tail cap.

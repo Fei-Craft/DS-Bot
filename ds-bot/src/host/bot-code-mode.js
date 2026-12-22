@@ -197,12 +197,24 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     } catch { /* Agent context is already disposing or replaced */ }
   }
 
+  const sanitizeStoreKey = raw => String(raw ?? 'default').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120) || 'default'
+
+  const storeKeyFor = id => {
+    const taskOwner = rt.taskOwners?.get?.(id)
+    if (taskOwner?.taskId) return `task-${taskOwner.taskId}`
+    const groupOwner = rt.groupOwners?.get?.(id)
+    if (groupOwner?.roomId && groupOwner?.botId) return `group-${groupOwner.roomId}-${groupOwner.botId}`
+    const chatBotId = rt.chatOwners?.get?.(id)
+    if (chatBotId) return `bot-${chatBotId}`
+    const pastOwner = rt.pastOwners?.get?.(id)
+    if (pastOwner?.roomId && pastOwner?.botId) return `group-${pastOwner.roomId}-${pastOwner.botId}`
+    if (pastOwner?.botId) return `bot-${pastOwner.botId}`
+    return `session-${id}`
+  }
+
   const disposeSessionManager = id => {
-    const store = sessionStores.get(id)
-    if (store !== undefined) {
-      sessionStores.delete(id)
-      try { store.clear() } catch {}
-    }
+    // Only stop active/background script runs here; keep durable ScriptSessionStore intact
+    // across mode off->on toggles, part rollovers (new sessionId), idle unloads, and restarts.
     const manager = managers.get(id)
     if (manager === undefined) return
     managers.delete(id)
@@ -248,10 +260,18 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   }
 
   const getSessionStore = id => {
-    let store = sessionStores.get(id)
+    const key = storeKeyFor(id)
+    let store = sessionStores.get(key)
     if (store === undefined) {
-      store = new ScriptSessionStore({ redact: rt.redactSecrets })
-      sessionStores.set(id, store)
+      const filePath = rt.home ? join(rt.home, 'script-stores', `${sanitizeStoreKey(key)}.json`) : undefined
+      store = new ScriptSessionStore({
+        redact: rt.redactSecrets,
+        filePath,
+        onPersistError: (op, error) => {
+          rt.warn?.('ds-bot: failed to %s code-mode store for %s: %s', op, key, error)
+        },
+      })
+      sessionStores.set(key, store)
     }
     return store
   }

@@ -146,15 +146,15 @@ const SAMPLE_TOOLS = [
     },
   },
   {
-    name: 'message_bot',
-    description: 'Send a direct message to another bot.',
+    name: 'delegate_work',
+    description: 'Delegate work to another bot.',
     parameters: {
       type: 'object',
       properties: {
-        botId: { type: 'string', description: 'Target bot ID' },
-        text: { type: 'string', description: 'Message body' },
+        bot: { type: 'string', description: 'Target bot name' },
+        task: { type: 'string', description: 'Work instructions' },
       },
-      required: ['botId', 'text'],
+      required: ['bot', 'task'],
     },
   },
   {
@@ -414,8 +414,8 @@ describe('discovery.js', () => {
     assert.equal(byName.get('computer_screenshot').namespace, 'computer')
     assert.equal(byName.get('cua_click').namespace, 'computer')
     assert.equal(byName.get('mail_search').namespace, 'mail')
-    assert.equal(byName.get('message_bot').namespace, 'team')
-    assert.equal(byName.get('list_connectors').namespace, 'other')
+    assert.equal(byName.get('delegate_work').namespace, 'team')
+    assert.equal(byName.get('list_connectors').namespace, 'team')
     assert.equal(byName.get('ask_user').namespace, 'other')
 
     for (const entry of catalogA) {

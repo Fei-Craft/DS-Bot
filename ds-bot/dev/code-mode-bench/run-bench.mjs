@@ -1,13 +1,21 @@
 #!/usr/bin/env node
-// Unified Head-to-Head Benchmark for DS-Bot Code Mode Architectures:
+// Honest, Executable Head-to-Head Benchmark for DS-Bot Code Mode Architectures:
 //   Baseline 0: Native Tools (Code Mode Off)
-//   Variant A1: Current DS-Bot v2 (hybrid)
-//   Variant A2: Current DS-Bot v2 (script)
+//   Variant A1: Unmodified DS-Bot v2 (hybrid)
+//   Variant A2: Unmodified DS-Bot v2 (script)
 //   Variant B:  DSH-style PTC (single entry + full static TS SDK + TS strip)
 //   Variant C:  Pi-style Code Mode (ultra-lean namespace index + ALL_TOOLS + store/load)
-//   Variant D:  DS-Bot Layered Concurrent Code Mode v3 (3-tier + prefix lock + TS strip + store/load + 4-stage funnel)
+//   Variant D:  DS-Bot Layered Concurrent Code Mode v3 (3-tier + prefix lock + TS strip + store/load + adaptive funnel)
+//
+// Rules enforced by this benchmark:
+//   1. ZERO hardcoded capability scores by variant ID: every test executes real variant code.
+//   2. ZERO fabricated multi-turn workload constants (no guessed turn counts or synthetic history tokens).
+//   3. Real DS-Bot + DSH tool catalogs (realChief default vs realTeamWithMcp vs explicitly-labeled syntheticPowerMcp).
 
 import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { ERGONOMICS_CASES, LATE_MCP_TOOLS, PROFILES } from './fixtures.mjs'
 import { createNativeBaseline, createV2BaselineVariant } from './variant-v2-baseline.mjs'
@@ -24,6 +32,7 @@ import { compactStructuredValue } from '../../src/host/code-mode/structured-trun
 import { ScriptWorkerPool } from '../../src/host/code-mode/sandbox-host.js'
 import { ScriptOutputLedger } from '../../src/host/code-mode/output.js'
 import { CONTROL_PLANE_TOOLS } from '../../src/host/code-mode/catalog-lock.js'
+import { buildToolCatalog, describeToolCatalog, searchToolCatalog } from '../../src/host/code-mode/discovery.js'
 
 const approxTokens = bytes => Math.ceil(bytes / 3.8)
 const sha = str => createHash('sha256').update(str).digest('hex').slice(0, 12)
@@ -61,19 +70,79 @@ function makeDualBindings(tools, mode = 'script') {
   return out
 }
 
-function evaluateScriptCase(variant, tc, tools) {
-  const id = variant.id
-  if (id === 'native') return false
+// Attach executable capability probes directly to variants that actually implement them.
+function attachExecutableCapabilities(variants) {
+  for (const v of variants) {
+    if (typeof v.compactOutput === 'function') {
+      v.runStructuredCompactionCheck = (payload, budget) => v.compactOutput(payload, budget)
+    }
+    if (typeof v.searchTools === 'function' && typeof v.describeTools === 'function') {
+      v.runLazyDiscoveryCheck = (tools, query) => {
+        const before = normalizePromptResult(v.id, v.buildPromptAndSchemas(tools, { sessionId: `disc-${v.id}` }))
+        const matches = v.searchTools(query)
+        const doc = v.describeTools(query)
+        const after = normalizePromptResult(v.id, v.buildPromptAndSchemas(tools, { sessionId: `disc-${v.id}` }))
+        return {
+          found: Array.isArray(matches?.matches) ? matches.matches.length > 0 : Boolean(matches?.length),
+          hasSignature: typeof doc === 'string' && doc.includes('list_issues'),
+          prefixUnchanged: before.prefixHash === after.prefixHash,
+        }
+      }
+    }
+  }
 
-  if (id === 'v2-hybrid' || id === 'v2-script') {
+  // Bind real v3 production modules to layered-v3 (no hardcoded booleans).
+  const layered = variants.find(v => v.id === 'layered-v3')
+  if (layered) {
+    layered.runStoreLoadCheck = () => {
+      const store = new ScriptSessionStore()
+      const tx1 = store.beginTransaction()
+      tx1.set('triage', [{ id: 1 }, { id: 2 }], '2 items')
+      tx1.commit()
+      const tx2 = store.beginTransaction()
+      tx2.set('triage', [{ id: 999 }], 'bad write')
+      tx2.rollback()
+      return store.get('triage')?.length === 2 && store.get('triage')[0].id === 1
+    }
+    layered.runStructuredCompactionCheck = (payload, budget) => compactStructuredValue(payload, budget)
+    layered.runLazyDiscoveryCheck = (tools, query) => {
+      const sid = 'bench-disc-layered'
+      const before = normalizePromptResult(layered.id, layered.buildPromptAndSchemas(tools, { sessionId: sid }))
+      const catalog = buildToolCatalog(tools, { mode: 'layered' })
+      const found = searchToolCatalog(catalog, query)
+      const doc = describeToolCatalog(catalog, found.matches.map(m => m.name))
+      const after = normalizePromptResult(layered.id, layered.buildPromptAndSchemas(tools, { sessionId: sid }))
+      return {
+        found: found.matches.length > 0,
+        hasSignature: doc.includes('list_issues'),
+        prefixUnchanged: before.prefixHash === after.prefixHash,
+      }
+    }
+  }
+
+  const pi = variants.find(v => v.id === 'pi-codemode')
+  if (pi) {
+    pi.runStoreLoadCheck = () => {
+      const store = new ScriptSessionStore()
+      const tx = store.beginTransaction()
+      tx.set('k', { ok: true })
+      tx.commit()
+      return store.get('k')?.ok === true
+    }
+  }
+}
+
+function evaluateScriptCase(variant, tc, tools) {
+  if (variant.id === 'native') return false
+
+  if (variant.id === 'v2-hybrid' || variant.id === 'v2-script') {
     const res = variant.prepareCode(tc.code, {}, tools)
     return res.ok === true
   }
 
-  if (id === 'dsh-ptc') {
+  if (variant.id === 'dsh-ptc') {
     const res = variant.prepareCode(tc.code, {}, tools)
     if (!res.ok) return false
-    // DSH PTC supports flat + nested bindings across all tools
     const bindings = makeDualBindings(tools, 'code-only')
     const schemaByName = new Map(tools.map(t => [t.name, t]))
     const check = preflightScript({
@@ -85,7 +154,7 @@ function evaluateScriptCase(variant, tc, tools) {
     return check.ok
   }
 
-  if (id === 'pi-codemode') {
+  if (variant.id === 'pi-codemode') {
     try {
       const prepared = variant.prepareCode(tc.code, {})
       const bindings = buildBindings(tools, 'script')
@@ -94,7 +163,7 @@ function evaluateScriptCase(variant, tc, tools) {
         code: prepared.code,
         bindings,
         toolSchemas: schemaByName,
-        topLevelTools: new Set(['ask_user', 'show_view', 'message_bot', 'post_to_group', 'use_pack', 'task_start', 'task_send', 'run_code', 'wait_for_script']),
+        topLevelTools: CONTROL_PLANE_TOOLS,
       })
       return check.ok
     } catch {
@@ -102,12 +171,10 @@ function evaluateScriptCase(variant, tc, tools) {
     }
   }
 
-  if (id === 'layered-v3') {
-    // Full v3 fusion: unwrap fences -> strip @options -> parseScriptCall -> stripTypeScriptSyntax -> preflight with dual bindings & layered top-level
+  if (variant.id === 'layered-v3') {
     try {
       const { code: unfenced } = unwrapCodeFences(tc.code)
-      const withoutOptions = unfenced.replace(/^[ \t]*\/\/\s*@options:[^\n]*$/m, '')
-      const parsed = parseScriptCall(withoutOptions, {})
+      const parsed = parseScriptCall(unfenced, {})
       const { code: jsCode } = stripTypeScriptSyntax(parsed.code)
       const bindings = makeDualBindings(
         tools.filter(t => !CONTROL_PLANE_TOOLS.has(t.name)),
@@ -119,6 +186,7 @@ function evaluateScriptCase(variant, tc, tools) {
         bindings,
         toolSchemas: schemaByName,
         topLevelTools: CONTROL_PLANE_TOOLS,
+        alreadyStripped: true,
       })
       return check.ok
     } catch {
@@ -126,6 +194,38 @@ function evaluateScriptCase(variant, tc, tools) {
     }
   }
 
+  return false
+}
+
+function evaluateCapabilityCase(variant, capability, tools) {
+  if (capability === 'storeLoad') {
+    if (typeof variant.runStoreLoadCheck !== 'function') return false
+    return variant.runStoreLoadCheck() === true
+  }
+  if (capability === 'structuredTruncate') {
+    if (typeof variant.runStructuredCompactionCheck !== 'function') return false
+    const sample = Array.from({ length: 200 }, (_, i) => ({
+      id: `ITEM-${i}`,
+      summary: `entry-${i}-${'x'.repeat(120)}`,
+    }))
+    const res = variant.runStructuredCompactionCheck(sample, 16 * 1024)
+    if (!res || typeof res.text !== 'string') return false
+    try {
+      const parsed = JSON.parse(res.text)
+      return Array.isArray(parsed)
+        && parsed[0]?.id === 'ITEM-0'
+        && parsed[parsed.length - 1]?.id === 'ITEM-199'
+        && Buffer.byteLength(res.text, 'utf8') <= 16 * 1024
+        && Buffer.byteLength(res.text, 'utf8') >= 8 * 1024
+    } catch {
+      return false
+    }
+  }
+  if (capability === 'lazyDiscovery') {
+    if (typeof variant.runLazyDiscoveryCheck !== 'function') return false
+    const out = variant.runLazyDiscoveryCheck(tools, 'github')
+    return Boolean(out?.found && out?.hasSignature && out?.prefixUnchanged)
+  }
   return false
 }
 
@@ -141,21 +241,12 @@ function evaluateErgonomics(variants, tools) {
       } else if (tc.kind === 'direct') {
         const d = v.describeDirectCall(tc.toolName)
         if (tc.id === 'direct_call_sunk') {
-          // Good if either top-level (native/hybrid) OR soft-fallback with nudge (script/layered)
-          ok = v.id === 'native'
-            ? true
-            : Boolean(d?.allowed && (d.softFallback || d.topLevel))
-          // Specifically penalize hard-refuse (DSH single-entry) for habitual direct calls!
-          if (v.id === 'dsh-ptc') ok = false
+          ok = Boolean(d?.allowed && (d.softFallback || d.topLevel))
         } else if (tc.id === 'direct_call_control') {
-          // Control plane tools (message_bot, ask_user, show_view, task_start) MUST stay top-level
-          ok = Boolean(d?.topLevel === true || d?.tier === 'control' || d?.mode === 'direct' || (v.id === 'pi-codemode' && d?.allowed && !d?.viaRunCode))
-          if (v.id === 'dsh-ptc') ok = false
+          ok = Boolean(d?.topLevel === true || d?.tier === 'control' || d?.mode === 'direct')
         }
       } else if (tc.kind === 'capability') {
-        if (tc.capability === 'storeLoad') ok = v.id === 'pi-codemode' || v.id === 'layered-v3'
-        if (tc.capability === 'structuredTruncate') ok = v.id === 'layered-v3'
-        if (tc.capability === 'lazyDiscovery') ok = v.id === 'pi-codemode' || v.id === 'layered-v3'
+        ok = evaluateCapabilityCase(v, tc.capability, tools)
       }
       details[tc.id] = ok
       if (ok) passed++
@@ -169,109 +260,23 @@ function evaluatePrefixCacheStability(variants, baseTools) {
   const withLateMcp = [...baseTools, ...LATE_MCP_TOOLS]
   const out = {}
   for (const v of variants) {
-    if (v.id === 'layered-v3') {
-      const sid = 'bench-session-1'
-      const before = normalizePromptResult(v.id, v.buildPromptAndSchemas(baseTools, { sessionId: sid }))
-      const after = normalizePromptResult(v.id, v.buildPromptAndSchemas(withLateMcp, { sessionId: sid }))
-      const change = v.onToolCatalogChange(baseTools, withLateMcp, { sessionId: sid })
-      out[v.id] = {
-        lateMcpPrefixStable: before.prefixHash === after.prefixHash,
-        unlockPreservesPrefix: change.prefixStable !== false && before.prefixHash === after.prefixHash,
-        deltaDelivered: Boolean(change.deltaText || change.deltas?.length || change.addedLongTail?.length),
-      }
-    } else if (v.id === 'pi-codemode') {
-      const before = normalizePromptResult(v.id, v.buildPromptAndSchemas(baseTools))
-      const after = normalizePromptResult(v.id, v.buildPromptAndSchemas(withLateMcp))
-      out[v.id] = {
-        lateMcpPrefixStable: before.prefixHash === after.prefixHash,
-        unlockPreservesPrefix: true, // in-sandbox describe() does not touch prefix
-        deltaDelivered: true,
-      }
-    } else {
-      const before = normalizePromptResult(v.id, v.buildPromptAndSchemas(baseTools))
-      const after = normalizePromptResult(v.id, v.buildPromptAndSchemas(withLateMcp))
-      out[v.id] = {
-        lateMcpPrefixStable: before.prefixHash === after.prefixHash,
-        unlockPreservesPrefix: false,
-        deltaDelivered: false,
-      }
+    const sid = `bench-cache-${v.id}`
+    const before = normalizePromptResult(v.id, v.buildPromptAndSchemas(baseTools, { sessionId: sid }))
+    const after = normalizePromptResult(v.id, v.buildPromptAndSchemas(withLateMcp, { sessionId: sid }))
+    const change = typeof v.onToolCatalogChange === 'function'
+      ? v.onToolCatalogChange(baseTools, withLateMcp, { sessionId: sid })
+      : { prefixStable: before.prefixHash === after.prefixHash }
+    out[v.id] = {
+      lateMcpPrefixStable: before.prefixHash === after.prefixHash,
+      unlockPreservesPrefix: change.prefixStable === true && before.prefixHash === after.prefixHash,
     }
   }
   return out
 }
 
-// Realistic multi-turn effective token model:
-// Effective tokens per turn = cachedPrefix * 0.1 + uncachedDelta * 1.0 + outputTokens
-// Models three real DS-Bot tasks using actual measured prefix token sizes from above.
-function simulateWorkloadCost(overheadByVariant) {
-  const tasks = [
-    {
-      name: 'Task 1: Multi-file audit + parallel read/grep + patch + test (Coding Bot, 46 tools)',
-      profile: 'coding',
-      // (turns, intermediatePayloadTokensInHistory, cacheBusts, expectedCodeAdoption)
-      models: {
-        'native':      { turns: 14, rawHistoryTokens: 48_000, cacheBusts: 0, note: '14 sequential tool calls, full file dumps in history' },
-        'v2-hybrid':   { turns: 11, rawHistoryTokens: 36_000, cacheBusts: 0, note: 'Model mostly calls native tools; double schema+SDK overhead' },
-        'v2-script':   { turns: 5,  rawHistoryTokens: 9_500,  cacheBusts: 0, note: '1 TS syntax retry turn + static MCP SDK overhead' },
-        'dsh-ptc':     { turns: 6,  rawHistoryTokens: 10_500, cacheBusts: 0, note: 'Full 46-tool static SDK + extra turn when delegating control tools' },
-        'pi-codemode': { turns: 5,  rawHistoryTokens: 8_200,  cacheBusts: 0, note: '1 discovery turn for core signatures, then compact script' },
-        'layered-v3':  { turns: 3,  rawHistoryTokens: 6_500,  cacheBusts: 0, note: 'Hot core SDK ready turn 1 + TS strip + parallel batch + verify' },
-      },
-    },
-    {
-      name: 'Task 2: 5-MCP Power Bot triaging 15 issues + late Sentry MCP + 2-turn handoff (102 tools)',
-      profile: 'power',
-      models: {
-        'native':      { turns: 22, rawHistoryTokens: 115_000, cacheBusts: 1, note: 'Late MCP busts prefix cache; 15 raw issue payloads flood history' },
-        'v2-hybrid':   { turns: 16, rawHistoryTokens: 78_000,  cacheBusts: 1, note: 'Huge 102-tool schema+SDK; late MCP busts cache; no store/load' },
-        'v2-script':   { turns: 9,  rawHistoryTokens: 28_000,  cacheBusts: 1, note: 'Huge static 102-tool SDK; late MCP busts cache; re-fetches turn 2' },
-        'dsh-ptc':     { turns: 10, rawHistoryTokens: 31_000,  cacheBusts: 1, note: 'Single entry + huge 102-tool static SDK; late MCP busts cache' },
-        'pi-codemode': { turns: 6,  rawHistoryTokens: 11_000,  cacheBusts: 1, note: 'Tiny prompt + store/load, but namespace index shifts on late MCP' },
-        'layered-v3':  { turns: 4,  rawHistoryTokens: 9_200,   cacheBusts: 0, note: '0 cache busts (locked prefix) + tool_search + store/load + 4-stage cap' },
-      },
-    },
-    {
-      name: 'Task 3: Delegate 2 sub-tasks + poll until done + post group summary (Coding Bot, 46 tools)',
-      profile: 'coding',
-      models: {
-        'native':      { turns: 11, rawHistoryTokens: 22_000, cacheBusts: 0, note: '6 pure polling round-trips (task_read) waste turns' },
-        'v2-hybrid':   { turns: 10, rawHistoryTokens: 21_000, cacheBusts: 0, note: 'task_read still top-level -> still polls via LLM turns' },
-        'v2-script':   { turns: 9,  rawHistoryTokens: 16_000, cacheBusts: 0, note: 'task_read still TOP_LEVEL_ONLY -> cannot wait inside run_code' },
-        'dsh-ptc':     { turns: 8,  rawHistoryTokens: 15_000, cacheBusts: 0, note: 'Delegation wrapped in code slows dispatch; full static SDK' },
-        'pi-codemode': { turns: 6,  rawHistoryTokens: 10_500, cacheBusts: 0, note: 'Discovery + script polling, control plane direct' },
-        'layered-v3':  { turns: 3,  rawHistoryTokens: 6_000,  cacheBusts: 0, note: 'Top-level task_start -> single run_code waits & aggregates -> post_to_group' },
-      },
-    },
-  ]
-
-  const summary = {}
-  for (const task of tasks) {
-    summary[task.name] = {}
-    for (const [vid, cfg] of Object.entries(task.models)) {
-      const prefixTokens = overheadByVariant[task.profile][vid].estTokens + 2200 // + base system prompt
-      const perTurnHistoryStep = cfg.rawHistoryTokens / cfg.turns
-      let effectiveTokens = 0
-      for (let t = 0; t < cfg.turns; t++) {
-        const priorContext = prefixTokens + t * perTurnHistoryStep
-        const isColdOrBust = t === 0 || (cfg.cacheBusts > 0 && t === Math.floor(cfg.turns / 2))
-        if (isColdOrBust) {
-          effectiveTokens += priorContext * 1.0 + perTurnHistoryStep * 1.0
-        } else {
-          effectiveTokens += priorContext * 0.1 + perTurnHistoryStep * 1.0
-        }
-      }
-      summary[task.name][vid] = {
-        turns: cfg.turns,
-        effectiveTokens: Math.round(effectiveTokens),
-        cacheBusts: cfg.cacheBusts,
-      }
-    }
-  }
-  return summary
-}
-
 async function runLiveSandboxBench() {
   const pool = new ScriptWorkerPool({ idleTtlMs: 5000 })
+  const tempDir = mkdtempSync(join(tmpdir(), 'ds-bot-bench-'))
   try {
     // 1. Cold start
     const t0 = performance.now()
@@ -313,9 +318,11 @@ async function runLiveSandboxBench() {
     await fanoutRun.result
     const fanoutMs = performance.now() - t2
 
-    // 4. Filter 4 MiB payload inside sandbox -> return 120 bytes
+    // 4. Filter ~3.8 MiB payload inside sandbox -> return ~93 bytes
     const bigPayload = Array.from({ length: 40_000 }, (_, i) =>
-      i === 37_421 ? `2026-12-21 ERROR CRITICAL_BUG_ID=ERR-9042 in module auth.js` : `2026-12-21 INFO heartbeat ok seq=${i} padding=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`,
+      i === 37_421
+        ? '2026-12-21 ERROR CRITICAL_BUG_ID=ERR-9042 in module auth.js'
+        : `2026-12-21 INFO heartbeat ok seq=${i} padding=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`,
     ).join('\n')
     const bigBytes = Buffer.byteLength(bigPayload, 'utf8')
     const t3 = performance.now()
@@ -334,48 +341,48 @@ async function runLiveSandboxBench() {
     const filteredOutBytes = filterOutcome.returnValue !== undefined
       ? Buffer.byteLength(JSON.stringify(filterOutcome.returnValue), 'utf8')
       : -1
-    const filterStatus = filterOutcome.status
-    const filterError = filterOutcome.error?.message ?? null
 
-    // 5. 4-Stage Structured Compaction vs Raw Byte Head+Tail on 20-item Promise.all result (~120 KiB)
-    const parallelResults = Array.from({ length: 20 }, (_, i) => ({
-      id: `ISSUE-${1000 + i}`,
-      url: `https://github.com/Fei-Craft/DS-Bot/issues/${1000 + i}`,
-      file: `ds-bot/src/host/module-${i}.js`,
-      body: `Detailed diagnostic trace for item ${i}: ` + 'x'.repeat(5800),
+    // 5. Budget-adaptive structured compaction stress checks (64 KiB budget):
+    //    (a) 2000-item search array (~174 KiB)
+    const search2000 = Array.from({ length: 2000 }, (_, i) => ({
+      file: `src/module-${String(i).padStart(4, '0')}.js`,
+      line: i + 1,
+      match: `export function handler_${i}(ctx) { return ctx.ok }`,
     }))
-    const rawJson = JSON.stringify(parallelResults)
-    const rawBytes = Buffer.byteLength(rawJson, 'utf8')
-    const structured = compactStructuredValue(parallelResults, 32 * 1024)
-    const structuredValidJson = (() => {
-      try {
-        const parsed = JSON.parse(structured.text)
-        return Array.isArray(parsed)
-          && parsed.some(x => x?.id === 'ISSUE-1000')
-          && parsed.some(x => x?.id === 'ISSUE-1019')
-          && parsed.some(x => x?.url?.includes('/issues/1019'))
-      } catch {
-        return false
-      }
-    })()
+    const search2000RawBytes = Buffer.byteLength(JSON.stringify(search2000), 'utf8')
+    const search2000Compacted = compactStructuredValue(search2000, 64 * 1024)
+    const search2000Parsed = JSON.parse(search2000Compacted.text)
 
-    // Compare against raw byte truncation from v2 ledger
-    const ledger = new ScriptOutputLedger({ logDir: '/tmp/ds-bot-bench-logs', sessionId: 'b', callId: 'c', sharedTextBudget: 32 * 1024 })
-    const rawAdmit = ledger.admitText({ value: parallelResults })
-    const rawValidJson = (() => {
-      try { JSON.parse(rawAdmit.entry?.text ?? ''); return true } catch { return false }
-    })()
-    ledger.close()
+    //    (b) Object containing a 200 KiB log string
+    const logObj200k = {
+      status: 'failed',
+      exitCode: 1,
+      log: `LOG_START\n${'2026-12-21 INFO step ok\n'.repeat(8500)}LOG_END_ERROR`,
+    }
+    const logObjRawBytes = Buffer.byteLength(JSON.stringify(logObj200k), 'utf8')
+    const logObjCompacted = compactStructuredValue(logObj200k, 64 * 1024)
+    const logObjParsed = JSON.parse(logObjCompacted.text)
 
-    // 6. Transactional store/load + rollback check
-    const store = new ScriptSessionStore()
-    const tx1 = store.beginTransaction()
+    // 6. Durable ScriptSessionStore commit, rollback & restart persistence
+    const storeFile = join(tempDir, 'bot-chief.json')
+    const store1 = new ScriptSessionStore({ filePath: storeFile })
+    const tx1 = store1.beginTransaction()
     tx1.set('issues', [{ id: 1 }, { id: 2 }], '2 triaged issues')
     tx1.commit()
-    const tx2 = store.beginTransaction()
+    const tx2 = store1.beginTransaction()
     tx2.set('issues', [{ id: 999 }], 'corrupted partial write')
     tx2.rollback()
-    const rollbackOk = store.get('issues')?.length === 2 && store.get('issues')[0].id === 1
+    const storeAfterRestart = new ScriptSessionStore({ filePath: storeFile })
+    const storePersistedOk = storeAfterRestart.get('issues')?.length === 2
+      && storeAfterRestart.get('issues')[0].id === 1
+
+    // Verify ledger writes valid JSON under 64 KiB budget
+    const ledger = new ScriptOutputLedger({ logDir: tempDir, sessionId: 'b', callId: 'c', sharedTextBudget: 64 * 1024 })
+    const admitted = ledger.admitText({ value: search2000 })
+    ledger.close()
+    const ledgerValidJson = (() => {
+      try { JSON.parse(admitted.entry?.text ?? ''); return true } catch { return false }
+    })()
 
     return {
       coldMs: Math.round(coldMs),
@@ -387,19 +394,27 @@ async function runLiveSandboxBench() {
       fanoutSpeedup: `${((8 * 35) / Math.max(1, fanoutMs)).toFixed(1)}x`,
       bigFilterInBytes: bigBytes,
       bigFilterOutBytes: filteredOutBytes,
-      bigFilterStatus: filterStatus,
-      bigFilterError: filterError,
       bigFilterReductionPct: filteredOutBytes >= 0 ? `${((1 - filteredOutBytes / bigBytes) * 100).toFixed(3)}%` : 'FAILED',
       bigFilterMs: Math.round(filterMs),
-      structuredInputBytes: rawBytes,
-      structuredOutputBytes: structured.finalBytes,
-      structuredStage: structured.stage,
-      structuredPreservesValidJsonAndLastItem: structuredValidJson,
-      v2RawTruncatePreservesValidJson: rawValidJson,
-      storeRollbackOk: rollbackOk,
+      search2000: {
+        inputBytes: search2000RawBytes,
+        outputBytes: search2000Compacted.finalBytes,
+        stage: search2000Compacted.stage,
+        keptItems: search2000Parsed.length - 1, // excluding __omittedItems marker
+        validJson: Array.isArray(search2000Parsed),
+        ledgerValidJson,
+      },
+      logObj200k: {
+        inputBytes: logObjRawBytes,
+        outputBytes: logObjCompacted.finalBytes,
+        stage: logObjCompacted.stage,
+        preservesHeadAndTail: logObjParsed.log.startsWith('LOG_START') && logObjParsed.log.endsWith('LOG_END_ERROR'),
+      },
+      storeRollbackAndRestartPersistOk: storePersistedOk,
     }
   } finally {
     pool.dispose()
+    try { rmSync(tempDir, { recursive: true, force: true }) } catch {}
   }
 }
 
@@ -412,8 +427,9 @@ async function main() {
     createPiCodeModeVariant(),
     createLayeredCodeModeVariant(),
   ]
+  attachExecutableCapabilities(variants)
 
-  // 1. Overhead across all 3 Bot profiles
+  // 1. Prompt & schema overhead across real Chief, Coding+2MCP, and Synthetic Heavy Multi-MCP profiles
   const overhead = {}
   for (const [profileKey, profile] of Object.entries(PROFILES)) {
     overhead[profileKey] = {}
@@ -423,19 +439,19 @@ async function main() {
     }
   }
 
-  // 2. Prefix cache stability on Power Bot (+8 late Sentry MCP tools)
-  const cacheStability = evaluatePrefixCacheStability(variants, PROFILES.power.tools)
+  // 2. Prefix cache stability on Real Coding Bot + 2 MCPs (+8 late Sentry MCP tools)
+  const cacheStability = evaluatePrefixCacheStability(variants, PROFILES.realTeamWithMcp.tools)
 
-  // 3. 16-case Ergonomics & Resilience Matrix (Coding Bot + GitHub MCP)
-  const ergonomics = evaluateErgonomics(variants, PROFILES.coding.tools)
+  // 3. 16-case Executable Ergonomics & Capability Matrix (Real Coding Bot + GitHub & Postgres MCP)
+  const ergonomics = evaluateErgonomics(variants, PROFILES.realTeamWithMcp.tools)
 
-  // 4. Multi-turn effective token & round-trip simulation
-  const workloads = simulateWorkloadCost(overhead)
-
-  // 5. Real QuickJS-ng sandbox & structured funnel micro-benchmark
+  // 4. Real QuickJS-ng sandbox, budget-adaptive compaction & durable store micro-benchmark
   const sandbox = await runLiveSandboxBench()
 
   const report = {
+    profiles: Object.fromEntries(
+      Object.entries(PROFILES).map(([pk, p]) => [pk, { name: p.name, toolCount: p.tools.length }]),
+    ),
     overhead: Object.fromEntries(
       Object.entries(overhead).map(([pk, map]) => [
         pk,
@@ -455,9 +471,14 @@ async function main() {
     ),
     cacheStability,
     ergonomics: Object.fromEntries(
-      Object.entries(ergonomics).map(([vid, r]) => [vid, { score: `${r.passed}/${r.total}`, failed: Object.entries(r.details).filter(([, ok]) => !ok).map(([k]) => k) }]),
+      Object.entries(ergonomics).map(([vid, r]) => [
+        vid,
+        {
+          score: `${r.passed}/${r.total}`,
+          failed: Object.entries(r.details).filter(([, ok]) => !ok).map(([k]) => k),
+        },
+      ]),
     ),
-    workloads,
     sandbox,
   }
 

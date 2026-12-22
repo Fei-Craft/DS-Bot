@@ -183,6 +183,7 @@ export function preflightScript({
   toolSchemas,
   topLevelTools,
   unloadedPacks = [],
+  alreadyStripped = false,
 } = {}) {
   const source = typeof code === 'string' ? code : ''
   const lines = source.replace(/\r\n/g, '\n').split('\n')
@@ -194,7 +195,7 @@ export function preflightScript({
     return { line, column, message, lineText }
   }
 
-  const { code: jsCode } = stripTypeScriptSyntax(source)
+  const jsCode = alreadyStripped ? source : stripTypeScriptSyntax(source).code
 
   let ast
   try {

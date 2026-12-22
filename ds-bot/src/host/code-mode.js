@@ -187,6 +187,30 @@ function capResultContent(result, maxChars) {
   const joined = textBlocks.map(block => String(block.text ?? '')).join('\n')
   if (Array.from(joined).length <= maxChars) return result
   const nonText = result.content.filter(block => block?.type !== 'text')
+  // Preserve valid compacted JSON in leading block(s) by trimming trailing closingLine first.
+  if (textBlocks.length >= 2) {
+    const bodyText = textBlocks.slice(0, -1).map(block => String(block.text ?? '')).join('\n')
+    const trimmedBody = bodyText.trim()
+    const isValidJsonBody = (trimmedBody.startsWith('{') || trimmedBody.startsWith('[')) && (() => {
+      try { JSON.parse(trimmedBody); return true } catch { return false }
+    })()
+    const bodyLen = Array.from(bodyText).length
+    if (isValidJsonBody && bodyLen <= maxChars) {
+      const remaining = maxChars - bodyLen - 1
+      if (remaining >= 24) {
+        const closing = String(textBlocks.at(-1).text ?? '')
+        const trimmedClosing = Array.from(closing).slice(0, remaining - 1).join('') + ']'
+        return {
+          ...result,
+          content: [{ type: 'text', text: `${bodyText}\n${trimmedClosing}` }, ...nonText],
+        }
+      }
+      return {
+        ...result,
+        content: [{ type: 'text', text: bodyText }, ...nonText],
+      }
+    }
+  }
   return {
     ...result,
     content: [{ type: 'text', text: capResultText(joined, maxChars) }, ...nonText],
@@ -199,10 +223,13 @@ export class CodeModeExecutor {
     const parsed = Config(config)
     // Legacy `maxResultChars` caps outer output; reserve headroom for closingLine so
     // structured compacted JSON + closingLine stay inside outerCap without mid-JSON slicing.
+    const headroom = parsed.maxResultChars !== undefined
+      ? (parsed.maxResultChars >= 1024 ? 512 : Math.min(256, Math.max(128, Math.floor(parsed.maxResultChars * 0.5))))
+      : 0
     this.config = {
       ...parsed,
       sharedTextBudget: parsed.maxResultChars !== undefined
-        ? (parsed.maxResultChars >= 1024 ? parsed.maxResultChars - 512 : parsed.maxResultChars)
+        ? Math.max(128, parsed.maxResultChars - headroom)
         : parsed.sharedTextBudget,
     }
     this.filterTools = typeof options.filterTools === 'function' ? options.filterTools : undefined
@@ -220,7 +247,8 @@ export class CodeModeExecutor {
       onNotify: options.onNotify,
     })
     this.ownsManager = options.manager === undefined
-    this.sessionStore = options.sessionStore ?? new ScriptSessionStore({ redact: this.redactSecrets })
+    this._injectedSessionStore = options.sessionStore ?? null
+    this._sessionStores = new Map()
     this.ownsSessionStore = options.sessionStore === undefined
     this.catalogLock = new SessionCatalogLock()
     this._lockedPolicyFingerprint = null
@@ -539,32 +567,44 @@ export class CodeModeExecutor {
     }
   }
 
-  #buildToolDocsMap(catalog) {
-    const docs = Object.create(null)
-    const byNamespace = new Map()
-    const mcpNames = []
-    for (const entry of catalog) {
-      const rendered = describeToolCatalog(catalog, entry.name)
-      docs[entry.name] = rendered
-      if (entry.dotPath !== entry.name) docs[entry.dotPath] = rendered
-      let list = byNamespace.get(entry.namespace)
-      if (!list) byNamespace.set(entry.namespace, list = [])
-      list.push(entry.name)
-      if (entry.namespace.startsWith('mcp.')) mcpNames.push(entry.name)
-    }
-    for (const [ns, names] of byNamespace.entries()) {
-      if (!Object.hasOwn(docs, ns)) {
-        docs[ns] = describeToolCatalog(catalog, names)
+  #storeFor(sessionId = 'default') {
+    if (this._injectedSessionStore) return this._injectedSessionStore
+    const key = String(sessionId ?? 'default')
+    let store = this._sessionStores.get(key)
+    if (store === undefined) {
+      // If a single-session standalone caller pre-populated `executor.sessionStore`
+      // ('default') before the first named session executes, adopt it for that first session
+      // while keeping any subsequent distinct sessionId strictly isolated.
+      if (key !== 'default' && this._sessionStores.size === 1 && this._sessionStores.has('default')) {
+        store = this._sessionStores.get('default')
+        this._sessionStores.delete('default')
+        this._sessionStores.set(key, store)
+        return store
       }
+      store = new ScriptSessionStore({ redact: this.redactSecrets })
+      this._sessionStores.set(key, store)
     }
-    if (mcpNames.length > 0 && !Object.hasOwn(docs, 'mcp')) {
-      docs.mcp = describeToolCatalog(catalog, mcpNames)
+    return store
+  }
+
+  get sessionStore() {
+    if (this._injectedSessionStore) return this._injectedSessionStore
+    if (this._sessionStores.size === 1) return this._sessionStores.values().next().value
+    return this.#storeFor('default')
+  }
+
+  #buildToolDocsMap(catalog) {
+    // Emit each tool's TS doc ONCE keyed by canonical tool name; sandbox-worker resolves
+    // dotPath, namespace, and "mcp" selectors lazily from ALL_TOOLS + toolDocs.
+    const docs = Object.create(null)
+    for (const entry of catalog) {
+      docs[entry.name] = describeToolCatalog(catalog, entry.name)
     }
     return docs
   }
 
-  #buildStoreSnapshot() {
-    const store = this.sessionStore
+  #buildStoreSnapshot(sessionId) {
+    const store = this.#storeFor(sessionId)
     const snapshot = Object.create(null)
     // Include ALL tracked revisions (including deleted-key tombstones) so sequential
     // delete -> re-create succeeds while concurrent overlapping scripts still detect conflicts.
@@ -582,8 +622,8 @@ export class CodeModeExecutor {
     return { snapshot, baseRevisions }
   }
 
-  #commitStoreOps(ops, baseRevisions) {
-    const store = this.sessionStore
+  #commitStoreOps(sessionId, ops, baseRevisions) {
+    const store = this.#storeFor(sessionId)
     if (!store || !Array.isArray(ops) || ops.length === 0) return null
     const expectedRevisions = new Map()
     for (const op of ops) {
@@ -706,18 +746,20 @@ export class CodeModeExecutor {
         const bindings = buildBindings(admittedSchemas, self.config.mode)
         const unloadedPacks = self.getUnloadedPacks(sessionId)
 
-        // 3. Zero-side-effect static preflight + taint-tracking dry-run oracle.
+        // 3. Single-pass TypeScript erasure + zero-side-effect static preflight + taint-tracking dry-run oracle.
         const topLevelTools = self.config.mode === 'code-only'
           ? new Set(['run_code', 'wait_for_script'])
           : self.config.mode === 'layered'
             ? CONTROL_PLANE_TOOLS
             : TOP_LEVEL_ONLY_TOOLS
+        const { code: execCode } = stripTypeScriptSyntax(parsed.code)
         const check = preflightScript({
-          code: parsed.code,
+          code: execCode,
           bindings,
           toolSchemas: schemaByName,
           topLevelTools,
           unloadedPacks,
+          alreadyStripped: true,
         })
         if (!check.ok) {
           throw new Error(check.message)
@@ -725,8 +767,8 @@ export class CodeModeExecutor {
         const catalog = buildToolCatalog(admittedSchemas, { mode: self.config.mode, bindings })
         const allTools = buildAllToolsList(catalog)
         const toolDocs = self.#buildToolDocsMap(catalog)
-        const storeKeysMeta = self.sessionStore ? self.sessionStore.keys() : []
-        const { code: execCode } = stripTypeScriptSyntax(parsed.code)
+        const sessionStore = self.#storeFor(sessionId)
+        const storeKeysMeta = sessionStore ? sessionStore.keys() : []
 
         if (self.config.dryRunPreflight && typeof self.workerPool.runDryRun === 'function') {
           const oracle = await dryRunScript({
@@ -742,6 +784,7 @@ export class CodeModeExecutor {
             unloadedPacks,
             timeoutMs: self.config.dryRunTimeoutMs,
             signal: exec.signal,
+            alreadyStripped: true,
           })
           if (!oracle.ok) {
             throw new Error(oracle.message)
@@ -955,11 +998,12 @@ export class CodeModeExecutor {
             }
             const unbindRunSignal = self.#bindSignalHooks(effectiveRunSignal, scopeEntries)
             try {
-              const { snapshot: storeSnapshot, baseRevisions } = self.#buildStoreSnapshot()
-              const storeLimits = self.sessionStore ? {
-                maxEntryBytes: self.sessionStore.maxEntryBytes,
-                maxTotalBytes: self.sessionStore.maxTotalBytes,
-                maxKeys: self.sessionStore.maxKeys,
+              const { snapshot: storeSnapshot, baseRevisions } = self.#buildStoreSnapshot(sessionId)
+              const activeStore = self.#storeFor(sessionId)
+              const storeLimits = activeStore ? {
+                maxEntryBytes: activeStore.maxEntryBytes,
+                maxTotalBytes: activeStore.maxTotalBytes,
+                maxKeys: activeStore.maxKeys,
               } : undefined
               const run = self.workerPool.run({
                 code: execCode,
@@ -1022,7 +1066,7 @@ export class CodeModeExecutor {
                 if (outcome.storeOpsError) {
                   ledger.recordStoreWarning(`Failed to collect store() mutations from sandbox: ${outcome.storeOpsError}`)
                 } else {
-                  const storeCommitErr = self.#commitStoreOps(outcome.storeOps, baseRevisions)
+                  const storeCommitErr = self.#commitStoreOps(sessionId, outcome.storeOps, baseRevisions)
                   if (storeCommitErr) {
                     // Record on ledger's unbudgeted closingLine channel so the warning is never
                     // dropped even if outcome.returnValue already filled sharedTextBudget.
@@ -1318,7 +1362,10 @@ export class CodeModeExecutor {
     this.activeSignalApprovalHooks.clear()
     if (this.ownsManager) this.manager.disposeAll()
     if (this.ownsWorkerPool) this.workerPool.dispose()
-    if (this.ownsSessionStore) this.sessionStore?.clear?.()
+    if (this.ownsSessionStore) {
+      for (const store of this._sessionStores.values()) store.clear()
+      this._sessionStores.clear()
+    }
     this._lockedPolicyFingerprint = null
     this.catalogLock.clear()
   }

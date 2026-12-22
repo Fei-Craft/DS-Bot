@@ -292,6 +292,7 @@ export function createLayeredCodeModeVariant() {
       const deltaText = deltaTargets.length > 0 ? renderDeltaBindings(deltaTargets, 'script') : ''
 
       return {
+        prefixStable: true,
         prefixInvalidated: false,
         deferredUntilBoundary: controlOrHotChanged,
         delivery: longTailChanged ? 'tool-result-delta' : 'none',

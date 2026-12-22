@@ -83,7 +83,7 @@ const SAMPLE_TOOLS = [
     },
   },
   {
-    name: 'message_bot',
+    name: 'delegate_work',
     description: 'Send a message to another Bot.',
     parameters: {
       type: 'object',
@@ -361,7 +361,7 @@ describe('code-mode parser.js', () => {
 describe('code-mode sdk-gen.js', () => {
   test('classifies program tools and direct tools accurately across all modes', () => {
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('ask_user'))
-    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('message_bot'))
+    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('delegate_work'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('browser_handoff'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('mail_send'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('run_code'))
@@ -396,7 +396,7 @@ describe('code-mode sdk-gen.js', () => {
 
     // script mode: only TOP_LEVEL_ONLY_TOOLS + run_code/wait_for_script are direct
     assert.equal(isDirectTool('ask_user', 'script'), true)
-    assert.equal(isDirectTool('message_bot', 'script'), true)
+    assert.equal(isDirectTool('delegate_work', 'script'), true)
     assert.equal(isDirectTool('run_code', 'script'), true)
     assert.equal(isDirectTool('wait_for_script', 'script'), true)
     assert.equal(isDirectTool('read', 'script'), false)
@@ -619,7 +619,7 @@ describe('code-mode preflight.js', () => {
   test('flags unknown bindings, top-level-only tools, and unloaded feature packs', () => {
     const code = [
       'await tools.ask_user({ question: "Proceed?" })',
-      'await tools.message_bot({ to: "helper", text: "hi" })',
+      'await tools.delegate_work({ bot: "helper", task: "hi" })',
       'await tools.mcp.slack.post_message({ channel: "#dev" })',
       'await tools.office_export({ path: "a.docx" })',
       'await tools.nonexistent({ x: 1 })',
@@ -637,7 +637,7 @@ describe('code-mode preflight.js', () => {
     assert.equal(res.ok, false)
     assert.equal(res.diagnostics.length, 5)
     assert.match(res.diagnostics[0].message, /tools\.ask_user is a top-level tool; call ask_user directly outside run_code\./)
-    assert.match(res.diagnostics[1].message, /tools\.message_bot is a top-level tool; call message_bot directly outside run_code\./)
+    assert.match(res.diagnostics[1].message, /tools\.delegate_work is a top-level tool; call delegate_work directly outside run_code\./)
     assert.match(res.diagnostics[2].message, /unloaded feature pack "slack"; call use_pack\(\{ name: "slack" \}\) first\./)
     assert.match(res.diagnostics[3].message, /unloaded feature pack "office-pro"; call use_pack\(\{ name: "office-pro" \}\) first\./)
     assert.match(res.diagnostics[4].message, /Unknown tool binding tools\.nonexistent\./)

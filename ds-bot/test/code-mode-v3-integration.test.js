@@ -98,16 +98,16 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
     async execute(args) { return `contents:${args.path}` },
   })
   register({
-    name: 'task_read',
-    description: 'Read status of a background task.',
-    parameters: { id: { type: 'string', required: true } },
+    name: 'job_output',
+    description: 'Read status and output of a background job.',
+    parameters: { jobId: { type: 'string', required: true } },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] },
-    async execute(args) { return { id: args.id, status: 'completed', output: 'all green' } },
+    async execute(args) { return { jobId: args.jobId, status: 'completed', output: 'all green' } },
   })
   register({
-    name: 'message_bot',
-    description: 'Message a teammate Bot.',
-    parameters: { bot: { type: 'string', required: true }, message: { type: 'string', required: true } },
+    name: 'delegate_work',
+    description: 'Delegate work to a teammate Bot.',
+    parameters: { bot: { type: 'string', required: true }, task: { type: 'string', required: true } },
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute(args) { return `sent to ${args.bot}` },
   })
@@ -122,11 +122,11 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
   const defsBefore = root.tools.definitions(agent)
   const descBefore = executor.describe(defsBefore)
   const topNamesBefore = descBefore.schemas.map(s => s.name).sort()
-  assert.deepEqual(topNamesBefore, ['message_bot', 'run_code', 'tool_search', 'wait_for_script'])
+  assert.deepEqual(topNamesBefore, ['delegate_work', 'run_code', 'tool_search', 'wait_for_script'])
 
   const sdkBefore = executor.sections[0].text(defsBefore)
   assert.match(sdkBefore, /\bread\(/, 'hot data tool in static SDK')
-  assert.match(sdkBefore, /\btask_read\(/, 'background polling tool sunk into static SDK')
+  assert.match(sdkBefore, /\bjob_output\(/, 'background polling tool sunk into static SDK')
   assert.doesNotMatch(sdkBefore, /list_issues\(input/, 'long-tail MCP schema NOT dumped into static SDK')
   assert.match(sdkBefore, /mcp\.github/, 'compact namespace index present')
 
@@ -172,15 +172,15 @@ test('layered mode splits 3 tiers, locks prefix across late MCP registration, an
   assert.match(sdkRebuilt, /mcp\.sentry/)
 })
 
-test('run_code executes fenced TypeScript, flat MCP calls, task_read polling, ALL_TOOLS, and transactional store/load with rollback', async (t) => {
+test('run_code executes fenced TypeScript, flat MCP calls, job_output polling, ALL_TOOLS, and transactional store/load with rollback', async (t) => {
   const { register, runCall } = await bootLayered(t)
 
   register({
-    name: 'task_read',
-    description: 'Read background task status.',
-    parameters: { id: { type: 'string', required: true } },
+    name: 'job_output',
+    description: 'Read background job output.',
+    parameters: { jobId: { type: 'string', required: true } },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] },
-    async execute(args) { return { id: args.id, status: 'done', result: 'ok-42' } },
+    async execute(args) { return { jobId: args.jobId, status: 'done', result: 'ok-42' } },
   })
   register({
     name: 'mcp__github__list_issues',
@@ -195,18 +195,18 @@ test('run_code executes fenced TypeScript, flat MCP calls, task_read polling, AL
     },
   })
 
-  // Turn 1: Fenced TypeScript + flat MCP bracket call + task_read polling + store() + ALL_TOOLS
+  // Turn 1: Fenced TypeScript + flat MCP bracket call + job_output polling + store() + ALL_TOOLS
   const turn1 = await runCall('run_code', {
     code: [
       '```ts',
-      'interface Summary { count: number; taskResult: string; hasGithub: boolean }',
+      'interface Summary { count: number; jobResult: string; hasGithub: boolean }',
       'const issues = await tools["mcp__github__list_issues"]({ repo: "Fei-Craft/DS-Bot" }) as Array<{ number: number; title: string }>;',
-      'const task = await tools.task_read({ id: "t-42" });',
+      'const job = await tools.job_output({ jobId: "j-42" });',
       'store("open_issues", issues, "Triaged GitHub issues");',
       'const found = searchTools("github");',
       'const summary: Summary = {',
       '  count: issues.length,',
-      '  taskResult: String(task.result),',
+      '  jobResult: String(job.result),',
       '  hasGithub: found.matches.some((m) => m.name === "mcp__github__list_issues") && ALL_TOOLS.length >= 2,',
       '};',
       'return summary;',
@@ -216,7 +216,7 @@ test('run_code executes fenced TypeScript, flat MCP calls, task_read polling, AL
   assert.equal(turn1.isError, false, turn1.content.map(b => b.text).join('\n'))
   const turn1Text = turn1.content.map(b => b.text).join('\n')
   assert.match(turn1Text, /"count":2/)
-  assert.match(turn1Text, /"taskResult":"ok-42"/)
+  assert.match(turn1Text, /"jobResult":"ok-42"/)
   assert.match(turn1Text, /"hasGithub":true/)
 
   // Turn 2 (failing script): attempts to overwrite store("open_issues") then throws -> MUST roll back!
@@ -608,7 +608,7 @@ test('layered multi-tool root is treated as non-enumerable in tools.js, tool_sea
     tools: {
       getAll: () => [
         { name: 'ask_user', description: 'Ask', parameters: {} },
-        { name: 'message_bot', description: 'DM', parameters: {} },
+        { name: 'delegate_work', description: 'Delegate work', parameters: {} },
         { name: 'run_code', description: 'Run', parameters: {} },
         { name: 'wait_for_script', description: 'Wait', parameters: {} },
         { name: 'tool_search', description: 'Search', parameters: {} },

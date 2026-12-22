@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const DEFAULT_MAX_TOTAL_BYTES = 16 * 1024 * 1024
 const DEFAULT_MAX_ENTRY_BYTES = 8 * 1024 * 1024
@@ -120,6 +123,8 @@ export class ScriptSessionStore {
       maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES,
       maxKeys = DEFAULT_MAX_KEYS,
       redact,
+      filePath,
+      onPersistError,
     } = options ?? {}
 
     this.maxTotalBytes = assertPositiveLimit(maxTotalBytes, 'maxTotalBytes')
@@ -127,9 +132,41 @@ export class ScriptSessionStore {
     this.maxKeys = assertPositiveLimit(maxKeys, 'maxKeys')
     this._isIdentityRedact = typeof redact !== 'function'
     this.redact = this._isIdentityRedact ? (s => s) : redact
+    this.filePath = typeof filePath === 'string' && filePath.length > 0 ? filePath : null
+    this._onPersistError = typeof onPersistError === 'function' ? onPersistError : null
     this._entries = new Map()
     this._revisions = new Map()
     this._totalBytes = 0
+    this._persistSeq = 0
+
+    if (this.filePath && existsSync(this.filePath)) {
+      try {
+        const raw = readFileSync(this.filePath, 'utf8')
+        if (raw.trim().length > 0) {
+          const parsed = JSON.parse(raw)
+          this.restore(parsed, { persist: false })
+        }
+      } catch (error) {
+        this._onPersistError?.('load', error)
+      }
+    }
+  }
+
+  _persist() {
+    if (!this.filePath) return
+    const tmpPath = `${this.filePath}.tmp.${process.pid}.${++this._persistSeq}`
+    try {
+      mkdirSync(dirname(this.filePath), { recursive: true })
+      const payload = JSON.stringify({
+        version: 1,
+        ...this.snapshot(),
+      })
+      writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 })
+      renameSync(tmpPath, this.filePath)
+    } catch (error) {
+      try { unlinkSync(tmpPath) } catch {}
+      this._onPersistError?.('save', error)
+    }
   }
 
   revisionOf(key) {
@@ -224,6 +261,7 @@ export class ScriptSessionStore {
     }
     this._entries.clear()
     this._totalBytes = 0
+    this._persist()
   }
 
   snapshot() {
@@ -236,7 +274,7 @@ export class ScriptSessionStore {
     }
   }
 
-  restore(snapshot) {
+  restore(snapshot, { persist = true } = {}) {
     if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.entries)) {
       throw new TypeError('Invalid session store snapshot')
     }
@@ -277,8 +315,13 @@ export class ScriptSessionStore {
       throw new RangeError(`Snapshot exceeds maxTotalBytes (${totalBytes} > ${this.maxTotalBytes})`)
     }
 
+    const affectedKeys = new Set([...this._entries.keys(), ...next.keys()])
     this._entries = next
     this._totalBytes = totalBytes
+    for (const key of affectedKeys) {
+      this._revisions.set(key, this.revisionOf(key) + 1)
+    }
+    if (persist) this._persist()
   }
 
   _computeProjectedTotals(overlay) {
@@ -440,6 +483,7 @@ export class ScriptSessionStore {
         store._totalBytes = totalBytes
         overlay.clear()
         settled = true
+        store._persist()
       },
 
       rollback() {
