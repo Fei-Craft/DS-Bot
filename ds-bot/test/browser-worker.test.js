@@ -680,8 +680,11 @@ export const chromium = {
   await assert.rejects(() => session.frame(), /cannot be serialized over IPC/u)
 
   // 2. Worker stays healthy and subsequent calls continue cleanly; non-returning handoff()
-  // in non-desktop mode (getHold -> null) still returns handoff guidance instead of a snapshot.
-  const handoffText = await session.runScript('await handoff("login", "Sign in please")', { callId: 'c1', sessionId: 's1' })
+  // in non-desktop mode (getHold -> null) still returns handoff guidance even with concurrent frame() calls.
+  const scriptPromise = session.runScript('await handoff("login", "Sign in please"); await new Promise(r => setTimeout(r, 60))', { callId: 'c1', sessionId: 's1' })
+  // Concurrent frame() call must not reset syncedHold to null in worker.
+  await session.frame().catch(() => {})
+  const handoffText = await scriptPromise
   assert.match(handoffText, /Waiting for the user \(login\)/u)
   assert.match(handoffText, /Sign in please/u)
   session.resume()

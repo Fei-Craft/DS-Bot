@@ -5,6 +5,7 @@ import { openBotBrowser } from './session.js'
 import { redactBrowserDiagnosticUrl } from './url-safety.js'
 
 const DISCONNECT_CLOSE_TIMEOUT_MS = 3_000
+const FATAL_CLOSE_TIMEOUT_MS = 1_500
 const FATAL_EXIT_FALLBACK_MS = 200
 
 const ALLOWED_METHODS = new Set([
@@ -50,14 +51,14 @@ function deserializeError(payload) {
 
 function send(message, callback) {
   if (!process.connected || typeof process.send !== 'function') {
-    callback?.()
+    callback?.(new Error('The browser host channel is closed.'))
     return false
   }
   try {
     process.send(message, callback)
     return true
-  } catch {
-    callback?.()
+  } catch (error) {
+    callback?.(error instanceof Error ? error : new Error(String(error)))
     return false
   }
 }
@@ -86,13 +87,20 @@ function invokeHostCallback(name, args, callId) {
   const cbId = `cb-${++nextCbId}`
   return new Promise((resolve, reject) => {
     pendingCallbacks.set(cbId, { resolve, reject })
-    send({ type: 'cb', cbId, callId, name, args }, error => {
+    const ok = send({ type: 'cb', cbId, callId, name, args }, error => {
       if (!error) return
       const pending = pendingCallbacks.get(cbId)
       if (!pending) return
       pendingCallbacks.delete(cbId)
       pending.reject(error)
     })
+    if (!ok) {
+      const pending = pendingCallbacks.get(cbId)
+      if (pending) {
+        pendingCallbacks.delete(cbId)
+        pending.reject(new Error(`Failed to send browser host callback "${name}".`))
+      }
+    }
   })
 }
 
@@ -105,11 +113,26 @@ function handleFatal(kind, error) {
   try {
     process.stderr.write(`ds-bot browser worker ${kind}${urlPart}: ${serialized.stack || `${serialized.name}: ${serialized.message}`}\n`)
   } catch {}
-  const fallback = setTimeout(() => { process.exit(1) }, FATAL_EXIT_FALLBACK_MS)
+  for (const controller of callAborts.values()) controller.abort(new Error(`Browser worker ${kind}.`))
+  callAborts.clear()
+  const finishExit = () => {
+    const closeTask = session ? Promise.resolve(session.close()).catch(() => {}) : Promise.resolve()
+    const closeTimer = setTimeout(() => {
+      try { if (process.connected) process.disconnect() } catch {}
+      process.exit(1)
+    }, FATAL_CLOSE_TIMEOUT_MS)
+    closeTimer.unref?.()
+    void closeTask.finally(() => {
+      clearTimeout(closeTimer)
+      try { if (process.connected) process.disconnect() } catch {}
+      process.exit(1)
+    })
+  }
+  const fallback = setTimeout(finishExit, FATAL_EXIT_FALLBACK_MS)
   fallback.unref?.()
   send({ type: 'fatal', kind, error: serialized, urls }, () => {
     clearTimeout(fallback)
-    process.exit(1)
+    finishExit()
   })
 }
 

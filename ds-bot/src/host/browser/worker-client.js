@@ -9,8 +9,29 @@ import { redactBrowserDiagnosticUrl } from './url-safety.js'
 const WORKER_ENTRY = fileURLToPath(new URL('./worker.js', import.meta.url))
 const CLOSE_TIMEOUT_MS = 5_000
 const KILL_GRACE_MS = 2_000
+const POST_EXIT_DRAIN_MS = 200
 const STDERR_TAIL_MAX = 8 * 1024
 const REASONS = new Set(['login', 'payment', 'captcha', 'other'])
+
+function redactDiagnosticText(text) {
+  let out = String(text ?? '')
+  if (out.includes('://')) {
+    out = out.replace(/((?:https?|wss?|socks(?:4a?|5h?)?):\/\/)[^\s"'`<>)\]]+/giu, match => {
+      try {
+        const parsed = new URL(match)
+        const base = `${parsed.protocol}//${parsed.host}`
+        if (parsed.pathname.startsWith('/devtools/browser/')) {
+          return `${base}/devtools/browser/<redacted>`
+        }
+        return `${base}${parsed.pathname}${parsed.search ? '?<redacted>' : ''}`
+      } catch {
+        return match.replace(/((?:https?|wss?|socks(?:4a?|5h?)?):\/\/)[^/\s"'<>@]+@/giu, '$1<hidden>@').replace(/[?#][^\s"'`<>)\]]*/gu, '?<redacted>')
+      }
+    })
+  }
+  if (out.includes('token=')) out = out.replace(/(token=)[^&\s"'<>]+/giu, '$1<hidden>')
+  return out
+}
 
 const ALLOWED_ENV_EXACT = new Set([
   'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
@@ -66,10 +87,10 @@ function deserializeError(payload, fallback = 'Browser action failed.') {
 function summarizeCrash({ fatalInfo, stderrTail, code, signal }) {
   if (fatalInfo?.error?.message) {
     const name = fatalInfo.error.name && fatalInfo.error.name !== 'Error' ? `${fatalInfo.error.name}: ` : ''
-    return `${name}${fatalInfo.error.message}`
+    return redactDiagnosticText(`${name}${fatalInfo.error.message}`).slice(0, 240)
   }
   const firstLine = stderrTail.trim().split(/\r?\n/u).find(line => line.trim() !== '')
-  if (firstLine) return firstLine.trim().slice(0, 240)
+  if (firstLine) return redactDiagnosticText(firstLine.trim()).slice(0, 240)
   if (signal) return `signal ${signal}`
   return `exit ${String(code ?? 'unknown')}`
 }
@@ -111,12 +132,14 @@ export async function openIsolatedBotBrowser({
   forkImpl = fork,
 }) {
   const cdpEndpoint = typeof connect === 'function' ? await connect(botId) : undefined
+  const useDetachedGroup = process.platform !== 'win32'
   const child = forkImpl(workerEntry, [], {
     execArgv: [],
     env: buildBrowserWorkerEnv(),
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     serialization: 'json',
     windowsHide: true,
+    ...(useDetachedGroup ? { detached: true } : {}),
   })
 
   const lifetime = new AbortController()
@@ -169,32 +192,48 @@ export async function openIsolatedBotBrowser({
     try { off() } catch {}
   }
 
+  function signalTree(sig) {
+    if (child.pid === undefined) return
+    if (process.platform === 'win32') {
+      try {
+        const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        })
+        killer.once('error', () => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try { child.kill('SIGKILL') } catch {}
+          }
+        })
+      } catch {
+        try { child.kill('SIGKILL') } catch {}
+      }
+      return
+    }
+    if (useDetachedGroup) {
+      try {
+        process.kill(-child.pid, sig)
+        return
+      } catch {}
+    }
+    try { child.kill(sig) } catch {}
+  }
+
   function terminateChild({ graceful = false } = {}) {
-    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return Promise.resolve()
     try { if (child.connected) child.disconnect() } catch {}
+    if (child.exitCode !== null || child.signalCode !== null) {
+      // Reap any surviving process-group descendants (e.g. standalone Chromium after worker crash).
+      if (!graceful && child.pid !== undefined) signalTree('SIGKILL')
+      return Promise.resolve()
+    }
+    if (child.pid === undefined) return Promise.resolve()
     const sendTerm = () => {
       if (child.exitCode !== null || child.signalCode !== null) return
-      if (process.platform === 'win32' && child.pid !== undefined) {
-        try {
-          const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-            stdio: 'ignore',
-            windowsHide: true,
-          })
-          killer.once('error', () => {
-            if (child.exitCode === null && child.signalCode === null) {
-              try { child.kill('SIGKILL') } catch {}
-            }
-          })
-        } catch {
-          try { child.kill('SIGKILL') } catch {}
-        }
-      } else {
-        try { child.kill('SIGTERM') } catch {}
-      }
+      signalTree('SIGTERM')
       if (child.exitCode !== null || child.signalCode !== null) return
       const killTimer = setTimeout(() => {
         if (child.exitCode === null && child.signalCode === null) {
-          try { child.kill('SIGKILL') } catch {}
+          signalTree('SIGKILL')
         }
       }, KILL_GRACE_MS)
       killTimer.unref?.()
@@ -226,7 +265,15 @@ export async function openIsolatedBotBrowser({
     }
   }
 
+  let postExitTimer = null
+  let observedExitCode = null
+  let observedExitSignal = null
+
   const handleWorkerEnd = (code, signal, spawnError) => {
+    if (postExitTimer !== null) {
+      clearTimeout(postExitTimer)
+      postExitTimer = null
+    }
     stopHoldSync()
     if (closed) return
     closed = true
@@ -236,8 +283,10 @@ export async function openIsolatedBotBrowser({
       lifetime.abort(err)
       return
     }
+    // Reap any surviving process-group descendants (e.g. wedged standalone Chromium) after crash.
+    if (child.pid !== undefined) signalTree('SIGKILL')
     const reason = spawnError
-      ? (spawnError.message || String(spawnError))
+      ? redactDiagnosticText(spawnError.message || String(spawnError))
       : summarizeCrash({ fatalInfo, stderrTail, code, signal })
     const urls = collectCrashUrls(fatalInfo, currentUrl || lastRequestedUrl)
     const urlText = urls.length > 0 ? ` while on ${urls.join(', ')}` : ''
@@ -245,7 +294,7 @@ export async function openIsolatedBotBrowser({
     const warn = logger?.warn?.bind(logger) ?? console.warn
     warn('ds-bot: %s', detail)
     if (fatalInfo?.error?.stack) {
-      warn('ds-bot: browser worker stack (%s): %s', botId, fatalInfo.error.stack.split(/\r?\n/u).slice(0, 6).join(' | '))
+      warn('ds-bot: browser worker stack (%s): %s', botId, redactDiagnosticText(fatalInfo.error.stack.split(/\r?\n/u).slice(0, 6).join(' | ')))
     }
     const crashError = new Error(detail)
     failAllPending(crashError)
@@ -253,7 +302,18 @@ export async function openIsolatedBotBrowser({
   }
 
   child.once('error', error => handleWorkerEnd(null, null, error))
-  child.once('exit', (code, signal) => handleWorkerEnd(code, signal, null))
+  child.once('exit', (code, signal) => {
+    observedExitCode = code
+    observedExitSignal = signal
+    // Allow buffered IPC 'fatal' message and stderr chunks to drain before finalizing crash diagnostics.
+    postExitTimer = setTimeout(() => {
+      handleWorkerEnd(observedExitCode, observedExitSignal, null)
+    }, POST_EXIT_DRAIN_MS)
+    postExitTimer.unref?.()
+  })
+  child.once('close', (code, signal) => {
+    handleWorkerEnd(code ?? observedExitCode, signal ?? observedExitSignal, null)
+  })
 
   child.on('message', message => {
     if (!message || typeof message !== 'object') return
@@ -376,7 +436,7 @@ export async function openIsolatedBotBrowser({
     const kind = REASONS.has(reason) ? reason : 'other'
     hold = { reason: kind, note: String(note ?? '').slice(0, 300) }
     onHold?.({ by: 'bot', reason: kind, note: hold.note, ...origin })
-    send({ type: 'hold-sync', hold: getHold ? (getHold() ?? null) : hold })
+    send({ type: 'hold-sync', hold: getHold?.() ?? hold })
     const recorded = getHold?.()
     const guidance = origin?.callId !== undefined && recorded && recorded.callId === undefined
       ? 'There is no handoff card in this conversation. Stop calling browser tools now. Tell the user here what you need them to do. After they reply, call browser_resume, then browser_snapshot to check the page.'
@@ -410,7 +470,7 @@ export async function openIsolatedBotBrowser({
     throw error
   }
 
-  function rpc(method, args = [], { signal } = {}) {
+  function rpc(method, args = [], { signal, syncHold = true } = {}) {
     if (closed) return Promise.reject(new Error('The browser session is closed.'))
     if (method === 'open' && typeof args[0] === 'string') lastRequestedUrl = args[0]
     const id = `req-${++nextReqId}`
@@ -439,7 +499,7 @@ export async function openIsolatedBotBrowser({
         method,
         args: encodeArgs(args),
         hasGate: Boolean(gate),
-        currentHold: getHold ? (getHold() ?? null) : hold,
+        ...(syncHold ? { currentHold: getHold?.() ?? hold } : {}),
       })
       if (!ok) {
         pending.delete(id)
@@ -481,7 +541,7 @@ export async function openIsolatedBotBrowser({
     scroll: (direction = 'down') => rpc('scroll', [direction]),
     back: () => rpc('back'),
     shot: () => rpc('shot'),
-    frame: () => rpc('frame'),
+    frame: () => rpc('frame', [], { syncHold: false }),
     handoff: (reason, note, origin) => performHandoff(reason, note, origin),
     resume: () => performResume(),
     runScript: (source, origin, signal) => rpc('runScript', [source, origin], { signal }),

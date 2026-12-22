@@ -454,6 +454,7 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
                     lastUsed.delete(botId)
                     lastActiveAt.delete(botId)
                     overflowProtectedUntil.delete(botId)
+                    void trackClosing(botId, opened)
                   }
                 }, { once: true })
                 return opened
