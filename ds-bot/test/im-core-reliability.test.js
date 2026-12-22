@@ -105,6 +105,7 @@ const makeFakeAdapter = ({
           adapter.stopped += 1
         },
       }
+      adapter.handle = handle
       return handle
     },
   }
@@ -882,8 +883,11 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
     await waitFor(() => existsSync(file), { label: 'initial runtime file' })
     s.fake.env.runtime.set({ offset: 42 })
     let releaseBarrier
+    let parked = false
     const barrierEntered = new Promise((resolve) => {
       s.rt.imRuntimeWriteBarrier = async () => {
+        if (parked) return
+        parked = true
         resolve()
         await new Promise((done) => { releaseBarrier = done })
       }
@@ -920,8 +924,11 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
     const file = join(s.home, 'im', `${conn.id}.json`)
     await waitFor(() => existsSync(file), { label: 'initial runtime file before remove race' })
     let releaseBarrier
+    let parked = false
     const barrierEntered = new Promise((resolve) => {
       s.rt.imRuntimeWriteBarrier = async () => {
+        if (parked) return
+        parked = true
         resolve()
         await new Promise((done) => { releaseBarrier = done })
       }
@@ -973,5 +980,99 @@ test('PR #4494 Round 2 review regressions: live dispose lease revalidation, post
     assert.ok(s.fake.connects > connectsBefore, 'start() connected adapter before diffCards() rejected')
     assert.ok(s.fake.stopped > stoppedBefore, 'start() catch block stopped the live handle after diffCards() rejected')
     assert.equal(s.rt.imStatusView()[first.id]?.state, 'error', 'start() surfaces error state when diffCards() rejects')
+  }
+
+  // 4. Pre-registered tokenView card cannot be answered by guessing `!card V1` before platform delivery completes.
+  {
+    const s = await startHarness()
+    t.after(s.stop)
+    const conn = await s.addConn()
+    const one = s.rt.state.im.connections[conn.id]
+    one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+    await s.rt.save()
+    await s.dm('u1', 'trigger form')
+    s.imTurn('a')
+    // Gate the platform send so the card stays pre-registered with delivered: false.
+    let releaseCardSend
+    let cardSendStarted
+    const cardSendEntered = new Promise((resolve) => { cardSendStarted = resolve })
+    const origSend = s.fake.handle.send
+    s.fake.handle.send = async (chat, body) => {
+      if (/Card V1\b/.test(String(body?.text ?? ''))) {
+        cardSendStarted?.()
+        await new Promise((done) => { releaseCardSend = done })
+      }
+      return origSend(chat, body)
+    }
+    await s.rt.teamTools.find(tool => tool.name === 'show_view').execute({
+      title: 'Confirm Transfer',
+      view: {
+        type: 'stack',
+        children: [
+          { type: 'number', id: 'n', label: 'Amount', min: 1, max: 10, value: 2 },
+          { type: 'submit', id: 'send' },
+        ],
+      },
+    }, { agent: { id: 'a' }, concludeTurn() {} })
+    await cardSendEntered
+    assert.ok(s.rt.state.views.a !== undefined, 'view is pending while card send is blocked')
+
+    // While the card send is still blocked (delivered: false), guessing `!card V1` must be rejected.
+    await s.dm('u1', '!card V1\n1: 4')
+    assert.ok(s.rt.state.views.a !== undefined, 'guessed !card V1 must not answer an undelivered card')
+
+    // Once delivery completes (delivered: true), `!card V1` answers cleanly.
+    releaseCardSend()
+    await s.rt.imWhenIdle()
+    assert.ok(s.fake.sent.some(m => m.text === 'This card is no longer answerable in this chat.'), 'undelivered card guess gets generic unanswerable reply without leaking existence')
+    await s.dm('u1', '!card V1\n1: 4')
+    await s.rt.imWhenIdle()
+    assert.equal(s.rt.state.views.a, undefined, 'delivered card accepts !card V1 answer')
+    const answer = JSON.parse(s.agentOf('a').lastFollowup.content[0].text)
+    assert.deepEqual(answer.answers?.[0]?.values, { inputs: { n: 4 } })
+  }
+
+  // 5. Continuous write lease rejects a parked IM runtime write after lock loss -> third-party write -> lock reclaim.
+  {
+    const s = await startHarness()
+    t.after(s.stop)
+    const conn = await s.addConn()
+    const file = join(s.home, 'im', `${conn.id}.json`)
+    await waitFor(() => existsSync(file), { label: 'initial runtime file before lease reclaim race' })
+    let releaseBarrier
+    let parked = false
+    const barrierEntered = new Promise((resolve) => {
+      s.rt.imRuntimeWriteBarrier = async () => {
+        if (parked) return
+        parked = true
+        resolve()
+        await new Promise((done) => { releaseBarrier = done })
+      }
+    })
+    s.fake.env.runtime.set({ offset: 11 })
+    await barrierEntered
+
+    // Simulate lock loss -> Host B updates im/<id>.json -> Host B exits -> Host A reclaims lock
+    // via a normal save() (lockLeaseSerial bumps without touching state.json or firing onRefresh!).
+    const lockPath = join(s.home, 'state.lock')
+    writeFileSync(lockPath, JSON.stringify({ pid: process.pid + 9999, host: 'host-b', token: 'host-b-tok', at: Date.now() }))
+    const hostBState = { runtime: { offset: 999 }, cards: {}, sent: {}, legacyViewCodeCutoff: 0, privacyCardsScrubbed: true }
+    writeFileSync(file, JSON.stringify(hostBState))
+    rmSync(lockPath, { force: true })
+    await s.rt.save()
+    assert.equal(s.rt.teamWriteAccess(), 'locked', 'Host A reclaimed state.lock with a newer lease serial')
+
+    // Release the parked write captured under the old lease serial: assertTeamWriteLease must reject it.
+    releaseBarrier()
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const afterDisk = JSON.parse(readFileSync(file, 'utf8'))
+    assert.equal(afterDisk.runtime.offset, 999, 'parked write under superseded lease serial must never overwrite Host B runtime')
+
+    // A follow-up write on the stale in-memory runtime (loaded under the superseded lease serial)
+    // must also be rejected rather than overwriting Host B's im/<id>.json.
+    s.fake.env.runtime.set({ offset: 77 })
+    await new Promise(resolve => setTimeout(resolve, 350))
+    const afterFollowUp = JSON.parse(readFileSync(file, 'utf8'))
+    assert.equal(afterFollowUp.runtime.offset, 999, 'stale in-memory runtime loaded under superseded lease serial must not overwrite Host B runtime')
   }
 })

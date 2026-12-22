@@ -340,6 +340,36 @@ export function install(rt) {
   let runtimeEpoch = 0
   const hasWriteLease = () => rt.readOnly?.() === undefined
     && !(rt.hasLoaded?.() === true && typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess({ allowDisposing: stopped }) === undefined)
+  const captureWriteLease = () => {
+    if (rt.readOnly?.() !== undefined) return undefined
+    if (rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function') {
+      return rt.teamWriteLease({ allowDisposing: stopped })
+    }
+    return hasWriteLease() ? { fallback: true } : undefined
+  }
+  const verifyWriteLease = (lease, id, strict) => {
+    if (rt.readOnly?.() !== undefined) {
+      if (strict) throw Object.assign(new Error(`This host cannot write IM runtime (im/${id}.json): read-only`), { code: 'ELOCKLOST' })
+      return false
+    }
+    if (rt.hasLoaded?.() === true && typeof rt.assertTeamWriteLease === 'function') {
+      try {
+        rt.assertTeamWriteLease(lease, `im/${id}.json`, { allowDisposing: stopped })
+        return true
+      } catch (error) {
+        if (strict) {
+          if (error?.code !== 'ELOCKLOST') error.code = 'ELOCKLOST'
+          throw error
+        }
+        return false
+      }
+    }
+    if (!hasWriteLease()) {
+      if (strict) throw Object.assign(new Error('This host cannot write IM runtime: read-only or lock lost'), { code: 'ELOCKLOST' })
+      return false
+    }
+    return true
+  }
   const resendCards = new WeakSet()
   const inFlightCards = new Set()
   const inFlightCardKey = (connId, cardKey, chatKey) => `${connId}\0${cardKey}\0${chatKey}`
@@ -383,6 +413,9 @@ export function install(rt) {
         return held
       }
       const epoch = runtimeEpoch
+      const loadLease = (rt.hasLoaded?.() === true && typeof rt.teamWriteLease === 'function')
+        ? rt.teamWriteLease({ allowDisposing: stopped })
+        : undefined
       let data
       try {
         data = JSON.parse(await readFile(join(imDir, `${id}.json`), 'utf8'))
@@ -439,6 +472,7 @@ export function install(rt) {
         },
         timer: undefined,
         epoch,
+        lease: loadLease,
       }
       if (runtimeEpoch !== epoch) {
         if (stopped || !runtimeOwnsFile(id)) {
@@ -506,9 +540,9 @@ export function install(rt) {
     }, RUNTIME_SAVE_MS)
     held.timer.unref?.()
   }
-  const queueRuntimeWrite = (id, held, { force = false, clearRuntimeKeys = false, durable = false, required = false } = {}) => {
+  const queueRuntimeWrite = (id, held, { force = false, clearRuntimeKeys = false, durable = false, required = false, lease = captureWriteLease() } = {}) => {
     const prev = runtimeWriteChains.get(id) ?? Promise.resolve()
-    const next = prev.catch(() => {}).then(() => persistRuntime(id, held, { force, clearRuntimeKeys, durable, required }))
+    const next = prev.catch(() => {}).then(() => persistRuntime(id, held, { force, clearRuntimeKeys, durable, required, lease }))
     runtimeWriteChains.set(id, next)
     const cleanup = () => { if (runtimeWriteChains.get(id) === next) runtimeWriteChains.delete(id) }
     next.then(cleanup, cleanup)
@@ -517,16 +551,18 @@ export function install(rt) {
   }
   const writeRuntime = (id, { required = false, durable = false } = {}) => {
     const held = runtimes.get(id)
-    if (held === undefined || runtimeWritesClosed || !hasWriteLease()) {
+    const lease = captureWriteLease()
+    if (held === undefined || runtimeWritesClosed || lease === undefined) {
       if (required || durable) {
         return Promise.reject(Object.assign(new Error('This host cannot write IM runtime: read-only or lock lost'), { code: 'ELOCKLOST' }))
       }
       return Promise.resolve()
     }
-    return queueRuntimeWrite(id, held, { required, durable })
+    return queueRuntimeWrite(id, held, { required, durable, lease })
   }
-  const persistRuntime = async (id, held, { force = false, clearRuntimeKeys = false, durable = false, required = false } = {}) => {
+  const persistRuntime = async (id, held, { force = false, clearRuntimeKeys = false, durable = false, required = false, lease } = {}) => {
     const strict = durable || required
+    const activeLease = lease !== undefined ? lease : captureWriteLease()
     if (!force && runtimeWritesClosed) {
       if (strict) throw Object.assign(new Error('This host cannot write IM runtime: writes closed'), { code: 'ELOCKLOST' })
       return
@@ -537,13 +573,14 @@ export function install(rt) {
     }
     const checkWritable = () => {
       const staleEpoch = held.epoch !== undefined && held.epoch !== runtimeEpoch
-      if (!hasWriteLease() || staleEpoch) {
+      if (staleEpoch) {
         if (strict) {
           throw Object.assign(new Error('This host cannot write IM runtime: read-only or lock lost'), { code: 'ELOCKLOST' })
         }
         return false
       }
-      return true
+      if (held.lease !== undefined && !verifyWriteLease(held.lease, id, strict)) return false
+      return verifyWriteLease(activeLease, id, strict)
     }
     if (!checkWritable()) return
     await mkdir(imDir, { recursive: true })
@@ -1979,14 +2016,22 @@ export function install(rt) {
   const isLocalOnlyApprovalEntry = entry => isPrivacyApprovalEntry(entry) || isLocalOnlyApprovalId(entry?.id)
   const refusedApprovalText = id => text(isPrivacyApprovalId(id) ? 'privacyApprovalRefused' : 'localApprovalRefused')
 
+  // Pre-registered token-gated view cards (`code !== undefined`) stay
+  // unanswerable until the platform send confirms (`delivered === true`, or
+  // legacy pre-flag records carrying a `messageId`) so nobody can guess
+  // sequential `!card V<n>` codes before the card is actually visible.
+  const isCardDelivered = (entry) => entry !== undefined
+    && (entry.code === undefined ? true : (entry.delivered === true || (entry.delivered !== false && entry.messageId !== undefined)))
+
   // One card this chat was sent and has not answered yet. A button names its own
   // card, so it must never fall through to a newer card of the same kind.
-  const openCard = (conn, chatKey, cardKey) => {
+  const openCard = (conn, chatKey, cardKey, { requireDelivered = false } = {}) => {
     if (cardKey.startsWith('a:') && isLocalOnlyApprovalId(cardKey.slice(2))) return undefined
     const binding = bindingOf(conn, chatKey)
     if (binding === undefined) return undefined
     const entries = runtimes.get(conn.id)?.data?.cards[cardKey]
     const entry = entries?.find(item => item.chatKey === chatKey && item.answer === undefined
+      && (!requireDelivered || isCardDelivered(item))
       && (item.binding ?? legacyCardBinding(cardKey)) === binding)
     return entry === undefined ? undefined : { cardKey, entry }
   }
@@ -2186,7 +2231,7 @@ export function install(rt) {
   }
 
   const answerViewCard = async (conn, chat, cardKey, index, senderId, actionId, accountPin, proofRef) => {
-    if (openCard(conn, chat.key, cardKey) === undefined) return false
+    if (openCard(conn, chat.key, cardKey, { requireDelivered: true }) === undefined) return false
     const found = viewById(cardKey.slice(2))
     if (found === undefined) {
       // The view left the state — possibly BECAUSE this action's answer
@@ -2203,7 +2248,7 @@ export function install(rt) {
     return submitViewCard(conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef)
   }
   const submitViewCard = async (conn, chat, cardKey, found, choice, senderId, actionId, accountPin, proofRef) => {
-    if (openCard(conn, chat.key, cardKey) === undefined || found.view.issueDraft !== undefined) return false
+    if (openCard(conn, chat.key, cardKey, { requireDelivered: true }) === undefined || found.view.issueDraft !== undefined) return false
     if (!canAnswerCard(found.sessionId, found.view, conn, chat)) return false
     const deterministic = typeof actionId === 'string' && actionId.trim() !== ''
     const requestId = cardAnswerRequestId(conn, actionId, accountPin)
@@ -2282,13 +2327,13 @@ export function install(rt) {
       return true
     }
     const delivery = held[1].find(entry => entry.code === code && entry.chatKey === chat.key)
-    if (binding === undefined || delivery.binding !== binding) {
+    if (binding === undefined || delivery.binding !== binding || (delivery.answer === undefined && !isCardDelivered(delivery))) {
       const consumed = await consumedCardAction(conn, chat, undefined, actionId, accountPin, proofRef)
       if (consumed !== 'answered') await sendCardReply(conn, chat, 'This card is no longer answerable in this chat.')
       return true
     }
     const found = viewById(held[0].slice(2))
-    if (found === undefined || openCard(conn, chat.key, held[0]) === undefined
+    if (found === undefined || openCard(conn, chat.key, held[0], { requireDelivered: true }) === undefined
       || found.view.issueDraft !== undefined || !canAnswerCard(found.sessionId, found.view, conn, chat)) {
       const consumed = await consumedCardAction(conn, chat, held[0], actionId, accountPin, proofRef)
       if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
@@ -2409,7 +2454,7 @@ export function install(rt) {
     for (const cardKey of Object.keys(data.cards).reverse()) {
       if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('v:')) continue
       if (cardKey.startsWith('a:') && isLocalOnlyApprovalId(cardKey.slice(2))) continue
-      const entry = openCard(conn, chatKey, cardKey)?.entry
+      const entry = openCard(conn, chatKey, cardKey, { requireDelivered: true })?.entry
       if (entry === undefined) continue
       if (entry.numbered ?? !cardKey.startsWith('v:')) return { cardKey, entry }
     }
@@ -3800,6 +3845,13 @@ export function install(rt) {
   const sync = ({ retryRecovery = false, retryRecoveryId } = {}) => {
     if (stopped) return Promise.resolve()
     const run = syncing.then(async () => {
+      if (stopped) return
+      for (const [id, held] of runtimes.entries()) {
+        if (held.lease !== undefined && !verifyWriteLease(held.lease, id, false)) {
+          await resetForLockChange()
+          break
+        }
+      }
       if (stopped) return
       const conns = connections()
       for (const conn of Object.values(conns)) {
@@ -5462,11 +5514,11 @@ export function install(rt) {
       void trackOutbound(resetForLockChange().catch(() => {}))
     }
   })
-  const offRefresh = rt.onRefresh?.(async ({ wasWritable, writable, tookOver } = {}) => {
+  const offRefresh = rt.onRefresh?.(async ({ wasWritable, writable, tookOver, leaseChanged } = {}) => {
     if (stopped) return
-    if (tookOver === true || (wasWritable === true && writable === false) || (writable === false && (runners.size > 0 || runtimes.size > 0))) {
+    if (tookOver === true || leaseChanged === true || (wasWritable === true && writable === false) || (writable === false && (runners.size > 0 || runtimes.size > 0))) {
       await resetForLockChange()
-      if (tookOver === true && !stopped) void trackOutbound(sync({ retryRecovery: true }).catch(() => {}))
+      if ((tookOver === true || (writable === true && leaseChanged === true)) && !stopped) void trackOutbound(sync({ retryRecovery: true }).catch(() => {}))
     }
   })
 
