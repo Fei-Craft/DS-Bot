@@ -23,7 +23,7 @@ import {
 
 // Registered by `view.tsx` at load time so Markdown fences render through the canonical
 // `ViewCard` (`DeepViewCard`) without a circular import between `markdown.tsx` and `view.tsx`.
-type DeepViewFenceRenderProps = { title?: string; root: unknown; p: Palette; sessionId?: string; fenceKey?: string }
+type DeepViewFenceRenderProps = { title?: string; root: unknown; p: Palette; sessionId?: string; fenceKey?: string; bg?: string }
 let renderDeepViewFenceCard: ((props: DeepViewFenceRenderProps) => React.ReactNode) | null = null
 export function registerDeepViewFenceRenderer(renderer: ((props: DeepViewFenceRenderProps) => React.ReactNode) | null) {
   renderDeepViewFenceCard = renderer
@@ -139,7 +139,7 @@ function Block({ token, p, ink, textColor, fs, lh, sessionId, botId, fenceKey, s
         if (shown !== null) {
           return (
             <View style={{ marginTop: top(6), marginBottom: bottom(6) }}>
-              {renderDeepViewFenceCard({ title: shown.title || undefined, root: shown.view, p, sessionId, fenceKey })}
+              {renderDeepViewFenceCard({ title: shown.title || undefined, root: shown.view, p, sessionId, fenceKey, bg: ink.bg })}
             </View>
           )
         }

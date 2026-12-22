@@ -734,20 +734,21 @@ const styles = StyleSheet.create({
 
 // A Markdown fence has local controls but no pending request. Keep the RPC
 // and answer callbacks exclusive to tool cards, including inside nested tabs.
-function LocalFence({ title, root, p, draftKey }: { title?: string; root: unknown; p: Palette; draftKey?: string }) {
+function LocalFence({ title, root, p, draftKey, surfaceBg }: { title?: string; root: unknown; p: Palette; draftKey?: string; surfaceBg: string }) {
   const [edits, setEdits] = usePersistentState<FenceEdits>(draftKey, () => new Map())
   const { values } = useMemo(() => fenceInputs(root, edits), [root, edits])
   const lookup = useMemo(() => viewScope(root, Object.fromEntries(values)), [root, values])
   return (
     <DeepViewCard variant="unframed" title={title} p={p}>
-      <Node node={root} val={value => resolve(value, lookup)} p={p} surfaceBg={p.main}
+      <Node node={root} val={value => resolve(value, lookup)} p={p} surfaceBg={surfaceBg}
         readOnly={draftKey === undefined} done={null} inputs={values}
         setInputs={change => setEdits(prev => fenceInputs(root, prev).update(change))} />
     </DeepViewCard>
   )
 }
 
-registerDeepViewFenceRenderer(({ title, root, p, sessionId, fenceKey }) => {
+// A fence sits on the Markdown surface that renders it, so charts take that background.
+registerDeepViewFenceRenderer(({ title, root, p, sessionId, fenceKey, bg }) => {
   const key = fenceDraftKey(sessionId, fenceKey)
-  return <LocalFence key={key} title={title} root={root} p={p} draftKey={key} />
+  return <LocalFence key={key} title={title} root={root} p={p} draftKey={key} surfaceBg={bg ?? p.bubble} />
 })
