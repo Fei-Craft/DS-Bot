@@ -3651,7 +3651,7 @@ test('PR #4185 R5 P1: openBrowser keeps waiting across a same-Bot segment switch
   }
 })
 
-test('activity-row-lazy isolates chunk failures with working Retry/session-switch recovery, and composer-staging-lazy short-circuits empty items', async () => {
+test('activity-row-lazy isolates chunk failures with working Retry/session-switch recovery', async () => {
   const React = await import('react')
   const { createRoot } = await import('react-dom/client')
   const { installMiniDom } = await import('./mini-dom.mjs')
@@ -3662,7 +3662,6 @@ test('activity-row-lazy isolates chunk failures with working Retry/session-switc
     stdin: {
       contents: `
         export { ActivityIndicator } from './ui/src/lazy-client/activity-row-lazy.js'
-        export { stageAttachmentItems } from './ui/src/lazy-client/composer-staging-lazy.js'
       `,
       resolveDir: appDir,
       loader: 'js',
@@ -3674,7 +3673,7 @@ test('activity-row-lazy isolates chunk failures with working Retry/session-switc
     logLevel: 'silent',
     external: ['react', 'react-dom'],
     plugins: [{
-      name: 'inject-activity-and-staging-imports',
+      name: 'inject-activity-imports',
       setup(bundler) {
         bundler.onResolve({ filter: /ds-bot\/src\/client\/error-boundary\.js$/ }, () => ({
           path: 'err-stub',
@@ -3696,34 +3695,17 @@ test('activity-row-lazy isolates chunk failures with working Retry/session-switc
           assert.notEqual(patched, src, 'expected dynamic import in activity-row-lazy.js')
           return { contents: patched, loader: 'js' }
         })
-        bundler.onLoad({ filter: /composer-staging-lazy\.js$/ }, (args) => {
-          const src = readFileSync(args.path, 'utf8')
-          const patched = src.replace(
-            "() => import('../composer-staging.js')",
-            '() => globalThis.__TEST_LOAD_COMPOSER_STAGING__()',
-          )
-          assert.notEqual(patched, src, 'expected dynamic import in composer-staging-lazy.js')
-          return { contents: patched, loader: 'js' }
-        })
       },
     }],
   })
 
   let activityLoads = 0
   let activityShouldFail = true
-  let stagingLoads = 0
   const RealActivityIndicator = ({ sessionId }) => React.createElement('div', { className: 'real-activity', 'data-sid': sessionId }, `Running ${sessionId}`)
   globalThis.__TEST_LOAD_ACTIVITY_ROW__ = () => {
     activityLoads += 1
     if (activityShouldFail) return Promise.reject(new Error(`activity chunk failed #${activityLoads}`))
     return Promise.resolve({ ActivityIndicator: RealActivityIndicator })
-  }
-  globalThis.__TEST_LOAD_COMPOSER_STAGING__ = () => {
-    stagingLoads += 1
-    return Promise.resolve({
-      stageSingleAttachment: async () => 'staged-1',
-      stageAttachmentItems: async items => ({ images: items.map(() => 'staged-1'), files: [], hadPreStaged: false, stagedById: new Map() }),
-    })
   }
 
   const modExports = {}
@@ -3736,7 +3718,7 @@ test('activity-row-lazy isolates chunk failures with working Retry/session-switc
     mod,
     modExports,
   )
-  const { ActivityIndicator, stageAttachmentItems } = mod.exports
+  const { ActivityIndicator } = mod.exports
 
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -3744,19 +3726,7 @@ test('activity-row-lazy isolates chunk failures with working Retry/session-switc
   const origErr = console.error
   console.error = () => {}
   try {
-    // 1. Empty items short-circuit in composer-staging-lazy: zero chunk load attempts.
-    const emptyRes = await stageAttachmentItems([], {})
-    assert.deepEqual(emptyRes.images, [])
-    assert.deepEqual(emptyRes.files, [])
-    assert.equal(emptyRes.hadPreStaged, false)
-    assert.equal(stagingLoads, 0, 'empty items must never load composer-staging chunk')
-
-    // Non-empty items load composer-staging once.
-    const nonEmptyRes = await stageAttachmentItems([{ id: 'a1', isImage: true }], {})
-    assert.deepEqual(nonEmptyRes.images, ['staged-1'])
-    assert.equal(stagingLoads, 1)
-
-    // 2. Idle ActivityIndicator never loads chunk and calls clearLive.
+    // 1. Idle ActivityIndicator never loads chunk and calls clearLive.
     const cleared = []
     const makeProps = (sessionId, running) => ({
       sessionId,
@@ -3778,7 +3748,7 @@ test('activity-row-lazy isolates chunk failures with working Retry/session-switc
     assert.equal(activityLoads, 0, 'idle session must not load activity-row chunk')
     assert.deepEqual(cleared, ['s1'])
 
-    // 3. Running session hits transient chunk failure: HeaderShell stays alive, Retry recovers.
+    // 2. Running session hits transient chunk failure: HeaderShell stays alive, Retry recovers.
     await React.act(async () => {
       root.render(React.createElement(HeaderShell, { sessionId: 's1', running: true }))
       await new Promise(r => setTimeout(r, 20))
@@ -3796,7 +3766,7 @@ test('activity-row-lazy isolates chunk failures with working Retry/session-switc
     assert.equal(activityLoads, 2, 'Retry must reset LazyActivityIndicator and re-attempt load')
     assert.equal(container.querySelector('.real-activity')?.getAttribute('data-sid'), 's1')
 
-    // 4. Reset module state, fail again on s1, then switch to s2: session switch resets and recovers.
+    // 3. Reset module state, fail again on s1, then switch to s2: session switch resets and recovers.
     ActivityIndicator.reset()
     activityShouldFail = true
     await React.act(async () => {
@@ -3817,7 +3787,6 @@ test('activity-row-lazy isolates chunk failures with working Retry/session-switc
   } finally {
     console.error = origErr
     delete globalThis.__TEST_LOAD_ACTIVITY_ROW__
-    delete globalThis.__TEST_LOAD_COMPOSER_STAGING__
     await React.act(async () => { root.unmount() })
     container.remove()
   }

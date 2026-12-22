@@ -1,51 +1,10 @@
+// Lazy attachment staging pipeline split out of eager composer-area.js so cold start
+// skips upload fallback / FileReader base64 encoding until a user actually sends or attaches.
 import { call } from '../../../ds-bot/src/client/api.js'
+import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { DELIVERY_PHASE } from '../../../ds-bot/src/client/rpc-error.js'
-import { fileSizeText } from './image-cache.js'
 
-const FALLBACK_MAX_BATCH_BYTES = 64 * 1024 * 1024
-const stagedByteCost = (size, isImage) => (isImage ? Math.ceil(size / 3) * 4 : size)
-
-function makeUploadAbortError() {
-  const err = new Error('Upload aborted')
-  err.name = 'AbortError'
-  return err
-}
-
-function markPreSendFailure(error) {
-  if (!error || typeof error !== 'object' || error.name === 'AbortError') return error
-  if (error.phase === DELIVERY_PHASE.NOT_DELIVERED) return error
-  try {
-    error.phase = DELIVERY_PHASE.NOT_DELIVERED
-    return error
-  } catch {
-    return Object.assign(new Error(error.message ?? String(error)), {
-      ...(error.code !== undefined ? { code: error.code } : {}),
-      ...(error.status !== undefined ? { status: error.status } : {}),
-      ...(error.transport !== undefined ? { transport: error.transport } : {}),
-      ...(error.details !== undefined ? { details: error.details } : {}),
-      cause: error,
-      phase: DELIVERY_PHASE.NOT_DELIVERED,
-    })
-  }
-}
-
-function bytesToBase64(bytes) {
-  if (typeof globalThis.btoa === 'function') {
-    const CHUNK = 0x2000
-    let binary = ''
-    for (let i = 0; i < bytes.length; i += CHUNK) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK))
-    }
-    return globalThis.btoa(binary)
-  }
-  if (typeof globalThis.Buffer === 'function') {
-    return globalThis.Buffer.from(bytes).toString('base64')
-  }
-  return ''
-}
-
-async function fileToBase64(file, signal) {
+async function fileToBase64(file, signal, { bytesToBase64, makeUploadAbortError }) {
   if (signal?.aborted) throw makeUploadAbortError()
   if (typeof file?.arrayBuffer === 'function') {
     const buf = await file.arrayBuffer()
@@ -77,7 +36,8 @@ async function fileToBase64(file, signal) {
   return ''
 }
 
-export async function stageSingleAttachment(item, actions, { sessionId = '', idempotencyKey = '', onProgress, signal } = {}) {
+export async function stageSingleAttachment(item, actions, { sessionId = '', idempotencyKey = '', onProgress, signal } = {}, helpers) {
+  const { makeUploadAbortError, markPreSendFailure } = helpers
   if (signal?.aborted) throw makeUploadAbortError()
   if (typeof actions?.uploadAttachment === 'function') {
     onProgress?.(5)
@@ -102,7 +62,7 @@ export async function stageSingleAttachment(item, actions, { sessionId = '', ide
   }
   onProgress?.(20)
   try {
-    const base64 = await fileToBase64(item.file, signal)
+    const base64 = await fileToBase64(item.file, signal, helpers)
     if (signal?.aborted) throw makeUploadAbortError()
     onProgress?.(65)
     if (item.isImage) {
@@ -125,9 +85,10 @@ export async function stageSingleAttachment(item, actions, { sessionId = '', ide
   }
 }
 
-export async function stageAttachmentItems(items, actions, { forceReupload = false, pendingUploads = null, limits = null, sessionId = '' } = {}) {
+export async function stageAttachmentItems(items, actions, { forceReupload = false, pendingUploads = null, limits = null, sessionId = '' } = {}, helpers) {
+  const { markPreSendFailure, stagedByteCost, fallbackMaxBatchBytes } = helpers
   if (!Array.isArray(items) || items.length === 0) return { images: [], files: [], hadPreStaged: false, stagedById: new Map() }
-  const maxBatch = limits?.maxBatchBytes ?? FALLBACK_MAX_BATCH_BYTES
+  const maxBatch = limits?.maxBatchBytes ?? fallbackMaxBatchBytes
   const batchCost = items.reduce((sum, item) => sum + stagedByteCost(item.size, item.isImage), 0)
   if (batchCost > maxBatch) {
     throw markPreSendFailure(new Error(t('File too large (max {size})', { size: fileSizeText(maxBatch) })))
@@ -158,7 +119,7 @@ export async function stageAttachmentItems(items, actions, { forceReupload = fal
       }
     }
     if (!stagedId) {
-      stagedId = await stageSingleAttachment(item, actions, { sessionId })
+      stagedId = await stageSingleAttachment(item, actions, { sessionId }, helpers)
     }
     if (stagedId && item?.id) stagedById.set(item.id, stagedId)
     if (item.isImage) images.push(stagedId)
