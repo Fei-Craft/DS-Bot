@@ -4293,4 +4293,142 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     'delivered',
     'explicit chat_brief deliverable settles as delivered on substantive non-refusal text',
   )
+
+  // Round-32 Dual-Review Hardening (`1c8b861d`):
+  // 1) [P1-1] Started orphaned turn (`item.started === true`, missed `turn/end`, idle Bot > 30s)
+  //    MUST be reclaimed by `reconcileOrphanedQueueEntries` so Bot does not wedge in `human_active`!
+  const orphHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r32-orph-'))
+  t.after(() => rmSync(orphHome, { recursive: true, force: true, maxRetries: 5 }))
+  const orph = startHost(t, {
+    home: orphHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 5, cooldownMs: 0 } },
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 } },
+    }),
+  })
+  await orph.rt.load()
+  delete orph.rt.config.autonomyDispatcher
+  let orphEx = null
+  orph.rt.deliver = async (opts) => { orphEx = opts.exchangeId; return opts.exchangeId }
+  writeBotMemory(orphHome, 'b1', '# Memory\n- TODO: Started orphan recovery item [id: r32_o1; added: 2026-12-20]\n')
+  const orphScan1 = await orph.rt.autonomyScan('b1')
+  assert.equal(orphScan1.actions.length, 1)
+  // Turn starts (`item.started = true`), then crashes/misses `turn/end` while Bot becomes idle (`workView` falsy)!
+  for (const fn of orph.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: orphEx, role: 'autonomy' } } })
+  }
+  orph.rt.workView = () => ({})
+  orph.rt.queryDeliveryStatus = async (_sid, q) => (
+    q.exchangeId === orphEx
+      ? { status: 'failed', error: 'crashed_before_turn_end' }
+      : { status: 'not_found' }
+  )
+  nowRef.value += 35_000
+  writeBotMemory(orphHome, 'b1', '# Memory\n- TODO: Fresh task after orphan reclaimed [id: r32_o2; added: 2026-12-20]\n')
+  const orphScan2 = await orph.rt.autonomyScan('b1')
+  assert.equal(orphScan2.pausedReason, null, 'already-started orphaned turn MUST be reclaimed instead of wedging scans in human_active')
+  assert.equal(orphScan2.actions.length, 1, 'next commitment MUST dispatch once started orphan is reclaimed')
+  assert.equal(orph.rt.autonomyView('b1').recent.find(r => r.id === orphScan1.actions[0].id)?.status, 'failed')
+
+  // 2) [P1-2] & [P2-1] Explicit `{ version: 2, roots }` multi-root baseline (`workDir` + `extraDirs`)
+  //    survives restart/takeover AND missing/corrupted baseline fails closed on dirty workspaces!
+  const mrHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r32-mroot-'))
+  const mrExtra = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r32-mextra-'))
+  t.after(() => rmSync(mrHome, { recursive: true, force: true, maxRetries: 5 }))
+  t.after(() => rmSync(mrExtra, { recursive: true, force: true, maxRetries: 5 }))
+  const mr1 = startHost(t, {
+    home: mrHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', extraDirs: [mrExtra], createdAt: 1 } },
+    }),
+  })
+  await mr1.rt.load()
+  delete mr1.rt.config.autonomyDispatcher
+  const mrExIds = []
+  mr1.rt.deliver = async (opts) => { mrExIds.push(opts.exchangeId); return opts.exchangeId }
+  writeBotMemory(
+    mrHome,
+    'b1',
+    [
+      '# Memory',
+      '- TODO: Multi-root restart test [id: r32_mr1; added: 2026-12-20]',
+      '- TODO: Corrupt baseline fail-closed test [id: r32_mr2; added: 2026-12-20]',
+    ].join('\n') + '\n',
+  )
+  const mrScan = await mr1.rt.autonomyScan('b1')
+  assert.equal(mrScan.proposals.length, 2)
+  await mr1.rt.autonomyAnswer({ id: mrScan.proposals[0].id, approve: true })
+  await mr1.rt.autonomyAnswer({ id: mrScan.proposals[1].id, approve: true })
+  const mrTeamPath = mr1.teamPath
+  await mr1.ctx.dispose()
+  // Verify SQLite persisted explicit `{ version: 2, roots: [...] }` covering BOTH workDir & extraDir,
+  // and corrupt row #2's `workspace_baseline_json` to NULL to verify fail-closed B3!
+  const mrDb = new DatabaseSync(join(mrHome, 'autonomy.sqlite'))
+  try {
+    const r1Row = mrDb.prepare('SELECT workspace_baseline_json FROM opportunities WHERE id = ?').get(mrScan.proposals[0].id)
+    const parsedMr = JSON.parse(r1Row.workspace_baseline_json)
+    assert.equal(parsedMr.version, 2)
+    assert.equal(parsedMr.roots.length, 2, 'v2 baseline MUST serialize both workDir and extraDir')
+    mrDb.prepare('UPDATE opportunities SET workspace_baseline_json = NULL WHERE id = ?').run(mrScan.proposals[1].id)
+  } finally {
+    mrDb.close()
+  }
+  const mr2 = startHost(t, { home: mrHome, teamPath: mrTeamPath, nowRef })
+  mr2.rt.queryDeliveryStatus = async (_sid, q) => (
+    mrExIds.includes(q.exchangeId) ? { status: 'queued' } : { status: 'not_found' }
+  )
+  await mr2.rt.load()
+  // Activate Proposal #1 after restart -> human edits `mrExtra` -> MUST block write via restored root #2!
+  for (const fn of mr2.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: mrExIds[0], role: 'autonomy-approved' } } })
+  }
+  const extraEditAfterRestart = join(mrExtra, 'human-after-restart.md')
+  writeFileSync(extraEditAfterRestart, '# Human edited extraDir after restart\n', 'utf8')
+  utimesSync(extraEditAfterRestart, nowRef.value / 1000, nowRef.value / 1000)
+  assert.equal(
+    (await runAutonomyExec(mr2.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(mrTeamPath, 'mr1-draft.md'), content: '# Blocked\n' } })).kind,
+    'deny',
+    'restored v2 multi-root baseline MUST detect human edits in extraDir after restart',
+  )
+  for (const fn of mr2.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  }
+  // Activate Proposal #2 (whose `workspace_baseline_json` was NULL/corrupted) while `extraEditAfterRestart` is dirty -> MUST fail closed!
+  for (const fn of mr2.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 2 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: mrExIds[1], role: 'autonomy-approved' } } })
+  }
+  assert.equal(
+    (await runAutonomyExec(mr2.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(mrTeamPath, 'mr2-draft.md'), content: '# Blocked\n' } })).kind,
+    'deny',
+    'approved turn with missing/corrupted workspace_baseline_json MUST fail closed on dirty workspace',
+  )
+
+  // 3) [P2-2] Unexpected exception inside `scanSingleBot` returns structured `scan_error` and NEVER wedges subsequent scans!
+  const errHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r32-err-'))
+  t.after(() => rmSync(errHome, { recursive: true, force: true, maxRetries: 5 }))
+  const errh = startHost(t, {
+    home: errHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await errh.rt.load()
+  const origWorkView = errh.rt.workView
+  errh.rt.workView = () => { throw new Error('transient_workview_boom') }
+  const errRes1 = await errh.rt.autonomyScan('b1')
+  assert.equal(errRes1.pausedReason, 'scan_error', 'unexpected scanSingleBot failure must return structured scan_error')
+  errh.rt.workView = origWorkView
+  writeBotMemory(errHome, 'b1', '# Memory\n- TODO: Recover cleanly after transient scan error [id: r32_rec; added: 2026-12-20]\n')
+  const errRes2 = await errh.rt.autonomyScan('b1')
+  assert.equal(errRes2.pausedReason, null, 'subsequent scan after transient scan_error MUST recover cleanly')
+  assert.equal(errRes2.proposals.length, 1)
 })

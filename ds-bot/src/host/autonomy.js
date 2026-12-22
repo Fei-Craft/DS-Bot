@@ -302,7 +302,8 @@ export function install(rt) {
   const activeTurnsByBot = new Map() // botId -> Array<{ oppId, botId, sessionId, exchangeId, started, dispatching, turnId, retriedFromTurnId, fingerprint, title, category, tier, proposalApproved, startedAt }>
   const activeTurnBySession = new Map() // sessionId -> current DSH turn number (set on turn/start, cleared on turn/end)
   const sessionCwdBySession = new Map() // sessionId -> absolute cwd updated by allowed working_directory calls
-  const inFlightScanByBot = new Map() // botId -> Promise (serializes concurrent scans per Bot)
+  const inFlightScanByBot = new Map() // botId -> { promise, token } (serializes concurrent scans per Bot)
+  let scanTokenSeq = 0
   let reconciledStartup = false
 
   // Arbitrary code-execution (`run_code`, `cua_run_code`), raw interactive terminal input
@@ -628,6 +629,7 @@ export function install(rt) {
       const liveQueue = activeTurnsByBot.get(botId)
       if (!liveQueue || !liveQueue.includes(item)) continue
       if (typeof item.exchangeId === 'string' && item.exchangeId !== '' && typeof rt.queryDeliveryStatus === 'function') {
+        const wasStarted = item.started === true
         const delivery = await inspectDurableDeliveryForRow({
           bot_id: botId,
           exchange_id: item.exchangeId,
@@ -636,13 +638,15 @@ export function install(rt) {
         if (disposed) return
         const stillQueued = activeTurnsByBot.get(botId)
         if (!stillQueued || !stillQueued.includes(item)) continue
-        // Re-verify AFTER the async durable probe that the session did NOT wake up and start
-        // executing this turn in-process while `inspectDurableDeliveryForRow` was in flight!
+        // Re-verify AFTER the async durable probe that the session did NOT wake up and newly
+        // transition `started: false -> true` while `inspectDurableDeliveryForRow` was in flight;
+        // already-started orphaned turns whose Bot is now idle (`!workView && unread === 0`) MUST
+        // proceed to settlement/eviction instead of wedging scans in `human_active` forever.
         const liveActiveSid = rt.chatOf?.(botId) ?? rt.botOf(botId)?.sessionId ?? botId
         if (
           Boolean(rt.workView?.()?.[botId])
           || (rt.unreadOf?.(liveActiveSid) ?? []).length > 0
-          || item.started === true
+          || (!wasStarted && item.started === true)
           || item.dispatching === true
         ) {
           item.startedAt = now()
@@ -833,9 +837,8 @@ export function install(rt) {
         capturedAt: capturedAtMs,
       }
     })
-    const primary = rootBaselines[0]
     return {
-      ...primary,
+      version: 2,
       roots: rootBaselines,
     }
   }
@@ -1127,35 +1130,42 @@ export function install(rt) {
     const rawRoots = Array.isArray(baseline.roots) && baseline.roots.length > 0 ? baseline.roots : [baseline]
     const roots = rawRoots.map(serializeRootBaseline).filter(Boolean)
     if (roots.length === 0) return null
-    return JSON.stringify({ ...roots[0], roots })
+    return JSON.stringify({ version: 2, roots })
+  }
+
+  function makePendingRootBaseline(dir) {
+    return {
+      dir,
+      pendingCapture: true,
+      digest: null,
+      gitStatusIndeterminate: false,
+      scanTruncated: false,
+      baselineDirty: new Set(),
+      fileStats: null,
+      capturedAt: 0,
+    }
   }
 
   function deserializeWorkspaceBaseline(rawJson, fallbackDirs = null) {
-    const parsed = parseJsonSafe(rawJson, null)
-    if (parsed && typeof parsed === 'object') {
-      const rawRoots = Array.isArray(parsed.roots) && parsed.roots.length > 0 ? parsed.roots : [parsed]
-      const roots = rawRoots.map(deserializeRootBaseline).filter(Boolean)
-      if (roots.length > 0) {
-        return { ...roots[0], roots }
-      }
-    }
-    const dirs = (Array.isArray(fallbackDirs) ? fallbackDirs : [fallbackDirs])
+    const fallbackList = (Array.isArray(fallbackDirs) ? fallbackDirs : [fallbackDirs])
       .filter(d => typeof d === 'string' && d.trim() !== '')
       .map(d => d.trim())
-    if (dirs.length > 0) {
-      const roots = dirs.map(dir => ({
-        dir,
-        pendingCapture: true,
-        digest: null,
-        gitStatusIndeterminate: false,
-        scanTruncated: false,
-        baselineDirty: new Set(),
-        fileStats: null,
-        capturedAt: 0,
-      }))
-      return { ...roots[0], roots }
+    const parsed = parseJsonSafe(rawJson, null)
+    let roots = []
+    if (parsed && typeof parsed === 'object') {
+      const rawRoots = Array.isArray(parsed.roots) && parsed.roots.length > 0 ? parsed.roots : [parsed]
+      roots = rawRoots.map(deserializeRootBaseline).filter(Boolean)
     }
-    return null
+    const seenKeys = new Set(roots.map(r => normalizeComparePath(normalizeWorkspaceRoot(r.dir) ?? r.dir)))
+    for (const dir of fallbackList) {
+      const key = normalizeComparePath(normalizeWorkspaceRoot(dir) ?? dir)
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key)
+        roots.push(makePendingRootBaseline(dir))
+      }
+    }
+    if (roots.length === 0) return null
+    return { version: 2, roots }
   }
 
   function deserializeCreatedFiles(rawJson) {
@@ -2263,13 +2273,44 @@ export function install(rt) {
   }
 
   async function scanSingleBot(bot, options = {}) {
-    const prev = inFlightScanByBot.get(bot.id) ?? Promise.resolve()
-    const run = prev.catch(() => {}).then(() => scanSingleBotInner(bot, options))
-    inFlightScanByBot.set(bot.id, run)
+    const prev = inFlightScanByBot.get(bot.id)?.promise ?? Promise.resolve()
+    const token = ++scanTokenSeq
+    const run = prev
+      .catch(() => {})
+      .then(() => Promise.resolve().then(() => scanSingleBotInner(bot, options)))
+      .catch((err) => {
+        if (err?.code === 'bot/read-only') throw err
+        const errMsg = String(err?.message ?? err ?? 'scan_error').slice(0, 240)
+        try {
+          console.warn(`[autonomy] scanSingleBot(${bot.id}) failed:`, errMsg)
+        } catch {}
+        const meta = runtimeBotState.get(bot.id) ?? {
+          pausedReason: null,
+          lastScanAt: now(),
+          heartbeatMs: HEARTBEAT_STEPS_MS[heartbeatStepIndex],
+          dirtyFiles: [],
+        }
+        meta.pausedReason = 'scan_error'
+        meta.lastScanAt = now()
+        runtimeBotState.set(bot.id, meta)
+        return {
+          botId: bot.id,
+          autonomy: effectiveAutonomy(bot, state.prefs),
+          pausedReason: 'scan_error',
+          zeroTokenScan: true,
+          error: errMsg,
+          actions: [],
+          proposals: [],
+          deferred: [],
+          skipped: [],
+          injectionsBlocked: 0,
+        }
+      })
+    inFlightScanByBot.set(bot.id, { promise: run, token })
     try {
       return await run
     } finally {
-      if (inFlightScanByBot.get(bot.id) === run) inFlightScanByBot.delete(bot.id)
+      if (inFlightScanByBot.get(bot.id)?.token === token) inFlightScanByBot.delete(bot.id)
     }
   }
 
@@ -3798,32 +3839,31 @@ export function install(rt) {
       || toolNameLower === 'apply_patch'
       || realWriteReqs.length > 0
     // Live runtime non-interference gate across ALL authorized roots (`workDir` + `extraDirs`):
-    // before allowing ANY real file mutation, re-verify workspace presence so human file edits
-    // arriving AFTER scan/dispatch immediately halt writes (while allowing explicitly human-approved
-    // proposals to work in large non-Git folders where `scanTruncated` was already true at approval).
-    if (isVerifiedWrite && active.workspaceBaseline) {
-      const baselineRoots = Array.isArray(active.workspaceBaseline.roots) && active.workspaceBaseline.roots.length > 0
-        ? active.workspaceBaseline.roots
-        : (active.workspaceBaseline.dir ? [active.workspaceBaseline] : [])
-      // Include any newly configured extraDirs on the Bot so no authorized write root is missed.
+    // ALWAYS runs on every real file mutation (fail-closed even when `active.workspaceBaseline`
+    // is missing or corrupted — never skips B3!) so human edits arriving after scan/dispatch or
+    // in any newly configured/corrupted root immediately halt writes.
+    if (isVerifiedWrite) {
+      const hasPersistedBaseline = Boolean(active.workspaceBaseline && typeof active.workspaceBaseline === 'object')
+      const existingRoots = hasPersistedBaseline
+        ? (Array.isArray(active.workspaceBaseline.roots) && active.workspaceBaseline.roots.length > 0
+          ? active.workspaceBaseline.roots.map(r => ({
+              ...r,
+              baselineDirty: r.baselineDirty instanceof Set ? new Set(r.baselineDirty) : new Set(Array.isArray(r.baselineDirty) ? r.baselineDirty : []),
+              fileStats: r.fileStats && typeof r.fileStats === 'object' ? { ...r.fileStats } : null,
+            }))
+          : (active.workspaceBaseline.dir ? [deserializeRootBaseline(serializeRootBaseline(active.workspaceBaseline))].filter(Boolean) : []))
+        : []
+      const baselineRoots = [...existingRoots]
+      // Include ALL authorized write roots (`workDir` + `extraDirs`) so no root is ever skipped.
       const trackedKeys = new Set(baselineRoots.map(r => normalizeComparePath(normalizeWorkspaceRoot(r.dir) ?? r.dir)))
       for (const extraRoot of effectiveBotWorkspaceRoots(bot)) {
         const key = normalizeComparePath(normalizeWorkspaceRoot(extraRoot) ?? extraRoot)
         if (!trackedKeys.has(key)) {
           trackedKeys.add(key)
-          baselineRoots.push({
-            dir: extraRoot,
-            pendingCapture: true,
-            digest: null,
-            gitStatusIndeterminate: false,
-            scanTruncated: false,
-            baselineDirty: new Set(),
-            fileStats: null,
-            capturedAt: 0,
-          })
+          baselineRoots.push(makePendingRootBaseline(extraRoot))
         }
       }
-      let humanEditedDuringTurn = false
+      let humanEditedDuringTurn = baselineRoots.length === 0
       let baselineUpdated = false
       for (const rootBase of baselineRoots) {
         const wsDir = rootBase.dir
@@ -3834,10 +3874,10 @@ export function install(rt) {
         })
         let artifactsMap = new Map()
         try { artifactsMap = loadAutonomyArtifactsMap(ensureDb({ write: false }), wsDir) } catch {}
-        if (active.proposalApproved === true) {
-          // For explicitly user-approved turns, do NOT deadlock on static `scanTruncated` or
-          // pre-existing `gitStatusIndeterminate` that was already true at approval time; still
-          // fail closed if `gitStatusIndeterminate` newly flips from false -> true mid-turn.
+        if (active.proposalApproved === true && rootBase.pendingCapture !== true) {
+          // For roots already snapshotted at human approval time, do NOT deadlock on static
+          // `scanTruncated` or pre-existing `gitStatusIndeterminate`; still fail closed if
+          // `gitStatusIndeterminate` newly flips from false -> true mid-turn.
           if (liveWs.gitStatusIndeterminate === true && rootBase.gitStatusIndeterminate !== true) {
             humanEditedDuringTurn = true
           }
@@ -3847,14 +3887,15 @@ export function install(rt) {
           }
         }
         if (!humanEditedDuringTurn && rootBase.pendingCapture === true) {
-          if (active.proposalApproved !== true) {
-            for (const relPath of new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])) {
-              const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
-              if (isPathOwnedOrInFlightForB3(absP, evidenceTargets)) continue
-              if (isUntouchedAutonomyArtifact(relPath, liveWs.fileStats, artifactsMap, wsDir)) continue
-              humanEditedDuringTurn = true
-              break
-            }
+          // Uncaptured/newly-added/corrupted roots NEVER silently absorb pre-existing human dirty
+          // files into the safe baseline (even on approved turns): ONLY untouched autonomy artifacts
+          // and this turn's own files are exempted!
+          for (const relPath of new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])) {
+            const absP = resolvePathThroughSymlinks(relPath, { baseDir: wsDir })
+            if (isPathOwnedOrInFlightForB3(absP, evidenceTargets)) continue
+            if (isUntouchedAutonomyArtifact(relPath, liveWs.fileStats, artifactsMap, wsDir)) continue
+            humanEditedDuringTurn = true
+            break
           }
           if (!humanEditedDuringTurn) {
             const capturedDirty = new Set([...liveWs.dirtyFiles, ...liveWs.recentFiles])
@@ -3904,8 +3945,7 @@ export function install(rt) {
         if (humanEditedDuringTurn) break
       }
       if (baselineUpdated) {
-        active.workspaceBaseline.roots = baselineRoots
-        Object.assign(active.workspaceBaseline, baselineRoots[0])
+        active.workspaceBaseline = { version: 2, roots: baselineRoots }
         persistTurnRuntimeState(active.oppId, { workspaceBaseline: active.workspaceBaseline })
       }
       if (humanEditedDuringTurn) {
