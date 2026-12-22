@@ -203,7 +203,7 @@ export async function saveImageSource(src, filename) {
 /**
  * Portaled right-click context menu for chat images offering Copy Image and Save As.
  */
-export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
+export function ImageContextMenu({ menu, src, loadFull, filename, inLightbox = false, onClose }) {
   const open = Boolean(menu && src)
   const menuRef = useRef(null)
   const [pos, setPos] = useState(() => ({ left: menu?.x ?? 16, top: menu?.y ?? 16 }))
@@ -250,11 +250,13 @@ export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
 
   if (!open) return null
 
+  const toastAction = inLightbox ? { action: false } : {}
+
   const runCopy = async () => {
     onClose?.()
     const { url, owned } = await resolveLatestSrc()
     try {
-      await runDesktopAction(() => copyImageSource(url), { where: 'image-copy', fallback: t('Copy failed') })
+      await runDesktopAction(() => copyImageSource(url), { where: 'image-copy', fallback: t('Copy failed'), ...toastAction })
     } finally {
       if (owned) revokeBlobUrl(url)
     }
@@ -264,7 +266,7 @@ export function ImageContextMenu({ menu, src, loadFull, filename, onClose }) {
     onClose?.()
     const { url, owned } = await resolveLatestSrc()
     try {
-      await runDesktopAction(() => saveImageSource(url, filename), { where: 'image-save', fallback: t('Could not save this file') })
+      await runDesktopAction(() => saveImageSource(url, filename), { where: 'image-save', fallback: t('Could not save this file'), ...toastAction })
     } finally {
       if (owned) revokeBlobUrl(url)
     }
@@ -390,7 +392,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
       : t('Copy image')
 
   const handleCopy = async () => {
-    const result = await runDesktopAction(() => copyImageSource(shown), { where: 'image-copy', fallback: t('Copy failed') })
+    const result = await runDesktopAction(() => copyImageSource(shown), { where: 'image-copy', fallback: t('Copy failed'), action: false })
     setCopyState(result.ok ? 'copied' : 'error')
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     copyTimerRef.current = setTimeout(() => { copyTimerRef.current = 0; setCopyState('idle') }, result.ok ? 1200 : 1800)
@@ -402,7 +404,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
       if (saving) return
       setSaving(true)
       try {
-        await runDesktopAction(() => saveImageSource(shown, saveName), { where: 'image-save', fallback: t('Could not save this file') })
+        await runDesktopAction(() => saveImageSource(shown, saveName), { where: 'image-save', fallback: t('Could not save this file'), action: false })
       } finally {
         setSaving(false)
       }
@@ -455,6 +457,7 @@ export function ImageLightbox({ open, src, loadFull, alt, caption, downloadName,
     menu: ctxMenu,
     src: shown,
     filename: saveName,
+    inLightbox: true,
     onClose: () => setCtxMenu(null),
   }))
 

@@ -247,6 +247,16 @@ test('ErrorToast auto-dismisses transient errors after 6s and keeps persistent/a
   const status = walk(tree, n => n.props?.role === 'status')[0]
   assert.ok(status)
   assert.equal(timers.filter(t => !t.cleared && t.ms === 6000).length, 1, 'info notice should auto-dismiss')
+
+  // 5. Error toast with action: false omits default Details CTA (used above modals/lightboxes) and auto-dismisses.
+  resetRender()
+  tree = expand(react.createElement(ErrorToast, {
+    useUi: pick => pick({ toast: { token: 14, text: 'Could not save this file', action: false } }),
+    actions,
+  }))
+  flushEffects()
+  assert.equal(walk(tree, n => n.type === 'button' && n.props?.className === 'bt-toast-link').length, 0, 'action: false must suppress default Details button')
+  assert.equal(timers.filter(t => !t.cleared && t.ms === 6000).length, 1, 'error toast with action: false should keep 6s auto-dismiss')
 })
 
 test('SideEntry cancel renders inline alert without firing a duplicate global toast', async () => {

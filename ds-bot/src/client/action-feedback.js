@@ -23,7 +23,7 @@ export function reportDesktopActionError(failure, { actions, where = 'action', f
   if (!silentToast) {
     const opts = {
       ...(persistent ? { persistent: true } : {}),
-      ...(typeof action?.run === 'function' ? { action } : {}),
+      ...(typeof action?.run === 'function' || action === false ? { action } : {}),
     }
     const hasOpts = Object.keys(opts).length > 0
     if (typeof actions?.reportError === 'function') actions.reportError(new Error(text), where, hasOpts ? opts : undefined)

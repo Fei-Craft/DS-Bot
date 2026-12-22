@@ -7,7 +7,7 @@ import { isMainOf, sectionCollapsed } from './sources.js'
 import { currentPart, mainViewSessionOf, previewOf, relativeShort } from './text.js'
 import { activityTime, reorderIdList } from '../shared/conversation-order.js'
 import { orderedTeamEntries, teamActivityStampsJson } from './sidebar-order.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon, CloudDownloadIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from '../shared/characters.js'
 import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
@@ -1702,6 +1702,32 @@ export function TeamSidebar(props) {
 // result. Its card has one row each for the bot and DSH, with their versions,
 // the release notes link, and each row's own button.
 let loadedUpdateButton = null
+let lastUpdateChunkUrl = null
+
+function findUpdateChunkUrl(err) {
+  const msg = String(err?.message ?? err ?? '')
+  const match = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]*update-button[^\s'")]*\.js(?:[?#][^\s'")]*)?/i)
+  if (match) return match[0]
+  try {
+    const entries = globalThis.performance?.getEntriesByType?.('resource') ?? []
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const name = String(entries[i]?.name ?? '')
+      if (/\/update-button(?:-[^/?#]+)?\.js(?:$|[?#])/i.test(name)) return name
+    }
+  } catch { /* ignore */ }
+  return null
+}
+
+function loadUpdateButtonChunk(attempt) {
+  if (attempt > 0) {
+    const url = lastUpdateChunkUrl || findUpdateChunkUrl(null)
+    if (url) {
+      const sep = url.includes('?') ? '&' : '?'
+      return import(/* @vite-ignore */ `${url}${sep}retry=${attempt}`)
+    }
+  }
+  return import('./update-button.js')
+}
 
 function UpdateButton({ useUpdate, actions }) {
   const update = useUpdate(value => value)
@@ -1710,16 +1736,45 @@ function UpdateButton({ useUpdate, actions }) {
   const dshPhase = dsh?.phase ?? 'idle'
   const visible = Boolean(update?.available || showsDshRow(dsh, update?.app) || phase !== 'idle' || dshPhase !== 'idle')
   const [Comp, setComp] = useState(() => loadedUpdateButton)
+  const [loadAttempt, setLoadAttempt] = useState(0)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const retryLoad = useCallback(() => {
+    setLoadFailed(false)
+    setLoadAttempt(n => n + 1)
+  }, [])
   useEffect(() => {
     if (!visible || Comp) return undefined
     let live = true
-    void import('./update-button.js').then(({ UpdateButton: Loaded }) => {
+    void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded
-      if (live) setComp(() => Loaded)
-    }).catch(() => {})
+      if (live) {
+        setLoadFailed(false)
+        setComp(() => Loaded)
+      }
+    }).catch((err) => {
+      lastUpdateChunkUrl = findUpdateChunkUrl(err) || lastUpdateChunkUrl
+      if (!live) return
+      setLoadFailed(true)
+      actions?.reportError?.(err, 'update-button', {
+        action: { label: t('Try again'), run: retryLoad },
+      })
+    })
     return () => { live = false }
-  }, [visible, Comp])
-  return visible && Comp ? h(Comp, { useUpdate, actions }) : null
+  }, [visible, Comp, loadAttempt, actions, retryLoad])
+  if (!visible) return null
+  if (Comp) return h(Comp, { useUpdate, actions })
+  if (loadFailed) {
+    const label = t('Try again')
+    return h('button', {
+      type: 'button',
+      className: 'bt-round bt-update',
+      'data-phase': 'failed',
+      'aria-label': label,
+      title: label,
+      onClick: retryLoad,
+    }, h(CloudDownloadIcon, { done: false }), h('span', { className: 'bt-update-dot', 'aria-hidden': true }))
+  }
+  return null
 }
 
 // Account seat of the Settings trigger: the visible label stays for assistive tech only.

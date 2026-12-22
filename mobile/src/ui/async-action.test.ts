@@ -306,8 +306,119 @@ test('Memory component preserves draft on save failure, clears stale error on ed
     })
     const rootAlert = container.querySelector('[role="alert"]')
     assert.ok(rootAlert, 'Root ActionFeedbackToast must render after modal closes')
-    assert.ok(rootAlert.textContent.includes('Ask failed outside modal'))
+    assert.equal(rootAlert.textContent.includes('Ask failed outside modal'), true)
     assert.equal(modal?.querySelector('[role="alert"]'), null, 'Closed modal must not render a duplicate alert')
+
+    // 6. Editing the Ask memory input clears its stale error banner immediately.
+    await React.act(async () => { setInputValue(askInput, 'Updated question') })
+    assert.equal(container.querySelector('[role="alert"]'), null, 'Editing Ask memory input must dismiss stale error banner')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Memory post-save reload runs even while initial load is in flight and discards stale responses', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveFirstView!: (value: unknown) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      if (viewCalls === 1) {
+        return new Promise((resolve) => { resolveFirstView = resolve })
+      }
+      return { entries: [{ scope: 'own', topic: null, text: 'Freshly saved entry' }] }
+    }
+    if (name === 'memory-add') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+    })
+    assert.equal(viewCalls, 1, 'initial memory-view should be in flight')
+
+    // Open Add and save while initial memory-view is still pending.
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn)
+    await React.act(async () => { clickBtn(addBtn) })
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput)
+    await React.act(async () => { setInputValue(textInput, 'Freshly saved entry') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    assert.equal(viewCalls, 2, 'post-save reload must not be skipped by dedupe while initial load is in flight')
+    assert.ok(container.textContent.includes('Freshly saved entry'), 'new entry should be displayed from second load')
+
+    // Now resolve the stale first memory-view response with empty entries -> must be ignored.
+    await React.act(async () => {
+      resolveFirstView({ entries: [] })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Freshly saved entry'), 'stale first response must not overwrite newer entries')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Schedules renders inline error without duplicate feedback banner and clears error on form edit', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const { ActionFeedbackProvider, ActionFeedbackToast, Schedules } = loadMobileUiHarness(async (name) => {
+    if (name === 'schedules') return { tasks: [], canPause: true }
+    if (name === 'schedule-create') throw new Error('Invalid schedule')
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Schedules, { route: { params: { botId: 'bot-1', sessionId: 's-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    const titleInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Morning briefing')
+    const promptInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder')?.includes('Sum up'))
+    assert.ok(titleInput && promptInput)
+    await React.act(async () => {
+      setInputValue(titleInput, 'Daily digest')
+      setInputValue(promptInput, 'Summarize updates')
+    })
+
+    const createBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Create task')
+    assert.ok(createBtn)
+    await React.act(async () => {
+      clickBtn(createBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    assert.ok(container.textContent.includes('Invalid schedule'), 'inline error text should render')
+    assert.equal(container.querySelector('[role="alert"]'), null, 'Schedules must not emit a duplicate bottom banner alongside inline error')
+
+    await React.act(async () => { setInputValue(titleInput, 'Evening digest') })
+    assert.equal(container.textContent.includes('Invalid schedule'), false, 'editing form input should clear stale inline error')
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()

@@ -710,8 +710,12 @@ export function Updates({ navigation }: any) {
   const clearAction = useAsyncAction()
   const installAction = useAsyncAction()
   const installDshAction = useAsyncAction()
+  const diagGenRef = useRef(0)
   const loadDiagnostics = () => {
-    void diagAction.once('diagnostics', undefined, v => setDiag(v as typeof diag))
+    const gen = ++diagGenRef.current
+    void diagAction.run('diagnostics', undefined, (v) => {
+      if (gen === diagGenRef.current) setDiag(v as typeof diag)
+    })
   }
   const check = () => {
     void checkAction.once('update-check', undefined, (v) => {

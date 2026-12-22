@@ -11,13 +11,15 @@ import { t } from './i18n.ts'
 
 export { isUnlockCanceledError, normalizeActionError, type AsyncActionResult, type AsyncActionRunOptions } from './async-action-core.ts'
 
-export function useAsyncAction() {
+export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
   const { call } = useTeam()
   const feedback = useActionFeedback()
   const feedbackStore = feedback?.store ?? null
   const ownerId = useId()
   const controllerRef = useRef<AsyncActionController | null>(null)
   const storeRef = useRef(feedbackStore)
+  const defaultsRef = useRef(defaultOptions)
+  defaultsRef.current = defaultOptions
 
   if (controllerRef.current === null || storeRef.current !== feedbackStore) {
     storeRef.current = feedbackStore
@@ -37,7 +39,7 @@ export function useAsyncAction() {
 
   const execute = useCallback(
     <T,>(task: () => Promise<T>, options?: AsyncActionRunOptions): Promise<AsyncActionResult<T>> =>
-      controller.execute(task, options),
+      controller.execute(task, { ...defaultsRef.current, ...options }),
     [controller],
   )
 
@@ -54,7 +56,7 @@ export function useAsyncAction() {
           done?.(value)
           return value
         },
-        { dedupe: false, ...options },
+        { dedupe: false, ...defaultsRef.current, ...options },
       )
       return result
     },
@@ -74,7 +76,7 @@ export function useAsyncAction() {
           done?.(value)
           return value
         },
-        { dedupe: true, ...options },
+        { dedupe: true, ...defaultsRef.current, ...options },
       )
       return result
     },

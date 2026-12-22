@@ -195,7 +195,7 @@ function useOpenWhenListed(navigation: any) {
 export function BotDetails({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, refresh } = useTeam()
-  const { run, once, error, busy } = useAsyncAction()
+  const { run, once, error, busy } = useAsyncAction({ showFeedback: false })
   const shown = useContext(MarksShown)
   const avatarBottom = useRef(0)
   const scrollY = useRef(0)
@@ -444,7 +444,7 @@ function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null;
 export function BotEdit({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useAsyncAction()
+  const { run, error } = useAsyncAction({ showFeedback: false })
   const [photoError, setPhotoError] = useState('')
   const open = useOpenWhenListed(navigation)
   const bot = botOf(team, route.params?.botId ?? '')
@@ -534,7 +534,7 @@ function PickGrid({ columns, ids, picked, onPick, draw }: { columns: number; ids
 export function NewBot({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useAsyncAction()
+  const { run, error, clearError } = useAsyncAction({ showFeedback: false })
   const [name, setName] = useState('')
   const [shape, setShape] = useState('star')
   const [color, setColor] = useState('blue')
@@ -566,22 +566,22 @@ export function NewBot({ navigation }: any) {
         </View>
         <Section label={t('Name')}>
           <View style={styles.row}>
-            <TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={name} onChangeText={setName}
+            <TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={name} onChangeText={(next) => { clearError(); setName(next) }}
               placeholder={t('New Bot')} placeholderTextColor={p.ink3} autoCapitalize="none" />
           </View>
           {clash ? <Text style={[typeScale.small, { color: p.danger, paddingHorizontal: 16, paddingBottom: 10 }]}>{t('Another Bot has this name.')}</Text> : null}
         </Section>
         <Section label={t('Character shape')}>
-          <PickGrid columns={5} ids={SHAPES} picked={shape} onPick={setShape}
+          <PickGrid columns={5} ids={SHAPES} picked={shape} onPick={(next) => { clearError(); setShape(next) }}
             draw={(id, size) => <Avatar bot={{ id: '', name: finalName, avatar: { shape: id }, color } as Bot} dark={dark} size={size * 0.72} ring={p.card} />} />
         </Section>
         <Section label={t('Character color')}>
-          <PickGrid columns={6} ids={COLORS} picked={color} onPick={setColor}
+          <PickGrid columns={6} ids={COLORS} picked={color} onPick={(next) => { clearError(); setColor(next) }}
             draw={(id, size) => <View style={{ width: size * 0.52, height: size * 0.52, borderRadius: size, backgroundColor: COLOR_PAINT[id] ?? inkColor(id, dark) }} />} />
         </Section>
         <View style={{ marginHorizontal: 14, marginTop: 18 }}>
           <Text style={[typeScale.caption, { color: p.ink3, marginBottom: 6, marginLeft: 4 }]}>{t('Model')}</Text>
-          <ModelPicker current={model} onPick={setModel} />
+          <ModelPicker current={model} onPick={(next) => { clearError(); setModel(next) }} />
         </View>
       </ScrollView>
     </Sheet>
@@ -665,7 +665,7 @@ export function GroupDetails({ route, navigation }: any) {
 export function GroupSettings({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, hello } = useTeam()
-  const { run, error } = useAsyncAction()
+  const { run, error } = useAsyncAction({ showFeedback: false })
   const [photoError, setPhotoError] = useState('')
   // The host can turn read-only while a photo picker or a delete confirm is open:
   // those check the latest state when they finish, not the one they opened with.
@@ -786,7 +786,7 @@ export function GroupSettings({ route, navigation }: any) {
 export function NewGroup({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useAsyncAction()
+  const { run, error, clearError } = useAsyncAction({ showFeedback: false })
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [admin, setAdmin] = useState<string | null>(null)
   const bots = team?.bots ?? []
@@ -813,7 +813,7 @@ export function NewGroup({ navigation }: any) {
           {bots.map(bot => {
             const on = picked.has(bot.id)
             const leads = on && lead === bot.id
-            const togglePick = () => setPicked(prev => { const next = new Set(prev); if (next.has(bot.id)) next.delete(bot.id); else next.add(bot.id); return next })
+            const togglePick = () => { clearError(); setPicked(prev => { const next = new Set(prev); if (next.has(bot.id)) next.delete(bot.id); else next.add(bot.id); return next }) }
             return (
               <View key={bot.id} style={styles.row}>
                 <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: on }} onPress={togglePick}
@@ -823,7 +823,7 @@ export function NewGroup({ navigation }: any) {
                 </Pressable>
                 {leads ? <Text style={[typeScale.caption, styles.adminTag, { color: p.accent, backgroundColor: p.hover, flexShrink: 0 }]}>{t('Admin')}</Text>
                   : on && picked.size > 1 ? (
-                    <Pressable accessibilityRole="button" onPress={() => setAdmin(bot.id)} hitSlop={6}>
+                    <Pressable accessibilityRole="button" onPress={() => { clearError(); setAdmin(bot.id) }} hitSlop={6}>
                       <Text style={[typeScale.caption, { color: p.ink3, paddingHorizontal: 6, paddingVertical: 6 }]}>{t('Make admin')}</Text>
                     </Pressable>
                   ) : null}
@@ -856,6 +856,9 @@ export function Memory({ route, navigation }: any) {
   editorRef.current = editor
   const viewRef = useRef(view)
   viewRef.current = view
+  const questionRef = useRef(question)
+  questionRef.current = question
+  const loadGenRef = useRef(0)
   const loadAction = useAsyncAction()
   const forgetAction = useAsyncAction()
   const saveAction = useAsyncAction()
@@ -863,8 +866,11 @@ export function Memory({ route, navigation }: any) {
   const { call } = useTeam()
   const owner = isGroup ? { roomId: id } : { botId: id }
   const load = useCallback(() => {
-    void loadAction.once('memory-view', isGroup ? { roomId: id } : { botId: id }, v => setView(v as typeof view))
-  }, [loadAction.once, id, isGroup])
+    const gen = ++loadGenRef.current
+    void loadAction.run('memory-view', isGroup ? { roomId: id } : { botId: id }, (v) => {
+      if (gen === loadGenRef.current) setView(v as typeof view)
+    })
+  }, [loadAction.run, id, isGroup])
   useEffect(() => { load() }, [load])
   const forget = (entry: { scope: string; topic: string | null; text: string }) =>
     confirmDanger(t('Remove from memory'), t('Remove'), () => {
@@ -895,8 +901,11 @@ export function Memory({ route, navigation }: any) {
     })
   }
   const ask = () => {
-    if (!question.trim() || askAction.busy) return
-    void askAction.once('memory-ask', { ...owner, text: question.trim() }, (v) => {
+    if (!questionRef.current.trim() || askAction.busy) return
+    void askAction.execute(async () => {
+      const text = questionRef.current.trim()
+      if (!text) return
+      const v = await call('memory-ask', { ...owner, text })
       const r = v as { reply?: string; view?: typeof view }
       setAnswer(typeof r.reply === 'string' ? r.reply : null)
       if (r.view !== undefined) setView(r.view)
@@ -910,7 +919,7 @@ export function Memory({ route, navigation }: any) {
         {summary !== null ? <Text style={[typeScale.caption, { color: p.ink3, margin: 18 }]}>{summary}</Text> : null}
         <View style={[styles.card, { backgroundColor: p.card, borderColor: p.line, marginTop: 14 }]}>
           <View style={styles.row}>
-            <TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={question} onChangeText={setQuestion}
+            <TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={question} onChangeText={(next) => { askAction.clearError(); setQuestion(next) }}
               placeholder={t('Ask memory')} placeholderTextColor={p.ink3} editable={!askAction.busy} onSubmitEditing={ask} />
             <Pressable accessibilityRole="button" disabled={askAction.busy || !question.trim()} accessibilityState={{ disabled: askAction.busy || !question.trim() }} onPress={ask} style={askAction.busy ? { opacity: 0.5 } : null}>
               <Text style={[typeScale.settingsRow, { color: p.accent }]}>{askAction.busy ? '…' : t('Ask')}</Text>
@@ -991,8 +1000,9 @@ const whenText = (task: { kind: string; time?: string; everySeconds?: number; mi
 export function Schedules({ route, navigation }: any) {
   const { p } = useTheme()
   const loadAction = useAsyncAction()
-  const createAction = useAsyncAction()
-  const mutateAction = useAsyncAction()
+  const createAction = useAsyncAction({ showFeedback: false })
+  const mutateAction = useAsyncAction({ showFeedback: false })
+  const loadGenRef = useRef(0)
   const botId = String(route.params?.botId ?? '')
   const sessionId = String(route.params?.sessionId ?? '')
   const [tasks, setTasks] = useState<{ id: string; botId?: string; sessionId: string; title: string; prompt?: string; kind: string; status: string; time?: string; everySeconds?: number; weekdays?: number[]; expression?: string; scheduledAt?: number }[]>([])
@@ -1007,7 +1017,9 @@ export function Schedules({ route, navigation }: any) {
   const [unit, setUnit] = useState('hours')
   const [canPause, setCanPause] = useState(false)
   const load = () => {
-    void loadAction.once('schedules', undefined, (v) => {
+    const gen = ++loadGenRef.current
+    void loadAction.run('schedules', undefined, (v) => {
+      if (gen !== loadGenRef.current) return
       const view = v as { tasks?: typeof tasks, canPause?: boolean }
       setCanPause(view?.canPause === true)
       setTasks((view?.tasks ?? []).filter(t2 => t2.botId === undefined || t2.botId === botId))
@@ -1052,22 +1064,22 @@ export function Schedules({ route, navigation }: any) {
           {tasks.length === 0 ? <Row label={t('Nothing saved yet')} disabled /> : null}
         </Section>
         <Section label={t('New task')}>
-          <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={title} onChangeText={setTitle} placeholder={t('Morning briefing')} placeholderTextColor={p.ink3} /></View>
-          <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1, minHeight: 70, textAlignVertical: 'top' }]} value={prompt} onChangeText={setPrompt} placeholder={t('Sum up what changed since yesterday and what needs me today.')} placeholderTextColor={p.ink3} multiline /></View>
+          <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={title} onChangeText={(next) => { createAction.clearError(); setTitle(next) }} placeholder={t('Morning briefing')} placeholderTextColor={p.ink3} /></View>
+          <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1, minHeight: 70, textAlignVertical: 'top' }]} value={prompt} onChangeText={(next) => { createAction.clearError(); setPrompt(next) }} placeholder={t('Sum up what changed since yesterday and what needs me today.')} placeholderTextColor={p.ink3} multiline /></View>
           <View style={{ paddingHorizontal: 16, paddingVertical: 10 }}>
             <Text style={[typeScale.small, { color: p.ink3, marginBottom: 6 }]}>{t('When')}</Text>
-            <Segmented value={kind} onPick={id => setKind(id)} options={KINDS.map(([id, label]) => ({ id, label: t(label) }))} />
+            <Segmented value={kind} onPick={id => { createAction.clearError(); setKind(id) }} options={KINDS.map(([id, label]) => ({ id, label: t(label) }))} />
           </View>
           {kind === 'at' ? (
             <View style={styles.row}>
-              <TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={atDate} onChangeText={setAtDate} placeholder="YYYY-MM-DD" placeholderTextColor={p.ink3} autoCapitalize="none" />
-              <TextInput style={[typeScale.settingsRow, { color: p.ink, width: 70 }]} value={atTime} onChangeText={setAtTime} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" />
+              <TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={atDate} onChangeText={(next) => { createAction.clearError(); setAtDate(next) }} placeholder="YYYY-MM-DD" placeholderTextColor={p.ink3} autoCapitalize="none" />
+              <TextInput style={[typeScale.settingsRow, { color: p.ink, width: 70 }]} value={atTime} onChangeText={(next) => { createAction.clearError(); setAtTime(next) }} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" />
             </View>
           ) : null}
           {kind === 'weekly' ? (
             <View style={[styles.row, { flexWrap: 'wrap', gap: 6 }]}>
               {[1, 2, 3, 4, 5, 6, 7].map(day => (
-                <Pressable key={day} accessibilityRole="button" accessibilityState={{ selected: weekdays.includes(day) }} onPress={() => setWeekdays(days => days.includes(day) ? days.filter(d => d !== day) : [...days, day].sort())}
+                <Pressable key={day} accessibilityRole="button" accessibilityState={{ selected: weekdays.includes(day) }} onPress={() => { createAction.clearError(); setWeekdays(days => days.includes(day) ? days.filter(d => d !== day) : [...days, day].sort()) }}
                   style={[styles.dayBtn, { borderColor: weekdays.includes(day) ? p.accent : p.line, backgroundColor: weekdays.includes(day) ? p.accent : 'transparent' }]}>
                   <Text style={[typeScale.caption, { color: weekdays.includes(day) ? p.accentInk : p.ink2 }]}>{weekdayShort(day)}</Text>
                 </Pressable>
@@ -1076,15 +1088,15 @@ export function Schedules({ route, navigation }: any) {
           ) : null}
           {kind === 'daily' || kind === 'weekly' ? (
             <View style={styles.row}><Text style={[typeScale.settingsRow, { color: p.ink3, flex: 1 }]}>{t('Time')}</Text>
-              <TextInput style={[typeScale.settingsRow, { color: p.ink, minWidth: 70, textAlign: 'right' }]} value={time} onChangeText={setTime} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" /></View>
+              <TextInput style={[typeScale.settingsRow, { color: p.ink, minWidth: 70, textAlign: 'right' }]} value={time} onChangeText={(next) => { createAction.clearError(); setTime(next) }} placeholder="09:00" placeholderTextColor={p.ink3} autoCapitalize="none" /></View>
           ) : null}
           {kind === 'every' ? (
             <View style={{ paddingHorizontal: 16, paddingVertical: 10, gap: 8 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                 <Text style={[typeScale.settingsRow, { color: p.ink3 }]}>{t('Every')}</Text>
-                <TextInput style={[typeScale.settingsRow, { color: p.ink, minWidth: 72, borderWidth: 1, borderColor: p.line, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4, textAlign: 'center' }]} value={count} onChangeText={setCount} placeholder="1" placeholderTextColor={p.ink3} keyboardType="number-pad" />
+                <TextInput style={[typeScale.settingsRow, { color: p.ink, minWidth: 72, borderWidth: 1, borderColor: p.line, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4, textAlign: 'center' }]} value={count} onChangeText={(next) => { createAction.clearError(); setCount(next) }} placeholder="1" placeholderTextColor={p.ink3} keyboardType="number-pad" />
               </View>
-              <Segmented value={unit} onPick={setUnit} options={UNITS.map(([id, , label]) => ({ id, label: t(label) }))} />
+              <Segmented value={unit} onPick={(next) => { createAction.clearError(); setUnit(next) }} options={UNITS.map(([id, , label]) => ({ id, label: t(label) }))} />
             </View>
           ) : null}
         </Section>
@@ -1104,7 +1116,7 @@ export function Schedules({ route, navigation }: any) {
 export function Folder({ route, navigation }: any) {
   const { p } = useTheme()
   const { call, team } = useTeam()
-  const { once, error, busy } = useAsyncAction()
+  const { once, error, busy } = useAsyncAction({ showFeedback: false })
   // Read live: the computer can turn read-only while this page is open.
   const readOnly = Boolean(team?.readOnly)
   const [path, setPath] = useState(String(route.params?.current ?? ''))
@@ -1289,7 +1301,7 @@ export function Computers({ navigation }: any) {
 export function Secrets({ navigation }: any) {
   const { p } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useAsyncAction()
+  const { run, error } = useAsyncAction({ showFeedback: false })
   const [name, setName] = useState('')
   const [value, setValue] = useState('')
   const secrets = (team as { secrets?: { name: string; description?: string; scope?: string | string[] }[] } | null)?.secrets ?? []

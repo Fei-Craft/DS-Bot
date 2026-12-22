@@ -46,7 +46,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       text,
       ...(options?.tone ? { tone: options.tone } : {}),
       ...(options?.persistent === true ? { persistent: true } : {}),
-      ...(typeof options?.action?.run === 'function' ? { action: options.action } : {}),
+      ...(typeof options?.action?.run === 'function' || options?.action === false ? { action: options.action } : {}),
       token: (lastToastToken = Math.max(Date.now(), lastToastToken + 1)),
     },
   }))

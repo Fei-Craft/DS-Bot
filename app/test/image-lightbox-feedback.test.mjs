@@ -50,7 +50,7 @@ function ToastHarness({ children }) {
         text: err?.message ?? String(err),
         token: tokenRef.current,
         ...(opts?.persistent ? { persistent: true } : {}),
-        ...(opts?.action ? { action: opts.action } : {}),
+        ...(opts?.action !== undefined ? { action: opts.action } : {}),
       })
     },
     dismissToast(token) {
@@ -97,6 +97,7 @@ test('ImageLightbox handleSave reports error alert via single ErrorToast channel
     const alert = container.querySelector('[role="alert"]')
     assert.ok(alert, 'ErrorToast should render role="alert" when save fails')
     assert.match(alert.textContent, /Could not save this file/)
+    assert.equal(alert.querySelector('.bt-toast-link'), null, 'Lightbox error toast must not show Details button that opens Settings behind the lightbox')
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()

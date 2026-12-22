@@ -31282,7 +31282,7 @@ function ErrorToast({ useUi, actions }) {
   if (!toast) return null;
   const pause = () => setPaused(true);
   const resume = () => setPaused(false);
-  const cta = typeof toast.action?.run === "function" ? [toast.action.label, toast.action.run] : isError && typeof actions?.openSettings === "function" ? [t("Details"), () => actions.openSettings("feedback")] : null;
+  const cta = typeof toast.action?.run === "function" ? [toast.action.label, toast.action.run] : toast.action !== false && isError && typeof actions?.openSettings === "function" ? [t("Details"), () => actions.openSettings("feedback")] : null;
   return (0, import_react17.createElement)(
     "div",
     {
@@ -31327,7 +31327,7 @@ function reportDesktopActionError(failure, { actions, where = "action", fallback
   if (!silentToast) {
     const opts = {
       ...persistent ? { persistent: true } : {},
-      ...typeof action?.run === "function" ? { action } : {}
+      ...typeof action?.run === "function" || action === false ? { action } : {}
     };
     const hasOpts = Object.keys(opts).length > 0;
     if (typeof actions?.reportError === "function") actions.reportError(new Error(text), where, hasOpts ? opts : void 0);
@@ -42452,7 +42452,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
       text,
       ...options?.tone ? { tone: options.tone } : {},
       ...options?.persistent === true ? { persistent: true } : {},
-      ...typeof options?.action?.run === "function" ? { action: options.action } : {},
+      ...typeof options?.action?.run === "function" || options?.action === false ? { action: options.action } : {},
       token: lastToastToken = Math.max(Date.now(), lastToastToken + 1)
     }
   }));
@@ -87511,6 +87511,34 @@ function TeamSidebar(props) {
   );
 }
 var loadedUpdateButton = null;
+var lastUpdateChunkUrl = null;
+function findUpdateChunkUrl(err) {
+  const msg = String(err?.message ?? err ?? "");
+  const match = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]*update-button[^\s'")]*\.js(?:[?#][^\s'")]*)?/i);
+  if (match) return match[0];
+  try {
+    const entries3 = globalThis.performance?.getEntriesByType?.("resource") ?? [];
+    for (let i = entries3.length - 1; i >= 0; i -= 1) {
+      const name = String(entries3[i]?.name ?? "");
+      if (/\/update-button(?:-[^/?#]+)?\.js(?:$|[?#])/i.test(name)) return name;
+    }
+  } catch {
+  }
+  return null;
+}
+function loadUpdateButtonChunk(attempt) {
+  if (attempt > 0) {
+    const url = lastUpdateChunkUrl || findUpdateChunkUrl(null);
+    if (url) {
+      const sep = url.includes("?") ? "&" : "?";
+      return import(
+        /* @vite-ignore */
+        `${url}${sep}retry=${attempt}`
+      );
+    }
+  }
+  return Promise.resolve().then(() => (init_update_button(), update_button_exports));
+}
 function UpdateButton2({ useUpdate, actions }) {
   const update = useUpdate((value) => value);
   const phase = update?.phase ?? "idle";
@@ -87518,19 +87546,47 @@ function UpdateButton2({ useUpdate, actions }) {
   const dshPhase = dsh?.phase ?? "idle";
   const visible = Boolean(update?.available || showsDshRow(dsh, update?.app) || phase !== "idle" || dshPhase !== "idle");
   const [Comp, setComp] = (0, import_react73.useState)(() => loadedUpdateButton);
+  const [loadAttempt, setLoadAttempt] = (0, import_react73.useState)(0);
+  const [loadFailed, setLoadFailed] = (0, import_react73.useState)(false);
+  const retryLoad = (0, import_react73.useCallback)(() => {
+    setLoadFailed(false);
+    setLoadAttempt((n) => n + 1);
+  }, []);
   (0, import_react73.useEffect)(() => {
     if (!visible || Comp) return void 0;
     let live2 = true;
-    void Promise.resolve().then(() => (init_update_button(), update_button_exports)).then(({ UpdateButton: Loaded }) => {
+    void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded;
-      if (live2) setComp(() => Loaded);
-    }).catch(() => {
+      if (live2) {
+        setLoadFailed(false);
+        setComp(() => Loaded);
+      }
+    }).catch((err) => {
+      lastUpdateChunkUrl = findUpdateChunkUrl(err) || lastUpdateChunkUrl;
+      if (!live2) return;
+      setLoadFailed(true);
+      actions?.reportError?.(err, "update-button", {
+        action: { label: t("Try again"), run: retryLoad }
+      });
     });
     return () => {
       live2 = false;
     };
-  }, [visible, Comp]);
-  return visible && Comp ? (0, import_react73.createElement)(Comp, { useUpdate, actions }) : null;
+  }, [visible, Comp, loadAttempt, actions, retryLoad]);
+  if (!visible) return null;
+  if (Comp) return (0, import_react73.createElement)(Comp, { useUpdate, actions });
+  if (loadFailed) {
+    const label = t("Try again");
+    return (0, import_react73.createElement)("button", {
+      type: "button",
+      className: "bt-round bt-update",
+      "data-phase": "failed",
+      "aria-label": label,
+      title: label,
+      onClick: retryLoad
+    }, (0, import_react73.createElement)(CloudDownloadIcon, { done: false }), (0, import_react73.createElement)("span", { className: "bt-update-dot", "aria-hidden": true }));
+  }
+  return null;
 }
 function YouAvatar() {
   return (0, import_react73.createElement)(

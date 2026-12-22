@@ -57,7 +57,7 @@ export function ErrorToast({ useUi, actions }) {
   const resume = () => setPaused(false)
   const cta = typeof toast.action?.run === 'function'
     ? [toast.action.label, toast.action.run]
-    : isError && typeof actions?.openSettings === 'function'
+    : toast.action !== false && isError && typeof actions?.openSettings === 'function'
       ? [t('Details'), () => actions.openSettings('feedback')]
       : null
   return h('div', {
