@@ -329,10 +329,10 @@ export class StartWindow {
   /** Settles once the current window has painted its first frame (or has had time to). */
   get painted() { return this.#painted }
 
-  /** Settles once the team window has shown at a hand-off. */
+  /** Settles once hand-off completes, including a silent hand-off to the tray. */
   get teamShown() { return this.#teamShown }
 
-  /** Whether the team window has shown at this start's hand-off. */
+  /** Whether this start has handed off to the team window. */
   get revealed() { return this.#revealed }
 
   /** Whether initial hand-off and any deferred maximized restoration have settled. */
@@ -678,6 +678,7 @@ export class StartWindow {
       this.#hiddenStart = false
       this.#revealed = true
       this.#boundsReady = true
+      this.#showTeam()
       this.#destroy()
       this.#o.onRevealed?.()
       return
@@ -841,6 +842,7 @@ export class StartWindow {
     if (running !== clock.running) next.clock = { base: clockMs(clock, now), from: now, running }
     this.#state = next
     if (this.#hiddenStart && next.view !== 'boot' && this.#open()) {
+      // Showing immediately re-enters #update with shown: true and sends the recovery state.
       this.#showStart('interaction required', { now: true })
       return
     }

@@ -476,7 +476,7 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
   // and ignore subsequent retry probes from an updating handoff.
   app.on('second-instance', (_event, argv, _cwd, additionalData) => {
     if (shell.isQuitting() || additionalData?.handoffRetry === true) return
-    if (process.platform === 'win32' && argv.includes('--start-hidden')) return
+    if (shouldStartHidden(argv)) return
     if (!startWindow.focus()) shell.open()
   })
   // An error that nothing caught would get Electron's own message box (start-window §7: nothing
@@ -713,6 +713,11 @@ function stopHost() {
   return hostStop
 }
 
+// A login shortcut must leave the window reachable if tray setup failed, including on relaunch.
+function shouldStartHidden(argv) {
+  return process.platform === 'win32' && argv.includes('--start-hidden') && shell.hasTray()
+}
+
 // A throwaway run (DS_BOT_HOME) asks nothing and shows what a later start shows.
 function startKind() {
   if (process.env.DS_BOT_HOME) return 'later'
@@ -743,9 +748,7 @@ async function prepare() {
     cookieIsolationBound = installHostCookieIsolation(session.defaultSession, () => origin)
   }
   const openAt = Date.now()
-  // A login shortcut must not hide the only way to reach the app if tray setup failed.
-  const hidden = process.platform === 'win32' && process.argv.includes('--start-hidden') && shell.hasTray()
-  startWindow.open(startKind(), { hidden })
+  startWindow.open(startKind(), { hidden: shouldStartHidden(process.argv) })
   startupStep('startWindow.open', openAt)
   if (!webFetch) {
     webFetch = createWebFetchBridge({ BrowserWindow, session, configureSession: applySessionProxy, onProxyLogin: resolveProxyLogin })

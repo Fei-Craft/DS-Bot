@@ -318,7 +318,7 @@ function startWindow(t, { effects = 'full', onRevealed } = {}) {
   }
 }
 
-test('hidden startup finishes once without showing the splash or the team underlay', (t) => {
+test('hidden startup finishes once without showing the splash or the team underlay', async (t) => {
   let revealed = 0
   const s = startWindow(t, { onRevealed: () => { revealed += 1 } })
   s.start.open('later', { hidden: true })
@@ -331,6 +331,8 @@ test('hidden startup finishes once without showing the splash or the team underl
   s.start.ready()
   s.tick(WATCHDOG_MS)
   assert.equal(revealed, 1)
+  assert.equal(await Promise.race([s.start.teamShown, Promise.resolve('pending')]), undefined,
+    'update prompts must be able to pass the handoff once the user opens the window')
   assert.equal(s.start.revealed, true)
   assert.equal(s.start.boundsReady, true)
   assert.equal(s.calls.close, 0)
@@ -365,6 +367,13 @@ for (const kind of ['failure', 'watchdog', 'card']) {
     if (kind === 'watchdog') s.tick(WATCHDOG_MS + 1)
     if (kind === 'card') s.start.card({ kind: 'import', bots: 4, groups: 0 })
     assert.equal(s.win().isVisible(), true)
+    assert.equal(s.state().shown, true)
+    assert.equal(s.state().view, kind === 'failure' ? 'failed' : kind)
+    if (kind === 'card') {
+      s.start.card(undefined)
+      s.tick(WATCHDOG_MS + 1)
+      assert.equal(s.state().view, 'watchdog')
+    }
   })
 }
 
