@@ -168,8 +168,8 @@ export function install(rt) {
   }
 
   // `worked`: the turn used tools that do something. `userTurn`: the user wrote in it.
-  // `own`: nobody asked for it (`ownWork`, read before the turn was over). `since`: its start.
-  function initiativeTurnEnded({ id, info, userTurn, own, since, worked, stoppedByUser, failed, hostStopped }) {
+  // `own`: nobody asked for it (`ownWork`, read before the turn was over).
+  function initiativeTurnEnded({ id, info, userTurn, own, worked, stoppedByUser, failed, hostStopped }) {
     const bot = ownChatOf(id)
     if (bot === undefined) return
     lastAt.set(bot.id, Date.now())
@@ -182,10 +182,11 @@ export function install(rt) {
       changed = true
     }
     // Stopping what the Bot woke itself for also calls off what it planned from there: in this
-    // turn, or in the work of its own this turn goes on with. A teammate's request is neither.
+    // exchange, or in the work of its own this turn goes on with. A teammate's request does not
+    // go on with anything.
     const next = bot.pace?.next
     if (stoppedByUser && !userTurn && next !== undefined
-      && (((own || info?.role === COME_BACK) && next.setAt >= since) || (own && next.own === true && info?.role !== 'request'))) {
+      && ((next.by !== undefined && next.by === info?.exchangeId) || (own && next.own === true && info?.role !== 'request'))) {
       delete bot.pace.next
       changed = true
     }
@@ -371,8 +372,11 @@ export function install(rt) {
       const at = now + wait
       if (!Number.isFinite(new Date(at).getTime())) refuse('That is too far away.')
       const imOrigin = rt.captureImOrigin?.(id)
+      // The exchange it is set in: that stays the same when the chat moves on in the middle.
+      const by = rt.live?.get(id)?.info?.exchangeId
       pace.next = {
         at, for: about, setAt: now,
+        ...(typeof by === 'string' ? { by } : {}),
         ...(ownWork(id) ? { own: true } : {}),
         ...(imOrigin === undefined ? {} : { imOrigin }),
       }

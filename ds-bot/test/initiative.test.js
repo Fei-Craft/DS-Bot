@@ -503,6 +503,23 @@ test('stopping work nobody asked for calls off its own return, not one it had be
   assert.equal(host.bot().pace.next, undefined)
 })
 
+test('stopping a return that went on in a new part of the chat calls off what it planned', async (t) => {
+  const host = await start(t)
+  host.open('b', host.userWrites('b'))
+  await host.comeBack({ in_minutes: 1, for: 'Check the build' })
+  host.end('b')
+  host.bot().pace.next.at = Date.now()
+  const { message } = await host.until(() => host.started('come-back')[0], 'the return')
+  host.open('b', message)
+  await host.comeBack({ in_minutes: 60, for: 'Check it again' })
+  assert.equal(host.bot().pace.next.own, undefined)
+  await delay(5)
+  // The chat moves on in the middle: the same message opens a turn there.
+  host.open('b', message)
+  host.end('b', { kind: 'aborted', reason: { kind: 'user' } })
+  assert.equal(host.bot().pace.next, undefined)
+})
+
 test('stopping what goes on from the Bot\'s own turn calls off the return set there', async (t) => {
   const host = await start(t)
   await host.ownTurn()
