@@ -490,6 +490,9 @@ describe('CI workflow separation and path classification', () => {
     assert.match(String(pubStep?.run || ''), /docker inspect[\s\S]*RepoDigests[\s\S]*GITHUB_OUTPUT/u)
     const dockerAttestStep = pub.steps.find((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
     assert.ok(dockerAttestStep, 'publish-docker.yml publish-docker must attest pushed GHCR images with actions/attest-build-provenance')
+    assert.match(String(dockerAttestStep.if || ''), /github\.event_name == 'push'/u, 'publish-docker.yml must not attest scheduled :dev images under main OIDC subject')
+    assert.match(String(dockerAttestStep.if || ''), /needs\.test\.outputs\.image_sha == github\.sha/u, 'publish-docker.yml must verify image_sha matches github.sha before attesting')
+    assert.match(String(dockerAttestStep.if || ''), /steps\.publish\.outputs\.digest != ''/u, 'publish-docker.yml must require a resolved digest before attesting')
     assert.equal(dockerAttestStep.with?.['subject-name'], '${{ steps.publish.outputs.image }}')
     assert.equal(dockerAttestStep.with?.['subject-digest'], '${{ steps.publish.outputs.digest }}')
     assert.equal(dockerAttestStep.with?.['push-to-registry'], true)
@@ -518,6 +521,8 @@ describe('CI workflow separation and path classification', () => {
     }
     const alphaPubAttest = alphaWf.jobs.publish.steps.find((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
     assert.ok(alphaPubAttest, 'alpha-release.yml publish must attest uploaded binaries')
+    assert.match(String(alphaPubAttest.if || ''), /github\.event_name != 'schedule'/u, 'alpha-release.yml publish must not attest scheduled dev_sha builds under main OIDC subject')
+    assert.match(String(alphaPubAttest.if || ''), /needs\.plan\.outputs\.dev_sha == github\.sha/u, 'alpha-release.yml publish must require dev_sha == github.sha before attesting')
     assert.match(String(alphaPubAttest.with?.['subject-path'] || ''), /ds-bot-\*\.tgz/u)
     assert.match(String(alphaPubAttest.with?.['subject-path'] || ''), /DS-Bot-\*\.exe/u)
     assert.match(String(alphaPubAttest.with?.['subject-path'] || ''), /DS-Bot-\*\.apk/u)
@@ -527,6 +532,8 @@ describe('CI workflow separation and path classification', () => {
     const alphaX64EditIdx = alphaX64Steps.findIndex((s) => String(s.run || '').includes('gh release edit "$ALPHA_TAG" --notes-file'))
     assert.ok(alphaX64AttestIdx >= 0, 'alpha-release.yml publish-macos-x64 must attest macOS x64 archive')
     assert.ok(alphaX64UploadIdx >= 0 && alphaX64UploadIdx < alphaX64AttestIdx && alphaX64AttestIdx < alphaX64EditIdx, 'alpha-release.yml publish-macos-x64 must attest after upload and before gh release edit')
+    assert.match(String(alphaX64Steps[alphaX64AttestIdx].if || ''), /github\.event_name != 'schedule'/u, 'alpha-release.yml publish-macos-x64 must not attest scheduled dev_sha builds under main OIDC subject')
+    assert.match(String(alphaX64Steps[alphaX64AttestIdx].if || ''), /needs\.plan\.outputs\.dev_sha == github\.sha/u, 'alpha-release.yml publish-macos-x64 must require dev_sha == github.sha before attesting')
     assert.match(String(alphaX64Steps[alphaX64AttestIdx].with?.['subject-path'] || ''), /DS-Bot-\*-mac-x64\.zip/u)
     assert.deepEqual(alphaWf.on.schedule, [{ cron: '0 2 * * *' }, { cron: '30 10 * * *' }])
     for (const [jobName, job] of Object.entries(alphaWf.jobs)) {

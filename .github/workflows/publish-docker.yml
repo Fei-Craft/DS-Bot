@@ -123,7 +123,10 @@ jobs:
           docker tag ds-bot:test "$image:$tag"
           docker push "$image:$tag"
       - name: Attest Docker image provenance
-        if: steps.publish.outputs.digest != ''
+        # Only attest when the built image's source commit matches the workflow OIDC
+        # subject (github.sha). Scheduled :dev builds run from default branch (main)
+        # while checking out dev, so attesting them would bind :dev images to main's SHA.
+        if: github.event_name == 'push' && needs.test.outputs.image_sha == github.sha && steps.publish.outputs.digest != ''
         uses: actions/attest-build-provenance@v2
         with:
           subject-name: ${{ steps.publish.outputs.image }}

@@ -790,6 +790,10 @@ jobs:
           fi
           node scripts/release-upload.mjs "$ALPHA_TAG" "$RUNNER_TEMP"/packages/* "$RUNNER_TEMP"/attach/*
       - name: Attest Alpha release binaries provenance
+        # Only attest when the workflow OIDC subject (github.sha) matches dev_sha.
+        # Scheduled runs start on the default branch (main) while building dev_sha,
+        # so attesting them would bind Alpha binaries to main's commit.
+        if: github.event_name != 'schedule' && needs.plan.outputs.dev_sha == github.sha
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
@@ -892,6 +896,8 @@ jobs:
           node scripts/release-upload.mjs "$ALPHA_TAG" "$RUNNER_TEMP"/attach/*
           node scripts/release-upload.mjs "$ALPHA_TAG" "$RUNNER_TEMP"/packages/*
       - name: Attest Alpha macOS x64 archive provenance
+        # Only attest when the workflow OIDC subject (github.sha) matches dev_sha.
+        if: github.event_name != 'schedule' && needs.plan.outputs.dev_sha == github.sha
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: ${{ runner.temp }}/packages/DS-Bot-*-mac-x64.zip
