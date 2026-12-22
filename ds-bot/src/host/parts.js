@@ -42,6 +42,9 @@ import {
   shouldPruneForCache,
   unmarkPrefixReusableCompaction,
 } from './cache-prefix.js'
+import { compactColdCacheSurface } from './cold-cache-compactor.js'
+import { installSkillCatalogDiff } from './skill-catalog-diff.js'
+import { installToolResultNormalizer } from './tool-result-normalize.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
 import { CHECKPOINT_PROMPT, DEFAULT_CHECK_RATIO, STEWARD_SYSTEM, checkpointCount, checkpointTail, checkpointTailNote, checkpointText, extractOpenThreads, parseDecision, selectRetainedRange, stewardRequest } from './steward.js'
 import { RESUME_DELAY_MS } from './resume.js'
@@ -462,6 +465,10 @@ export function resolveHeldBackStartupDelayMs(raw) {
 
 export function install(rt) {
   const { ctx, config, state } = rt
+  if (config.losslessTokenCompaction !== false) {
+    installToolResultNormalizer(rt)
+    installSkillCatalogDiff(rt)
+  }
 
   const RECENT_TOKENS = config.handoffRecentTokens ?? 16_384
   const RECENT_LINE_MAX = 4_000
@@ -6453,40 +6460,59 @@ export function install(rt) {
     let tokens = tokensOf(agent.session)
     if (fresh === undefined && tokens !== undefined && tokens > 0) lowerPartBase(agent.id, tokens)
     // Cold-cache opportunistic cleanup: when a session wakes up after its KV
-    // cache has already expired, reclaiming old oversized tool outputs and
-    // earlier-turn images incurs zero extra cache-invalidation penalty and
-    // directly shrinks the cold reload.
+    // cache has already expired, reclaiming stale reloadable skills, superseded
+    // duplicate file reads, old oversized tool outputs, and earlier-turn images
+    // incurs zero extra cache-invalidation penalty and directly shrinks the cold reload.
     if (
       !readOnly()
       && payload.step === 1
       && lines !== undefined
       && tokens !== undefined
       && !localPart(agent.session)
-      && tokens >= Math.floor(lines.check * 0.5)
       && lastSessionUsage(agent.session) !== undefined
       && !isSessionPrefixWarm(agent.session)
     ) {
       try {
         const cutoff = protectedPruneCutoff(agent.session)
-        if (cutoff !== undefined) {
-          const offloaded = await rt.offloadColdImages?.(agent.session, { beforeSeq: cutoff })
-          if (Number.isFinite(offloaded) && offloaded > 0) {
-            const afterImages = tokensOf(agent.session)
-            if (afterImages !== undefined) {
-              tokens = afterImages
-              lowerPartBase(agent.id, afterImages)
+        if (config.losslessTokenCompaction !== false && cutoff !== undefined) {
+          const semantic = compactColdCacheSurface(agent.session, {
+            beforeSeq: cutoff,
+            meter: ctx.get?.('tokenMeter'),
+            fallbackMessageTokens,
+            turnIsOpen: () => turnIsOpen(agent.session, { allowSyntheticInTurn: true }),
+            signal: payload.signal,
+          })
+          if (semantic.replaced.length > 0) {
+            await ctx.sessions.flush(agent.session)
+            const afterSemantic = tokensOf(agent.session)
+            if (afterSemantic !== undefined) {
+              tokens = afterSemantic
+              lowerPartBase(agent.id, afterSemantic)
             }
+            ctx.logger?.info?.('ds-bot: cold-cache lossless compaction replaced %d node(s) in %s (~%d tokens, %d chars saved)', semantic.replaced.length, agent.id, semantic.savedTokens, semantic.savedChars)
           }
         }
-        const pruner = prunerOf(agent)
-        const coldDry = pruner === undefined ? undefined : estimatePrunableSavings(agent.session, pruner, { beforeSeq: cutoff })
-        if (tokens >= Math.floor(lines.check * 0.5) && coldDry !== undefined && coldDry.count > 0 && coldDry.saved >= 4_000) {
-          const reclaimed = await pruneToolResults(agent, { inTurn: true, target: Math.floor(lines.check * 0.5), signal: payload.signal })
-          if (reclaimed.pruned > 0) {
-            const afterCold = tokensOf(agent.session)
-            if (afterCold !== undefined) {
-              tokens = afterCold
-              lowerPartBase(agent.id, afterCold)
+        if (tokens >= Math.floor(lines.check * 0.5)) {
+          if (cutoff !== undefined) {
+            const offloaded = await rt.offloadColdImages?.(agent.session, { beforeSeq: cutoff })
+            if (Number.isFinite(offloaded) && offloaded > 0) {
+              const afterImages = tokensOf(agent.session)
+              if (afterImages !== undefined) {
+                tokens = afterImages
+                lowerPartBase(agent.id, afterImages)
+              }
+            }
+          }
+          const pruner = prunerOf(agent)
+          const coldDry = pruner === undefined ? undefined : estimatePrunableSavings(agent.session, pruner, { beforeSeq: cutoff })
+          if (tokens >= Math.floor(lines.check * 0.5) && coldDry !== undefined && coldDry.count > 0 && coldDry.saved >= 4_000) {
+            const reclaimed = await pruneToolResults(agent, { inTurn: true, target: Math.floor(lines.check * 0.5), signal: payload.signal })
+            if (reclaimed.pruned > 0) {
+              const afterCold = tokensOf(agent.session)
+              if (afterCold !== undefined) {
+                tokens = afterCold
+                lowerPartBase(agent.id, afterCold)
+              }
             }
           }
         }

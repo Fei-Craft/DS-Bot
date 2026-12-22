@@ -1,0 +1,157 @@
+// Lossless ingestion-time normalization of model-facing tool result text blocks.
+// Runs in DSH `tools/post-execute` so raw `result.value` stays untouched for
+// programmatic callers while redundant formatting (ANSI escapes, carriage-return
+// progress frames, consecutive duplicate log lines, pretty-printed JSON indent)
+// never enters the prompt or breaks prefix caching.
+
+const SHELL_TOOLS = new Set([
+  'bash',
+  'pwsh',
+  'vault_shell',
+  'terminal_read',
+  'terminal_send',
+])
+
+// Never alter exact file content, patches, skills, archived chat recalls, code
+// mode outputs, or interactive card tool outputs.
+const EXACT_TEXT_TOOLS = new Set([
+  'read',
+  'read_image',
+  'write',
+  'edit',
+  'apply_patch',
+  'skill',
+  'read_own_chat',
+  'read_group_chat',
+  'run_code',
+  'wait_for_script',
+  'ask_user',
+  'show_view',
+])
+
+const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
+// Skip JSON.parse on payloads containing 16+ digit integers so 64-bit snowflake
+// IDs cannot lose precision through IEEE-754 double round-tripping.
+const LARGE_INT_RE = /(?<![\w"])-?\d{16,}(?![\w."])/
+const MIN_JSON_CHARS = 256
+const MIN_SAVED_CHARS = 64
+const MIN_REPEAT_RUN = 5
+const MAX_CONSECUTIVE_BLANK_LINES = 2
+const BLANK_FLOOD_THRESHOLD = 6
+
+export function stripAnsiAndProgress(text) {
+  if (typeof text !== 'string' || text === '') return text
+  const noAnsi = text.includes('\x1b') ? text.replace(ANSI_ESCAPE_RE, '') : text
+  if (!noAnsi.includes('\r')) return noAnsi
+  const normalized = noAnsi.replace(/\r\n/g, '\n')
+  if (!normalized.includes('\r')) return normalized
+  return normalized
+    .split('\n')
+    .map((line) => {
+      if (!line.includes('\r')) return line
+      const frames = line.split('\r')
+      for (let i = frames.length - 1; i >= 0; i -= 1) {
+        if (frames[i] !== '') return frames[i]
+      }
+      return ''
+    })
+    .join('\n')
+}
+
+export function collapseRepeatedLines(text, { minRepeats = MIN_REPEAT_RUN } = {}) {
+  if (typeof text !== 'string' || !text.includes('\n')) return text
+  const lines = text.split('\n')
+  if (lines.length < minRepeats) return text
+  const out = []
+  let i = 0
+  while (i < lines.length) {
+    const current = lines[i]
+    let end = i + 1
+    while (end < lines.length && lines[end] === current) end += 1
+    const count = end - i
+    if (current.trim() === '') {
+      if (count >= BLANK_FLOOD_THRESHOLD) {
+        for (let k = 0; k < MAX_CONSECUTIVE_BLANK_LINES; k += 1) out.push('')
+      } else {
+        for (let k = 0; k < count; k += 1) out.push(current)
+      }
+    } else if (count >= minRepeats) {
+      out.push(current)
+      out.push(`[... repeated ${count - 1} more times ...]`)
+    } else {
+      for (let k = 0; k < count; k += 1) out.push(current)
+    }
+    i = end
+  }
+  return out.join('\n')
+}
+
+export function compactPrettyJson(text) {
+  if (typeof text !== 'string' || text.length < MIN_JSON_CHARS || !text.includes('\n')) return null
+  const trimmed = text.trim()
+  if (trimmed.length < MIN_JSON_CHARS) return null
+  const first = trimmed[0]
+  const last = trimmed[trimmed.length - 1]
+  if (!((first === '{' && last === '}') || (first === '[' && last === ']'))) return null
+  if (LARGE_INT_RE.test(trimmed)) return null
+  let parsed
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return null
+  }
+  if (parsed === null || typeof parsed !== 'object') return null
+  const compact = JSON.stringify(parsed)
+  if (compact.length > text.length * 0.9) return null
+  return compact
+}
+
+export function normalizeToolResultContent(toolName, blocks, { isError = false } = {}) {
+  if (typeof toolName !== 'string' || toolName === '' || EXACT_TEXT_TOOLS.has(toolName)) return null
+  if (!Array.isArray(blocks) || blocks.length === 0) return null
+  const isShell = SHELL_TOOLS.has(toolName)
+  if (!isShell && isError) return null
+
+  let saved = 0
+  let changed = false
+  const nextBlocks = blocks.map((block) => {
+    if (block === null || typeof block !== 'object' || block.type !== 'text' || typeof block.text !== 'string') {
+      return block
+    }
+    const raw = block.text
+    let next = raw
+    if (isShell) {
+      next = collapseRepeatedLines(stripAnsiAndProgress(raw))
+    } else {
+      const compact = compactPrettyJson(raw)
+      if (compact !== null) next = compact
+    }
+    if (next !== raw && next.length < raw.length) {
+      saved += raw.length - next.length
+      changed = true
+      return { ...block, text: next }
+    }
+    return block
+  })
+
+  if (!changed || saved < MIN_SAVED_CHARS) return null
+  return nextBlocks
+}
+
+export function installToolResultNormalizer(rt) {
+  const { ctx } = rt
+  if (typeof ctx?.on !== 'function') return () => {}
+  return ctx.on('tools/post-execute', async function normalizeBotToolResult(exec, result, next) {
+    const decision = await next()
+    if (decision?.kind !== 'accept' || Object.hasOwn(decision, 'value')) return decision
+    if (exec?.parent !== undefined) return decision
+    const sid = exec?.agent?.session?.id ?? exec?.agent?.id
+    if (sid === undefined || !rt.isBotSession?.(sid) || rt.contextRuntime?.isLocal?.(exec.agent?.session ?? sid) === true) {
+      return decision
+    }
+    const blocks = decision.content ?? result?.content
+    const normalized = normalizeToolResultContent(exec.name, blocks, { isError: result?.isError === true })
+    if (normalized === null) return decision
+    return { ...decision, content: normalized }
+  })
+}
