@@ -2232,7 +2232,7 @@ export const KO = {
   '{count} Bot': 'Bot {count}개',
   '{count} group chat': '그룹 채팅 {count}개',
   '{count} group chats': '그룹 채팅 {count}개',
-  'Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot': '{path}에서 {bots}, {groups} 발견 · 현재 팀을 백업하고 DS Bot을 다시 시작합니다',
+  'Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot': '{path}에서 {bots}, {groups} 발견 · bot/ 및 교체되는 같은 ID 채팅을 백업하고 DS Bot을 다시 시작합니다',
   'Change…': '변경…',
   "Each Bot's own folder": '각 Bot의 개별 폴더',
   'Choose a folder…': '폴더 선택…',

@@ -351,6 +351,8 @@ let cookieIsolationBound = false
 // stop at a safe point, so that it leaves no half team and no temporary copy.
 let copying
 let relaunching = false
+let settingsImporting = false
+let quitRequestedDuringCopy = false
 const copyAbort = new AbortController()
 let modulesLoading
 let browserGuests
@@ -453,8 +455,15 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
     onRetry: () => { retry().catch(fail) },
     onReload: () => reloadTeamView(mainWindow, error => startWindow.teamViewFailed(error)),
     // Closing the start window before the hand-off quits: there is no team window yet to stay in
-    // the tray with.
-    onClose: () => { app.quit() },
+    // the tray with. During a Settings import the team window is hidden and the Host is stopped,
+    // so closing the start window cancels the import and relaunches back into the untouched team.
+    onClose: () => {
+      if (settingsImporting) {
+        copyAbort.abort()
+        return
+      }
+      app.quit()
+    },
     // 「换个位置…」: a first start picks the place again; a later start moves the data there.
     onPick: () => {
       // The question about a shadowing plugin copy has to be answered first.
@@ -513,6 +522,7 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
       // A copy is under way: it stops at a safe point, and the app goes on meanwhile.
       event.preventDefault()
       shell.cancelQuit()
+      quitRequestedDuringCopy = true
       if (copyAbort.signal.aborted) return
       copyAbort.abort()
       void copying.finally(() => { copying = undefined; app.quit() })
@@ -2063,6 +2073,8 @@ async function importTeamFromSettings(workspace) {
 async function runImportFromSettings(offer, workspace) {
   const signal = copyAbort.signal
   const where = { dataDir: places.dataDir, workspace: workspace ?? places.workspace }
+  settingsImporting = true
+  quitRequestedDuringCopy = false
   copying = (async () => {
     void mainWindow?.loadURL('about:blank').catch(() => {})
     mainWindow?.hide()
@@ -2074,7 +2086,10 @@ async function runImportFromSettings(offer, workspace) {
       app.relaunch()
     }
     const sizes = await teamSizes(offer.from, offer.team).catch((error) => { console.error(error); return { sessions: 0 } })
-    if (signal.aborted) return
+    if (signal.aborted) {
+      if (!quitRequestedDuringCopy && !shell.isSessionEnding()) relaunchSelf()
+      return
+    }
     const flow = new ImportFlow({
       offer: { from: offer.from, bots: offer.bots, rooms: offer.rooms, names: botNames(offer.team), sessions: sizes.sessions, sizes, profiles: offer.profiles },
       ask: (card, options) => askCard(card, { signal, ...options }),
@@ -2098,18 +2113,28 @@ async function runImportFromSettings(offer, workspace) {
     } finally {
       importFlow = undefined
     }
-    if (signal.aborted) return
-    if (result.outcome === 'copied') {
+    if (result?.outcome === 'copied') {
       startWindow.done('import')
       const { summary } = result
-      console.log(`DS Bot: copied ${String(summary.bots)} Bots and ${String(summary.sessions)} Sessions from ${summary.from}${summary.backup ? ` (backed up previous bot folder to ${summary.backup})` : ''}`)
+      const backupNote = summary.backup
+        ? ` (backed up previous bot folder to ${summary.backup}${summary.backupSessions ? ` and replaced sessions to ${summary.backupSessions}` : ''})`
+        : summary.backupSessions
+          ? ` (backed up replaced sessions to ${summary.backupSessions})`
+          : ''
+      console.log(`DS Bot: copied ${String(summary.bots)} Bots and ${String(summary.sessions)} Sessions from ${summary.from}${backupNote}`)
       relaunchSelf()
-    } else if (result.outcome === 'skipped') {
+    } else if (!quitRequestedDuringCopy && !shell.isSessionEnding()) {
+      // Host is stopped and mainWindow is hidden; on skipped, gone, or closing the start window,
+      // relaunch cleanly into the untouched team unless an explicit app quit was requested.
       relaunchSelf()
     }
   })()
-  await copying
-  copying = undefined
+  try {
+    await copying
+  } finally {
+    settingsImporting = false
+    copying = undefined
+  }
   app.quit()
 }
 

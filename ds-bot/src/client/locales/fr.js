@@ -2201,7 +2201,7 @@ export const FR = {
   "{count} Bot": "{count} Bot",
   "{count} group chat": "{count} groupe",
   "{count} group chats": "{count} groupes",
-  "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "{bots}, {groups} trouvés dans {path} · Sauvegarde votre équipe actuelle et redémarre DS Bot",
+  "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "{bots}, {groups} trouvés dans {path} · Sauvegarde bot/ et les discussions de même ID remplacées, puis redémarre DS Bot",
   "Change…": "Modifier…",
   "Each Bot's own folder": "Dossier propre à chaque Bot",
   "Choose a folder…": "Choisir un dossier…",

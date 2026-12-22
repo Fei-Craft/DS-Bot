@@ -2308,7 +2308,7 @@ export const ZH = {
   '{count} Bot': '{count} 个 Bot',
   '{count} group chat': '{count} 个群聊',
   '{count} group chats': '{count} 个群聊',
-  'Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot': '在 {path} 找到 {bots}、{groups} · 会先备份当前团队并重启 DS Bot',
+  'Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot': '在 {path} 找到 {bots}、{groups} · 会备份 bot/ 及被替换的同 ID 聊天并重启 DS Bot',
   'Change…': '更改…',
   "Each Bot's own folder": '各 Bot 自己的文件夹',
   'Choose a folder…': '选择文件夹…',

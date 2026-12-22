@@ -2365,7 +2365,7 @@ var init_zh = __esm({
       "{count} Bot": "{count} 个 Bot",
       "{count} group chat": "{count} 个群聊",
       "{count} group chats": "{count} 个群聊",
-      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "在 {path} 找到 {bots}、{groups} · 会先备份当前团队并重启 DS Bot",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "在 {path} 找到 {bots}、{groups} · 会备份 bot/ 及被替换的同 ID 聊天并重启 DS Bot",
       "Change…": "更改…",
       "Each Bot's own folder": "各 Bot 自己的文件夹",
       "Choose a folder…": "选择文件夹…",
@@ -6556,7 +6556,7 @@ var init_ja = __esm({
       "{count} Bot": "{count} 体の Bot",
       "{count} group chat": "{count} 件のグループチャット",
       "{count} group chats": "{count} 件のグループチャット",
-      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "{path} で {bots}、{groups} が見つかりました · 現在のチームをバックアップして DS Bot を再起動します",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "{path} で {bots}、{groups} が見つかりました · bot/ と置き換えられる同 ID チャットをバックアップして DS Bot を再起動します",
       "Change…": "変更…",
       "Each Bot's own folder": "各 Bot の個別フォルダ",
       "Choose a folder…": "フォルダを選択…",
@@ -11304,7 +11304,7 @@ var init_ko = __esm({
       "{count} Bot": "Bot {count}개",
       "{count} group chat": "그룹 채팅 {count}개",
       "{count} group chats": "그룹 채팅 {count}개",
-      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "{path}에서 {bots}, {groups} 발견 · 현재 팀을 백업하고 DS Bot을 다시 시작합니다",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "{path}에서 {bots}, {groups} 발견 · bot/ 및 교체되는 같은 ID 채팅을 백업하고 DS Bot을 다시 시작합니다",
       "Change…": "변경…",
       "Each Bot's own folder": "각 Bot의 개별 폴더",
       "Choose a folder…": "폴더 선택…",
@@ -16055,7 +16055,7 @@ var init_es = __esm({
       "{count} Bot": "{count} Bot",
       "{count} group chat": "{count} chat grupal",
       "{count} group chats": "{count} chats grupales",
-      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "Se encontraron {bots}, {groups} en {path} · Hace una copia de seguridad de tu equipo actual y reinicia DS Bot",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "Se encontraron {bots}, {groups} en {path} · Respalda bot/ y los chats reemplazados con el mismo ID, y reinicia DS Bot",
       "Change…": "Cambiar…",
       "Each Bot's own folder": "Carpeta propia de cada Bot",
       "Choose a folder…": "Elegir una carpeta…",
@@ -20764,7 +20764,7 @@ var init_fr = __esm({
       "{count} Bot": "{count} Bot",
       "{count} group chat": "{count} groupe",
       "{count} group chats": "{count} groupes",
-      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "{bots}, {groups} trouvés dans {path} · Sauvegarde votre équipe actuelle et redémarre DS Bot",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "{bots}, {groups} trouvés dans {path} · Sauvegarde bot/ et les discussions de même ID remplacées, puis redémarre DS Bot",
       "Change…": "Modifier…",
       "Each Bot's own folder": "Dossier propre à chaque Bot",
       "Choose a folder…": "Choisir un dossier…",
@@ -25512,7 +25512,7 @@ var init_de = __esm({
       "{count} Bot": "{count} Bot",
       "{count} group chat": "{count} Gruppenchat",
       "{count} group chats": "{count} Gruppenchats",
-      "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "{bots}, {groups} in {path} gefunden · Sichert dein aktuelles Team und startet DS Bot neu",
+      "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "{bots}, {groups} in {path} gefunden · Sichert bot/ und ersetzte Chats mit gleicher ID und startet DS Bot neu",
       "Change…": "Ändern…",
       "Each Bot's own folder": "Eigener Ordner jedes Bots",
       "Choose a folder…": "Ordner auswählen…",
@@ -108384,7 +108384,7 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
   const importHint = importInfo?.available ? (() => {
     const fromPath = importInfo.from ?? "";
     const pathToken = "\0PATH\0";
-    const template = t("Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot", {
+    const template = t("Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot", {
       bots: t(importInfo.bots === 1 ? "{count} Bot" : "{count} Bots", { count: importInfo.bots ?? 0 }),
       groups: t(importInfo.rooms === 1 ? "{count} group chat" : "{count} group chats", { count: importInfo.rooms ?? 0 }),
       path: pathToken

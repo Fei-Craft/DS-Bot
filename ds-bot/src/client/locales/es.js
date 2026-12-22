@@ -2232,7 +2232,7 @@ export const ES = {
   '{count} Bot': '{count} Bot',
   '{count} group chat': '{count} chat grupal',
   '{count} group chats': '{count} chats grupales',
-  'Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot': 'Se encontraron {bots}, {groups} en {path} · Hace una copia de seguridad de tu equipo actual y reinicia DS Bot',
+  'Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot': 'Se encontraron {bots}, {groups} en {path} · Respalda bot/ y los chats reemplazados con el mismo ID, y reinicia DS Bot',
   'Change…': 'Cambiar…',
   "Each Bot's own folder": 'Carpeta propia de cada Bot',
   'Choose a folder…': 'Elegir una carpeta…',

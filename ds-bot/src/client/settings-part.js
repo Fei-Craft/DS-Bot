@@ -234,7 +234,7 @@ function LocationsSection({ actions, run, readOnly = false }) {
     ? (() => {
       const fromPath = importInfo.from ?? ''
       const pathToken = '\u0000PATH\u0000'
-      const template = t('Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot', {
+      const template = t('Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot', {
         bots: t(importInfo.bots === 1 ? '{count} Bot' : '{count} Bots', { count: importInfo.bots ?? 0 }),
         groups: t(importInfo.rooms === 1 ? '{count} group chat' : '{count} group chats', { count: importInfo.rooms ?? 0 }),
         path: pathToken,

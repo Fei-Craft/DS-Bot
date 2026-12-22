@@ -1,6 +1,6 @@
 // Post-startup team import from Settings: when ImportFlow ends with outcome 'gone' via a
-// non-abort path (e.g. card dismissed / external takeover), the app must not relaunch and must
-// leave the existing team untouched.
+// non-abort path (e.g. card dismissed / unrecognized answer), the Host is already stopped and
+// the main window is hidden, so the app must relaunch cleanly back into the untouched team.
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,7 +28,7 @@ write(join(dsh, 'sessions', 'g', 's1', 'notes.txt'), 'one')
 
 await installHooks()
 
-test('Settings Locations import does not relaunch when ImportFlow returns gone without abort', async () => {
+test('Settings Locations import relaunches into the untouched team when ImportFlow returns gone without abort', async () => {
   const { home: dataDir, workspace } = await startApp()
   write(join(dataDir, 'bot', 'state.json'), JSON.stringify({
     bots: { current1: { id: 'current1', name: 'BlankTeamBot' } },
@@ -52,8 +52,8 @@ test('Settings Locations import does not relaunch when ImportFlow returns gone w
   await startAct('answer', undefined)
   assert.equal(await importRun, true)
 
-  assert.equal(state.relaunches.length, 0, 'must not relaunch on gone outcome')
-  assert.ok(state.quits >= 1, 'quits cleanly without relaunching')
+  assert.equal(state.relaunches.length, 1, 'relaunches cleanly back into the untouched team')
+  assert.ok(state.quits >= 1, 'quits after scheduling relaunch')
   assert.equal(JSON.parse(readFileSync(join(dataDir, 'bot', 'state.json'), 'utf8')).bots.current1.name, 'BlankTeamBot')
   assert.deepEqual(readdirSync(dataDir).filter(name => name.startsWith('bot-backup-')), [])
 })

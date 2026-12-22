@@ -2201,7 +2201,7 @@ export const JA = {
   "{count} Bot": "{count} 体の Bot",
   "{count} group chat": "{count} 件のグループチャット",
   "{count} group chats": "{count} 件のグループチャット",
-  "Found {bots}, {groups} in {path} · Backs up your current team and restarts DS Bot": "{path} で {bots}、{groups} が見つかりました · 現在のチームをバックアップして DS Bot を再起動します",
+  "Found {bots}, {groups} in {path} · Backs up bot/ and replaced same-ID chats, then restarts DS Bot": "{path} で {bots}、{groups} が見つかりました · bot/ と置き換えられる同 ID チャットをバックアップして DS Bot を再起動します",
   "Change…": "変更…",
   "Each Bot's own folder": "各 Bot の個別フォルダ",
   "Choose a folder…": "フォルダを選択…",
