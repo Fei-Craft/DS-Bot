@@ -845,6 +845,82 @@ test('virtualized Bot DM transcript avoids blank gaps from empty tool vrows, Ear
       assert.ok(snap.runningTop !== null && snap.runningTop > promptBubble.top, `running row must sit below recovered prompt (prompt=${promptBubble.top}, running=${snap.runningTop})`)
     })
 
+    await t.test('non-empty underfilled DM above >500 invisible tool events escalates to 200/page, fills viewport, and scrolls smoothly on wheel up', async () => {
+      const fullRecords = []
+      let seq = 1
+      let time = Date.now() - 7200_000
+      const push = (type, data, dt = 4000) => fullRecords.push({ event: { seq: seq++, time: (time += dt), type, data } })
+      for (let i = 1; i <= 4; i += 1) {
+        push('turn/start', { turn: i })
+        push('user/message', { turn: i, source: { kind: 'user' }, content: [{ type: 'text', text: `Earlier prompt #${i}: check backend module and align API fields.` }] })
+        push('assistant/message', {
+          turn: i,
+          step: 1,
+          message: { role: 'assistant', content: [{ type: 'text', text: `Earlier reply #${i}\n\n${'Verified module fields and updated endpoint contracts. '.repeat(6)}` }] },
+        })
+        push('turn/end', { turn: i, reason: { kind: 'completed' } })
+      }
+      push('turn/start', { turn: 5 })
+      push('user/message', { turn: 5, source: { kind: 'user' }, content: [{ type: 'text', text: 'Update all import/export handlers and reconcile the UI pages.' }] })
+      for (let j = 0; j < 180; j += 1) {
+        const callId = `uf-tc-${j}`
+        push('assistant/message', {
+          turn: 5,
+          step: j + 1,
+          message: { role: 'assistant', content: [{ type: 'tool-call', id: callId, name: 'edit_file', arguments: { path: `src/Module${j}.java`, old_text: 'a', new_text: 'b' } }] },
+        })
+        push('tool/call', { turn: 5, step: j + 1, callId, name: 'edit_file', arguments: { path: `src/Module${j}.java`, old_text: 'a', new_text: 'b' } })
+        push('tool/result', { turn: 5, step: j + 1, callId, message: { source: { callId }, content: [{ type: 'text', text: 'ok' }] } })
+      }
+      push('assistant/message', {
+        turn: 5,
+        step: 181,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'Starting the backend import/export updates before reconciling the UI pages.' }] },
+      }, 35 * 60_000)
+      push('assistant/message', {
+        turn: 5,
+        step: 182,
+        message: { role: 'assistant', content: [{ type: 'tool-call', id: 'uf-live', name: 'write_file', arguments: { path: 'ImportExportHandler.java', content: 'class ImportExportHandler {}' } }] },
+      })
+      push('tool/call', { turn: 5, step: 182, callId: 'uf-live', name: 'write_file', arguments: { path: 'ImportExportHandler.java', content: 'class ImportExportHandler {}' } })
+      const tailSnapshot = fullRecords.slice(-40)
+      await page.goto('http://vscroll.local/')
+      await page.evaluate(p => window.mountChat(p), {
+        sessionId: 'bot-underfilled-nonempty',
+        records: tailSnapshot,
+        fullRecords,
+        hasMore: true,
+        running: true,
+        runningLabel: 'Editing ImportExportHandler.java…',
+      })
+      await page.waitForFunction(() => {
+        const s = window.inspect()
+        return Boolean(s && s.bubbles.length > 0)
+      }, { timeout: 10_000 })
+      await waitStableLayout()
+      // Give the auto-fill loop time to finish all chained fetches (either filled or hit MAX_AUTO_FILL_PAGES).
+      await page.waitForFunction(() => !window.__sessionPagePending, { timeout: 10_000 })
+      await page.waitForTimeout(400)
+      await waitStableLayout()
+      if (errors.length > 0) throw errors[0]
+
+      const { snap, reqs } = await page.evaluate(() => ({ snap: window.inspect(), reqs: window.__sessionPageRequests }))
+      const maxMsgs = reqs.map(r => r?.maxMessages ?? 40)
+      assert.equal(maxMsgs[0], 40, `first non-empty underfilled page must keep default 40 (got ${JSON.stringify(maxMsgs)})`)
+      assert.ok(maxMsgs.slice(1).includes(200), `stalled underfilled DM must escalate to maxMessages=200 (got ${JSON.stringify(maxMsgs)})`)
+      assert.ok(snap.bubbles.some(b => b.txt.includes('Update all import/export') || b.txt.includes('Earlier reply')), `older history must load across 540 hidden events (bubbles=${JSON.stringify(snap.bubbles.map(b => b.txt))})`)
+      const scrollablePx = snap.scrollHeight - snap.clientHeight
+      assert.ok(scrollablePx > 0, `transcript must become scrollable after escalation (scrollHeight=${snap.scrollHeight}, clientHeight=${snap.clientHeight}, pages=${JSON.stringify(maxMsgs)})`)
+      assert.equal(snap.earlierTopText.includes('Load earlier'), false, `must not stop stuck on Load earlier while underfilled (got "${snap.earlierTopText}")`)
+
+      await page.mouse.move(500, 400)
+      await page.mouse.wheel(0, -120)
+      await page.waitForTimeout(200)
+      const afterWheel = await page.evaluate(() => window.inspect())
+      assert.ok(afterWheel.scrollTop < snap.scrollTop, `upward wheel must move scrollTop (before=${snap.scrollTop}, after=${afterWheel.scrollTop})`)
+      assert.equal(afterWheel.following, 'false')
+    })
+
     await t.test('group chat shows delayed Loading shimmer, recovers after empty-tail full refresh, and locks floating pill unclipped', async () => {
       const now = Date.now()
       const roomHistory = Array.from({ length: 18 }, (_, i) => ({
