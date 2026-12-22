@@ -1,7 +1,7 @@
 // Desktop Classic Agent adapter: encapsulates classic session list metadata,
 // Bot <-> Classic surface position memory, and Classic Agent CRUD / session-control
 // calls behind a dedicated interface that W8 (#2515) can extend cleanly.
-import { agentSessionToReuse, singleFlight } from '../../../ds-bot/src/client/agent-new.js'
+import { agentSessionToReuse, preferredFlight, singleFlight } from '../../../ds-bot/src/client/agent-new.js'
 import { writeMode } from '../../../ds-bot/src/client/surface.js'
 import { pruneRemovedChatDrafts } from '../../../ds-bot/src/client/team-core/index.js'
 import { activityTime, mergeActivityTime } from '../../../ds-bot/src/shared/conversation-order.js'
@@ -46,6 +46,7 @@ export function createClassicAdapter({
   const agentOpenInFlight = new Map()
   const agentNewInFlight = new Map()
   const pendingAgentSession = new Map()
+  const agentPendingGen = new Map()
   let classicSeq = 0
 
   const isAgentSession = id => Boolean(id && roster.getSnapshot().agentOf?.[id] !== undefined)
@@ -233,18 +234,32 @@ export function createClassicAdapter({
     const agent = roster.getSnapshot().agentsById?.[agentId]
     if (agent === undefined) return undefined
     const seq = nav.bumpNavSeq()
-    const request = singleFlight(agentOpenInFlight, agentId, () => call('agent-open', {
-      agentId, sessionId: latestAgentSession(agentId),
-    }))
-    return after(request).then(({ sessionId, created }) => {
-      if (created && sessions.getSnapshot().byId[sessionId] === undefined) {
+    const preferredId = latestAgentSession(agentId)
+    const myGen = agentPendingGen.get(agentId) ?? 0
+    const request = preferredFlight(agentOpenInFlight, agentId, preferredId, targetId => after(call('agent-open', {
+      agentId, sessionId: targetId,
+    })).then((res) => {
+      const currentAgent = roster.getSnapshot().agentsById?.[agentId]
+      const sessionId = res?.sessionId
+      const stillValid = currentAgent !== undefined
+        && sessionId !== undefined
+        && ((currentAgent.sessions ?? []).includes(sessionId)
+          || (res?.created === true && (agentPendingGen.get(agentId) ?? 0) === myGen))
+      if (res?.created === true && stillValid
+        && (agentPendingGen.get(agentId) ?? 0) === myGen
+        && sessions.getSnapshot().byId[sessionId] === undefined) {
         pendingAgentSession.set(agentId, sessionId)
         editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true }))
       }
+      return stillValid ? res : undefined
+    }))
+    return request.then((res) => {
+      const sessionId = res?.sessionId
+      if (sessionId === undefined) return undefined
       if (nav.actions.navSeq() === seq) actions.openAgentSession(sessionId)
       return sessionId
     }).catch((error) => {
-      if (nav.actions.navSeq() === seq) actions.reportError(error, 'open-session')
+      if (nav.actions.navSeq() === seq && roster.getSnapshot().agentsById?.[agentId] !== undefined) actions.reportError(error, 'open-session')
     })
   }
 
@@ -255,12 +270,17 @@ export function createClassicAdapter({
     const agentPreset = typeof options?.agentPreset === 'string' && options.agentPreset.trim() !== '' ? options.agentPreset.trim() : undefined
     const flightKey = agentPreset ? `${agentId}:${agentPreset}` : agentId
     return singleFlight(agentNewInFlight, flightKey, async () => {
+      while (agentOpenInFlight.has(agentId)) {
+        await agentOpenInFlight.get(agentId).promise.catch(() => undefined)
+        if (roster.getSnapshot().agentsById?.[agentId] === undefined) return undefined
+      }
+      const currentAgent = roster.getSnapshot().agentsById?.[agentId]
       const list = sessions.getSnapshot()
       const latest = latestAgentSession(agentId)
-      if (!agentPreset) {
+      if (!agentPreset && typeof options?.workDir !== 'string') {
         const pending = pendingAgentSession.get(agentId)
         const pendingRow = pending !== undefined ? list.byId[pending] : undefined
-        const agentHasPending = pending !== undefined && (agent.sessions ?? []).includes(pending)
+        const agentHasPending = pending !== undefined && (currentAgent.sessions ?? []).includes(pending)
         if (pending !== undefined && ((pendingRow !== undefined && agentHasPending) || pendingRow?.blank === false)) {
           pendingAgentSession.delete(agentId)
         }
@@ -271,6 +291,8 @@ export function createClassicAdapter({
           return reuse
         }
       }
+      const myGen = (agentPendingGen.get(agentId) ?? 0) + 1
+      agentPendingGen.set(agentId, myGen)
       const latestRow = latest ? list.byId[latest] : undefined
       const { sessionId } = await after(call('agent-session', {
         agentId,
@@ -279,7 +301,8 @@ export function createClassicAdapter({
           : (latestRow?.workspaceId ? { workspaceId: latestRow.workspaceId } : {})),
         ...(agentPreset ? { agentPreset } : {}),
       }))
-      if (!agentPreset && sessions.getSnapshot().byId[sessionId] === undefined) {
+      if (roster.getSnapshot().agentsById?.[agentId] === undefined) return undefined
+      if (!agentPreset && agentPendingGen.get(agentId) === myGen && sessions.getSnapshot().byId[sessionId] === undefined) {
         pendingAgentSession.set(agentId, sessionId)
       }
       editRow(sessionId, row => ({ ...row, id: sessionId, updatedAt: Date.now(), blank: true }))
@@ -292,6 +315,7 @@ export function createClassicAdapter({
   const archiveAgentSession = async (agentId, sessionId) => {
     const actions = getActions()
     await after(call('agent-archive', { agentId, sessionId }))
+    agentPendingGen.set(agentId, (agentPendingGen.get(agentId) ?? 0) + 1)
     if (pendingAgentSession.get(agentId) === sessionId) pendingAgentSession.delete(agentId)
     pruneRemovedChatDrafts([sessionId], questionDrafts)
     pruneFailedSends([sessionId])
@@ -355,7 +379,9 @@ export function createClassicAdapter({
     const actions = getActions()
     const owned = roster.getSnapshot().agentsById?.[agentId]?.sessions ?? []
     const result = await after(call('remove-agent', { agentId }))
+    agentPendingGen.set(agentId, (agentPendingGen.get(agentId) ?? 0) + 1)
     pendingAgentSession.delete(agentId)
+    if (agentOpenInFlight.has(agentId)) nav.bumpNavSeq()
     if (owned.length > 0) {
       pruneRemovedChatDrafts(owned, questionDrafts)
       pruneFailedSends(owned)

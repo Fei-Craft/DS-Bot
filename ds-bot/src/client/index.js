@@ -112,7 +112,7 @@ import { listedOpener } from './open-listed.js'
 import { installTitle } from './branding.js'
 import { pollDelay } from './polling.js'
 import { installMotionRest } from './motion-rest.js'
-import { agentSessionToReuse, singleFlight } from './agent-new.js'
+import { agentSessionToReuse, preferredFlight, singleFlight } from './agent-new.js'
 import { TextSelectionAction, ANNOTATION_CSS } from './text-annotation.js'
 import { installAgentForks } from './agent-fork.js'
 import { watchBotCompletions } from './bot-completions.js'
@@ -183,6 +183,7 @@ export function apply(ctx) {
   const pendingAdopt = new Map()
   // A create can finish before the DSH list publishes its Session (#1225).
   const pendingAgentSession = new Map()
+  const agentPendingGen = new Map()
   const agentOpenInFlight = new Map()
   const agentNewInFlight = new Map()
   const isAgentSessionId = id => isAgentSession(roster.getSnapshot(), agentSessionCache, id) || pendingAdopt.has(id)
@@ -579,8 +580,10 @@ export function apply(ctx) {
     for (const [id, owner] of pendingAdopt) if (owner === agentId && !ids.includes(id)) ids.push(id)
     return ids
   }
-  const latestAgentSession = (agentId, list) => agentSessions(agentId)
-    .sort((a, b) => (list.byId[b]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0))[0]
+  const latestAgentSession = (agentId, list) => {
+    const ids = agentSessions(agentId)
+    return [...ids].sort((a, b) => (list.byId[b]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0) || ids.indexOf(b) - ids.indexOf(a))[0]
+  }
   const mainView = () => mainViewSessionOf(ctx.sessions.list.getSnapshot())?.id
   // A Session the Host made a moment ago is not in the shell's list yet, so the main view
   // would keep showing the chat that was there before — for a Bot the user just opened,
@@ -811,6 +814,8 @@ export function apply(ctx) {
           if (agent === undefined) return
           const seq = nav.bumpNavSeq()
           const list = ctx.sessions.list.getSnapshot()
+          const preferredId = latestAgentSession(agentId, list)
+          const myGen = agentPendingGen.get(agentId) ?? 0
           const from = mainView()
           const navigation = ctx.layout.beginNavigation?.()
           // DSH's explicit navigation aborts this signal. Restoring its old view
@@ -821,11 +826,25 @@ export function apply(ctx) {
             const current = mainView()
             return current === undefined || current === from || mayRestore
           }
-          const request = singleFlight(agentOpenInFlight, agentId, () => call('agent-open', {
-            agentId, sessionId: latestAgentSession(agentId, list),
+          const request = preferredFlight(agentOpenInFlight, agentId, preferredId, targetId => after(call('agent-open', {
+            agentId, sessionId: targetId,
+          })).then((res) => {
+            const currentAgent = roster.getSnapshot().agentsById?.[agentId]
+            const sessionId = res?.sessionId
+            const stillValid = currentAgent !== undefined
+              && sessionId !== undefined
+              && ((currentAgent.sessions ?? []).includes(sessionId)
+                || (res?.created === true && (agentPendingGen.get(agentId) ?? 0) === myGen))
+            if (res?.created === true && stillValid
+              && (agentPendingGen.get(agentId) ?? 0) === myGen
+              && ctx.sessions.list.getSnapshot().byId[sessionId] === undefined) {
+              pendingAgentSession.set(agentId, sessionId)
+            }
+            return stillValid ? res : undefined
           }))
-          return after(request).then(({ sessionId, created }) => {
-            if (created && ctx.sessions.list.getSnapshot().byId[sessionId] === undefined) pendingAgentSession.set(agentId, sessionId)
+          return request.then((res) => {
+            const sessionId = res?.sessionId
+            if (sessionId === undefined) return undefined
             if (stillOpening()) {
               nav.bumpNavSeq()
               cancelMessageJump?.()
@@ -835,30 +854,41 @@ export function apply(ctx) {
             }
             return sessionId
           }).catch((error) => {
-            if (stillOpening()) actions.reportError(error, 'open-session')
+            if (stillOpening() && roster.getSnapshot().agentsById?.[agentId] !== undefined) actions.reportError(error, 'open-session')
           })
         },
         newAgentSession: async (agentId) => {
           const agent = roster.getSnapshot().agentsById[agentId]
           if (agent === undefined) return
           return singleFlight(agentNewInFlight, agentId, async () => {
+            while (agentOpenInFlight.has(agentId)) {
+              await agentOpenInFlight.get(agentId).promise.catch(() => undefined)
+              if (roster.getSnapshot().agentsById?.[agentId] === undefined) return undefined
+            }
             const list = ctx.sessions.list.getSnapshot()
             const latest = latestAgentSession(agentId, list)
             const pending = pendingAgentSession.get(agentId)
             if (pending !== undefined && list.byId[pending] !== undefined) pendingAgentSession.delete(agentId)
-            const reuse = agentSessionToReuse(list, latest, pending)
+            const reuse = agentSessionToReuse(list, latest, pendingAgentSession.get(agentId))
             if (reuse !== undefined) {
               actions.openAgentSession(reuse)
               return reuse
             }
+            const myGen = (agentPendingGen.get(agentId) ?? 0) + 1
+            agentPendingGen.set(agentId, myGen)
             const { sessionId } = await after(call('agent-session', { agentId, workspaceId: workspaceOf(latest) }))
-            if (ctx.sessions.list.getSnapshot().byId[sessionId] === undefined) pendingAgentSession.set(agentId, sessionId)
+            if (roster.getSnapshot().agentsById?.[agentId] === undefined) return undefined
+            if (agentPendingGen.get(agentId) === myGen && ctx.sessions.list.getSnapshot().byId[sessionId] === undefined) {
+              pendingAgentSession.set(agentId, sessionId)
+            }
             actions.openAgentSession(sessionId)
             return sessionId
           })
         },
         archiveAgentSession: async (agentId, sessionId) => {
           await after(call('agent-archive', { agentId, sessionId }))
+          agentPendingGen.set(agentId, (agentPendingGen.get(agentId) ?? 0) + 1)
+          if (pendingAgentSession.get(agentId) === sessionId) pendingAgentSession.delete(agentId)
           const list = ctx.sessions.list.getSnapshot()
           const main = Object.values(list.byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id
           if (main !== sessionId) return
@@ -880,6 +910,9 @@ export function apply(ctx) {
         removeAgent: async (agentId) => {
           const owned = agentSessions(agentId)
           const result = await after(call('remove-agent', { agentId }))
+          agentPendingGen.set(agentId, (agentPendingGen.get(agentId) ?? 0) + 1)
+          pendingAgentSession.delete(agentId)
+          if (agentOpenInFlight.has(agentId)) nav.bumpNavSeq()
           const list = ctx.sessions.list.getSnapshot()
           const main = Object.values(list.byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id
           if (main !== undefined && owned.includes(main) && roster.getSnapshot().mainBotId) actions.openSession(roster.getSnapshot().mainBotId)

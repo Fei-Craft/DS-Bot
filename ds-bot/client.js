@@ -128476,6 +128476,21 @@ function singleFlight(map, key, run2) {
   map.set(key, tracked);
   return tracked;
 }
+function preferredFlight(map, key, preferredId, run2) {
+  const existing = map.get(key);
+  if (existing !== void 0 && (preferredId === void 0 || preferredId === existing.preferredId)) {
+    return existing.promise;
+  }
+  const entry = existing ?? { promise: null, preferredId };
+  entry.preferredId = preferredId;
+  const call2 = Promise.resolve().then(() => run2(preferredId));
+  const tracked = call2.finally(() => {
+    if (map.get(key) === entry && entry.promise === tracked) map.delete(key);
+  });
+  entry.promise = tracked;
+  map.set(key, entry);
+  return tracked;
+}
 
 // src/client/text-annotation.js
 var import_react152 = require("react");
@@ -129097,6 +129112,7 @@ function apply(ctx) {
   }
   const pendingAdopt = /* @__PURE__ */ new Map();
   const pendingAgentSession = /* @__PURE__ */ new Map();
+  const agentPendingGen = /* @__PURE__ */ new Map();
   const agentOpenInFlight = /* @__PURE__ */ new Map();
   const agentNewInFlight = /* @__PURE__ */ new Map();
   const isAgentSessionId = (id) => isAgentSession(roster.getSnapshot(), agentSessionCache, id) || pendingAdopt.has(id);
@@ -129473,7 +129489,10 @@ ${rules.join("\n")}` : rules.join("\n");
     for (const [id, owner] of pendingAdopt) if (owner === agentId && !ids.includes(id)) ids.push(id);
     return ids;
   };
-  const latestAgentSession = (agentId, list) => agentSessions(agentId).sort((a, b2) => (list.byId[b2]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0))[0];
+  const latestAgentSession = (agentId, list) => {
+    const ids = agentSessions(agentId);
+    return [...ids].sort((a, b2) => (list.byId[b2]?.updatedAt ?? 0) - (list.byId[a]?.updatedAt ?? 0) || ids.indexOf(b2) - ids.indexOf(a))[0];
+  };
   const mainView = () => mainViewSessionOf(ctx.sessions.list.getSnapshot())?.id;
   const ownerOfSession2 = (sessionId) => ownerOfSession(roster.getSnapshot(), sessionId);
   const openingWait = bindOpeningWait(ui, {
@@ -129677,6 +129696,8 @@ ${rules.join("\n")}` : rules.join("\n");
           if (agent === void 0) return;
           const seq = nav.bumpNavSeq();
           const list = ctx.sessions.list.getSnapshot();
+          const preferredId = latestAgentSession(agentId, list);
+          const myGen = agentPendingGen.get(agentId) ?? 0;
           const from = mainView();
           const navigation = ctx.layout.beginNavigation?.();
           const mayRestore = navigation !== void 0 && from === void 0 && list.phase === "pending";
@@ -129685,12 +129706,21 @@ ${rules.join("\n")}` : rules.join("\n");
             const current2 = mainView();
             return current2 === void 0 || current2 === from || mayRestore;
           };
-          const request2 = singleFlight(agentOpenInFlight, agentId, () => call("agent-open", {
+          const request2 = preferredFlight(agentOpenInFlight, agentId, preferredId, (targetId) => after(call("agent-open", {
             agentId,
-            sessionId: latestAgentSession(agentId, list)
+            sessionId: targetId
+          })).then((res) => {
+            const currentAgent = roster.getSnapshot().agentsById?.[agentId];
+            const sessionId = res?.sessionId;
+            const stillValid = currentAgent !== void 0 && sessionId !== void 0 && ((currentAgent.sessions ?? []).includes(sessionId) || res?.created === true && (agentPendingGen.get(agentId) ?? 0) === myGen);
+            if (res?.created === true && stillValid && (agentPendingGen.get(agentId) ?? 0) === myGen && ctx.sessions.list.getSnapshot().byId[sessionId] === void 0) {
+              pendingAgentSession.set(agentId, sessionId);
+            }
+            return stillValid ? res : void 0;
           }));
-          return after(request2).then(({ sessionId, created }) => {
-            if (created && ctx.sessions.list.getSnapshot().byId[sessionId] === void 0) pendingAgentSession.set(agentId, sessionId);
+          return request2.then((res) => {
+            const sessionId = res?.sessionId;
+            if (sessionId === void 0) return void 0;
             if (stillOpening()) {
               nav.bumpNavSeq();
               cancelMessageJump?.();
@@ -129700,30 +129730,41 @@ ${rules.join("\n")}` : rules.join("\n");
             }
             return sessionId;
           }).catch((error) => {
-            if (stillOpening()) actions.reportError(error, "open-session");
+            if (stillOpening() && roster.getSnapshot().agentsById?.[agentId] !== void 0) actions.reportError(error, "open-session");
           });
         },
         newAgentSession: async (agentId) => {
           const agent = roster.getSnapshot().agentsById[agentId];
           if (agent === void 0) return;
           return singleFlight(agentNewInFlight, agentId, async () => {
+            while (agentOpenInFlight.has(agentId)) {
+              await agentOpenInFlight.get(agentId).promise.catch(() => void 0);
+              if (roster.getSnapshot().agentsById?.[agentId] === void 0) return void 0;
+            }
             const list = ctx.sessions.list.getSnapshot();
             const latest = latestAgentSession(agentId, list);
             const pending = pendingAgentSession.get(agentId);
             if (pending !== void 0 && list.byId[pending] !== void 0) pendingAgentSession.delete(agentId);
-            const reuse = agentSessionToReuse(list, latest, pending);
+            const reuse = agentSessionToReuse(list, latest, pendingAgentSession.get(agentId));
             if (reuse !== void 0) {
               actions.openAgentSession(reuse);
               return reuse;
             }
+            const myGen = (agentPendingGen.get(agentId) ?? 0) + 1;
+            agentPendingGen.set(agentId, myGen);
             const { sessionId } = await after(call("agent-session", { agentId, workspaceId: workspaceOf(latest) }));
-            if (ctx.sessions.list.getSnapshot().byId[sessionId] === void 0) pendingAgentSession.set(agentId, sessionId);
+            if (roster.getSnapshot().agentsById?.[agentId] === void 0) return void 0;
+            if (agentPendingGen.get(agentId) === myGen && ctx.sessions.list.getSnapshot().byId[sessionId] === void 0) {
+              pendingAgentSession.set(agentId, sessionId);
+            }
             actions.openAgentSession(sessionId);
             return sessionId;
           });
         },
         archiveAgentSession: async (agentId, sessionId) => {
           await after(call("agent-archive", { agentId, sessionId }));
+          agentPendingGen.set(agentId, (agentPendingGen.get(agentId) ?? 0) + 1);
+          if (pendingAgentSession.get(agentId) === sessionId) pendingAgentSession.delete(agentId);
           const list = ctx.sessions.list.getSnapshot();
           const main = Object.values(list.byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
           if (main !== sessionId) return;
@@ -129745,6 +129786,9 @@ ${rules.join("\n")}` : rules.join("\n");
         removeAgent: async (agentId) => {
           const owned = agentSessions(agentId);
           const result = await after(call("remove-agent", { agentId }));
+          agentPendingGen.set(agentId, (agentPendingGen.get(agentId) ?? 0) + 1);
+          pendingAgentSession.delete(agentId);
+          if (agentOpenInFlight.has(agentId)) nav.bumpNavSeq();
           const list = ctx.sessions.list.getSnapshot();
           const main = Object.values(list.byId ?? {}).find((session) => (session?.retainedBy?.mainView ?? 0) > 0)?.id;
           if (main !== void 0 && owned.includes(main) && roster.getSnapshot().mainBotId) actions.openSession(roster.getSnapshot().mainBotId);

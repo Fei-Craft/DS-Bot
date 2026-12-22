@@ -51,112 +51,220 @@ export function install(rt) {
     return agent
   }
 
-  async function createAgentSession(agentId, workspaceId, agentPreset, workDir, signal) {
-    writeCheck()
-    const agent = record(agentId)
-    // A known workspace id or explicit working directory wins; anything else gets the team's own.
-    let target
-    if (typeof workDir === 'string') {
-      const cleaned = workDir.trim() === '' ? undefined : await rt.cleanWorkDir(workDir)
-      if (cleaned !== undefined) {
-        const ws = await ctx.workspaceRegistry.resolveByPath(cleaned)
-          ?? await ctx.workspaceRegistry.create(cleaned, basename(cleaned) || 'DS Bot')
-        target = ws.id
-      } else {
-        target = await rt.ensureWorkspace()
-      }
-    } else {
-      target = typeof workspaceId === 'string' && ctx.workspaceRegistry.get(workspaceId)
-        ? workspaceId
-        : await rt.ensureWorkspace()
-    }
-    const preset = typeof agentPreset === 'string' && agentPreset.trim() !== '' && agentPreset.trim().length <= 128
-      ? agentPreset.trim()
-      : undefined
-    signal?.throwIfAborted()
-    const { sessionId } = await (rt.createManagedSession ?? ctx.sessionController.create.bind(ctx.sessionController))({
-      workspaceId: target,
-      ...(preset ? { agentPreset: preset } : {}),
-    })
-    agent.sessions.push(sessionId)
-    await rt.save()
-    return sessionId
-  }
-
-  const opening = new Map()
-  async function openAgentSession(agentId, preferredId, signal) {
-    signal?.throwIfAborted()
-    let task = opening.get(agentId)
-    if (task === undefined || task.controller.signal.aborted) {
-      const controller = new AbortController()
-      const pending = { controller, callers: 0, promise: null }
-      pending.promise = selectAgentSession(agentId, preferredId, controller.signal).finally(() => {
-        if (opening.get(agentId) === pending) opening.delete(agentId)
-      })
-      opening.set(agentId, pending)
-      task = pending
-    }
-    task.callers += 1
-    if (signal === undefined) return task.promise
+  function waitWithSignal(promise, signal) {
+    if (signal === undefined) return promise
+    if (signal.aborted) return Promise.reject(signal.reason)
     return new Promise((resolve, reject) => {
-      const onAbort = () => {
-        reject(signal.reason)
-        task.callers -= 1
-        if (task.callers === 0) task.controller.abort(signal.reason)
-      }
+      const onAbort = () => reject(signal.reason)
       const finish = (complete, value) => {
         signal.removeEventListener('abort', onAbort)
         complete(value)
       }
       signal.addEventListener('abort', onAbort, { once: true })
-      task.promise.then(value => finish(resolve, value), error => finish(reject, error))
+      promise.then(value => finish(resolve, value), error => finish(reject, error))
     })
   }
 
-  async function selectAgentSession(agentId, preferredId, signal) {
-    let ids = [...record(agentId).sessions].reverse()
-    const preferred = ids.indexOf(preferredId)
-    if (preferred > 0) ids.unshift(...ids.splice(preferred, 1))
+  async function resolveTargetWorkspace(workspaceId, workDir) {
+    if (typeof workDir === 'string') {
+      const cleaned = workDir.trim() === '' ? undefined : await rt.cleanWorkDir(workDir)
+      if (cleaned !== undefined) {
+        const ws = await ctx.workspaceRegistry.resolveByPath(cleaned)
+          ?? await ctx.workspaceRegistry.create(cleaned, basename(cleaned) || 'DS Bot')
+        return ws.id
+      }
+      return rt.ensureWorkspace()
+    }
+    return typeof workspaceId === 'string' && ctx.workspaceRegistry.get(workspaceId)
+      ? workspaceId
+      : rt.ensureWorkspace()
+  }
+
+  const creating = new Map()
+  async function createAgentSessionInternal(agentId, workspaceId, agentPreset, workDir, signal, { kind = 'session', reuseOpenReplacement = false } = {}) {
+    writeCheck()
+    const agent = record(agentId)
+    // A known workspace id or explicit working directory wins; anything else gets the team's own.
+    const target = await resolveTargetWorkspace(workspaceId, workDir)
+    const preset = typeof agentPreset === 'string' && agentPreset.trim() !== '' && agentPreset.trim().length <= 128
+      ? agentPreset.trim()
+      : undefined
+    while (true) {
+      signal?.throwIfAborted()
+      if (state.agents[agentId] !== agent) throw new Error('Unknown DSH Agent')
+      const existing = creating.get(agentId)
+      if (existing === undefined) break
+      const canReuse = reuseOpenReplacement
+        && existing.kind === 'open-replacement'
+        && preset === undefined
+        && workDir === undefined
+        && (workspaceId === undefined || target === existing.target)
+      try {
+        const outcome = await waitWithSignal(existing.promise, signal)
+        if (canReuse && outcome !== undefined) return outcome
+        if (kind === 'open-replacement') return undefined
+      } catch {
+        signal?.throwIfAborted()
+        // If an earlier open-replacement aborted or failed, let the caller retry cleanly.
+        if (kind === 'open-replacement') return undefined
+      }
+    }
+    signal?.throwIfAborted()
+    if (state.agents[agentId] !== agent) throw new Error('Unknown DSH Agent')
+    const entry = { kind, target, promise: null }
+    entry.promise = (async () => {
+      const { sessionId } = await (rt.createManagedSession ?? ctx.sessionController.create.bind(ctx.sessionController))({
+        workspaceId: target,
+        ...(preset ? { agentPreset: preset } : {}),
+      })
+      if (signal?.aborted || state.agents[agentId] !== agent) {
+        await Promise.resolve().then(() => ctx.workspaceRegistry?.archiveSession?.(sessionId)).catch((error) => {
+          ctx.logger?.warn?.('[ds-bot] could not archive cancelled DSH Agent session', error)
+        })
+        signal?.throwIfAborted()
+        throw new Error('Unknown DSH Agent')
+      }
+      agent.sessions.push(sessionId)
+      await rt.save()
+      return sessionId
+    })().finally(() => {
+      if (creating.get(agentId) === entry) creating.delete(agentId)
+    })
+    creating.set(agentId, entry)
+    return waitWithSignal(entry.promise, signal)
+  }
+
+  function createAgentSession(agentId, workspaceId, agentPreset, workDir, signal) {
+    return createAgentSessionInternal(agentId, workspaceId, agentPreset, workDir, signal, {
+      kind: 'session',
+      reuseOpenReplacement: true,
+    })
+  }
+
+  const opening = new Map()
+  async function openAgentSession(agentId, preferredId, signal) {
+    signal?.throwIfAborted()
+    while (true) {
+      let task = opening.get(agentId)
+      if (task !== undefined && task.controller.signal.aborted) {
+        // Wait for the aborted attempt (e.g. an uncancellable create) to settle
+        // before starting a fresh lookup, so retries cannot leak a second session.
+        await waitWithSignal(task.promise.catch(() => {}), signal)
+        signal?.throwIfAborted()
+        continue
+      }
+      if (task === undefined) {
+        const controller = new AbortController()
+        const pending = { controller, callers: 0, preferredId, promise: null }
+        pending.promise = selectAgentSession(agentId, pending, controller.signal).finally(() => {
+          if (opening.get(agentId) === pending) opening.delete(agentId)
+        })
+        opening.set(agentId, pending)
+        task = pending
+      } else if (typeof preferredId === 'string' && preferredId !== '' && preferredId !== task.preferredId) {
+        task.preferredId = preferredId
+      }
+      task.callers += 1
+      if (signal === undefined) return task.promise
+      return new Promise((resolve, reject) => {
+        const onAbort = () => {
+          reject(signal.reason)
+          task.callers -= 1
+          if (task.callers === 0) task.controller.abort(signal.reason)
+        }
+        const finish = (complete, value) => {
+          signal.removeEventListener('abort', onAbort)
+          complete(value)
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+        task.promise.then(value => finish(resolve, value), error => finish(reject, error))
+      })
+    }
+  }
+
+  async function selectAgentSession(agentId, task, signal) {
+    const agent = record(agentId)
     const persistence = ctx.get?.('sessionPersistence')
     const sessions = ctx.get?.('sessions')
     const agents = ctx.get?.('agents')
     const missing = new Set()
+    const checkedAlive = new Set()
+    const failed = new Set()
     let sessionId
     let lookupError
-    while (ids.length > 0) {
+    while (true) {
+      signal.throwIfAborted()
+      const current = rt.own(state.agents, agentId)
+      if (current !== agent) throw new Error('Unknown DSH Agent')
+      const ids = current.sessions.filter(id => !missing.has(id) && !checkedAlive.has(id) && !failed.has(id)).reverse()
+      const pref = task.preferredId
+      const prefIndex = typeof pref === 'string' && pref !== '' ? ids.indexOf(pref) : -1
+      if (prefIndex > 0) ids.unshift(...ids.splice(prefIndex, 1))
+      if (ids.length === 0) {
+        if (typeof pref === 'string' && pref !== '' && checkedAlive.has(pref) && current.sessions.includes(pref)) {
+          sessionId = pref
+          break
+        }
+        if (checkedAlive.size > 0) {
+          sessionId = [...current.sessions].reverse().find(id => checkedAlive.has(id))
+          if (sessionId !== undefined) break
+        }
+        if (lookupError !== undefined) throw lookupError
+        const replacement = await createAgentSessionInternal(agentId, undefined, undefined, undefined, signal, { kind: 'open-replacement' })
+        if (replacement === undefined) continue
+        const latest = rt.own(state.agents, agentId)
+        if (!signal.aborted && missing.size > 0 && rt.readOnly() === undefined && latest === agent) {
+          try {
+            await forgetMissingSessions(latest, missing)
+          } catch (error) {
+            ctx.logger.warn('[ds-bot] could not remove missing DSH Agent sessions', error)
+          }
+        }
+        return { sessionId: replacement, created: true }
+      }
       for (const id of ids) {
         signal.throwIfAborted()
         try {
           if (sessions?.get?.(id) !== undefined || agents?.get?.(id)?.session !== undefined
             || await storedSessionMayExist(persistence, id, signal)) {
-            sessionId = id
+            checkedAlive.add(id)
             break
           }
           missing.add(id)
         } catch (error) {
+          if (signal.aborted) throw error
+          failed.add(id)
           lookupError ??= error
         }
       }
-      if (sessionId !== undefined || lookupError !== undefined) break
-      // A new or adopted Session can arrive while storage checks are pending.
-      ids = record(agentId).sessions.filter(id => !missing.has(id)).reverse()
+      if (checkedAlive.size > 0) {
+        const nowCurrent = rt.own(state.agents, agentId)
+        if (nowCurrent !== agent) throw new Error('Unknown DSH Agent')
+        const nowPref = task.preferredId
+        if (typeof nowPref === 'string' && nowPref !== ''
+          && nowCurrent.sessions.includes(nowPref)
+          && !missing.has(nowPref) && !failed.has(nowPref) && !checkedAlive.has(nowPref)) {
+          // A later caller updated preferredId to an unchecked session; probe it
+          // before settling on an older survivor.
+          continue
+        }
+        sessionId = (typeof nowPref === 'string' && checkedAlive.has(nowPref) && nowCurrent.sessions.includes(nowPref))
+          ? nowPref
+          : [...nowCurrent.sessions].reverse().find(id => checkedAlive.has(id))
+        if (sessionId !== undefined) break
+      }
     }
     signal.throwIfAborted()
-    let created = false
-    if (sessionId === undefined) {
-      if (lookupError !== undefined) throw lookupError
-      sessionId = await createAgentSession(agentId, undefined, undefined, undefined, signal)
-      created = true
-    }
-    if (!signal.aborted && missing.size > 0 && rt.readOnly() === undefined) {
+    const finalAgent = rt.own(state.agents, agentId)
+    if (finalAgent === agent && missing.size > 0 && rt.readOnly() === undefined) {
       try {
-        await forgetMissingSessions(record(agentId), missing)
+        await forgetMissingSessions(finalAgent, missing)
       } catch (error) {
         // The chosen Session is usable even if this host cannot tidy its list.
         ctx.logger.warn('[ds-bot] could not remove missing DSH Agent sessions', error)
       }
     }
-    return { sessionId, ...(created ? { created } : {}) }
+    return { sessionId }
   }
 
   async function storedSessionMayExist(persistence, sessionId, signal) {

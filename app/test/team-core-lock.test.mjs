@@ -706,6 +706,141 @@ test('DSH Agent row can be clicked again after switching away during the shared 
   }
 })
 
+test('R3 concurrent newAgentSession waits for in-flight openAgent and reuses its replacement on both faces', async (t) => {
+  for (const kind of ['Web', 'desktop']) {
+    await t.test(kind, async (t) => {
+      let finishOpen
+      const openRequest = new Promise(resolve => { finishOpen = resolve })
+      let sessions = ['missing']
+      let revision = 1
+      const callHandler = async (endpoint) => {
+        if (endpoint === 'state') return makeRealHostState({
+          revision,
+          agents: [{ id: 'agent-1', name: 'Classic', sessions }],
+        })
+        if (endpoint === 'agent-open') return openRequest
+        if (endpoint === 'agent-session') assert.fail('newAgentSession must reuse the in-flight openAgent replacement')
+        return {}
+      }
+      const plugin = kind === 'Web' ? await bootPlugin({ built: true, callHandler }) : null
+      const desktop = plugin ? null : await bootDesktop({ callHandler })
+      t.after(plugin ? plugin.dispose : desktop.team.start())
+      const actions = plugin?.face.actions ?? desktop.team.actions
+      const calls = plugin?.calls ?? desktop.calls
+      await tick()
+      const opening = actions.openAgent('agent-1')
+      await tick()
+      const creating = actions.newAgentSession('agent-1')
+      await tick()
+      assert.equal(calls.filter(call => call.endpoint === 'agent-session').length, 0)
+      revision += 1
+      sessions = ['replacement']
+      finishOpen({ sessionId: 'replacement', created: true })
+      const [openedId, createdId] = await Promise.all([opening, creating])
+      assert.equal(openedId, 'replacement')
+      assert.equal(createdId, 'replacement')
+      assert.equal(calls.filter(call => call.endpoint === 'agent-session').length, 0)
+    })
+  }
+})
+
+test('R3 second openAgent click forwards a newer preferredId once the session list updates on both faces', async (t) => {
+  for (const kind of ['Web', 'desktop']) {
+    await t.test(kind, async (t) => {
+      const seen = []
+      const firstOpen = Promise.withResolvers()
+      const secondOpen = Promise.withResolvers()
+      let classicRows = [{ id: 'a', updatedAt: 100 }]
+      const callHandler = async (endpoint, payload) => {
+        if (endpoint === 'state') return makeRealHostState({
+          agents: [{ id: 'agent-1', name: 'Classic', sessions: ['a', 'b'] }],
+        })
+        if (endpoint === 'engine-classic-sessions') return { sessions: classicRows }
+        if (endpoint === 'agent-open') {
+          seen.push(payload.sessionId)
+          return seen.length === 1 ? firstOpen.promise : secondOpen.promise
+        }
+        return {}
+      }
+      const plugin = kind === 'Web' ? await bootPlugin({ built: true, callHandler }) : null
+      const desktop = plugin ? null : await bootDesktop({ callHandler })
+      t.after(plugin ? plugin.dispose : desktop.team.start())
+      const actions = plugin?.face.actions ?? desktop.team.actions
+      await tick()
+      if (plugin) {
+        plugin.sessionsList.set(list => ({
+          ...list,
+          ids: [...list.ids, 'a'],
+          byId: { ...list.byId, a: { id: 'a', updatedAt: 100, retainedBy: {} } },
+        }))
+      } else {
+        await actions.refreshClassicSessions()
+      }
+      const first = actions.openAgent('agent-1')
+      await tick()
+      if (plugin) {
+        plugin.sessionsList.set(list => ({
+          ...list,
+          ids: [...list.ids, 'b'],
+          byId: { ...list.byId, b: { id: 'b', updatedAt: 200, retainedBy: {} } },
+        }))
+      } else {
+        classicRows = [{ id: 'a', updatedAt: 100 }, { id: 'b', updatedAt: 200 }]
+        await actions.refreshClassicSessions()
+      }
+      const second = actions.openAgent('agent-1')
+      await tick()
+      assert.deepEqual(seen, ['a', 'b'])
+      firstOpen.resolve({ sessionId: 'b' })
+      secondOpen.resolve({ sessionId: 'b' })
+      assert.deepEqual(await Promise.all([first, second]), ['b', 'b'])
+      assert.equal(plugin ? plugin.openedSessions.at(-1) : desktop.team.snapshots.shown(), 'b')
+    })
+  }
+})
+
+test('R3 openAgent ignores a late reply after the session was archived or the agent was removed on both faces', async (t) => {
+  for (const kind of ['Web', 'desktop']) {
+    for (const action of ['archive', 'remove']) {
+      await t.test(`${kind} (${action})`, async (t) => {
+        const openRequest = Promise.withResolvers()
+        let revision = 1
+        let agents = [{ id: 'agent-1', name: 'Classic', sessions: ['a', 'b'] }]
+        const callHandler = async (endpoint, payload) => {
+          if (endpoint === 'state') return makeRealHostState({ revision, agents })
+          if (endpoint === 'agent-open') return openRequest.promise
+          if (endpoint === 'agent-archive') {
+            revision += 1
+            agents = agents.map(agent => agent.id === payload.agentId
+              ? { ...agent, sessions: agent.sessions.filter(id => id !== payload.sessionId) }
+              : agent)
+            return true
+          }
+          if (endpoint === 'remove-agent') {
+            revision += 1
+            agents = agents.filter(agent => agent.id !== payload.agentId)
+            return makeRealHostState({ revision, agents })
+          }
+          return {}
+        }
+        const plugin = kind === 'Web' ? await bootPlugin({ built: true, callHandler }) : null
+        const desktop = plugin ? null : await bootDesktop({ callHandler })
+        t.after(plugin ? plugin.dispose : desktop.team.start())
+        const actions = plugin?.face.actions ?? desktop.team.actions
+        await tick()
+        const opening = actions.openAgent('agent-1')
+        await tick()
+        if (action === 'archive') await actions.archiveAgentSession('agent-1', 'b')
+        else await actions.removeAgent('agent-1')
+        openRequest.resolve({ sessionId: 'b' })
+        assert.equal(await opening, undefined)
+        if (plugin) assert.notEqual(plugin.openedSessions.at(-1), 'b')
+        else assert.notEqual(desktop.team.snapshots.shown(), 'b')
+      })
+    }
+  }
+})
+
 test('behavior lock: both plugin and desktop faces hydrate roster, memoryNews, unread/visits/reactions, sidebar prefs, and update actions consistently', async () => {
   let stateRev = 1
   let stateLiveKey = 'run-1:1'
