@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { classifyCommand, install, literalAbsolute, parsePatchOperations, rootedDeleteEntry, splitPatchDeletes } from '../src/host/recycle-bin.js'
+import { classifyCommand, install, literalAbsolute, parsePatchOperations, rootedDeleteEntry, splitPatchDeletes, validateOps } from '../src/host/recycle-bin.js'
 
 import { constants } from 'node:os'
 import * as bashTool from '@deepseek-ai/dsh-tool-bash'
@@ -2008,5 +2008,36 @@ test('quoted operands keep cmd type filenames intact without admitting ambiguous
     for (const command of ['cmd /c del /f "my file.txt"', 'cmd /c type "a & del notes.txt"', 'cmd /c type "%name% file.txt"']) {
       assert.equal(classifyCommand(command, { tool }).action, 'refuse', command)
     }
+  }
+})
+
+test('home parent traversal checks the link before resolving a quoted filename', async () => {
+  const cwd = join(homedir(), 'work')
+  const link = join(cwd, 'latest')
+  const physical = join(cwd, 'archive', 'run')
+  const { realpath, lstat } = fs
+  const seen = []
+  try {
+    fs.realpath = async path => {
+      seen.push(path)
+      return path === link ? physical : path
+    }
+    fs.lstat = async () => ({ isDirectory: () => true })
+    syncBuiltinESMExports()
+    const { ops } = classifyCommand('rm ~/work/latest/../"draft copy.txt"')
+    await assert.rejects(validateOps(ops, { cwd, roots: [cwd] }), /crosses a symbolic link/)
+    assert.deepEqual(seen, [link, cwd])
+  } finally {
+    Object.assign(fs, { realpath, lstat })
+    syncBuiltinESMExports()
+  }
+})
+
+test('cmd filename boundaries reject active outer expansion before inspecting reads', () => {
+  for (const arg of ['*', 'a?.txt', '[ab].txt', '{a,b}.txt', '"build output"*.txt', '"build output.txt" *']) {
+    assert.equal(classifyCommand(`cmd.exe /c type ${arg}`).action, 'refuse', arg)
+  }
+  for (const arg of ['"build output.txt"', 'notes.txt', '"build *.txt"']) {
+    assert.equal(classifyCommand(`cmd.exe /c type ${arg}`).action, 'passthrough', arg)
   }
 })

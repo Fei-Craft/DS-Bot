@@ -953,6 +953,9 @@ function nestedScriptSource(name, rest) {
   if (name === 'cmd') {
     const at = rest.findIndex(token => /^\/[ck]/i.test(token.text))
     if (at === -1) return {}
+    if (rest.slice(at).some(token => token.activeGlob || token.braceExpansion)) {
+      return { problem: 'cmd arguments can expand before the command is parsed' }
+    }
     const parts = rest.slice(at + 1)
     if (rest[at].text.length > 2) parts.unshift({ ...rest[at], text: rest[at].text.slice(2) })
     if (parts.length > 1 && parts.some(part => /\s/.test(part.text))) {
@@ -2285,6 +2288,11 @@ export function rootedDeleteEntry(root, base) {
   return root
 }
 
+// Joining here would erase .. before resolveDeletePath can check symlink parents.
+function expandDeleteHome(path) {
+  return /^~[\\/]/.test(path) ? expandHome('~') + sep + path.slice(2) : expandHome(path)
+}
+
 async function resolveDeletePath(base, path) {
   const separator = sep === '\\' ? /[\\/]/ : '/'
   const parts = path.split(separator)
@@ -2327,7 +2335,7 @@ async function cwdOf(rt, exec) {
     ? args.workdir
     : typeof args.cwd === 'string' && args.cwd !== '' ? args.cwd : undefined
   if (raw === undefined) return base && resolveDeletePath('.', base)
-  const expanded = expandHome(raw)
+  const expanded = expandDeleteHome(raw)
   if (isAbsolute(expanded)) return resolveDeletePath('.', expanded)
   return base ? resolveDeletePath(await resolveDeletePath('.', base), expanded) : undefined
 }
@@ -2437,7 +2445,7 @@ async function place(absPath, { trashRoot, now, tool, sessionId, from }) {
 }
 
 async function validatePath(token, op, { cwd, roots, trashRoot, rt }) {
-  const absPath = await resolveDeletePath(cwd, expandHome(token))
+  const absPath = await resolveDeletePath(cwd, expandDeleteHome(token))
   let parentReal
   const missingParents = []
   const followedLinks = new Set()
