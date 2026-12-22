@@ -496,7 +496,7 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persis
       const restore = () => {
         const node = field.current
         if (!node) return
-        node.focus?.()
+        node.focus?.({ preventScroll: true })
         node.setSelectionRange?.(nextCaret, nextCaret)
       }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
@@ -517,7 +517,7 @@ function useInput(field, textRef, setText, setCaret, onEdit, insertQuote, persis
       const restore = () => {
         const node = field.current
         if (!node) return
-        node.focus?.()
+        node.focus?.({ preventScroll: true })
         node.setSelectionRange?.(nextCaret, nextCaret)
       }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
@@ -863,7 +863,7 @@ export const Composer = memo(function Composer({
     const focusComposer = () => {
       const node = field.current
       if (!node) return
-      node.focus?.()
+      node.focus?.({ preventScroll: true })
       const pos = (textRef.current ?? '').length
       node.setSelectionRange?.(pos, pos)
     }
@@ -1924,7 +1924,7 @@ export const Composer = memo(function Composer({
       return
     }
     const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact')
-    triggerBtn?.focus?.()
+    triggerBtn?.focus?.({ preventScroll: true })
     triggerBtn?.click?.()
   }, [disabled])
 
@@ -1935,7 +1935,7 @@ export const Composer = memo(function Composer({
       return
     }
     const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.('[data-classic-controls] .dsb-perm-btn')
-    triggerBtn?.focus?.()
+    triggerBtn?.focus?.({ preventScroll: true })
     triggerBtn?.click?.()
   }, [disabled])
 
