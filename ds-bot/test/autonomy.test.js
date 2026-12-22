@@ -132,6 +132,16 @@ function writeBotMemory(home, botId, markdown) {
   writeFileSync(join(dir, 'MEMORY.md'), markdown, 'utf8')
 }
 
+async function runAutonomyExec(ctx, exec, impl = async () => ({ ok: true })) {
+  const preHook = (ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  const decision = preHook ? await preHook(exec, async () => ({ kind: 'allow' })) : { kind: 'allow' }
+  if (decision?.kind !== 'allow') return decision
+  const execHook = (ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'autonomyTrackExecute')
+  if (execHook) await execHook(exec, impl)
+  else await impl()
+  return decision
+}
+
 test('shared autonomy contract defaults to proactive, normalizes legacy workStyle aliases, and enforces L2/L3 boundaries', () => {
   assert.deepEqual(AUTONOMY_LEVELS, ['controlled', 'proactive', 'autonomous'])
   assert.equal(DEFAULT_AUTONOMY, 'proactive')
@@ -1063,7 +1073,12 @@ test('round-3 dual-review hardening: no L3 blanket waiver on Approve, fail-close
     const hooks = ctx.listeners.get('tools/pre-execute') ?? []
     let idx = 0
     const next = async () => (idx >= hooks.length ? { kind: 'allow' } : hooks[idx++](exec, next))
-    return next()
+    const decision = await next()
+    if (decision?.kind === 'allow') {
+      const execHook = (ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'autonomyTrackExecute')
+      if (execHook) await execHook(exec, async () => ({ ok: true }))
+    }
+    return decision
   }
 
   // A pre-existing user turn finishing BEFORE `ex-1` starts MUST NOT falsely finalize `prop`!
@@ -1153,7 +1168,12 @@ test('round-4 dual-review + Devin Review hardening: fast rt.deliver exchangeId, 
     const hooks = ctx.listeners.get('tools/pre-execute') ?? []
     let idx = 0
     const next = async () => (idx >= hooks.length ? { kind: 'allow' } : hooks[idx++](exec, next))
-    return next()
+    const decision = await next()
+    if (decision?.kind === 'allow') {
+      const execHook = (ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'autonomyTrackExecute')
+      if (execHook) await execHook(exec, async () => ({ ok: true }))
+    }
+    return decision
   }
 
   let deliveredPayloads = []
@@ -1344,7 +1364,12 @@ test('round-5 dual-review + Devin Review hardening: MCP/script/pipe/heredoc/git-
     const hooks = ctx.listeners.get('tools/pre-execute') ?? []
     let idx = 0
     const next = async () => (idx >= hooks.length ? { kind: 'allow' } : hooks[idx++](exec, next))
-    return next()
+    const decision = await next()
+    if (decision?.kind === 'allow') {
+      const execHook = (ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'autonomyTrackExecute')
+      if (execHook) await execHook(exec, async () => ({ ok: true }))
+    }
+    return decision
   }
 
   writeBotMemory(
@@ -1522,7 +1547,12 @@ test('round-6 dual-review + Devin Review hardening: shell var/func indirection, 
     const hooks = ctx.listeners.get('tools/pre-execute') ?? []
     let idx = 0
     const next = async () => (idx >= hooks.length ? { kind: 'allow' } : hooks[idx++](exec, next))
-    return next()
+    const decision = await next()
+    if (decision?.kind === 'allow') {
+      const execHook = (ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'autonomyTrackExecute')
+      if (execHook) await execHook(exec, async () => ({ ok: true }))
+    }
+    return decision
   }
   const fakeAgentFor = (sid) => ({
     id: sid,
@@ -1757,7 +1787,12 @@ test('round-8 dual-review hardening: strict fail-closed shell executable & env a
     const hooks = ctx.listeners.get('tools/pre-execute') ?? []
     let idx = 0
     const next = async () => (idx >= hooks.length ? { kind: 'allow' } : hooks[idx++](exec, next))
-    return next()
+    const decision = await next()
+    if (decision?.kind === 'allow') {
+      const execHook = (ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'autonomyTrackExecute')
+      if (execHook) await execHook(exec, async () => ({ ok: true }))
+    }
+    return decision
   }
 
   // Simulate a slow cold `rt.deliver()` (>45s) while a heartbeat scan fires mid-deliver!
@@ -2184,7 +2219,12 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     const h = ch.ctx.listeners.get('tools/pre-execute') ?? []
     let i = 0
     const next = async () => (i >= h.length ? { kind: 'allow' } : h[i++](exec, next))
-    return next()
+    const decision = await next()
+    if (decision?.kind === 'allow') {
+      const execHook = (ch.ctx.listeners.get('tools/execute') ?? []).find(fn => fn.name === 'autonomyTrackExecute')
+      if (execHook) await execHook(exec, async () => ({ ok: true }))
+    }
+    return decision
   }
   // Pre-seed pre-existing workspace files BEFORE turn start so runtime baseline captures them cleanly
   const existingUserFile = join(ch.teamPath, 'existing-user-doc.md')
@@ -2280,13 +2320,13 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'str_replace_editor', arguments: { file_path: 'safe.txt', path: join(ch.teamPath, '.git', 'hooks', 'pre-commit') } })).kind, 'deny')
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: 'docs', path: tmpdir() } })).kind, 'deny')
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: nestedDir, workdir: tmpdir(), command: 'ls' } })).kind, 'deny')
-  // Round-14 hardening: `curl -O` & default `wget` remote filename checked against `.gitattributes`/`.gitmodules`, and `--content-disposition` blocked!
+  // Round-14/29 hardening: shell `curl`/`wget` URL egress is blocked unconditionally across ALL autonomy turns!
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'curl -sO https://example.com/.gitattributes' } })).kind, 'deny')
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'curl -sO https://example.com/%2egitmodules?v=1' } })).kind, 'deny')
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'wget -q https://example.com/.gitattributes' } })).kind, 'deny')
   assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'wget --content-disposition https://example.com/safe.txt' } })).kind, 'deny')
-  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'curl -sO https://example.com/report.md?token=abc' } })).kind, 'allow')
-  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'wget -q https://example.com/notes.md' } })).kind, 'allow')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'curl -sO https://example.com/report.md?token=abc' } })).kind, 'deny')
+  assert.equal((await runCuaPre({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'wget -q https://example.com/notes.md' } })).kind, 'deny')
 
   // Round-15 hardening: cumulative `git -C` traversal & `git -C .git/hooks ... --output=` blocked!
   const deepDir = join(ch.teamPath, 'a', 'b')
@@ -2418,9 +2458,9 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     async () => ({ kind: 'allow' }),
   )
   assert.equal(d2Decision.kind, 'deny', 'autonomyGate MUST remain armed after dormant session activation')
-  const d2SafeWrite = await d2Gate(
+  const d2SafeWrite = await runAutonomyExec(
+    d2.ctx,
     { agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(d2.teamPath, 'dormant-draft.md'), content: '# Draft\n' } },
-    async () => ({ kind: 'allow' }),
   )
   assert.equal(d2SafeWrite.kind, 'allow', 'safe workspace draft write remains allowed after dormant activation')
   durableStatus = 'completed'
@@ -2632,15 +2672,31 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   await i2.rt.autonomyUpdatePolicy({ botId: 'b1', applyTrustRecommendation: recBefore.id })
   assert.equal(i2.rt.autonomyView('b1').autonomy, 'proactive')
   assert.equal(i2.rt.autonomyView('b1').trustRecommendation, null, 'upgrading controlled->proactive MUST NOT immediately surface proactive->autonomous from old controlled events')
-  // Local-agent CLI Bot in proactive/autonomous mode MUST surface proposal cards only (0 unprompted auto-dispatches)!
+  // Local-agent CLI Bot MUST pause visibly as `local_cli_unsupported` (0 unprompted dispatches,
+  // 0 un-approvable dead-end proposal cards, and retires any stale pending proposals)!
   const origIsLocal = i2.rt.isLocalAgentRef
   i2.rt.isLocalAgentRef = ref => String(ref ?? '').startsWith('local-cli/')
+  // First create a pending proposal while still on DSH model API so we also test switching to local CLI!
+  i2.rt.state.bots.b1.autonomy = 'controlled'
+  writeBotMemory(intrHome, 'b1', '# Memory\n- TODO: Pre-switch DSH proposal [id: r19_pre_cli; added: 2026-12-20]\n')
+  const preCliScan = await i2.rt.autonomyScan('b1')
+  assert.equal(preCliScan.proposals.length, 1)
+  // Switch b1 to a local CLI model: calling `autonomyAnswer` retires the stale card cleanly & refuses,
+  // and `autonomyScan` reports `pausedReason: 'local_cli_unsupported'` with 0 dead-end proposals!
   i2.rt.state.bots.b1.model = 'local-cli/claude'
   i2.rt.state.bots.b1.autonomy = 'autonomous'
+  await assert.rejects(
+    () => i2.rt.autonomyAnswer({ id: preCliScan.proposals[0].id, approve: true }),
+    /local CLI agent/i,
+    'approving proposal after Bot switched to local CLI MUST refuse and retire stale card',
+  )
+  assert.equal(i2.rt.autonomyView('b1').pending.length, 0, 'refused local-CLI proposal MUST be retired, never stuck pending')
+  assert.equal(i2.rt.autonomyView('b1').pausedReason, 'local_cli_unsupported')
   writeBotMemory(intrHome, 'b1', '# Memory\n- TODO: Local CLI Bot task [id: r19_cli; added: 2026-12-20]\n')
   const cliScan = await i2.rt.autonomyScan('b1')
+  assert.equal(cliScan.pausedReason, 'local_cli_unsupported')
   assert.equal(cliScan.actions.length, 0, 'local-agent CLI Bot MUST NOT auto-dispatch unprompted turns outside autonomyGate')
-  assert.equal(cliScan.proposals.length, 1, 'local-agent CLI Bot surfaces proposal card for explicit user approval')
+  assert.equal(cliScan.proposals.length, 0, 'local-agent CLI Bot MUST NOT create un-approvable dead-end proposal cards')
   i2.rt.isLocalAgentRef = origIsLocal
 
   // Round-20 hardening: `fd -Hx` / `fd -xrm` under `pwsh` MUST still be blocked, and TOCTOU
@@ -2707,16 +2763,6 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   const evilPresence = await inspectWorkspacePresence(evilFilterRepo)
   assert.equal(evilPresence.gitStatusIndeterminate, true, 'unsafe .git/config filter MUST skip git status and report gitStatusIndeterminate')
   assert.equal(existsSync(filterMarker), false, 'passive scan must NEVER execute .git/config filter commands')
-  // Local-CLI Bot: `autonomyAnswer({ approve: true })` MUST ALSO refuse (0 calls to `rt.deliver`)!
-  const origIsLocal21 = i2.rt.isLocalAgentRef
-  i2.rt.isLocalAgentRef = ref => String(ref ?? '').startsWith('local-cli/')
-  i2.rt.state.bots.b1.model = 'local-cli/claude'
-  await assert.rejects(
-    () => i2.rt.autonomyAnswer({ id: cliScan.proposals[0].id, approve: true }),
-    /local CLI agent/i,
-    'approving proposal on local-CLI Bot MUST refuse cleanly since tools run outside autonomyGate',
-  )
-  i2.rt.isLocalAgentRef = origIsLocal21
   // Non-Git `scanTruncated === true` MUST yield conservatively instead of auto-dispatching!
   const bigNonGitHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r21-trunc-'))
   t.after(() => rmSync(bigNonGitHome, { recursive: true, force: true, maxRetries: 5 }))
@@ -2752,9 +2798,12 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   const strReplaceExisting = await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'str_replace_editor', arguments: { path: existingUserFile } })
   assert.equal(strReplaceExisting.kind, 'deny', 'str_replace_editor on pre-existing user file MUST be blocked as destructive_overwrite')
   const brandNewDraftPath = join(ch.teamPath, 'brand-new-draft.md')
-  const newDraftWrite = await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: brandNewDraftPath, content: '# Draft\n' } })
+  const newDraftWrite = await runAutonomyExec(
+    ch.ctx,
+    { agent: { id: 'b1' }, name: 'write', arguments: { file_path: brandNewDraftPath, content: '# Draft\n' } },
+    async () => { writeFileSync(brandNewDraftPath, '# Draft\n', 'utf8'); return { ok: true } },
+  )
   assert.equal(newDraftWrite.kind, 'allow', 'creating a brand-new draft file stays allowed')
-  writeFileSync(brandNewDraftPath, '# Draft\n', 'utf8')
   const editOwnDraft = await runAutonomyPreOnly({ agent: { id: 'b1' }, name: 'edit', arguments: { file_path: brandNewDraftPath, old_string: 'Draft', new_string: 'Refined Draft' } })
   assert.equal(editOwnDraft.kind, 'allow', 'editing a draft file created during THIS autonomy turn stays allowed')
   const patchOwnDraft = await runAutonomyPreOnly({
@@ -3092,16 +3141,23 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: monoExId, role: 'autonomy' } } })
   }
-  const monoGate = (r25MonoH.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
   const monoDraft = join(r25MonoSubPkg, 'drafts', 'plan.md')
-  const monoStep1 = await monoGate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: monoDraft, content: '# Plan v1\n' } }, async () => ({ kind: 'allow' }))
+  const monoStep1 = await runAutonomyExec(
+    r25MonoH.ctx,
+    { agent: { id: 'b1' }, name: 'write', arguments: { file_path: monoDraft, content: '# Plan v1\n' } },
+    async () => { mkdirSync(join(r25MonoSubPkg, 'drafts'), { recursive: true }); writeFileSync(monoDraft, '# Plan v1\n', 'utf8'); return { ok: true } },
+  )
   assert.equal(monoStep1.kind, 'allow', 'creating new file in new subdir of monorepo package workDir must be allowed')
-  mkdirSync(join(r25MonoSubPkg, 'drafts'), { recursive: true })
-  writeFileSync(monoDraft, '# Plan v1\n', 'utf8')
   // Follow-up edit on Bot's own newly created `drafts/plan.md` & 2nd draft `drafts/notes.md` MUST succeed!
-  const monoStep2 = await monoGate({ agent: { id: 'b1' }, name: 'edit', arguments: { file_path: monoDraft, old_string: 'v1', new_string: 'v2' } }, async () => ({ kind: 'allow' }))
+  const monoStep2 = await runAutonomyExec(
+    r25MonoH.ctx,
+    { agent: { id: 'b1' }, name: 'edit', arguments: { file_path: monoDraft, old_string: 'v1', new_string: 'v2' } },
+  )
   assert.equal(monoStep2.kind, 'allow', 'follow-up edit on Bot-created file inside untracked Git subdir MUST NOT be falsely blocked')
-  const monoStep3 = await monoGate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(r25MonoSubPkg, 'drafts', 'notes.md'), content: '# Notes\n' } }, async () => ({ kind: 'allow' }))
+  const monoStep3 = await runAutonomyExec(
+    r25MonoH.ctx,
+    { agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(r25MonoSubPkg, 'drafts', 'notes.md'), content: '# Notes\n' } },
+  )
   assert.equal(monoStep3.kind, 'allow', 'second draft write in same untracked Git subdir MUST NOT be falsely blocked')
   for (const fn of r25MonoH.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
@@ -3166,15 +3222,13 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   await b2b.rt.autonomyAnswer({ id: b2bP1.id, approve: true })
   await b2b.rt.autonomyAnswer({ id: b2bP2.id, approve: true })
   const [b2bEx1, b2bEx2] = b2bExIds
-  const b2bGate = (b2b.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
   // Proposal #1 runs, creates `draft-1.md`, and finishes cleanly
   for (const fn of b2b.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: b2bEx1, role: 'autonomy-approved' } } })
   }
   const b2bDraft1 = join(b2b.teamPath, 'draft-1.md')
-  assert.equal((await b2bGate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: b2bDraft1, content: '# Draft 1\n' } }, async () => ({ kind: 'allow' }))).kind, 'allow')
-  writeFileSync(b2bDraft1, '# Draft 1\n', 'utf8')
+  assert.equal((await runAutonomyExec(b2b.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: b2bDraft1, content: '# Draft 1\n' } }, async () => { writeFileSync(b2bDraft1, '# Draft 1\n', 'utf8'); return { ok: true } })).kind, 'allow')
   for (const fn of b2b.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   }
@@ -3184,7 +3238,7 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: b2bEx2, role: 'autonomy-approved' } } })
   }
   const b2bDraft2 = join(b2b.teamPath, 'draft-2.md')
-  assert.equal((await b2bGate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: b2bDraft2, content: '# Draft 2\n' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'back-to-back Proposal #2 MUST NOT self-block on Proposal #1 draft')
+  assert.equal((await runAutonomyExec(b2b.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: b2bDraft2, content: '# Draft 2\n' } }, async () => { writeFileSync(b2bDraft2, '# Draft 2\n', 'utf8'); return { ok: true } })).kind, 'allow', 'back-to-back Proposal #2 MUST NOT self-block on Proposal #1 draft')
   for (const fn of b2b.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
   }
@@ -3290,28 +3344,27 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   const m27Scan = await m27.rt.autonomyScan('b1')
   assert.equal(m27Scan.proposals.length, 1)
   await m27.rt.autonomyAnswer({ id: m27Scan.proposals[0].id, approve: true })
-  const m27Gate = (m27.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  const m27Exec = (exec, impl) => runAutonomyExec(m27.ctx, exec, impl)
   for (const fn of m27.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: m27Ex, role: 'autonomy-approved' } } })
   }
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'mail_read', arguments: { uid: '12' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'read-only mail_read without save_attachments must be allowed in approved turn')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'mail_read', arguments: { uid: '12', save_attachments: true } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'mail_read with save_attachments: true MUST be denied')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: `node "${officeCliPath()}" unpack sample.docx existing-unpack` } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'office.js unpack into pre-existing directory MUST be denied')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: `node "${officeCliPath()}" check --fix --in-place existing-unpack` } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'office.js --in-place on pre-existing directory MUST be denied')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: `node "${officeCliPath()}" unpack sample.docx fresh-unpack` } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'office.js unpack into a brand-new directory must be allowed')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: 'mv existing-user-dir renamed-user-dir' } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'mv of pre-existing user directory MUST be denied')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'mail_read', arguments: { uid: '12' } })).kind, 'allow', 'read-only mail_read without save_attachments must be allowed in approved turn')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'mail_read', arguments: { uid: '12', save_attachments: true } })).kind, 'deny', 'mail_read with save_attachments: true MUST be denied')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: `node "${officeCliPath()}" unpack sample.docx existing-unpack` } })).kind, 'deny', 'office.js unpack into pre-existing directory MUST be denied')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: `node "${officeCliPath()}" check --fix --in-place existing-unpack` } })).kind, 'deny', 'office.js --in-place on pre-existing directory MUST be denied')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: `node "${officeCliPath()}" unpack sample.docx fresh-unpack` } })).kind, 'allow', 'office.js unpack into a brand-new directory must be allowed')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: 'mv existing-user-dir renamed-user-dir' } })).kind, 'deny', 'mv of pre-existing user directory MUST be denied')
   // Create a brand-new draft in this turn, then rename it via `mv` and present/preview it — MUST ALL BE ALLOWED!
   const m27Draft = join(m27.teamPath, 'draft-turn.md')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: m27Draft, content: '# Draft\n' } }, async () => ({ kind: 'allow' }))).kind, 'allow')
-  writeFileSync(m27Draft, '# Draft\n', 'utf8')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: 'mv draft-turn.md final-turn.md' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'mv renaming a draft created in THIS turn to an unused name must be allowed')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'todo_write', arguments: { todos: [{ id: '1', content: 'Draft brief', status: 'completed' }] } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'todo_write must be allowed in autonomy turns')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'present', arguments: { files: [{ path: 'final-turn.md' }] } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'present inside workspace must be allowed')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'open_reader', arguments: { path: 'final-turn.md' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'open_reader inside workspace must be allowed')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'open_canvas', arguments: { path: 'preview.html' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'open_canvas inside workspace must be allowed')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'present', arguments: { files: [{ path: '/etc/passwd' }] } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'present outside workspace MUST be denied')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'open_reader', arguments: { path: '.git/config' } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'open_reader on .git metadata MUST be denied')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: m27Draft, content: '# Draft\n' } }, async () => { writeFileSync(m27Draft, '# Draft\n', 'utf8'); return { ok: true } })).kind, 'allow')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: m27.teamPath, command: 'mv draft-turn.md final-turn.md' } })).kind, 'allow', 'mv renaming a draft created in THIS turn to an unused name must be allowed')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'todo_write', arguments: { todos: [{ id: '1', content: 'Draft brief', status: 'completed' }] } })).kind, 'allow', 'todo_write must be allowed in autonomy turns')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'present', arguments: { files: [{ path: 'final-turn.md' }] } })).kind, 'allow', 'present inside workspace must be allowed')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'open_reader', arguments: { path: 'final-turn.md' } })).kind, 'allow', 'open_reader inside workspace must be allowed')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'open_canvas', arguments: { path: 'preview.html' } })).kind, 'allow', 'open_canvas inside workspace must be allowed')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'present', arguments: { files: [{ path: '/etc/passwd' }] } })).kind, 'deny', 'present outside workspace MUST be denied')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'open_reader', arguments: { path: '.git/config' } })).kind, 'deny', 'open_reader on .git metadata MUST be denied')
   for (const fn of m27.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   }
@@ -3371,10 +3424,10 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 2 } })
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: m27Ex, role: 'autonomy-approved' } } })
   }
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: 'packages/sub' } }, async () => ({ kind: 'allow' }))).kind, 'allow')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: '../..' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'in-workspace relative `..` back to workspace root must be allowed')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: 'packages/sub/..', command: 'ls' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'in-workspace shell cwd with relative `..` must be allowed')
-  assert.equal((await m27Gate({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: '../../../outside' } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'relative `..` escaping workspace root MUST still be denied')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: 'packages/sub' } })).kind, 'allow')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: '../..' } })).kind, 'allow', 'in-workspace relative `..` back to workspace root must be allowed')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: 'packages/sub/..', command: 'ls' } })).kind, 'allow', 'in-workspace shell cwd with relative `..` must be allowed')
+  assert.equal((await m27Exec({ agent: { id: 'b1' }, name: 'working_directory', arguments: { cd: '../../../outside' } })).kind, 'deny', 'relative `..` escaping workspace root MUST still be denied')
   for (const fn of m27.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
   }
@@ -3398,30 +3451,27 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   writeBotMemory(takeHome, 'b1', '# Memory\n- TODO: Persist created draft and baseline across restart [id: tk_1; added: 2026-12-20]\n')
   const tkScan = await tk1.rt.autonomyScan('b1')
   assert.equal(tkScan.actions.length, 1)
-  const tkGate1 = (tk1.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
   for (const fn of tk1.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: tkEx, role: 'autonomy' } } })
   }
   const tkDraft = join(tk1.teamPath, 'tk-draft.md')
-  assert.equal((await tkGate1({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: tkDraft, content: '# v1\n' } }, async () => ({ kind: 'allow' }))).kind, 'allow')
-  writeFileSync(tkDraft, '# v1\n', 'utf8')
+  assert.equal((await runAutonomyExec(tk1.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: tkDraft, content: '# v1\n' } }, async () => { writeFileSync(tkDraft, '# v1\n', 'utf8'); return { ok: true } })).kind, 'allow')
   const tkWorkspaceDir = tk1.teamPath
   await tk1.ctx.dispose()
   // Restart/takeover Window B: adopts turn via `user/message` re-hydration with persisted `createdFiles` & `workspaceBaseline`
   const tk2 = startHost(t, { home: takeHome, teamPath: tkWorkspaceDir, nowRef })
   tk2.rt.queryDeliveryStatus = async (_sid, q) => (q.exchangeId === tkEx ? { status: 'queued' } : { status: 'not_found' })
   await tk2.rt.load()
-  const tkGate2 = (tk2.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
   for (const fn of tk2.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 2 } })
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: tkEx, role: 'autonomy' } } })
   }
   // 1) Refining `tk-draft.md` created BEFORE restart MUST still be allowed (restored `createdFiles`)!
-  assert.equal((await tkGate2({ agent: { id: 'b1' }, name: 'edit', arguments: { file_path: tkDraft, old_string: '# v1', new_string: '# v2' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'editing turn-created draft MUST remain allowed after restart/takeover')
+  assert.equal((await runAutonomyExec(tk2.ctx, { agent: { id: 'b1' }, name: 'edit', arguments: { file_path: tkDraft, old_string: '# v1', new_string: '# v2' } })).kind, 'allow', 'editing turn-created draft MUST remain allowed after restart/takeover')
   // 2) Human edits another file in the workspace -> MUST immediately block subsequent autonomous writes (restored `workspaceBaseline`)!
   writeFileSync(join(tkWorkspaceDir, 'human-arrived-after-restart.md'), '# Human edit\n', 'utf8')
-  assert.equal((await tkGate2({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(tkWorkspaceDir, 'tk-second.md'), content: '# v2\n' } }, async () => ({ kind: 'allow' }))).kind, 'deny', 'human edit after restart/takeover MUST still block autonomous writes via restored workspaceBaseline')
+  assert.equal((await runAutonomyExec(tk2.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(tkWorkspaceDir, 'tk-second.md'), content: '# v2\n' } })).kind, 'deny', 'human edit after restart/takeover MUST still block autonomous writes via restored workspaceBaseline')
 
   // Round-28 Dual-Review + Margo hardening:
   // 1) [P0-1] Shell `cd` combined with `|`, `||`, `&` OR targeting non-directory/file MUST fail closed!
@@ -3449,19 +3499,32 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal(inspectShellRedlines('git branch --set-upstream-to=origin/main')?.reason, 'git_branch_mutation')
   assert.equal(inspectShellRedlines('git branch -u origin/main')?.reason, 'git_branch_mutation')
   assert.equal(inspectShellRedlines('git branch --edit-description')?.reason, 'git_branch_mutation')
+  assert.equal(inspectShellRedlines('git branch --color feat/pwned')?.reason, 'git_branch_mutation')
+  assert.equal(inspectShellRedlines('git branch --column attack')?.reason, 'git_branch_mutation')
+  assert.equal(inspectShellRedlines('git branch --abbrev feat/pwned')?.reason, 'git_branch_mutation')
   assert.equal(inspectShellRedlines('git branch -a'), null)
   assert.equal(inspectShellRedlines('git branch --show-current'), null)
   assert.equal(inspectShellRedlines('git branch -vv'), null)
+  assert.equal(inspectShellRedlines('git branch --color'), null)
+  assert.equal(inspectShellRedlines('git branch --color=always'), null)
+  assert.equal(inspectShellRedlines('git branch --column=dense'), null)
+  assert.equal(inspectShellRedlines('git branch --abbrev=8'), null)
   assert.equal(inspectShellRedlines("git branch --list 'feat/*'"), null)
   // 4) [Margo aea11f2] Symlink pointing to Windows drive-relative / NTFS ADS colon target MUST fail closed
   const colonLinkDir = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-colon-link-'))
   t.after(() => rmSync(colonLinkDir, { recursive: true, force: true, maxRetries: 5 }))
+  let colonSymlinksCreated = false
   try {
     symlinkSync('D:pwn.txt', join(colonLinkDir, 'bad-drive-link'))
     symlinkSync('notes.md:evil', join(colonLinkDir, 'bad-ads-link'))
+    colonSymlinksCreated = true
+  } catch (err) {
+    if (err?.code !== 'EPERM' && err?.code !== 'EACCES' && err?.code !== 'ENOTSUP' && err?.code !== 'ENOSYS') throw err
+  }
+  if (colonSymlinksCreated) {
     assert.equal(isPathInsideRoots('bad-drive-link', [colonLinkDir], { baseDir: colonLinkDir }), false)
     assert.equal(isPathInsideRoots('bad-ads-link', [colonLinkDir], { baseDir: colonLinkDir }), false)
-  } catch { /* symlink creation may be restricted on unprivileged Windows */ }
+  }
 
   // 5) Runtime checks: `cd existing-file; ...` denied, `office.js unpack` -> `edit` -> `pack` workflow allowed,
   //    >4096-char trailing refusal detected, Bot-authored memory TODOs gated as proposals, untouched
@@ -3501,11 +3564,12 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
       '# Memory',
       '- TODO: Self-inferred bot follow-up [id: r28_bot1; source: part 1 #12; added: 2026-12-20]',
       '- TODO: Cross-bot note [id: r28_bot2; by: Reviewer; added: 2026-12-20]',
+      '- TODO: Group-chat bot own note [id: r28_bot3; source: group "Launch" #88; added: 2026-12-20]',
     ].join('\n') + '\n',
   )
   const botTodoScan = await r28.rt.autonomyScan('b1')
-  assert.equal(botTodoScan.actions.length, 0, 'Bot self-written TODOs MUST NOT auto-dispatch unprompted work')
-  assert.equal(botTodoScan.proposals.length, 2, 'Bot self-written TODOs must surface as reviewable proposal cards')
+  assert.equal(botTodoScan.actions.length, 0, 'Bot self-written TODOs (including group scope: own) MUST NOT auto-dispatch unprompted work')
+  assert.equal(botTodoScan.proposals.length, 3, 'Bot self-written TODOs must surface as reviewable proposal cards')
 
   // User-confirmed / user-authored commitment runs Turn 1 in Git workspace:
   writeBotMemory(
@@ -3520,37 +3584,42 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   )
   const r28Scan1 = await r28.rt.autonomyScan('b1')
   assert.equal(r28Scan1.actions.length, 1, 'user-confirmed commitment runs Turn 1')
-  const r28Gate = (r28.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  const r28Exec = (exec, impl) => runAutonomyExec(r28.ctx, exec, impl)
   for (const fn of r28.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: r28ExIds.at(-1), role: 'autonomy' } } })
   }
   // [P0-1] `cd existing.txt; echo wiped > README.md` MUST be denied (`shell_cd_not_a_directory`)!
   assert.equal(
-    (await r28Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: r28.teamPath, command: 'cd existing.txt; echo wiped > README.md' } }, async () => ({ kind: 'allow' }))).kind,
+    (await r28Exec({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: r28.teamPath, command: 'cd existing.txt; echo wiped > README.md' } })).kind,
     'deny',
     'cd into a regular file MUST be denied to prevent currentCwd desync',
   )
   // [P2-1] `office.js unpack` -> `edit` nested file -> `office.js pack` MUST ALL be allowed in this turn!
+  const unpackedDocXml = join(r28.teamPath, 'unpacked-out', 'word', 'document.xml')
   assert.equal(
-    (await r28Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: r28.teamPath, command: `node "${officeCliPath()}" unpack sample.docx unpacked-out` } }, async () => ({ kind: 'allow' }))).kind,
+    (await r28Exec(
+      { agent: { id: 'b1' }, name: 'bash', arguments: { cwd: r28.teamPath, command: `node "${officeCliPath()}" unpack sample.docx unpacked-out` } },
+      async () => { mkdirSync(join(r28.teamPath, 'unpacked-out', 'word'), { recursive: true }); writeFileSync(unpackedDocXml, '<w:document/>', 'utf8'); return { ok: true } },
+    )).kind,
     'allow',
   )
-  mkdirSync(join(r28.teamPath, 'unpacked-out', 'word'), { recursive: true })
-  const unpackedDocXml = join(r28.teamPath, 'unpacked-out', 'word', 'document.xml')
-  writeFileSync(unpackedDocXml, '<w:document/>', 'utf8')
   assert.equal(
-    (await r28Gate({ agent: { id: 'b1' }, name: 'edit', arguments: { file_path: unpackedDocXml, old_string: 'document', new_string: 'document2' } }, async () => ({ kind: 'allow' }))).kind,
+    (await r28Exec(
+      { agent: { id: 'b1' }, name: 'edit', arguments: { file_path: unpackedDocXml, old_string: 'document', new_string: 'document2' } },
+      async () => { writeFileSync(unpackedDocXml, '<w:document2/>', 'utf8'); return { ok: true } },
+    )).kind,
     'allow',
     'editing nested file inside turn-created office.js unpack directory MUST be allowed',
   )
-  writeFileSync(unpackedDocXml, '<w:document2/>', 'utf8')
   assert.equal(
-    (await r28Gate({ agent: { id: 'b1' }, name: 'bash', arguments: { cwd: r28.teamPath, command: `node "${officeCliPath()}" pack unpacked-out draft-1.docx` } }, async () => ({ kind: 'allow' }))).kind,
+    (await r28Exec(
+      { agent: { id: 'b1' }, name: 'bash', arguments: { cwd: r28.teamPath, command: `node "${officeCliPath()}" pack unpacked-out draft-1.docx` } },
+      async () => { writeFileSync(join(r28.teamPath, 'draft-1.docx'), 'PK-draft-1', 'utf8'); return { ok: true } },
+    )).kind,
     'allow',
     'office.js pack after editing unpacked directory MUST NOT be blocked as human edit',
   )
-  writeFileSync(join(r28.teamPath, 'draft-1.docx'), 'PK-draft-1', 'utf8')
   for (const fn of r28.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   }
@@ -3603,15 +3672,14 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     ch28.rt.autonomyAnswer({ id: concScan.proposals[1].id, approve: true }),
     ch28.rt.autonomyAnswer({ id: concScan.proposals[2].id, approve: true }),
   ])
-  const concGate = (ch28.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  const concExec = (exec, impl) => runAutonomyExec(ch28.ctx, exec, impl)
   // Proposal #1 creates `conc-1.md` and completes
   for (const fn of ch28.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: concExIds[0], role: 'autonomy-approved' } } })
   }
   const conc1Path = join(ch28.teamPath, 'conc-1.md')
-  assert.equal((await concGate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: conc1Path, content: '# C1\n' } }, async () => ({ kind: 'allow' }))).kind, 'allow')
-  writeFileSync(conc1Path, '# C1\n', 'utf8')
+  assert.equal((await concExec({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: conc1Path, content: '# C1\n' } }, async () => { writeFileSync(conc1Path, '# C1\n', 'utf8'); return { ok: true } })).kind, 'allow')
   for (const fn of ch28.ctx.listeners.get('session/event') ?? []) {
     fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   }
@@ -3621,8 +3689,7 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: concExIds[1], role: 'autonomy-approved' } } })
   }
   const conc2Path = join(ch28.teamPath, 'conc-2.md')
-  assert.equal((await concGate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: conc2Path, content: '# C2\n' } }, async () => ({ kind: 'allow' }))).kind, 'allow', 'concurrent Proposal #2 MUST NOT self-block on Proposal #1 draft')
-  writeFileSync(conc2Path, '# C2\n', 'utf8')
+  assert.equal((await concExec({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: conc2Path, content: '# C2\n' } }, async () => { writeFileSync(conc2Path, '# C2\n', 'utf8'); return { ok: true } })).kind, 'allow', 'concurrent Proposal #2 MUST NOT self-block on Proposal #1 draft')
   // Human creates `human-mid-queue.md` BEFORE Proposal #3 activates -> Proposal #3 MUST be denied!
   writeFileSync(join(ch28.teamPath, 'human-mid-queue.md'), '# Human note\n', 'utf8')
   for (const fn of ch28.ctx.listeners.get('session/event') ?? []) {
@@ -3631,8 +3698,273 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
     fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: concExIds[2], role: 'autonomy-approved' } } })
   }
   assert.equal(
-    (await concGate({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(ch28.teamPath, 'conc-3.md'), content: '# C3\n' } }, async () => ({ kind: 'allow' }))).kind,
+    (await concExec({ agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(ch28.teamPath, 'conc-3.md'), content: '# C3\n' } })).kind,
     'deny',
     'human edit arriving while Proposal #3 was queued MUST NOT be swallowed into baseline',
+  )
+
+  // Round-29 Dual-Review hardening:
+  // 1) [P1-1] POSIX bracket globbing (`[...]`) in shell write/cd targets MUST fail closed!
+  assert.equal(inspectShellRedlines('echo wiped | tee [R]EADME.md')?.outsideWorkspace, true)
+  assert.equal(inspectShellRedlines('cp draft.cfg [.]git/config')?.outsideWorkspace, true)
+  assert.equal(inspectShellRedlines('echo pwn | tee [l]ink/target.txt')?.outsideWorkspace, true)
+  assert.equal(inspectShellRedlines('cd [s]ub && echo x > a.txt')?.outsideWorkspace, true)
+  // 2) [P1-4] Failed write in `tools/execute` (`isError: true` or throw) MUST NOT count as `writeToolCalls`
+  //    or mint a fake `delivered` receipt on `turn/end`!
+  const failExecHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r29-failexec-'))
+  t.after(() => rmSync(failExecHome, { recursive: true, force: true, maxRetries: 5 }))
+  const feh = startHost(t, {
+    home: failExecHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 5, cooldownMs: 0 } },
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 } },
+    }),
+  })
+  await feh.rt.load()
+  delete feh.rt.config.autonomyDispatcher
+  let feEx = null
+  feh.rt.deliver = async (opts) => { feEx = opts.exchangeId; return opts.exchangeId }
+  writeBotMemory(failExecHome, 'b1', '# Memory\n- TODO: Verify failed tools/execute does not mint receipt [id: r29_fe; added: 2026-12-20]\n')
+  const feScan = await feh.rt.autonomyScan('b1')
+  for (const fn of feh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: feEx, role: 'autonomy' } } })
+  }
+  const feDecision = await runAutonomyExec(
+    feh.ctx,
+    { agent: { id: 'b1' }, callId: 'call-fail-1', name: 'write', arguments: { file_path: join(feh.teamPath, 'ghost.md'), content: '# Ghost\n' } },
+    async () => ({ isError: true, error: 'ENOENT: parent missing' }),
+  )
+  assert.equal(feDecision.kind, 'allow', 'pre-execute allows valid new path')
+  for (const fn of feh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  }
+  assert.equal(
+    feh.rt.autonomyView('b1').recent.find(r => r.id === feScan.actions[0].id)?.status,
+    'failed',
+    'failed write in tools/execute with no assistant deliverable MUST settle as failed, NEVER delivered',
+  )
+
+  // 3) [P1-2] Explicitly approved proposal in a large non-Git workspace (>600 files -> `scanTruncated: true`)
+  //    MUST allow creating new drafts while STILL blocking writes if a human edits a file post-approval!
+  const truncAppHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r29-trunc-app-'))
+  t.after(() => rmSync(truncAppHome, { recursive: true, force: true, maxRetries: 5 }))
+  const tah = startHost(t, {
+    home: truncAppHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await tah.rt.load()
+  delete tah.rt.config.autonomyDispatcher
+  let tahEx = null
+  tah.rt.deliver = async (opts) => { tahEx = opts.exchangeId; return opts.exchangeId }
+  const oldSec29 = (nowRef.value - 2 * 3600_000) / 1000
+  for (let i = 0; i < 610; i += 1) {
+    const fp = join(tah.teamPath, `item-${String(i).padStart(4, '0')}.txt`)
+    writeFileSync(fp, 'seed', 'utf8')
+    utimesSync(fp, oldSec29, oldSec29)
+  }
+  writeBotMemory(truncAppHome, 'b1', '# Memory\n- TODO: Draft summary in large non-Git folder [id: r29_trunc; added: 2026-12-20]\n')
+  const tahScan = await tah.rt.autonomyScan('b1')
+  assert.equal(tahScan.proposals.length, 1)
+  await tah.rt.autonomyAnswer({ id: tahScan.proposals[0].id, approve: true })
+  for (const fn of tah.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: tahEx, role: 'autonomy-approved' } } })
+  }
+  const tahDraft = join(tah.teamPath, 'approved-large-draft.md')
+  assert.equal(
+    (await runAutonomyExec(tah.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: tahDraft, content: '# OK\n' } }, async () => { writeFileSync(tahDraft, '# OK\n', 'utf8'); return { ok: true } })).kind,
+    'allow',
+    'human-approved proposal MUST be allowed to write new draft even when non-Git workspace has >600 files',
+  )
+  // Post-approval human edit MUST still halt subsequent writes!
+  writeFileSync(join(tah.teamPath, 'item-0000.txt'), 'human-changed-content', 'utf8')
+  assert.equal(
+    (await runAutonomyExec(tah.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(tah.teamPath, 'second-large-draft.md'), content: '# No\n' } })).kind,
+    'deny',
+    'post-approval human edit in large non-Git folder MUST still halt subsequent writes',
+  )
+
+  // 4) [P2-2] Extra folders (`bot.extraDirs`) MUST be covered by BOTH scan-time dirty-workspace checks
+  //    AND turn-time `autonomyGate` human-edit non-interference!
+  const extraHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r29-extra-'))
+  const extraDir = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r29-extradir-'))
+  t.after(() => rmSync(extraHome, { recursive: true, force: true, maxRetries: 5 }))
+  t.after(() => rmSync(extraDir, { recursive: true, force: true, maxRetries: 5 }))
+  const exh = startHost(t, {
+    home: extraHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 5, cooldownMs: 0 } },
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', extraDirs: [extraDir], createdAt: 1 } },
+    }),
+  })
+  await exh.rt.load()
+  delete exh.rt.config.autonomyDispatcher
+  let exhEx = null
+  exh.rt.deliver = async (opts) => { exhEx = opts.exchangeId; return opts.exchangeId }
+  // Human edits a file in `extraDir` -> `autonomyScan` MUST yield (`dirty_workspace`)!
+  const extraWipPath = join(extraDir, 'human-wip.md')
+  const nowSec29 = nowRef.value / 1000
+  writeFileSync(extraWipPath, '# Working in extra folder\n', 'utf8')
+  utimesSync(extraWipPath, nowSec29, nowSec29)
+  writeBotMemory(extraHome, 'b1', '# Memory\n- TODO: Check extraDir non-interference [id: r29_ex1; added: 2026-12-20]\n')
+  const exScanDirty = await exh.rt.autonomyScan('b1')
+  assert.equal(exScanDirty.actions.length, 0, 'recent human edit in extraDir MUST yield autonomyScan')
+  assert.equal(exScanDirty.pausedReason, 'dirty_workspace')
+  // Age the file past `humanIdleMs`, run scan (dispatches cleanly), then edit `extraDir` mid-turn -> `autonomyGate` MUST deny write!
+  utimesSync(extraWipPath, oldSec29, oldSec29)
+  const exScanClean = await exh.rt.autonomyScan('b1')
+  assert.equal(exScanClean.actions.length, 1)
+  for (const fn of exh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: exhEx, role: 'autonomy' } } })
+  }
+  const extraMidPath = join(extraDir, 'human-mid-turn.md')
+  writeFileSync(extraMidPath, '# Human arrived in extraDir\n', 'utf8')
+  utimesSync(extraMidPath, nowSec29, nowSec29)
+  assert.equal(
+    (await runAutonomyExec(exh.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(exh.teamPath, 'draft-during-extra-edit.md'), content: '# Blocked\n' } })).kind,
+    'deny',
+    'mid-turn human edit inside bot.extraDirs MUST halt autonomous writes',
+  )
+
+  // 5) [Margo 1de8e83 #3] `mkdir` creates an empty directory; files placed inside it by a human
+  //    MUST still trigger BOTH L3 existing-file overwrite denial AND B3 human-yield pause!
+  const dirOwnHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r29-dirown-'))
+  t.after(() => rmSync(dirOwnHome, { recursive: true, force: true, maxRetries: 5 }))
+  const doh = startHost(t, {
+    home: dirOwnHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 5, cooldownMs: 0 } },
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 } },
+    }),
+  })
+  await doh.rt.load()
+  delete doh.rt.config.autonomyDispatcher
+  let dohEx = null
+  doh.rt.deliver = async (opts) => { dohEx = opts.exchangeId; return opts.exchangeId }
+  writeBotMemory(dirOwnHome, 'b1', '# Memory\n- TODO: Draft notes in new subdir [id: r29_dir1; added: 2026-12-20]\n')
+  const dohScan = await doh.rt.autonomyScan('b1')
+  assert.equal(dohScan.actions.length, 1)
+  for (const fn of doh.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: dohEx, role: 'autonomy' } } })
+  }
+  const draftsDir = join(doh.teamPath, 'drafts')
+  assert.equal(
+    (await runAutonomyExec(doh.ctx, { agent: { id: 'b1' }, name: 'bash', arguments: { cwd: doh.teamPath, command: 'mkdir drafts' } }, async () => { mkdirSync(draftsDir, { recursive: true }); return { ok: true } })).kind,
+    'allow',
+  )
+  // Human drops a file inside the Bot-created `drafts/` directory:
+  const humanInDrafts = join(draftsDir, 'human-notes.md')
+  writeFileSync(humanInDrafts, '# Human secret notes\n', 'utf8')
+  utimesSync(humanInDrafts, nowSec29, nowSec29)
+  assert.equal(
+    (await runAutonomyExec(doh.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: humanInDrafts, content: '# Clobbered\n' } })).kind,
+    'deny',
+    'human file placed inside Bot-created directory MUST NOT be overwritten',
+  )
+  const otherInDrafts = join(draftsDir, 'bot-other.md')
+  const b3PauseInDrafts = await runAutonomyExec(doh.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: otherInDrafts, content: '# Should pause\n' } })
+  assert.equal(b3PauseInDrafts.kind, 'deny', 'human file placed inside Bot-created directory MUST pause subsequent writes via B3')
+  assert.match(b3PauseInDrafts.reason ?? '', /human edits/i)
+
+  // 6) [Margo 1de8e83 #2] >256 autonomy artifacts (e.g. 270 unpacked files) in a Git repo with >600
+  //    committed files (`scanTruncated === true`, artifacts omitted from truncated `fileStats`) MUST
+  //    NOT self-lock subsequent scans or approved writes, while human edits to any artifact DO yield!
+  const bigArtHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r29-bigart-'))
+  t.after(() => rmSync(bigArtHome, { recursive: true, force: true, maxRetries: 5 }))
+  const bah = startHost(t, {
+    home: bigArtHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      prefs: { autonomyPolicy: { maxUnpromptedPerDay: 5, cooldownMs: 0 } },
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'proactive', createdAt: 1 } },
+    }),
+  })
+  await bah.rt.load()
+  delete bah.rt.config.autonomyDispatcher
+  const bahExIds = []
+  bah.rt.deliver = async (opts) => { bahExIds.push(opts.exchangeId); return opts.exchangeId }
+  execFileSync('git', ['init', '-b', 'feat/work'], { cwd: bah.teamPath, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: bah.teamPath, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: bah.teamPath, stdio: 'ignore' })
+  mkdirSync(join(bah.teamPath, 'aaa-committed'), { recursive: true })
+  for (let i = 0; i < 610; i += 1) {
+    const p = join(bah.teamPath, 'aaa-committed', `src-${String(i).padStart(4, '0')}.txt`)
+    writeFileSync(p, 'committed', 'utf8')
+    utimesSync(p, oldSec29, oldSec29)
+  }
+  writeFileSync(join(bah.teamPath, 'sample.docx'), 'PK', 'utf8')
+  utimesSync(join(bah.teamPath, 'sample.docx'), oldSec29, oldSec29)
+  execFileSync('git', ['add', '.'], { cwd: bah.teamPath, stdio: 'ignore' })
+  execFileSync('git', ['commit', '-m', 'seed-large-repo'], { cwd: bah.teamPath, stdio: 'ignore' })
+  writeBotMemory(
+    bigArtHome,
+    'b1',
+    [
+      '# Memory',
+      '- TODO: Unpack large archive in Turn 1 [id: r29_art1; added: 2026-12-20]',
+      '- TODO: Follow-up draft in Turn 2 [id: r29_art2; added: 2026-12-20]',
+    ].join('\n') + '\n',
+  )
+  const bahScan1 = await bah.rt.autonomyScan('b1')
+  assert.equal(bahScan1.actions.length, 1)
+  for (const fn of bah.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: bahExIds.at(-1), role: 'autonomy' } } })
+  }
+  const bigUnpackDir = join(bah.teamPath, 'zzz-unpacked')
+  assert.equal(
+    (await runAutonomyExec(
+      bah.ctx,
+      { agent: { id: 'b1' }, name: 'bash', arguments: { cwd: bah.teamPath, command: `node "${officeCliPath()}" unpack sample.docx zzz-unpacked` } },
+      async () => {
+        mkdirSync(bigUnpackDir, { recursive: true })
+        for (let i = 0; i < 270; i += 1) {
+          const f = join(bigUnpackDir, `part-${String(i).padStart(4, '0')}.xml`)
+          writeFileSync(f, `<part id="${i}"/>`, 'utf8')
+          utimesSync(f, oldSec29, oldSec29)
+        }
+        return { ok: true }
+      },
+    )).kind,
+    'allow',
+  )
+  for (const fn of bah.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  }
+  assert.equal(bah.rt.autonomyView('b1').recent.find(r => r.id === bahScan1.actions[0].id)?.status, 'delivered')
+  // Scan #2 in the >600-file Git repo with 270 untouched unpacked artifacts MUST NOT self-lock!
+  const bahScan2 = await bah.rt.autonomyScan('b1')
+  assert.equal(bahScan2.actions.length, 1, '270 untouched unpacked artifacts in >600-file Git repo must NOT self-lock Scan #2')
+  // Turn 2 write MUST succeed while all 270 artifacts are untouched:
+  for (const fn of bah.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 2 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: bahExIds.at(-1), role: 'autonomy' } } })
+  }
+  const bahTurn2Draft = join(bah.teamPath, 'zzz-turn2-summary.md')
+  assert.equal(
+    (await runAutonomyExec(bah.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: bahTurn2Draft, content: '# Summary\n' } }, async () => { writeFileSync(bahTurn2Draft, '# Summary\n', 'utf8'); return { ok: true } })).kind,
+    'allow',
+    'Turn 2 write must succeed when all 270 Turn 1 artifacts are untouched (even past truncated fileStats)',
+  )
+  // Human edits ONE of the 270 unpacked artifacts -> MUST immediately pause Turn 2 writes!
+  writeFileSync(join(bigUnpackDir, 'part-0269.xml'), '<part id="269" edited="human"/>', 'utf8')
+  assert.equal(
+    (await runAutonomyExec(bah.ctx, { agent: { id: 'b1' }, name: 'write', arguments: { file_path: join(bah.teamPath, 'zzz-turn2-after-human.md'), content: '# Blocked\n' } })).kind,
+    'deny',
+    'human edit to one of 270 artifacts (past truncated fileStats) MUST immediately halt writes',
   )
 })

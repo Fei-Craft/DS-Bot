@@ -47,6 +47,7 @@ const NONE_THREAD_RE = /^[-*•]?\s*(?:\(?\s*(?:none|nothing|n\/a)\s*\)?\.?|无|
 const MAX_SCAN_DIR_ENTRIES = 600
 const MAX_SCAN_DEPTH = 6
 const MAX_SCAN_MS = 250
+const MAX_GIT_DIRTY_TRACKED = 4096
 const SKIP_WALK_DIRS = new Set([
   '.git', 'node_modules', '.next', 'dist', 'build', 'out',
   '.venv', 'venv', '__pycache__', 'target', '.cache', '.turbo',
@@ -331,7 +332,7 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
         cwd: root,
         encoding: 'utf8',
         timeout: 2_500,
-        maxBuffer: 512 * 1024,
+        maxBuffer: 2 * 1024 * 1024,
         windowsHide: true,
         env: safeGitEnv(),
       }
@@ -368,9 +369,9 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
           }
         }
         const uniqueDirty = [...new Set(normalizedDirty)]
-        if (uniqueDirty.length > 256) {
+        if (uniqueDirty.length > MAX_GIT_DIRTY_TRACKED) {
           gitStatusIndeterminate = true
-          dirtyFiles = uniqueDirty.slice(0, 256)
+          dirtyFiles = uniqueDirty.slice(0, MAX_GIT_DIRTY_TRACKED)
         } else {
           dirtyFiles = uniqueDirty
         }
@@ -541,14 +542,15 @@ export function scanBotMemoryCommitments({ home, botId, nowMs = Date.now() }) {
       if (seenFingerprints.has(fingerprint)) continue
       seenFingerprints.add(fingerprint)
       // Distinguish explicit user-authored / user-confirmed commitments from Bot self-written
-      // `bot_remember` entries (`source: "part N #seq"` / `"task ..."` or non-user `by:`).
-      // Unconfirmed Bot-authored TODOs MUST surface as reviewable proposal cards (never auto-wake).
+      // `bot_remember` entries (`source: "part N #seq"` / `"task ..."` / `"group \"...\" #seq"`
+      // or non-user `by:`). Unconfirmed Bot-authored TODOs MUST surface as reviewable proposal
+      // cards (never auto-wake).
       const explicitUserConfirmed = meta.confirmed === true
         || String(meta.confirmed ?? '').toLowerCase() === 'true'
         || meta.user_confirmed === true
         || String(meta.user_confirmed ?? '').toLowerCase() === 'true'
         || String(meta.by ?? '').trim().toLowerCase() === 'user'
-      const isBotAuthored = /^(?:part|task|auto|bot)\b/i.test(String(meta.source ?? '').trim())
+      const isBotAuthored = /^(?:part|task|group|auto|bot)\b/i.test(String(meta.source ?? '').trim())
         || (typeof meta.by === 'string' && meta.by.trim() !== '' && meta.by.trim().toLowerCase() !== 'user')
       const userConfirmed = explicitUserConfirmed || !isBotAuthored
       const title = cleanText.length > 96 ? `${cleanText.slice(0, 93)}...` : cleanText

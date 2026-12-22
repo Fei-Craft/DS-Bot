@@ -599,7 +599,7 @@ function hasUnsafeColonPath(rawPath) {
 function resolveWithCwd(target, currentCwd) {
   const clean = String(target ?? '').trim()
   if (clean === '' || !currentCwd) return clean
-  if (clean.startsWith('/') || clean.startsWith('\\') || clean.startsWith('~') || /^[A-Za-z]:[/\\]/.test(clean) || hasUnsafeColonPath(clean) || /[$*?]/.test(clean)) {
+  if (clean.startsWith('/') || clean.startsWith('\\') || clean.startsWith('~') || /^[A-Za-z]:[/\\]/.test(clean) || hasUnsafeColonPath(clean) || /[$*?[\]]/.test(clean)) {
     return clean
   }
   const base = String(currentCwd).replace(/[/\\]+$/, '')
@@ -859,6 +859,7 @@ export function inspectShellRedlinesAll(command, {
   powerShell = false,
   includeGitWorkdirCheck = false,
   blockNetworkEgress = false,
+  blockShellNetworkEgress = false,
 } = {}) {
   const cmd = String(command ?? '').trim()
   if (cmd === '') return []
@@ -901,7 +902,7 @@ export function inspectShellRedlinesAll(command, {
     const target = String(rawTarget ?? '').trim()
     if (target === '') return
     const resolvedTarget = resolveWithCwd(target, currentCwd)
-    const req = (resolvedTarget.startsWith('~') || hasUnsafeColonPath(target) || hasUnsafeColonPath(resolvedTarget) || /[$*?]/.test(resolvedTarget))
+    const req = (resolvedTarget.startsWith('~') || hasUnsafeColonPath(target) || hasUnsafeColonPath(resolvedTarget) || /[$*?[\]]/.test(target) || /[$*?[\]]/.test(resolvedTarget))
       ? { action: 'file_write', targetPath: resolvedTarget, outsideWorkspace: true }
       : { action: 'file_write', targetPath: resolvedTarget }
     if (reason) req.reason = reason
@@ -1007,7 +1008,7 @@ export function inspectShellRedlinesAll(command, {
       }
       const args = segTokens.slice(1).filter(t => t !== '--' && t !== '-L' && t !== '-P')
       const dirArg = args[0] ?? ''
-      if (args.length !== 1 || dirArg === '' || dirArg === '-' || dirArg.startsWith('~') || /[$*?]/.test(dirArg)) {
+      if (args.length !== 1 || dirArg === '' || dirArg === '-' || dirArg.startsWith('~') || /[$*?[\]]/.test(dirArg)) {
         requests.push({ action: 'file_write', targetPath: dirArg || '~', outsideWorkspace: true, reason: 'shell_cd_escape' })
         continue
       }
@@ -1450,9 +1451,15 @@ export function inspectShellRedlinesAll(command, {
           '--color', '--no-color', '--column', '--no-column',
           '-i', '--ignore-case',
         ])
+        // Flags that accept `=value` ONLY (Git `PARSE_OPT_OPTARG`): passing a space-separated word
+        // after `--color`, `--column`, or `--abbrev` does NOT bind to the flag; Git interprets it
+        // as a positional branch name to CREATE (`git branch --color feat/pwned`).
+        const GIT_BRANCH_READONLY_EQ_ONLY_FLAGS = new Set([
+          '--abbrev', '--color', '--column',
+        ])
         const GIT_BRANCH_READONLY_VALUE_FLAGS = new Set([
           '--contains', '--no-contains', '--merged', '--no-merged',
-          '--points-at', '--sort', '--format', '--abbrev', '--color', '--column',
+          '--points-at', '--sort', '--format',
         ])
         let hasPatternListFlag = false
         let blockedBranch = false
@@ -1465,7 +1472,7 @@ export function inspectShellRedlinesAll(command, {
             const eqIdx = t.indexOf('=')
             if (eqIdx > 2) {
               const flagName = t.slice(0, eqIdx)
-              if (!GIT_BRANCH_READONLY_VALUE_FLAGS.has(flagName)) {
+              if (!GIT_BRANCH_READONLY_VALUE_FLAGS.has(flagName) && !GIT_BRANCH_READONLY_EQ_ONLY_FLAGS.has(flagName)) {
                 blockedBranch = true
                 break
               }
@@ -1760,8 +1767,8 @@ export function inspectShellRedlinesAll(command, {
         }
       }
     } else if (headBase === 'curl') {
-      if (blockNetworkEgress) {
-        requests.push({ action: 'external_send', reason: 'unprompted_network_egress_blocked' })
+      if (blockNetworkEgress || blockShellNetworkEgress) {
+        requests.push({ action: 'external_send', reason: blockNetworkEgress ? 'unprompted_network_egress_blocked' : 'autonomy_network_egress_blocked' })
         continue
       }
       const curlArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: CURL_VALUE_SHORT_FLAGS, powerShell })
@@ -1969,8 +1976,8 @@ export function inspectShellRedlinesAll(command, {
       }
       if (!blockedCurl) flushCurlSegment()
     } else if (headBase === 'wget') {
-      if (blockNetworkEgress) {
-        requests.push({ action: 'external_send', reason: 'unprompted_network_egress_blocked' })
+      if (blockNetworkEgress || blockShellNetworkEgress) {
+        requests.push({ action: 'external_send', reason: blockNetworkEgress ? 'unprompted_network_egress_blocked' : 'autonomy_network_egress_blocked' })
         continue
       }
       const wgetArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: WGET_VALUE_SHORT_FLAGS, powerShell })
