@@ -63,7 +63,7 @@ export async function resolveManagedMcp({ component, directory, revision }, data
     return { transport, url: server.url, headers }
   }
   if (!isAbsolute(dataDirectory)) throw new Error('Expected absolute MCP data directory')
-  const root = preview.sourceCandidate
+  const root = preview.canonicalSourcePath
   const data = await checkedDataDirectory(dataDirectory)
   const expand = value => value.replace(/\$\{PLUGIN_(ROOT|DATA)\}/gu, (_, name) => name === 'ROOT' ? root : data)
   const cwd = server.cwd ?? './'

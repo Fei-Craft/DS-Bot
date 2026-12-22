@@ -11,6 +11,7 @@ import * as client from '@deepseek-ai/dsh-mcp-client'
 import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
 import { createManagedMcpAdapter, describeManagedMcp } from '../src/host/plugins/managed-mcp.js'
+import { createGateway } from '../src/host/connectors/gateway.js'
 import { matchesRelayNonce } from '../src/host/plugins/managed-mcp-stdio.js'
 
 function reply({ id, method, params }, detail) {
@@ -485,4 +486,71 @@ test('a truncated upstream HTTP response releases the managed connection', async
   assert.equal(lifetime.aborted, true)
   await assert.rejects(handle.listTools())
   await handle.release()
+})
+
+for (const reason of ['bind error', 'abort']) {
+  test('retry gateway after ' + reason, async t => {
+    const gateway = createGateway({})
+    t.after(() => gateway.close())
+    const controller = new AbortController()
+    const original = Server.prototype.listen
+    let firstPort
+    const hook = t.mock.method(Server.prototype, 'listen', function (...args) {
+      if (reason === 'bind error') {
+        queueMicrotask(() => this.emit('error', new Error('bind failed')))
+        return this
+      }
+      this.once('listening', () => {
+        firstPort = this.address().port
+        controller.abort()
+      })
+      return original.apply(this, args)
+    })
+    await assert.rejects(gateway.listen(controller.signal))
+    hook.mock.restore()
+    if (firstPort) await assertPortClosed(firstPort)
+    await gateway.listen()
+    assert.ok(gateway.port > 0)
+    const response = await fetch(gateway.urlFor('probe'))
+    assert.equal(response.status, 404)
+    await response.text()
+  })
+}
+
+test('optional GET SSE loss preserves POST on the same managed session', async t => {
+  const { service, server } = await endpoint(t)
+  const post = service.listeners('request')[0]
+  service.removeListener('request', post)
+  service.on('request', (req, res) => {
+    if (req.method !== 'GET') return post(req, res)
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(': connected\n\n', () => setImmediate(() => res.destroy()))
+  })
+  const f = await fixture(t, server)
+  let gateway
+  const handle = await f.open({ load: async () => ({ ...client, apply(ctx, config) {
+    gateway = config
+    return client.apply(ctx, config)
+  } }) })
+  await assert.rejects(async () => {
+    const response = await fetch(gateway.url, { headers: { ...gateway.headers, accept: 'text/event-stream' } })
+    await response.text()
+  })
+  assert.equal((await handle.call('echo', {})).content[0].text, 'remote')
+  assert.equal(f.reads.length, 1)
+})
+
+test('cancellation during fiber startup never installs a late observer', async t => {
+  const { server } = await endpoint(t)
+  const f = await fixture(t, server)
+  let listeners = 0
+  await assert.rejects(f.open({ load: async () => ({
+    name: 'managed-cancel-start', Config: client.Config,
+    async apply() { f.signal.abort() },
+    connectionStatusOf: () => ({ current: () => ({ state: 'connected' }), onChange() {
+      listeners++
+      return () => { listeners-- }
+    } }),
+  }) }))
+  assert.equal(listeners, 0)
 })

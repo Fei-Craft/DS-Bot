@@ -121,3 +121,16 @@ test('HTTP keeps placeholders literal and protects routing and existing headers 
     assert.throws(() => assertBindingField(config, name))
   }
 })
+
+test('canonical package root is used through a linked ancestor only', async t => {
+  const { home, directory, data } = await fixture(t, { type: 'stdio', command: './demo.exe', args: ['${PLUGIN_ROOT}'] })
+  const alias = join(home, 'alias')
+  await symlink(home, alias, 'junction')
+  const linked = join(alias, 'kit-${PLUGIN_DATA}')
+  const { fingerprint: revision } = await previewPluginDirectory(linked)
+  const config = await resolveManagedMcp({ directory: linked, component: { type: 'mcp', id: 'demo' }, revision }, data)
+  assert.equal(config.command, join(directory, 'demo.exe'))
+  assert.equal(config.cwd, directory)
+  assert.deepEqual(config.args, [directory])
+  assert.equal(config.env.PLUGIN_ROOT, directory)
+})

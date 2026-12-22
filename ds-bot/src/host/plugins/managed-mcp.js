@@ -202,11 +202,17 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         failOnStartupError: true, startupTimeoutMs: 15000 })
       fiber = registry.context.plugin(client, options)
       await fiber.await()
+      controller.signal.throwIfAborted()
       const status = client.connectionStatusOf?.(fiber)
       if (stdio) stdio.watch(release)
       else if (!status) throw denied()
       if (status) {
-        unwatch = status.onChange(({ state }) => { if (state !== 'connected') void release() })
+        const unsubscribe = status.onChange(({ state }) => { if (state !== 'connected') void release() })
+        if (controller.signal.aborted) {
+          unsubscribe?.()
+          throw denied()
+        }
+        unwatch = unsubscribe
         if (status.current().state !== 'connected') throw denied()
       }
       await check('connect')

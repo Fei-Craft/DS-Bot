@@ -393,7 +393,8 @@ export function createGateway({ credential, readOnly, beforeForward, onTransport
     }
     // HTTP/RPC failures still have a response. Only transport loss retires a managed connection.
     function transportLost(error) {
-      if (!signal.aborted && error?.name !== 'AbortError' && error?.code !== 'UND_ERR_ABORTED') onTransportLoss?.()
+      // GET carries optional notifications. A lost stream does not invalidate POST.
+      if (method !== 'GET' && !signal.aborted && error?.name !== 'AbortError' && error?.code !== 'UND_ERR_ABORTED') onTransportLoss?.()
     }
     let response
     try {
@@ -664,6 +665,20 @@ export function createGateway({ credential, readOnly, beforeForward, onTransport
     res.end(raw)
   }
 
+  async function close() {
+    for (const controller of active) controller.abort()
+    active.clear()
+    const closing = server
+    server = null
+    port = 0
+    if (closing !== null) {
+      closing.closeAllConnections?.()
+      await new Promise(resolve => closing.close(resolve))
+    }
+    annotations.clear()
+    sessions.clear()
+  }
+
   return {
     get port() { return port },
     get nonce() { return nonce },
@@ -705,25 +720,17 @@ export function createGateway({ credential, readOnly, beforeForward, onTransport
         await once(listening, 'listening', {
           signal: signal ? AbortSignal.any([signal, pending.signal]) : pending.signal,
         })
+        signal?.throwIfAborted()
+        const address = listening.address()
+        if (server !== listening || !address) throw new Error('Gateway startup cancelled')
+        port = address.port
+      } catch (error) {
+        if (server === listening) await close()
+        throw error
       } finally {
         listening.off('close', cancel)
       }
-      signal?.throwIfAborted()
-      const address = listening.address()
-      if (server !== listening || !address) throw new Error('Gateway startup cancelled')
-      port = address.port
     },
-    async close() {
-      for (const controller of active) controller.abort()
-      active.clear()
-      const closing = server
-      server = null
-      if (closing !== null) {
-        closing.closeAllConnections?.()
-        await new Promise(resolve => closing.close(resolve))
-      }
-      annotations.clear()
-      sessions.clear()
-    },
+    close,
   }
 }
