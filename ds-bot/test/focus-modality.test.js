@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { installFocusModality } from '../src/client/focus-modality.js'
+import { installDeferredTrackers } from '../src/client/motion-rest.js'
 
 function createMockDoc() {
   const attrs = new Map()
@@ -55,4 +56,26 @@ test('installFocusModality sets data-bt-kbd on Tab/nav keys and clears on pointe
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
   off2()
   assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+})
+
+test('installDeferredTrackers installs focus modality and isolates tracker errors', () => {
+  const prevDoc = globalThis.document
+  const prevErr = console.error
+  const doc = createMockDoc()
+  const errors = []
+  globalThis.document = doc
+  console.error = () => {}
+  let stop = null
+  try {
+    stop = installDeferredTrackers((tag, err) => { errors.push([tag, err]) })
+    doc.dispatch('keydown', { key: 'Tab', target: { tagName: 'TEXTAREA' } })
+    assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), true)
+    assert.equal(errors.some(([tag]) => tag === 'focus-modality'), false)
+    stop()
+    assert.equal(doc.documentElement.hasAttribute('data-bt-kbd'), false)
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    console.error = prevErr
+  }
 })

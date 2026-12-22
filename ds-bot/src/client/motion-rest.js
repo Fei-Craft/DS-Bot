@@ -6,11 +6,9 @@
 // view. Finite animations (a dialog rising, a mark settling) always play out.
 
 import { REST_MS } from '../shared/motion-rest.js'
+import { installFocusModality } from './focus-modality.js'
 
-export { REST_MS }
-// Re-export so app/ui/src/main.js can load both deferred post-paint interaction trackers
-// from the same chunk without adding a new cross-package import target.
-export { installFocusModality } from './focus-modality.js'
+export { REST_MS, installFocusModality }
 
 const INPUTS = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart']
 const CHANGES = ['animationstart', 'animationcancel', 'animationend']
@@ -213,5 +211,33 @@ export function installMotionRest({ doc = document, win = window, restMs = REST_
     held.clear()
     loops.clear()
     watched.clear()
+  }
+}
+
+/**
+ * Installs deferred post-paint interaction trackers (`installFocusModality` and
+ * `installMotionRest`) in isolated try/catch blocks so a failure in one does not
+ * block the other and error-handling stays inside the lazy `motion-rest` chunk.
+ * @param {(tag: string, err: unknown) => void} [onError]
+ * @returns {() => void}
+ */
+export function installDeferredTrackers(onError) {
+  let stopFocus = null
+  let stopMotion = null
+  try {
+    stopFocus = installFocusModality()
+  } catch (err) {
+    console.error('ds-bot: failed to install focus modality', err)
+    onError?.('focus-modality', err)
+  }
+  try {
+    stopMotion = installMotionRest()
+  } catch (err) {
+    console.error('ds-bot: failed to install motion rest', err)
+    onError?.('motion-rest', err)
+  }
+  return () => {
+    stopFocus?.()
+    stopMotion?.()
   }
 }

@@ -37075,6 +37075,26 @@ function installMotionRest({ doc = document, win = window, restMs = REST_MS, now
     watched.clear();
   };
 }
+function installDeferredTrackers(onError) {
+  let stopFocus = null;
+  let stopMotion = null;
+  try {
+    stopFocus = installFocusModality();
+  } catch (err) {
+    console.error("ds-bot: failed to install focus modality", err);
+    onError?.("focus-modality", err);
+  }
+  try {
+    stopMotion = installMotionRest();
+  } catch (err) {
+    console.error("ds-bot: failed to install motion rest", err);
+    onError?.("motion-rest", err);
+  }
+  return () => {
+    stopFocus?.();
+    stopMotion?.();
+  };
+}
 
 // src/client/avatar/stage.js
 var DOZE_MS = 15e4;
