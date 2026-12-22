@@ -182,7 +182,7 @@ test('managed installation confirms the preview, discards stale previews and sho
     pluginsInstallManaged: async body => {
       installs.push(body)
       if (body.fingerprint === 'before') throw new Error('Preview again')
-      return { managed }
+      return { managed, installation: { sourceId: 'local-tools', generation: 2, durabilityPending: true } }
     },
   } })
   const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
@@ -207,6 +207,7 @@ test('managed installation confirms the preview, discards stale previews and sho
   await button('Confirm installation').props.onClick()
   assert.deepEqual(installs, [{ path: '/canonical', fingerprint: 'before' }, { path: '/canonical', fingerprint: 'after' }])
   assert.deepEqual(calls, [])
+  assert.ok(textOf(draw()).includes('Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.'))
   assert.match(textOf(draw()), /toolkit.*Not authorized.*local-tools.*notes-2.*This name is used by notes in other-toolkit\./)
 
   const reopened = mountPluginsPage({ view: { ...SAMPLE_VIEW, plugins: [], managed }, roster: { readOnly: true } })

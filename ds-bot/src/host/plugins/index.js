@@ -4945,8 +4945,14 @@ function oversizedConsentMessage(hashError) {
           throw Object.assign(new Error('Invalid managed plugin installation request'), { code: 'bot/invalid' })
         }
         const store = managedStore(rt.teamWriteLease())
-        await store.install({ path, fingerprint, sourceId, expectedGeneration, confirmMigration: confirmMigration === true }, signal)
-        return { managed: await managedView() }
+        const installed = await store.install({ path, fingerprint, sourceId, expectedGeneration, confirmMigration: confirmMigration === true }, signal)
+        return {
+          managed: await managedView(),
+          installation: {
+            sourceId: installed.sourceId, generation: installed.generation,
+            durabilityPending: installed.durabilityPending === true,
+          },
+        }
       }
       case 'preview': {
         const { canonicalSourcePath, ...preview } = await previewPluginDirectory(body.path, signal)

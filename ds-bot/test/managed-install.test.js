@@ -278,6 +278,26 @@ test('a damaged snapshot needs the original record for repair and loses all gran
   assert.deepEqual(await store.recover(), [repaired])
 })
 
+test('directory flush failure after publication reports the current generation and keeps both snapshots', async t => {
+  const { root, candidate, store, open } = await fixture(t)
+  const first = await store.install(await candidate('a'))
+  const input = { ...await candidate('a', ['next'], '2'), ...current(first) }
+  const failing = open({ syncIndexDirectory: async () => { throw new Error('directory flush failed') } })
+  const published = await failing.install(input)
+  assert.equal(published.durabilityPending, true)
+  assert.equal(published.generation, first.generation + 1)
+  const [visible] = await open().list()
+  assert.equal(visible.generation, published.generation)
+  assert.equal(visible.fingerprint, input.fingerprint)
+  await assert.rejects(failing.install(input), /Stale plugin generation/)
+  const retry = { ...input, ...current(visible) }
+  assert.deepEqual(await failing.install(retry), published)
+  await assert.rejects(failing.recover(), /directory flush failed/)
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', first.snapshot, visible.snapshot].sort())
+  assert.deepEqual(await store.install(retry), visible)
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', visible.snapshot].sort())
+})
+
 test('updates retire snapshots and recovery removes only unreferenced snapshot directories', async t => {
   const { store, candidate, root, home } = await fixture(t)
   assert.deepEqual(await store.recover(), [])

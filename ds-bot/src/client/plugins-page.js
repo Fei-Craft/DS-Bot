@@ -951,6 +951,7 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
         if (nextView) {
           receiveView(nextView)
         } else if (id === 'managed' && Array.isArray(res?.managed)) {
+          if (res.installation?.durabilityPending) setError(t('Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.'))
           setView(current => {
             if (!current) return current
             const next = { ...current, managed: res.managed }

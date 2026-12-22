@@ -2806,6 +2806,7 @@ export const KO = {
   "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
   "Confirm installation": "설치 확인",
   "Confirm update or repair": "업데이트 또는 복구 확인",
+  "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "설치되었지만 디스크 저장을 확인할 수 없습니다. 같은 폴더를 다시 미리 보고 복구를 확인하세요.",
   "Move existing installation": "기존 설치 이동",
   "This name is reserved by a connector.": "이 이름은 커넥터에서 예약되어 있습니다.",
   "This name is used by a manual capability.": "이 이름은 수동으로 추가한 기능에서 사용 중입니다.",

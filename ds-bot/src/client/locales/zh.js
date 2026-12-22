@@ -2591,6 +2591,7 @@ export const ZH = {
   "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
   "Confirm installation": "确认安装",
   "Confirm update or repair": "确认更新或修复",
+  "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "已安装，但无法确认是否已保存到磁盘。请重新预览同一目录并确认修复，以重试保存。",
   "Move existing installation": "迁移现有安装",
   "This name is reserved by a connector.": "此名称已被连接器保留。",
   "This name is used by a manual capability.": "此名称已被手动能力使用。",

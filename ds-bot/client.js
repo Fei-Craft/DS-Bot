@@ -2647,6 +2647,7 @@ var init_zh = __esm({
       "Installation grants no permissions and runs no code.": "安装只保存插件，不会授予权限或运行代码。",
       "Confirm installation": "确认安装",
       "Confirm update or repair": "确认更新或修复",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "已安装，但无法确认是否已保存到磁盘。请重新预览同一目录并确认修复，以重试保存。",
       "Move existing installation": "迁移现有安装",
       "This name is reserved by a connector.": "此名称已被连接器保留。",
       "This name is used by a manual capability.": "此名称已被手动能力使用。",
@@ -7133,6 +7134,7 @@ var init_ja = __esm({
       "Installation grants no permissions and runs no code.": "インストール時に権限の付与やコードの実行は行いません。",
       "Confirm installation": "インストールを確定",
       "Confirm update or repair": "更新または修復を確定",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "インストール済みですが、ディスクへの保存を確認できません。同じフォルダーを再度プレビューし、修復を確認してください。",
       "Move existing installation": "既存のインストールを移動",
       "This name is reserved by a connector.": "この名前はコネクターに予約されています。",
       "This name is used by a manual capability.": "この名前は手動で追加した機能に使用されています。",
@@ -11890,6 +11892,7 @@ var init_ko = __esm({
       "Installation grants no permissions and runs no code.": "설치 시 권한을 부여하거나 코드를 실행하지 않습니다.",
       "Confirm installation": "설치 확인",
       "Confirm update or repair": "업데이트 또는 복구 확인",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "설치되었지만 디스크 저장을 확인할 수 없습니다. 같은 폴더를 다시 미리 보고 복구를 확인하세요.",
       "Move existing installation": "기존 설치 이동",
       "This name is reserved by a connector.": "이 이름은 커넥터에서 예약되어 있습니다.",
       "This name is used by a manual capability.": "이 이름은 수동으로 추가한 기능에서 사용 중입니다.",
@@ -16648,6 +16651,7 @@ var init_es = __esm({
       "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
       "Confirm installation": "Confirmar instalación",
       "Confirm update or repair": "Confirmar actualización o reparación",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "Se instaló, pero no se pudo confirmar el guardado en disco. Abre la vista previa de la misma carpeta y confirma la reparación.",
       "Move existing installation": "Mover instalación existente",
       "This name is reserved by a connector.": "Este nombre está reservado por un conector.",
       "This name is used by a manual capability.": "Una capacidad manual usa este nombre.",
@@ -21362,6 +21366,7 @@ var init_fr = __esm({
       "Installation grants no permissions and runs no code.": "L’installation n’accorde aucune permission et n’exécute aucun code.",
       "Confirm installation": "Confirmer l’installation",
       "Confirm update or repair": "Confirmer la mise à jour ou la réparation",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "Installation effectuée, mais l’enregistrement sur disque reste à confirmer. Affichez à nouveau l’aperçu du même dossier et confirmez la réparation.",
       "Move existing installation": "Déplacer l’installation",
       "This name is reserved by a connector.": "Ce nom est réservé par un connecteur.",
       "This name is used by a manual capability.": "Ce nom est utilisé par une capacité manuelle.",
@@ -26119,6 +26124,7 @@ var init_de = __esm({
       "Installation grants no permissions and runs no code.": "Die Installation erteilt keine Berechtigungen und führt keinen Code aus.",
       "Confirm installation": "Installation bestätigen",
       "Confirm update or repair": "Aktualisierung oder Reparatur bestätigen",
+      "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "Installiert, aber die Speicherung auf dem Datenträger ist unbestätigt. Öffne die Vorschau desselben Ordners und bestätige die Reparatur.",
       "Move existing installation": "Installation verschieben",
       "This name is reserved by a connector.": "Dieser Name ist für einen Konnektor reserviert.",
       "This name is used by a manual capability.": "Dieser Name wird von einer manuellen Funktion verwendet.",
@@ -97990,6 +97996,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
       if (nextView) {
         receiveView(nextView);
       } else if (id === "managed" && Array.isArray(res?.managed)) {
+        if (res.installation?.durabilityPending) setError(t("Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry."));
         setView((current2) => {
           if (!current2) return current2;
           const next = { ...current2, managed: res.managed };

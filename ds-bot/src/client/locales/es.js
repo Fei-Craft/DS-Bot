@@ -2806,6 +2806,7 @@ export const ES = {
   "Installation grants no permissions and runs no code.": "La instalación no concede permisos ni ejecuta código.",
   "Confirm installation": "Confirmar instalación",
   "Confirm update or repair": "Confirmar actualización o reparación",
+  "Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.": "Se instaló, pero no se pudo confirmar el guardado en disco. Abre la vista previa de la misma carpeta y confirma la reparación.",
   "Move existing installation": "Mover instalación existente",
   "This name is reserved by a connector.": "Este nombre está reservado por un conector.",
   "This name is used by a manual capability.": "Una capacidad manual usa este nombre.",

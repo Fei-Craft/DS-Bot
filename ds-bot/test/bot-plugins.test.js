@@ -179,7 +179,8 @@ test('managed install endpoint binds updates, repairs and migrations to the prev
   const update = { path, fingerprint: updatedPreview.preview.fingerprint, sourceId: first.sourceId, expectedGeneration: 1 }
   assert.equal((await install({ ...update, expectedGeneration: '1' })).error.code, 'bot/invalid')
   assert.match((await install({ ...update, expectedGeneration: 2 })).error.message, /Stale plugin generation/)
-  const changed = (await install(update)).value.managed[0]
+  const { managed: [changed], installation } = (await install(update)).value
+  assert.deepEqual(installation, { sourceId: first.sourceId, generation: 2, durabilityPending: false })
   assert.equal(changed.generation, 2)
   assert.deepEqual(changed.components, first.components)
 
