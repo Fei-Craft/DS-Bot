@@ -61,6 +61,7 @@ const wrapMemoHelper = `
     if (typeof fn !== 'function') return comp
     const wrapped = function __Spy(props) {
       globalThis.__onRender(name)
+      if (name === 'FailedSendBar') globalThis.__lastFailedSendBarProps = props
       return fn(props)
     }
     return __reactMemo(wrapped, compare)
@@ -119,6 +120,7 @@ const entryCode = `
   export { createRoot } from 'react-dom/client'
   export * from ${JSON.stringify(realComposerArea)}
   export { slots, CONVERSATION_INPUT_RIGHT_SLOT } from ${JSON.stringify(realSlots)}
+  export { keepDraftText } from ${JSON.stringify(join(dsBotClientDir, 'draft-keep.js'))}
 `
 
 const outFile = join(dir, 'bundle.mjs')
@@ -206,6 +208,11 @@ const { outputFiles } = await build({
           'const roster = useRoster(value => value)',
           'globalThis.__onRender("Composer");\n  const roster = useRoster(value => value)',
         )
+        src = src.replace(
+          "() => import('./composer-actions.js'),",
+          "() => (globalThis.__loadComposerActions ? globalThis.__loadComposerActions(() => import('./composer-actions.js')) : import('./composer-actions.js')),",
+        )
+        src += '\nexport function __resetComposerActionsCache() { composerActionsMod = null; composerActionsPromise = null; composerActionsAttempt = 0 }\n'
         return { contents: src, resolveDir: join(appDir, 'ui/src'), loader: 'js' }
       })
     },
@@ -214,7 +221,17 @@ const { outputFiles } = await build({
 
 writeFileSync(outFile, outputFiles[0].text)
 const mod = await import(pathToFileURL(outFile).href)
-const { createElement: h, act, createRoot, Composer, supportsFieldSizing, slots, CONVERSATION_INPUT_RIGHT_SLOT } = mod
+const {
+  createElement: h,
+  act,
+  createRoot,
+  Composer,
+  supportsFieldSizing,
+  slots,
+  CONVERSATION_INPUT_RIGHT_SLOT,
+  keepDraftText,
+  __resetComposerActionsCache,
+} = mod
 
 after(() => {
   rmSync(dir, { recursive: true, force: true })
@@ -263,11 +280,14 @@ function makeStores({ agent = false } = {}) {
       }
     : {
         ready: true,
-        byId: { 'bot-1': { id: 'bot-1', name: 'Alpha', sessionId: 'sess-1' } },
+        byId: { 'sess-1': { id: 'sess-1', name: 'Alpha', sessionId: 'sess-1' } },
         roomsById: {},
         agentOf: {},
         prefs: { enterToSend: true },
-        bots: [{ id: 'bot-1', name: 'Alpha', sessionId: 'sess-1' }],
+        bots: [
+          { id: 'sess-1', name: 'Alpha', sessionId: 'sess-1' },
+          { id: 'bot-2', name: 'Beta', sessionId: 'sess-2' },
+        ],
       }
   const sessions = [{ id: 'sess-1', title: 'Test Chat' }]
   const ui = { locale: 'en' }
@@ -292,6 +312,7 @@ function mountComposer(extraProps = {}, { agent = false } = {}) {
   const sent = []
   const actions = {
     speech: () => ({}),
+    canReferenceChat: () => false,
     sessionControls: async () => ({ contextPressure: { used: 100, limit: 1000 } }),
     sessionCommands: async () => ({ commands: [{ name: 'compact', description: 'Compact context' }] }),
     sessionSkills: async () => ({ skills: [] }),
@@ -337,6 +358,10 @@ test('typing regular characters renders only ComposerInput and 0 times for Compo
   try {
     const ta = mounted.getTextarea()
     assert.ok(ta, 'textarea mounted')
+    assert.ok(countOf('ComposerPlus') >= 1, 'Bot DM must mount ComposerPlus')
+    assert.ok(countOf('ContextMeter') >= 1, 'Bot DM must mount ContextMeter')
+    assert.equal(countOf('AgentComposerPlus'), 0, 'Bot DM must not mount AgentComposerPlus')
+    assert.equal(countOf('ClassicControls'), 0, 'Bot DM must not mount ClassicControls')
 
     // Prime non-empty single-line draft
     act(() => { setReactInputValue(ta, 'h', 1) })
@@ -387,6 +412,8 @@ test('typing regular characters renders 0 times for ClassicControls and AgentCom
   }, { agent: true })
   try {
     const ta = mounted.getTextarea()
+    assert.ok(countOf('ClassicControls') >= 1, 'Classic Agent must mount ClassicControls')
+    assert.ok(countOf('AgentComposerPlus') >= 1, 'Classic Agent must mount AgentComposerPlus')
     act(() => { setReactInputValue(ta, 'a', 1) })
     resetCounts()
 
@@ -422,6 +449,8 @@ test('coarse boolean transitions update canSend, showContinueButton, and data-mu
     assert.equal(mounted.getSendBtn().disabled, true, 'send disabled when empty')
     assert.ok(mounted.getContinueBtn(), 'continue button visible when empty with retryableFailure')
     assert.equal(mounted.getComposerBox().hasAttribute('data-multiline'), false)
+    assert.ok(countOf('ComposerPlus') >= 1, 'Bot DM must mount ComposerPlus before coarse transition check')
+    assert.ok(countOf('ContextMeter') >= 1, 'Bot DM must mount ContextMeter before coarse transition check')
 
     resetCounts()
     // empty -> non-empty
@@ -432,6 +461,7 @@ test('coarse boolean transitions update canSend, showContinueButton, and data-mu
     assert.equal(countOf('FailedSendBar'), 0, 'memoized FailedSendBar skips render on coarse transition')
     assert.equal(countOf('ComposerQuotes'), 0, 'memoized ComposerQuotes skips render on coarse transition')
     assert.equal(countOf('ComposerAttachments'), 0, 'memoized ComposerAttachments skips render on coarse transition')
+    assert.equal(countOf('ContextMeter'), 0, 'memoized ContextMeter skips render on coarse transition')
     assert.equal(countOf('ComposerPlus'), 0, 'memoized ComposerPlus skips render on coarse transition')
     assert.equal(countOf('ComposerVoice'), 0, 'memoized ComposerVoice skips render on coarse transition')
     assert.equal(countOf('SlotEntryView'), 0, 'memoized SlotEntryView skips render on coarse transition')
@@ -594,6 +624,24 @@ test('guarded JS resize fallback skips auto reset on single-line edits and resiz
     simulatedScrollHeight = 24
     act(() => { setReactInputValue(ta, '', 0) })
     assert.equal(ta.style.height, '', 'clearing draft must reset inline height to empty string')
+
+    // Multiline first measurement -> delete newline leaving soft-wrap (48px) -> delete to short (24px) must shrink!
+    writes.length = 0
+    simulatedScrollHeight = 72
+    act(() => { setReactInputValue(ta, 'foo\nbar baz qux quux', 20) })
+    assert.equal(ta.style.height, '72px')
+
+    writes.length = 0
+    simulatedScrollHeight = 48
+    act(() => { setReactInputValue(ta, 'foo bar baz qux quux', 20) })
+    assert.ok(writes.includes('auto'), 'deleting newline must reset height to auto')
+    assert.equal(ta.style.height, '48px')
+
+    writes.length = 0
+    simulatedScrollHeight = 24
+    act(() => { setReactInputValue(ta, 'foo', 3) })
+    assert.ok(writes.includes('auto'), 'deleting soft-wrapped text after multiline start must still reset height to auto')
+    assert.equal(ta.style.height, '24px', 'must shrink back to single-line height instead of staying stuck at 48px')
   } finally {
     mounted.unmount()
   }
@@ -715,6 +763,159 @@ test('imperative bridge (insertTextRef) and submit read/clear ComposerInput text
     assert.equal(ta.value, '', 'submit must clear ComposerInput text')
     assert.equal(mounted.getSendBtn().disabled, true, 'send button must disable after submit clears draft')
   } finally {
+    mounted.unmount()
+  }
+})
+
+function withMemoryLocalStorage(fn) {
+  const prev = globalThis.localStorage
+  const store = new Map()
+  const ls = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(String(k), String(v)) },
+    removeItem: k => { store.delete(String(k)) },
+    clear: () => { store.clear() },
+    get length() { return store.size },
+    key: i => Array.from(store.keys())[i] ?? null,
+  }
+  globalThis.localStorage = ls
+  if (globalThis.window) globalThis.window.localStorage = ls
+  const restore = () => {
+    if (prev === undefined) {
+      delete globalThis.localStorage
+      if (globalThis.window) delete globalThis.window.localStorage
+    } else {
+      globalThis.localStorage = prev
+      if (globalThis.window) globalThis.window.localStorage = prev
+    }
+  }
+  try {
+    const result = fn()
+    if (result && typeof result.finally === 'function') return result.finally(restore)
+    restore()
+    return result
+  } catch (err) {
+    restore()
+    throw err
+  }
+}
+
+test('restoring a saved draft ending with / or @ initializes caret to 0 so trigger menu does not hijack Enter', () => withMemoryLocalStorage(async () => {
+  globalThis.CSS = { supports: () => true }
+  keepDraftText({ chatId: 'sess-1', part: 'sess-1', text: '@Beta' })
+  const mounted = mountComposer({}, { agent: false })
+  try {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    const ta = mounted.getTextarea()
+    assert.equal(ta.value, '@Beta')
+    const menu = findInTree(mounted.container, n => n.getAttribute?.('role') === 'listbox')
+    assert.equal(menu, null, 'trigger menu must NOT open on initial mount for restored @Beta draft')
+
+    await act(async () => {
+      fireReactEvent(ta, 'onKeyDown', { key: 'Enter' })
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    assert.deepEqual(mounted.sent, ['@Beta'], 'Enter on restored @Beta draft must submit instead of selecting menu item')
+  } finally {
+    mounted.unmount()
+    keepDraftText({ chatId: 'sess-1', part: 'sess-1', text: '' })
+  }
+}))
+
+test('submit failure still recovers into FailedSendBar when composer-actions chunk fails to load, and restoreFailedSend deduplicates concurrent clicks', () => withMemoryLocalStorage(async () => {
+  globalThis.CSS = { supports: () => true }
+  __resetComposerActionsCache()
+  globalThis.__loadComposerActions = async () => {
+    throw new Error('chunk 404')
+  }
+  const mounted = mountComposer({
+    onSend: async () => { throw new Error('network timeout') },
+  }, { agent: false })
+  try {
+    const ta = mounted.getTextarea()
+    act(() => { setReactInputValue(ta, 'do not lose this message', 24) })
+    await act(async () => {
+      fireReactEvent(mounted.getSendBtn(), 'onClick')
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    const failedProps = globalThis.__lastFailedSendBarProps
+    assert.ok(Array.isArray(failedProps?.items) && failedProps.items.length === 1, 'failed message must be preserved in FailedSendBar even when composer-actions chunk fails to load')
+    assert.equal(failedProps.items[0].text, 'do not lose this message')
+    const errorBanner = findInTree(mounted.container, n => n.className === 'dsb-composer-error')
+    assert.ok(errorBanner, 'original send failure error must still be displayed')
+
+    // Now defer chunk load and invoke onRestore twice on the failed entry — must only restore once!
+    __resetComposerActionsCache()
+    let releaseChunk
+    let restoreCalls = 0
+    globalThis.__loadComposerActions = (realImport) => new Promise((resolve) => {
+      releaseChunk = async () => {
+        const real = await realImport()
+        resolve({
+          ...real,
+          restoreFailedSendAction(args) {
+            restoreCalls += 1
+            return real.restoreFailedSendAction(args)
+          },
+        })
+      }
+    })
+    const failedEntry = failedProps.items[0]
+    await act(async () => {
+      failedProps.onRestore(failedEntry)
+      failedProps.onRestore(failedEntry)
+      await Promise.resolve()
+    })
+    assert.equal(typeof releaseChunk, 'function', 'expected deferred composer-actions loader to be invoked')
+    assert.equal(restoreCalls, 0)
+    await act(async () => {
+      await releaseChunk()
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    assert.equal(restoreCalls, 1, 'concurrent Restore clicks during chunk load must invoke restoreFailedSendAction only once')
+    assert.equal(ta.value, 'do not lose this message')
+  } finally {
+    delete globalThis.__loadComposerActions
+    __resetComposerActionsCache()
+    mounted.unmount()
+  }
+}))
+
+test('Classic /terminal command deduplicates concurrent submits while composer-actions chunk is loading', async () => {
+  globalThis.CSS = { supports: () => true }
+  __resetComposerActionsCache()
+  let releaseChunk
+  globalThis.__loadComposerActions = (realImport) => new Promise((resolve) => {
+    releaseChunk = () => resolve(realImport())
+  })
+  let terminalOpens = 0
+  const mounted = mountComposer({
+    actions: {
+      canOpenTerminal: () => true,
+      newTerminal: () => { terminalOpens += 1 },
+    },
+  }, { agent: true })
+  try {
+    const ta = mounted.getTextarea()
+    act(() => { setReactInputValue(ta, '/terminal', 9) })
+    // Rapidly trigger submit twice while composer-actions.js is still pending
+    await act(async () => {
+      fireReactEvent(mounted.getSendBtn(), 'onClick')
+      fireReactEvent(mounted.getSendBtn(), 'onClick')
+      await Promise.resolve()
+    })
+    assert.equal(typeof releaseChunk, 'function', 'expected deferred composer-actions loader to be invoked')
+    assert.equal(terminalOpens, 0, 'should not run before chunk resolves')
+    await act(async () => {
+      releaseChunk()
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    assert.equal(terminalOpens, 1, 'concurrent /terminal submits during chunk load must invoke newTerminal only once')
+  } finally {
+    delete globalThis.__loadComposerActions
+    __resetComposerActionsCache()
     mounted.unmount()
   }
 })

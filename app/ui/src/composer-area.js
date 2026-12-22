@@ -534,7 +534,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   } = callbacks
   const initText = textRef.current ?? initialText
   const [text, setText] = useState(initText)
-  const [caret, setCaret] = useState(initText.length)
+  const [caret, setCaret] = useState(0)
   const [menuIndex, setMenuIndex] = useState(0)
   const [dismissedKey, setDismissedKey] = useState(null)
   const [referenceTrigger, setReferenceTrigger] = useState(null)
@@ -544,7 +544,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
   const [, setPortalReady] = useState(false)
 
   const field = useRef(null)
-  const caretRef = useRef(initText.length)
+  const caretRef = useRef(0)
   const mountedRef = useRef(true)
   const sessionIdRef = useRef(sessionId)
   const chatKeyRef = useRef(chatKey)
@@ -653,6 +653,7 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
     if (!value) {
       setH(0)
       prev.height = null
+      prev.baseHeight = null
       prev.newlineCount = 0
       prev.text = ''
       prev.width = width
@@ -672,17 +673,18 @@ export const ComposerInput = /* @__PURE__ */ memo(function ComposerInput({
       const nextHeight = node.scrollHeight
       setH(nextHeight)
       prev.height = nextHeight > 0 ? nextHeight : null
-      if (nextHeight > 0 && newlines === 0 && prev.baseHeight === null) prev.baseHeight = nextHeight
       prev.wrapped = nextHeight > 0 && newlines === 0 && prev.baseHeight !== null && nextHeight > prev.baseHeight
     } else {
       const nextHeight = node.scrollHeight
       if (nextHeight > 0) {
         if (prev.height === null) {
           const clientH = node.clientHeight
-          if (newlines === 0) {
-            prev.baseHeight = clientH > 0 ? clientH : (value.length <= 2 ? nextHeight : prev.baseHeight)
-            prev.wrapped = clientH > 0 && nextHeight > clientH
+          if (clientH > 0) {
+            prev.baseHeight = clientH
+          } else if (newlines === 0 && value.length <= 2) {
+            prev.baseHeight = nextHeight
           }
+          prev.wrapped = newlines === 0 && prev.baseHeight !== null && nextHeight > prev.baseHeight
           prev.height = nextHeight
           if (clientH === 0 || nextHeight > clientH) setH(nextHeight)
         } else if (nextHeight > prev.height) {
@@ -1241,6 +1243,7 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
   const steeringRef = useRef(false)
   const submittingSideRef = useRef(false)
   const submittingNewPartRef = useRef(false)
+  const restoringFailedIdsRef = useRef(null)
   const uploadPromisesRef = useRef(undefined)
   if (uploadPromisesRef.current === undefined) uploadPromisesRef.current = new Map()
   const uploadControllersRef = useRef(undefined)
@@ -2081,6 +2084,14 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
       composerActionsMod.restoreFailedSendAction(args)
       return
     }
+    const lockKey = entry?.id ?? '__restore__'
+    let restoring = restoringFailedIdsRef.current
+    if (!restoring) {
+      restoring = new Set()
+      restoringFailedIdsRef.current = restoring
+    }
+    if (restoring.has(lockKey)) return
+    restoring.add(lockKey)
     const targetKey = chatKeyRef.current
     void ensureComposerActions().then(
       (mod) => {
@@ -2092,7 +2103,9 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
           setError(hostText(failure?.message ?? String(failure)))
         }
       },
-    )
+    ).finally(() => {
+      restoring.delete(lockKey)
+    })
   }, [startAttachmentUpload, persistCurrentQuotes, noteTextEdit, setComposerText])
 
   const runClassicCommand = useCallback(async (line, items = []) => {
@@ -2422,16 +2435,25 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
     // `/目标`, `/权限`, `/导出`, `/反馈`), decorating bare `/permission` and bare `/feedback`
     // with interactive pickers/dialogs and executing host commands via `session-command-run`.
     if (isAgentChat && stagedQuotes.length === 0 && rawValue.startsWith('/')) {
+      if (runningCommandForRef.current === originChatKey) return
+      runningCommandForRef.current = originChatKey
+      const submitEditSeq = draftEditSeqRef.current
+      const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
+      let handled = false
       try {
         const mod = await ensureComposerActions()
-        const handled = await mod.tryClassicSubmitCommandAction({
+        if (!mountedRef.current || chatKeyRef.current !== originChatKey || draftEditSeqRef.current !== submitEditSeq) {
+          return
+        }
+        handled = await mod.tryClassicSubmitCommandAction({
           rawValue,
           items,
           originChatId,
           originChatKey,
           originSessionId,
+          submitEditSeq,
+          startDraftRev,
           actions,
-          runningCommandForRef,
           commandsLoadedForRef,
           classicCommandsRef,
           ensureClassicCommands,
@@ -2452,13 +2474,15 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
           writeDraft,
           revokeUrl,
         })
-        if (handled) return
       } catch (failure) {
         if (mountedRef.current && chatKeyRef.current === originChatKey) {
           setError(hostText(failure?.message ?? String(failure)))
         }
         return
+      } finally {
+        if (runningCommandForRef.current === originChatKey) runningCommandForRef.current = null
       }
+      if (handled) return
     }
     const sentAt = Date.now()
     const files = draftFilesOf(items)
@@ -2575,7 +2599,69 @@ export const Composer = /* @__PURE__ */ memo(function Composer({
         uploadResultsRef.current.delete(item.id)
       }
     } catch (failure) {
-      const mod = await ensureComposerActions()
+      let mod
+      try {
+        mod = await ensureComposerActions()
+      } catch {
+        const effectiveRequestId = typeof failure?.details?.requestId === 'string' && failure.details.requestId.trim() !== ''
+          ? failure.details.requestId.trim()
+          : request.requestId
+        const { confirmed } = finishInFlightSend(originChatKey, requestId, {
+          succeeded: false,
+          confirmedRequestId: effectiveRequestId,
+          unconfirm: failure?.code === 'bot/unavailable',
+        })
+        if (confirmed) {
+          for (const item of items) {
+            if (!item.previewUrl) continue
+            ownedUrlsRef.current.delete(item.previewUrl)
+            if (!heldFailedUrls.has(item.previewUrl) && !inFlightUrls.has(item.previewUrl)) revokeUrl(item.previewUrl)
+          }
+          return
+        }
+        const errMsg = hostText(failure?.message ?? String(failure))
+        const failedItems = items.map((item) => {
+          const settled = uploadResultsRef.current.get(item.id)
+          uploadResultsRef.current.delete(item.id)
+          if (settled) return { ...item, ...settled }
+          return item.status === 'uploading'
+            ? { ...item, status: 'error', progress: 0, stagedId: null, uploadError: errMsg }
+            : { ...item }
+        })
+        for (const item of failedItems) {
+          if (item.previewUrl) ownedUrlsRef.current.delete(item.previewUrl)
+        }
+        const failedEntry = {
+          id: `fail-${++failedSendSeq}-${createSendRequestId().slice(0, 8)}`,
+          request,
+          requestId: effectiveRequestId,
+          text: value,
+          rawText: rawValue,
+          quotes: stagedQuotes.map(item => ({ quote: item.quote, note: item.note ?? '' })),
+          items: failedItems,
+          ...(mode ? { mode } : {}),
+          error: errMsg,
+          ...(failure?.code ? { code: failure.code } : {}),
+          phase: request.phase ?? DELIVERY_PHASE.NOT_DELIVERED,
+          transport: true,
+          time: sentAt,
+        }
+        const persistedFailed = pushFailedSend(originChatKey, failedEntry)
+        const live = liveDraftsByChat.get(originChatKey)
+        if (!persistedFailed && live?.isEmpty?.()) {
+          live.restoreFailed({
+            text: rawText,
+            quotes: stagedQuotes,
+            items: failedItems,
+            draft: { ...draft, files: draftFilesOf(failedItems) },
+            errMsg,
+            pendingSend: null,
+          })
+        } else if (isLive()) {
+          setError(errMsg)
+        }
+        return
+      }
       mod.handleSubmitFailureAction({
         failure,
         request,

@@ -314,8 +314,9 @@ export async function tryClassicSubmitCommandAction({
   originChatId,
   originChatKey,
   originSessionId,
+  submitEditSeq,
+  startDraftRev,
   actions,
-  runningCommandForRef,
   commandsLoadedForRef,
   classicCommandsRef,
   ensureClassicCommands,
@@ -374,60 +375,52 @@ export async function tryClassicSubmitCommandAction({
     }
   }
   if (typeof actions?.runSessionCommand !== 'function') return false
-  if (runningCommandForRef.current === originChatKey) return true
-  runningCommandForRef.current = originChatKey
-  let fellThrough = false
-  try {
-    const submitEditSeq = draftEditSeqRef.current
-    const startDraftRev = originChatId ? (draftRevision(originChatId) ?? 0) : null
-    const commands = commandsLoadedForRef.current === originSessionId
-      ? classicCommandsRef.current
-      : await ensureClassicCommands()
-    const resolved = resolveClassicCommand(rawToken, commands)
-    if (resolved) {
-      if (!hasArgs && items.length === 0 && resolved.name === 'permission') {
-        setComposerText('', { caret: 0 })
-        if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
-        openPermissionPicker()
-        return true
-      }
-      if (!hasArgs && items.length === 0 && resolved.name === 'feedback') {
-        setComposerText('', { caret: 0 })
-        if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
-        openSessionFeedback()
-        return true
-      }
-      const canonicalLine = `/${resolved.name}${rest}`
-      const ok = await runClassicCommand(canonicalLine, items)
-      if (ok) {
-        const untouchedLive = mountedRef.current
-          && chatKeyRef.current === originChatKey
-          && draftEditSeqRef.current === submitEditSeq
-        if (untouchedLive) {
-          for (const item of items) {
-            if (item.previewUrl) {
-              ownedUrlsRef.current.delete(item.previewUrl)
-              revokeUrl(item.previewUrl)
-            }
+  const editSeq = submitEditSeq ?? draftEditSeqRef.current
+  const draftRev = startDraftRev !== undefined ? startDraftRev : (originChatId ? (draftRevision(originChatId) ?? 0) : null)
+  const commands = commandsLoadedForRef.current === originSessionId
+    ? classicCommandsRef.current
+    : await ensureClassicCommands()
+  const resolved = resolveClassicCommand(rawToken, commands)
+  if (resolved) {
+    if (!hasArgs && items.length === 0 && resolved.name === 'permission') {
+      setComposerText('', { caret: 0 })
+      if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
+      openPermissionPicker()
+      return true
+    }
+    if (!hasArgs && items.length === 0 && resolved.name === 'feedback') {
+      setComposerText('', { caret: 0 })
+      if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
+      openSessionFeedback()
+      return true
+    }
+    const canonicalLine = `/${resolved.name}${rest}`
+    const ok = await runClassicCommand(canonicalLine, items)
+    if (ok) {
+      const untouchedLive = mountedRef.current
+        && chatKeyRef.current === originChatKey
+        && draftEditSeqRef.current === editSeq
+      if (untouchedLive) {
+        for (const item of items) {
+          if (item.previewUrl) {
+            ownedUrlsRef.current.delete(item.previewUrl)
+            revokeUrl(item.previewUrl)
           }
-          attachmentsRef.current = []
-          setComposerText('', { caret: 0 })
-          setAttachments([])
-          if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
-        } else if (originChatId && (draftRevision(originChatId) ?? 0) === startDraftRev) {
-          writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
         }
+        attachmentsRef.current = []
+        setComposerText('', { caret: 0 })
+        setAttachments([])
+        if (originChatId) writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
+      } else if (originChatId && (draftRevision(originChatId) ?? 0) === draftRev) {
+        writeDraft({ chatId: originChatId, part: originSessionId, text: '', files: [] })
       }
-      return true
     }
-    if (!mountedRef.current || chatKeyRef.current !== originChatKey || draftEditSeqRef.current !== submitEditSeq) {
-      return true
-    }
-    fellThrough = true
-  } finally {
-    if (runningCommandForRef.current === originChatKey) runningCommandForRef.current = null
+    return true
   }
-  return !fellThrough
+  if (!mountedRef.current || chatKeyRef.current !== originChatKey || draftEditSeqRef.current !== editSeq) {
+    return true
+  }
+  return false
 }
 
 export function handleSubmitFailureAction({
