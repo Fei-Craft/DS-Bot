@@ -1146,3 +1146,175 @@ test('resolveRelayCloudIssuer caches HTTP 404 responses for /v1/auth-info', asyn
   assert.equal(second, 'https://auth.dsbot.app')
   assert.equal(hits, 1, '404 auth-info response should be cached across reconnects')
 })
+
+test('paired browsers are isolated from Classic DSH Agent send, cards, state, and feed while phones and Bot chats still work', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-browser-agent-iso-'))
+  const agentSessionId = 'agent-s1'
+  const agentId = 'a1'
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    ...TEAM,
+    agents: {
+      [agentId]: { id: agentId, name: 'DSH Agent', sessions: [agentSessionId], createdAt: 1 },
+    },
+    questions: {
+      [agentSessionId]: { id: 'q-agent', callId: 'c-qa', callSessionId: agentSessionId, question: 'Agent question?', options: ['Yes'], askedAt: 1 },
+      m1: { id: 'q-bot', callId: 'c-qb', callSessionId: 'm1', question: 'Bot question?', options: ['Yes'], askedAt: 1 },
+    },
+    views: {
+      [agentSessionId]: { id: 'v-agent', callId: 'c-va', callSessionId: agentSessionId, title: 'Agent view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
+      m1: { id: 'v-bot', callId: 'c-vb', callSessionId: 'm1', title: 'Bot view', view: { type: 'text', value: 'hi' }, askedAt: 1 },
+    },
+  }))
+
+  const prompts = []
+  const followups = []
+  const sessionEvents = new Map()
+  const ctx = fakeContext()
+  ctx.workspaceRegistry = { get: () => undefined, list: () => [] }
+  ctx.sessionController = {
+    prompt: async (request) => {
+      prompts.push(request)
+      const list = sessionEvents.get(request.sessionId) ?? []
+      list.push({ type: 'user/message', seq: list.length + 1, data: { id: `u-${list.length + 1}`, content: request.content, source: { kind: 'user', rpcId: request.requestId } } })
+      sessionEvents.set(request.sessionId, list)
+      return { accepted: true }
+    },
+    resolveAgent: async (sessionId) => ({
+      agent: {
+        id: sessionId,
+        session: { id: sessionId, seq: 1 },
+        followup: (msg) => followups.push({ sessionId, msg }),
+      },
+    }),
+    page: async () => ({ records: [], hasMore: false }),
+  }
+  ctx.sessions = {
+    get: (id) => ({ id, snapshotEvents: () => [...(sessionEvents.get(id) ?? [])] }),
+    flush: async () => true,
+  }
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+  const rt = apply(ctx, { home, github: false })
+  const call = async (endpoint, payload) => (await (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json())
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  // Expose live agent activity in state to verify browser filtering on both state and live feed.
+  rt.agentWorkView = () => ({ [agentId]: { tool: 'bash', said: 'running' } })
+  rt.turnsView = () => ({ [agentSessionId]: 1000, m1: 2000 })
+  rt.steeredView = () => ({ [agentSessionId]: 1001, m1: 2001 })
+
+  await call('phone-set', { server: server.url, on: true })
+  await until(() => call('state', {}), state => state.value.phone.status === 'online')
+
+  const pairBrowser = await call('phone-pair', {})
+  const browserOffer = parsePairingUri(pairBrowser.value.pairing.browserUri)
+  const browserLink = phone(browserOffer, { pairingCode: browserOffer.code, name: 'Chrome' })
+  await browserLink.client.connect()
+
+  const pairPhone = await call('phone-pair', {})
+  const phoneOffer = parsePairingUri(pairPhone.value.pairing.uri)
+  const phoneLink = phone(phoneOffer, { pairingCode: phoneOffer.code, name: 'Pixel' })
+  await phoneLink.client.connect()
+
+  // 1. State hides Classic DSH Agent metadata, live work, and cards from paired browsers,
+  //    while paired phones keep full Classic DSH Agent access.
+  const browserState = await browserLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(browserState.ok, true)
+  assert.deepEqual(browserState.value.agents, [])
+  assert.deepEqual(browserState.value.work.agents, {})
+  assert.equal(Object.hasOwn(browserState.value.work.turns, agentSessionId), false)
+  assert.equal(browserState.value.work.turns.m1, 2000)
+  assert.equal(Object.hasOwn(browserState.value.work.steered, agentSessionId), false)
+  assert.equal(browserState.value.work.steered.m1, 2001)
+  assert.equal(Object.hasOwn(browserState.value.questions, agentSessionId), false)
+  assert.equal(browserState.value.questions.m1.id, 'q-bot')
+  assert.equal(Object.hasOwn(browserState.value.views, agentSessionId), false)
+  assert.equal(browserState.value.views.m1.id, 'v-bot')
+
+  const phoneState = await phoneLink.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(phoneState.ok, true)
+  assert.equal(phoneState.value.agents.length, 1)
+  assert.deepEqual(phoneState.value.agents[0].sessions, [agentSessionId])
+  assert.deepEqual(phoneState.value.work.agents[agentId], { tool: 'bash', said: 'running' })
+  assert.equal(phoneState.value.questions[agentSessionId].id, 'q-agent')
+  assert.equal(phoneState.value.views[agentSessionId].id, 'v-agent')
+
+  // 2. Paired browser is refused on `send` (steer & queue) targeting a Classic DSH Agent
+  //    session or an unowned raw DSH session, and `sessionController.prompt` is never called.
+  const deniedExpected = {
+    ok: false,
+    error: { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} },
+  }
+  const browserAgentEndpoints = [
+    ['send', { sessionId: agentSessionId, text: 'hijack steer', mode: 'steer' }],
+    ['send', { sessionId: agentSessionId, text: 'hijack queue', mode: 'queue' }],
+    ['send', { sessionId: ` ${agentSessionId} `, text: 'hijack trimmed' }],
+    ['send', { sessionId: 'raw-unadopted-dsh-session', text: 'hijack raw' }],
+    ['answer-question', { sessionId: agentSessionId, questionId: 'q-agent', answer: 'Yes' }],
+    ['answer-question', { sessionId: 'm1', questionId: 'q-agent', answer: 'Yes' }],
+    ['dismiss-question', { sessionId: agentSessionId }],
+    ['dismiss-question', { questionId: 'q-agent' }],
+    ['view-reply', { sessionId: agentSessionId, viewId: 'v-agent', action: 'ok', values: {} }],
+    ['view-reply', { sessionId: 'm1', viewId: 'v-agent', action: 'ok', values: {} }],
+    ['dismiss-view', { sessionId: agentSessionId }],
+    ['dismiss-view', { viewId: 'v-agent' }],
+    ['image', { sessionId: agentSessionId, attachmentId: 'att-1' }],
+    ['file-download', { sessionId: agentSessionId, attachmentId: 'att-1' }],
+    ['markdown-image', { sessionId: agentSessionId, path: 'plot.png' }],
+    ['file-text', { file: { attachmentId: 'att-1', sessionId: agentSessionId } }],
+    ['btw-delete', { sessionId: agentSessionId, cardId: 'card-1' }],
+    ['side-new', { sessionId: agentSessionId }],
+    ['side-ask', { sessionId: agentSessionId, text: 'leak context' }],
+    ['chat', { botId: agentSessionId }],
+    ['chat', { botId: agentId }],
+    ['stop-chat', { botId: agentSessionId }],
+    ['stop-chat', { botId: agentId }],
+    ['schedule-delete', { sessionId: agentSessionId, id: 'sched-1' }],
+    ['schedule-pause', { sessionId: agentSessionId, id: 'sched-1', active: false }],
+  ]
+  for (const [endpoint, payload] of browserAgentEndpoints) {
+    const res = await browserLink.client.rpc('bot', { endpoint, payload })
+    assert.deepEqual(res, deniedExpected, `browser must be refused ${endpoint} with ${JSON.stringify(payload)}`)
+  }
+  assert.equal(prompts.length, 0, 'blocked browser sends must never invoke sessionController.prompt')
+  assert.equal(followups.length, 0, 'blocked browser card replies must never invoke agent.followup')
+  assert.ok(rt.state.questions[agentSessionId], 'blocked browser dismiss-question must not clear agent question')
+  assert.ok(rt.state.views[agentSessionId], 'blocked browser dismiss-view must not clear agent view')
+
+  // 3. `send-confirmed` feed events for Classic DSH Agent sessions must not leak sessionId to browsers.
+  const browserEvents = []
+  const phoneEvents = []
+  const offB = browserLink.client.onEvent(e => browserEvents.push(e))
+  const offP = phoneLink.client.onEvent(e => phoneEvents.push(e))
+
+  // 4. Paired phone can still send to the Classic DSH Agent session.
+  const phoneAgentSend = await phoneLink.client.rpc('bot', {
+    endpoint: 'send',
+    payload: { sessionId: agentSessionId, text: 'hello from phone', requestId: 'req-phone-agent' },
+  })
+  assert.equal(phoneAgentSend.ok, true)
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].sessionId, agentSessionId)
+
+  await until(() => phoneEvents.find(e => e.event === 'send-confirmed' && e.data?.sessionId === agentSessionId), Boolean)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(
+    browserEvents.some(e => e.event === 'send-confirmed' && JSON.stringify(e.data).includes(agentSessionId)),
+    false,
+    'browser must never receive Classic DSH Agent sessionId in send-confirmed feed events',
+  )
+  offB()
+  offP()
+
+  // 5. Paired browser can still send to a Bot session normally.
+  const browserBotSend = await browserLink.client.rpc('bot', {
+    endpoint: 'send',
+    payload: { sessionId: 'm1', text: 'hello bot from browser', requestId: 'req-browser-bot' },
+  })
+  assert.equal(browserBotSend.ok, true)
+  assert.equal(prompts.length, 2)
+  assert.equal(prompts[1].sessionId, 'm1')
+
+  await browserLink.client.close()
+  await phoneLink.client.close()
+})

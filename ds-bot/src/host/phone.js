@@ -235,48 +235,132 @@ export function remoteAccessError(device, endpoint) {
   return computerOnlyError(endpoint) ?? unclassifiedRemoteError(endpoint)
 }
 
-// A browser may not open DSH Agent chats, so it may not read their media or answer their approvals either.
-const AGENT_MEDIA = new Set(['image', 'file-download', 'markdown-image'])
+// A browser may not open DSH Agent chats, so it may not send to them, read their
+// media, answer their approvals/cards, or observe their sessions in state/feed.
 const BROWSER_DENIED = { code: 'bot/refused', message: 'Not available from a browser. Use the phone app or the computer.', details: {} }
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
-export function remoteState(state, { browser = false } = {}) {
+const REMOTE_LOCAL_FIELDS = [
+  'api',
+  'telemetryPrompt',
+  'releaseNotes',
+  'userQuestions',
+  'sessionQueues',
+  'sideAppOpens',
+  'corruptSessions',
+  'cloudAuth',
+]
+const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening']
+const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards']
+
+function omitKeys(record, predicate) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return { changed: false, value: record }
+  let changed = false
+  const out = {}
+  for (const [key, val] of Object.entries(record)) {
+    if (predicate(key)) {
+      changed = true
+      continue
+    }
+    out[key] = val
+  }
+  return { changed, value: changed ? out : record }
+}
+
+export function remoteState(state, { browser = false, isAgentSession } = {}) {
   if (!state || typeof state !== 'object') return state
   let next = state
-  if (Object.hasOwn(next, 'userQuestions') || Object.hasOwn(next, 'sessionQueues') || Object.hasOwn(next, 'cloudAuth')) {
-    next = { ...next }
-    delete next.userQuestions
-    delete next.sessionQueues
-    delete next.cloudAuth
+  const ensureCopy = () => {
+    if (next === state) next = { ...state }
+  }
+  for (const field of REMOTE_LOCAL_FIELDS) {
+    if (Object.hasOwn(next, field)) {
+      ensureCopy()
+      delete next[field]
+    }
   }
   if (next.phone && typeof next.phone === 'object') {
+    let phoneChanged = false
     const phone = { ...next.phone }
-    delete phone.pairing
-    delete phone.customServer
-    delete phone.ssh
-    delete phone.probe
-    delete phone.tailscale
-    delete phone.listening
-    next = { ...next, phone }
-  }
-  if (Array.isArray(next.work?.approvals)) {
-    let changed = false
-    const approvals = []
-    for (const entry of next.work.approvals) {
-      if (browser && entry?.botId === undefined) {
-        changed = true
-        continue
-      }
-      if (entry && Object.hasOwn(entry, 'alwaysAllow')) {
-        const { alwaysAllow: _, ...rest } = entry
-        approvals.push(rest)
-        changed = true
-      } else {
-        approvals.push(entry)
+    for (const field of REMOTE_PHONE_LOCAL_FIELDS) {
+      if (Object.hasOwn(phone, field)) {
+        delete phone[field]
+        phoneChanged = true
       }
     }
-    if (changed) {
-      next = { ...next, work: { ...next.work, approvals } }
+    if (phoneChanged) {
+      ensureCopy()
+      next.phone = phone
+    }
+  }
+  const agentSessionIds = new Set()
+  if (browser && Array.isArray(next.agents)) {
+    for (const agent of next.agents) {
+      if (Array.isArray(agent?.sessions)) {
+        for (const sid of agent.sessions) {
+          if (typeof sid === 'string' && sid !== '') agentSessionIds.add(sid)
+        }
+      }
+    }
+    if (next.agents.length > 0) {
+      ensureCopy()
+      next.agents = []
+    }
+  }
+  const isAgent = browser
+    ? (id) => typeof id === 'string' && id !== '' && (agentSessionIds.has(id) || isAgentSession?.(id) === true)
+    : () => false
+  if (browser) {
+    for (const mapKey of BROWSER_SESSION_CARD_MAPS) {
+      const filtered = omitKeys(next[mapKey], isAgent)
+      if (filtered.changed) {
+        ensureCopy()
+        next[mapKey] = filtered.value
+      }
+    }
+  }
+  if (next.work && typeof next.work === 'object') {
+    let work = next.work
+    const ensureWorkCopy = () => {
+      if (work === next.work) work = { ...next.work }
+    }
+    if (browser && work.agents && typeof work.agents === 'object' && Object.keys(work.agents).length > 0) {
+      ensureWorkCopy()
+      work.agents = {}
+    }
+    if (browser) {
+      for (const mapKey of ['turns', 'steered']) {
+        const filtered = omitKeys(work[mapKey], isAgent)
+        if (filtered.changed) {
+          ensureWorkCopy()
+          work[mapKey] = filtered.value
+        }
+      }
+    }
+    if (Array.isArray(work.approvals)) {
+      let approvalsChanged = false
+      const approvals = []
+      for (const entry of work.approvals) {
+        if (browser && (entry?.botId === undefined || isAgent(entry?.sessionId) || isAgent(entry?.ownerSessionId))) {
+          approvalsChanged = true
+          continue
+        }
+        if (entry && Object.hasOwn(entry, 'alwaysAllow')) {
+          const { alwaysAllow: _, ...rest } = entry
+          approvals.push(rest)
+          approvalsChanged = true
+        } else {
+          approvals.push(entry)
+        }
+      }
+      if (approvalsChanged) {
+        ensureWorkCopy()
+        work.approvals = approvals
+      }
+    }
+    if (work !== next.work) {
+      ensureCopy()
+      next.work = work
     }
   }
   return next
@@ -496,6 +580,23 @@ export function install(rt, {
     for (const entry of pending) running.emit('stream', entry)
   }
 
+  const isAgentTarget = (raw) => {
+    if (typeof raw !== 'string') return false
+    const trimmed = raw.trim()
+    if (trimmed === '') return false
+    if (rt.agentOf?.(raw) !== undefined || (trimmed !== raw && rt.agentOf?.(trimmed) !== undefined)) return true
+    if (rt.agentById?.(raw) !== undefined || (trimmed !== raw && rt.agentById?.(trimmed) !== undefined)) return true
+    const agents = rt.state?.agents
+    if (agents && typeof agents === 'object') {
+      for (const agent of Object.values(agents)) {
+        if (!agent || typeof agent !== 'object') continue
+        if (agent.id === raw || agent.id === trimmed) return true
+        if (Array.isArray(agent.sessions) && (agent.sessions.includes(raw) || (trimmed !== raw && agent.sessions.includes(trimmed)))) return true
+      }
+    }
+    return false
+  }
+
   // Forwards one feed event to the connected devices. Live rapid stream deltas are
   // coalesced per attempt (see the flush helpers above); replayed frames bypass the
   // buffers because they carry the accumulated text as one snapshot, and buffering
@@ -531,9 +632,14 @@ export function install(rt, {
           flushAllStreams(running)
         }
         if (event === 'live') {
-          running.emit(event, remoteState(payload, { browser: true }), (targetDeviceId) => {
+          running.emit(event, remoteState(payload, { browser: true, isAgentSession: isAgentTarget }), (targetDeviceId) => {
             const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
-            return remoteState(payload, { browser: target?.kind !== 'phone' })
+            return remoteState(payload, { browser: target?.kind !== 'phone', isAgentSession: isAgentTarget })
+          })
+        } else if (event === 'send-confirmed' && isAgentTarget(payload?.sessionId)) {
+          running.emit(event, {}, (targetDeviceId) => {
+            const target = registry.list().find(entry => entry.deviceId === targetDeviceId)
+            return target?.kind === 'phone' ? payload : {}
           })
         } else {
           running.emit(event, payload)
@@ -747,12 +853,68 @@ export function install(rt, {
   // When the call carries `state` (the payload the phone would send `state`) and
   // it moved the team, the reply carries the new state too — one round trip
   // through the relay instead of waiting for the revision event and a read.
+  const isTeamChatTarget = (raw) => {
+    if (typeof raw !== 'string' || raw === '') return false
+    if (isAgentTarget(raw)) return false
+    return rt.botOf?.(raw) !== undefined
+      || rt.chatOwners?.has?.(raw) === true
+      || rt.selfOf?.(raw) !== undefined
+      || rt.roomOf?.(raw) !== undefined
+      || rt.roomOwners?.has?.(raw) === true
+      || rt.pastOwners?.has?.(raw) === true
+      || rt.taskOwners?.has?.(raw) === true
+  }
+  const payloadTargetsAgent = (payload) => {
+    if (!payload || typeof payload !== 'object') return false
+    if (isAgentTarget(payload.sessionId)
+      || isAgentTarget(payload.parent)
+      || isAgentTarget(payload.botId)
+      || isAgentTarget(payload.target)
+      || isAgentTarget(payload.agentId)
+      || isAgentTarget(payload.file?.sessionId)) {
+      return true
+    }
+    if (Array.isArray(payload.items)) {
+      for (const item of payload.items) {
+        if (item && typeof item === 'object' && (isAgentTarget(item.botId) || isAgentTarget(item.sessionId))) return true
+      }
+    }
+    if (Array.isArray(payload.ancestors)) {
+      for (const hop of payload.ancestors) {
+        if (typeof hop === 'string' ? isAgentTarget(hop) : isAgentTarget(hop?.sessionId)) return true
+      }
+    }
+    return false
+  }
+  const agentCardDenied = (endpoint, payload) => {
+    if (endpoint === 'answer-question' || endpoint === 'dismiss-question') {
+      const cardId = typeof payload?.questionId === 'string' && payload.questionId !== ''
+        ? payload.questionId
+        : (typeof payload?.id === 'string' ? payload.id : '')
+      if (cardId !== '') {
+        for (const [sid, card] of Object.entries(rt.state?.questions ?? {})) {
+          if (card?.id === cardId && isAgentTarget(sid)) return true
+        }
+      }
+    }
+    if (endpoint === 'view-reply' || endpoint === 'dismiss-view') {
+      const cardId = typeof payload?.viewId === 'string' && payload.viewId !== ''
+        ? payload.viewId
+        : (typeof payload?.id === 'string' ? payload.id : '')
+      if (cardId !== '') {
+        for (const [sid, card] of Object.entries(rt.state?.views ?? {})) {
+          if (card?.id === cardId && isAgentTarget(sid)) return true
+        }
+      }
+    }
+    return false
+  }
   const agentApprovalDenied = (endpoint, payload) => {
     if (endpoint !== 'approval-answer') return false
     const id = String(payload?.id ?? '')
     if (id === '') return false
     const entry = rt.approvalById?.(id) ?? rt.approvalsView?.()?.find(item => item.id === id)
-    return entry !== undefined && (entry.botId === undefined || rt.agentOf?.(entry.sessionId) !== undefined || rt.agentOf?.(entry.ownerSessionId) !== undefined)
+    return entry !== undefined && (entry.botId === undefined || isAgentTarget(entry.sessionId) || isAgentTarget(entry.ownerSessionId))
   }
   const hasParentArg = payload => payload?.parent !== undefined && payload?.parent !== null && String(payload.parent).trim() !== ''
   const agentAccessError = (device, endpoint, payload) => {
@@ -767,13 +929,20 @@ export function install(rt, {
         ? BROWSER_DENIED
         : { code: 'bot/refused', message: 'Session logs are read on the computer', details: {} }
     }
-    if (device.kind !== 'phone'
-      && ((AGENT_MEDIA.has(endpoint) && (
-        rt.agentOf?.(String(payload?.sessionId ?? '')) !== undefined
-        || rt.agentOf?.(String(payload?.parent ?? '')) !== undefined
-      ))
-        || agentApprovalDenied(endpoint, payload))) {
-      return BROWSER_DENIED
+    if (device.kind !== 'phone') {
+      if (payloadTargetsAgent(payload) || agentApprovalDenied(endpoint, payload) || agentCardDenied(endpoint, payload)) {
+        return BROWSER_DENIED
+      }
+      // Browsers may only send into DS Bot or Group chats — never into Classic DSH Agent
+      // sessions or unadopted standalone DSH sessions.
+      if (endpoint === 'send'
+        && typeof payload?.sessionId === 'string'
+        && payload.sessionId.trim() !== ''
+        && typeof rt.botOf === 'function'
+        && typeof rt.roomOf === 'function'
+        && !isTeamChatTarget(payload.sessionId)) {
+        return BROWSER_DENIED
+      }
     }
     return undefined
   }
@@ -783,8 +952,11 @@ export function install(rt, {
     const device = typeof deviceId === 'string' && deviceId !== ''
       ? registry.list().find(entry => entry.deviceId === deviceId)
       : undefined
-    const denied = remoteAccessError(device, endpoint) ?? agentAccessError(device, endpoint, params?.payload)
-    if (denied !== undefined) return { ok: false, error: denied }
+    const remoteDenied = remoteAccessError(device, endpoint)
+    if (remoteDenied !== undefined) return { ok: false, error: remoteDenied }
+    await rt.load?.()
+    const agentDenied = agentAccessError(device, endpoint, params?.payload)
+    if (agentDenied !== undefined) return { ok: false, error: agentDenied }
     const browser = device.kind !== 'phone'
     if (endpoint === 'push-register') {
       const payload = params?.payload ?? {}
@@ -817,7 +989,7 @@ export function install(rt, {
       supportsBinary,
     })
     const result = endpoint === 'state' && answer?.ok === true
-      ? { ...answer, value: remoteState(answer.value, { browser }) }
+      ? { ...answer, value: remoteState(answer.value, { browser, isAgentSession: isAgentTarget }) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
         : answer
@@ -827,7 +999,7 @@ export function install(rt, {
     const wrap = (payload) => (rawBytes !== undefined ? withBinary(payload, rawBytes) : payload)
     if (wanted === undefined || result?.ok !== true || rt.state.revision === before) return wrap(result)
     const state = await serve('state', wanted, signal, { deviceId: device.deviceId }).then(answer => (answer?.ok === true ? answer.value : undefined), () => undefined)
-    return wrap(state === undefined ? result : { ...result, state: remoteState(state, { browser }) })
+    return wrap(state === undefined ? result : { ...result, state: remoteState(state, { browser, isAgentSession: isAgentTarget }) })
   }
 
   const clearDirectRetry = () => {
