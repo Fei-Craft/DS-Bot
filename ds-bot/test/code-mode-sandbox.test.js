@@ -639,6 +639,59 @@ describe('code-mode sandbox host and worker', () => {
     assert.ok(nearLimit >= 2, `only ${nearLimit} MiB fitted`)
   })
 
+  it('ends a script that put endless code where its result, its writes or its error are read', async () => {
+    const spin = '{ while (true) {} }'
+    const run = code => pool.run({
+      code,
+      bindings: [{ path: ['read'], toolName: 'read' }],
+      limits: { cpuMs: 150 },
+      onToolCall: async () => ({ value: { ok: true }, isExecuteResult: true }),
+      signal: AbortSignal.timeout(10_000),
+    }).result
+
+    // The writes are read after the script's limits are lifted, so none of its code may run there.
+    for (const trap of [
+      `Object.prototype.toJSON = () => ${spin}`,
+      `Array.prototype.toJSON = () => ${spin}`,
+      `Array.from = () => ${spin}`,
+      `Map.prototype.values = Map.prototype.forEach = () => ${spin}`,
+      `for (const field of ['op', 'json', 'desc', 'length', '0']) Object.defineProperty(Object.prototype, field, { get() ${spin}, set() {} })`,
+      `const set = Map.prototype.set; Map.prototype.set = function (key, value) { return set.call(this, key, value?.op ? { get op() ${spin} } : value) }`,
+    ]) {
+      for (const [end, status] of [['return 1', 'completed'], ['exit()', 'exited']]) {
+        const res = await run(`store('k', 1); ${trap}; store('late', 2); ${end}`)
+        assert.equal(res.status, status, `${trap}; ${end}: ${JSON.stringify(res.error)}`)
+        assert.deepEqual(res.storeOps, [
+          { op: 'set', key: 'k', json: '1', desc: '' },
+          { op: 'set', key: 'late', json: '2', desc: '' },
+        ], `${trap}; ${end}`)
+      }
+    }
+
+    // A result and a tool's answer can only be read by running such code, within the step limit.
+    for (const code of [
+      `return { toJSON() ${spin} }`,
+      `return { get value() ${spin} }`,
+      `Object.defineProperty(Object.prototype, 'then', { get() ${spin} }); await tools.read({}); return 1`,
+    ]) {
+      const res = await run(code)
+      assert.deepEqual([res.status, res.error?.origin], ['failed', 'interrupted'], `${code}: ${JSON.stringify(res)}`)
+      assert.match(res.error.message, /CPU step limit exceeded/i)
+    }
+
+    for (const code of [
+      `throw { get message() ${spin} }`,
+      `throw new Proxy({}, { get() ${spin} })`,
+      `throw { get message() { const kept = []; while (true) kept.push('x'.repeat(1000) + kept.length) } }`,
+    ]) {
+      const res = await run(code)
+      assert.equal(res.status, 'failed', `${code}: ${JSON.stringify(res)}`)
+    }
+
+    const healthy = await run('return (await tools.read({})).ok')
+    assert.deepEqual([healthy.status, healthy.returnValue], ['completed', true])
+  })
+
   it('attributes 1-based line/column, settled tool, and toolUseId on uncaught errors', async () => {
     // 1. Sync throw on exact line 3
     const syncRun = pool.run({

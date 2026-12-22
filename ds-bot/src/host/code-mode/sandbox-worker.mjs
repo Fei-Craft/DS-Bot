@@ -25,6 +25,10 @@ const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
 const DEFAULT_DRY_RUN_MAX_CALLS = 128
 const MEM_USED_RE = /^memory used\s+\d+\s+(\d+)/m
 const MEM_CHECK_INTERVAL_MS = 10
+// Reading an error after the script failed: enough for any real error, and an end for one
+// whose getters never return or keep allocating.
+const ERROR_READ_MS = 1000
+const ERROR_READ_HEAP_BYTES = 16 * 1024 * 1024
 
 function readMemoryUsedBytes(rt) {
   try {
@@ -647,6 +651,11 @@ ${DESCRIBE_TOOL_SOURCE}
   const initialStoreKeys = new Set()
   let storeTotalBytes = 0
   const storeOpsByKey = new Map()
+  // The writes are read once the script is over and its limits no longer apply. These are the
+  // built-ins from before the script ran: it can replace the ones on Map.prototype.
+  const mapSet = Function.prototype.call.bind(Map.prototype.set)
+  const mapDelete = Function.prototype.call.bind(Map.prototype.delete)
+  const mapForEach = Function.prototype.call.bind(Map.prototype.forEach)
 
   if (config.storeSnapshot && typeof config.storeSnapshot === 'object') {
     const snapKeys = Object.keys(config.storeSnapshot)
@@ -688,11 +697,11 @@ ${DESCRIBE_TOOL_SOURCE}
         storeMap.delete(key)
       }
       if (initialStoreKeys.has(key)) {
-        storeOpsByKey.set(key, { op: 'delete', key })
+        mapSet(storeOpsByKey, key, { op: 'delete', key, json: undefined, desc: undefined })
       } else {
         // Never emit a delete op for a transient key created and deleted within this script,
         // so concurrent scripts creating the same key are never clobbered.
-        storeOpsByKey.delete(key)
+        mapDelete(storeOpsByKey, key)
       }
       return
     }
@@ -723,7 +732,7 @@ ${DESCRIBE_TOOL_SOURCE}
     storeTotalBytes = nextTotal
     // Keep only the already-serialized JSON string in storeOpsByKey so guest heap
     // is never doubled by a duplicate parsed object graph and binary-slot IPC lifts it zero-copy.
-    storeOpsByKey.set(key, { op: 'set', key, json, desc: safeDesc })
+    mapSet(storeOpsByKey, key, { op: 'set', key, json, desc: safeDesc })
   }
 
   function storeKeys() {
@@ -775,7 +784,20 @@ ${DESCRIBE_TOOL_SOURCE}
     isError(v) { return v instanceof Error },
     isNull(v) { return v === null },
     isSame(a, b) { return Object.is(a, b) },
-    getStoreOps() { return Array.from(storeOpsByKey.values()) },
+    // Four fields per write, one after the other, on an object without a prototype: reading them
+    // reaches no getter and no toJSON() of the script.
+    getStoreOps() {
+      const fields = { __proto__: null }
+      let length = 0
+      mapForEach(storeOpsByKey, (entry) => {
+        fields[length++] = entry.op
+        fields[length++] = entry.key
+        fields[length++] = entry.json
+        fields[length++] = entry.desc
+      })
+      fields.length = length
+      return fields
+    },
   }
 })`
 
@@ -1615,8 +1637,18 @@ function runEvaluation(quickjs, frame, onDone) {
   }
 
   function extractErrorInfo(errHandle) {
-    // Lift limits before reading error properties so OOM/interrupt cannot block diagnostics.
-    rt.removeInterruptHandler()
+    // Lift the script's limits before reading error properties so OOM/interrupt cannot block
+    // diagnostics. An error can bring its own getters, so the read has limits of its own.
+    const readUntil = Date.now() + ERROR_READ_MS
+    const readHeapBytes = readMemoryUsedBytes(rt) + ERROR_READ_HEAP_BYTES
+    let nextReadCheckAt = 0
+    rt.setInterruptHandler(() => {
+      const now = Date.now()
+      if (now >= readUntil) return true
+      if (now < nextReadCheckAt) return false
+      nextReadCheckAt = now + MEM_CHECK_INTERVAL_MS
+      return readMemoryUsedBytes(rt) > readHeapBytes
+    })
     rt.setMemoryLimit(-1)
 
     let name = ''
@@ -1700,11 +1732,12 @@ function runEvaluation(quickjs, frame, onDone) {
   }
 
   function withStepCpuBudget(fn) {
+    const outer = cpuDeadline
     if (stepCpuMs > 0) cpuDeadline = Date.now() + stepCpuMs
     try {
       return fn()
     } finally {
-      cpuDeadline = 0
+      cpuDeadline = outer
     }
   }
 
@@ -1712,25 +1745,44 @@ function runEvaluation(quickjs, frame, onDone) {
     if (!helpers || !helpers.getStoreOps) return { ops: [], error: null }
     // The script is over: neither its memory limit nor its interrupt may cut this read short,
     // or the writes of a script that ended near heapBytes would be lost without a word.
+    // With both lifted, nothing here may run code of the script (see getStoreOps).
     readingStoreOps = true
     try { rt.setMemoryLimit(-1) } catch {}
     try {
       const opsRes = ctx.callFunction(helpers.getStoreOps, ctx.undefined)
       if (opsRes.error) {
-        let msg = 'Failed to collect store() operations from sandbox'
-        try {
-          const dumped = ctx.dump(opsRes.error)
-          if (dumped && typeof dumped === 'object' && dumped.message) msg = String(dumped.message)
-          else if (typeof dumped === 'string') msg = dumped
-        } catch {}
         opsRes.error.dispose()
-        return { ops: [], error: msg }
+        return { ops: [], error: 'Failed to collect store() operations from sandbox' }
       }
+      const fieldsH = opsRes.value
       try {
-        const ops = fromGuestHandle(opsRes.value)
-        return Array.isArray(ops) ? { ops, error: null } : { ops: [], error: 'Failed to read store() operations from sandbox' }
+        const lengthH = ctx.getProp(fieldsH, 'length')
+        const length = ctx.getNumber(lengthH)
+        lengthH.dispose()
+        const field = (index) => {
+          const valueH = ctx.getProp(fieldsH, index)
+          try {
+            return ctx.typeof(valueH) === 'string' ? ctx.getString(valueH) : undefined
+          } finally {
+            valueH.dispose()
+          }
+        }
+        const ops = []
+        for (let i = 0; i < length; i += 4) {
+          const op = field(i)
+          const key = field(i + 1)
+          if (op === 'delete') {
+            ops.push({ op, key })
+            continue
+          }
+          const json = field(i + 2)
+          // JSON.stringify and slice are the script's to replace, so either can be anything here.
+          if (json === undefined) return { ops: [], error: 'Failed to read store() operations from sandbox' }
+          ops.push({ op, key, json, desc: field(i + 3) ?? '' })
+        }
+        return { ops, error: null }
       } finally {
-        opsRes.value.dispose()
+        fieldsH.dispose()
       }
     } catch (err) {
       return { ops: [], error: err instanceof Error ? err.message : String(err) }
@@ -1777,14 +1829,24 @@ function runEvaluation(quickjs, frame, onDone) {
 
     const valH = state.value
     let returnValue
+    let readError
+    const ranOutBefore = cpuTimedOut || oomTriggered
     try {
-      returnValue = fromGuestHandle(valH)
+      // A returned object can bring its own getters and toJSON().
+      returnValue = withStepCpuBudget(() => fromGuestHandle(valH))
     } catch (err) {
-      valH.dispose()
-      finishWithHostError('program', err.message || String(err))
-      return
+      readError = err
     }
     valH.dispose()
+    if (!ranOutBefore && (cpuTimedOut || oomTriggered)) {
+      if (oomTriggered) finishWithHostError('memory', 'out of memory')
+      else finishWithHostError('interrupted', `Script CPU step limit exceeded (${stepCpuMs} ms)`)
+      return
+    }
+    if (readError) {
+      finishWithHostError('program', readError.message || String(readError))
+      return
+    }
 
     const { ops: storeOps, error: storeOpsError } = readStoreOps()
     if (storeOps.length > 0) {
@@ -2271,7 +2333,7 @@ function runEvaluation(quickjs, frame, onDone) {
           msgH = ctx.newString(fullMsg)
           stackH = ctx.newString(entry.callSiteStack || '')
           idH = ctx.newString(msg.id)
-          const errRes = ctx.callFunction(helpers.makeError, ctx.undefined, kindH, msgH, stackH, idH)
+          const errRes = withStepCpuBudget(() => ctx.callFunction(helpers.makeError, ctx.undefined, kindH, msgH, stackH, idH))
           if (errRes.error) {
             errRes.error.dispose()
             const fallbackErr = ctx.newError(fullMsg)
@@ -2320,12 +2382,15 @@ function runEvaluation(quickjs, frame, onDone) {
         }
         let resolveErr = null
         try {
-          if (msg.isExecuteResult && msg.value !== null && typeof msg.value === 'object') {
-            const regRes = ctx.callFunction(helpers.registerExecuteResult, ctx.undefined, valH)
-            if (regRes.error) regRes.error.dispose()
-            else regRes.value.dispose()
-          }
-          entry.deferred.resolve(valH)
+          // Resolving looks up `then` on the value, which a script can define on Object.prototype.
+          withStepCpuBudget(() => {
+            if (msg.isExecuteResult && msg.value !== null && typeof msg.value === 'object') {
+              const regRes = ctx.callFunction(helpers.registerExecuteResult, ctx.undefined, valH)
+              if (regRes.error) regRes.error.dispose()
+              else regRes.value.dispose()
+            }
+            entry.deferred.resolve(valH)
+          })
         } catch (err) {
           resolveErr = err
         } finally {
