@@ -636,7 +636,7 @@ export function install(rt) {
   }
 
   function hasVerifiedOfficialProvenance(bundle) {
-    if (!isOfficialDshBundle(bundle)) return false
+    if (!isOfficialDshBundle(bundle) || !hasExplicitOfficialRegistrySource(bundle)) return false
     const pkg = bundle.name
     const store = pluginStore()
     if (own(store.customRegistries, pkg)) return false
@@ -665,7 +665,7 @@ export function install(rt) {
       return
     }
     delete store.customRegistries[pkg]
-    if (isOfficialDshBundle(bundle)) {
+    if (isOfficialDshBundle(bundle) && hasExplicitOfficialRegistrySource(bundle)) {
       const version = typeof bundle.version === 'string' ? bundle.version.trim() : ''
       if (version) {
         const source = bundle.source == null ? null : String(bundle.source).trim() || null
@@ -4712,6 +4712,8 @@ function oversizedConsentMessage(hashError) {
   // `failed`/`cancelled`/`changed: false`). Non-bundle reasons (`install`/`update`/
   // `remove`/`plugin`/etc.) during a lock wait are always genuine external changes.
   const SELF_BUNDLE_PM_REASONS = new Set(['bundle', 'enable', 'disable'])
+  const SELF_PLUGIN_PM_REASONS = new Set(['plugin'])
+  const activePmSelfReasonSets = []
 
   function pmMutationEmitsChange(res) {
     if (!res || typeof res !== 'object') return false
@@ -4723,10 +4725,11 @@ function oversizedConsentMessage(hashError) {
       || app === 'cancelled'
   }
 
-  async function withReconcilePmMutation(fn) {
+  async function withReconcilePmMutation(fn, { selfReasons = SELF_BUNDLE_PM_REASONS } = {}) {
     if (stopped || isReadOnly()) return null
     hostMutationDepth += 1
     pmLockCallInFlight += 1
+    activePmSelfReasonSets.push(selfReasons)
     for (const wake of pmLockCallWaiters) wake()
     pmLockCallWaiters.clear()
     let mutatedSelfCall = false
@@ -4735,6 +4738,8 @@ function oversizedConsentMessage(hashError) {
       mutatedSelfCall = pmMutationEmitsChange(res)
       return res
     } finally {
+      const reasonIdx = activePmSelfReasonSets.lastIndexOf(selfReasons)
+      if (reasonIdx !== -1) activePmSelfReasonSets.splice(reasonIdx, 1)
       pmLockCallInFlight -= 1
       hostMutationDepth -= 1
       if (mutatedSelfCall) expectedSelfPmEvents += 1
@@ -5525,14 +5530,18 @@ function oversizedConsentMessage(hashError) {
     // pluginManager that omits `bundle.source` must never launder local/git installs.
     // A mutating non-registry overwrite must also revoke any prior official provenance.
     const isPlainSpec = isPlainOfficialRegistrySpec(installSpec, actualPkg)
+    const hasExplicitInstallSource = hasExplicitOfficialRegistrySource(installedBundleNow)
     const installVerifiedDownload = !installUntrusted
       && (result?.application === 'applied' || result?.application === 'overridden' || result?.application === 'restart-required')
       && result?.changed !== false
       && isPlainSpec
+      && hasExplicitInstallSource
     if (installUntrusted || (result?.changed !== false && !isPlainSpec)) {
       recordOfficialRegistryProvenance(store, actualPkg, installedBundleNow, true)
     } else if (installVerifiedDownload) {
       recordOfficialRegistryProvenance(store, actualPkg, installedBundleNow, false)
+    } else if (result?.changed !== false && !hasExplicitInstallSource) {
+      delete store.trustedOfficialBundles[actualPkg]
     }
     markManagedBundle(actualPkg, installedBundleNow)
     lastSyncSignature = fingerprint(store)
@@ -6843,7 +6852,11 @@ function oversizedConsentMessage(hashError) {
     if (stopped || isReadOnly() || slotsSuspended()) return
     if (pmLockCallInFlight > 0) {
       const reason = event && typeof event === 'object' ? event.reason : undefined
-      if (reason === undefined || SELF_BUNDLE_PM_REASONS.has(reason)) {
+      const isSelfReason = reason === undefined
+        || (activePmSelfReasonSets.length > 0
+          ? activePmSelfReasonSets.some(set => set.has(reason))
+          : SELF_BUNDLE_PM_REASONS.has(reason))
+      if (isSelfReason) {
         pmEventsDuringLock += 1
       } else {
         hostMutationExternalChanged = true
@@ -7272,7 +7285,7 @@ function oversizedConsentMessage(hashError) {
           }
         }
 
-        const res = await withReconcilePmMutation(() => pm.setPluginEnabled(cleanEntryId, true))
+        const res = await withReconcilePmMutation(() => pm.setPluginEnabled(cleanEntryId, true), { selfReasons: SELF_PLUGIN_PM_REASONS })
         const app = res?.application ?? res?.outcome
         if (app === 'applied' || app === 'overridden' || app === 'restart-required') {
           clearBlockedStatusForKeys([targetId, ...(pkgName ? consentKeysForBundle(pkgName, peekCatalog().entries) : [])])

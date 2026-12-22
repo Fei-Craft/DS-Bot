@@ -2791,6 +2791,39 @@ test('PR4028-P1-3: schedule-enable refuses bundles targeted by id/version or has
       assert.equal(res.error?.code, 'bot/refused')
       assert.deepEqual(pluginCalls, [], 'schedule-enable must NEVER call setPluginEnabled when hash verification cannot resolve directory')
     }
+
+    // F4 (P2): clean loader-entry enable emitting self `{ reason: 'plugin' }` must NOT schedule a redundant 250ms reconcile.
+    {
+      const home = mkdtempSync(join(tmpdir(), 'ds-bot-p2-loader-self-event-'))
+      let listBundleCalls = 0
+      let enabled = false
+      const pluginManager = {
+        async listPlugins() {
+          return [{ entryId: 'loader-sched', moduleName: schedMod, patchId: 'schedule', version: '0.2.2', enabled }]
+        },
+        async listBundles() {
+          listBundleCalls += 1
+          return []
+        },
+        async setPluginEnabled() {
+          enabled = true
+          ctx.emit('plugin-manager/changed', { reason: 'plugin' })
+          return { changed: true, application: 'restart-required', restartReason: 'no-hmr' }
+        },
+      }
+      const ctx = fakeContext({ services: { pluginManager } })
+      const register = ctx.connection.fetch.register
+      ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+      createRuntime(ctx, { home, pluginFetch: async () => { throw new Error('offline in test') } })
+      const call = async (endpoint, payload = {}) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+      t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+      const res = await call('schedule-enable')
+      assert.equal(res.ok, true, JSON.stringify(res.error))
+      const callsRightAfter = listBundleCalls
+      await new Promise(resolve => setTimeout(resolve, 400))
+      assert.equal(listBundleCalls, callsRightAfter, 'self-emitted { reason: "plugin" } from setPluginEnabled must NOT schedule a redundant 250ms reconcile')
+    }
   }
 
   // Case G (P2-1): in a shared DSH host, an unmanaged oversized automation bundle verifies

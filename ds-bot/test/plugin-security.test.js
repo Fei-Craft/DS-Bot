@@ -8301,12 +8301,14 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
     t.after(stop)
     await rt.load()
 
-    // First install cleanly via official registry spec so trustedOfficialBundles is populated (omitted source).
+    // First install cleanly via official registry spec with explicit source so trustedOfficialBundles is populated.
+    bundle.source = `${pkg}@0.3.0-rc.1`
     const officialInstall = await call('plugins-install', { spec: `${pkg}@0.3.0-rc.1`, enableAfterInstall: false })
     assert.equal(officialInstall.ok, true, JSON.stringify(officialInstall.error))
-    assert.ok(rt.state.plugins.trustedOfficialBundles[pkg], 'official registry install must populate trustedOfficialBundles')
+    assert.ok(rt.state.plugins.trustedOfficialBundles[pkg], 'official registry install with explicit source must populate trustedOfficialBundles')
 
     // Overwriting with a non-registry file: spec (same version, omitted bundle.source) must revoke stale trustedOfficialBundles AND set customRegistries taint.
+    delete bundle.source
     const localInstall = await call('plugins-install', { spec: `file:${profileDir}`, enableAfterInstall: false })
     assert.equal(localInstall.ok, true, JSON.stringify(localInstall.error))
     assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'non-registry file: overwrite must revoke stale trustedOfficialBundles even when bundle.source is omitted')
@@ -8319,9 +8321,10 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
     assert.equal(updateCalls, 0, 'updateBundle must NEVER run when pre-update disable was overridden')
   }
 
-  // 7. Omitted-source official bundle overwritten via file: must NOT be laundered back into
-  //    trustedOfficialBundles by either a failed-update restore OR a subsequent update while
-  //    bundle.source remains omitted.
+  // 7. Omitted-source official bundle must NEVER enter trustedOfficialBundles on install,
+  //    failed-update restore, or subsequent update while bundle.source/installTarget.spec
+  //    remain omitted — keeping it consent-governed in managedBundles so out-of-band
+  //    same-version local replacements cannot bypass consent.
   {
     const pkg = '@deepseek-ai/dsh-subagent-codex'
     const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-margo-omit-source-'))
@@ -8371,8 +8374,10 @@ test('PR4028-R4-P2: explicit slot switch disables removable official slot bundle
     t.after(stop)
     await rt.load()
 
+    // Even a plain official install must fail closed when listBundles omits source/installTarget.spec.
     await call('plugins-install', { spec: `${pkg}@0.3.0-rc.1`, enableAfterInstall: false })
-    assert.ok(rt.state.plugins.trustedOfficialBundles[pkg])
+    assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined, 'omitted-source official install must NOT populate trustedOfficialBundles')
+    assert.equal(rt.state.plugins.managedBundles[pkg], true, 'omitted-source official install must remain consent-governed in managedBundles')
 
     await call('plugins-install', { spec: `file:${profileDir}`, enableAfterInstall: false })
     assert.equal(rt.state.plugins.trustedOfficialBundles[pkg], undefined)
