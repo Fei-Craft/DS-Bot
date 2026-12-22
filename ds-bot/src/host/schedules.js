@@ -203,9 +203,10 @@ export function install(rt) {
     for (const resolve of [...attachWaiters]) resolve(attached)
     attachWaiters.clear()
   }
+  const canInjectSchedule = typeof ctx.inject === 'function'
   const waitForAttach = (ms = ENABLE_ATTACH_WAIT_MS) => {
     if (service !== null) return Promise.resolve(true)
-    if (disposed) return Promise.resolve(false)
+    if (disposed || !canInjectSchedule) return Promise.resolve(false)
     return new Promise((resolve) => {
       const done = (attached) => {
         clearTimeout(timer)
@@ -270,14 +271,12 @@ export function install(rt) {
     void rt.retireTasks?.()
     void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
   }
-  if (typeof ctx.effect === 'function') {
+  if (canInjectSchedule) {
     ctx.effect(() => () => {
       disposed = true
       clearGraceTimer()
       settleAttachWaiters(false)
     }, 'ds-bot: schedule attach grace')
-  }
-  if (typeof ctx.inject === 'function') {
     ctx.inject(['schedule'], attach)
   } else if (ctx.get?.('schedule') !== undefined) attach({ schedule: ctx.get('schedule'), effect: (execute, label) => ctx.effect(execute, label) })
 
