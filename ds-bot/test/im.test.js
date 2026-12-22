@@ -5293,6 +5293,32 @@ test('P0-B: after restart, group task-report restores IM origin even while sibli
   assert.deepEqual(s.fake.sent, [], 'g1 task report must not leak into a different IM group chat g2')
 })
 
+test('what a Bot does by itself goes to the chat the user worked with it from, until the user joins elsewhere', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  await dm(s, 'u1', '把发布说明整理好')
+  s.fake.sent.length = 0
+  const source = { kind: 'bot', form: 'relay', role: 'own-time', exchangeId: 'x1', imOrigin: { connId: one.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' } }
+  const say = text => s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text }] } })
+  s.emitEvent('a', 'turn/start', { turn: 1 })
+  s.emitEvent('a', 'user/message', { source, content: [{ type: 'text', text: '[Your own time]' }] })
+  say('链接都核对过了。')
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await waitFor(() => s.fake.sent.length === 1)
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', '链接都核对过了。']])
+
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'turn/start', { turn: 2 })
+  s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: 'x2' }, content: [{ type: 'text', text: '[Your own time]' }] })
+  s.emitEvent('a', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: '桌面上问的' }] })
+  say('只回桌面。')
+  assert.equal(s.rt.captureImOrigin('a'), undefined)
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [], 'an answer to the desktop must not reach the messaging chat')
+})
+
 test('IM-origin delegate_work dispatch returns the summary reply to the originating IM chat and respects unpair/mix guards (#1836)', async (t) => {
   const s = await start()
   t.after(s.stop)

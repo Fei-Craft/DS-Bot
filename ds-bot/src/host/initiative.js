@@ -162,9 +162,12 @@ export function install(rt) {
   }
 
   // The turn is tried again under the same exchange, so it is still the one started here.
+  // Returns whether the Bot is still alone in it.
   function initiativeTurnRetried(id, info) {
     const turn = ownChatOf(id)?.pace?.turn
-    if (turn !== undefined && info?.exchangeId === turn.exchangeId) turn.at = Date.now()
+    if (turn === undefined || info?.exchangeId !== turn.exchangeId) return false
+    turn.at = Date.now()
+    return turn.joined !== true
   }
 
   const waitingOnUser = () => new Set((rt.inboxView?.()?.items ?? []).filter(item => item.group === 'decide' && item.roomId === undefined).map(item => item.botId))

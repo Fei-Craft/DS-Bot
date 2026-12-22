@@ -145,6 +145,13 @@ test('no turn of its own without work, when switched off, or while the user has 
     await delay(120)
     assert.equal(host.steps.length, 0)
   })
+  await t.test('a scheduled reminder that did work', async (t) => {
+    const host = await start(t)
+    host.open('b', { content: textBlock('Check the file'), source: { kind: 'schedule' } }); host.say('b', 'Checked.', 'write'); host.end('b')
+    await delay(120)
+    assert.equal(host.bot().pace?.owed, undefined)
+    assert.equal(host.started('own-time').length, 0)
+  })
   await t.test('stopped by the user', async (t) => {
     const host = await start(t)
     host.open('b', host.userWrites('b')); host.say('b', 'On it.', 'write'); host.end('b', { kind: 'aborted', reason: { kind: 'user' } })
@@ -282,6 +289,22 @@ test('a turn tried again stays the same turn: held, silent, then over', async (t
   assert.deepEqual(host.rt.state.exchangeTurns.b, [turn])
   assert.equal(host.bot().pace.turn, undefined)
   assert.equal(host.rt.presetFor(host.bot(), undefined), 'danger-full-access')
+})
+
+test('a turn tried again after the user joined is answered, not hidden, and still ends', async (t) => {
+  const host = await start(t)
+  host.worked()
+  await host.until(() => host.started('own-time').length === 1, 'own time')
+  const { message } = host.started('own-time')[0]
+  host.open('b', message)
+  host.emit('b', 'user/message', { ...host.userWrites('b', 'And this?'), id: 'joined' })
+  host.say('b', '<tool_call>\n<function=bash>\n<parameter=command>ls</parameter>\n</function>\n</tool_call>')
+  host.end('b')
+  await host.until(() => host.started('retry').length === 1, 'the second try')
+  const again = host.started('retry')[0].message
+  assert.equal(again.source.exchangeId, message.source.exchangeId)
+  host.open('b', again); host.say('b', 'Here it is.'); host.end('b')
+  assert.equal(host.bot().pace.turn, undefined)
 })
 
 test('when the user last wrote, and from where, is kept for the next start', async (t) => {

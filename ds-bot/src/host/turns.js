@@ -287,10 +287,11 @@ export function install(rt) {
   // The retry goes where the turn's trigger came from: a group round's waiter or a
   // Bot's request keeps its exchange; anything else is a nudge in the Bot's own chat.
   const retryTurn = (id, info, note, text, { retryDeliveryKey } = {}) => {
-    // A turn the Bot started itself stays that turn: its permission, its return and its silence hang on it.
+    // A turn the Bot started itself stays that turn: its permission, its return and, until the
+    // user joins, its silence and its messaging chat hang on it.
     const selfStarted = info?.role === 'own-time' || info?.role === 'come-back'
-    if (selfStarted) rt.initiativeTurnRetried?.(id, info)
-    const keeps = info !== undefined && (selfStarted || info.role === 'room' || info.role === 'reply' || info.role === 'ask_back' || expectsReply(info))
+    const alone = selfStarted && rt.initiativeTurnRetried?.(id, info) === true
+    const keeps = info !== undefined && (alone || info.role === 'room' || info.role === 'reply' || info.role === 'ask_back' || expectsReply(info))
     const hasCoordWork = typeof info?.coordWorkId === 'string' && info.coordWorkId !== ''
     const hasCoordClaim = hasCoordClaimOnInfo(info)
     const nextCoordKey = hasCoordClaim && typeof retryDeliveryKey === 'string' && retryDeliveryKey !== ''
@@ -302,9 +303,9 @@ export function install(rt) {
       sessionId: id,
       role: keeps ? info.role : 'retry',
       ...(keeps && info.roomId ? { roomId: info.roomId } : {}),
-      ...(keeps && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
+      ...((keeps || selfStarted) && info.exchangeId ? { exchangeId: info.exchangeId } : {}),
       ...(nextCoordKey !== undefined ? { idempotencyKey: nextCoordKey } : (info?.role === 'ask_back' || selfStarted ? { idempotencyKey: randomUUID() } : {})),
-      ...(selfStarted && info.imOrigin ? { imOrigin: info.imOrigin } : {}),
+      ...(alone && info.imOrigin ? { imOrigin: info.imOrigin } : {}),
       ...(info?.work ? { work: info.work } : {}),
       ...(info?.askWork ? { askWork: info.askWork } : {}),
       ...(keeps && info.audience ? { audience: info.audience } : {}),
@@ -3930,7 +3931,8 @@ export function install(rt) {
           rt.initiativeTurnEnded?.({
             id,
             info,
-            userTurn: info === undefined || userInput || info.role === 'continue',
+            // Not every turn without a sender is the user's: a scheduled reminder has none either.
+            userTurn: userInput || info?.role === 'continue',
             worked: workToolCount + localSideEffectTools > 0,
             failed: failure !== undefined,
             stoppedByUser: reasonKind === 'aborted',
