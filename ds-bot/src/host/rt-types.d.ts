@@ -130,6 +130,10 @@ export interface HostRuntime {
   assertTeamWriteLease: any
   /** @owner src/host/mentions.js */
   assistantMentionRefs: any
+  /** @owner src/host/mcp-lazy.js */
+  attachFoldedMcpToToolSet: any
+  /** @owner src/host/mcp-lazy.js */
+  attachFoldedMcpToToolStep: any
   /** @owner src/host/delivery.js */
   attachLong: any
   /** @owner src/host/roster.js */
@@ -154,6 +158,8 @@ export interface HostRuntime {
   backgroundSweep: any
   /** @owner src/host/steer.js */
   backgroundWaitMs: any
+  /** @owner src/host/mcp-lazy.js */
+  beginLazyMcpAssembly: any
   /** @owner src/host/turns.js */
   beginPreparing: any
   /** @owner src/host/capabilities.js */
@@ -201,6 +207,8 @@ export interface HostRuntime {
   /** @owner src/host/btw.js */
   btwView: any
   /** @owner src/host/store.js */
+  bumpOwnershipRevision: any
+  /** @owner src/host/store.js */
   cacheAffinityOf: any
   /** @owner src/host/models.js */
   cachedCatalog: any
@@ -216,7 +224,7 @@ export interface HostRuntime {
   canBackgroundView: any
   /** @owner src/host/approvals.js */
   cancelApprovalReviews: any
-  /** @owner src/host/approvals.js, src/host/computer/index.js (legacy overwrite) */
+  /** @owner src/host/approvals.js */
   cancelApprovals: any
   /** @owner src/host/models.js */
   cancelEffortReplay: any
@@ -248,9 +256,9 @@ export interface HostRuntime {
   capabilitiesReady: any
   /** @owner src/host/capabilities.js */
   capabilitiesStateSaved: any
-  /** @owner src/host/capabilities.js, src/host/learning.js (legacy overwrite) */
+  /** @owner src/host/capabilities.js */
   capabilityDelete: any
-  /** @owner src/host/capabilities.js, src/host/learning.js (legacy overwrite) */
+  /** @owner src/host/capabilities.js */
   capabilityEndpoint: any
   /** @owner src/host/capabilities.js */
   capabilityLibraryView: any
@@ -320,6 +328,8 @@ export interface HostRuntime {
   checkWorkVisibility: any
   /** @owner src/host/issue-report.js */
   claimIssueDraft: any
+  /** @owner src/host/mcp-lazy.js */
+  claimLazyMcpSnapshot: any
   /** @owner src/host/release-notes.js */
   claimReleaseNotes: any
   /** @owner src/host/im/index.js */
@@ -370,6 +380,8 @@ export interface HostRuntime {
   closeLocalAgentSession: any
   /** @owner src/host/handoffs.js */
   closeWork: any
+  /** @owner src/host/handoffs.js */
+  closeWorkAsync: any
   /** @owner src/host/cloud-auth.js */
   cloudAuthEndpoint: any
   /** @owner src/host/cloud-auth.js */
@@ -382,6 +394,8 @@ export interface HostRuntime {
   codeModeFor: any
   /** @owner src/host/bot-tasks.js */
   collectReissuedSourceIds: any
+  /** @owner src/host/handoffs.js */
+  commitStagedResultFile: any
   /** @owner src/host/computer/index.js */
   computerEndpoint: any
   /** @owner src/host/computer/index.js */
@@ -452,7 +466,7 @@ export interface HostRuntime {
   defaults: any
   /** @owner src/host/folders.js */
   defaultTeamFolder: any
-  /** @owner src/host/browser-plugins.js, src/host/roster.js (legacy overwrite) */
+  /** @owner src/host/roster.js */
   deleteBot: any
   /** @owner src/host/roster.js */
   deleteEmptySection: any
@@ -484,6 +498,10 @@ export interface HostRuntime {
   diagnostics: any
   /** @owner src/host/schedules.js */
   discardGroupSchedule: any
+  /** @owner src/host/mcp-lazy.js */
+  discardLazyMcpSlot: any
+  /** @owner src/host/handoffs.js */
+  discardStagedResultFile: any
   /** @owner src/host/providers.js */
   discoverModels: any
   /** @owner src/host/turns.js */
@@ -588,6 +606,8 @@ export interface HostRuntime {
   fileText: any
   /** @owner src/host/groups.js */
   filterGroupLines: any
+  /** @owner src/host/mcp-lazy.js */
+  filterLazyMcpDefinitions: any
   /** @owner src/host/bot-tasks.js */
   findAdmittedForSend: any
   /** @owner src/host/store.js */
@@ -604,6 +624,8 @@ export interface HostRuntime {
   folderAt: any
   /** @owner src/host/folders.js */
   folderEndpoint: any
+  /** @owner src/host/mcp-lazy.js */
+  foldLazyMcpAssembly: any
   /** @owner src/host/parts.js */
   followEngine: any
   /** @owner src/host/parts.js */
@@ -876,6 +898,8 @@ export interface HostRuntime {
   isHiddenBotWorkTurn: any
   /** @owner src/host/session-pool.js */
   isIdleUnloading: any
+  /** @owner src/host/mcp-lazy.js */
+  isLazyMcpEnabled: any
   /** @owner src/host/local-agents/index.js */
   isLocalAgentAvailable: any
   /** @owner src/host/local-agents/index.js */
@@ -939,6 +963,8 @@ export interface HostRuntime {
   /** @owner src/host/groups.js */
   keepGroupLine: any
   /** @owner src/host/handoffs.js */
+  keepResultAsync: any
+  /** @owner src/host/handoffs.js */
   keepResultFile: any
   /** @owner src/host/roster.js */
   keepTeamFolder: any
@@ -988,7 +1014,7 @@ export interface HostRuntime {
   liveOf: any
   /** @owner src/host/turns.js */
   liveRoomActivityJobTurn: any
-  /** @owner src/host/btw.js, src/host/side.js, src/host/store.js (legacy overwrite) */
+  /** @owner src/host/store.js */
   load: any
   /** @owner src/host/capabilities.js */
   loadedPacksOf: any
@@ -1154,10 +1180,14 @@ export interface HostRuntime {
   onBotDelete: any
   /** @owner src/host/roster.js */
   onBotUpdate: any
+  /** @owner src/host/capabilities.js */
+  onCapabilityDelete: any
   /** @owner src/host/inbox.js */
   onInboxAdded: any
   /** @owner src/host/inbox.js */
   onInboxChanged: any
+  /** @owner src/host/store.js */
+  onLoad: any
   /** @owner src/host/extra-folders.js */
   onLocalAgent: any
   /** @owner src/host/feed.js */
@@ -1172,6 +1202,8 @@ export interface HostRuntime {
   onLocalFeedReconnected: any
   /** @owner src/host/plugins/index.js */
   onPluginsStoreSync: any
+  /** @owner src/host/store.js */
+  onRefresh: any
   /** @owner src/host/roster.js */
   onRoomDelete: any
   /** @owner src/host/groups.js */
@@ -1180,6 +1212,8 @@ export interface HostRuntime {
   onSaved: any
   /** @owner src/host/secrets.js */
   onSecretPrefsChanged: any
+  /** @owner src/host/secrets.js */
+  onSecretsChanged: any
   /** @owner src/host/session-lifecycle.js */
   onSessionReleased: any
   /** @owner src/host/session-lifecycle.js */
@@ -1210,6 +1244,8 @@ export interface HostRuntime {
   own: any
   /** @owner src/host/chat-index.js */
   ownChatBrief: any
+  /** @owner src/host/store.js */
+  ownershipRevision: any
   /** @owner src/host/usage.js */
   ownRequest: any
   /** @owner src/host/handoffs.js */
@@ -1222,7 +1258,7 @@ export interface HostRuntime {
   partLines: any
   /** @owner src/host/parts.js */
   partsOf: any
-  /** @owner src/host/chat-index.js, src/host/parts.js (legacy overwrite) */
+  /** @owner src/host/parts.js */
   partsOfTask: any
   /** @owner src/host/parts.js */
   partsOfThread: any
@@ -1404,7 +1440,7 @@ export interface HostRuntime {
   redactSecrets: any
   /** @owner src/host/parts.js */
   redriveInbox: any
-  /** @owner src/host/btw.js, src/host/side.js, src/host/store.js (legacy overwrite) */
+  /** @owner src/host/store.js */
   refresh: any
   /** @owner src/host/computer/index.js */
   refreshComputer: any
@@ -1414,6 +1450,8 @@ export interface HostRuntime {
   refreshShellShadows: any
   /** @owner src/host/builtin-packs.js */
   refreshToolScopeForSession: any
+  /** @owner src/host/approvals.js */
+  registerApprovalSource: any
   /** @owner src/host/channel.js */
   registerChannelRoutes: any
   /** @owner src/host/dsh-adapter.js */
@@ -1626,7 +1664,7 @@ export interface HostRuntime {
   secretEnvForSession: any
   /** @owner src/host/secrets.js */
   secrets: any
-  /** @owner src/host/capabilities.js, src/host/connectors/index.js, src/host/local-agents/index.js (legacy overwrite) */
+  /** @owner src/host/secrets.js */
   secretsChanged: any
   /** @owner src/host/secrets.js */
   secretStoreStatus: any
@@ -1924,7 +1962,7 @@ export interface HostRuntime {
   waitForUserMessagePersisted: any
   /** @owner src/host/handoffs.js */
   waitingView: any
-  /** @owner src/host/approvals.js, src/host/computer/index.js (legacy overwrite) */
+  /** @owner src/host/approvals.js */
   waitsForApproval: any
   /** @owner src/host/handoffs.js */
   waitsWork: any
