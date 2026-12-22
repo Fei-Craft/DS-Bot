@@ -1,3 +1,7 @@
+import { answerKeepsCard } from './learning-answer.js'
+
+export { answerKeepsCard } from './learning-answer.js'
+
 // A waiting card goes after the last turn that ended before it was proposed, else
 // after the latest turn, else to the dock. An answered card stays where it was
 // answered: when no turn ended before it was proposed, after the last one that
@@ -77,11 +81,6 @@ export function lineDiff(before, after) {
   rows.push(...b.slice(offset).map((line, index) => ({ kind: 'same', line, number: offset + index + 1 })))
   return rows
 }
-
-// A failed answer keeps its card only while another try could work — the host still has
-// the proposal. `bot/stale` says it does not, so the card goes; every other failure
-// (network, `bot/internal`, a skill of that name already existing) keeps it.
-export const answerKeepsCard = failure => failure?.code !== 'bot/stale'
 
 // A copy of a per-proposal record without one entry; the same object when nothing changed.
 export const withoutEntry = (state, key) => {

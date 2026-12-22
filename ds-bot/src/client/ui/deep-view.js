@@ -9,7 +9,8 @@ import { createElement as h, useId, useMemo, useState, useSyncExternalStore } fr
 import { CheckIcon, ChevronDownIcon, CloseIcon, CopyIcon } from '../icons.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, spring } from '../motion.js'
 import { t } from '../i18n.js'
-export { DeepViewFileRows, DeepViewRow, IntoTranscript } from './deep-view-row.js'
+export { DeepViewRow, IntoTranscript } from './deep-view-row.js'
+export { DeepViewFileRows } from './file-rows.js'
 
 const ACTION_CLASS = {
   primary: 'bt-q-submit',

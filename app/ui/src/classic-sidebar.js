@@ -11,6 +11,7 @@ import { useAutoHideScrollbar } from '../../../ds-bot/src/client/motion.js'
 import { useEscape } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { relativeShort } from '../../../ds-bot/src/client/text.js'
 import { activityTime } from '../../../ds-bot/src/shared/conversation-order.js'
+import { FishSwim } from './fish-swim.js'
 import { BackgroundJobPanel, JOB_STATUS_LABELS, JobStopButton, jobStatusTone } from './background-job-panel.js'
 
 const CLASSIC_BROWSER_OWNER = 'classic'
@@ -590,7 +591,7 @@ export function AgentEmptyHero({ cwd, sessionId = null, actions, readOnly = fals
           if (canSwimOnHover(event)) setHovering(true)
         },
         onPointerLeave: () => setHovering(false),
-      }, h(FishLogo, { size: 36, className: 'dsb-agent-hero-fish', swim: hovering })),
+      }, h(FishLogo, { size: 36, className: 'dsb-agent-hero-fish' }, hovering ? h(FishSwim) : null)),
       h('h1', { className: 'dsb-agent-hero-title' }, 'DSH Agent')),
     noSession
       ? h('button', {
