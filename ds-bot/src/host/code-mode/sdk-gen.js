@@ -9,6 +9,7 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'request_secret',
   'request_connector',
   'browser_handoff',
+  'browser_exec',
   'computer_handoff',
   'group_relay',
   'mail_send',

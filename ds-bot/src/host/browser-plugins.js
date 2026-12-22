@@ -12,7 +12,17 @@ import { sessionComplete } from './browser/session-model.js'
 import * as refs from './browser/refs.js'
 import * as script from './browser/script.js'
 
-const browserExecDef = (script.tools ?? script.toolDefs ?? []).find(tool => tool.name === 'browser_exec')
+const rawBrowserExecDef = (script.tools ?? script.toolDefs ?? []).find(tool => tool.name === 'browser_exec')
+const browserExecDef = rawBrowserExecDef
+  ? {
+      ...rawBrowserExecDef,
+      description: 'Run a JavaScript function body in this Bot\'s browser. Async helpers in scope: goto, snapshot(opts?), items, findRef(text, role?), click, hover, type, fill, select, upload, press, scroll, wait(msOrText), tabs("list"|"select"|"close", index?), screenshot, back, done. Batch multi-step actions into one script and return or call done(value). For login, payment, or captcha handoff, stop and call browser_handoff.',
+      execute: (args, ctx) => rawBrowserExecDef.execute(args, {
+        ...ctx,
+        origin: { ...ctx.origin, allowHandoff: false, handoffHint: 'top-level' },
+      }),
+    }
+  : undefined
 export const botBrowserToolDefs = [
   ...(refs.tools ?? refs.toolDefs ?? []),
   ...(browserExecDef ? [browserExecDef] : []),
@@ -264,7 +274,7 @@ export function install(rt) {
         }
       },
       authorize: (exec, botId, action) => authorizeBrowserAction(rt, exec, botId, action),
-      canHandoff: exec => !(rt.taskOwners?.has(exec?.agent?.session?.id ?? exec?.agent?.id) === true),
+      canHandoff: exec => !(rt.taskOwners?.has(exec?.agent?.session?.id ?? exec?.agent?.id) === true) && rt.inScheduledCheck?.() !== true,
       completeFor: rt.config.browserComplete
         ? () => rt.config.browserComplete
         : exec => sessionComplete(rt.ctx, exec, rt),

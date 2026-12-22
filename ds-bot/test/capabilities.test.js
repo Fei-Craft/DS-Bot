@@ -2194,10 +2194,15 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   let epoch = 0
   rt.contextRuntime = { epochOf: () => epoch }
 
+  const events = []
   const committedSession = {
     id: 'chief',
-    surface: { nodes: [0] },
-    eventAt: seq => (seq === 0 ? { type: 'system/message' } : undefined),
+    surface: { nodes: [] },
+    eventAt: seq => events[seq],
+  }
+  const commitHead = (text) => {
+    events[0] = { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text }] } } }
+    if (committedSession.surface.nodes.length === 0) committedSession.surface.nodes.push(0)
   }
   const render = () => ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: committedSession } })
   const finish = ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
@@ -2210,6 +2215,7 @@ test('feature catalog freezes across a committed compaction window, emits exact 
 
   const initial = render()
   assert.match(initial, /- alpha: Echo service/)
+  commitHead(initial)
 
   // 1. Add-then-remove before delivery cancels out cleanly with zero phantom notice.
   rt.state.bots.chief.packs = ['alpha', 'gamma']
@@ -2224,14 +2230,16 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   await finish(committedSession, { type: 'turn/end' })
   assert.equal(render(), initial)
   const delta1 = rt.consumeFeaturePackDelta('chief', committedSession)
-  assert.match(delta1, /Added.*beta/)
+  assert.match(delta1.text, /Added.*beta/)
+  assert.deepEqual(delta1.entries, { alpha: 'Echo service', beta: 'Echo service' })
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 
   rt.state.bots.chief.packs = ['alpha']
   await finish(committedSession, { type: 'turn/start' })
   assert.equal(render(), initial)
   const revertDelta = rt.consumeFeaturePackDelta('chief', committedSession)
-  assert.match(revertDelta, /Removed.*beta/, 'reverting to the frozen baseline after delivery must still announce removal')
+  assert.match(revertDelta.text, /Removed.*beta/, 'reverting to the frozen baseline after delivery must still announce removal')
+  assert.deepEqual(revertDelta.entries, { alpha: 'Echo service' })
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 
   // 3. Compaction / epoch advance unfreezes and refreshes node-0 catalog cleanly.
@@ -2241,6 +2249,7 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   const refreshed = render()
   assert.match(refreshed, /- alpha: Echo service/)
   assert.match(refreshed, /- beta: Echo service/)
+  commitHead(refreshed)
 
   // 4. Large catalogs enforce token budget while keeping every pack name discoverable,
   //    and editing a budget-folded pack description still emits an Updated delta.
@@ -2256,8 +2265,107 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   const budgeted = render()
   for (const name of many) assert.ok(budgeted.includes(`- ${name}`), `every pack name (${name}) must remain listed`)
   assert.match(budgeted, /list_capabilities for full descriptions/)
+  commitHead(budgeted)
 
   await rt.capabilitySave({ name: 'pack-00', kind: 'skill', content: 'body', description: 'Refined folded summary' }, { ui: true })
   const foldedUpdate = rt.consumeFeaturePackDelta('chief', committedSession)
-  assert.match(foldedUpdate, /Updated.*pack-00: Refined folded summary/)
+  assert.match(foldedUpdate.text, /Updated.*pack-00: Refined folded summary/)
+})
+
+test('feature catalog invalidates pre-commit budget-folded edits and recovers committed baseline across cold restarts', async t => {
+  // 1. Pre-commit budget-folded description edit must invalidate frozenCatalogs at turn boundary
+  //    so deliveredEntries stays in sync once node-0 commits.
+  const preEnv = await setup()
+  t.after(() => preEnv.dispose())
+  preEnv.rt.config.featurePacksCatalogBudgetTokens = 140
+  const preFinish = preEnv.ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
+  const many = []
+  for (let i = 0; i < 20; i += 1) {
+    const name = `pack-${String(i).padStart(2, '0')}`
+    await preEnv.rt.capabilitySave({ name, kind: 'skill', content: 'body', description: `Initial folded ${'w'.repeat(90)}` }, { ui: true })
+    many.push(name)
+  }
+  preEnv.rt.state.bots.chief.packs = many
+  const uncommitted = { id: 'chief', surface: { nodes: [] }, eventAt: () => undefined }
+  const firstPre = preEnv.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: uncommitted } })
+  assert.match(firstPre, /list_capabilities for full descriptions/)
+  await preEnv.rt.capabilitySave({ name: 'pack-00', kind: 'skill', content: 'body', description: 'Edited before commit' }, { ui: true })
+  await preFinish(uncommitted, { type: 'turn/end' })
+  const secondPre = preEnv.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: uncommitted } })
+  const committedAfter = {
+    id: 'chief',
+    surface: { nodes: [0] },
+    eventAt: seq => (seq === 0 ? { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: secondPre }] } } } : undefined),
+  }
+  assert.equal(preEnv.rt.consumeFeaturePackDelta('chief', committedAfter), undefined, 'pre-commit folded description edit must not leave stale deliveredEntries')
+
+  // 2. Cold restart with no in-memory frozenCatalogs reconstructs node-0 text & deliveredEntries from committed history.
+  const coldState = team()
+  coldState.capabilities = {
+    items: {
+      alpha: { ...mcp('alpha'), approved: true },
+      beta: { ...mcp('beta'), approved: true },
+      folded: { name: 'folded', kind: 'skill', content: 'body', description: 'Full description hidden by budget' },
+    },
+  }
+  coldState.bots.chief.packs = ['beta', 'folded']
+  const coldEnv = await setup({ state: coldState })
+  t.after(() => coldEnv.dispose())
+  const frozenHead = '# Feature packs\n- alpha: Echo service\n- folded\nCall use_pack when a task needs one of these packs, or list_capabilities for full descriptions.'
+  const coldSessionA = {
+    id: 'chief',
+    surface: { nodes: [0] },
+    eventAt: seq => (seq === 0
+      ? {
+          type: 'system/message',
+          data: {
+            message: {
+              role: 'system',
+              content: [{ type: 'text', text: '# Preamble\nHello' }, { type: 'text', text: frozenHead }],
+              source: { sections: [{ name: 'preamble', contentIndex: 0 }, { name: 'feature-packs', contentIndex: 1 }] },
+            },
+          },
+        }
+      : undefined),
+  }
+  assert.equal(
+    coldEnv.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionA } }),
+    frozenHead,
+    'cold restart must keep committed node-0 feature-packs text byte-identical',
+  )
+  const coldDelta = coldEnv.rt.consumeFeaturePackDelta('chief', coldSessionA)
+  assert.match(coldDelta.text, /Added.*beta: Echo service/)
+  assert.match(coldDelta.text, /Removed: alpha/)
+  assert.doesNotMatch(coldDelta.text, /Updated.*folded/, 'budget-collapsed line from node-0 must not emit a spurious Updated notice on restart')
+
+  // 3. Cold restart with a prior committed delta message restores deliveredEntries from source.entries
+  //    so already-delivered changes are never duplicated after restart.
+  const coldEnv2 = await setup({ state: coldState })
+  t.after(() => coldEnv2.dispose())
+  const coldSessionB = {
+    id: 'chief',
+    surface: { nodes: [0, 1] },
+    eventAt: seq => {
+      if (seq === 0) return { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: frozenHead }] } } }
+      if (seq === 1) {
+        return {
+          type: 'user/message',
+          data: {
+            role: 'user',
+            content: [{ type: 'text', text: '[Feature packs updated]' }],
+            source: {
+              kind: 'ds-bot-feature-packs-update',
+              form: 'snapshot',
+              entries: { beta: 'Echo service', folded: 'Full description hidden by budget' },
+            },
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  assert.equal(coldEnv2.rt.consumeFeaturePackDelta('chief', coldSessionB), undefined, 'committed source.entries must prevent duplicate deltas after restart')
+  coldEnv2.rt.state.bots.chief.packs = ['folded']
+  const postRestartRemoval = coldEnv2.rt.consumeFeaturePackDelta('chief', coldSessionB)
+  assert.match(postRestartRemoval.text, /Removed: beta/)
 })

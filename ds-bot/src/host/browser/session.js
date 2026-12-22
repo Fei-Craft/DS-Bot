@@ -2084,7 +2084,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     handoff(reason, note, origin) {
       ready()
       if (origin?.allowHandoff === false) {
-        throw new Error('Browser handoff is unavailable in background tasks. Finish without handing off or report back in the main chat.')
+        throw new Error(origin?.handoffHint === 'top-level'
+          ? 'Call the top-level browser_handoff tool instead of handoff() inside browser_exec.'
+          : 'Browser handoff is unavailable in background tasks or scheduled checks. Finish without handing off or report back in the main chat.')
       }
       const kind = REASONS.has(reason) ? reason : 'other'
       hold = { reason: kind, note: String(note ?? '').slice(0, 300) }

@@ -447,14 +447,30 @@ test('compactAriaSnapshot inlines multi-child link urls, deduplicates labels, pr
   assert.doesNotMatch(compacted, /- listitem ->/)
 })
 
-test('runScript rejects handoff() when origin.allowHandoff is false (background task sessions)', async () => {
+test('runScript rejects handoff() when origin.allowHandoff is false (background tasks, scheduled checks, and bot-browser browser_exec)', async () => {
   let held = null
   const { page, context } = mockPage({ yaml: '- button "Login" [ref=e1]' })
   const session = createSession({ context, page, botId: 'b1', downloadGraceMs: 10, onHold: h => { held = h } })
   await assert.rejects(
     session.runScript('await handoff("login", "Please sign in")', { sessionId: 'bg-task-1', allowHandoff: false }),
-    /Browser handoff is unavailable in background tasks/,
+    /Browser handoff is unavailable in background tasks or scheduled checks/,
   )
-  assert.equal(held, null, 'rejected background handoff must not place a hold on the shared browser')
+  await assert.rejects(
+    session.runScript('await handoff("login", "Please sign in")', { sessionId: 'main-1', allowHandoff: false, handoffHint: 'top-level' }),
+    /Call the top-level browser_handoff tool instead of handoff\(\) inside browser_exec/,
+  )
+  assert.equal(held, null, 'rejected handoff must not place a hold on the shared browser')
+
+  const { botBrowserToolDefs } = await import('../src/host/browser-plugins.js')
+  const execDef = botBrowserToolDefs.find(tool => tool.name === 'browser_exec')
+  assert.ok(execDef)
+  await assert.rejects(
+    execDef.execute({ script: 'await handoff("login", "Sign in")' }, {
+      session,
+      origin: { sessionId: 'main-1', callId: 'call-1' },
+    }),
+    /Call the top-level browser_handoff tool instead of handoff\(\) inside browser_exec/,
+  )
+  assert.equal(held, null)
   await session.close()
 })

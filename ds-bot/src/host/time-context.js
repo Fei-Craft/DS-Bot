@@ -50,35 +50,51 @@ export function install(rt) {
     await rt.load()
     if (!rt.isBotSession(agent.id) || signal.aborted) return decision
     const appended = rt.appendImChannelContext?.(decision.messages)
-    let messages = appended && appended !== decision.messages ? appended : decision.messages
-    const packDelta = rt.consumeFeaturePackDelta?.(agent.id, agent.session)
-    if (typeof packDelta === 'string' && packDelta !== '') {
-      messages = [...messages, createUserMessage({
-        content: [{ type: 'text', text: packDelta }],
-        source: { kind: FEATURE_PACKS_UPDATE_SOURCE_KIND, form: 'snapshot', sections: [{ name: FEATURE_PACKS_UPDATE_SOURCE_KIND, text: packDelta }] },
-      })]
+    const base = appended && appended !== decision.messages ? { ...decision, messages: appended } : decision
+    // Consume feature-pack deltas only at the final non-aborted return so an aborted
+    // pre-step or interrupted eventsBackwards scan never drops an undelivered delta.
+    const withPackDelta = (target) => {
+      if (signal.aborted) return target
+      const packDelta = rt.consumeFeaturePackDelta?.(agent.id, agent.session)
+      if (!packDelta) return target
+      const text = typeof packDelta === 'string' ? packDelta : packDelta.text
+      if (typeof text !== 'string' || text === '') return target
+      const entries = typeof packDelta === 'object' && packDelta !== null && packDelta.entries && typeof packDelta.entries === 'object'
+        ? packDelta.entries
+        : undefined
+      return {
+        ...target,
+        messages: [...target.messages, createUserMessage({
+          content: [{ type: 'text', text }],
+          source: {
+            kind: FEATURE_PACKS_UPDATE_SOURCE_KIND,
+            form: 'snapshot',
+            ...(entries ? { entries } : {}),
+            sections: [{ name: FEATURE_PACKS_UPDATE_SOURCE_KIND, text }],
+          },
+        })],
+      }
     }
-    const base = messages === decision.messages ? decision : { ...decision, messages }
     // A loaded DSH clock covers every step itself. Its listener may run before or
     // after this one (a reload reorders them), so its presence is read from its
     // projection, not from the messages added so far.
-    if (ctx.get?.('sessionProjections')?.stateOf(agent.session, 'timeContext') !== undefined) return base
+    if (ctx.get?.('sessionProjections')?.stateOf(agent.session, 'timeContext') !== undefined) return withPackDelta(base)
     const now = Date.now()
     if (base.messages.some(message => isClock(message.source))) {
       rememberClock(agent.id, now)
-      return base
+      return withPackDelta(base)
     }
     const cached = lastClockAt.get(agent.id)
     if (cached !== undefined) {
       if (now >= cached && now - cached < interval) {
         rememberClock(agent.id, cached)
-        return base
+        return withPackDelta(base)
       }
     } else {
       for await (const event of rt.eventsBackwards(agent.id, signal, Infinity)) {
         if (event.type === 'user/message' && isClock(event.data.source)) {
           rememberClock(agent.id, event.time)
-          if (now >= event.time && now - event.time < interval) return base
+          if (now >= event.time && now - event.time < interval) return withPackDelta(base)
           break
         }
         if (event.time <= now - interval) break
@@ -87,12 +103,12 @@ export function install(rt) {
     if (signal.aborted) return base
     rememberClock(agent.id, now)
     const text = `Current time: ${formatter.format(now)} (${zone}).`
-    return {
+    return withPackDelta({
       ...base,
       messages: [...base.messages, createUserMessage({
         content: [{ type: 'text', text }],
         source: { kind: SOURCE, form: 'snapshot', sections: [{ name: SOURCE, text }] },
       })],
-    }
+    })
   }, { prepend: true })
 }

@@ -1,7 +1,7 @@
 # Token 效率优化：功能包窗口冻结与 Bot Browser 感知批处理
 
 - 日期：2026-12-21
-- 代码：`ds-bot/src/host/capabilities.js`、`ds-bot/src/host/time-context.js`、`ds-bot/src/host/browser-plugins.js`、`ds-bot/src/host/browser/mount.js`、`ds-bot/src/host/browser/session.js`
+- 代码：`ds-bot/src/host/capabilities.js`、`ds-bot/src/host/time-context.js`、`ds-bot/src/host/context-messages.js`、`ds-bot/src/host/browser-plugins.js`、`ds-bot/src/host/browser/mount.js`、`ds-bot/src/host/browser/session.js`、`ds-bot/src/host/script-schedules.js`、`ds-bot/src/host/code-mode/sdk-gen.js`
 
 ## 背景与目标
 
@@ -13,20 +13,25 @@
 
 ## 已定行为
 
-### 1. Feature Packs 目录按 Compaction Window 冻结与预算封顶（`capabilities.js`、`time-context.js`）
+### 1. Feature Packs 目录按 Compaction Window 冻结与预算封顶（`capabilities.js`、`time-context.js`、`context-messages.js`）
 
 - 会话在首轮提交 `system/message` 之前（无缓存前缀）保持轮界刷新；一旦 node-0 系统提示词已提交，在同一 Compaction Window（`contextRuntime.epochOf(sessionId)`）内保持 `feature-packs` 段落字节级冻结，不再在 `turn/start` 或 `turn/end` 原地删除重写。
-- 增量变更通知在 `time-context.js` 的 `agent/pre-step` 中通过 `rt.consumeFeaturePackDelta(sessionId, session)` 惰性计算——始终对比「上次实际投递给模型的目录快照 `deliveredEntries`」与当前实时目录：
+- 增量变更通知在 `time-context.js` 的 `agent/pre-step` 最终非中止返回点通过 `rt.consumeFeaturePackDelta(sessionId, session)` 惰性计算（归入 `CONTEXT_ONLY_SOURCE_KINDS` 与 `INCREMENTAL_CONTEXT_KINDS`，避免被 Local-Agent 适配器误作用户提示词，并在 `source.entries` 记录投递基线）——始终对比「上次实际投递给模型的目录快照 `deliveredEntries`」与当前实时目录：
+  - 进程冷重启或会话重载时从已提交的 `nodes[0]` 与最近一条同窗口增量通知的 `source.entries` 重建基线，既保持 node-0 字节冻结，又不漏发或重发重启前后的变更；
+  - `agent/pre-step` 在扫描历史或等待期间若被 `signal.aborted` 中止，不提前消费增量，保留至下一次有效步骤投递；
   - 未投递前「先加后删」自动抵消，不产生幽灵通知；
   - 已投递后再回滚到冻结基线，仍准确发出 `Removed` 通知；
   - 目录超预算被折叠成仅包名后修改描述，仍准确发出 `Updated` 通知；
   - 发生压缩/换段（`compaction/summary` 或 `epoch` 推进）时刷新冻结基线。
 - 目录总估算 Token 受 `featurePacksCatalogBudgetTokens`（默认 `3_000`）约束：超预算时优先折叠最长描述并保留全部包名，提示模型调用 `list_capabilities` 查完整说明，绝不静默隐藏功能包。
 
-### 2. Bot Browser 开放 `browser_exec` 批处理与紧凑 ARIA 快照（`browser-plugins.js`、`browser/mount.js`、`browser/session.js`）
+### 2. Bot Browser 开放 `browser_exec` 批处理与紧凑 ARIA 快照（`browser-plugins.js`、`browser/mount.js`、`browser/session.js`、`script-schedules.js`、`code-mode/sdk-gen.js`）
 
-- 内置 `builtin:bot-browser` 在保留 12 个单步 ARIA ref 工具的同时，一并开放经 QuickJS WASM 沙箱与 Node `--permission` 隔离的 `browser_exec` 批量脚本工具，复用同一套 `session` 写审批、付款拦截与交接门禁，让搜索/翻页/批量提取在单轮内完成。
-- 后台任务安全对齐：`browser-plugins.js` 通过 `mountBrowserPlugin(..., { canHandoff })` 为后台任务会话注入 `origin.allowHandoff = false`，在 `session.handoff()` 入口直接拒绝后台任务发起人工交接，与 `TASK_HIDDEN_GLOBAL_TOOLS` 隐藏 `browser_handoff` 保持严格一致。
+- 内置 `builtin:bot-browser` 在保留 12 个单步 ARIA ref 工具的同时，一并开放经 QuickJS WASM 沙箱与 Node `--permission` 隔离的 `browser_exec` 批量脚本工具，复用同一套 `session` 写审批与付款拦截，让搜索/翻页/批量提取在单轮内完成。
+- 交接、沙箱与调度边界对齐：
+  - `builtin:bot-browser` 暴露的 `browser_exec` 在入口显式注入 `origin.allowHandoff = false`（`handoffHint: 'top-level'`），拒绝在脚本内发起 `handoff()` 并引导模型调用顶层 `browser_handoff`，确保与 Local-Agent 卡片路由（`REPLY_CARD_TOOLS`）、`USER_UI_TOOLS` 及后台任务隐藏 `browser_handoff` 保持单一语义契约；
+  - `mountBrowserPlugin(..., { canHandoff })` 同时拦截后台任务会话与定时巡检脚本（`rt.inScheduledCheck?.() === true`）；
+  - `browser_exec` 加入 `DISALLOWED_SCRIPT_TOOLS`（禁止无人值守定时巡检脚本嵌套调用）及 `TOP_LEVEL_ONLY_TOOLS`（禁止 `run_code` 内二次嵌套 `browser_exec`）。
 - 增强 `compactAriaSnapshot`：
   - 跨多子节点内联直接 `- /url:` 为 `-> <href>`（通过 `blockedUntilIndent` 严守子树边界，不跨层级误吸孙节点链接）；
   - 移除与父链接标签完全重复的无 `ref`/无交互态子文本；

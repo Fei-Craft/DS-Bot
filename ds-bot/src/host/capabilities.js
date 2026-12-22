@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { BUILTIN_CAPABILITIES, mergeCapabilityLibrary } from './catalog-skills.js'
 export { mergeCapabilityLibrary }
+import { FEATURE_PACKS_UPDATE_SOURCE_KIND } from './context-messages.js'
 import { encodeUrlComponent, externalSecretMetaDigest } from './secrets.js'
 import { matchSecretRefs } from './secret-refs.js'
 import { serviceOf } from './services.js'
@@ -198,6 +199,7 @@ export function install(rt) {
   const loaded = new Map()
   const pendingDrops = new Map()
   const frozenCatalogs = new Map()
+  const pendingCompactionRefresh = new Set()
   let statusesCache
   let statusesKey
   let scheduled = null
@@ -1511,6 +1513,7 @@ export function install(rt) {
         loaded.delete(sessionId)
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
+        pendingCompactionRefresh.delete(sessionId)
       }
     }
     for (const agent of activeStalledAgents) {
@@ -2047,6 +2050,7 @@ export function install(rt) {
         loaded.delete(sessionId)
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
+        pendingCompactionRefresh.delete(sessionId)
       }
     }
     if (target === undefined) return undefined
@@ -2104,6 +2108,7 @@ export function install(rt) {
     loaded.delete(sessionId)
     pendingDrops.delete(sessionId)
     frozenCatalogs.delete(sessionId)
+    pendingCompactionRefresh.delete(sessionId)
     if (tracked) {
       bumpAgentGeneration(tracked)
       const preparation = preparations.get(tracked)
@@ -2355,8 +2360,9 @@ export function install(rt) {
     const raw = rt.config?.featurePacksCatalogBudgetTokens
     return Number.isInteger(raw) && raw >= 120 ? raw : DEFAULT_CATALOG_BUDGET_TOKENS
   }
+  const sessionTargetOf = (sessionId, session) => session ?? agents.get(sessionId)?.deref()?.session
   const hasCommittedSystemHead = (sessionId, session) => {
-    const target = session ?? agents.get(sessionId)?.deref()?.session
+    const target = sessionTargetOf(sessionId, session)
     const nodes = target?.surface?.nodes
     if (!Array.isArray(nodes) || nodes.length === 0 || typeof target?.eventAt !== 'function') return false
     try {
@@ -2365,13 +2371,89 @@ export function install(rt) {
       return false
     }
   }
+  const textOfSessionEvent = (event) => {
+    const content = event?.data?.message?.content ?? event?.data?.content
+    if (typeof content === 'string') return content
+    if (!Array.isArray(content)) return ''
+    return content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
+  }
+  const parseFeaturePackBlock = (raw) => {
+    const entries = new Map()
+    if (typeof raw !== 'string' || raw === '') return { text: '', entries }
+    const lines = raw.split('\n')
+    const startIdx = lines.findIndex(line => line.trim() === '# Feature packs')
+    if (startIdx < 0) return { text: '', entries }
+    const block = [lines[startIdx]]
+    for (let i = startIdx + 1; i < lines.length; i += 1) {
+      const line = lines[i]
+      if (/^#\s/.test(line)) break
+      block.push(line)
+      if (line.startsWith('Call use_pack ')) break
+      const match = /^- ([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?::\s*(.*))?$/.exec(line)
+      if (match) entries.set(match[1], match[2] === undefined ? null : match[2])
+    }
+    return { text: block.join('\n'), entries }
+  }
+  const parseCommittedFeaturePacks = (target) => {
+    const nodes = target?.surface?.nodes
+    let headText = ''
+    let fallbackEntries = new Map()
+    if (!Array.isArray(nodes) || nodes.length === 0 || typeof target?.eventAt !== 'function') {
+      return { text: headText, deliveredEntries: fallbackEntries }
+    }
+    try {
+      let sectionText
+      for (const seq of nodes) {
+        const ev = target.eventAt(seq)
+        if (ev?.type !== 'system/message') continue
+        const msg = ev?.data?.message ?? ev?.data
+        const sections = msg?.source?.sections
+        if (Array.isArray(sections)) {
+          for (const sec of sections) {
+            if (sec?.name !== 'feature-packs') continue
+            if (typeof sec.contentIndex === 'number' && Array.isArray(msg?.content)) {
+              const block = msg.content[sec.contentIndex]
+              sectionText = typeof block?.text === 'string' ? block.text : ''
+            } else if (typeof sec.text === 'string') {
+              sectionText = sec.text
+            } else {
+              sectionText = ''
+            }
+          }
+        }
+      }
+      const raw = sectionText !== undefined ? sectionText : textOfSessionEvent(target.eventAt(nodes[0]))
+      const parsed = parseFeaturePackBlock(raw)
+      headText = parsed.text
+      fallbackEntries = parsed.entries
+      for (let i = nodes.length - 1; i >= 1; i -= 1) {
+        const ev = target.eventAt(nodes[i])
+        if (ev?.type === 'compaction/summary') break
+        if (ev?.type === 'system/message') {
+          const msg = ev?.data?.message ?? ev?.data
+          const sections = msg?.source?.sections
+          if (!Array.isArray(sections) || sections.some(sec => sec?.name === 'feature-packs')) break
+          continue
+        }
+        const src = ev?.data?.source ?? ev?.data?.message?.source
+        if (ev?.type === 'user/message' && src?.kind === FEATURE_PACKS_UPDATE_SOURCE_KIND && src.entries && typeof src.entries === 'object' && !Array.isArray(src.entries)) {
+          const delivered = new Map()
+          for (const [k, v] of Object.entries(src.entries)) {
+            if (typeof k === 'string' && typeof v === 'string') delivered.set(k, v)
+          }
+          return { text: headText, deliveredEntries: delivered }
+        }
+      }
+    } catch { /* fall back to parsed head entries */ }
+    return { text: headText, deliveredEntries: fallbackEntries }
+  }
   const formatPackDeltaNotice = (prevEntries, nextEntries) => {
     const added = []
     const removed = []
     const updated = []
     for (const [name, summary] of nextEntries) {
       if (!prevEntries.has(name)) added.push(`${name}: ${summary}`)
-      else if (prevEntries.get(name) !== summary) updated.push(`${name}: ${summary}`)
+      else if (prevEntries.get(name) !== null && prevEntries.get(name) !== summary) updated.push(`${name}: ${summary}`)
     }
     for (const name of prevEntries.keys()) {
       if (!nextEntries.has(name)) removed.push(name)
@@ -2433,18 +2515,33 @@ export function install(rt) {
     ].join('\n')
     return { text, entries }
   }
-  const catalogFor = sessionId => {
-    if (!botOfSession(sessionId)) return ''
+  const ensureFrozenCatalog = (sessionId, session) => {
     const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
     const cached = frozenCatalogs.get(sessionId)
-    if (cached !== undefined && cached.epoch === epoch) return cached.text
+    if (cached !== undefined && cached.epoch === epoch) return cached
+    const isEpochAdvance = (cached !== undefined && cached.epoch !== epoch) || pendingCompactionRefresh.delete(sessionId)
+    const target = sessionTargetOf(sessionId, session)
+    if (!isEpochAdvance && hasCommittedSystemHead(sessionId, target)) {
+      // Cold restart or reload on a committed session: reconstruct the frozen node-0
+      // catalog and last delivered entries from committed history instead of snapping
+      // post-restart packs into `deliveredEntries`.
+      const restored = parseCommittedFeaturePacks(target)
+      const entry = { epoch, text: restored.text, deliveredEntries: restored.deliveredEntries }
+      frozenCatalogs.set(sessionId, entry)
+      return entry
+    }
     const data = renderCatalogData(sessionId)
-    frozenCatalogs.set(sessionId, { epoch, text: data.text, deliveredEntries: data.entries })
-    return data.text
+    const entry = { epoch, text: data.text, deliveredEntries: data.entries }
+    frozenCatalogs.set(sessionId, entry)
+    return entry
+  }
+  const catalogFor = (sessionId, session) => {
+    if (!botOfSession(sessionId)) return ''
+    return ensureFrozenCatalog(sessionId, session).text
   }
   ctx.systemPrompt.section({ name: 'feature-packs', order: 10310, text: ({ agent }) => {
     if (agent?.ctx) trackAgent(agent)
-    return catalogFor(agent?.id)
+    return catalogFor(agent?.id, agent?.session)
   } })
   const usePack = async (sessionId, name) => {
     if (stopped) return ''
@@ -2498,6 +2595,7 @@ export function install(rt) {
     const sessionId = session?.id
     if (event.type === 'compaction/summary') {
       frozenCatalogs.delete(sessionId)
+      pendingCompactionRefresh.add(sessionId)
       return
     }
     if (event.type !== 'turn/start' && event.type !== 'turn/end') return
@@ -2505,8 +2603,7 @@ export function install(rt) {
     if (cached !== undefined) {
       const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
       if (cached.epoch !== epoch || !hasCommittedSystemHead(sessionId, session)) {
-        const current = renderCatalogData(sessionId)
-        if (cached.text !== current.text) frozenCatalogs.delete(sessionId)
+        frozenCatalogs.delete(sessionId)
       }
     }
     if (event.type !== 'turn/end') return
@@ -2531,20 +2628,18 @@ export function install(rt) {
     }
   })
   // Computes the pack delta lazily at delivery time against the last entries actually
-  // sent to the model in this compaction window. Add-then-remove before delivery
-  // cancels out cleanly (no phantom notice), reverts to baseline still emit Removed,
-  // and edits to budget-folded descriptions still emit Updated.
+  // sent to the model in this compaction window. Reconstructs baseline from committed
+  // session history across cold restarts, cancels add-then-remove before delivery,
+  // emits Removed on reverts to baseline, and emits Updated on budget-folded edits.
   rt.consumeFeaturePackDelta = (sessionId, session) => {
     if (stopped || typeof sessionId !== 'string' || sessionId === '') return undefined
-    const cached = frozenCatalogs.get(sessionId)
-    if (cached === undefined) return undefined
-    const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
-    if (cached.epoch !== epoch || !hasCommittedSystemHead(sessionId, session)) return undefined
+    if (!hasCommittedSystemHead(sessionId, session)) return undefined
+    const cached = ensureFrozenCatalog(sessionId, session)
     const current = renderCatalogData(sessionId)
     const delta = formatPackDeltaNotice(cached.deliveredEntries, current.entries)
     if (delta === null) return undefined
     cached.deliveredEntries = current.entries
-    return delta
+    return { text: delta, entries: Object.fromEntries(current.entries) }
   }
   // Creation waits for these listeners, so a new Agent's first request already has its
   // tools and skill catalog. agent/pre-step is too late: a step assembles its tools first.
@@ -2614,6 +2709,7 @@ export function install(rt) {
       loaded.clear()
       pendingDrops.clear()
       frozenCatalogs.clear()
+      pendingCompactionRefresh.clear()
       statusesCache = undefined
       await Promise.all(live.flatMap(agentMounts => [...agentMounts.values()].map(disposeMount)))
     }

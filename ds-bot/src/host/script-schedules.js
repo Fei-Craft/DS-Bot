@@ -44,7 +44,7 @@ const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/
 // Allowed read/query/MCP tools still run through DSH's ToolExecutionPipeline and
 // privacy/secret guards.
 const DISALLOWED_SCRIPT_TOOLS = new Set([
-  'run_code',
+  'run_code', 'browser_exec',
   'bash', 'pwsh', VAULT_SHELL_TOOL,
   'write', 'edit', 'apply_patch', 'str_replace_editor', 'working_directory',
   'terminal_open', 'terminal_send', 'terminal_close',
