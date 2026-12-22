@@ -860,6 +860,7 @@ export function Memory({ route, navigation }: any) {
   questionRef.current = question
   const loadGenRef = useRef(0)
   const appliedLoadGenRef = useRef(0)
+  const ownerGenRef = useRef(0)
   const loadAction = useAsyncAction()
   const forgetAction = useAsyncAction()
   const saveAction = useAsyncAction()
@@ -876,6 +877,7 @@ export function Memory({ route, navigation }: any) {
     })
   }, [loadAction.run, id, isGroup])
   useEffect(() => {
+    ownerGenRef.current += 1
     appliedLoadGenRef.current = loadGenRef.current
     load()
   }, [load])
@@ -912,14 +914,18 @@ export function Memory({ route, navigation }: any) {
     void askAction.execute(async () => {
       const text = questionRef.current.trim()
       if (!text) return
-      const gen = ++loadGenRef.current
+      const reqOwnerGen = ownerGenRef.current
+      const askStartGen = loadGenRef.current
       const v = await call('memory-ask', { ...owner, text })
+      if (reqOwnerGen !== ownerGenRef.current) return
       const r = v as { reply?: string; view?: typeof view }
       setAnswer(typeof r.reply === 'string' ? r.reply : null)
-      if (r.view !== undefined && gen > appliedLoadGenRef.current) {
-        appliedLoadGenRef.current = gen
+      const hadConcurrentLoad = loadGenRef.current > askStartGen
+      if (r.view !== undefined) {
+        appliedLoadGenRef.current = ++loadGenRef.current
         setView(r.view)
       }
+      if (hadConcurrentLoad) load()
     })
   }
   const summary = memorySummaryText(view?.summary)

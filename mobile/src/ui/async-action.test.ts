@@ -531,6 +531,182 @@ test('Memory.ask advances appliedLoadGen so an earlier in-flight memory-view can
   }
 })
 
+test('Memory.ask applies its view and reconciles when a concurrent save reload resolves while ask is in flight', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveAsk!: (value: unknown) => void
+  let resolveReconcileView!: (value: unknown) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      if (viewCalls === 1) return { entries: [{ scope: 'own', topic: null, text: 'Initial entry' }] }
+      if (viewCalls === 2) {
+        return {
+          entries: [
+            { scope: 'own', topic: null, text: 'Initial entry' },
+            { scope: 'own', topic: null, text: 'Launch note' },
+          ],
+        }
+      }
+      return await new Promise((resolve) => { resolveReconcileView = resolve })
+    }
+    if (name === 'memory-ask') {
+      return await new Promise((resolve) => { resolveAsk = resolve })
+    }
+    if (name === 'memory-add') return { ok: true }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 1)
+
+    // Start Memory.ask (remains in flight).
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'I prefer green tea') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // While ask is in flight, add & save another entry -> triggers memory-view #2 which resolves first.
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add')
+    assert.ok(addBtn)
+    await React.act(async () => { clickBtn(addBtn) })
+    const textInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Text')
+    assert.ok(textInput)
+    await React.act(async () => { setInputValue(textInput, 'Launch note') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Save')
+    assert.ok(saveBtn)
+    await React.act(async () => {
+      clickBtn(saveBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 2)
+    assert.ok(container.textContent.includes('Launch note'), 'concurrent save reload should render Launch note')
+
+    // Now memory-ask resolves with its updated view -> must NOT be dropped, and must trigger a reconciling load().
+    await React.act(async () => {
+      resolveAsk({
+        reply: 'Remembered green tea.',
+        view: {
+          entries: [
+            { scope: 'own', topic: null, text: 'Initial entry' },
+            { scope: 'own', topic: null, text: 'Prefers green tea' },
+          ],
+        },
+      })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Remembered green tea.'), 'ask reply should render')
+    assert.ok(container.textContent.includes('Prefers green tea'), 'ask view update must not be dropped when concurrent reload finished first')
+    assert.equal(viewCalls, 3, 'a reconciling memory-view reload must run when a concurrent load occurred during ask')
+
+    // Reconciling reload resolves with both updates.
+    await React.act(async () => {
+      resolveReconcileView({
+        entries: [
+          { scope: 'own', topic: null, text: 'Initial entry' },
+          { scope: 'own', topic: null, text: 'Launch note' },
+          { scope: 'own', topic: null, text: 'Prefers green tea' },
+        ],
+      })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Launch note'), 'reconciled view should keep concurrent save')
+    assert.ok(container.textContent.includes('Prefers green tea'), 'reconciled view should keep ask update')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Memory.ask ignores stale response after switching botId/roomId owner', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let resolveBot1Ask!: (value: unknown) => void
+  let viewCalls = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name, body) => {
+    if (name === 'memory-view') {
+      viewCalls += 1
+      const botId = (body as { botId?: string } | undefined)?.botId
+      return { entries: [{ scope: 'own', topic: null, text: botId === 'bot-2' ? 'Bot 2 entry' : 'Bot 1 entry' }] }
+    }
+    if (name === 'memory-ask') {
+      return await new Promise((resolve) => { resolveBot1Ask = resolve })
+    }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Bot One' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 1)
+    assert.ok(container.textContent.includes('Bot 1 entry'))
+
+    // Start ask on bot-1.
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'Bot 1 question') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Switch to bot-2 before bot-1's ask resolves.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-2', name: 'Bot Two' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(viewCalls, 2)
+    assert.ok(container.textContent.includes('Bot 2 entry'))
+
+    // Stale bot-1 ask resolves -> must not overwrite bot-2's answer, view, or trigger another load.
+    await React.act(async () => {
+      resolveBot1Ask({
+        reply: 'Bot 1 stale reply',
+        view: { entries: [{ scope: 'own', topic: null, text: 'Bot 1 stale entry' }] },
+      })
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Bot 2 entry'), 'bot-2 view must remain intact')
+    assert.equal(container.textContent.includes('Bot 1 stale entry'), false, 'stale bot-1 ask view must not overwrite bot-2')
+    assert.equal(container.textContent.includes('Bot 1 stale reply'), false, 'stale bot-1 ask reply must not appear on bot-2')
+    assert.equal(viewCalls, 2, 'stale bot-1 ask must not trigger an extra reload on bot-2')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
 test('Schedules renders inline error without duplicate feedback banner and clears error on form edit', async () => {
   installMiniDom()
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
