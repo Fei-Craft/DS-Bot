@@ -2439,7 +2439,8 @@ export function install(rt) {
             } else if (typeof sec.text === 'string') {
               nextBlockText = parseFeaturePackBlock(sec.text).text
             } else {
-              nextBlockText = parseFeaturePackBlock(textOfSessionEvent(ev)).text
+              // Explicit DSH 0.3.0 section retirement (omitting both contentIndex and text).
+              nextBlockText = ''
             }
           }
         } else {
@@ -2451,7 +2452,7 @@ export function install(rt) {
           lastFeaturePacksChangeIdx = i
         }
       }
-      if (!hasSystem) return { text: '', deliveredEntries: new Map() }
+      if (!hasSystem) return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false }
       const parsed = parseFeaturePackBlock(activeBlockText)
       const headText = parsed.text
       // Scan backward for the latest committed feature-pack delta in this compaction
@@ -2469,12 +2470,12 @@ export function install(rt) {
           for (const [k, v] of Object.entries(src.entries)) {
             if (typeof k === 'string' && typeof v === 'string') delivered.set(k, v)
           }
-          return { text: headText, deliveredEntries: delivered }
+          return { text: headText, headEntries: parsed.entries, deliveredEntries: delivered, hasDelta: true }
         }
       }
-      return { text: headText, deliveredEntries: parsed.entries }
+      return { text: headText, headEntries: parsed.entries, deliveredEntries: new Map(parsed.entries), hasDelta: false }
     } catch {
-      return { text: '', deliveredEntries: new Map() }
+      return { text: '', headEntries: new Map(), deliveredEntries: new Map(), hasDelta: false }
     }
   }
   const formatPackDeltaNotice = (prevEntries, nextEntries) => {
@@ -2600,6 +2601,18 @@ export function install(rt) {
       const prior = priorDeliveredBySession.get(sessionId)
       priorDeliveredBySession.delete(sessionId)
       let liveEntries
+      for (const [name, summary] of restored.headEntries) {
+        if (summary !== null) continue
+        if (prior?.has(name)) {
+          restored.headEntries.set(name, prior.get(name))
+        } else if (!restored.hasDelta) {
+          liveEntries ??= renderCatalogData(sessionId).entries
+          restored.headEntries.set(name, liveEntries.get(name) ?? '')
+        }
+        // When restored.hasDelta is true and prior is absent (cold restart after a
+        // committed delta on a collapsed pack), keep null in headEntries so a later
+        // compaction wiping that delta still re-emits Updated against node 0.
+      }
       for (const [name, summary] of restored.deliveredEntries) {
         if (summary !== null) continue
         if (prior?.has(name)) {
@@ -2612,30 +2625,33 @@ export function install(rt) {
       const entry = {
         epoch,
         text: restored.text,
-        headEntries: new Map(restored.deliveredEntries),
+        headEntries: restored.headEntries,
         deliveredEntries: restored.deliveredEntries,
       }
       frozenCatalogs.set(sessionId, entry)
       return entry
     }
     const data = renderCatalogData(sessionId)
+    const headEntries = new Map(data.entries)
     const deliveredEntries = new Map(data.entries)
-    const priorDelivered = cached?.deliveredEntries ?? priorDeliveredBySession.get(sessionId)
+    const priorHead = cached?.headEntries ?? priorDeliveredBySession.get(sessionId)
+    const priorDelivered = (cached !== undefined && cached.epoch === epoch)
+      ? cached.deliveredEntries
+      : priorHead
     priorDeliveredBySession.delete(sessionId)
-    if (isEpochAdvance && priorDelivered !== undefined) {
+    if (isEpochAdvance) {
       // A pack that remains name-only (collapsed) in the refreshed catalog did not
       // display its new description in the system prompt; preserve its prior baseline
       // so any description edit made before refresh still emits an Updated delta.
       for (const name of data.collapsedNames) {
-        if (priorDelivered.has(name)) {
-          deliveredEntries.set(name, priorDelivered.get(name))
-        }
+        if (priorHead?.has(name)) headEntries.set(name, priorHead.get(name))
+        if (priorDelivered?.has(name)) deliveredEntries.set(name, priorDelivered.get(name))
       }
     }
     const entry = {
       epoch,
       text: data.text,
-      headEntries: new Map(deliveredEntries),
+      headEntries,
       deliveredEntries,
     }
     frozenCatalogs.set(sessionId, entry)

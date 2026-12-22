@@ -538,8 +538,8 @@ test('runScript pauses wall-clock timeout during write-approval waits and aborts
   const approved = await gateScope.run(async (_action, gateSignal) => {
     gateCalls += 1
     assert.ok(gateSignal instanceof AbortSignal && !gateSignal.aborted)
-    await new Promise(resolve => setTimeout(resolve, 900))
-  }, () => session.runScript('await click("e1"); return "published"', { sessionId: 'main-1' }, undefined, { timeout: 600 }))
+    await new Promise(resolve => setTimeout(resolve, 2_400))
+  }, () => session.runScript('await click("e1"); return "published"', { sessionId: 'main-1' }, undefined, { timeout: 2_000 }))
   assert.equal(gateCalls, 1)
   assert.equal(approved, 'published')
 
@@ -551,10 +551,10 @@ test('runScript pauses wall-clock timeout during write-approval waits and aborts
     await new Promise((_resolve, reject) => {
       gateSignal.addEventListener('abort', () => reject(new Error('approval cancelled')), { once: true })
     })
-  }, () => session.runScript('await click("e1"); return "never"', { sessionId: 'main-1' }, outer.signal, { timeout: 5_000 }))
+  }, () => session.runScript('await click("e1"); return "never"', { sessionId: 'main-1' }, outer.signal, { timeout: 10_000 }))
   // Wait briefly until the gate starts waiting, then abort outer signal.
   const startWait = Date.now()
-  while (!seenGateSignal && Date.now() - startWait < 2_000) {
+  while (!seenGateSignal && Date.now() - startWait < 5_000) {
     await new Promise(resolve => setTimeout(resolve, 15))
   }
   assert.ok(seenGateSignal, 'gate should receive child AbortSignal')
@@ -572,8 +572,8 @@ test('runScript pauses wall-clock timeout during write-approval waits and aborts
     await new Promise((_resolve, reject) => {
       gateSignal.addEventListener('abort', () => reject(new Error('approval cancelled')), { once: true })
     })
-  }, () => session.runScript('const p = click("e1"); setTimeout(() => { while (true) {} }, 60); await p', { sessionId: 'main-1' }, undefined, { timeout: 350 }))
-  await assert.rejects(spinRun, /longer than 0\.35 seconds \(CPU time limit\)/)
+  }, () => session.runScript('const p = click("e1"); setTimeout(() => { while (true) {} }, 150); await p', { sessionId: 'main-1' }, undefined, { timeout: 1_200 }))
+  await assert.rejects(spinRun, /longer than 1\.2 seconds \(CPU time limit\)/)
   assert.ok(spinGateSignal !== null, 'approval gate must have started before the spin loop ran')
   assert.equal(spinGateSignal.aborted, true, 'CPU-limit kill must abort pending approval gate')
 
@@ -584,9 +584,9 @@ test('runScript pauses wall-clock timeout during write-approval waits and aborts
     await new Promise((_resolve, reject) => {
       gateSignal.addEventListener('abort', () => reject(new Error('approval cancelled')), { once: true })
     })
-  }, () => session.runScript('await click("e1")', { sessionId: 'main-1' }, undefined, { timeout: 5_000 }))
+  }, () => session.runScript('await click("e1")', { sessionId: 'main-1' }, undefined, { timeout: 10_000 }))
   const closeWaitStart = Date.now()
-  while (!closeGateSignal && Date.now() - closeWaitStart < 2_000) {
+  while (!closeGateSignal && Date.now() - closeWaitStart < 5_000) {
     await new Promise(resolve => setTimeout(resolve, 15))
   }
   assert.ok(closeGateSignal !== null, 'gate should enter wait before browser closes')

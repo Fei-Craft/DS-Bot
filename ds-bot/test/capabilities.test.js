@@ -2382,6 +2382,24 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   commitHead(refreshedAfterCheckpoint)
   assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 
+  // 4e-2. Non-summary epoch advance where system-prompt/assemble runs FIRST (before
+  //       consumeFeaturePackDelta or turn/end) after a committed Updated delta on a
+  //       collapsed pack: refreshed prompt must preserve headEntries (not old epoch's
+  //       deliveredEntries) so Updated is still re-emitted in the new window.
+  await rt.capabilitySave({ name: 'pack-00', kind: 'skill', content: 'body', description: `Direct-render non-summary edit ${'r'.repeat(90)}` }, { ui: true })
+  const preNonSummaryDirectDelta = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(preNonSummaryDirectDelta.text, /Updated.*pack-00: Direct-render non-summary edit/)
+  await commitDelta(preNonSummaryDirectDelta)
+  // Epoch advances directly (e.g. dsh-checkpoint / compact-range) and prompt assembly runs first.
+  committedSession.surface.nodes = [0]
+  epoch = 8
+  const refreshedDirectNonSummary = render()
+  assert.match(refreshedDirectNonSummary, /- pack-00\n/, 'pack-00 must remain collapsed under budget')
+  commitHead(refreshedDirectNonSummary)
+  const reemittedDirectNonSummary = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(reemittedDirectNonSummary.text, /Updated.*pack-00: Direct-render non-summary edit/, 'non-summary epoch advance followed directly by render() must re-emit folded pack update against headEntries')
+  await commitDelta(reemittedDirectNonSummary)
+
   // 4f. Bulk delta notice stays bounded under featurePacksCatalogBudgetTokens by folding
   //     descriptions / capping extreme bursts while preserving full machine source.entries.
   const bulkNames = []
@@ -2633,4 +2651,87 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   }
   assert.equal(coldEnv5.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionE } }), '', 'explicit named-section retirement must clear feature-packs')
   assert.equal(coldEnv5.rt.consumeFeaturePackDelta('chief', coldSessionE), undefined)
+
+  // 5b. Named-section retirement must clear feature-packs even when another section in the
+  //     same system/message happens to contain "# Feature packs" + "Call use_pack ".
+  const coldEnv5b = await setup({ state: coldState })
+  t.after(() => coldEnv5b.dispose())
+  coldEnv5b.rt.state.bots.chief.packs = []
+  const coldSessionE2 = {
+    id: 'chief',
+    surface: { nodes: [0, 1] },
+    eventAt: seq => {
+      if (seq === 0) {
+        return {
+          type: 'system/message',
+          data: {
+            message: {
+              role: 'system',
+              content: [{ type: 'text', text: frozenHead }],
+              source: { sections: [{ name: 'feature-packs', contentIndex: 0 }] },
+            },
+          },
+        }
+      }
+      if (seq === 1) {
+        return {
+          type: 'system/message',
+          data: {
+            message: {
+              role: 'system',
+              content: [{ type: 'text', text: '# Notes\n# Feature packs\n- fake: from user note\nCall use_pack when a task needs one of these packs.' }],
+              source: { sections: [{ name: 'feature-packs' }, { name: 'notes', contentIndex: 0 }] },
+            },
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  assert.equal(coldEnv5b.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: coldSessionE2 } }), '', 'named-section retirement must not resurrect # Feature packs from another section')
+  assert.equal(coldEnv5b.rt.consumeFeaturePackDelta('chief', coldSessionE2), undefined)
+
+  // 6. Cold restart with a collapsed pack updated via committed user/message delta,
+  //    followed by in-place compaction/summary wiping that delta: headEntries must NOT
+  //    be polluted with the delta's description, so post-compaction consumeFeaturePackDelta
+  //    re-emits Updated for the collapsed pack.
+  const coldReloadState = team()
+  coldReloadState.capabilities = {
+    items: {
+      alpha: { ...mcp('alpha'), approved: true },
+      folded: { name: 'folded', kind: 'skill', content: 'body', description: 'Updated v2 description after restart' },
+    },
+  }
+  coldReloadState.bots.chief.packs = ['alpha', 'folded']
+  const coldEnv6 = await setup({ state: coldReloadState })
+  t.after(() => coldEnv6.dispose())
+  const coldFinish6 = coldEnv6.ctx.listeners.get('session/event').find(listener => listener.name === 'finishFeaturePacks')
+  const reloadEvents = [
+    { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: frozenHead }], source: { kind: 'system-prompt' } } } },
+    {
+      type: 'user/message',
+      data: {
+        role: 'user',
+        content: [{ type: 'text', text: '[Feature packs updated]' }],
+        source: {
+          kind: 'ds-bot-feature-packs-update',
+          form: 'snapshot',
+          entries: { alpha: 'Echo service', folded: 'Updated v2 description after restart' },
+        },
+      },
+    },
+  ]
+  const coldSessionF = {
+    id: 'chief',
+    surface: { nodes: [0, 1] },
+    eventAt: seq => reloadEvents[seq],
+  }
+  // Right after cold restart, committed delta is still in context -> quiet.
+  assert.equal(coldEnv6.rt.consumeFeaturePackDelta('chief', coldSessionF), undefined)
+  // In-place compaction/summary wipes node 1 while keeping node 0 (- folded without description).
+  reloadEvents.push({ type: 'compaction/summary', data: { summary: 'compacted' } })
+  coldSessionF.surface.nodes = [0, 2]
+  await coldFinish6(coldSessionF, { type: 'compaction/summary' })
+  const postReloadCompactDelta = coldEnv6.rt.consumeFeaturePackDelta('chief', coldSessionF)
+  assert.match(postReloadCompactDelta.text, /Updated.*folded: Updated v2 description after restart/, 'reload + compaction wiping a delta on a collapsed pack must re-emit Updated')
 })
