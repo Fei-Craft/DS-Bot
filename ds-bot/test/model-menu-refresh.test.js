@@ -774,7 +774,8 @@ test('a host workspace key change re-reads an open scoped picker', async () => {
   const view = mount(element.type, element.props)
   nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
   await settle()
-  assert.deepEqual(plain(calls.at(-1)), [route, { workDir: '/repo-a' }])
+  assert.equal(plain(calls.at(-1))[0], route)
+  assert.equal(plain(calls.at(-1))[1].workDir, '/repo-a')
   list = [{ id: 'default' }, { id: 'current' }, { id: 'new' }]
   revision = 2
   view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
@@ -918,6 +919,61 @@ test('an invalidation re-read is not swallowed behind a manual refresh', async (
   manual.resolve([{ id: 'default' }, { id: 'stale' }])
   await settle()
   assert.equal(local().props.rosterModels.some(model => model.ref === `${opencode}/stale`), false, 'a late answer from the old identity stays out')
+  view.unmount()
+})
+
+test('a first revision after an identity change drops the list a manual refresh is reading', async () => {
+  const codex = 'local-codex-cli'
+  const opencode = 'local-opencode'
+  const manual = deferred()
+  let revision = 0
+  let mode = 'old'
+  let reads = 0
+  const actions = {
+    agentModels: async (route, options) => {
+      if (route !== opencode) return [{ id: 'default' }]
+      if (options?.refresh === true) return manual.promise
+      reads += 1
+      return [{ id: 'default' }, { id: mode }]
+    },
+    efforts: async () => ({ efforts: [] }),
+    workspaceModelKeys: async () => (revision === 0 ? {} : { [opencode]: revision }),
+  }
+  const roster = {
+    models: [
+      { ref: `${codex}/default`, provider: codex, providerName: 'Codex CLI', id: 'default', name: 'CLI default' },
+      { ref: `${opencode}/current`, provider: opencode, providerName: 'OpenCode', id: 'current', name: 'Current' },
+    ],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${codex}/default`, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  await local().props.onExpand(opencode)
+  await settle()
+  assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/old`))
+  assert.equal(reads, 1, 'a first listing records no revision')
+  void local().props.onRefresh(opencode)
+  await settle()
+  // The CLI signs in again while that refresh is out: the host drops the identity
+  // cache and its workspace revision moves for the first time.
+  revision = 1
+  mode = 'new'
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.ok(local().props.rosterModels.some(model => model.ref === `${opencode}/new`), 'the new identity list arrives')
+  assert.equal(local().props.rosterModels.some(model => model.ref === `${opencode}/old`), false, 'the old identity list goes')
+  manual.resolve([{ id: 'default' }, { id: 'stale' }])
+  await settle()
+  assert.equal(local().props.rosterModels.some(model => model.ref === `${opencode}/stale`), false, 'the abandoned refresh stays out')
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.equal(reads, 2, 'the same revision is not read twice')
   view.unmount()
 })
 

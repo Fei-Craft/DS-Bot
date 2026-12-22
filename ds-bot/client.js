@@ -70998,6 +70998,7 @@ function useAgentModels(actions) {
       delete next[route];
       return next;
     });
+    if (options.onDispatch !== void 0) options.onDispatch();
     let request2;
     try {
       request2 = actions.agentModels(route, options);
@@ -71102,8 +71103,11 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
         if (revision === 0) continue;
         const known = workspaceKeysRef.current[route];
         if (known === revision) continue;
-        workspaceKeysRef.current[route] = revision;
-        void readModels(route, known === void 0 ? {} : { clearWorkspace: true });
+        let dispatched = false;
+        void readModels(route, { clearWorkspace: true, onDispatch: () => {
+          dispatched = true;
+        } });
+        if (dispatched) workspaceKeysRef.current[route] = revision;
       }
     }).catch(() => {
     });

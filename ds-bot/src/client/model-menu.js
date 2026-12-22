@@ -336,6 +336,9 @@ export function useAgentModels(actions) {
       delete next[route]
       return next
     })
+    // Told once the read really goes out, so a caller can record what it asked
+    // for only when it asked at all.
+    if (options.onDispatch !== undefined) options.onDispatch()
     let request
     try {
       request = actions.agentModels(route, options)
@@ -455,13 +458,17 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
         if (revision === 0) continue
         const known = workspaceKeysRef.current[route]
         if (known === revision) continue
-        workspaceKeysRef.current[route] = revision
-        // A first sighting cannot prove the list on screen carries this revision:
-        // this mirror answers straight from the host, while the roster key waits
-        // for the next poll, so a list read just before a background refresh would
-        // be taken as current and never repaired. Read once to catch up, and keep
-        // the list unless a confirmed change asks for a full invalidation read.
-        void readModels(route, known === undefined ? {} : { clearWorkspace: true })
+        // This mirror answers straight from the host, while the roster key waits for
+        // the next poll, so a revision seen here may already be newer than the list on
+        // screen. A route that shows a list therefore takes every revision as a
+        // change, the first one included — the host never bumps a first listing, so a
+        // first revision can only come from an invalidation — and a failed read drops
+        // those choices instead of keeping another identity's models.
+        let dispatched = false
+        void readModels(route, { clearWorkspace: true, onDispatch: () => { dispatched = true } })
+        // Recorded only once the read goes out: one swallowed behind another request
+        // is retried for this same revision.
+        if (dispatched) workspaceKeysRef.current[route] = revision
       }
     }).catch(() => {})
     return () => { live = false }
