@@ -1,3 +1,5 @@
+import { posix, win32 } from 'node:path'
+
 // Shared strict closed-world validation for ACP structured file operations.
 // Used by both `approval-review.js` (explicit-absolute-target preflight when
 // live cwd is unknown) and `acp.js` (`invalidateCwd` so cwd-preservation and
@@ -14,16 +16,36 @@ export function isExplicitAbsolutePath(value, platform = process.platform) {
   if (value.trim() !== value) return false
   if (value.split(/[\\/]/).some(segment => segment === '..')) return false
   if (platform === 'win32') {
-    if (/^[A-Za-z]:[\\/]/.test(value)) return true
-    if (/^\\\\(?![.?]\\)[^\\/\s]+\\[^\\/\s]+(?:\\|$)/.test(value)) return true
-    if (/^\/\/(?![.?]\/)[^\\/\s]+\/[^\\/\s]+(?:\/|$)/.test(value)) return true
+    if (/^[A-Za-z]:[\\/]/.test(value)) return !value.slice(2).includes(':')
+    if (/^\\\\(?![.?]\\)[^\\/\s]+\\[^\\/\s]+(?:\\|$)/.test(value)) return !value.includes(':')
+    if (/^\/\/(?![.?]\/)[^\\/\s]+\/[^\\/\s]+(?:\/|$)/.test(value)) return !value.includes(':')
     return false
   }
   return value.startsWith('/')
 }
 
-function isNonEmptyPathString(value) {
-  return typeof value === 'string' && value.trim().length > 0 && !value.includes('\0') && !value.includes('\r') && !value.includes('\n')
+function hasDotSegment(value) {
+  return value.split(/[\\/]/).some(segment => segment === '.' || segment === '..')
+}
+
+function isNonEmptyPathString(value, { rejectDotSegments = false } = {}) {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.includes('\0') || value.includes('\r') || value.includes('\n')) {
+    return false
+  }
+  if (rejectDotSegments && hasDotSegment(value.trim())) return false
+  return true
+}
+
+function couldAffectSessionCwd(targetPath, sessionCwd, platform) {
+  if (typeof sessionCwd !== 'string' || sessionCwd.trim() === '') return false
+  const pathMod = platform === 'win32' ? win32 : posix
+  const sep = platform === 'win32' ? '\\' : '/'
+  const norm = p => (platform === 'win32' ? p.toLowerCase() : p)
+  const resolvedCwd = norm(pathMod.resolve(sessionCwd))
+  const resolvedTarget = norm(pathMod.resolve(sessionCwd, targetPath))
+  if (resolvedTarget === resolvedCwd) return true
+  const prefix = resolvedTarget.endsWith(sep) ? resolvedTarget : `${resolvedTarget}${sep}`
+  return resolvedCwd.startsWith(prefix)
 }
 
 export const ACP_FILE_OP_KINDS = new Set(['edit', 'delete', 'move'])
@@ -126,11 +148,13 @@ function setsEqual(a, b) {
   return true
 }
 
-function isValidPath(value, platform, requireAbsolute) {
-  return requireAbsolute ? isExplicitAbsolutePath(value, platform) : isNonEmptyPathString(value)
+function isValidPath(value, platform, requireAbsolute, rejectDotSegments = false) {
+  return requireAbsolute
+    ? isExplicitAbsolutePath(value, platform)
+    : isNonEmptyPathString(value, { rejectDotSegments })
 }
 
-function validateAcpInput(input, kind, platform, state, { requireAbsolute, depth = 0 }) {
+function validateAcpInput(input, kind, platform, state, { requireAbsolute, rejectDotSegments = false, depth = 0 }) {
   if (input === undefined || input === null) return true
   if (typeof input !== 'object' || Array.isArray(input)) return false
   const entries = Object.entries(input).filter(([, value]) => value !== undefined)
@@ -139,14 +163,14 @@ function validateAcpInput(input, kind, platform, state, { requireAbsolute, depth
     for (const [rawKey, value] of entries) {
       const key = rawKey.toLowerCase()
       if (ACP_MOVE_SOURCE_KEYS.has(key)) {
-        if (!isValidPath(value, platform, requireAbsolute)) return false
+        if (!isValidPath(value, platform, requireAbsolute, rejectDotSegments)) return false
         const normalized = acpTargetKey(value, platform)
         state.sources.add(normalized)
         state.targets.add(normalized)
         continue
       }
       if (ACP_MOVE_DEST_KEYS.has(key)) {
-        if (!isValidPath(value, platform, requireAbsolute)) return false
+        if (!isValidPath(value, platform, requireAbsolute, rejectDotSegments)) return false
         const normalized = acpTargetKey(value, platform)
         state.destinations.add(normalized)
         state.targets.add(normalized)
@@ -164,7 +188,7 @@ function validateAcpInput(input, kind, platform, state, { requireAbsolute, depth
   for (const [rawKey, value] of entries) {
     const key = rawKey.toLowerCase()
     if (ACP_EDIT_PATH_KEYS.has(key)) {
-      if (!isValidPath(value, platform, requireAbsolute)) return false
+      if (!isValidPath(value, platform, requireAbsolute, rejectDotSegments)) return false
       state.targets.add(acpTargetKey(value, platform))
       continue
     }
@@ -172,11 +196,11 @@ function validateAcpInput(input, kind, platform, state, { requireAbsolute, depth
       if (!Array.isArray(value) || value.length === 0) return false
       for (const item of value) {
         if (typeof item === 'string') {
-          if (!isValidPath(item, platform, requireAbsolute)) return false
+          if (!isValidPath(item, platform, requireAbsolute, rejectDotSegments)) return false
           state.targets.add(acpTargetKey(item, platform))
         } else if (item && typeof item === 'object' && !Array.isArray(item) && depth < 2) {
           const itemState = { hasKeys: false, targets: new Set(), sources: new Set(), destinations: new Set() }
-          if (!validateAcpInput(item, kind, platform, itemState, { requireAbsolute, depth: depth + 1 }) || itemState.targets.size === 0) return false
+          if (!validateAcpInput(item, kind, platform, itemState, { requireAbsolute, rejectDotSegments, depth: depth + 1 }) || itemState.targets.size === 0) return false
           for (const target of itemState.targets) state.targets.add(target)
         } else {
           return false
@@ -188,7 +212,7 @@ function validateAcpInput(input, kind, platform, state, { requireAbsolute, depth
       if (!Array.isArray(value) || value.length === 0 || depth >= 2) return false
       for (const item of value) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) return false
-        if (!validateAcpInput(item, kind, platform, state, { requireAbsolute, depth: depth + 1 })) return false
+        if (!validateAcpInput(item, kind, platform, state, { requireAbsolute, rejectDotSegments, depth: depth + 1 })) return false
       }
       continue
     }
@@ -205,7 +229,7 @@ function validateAcpInput(input, kind, platform, state, { requireAbsolute, depth
   return true
 }
 
-function validateAcpLocations(locations, platform, locationPaths, { requireAbsolute }) {
+function validateAcpLocations(locations, platform, locationPaths, { requireAbsolute, rejectDotSegments = false }) {
   if (locations === undefined) return true
   if (!Array.isArray(locations)) return false
   for (const loc of locations) {
@@ -215,13 +239,13 @@ function validateAcpLocations(locations, platform, locationPaths, { requireAbsol
       if (!ACP_LOCATION_ALLOWED_KEYS.has(key)) return false
       if (key !== 'path' && value !== null && (typeof value !== 'number' || !Number.isFinite(value))) return false
     }
-    if (!isValidPath(loc.path, platform, requireAbsolute)) return false
+    if (!isValidPath(loc.path, platform, requireAbsolute, rejectDotSegments)) return false
     locationPaths.add(acpTargetKey(loc.path, platform))
   }
   return true
 }
 
-function validateAcpContent(content, platform, contentPaths, { requireAbsolute }) {
+function validateAcpContent(content, platform, contentPaths, { requireAbsolute, rejectDotSegments = false }) {
   if (content === undefined) return true
   if (!Array.isArray(content)) return false
   for (const item of content) {
@@ -232,7 +256,7 @@ function validateAcpContent(content, platform, contentPaths, { requireAbsolute }
         if (value === undefined) continue
         if (!ACP_DIFF_CONTENT_ALLOWED_KEYS.has(key)) return false
       }
-      if (!isValidPath(item.path, platform, requireAbsolute)) return false
+      if (!isValidPath(item.path, platform, requireAbsolute, rejectDotSegments)) return false
       if (item.oldText !== undefined && item.oldText !== null && typeof item.oldText !== 'string') return false
       if (item.newText !== undefined && item.newText !== null && typeof item.newText !== 'string') return false
       contentPaths.add(acpTargetKey(item.path, platform))
@@ -264,18 +288,19 @@ function validateAcpContent(content, platform, contentPaths, { requireAbsolute }
   return true
 }
 
-function validateClosedWorldAcpFileOp(req, platform, { requireAbsolute, requireTargets }) {
+function validateClosedWorldAcpFileOp(req, platform, { requireAbsolute, requireTargets, sessionCwd = undefined }) {
   if (!req || typeof req !== 'object') return false
   if (typeof req.kind !== 'string' || !ACP_FILE_OP_KINDS.has(req.kind)) return false
   if (isUnsafeAcpToolName(req)) return false
+  const rejectDotSegments = !requireAbsolute && (req.kind === 'move' || req.kind === 'delete')
   const locationPaths = new Set()
   const contentPaths = new Set()
-  if (!validateAcpLocations(req.locations, platform, locationPaths, { requireAbsolute })) return false
-  if (!validateAcpContent(req.content, platform, contentPaths, { requireAbsolute })) return false
+  if (!validateAcpLocations(req.locations, platform, locationPaths, { requireAbsolute, rejectDotSegments })) return false
+  if (!validateAcpContent(req.content, platform, contentPaths, { requireAbsolute, rejectDotSegments })) return false
   const rawInputState = { hasKeys: false, targets: new Set(), sources: new Set(), destinations: new Set() }
   const argsState = { hasKeys: false, targets: new Set(), sources: new Set(), destinations: new Set() }
-  if (!validateAcpInput(req.rawInput, req.kind, platform, rawInputState, { requireAbsolute })) return false
-  if (!validateAcpInput(req.args, req.kind, platform, argsState, { requireAbsolute })) return false
+  if (!validateAcpInput(req.rawInput, req.kind, platform, rawInputState, { requireAbsolute, rejectDotSegments })) return false
+  if (!validateAcpInput(req.args, req.kind, platform, argsState, { requireAbsolute, rejectDotSegments })) return false
   if (rawInputState.targets.size > 0 && argsState.targets.size > 0 && !setsEqual(rawInputState.targets, argsState.targets)) {
     return false
   }
@@ -284,6 +309,15 @@ function validateClosedWorldAcpFileOp(req, platform, { requireAbsolute, requireT
   const destinations = new Set([...rawInputState.destinations, ...argsState.destinations])
   const auxPaths = new Set([...locationPaths, ...contentPaths])
   const hasInput = rawInputState.hasKeys || argsState.hasKeys
+
+  if (sessionCwd !== undefined && (req.kind === 'move' || req.kind === 'delete')) {
+    const affected = req.kind === 'move'
+      ? new Set([...sources, ...auxPaths])
+      : new Set([...inputTargets, ...auxPaths])
+    for (const target of affected) {
+      if (couldAffectSessionCwd(target, sessionCwd, platform)) return false
+    }
+  }
 
   if (req.kind === 'move') {
     if (!hasInput) return !requireTargets
@@ -349,11 +383,11 @@ function hasUnsafeOrUninspectableInput(value, state = { nodes: 0 }, depth = 0) {
 //   unrecognized keys, deep/unknown nested structures, unsafe tools, terminal
 //   content, or conflicting targets).
 // - `execute`, `other`, missing/unknown kinds: always fail closed (clear cwd).
-export function isSafeCwdPreservingAcpCall(call, platform = process.platform) {
+export function isSafeCwdPreservingAcpCall(call, sessionCwd = undefined, platform = process.platform) {
   if (!call || typeof call !== 'object') return false
   if (isUnsafeAcpToolName(call)) return false
   if (ACP_FILE_OP_KINDS.has(call.kind)) {
-    return validateClosedWorldAcpFileOp(call, platform, { requireAbsolute: false, requireTargets: false })
+    return validateClosedWorldAcpFileOp(call, platform, { requireAbsolute: false, requireTargets: false, sessionCwd })
   }
   if (!ACP_READ_ONLY_CWD_KINDS.has(call.kind)) return false
   if (!validateAcpContent(call.content, platform, new Set(), { requireAbsolute: false })) return false

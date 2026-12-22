@@ -951,7 +951,13 @@ export class AcpEngine {
             }
           }
         }
-        if (call.status !== 'pending') invalidateCwd(session, call)
+        // Only invalidate cwd on terminal notices (`completed`/`failed`), not
+        // on `in_progress`, because CLIs like Antigravity emit `in_progress`
+        // before transitioning the same toolCallId to `pending` and requesting
+        // permission. Allowed permissions invalidate in the allow callback, and
+        // concurrent in-progress calls on other ids invalidate before any later
+        // permission prompt is emitted.
+        if (terminal) invalidateCwd(session, call)
         const team = ownToolCall(call)
         const asyncSubagent = !team && isAsyncSubagentCall(call)
         if (!team && session.promptTurn !== undefined) {
@@ -1117,6 +1123,16 @@ export class AcpEngine {
       // may call. Other tools, and an agent that offers no one-time allow, still ask.
       const once = ownToolCall(call) ? options.find(option => option.kind === 'allow_once') : undefined
       if (once !== undefined) return Promise.resolve({ outcome: { outcome: 'selected', optionId: once.optionId } })
+      // If a different tool call is already actively running (`in_progress`)
+      // without having gone through permission, invalidate cwd before handing
+      // this permission event to the approval reviewer.
+      if (session.cwd !== undefined) {
+        for (const [otherId, other] of session.toolCalls) {
+          if (otherId === call.toolCallId || other.status === 'pending') continue
+          invalidateCwd(session, other)
+          if (session.cwd === undefined) break
+        }
+      }
       const action = describeCall(call)
       const evidence = JSON.stringify(call)
       return new Promise((resolve) => {
@@ -3629,7 +3645,7 @@ const callOf = (session, toolCall) => mergeCall(toolCall?.toolCallId === undefin
 const CHANGE_KINDS = new Set(['edit', 'delete', 'move', 'execute'])
 const toolNameOf = call => String(call?.name ?? call?.toolName ?? call?._meta?.['cognition.ai/toolName'] ?? '').trim()
 const invalidateCwd = (session, call) => {
-  if (!isSafeCwdPreservingAcpCall(call)) session.cwd = undefined
+  if (!isSafeCwdPreservingAcpCall(call, session.cwd)) session.cwd = undefined
 }
 const VERBS = { read: 'Read', edit: 'Edit', delete: 'Delete', move: 'Move', search: 'Search', execute: 'Run', think: 'Think', fetch: 'Fetch' }
 const inputOf = call => (call?.rawInput !== null && typeof call?.rawInput === 'object' ? call.rawInput : {})

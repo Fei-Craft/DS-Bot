@@ -499,14 +499,12 @@ export function externalAgentStructuredPayload(action) {
   // ONLY `evidence` first and fail closed on invalid/unparseable payloads —
   // never fall back to direct wrapper fields or display text `detail`.
   if (action.evidence !== undefined && action.evidence !== null) {
-    if (typeof action.evidence !== 'string') return undefined
-    if (action.evidence.trim() !== '') {
-      try {
-        const parsed = JSON.parse(action.evidence)
-        if (looksLikeOperation(parsed)) return { action: action.action, request: parsed }
-      } catch { /* malformed structured evidence -> fail closed */ }
-      return undefined
-    }
+    if (typeof action.evidence !== 'string' || action.evidence.trim() === '') return undefined
+    try {
+      const parsed = JSON.parse(action.evidence)
+      if (looksLikeOperation(parsed)) return { action: action.action, request: parsed }
+    } catch { /* malformed structured evidence -> fail closed */ }
+    return undefined
   }
   const keys = Object.keys(action).filter(key => !['action', 'detail', 'evidence'].includes(key))
   if (keys.length > 0 && looksLikeOperation(action)) return { ...action }

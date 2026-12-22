@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { externalActionHasExplicitAbsoluteTarget, externalAgentStructuredPayload, reviewApproval } from '../src/host/approval-review.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
@@ -605,4 +605,148 @@ test('ACP tool-name check inspects every name source and read-only content valid
     engine.onNotice('session/update', { sessionId: `acp-${id}`, update })
     assert.equal(s.cwd, undefined, `${id} must fail closed and clear session.cwd`)
   }
+})
+
+test('Antigravity in_progress execute notice before pending/permission preserves cwd for that call, while concurrent in_progress on another id invalidates cwd', async t => {
+  const { adapter, rt, evidence } = setupBridge(t)
+  const engine = new AcpEngine('local-acp-fake', { name: 'Fake ACP', kind: 'acp', command: process.execPath, args: [] })
+  const s = engine.sessionFor('s-agy-seq')
+  s.acpSessionId = 'acp-agy-seq'
+  s.cwd = workspaceDir
+
+  // 1. Closed-world edit preserves cwd.
+  engine.onNotice('session/update', {
+    sessionId: 'acp-agy-seq',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'c-edit-1',
+      kind: 'edit',
+      status: 'completed',
+      rawInput: { Path: 'src/app.js', Target: 'a', Replacement: 'b' },
+    },
+  })
+  assert.equal(s.cwd, workspaceDir)
+
+  // 2. Antigravity sequence: execute arrives as `in_progress`, then `pending`, then `request_permission`.
+  engine.onNotice('session/update', {
+    sessionId: 'acp-agy-seq',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'c-cmd-1',
+      kind: 'execute',
+      status: 'in_progress',
+      title: 'Run pwd',
+      rawInput: { CommandLine: 'pwd' },
+    },
+  })
+  assert.equal(s.cwd, workspaceDir, 'in_progress execute notice must not wipe cwd before permission')
+
+  engine.onNotice('session/update', {
+    sessionId: 'acp-agy-seq',
+    update: {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'c-cmd-1',
+      status: 'pending',
+    },
+  })
+  assert.equal(s.cwd, workspaceDir)
+
+  const permPromise = engine.onRequest('session/request_permission', {
+    sessionId: 'acp-agy-seq',
+    toolCall: { toolCallId: 'c-cmd-1' },
+    options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+  })
+  // Drain activity events emitted by the notices to reach the permission event.
+  let permEvent
+  for (let i = 0; i < 6; i++) {
+    const next = await s.next()
+    if (next.type === 'permission') { permEvent = next; break }
+  }
+  assert.ok(permEvent)
+  assert.equal(permEvent.cwd, workspaceDir, 'permission for c-cmd-1 still receives trusted session cwd')
+
+  // Verify the bridged approval evidence reaches the review model (not target-unknown).
+  const { call } = await bridgePermission(adapter, permEvent, 's-agy-seq')
+  assert.ok(call)
+  await rt.requestActionApproval(call, adapter.live.get('s-agy-seq').pending.get(permEvent.id).approvalEvidence)
+  const reviewer = directReviewer()
+  const verdict = await reviewApproval(reviewer, {
+    request: { toolName: 'approve_agent_action' },
+    owner: { sessionId: 's', ownerSessionId: 's' },
+    evidence: evidence.at(-1),
+    signal: new AbortController().signal,
+    onModel() {},
+  })
+  assert.equal(verdict.decision, 'allow')
+  assert.equal(reviewer.inputs.length, 1)
+  assert.equal(reviewer.inputs[0].action.cwd, workspaceDir)
+
+  // Allowing c-cmd-1 clears session.cwd.
+  permEvent.reply('allow')
+  await permPromise
+  assert.equal(s.cwd, undefined)
+
+  // 3. A concurrent in_progress execute on a DIFFERENT toolCallId DOES wipe cwd before another permission.
+  const s2 = engine.sessionFor('s-concurrent')
+  s2.acpSessionId = 'acp-concurrent'
+  s2.cwd = workspaceDir
+  engine.onNotice('session/update', {
+    sessionId: 'acp-concurrent',
+    update: { sessionUpdate: 'tool_call', toolCallId: 'c-bg-exec', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'cd /tmp' } },
+  })
+  const perm2Promise = engine.onRequest('session/request_permission', {
+    sessionId: 'acp-concurrent',
+    toolCall: { toolCallId: 'c-other-cmd', kind: 'execute', title: 'Run ls', rawInput: { CommandLine: 'ls' } },
+    options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+  })
+  let perm2
+  for (let i = 0; i < 4; i++) {
+    const next = await s2.next()
+    if (next.type === 'permission') { perm2 = next; break }
+  }
+  assert.ok(perm2)
+  assert.equal(perm2.cwd, undefined, 'concurrent in_progress execute on another id must invalidate cwd')
+  perm2.reply('deny')
+  await perm2Promise
+})
+
+test('move/delete targeting dot/parent segments or session cwd/ancestors clears session.cwd', () => {
+  const engine = new AcpEngine('local-acp-fake', { name: 'Fake ACP', kind: 'acp', command: process.execPath, args: [] })
+  const parentDir = dirname(workspaceDir)
+
+  // Safe child file move/delete still preserves cwd.
+  for (const [id, update] of [
+    ['safe-del', { sessionUpdate: 'tool_call', toolCallId: 'd1', kind: 'delete', status: 'completed', rawInput: { path: 'temp.txt' } }],
+    ['safe-mov', { sessionUpdate: 'tool_call', toolCallId: 'm1', kind: 'move', status: 'completed', rawInput: { from: 'a.txt', to: 'b.txt' } }],
+  ]) {
+    const s = engine.sessionFor(id)
+    s.acpSessionId = `acp-${id}`
+    s.cwd = workspaceDir
+    engine.onNotice('session/update', { sessionId: `acp-${id}`, update })
+    assert.equal(s.cwd, workspaceDir, `${id} should preserve session.cwd`)
+  }
+
+  // Unsafe dot/parent/cwd/ancestor move/delete clears cwd.
+  for (const [id, update] of [
+    ['dot-move', { sessionUpdate: 'tool_call', toolCallId: 'u1', kind: 'move', status: 'completed', rawInput: { from: '.', to: '../proj.bak' } }],
+    ['dotdot-del', { sessionUpdate: 'tool_call', toolCallId: 'u2', kind: 'delete', status: 'completed', rawInput: { path: '../sibling' } }],
+    ['abs-cwd-move', { sessionUpdate: 'tool_call', toolCallId: 'u3', kind: 'move', status: 'completed', rawInput: { from: workspaceDir, to: outsideAbsolutePath } }],
+    ['abs-ancestor-del', { sessionUpdate: 'tool_call', toolCallId: 'u4', kind: 'delete', status: 'completed', rawInput: { path: parentDir } }],
+  ]) {
+    const s = engine.sessionFor(id)
+    s.acpSessionId = `acp-${id}`
+    s.cwd = workspaceDir
+    engine.onNotice('session/update', { sessionId: `acp-${id}`, update })
+    assert.equal(s.cwd, undefined, `${id} must fail closed and clear session.cwd`)
+  }
+})
+
+test('whitespace-only authoritative evidence fails closed and Windows ADS paths are rejected', () => {
+  const detailCanUseTool = JSON.stringify({ subtype: 'can_use_tool', tool_name: 'Edit', input: { file_path: outsideAbsolutePath } })
+  assert.equal(externalAgentStructuredPayload({ action: 'Edit', detail: detailCanUseTool, evidence: '   ' }), undefined)
+  assert.equal(externalAgentStructuredPayload({ action: 'Edit', detail: detailCanUseTool, evidence: '' }), undefined)
+
+  const wrap = request => ({ action: 'Edit', request })
+  assert.equal(externalActionHasExplicitAbsoluteTarget(wrap({ toolCallId: 'ads1', kind: 'edit', locations: [{ path: 'C:\\foo\\bar:stream' }] }), 'win32', 'acp'), false)
+  assert.equal(externalActionHasExplicitAbsoluteTarget(wrap({ toolCallId: 'ads2', kind: 'edit', locations: [{ path: '\\\\server\\share\\file.txt:zone' }] }), 'win32', 'acp'), false)
 })
