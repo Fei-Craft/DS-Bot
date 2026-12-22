@@ -75,6 +75,15 @@ const STRUCTURAL_SELECTOR = `${ANCHOR_SELS},.bt-earlier`
 const SEL_COMPOSER = '[data-bt-composer]'
 const SEL_TO_BOTTOM = '[data-bt-to-bottom]'
 const ATTR_FOLLOW = 'data-bt-following-tail'
+const isDesktopDoc = () => typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')
+const qScroll = () => document.querySelector(SEL_SCROLL)
+const turnOutlineOf = (list, sid) => list.projectionsBySession?.[sid]?.values?.turnOutline ?? list.byId?.[sid]?.projectionValues?.turnOutline
+const jsonKey = list => (list?.length ? JSON.stringify(list) : '')
+const parseJson = key => (key ? JSON.parse(key) : [])
+const setBodyVar = (name, value) => {
+  const s = document.body?.style
+  if (s && s.getPropertyValue?.(name) !== value) s.setProperty(name, value)
+}
 
 function findCleanHistoryAnchor(scope, ownHost) {
   const hasForeignEarlier = (root) => {
@@ -109,7 +118,7 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
       lastMounted = mounted
       mountedRef.current?.(mounted)
     }
-    if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) {
+    if (isDesktopDoc()) {
       setPortal(null)
       report(false)
       return undefined
@@ -133,7 +142,7 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
     let observed = []
     const bindObserver = (scope) => {
       if (!observer) return
-      const next = scope?.isConnected && host.isConnected && scope.contains(host) ? [scope] : [root]
+      const next = scope?.isConnected && scope.contains(host) ? [scope] : [root]
       if (next[0] === scope) {
         // Shallow childList on each ancestor up to root catches removal of scope.parentNode
         // or higher route/panel wrappers without observing unrelated sibling subtrees.
@@ -177,10 +186,11 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
       setPortal(prev => (prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller }))
       report(true)
     }
+    const useRaf = typeof requestAnimationFrame === 'function'
     const schedule = () => {
       if (scheduled) return
       scheduled = true
-      const id = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(sync) : setTimeout(sync, 0)
+      const id = useRaf ? requestAnimationFrame(sync) : setTimeout(sync, 0)
       if (scheduled) frame = id
     }
     const observer = typeof MutationObserver === 'function' && root
@@ -202,10 +212,7 @@ export function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi,
     sync()
     return () => {
       active = false
-      if (frame) {
-        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
-        else clearTimeout(frame)
-      }
+      if (frame) (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout)(frame)
       observer?.disconnect()
       host.remove()
       setPortal(null)
@@ -239,7 +246,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     && typeof selectView === 'function'
   const title = useSessions(list => list.byId[sessionId]?.displayTitle ?? list.byId[sessionId]?.title ?? '')
   const firstTurns = useSessions((list) => {
-    const outline = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline
+    const outline = turnOutlineOf(list, sessionId)
     return Array.isArray(outline) ? outline.slice(0, 8).map(entry => entry.turn).join(',') : ''
   })
   const hiddenTurns = roster.exchangeTurns?.[sessionId]
@@ -260,19 +267,20 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   })
   const suppressOpeningSep = cleanHistory && cleanHistoryMounted
   useEffect(() => {
-    if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
+    if (isDesktopDoc()) return undefined
     const next = !suppressOpeningSep && opening ? JSON.stringify(opening) : ''
     const style = document.body?.style
     if (!style) return undefined
-    const cur = style.getPropertyValue?.('--bt-first-sep')
+    const prop = '--bt-first-sep'
+    const cur = style.getPropertyValue?.(prop)
     if (next) {
-      if (cur !== next) style.setProperty('--bt-first-sep', next)
+      if (cur !== next) style.setProperty(prop, next)
     } else if (cur === undefined || cur !== '') {
-      style.removeProperty('--bt-first-sep')
+      style.removeProperty(prop)
     }
     return () => {
-      const nowVal = style.getPropertyValue?.('--bt-first-sep')
-      if (next && (nowVal === undefined || nowVal === next)) style.removeProperty('--bt-first-sep')
+      const nowVal = style.getPropertyValue?.(prop)
+      if (next && (nowVal === undefined || nowVal === next)) style.removeProperty(prop)
     }
   }, [opening, suppressOpeningSep])
   const running = useSessionStatus(map => map.get(sessionId)?.running === true)
@@ -303,12 +311,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const approvalOpen = useUi(state => approvalTargetId !== undefined && state.approvalOpen === approvalTargetId)
   // The island's live faces and pending approvals: non-group chats subscribe only
   // to their own Bot's background-task approvals so unrelated group work does not redraw them.
-  const roomWorkKey = useWork?.(work => {
-    if (!room) return ''
-    const list = work.rooms?.[room.id]
-    return list && list.length > 0 ? JSON.stringify(list) : ''
-  }) ?? ''
-  const roomWork = useMemo(() => (room && roomWorkKey ? JSON.parse(roomWorkKey) : []), [room, roomWorkKey])
+  const roomWorkKey = useWork?.(work => (room ? jsonKey(work.rooms?.[room.id]) : '')) ?? ''
+  const roomWork = useMemo(() => parseJson(roomWorkKey), [roomWorkKey])
   const botAwayWorkKey = useWork?.((work) => {
     if (!bot || room) return ''
     // A running own chat already renders its inline activity row.
@@ -321,7 +325,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       const entry = entries.find(item => item.botId === bot.id)
       if (entry) matched.push([roomId, entry])
     }
-    return matched.length > 0 ? JSON.stringify(matched) : ''
+    return jsonKey(matched)
   }) ?? ''
   const botAwayWork = useMemo(() => {
     if (!bot || room || !botAwayWorkKey) return []
@@ -334,27 +338,19 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   }, [bot, room, botAwayWorkKey, roster])
   const workApprovalsKey = useWork?.(work => {
     const list = work.approvals
-    if (!list || list.length === 0) return ''
-    if (room) {
-      const matched = list.filter(entry => entry.roomId === room.id)
-      return matched.length > 0 ? JSON.stringify(matched) : ''
-    }
+    if (!list?.length) return ''
+    if (room) return jsonKey(list.filter(entry => entry.roomId === room.id))
     if (bot) {
-      const matched = list.filter(entry => entry.botId === bot.id
+      return jsonKey(list.filter(entry => entry.botId === bot.id
         && !entry.roomId
         && entry.answerable !== false
-        && (!dockOwnsForegroundApprovals || Boolean(entry.taskId)))
-      return matched.length > 0 ? JSON.stringify(matched) : ''
+        && (!dockOwnsForegroundApprovals || Boolean(entry.taskId))))
     }
     return ''
   }) ?? ''
-  const computerAsksKey = useComputer?.(comp => {
-    if (!room || !comp?.asks) return ''
-    const matched = Object.values(comp.asks).filter(ask => ask.roomId === room.id)
-    return matched.length > 0 ? JSON.stringify(matched) : ''
-  }) ?? ''
-  const roomApprovalsRaw = useMemo(() => (room && workApprovalsKey ? JSON.parse(workApprovalsKey) : []), [room, workApprovalsKey])
-  const roomComputerAsksRaw = useMemo(() => (room && computerAsksKey ? JSON.parse(computerAsksKey) : []), [room, computerAsksKey])
+  const computerAsksKey = useComputer?.(comp => (room && comp?.asks ? jsonKey(Object.values(comp.asks).filter(ask => ask.roomId === room.id)) : '')) ?? ''
+  const roomApprovalsRaw = useMemo(() => (room ? parseJson(workApprovalsKey) : []), [room, workApprovalsKey])
+  const roomComputerAsksRaw = useMemo(() => parseJson(computerAsksKey), [computerAsksKey])
   const drawnApprovalKeys = useCards?.((state) => {
     if (!state || !sessionId) return ''
     const keys = new Set()
@@ -418,23 +414,12 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   // Desktop mode sets the native textarea placeholder attribute directly and skips mutating `document.body.style`.
   const placeholderText = name ? t('Message {name}', { name }) : t('Message')
   useEffect(() => {
-    if (typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return
-    const style = document.body?.style
-    if (!style) return
-    const next = JSON.stringify(placeholderText)
-    if (style.getPropertyValue?.('--bt-placeholder') !== next) {
-      style.setProperty('--bt-placeholder', next)
-    }
+    if (!isDesktopDoc()) setBodyVar('--bt-placeholder', JSON.stringify(placeholderText))
   }, [placeholderText])
   // The unread label under a pending steering bubble reads its text from here.
   const steerUnreadText = t('Not read yet')
   useEffect(() => {
-    const style = document.body?.style
-    if (!style) return
-    const next = JSON.stringify(steerUnreadText)
-    if (style.getPropertyValue?.('--bt-steer-unread') !== next) {
-      style.setProperty('--bt-steer-unread', next)
-    }
+    setBodyVar('--bt-steer-unread', JSON.stringify(steerUnreadText))
   }, [steerUnreadText])
   useEffect(() => {
     actions.beginVisit(sessionId)
@@ -446,7 +431,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   // Desktop mode sets `data-bt-room` directly on `.dsb-chat` to avoid invalidating the sidebar.
   const isRoomHeader = Boolean(room)
   useEffect(() => {
-    if (!isRoomHeader || typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
+    if (!isRoomHeader || isDesktopDoc()) return undefined
     document.body.dataset.btRoom = ''
     return () => { delete document.body.dataset.btRoom }
   }, [isRoomHeader])
@@ -486,19 +471,10 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
+  const podShown = { learning: showLearning, todo: showTodos, computer: showComputer, 'live-voice': showLiveVoice, 'member-work': memberWorkExpandable }
   useEffect(() => {
-    if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null)
-  }, [openExtraPod, sessionId])
-  useEffect(() => {
-    if (activeExtraPod === 'learning' && !showLearning) setOpenExtraPod(null)
-    else if (activeExtraPod === 'todo' && !showTodos) setOpenExtraPod(null)
-    else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
-    else if (activeExtraPod === 'live-voice' && !showLiveVoice) setOpenExtraPod(null)
-    else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
-  useEffect(() => {
-    if (externalPodOpen) setOpenExtraPod(null)
-  }, [externalPodOpen])
+    if (externalPodOpen || (openExtraPod && (openExtraPod.sessionId !== sessionId || !podShown[openExtraPod.id]))) setOpenExtraPod(null)
+  }, [externalPodOpen, openExtraPod, sessionId, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
   const toggleExtraPod = (id) => {
     const next = activeExtraPod === id ? null : id
     if (next !== null) {
@@ -508,84 +484,28 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     }
     setOpenExtraPod(next === null ? null : { sessionId, id: next })
   }
-  const learningOpen = activeExtraPod === 'learning' && showLearning
-  const todoOpen = activeExtraPod === 'todo' && showTodos
-  const computerOpen = activeExtraPod === 'computer' && showComputer
-  const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
-  const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
+  const pod = (id, show, make, extra) => {
+    if (!show) return null
+    const open = activeExtraPod === id && Boolean(podShown[id])
+    return { id, open, node: make(open, () => toggleExtraPod(id)), ...extra }
+  }
   const extraPods = [
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
-    showLiveVoice ? {
-      id: 'live-voice',
-      node: h(LiveVoicePod, {
-        key: `live:${bot?.id ?? liveSessionId}`,
-        sessionId: liveSessionId,
-        open: liveVoiceOpen,
-        onToggle: () => toggleExtraPod('live-voice'),
-        roster,
-        actions,
-        useUi,
-        useSessionStatus,
-        useWork,
-        useBrowserPages,
-        useFrame,
-        useSidebarPref,
-      }),
-      open: liveVoiceOpen,
-    } : null,
-    showComputer ? {
-      id: 'computer',
-      node: h(ComputerIslandPod, {
-        useComputer,
-        useRoster,
-        actions,
-        open: computerOpen,
-        onToggle: () => toggleExtraPod('computer'),
-      }),
-      open: computerOpen,
-    } : null,
-    showLearning ? {
-      id: 'learning',
-      node: h(LearningIslandPod, {
-        proposals: learning.proposals,
-        open: learningOpen,
-        onToggle: () => toggleExtraPod('learning'),
-        actions,
-        onFailure: learning.onFailure,
-        onResolved: learning.onResolved,
-      }),
-      open: learningOpen,
-      count: learning.proposals.length,
-    } : null,
-    showTodos ? {
-      id: 'todo',
-      node: h(TodoIslandPod, {
-        todos: resolvedTodos,
-        open: todoOpen,
-        onToggle: () => toggleExtraPod('todo'),
-      }),
-      open: todoOpen,
-    } : null,
-    showMemberWork ? {
-      id: 'member-work',
-      placement: 'after',
-      node: h(MemberWorkIslandPod, {
-        sessionId,
-        roster,
-        roomWork,
-        roomApprovalsRaw,
-        roomComputerAsksRaw,
-        botAwayWork,
-        open: memberWorkOpen,
-        onToggle: () => toggleExtraPod('member-work'),
-        onClose: () => setOpenExtraPod(null),
-        actions,
-      }),
-      open: memberWorkOpen,
-      count: memberWorkItems,
-    } : null,
+    pod('live-voice', showLiveVoice, (open, onToggle) => h(LiveVoicePod, {
+      key: `live:${bot?.id ?? liveSessionId}`, sessionId: liveSessionId, open, onToggle,
+      roster, actions, useUi, useSessionStatus, useWork, useBrowserPages, useFrame, useSidebarPref,
+    })),
+    pod('computer', showComputer, (open, onToggle) => h(ComputerIslandPod, { useComputer, useRoster, actions, open, onToggle })),
+    pod('learning', showLearning, (open, onToggle) => h(LearningIslandPod, {
+      proposals: learning.proposals, open, onToggle, actions, onFailure: learning.onFailure, onResolved: learning.onResolved,
+    }), { count: learning.proposals.length }),
+    pod('todo', showTodos, (open, onToggle) => h(TodoIslandPod, { todos: resolvedTodos, open, onToggle })),
+    pod('member-work', showMemberWork, (open, onToggle) => h(MemberWorkIslandPod, {
+      sessionId, roster, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork,
+      open, onToggle, onClose: () => setOpenExtraPod(null), actions,
+    }), { placement: 'after', count: memberWorkItems }),
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen
+  const extraOpen = Boolean(activeExtraPod && podShown[activeExtraPod])
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.
@@ -693,7 +613,7 @@ export function useTranscriptView(headRef) {
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null
     const measure = () => {
       frame = 0
-      const scroller = watched?.isConnected ? watched : document.querySelector(SEL_SCROLL)
+      const scroller = watched?.isConnected ? watched : qScroll()
       if (scroller !== watched) {
         observer.disconnect()
         styleObserver.disconnect()
@@ -770,7 +690,7 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
   const replies = useSessions((list) => {
     const row = list.byId?.[sessionId]
     if (typeof row?.replyCount === 'number') return row.replyCount
-    const outline = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? row?.projectionValues?.turnOutline
+    const outline = turnOutlineOf(list, sessionId)
     return Array.isArray(outline) ? outline.reduce((count, entry) => count + (entry.response ? 1 : 0), 0) : 0
   })
   const visit = useUi(state => state.visits?.[sessionId])
@@ -792,7 +712,7 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
   const showDown = unpinned && fresh > 0 && !release.dismissed
   const showUp = view?.divider === 'above' && !above.seen && !above.dismissed
   useEffect(() => {
-    const scroller = document.querySelector(SEL_SCROLL)
+    const scroller = qScroll()
     if (!scroller) return undefined
     scroller.toggleAttribute('data-bt-news', showDown)
     return () => scroller.removeAttribute('data-bt-news')
@@ -807,14 +727,14 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
       onClick: (event) => { event.stopPropagation(); onDismiss() },
     }, h(CloseIcon)))
   const toLatest = () => {
-    const scroller = document.querySelector(SEL_SCROLL)
+    const scroller = qScroll()
     const scope = scroller?.closest?.(SEL_CENTER) ?? scroller?.parentElement ?? document
     const back = scope?.querySelector?.(SEL_TO_BOTTOM)
     if (back) back.click()
     else scroller?.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })
   }
   const toDivider = () => {
-    const scroller = document.querySelector(SEL_SCROLL)
+    const scroller = qScroll()
     if (scroller) newDividerIn(scroller)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }
   return createPortal(h(Fragment, null,

@@ -118774,6 +118774,15 @@ var STRUCTURAL_SELECTOR = `${ANCHOR_SELS},.bt-earlier`;
 var SEL_COMPOSER = "[data-bt-composer]";
 var SEL_TO_BOTTOM = "[data-bt-to-bottom]";
 var ATTR_FOLLOW = "data-bt-following-tail";
+var isDesktopDoc = () => typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop");
+var qScroll = () => document.querySelector(SEL_SCROLL);
+var turnOutlineOf2 = (list, sid) => list.projectionsBySession?.[sid]?.values?.turnOutline ?? list.byId?.[sid]?.projectionValues?.turnOutline;
+var jsonKey = (list) => list?.length ? JSON.stringify(list) : "";
+var parseJson = (key) => key ? JSON.parse(key) : [];
+var setBodyVar = (name, value) => {
+  const s = document.body?.style;
+  if (s && s.getPropertyValue?.(name) !== value) s.setProperty(name, value);
+};
 function findCleanHistoryAnchor(scope, ownHost) {
   const hasForeignEarlier = (root) => {
     for (const node of root.querySelectorAll(".bt-earlier")) {
@@ -118803,7 +118812,7 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       lastMounted = mounted2;
       mountedRef.current?.(mounted2);
     };
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) {
+    if (isDesktopDoc()) {
       setPortal(null);
       report(false);
       return void 0;
@@ -118827,7 +118836,7 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
     let observed = [];
     const bindObserver = (scope) => {
       if (!observer2) return;
-      const next = scope?.isConnected && host.isConnected && scope.contains(host) ? [scope] : [root];
+      const next = scope?.isConnected && scope.contains(host) ? [scope] : [root];
       if (next[0] === scope) {
         for (let p = scope.parentNode; p?.nodeType === 1; p = p.parentNode) {
           next.push(p);
@@ -118868,10 +118877,11 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
       setPortal((prev) => prev?.host === host && prev?.scroller === scroller ? prev : { host, scroller });
       report(true);
     };
+    const useRaf = typeof requestAnimationFrame === "function";
     const schedule = () => {
       if (scheduled) return;
       scheduled = true;
-      const id = typeof requestAnimationFrame === "function" ? requestAnimationFrame(sync2) : setTimeout(sync2, 0);
+      const id = useRaf ? requestAnimationFrame(sync2) : setTimeout(sync2, 0);
       if (scheduled) frame3 = id;
     };
     const observer2 = typeof MutationObserver === "function" && root ? new MutationObserver((records) => {
@@ -118887,10 +118897,7 @@ function InlineCleanHistory({ sessionId, headRef, roster, actions, useUi, onMoun
     sync2();
     return () => {
       active = false;
-      if (frame3) {
-        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame3);
-        else clearTimeout(frame3);
-      }
+      if (frame3) (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : clearTimeout)(frame3);
       observer2?.disconnect();
       host.remove();
       setPortal(null);
@@ -118921,7 +118928,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const away = useConversationViews?.((views) => views.some((view2) => view2.id === selectedView && view2.id !== "chat")) === true && typeof selectView === "function";
   const title = useSessions((list) => list.byId[sessionId]?.displayTitle ?? list.byId[sessionId]?.title ?? "");
   const firstTurns = useSessions((list) => {
-    const outline2 = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline;
+    const outline2 = turnOutlineOf2(list, sessionId);
     return Array.isArray(outline2) ? outline2.slice(0, 8).map((entry) => entry.turn).join(",") : "";
   });
   const hiddenTurns = roster.exchangeTurns?.[sessionId];
@@ -118939,19 +118946,20 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   });
   const suppressOpeningSep = cleanHistory && cleanHistoryMounted;
   (0, import_react124.useEffect)(() => {
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
+    if (isDesktopDoc()) return void 0;
     const next = !suppressOpeningSep && opening ? JSON.stringify(opening) : "";
     const style = document.body?.style;
     if (!style) return void 0;
-    const cur = style.getPropertyValue?.("--bt-first-sep");
+    const prop = "--bt-first-sep";
+    const cur = style.getPropertyValue?.(prop);
     if (next) {
-      if (cur !== next) style.setProperty("--bt-first-sep", next);
+      if (cur !== next) style.setProperty(prop, next);
     } else if (cur === void 0 || cur !== "") {
-      style.removeProperty("--bt-first-sep");
+      style.removeProperty(prop);
     }
     return () => {
-      const nowVal = style.getPropertyValue?.("--bt-first-sep");
-      if (next && (nowVal === void 0 || nowVal === next)) style.removeProperty("--bt-first-sep");
+      const nowVal = style.getPropertyValue?.(prop);
+      if (next && (nowVal === void 0 || nowVal === next)) style.removeProperty(prop);
     };
   }, [opening, suppressOpeningSep]);
   const running = useSessionStatus((map) => map.get(sessionId)?.running === true);
@@ -118977,12 +118985,8 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const goalOpen = useUi((state) => room2 !== void 0 && state.goalOpen === room2.id);
   const approvalTargetId = room2?.id ?? bot?.id;
   const approvalOpen = useUi((state) => approvalTargetId !== void 0 && state.approvalOpen === approvalTargetId);
-  const roomWorkKey = useWork?.((work) => {
-    if (!room2) return "";
-    const list = work.rooms?.[room2.id];
-    return list && list.length > 0 ? JSON.stringify(list) : "";
-  }) ?? "";
-  const roomWork = (0, import_react124.useMemo)(() => room2 && roomWorkKey ? JSON.parse(roomWorkKey) : [], [room2, roomWorkKey]);
+  const roomWorkKey = useWork?.((work) => room2 ? jsonKey(work.rooms?.[room2.id]) : "") ?? "";
+  const roomWork = (0, import_react124.useMemo)(() => parseJson(roomWorkKey), [roomWorkKey]);
   const botAwayWorkKey = useWork?.((work) => {
     if (!bot || room2) return "";
     if (work.bots?.[bot.id] !== void 0 && work.bots[bot.id].roomId === void 0) return "";
@@ -118994,7 +118998,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       const entry = entries3.find((item) => item.botId === bot.id);
       if (entry) matched.push([roomId, entry]);
     }
-    return matched.length > 0 ? JSON.stringify(matched) : "";
+    return jsonKey(matched);
   }) ?? "";
   const botAwayWork = (0, import_react124.useMemo)(() => {
     if (!bot || room2 || !botAwayWorkKey) return [];
@@ -119005,24 +119009,16 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   }, [bot, room2, botAwayWorkKey, roster]);
   const workApprovalsKey = useWork?.((work) => {
     const list = work.approvals;
-    if (!list || list.length === 0) return "";
-    if (room2) {
-      const matched = list.filter((entry) => entry.roomId === room2.id);
-      return matched.length > 0 ? JSON.stringify(matched) : "";
-    }
+    if (!list?.length) return "";
+    if (room2) return jsonKey(list.filter((entry) => entry.roomId === room2.id));
     if (bot) {
-      const matched = list.filter((entry) => entry.botId === bot.id && !entry.roomId && entry.answerable !== false && (!dockOwnsForegroundApprovals || Boolean(entry.taskId)));
-      return matched.length > 0 ? JSON.stringify(matched) : "";
+      return jsonKey(list.filter((entry) => entry.botId === bot.id && !entry.roomId && entry.answerable !== false && (!dockOwnsForegroundApprovals || Boolean(entry.taskId))));
     }
     return "";
   }) ?? "";
-  const computerAsksKey = useComputer?.((comp) => {
-    if (!room2 || !comp?.asks) return "";
-    const matched = Object.values(comp.asks).filter((ask) => ask.roomId === room2.id);
-    return matched.length > 0 ? JSON.stringify(matched) : "";
-  }) ?? "";
-  const roomApprovalsRaw = (0, import_react124.useMemo)(() => room2 && workApprovalsKey ? JSON.parse(workApprovalsKey) : [], [room2, workApprovalsKey]);
-  const roomComputerAsksRaw = (0, import_react124.useMemo)(() => room2 && computerAsksKey ? JSON.parse(computerAsksKey) : [], [room2, computerAsksKey]);
+  const computerAsksKey = useComputer?.((comp) => room2 && comp?.asks ? jsonKey(Object.values(comp.asks).filter((ask) => ask.roomId === room2.id)) : "") ?? "";
+  const roomApprovalsRaw = (0, import_react124.useMemo)(() => room2 ? parseJson(workApprovalsKey) : [], [room2, workApprovalsKey]);
+  const roomComputerAsksRaw = (0, import_react124.useMemo)(() => parseJson(computerAsksKey), [computerAsksKey]);
   const drawnApprovalKeys = useCards?.((state) => {
     if (!state || !sessionId) return "";
     const keys = /* @__PURE__ */ new Set();
@@ -119079,22 +119075,11 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const changed = useNews((map) => latestMemoryChange(map, memoryIds));
   const placeholderText = name ? t("Message {name}", { name }) : t("Message");
   (0, import_react124.useEffect)(() => {
-    if (typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return;
-    const style = document.body?.style;
-    if (!style) return;
-    const next = JSON.stringify(placeholderText);
-    if (style.getPropertyValue?.("--bt-placeholder") !== next) {
-      style.setProperty("--bt-placeholder", next);
-    }
+    if (!isDesktopDoc()) setBodyVar("--bt-placeholder", JSON.stringify(placeholderText));
   }, [placeholderText]);
   const steerUnreadText = t("Not read yet");
   (0, import_react124.useEffect)(() => {
-    const style = document.body?.style;
-    if (!style) return;
-    const next = JSON.stringify(steerUnreadText);
-    if (style.getPropertyValue?.("--bt-steer-unread") !== next) {
-      style.setProperty("--bt-steer-unread", next);
-    }
+    setBodyVar("--bt-steer-unread", JSON.stringify(steerUnreadText));
   }, [steerUnreadText]);
   (0, import_react124.useEffect)(() => {
     actions.beginVisit(sessionId);
@@ -119103,7 +119088,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   (0, import_react124.useEffect)(() => actions.watchAgentTerminals?.(sessionId), [sessionId]);
   const isRoomHeader = Boolean(room2);
   (0, import_react124.useEffect)(() => {
-    if (!isRoomHeader || typeof document === "undefined" || document.documentElement?.hasAttribute?.("data-dsb-desktop")) return void 0;
+    if (!isRoomHeader || isDesktopDoc()) return void 0;
     document.body.dataset.btRoom = "";
     return () => {
       delete document.body.dataset.btRoom;
@@ -119142,19 +119127,10 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const [openExtraPod, setOpenExtraPod] = (0, import_react124.useState)(null);
   const externalPodOpen = goalOpen || goalCompose || approvalOpen;
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null;
+  const podShown = { learning: showLearning, todo: showTodos, computer: showComputer, "live-voice": showLiveVoice, "member-work": memberWorkExpandable };
   (0, import_react124.useEffect)(() => {
-    if (openExtraPod !== null && openExtraPod.sessionId !== sessionId) setOpenExtraPod(null);
-  }, [openExtraPod, sessionId]);
-  (0, import_react124.useEffect)(() => {
-    if (activeExtraPod === "learning" && !showLearning) setOpenExtraPod(null);
-    else if (activeExtraPod === "todo" && !showTodos) setOpenExtraPod(null);
-    else if (activeExtraPod === "computer" && !showComputer) setOpenExtraPod(null);
-    else if (activeExtraPod === "live-voice" && !showLiveVoice) setOpenExtraPod(null);
-    else if (activeExtraPod === "member-work" && !memberWorkExpandable) setOpenExtraPod(null);
-  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable]);
-  (0, import_react124.useEffect)(() => {
-    if (externalPodOpen) setOpenExtraPod(null);
-  }, [externalPodOpen]);
+    if (externalPodOpen || openExtraPod && (openExtraPod.sessionId !== sessionId || !podShown[openExtraPod.id])) setOpenExtraPod(null);
+  }, [externalPodOpen, openExtraPod, sessionId, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable]);
   const toggleExtraPod = (id) => {
     const next = activeExtraPod === id ? null : id;
     if (next !== null) {
@@ -119164,84 +119140,51 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     }
     setOpenExtraPod(next === null ? null : { sessionId, id: next });
   };
-  const learningOpen = activeExtraPod === "learning" && showLearning;
-  const todoOpen = activeExtraPod === "todo" && showTodos;
-  const computerOpen = activeExtraPod === "computer" && showComputer;
-  const liveVoiceOpen = activeExtraPod === "live-voice" && showLiveVoice;
-  const memberWorkOpen = activeExtraPod === "member-work" && memberWorkExpandable;
+  const pod = (id, show2, make, extra) => {
+    if (!show2) return null;
+    const open = activeExtraPod === id && Boolean(podShown[id]);
+    return { id, open, node: make(open, () => toggleExtraPod(id)), ...extra };
+  };
   const extraPods = [
     connStatus ? { id: "connection", node: (0, import_react124.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
-    showLiveVoice ? {
-      id: "live-voice",
-      node: (0, import_react124.createElement)(LiveVoicePod, {
-        key: `live:${bot?.id ?? liveSessionId}`,
-        sessionId: liveSessionId,
-        open: liveVoiceOpen,
-        onToggle: () => toggleExtraPod("live-voice"),
-        roster,
-        actions,
-        useUi,
-        useSessionStatus,
-        useWork,
-        useBrowserPages,
-        useFrame,
-        useSidebarPref
-      }),
-      open: liveVoiceOpen
-    } : null,
-    showComputer ? {
-      id: "computer",
-      node: (0, import_react124.createElement)(ComputerIslandPod, {
-        useComputer,
-        useRoster,
-        actions,
-        open: computerOpen,
-        onToggle: () => toggleExtraPod("computer")
-      }),
-      open: computerOpen
-    } : null,
-    showLearning ? {
-      id: "learning",
-      node: (0, import_react124.createElement)(LearningIslandPod, {
-        proposals: learning.proposals,
-        open: learningOpen,
-        onToggle: () => toggleExtraPod("learning"),
-        actions,
-        onFailure: learning.onFailure,
-        onResolved: learning.onResolved
-      }),
-      open: learningOpen,
-      count: learning.proposals.length
-    } : null,
-    showTodos ? {
-      id: "todo",
-      node: (0, import_react124.createElement)(TodoIslandPod, {
-        todos: resolvedTodos,
-        open: todoOpen,
-        onToggle: () => toggleExtraPod("todo")
-      }),
-      open: todoOpen
-    } : null,
-    showMemberWork ? {
-      id: "member-work",
-      placement: "after",
-      node: (0, import_react124.createElement)(MemberWorkIslandPod, {
-        sessionId,
-        roster,
-        roomWork,
-        roomApprovalsRaw,
-        roomComputerAsksRaw,
-        botAwayWork,
-        open: memberWorkOpen,
-        onToggle: () => toggleExtraPod("member-work"),
-        onClose: () => setOpenExtraPod(null),
-        actions
-      }),
-      open: memberWorkOpen,
-      count: memberWorkItems
-    } : null
+    pod("live-voice", showLiveVoice, (open, onToggle) => (0, import_react124.createElement)(LiveVoicePod, {
+      key: `live:${bot?.id ?? liveSessionId}`,
+      sessionId: liveSessionId,
+      open,
+      onToggle,
+      roster,
+      actions,
+      useUi,
+      useSessionStatus,
+      useWork,
+      useBrowserPages,
+      useFrame,
+      useSidebarPref
+    })),
+    pod("computer", showComputer, (open, onToggle) => (0, import_react124.createElement)(ComputerIslandPod, { useComputer, useRoster, actions, open, onToggle })),
+    pod("learning", showLearning, (open, onToggle) => (0, import_react124.createElement)(LearningIslandPod, {
+      proposals: learning.proposals,
+      open,
+      onToggle,
+      actions,
+      onFailure: learning.onFailure,
+      onResolved: learning.onResolved
+    }), { count: learning.proposals.length }),
+    pod("todo", showTodos, (open, onToggle) => (0, import_react124.createElement)(TodoIslandPod, { todos: resolvedTodos, open, onToggle })),
+    pod("member-work", showMemberWork, (open, onToggle) => (0, import_react124.createElement)(MemberWorkIslandPod, {
+      sessionId,
+      roster,
+      roomWork,
+      roomApprovalsRaw,
+      roomComputerAsksRaw,
+      botAwayWork,
+      open,
+      onToggle,
+      onClose: () => setOpenExtraPod(null),
+      actions
+    }), { placement: "after", count: memberWorkItems })
   ].filter(Boolean);
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen;
+  const extraOpen = Boolean(activeExtraPod && podShown[activeExtraPod]);
   const showIsland = showGoal || showApprovals || extraPods.length > 0;
   (0, import_react124.useEffect)(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.();
@@ -119350,7 +119293,7 @@ function useTranscriptView(headRef) {
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(onResize2) : null;
     const measure = () => {
       frame3 = 0;
-      const scroller = watched?.isConnected ? watched : document.querySelector(SEL_SCROLL);
+      const scroller = watched?.isConnected ? watched : qScroll();
       if (scroller !== watched) {
         observer2.disconnect();
         styleObserver.disconnect();
@@ -119431,7 +119374,7 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
   const replies = useSessions((list) => {
     const row = list.byId?.[sessionId];
     if (typeof row?.replyCount === "number") return row.replyCount;
-    const outline2 = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? row?.projectionValues?.turnOutline;
+    const outline2 = turnOutlineOf2(list, sessionId);
     return Array.isArray(outline2) ? outline2.reduce((count, entry) => count + (entry.response ? 1 : 0), 0) : 0;
   });
   const visit = useUi((state) => state.visits?.[sessionId]);
@@ -119457,7 +119400,7 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
   const showDown = unpinned && fresh > 0 && !release2.dismissed;
   const showUp = view?.divider === "above" && !above.seen && !above.dismissed;
   (0, import_react124.useEffect)(() => {
-    const scroller = document.querySelector(SEL_SCROLL);
+    const scroller = qScroll();
     if (!scroller) return void 0;
     scroller.toggleAttribute("data-bt-news", showDown);
     return () => scroller.removeAttribute("data-bt-news");
@@ -119484,14 +119427,14 @@ function NewMessagePills({ sessionId, headRef, useSessions, useUi, useTurnClock 
     }, (0, import_react124.createElement)(CloseIcon))
   );
   const toLatest = () => {
-    const scroller = document.querySelector(SEL_SCROLL);
+    const scroller = qScroll();
     const scope = scroller?.closest?.(SEL_CENTER) ?? scroller?.parentElement ?? document;
     const back = scope?.querySelector?.(SEL_TO_BOTTOM);
     if (back) back.click();
     else scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
   };
   const toDivider = () => {
-    const scroller = document.querySelector(SEL_SCROLL);
+    const scroller = qScroll();
     if (scroller) newDividerIn(scroller)?.scrollIntoView({ block: "center", behavior: "smooth" });
   };
   return (0, import_react_dom22.createPortal)(
