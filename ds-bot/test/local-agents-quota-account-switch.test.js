@@ -1215,9 +1215,14 @@ test('R4 [12][17] Antigravity follows symlinked token files, prefers files over 
 
   // [12] Parser checks for macOS security and Windows cmdkey metadata-only output.
   const macA = parseAntigravityKeyringMeta('darwin', '"acct"<blob>="antigravity"\n"cdat"<timedate>=0x32303236  "2026"\n"mdat"<timedate>=0x32303236  "2026"\n')
+  const macARefreshed = parseAntigravityKeyringMeta('darwin', '"acct"<blob>="antigravity"\n"cdat"<timedate>=0x32303236  "2026"\n"mdat"<timedate>=0x32303239  "2029"\n')
   const macB = parseAntigravityKeyringMeta('darwin', '"acct"<blob>="antigravity"\n"cdat"<timedate>=0x32303237  "2027"\n"mdat"<timedate>=0x32303237  "2027"\n')
-  assert.ok(macA && macB && macA !== macB)
+  const macOtherAcct = parseAntigravityKeyringMeta('darwin', '"acct"<blob>="antigravity-2"\n"cdat"<timedate>=0x32303236  "2026"\n"mdat"<timedate>=0x32303236  "2026"\n')
+  assert.equal(macARefreshed, macA, 'mdat-only refresh must not change darwin keyring identity')
+  assert.ok(macA && macB && macA !== macB, 'cdat change must switch darwin keyring identity')
+  assert.ok(macOtherAcct && macOtherAcct !== macA, 'acct change must switch darwin keyring identity')
   assert.equal(parseAntigravityKeyringMeta('darwin', '"acct"<blob>="antigravity"\n'), null)
+  assert.equal(parseAntigravityKeyringMeta('darwin', '"acct"<blob>="antigravity"\n"mdat"<timedate>=0x32303239  "2029"\n'), null, 'missing cdat must fail closed even when mdat is present')
 
   const winAlice = parseAntigravityKeyringMeta('win32', '\nCurrently stored credentials:\n\n    Target: LegacyGeneric:target=gemini:antigravity\n    Type: Generic\n    User: alice@example.com\n')
   const winBobZh = parseAntigravityKeyringMeta('win32', '\n当前保存的凭据:\n\n    目标: LegacyGeneric:target=gemini:antigravity\n    类型: 普通\n    用户: bob@example.com\n')
@@ -1229,22 +1234,39 @@ test('R4 [12][17] Antigravity follows symlinked token files, prefers files over 
   let keyringValue = macA
   const readKeyringMeta = () => { keyringCalls += 1; return keyringValue }
   const fpA = readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {}, readKeyringMeta })
+  keyringValue = macARefreshed
+  const fpARefreshed = readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {}, readKeyringMeta })
   keyringValue = macB
   const fpB = readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {}, readKeyringMeta })
-  assert.ok(fpA && fpB && fpA !== fpB)
-  assert.equal(keyringCalls, 2)
+  keyringValue = macOtherAcct
+  const fpOtherAcct = readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {}, readKeyringMeta })
+  assert.equal(fpARefreshed, fpA)
+  assert.ok(fpA && fpB && fpOtherAcct && fpA !== fpB && fpA !== fpOtherAcct)
+  assert.equal(keyringCalls, 4)
+
+  const pool = new QuotaFailoverPool({ now: () => fixtureTime })
+  pool.syncAccount('local-antigravity', fpA)
+  pool.markExhausted('local-antigravity', { accountFingerprint: fpA, error: quotaError })
+  const afterRefresh = pool.syncAccount('local-antigravity', fpARefreshed)
+  assert.equal(afterRefresh.switched, false)
+  assert.ok(afterRefresh.activeCooldown)
+  const afterCdatChange = pool.syncAccount('local-antigravity', fpB)
+  assert.equal(afterCdatChange.switched, true)
+  pool.syncAccount('local-antigravity', fpA)
+  const afterAcctChange = pool.syncAccount('local-antigravity', fpOtherAcct)
+  assert.equal(afterAcctChange.switched, true)
 
   // Isolated profile never consults OS keyring.
   const fpProfile = readRouteAccountFingerprint({ id: 'antigravity', profile: true, profileDir: join(root, 'agy-prof') }, { home: userHome, stateDir: home, env: {}, readKeyringMeta })
   assert.equal(fpProfile, null)
-  assert.equal(keyringCalls, 2)
+  assert.equal(keyringCalls, 4)
 
   // [17] Symlinked token file is followed for both fingerprint and identity, winning over OS keyring metadata.
   writeFileSync(realToken, JSON.stringify({ sub: 'agy-sym-1', id_token_email: 'sym@example.test' }))
   symlinkSync(realToken, join(userHome, '.gemini', 'antigravity-acp', 'acp_token.json'))
   const fpSym = readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {}, readKeyringMeta })
   assert.ok(fpSym && fpSym !== fpA && fpSym !== fpB)
-  assert.equal(keyringCalls, 2)
+  assert.equal(keyringCalls, 4)
   assert.equal(readFileAccountIdentity({ id: 'antigravity' }, { home: userHome, env: {} }).accountLabel, 'sym@example.test')
 })
 

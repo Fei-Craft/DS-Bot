@@ -379,9 +379,10 @@ function isActiveGrokSession(session, nowMs = Date.now()) {
 }
 
 // Parses non-secret OS keyring metadata for Antigravity without ever reading
-// secrets (-w/-g are never passed to `security`). Trade-off: OS metadata carries
-// no email/sub claim, and macOS `mdat` can change on token refresh as well as
-// on in-place account replacement.
+// secrets (-w/-g are never passed to `security`). OS metadata carries no
+// email/sub claim. On macOS, `mdat` is intentionally excluded because OAuth
+// token refreshes update it for the same account; `acct` + `cdat` tracks
+// credential creation/replacement without false switches on refresh.
 export function parseAntigravityKeyringMeta(platform, stdout) {
   const text = String(stdout ?? '')
   if (platform === 'darwin') {
@@ -393,9 +394,8 @@ export function parseAntigravityKeyringMeta(platform, stdout) {
     }
     const acct = attr('acct')
     const cdat = attr('cdat')
-    const mdat = attr('mdat')
-    if (cdat === '' && mdat === '') return null
-    return `keyring|darwin|acct=${acct}|cdat=${cdat}|mdat=${mdat}`
+    if (cdat === '') return null
+    return `keyring|darwin|acct=${acct}|cdat=${cdat}`
   }
   if (platform === 'win32') {
     const wanted = 'gemini:antigravity'
