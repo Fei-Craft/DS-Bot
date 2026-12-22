@@ -32,11 +32,11 @@ const EXACT_TEXT_TOOLS = new Set([
 const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
 const ANSI_PROGRESS_CTRL_RE = /\x1b(?:\[\d*[KJGABCD]|\[\?\d+[hl])/
 // Only treat bare `\r` sequences as terminal progress bars when unambiguous
-// progress signals are present (percentages, braille spinners, or bracketed
-// progress bars). Bare dates (`2024/01/01`), fractions (`1/10`), and standalone
-// transfer-rate logs (`2.5MiB/s`) are intentionally excluded so CR-delimited
-// records stay verbatim in durable archives.
-const PROGRESS_FRAME_RE = /(?:\d+\s*%|[\u2800-\u28ff]|\[[=#\-.\s>]{3,}\])/
+// progress signals are present (percentages, braille spinners, bracketed
+// progress bars, or tqdm-style `[mm:ss, rate/s]` elapsed-time counters). Bare
+// dates (`2024/01/01`), fractions (`1/10`), and standalone transfer-rate logs
+// (`2.5MiB/s`) are intentionally excluded so CR-delimited records stay verbatim.
+const PROGRESS_FRAME_RE = /(?:\d+\s*%|[\u2800-\u28ff]|\[[=#\-.\s>]{3,}\]|\[\d{1,2}:\d{2}(?::\d{2})?(?:<\d{1,2}:\d{2}(?::\d{2})?)?,\s*\d+(?:\.\d+)?\s*(?:[a-zA-Z]+\/s|s\/[a-zA-Z]+)\])/
 const MIN_JSON_CHARS = 256
 const MIN_SAVED_CHARS = 64
 const MIN_REPEAT_RUN = 5

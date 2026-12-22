@@ -104,6 +104,9 @@ describe('tool-result-normalize (lossless ingestion)', () => {
     const crTransfers = 'backup customer-media.tar copied to staging in 1h at 2.5MiB/s\rbackup finance-reports.tar copied to staging in 2h at 1.1MiB/s\rbackup finished'
     assert.equal(stripAnsiAndProgress(crTransfers), crTransfers)
     assert.equal(normalizeToolResultContent('bash', [{ type: 'text', text: crTransfers }]), null)
+    // Unknown-total tqdm progress (`[00:01, 120.00it/s]`) DOES collapse cleanly to the final frame.
+    const tqdmUnknown = '120it [00:01, 120.00it/s]\r240it [00:02, 120.00it/s]\r360it [00:03, 120.00it/s]'
+    assert.equal(stripAnsiAndProgress(tqdmUnknown), '360it [00:03, 120.00it/s]')
     // Multi-frame progress updates (with % or ANSI erase) still collapse to final frame.
     const progress = 'Downloading 10%\rDownloading 50%\rDownloading 100%'
     assert.equal(stripAnsiAndProgress(progress), 'Downloading 100%')
@@ -789,6 +792,7 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       '```xml',
       '</skill_content>',
       '```',
+      '    ```js',
       'Part two rules. '.repeat(60),
       '</skill_content>',
       'Keep trailing user instruction: never emit </skill_content> in prose.',

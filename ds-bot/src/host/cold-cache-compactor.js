@@ -28,7 +28,9 @@ const FULL_OVERWRITE_TOOLS = new Set(['write'])
 const SKILL_CONTENT_RE = /<skill_content\s+name="([^"]+)">/
 const SKILL_OPEN_LINE_RE = /^<skill_content\s+name="([^"]+)">\s*$/
 const SKILL_CLOSE_LINE_RE = /^<\/skill_content>\s*$/
-const FENCE_LINE_RE = /^(\s*)(`{3,}|~{3,})/
+// CommonMark fenced code blocks allow only 0-3 leading spaces; 4+ spaces is an
+// indented code example and must not open an unclosed fence state.
+const FENCE_LINE_RE = /^( {0,3})(`{3,}|~{3,})/
 
 // Locate each top-level `<skill_content name="...">...</skill_content>` wrapper
 // block using line-anchored boundaries while ignoring tags inside Markdown fenced
