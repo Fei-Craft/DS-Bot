@@ -1181,7 +1181,8 @@ export function install(rt) {
       safeText = typeof rt.redactGroupVaultScope === 'function'
         ? (rt.redactGroupVaultScope({ sessionId, botId, roomId }, safeText) ?? safeText)
         : (rt.redactGroupVault?.(sessionId ?? rt.sessionOfRoom?.(rt.roomOf?.(roomId)), safeText) ?? safeText)
-    } else if (rt.secretStoreStatus?.().locked === true) {
+    }
+    if (rt.secretStoreStatus?.().locked === true) {
       rt.warn('ds-bot: proactive IM push skipped for %s (vault locked)', expectedBinding)
       return 0
     }

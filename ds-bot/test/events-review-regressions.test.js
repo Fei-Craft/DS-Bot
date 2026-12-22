@@ -6103,7 +6103,11 @@ test('R15-P1-2: handed-off context claims reconcile at runtime on idle/turn-end 
 })
 
 test('R15-P2-1: events-watch-toggle, events-watch-resume, and events-probe-toggle await rt.loadSecrets() before verifying secret-backed watches', async (t) => {
-  const h = createHost(t)
+  const h = createHost(t, {
+    eventsConfig: {
+      lookup: async () => [{ address: '140.82.121.6', family: 4 }],
+    },
+  })
   await h.rt.load()
 
   let secretsLoaded = false
@@ -6307,4 +6311,45 @@ test('R15-P2-2: coalesced folded events defer terminal coalesced_into until flus
   const readC2 = h.rt.events.ledger.readEvent(eC2.id)
   assert.equal(readC1.decisions.some(d => d.outcome === 'coalesced_into'), true, 'folded E1 must record coalesced_into after successful flush')
   assert.equal(readC2.decisions.some(d => d.outcome === 'delivered'), true, 'leader E2 must record delivered')
+})
+
+test('R16-P1: mail Watch calls rt.loadSecrets() and skips cleanly when secret vault is locked without error-pausing', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  let loadSecretsCalls = 0
+  let locked = true
+  let searchCalls = 0
+  h.rt.loadSecrets = async () => { loadSecretsCalls += 1 }
+  h.rt.secretStoreStatus = () => ({ locked })
+  h.rt.mailSearchUnread = async () => {
+    searchCalls += 1
+    return {
+      ok: true,
+      messages: [{ uid: 101, from: 'ops@example.com', subject: 'Alert', date: '2026-12-22T00:00:00Z', unread: true }],
+    }
+  }
+  const saved = await h.call('events-watch-save', {
+    watch: {
+      name: 'Mail Vault Guard',
+      kind: 'mail',
+      mode: 'wake',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { folder: 'INBOX', intervalSec: 60 },
+    },
+  })
+  const watchId = saved.value.watch.id
+
+  // Poll 6 times (> MAX_CONSECUTIVE_ERRORS=5) while vault is locked: must skip cleanly and never error-pause.
+  for (let i = 0; i < 6; i += 1) {
+    await h.rt.events.probes.pollWatch(watchId)
+  }
+  assert.equal(loadSecretsCalls >= 6, true, 'probeMail must invoke rt.loadSecrets() before polling mail')
+  assert.equal(searchCalls, 0, 'mailSearchUnread must not be called while secret store is locked')
+  const stillActive = h.rt.events.router.getWatch(watchId)
+  assert.equal(stillActive.status, 'active', 'locked secret vault must not trip consecutive-error pause')
+
+  // Once unlocked, polling resumes and loads secrets before querying unread mail.
+  locked = false
+  await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(searchCalls, 1, 'mailSearchUnread should run once vault unlocks')
 })

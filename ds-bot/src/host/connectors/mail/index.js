@@ -1766,6 +1766,10 @@ export function install(rt, host) {
 
   const searchUnread = async ({ botId, account: accountArg, folder = 'INBOX', from, subject, unread = true, limit = 20, perAccount = false } = {}) => {
     await rt.load()
+    await rt.loadSecrets?.()
+    if (rt.secretStoreStatus?.().locked === true) {
+      return { ok: false, skipped: 'vault_locked', messages: [] }
+    }
     if (botId && (state.connectors?.mail?.offFor ?? []).includes(botId)) {
       return { ok: false, skipped: 'mail_off_for_bot', messages: [] }
     }

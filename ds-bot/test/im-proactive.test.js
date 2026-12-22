@@ -594,3 +594,28 @@ test('R7-P1-3: room mode:notify proactive IM push uses redactGroupVaultScope eve
   })
   assert.equal(s.fake.sent.some(m => m.text.includes('GROUP_VAULT_TOMBSTONE_42')), false, 'group vault tombstone must be redacted before sending to IM')
 })
+
+test('R16-P2: proactive IM room push fails closed when host secretStoreStatus().locked is true even if groupVaultUnavailable is false', async (t) => {
+  const s = await start(t)
+  await s.call('im-proactive-set', { connId: s.conn.id, chatKey: 'g1', schedules: false, events: true })
+
+  let locked = true
+  const origStatus = s.rt.secretStoreStatus
+  const origGroupUnavail = s.rt.groupVaultUnavailable
+  s.rt.groupVaultUnavailable = () => false
+  s.rt.secretStoreStatus = () => ({ locked })
+  t.after(() => {
+    s.rt.secretStoreStatus = origStatus
+    s.rt.groupVaultUnavailable = origGroupUnavail
+  })
+
+  const blocked = s.rt.imDeliverProactiveNotify('room:r1', 'Locked room watch alert', { deliveryKey: 'r16-im-room-locked' })
+  assert.equal(blocked, 0, 'room proactive IM push must fail closed when host secret store is locked')
+
+  locked = false
+  const delivered = s.rt.imDeliverProactiveNotify('room:r1', 'Unlocked room watch alert', { deliveryKey: 'r16-im-room-unlocked' })
+  assert.equal(delivered, 1, 'room proactive IM push should succeed once host secret store is unlocked')
+  await waitFor(() => s.fake.sent.find(m => m.chat.key === 'g1' && m.text.includes('Unlocked room watch alert')), {
+    label: 'unlocked room alert reaches IM group',
+  })
+})

@@ -1774,6 +1774,10 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     if (!mailAccess.allowed) {
       return { events: [], changed: false, skipped: mailAccess.skipped }
     }
+    await rt.loadSecrets?.()
+    if (rt.secretStoreStatus?.().locked === true) {
+      return { events: [], changed: false, skippedLocked: true }
+    }
 
     const unreadOnly = cfg.unreadOnly !== false
     let messages = null
