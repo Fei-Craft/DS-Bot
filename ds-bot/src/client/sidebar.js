@@ -1555,7 +1555,7 @@ export function TeamSidebar(props) {
       if (event.isPrimary === false || (typeof event.button === 'number' && event.button !== 0)) return
       const target = event.target
       const el = target?.nodeType === 1 ? target : target?.parentElement
-      if (typeof el?.closest === 'function' && el.closest('.bt-leftcol,.bt-title-toggle,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop')) return
+      if (typeof el?.closest === 'function' && el.closest('.bt-leftcol,.bt-title-toggle,.bt-ib-expand,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop')) return
       actions.setLeftDrawer?.(false)
     }
     window.addEventListener('pointerdown', onDown)

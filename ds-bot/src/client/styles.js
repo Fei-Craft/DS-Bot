@@ -300,6 +300,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
    window. Where the chrome top already clears the title bar the band is 0. */
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel){--bt-caption-band:calc(var(--bt-titlebar-h,0px) - var(--bt-chrome-top,0px));padding-top:var(--bt-caption-band)}
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::before{content:"";position:absolute;top:0;left:0;right:0;height:var(--bt-caption-band);-webkit-app-region:drag}
+html[data-windows-titlebar]:not([data-fullscreen]) body:has(>.bt-title-toggle[data-left=hidden])>.bt-pane::before{left:calc(40px + var(--bt-caption-start,0px))}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel:is(:not([data-view=details]),:has(>.bt-ptabs))::before{border-bottom:.5px solid var(--bt-line);box-sizing:border-box}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel :is(.bt-drawer-top,.bt-subhead){min-height:40px;padding:6px 12px 2px}
 /* On macOS the traffic lights sit at the top-left, leaving the top-right free:
@@ -1190,6 +1191,7 @@ html[data-windows-titlebar] .bt-side-collapse{display:none}
    --bt-caption-start to the room they take. */
 html[data-windows-titlebar] .bt-title-toggle{position:fixed;left:calc(12px + var(--bt-caption-start,0px));top:calc((var(--bt-titlebar-h,0px) - 28px) / 2);width:28px;height:28px;z-index:30;-webkit-app-region:no-drag;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;padding:0;background:transparent;color:var(--bt-ink);cursor:pointer;font-family:var(--bt-font)}
 html[data-windows-titlebar] .bt-title-toggle:hover{background:var(--bt-hover)}
+html[data-windows-titlebar] body:has(>.bt-pane)>.bt-title-toggle[data-left=hidden]{z-index:calc(var(--bt-z-pane) + 1)}
 /* Elsewhere the switch shows only while the column is hidden, where the column's
    own top row had it. */
 html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:calc(var(--bt-top-clearance,0px) + 8px);z-index:30}

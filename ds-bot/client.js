@@ -44942,6 +44942,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
    window. Where the chrome top already clears the title bar the band is 0. */
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel){--bt-caption-band:calc(var(--bt-titlebar-h,0px) - var(--bt-chrome-top,0px));padding-top:var(--bt-caption-band)}
 html[data-windows-titlebar]:not([data-fullscreen]) :is(.bt-pane,.bt-panel)::before{content:"";position:absolute;top:0;left:0;right:0;height:var(--bt-caption-band);-webkit-app-region:drag}
+html[data-windows-titlebar]:not([data-fullscreen]) body:has(>.bt-title-toggle[data-left=hidden])>.bt-pane::before{left:calc(40px + var(--bt-caption-start,0px))}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel:is(:not([data-view=details]),:has(>.bt-ptabs))::before{border-bottom:.5px solid var(--bt-line);box-sizing:border-box}
 html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=windows] .bt-panel :is(.bt-drawer-top,.bt-subhead){min-height:40px;padding:6px 12px 2px}
 /* On macOS the traffic lights sit at the top-left, leaving the top-right free:
@@ -45832,6 +45833,7 @@ html[data-windows-titlebar] .bt-side-collapse{display:none}
    --bt-caption-start to the room they take. */
 html[data-windows-titlebar] .bt-title-toggle{position:fixed;left:calc(12px + var(--bt-caption-start,0px));top:calc((var(--bt-titlebar-h,0px) - 28px) / 2);width:28px;height:28px;z-index:30;-webkit-app-region:no-drag;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;padding:0;background:transparent;color:var(--bt-ink);cursor:pointer;font-family:var(--bt-font)}
 html[data-windows-titlebar] .bt-title-toggle:hover{background:var(--bt-hover)}
+html[data-windows-titlebar] body:has(>.bt-pane)>.bt-title-toggle[data-left=hidden]{z-index:calc(var(--bt-z-pane) + 1)}
 /* Elsewhere the switch shows only while the column is hidden, where the column's
    own top row had it. */
 html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:calc(var(--bt-top-clearance,0px) + 8px);z-index:30}
@@ -85846,7 +85848,7 @@ function TeamSidebar(props) {
       if (event.isPrimary === false || typeof event.button === "number" && event.button !== 0) return;
       const target = event.target;
       const el = target?.nodeType === 1 ? target : target?.parentElement;
-      if (typeof el?.closest === "function" && el.closest(".bt-leftcol,.bt-title-toggle,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop")) return;
+      if (typeof el?.closest === "function" && el.closest(".bt-leftcol,.bt-title-toggle,.bt-ib-expand,.dsb-mobile-menu,.bt-menu,.bt-sec-add-menu,.bt-update-pop")) return;
       actions.setLeftDrawer?.(false);
     };
     window.addEventListener("pointerdown", onDown);
@@ -119840,7 +119842,7 @@ function Empty({ text, soft = false }) {
     (0, import_react135.createElement)("span", { className: "bt-ib-empty-text" }, text)
   );
 }
-function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }) {
+function InboxPane({ paneLeft, sidebarHidden = false, modal, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }) {
   const [tab, setTab] = (0, import_react135.useState)("wait");
   const [who, setWho] = (0, import_react135.useState)("all");
   const [dismissingAll, setDismissingAll] = (0, import_react135.useState)(false);
@@ -120076,6 +120078,8 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
       setEmptySoft(true);
     }
   }, [tab, shown.length]);
+  const hasTitlebar = typeof document !== "undefined" && document.documentElement.hasAttribute("data-windows-titlebar");
+  const showSidebarExpand = Boolean(sidebarHidden && !hasTitlebar && typeof actions?.toggleLeftHidden === "function");
   return (0, import_react135.createElement)(
     "div",
     { className: "bt-pane bt-ib-pane", style: { left: paneLeft } },
@@ -120096,7 +120100,18 @@ function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, use
             (0, import_react135.createElement)(
               "div",
               { className: "bt-ib-head-left" },
-              (0, import_react135.createElement)("h1", null, t("Inbox")),
+              (0, import_react135.createElement)(
+                "div",
+                { className: "bt-ib-title-group" },
+                showSidebarExpand ? (0, import_react135.createElement)("button", {
+                  type: "button",
+                  className: "bt-icon-btn bt-ib-expand",
+                  "aria-label": t("Expand sidebar"),
+                  title: t("Expand sidebar"),
+                  onClick: () => actions.toggleLeftHidden?.()
+                }, (0, import_react135.createElement)(SidebarIcon)) : null,
+                (0, import_react135.createElement)("h1", null, t("Inbox"))
+              ),
               (0, import_react135.createElement)(
                 Segmented,
                 { label: t("Inbox"), value: tab, className: "bt-ib-seg" },
@@ -120274,6 +120289,8 @@ body[data-ds-dark-theme] .bt-ib-page{--bt-ib-settled-bg:color-mix(in srgb,var(--
 .bt-ib-top-in{display:flex;flex-direction:column;max-width:680px;margin:0 auto}
 .bt-ib-head-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .bt-ib-head-left{display:flex;align-items:center;gap:16px;min-width:0;flex-wrap:wrap}
+.bt-ib-title-group{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.bt-ib-expand{flex:none;margin-left:-6px;color:var(--bt-ink-2)}
 .bt-ib-top h1{margin:0;font-size:18px;line-height:24px;font-weight:600;letter-spacing:-.015em;white-space:nowrap}
 .bt-ib-close{flex:none;color:var(--bt-ink-2)}
 .bt-ib-seg{flex:none}
@@ -126759,7 +126776,7 @@ function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity
       reset: "inbox",
       onDismiss: () => actions.closeInbox?.(),
       actions
-    }, (0, import_react_dom26.createPortal)((0, import_react149.createElement)(InboxPane, { paneLeft: layout.column, modal: !ui.settings && !settings, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }), document.body)) : null,
+    }, (0, import_react_dom26.createPortal)((0, import_react149.createElement)(InboxPane, { paneLeft: layout.column, sidebarHidden: layout.left === "hidden", modal: !ui.settings && !settings, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }), document.body)) : null,
     ui.palette ? (0, import_react149.createElement)(OverlayBoundary, {
       name: "palette",
       reset: paletteToken,
