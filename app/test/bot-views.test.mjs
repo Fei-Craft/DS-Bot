@@ -1898,8 +1898,9 @@ test('late Target.detachedFromTarget carrying a removed childSessionId does not 
   dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'nested-s2', targetInfo: { targetId: 'f2', type: 'iframe' } }, 'parent-s1')
   dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'parent-s1', targetId: 'f1' }, '')
 
-  // Out-of-order/late detach event arriving with already-removed parent-s1 as childSessionId must not resurrect it.
+  // Out-of-order/late detach and non-detach events carrying already-removed parent-s1 must not resurrect it.
   dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'nested-s2', targetId: 'f2' }, 'parent-s1')
+  dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f1', url: 'https://other.example/' } }, 'parent-s1')
 
   const staleParent = await request(socket, 2, 'Runtime.evaluate', { expression: '1' }, 'parent-s1')
   assert.match(staleParent.error?.message ?? '', /Unknown target session/u)
@@ -1913,10 +1914,14 @@ test('redactDiagnosticUrl strips credentials, queries, fragments, and non-http p
   assert.equal(redactDiagnosticUrl('http://127.0.0.1:8080/app'), 'http://127.0.0.1:8080/app')
   assert.equal(redactDiagnosticUrl('about:blank#foo'), 'about:blank')
   assert.equal(redactDiagnosticUrl('chrome-error://chromewebdata/?q=1'), 'chrome-error://chromewebdata/')
-  assert.equal(redactDiagnosticUrl('file:///Users/alice/secret.html'), 'file:<redacted>')
+  assert.equal(redactDiagnosticUrl('file:///tmp/sample.html'), 'file:<redacted>')
   assert.equal(redactDiagnosticUrl('data:text/html;base64,SGVsbG8='), 'data:<redacted>')
   assert.equal(redactDiagnosticUrl('not a url'), '<invalid-url>')
   assert.equal(redactDiagnosticUrl(''), '')
+  const longPath = `https://example.com/${'a'.repeat(400)}?token=secret`
+  const capped = redactDiagnosticUrl(longPath)
+  assert.ok(capped.length <= 256, `expected capped diagnostic URL <= 256 chars, got ${capped.length}`)
+  assert.ok(capped.endsWith('…?<redacted>'))
 })
 
 test('diagnosticViews captures attached, visible, failed-navigation, and torn-down views safely', async t => {
@@ -1957,4 +1962,14 @@ test('diagnosticViews captures attached, visible, failed-navigation, and torn-do
   assert.match(formatted, /last=https:\/\/www\.mckinsey\.com\/article\?<redacted>/u)
   assert.match(formatted, /error=ERR_HTTP2_PROTOCOL_ERROR/u)
   assert.doesNotMatch(formatted, /secret|tok=2|utm=/u)
+
+  // Even if the CDP socket closes just before Host onFailure runs, the view stays marked recently-attached.
+  const closedDone = closed(socket)
+  socket.close()
+  await closedDone
+  const afterClose = manager.diagnosticViews()
+  assert.equal(afterClose[0].botId, 'b')
+  assert.equal(afterClose[0].attached, false)
+  assert.equal(afterClose[0].recentlyAttached, true)
+  assert.match(formatDiagnosticViews(afterClose), /recently-attached/u)
 })

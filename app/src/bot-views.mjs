@@ -24,17 +24,27 @@ const rectOf = (rect, zoom = 1) => ({
 const BOT_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 export const isBotId = value => typeof value === 'string' && BOT_ID.test(value)
 
+const MAX_DIAGNOSTIC_URL_CHARS = 256
+
 export function redactDiagnosticUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return ''
   const trimmed = rawUrl.trim()
   if (trimmed === '') return ''
   try {
     const parsed = new URL(trimmed)
+    let out
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return `${parsed.origin}${parsed.pathname}${parsed.search ? '?<redacted>' : ''}`
+      const suffix = parsed.search ? '?<redacted>' : ''
+      out = `${parsed.origin}${parsed.pathname}${suffix}`
+      if (out.length > MAX_DIAGNOSTIC_URL_CHARS) {
+        const budget = Math.max(16, MAX_DIAGNOSTIC_URL_CHARS - suffix.length - 1)
+        out = `${out.slice(0, budget)}…${suffix}`
+      }
+      return out
     }
     if (parsed.protocol === 'about:' || parsed.protocol === 'chrome-error:') {
-      return parsed.href.split(/[?#]/u)[0]
+      out = parsed.href.split(/[?#]/u)[0]
+      return out.length > MAX_DIAGNOSTIC_URL_CHARS ? `${out.slice(0, MAX_DIAGNOSTIC_URL_CHARS - 1)}…` : out
     }
     return `${parsed.protocol}<redacted>`
   } catch {
@@ -47,6 +57,7 @@ export function formatDiagnosticViews(views) {
   const items = views.map(view => {
     const flags = []
     if (view.attached) flags.push('attached')
+    else if (view.recentlyAttached) flags.push('recently-attached')
     if (view.visible) flags.push('visible')
     if (view.loading) flags.push('loading')
     if (!view.live) flags.push('closed')
@@ -212,7 +223,8 @@ export class BotViews {
       fallbackUrl: url || dormant?.url || 'about:blank',
       lastNavigatedUrl: url || dormant?.url || 'about:blank',
       fallbackTitle: dormant?.title ?? '',
-      sessions: new Map(), sessionMaps: new Map(), downloads: new Map(),
+      sessions: new Map(), sessionMaps: new Map(), detachedChildSessions: new Set(), downloads: new Map(),
+      lastAttachedAt: 0,
       downloadPath: this.#downloadPaths.get(botId), mainFrameId: undefined,
       debuggerWired: false, debuggerAttached: false, pendingNativeDetaches: 0,
       previewEmulating: false,
@@ -733,19 +745,24 @@ export class BotViews {
     }
   }
 
-  diagnosticViews() {
+  diagnosticViews(now = Date.now()) {
+    const RECENT_ATTACH_MS = 10_000
     return [...this.#views.values()]
       .sort((a, b) => Number(b.sessions.size > 0) - Number(a.sessions.size > 0)
+        || Number(b.lastAttachedAt > 0 && now - b.lastAttachedAt <= RECENT_ATTACH_MS) - Number(a.lastAttachedAt > 0 && now - a.lastAttachedAt <= RECENT_ATTACH_MS)
         || Number(b.visibleNow === true) - Number(a.visibleNow === true)
         || b.lastUsedSeq - a.lastUsedSeq)
       .map(entry => {
         const contents = this.#liveContents(entry)
+        const attached = entry.sessions.size > 0
+        const recentlyAttached = !attached && entry.lastAttachedAt > 0 && now - entry.lastAttachedAt <= RECENT_ATTACH_MS
         return {
           botId: entry.botId,
           tabId: entry.tabId,
           url: redactDiagnosticUrl(this.#urlOf(entry)),
           lastUrl: redactDiagnosticUrl(entry.lastNavigatedUrl || ''),
-          attached: entry.sessions.size > 0,
+          attached,
+          recentlyAttached,
           visible: entry.visibleNow === true,
           loading: (contents?.isLoading?.() ?? false) || entry.initialLoading === true,
           live: contents !== null,
@@ -1134,6 +1151,7 @@ export class BotViews {
       debuggerApi.on('message', (_event, method, params, childSessionId) => {
         if (entry.sessions.size === 0) return
         if (method === 'Target.attachedToTarget' && params?.sessionId) {
+          entry.detachedChildSessions.delete(params.sessionId)
           const parentNativeId = childSessionId && childSessionId !== params.sessionId ? childSessionId : undefined
           for (const [socket, sessionMap] of entry.sessionMaps) {
             if (params.sessionId !== entry.sessions.get(socket)) {
@@ -1141,6 +1159,7 @@ export class BotViews {
             }
           }
         } else if (method === 'Target.detachedFromTarget' && params?.sessionId) {
+          entry.detachedChildSessions.add(params.sessionId)
           for (const sessionMap of entry.sessionMaps.values()) {
             const removed = new Set([params.sessionId])
             let changed = true
@@ -1150,9 +1169,18 @@ export class BotViews {
                 if (removed.has(id) || (route.parentNativeId && removed.has(route.parentNativeId))) {
                   sessionMap.delete(id)
                   removed.add(id)
+                  entry.detachedChildSessions.add(id)
                   changed = true
                 }
               }
+            }
+          }
+          if (entry.detachedChildSessions.size > 256) {
+            const drop = entry.detachedChildSessions.size - 128
+            let count = 0
+            for (const staleId of entry.detachedChildSessions) {
+              entry.detachedChildSessions.delete(staleId)
+              if (++count >= drop) break
             }
           }
         }
@@ -1313,7 +1341,7 @@ export class BotViews {
 
   #sendToSessions(entry, message, childSessionId, { registerSession = true } = {}) {
     for (const [socket, rootSessionId] of entry.sessions) {
-      if (registerSession && childSessionId && childSessionId !== rootSessionId) {
+      if (registerSession && childSessionId && childSessionId !== rootSessionId && !entry.detachedChildSessions.has(childSessionId)) {
         const sessionMap = entry.sessionMaps.get(socket)
         if (sessionMap && !sessionMap.has(childSessionId)) {
           sessionMap.set(childSessionId, { entry, nativeId: childSessionId })
@@ -1347,7 +1375,9 @@ export class BotViews {
     }
     const dropEntrySessions = (entry, { releaseDebugger = true } = {}) => {
       const had = entry.sessions.delete(socket)
+      if (had) entry.lastAttachedAt = Date.now()
       entry.sessionMaps.delete(socket)
+      if (entry.sessions.size === 0) entry.detachedChildSessions.clear()
       let removed = had
       for (const [sessionId, route] of [...sessions]) {
         if (route.entry === entry) {
@@ -1420,6 +1450,7 @@ export class BotViews {
       const sessionId = randomUUID()
       sessions.set(sessionId, { entry, nativeId: undefined })
       entry.sessions.set(socket, sessionId)
+      entry.lastAttachedAt = Date.now()
       entry.sessionMaps.set(socket, sessions)
       this.#send(socket, { method: 'Target.attachedToTarget', params: { sessionId, targetInfo: info(entry), waitingForDebugger: false } })
       this.#onChange({ type: 'changed', ...this.#state(entry) })
