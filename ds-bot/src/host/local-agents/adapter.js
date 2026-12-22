@@ -4358,16 +4358,23 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const extraDirs = this.deps.extraDirsFor?.(sessionId) ?? []
     const extraDirsSig = JSON.stringify(extraDirs)
-    // Claude Code takes extra workspace roots as `--add-dir` spawn flags, so when a
-    // user changes them between turns, recycle an idle process so the next resume
-    // picks up the new directories.
-    if (live.engineSession !== undefined && live.spec.kind === 'claude' && live.state === 'idle' && live.extraDirsSig !== extraDirsSig) {
+    // Claude Code takes extra workspace roots as `--add-dir` spawn flags, and
+    // capable ACP engines take them per session as `additionalDirectories`, so
+    // when a user changes them between turns, recycle an idle session so the
+    // next resume picks up the new directories.
+    const recyclesForExtraDirs = live.spec.kind === 'claude'
+      || (live.spec.kind === 'acp' && live.engine.shouldRecycleForExtraDirs?.(live.engineSession, extraDirs) === true)
+    if (live.engineSession !== undefined && recyclesForExtraDirs && live.state === 'idle' && live.extraDirsSig !== extraDirsSig) {
       const stale = live.engineSession
       live.engineSession = undefined
       live.pumpToken = undefined
       live.events.length = 0
-      await live.engine.closeSession?.(stale).catch(() => {})
-      live.engine.forget?.(sessionId)
+      const unloaded = await live.engine.closeSession?.(stale).catch(() => false) === true
+      if (unloaded) {
+        live.claimedMcpMeta = undefined
+        live.pendingAttachMeta = undefined
+      }
+      await Promise.resolve(live.engine.forget?.(sessionId, { expectedSession: stale })).catch(() => {})
     }
 
     if (allowFork && live.engineSession === undefined && live.forkFrom === true && (live.engine.forkSupported === false || this.isForkUnsupported(live.route))) {

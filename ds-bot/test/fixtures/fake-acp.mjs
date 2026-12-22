@@ -80,6 +80,13 @@ let promptCount = 0
 let busyLoads = process.argv.includes('--load-busy-always') ? Infinity : Number(process.argv.includes('--load-busy-once'))
 const keepLoadedMcp = process.argv.includes('--keep-loaded-mcp')
 const noSessionClose = process.argv.includes('--no-session-close')
+const advertiseAdditionalDirs = process.argv.includes('--additional-dirs')
+const rejectAdditionalDirs = process.argv.includes('--reject-additional-dirs')
+const rejectAdditionalDirsGeneric = process.argv.includes('--reject-additional-dirs-generic')
+const rejectLoadAdditionalDirs = process.argv.includes('--reject-load-additional-dirs')
+const rejectLoadAdditionalDirsCwd = process.argv.find(arg => arg.startsWith('--reject-load-additional-dirs-cwd='))?.slice('--reject-load-additional-dirs-cwd='.length)
+const rejectHttpMcpGeneric = process.argv.includes('--reject-http-mcp-generic')
+const rejectHttpMcpEchoParams = process.argv.includes('--reject-http-mcp-echo-params')
 const stallPriorOnSecondSession = process.argv.includes('--stall-prior-on-second-session')
 const failSessionClose = process.argv.includes('--fail-session-close')
 const delaySessionCloseMs = Number(process.argv.find(arg => arg.startsWith('--delay-session-close='))?.split('=')[1] ?? 0)
@@ -738,11 +745,15 @@ process.stdin.on('data', (chunk) => {
         if (hangInit) break
         if (failFirstInit && initCount === 1) { fail(id, 'init boom'); break }
         const mcpCapabilities = noHttpMcp ? { http: false, sse: false } : omitMcpCaps ? undefined : { http: true, sse: false }
+        const sessionCapabilities = {
+          ...(noSessionClose ? {} : { close: {} }),
+          ...(advertiseAdditionalDirs ? { additionalDirectories: {} } : {}),
+        }
         const agentCapabilities = {
           ...(mcpCapabilities === undefined ? {} : { mcpCapabilities }),
           loadSession: true,
           promptCapabilities: { image: !noImage, audio: false, embeddedContext: false },
-          sessionCapabilities: noSessionClose ? {} : { close: {} },
+          sessionCapabilities,
         }
         reply(id, { protocolVersion: 1, agentCapabilities, authMethods: [] })
         break
@@ -751,8 +762,20 @@ process.stdin.on('data', (chunk) => {
         record('session/new', params)
         if (hangNew) break
         if (authRequired) { send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Authentication required' } }); break }
+        if (params.additionalDirectories !== undefined && (rejectAdditionalDirs || rejectAdditionalDirsGeneric)) {
+          send({ jsonrpc: '2.0', id, error: { code: -32602, message: rejectAdditionalDirsGeneric ? 'Invalid params' : 'Invalid params: additionalDirectories unsupported' } })
+          break
+        }
         const servers = params.mcpServers ?? []
         if (rejectMcp && servers.length > 0) { fail(id, 'Invalid params: mcpServers unsupported'); break }
+        if (rejectHttpMcpEchoParams && servers.some(entry => entry.type === 'http')) {
+          send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: http mcp unsupported', data: { received: Object.keys(params) } } })
+          break
+        }
+        if (rejectHttpMcpGeneric && servers.some(entry => entry.type === 'http')) {
+          send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params' } })
+          break
+        }
         if (rejectHttpMcp && servers.some(entry => entry.type === 'http')) { fail(id, 'Invalid params: http mcp unsupported'); break }
         const server = servers.find(entry => entry.name === 'dsbot')
         if (server?.command !== undefined && (server.type !== undefined || !Array.isArray(server.env))) {
@@ -815,6 +838,10 @@ process.stdin.on('data', (chunk) => {
           process.exit(1)
         }
         if (failLoad) { fail(id, 'session not found'); break }
+        if (params.additionalDirectories !== undefined && (rejectAdditionalDirs || rejectAdditionalDirsGeneric || rejectLoadAdditionalDirs || (rejectLoadAdditionalDirsCwd !== undefined && params.cwd === rejectLoadAdditionalDirsCwd))) {
+          send({ jsonrpc: '2.0', id, error: { code: -32602, message: rejectAdditionalDirs ? 'Invalid params: additionalDirectories unsupported' : 'Invalid params' } })
+          break
+        }
         if (busyLoads > 0) {
           busyLoads--
           send({ jsonrpc: '2.0', id, error: { code: -32015, message: 'Session already open in another process' } })
@@ -822,6 +849,14 @@ process.stdin.on('data', (chunk) => {
         }
         const servers = params.mcpServers ?? []
         if (rejectMcp && servers.length > 0) { fail(id, 'Invalid params: mcpServers unsupported'); break }
+        if (rejectHttpMcpEchoParams && servers.some(entry => entry.type === 'http')) {
+          send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: http mcp unsupported', data: { received: Object.keys(params) } } })
+          break
+        }
+        if (rejectHttpMcpGeneric && servers.some(entry => entry.type === 'http')) {
+          send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params' } })
+          break
+        }
         if (rejectHttpMcp && servers.some(entry => entry.type === 'http')) { fail(id, 'Invalid params: http mcp unsupported'); break }
         const server = servers.find(entry => entry.name === 'dsbot')
         if (server?.command !== undefined && (server.type !== undefined || !Array.isArray(server.env))) {

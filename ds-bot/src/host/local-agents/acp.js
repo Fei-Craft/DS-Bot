@@ -18,8 +18,61 @@ const MCP_SERVER = 'dsbot'
 const AUTH_ERROR = /not signed in|not logged in|login required|unauthorized|authentication/i
 const AUTH_CODE = /^(?:auth[-_]failed|unauthorized|unauthenticated|authentication[-_]failed|not[-_]logged[-_]in|local[-_]agent[-_]signin)$/i
 const TIMEOUT_ERROR = /timed out|timeout/i
+const ADDITIONAL_DIRS_ERROR = /additional[_-]?director/i
+const INVALID_PARAMS_ERROR = /invalid params|unknown field|unexpected (?:field|param|property)|unrecognized (?:field|param|property)/i
+const MCP_ERROR = /\bmcp\b|mcpservers|mcp_servers/i
 const EMPTY_MODEL_CATALOG = Symbol('empty model catalog')
 const DEFAULT_CATALOG_RETRY_DELAYS_MS = [500, 1_500]
+
+export function normalizeAdditionalDirectories(extraDirs, cwd) {
+  if (!Array.isArray(extraDirs) || extraDirs.length === 0) return []
+  const seen = new Set()
+  const norm = dir => (process.platform === 'win32' ? dir.toLowerCase() : dir)
+  const resolvedCwd = typeof cwd === 'string' && cwd.trim() !== '' ? resolve(cwd.trim()) : undefined
+  if (resolvedCwd !== undefined) seen.add(norm(resolvedCwd))
+  const out = []
+  for (const rawDir of extraDirs) {
+    if (typeof rawDir !== 'string') continue
+    const trimmed = rawDir.trim()
+    if (trimmed === '') continue
+    const resolvedDir = resolvedCwd !== undefined ? resolve(resolvedCwd, trimmed) : resolve(trimmed)
+    const key = norm(resolvedDir)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(resolvedDir)
+  }
+  return out
+}
+
+function errorSearchText(error) {
+  const parts = []
+  const msg = error?.message ?? error
+  if (msg !== undefined && msg !== null) parts.push(String(msg))
+  const data = error?.data
+  if (typeof data === 'string') {
+    parts.push(data)
+  } else if (data !== undefined && data !== null) {
+    try {
+      parts.push(JSON.stringify(data))
+    } catch {
+      parts.push(String(data))
+    }
+  }
+  return parts.join('\n')
+}
+
+function isExplicitAdditionalDirsError(error) {
+  const text = errorSearchText(error)
+  if (MCP_ERROR.test(text)) return false
+  return ADDITIONAL_DIRS_ERROR.test(text)
+}
+
+function isAdditionalDirsRejectedError(error) {
+  const text = errorSearchText(error)
+  if (MCP_ERROR.test(text)) return false
+  if (ADDITIONAL_DIRS_ERROR.test(text)) return true
+  return error?.code === -32602 || INVALID_PARAMS_ERROR.test(text)
+}
 
 function isModelAuthError(error) {
   const upstream = [error, error?.data, error?.data?.error]
@@ -100,6 +153,7 @@ const EFFORT_NAMES = { off: 'Off', none: 'None', minimal: 'Minimal', low: 'Low',
 // snapshot, while unstamped ad-hoc arrays keep the session-first fallback.
 const configStamps = new WeakMap()
 const replyMcpAttached = new WeakMap()
+const replyAdditionalDirs = new WeakMap()
 const TOOL_CALL_CACHE_MAX = 100
 const REPORTED_TOOL_CALLS_MAX = 1_000
 
@@ -456,7 +510,7 @@ export class AcpEngine {
       worker.committed.set(key, { session, ephemeral: workerOpenArgs.ephemeral === true })
       this.sessionOwner.set(session, worker)
       this.sessionWorkers.set(key, worker)
-      this.caps.image = worker.caps.image
+      this.syncWorkerCaps(worker)
       if (retiredPrev !== undefined) this.closeWorkerTracked(retiredPrev)
       return session
     } finally {
@@ -503,7 +557,7 @@ export class AcpEngine {
       if (openArgs.ephemeral !== true) worker.keepWarm = true
       this.sessionOwner.set(session, worker)
       this.sessionWorkers.set(key, worker)
-      this.caps.image = worker.caps.image
+      this.syncWorkerCaps(worker)
       return session
     } finally {
       worker.inFlight -= 1
@@ -831,12 +885,14 @@ export class AcpEngine {
       const sessionCaps = agentCaps.sessionCapabilities ?? agentCaps.session_capabilities
       const promptCaps = agentCaps.promptCapabilities ?? agentCaps.prompt_capabilities
       const mcpHttp = mcpCaps?.http
+      const rawAdditionalDirs = sessionCaps?.additionalDirectories ?? sessionCaps?.additional_directories
       this.caps = {
         // Prefer Streamable HTTP MCP when declared, bridge via stdio MCP when HTTP is
         // false, or probe HTTP -> stdio -> plain when mcpCapabilities is omitted.
         mcpMode: mcpHttp === true ? 'http' : mcpHttp === false ? 'stdio' : undefined,
         mcpSse: mcpCaps?.sse === true,
         close: sessionCaps?.close != null,
+        additionalDirectories: rawAdditionalDirs != null && rawAdditionalDirs !== false,
         image: promptCaps?.image === true,
       }
       return peer
@@ -1244,7 +1300,7 @@ export class AcpEngine {
       if (!ephemeral && this.engine.cwdPerProcess && !isolateProcess) worker.keepWarm = true
       session._worker = worker
       this.sessionWorkers.set(dshSessionId, worker)
-      this.caps.image = worker.caps.image
+      this.syncWorkerCaps(worker)
       // A family worker shares the catalog object, so what it listed is already
       // here; only a legacy isolated worker would need the copy.
       if (worker.catalog !== this.catalog) {
@@ -1281,38 +1337,85 @@ export class AcpEngine {
 
   // Starts an ACP session using Streamable HTTP MCP when supported, falling back
   // to the stdio MCP bridge and finally to a plain session (#1073, #1463).
-  async newSession(peer, { cwd, mcp }) {
+  async newSession(peer, { cwd, mcp, extraDirs }) {
     const modes = this.mcpModes(mcp)
+    const additionalDirectories = this.caps.additionalDirectories === true
+      ? normalizeAdditionalDirectories(extraDirs, cwd)
+      : []
+    let useExtra = additionalDirectories.length > 0
+    let probingWithoutExtra = false
     let lastError
-    for (let i = 0; i < modes.length; i++) {
-      const mode = modes[i]
+    let index = 0
+    while (index < modes.length) {
+      const mode = modes[index]
+      const params = {
+        cwd,
+        mcpServers: serversFor(mcp, mode),
+        ...(useExtra ? { additionalDirectories } : {}),
+      }
       try {
-        const reply = await peer.request('session/new', { cwd, mcpServers: serversFor(mcp, mode) }, { timeout: 60_000 })
+        const reply = await peer.request('session/new', params, { timeout: 60_000 })
+        if (probingWithoutExtra) this.caps.additionalDirectories = false
         if (mcp !== undefined) this.caps.mcpMode = mode
         this.recordDefaultEffort(reply, '')
-        if (reply !== null && typeof reply === 'object') replyMcpAttached.set(reply, mcp !== undefined && mode !== 'none')
+        if (reply !== null && typeof reply === 'object') {
+          replyMcpAttached.set(reply, mcp !== undefined && mode !== 'none')
+          replyAdditionalDirs.set(reply, useExtra ? additionalDirectories : [])
+        }
         return reply
       } catch (error) {
         lastError = error
         const text = String(error?.message ?? error)
-        if (peer.closeError !== undefined || error?.code === 'LOCAL_AGENT_EXIT' || mcp === undefined || AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text) || i === modes.length - 1) throw error
+        if (peer.closeError !== undefined || error?.code === 'LOCAL_AGENT_EXIT' || AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text)) throw error
+        if (useExtra && isAdditionalDirsRejectedError(error)) {
+          useExtra = false
+          if (isExplicitAdditionalDirsError(error)) {
+            this.caps.additionalDirectories = false
+            probingWithoutExtra = false
+          } else {
+            probingWithoutExtra = true
+          }
+          continue
+        }
+        if (probingWithoutExtra) {
+          probingWithoutExtra = false
+          useExtra = additionalDirectories.length > 0 && this.caps.additionalDirectories !== false
+        }
+        if (mcp === undefined || ++index === modes.length) throw lastError
       }
     }
     throw lastError
   }
 
   // Resumes an ACP session across the same MCP transport fallback ladder as newSession.
-  async loadSession(peer, { cwd, mcp, resumeId, resumeOnly = false, checkPinned }) {
+  async loadSession(peer, { cwd, mcp, extraDirs, resumeId, resumeOnly = false, checkPinned }) {
     const modes = this.mcpModes(mcp)
+    const additionalDirectories = this.caps.additionalDirectories === true && this.caps.loadAdditionalDirectories !== false
+      ? normalizeAdditionalDirectories(extraDirs, cwd)
+      : []
+    let useExtra = additionalDirectories.length > 0
+    let probingWithoutExtra = false
     let index = 0
     let busyRetries = 0
     while (index < modes.length) {
       const mode = modes[index]
+      const params = {
+        cwd,
+        mcpServers: serversFor(mcp, mode),
+        sessionId: resumeId,
+        ...(useExtra ? { additionalDirectories } : {}),
+      }
       checkPinned?.()
       try {
-        const reply = await peer.request('session/load', { cwd, mcpServers: serversFor(mcp, mode), sessionId: resumeId }, { timeout: 30_000 })
+        const reply = await peer.request('session/load', params, { timeout: 30_000 })
+        if (probingWithoutExtra) this.caps.loadAdditionalDirectories = false
         if (mcp !== undefined) this.caps.mcpMode = mode
-        return { reply, loaded: true, mcpAttached: mcp !== undefined && mode !== 'none' }
+        return {
+          reply,
+          loaded: true,
+          mcpAttached: mcp !== undefined && mode !== 'none',
+          additionalDirectories: useExtra ? additionalDirectories : [],
+        }
       } catch (error) {
         // A previous Devin process may still be releasing this saved session.
         // Retry the same bridge; switching transports or sessions cannot release the lock.
@@ -1325,13 +1428,30 @@ export class AcpEngine {
         }
         const text = String(error?.message ?? error)
         if (peer.closeError !== undefined || error?.code === 'LOCAL_AGENT_EXIT' || AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text)) throw error
+        if (useExtra && isAdditionalDirsRejectedError(error)) {
+          useExtra = false
+          if (isExplicitAdditionalDirsError(error)) {
+            this.caps.loadAdditionalDirectories = false
+            probingWithoutExtra = false
+          } else {
+            probingWithoutExtra = true
+          }
+          continue
+        }
+        if (probingWithoutExtra) {
+          probingWithoutExtra = false
+          useExtra = additionalDirectories.length > 0 && this.caps.loadAdditionalDirectories !== false
+        }
         if (++index === modes.length) {
           if (resumeOnly) throw Object.assign(new Error('the saved local agent session could not be resumed'), { code: 'LOCAL_AGENT_SESSION_LOST' })
-          const reply = await this.newSession(peer, { cwd, mcp })
+          const reply = await this.newSession(peer, { cwd, mcp, extraDirs })
           const mcpAttached = reply !== null && typeof reply === 'object' && replyMcpAttached.has(reply)
             ? replyMcpAttached.get(reply)
             : (mcp !== undefined && this.caps.mcpMode !== 'none')
-          return { reply, loaded: false, mcpAttached }
+          const grantedAdditionalDirs = reply !== null && typeof reply === 'object' && replyAdditionalDirs.has(reply)
+            ? replyAdditionalDirs.get(reply)
+            : []
+          return { reply, loaded: false, mcpAttached, additionalDirectories: grantedAdditionalDirs }
         }
       }
     }
@@ -1342,7 +1462,7 @@ export class AcpEngine {
     if (this.usesWorkers) return this.openInWorker(dshSessionId, openArgs)
     const hasSecretEnv = openArgs.env !== undefined && openArgs.env !== null && Object.keys(openArgs.env).length > 0
     if (hasSecretEnv && !this.secretIsolated) return this.openInSecretWorker(dshSessionId, openArgs)
-    const { cwd, mcp, resumeId, resumeOnly = false, expectedPeer, expectedRetainedEntry, preset, model, onAttach, signal } = openArgs
+    const { cwd, extraDirs, mcp, resumeId, resumeOnly = false, expectedPeer, expectedRetainedEntry, preset, model, onAttach, signal } = openArgs
     const recoveryKey = String(dshSessionId)
     const existingRecovery = this.sessionWorkers.get(recoveryKey)
     if (existingRecovery !== undefined && existingRecovery !== this && !existingRecovery.retired && this.recoveryWorkers.has(existingRecovery)) {
@@ -1404,6 +1524,7 @@ export class AcpEngine {
       let reply
       let loaded = false
       let mcpAttached = false
+      let grantedAdditionalDirs = []
       if (resumeId !== undefined) {
         const gen = this.bumpSessionGeneration(peer, resumeId)
         session._generation = gen
@@ -1417,7 +1538,7 @@ export class AcpEngine {
         }
         let res
         try {
-          res = await this.loadSession(peer, { cwd, mcp, resumeId, resumeOnly, checkPinned })
+          res = await this.loadSession(peer, { cwd, extraDirs, mcp, resumeId, resumeOnly, checkPinned })
         } catch (error) {
           if (mcp !== undefined && !TIMEOUT_ERROR.test(String(error?.message ?? error))) {
             onAttach?.(undefined)
@@ -1427,14 +1548,20 @@ export class AcpEngine {
         reply = res?.reply
         loaded = res?.loaded === true
         mcpAttached = res?.mcpAttached === true
+        grantedAdditionalDirs = Array.isArray(res?.additionalDirectories) ? res.additionalDirectories : []
       } else {
-        reply = await this.newSession(peer, { cwd, mcp })
+        reply = await this.newSession(peer, { cwd, extraDirs, mcp })
         mcpAttached = reply !== null && typeof reply === 'object' && replyMcpAttached.has(reply)
           ? replyMcpAttached.get(reply)
           : (mcp !== undefined && this.caps.mcpMode !== 'none')
+        grantedAdditionalDirs = reply !== null && typeof reply === 'object' && replyAdditionalDirs.has(reply)
+          ? replyAdditionalDirs.get(reply)
+          : []
       }
       session.acpSessionId = reply?.sessionId ?? resumeId
       session.mcpAttached = mcpAttached === true
+      session.initialCwd = cwd
+      session.grantedAdditionalDirectories = grantedAdditionalDirs
       if (session.acpSessionId !== undefined && (resumeId === undefined || session.acpSessionId !== resumeId)) {
         session._generation = this.bumpSessionGeneration(peer, session.acpSessionId)
       }
@@ -1704,8 +1831,36 @@ export class AcpEngine {
     }
   }
 
+  syncWorkerCaps(worker) {
+    if (worker === undefined || worker === this) return
+    if (worker.caps.image !== undefined) this.caps.image = worker.caps.image
+    if (worker.caps.additionalDirectories === true || (this.caps.additionalDirectories === undefined && worker.caps.additionalDirectories !== undefined)) {
+      this.caps.additionalDirectories = worker.caps.additionalDirectories
+    }
+  }
+
   supportsImages(session) {
     return (this.workerOf(session) ?? this).caps.image
+  }
+
+  supportsAdditionalDirectories(session) {
+    const worker = session !== undefined ? this.workerOf(session) : undefined
+    const caps = (worker ?? this).caps
+    return caps.additionalDirectories === true && caps.loadAdditionalDirectories !== false
+  }
+
+  // Whether an idle ACP session should be recycled when `extraDirs` changes:
+  // always recycle if this session's peer can apply updated `additionalDirectories`
+  // on load, AND always recycle if this session previously received granted
+  // additional directories and any of them was removed (even if the shared peer
+  // later degraded `loadAdditionalDirectories = false`).
+  shouldRecycleForExtraDirs(session, nextExtraDirs = []) {
+    if (this.supportsAdditionalDirectories(session)) return true
+    const granted = session?.grantedAdditionalDirectories
+    if (!Array.isArray(granted) || granted.length === 0) return false
+    const norm = dir => (process.platform === 'win32' ? dir.toLowerCase() : dir)
+    const nextSet = new Set(normalizeAdditionalDirectories(nextExtraDirs, session.initialCwd).map(norm))
+    return granted.some(dir => !nextSet.has(norm(dir)))
   }
 
   async waitForPrompt(session, signal) {
@@ -2869,7 +3024,7 @@ export class AcpEngine {
           const liveCwd = live.engine.spawnCwd && existsSync(live.engine.spawnCwd) ? live.engine.spawnCwd : cwd
           const models = await live.listModels({ cwd: liveCwd, mcp, target })
           if (this.catalogEpochMatches(epoch)) {
-            this.caps.image = live.caps.image
+            this.syncWorkerCaps(live)
             if (live.catalog !== this.catalog) {
               this.remember({
                 configOptions: live.listed.configOptions,
@@ -2892,7 +3047,7 @@ export class AcpEngine {
         const reply = await temp.probeOnOwnPeer({ cwd, mcp, probe: true, target })
         const models = this.modelsFromListing(reply)
         if (this.catalogEpochMatches(epoch)) {
-          this.caps.image = temp.caps.image
+          this.syncWorkerCaps(temp)
           this.remember(reply, { epoch })
           // The adapter caches what this returns, so it must be the merged
           // catalog — where native per-model efforts survive the probe's own
@@ -2941,14 +3096,14 @@ export class AcpEngine {
         const models = fresher.length > 0 ? fresher : this.modelsFromListing(probe)
         if (publishModels?.(models) !== false) {
           this.remember(probe, { epoch })
-          if (!stale) this.caps.image = temp.caps.image
+          if (!stale) this.syncWorkerCaps(temp)
         }
         return models
       }
       const probe = await temp.probeOnOwnPeer({ cwd, mcp, probe: true, target })
       const stale = !this.catalogEpochMatches(epoch)
       this.remember(probe, { epoch })
-      if (!stale) this.caps.image = temp.caps.image
+      if (!stale) this.syncWorkerCaps(temp)
       // The adapter caches what this returns, so it must be the merged
       // catalog — where native per-model efforts survive the probe's own
       // observed evidence — not the probe's bare parse (#2564).
