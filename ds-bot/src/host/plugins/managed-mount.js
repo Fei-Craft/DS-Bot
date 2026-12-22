@@ -8,11 +8,15 @@ const unavailable = () => new Error('Managed capability unavailable for this ses
 
 export function addManagedCapabilities(library, managed) {
   for (const record of managed?.records() ?? []) {
-    for (const { key, shortName, type, id, conflict } of record.components) {
-      if (conflict || Object.hasOwn(library, shortName)) continue
+    // Keep stale names addressable for detach without making them executable.
+    const removed = new Set(record.tombstones)
+    for (const component of [...record.components, ...removed]) {
+      const { key, shortName, type, id, conflict } = component
+      if (Object.hasOwn(library, shortName)) continue
+      const unavailable = !!conflict || removed.has(component)
       library[shortName] = {
         kind: type, name: shortName, description: record.packageId + ' / ' + id,
-        managed: { sourceId: record.sourceId, component: key, generation: record.generation },
+        managed: { sourceId: record.sourceId, component: key, generation: record.generation, ...(unavailable && { unavailable: true }) },
       }
     }
   }
@@ -78,7 +82,7 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
   const record = recordOf()
   const skill = item.kind === 'skill'
   const request = grantFor(record, component, botId, skill ? 'skill.read' : 'connect')
-  if (!request || request.generation !== generation) throw unavailable()
+  if (item.managed.unavailable || !request || request.generation !== generation) throw unavailable()
   const controller = new AbortController()
   const { signal } = controller
   const removers = new Set()

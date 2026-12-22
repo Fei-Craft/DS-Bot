@@ -59,11 +59,12 @@ export function expandCapabilityNames(capabilities, library) {
   for (const name of capabilities ?? []) {
     const item = own(library, name)
     if (!item) throw new Error(`No capability named ${name}.`)
+    if (item.managed?.unavailable) continue
     if (item.kind === 'pack') {
       for (const childName of item.items ?? []) {
         const child = own(library, childName)
         if (!child || !['mcp', 'skill'].includes(child.kind)) throw new Error(`Pack ${name} refers to an unavailable capability ${childName}.`)
-        expanded.add(childName)
+        if (!child.managed?.unavailable) expanded.add(childName)
       }
     } else if (item.kind === 'mcp' || item.kind === 'skill') {
       expanded.add(name)
@@ -613,7 +614,7 @@ export function install(rt) {
       const names = [...new Set(strings(body.items))]
       for (const childName of names) {
         const child = own(library(), childName)
-        if (!child || !['mcp', 'skill'].includes(child.kind)) throw new Error(`Packs can include only saved MCP servers and skills. ${childName} is not one.`)
+        if (!child || child.managed?.unavailable || !['mcp', 'skill'].includes(child.kind)) throw new Error(`Packs can include only saved MCP servers and skills. ${childName} is not one.`)
       }
       const builtins = catalogOnlyIn(names)
       const alwaysOn = Object.values(state.bots ?? {}).find(bot => bot.capabilities?.includes(name))
@@ -873,6 +874,7 @@ export function install(rt) {
   // a dangling attachment in state.json (#2576).
   const applyAttachment = async (bot, name, attached, mode = 'always') => {
     if (!['always', 'catalog'].includes(mode)) throw new Error('Capability mode must be always or catalog.')
+    if (attached && own(library(), name)?.managed?.unavailable) throw new Error('Managed capability unavailable.')
     if (attached && mode !== 'catalog' && builtinOnly(name)) throw new Error(`${name} is a built-in Catalog capability: attach it with mode catalog, and the Bot loads it with use_pack when a task needs it.`)
     const builtins = attached && mode !== 'catalog' ? catalogOnlyIn(expandCapabilityNames([name], library())) : []
     if (builtins.length > 0) throw new Error(`${name} includes the built-in Catalog skill ${builtins.join(', ')}: attach it with mode catalog, and the Bot loads it with use_pack when a task needs it.`)
@@ -1379,21 +1381,22 @@ export function install(rt) {
   }
   const desiredFor = (agent, bot) => {
     const sessionId = agent.session.id
-    const desired = bot ? expandCapabilityNames(bot.capabilities, library()) : new Set()
+    const lib = library()
+    const desired = bot ? expandCapabilityNames(bot.capabilities, lib) : new Set()
     for (const name of catalogOnlyIn(desired)) desired.delete(name)
     const entries = loaded.get(sessionId)
     if (agent.status !== 'running') {
       for (const root of entries?.keys() ?? []) {
-        if (!bot?.packs?.includes(root) || !own(library(), root)) entries.delete(root)
-        else entries.set(root, expandCapabilityNames([root], library()))
+        if (!bot?.packs?.includes(root) || !own(lib, root)) entries.delete(root)
+        else entries.set(root, expandCapabilityNames([root], lib))
       }
       if (entries?.size === 0) loaded.delete(sessionId)
     }
     for (const [root, leaves] of entries ?? []) {
-      if (bot?.packs?.includes(root) && own(library(), root)) {
-        for (const name of expandCapabilityNames([root], library())) leaves.add(name)
+      if (bot?.packs?.includes(root) && own(lib, root)) {
+        for (const name of expandCapabilityNames([root], lib)) leaves.add(name)
       }
-      for (const name of leaves) desired.add(name)
+      for (const name of leaves) if (!own(lib, name)?.managed?.unavailable) desired.add(name)
     }
     return desired
   }
@@ -2493,7 +2496,7 @@ export function install(rt) {
     if (!bot) return ''
     const lines = [...(bot.packs ?? [])].sort().flatMap(name => {
       const item = own(library(), name)
-      if (!item) return []
+      if (!item || item.managed?.unavailable) return []
       const summary = String(item.description || (item.kind === 'mcp' ? 'MCP server' : item.kind === 'skill' ? 'Skill instructions' : `Includes ${(item.items ?? []).join(', ') || 'no items'}`)).replace(/\s+/g, ' ').trim().slice(0, 120)
       return [`- ${name}: ${summary}`]
     })
@@ -2523,6 +2526,7 @@ export function install(rt) {
     const readiness = rt.plugins?.managed?.ready?.()
     if (readiness) await readiness
     const lib = library()
+    if (own(lib, name)?.managed?.unavailable) throw new Error('Managed capability unavailable.')
     const leaves = expandCapabilityNames([name], lib)
     checkManagedSelection(leaves, bot.id)
     const agent = await raceWithStop(rt.resolveAgent(sessionId))
@@ -2537,7 +2541,7 @@ export function install(rt) {
     trackAgent(agent)
     let entries = loaded.get(sessionId)
     if (!entries) loaded.set(sessionId, entries = new Map())
-    for (const child of entries.get(name) ?? []) leaves.add(child)
+    for (const child of entries.get(name) ?? []) if (!own(fresh, child)?.managed?.unavailable) leaves.add(child)
     entries.set(name, leaves)
     pendingDrops.get(sessionId)?.delete(name)
     const outcome = await raceWithTimeout(reconcileOne(agent), ensureTimeoutMs(), { agent })

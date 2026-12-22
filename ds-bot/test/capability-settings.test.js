@@ -312,3 +312,18 @@ test('a refused change goes through the existing error runner without changing t
   assert.deepEqual(errors, [failure])
   assert.equal(group.props.value, 'catalog')
 })
+
+test('unavailable managed references only offer detachment to the affected Bot', () => {
+  const calls = []
+  const roster = { capabilities: [{ name: 'removed', kind: 'skill', managed: { unavailable: true } }] }
+  const actions = { setBotCapability: (...args) => calls.push(args) }
+  assert.equal(groups(render({}, { roster, actions })).length, 0)
+  for (const bot of [{ capabilities: ['removed'] }, { packs: ['removed'] }]) {
+    const tree = render(bot, { roster, actions })
+    assert.match(textOf(tree), /Unavailable/)
+    const [group] = groups(tree)
+    assert.deepEqual(Array.from(group.props.children, b => b.props.disabled), [true, true, false])
+    group.props.children[2].props.onClick()
+    assert.deepEqual(calls.at(-1), ['writer', 'removed', false, 'always'])
+  }
+})

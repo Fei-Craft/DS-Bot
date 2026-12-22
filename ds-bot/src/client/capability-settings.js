@@ -61,7 +61,8 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
       setError(failure?.message ?? String(failure))
     }
   }
-  const available = items.filter(item => item.name !== draft.name && ['mcp', 'skill'].includes(item.kind))
+  const available = items.filter(item => item.name !== draft.name && ['mcp', 'skill'].includes(item.kind)
+    && (!item.managed?.unavailable || draft.items.includes(item.name)))
   return h('form', { className: 'bt-set-card bt-task-form', onSubmit: submit },
     h(Field, { label: 'Name', value: draft.name, disabled: draft.originalName !== undefined, onChange: value => set('name', value), placeholder: 'my-tool' }),
     h('div', { className: 'bt-set-row bt-bs-row' },
@@ -111,7 +112,7 @@ function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled
     : item.kind === 'mcp' ? item.transport === 'stdio' ? t('Local command') : t('HTTP server')
       : t('Skill')
   const badge = item.kind === 'mcp' ? 'MCP' : item.kind === 'skill' ? t('Skill') : t('Pack')
-  const secondary = item.kind === 'pack'
+  const secondary = item.managed?.unavailable ? t('Unavailable') : item.kind === 'pack'
     ? [item.description, (item.items ?? []).join(', ') || t('No items')].filter(Boolean).join(' · ')
     : item.description || detail
   return h('div', { className: 'bt-connector' },
@@ -218,10 +219,12 @@ export function BotCapabilitiesCard({ bot, roster, actions, run, Card, disabled 
     items.map(item => {
       const saved = savedMode(item.name)
       const mode = modeOf(item.name)
+      const unavailable = item.managed?.unavailable === true
+      if (unavailable && saved === 'off') return null
       const sources = mode !== 'always' ? items.filter(pack => pack.kind === 'pack' && pack.items?.includes(item.name)
         && (modeOf(pack.name) === 'always' || (mode === 'off' && modeOf(pack.name) === 'catalog'))) : []
       const needsApproval = (mode !== 'off' || sources.length > 0) && item.kind === 'mcp' && item.transport === 'stdio' && !item.approved
-      const hint = mode === 'always' && !needsApproval ? statusText(statuses[item.name]) : undefined
+      const hint = unavailable ? t('Unavailable') : mode === 'always' && !needsApproval ? statusText(statuses[item.name]) : undefined
       const catalogOnly = item.builtin || (item.kind === 'pack' && item.items?.some(name => builtinNames.has(name)))
       const options = [['catalog', 'In catalog'], ['off', 'Off']]
       if (!catalogOnly) options.unshift(['always', 'Always on'])
@@ -233,7 +236,7 @@ export function BotCapabilitiesCard({ bot, roster, actions, run, Card, disabled 
           needsApproval ? h('span', { className: 'bt-set-hint bt-capability-hint' }, t('Needs approval'), ' · ', t('Allow it in Shared capabilities.')) : null,
           hint ? h('span', { className: 'bt-set-hint' }, hint) : null),
         h(Segmented, { label: item.name, value: mode }, options.map(([value, label]) => h('button', {
-          key: value, type: 'button', 'aria-pressed': mode === value, disabled,
+          key: value, type: 'button', 'aria-pressed': mode === value, disabled: disabled || (unavailable && value !== 'off'),
           onClick: () => choose(item.name, saved, value),
         }, t(label)))))
     }))

@@ -73914,7 +73914,7 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
       setError(failure?.message ?? String(failure));
     }
   };
-  const available = items.filter((item) => item.name !== draft.name && ["mcp", "skill"].includes(item.kind));
+  const available = items.filter((item) => item.name !== draft.name && ["mcp", "skill"].includes(item.kind) && (!item.managed?.unavailable || draft.items.includes(item.name)));
   return (0, import_react50.createElement)(
     "form",
     { className: "bt-set-card bt-task-form", onSubmit: submit },
@@ -73984,7 +73984,7 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
 function CapabilityRow({ item, onEdit, onDelete, onApprove, confirming, disabled = false }) {
   const detail = item.kind === "pack" ? `${t("Pack")}: ${(item.items ?? []).join(", ") || t("No items")}` : item.kind === "mcp" ? item.transport === "stdio" ? t("Local command") : t("HTTP server") : t("Skill");
   const badge = item.kind === "mcp" ? "MCP" : item.kind === "skill" ? t("Skill") : t("Pack");
-  const secondary = item.kind === "pack" ? [item.description, (item.items ?? []).join(", ") || t("No items")].filter(Boolean).join(" · ") : item.description || detail;
+  const secondary = item.managed?.unavailable ? t("Unavailable") : item.kind === "pack" ? [item.description, (item.items ?? []).join(", ") || t("No items")].filter(Boolean).join(" · ") : item.description || detail;
   return (0, import_react50.createElement)(
     "div",
     { className: "bt-connector" },
@@ -74118,9 +74118,11 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
     items.map((item) => {
       const saved = savedMode(item.name);
       const mode = modeOf2(item.name);
+      const unavailable = item.managed?.unavailable === true;
+      if (unavailable && saved === "off") return null;
       const sources = mode !== "always" ? items.filter((pack) => pack.kind === "pack" && pack.items?.includes(item.name) && (modeOf2(pack.name) === "always" || mode === "off" && modeOf2(pack.name) === "catalog")) : [];
       const needsApproval = (mode !== "off" || sources.length > 0) && item.kind === "mcp" && item.transport === "stdio" && !item.approved;
-      const hint = mode === "always" && !needsApproval ? statusText(statuses[item.name]) : void 0;
+      const hint = unavailable ? t("Unavailable") : mode === "always" && !needsApproval ? statusText(statuses[item.name]) : void 0;
       const catalogOnly = item.builtin || item.kind === "pack" && item.items?.some((name) => builtinNames.has(name));
       const options = [["catalog", "In catalog"], ["off", "Off"]];
       if (!catalogOnly) options.unshift(["always", "Always on"]);
@@ -74144,7 +74146,7 @@ function BotCapabilitiesCard({ bot, roster, actions, run: run2, Card, disabled =
           key: value,
           type: "button",
           "aria-pressed": mode === value,
-          disabled,
+          disabled: disabled || unavailable && value !== "off",
           onClick: () => choose(item.name, saved, value)
         }, t(label))))
       );

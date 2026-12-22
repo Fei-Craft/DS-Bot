@@ -130,7 +130,27 @@ async function setup(t, hooks = {}) {
     onSecretsChanged: listener => { hooks.listen?.(listener) },
   }
   install(rt)
-  return { rt, ...agents, bots, calls, closed, revoke, data: id => dataDirectory(record, id),
+  async function invalidate(conflict) {
+    const current = records[0]
+    if (conflict) {
+      current.components.find(c => c.key === skill.key).conflict = 'occupied'
+      current.grants = current.grants.filter(g => g.component !== skill.key)
+    } else {
+      await rm(dir, { recursive: true })
+      const { fingerprint } = await previewPluginDirectory(path)
+      const updated = await store.install({ sourceId, path, fingerprint, expectedGeneration: current.generation })
+      assert.equal(updated.grants.length, 0)
+      await managed.refresh()
+      await Promise.all([...listeners].map(fn => fn(sourceId)))
+      const summary = await describeManagedMcp(store, server.key, dataDirectory(updated, 'alice'))
+      const grants = ['connect', 'tools/list', 'tools/call:echo'].map(operation => ({ ...summary, operation,
+        subject: { kind: 'bot', id: 'alice' }, generation: updated.generation + 1 }))
+      await store.setGrants({ sourceId, expectedGeneration: updated.generation, grants })
+      await managed.refresh()
+    }
+    await Promise.all([...listeners].map(fn => fn(sourceId)))
+  }
+  return { rt, ...agents, bots, calls, closed, revoke, invalidate, data: id => dataDirectory(record, id),
     notes: skill.shortName, demo: server.shortName, echo: 'mcp__' + server.shortName + '__echo' }
 }
 
@@ -501,4 +521,34 @@ test('inactive or failed unregister is consumed once and does not block other re
   await assert.rejects(old.execute({}, { agent: alice }))
   await rt.ctx.dispose()
   assert.equal(removed.length, 2)
+})
+
+for (const conflict of [false, true]) test(`${conflict ? 'conflicted' : 'removed'} managed reference stays detachable without blocking other mounts`, async t => {
+  const { rt, alice, bots, notes, demo, echo, invalidate } = await setup(t)
+  rt.save = async () => {}
+  rt.state.capabilities.items.kit = { kind: 'pack', name: 'kit', items: [notes, demo] }
+  bots.alice.capabilities = [notes]
+  bots.alice.packs = ['kit']
+  bots.bob.packs = [notes]
+  await rt.ensureCapabilities('alice')
+  const old = alice.tools.get('managed_skill__' + notes + '__read_resource')
+  assert.ok(old)
+  await rt.usePack('alice', 'kit')
+  const oldTool = alice.tools.get(echo)
+  assert.ok(oldTool)
+  alice.status = 'running'
+  await invalidate(conflict)
+  if (!conflict) await assert.rejects(oldTool.execute({}, { agent: alice }))
+  await assert.rejects(old.execute({ path: 'references/guide.md' }, { agent: alice }))
+  assert.equal(await alice.lookup(), undefined)
+  assert.deepEqual([...rt.expandCapabilities([notes, 'kit'])], [demo])
+  await rt.usePack('alice', 'kit')
+  assert.ok(alice.tools.has(echo))
+  assert.equal(rt.capabilitiesReady('alice'), true)
+  await assert.rejects(rt.usePack('bob', notes))
+  assert.equal((await rt.capabilityEndpoint('bot-capability', { botId: 'alice', name: notes, attached: false })).changed, true)
+  assert.equal((await rt.changeCapabilityAttachment('detach', { name: notes }, 'bob')).changed, true)
+  await assert.rejects(rt.changeCapabilityAttachment('attach', { name: notes }, 'alice'))
+  assert.deepEqual(rt.state.capabilities.items.kit.items, [notes, demo])
+  assert.throws(() => rt.expandCapabilities(['unknown-manual']), /No capability/)
 })

@@ -172,20 +172,27 @@ test('an ambient environment name does not conflict with a stdio secret binding'
 })
 
 for (const lower of [false, true]) test(`Windows delivers a secret with an ambient ${lower ? 'lowercase' : 'uppercase'} alias`, { skip: process.platform !== 'win32' }, async t => {
-  const name = (lower ? 'mcp_alias_' : 'MCP_ALIAS_') + process.pid
+  const suffix = randomUUID().replaceAll('-', '')
+  const name = lower ? 'mcp_alias_' + suffix : 'MCP_ALIAS_' + suffix.toUpperCase()
   const field = lower ? name.toUpperCase() : name.toLowerCase()
-  process.env[name] = 'ambient'
+  process.env[name] = 'ambient-fixture'
   t.after(() => { delete process.env[name] })
   const script = `const reply = ${reply.toString()};
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
       const rpc = JSON.parse(line)
-      const token = process.env.${name}
-      const bound = !!token && token !== 'ambient'
+      const bound = process.env.${name} === 'selected-fixture' && process.env.${field} === 'selected-fixture'
       if (rpc.id !== undefined) console.log(JSON.stringify(reply(rpc, String(bound))))
     })`
-  const f = await fixture(t, { type: 'stdio', command: 'node', env: lower ? { [field]: '' } : {}, args: ['-e', script] }, undefined, field)
-  const handle = await f.open()
+  const f = await fixture(t, { type: 'stdio', command: 'node', env: { [field]: '' }, args: ['-e', script] }, undefined, field)
+  let env
+  const Config = Object.assign(options => { env = options.env; return client.Config(options) }, { '~standard': client.Config['~standard'] })
+  const handle = await f.open({ credential: () => 'selected-fixture', load: async () => ({ ...client, Config }) })
   assert.equal((await handle.call('echo', {})).content[0].text, 'true')
+  assert.equal(process.env[name], 'ambient-fixture')
+  await handle.release()
+  await assert.rejects(handle.call('echo', {}))
+  for (const spelling of [name, field]) assert.ok(!env[spelling])
+  assert.equal(process.env[name], 'ambient-fixture')
 })
 
 test('stdio uses the desktop Node wrapper only in a known run-as-Node host', async t => {
