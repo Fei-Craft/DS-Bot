@@ -32447,7 +32447,7 @@ function WorkerRow({ w, botId, actions, disabled, details }) {
     }, t("Stop")) : null
   );
 }
-function WorkerList({ bot, actions, disabled, details = false }) {
+function WorkerList({ bot, roster, actions, details = false }) {
   const [history, setHistory] = (0, import_react11.useState)();
   const [busy, setBusy] = (0, import_react11.useState)(false);
   const [error, setError] = (0, import_react11.useState)("");
@@ -32482,7 +32482,17 @@ function WorkerList({ bot, actions, disabled, details = false }) {
   return (0, import_react11.createElement)(
     "ul",
     { className: details ? "bt-worker-inspector" : "bt-todo-island-list" },
-    (details ? list : list.slice(0, limit)).map((w) => (0, import_react11.createElement)(WorkerRow, { key: w.id, w, botId: w.botId ?? bot.id, actions, disabled, details })),
+    (details ? list : list.slice(0, limit)).map((w) => {
+      const owner = roomId ? roster.byId[w.botId] : bot;
+      return (0, import_react11.createElement)(WorkerRow, {
+        key: w.id,
+        w,
+        botId: w.botId ?? bot.id,
+        actions,
+        details,
+        disabled: roster.readOnly || owner?.workMode !== "router"
+      });
+    }),
     moreLocal || cursor ? (0, import_react11.createElement)(
       "li",
       null,
@@ -32493,9 +32503,9 @@ function WorkerList({ bot, actions, disabled, details = false }) {
 }
 function WorkerInspectorView({ bot, roster, actions }) {
   if (!bot.workers?.length) return (0, import_react11.createElement)("div", { className: "bt-empty" }, t("No Worker Sessions yet."));
-  return (0, import_react11.createElement)(WorkerList, { key: bot.id, bot, actions, disabled: roster.readOnly, details: true });
+  return (0, import_react11.createElement)(WorkerList, { key: bot.id, bot, roster, actions, details: true });
 }
-function WorkerIslandPod({ bot, actions, disabled, open, onToggle }) {
+function WorkerIslandPod({ bot, roster, actions, open, onToggle }) {
   const scroll = (0, import_react11.useRef)(null);
   useScrollFade(scroll, { active: open });
   const list = bot.workers;
@@ -32511,7 +32521,7 @@ function WorkerIslandPod({ bot, actions, disabled, open, onToggle }) {
     panel: (0, import_react11.createElement)(
       IslandPanel,
       { label: t("Workers"), className: "bt-todo-island-panel", bodyRef: scroll },
-      (0, import_react11.createElement)(WorkerList, { key: bot.id, bot, actions, disabled })
+      (0, import_react11.createElement)(WorkerList, { key: bot.id, bot, roster, actions })
     )
   });
 }
@@ -116712,7 +116722,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     !away && workerOwner?.workers?.length && (room2 || bot.sessionId === sessionId) ? {
       id: "workers",
       open: workerOpen,
-      node: (0, import_react127.createElement)(WorkerIslandPod, { bot: workerOwner, actions, disabled: Boolean(roster.readOnly), open: workerOpen, onToggle: () => toggleExtraPod("workers") })
+      node: (0, import_react127.createElement)(WorkerIslandPod, { bot: workerOwner, roster, actions, open: workerOpen, onToggle: () => toggleExtraPod("workers") })
     } : null,
     connStatus ? { id: "connection", node: (0, import_react127.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
     showComputer ? {

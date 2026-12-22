@@ -463,7 +463,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const extraPods = [
     !away && workerOwner?.workers?.length && (room || bot.sessionId === sessionId) ? {
       id: 'workers', open: workerOpen,
-      node: h(WorkerIslandPod, { bot: workerOwner, actions, disabled: Boolean(roster.readOnly), open: workerOpen, onToggle: () => toggleExtraPod('workers') }),
+      node: h(WorkerIslandPod, { bot: workerOwner, roster, actions, open: workerOpen, onToggle: () => toggleExtraPod('workers') }),
     } : null,
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
     showComputer ? {

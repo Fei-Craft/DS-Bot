@@ -91,7 +91,7 @@ function WorkerRow({ w, botId, actions, disabled, details }) {
 const rank = w => waiting(w) ? 2 : active(w) ? 1 : 0
 const order = (a, b) => rank(b) - rank(a) || b.updatedAt - a.updatedAt
 
-function WorkerList({ bot, actions, disabled, details = false }) {
+function WorkerList({ bot, roster, actions, details = false }) {
   const [history, setHistory] = useState()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -120,7 +120,11 @@ function WorkerList({ bot, actions, disabled, details = false }) {
     finally { setBusy(false) }
   }
   return h('ul', { className: details ? 'bt-worker-inspector' : 'bt-todo-island-list' },
-    (details ? list : list.slice(0, limit)).map(w => h(WorkerRow, { key: w.id, w, botId: w.botId ?? bot.id, actions, disabled, details })),
+    (details ? list : list.slice(0, limit)).map(w => {
+      const owner = roomId ? roster.byId[w.botId] : bot
+      return h(WorkerRow, { key: w.id, w, botId: w.botId ?? bot.id, actions, details,
+        disabled: roster.readOnly || owner?.workMode !== 'router' })
+    }),
     moreLocal || cursor ? h('li', null,
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: load }, t('Load more')),
       error ? h('div', { role: 'alert', className: 'bt-error' }, error) : null) : null)
@@ -128,10 +132,10 @@ function WorkerList({ bot, actions, disabled, details = false }) {
 
 export function WorkerInspectorView({ bot, roster, actions }) {
   if (!bot.workers?.length) return h('div', { className: 'bt-empty' }, t('No Worker Sessions yet.'))
-  return h(WorkerList, { key: bot.id, bot, actions, disabled: roster.readOnly, details: true })
+  return h(WorkerList, { key: bot.id, bot, roster, actions, details: true })
 }
 
-export function WorkerIslandPod({ bot, actions, disabled, open, onToggle }) {
+export function WorkerIslandPod({ bot, roster, actions, open, onToggle }) {
   const scroll = useRef(null)
   useScrollFade(scroll, { active: open })
   const list = bot.workers
@@ -142,6 +146,6 @@ export function WorkerIslandPod({ bot, actions, disabled, open, onToggle }) {
     count: running || (list.some(w => w.hasOlder) ? `${list.length}+` : list.length), open, onClick: onToggle,
     barAttrs: { 'data-worker-island': '', 'aria-label': t('Workers') },
     panel: h(IslandPanel, { label: t('Workers'), className: 'bt-todo-island-panel', bodyRef: scroll },
-      h(WorkerList, { key: bot.id, bot, actions, disabled })),
+      h(WorkerList, { key: bot.id, bot, roster, actions })),
   })
 }
