@@ -206,6 +206,7 @@ const UI_LAZY_ALIASES = new Map([
   ['image-lightbox.js', lazyTarget('image-lightbox-lazy.js')],
   ['queue-dock.js', lazyTarget('queue-dock-lazy.js')],
   ['session-rare-rows.js', lazyTarget('session-rare-rows-lazy.js')],
+  ['text-selection-overlay.js', lazyTarget('text-selection-overlay-lazy.js')],
   ['tool-card.js', lazyTarget('tool-card-lazy.js')],
   ['deepseek-account-modal.js', lazyTarget('deepseek-account-modal-lazy.js')],
   ['upload.js', lazyTarget('upload-lazy.js')],

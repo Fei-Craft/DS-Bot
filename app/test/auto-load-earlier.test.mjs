@@ -96,12 +96,14 @@ const slot = (make) => {
   const index = bucket.index++
   return bucket.slots[index] ??= make()
 }
-const effect = (make, deps) => {
+const makeEffect = kind => (make, deps) => {
   const cell = slot(() => ({}))
   if (!cell.deps || deps === undefined || deps.some((value, index) => !Object.is(value, cell.deps[index]))) {
-    current.effects.push(() => { cell.stop?.(); cell.stop = make(); cell.deps = deps })
+    current[kind].push(() => { cell.stop?.(); cell.stop = make(); cell.deps = deps })
   }
 }
+const effect = makeEffect('effects')
+const layoutEffect = makeEffect('layoutEffects')
 const makeField = () => ({
   style: {},
   scrollHeight: 0,
@@ -152,7 +154,7 @@ const react = {
   },
   useRef: initial => slot(() => ({ current: initial === null ? defaultField : initial })),
   useEffect: effect,
-  useLayoutEffect: effect,
+  useLayoutEffect: layoutEffect,
   useMemo: (make, deps) => {
     const cell = slot(() => ({}))
     if (!cell.deps || !deps || deps.some((value, index) => !Object.is(value, cell.deps[index]))) {
@@ -274,6 +276,7 @@ const expand = (node, path = 'root') => {
 const mount = (props) => {
   const instance = {
     fibers: new Map(),
+    layoutEffects: [],
     effects: [],
     props,
     render(next = instance.props) {
@@ -282,6 +285,7 @@ const mount = (props) => {
       current = instance
       const out = expand(react.createElement(Chat, next))
       current = undefined
+      for (const run of instance.layoutEffects.splice(0)) run()
       for (const run of instance.effects.splice(0)) run()
       return out
     },
