@@ -4,9 +4,9 @@ import { memo } from './memo.js'
 import { FishLogo } from './dsh-primitives.js'
 import { inkFill } from '../shared/inks.js'
 import { isMainOf, sectionCollapsed } from './sources.js'
-import { currentPart, previewOf, relativeShort } from './text.js'
+import { currentPart, mainViewSessionOf, previewOf, relativeShort } from './text.js'
 import { activityTime, reorderIdList } from '../shared/conversation-order.js'
-import { orderedTeamEntries } from './sidebar-order.js'
+import { orderedTeamEntries, teamActivityStampsJson } from './sidebar-order.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from '../shared/characters.js'
 import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
@@ -841,14 +841,7 @@ export function TeamSidebar(props) {
   const shown = mode !== 'hidden' ? mode : (heldMode ?? 'hidden')
   const leaving = mode === 'hidden' && heldMode !== null
   const wideContent = shown !== 'rail'
-  const updated = useSessions(list => {
-    const stamps = {}
-    for (const id of list.ids) {
-      const at = activityTime(list.byId[id]?.updatedAt)
-      if (at > 0) stamps[id] = at
-    }
-    return JSON.stringify(stamps)
-  })
+  const updated = useSessions(list => teamActivityStampsJson(roster, list))
   const order = useMemo(() => {
     const stamps = JSON.parse(updated)
     return orderedTeamEntries(roster, id => stamps[id])
@@ -2115,7 +2108,7 @@ export function landingPlan({ mainView, roster, isAgentSession, last }) {
 // it archived; the chat then goes on in the Bot's current part instead.
 function useLandOnMainBot(roster, useSessions, actions) {
   const mainView = useSessions((list) => {
-    const row = Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)
+    const row = mainViewSessionOf(list)
     return row ? `${row.id}|${row.blank ? 1 : 0}` : ''
   })
   const lastChat = useRef(null)
