@@ -731,7 +731,6 @@ test('top-level catalog gateway providers stay hidden while public CLI upstreams
     ['vercel-ai-gateway', 'corp-vercel-llm'],
     ['huggingface', 'private-org/internal-model'],
     ['baseten', 'internal-deploy'],
-    ['cerebras', 'custom-finetune'],
   ]
   for (const [provider, leaf] of topLevelPrivate) {
     const ref = `${provider}/${leaf}`
@@ -745,6 +744,34 @@ test('top-level catalog gateway providers stay hidden while public CLI upstreams
     assert.doesNotMatch(JSON.stringify(report), new RegExp(provider.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
     assert.doesNotMatch(JSON.stringify(report), new RegExp(leaf.split('/').at(-1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   }
+
+  // Non-gateway catalog providers (e.g. github-copilot, cerebras) stay hidden at
+  // the top level without polluting sibling built-in CLI diagnostics.
+  for (const [provider, leaf] of [['cerebras', 'custom-finetune'], ['github-copilot', 'gpt-5']]) {
+    const ref = `${provider}/${leaf}`
+    rt.state.bots = {
+      a: { id: 'a', name: 'TopDirBot', model: ref, blocked: { provider } },
+      b: { id: 'b', name: 'CodexBot', model: 'local-codex-cli/gpt-5' },
+      c: { id: 'c', name: 'OpenCodeBot', model: 'local-opencode/github-copilot/gpt-5' },
+    }
+    rt.noteFailure({ bot: 'TopDirBot', provider, model: ref, modelRef: ref, text: `Top-level ${ref} failed` })
+    rt.noteFailure({ bot: 'CodexBot', provider: 'local-codex-cli', model: 'gpt-5', text: 'Codex CLI did not switch to the model gpt-5' })
+    rt.noteFailure({ bot: 'OpenCodeBot', provider: 'local-opencode', model: 'local-opencode/github-copilot/gpt-5', modelRef: 'github-copilot/gpt-5', text: 'Switch failed for local-opencode/github-copilot/gpt-5' })
+    const report = await rt.diagnostics.report()
+    assert.equal(report.facts.models, 'custom/[hidden], local-codex-cli/gpt-5, local-opencode/github-copilot/gpt-5')
+    const topEntry = report.entries.find(entry => entry.bot === 'TopDirBot')
+    const codexEntry = report.entries.find(entry => entry.bot === 'CodexBot')
+    const openCodeEntry = report.entries.find(entry => entry.bot === 'OpenCodeBot')
+    assert.equal(topEntry.provider, 'custom/[hidden]')
+    assert.equal(topEntry.model, 'custom/[hidden]')
+    assert.equal(topEntry.modelRef, 'custom/[hidden]')
+    assert.equal(codexEntry.model, 'gpt-5')
+    assert.equal(codexEntry.text, 'Codex CLI did not switch to the model gpt-5')
+    assert.equal(openCodeEntry.model, 'local-opencode/github-copilot/gpt-5')
+    assert.equal(openCodeEntry.modelRef, 'github-copilot/gpt-5')
+    assert.equal(openCodeEntry.text, 'Switch failed for local-opencode/github-copilot/gpt-5')
+  }
+  rt.state.bots = { a: { id: 'a', name: 'Chief', model: 'deepseek-official/deepseek-chat' } }
 
   for (const gateway of ['cloudflare-ai-gateway', 'vercel-ai-gateway', 'huggingface']) {
     const ref = `local-opencode/${gateway}/acme-nested-llm`

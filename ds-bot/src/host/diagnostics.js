@@ -991,22 +991,31 @@ export function install(rt) {
       refs.add(value)
       refsLower.add(value.toLowerCase())
     }
-    const addProvider = (provider, nestedCli = false) => {
+    const addProvider = (provider) => {
       if (typeof provider !== 'string' || provider.trim() === '') return
       const key = stripLocalProfiles(provider.trim()).toLowerCase()
-      const known = nestedCli ? isPublicCliUpstream(key, declaredLocal) : isPublicProvider(key, declaredLocal)
-      if (!known) providers.add(provider.trim())
+      if (!isPublicCliUpstream(key, declaredLocal)) providers.add(provider.trim())
     }
     const addRef = (ref) => {
       if (typeof ref !== 'string' || ref.trim() === '' || diagnosticModel(ref, undefined, declaredLocal) !== 'custom/[hidden]') return
       const cleanRef = stripLocalProfiles(ref.trim())
-      recordRef(cleanRef)
       const parts = cleanRef.split('/').map(part => part.trim())
-      if (parts.length < 2) return
+      if (parts.length < 2) {
+        recordRef(cleanRef)
+        return
+      }
       const routes = parts.slice(0, -1)
       const lowerRoutes = routes.map(route => route.toLowerCase())
       const isEngineRef = routes.length > 1 && Object.hasOwn(ENGINES, lowerRoutes[0]) && !declaredLocal.has(lowerRoutes[0])
-      for (let i = 0; i < routes.length; i += 1) addProvider(routes[i], isEngineRef && i > 0)
+      // Top-level refs under a public CLI upstream catalog provider (e.g.
+      // `github-copilot/gpt-5`) stay hidden in top-level `facts.models` and
+      // structured fields via `diagnosticModel`/`isPublicProvider`, without
+      // polluting global scrubbers that would hide a sibling Bot's
+      // `local-opencode/github-copilot/gpt-5` or `local-codex-cli/gpt-5`.
+      if (!isEngineRef && !cleanRef.includes('\\') && !isPublicProvider(lowerRoutes[0], declaredLocal)
+        && lowerRoutes.every(route => isPublicCliUpstream(route, declaredLocal))) return
+      recordRef(cleanRef)
+      for (const route of routes) addProvider(route)
       const leaf = parts.at(-1)
       // Nested private CLI refs (e.g. `local-opencode/corp-gateway/gemini-3-pro`)
       // often end in an official model leaf shared with another Bot's built-in
@@ -1024,11 +1033,7 @@ export function install(rt) {
       recordParts(parts)
       // CLI errors can omit the engine and any built-in routing prefix.
       if (isEngineRef) recordParts(parts.slice(1))
-      const firstCustom = lowerRoutes.findIndex((route, idx) => !(
-        isEngineRef && idx > 0
-          ? isPublicCliUpstream(route, declaredLocal)
-          : isPublicProvider(route, declaredLocal)
-      ))
+      const firstCustom = lowerRoutes.findIndex(route => !isPublicCliUpstream(route, declaredLocal))
       if (firstCustom > 0) recordParts(parts.slice(firstCustom))
     }
     for (const bot of Object.values(rt.state?.bots ?? {})) {
