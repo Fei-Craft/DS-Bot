@@ -1681,7 +1681,7 @@ export const Transcript = memo(function Transcript({
       }
       if (pending && !dmChat.loading && !dmChat.terminalError) {
         const matchesPendingStep = (ev) => {
-          if (!isVisibleDmReply(ev)) return false
+          if (ev?.type !== 'assistant/message') return false
           if (pending.turn !== null && pending.step !== null) {
             return ev.data?.turn === pending.turn
               && (typeof ev.data?.step !== 'number' || ev.data.step >= pending.step)
@@ -1694,10 +1694,22 @@ export const Transcript = memo(function Transcript({
           }
           return false
         }
-        const hasReply = (Array.isArray(dmChat.log?.events) && dmChat.log.events.some(matchesPendingStep))
+        const matchingMessages = Array.isArray(dmChat.log?.events)
+          ? dmChat.log.events.filter(matchesPendingStep)
+          : []
+        const hasReply = matchingMessages.some(isVisibleDmReply)
           || (pending.turn === null && pending.step === null && maxSeq > pending.maxSeq)
           || (pending.turn === null && pending.step === null && maxSeq < 0 && !dmChat.paging && count > pending.count)
-        if (hasReply) { announceReply(bot?.name); pending = null }
+        if (hasReply) {
+          announceReply(bot?.name)
+          pending = null
+        } else if (matchingMessages.length > 0) {
+          // Settle pending once this step's assistant/message has landed even when hidden
+          // (tool-call, [PASS], or Bot-triggered silent filler), so later same-turn context
+          // changes (such as a human interjection clearing botTurns) cannot retroactively
+          // announce the already-settled silent step.
+          pending = null
+        }
       }
       if (!pending) { baseCount = count; baseSeq = maxSeq }
     }

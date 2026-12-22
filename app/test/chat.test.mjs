@@ -2977,7 +2977,8 @@ test('ChatTranscript suppresses [PASS] and Bot-triggered silent filler announcem
     tree()
     assert.equal(liveText(tree()), '', 'Bot DM [PASS] must not announce as a new reply')
 
-    // Turn 2 (Bot-triggered): step 1 silent filler stays silent; step 2 real reply announces once.
+    // Turn 2 (Bot-triggered): step 1 silent filler stays silent even if a human
+    // interjects on the same turn before step 2 starts writing; step 2 real reply announces once.
     pushFrame({ type: 'event', event: { type: 'turn/start', seq: 4, time: 200, data: { turn: 2 } } })
     pushFrame({ type: 'event', event: { type: 'user/message', seq: 5, time: 201, data: { turn: 2, source: { kind: 'bot', role: 'reply', senderSessionId: 'b2' }, content: [{ type: 'text', text: '[Work done]' }] } } })
     pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'p2-1', revision: 3, turn: 2, step: 1, startedAfterSeq: 5 } })
@@ -2991,11 +2992,19 @@ test('ChatTranscript suppresses [PASS] and Bot-triggered silent filler announcem
     tree()
     assert.equal(liveText(tree()), '', 'Bot-triggered silent filler must not announce')
 
-    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'p2-2', revision: 5, turn: 2, step: 2, startedAfterSeq: 6 } })
+    // Human interjects on turn 2 before the next step starts writing, clearing turn 2's
+    // Bot-triggered marker: the already-settled step 1 [静默] must NOT retroactively announce.
+    pushFrame({ type: 'event', event: { type: 'user/message', seq: 7, time: 202.5, data: { turn: 2, source: { kind: 'user' }, content: [{ type: 'text', text: '补充一下' }] } } })
     await tick()
     await tick()
     tree()
-    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 7, time: 203, data: { turn: 2, step: 2, message: { content: [{ type: 'text', text: 'Real update' }] } } } })
+    assert.equal(liveText(tree()), '', 'same-turn human interjection must not retroactively announce settled silent step')
+
+    pushFrame({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'p2-2', revision: 5, turn: 2, step: 2, startedAfterSeq: 7 } })
+    await tick()
+    await tick()
+    tree()
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 8, time: 203, data: { turn: 2, step: 2, message: { content: [{ type: 'text', text: 'Real update' }] } } } })
     pushFrame({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'p2-2', revision: 6, index: 0 } })
     await tick()
     await tick()
