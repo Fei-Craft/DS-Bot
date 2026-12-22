@@ -627,6 +627,11 @@ export function install(rt) {
   const steerShellExecute = async (exec, next) => {
     const name = exec?.name
     if (!SHELL_TOOLS.includes(name)) return next()
+    // Nested shell calls (e.g. `tools.bash`/`tools.pwsh` inside `run_code`) are
+    // owned by the enclosing script run: CodeModeExecutor handles foreground
+    // steer-yield and `runSignal` cancellation, so steerShellExecute must never
+    // detach them, rewrite their timeout/background mode, or inject orphan notices.
+    if (exec.parent !== undefined && exec.parent !== null) return next()
     const args = exec.arguments
     // Pass malformed/non-object arguments straight to DSH's own validation path.
     if (args === null || typeof args !== 'object' || Array.isArray(args)) return next()
