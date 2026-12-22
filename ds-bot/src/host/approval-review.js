@@ -5,6 +5,8 @@ import { stableCacheKey } from './cache-key.js'
 import { splitRef, textOf } from './text.js'
 import { REFERENCE_KIND, REPLY_KIND, VAULT_SHELL_TOOL } from './constants.js'
 import { isFileTool } from './native-targets.js'
+import { isExplicitAbsolutePath, acpActionHasExplicitAbsoluteTarget } from './local-agents/acp-file-ops.js'
+export { isExplicitAbsolutePath }
 
 export const REVIEW_TIMEOUT_MS = 30_000
 const INPUT_MAX = 96_000
@@ -472,48 +474,49 @@ export function analyzeShell(command) {
 // or command name with structured input — or it is display text wearing a
 // JSON costume.
 const OPERATION_KEYS = ['input', 'command', 'tool_name', 'toolName', 'toolCall', 'params', 'arguments', 'rawInput', 'operation', 'operations', 'files', 'changes']
+function isAcpToolCallOperation(parsed) {
+  if (typeof parsed.toolCallId !== 'string' || parsed.toolCallId.trim() === '') return false
+  if (typeof parsed.kind !== 'string' || parsed.kind.trim() === '') return false
+  return (Array.isArray(parsed.locations) && parsed.locations.length > 0)
+    || (Array.isArray(parsed.content) && parsed.content.length > 0)
+    || (parsed.args !== null && typeof parsed.args === 'object' && !Array.isArray(parsed.args) && Object.keys(parsed.args).length > 0)
+}
 function looksLikeOperation(parsed) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
   // One structural key alone is too thin to describe an operation: real
   // permission requests carry their tool plus its input, not a lone field.
   if (Object.keys(parsed).length < 2) return false
-  return OPERATION_KEYS.some(key => {
+  if (OPERATION_KEYS.some(key => {
     const value = parsed[key]
     if (typeof value === 'string') return value.length > 0
     return value !== null && typeof value === 'object' && Object.keys(value).length > 0
-  })
+  })) return true
+  return isAcpToolCallOperation(parsed)
 }
 export function externalAgentStructuredPayload(action) {
   if (!action || typeof action !== 'object') return undefined
+  // When authoritative `evidence` is supplied (e.g. ACP ToolCall JSON), parse
+  // ONLY `evidence` first and fail closed on invalid/unparseable payloads —
+  // never fall back to direct wrapper fields or display text `detail`.
+  if (action.evidence !== undefined && action.evidence !== null) {
+    if (typeof action.evidence !== 'string') return undefined
+    if (action.evidence.trim() !== '') {
+      try {
+        const parsed = JSON.parse(action.evidence)
+        if (looksLikeOperation(parsed)) return { action: action.action, request: parsed }
+      } catch { /* malformed structured evidence -> fail closed */ }
+      return undefined
+    }
+  }
   const keys = Object.keys(action).filter(key => !['action', 'detail', 'evidence'].includes(key))
   if (keys.length > 0 && looksLikeOperation(action)) return { ...action }
-  for (const field of ['detail', 'evidence']) {
-    if (typeof action[field] !== 'string' || action[field] === '') continue
+  if (typeof action.detail === 'string' && action.detail !== '') {
     try {
-      const parsed = JSON.parse(action[field])
+      const parsed = JSON.parse(action.detail)
       if (looksLikeOperation(parsed)) return { action: action.action, request: parsed }
     } catch { /* display text, not evidence */ }
   }
   return undefined
-}
-
-// Explicit absolute path validation for external-agent structured file tools
-// when the CLI's live cwd is unknown. Rejects drive-relative Windows paths
-// (`/foo`, `\foo`, `C:foo`), Windows device namespaces (`\\.\`, `\\?\`),
-// parent traversal segments (`..`), NUL/line-break control chars, and
-// leading/trailing whitespace so ambiguous targets stay fail-closed.
-export function isExplicitAbsolutePath(value, platform = process.platform) {
-  if (typeof value !== 'string' || value.length === 0) return false
-  if (value.includes('\0') || value.includes('\r') || value.includes('\n')) return false
-  if (value.trim() !== value) return false
-  if (value.split(/[\\/]/).some(segment => segment === '..')) return false
-  if (platform === 'win32') {
-    if (/^[A-Za-z]:[\\/]/.test(value)) return true
-    if (/^\\\\(?![.?]\\)[^\\/\s]+\\[^\\/\s]+(?:\\|$)/.test(value)) return true
-    if (/^\/\/(?![.?]\/)[^\\/\s]+\/[^\\/\s]+(?:\/|$)/.test(value)) return true
-    return false
-  }
-  return value.startsWith('/')
 }
 
 const CLAUDE_EXPLICIT_PATH_TOOLS = {
@@ -523,30 +526,36 @@ const CLAUDE_EXPLICIT_PATH_TOOLS = {
   NotebookEdit: 'notebook_path',
 }
 
-// Claude Code's structured file-edit tools name their own target path directly;
-// when that path is unambiguously absolute, preflight can pass without faking
-// a working directory. Shells, unknown tools, and relative targets stay manual.
-function externalActionHasExplicitAbsoluteTarget(structured, platform = process.platform) {
+// Structured file-edit tools from Claude Code (`can_use_tool`) and ACP
+// (`session/request_permission` for `edit`/`delete`/`move`) name their own
+// target paths directly; when every target path is unambiguously absolute,
+// preflight can pass without faking a working directory. Shells, unknown tools,
+// mismatched runtimes, and relative or ambiguous targets stay manual.
+export function externalActionHasExplicitAbsoluteTarget(structured, platform = process.platform, runtime = undefined) {
   if (!structured || typeof structured !== 'object') return false
   const req = structured.request && typeof structured.request === 'object' && !Array.isArray(structured.request)
     ? structured.request
     : structured
-  if (req.subtype !== 'can_use_tool') return false
-  const tool = req.tool_name
-  if (typeof tool !== 'string' || !Object.hasOwn(CLAUDE_EXPLICIT_PATH_TOOLS, tool)) return false
-  const input = req.input
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
-  const pathField = CLAUDE_EXPLICIT_PATH_TOOLS[tool]
-  if (!isExplicitAbsolutePath(input[pathField], platform)) return false
-  if (tool === 'MultiEdit' && Array.isArray(input.edits)) {
-    for (const edit of input.edits) {
-      if (!edit || typeof edit !== 'object') continue
-      for (const key of ['file_path', 'path']) {
-        if (edit[key] !== undefined && !isExplicitAbsolutePath(edit[key], platform)) return false
+  if (req.subtype === 'can_use_tool') {
+    if (runtime !== undefined && runtime !== 'claude') return false
+    const tool = req.tool_name
+    if (typeof tool !== 'string' || !Object.hasOwn(CLAUDE_EXPLICIT_PATH_TOOLS, tool)) return false
+    const input = req.input
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return false
+    const pathField = CLAUDE_EXPLICIT_PATH_TOOLS[tool]
+    if (!isExplicitAbsolutePath(input[pathField], platform)) return false
+    if (tool === 'MultiEdit' && Array.isArray(input.edits)) {
+      for (const edit of input.edits) {
+        if (!edit || typeof edit !== 'object') continue
+        for (const key of ['file_path', 'path']) {
+          if (edit[key] !== undefined && !isExplicitAbsolutePath(edit[key], platform)) return false
+        }
       }
     }
+    return true
   }
-  return true
+  if (runtime !== 'acp') return false
+  return acpActionHasExplicitAbsoluteTarget(req, platform)
 }
 
 const isPinnedContextLine = line => line?.source === 'user' || line?.source === 'snapshot'
@@ -1120,7 +1129,7 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
   if (!evidence) throw reviewError('evidence-incomplete', 'The exact action is unavailable for automatic review')
   const structuredExternal = evidence.kind === 'external-agent' ? externalAgentStructuredPayload(evidence.action) : undefined
   const hasValidExternalCwd = evidence.kind === 'external-agent' && typeof evidence.cwd === 'string' && isAbsolute(evidence.cwd)
-  if (evidence.kind === 'external-agent' && !hasValidExternalCwd && !externalActionHasExplicitAbsoluteTarget(structuredExternal)) {
+  if (evidence.kind === 'external-agent' && !hasValidExternalCwd && !externalActionHasExplicitAbsoluteTarget(structuredExternal, process.platform, evidence.runtime)) {
     throw reviewError('target-unknown', 'The external runtime working directory is unavailable; review it manually')
   }
   if (evidence.kind === 'external-agent' && structuredExternal === undefined) {

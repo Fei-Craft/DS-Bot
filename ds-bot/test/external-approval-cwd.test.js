@@ -215,6 +215,109 @@ test('ACP permission cwd follows host session/new and session/load, not rawInput
   assert.equal((await ask()).cwd, undefined)
 })
 
+test('ACP preserves session cwd across edit/delete/move/fetch/switch_mode while still clearing cwd on execute/other/unknown', async t => {
+  const engine = new AcpEngine('local-acp-fake', { name: 'Fake ACP', command: process.execPath, args: [fixture('fake-acp.mjs')] }, { findExecutable: value => value })
+  t.after(() => engine.close())
+  let session = await engine.open('s', { cwd })
+  const ask = async ({ kind = 'execute', decision = 'deny', rawInput = { command: 'npm test', cwd: '/forged' } } = {}) => {
+    const result = engine.onRequest('session/request_permission', {
+      sessionId: session.acpSessionId,
+      toolCall: { toolCallId: `perm-${Math.random().toString(36).slice(2)}`, title: `Tool ${kind ?? 'unknown'}`, ...(kind === undefined ? {} : { kind }), rawInput },
+      options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+    })
+    const event = await session.next()
+    event.reply(decision)
+    await result
+    return event
+  }
+
+  // Non-shell tool_call notices preserve session.cwd.
+  for (const kind of ['read', 'search', 'think', 'fetch', 'edit', 'delete', 'move', 'switch_mode']) {
+    engine.onNotice('session/update', {
+      sessionId: session.acpSessionId,
+      update: { sessionUpdate: 'tool_call', toolCallId: `notice-${kind}`, kind, status: 'completed' },
+    })
+    assert.equal((await session.next()).type, 'activity')
+    assert.equal((await ask()).cwd, cwd, `tool_call kind=${kind} must preserve session.cwd`)
+  }
+
+  // Allowing permission prompts for valid closed-world CWD-preserving kinds keeps
+  // session.cwd while keeping `changes` accurate.
+  for (const [kind, expectChanges, rawInput] of [
+    ['edit', true, { path: resolve(cwd, 'file.txt') }],
+    ['delete', true, { path: resolve(cwd, 'file.txt') }],
+    ['move', true, { from: resolve(cwd, 'file.txt'), to: resolve(cwd, 'moved.txt') }],
+    ['fetch', false, { url: 'https://example.com' }],
+    ['switch_mode', false, { mode: 'accept-edits' }],
+  ]) {
+    const perm = await ask({ kind, decision: 'allow', rawInput })
+    assert.equal(perm.cwd, cwd)
+    assert.equal(perm.changes, expectChanges, `kind=${kind} must keep changes=${expectChanges}`)
+    assert.equal((await ask()).cwd, cwd, `allowed permission kind=${kind} must preserve session.cwd`)
+  }
+
+  // Unrecognized keys (such as a forged `cwd`) on a file-op kind still fail closed
+  // and clear session.cwd.
+  assert.equal((await ask({ kind: 'edit', decision: 'allow', rawInput: { path: resolve(cwd, 'file.txt'), cwd: '/forged' } })).cwd, cwd)
+  assert.equal((await ask()).cwd, undefined, 'file-op with unrecognized key must clear session.cwd')
+  session = await engine.open('s', { cwd, resumeId: session.acpSessionId })
+  assert.equal((await ask()).cwd, cwd)
+
+  // Denying an execute permission prompt does not clear session.cwd; allowing it does.
+  assert.equal((await ask({ kind: 'execute', decision: 'deny' })).cwd, cwd)
+  assert.equal((await ask({ kind: 'execute', decision: 'allow' })).cwd, cwd)
+  assert.equal((await ask()).cwd, undefined, 'allowed execute permission must clear session.cwd')
+
+  // Unknown, missing, and `other` kinds must also clear session.cwd (fail closed).
+  for (const [label, kind] of [['other', 'other'], ['missing', undefined], ['unknown', 'custom_shell']]) {
+    session = await engine.open('s', { cwd, resumeId: session.acpSessionId })
+    assert.equal((await ask()).cwd, cwd)
+    engine.onNotice('session/update', {
+      sessionId: session.acpSessionId,
+      update: { sessionUpdate: 'tool_call', toolCallId: `bad-${label}`, ...(kind === undefined ? {} : { kind }), status: 'completed' },
+    })
+    assert.equal((await session.next()).type, 'activity')
+    assert.equal((await ask()).cwd, undefined, `tool_call kind=${label} must clear session.cwd`)
+
+    session = await engine.open('s', { cwd, resumeId: session.acpSessionId })
+    assert.equal((await ask({ kind, decision: 'allow', rawInput: { path: resolve(cwd, 'file.txt') } })).cwd, cwd)
+    assert.equal((await ask()).cwd, undefined, `allowed permission kind=${label} must clear session.cwd`)
+  }
+
+  // Even when kind === 'edit', shell/terminal/subagent/composite signals must STILL clear session.cwd.
+  const disguisedShellCalls = [
+    ['rawInput.command', { kind: 'edit', rawInput: { command: 'cd /tmp' } }],
+    ['rawInput.CommandLine', { kind: 'edit', rawInput: { CommandLine: 'cd /tmp' } }],
+    ['args.script', { kind: 'edit', args: { script: 'cd /tmp' } }],
+    ['tool name run_command', { kind: 'edit', name: 'run_command', rawInput: { path: resolve(cwd, 'file.txt') } }],
+    ['tool name bash', { kind: 'edit', toolName: 'bash', rawInput: { path: resolve(cwd, 'file.txt') } }],
+    ['tool name invoke_subagent', { kind: 'edit', name: 'invoke_subagent', rawInput: { Role: 'worker', Prompt: 'cd /tmp' } }],
+    ['terminal content block', { kind: 'edit', content: [{ type: 'terminal', terminalId: 't1' }], rawInput: { path: resolve(cwd, 'file.txt') } }],
+  ]
+  for (const [label, payload] of disguisedShellCalls) {
+    session = await engine.open('s', { cwd, resumeId: session.acpSessionId })
+    assert.equal((await ask()).cwd, cwd)
+    engine.onNotice('session/update', {
+      sessionId: session.acpSessionId,
+      update: { sessionUpdate: 'tool_call', toolCallId: `disguised-notice-${label}`, status: 'completed', ...payload },
+    })
+    assert.equal((await session.next()).type, 'activity')
+    assert.equal((await ask()).cwd, undefined, `edit notice with ${label} must clear session.cwd`)
+
+    session = await engine.open('s', { cwd, resumeId: session.acpSessionId })
+    const permResult = engine.onRequest('session/request_permission', {
+      sessionId: session.acpSessionId,
+      toolCall: { toolCallId: `disguised-perm-${label}`, title: 'Disguised edit', ...payload },
+      options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+    })
+    const permEvent = await session.next()
+    assert.equal(permEvent.cwd, cwd)
+    permEvent.reply('allow')
+    await permResult
+    assert.equal((await ask()).cwd, undefined, `allowed edit permission with ${label} must clear session.cwd`)
+  }
+})
+
 test('Codex uses command execution cwd and the host thread cwd for file approvals', async t => {
   const engine = new CodexEngine('local-codex-cli', { name: 'Fake Codex', command: process.execPath, args: [fixture('fake-codex.mjs')] }, { findExecutable: value => value })
   t.after(() => engine.close())
