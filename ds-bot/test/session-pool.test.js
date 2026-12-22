@@ -859,24 +859,45 @@ test('real DSH SessionController: idle unload restores cold SessionSummary via a
   // 5. A bounded cold resume cancels the shared single-flight instead of letting one
   // hung activation pin every later wake-up for the same Session.
   let resumeCalls = 0
+  const resumeEntered = Promise.withResolvers()
+  let abortObserved = false
   root.agents.resume = async (options) => {
     resumeCalls += 1
     if (resumeCalls > 1) return origResume(options)
+    resumeEntered.resolve()
     return new Promise((resolve, reject) => {
       if (options?.signal?.aborted) {
+        abortObserved = true
         reject(options.signal.reason)
         return
       }
-      options?.signal?.addEventListener('abort', () => reject(options.signal.reason), { once: true })
+      options?.signal?.addEventListener('abort', () => {
+        abortObserved = true
+        reject(options.signal.reason)
+      }, { once: true })
     })
   }
   try {
+    // Wait until the first activation actually enters `agents.resume` before arming the
+    // short hard-cancel timer via a joining caller; otherwise a slow `observeSession`
+    // under CI load can time out pre-resume, leaving `resumeCalls === 0` so the retry
+    // enters the hung mock branch instead of `origResume`.
+    const startedAt = Date.now()
+    const first = rt.resolveAgent(sid)
+    await resumeEntered.promise
+    const cancelAfterMs = Math.max(30, (Date.now() - startedAt) + 30)
     await assert.rejects(
-      () => rt.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 30 }),
-      err => err?.code === 'session/activation-timeout' && /did not finish within 30ms/.test(err?.message ?? ''),
+      () => rt.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: cancelAfterMs }),
+      err => err?.code === 'session/activation-timeout' && err?.timeoutMs === cancelAfterMs,
       'bounded cold resume must time out explicitly',
     )
-    const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 1000 })
+    await assert.rejects(
+      first,
+      err => err?.code === 'session/activation-timeout',
+      'original single-flight caller must also observe hard cancellation',
+    )
+    assert.equal(abortObserved, true, 'hung agents.resume must receive abort signal')
+    const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: SETTLE_MS })
     assert.ok(recovered, 'a later retry starts a fresh activation instead of rejoining the hung one')
     assert.equal(resumeCalls, 2, 'the timed-out single-flight did not pin the retry')
   } finally {
@@ -1056,7 +1077,7 @@ test('real DSH SessionController: cancelled cold activation is not handed out be
 
   gate.resolve()
   await settle(() => root.agents.get(sid) === undefined, 3000, 'cancelled temporary Agent unregisters')
-  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 1000 })
+  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: SETTLE_MS })
   assert.ok(recovered)
   assert.notEqual(recovered, temporary, 'post-rollback activation is a fresh ready Agent')
 
@@ -1290,7 +1311,7 @@ test('real DSH SessionController: pre-write cold activation cancellation lets a 
   await settle(() => joinedOutcome === 'session/activation-timeout', 500, 'pre-write cancellation settles a joined unbudgeted caller')
   await joinedBeforeCancel
 
-  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 1000 })
+  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: SETTLE_MS })
   assert.ok(recovered, 'retry resumes immediately instead of waiting for the abandoned pre-write observation')
   assert.ok(observations >= 2, 'retry issued its own cold observation')
   gate.resolve()
@@ -1336,7 +1357,7 @@ test('real DSH SessionController: hot reload inherits unready activation ownersh
   await firstRejection
   await assert.rejects(second)
   await settle(() => root.agents.get(sid) === undefined, 3000, 'failed temporary Agent rolls back')
-  const recovered = await rt2.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 1000 })
+  const recovered = await rt2.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: SETTLE_MS })
   assert.ok(recovered)
   assert.notEqual(recovered, temporary, 'post-rollback activation is a fresh ready Agent')
 })
@@ -1382,7 +1403,7 @@ test('real DSH SessionController: a caller joined before hard cancellation exits
 
   gate.resolve()
   await settle(() => root.agents.get(sid) === undefined, 3000, 'cancelled temporary Agent unregisters')
-  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: 1000, activationCancelTimeoutMs: 1000 })
+  const recovered = await rt.resolveAgent(sid, { activationTimeoutMs: SETTLE_MS, activationCancelTimeoutMs: SETTLE_MS })
   assert.ok(recovered)
   assert.notEqual(recovered, temporary, 'post-rollback activation is a fresh ready Agent')
 })

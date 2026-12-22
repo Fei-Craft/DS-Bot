@@ -12506,11 +12506,14 @@ export function install(rt) {
 
   const getPendingLedgerState = (records) => getRoomLedgerState(records)
 
-  const pendingRoomLedgerDispatches = (room, { resolveReferences, includeInFlight = false, includeActiveSlots = false, includeUnverifiable = false } = {}) => {
+  const pendingRoomLedgerDispatches = (room, { resolveReferences, includeInFlight = false, includeActiveSlots = false, includeUnverifiable = false, records: providedRecords } = {}) => {
     if (room === undefined) return []
     const book = bookOf(room.id)
-    if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return []
-    const records = rt.ledger?.records?.(book) ?? []
+    let records = providedRecords
+    if (records === undefined) {
+      if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return []
+      records = rt.ledger?.records?.(book) ?? []
+    }
     if (records.length === 0) return []
     const derivedState = getPendingLedgerState(records)
     if (derivedState.openPendingBySeq.size === 0) return []
@@ -12652,6 +12655,7 @@ export function install(rt) {
     const hasDurableSessionReader = typeof ctx.get?.('sessionPersistence')?.open === 'function'
       || typeof ctx.get?.('sessionQuery')?.observeSession === 'function'
     const ledgerSignature = () => roomLedgerScanSignature(room.id)
+    let cachedCleanLedgerRef
     let cachedColdRoomEvidence
     let scannedNativeEvents = false
     let minBlockedNativeOriginTime
@@ -12699,6 +12703,9 @@ export function install(rt) {
           && cachedCleanScan.eventsLen === eventsLenBefore
           && derefWeakRef(cachedCleanScan.lastEvent) === lastEventBefore
         )
+        if (cleanCacheHit && ledgerBefore.ledgerRef !== null) {
+          cachedCleanLedgerRef = ledgerBefore.ledgerRef
+        }
         if (!cleanCacheHit) {
           if (cachedCleanScan !== undefined && derefWeakRef(cachedCleanScan.session) !== idleRoomSession) cleanLiveRoomScans.delete(room.id)
           const wasStopping = isStoppingRoom(room.id)
@@ -12841,15 +12848,17 @@ export function install(rt) {
       clearPendingRoomLedgerRetry(room.id)
       return 0
     }
-    const drainIdleLaterPostsIfUnblocked = () => {
+    const drainIdleLaterPostsIfUnblocked = ({ knownNoPendingDispatches = false } = {}) => {
+      const idleLater = laterPosts.get(room.id)
+      if (!Array.isArray(idleLater) || idleLater.length === 0) return 0
       if (
         runningRound(room.id) !== undefined
         || finalizing.has(room.id)
         || inFlightRecoveredDispatches.has(room.id)
-        || hasPendingRoomLedgerWork(room)
+        || (knownNoPendingDispatches
+          ? (hasUnpersistedRoomSupersedes(room.id) || failedRoomLedgerHandovers.has(room.id) || pendingColdRoomReconstructions.has(room.id))
+          : hasPendingRoomLedgerWork(room))
       ) return 0
-      const idleLater = laterPosts.get(room.id)
-      if (!Array.isArray(idleLater) || idleLater.length === 0) return 0
       const liveLater = idleLater.filter(post => !isPostStoppedByRoomGen(room, post))
       laterPosts.delete(room.id)
       if (liveLater.length === 0) return 0
@@ -12870,16 +12879,29 @@ export function install(rt) {
       return runnable.length
     }
     const bookForInitial = bookOf(room.id)
-    const hasInitialBook = await hasBookAsync(bookForInitial)
-    if (hasInitialBook && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookForInitial)
-    const recordsLenBeforeInitial = !hasInitialBook
-      ? 0
-      : (rt.ledger?.records?.(bookForInitial)?.length ?? 0)
-    const initial = pendingRoomLedgerDispatches(room, { includeUnverifiable: true })
-    const recordsLenAfterInitial = !(await hasBookAsync(bookForInitial))
-      ? 0
-      : (rt.ledger?.records?.(bookForInitial)?.length ?? 0)
-    if (recordsLenAfterInitial > recordsLenBeforeInitial) {
+    let initialRecords
+    if (cachedCleanLedgerRef !== undefined) {
+      // Zero awaits elapsed since `ledgerSignature()` confirmed the writable in-memory
+      // book on this clean cache hit; reuse it instead of repeating `openAsync`/`records`
+      // and re-statting `state.lock`.
+      initialRecords = cachedCleanLedgerRef
+    } else {
+      const hasInitialBook = await hasBookAsync(bookForInitial)
+      if (hasInitialBook && typeof rt.ledger?.openAsync === 'function') await rt.ledger.openAsync(bookForInitial)
+      initialRecords = !hasInitialBook ? null : (rt.ledger?.records?.(bookForInitial) ?? null)
+    }
+    const recordsLenBeforeInitial = initialRecords?.length ?? 0
+    const initialHasOpenPending = initialRecords !== null
+      && initialRecords.length > 0
+      && getPendingLedgerState(initialRecords).openPendingBySeq.size > 0
+    const initial = initialHasOpenPending
+      ? pendingRoomLedgerDispatches(room, { includeUnverifiable: true, records: initialRecords })
+      : []
+    const recordsLenAfterInitial = !initialHasOpenPending
+      ? recordsLenBeforeInitial
+      : (!(await hasBookAsync(bookForInitial)) ? 0 : (rt.ledger?.records?.(bookForInitial)?.length ?? 0))
+    const flushedInitialWrites = recordsLenAfterInitial > recordsLenBeforeInitial
+    if (flushedInitialWrites) {
       try {
         await rt.ledger.written?.(bookForInitial)
       } catch (error) {
@@ -12892,11 +12914,14 @@ export function install(rt) {
     }
     const hadUnpersistedSupersedes = hasUnpersistedRoomSupersedes(room.id)
     if (initial.length === 0 && !hadUnpersistedSupersedes) {
-      if (hasPendingRoomLedgerWork(room)) {
+      const hasPendingWork = flushedInitialWrites
+        ? hasPendingRoomLedgerWork(room)
+        : (failedRoomLedgerHandovers.has(room.id) || pendingColdRoomReconstructions.has(room.id))
+      if (hasPendingWork) {
         schedulePendingRoomLedgerRetry(room.id)
       } else if (!inFlightRecoveredDispatches.has(room.id)) {
         clearPendingRoomLedgerRetry(room.id)
-        return drainIdleLaterPostsIfUnblocked()
+        return drainIdleLaterPostsIfUnblocked({ knownNoPendingDispatches: !flushedInitialWrites })
       }
       return 0
     }

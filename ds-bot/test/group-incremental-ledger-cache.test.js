@@ -344,24 +344,55 @@ test('5,000-record room benchmark: optimized pending-head and empty-inbox round 
   assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id, agent), 0)
 
   // Measure median across 3 interleaved trials to avoid single-stall CI wall-clock jitter.
+  // Also count ledger lookups during optimized checks so any regression that re-introduces
+  // redundant open/records/state.lock reads on an unchanged room fails deterministically.
+  const origRecords = rt.ledger.records
+  const origOpenAsync = rt.ledger.openAsync
+  const origHasBookAsync = rt.ledger.hasBookAsync
+  let optRecordsCalls = 0
+  let optOpenAsyncCalls = 0
+  let optHasBookAsyncCalls = 0
+  let measuringOpt = false
+  rt.ledger.records = function records(requested) {
+    if (measuringOpt && requested === book) optRecordsCalls += 1
+    return origRecords.call(this, requested)
+  }
+  rt.ledger.openAsync = function openAsync(requested) {
+    if (measuringOpt && requested === book) optOpenAsyncCalls += 1
+    return origOpenAsync.call(this, requested)
+  }
+  rt.ledger.hasBookAsync = function hasBookAsync(requested) {
+    if (measuringOpt && requested === book) optHasBookAsyncCalls += 1
+    return origHasBookAsync.call(this, requested)
+  }
+
   const trials = 3
   const iterations = 25
   const baselineSamples = []
   const optSamples = []
   snapshotCalls = 0
-  for (let trial = 0; trial < trials; trial += 1) {
-    const baselineStart = performance.now()
-    for (let i = 0; i < iterations; i += 1) {
-      const res = baselineUncachedPendingHeadScan(rt, book, events)
-      assert.equal(res.blocked, false)
-    }
-    baselineSamples.push(performance.now() - baselineStart)
+  try {
+    for (let trial = 0; trial < trials; trial += 1) {
+      const baselineStart = performance.now()
+      for (let i = 0; i < iterations; i += 1) {
+        const res = baselineUncachedPendingHeadScan(rt, book, events)
+        assert.equal(res.blocked, false)
+      }
+      baselineSamples.push(performance.now() - baselineStart)
 
-    const optStart = performance.now()
-    for (let i = 0; i < iterations; i += 1) {
-      assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id, agent), 0)
+      measuringOpt = true
+      const optStart = performance.now()
+      for (let i = 0; i < iterations; i += 1) {
+        assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id, agent), 0)
+      }
+      optSamples.push(performance.now() - optStart)
+      measuringOpt = false
     }
-    optSamples.push(performance.now() - optStart)
+  } finally {
+    measuringOpt = false
+    rt.ledger.records = origRecords
+    rt.ledger.openAsync = origOpenAsync
+    rt.ledger.hasBookAsync = origHasBookAsync
   }
   const median = values => values.slice().sort((a, b) => a - b)[Math.floor(values.length / 2)]
   const baselineMs = median(baselineSamples)
@@ -369,6 +400,20 @@ test('5,000-record room benchmark: optimized pending-head and empty-inbox round 
   const speedup = baselineMs / Math.max(optMs, 0.01)
 
   assert.equal(snapshotCalls, 0, `unchanged session.seq must perform 0 snapshotEvents() calls, got ${snapshotCalls}`)
+  assert.equal(
+    optOpenAsyncCalls,
+    0,
+    `clean cache hit must not redundantly call openAsync(), got ${optOpenAsyncCalls}`,
+  )
+  assert.equal(
+    optHasBookAsyncCalls,
+    0,
+    `clean cache hit must not redundantly call hasBookAsync(), got ${optHasBookAsyncCalls}`,
+  )
+  assert.ok(
+    optRecordsCalls <= trials * iterations,
+    `unchanged room must perform at most 1 ledger.records() lookup per check, got ${optRecordsCalls} across ${trials * iterations} checks`,
+  )
   assert.ok(
     speedup >= 5,
     `expected >= 5x median speedup on 5,000-record room (baseline=${baselineMs.toFixed(2)}ms, optimized=${optMs.toFixed(2)}ms, speedup=${speedup.toFixed(1)}x)`,
