@@ -424,6 +424,9 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
                   connect: connect ? id => connect(id, roots ?? []) : undefined,
                   getHold: getHold ? () => getHold(botId) : undefined,
                   onHold: hold => onHold?.(botId, hold),
+                  subscribeHolds: subscribeHolds
+                    ? listener => subscribeHolds((id, nextHold) => { if (id === botId) listener(nextHold ?? null) })
+                    : undefined,
                   onActivity: headless === false ? () => { if (sessions.get(botId) === opening && openedSessions.get(botId)?.headless !== true) touch(botId) } : undefined,
                   uploadRoots: uploadRoots ? () => uploadRoots(botId) : undefined,
                   logger: ctx?.logger,

@@ -91,6 +91,7 @@ export async function openIsolatedBotBrowser({
   connect,
   getHold,
   onHold,
+  subscribeHolds,
   onActivity,
   uploadRoots,
   logger,
@@ -103,6 +104,7 @@ export async function openIsolatedBotBrowser({
     env: buildBrowserWorkerEnv(),
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     serialization: 'json',
+    windowsHide: true,
   })
 
   const lifetime = new AbortController()
@@ -116,8 +118,17 @@ export async function openIsolatedBotBrowser({
   let lastImage = ''
   let hold = null
   let nextReqId = 0
+  let unsubscribeHold = null
   const pending = new Map()
   const activeGates = new Map()
+  const childExited = new Promise(resolve => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolve()
+      return
+    }
+    child.once('exit', () => resolve())
+    child.once('error', () => resolve())
+  })
 
   if (child.stderr) {
     child.stderr.setEncoding('utf8')
@@ -139,8 +150,15 @@ export async function openIsolatedBotBrowser({
     }
   }
 
+  function stopHoldSync() {
+    if (!unsubscribeHold) return
+    const off = unsubscribeHold
+    unsubscribeHold = null
+    try { off() } catch {}
+  }
+
   function terminateChild({ graceful = false } = {}) {
-    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return
+    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return Promise.resolve()
     try { if (child.connected) child.disconnect() } catch {}
     const sendTerm = () => {
       if (child.exitCode !== null || child.signalCode !== null) return
@@ -161,6 +179,14 @@ export async function openIsolatedBotBrowser({
     } else {
       sendTerm()
     }
+    let settleTimer
+    return Promise.race([
+      childExited,
+      new Promise(resolve => {
+        settleTimer = setTimeout(resolve, (graceful ? 500 : 0) + KILL_GRACE_MS + 500)
+        settleTimer.unref?.()
+      }),
+    ]).finally(() => clearTimeout(settleTimer))
   }
 
   function failAllPending(error) {
@@ -173,6 +199,7 @@ export async function openIsolatedBotBrowser({
   }
 
   const handleWorkerEnd = (code, signal, spawnError) => {
+    stopHoldSync()
     if (closed) return
     closed = true
     if (intentionalClose) {
@@ -213,12 +240,15 @@ export async function openIsolatedBotBrowser({
       } else if (message.name === 'activity') {
         onActivity?.()
       } else if (message.name === 'closed') {
+        if (intentionalClose) return
+        stopHoldSync()
         if (!closed) {
           closed = true
           const err = new Error('The browser session is closed. Retry browser_open to reconnect.')
           failAllPending(err)
           lifetime.abort(err)
         }
+        void terminateChild({ graceful: true })
       }
       return
     }
@@ -236,6 +266,12 @@ export async function openIsolatedBotBrowser({
             value = typeof uploadRoots === 'function' ? await uploadRoots() : undefined
           } else if (name === 'getHold') {
             value = getHold?.() ?? null
+          } else if (name === 'handoff') {
+            const msg = performHandoff(args[0], args[1], args[2])
+            value = { message: msg, hold: getHold ? (getHold() ?? null) : hold }
+          } else if (name === 'resume') {
+            const msg = performResume()
+            value = { message: msg }
           } else {
             throw new Error(`Unknown browser worker callback: ${String(name)}`)
           }
@@ -296,15 +332,6 @@ export async function openIsolatedBotBrowser({
     })
   }
 
-  let opened
-  try {
-    opened = await requestOpen()
-  } catch (error) {
-    intentionalClose = true
-    terminateChild()
-    throw error
-  }
-
   const ready = () => {
     if (closed) throw new Error('The browser session is closed.')
     const externalHold = getHold?.()
@@ -312,6 +339,45 @@ export async function openIsolatedBotBrowser({
     const activeHold = getHold ? externalHold : hold
     if (activeHold?.by === 'user') throw new Error('The user has taken over this browser. Wait for them to give it back.')
     if (activeHold) throw new Error(`The browser is waiting for the user (${activeHold.reason || 'other'}). Ask them to ${activeHold.note || 'take over'}, then call browser_resume.`)
+  }
+
+  function performHandoff(reason, note, origin) {
+    ready()
+    const kind = REASONS.has(reason) ? reason : 'other'
+    hold = { reason: kind, note: String(note ?? '').slice(0, 300) }
+    onHold?.({ by: 'bot', reason: kind, note: hold.note, ...origin })
+    send({ type: 'hold-sync', hold: getHold ? (getHold() ?? null) : hold })
+    const recorded = getHold?.()
+    const guidance = origin?.callId !== undefined && recorded && recorded.callId === undefined
+      ? 'There is no handoff card in this conversation. Stop calling browser tools now. Tell the user here what you need them to do. After they reply, call browser_resume, then browser_snapshot to check the page.'
+      : 'Stop calling browser tools now and ask the user to act; do not call browser_resume until after they reply. Call browser_resume when they have finished.'
+    return `Waiting for the user (${kind}). ${hold.note || 'Ask them to take over.'} ${guidance}`
+  }
+
+  function performResume() {
+    if (getHold?.()?.by === 'user') throw new Error('The user has taken over this browser. Only the user can give it back.')
+    hold = null
+    onHold?.(null)
+    send({ type: 'hold-sync', hold: null })
+    return 'The browser is yours again.'
+  }
+
+  if (typeof subscribeHolds === 'function') {
+    unsubscribeHold = subscribeHolds(nextHold => {
+      if (closed) return
+      hold = nextHold ?? null
+      send({ type: 'hold-sync', hold: nextHold ?? null })
+    }) ?? null
+  }
+
+  let opened
+  try {
+    opened = await requestOpen()
+  } catch (error) {
+    stopHoldSync()
+    intentionalClose = true
+    await terminateChild()
+    throw error
   }
 
   function rpc(method, args = [], { signal } = {}) {
@@ -386,28 +452,12 @@ export async function openIsolatedBotBrowser({
     back: () => rpc('back'),
     shot: () => rpc('shot'),
     frame: () => rpc('frame'),
-    handoff(reason, note, origin) {
-      ready()
-      const kind = REASONS.has(reason) ? reason : 'other'
-      hold = { reason: kind, note: String(note ?? '').slice(0, 300) }
-      onHold?.({ by: 'bot', reason: kind, note: hold.note, ...origin })
-      send({ type: 'hold-sync', hold: getHold ? (getHold() ?? null) : hold })
-      const recorded = getHold?.()
-      const guidance = origin?.callId !== undefined && recorded && recorded.callId === undefined
-        ? 'There is no handoff card in this conversation. Stop calling browser tools now. Tell the user here what you need them to do. After they reply, call browser_resume, then browser_snapshot to check the page.'
-        : 'Stop calling browser tools now and ask the user to act; do not call browser_resume until after they reply. Call browser_resume when they have finished.'
-      return `Waiting for the user (${kind}). ${hold.note || 'Ask them to take over.'} ${guidance}`
-    },
-    resume() {
-      if (getHold?.()?.by === 'user') throw new Error('The user has taken over this browser. Only the user can give it back.')
-      hold = null
-      onHold?.(null)
-      send({ type: 'hold-sync', hold: null })
-      return 'The browser is yours again.'
-    },
+    handoff: (reason, note, origin) => performHandoff(reason, note, origin),
+    resume: () => performResume(),
     runScript: (source, origin, signal) => rpc('runScript', [source, origin], { signal }),
     async close() {
       closing ??= (async () => {
+        stopHoldSync()
         intentionalClose = true
         lastImage = ''
         if (!closed && child.connected) {
@@ -428,7 +478,7 @@ export async function openIsolatedBotBrowser({
         const err = new Error('The browser session is closed.')
         failAllPending(err)
         lifetime.abort(err)
-        terminateChild({ graceful: true })
+        await terminateChild({ graceful: true })
       })()
       return closing
     },

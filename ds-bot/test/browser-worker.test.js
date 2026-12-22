@@ -442,3 +442,172 @@ test('isolated browser worker survives real playwright-core FrameManager.frameAt
   assert.equal(connections, 2)
   assert.equal(recovered.url(), 'https://iframe-crash.example/article?token=secret')
 })
+
+test('intentional close awaits slow cookie flush and worker exit; external close terminates worker; subscribeHolds syncs user takeover; runScript handoff uses host group filtering', async t => {
+  const { existsSync, readFileSync } = await import('node:fs')
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-lifecycle-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const markerPath = join(dir, 'worker-state.json')
+  const triggerPath = join(dir, 'trigger-user-events')
+  const stubFile = join(dir, 'stub-lifecycle-playwright.mjs')
+  writeFileSync(stubFile, `
+import { EventEmitter } from 'node:events'
+import { existsSync, writeFileSync } from 'node:fs'
+
+const markerPath = ${JSON.stringify(markerPath)}
+const triggerPath = ${JSON.stringify(triggerPath)}
+
+export const chromium = {
+  async launchPersistentContext() {
+    let currentUrl = 'https://example.test/start'
+    let closed = false
+    let dialogDismissed = 0
+    let downloadCanceled = 0
+    let pollTimer = null
+    const page = Object.assign(new EventEmitter(), {
+      url: () => currentUrl,
+      isClosed: () => closed,
+      title: async () => 'Lifecycle',
+      ariaSnapshot: async () => '- document:\\n  - button "Ok" [ref=e1]\\n',
+      setDefaultTimeout() {},
+      setDefaultNavigationTimeout() {},
+      goto: async (url) => {
+        currentUrl = url
+        if (url.includes('/trigger-user-events')) {
+          pollTimer = setInterval(() => {
+            if (!existsSync(triggerPath)) return
+            clearInterval(pollTimer)
+            pollTimer = null
+            page.emit('dialog', { dismiss: async () => { dialogDismissed += 1 } })
+            page.emit('download', {
+              suggestedFilename: () => 'manual.zip',
+              cancel: async () => { downloadCanceled += 1 },
+              delete: async () => {},
+            })
+            setTimeout(() => {
+              writeFileSync(markerPath, JSON.stringify({ pid: process.pid, dialogDismissed, downloadCanceled, eventsFired: true, closed: false }))
+            }, 30)
+          }, 15)
+          pollTimer.unref?.()
+        }
+        if (url.includes('/trigger-external-close')) {
+          setTimeout(() => { closed = true; context.emit('close') }, 20)
+        }
+        return { serverAddr: async () => ({ ipAddress: '93.184.216.34', port: 443 }) }
+      },
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {},
+      evaluate: async () => null,
+      close: async () => { if (pollTimer) clearInterval(pollTimer); closed = true; page.emit('close') },
+    })
+    const context = Object.assign(new EventEmitter(), {
+      pages: () => [page],
+      newPage: async () => page,
+      routeWebSocket: async () => {},
+      cookies: async () => {
+        await new Promise(resolve => setTimeout(resolve, 120))
+        return [{ name: 'sid', value: 'persisted', domain: 'example.test', path: '/', expires: -1 }]
+      },
+      addCookies: async () => {},
+      close: async () => {
+        await new Promise(resolve => setTimeout(resolve, 80))
+        writeFileSync(markerPath, JSON.stringify({ pid: process.pid, dialogDismissed, downloadCanceled, closed: true }))
+        context.emit('close')
+      },
+    })
+    writeFileSync(markerPath, JSON.stringify({ pid: process.pid, dialogDismissed, downloadCanceled, closed: false }))
+    return context
+  },
+}
+`)
+  const pwUrl = pathToFileURL(stubFile).href
+  const profileRoot = join(dir, 'profiles')
+
+  // 1. Intentional close waits for slow cookies() + context.close() AND worker process exit.
+  const holdListeners = new Set()
+  let hostHold = null
+  const s1 = await openIsolatedBotBrowser({
+    botId: 'b-close',
+    profileRoot,
+    headless: false,
+    playwrightUrl: pwUrl,
+    getHold: () => hostHold,
+    onHold: next => {
+      // Simulate group-chat handoffHold() stripping callId.
+      if (next && next.by === 'bot') {
+        const { callId: _drop, ...rest } = next
+        hostHold = rest
+      } else {
+        hostHold = next
+      }
+      for (const fn of holdListeners) fn(hostHold)
+    },
+    subscribeHolds: fn => {
+      holdListeners.add(fn)
+      return () => holdListeners.delete(fn)
+    },
+    logger: { warn: () => {} },
+  })
+  const { pid: pid1 } = JSON.parse(readFileSync(markerPath, 'utf8'))
+
+  // 2. Group-chat runScript helpers.handoff() routes through host and gets no-card group guidance.
+  const scriptResult = await s1.runScript('return await handoff("login", "Please sign in")', { callId: 'c-group', sessionId: 's-group' })
+  assert.match(scriptResult, /There is no handoff card in this conversation/u)
+  assert.equal(hostHold?.reason, 'login')
+  assert.equal(hostHold?.callId, undefined)
+  s1.resume()
+  assert.equal(hostHold, null)
+
+  // 3. External user takeover pushed via subscribeHolds reaches worker in real time so manual download/dialog are preserved.
+  await s1.open('https://example.test/trigger-user-events')
+  hostHold = { by: 'user' }
+  for (const fn of holdListeners) fn(hostHold)
+  await assert.rejects(() => s1.tabs(), /user has taken over/iu)
+  writeFileSync(triggerPath, 'go')
+  const eventDeadline = Date.now() + 2_000
+  while (Date.now() < eventDeadline) {
+    const snap = JSON.parse(readFileSync(markerPath, 'utf8'))
+    if (snap.eventsFired) {
+      assert.equal(snap.dialogDismissed, 0, 'user takeover must not auto-dismiss dialogs inside worker')
+      assert.equal(snap.downloadCanceled, 0, 'user takeover must not cancel manual downloads inside worker')
+      break
+    }
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.equal(JSON.parse(readFileSync(markerPath, 'utf8')).eventsFired, true)
+  hostHold = null
+  for (const fn of holdListeners) fn(null)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  const tabList = await s1.tabs()
+  assert.equal(tabList.length, 1)
+
+  // Now close intentionally and verify cookie file + context.close() marker + worker exit all completed BEFORE close() returned.
+  await s1.close()
+  const cookieFile = join(profileRoot, 'b-close', 'cookies.json')
+  assert.equal(existsSync(cookieFile), true, 'cookies.json must be flushed before session.close() resolves')
+  const afterClose = JSON.parse(readFileSync(markerPath, 'utf8'))
+  assert.equal(afterClose.closed, true, 'context.close() must finish before session.close() resolves')
+  let alive1 = true
+  try { process.kill(pid1, 0) } catch { alive1 = false }
+  assert.equal(alive1, false, 'worker child process must have exited before session.close() resolves')
+
+  // 4. External Chromium close aborts session.signal AND terminates the worker process.
+  const s2 = await openIsolatedBotBrowser({
+    botId: 'b-ext',
+    profileRoot,
+    headless: false,
+    playwrightUrl: pwUrl,
+    logger: { warn: () => {} },
+  })
+  const { pid: pid2 } = JSON.parse(readFileSync(markerPath, 'utf8'))
+  const extAborted = new Promise(resolve => s2.signal.addEventListener('abort', () => resolve(), { once: true }))
+  await s2.open('https://example.test/trigger-external-close').catch(() => {})
+  await extAborted
+  const deadline = Date.now() + 3_000
+  let alive2 = true
+  while (Date.now() < deadline && alive2) {
+    try { process.kill(pid2, 0); await new Promise(resolve => setTimeout(resolve, 40)) } catch { alive2 = false }
+  }
+  assert.equal(alive2, false, 'external browser close must terminate the worker child process')
+})

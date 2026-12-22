@@ -18,6 +18,8 @@ let syncedHold = null
 let lastRequestedUrl = ''
 let fatalHandling = false
 let shuttingDown = false
+let closingByRpc = false
+let activeCallId = null
 let nextCbId = 0
 const pendingCallbacks = new Map()
 const callAborts = new Map()
@@ -163,13 +165,24 @@ async function handleOpen(message) {
       onActivity: options.hasOnActivity
         ? () => send({ type: 'event', name: 'activity' })
         : undefined,
+      onScriptHandoff: async (reason, note, origin) => {
+        const result = await invokeHostCallback('handoff', [reason, note, origin], activeCallId)
+        syncedHold = result?.hold ?? syncedHold
+        return result?.message ?? ''
+      },
+      onScriptResume: async () => {
+        const result = await invokeHostCallback('resume', [], activeCallId)
+        syncedHold = null
+        return result?.message ?? ''
+      },
       uploadRoots: options.hasUploadRootsFn
         ? () => invokeHostCallback('uploadRoots', [], id)
         : undefined,
     })
     session = opened
     opened.signal?.addEventListener('abort', () => {
-      send({ type: 'event', name: 'closed' })
+      if (closingByRpc || shuttingDown || fatalHandling) return
+      send({ type: 'event', name: 'closed' }, () => shutdownAndExit(1_500))
     }, { once: true })
     send({
       type: 'opened',
@@ -200,6 +213,26 @@ async function handleCall(message) {
   if (method === 'open' && typeof args[0] === 'string') {
     lastRequestedUrl = args[0]
   }
+  if (method === 'close') {
+    closingByRpc = true
+    try {
+      await session.close()
+      const exitFallback = setTimeout(() => { process.exit(0) }, FATAL_EXIT_FALLBACK_MS)
+      exitFallback.unref?.()
+      send({ type: 'reply', id, ok: true, value: undefined, url: '' }, () => {
+        clearTimeout(exitFallback)
+        process.exit(0)
+      })
+    } catch (error) {
+      const exitFallback = setTimeout(() => { process.exit(0) }, FATAL_EXIT_FALLBACK_MS)
+      exitFallback.unref?.()
+      send({ type: 'reply', id, ok: false, error: serializeError(error), url: '' }, () => {
+        clearTimeout(exitFallback)
+        process.exit(0)
+      })
+    }
+    return
+  }
   const remoteGate = hasGate
     ? async action => invokeHostCallback('gate', [action], id)
     : undefined
@@ -210,6 +243,8 @@ async function handleCall(message) {
     callAborts.set(id, abortController)
     callArgs[2] = abortController.signal
   }
+  const prevCallId = activeCallId
+  activeCallId = id
   try {
     const value = await gateScope.run(remoteGate, () => session[method](...callArgs))
     const reply = {
@@ -233,6 +268,7 @@ async function handleCall(message) {
       url: safeSessionUrl(),
     })
   } finally {
+    if (activeCallId === id) activeCallId = prevCallId
     if (abortController) callAborts.delete(id)
   }
 }
