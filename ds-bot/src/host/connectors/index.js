@@ -175,7 +175,7 @@ export function install(rt) {
       // Suppress the fallback request only for a known expired credential.
       needsSignIn: id => {
         const expires = state.connectors?.[id]?.tokenExpiresAt
-        return Number.isFinite(expires) && expires <= Date.now() && missingRefresh(id) && rt.readOnly() === undefined
+        return Number.isFinite(expires) && expires <= Date.now() && refreshBlocked(id) && rt.readOnly() === undefined
       },
       onUnauthorized: refreshConnector,
       sessionRecovery: id => {
@@ -902,13 +902,21 @@ export function install(rt) {
     }
   }
 
-  // A direct edit in Secrets can replace the token without advancing the
+  // A direct edit in Secrets can replace tokens without advancing the
   // connection epoch. Keep only a digest on the transient refresh status.
-  const tokenDigest = id => createHash('sha256').update(rt.secretValue(tokenSecretOf(id)) ?? '').digest('hex')
-  function missingRefresh(id) {
+  const credentialDigest = id => createHash('sha256')
+    .update(JSON.stringify([
+      rt.secretValue(tokenSecretOf(id)) ?? null,
+      rt.secretValue(refreshSecretOf(id)) ?? null,
+      rt.secretValue(clientSecretOf(id)) ?? null,
+      state.connectors?.[id]?.oauth !== undefined,
+    ]))
+    .digest('hex')
+  function refreshBlocked(id) {
     const status = statuses.get(id)
-    if (status?.missingRefreshEpoch !== epochOf(id)) return false
-    return status.digest === tokenDigest(id) && rt.secretValue(refreshSecretOf(id)) === undefined
+    if (status?.state !== 'needs-sign-in') return false
+    if (status.refreshBlockedEpoch !== epochOf(id) || status.refreshBlockedRetry !== retryOf(id)) return false
+    return status.digest === credentialDigest(id)
   }
 
   // One refresh per connector at a time; read-only windows never write.
@@ -934,18 +942,19 @@ export function install(rt) {
       const refresh = rt.secretValue(refreshSecretOf(id))
       const storedClientSecret = rt.secretValue(clientSecretOf(id))
       const epoch = epochOf(id)
+      const retry = retryOf(id)
+      const isOauth = entryFor(id)?.auth.kind === 'oauth'
+      // A late 401 for a previous sign-in, pre-retry request, or replaced token cannot invalidate its replacement.
+      if (sent && (sent.epoch !== epoch || (sent.retry !== undefined && sent.retry !== retry))) return false
+      if (sent && isOauth && sent.headers?.Authorization !== credentialOf(id)?.Authorization) return false
+      if (isOauth && refreshBlocked(id)) return false
+      const digest = isOauth ? credentialDigest(id) : undefined
+      const terminalFields = () => (isOauth
+        ? { refreshBlockedEpoch: epoch, refreshBlockedRetry: retry, digest }
+        : {})
       let path = saved?.client?.via ?? 'inferred'
       if (refresh === undefined || saved?.oauth === undefined) {
-        const status = { state: 'needs-sign-in', owner: 'refresh' }
-        // A late 401 for a previous sign-in or pre-retry request cannot invalidate its replacement.
-        if (sent && (sent.epoch !== epoch || (sent.retry !== undefined && sent.retry !== retryOf(id)))) return false
-        if (saved?.oauth !== undefined && entryFor(id)?.auth.kind === 'oauth') {
-          if (sent && sent.headers.Authorization !== credentialOf(id)?.Authorization) return false
-          if (missingRefresh(id)) return false
-          status.missingRefreshEpoch = epoch
-          status.digest = tokenDigest(id)
-        }
-        statuses.set(id, status)
+        statuses.set(id, { state: 'needs-sign-in', owner: 'refresh', ...terminalFields() })
         rt.warn('ds-bot: connector %s token refresh failed (client: %s; missing refresh token or OAuth metadata)', id, path)
         return false
       }
@@ -1044,7 +1053,8 @@ export function install(rt) {
         if (error?.code === 'oauth-lock') {
           statuses.set(id, { state: 'needs-sign-in', error: reason(error), owner: 'refresh' })
         } else if (oauth.invalidGrant(error)) {
-          statuses.set(id, { state: 'needs-sign-in', error: 'Sign in again', owner: 'refresh' })
+          if (retryOf(id) !== retry || (isOauth && credentialDigest(id) !== digest)) return false
+          statuses.set(id, { state: 'needs-sign-in', error: 'Sign in again', owner: 'refresh', ...terminalFields() })
         } else {
           statuses.set(id, { state: 'error', error: reason(error), owner: 'refresh' })
         }
