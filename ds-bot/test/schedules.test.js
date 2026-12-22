@@ -2660,4 +2660,212 @@ test('PR4028-P1-3: schedule-enable refuses bundles targeted by id/version or has
     assert.equal(bundleEnabled, true, 'host-upgraded unmanaged bundle must stay enabled after stale-consent schedule-enable')
     assert.deepEqual(bundleCalls, [[pkg, true]])
   }
+
+  // Case F (P1): DSH 0.2.2+ built-in schedule loader-entry path (`pm.setPluginEnabled`) must
+  // enforce offline id/version and hash-only kill-list rules (and fail closed when a hash-only
+  // rule targets an unresolvable directory) without ever calling `setPluginEnabled`.
+  {
+    const schedMod = '@deepseek-ai/dsh-schedule'
+    // F1: id/version kill-list rule
+    {
+      const home = mkdtempSync(join(tmpdir(), 'ds-bot-p1-loader-kill-ver-'))
+      writeFileSync(join(home, 'plugin-kill-list.json'), JSON.stringify({
+        schemaVersion: 1,
+        sources: {
+          official: {
+            schemaVersion: 1,
+            issuedAt: new Date().toISOString(),
+            entries: [{ id: `dsh:${schedMod}`, versions: '*', reason: 'revoked built-in schedule' }],
+          },
+        },
+      }))
+      const pluginCalls = []
+      const pluginManager = {
+        async listPlugins() {
+          return [{ entryId: 'loader-sched', moduleName: schedMod, patchId: 'schedule', version: '0.2.2', enabled: false }]
+        },
+        async setPluginEnabled(id, next) {
+          pluginCalls.push([id, next])
+          return { changed: true, application: 'applied' }
+        },
+      }
+      const ctx = fakeContext({ services: { pluginManager } })
+      const register = ctx.connection.fetch.register
+      ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+      createRuntime(ctx, { home, pluginFetch: async () => { throw new Error('offline in test') } })
+      const call = async (endpoint, payload = {}) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+      t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+      const res = await call('schedule-enable')
+      assert.equal(res.ok, false, 'loader-entry schedule plugin targeted by kill-list must be refused')
+      assert.equal(res.error?.code, 'bot/refused')
+      assert.match(res.error?.message ?? '', /kill list/i)
+      assert.deepEqual(pluginCalls, [], 'schedule-enable must NEVER call setPluginEnabled for a killed loader entry')
+    }
+
+    // F2: hash-only kill-list rule matching installed module directory
+    {
+      const home = mkdtempSync(join(tmpdir(), 'ds-bot-p1-loader-kill-hash-'))
+      const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-p1-loader-profile-'))
+      const modDir = join(profileDir, 'node_modules', ...schedMod.split('/'))
+      mkdirSync(modDir, { recursive: true })
+      writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ name: 'dsh-profile', dependencies: { [schedMod]: '0.2.2' } }))
+      writeFileSync(join(modDir, 'package.json'), JSON.stringify({ name: schedMod, version: '0.2.2' }))
+      writeFileSync(join(modDir, 'index.js'), 'export const badLoader = true\n')
+      const { hash: badHash } = await hashPluginTree(modDir)
+      writeFileSync(join(home, 'plugin-kill-list.json'), JSON.stringify({
+        schemaVersion: 1,
+        sources: {
+          official: {
+            schemaVersion: 1,
+            issuedAt: new Date().toISOString(),
+            entries: [{ id: `dsh:${schedMod}`, contentHashes: [badHash], reason: 'hash-revoked loader schedule' }],
+          },
+        },
+      }))
+      const pluginCalls = []
+      const pluginManager = {
+        async listPlugins() {
+          return [{ entryId: 'loader-sched', moduleName: schedMod, patchId: 'schedule', version: '0.2.2', enabled: false }]
+        },
+        async setPluginEnabled(id, next) {
+          pluginCalls.push([id, next])
+          return { changed: true, application: 'applied' }
+        },
+      }
+      const ctx = fakeContext({
+        services: {
+          pluginManager,
+          profileContext: { name: 'dsh-shared', dir: profileDir, installAnchor: join(profileDir, 'package.json') },
+        },
+      })
+      const register = ctx.connection.fetch.register
+      ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+      createRuntime(ctx, { home, pluginFetch: async () => { throw new Error('offline in test') } })
+      const call = async (endpoint, payload = {}) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+      t.after(async () => {
+        await ctx.dispose()
+        rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+        rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 })
+      })
+
+      const res = await call('schedule-enable')
+      assert.equal(res.ok, false, 'loader-entry schedule plugin matching hash-only kill rule must be refused')
+      assert.equal(res.error?.code, 'bot/refused')
+      assert.match(res.error?.message ?? '', /kill list/i)
+      assert.deepEqual(pluginCalls, [], 'schedule-enable must NEVER call setPluginEnabled on hash-kill match')
+    }
+
+    // F3: hash-only kill-list rule with unresolvable directory fails closed
+    {
+      const home = mkdtempSync(join(tmpdir(), 'ds-bot-p1-loader-kill-unres-'))
+      writeFileSync(join(home, 'plugin-kill-list.json'), JSON.stringify({
+        schemaVersion: 1,
+        sources: {
+          official: {
+            schemaVersion: 1,
+            issuedAt: new Date().toISOString(),
+            entries: [{ id: `dsh:${schedMod}`, contentHashes: ['0'.repeat(64)], reason: 'hash-revoked unresolvable' }],
+          },
+        },
+      }))
+      const pluginCalls = []
+      const pluginManager = {
+        async listPlugins() {
+          return [{ entryId: 'loader-sched', moduleName: schedMod, patchId: 'schedule', version: '0.2.2', enabled: false }]
+        },
+        async setPluginEnabled(id, next) {
+          pluginCalls.push([id, next])
+          return { changed: true, application: 'applied' }
+        },
+      }
+      const ctx = fakeContext({ services: { pluginManager } })
+      const register = ctx.connection.fetch.register
+      ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+      createRuntime(ctx, { home, pluginFetch: async () => { throw new Error('offline in test') } })
+      const call = async (endpoint, payload = {}) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+      t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+      const res = await call('schedule-enable')
+      assert.equal(res.ok, false, 'hash-only kill rule with unresolvable loader-entry directory must fail closed')
+      assert.equal(res.error?.code, 'bot/refused')
+      assert.deepEqual(pluginCalls, [], 'schedule-enable must NEVER call setPluginEnabled when hash verification cannot resolve directory')
+    }
+  }
+
+  // Case G (P2-1): in a shared DSH host, an unmanaged oversized automation bundle verifies
+  // integrity unbounded instead of failing as a misleading `unverifiable`: a healthy oversized
+  // bundle enables cleanly without adoption, while an escaping symlink past the default cap
+  // still fails closed.
+  {
+    const home = mkdtempSync(join(tmpdir(), 'ds-bot-p2-sched-oversized-'))
+    const profileDir = mkdtempSync(join(tmpdir(), 'ds-bot-p2-sched-profile-'))
+    const outsideDir = mkdtempSync(join(tmpdir(), 'ds-bot-p2-sched-outside-'))
+    const pkgDir = join(profileDir, 'node_modules', ...pkg.split('/'))
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ name: 'dsh-shared-profile', dependencies: { [pkg]: '0.2.2' } }))
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: pkg, version: '0.2.2' }))
+    writeFileSync(join(pkgDir, 'a.js'), 'x'.repeat(200))
+    writeFileSync(join(pkgDir, 'b.js'), 'y'.repeat(200))
+    writeFileSync(join(outsideDir, 'secret.txt'), 'secret')
+
+    let bundleEnabled = false
+    const bundleCalls = []
+    const pluginManager = {
+      async listPlugins() { return [] },
+      async listBundles() {
+        return [{
+          name: pkg,
+          version: '0.2.2',
+          source: `${pkg}@0.2.2`,
+          availability: 'profile',
+          installed: true,
+          enabled: bundleEnabled,
+          removable: true,
+          official: true,
+        }]
+      },
+      async setBundleEnabled(name, next) {
+        bundleCalls.push([name, next])
+        bundleEnabled = next
+        return { changed: true, application: 'applied' }
+      },
+    }
+    const ctx = fakeContext({
+      services: {
+        pluginManager,
+        profileContext: { name: 'dsh-shared', dir: profileDir, installAnchor: join(profileDir, 'package.json') },
+      },
+    })
+    const register = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+    const rt = createRuntime(ctx, {
+      home,
+      ownWindow: false,
+      contentHashLimits: { maxFiles: 1, maxTotalBytes: 64 },
+      pluginFetch: async () => { throw new Error('offline in test') },
+    })
+    const call = async (endpoint, payload = {}) => (await ctx.route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
+    t.after(async () => {
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 })
+      rmSync(outsideDir, { recursive: true, force: true, maxRetries: 5 })
+    })
+
+    // G1: healthy oversized unmanaged bundle enables cleanly via unbounded verification.
+    const okRes = await call('schedule-enable')
+    assert.equal(okRes.ok, true, JSON.stringify(okRes.error))
+    assert.deepEqual(bundleCalls, [[pkg, true]])
+    assert.equal(rt.state.plugins?.managedBundles?.[pkg], undefined, 'oversized unmanaged bundle must not be adopted into managedBundles')
+
+    // G2: escaping symlink placed past the default cap still fails closed during unbounded verification.
+    bundleEnabled = false
+    bundleCalls.length = 0
+    symlinkSync(join(outsideDir, 'secret.txt'), join(pkgDir, 'z-escape.txt'))
+    const failRes = await call('schedule-enable')
+    assert.equal(failRes.ok, false, 'oversized unmanaged bundle with escaping symlink past default cap must fail closed')
+    assert.equal(failRes.error?.code, 'bot/refused')
+    assert.deepEqual(bundleCalls, [], 'schedule-enable must NEVER call setBundleEnabled when unbounded verification hits symlink escape')
+  }
 })

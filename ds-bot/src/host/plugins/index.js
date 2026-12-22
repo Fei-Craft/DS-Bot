@@ -4715,11 +4715,12 @@ function oversizedConsentMessage(hashError) {
 
   function pmMutationEmitsChange(res) {
     if (!res || typeof res !== 'object') return false
-    return res.application === 'applied'
-      || res.application === 'overridden'
-      || res.application === 'restart-required'
-      || res.application === 'failed'
-      || res.application === 'cancelled'
+    const app = res.application ?? res.outcome
+    return app === 'applied'
+      || app === 'overridden'
+      || app === 'restart-required'
+      || app === 'failed'
+      || app === 'cancelled'
   }
 
   async function withReconcilePmMutation(fn) {
@@ -7073,14 +7074,40 @@ function oversizedConsentMessage(hashError) {
             runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
             throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
           }
-          preInputs = gate?.inputs ?? {
-            kind: spec?.activationKind === 'provider' ? 'provider' : 'dsh',
-            packageName: cleanPkg,
-            nativeId,
-            version: bundle?.version ?? null,
-            contentHash: null,
-            hashError: null,
-            shippedWithApp: bundle?.availability === 'installation',
+          if (!consentGoverned && isOversizedHashError(gate?.inputs?.hashError)) {
+            // Unmanaged shared-host helper enables do not adopt the bundle into consent
+            // governance, so verify directory/symlink integrity and kill-list rules
+            // unbounded instead of letting the default cap's OversizedHashError fall into
+            // `syncKillBlockBeforeEnable` as a misleading `unverifiable` error.
+            const unbounded = await resolveSecurityInputsWithKillGuard(targetId, spec, {
+              allowOversized: true,
+              packageName: cleanPkg,
+              nativeId,
+            })
+            if (unbounded.inputs?.hashError) {
+              const errMsg = unverifiableMessage(unbounded.inputs.hashError, { shippedWithApp: unbounded.inputs.shippedWithApp === true })
+              runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
+              throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+            }
+            const unboundedKill = unbounded.inputs ? killHitForInputs(targetId, unbounded.inputs) : null
+            if (unboundedKill) {
+              const errMsg = unboundedKill.reason
+                ? `Plugin disabled by the kill list: ${unboundedKill.reason}`
+                : 'Plugin disabled by the kill list.'
+              runtimeStatus.set(`plugin:${targetId}`, { status: 'killed', error: errMsg })
+              throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+            }
+            preInputs = unbounded.inputs
+          } else {
+            preInputs = gate?.inputs ?? {
+              kind: spec?.activationKind === 'provider' ? 'provider' : 'dsh',
+              packageName: cleanPkg,
+              nativeId,
+              version: bundle?.version ?? null,
+              contentHash: null,
+              hashError: null,
+              shippedWithApp: bundle?.availability === 'installation',
+            }
           }
         }
 
@@ -7125,6 +7152,147 @@ function oversizedConsentMessage(hashError) {
     })
   }
 
+  // Gated loader-entry enablement for DSH 0.2.2+ built-in/host plugins invoked via
+  // `pm.setPluginEnabled(entryId, true)` (such as `schedules.js` `schedule-enable`):
+  // enforces the offline kill-list (id/version and hash-only, failing closed when a
+  // hash-only rule targets an unresolvable/unverifiable directory) and synchronous
+  // pre-enable kill guard inside `withHostMutation` + `withReconcilePmMutation`.
+  async function enableDshPluginGated(entryId, { row = null } = {}) {
+    return withHostMutation(async () => {
+      hostMutationTracksExternalEvents += 1
+      try {
+        ensureWritable()
+        const cleanEntryId = String(entryId ?? '').trim()
+        if (!cleanEntryId) throw Object.assign(new Error('Plugin entry id is required.'), { code: 'bot/invalid' })
+        const pm = pluginManager()
+        if (!pm || typeof pm.setPluginEnabled !== 'function') {
+          throw Object.assign(new Error('Plugin manager is unavailable in this environment.'), { code: 'bot/refused' })
+        }
+        await rt.load()
+        await Promise.all([refreshBundles(), killListStore.load()])
+        await applyCatalogKillLists(await hydrateCatalog())
+        const livePlugins = typeof pm.listPlugins === 'function'
+          ? await Promise.resolve(pm.listPlugins()).catch(() => [])
+          : []
+        const liveRow = (Array.isArray(livePlugins)
+          ? livePlugins.find(p => (p?.entryId ?? p?.id) === cleanEntryId)
+          : null) ?? row ?? null
+        const moduleName = typeof liveRow?.moduleName === 'string' && liveRow.moduleName.trim()
+          ? liveRow.moduleName.trim()
+          : (typeof row?.moduleName === 'string' && row.moduleName.trim() ? row.moduleName.trim() : null)
+        const bundleName = typeof liveRow?.bundleName === 'string' && liveRow.bundleName.trim()
+          ? liveRow.bundleName.trim()
+          : (typeof liveRow?.bundle === 'string' && liveRow.bundle.trim() ? liveRow.bundle.trim() : null)
+        const patchId = typeof liveRow?.patchId === 'string' && liveRow.patchId.trim()
+          ? liveRow.patchId.trim()
+          : (typeof row?.patchId === 'string' && row.patchId.trim() ? row.patchId.trim() : null)
+        const backingBundle = (bundleName ? cachedBundles.get(bundleName) : null)
+          ?? (moduleName ? cachedBundles.get(moduleName) : null)
+          ?? null
+        const pkgName = backingBundle?.name ?? bundleName ?? moduleName ?? null
+        if (pkgName === RESERVED_CUA_BUNDLE) {
+          throw Object.assign(new Error(RESERVED_CUA_ERROR), { code: 'bot/refused' })
+        }
+        if (backingBundle) assertBundlePlatformSupported(backingBundle)
+
+        const catalogEntries = peekCatalog().entries
+        const targetId = pkgName ? fallbackBundleKeyFor(pkgName, catalogEntries) : `dsh:${cleanEntryId}`
+        const killIds = [...new Set([
+          targetId,
+          cleanEntryId,
+          moduleName,
+          bundleName,
+          patchId,
+          pkgName ? `dsh:${pkgName}` : null,
+          moduleName ? `dsh:${moduleName}` : null,
+        ].filter(Boolean))]
+        const version = liveRow?.version ?? row?.version ?? backingBundle?.version ?? null
+        const hasHashRule = () => hasHashKillRuleForTarget(killIds, pkgName)
+          || Boolean(moduleName && moduleName !== pkgName && hasHashKillRuleForTarget(killIds, moduleName))
+
+        let contentHash = null
+        let hashError = null
+        let hashedDir = null
+        let needsHash = hasHashRule()
+        if (needsHash) {
+          if (!pkgName) {
+            const errMsg = unverifiableMessage(new Error(`Plugin "${cleanEntryId}" cannot be resolved to an installed package directory for hash kill-list verification.`))
+            runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
+            throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+          }
+          const hashed = await contentHashForPackage(pkgName, backingBundle?.source ?? liveRow?.source ?? null, {
+            allowOversized: true,
+            requireInstalledDir: true,
+          })
+          contentHash = hashed.contentHash
+          hashError = hashed.hashError
+          hashedDir = hashed.dir ?? null
+        }
+        if (!needsHash && hasHashRule()) {
+          needsHash = true
+          if (!pkgName) {
+            const errMsg = unverifiableMessage(new Error(`Plugin "${cleanEntryId}" cannot be resolved to an installed package directory for hash kill-list verification.`))
+            runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
+            throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+          }
+          const hashed = await contentHashForPackage(pkgName, backingBundle?.source ?? liveRow?.source ?? null, {
+            allowOversized: true,
+            requireInstalledDir: true,
+          })
+          contentHash = hashed.contentHash
+          hashError = hashed.hashError
+          hashedDir = hashed.dir ?? null
+        }
+        // Final synchronous kill-list & hash-rule check in the same microtask turn as `setPluginEnabled(true)`.
+        if (!contentHash && hasHashRule()) {
+          const errMsg = unverifiableMessage(
+            hashError ?? new Error('Plugin files could not be verified against a hash revocation rule.'),
+            { shippedWithApp: backingBundle?.availability === 'installation' || isAsarPath(hashedDir) },
+          )
+          runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
+          throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+        }
+        if (hashError) {
+          const errMsg = unverifiableMessage(hashError, { shippedWithApp: backingBundle?.availability === 'installation' || isAsarPath(hashedDir) })
+          runtimeStatus.set(`plugin:${targetId}`, { status: 'unverifiable', error: errMsg })
+          throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+        }
+        const candidateIds = new Set(expandKillIds(killIds, { packageName: pkgName }))
+        if (moduleName && moduleName !== pkgName) {
+          for (const id of expandKillIds(killIds, { packageName: moduleName })) candidateIds.add(id)
+        }
+        for (const id of candidateIds) {
+          const hit = killListStore.evaluate({ id, version, contentHash })
+          if (hit) {
+            const errMsg = hit.reason
+              ? `Plugin disabled by the kill list: ${hit.reason}`
+              : 'Plugin disabled by the kill list.'
+            runtimeStatus.set(`plugin:${targetId}`, { status: 'killed', error: errMsg })
+            throw Object.assign(new Error(errMsg), { code: 'bot/refused' })
+          }
+        }
+
+        const res = await withReconcilePmMutation(() => pm.setPluginEnabled(cleanEntryId, true))
+        const app = res?.application ?? res?.outcome
+        if (app === 'applied' || app === 'overridden' || app === 'restart-required') {
+          clearBlockedStatusForKeys([targetId, ...(pkgName ? consentKeysForBundle(pkgName, peekCatalog().entries) : [])])
+          if (pkgName) {
+            enforcementDisabled.delete(pkgName)
+            if (app === 'restart-required') {
+              pendingRestartPackages.set(pkgName, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
+            } else {
+              pendingRestartPackages.delete(pkgName)
+            }
+          }
+        }
+        await refreshBundles()
+        return res
+      } finally {
+        hostMutationTracksExternalEvents -= 1
+      }
+    })
+  }
+
   rt.plugins = {
     registerBuiltin: registerBuiltinPlugin,
     registerNative: registerNativePlugin,
@@ -7134,6 +7302,7 @@ function oversizedConsentMessage(hashError) {
     reconcileSlot,
     reconcileAll,
     enableDshBundleGated,
+    enableDshPluginGated,
     getActiveMount: key => activeMounts.get(key) ?? null,
     getSlotActiveId: slot => activeMounts.get(`slot:${slot}`)?.slotTargetId ?? null,
     desiredSlotTarget,
