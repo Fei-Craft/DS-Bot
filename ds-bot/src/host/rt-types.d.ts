@@ -130,6 +130,10 @@ export interface HostRuntime {
   assertTeamWriteLease: any
   /** @owner src/host/mentions.js */
   assistantMentionRefs: any
+  /** @owner src/host/mcp-lazy.js */
+  attachFoldedMcpToToolSet: any
+  /** @owner src/host/mcp-lazy.js */
+  attachFoldedMcpToToolStep: any
   /** @owner src/host/delivery.js */
   attachLong: any
   /** @owner src/host/roster.js */
@@ -154,6 +158,8 @@ export interface HostRuntime {
   backgroundSweep: any
   /** @owner src/host/steer.js */
   backgroundWaitMs: any
+  /** @owner src/host/mcp-lazy.js */
+  beginLazyMcpAssembly: any
   /** @owner src/host/turns.js */
   beginPreparing: any
   /** @owner src/host/capabilities.js */
@@ -322,6 +328,8 @@ export interface HostRuntime {
   checkWorkVisibility: any
   /** @owner src/host/issue-report.js */
   claimIssueDraft: any
+  /** @owner src/host/mcp-lazy.js */
+  claimLazyMcpSnapshot: any
   /** @owner src/host/release-notes.js */
   claimReleaseNotes: any
   /** @owner src/host/im/index.js */
@@ -372,6 +380,8 @@ export interface HostRuntime {
   closeLocalAgentSession: any
   /** @owner src/host/handoffs.js */
   closeWork: any
+  /** @owner src/host/handoffs.js */
+  closeWorkAsync: any
   /** @owner src/host/cloud-auth.js */
   cloudAuthEndpoint: any
   /** @owner src/host/cloud-auth.js */
@@ -384,6 +394,8 @@ export interface HostRuntime {
   codeModeFor: any
   /** @owner src/host/bot-tasks.js */
   collectReissuedSourceIds: any
+  /** @owner src/host/handoffs.js */
+  commitStagedResultFile: any
   /** @owner src/host/computer/index.js */
   computerEndpoint: any
   /** @owner src/host/computer/index.js */
@@ -486,6 +498,10 @@ export interface HostRuntime {
   diagnostics: any
   /** @owner src/host/schedules.js */
   discardGroupSchedule: any
+  /** @owner src/host/mcp-lazy.js */
+  discardLazyMcpSlot: any
+  /** @owner src/host/handoffs.js */
+  discardStagedResultFile: any
   /** @owner src/host/providers.js */
   discoverModels: any
   /** @owner src/host/turns.js */
@@ -590,6 +606,8 @@ export interface HostRuntime {
   fileText: any
   /** @owner src/host/groups.js */
   filterGroupLines: any
+  /** @owner src/host/mcp-lazy.js */
+  filterLazyMcpDefinitions: any
   /** @owner src/host/bot-tasks.js */
   findAdmittedForSend: any
   /** @owner src/host/store.js */
@@ -606,6 +624,8 @@ export interface HostRuntime {
   folderAt: any
   /** @owner src/host/folders.js */
   folderEndpoint: any
+  /** @owner src/host/mcp-lazy.js */
+  foldLazyMcpAssembly: any
   /** @owner src/host/parts.js */
   followEngine: any
   /** @owner src/host/parts.js */
@@ -878,6 +898,8 @@ export interface HostRuntime {
   isHiddenBotWorkTurn: any
   /** @owner src/host/session-pool.js */
   isIdleUnloading: any
+  /** @owner src/host/mcp-lazy.js */
+  isLazyMcpEnabled: any
   /** @owner src/host/local-agents/index.js */
   isLocalAgentAvailable: any
   /** @owner src/host/local-agents/index.js */
@@ -940,6 +962,8 @@ export interface HostRuntime {
   jobEndpoint: any
   /** @owner src/host/groups.js */
   keepGroupLine: any
+  /** @owner src/host/handoffs.js */
+  keepResultAsync: any
   /** @owner src/host/handoffs.js */
   keepResultFile: any
   /** @owner src/host/roster.js */
@@ -1774,6 +1798,8 @@ export interface HostRuntime {
   stopBlockedPartRuns: any
   /** @owner src/host/turns.js */
   stopChat: any
+  /** @owner src/host/im/index.js */
+  stopIm: any
   /** @owner src/host/bot-tasks.js */
   stopMemberRoomTasks: any
   /** @owner src/host/groups.js */

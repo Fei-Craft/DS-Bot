@@ -2918,8 +2918,16 @@ export function install(rt) {
   let pendingPumpAll = false
   const pendingBotIds = new Set()
   const pendingWorkIds = new Set()
-  /** @type {Set<string>} workIds currently awaiting async `attachLong` before SQLite settlement */
-  const pendingAttachWorks = new Set()
+  /** @type {Map<string, number>} workIds -> refcount currently awaiting async `attachLong`/pre-staging before SQLite settlement */
+  const pendingAttachWorks = new Map()
+  const retainPendingAttach = (workId) => {
+    pendingAttachWorks.set(workId, (pendingAttachWorks.get(workId) ?? 0) + 1)
+  }
+  const releasePendingAttach = (workId) => {
+    const next = (pendingAttachWorks.get(workId) ?? 0) - 1
+    if (next <= 0) pendingAttachWorks.delete(workId)
+    else pendingAttachWorks.set(workId, next)
+  }
   /** @type {Map<string, number>} workId -> refcount of in-flight dispatches (scheduler, direct continuation, adopt) */
   const dispatchingWorkCounts = new Map()
   const beginWorkDispatch = (workId) => {
@@ -4863,11 +4871,12 @@ export function install(rt) {
 
       let preAttachedLong
       let preAttachText
+      let preStagedResultRef
+      let preStagedResultText
       if (status?.status === 'completed'
         && status.yielded !== true
         && latest.kind !== 'foreground'
-        && !hasPendingOtherContinuation(latest)
-        && typeof rt.attachLong === 'function') {
+        && !hasPendingOtherContinuation(latest)) {
         const preOpenReqWaits = latestDb.listWaits({ workId, status: 'open' }).some(w => w.required)
         const preRevisionChanged = latest.claimedRevision != null && latest.revision !== latest.claimedRevision
         const preSenderName = rt.botOf?.(latest.botId)?.name ?? 'The other Bot'
@@ -4875,26 +4884,58 @@ export function install(rt) {
         const candidateFullText = !preOpenReqWaits && !preRevisionChanged
           ? (rt.answerText?.(workId, preRawText, preSenderName, { consume: false }) ?? preRawText)
           : ''
-        if (candidateFullText.length > MESSAGE_INLINE_MAX) {
-          preAttachText = candidateFullText
-          pendingAttachWorks.add(workId)
+        const preParentWork = latest.parentWorkId ? latestDb.getWork(latest.parentWorkId) : undefined
+        const preNeedsResultFile = preParentWork !== undefined && preParentWork.kind !== 'foreground'
+        const needsAttach = candidateFullText.length > MESSAGE_INLINE_MAX && typeof rt.attachLong === 'function'
+        const needsResultStage = preNeedsResultFile
+          && candidateFullText.length > TEXT_KEPT
+          && (typeof rt.keepResultAsync === 'function' || typeof rt.keepResultFile === 'function')
+        if (needsAttach || needsResultStage) {
+          retainPendingAttach(workId)
           try {
-            preAttachedLong = await rt.attachLong(candidateFullText, `Answer from ${preSenderName}.txt`)
-          } catch (error) {
-            rt.warn?.('ds-bot: attaching long recovered answer for %s failed: %s', workId, error?.message ?? error)
+            const [attached, stagedRef] = await Promise.all([
+              needsAttach
+                ? rt.attachLong(candidateFullText, `Answer from ${preSenderName}.txt`).catch((error) => {
+                    rt.warn?.('ds-bot: attaching long recovered answer for %s failed: %s', workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+              needsResultStage
+                ? (typeof rt.keepResultAsync === 'function'
+                    ? rt.keepResultAsync(workId, candidateFullText, { stage: true })
+                    : Promise.resolve().then(() => rt.keepResultFile(workId, candidateFullText))
+                  ).catch((error) => {
+                    rt.warn?.('ds-bot: staging recovered result file for %s failed: %s', workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+            ])
+            if (attached !== undefined) {
+              preAttachedLong = attached
+              preAttachText = candidateFullText
+            }
+            if (stagedRef !== undefined) {
+              preStagedResultRef = stagedRef
+              preStagedResultText = candidateFullText
+            }
           } finally {
-            pendingAttachWorks.delete(workId)
+            releasePendingAttach(workId)
           }
           if (disposed || isStopped(latestDb) || rt.readOnly?.() !== undefined || !hasDispatchLease(latestDb, dispatchLease)) {
+            if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
             return { requeued: false, reason: 'stopped' }
           }
           if (isWorkDispatching(workId) || adoptionRecoveryProtects(workId, latestDb) || rt.isAdoptingLiveWork?.() === true || pendingAttachWorks.has(workId) || pendingTurnVerifications.has(workId) || stoppingWorkIds.has(workId)) {
+            if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
             return { requeued: false, reason: 'in_flight' }
           }
         }
       }
 
       let reconciled
+      let reconciledUsedStagedRef = false
+      let reconciledNeedsResultFile = false
+      let reconciledFullText
       try {
         reconciled = latestDb.transaction(() => {
           const current = latestDb.getWork(workId)
@@ -4916,8 +4957,10 @@ export function install(rt) {
             : status
           let reconcileDelivery = effectiveStatus
           let reconcileResultMeta
-          let reconcileResolveResultRef
+          let reconcileResultRef
           let reconcileOrigLength
+          let reconcileNeedsResultFile = false
+          let reconcileFullText
           if (current.kind !== 'foreground' && (effectiveStatus.status === 'completed' || effectiveStatus.status === 'failed')) {
             if (effectiveStatus.status === 'completed') {
               const openReqWaits = latestDb.listWaits({ workId, status: 'open' }).some(w => w.required)
@@ -4954,14 +4997,16 @@ export function install(rt) {
                 const fullText = rt.answerText?.(workId, rawAssistantText, senderName, { consume: false }) ?? rawAssistantText
                 const parentWork = current.parentWorkId ? latestDb.getWork(current.parentWorkId) : undefined
                 const needsResultFile = parentWork !== undefined && parentWork.kind !== 'foreground'
+                reconcileNeedsResultFile = needsResultFile && fullText.length > TEXT_KEPT
+                reconcileFullText = fullText
                 reconcileOrigLength = fullText.length > TEXT_KEPT ? fullText.length : undefined
                 const longForResult = preAttachedLong !== undefined && fullText === preAttachText ? preAttachedLong : undefined
                 const summaryText = fullText !== '' ? headOf(fullText, TEXT_KEPT) : undefined
                 reconcileDelivery = summaryText !== undefined
                   ? { ...effectiveStatus, assistantText: summaryText }
                   : effectiveStatus
-                if (needsResultFile && typeof rt.keepResultFile === 'function') {
-                  reconcileResolveResultRef = () => rt.keepResultFile(workId, fullText)
+                if (needsResultFile && preStagedResultRef !== undefined && fullText === preStagedResultText) {
+                  reconcileResultRef = preStagedResultRef
                 }
                 reconcileResultMeta = {
                   ...buildTerminalResultMeta(latestDb, current, 'done', fullText, undefined, longForResult),
@@ -4980,10 +5025,13 @@ export function install(rt) {
             autoSettle: true,
             expectedClaimToken: snapshot.claimToken,
             expectedDeliveryKey: snapshot.activeDeliveryKey,
-            ...(reconcileResolveResultRef !== undefined ? { resolveResultRef: reconcileResolveResultRef } : {}),
+            ...(reconcileResultRef !== undefined ? { resultRef: reconcileResultRef } : {}),
             ...(reconcileResultMeta !== undefined ? { resultMeta: reconcileResultMeta } : {}),
           })
           if (result?.settled) {
+            reconciledUsedStagedRef = reconcileResultRef !== undefined
+            reconciledNeedsResultFile = reconcileNeedsResultFile
+            reconciledFullText = reconcileFullText
             rt.answerText?.(workId, '', '', { consume: true })
             if (reconcileOrigLength !== undefined) {
               try {
@@ -5005,8 +5053,19 @@ export function install(rt) {
           return result
         })
       } catch (error) {
+        if (preStagedResultRef !== undefined) void rt.discardStagedResultFile?.(workId, preStagedResultRef)
         if (isStopped(latestDb) || isWriteLeaseLossError(error)) return { requeued: false, reason: 'stopped' }
         throw error
+      }
+      if (reconciled?.settled === true && reconciledUsedStagedRef && preStagedResultRef !== undefined) {
+        rt.commitStagedResultFile?.(workId, preStagedResultRef, preStagedResultText)
+      } else {
+        if (preStagedResultRef !== undefined) {
+          void rt.discardStagedResultFile?.(workId, preStagedResultRef)
+        }
+        if (reconciled?.settled === true && reconciledNeedsResultFile && reconciledFullText !== undefined) {
+          rt.commitStagedResultFile?.(workId, undefined, reconciledFullText)
+        }
       }
 
       if (!reconciled || reconciled.action === 'stale_snapshot') {
@@ -6392,8 +6451,11 @@ export function install(rt) {
           const parentWork = work.parentWorkId ? coordDb.getWork(work.parentWorkId) : undefined
           const needsResultFile = parentWork !== undefined && parentWork.kind !== 'foreground'
           const origLength = fullText.length > TEXT_KEPT ? fullText.length : undefined
-          const finalizeDone = (long) => {
-            if (isStopped(rt.coordDb)) return
+          const finalizeDone = (long, stagedResultRef) => {
+            if (isStopped(rt.coordDb)) {
+              if (stagedResultRef !== undefined) void rt.discardStagedResultFile?.(active.workId, stagedResultRef)
+              return
+            }
             const forceSettleSnapshotValid = () => {
               const latest = rt.coordDb.getWork(active.workId)
               if (!latest || ['done', 'failed', 'stopped', 'paused', 'needs_verification'].includes(latest.status)) return false
@@ -6426,52 +6488,87 @@ export function install(rt) {
                       expectedInboxSeq: active.claimedInboxSeq,
                     }
                   : { force: true })
-            const res = rt.coordDb.transaction(() => {
-              if (active.forceSettle ? !forceSettleSnapshotValid() : !activeClaimOwnsWork(rt.coordDb, active)) {
-                return { settled: false }
-              }
-              ackExactDeliveryIfNeeded(rt.coordDb, active, event.turn)
-              const settled = rt.coordDb.settleWork({
-                workId: active.workId,
-                outcome: 'done',
-                ...settleAuth,
-                ...(deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
-                summary: headOf(fullText, TEXT_KEPT),
-                ...(needsResultFile && typeof rt.keepResultFile === 'function'
-                  ? { resolveResultRef: () => rt.keepResultFile(active.workId, fullText) }
-                  : {}),
-                resultMeta: {
-                  ...buildResultMeta('done', fullText, undefined, long),
-                  ...(origLength !== undefined ? { resultLength: origLength } : {}),
-                },
-              })
-              if (settled.settled && origLength !== undefined) {
-                try {
-                  rt.coordDb.updateApiMeta?.(active.workId, { resultLength: origLength })
-                } catch (error) {
-                  warnPersistenceError(rt, `updating apiMeta resultLength for ${active.workId}`, error, { disposed })
+            let res
+            try {
+              res = rt.coordDb.transaction(() => {
+                if (active.forceSettle ? !forceSettleSnapshotValid() : !activeClaimOwnsWork(rt.coordDb, active)) {
+                  return { settled: false }
                 }
+                ackExactDeliveryIfNeeded(rt.coordDb, active, event.turn)
+                const settled = rt.coordDb.settleWork({
+                  workId: active.workId,
+                  outcome: 'done',
+                  ...settleAuth,
+                  ...(deliveryAckThroughSeq(active) !== undefined ? { ackThroughSeq: deliveryAckThroughSeq(active) } : {}),
+                  summary: headOf(fullText, TEXT_KEPT),
+                  ...(stagedResultRef !== undefined ? { resultRef: stagedResultRef } : {}),
+                  resultMeta: {
+                    ...buildResultMeta('done', fullText, undefined, long),
+                    ...(origLength !== undefined ? { resultLength: origLength } : {}),
+                  },
+                })
+                if (settled.settled && origLength !== undefined) {
+                  try {
+                    rt.coordDb.updateApiMeta?.(active.workId, { resultLength: origLength })
+                  } catch (error) {
+                    warnPersistenceError(rt, `updating apiMeta resultLength for ${active.workId}`, error, { disposed })
+                  }
+                }
+                return settled
+              })
+            } catch (error) {
+              if (stagedResultRef !== undefined) void rt.discardStagedResultFile?.(active.workId, stagedResultRef)
+              if (isStopped(rt.coordDb) || isWriteLeaseLossError(error)) return
+              throw error
+            }
+            if (res.settled) {
+              if (stagedResultRef !== undefined || needsStageResult) {
+                rt.commitStagedResultFile?.(active.workId, stagedResultRef, fullText)
               }
-              return settled
-            })
-            if (res.settled) emitWorkSettled({ outcome: 'done', ...res })
+              emitWorkSettled({ outcome: 'done', ...res })
+            } else if (stagedResultRef !== undefined) {
+              void rt.discardStagedResultFile?.(active.workId, stagedResultRef)
+            }
             queueMicrotask(() => void kickScheduler())
           }
-          if (fullText.length > MESSAGE_INLINE_MAX && typeof rt.attachLong === 'function') {
-            pendingAttachWorks.add(active.workId)
-            void rt.attachLong(fullText, `Answer from ${senderName}.txt`)
-              .then((long) => {
-                pendingAttachWorks.delete(active.workId)
-                finalizeDone(long)
-              })
-              .catch((error) => {
-                pendingAttachWorks.delete(active.workId)
-                rt.warn?.('ds-bot: attaching long answer for %s failed: %s', active.workId, error?.message ?? error)
-                finalizeDone(undefined)
-              })
+          const needsAttachLong = fullText.length > MESSAGE_INLINE_MAX && typeof rt.attachLong === 'function'
+          const needsStageResult = needsResultFile
+            && fullText.length > TEXT_KEPT
+            && (typeof rt.keepResultAsync === 'function' || typeof rt.keepResultFile === 'function')
+          if (needsAttachLong || needsStageResult) {
+            retainPendingAttach(active.workId)
+            let released = false
+            const releaseOnce = () => {
+              if (released) return
+              released = true
+              releasePendingAttach(active.workId)
+            }
+            void Promise.all([
+              needsAttachLong
+                ? rt.attachLong(fullText, `Answer from ${senderName}.txt`).catch((error) => {
+                    rt.warn?.('ds-bot: attaching long answer for %s failed: %s', active.workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+              needsStageResult
+                ? (typeof rt.keepResultAsync === 'function'
+                    ? rt.keepResultAsync(active.workId, fullText, { stage: true })
+                    : Promise.resolve().then(() => rt.keepResultFile(active.workId, fullText))
+                  ).catch((error) => {
+                    rt.warn?.('ds-bot: staging result file for %s failed: %s', active.workId, error?.message ?? error)
+                    return undefined
+                  })
+                : undefined,
+            ]).then(([long, stagedResultRef]) => {
+              releaseOnce()
+              finalizeDone(long, stagedResultRef)
+            }).catch((error) => {
+              releaseOnce()
+              rt.warn?.('ds-bot: settling long answer for %s failed: %s', active.workId, error?.message ?? error)
+            })
             return
           }
-          finalizeDone(undefined)
+          finalizeDone(undefined, undefined)
           return
         }
       }
@@ -6713,7 +6810,7 @@ export function install(rt) {
       // (duplicate delivery): fail closed to `needs_verification` and unblock waiting parents (#2808).
       if (rechecked?.status === 'queued' && agent.status !== 'running') {
         const paused = coordDb.transaction(() => {
-          if (!snapshotStillMatches()) return undefined
+          if (!snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return undefined
           return coordDb.pauseWork(work.workId, {
             status: 'needs_verification',
             reason: 'parked_delivery_missing_from_inbox',
@@ -6731,7 +6828,7 @@ export function install(rt) {
         return { adopted: false, woken: false, paused }
       }
       const reconciled = coordDb.transaction(() => {
-        if (!snapshotStillMatches()) return { action: 'stale_snapshot' }
+        if (!snapshotStillMatches() || pendingAttachWorks.has(work.workId)) return { action: 'stale_snapshot' }
         return coordDb.reconcileDeliveryStatus({
           workId: work.workId,
           deliveryStatus: rechecked,
