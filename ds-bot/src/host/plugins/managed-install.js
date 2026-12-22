@@ -169,15 +169,20 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     }
   }
 
-  async function finishInstall(root, records, record) {
+  async function syncPublished(root, record) {
     // The index is visible after rename. Keep both snapshots until the directory entry is durable.
     try {
       await syncIndexDirectory(root)
     } catch {
       return { ...record, durabilityPending: true }
     }
-    await cleanSnapshots(root, records)
     return record
+  }
+
+  async function finishInstall(root, records, record) {
+    const published = await syncPublished(root, record)
+    if (!published.durabilityPending) await cleanSnapshots(root, records)
+    return published
   }
 
   async function install(root, { path, fingerprint, sourceId, confirmMigration, expectedGeneration }, signal) {
@@ -196,12 +201,28 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     if (samePath && prior !== samePath) throw new Error('Plugin source already registered')
     if (expectedGeneration !== undefined) checkGeneration(prior, expectedGeneration)
     if (prior && samePath && prior.fingerprint === fingerprint) {
+      const repairing = sourceId !== undefined && expectedGeneration !== undefined
+      let verified = false
       try {
         await verify(root, prior, signal)
-        return finishInstall(root, records, prior)
+        verified = true
       } catch (error) {
         signal?.throwIfAborted()
-        if (!sourceId || expectedGeneration === undefined) throw error
+        if (!repairing) throw error
+      }
+      if (verified) {
+        if (repairing) {
+          const components = componentsFor(preview, sourceId, records, await occupied())
+          if (components.some((item, i) => item.conflict !== prior.components[i].conflict)) {
+            prior.components = components
+            prior.generation++
+            const available = new Set(components.filter(item => !item.conflict).map(item => item.key))
+            prior.grants = prior.grants.filter(grant => available.has(grant.component))
+              .map(grant => ({ ...grant, generation: prior.generation }))
+            await commit(root, records, signal)
+          }
+        }
+        return finishInstall(root, records, prior)
       }
     }
     if (prior) {
@@ -247,8 +268,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     record.grants = grants
     record.generation++
     await commit(root, records, signal)
-    await syncDirRequired(root)
-    return record
+    return syncPublished(root, record)
   }
 
   async function verify(root, record, signal) {

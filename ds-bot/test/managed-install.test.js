@@ -278,6 +278,49 @@ test('a damaged snapshot needs the original record for repair and loses all gran
   assert.deepEqual(await store.recover(), [repaired])
 })
 
+test('grant publication returns the visible generation when directory sync fails, including revocation', async t => {
+  const { store, open, candidate } = await fixture(t)
+  const first = await store.install(await candidate('a'))
+  const failing = open({ syncIndexDirectory: async () => { throw new Error('directory sync failed') } })
+  let previous = first
+  for (const grants of [[grant(first)], []]) {
+    const request = { ...current(previous), grants }
+    const result = await failing.setGrants(request)
+    assert.equal(result.durabilityPending, true)
+    assert.equal(result.generation, previous.generation + 1)
+    const [visible] = await store.list()
+    assert.deepEqual(result, { ...visible, durabilityPending: true })
+    assert.deepEqual(visible.grants, grants)
+    await assert.rejects(store.setGrants(request), /Stale/)
+    previous = visible
+  }
+  assert.deepEqual(await store.recover(), [previous])
+})
+
+test('explicit unchanged repair refreshes conflicts without reviving grants or replacing the snapshot', async t => {
+  const { open, candidate } = await fixture(t)
+  const occupied = []
+  const store = open({ occupied: () => occupied })
+  const input = await candidate('a', ['review', 'notes'])
+  const first = await store.install(input)
+  const approved = await store.setGrants({ ...current(first), grants: [grant(first), { ...grant(first), component: item(first, 'notes').key }] })
+  occupied.push({ id: 'review', owner: 'manual' })
+  assert.deepEqual(await store.install(input), approved)
+  const blocked = await store.install({ ...input, ...current(approved) })
+  assert.equal(item(blocked, 'review').conflict, 'manual')
+  assert.equal(blocked.generation, approved.generation + 1)
+  assert.equal(blocked.snapshot, approved.snapshot)
+  assert.deepEqual(blocked.grants, [{ ...approved.grants[1], generation: blocked.generation }])
+  assert.deepEqual(await open().list(), [blocked])
+  assert.deepEqual(await store.install({ ...input, ...current(blocked) }), blocked)
+  occupied.pop()
+  const available = await store.install({ ...input, ...current(blocked) })
+  assert.deepEqual(available.components, first.components)
+  assert.equal(available.grants.length, 1)
+  assert.equal(available.grants[0].component, item(first, 'notes').key)
+  assert.deepEqual(await store.recover(), [available])
+})
+
 test('directory flush failure after publication reports the current generation and keeps both snapshots', async t => {
   const { root, candidate, store, open } = await fixture(t)
   const first = await store.install(await candidate('a'))
