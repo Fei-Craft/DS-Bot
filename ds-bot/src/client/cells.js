@@ -730,7 +730,7 @@ export function GroupMessage({ bot, text, texts = [text], files, openFile, room,
   const visibleTexts = (Array.isArray(texts) ? texts : []).filter(entry => typeof entry === 'string' && entry !== '')
   const safeFiles = Array.isArray(files) ? files.filter(file => file !== null && typeof file === 'object') : []
   const fileList = presentedFiles(safeFiles).filter(file => file !== null && typeof file === 'object')
-  const groupFiles = useMemo(() => ({ changes, files }), [changes, files])
+  const groupFiles = useMemo(() => ({ changes, files, workDir: room?.workDir }), [changes, files, room?.workDir])
   const filesOnly = visibleTexts.length === 0 && fileList.length > 0
   const fileCards = fileList.length > 0 ? h(PresentedFiles, { files: fileList, openFile, actions }) : null
   return h('div', { ref, className: 'bt-group-msg', 'data-bot-id': safeBot.id, ...messageAnchor(anchorSessionId, turn, 'response', messageId, messageIds) },

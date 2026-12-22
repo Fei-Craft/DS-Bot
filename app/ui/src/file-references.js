@@ -250,19 +250,43 @@ export function isInlineCodeFilePath(raw) {
 
 // A group reply can describe a different workspace from the room. Resolve
 // shorthand only from that reply, never from another Bot or a previous post.
-export function groupFileMentions({ changes, files }) {
-  const names = new Map()
+export function groupFileMentions({ changes, files, workDir }) {
   const changed = Array.isArray(changes?.files) ? changes.files : []
-  // The host caps change summaries. An omitted file might have the same name.
-  if (changes?.total > changed.length) return names
-  for (const file of [...changed, ...(Array.isArray(files) ? files : [])]) {
+  const delivered = Array.isArray(files) ? files : []
+  const candidates = new Map()
+  // Keep the two forms separate. Two different absolute paths must never
+  // collapse just because both also match a relative path in the reply.
+  const collect = (file, delivery) => {
     const path = file?.path
-    if (typeof path !== 'string' || !path.trim()) continue
-    const base = basenameOf(path)
-    if (!base) continue
-    const prior = names.get(base)
-    if (prior === undefined) names.set(base, { path })
-    else if (prior?.path !== path) names.set(base, null)
+    if (typeof path !== 'string' || !path.trim()) return
+    const key = normalizeSlashPath(path).path.replace(/^\.\//, '')
+    const base = basenameOf(key)
+    if (!base) return
+    const candidate = candidates.get(base) ?? {}
+    const form = key.startsWith('/') || WINDOWS_DRIVE_RE.test(key) ? 'absolute' : 'relative'
+    if (candidate[form]?.key !== key) {
+      if (candidate[form]) candidate.ambiguous = true
+      candidate[form] = { path, key }
+    }
+    if (delivery) candidate.delivered = true
+    candidates.set(base, candidate)
+  }
+  for (const file of changed) collect(file, false)
+  for (const file of delivered) collect(file, true)
+
+  const names = new Map()
+  const root = typeof workDir === 'string' && workDir ? normalizeSlashPath(workDir).path.replace(/\/$/, '') : undefined
+  for (const [name, { absolute, relative, ambiguous, delivered }] of candidates) {
+    // Truncation only invalidates change-only shortcuts. Deliveries are complete.
+    if (ambiguous || (!delivered && changes?.total > changed.length)) continue
+    if (absolute && relative) {
+      const suffix = relative.key
+      if (suffix.startsWith('~/') || suffix.split('/').includes('..')) continue
+      if (root !== undefined) {
+        if (absolute.key !== `${root}/${suffix}`) continue
+      } else if (!suffix.includes('/') || !absolute.key.endsWith(`/${suffix}`)) continue
+    }
+    names.set(name, { path: (absolute ?? relative).path })
   }
   return names
 }

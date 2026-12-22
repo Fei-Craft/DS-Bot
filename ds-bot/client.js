@@ -82491,7 +82491,7 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files, openFile, room
   const visibleTexts = (Array.isArray(texts2) ? texts2 : []).filter((entry) => typeof entry === "string" && entry !== "");
   const safeFiles = Array.isArray(files) ? files.filter((file) => file !== null && typeof file === "object") : [];
   const fileList = presentedFiles(safeFiles).filter((file) => file !== null && typeof file === "object");
-  const groupFiles = (0, import_react67.useMemo)(() => ({ changes, files }), [changes, files]);
+  const groupFiles = (0, import_react67.useMemo)(() => ({ changes, files, workDir: room2?.workDir }), [changes, files, room2?.workDir]);
   const filesOnly = visibleTexts.length === 0 && fileList.length > 0;
   const fileCards = fileList.length > 0 ? (0, import_react67.createElement)(PresentedFiles, { files: fileList, openFile, actions }) : null;
   return (0, import_react67.createElement)(

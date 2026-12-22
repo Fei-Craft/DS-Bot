@@ -2111,3 +2111,56 @@ test('group inline filenames resolve only against this reply, preserving line ra
     } finally { other.unmount() }
   }
 })
+
+test('a truncated group change list still resolves unique deliveries but not change-only names (#4455)', () => {
+  const groupFiles = {
+    changes: { total: 10, files: [{ path: 'src/only.js' }, { path: 'test/conflict.js' }] },
+    files: [{ path: 'out/summary.js' }, { path: 'src/conflict.js' }],
+  }
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: '`only.js` `summary.js` `conflict.js`', groupFiles, onOpenFile: () => {},
+  }))
+  try {
+    assert.deepEqual(Array.from(view.host.querySelectorAll('.dsb-file-ref'), el => el.getAttribute('data-file-ref')), ['out/summary.js'])
+  } finally { view.unmount() }
+})
+
+test('group relative and absolute paths agree only on complete path segments (#4455)', async () => {
+  const opened = []
+  const groupFiles = {
+    changes: { files: [
+      { path: 'src/summary.js' }, { path: 'lib\\win.js' }, { path: 'src/other.js' },
+      { path: '/left/src/shared.js' }, { path: 'a/b/short.js' }, { path: 'ui/partial.js' },
+    ] },
+    files: [
+      { path: '/work/src/summary.js' }, { path: 'C:\\work\\lib\\win.js' }, { path: '/work/mysrc/other.js' },
+      { path: '/right/src/shared.js' }, { path: 'b/short.js' }, { path: 'ui\\partial.js' },
+    ],
+  }
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: '`summary.js:7` `win.js` `other.js` `shared.js` `short.js` `partial.js`',
+    groupFiles, onOpenFile: target => opened.push(target),
+  }))
+  try {
+    for (const chip of view.host.querySelectorAll('.dsb-file-ref')) await React.act(async () => { clickEl(chip) })
+    assert.deepEqual(plain(opened), [
+      { path: '/work/src/summary.js', line: 7 },
+      { path: 'C:\\work\\lib\\win.js' },
+      { path: 'ui/partial.js' },
+    ])
+  } finally { view.unmount() }
+})
+
+test('a known group root rules out an absolute namesake in a different project (#4455)', () => {
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: '`summary.js` `report.js`', onOpenFile: () => {},
+    groupFiles: {
+      workDir: '/work/',
+      changes: { files: [{ path: 'src/summary.js' }, { path: 'src/report.js' }] },
+      files: [{ path: '/other/src/summary.js' }, { path: '/work/src/report.js' }],
+    },
+  }))
+  try {
+    assert.deepEqual(Array.from(view.host.querySelectorAll('.dsb-file-ref'), el => el.getAttribute('data-file-ref')), ['/work/src/report.js'])
+  } finally { view.unmount() }
+})
