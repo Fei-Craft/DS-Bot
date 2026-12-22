@@ -23,6 +23,8 @@ export const USER_CARD_TOOLS = new Set([
   'show_view',
   'request_secret',
   'request_connector',
+  'approve_agent_action',
+  'exit_plan_mode',
 ])
 
 export function cleanImFilterPrompt(value) {
@@ -43,7 +45,7 @@ export const IM_REPLY_GATE_SYSTEM = [
   'Built-in rules (result-oriented):',
   '- SEND ({"send":true}):',
   '  1. Final answers, direct responses to the user, summaries, conclusions, or deliverables (including replies carrying images, files, or display views).',
-  '  2. Important blockers, errors, or context explaining a question/approval card presented to the user (prompts_user_card_in_same_step: true).',
+  '  2. Important blockers, errors, or context explaining a question/approval card presented to the user (including when prompts_user_card_in_same_step is true, or when the reply explicitly explains why user approval/confirmation is needed before a risky action).',
   '  3. Direct conversational replies when the message itself is the complete response (has_work_tool_calls_in_same_step: false).',
   '- SKIP ({"send":false}):',
   '  1. Pre-tool announcements or start acknowledgements emitted right before running work tools (has_work_tool_calls_in_same_step: true, e.g. "Got it, let me check the logs…", "好，我先查一下代码…", "我先派给某 Bot 处理…").',
@@ -81,12 +83,14 @@ export function parseReplyGateDecision(rawText) {
   return { send: parsed.send }
 }
 
-function clipMiddle(text, limit) {
+export function clipMiddle(text, limit) {
   const str = String(text ?? '')
   if (str.length <= limit) return str
+  const points = [...str]
+  if (points.length <= limit) return str
   const head = Math.ceil(limit * 0.65)
   const tail = Math.max(0, limit - head - 15)
-  return `${str.slice(0, head)}\n…[truncated]…\n${str.slice(str.length - tail)}`
+  return `${points.slice(0, head).join('')}\n…[truncated]…\n${tail > 0 ? points.slice(points.length - tail).join('') : ''}`
 }
 
 export function buildReplyGateInput({
@@ -155,77 +159,83 @@ export async function judgeImOutboundReply(rt, {
   signal,
 }) {
   const warnOpen = (reason) => {
-    rt.warn?.('ds-bot: im reply filter fail-open on %s (%s): %s', connId, chatKey, reason)
+    try {
+      rt.warn?.('ds-bot: im reply filter fail-open on %s (%s): %s', connId, chatKey, reason)
+    } catch {}
     return { send: true, fallback: reason }
   }
 
-  if (typeof rt.ctx?.llm?.stream !== 'function' && typeof rt.assembleLlm !== 'function') {
-    return warnOpen('llm service unavailable')
-  }
-
-  let ref
   try {
-    ref = rt.state?.prefs?.imReplyModel || await rt.defaultBotModel?.()
-  } catch (error) {
-    return warnOpen(error?.message ?? 'could not resolve default model')
-  }
-  if (!ref || rt.isLocalAgentRef?.(ref) === true) {
-    return warnOpen('no API model configured for IM reply filtering')
-  }
-  const route = splitRef(ref)
-  if (route === undefined || rt.isLocalAgentRoute?.(route.provider) === true) {
-    return warnOpen(`invalid model ref ${String(ref)}`)
-  }
-
-  const redact = (value) => {
-    let next = String(value ?? '')
-    if (sessionId !== undefined && typeof rt.redactGroupVault === 'function') {
-      next = rt.redactGroupVault(sessionId, next) ?? next
+    const llm = rt.ctx?.llm
+    if (typeof llm?.stream !== 'function' && typeof rt.assembleLlm !== 'function') {
+      return warnOpen('llm service unavailable')
     }
-    if (typeof rt.redactSecrets === 'function') {
-      next = rt.redactSecrets(next)
+
+    const ref = rt.state?.prefs?.imReplyModel || await rt.defaultBotModel?.()
+    if (!ref || rt.isLocalAgentRef?.(ref) === true) {
+      return warnOpen('no API model configured for IM reply filtering')
     }
-    return next
-  }
+    const route = splitRef(ref)
+    if (route === undefined || rt.isLocalAgentRoute?.(route.provider) === true) {
+      return warnOpen(`invalid model ref ${String(ref)}`)
+    }
 
-  const promptText = buildReplyGateInput({
-    chatKind,
-    speaker,
-    itemKind,
-    body,
-    customPrompt,
-    hasWorkToolCallsInStep,
-    promptsUserCardInStep,
-    roomRouteKind,
-    hasAttachments,
-    sentInRound,
-    recentLines,
-    redact,
-  })
+    // Ensure the secret redactor is hydrated before any transcript text crosses
+    // to an auxiliary provider; if loading secrets fails, fail open without
+    // sending unredacted context to the filter model.
+    if (typeof rt.loadSecrets === 'function') {
+      await rt.loadSecrets()
+    }
+    if (signal?.aborted) return { send: false, aborted: true }
 
-  const timeoutMs = Number.isFinite(rt.config?.imReplyGateTimeoutMs) && rt.config.imReplyGateTimeoutMs > 0
-    ? rt.config.imReplyGateTimeoutMs
-    : IM_REPLY_GATE_TIMEOUT_MS
-  const timeoutSignal = AbortSignal.timeout(timeoutMs)
-  const callSignal = signal === undefined ? timeoutSignal : AbortSignal.any([signal, timeoutSignal])
+    const redact = (value) => {
+      let next = String(value ?? '')
+      if (sessionId !== undefined && typeof rt.redactGroupVault === 'function') {
+        next = rt.redactGroupVault(sessionId, next) ?? next
+      }
+      if (typeof rt.redactSecrets === 'function') {
+        next = rt.redactSecrets(next)
+      }
+      return next
+    }
 
-  let info
-  if (typeof rt.ctx?.llm?.resolveModelInfo === 'function') {
-    info = await rt.ctx.llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
-  }
-  const efforts = info?.reasoning?.efforts ?? []
-  const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts.at(0)?.id
-  const needsReasoningBudget = effort !== undefined && effort !== 'off'
-  const targetBudget = needsReasoningBudget ? GATE_REASONING_MAX_TOKENS : GATE_MAX_TOKENS
-  const maxTokens = Math.max(64, Math.min(info?.defaultMaxTokens ?? targetBudget, targetBudget))
+    const promptText = buildReplyGateInput({
+      chatKind,
+      speaker,
+      itemKind,
+      body,
+      customPrompt,
+      hasWorkToolCallsInStep,
+      promptsUserCardInStep,
+      roomRouteKind,
+      hasAttachments,
+      sentInRound,
+      recentLines,
+      redact,
+    })
 
-  const messages = [createUserMessage({ content: [{ type: 'text', text: promptText }], source: { kind: 'user' } })]
-  if (sessionId !== undefined) {
-    rt.tagUsage?.(messages, { sessionId, kind: 'im-reply-gate' })
-  }
-  const gateSessionId = stableCacheKey('im-reply-gate', connId, chatKey)
+    const timeoutMs = Number.isFinite(rt.config?.imReplyGateTimeoutMs) && rt.config.imReplyGateTimeoutMs > 0
+      ? rt.config.imReplyGateTimeoutMs
+      : IM_REPLY_GATE_TIMEOUT_MS
+    const timeoutSignal = AbortSignal.timeout(timeoutMs)
+    const callSignal = signal === undefined ? timeoutSignal : AbortSignal.any([signal, timeoutSignal])
 
-  try {
+    let info
+    if (typeof llm?.resolveModelInfo === 'function') {
+      info = await llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
+    }
+    const efforts = info?.reasoning?.efforts ?? []
+    const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts.at(0)?.id
+    const needsReasoningBudget = effort !== undefined && effort !== 'off'
+    const targetBudget = needsReasoningBudget ? GATE_REASONING_MAX_TOKENS : GATE_MAX_TOKENS
+    const maxTokens = Math.max(64, Math.min(info?.defaultMaxTokens ?? targetBudget, targetBudget))
+
+    const messages = [createUserMessage({ content: [{ type: 'text', text: promptText }], source: { kind: 'user' } })]
+    if (sessionId !== undefined) {
+      rt.tagUsage?.(messages, { sessionId, kind: 'im-reply-gate' })
+    }
+    const gateSessionId = stableCacheKey('im-reply-gate', connId, chatKey)
+
     const callOptions = {
       provider: route.provider,
       model: route.model,

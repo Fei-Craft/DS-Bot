@@ -94534,8 +94534,9 @@ function useRun() {
 function ChatItem({ conn, chatKey, chat, roster, actions, run: run2, busy, readOnly, confirm, ask }) {
   const savedPrompt = chat.aiFilterPrompt ?? "";
   const [draft, setDraft] = (0, import_react87.useState)(savedPrompt);
+  const focused = (0, import_react87.useRef)(false);
   (0, import_react87.useEffect)(() => {
-    setDraft(savedPrompt);
+    if (!focused.current) setDraft(savedPrompt);
   }, [savedPrompt]);
   const trimmed2 = draft.trim();
   const dirty = trimmed2 !== savedPrompt;
@@ -94600,12 +94601,18 @@ function ChatItem({ conn, chatKey, chat, roster, actions, run: run2, busy, readO
           className: "bt-input bt-input-area bt-im-filter-input",
           rows: 2,
           maxLength: 500,
-          disabled: readOnly,
+          disabled: busy || readOnly,
           "aria-label": t("Additional filter instructions (optional)"),
           placeholder: t("e.g. Only send final conclusions or errors; skip file paths"),
           value: draft,
+          onFocus: () => {
+            focused.current = true;
+          },
           onChange: (event) => setDraft(event.target.value),
-          onBlur: commitPrompt,
+          onBlur: () => {
+            focused.current = false;
+            commitPrompt();
+          },
           onKeyDown: (event) => {
             if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !event.nativeEvent.isComposing) {
               event.preventDefault();

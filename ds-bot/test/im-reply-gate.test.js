@@ -10,7 +10,9 @@ import { adapters } from '../src/host/im/platforms/index.js'
 import {
   buildReplyGateInput,
   cleanImFilterPrompt,
+  clipMiddle,
   IM_AI_FILTER_PROMPT_MAX,
+  judgeImOutboundReply,
   parseReplyGateDecision,
 } from '../src/host/im/reply-gate.js'
 import { fakeContext } from './fake-ctx.js'
@@ -474,3 +476,135 @@ test('IM outbound AI filter fails open on model errors, invalid JSON, and timeou
     await s.stop()
   }
 })
+
+test('clipMiddle truncates by Unicode code points without splitting surrogate pairs', () => {
+  const emoji = '😀'.repeat(60)
+  const clipped = clipMiddle(emoji, 30)
+  assert.ok(clipped.includes('…[truncated]…'))
+  assert.equal(/[\uD800-\uDFFF]/.test(clipped.replace(/\p{Emoji}/gu, '')), false)
+  assert.equal(clipped.isWellFormed(), true)
+})
+
+test('judgeImOutboundReply hydrates secrets before redacting and fails open without calling LLM if loadSecrets throws', async () => {
+  let loaded = false
+  let llmCalled = false
+  const rt = {
+    state: { prefs: { imReplyModel: 'mock/fast' } },
+    loadSecrets: async () => { loaded = true },
+    redactSecrets: text => (loaded ? text.replaceAll('TOP_SECRET_123', '[REDACTED]') : text),
+    ctx: {
+      llm: {
+        stream: (options) => {
+          llmCalled = true
+          const prompt = options.messages[0].content[0].text
+          assert.ok(!prompt.includes('TOP_SECRET_123'))
+          assert.ok(prompt.includes('[REDACTED]'))
+          return makeStreamChunks('{"send":false}')()
+        },
+      },
+    },
+    warn: () => {},
+  }
+  const verdict = await judgeImOutboundReply(rt, {
+    connId: 'im_1',
+    chatKey: 'dm-1',
+    chatKind: 'direct',
+    body: 'Token is TOP_SECRET_123',
+  })
+  assert.equal(loaded, true)
+  assert.equal(llmCalled, true)
+  assert.deepEqual(verdict, { send: false })
+
+  // If loadSecrets rejects, fail open WITHOUT invoking the auxiliary LLM.
+  let llmCalledAfterFail = false
+  const failRt = {
+    state: { prefs: { imReplyModel: 'mock/fast' } },
+    loadSecrets: async () => { throw new Error('keychain locked') },
+    ctx: { llm: { stream: () => { llmCalledAfterFail = true; return makeStreamChunks('{"send":false}')() } } },
+    warn: () => {},
+  }
+  const failVerdict = await judgeImOutboundReply(failRt, {
+    connId: 'im_1',
+    chatKey: 'dm-1',
+    chatKind: 'direct',
+    body: 'Token is TOP_SECRET_123',
+  })
+  assert.equal(llmCalledAfterFail, false)
+  assert.equal(failVerdict.send, true)
+})
+
+test('im-chat validates all fields atomically before mutating chat state', async () => {
+  const s = await startFixture()
+  try {
+    await s.fake.handlers.onMessage({
+      chat: { key: 'g1', kind: 'group', title: 'Prod Group' },
+      sender: { id: 'u1', name: 'Alice' },
+      text: 'hi',
+      mentioned: true,
+    })
+    await s.rt.imEndpoint('im-pair', { id: s.conn.id, senderId: 'u1', allow: true })
+    await assert.rejects(
+      () => s.rt.imEndpoint('im-chat', {
+        id: s.conn.id,
+        chatKey: 'g1',
+        aiFilter: true,
+        aiFilterPrompt: 'Valid prompt',
+        target: { roomId: 'does-not-exist' },
+      }),
+      /Choose a Bot or a group/,
+    )
+    const chat = s.rt.state.im.connections[s.conn.id].chats.g1
+    assert.equal(chat.aiFilter, undefined)
+    assert.equal(chat.aiFilterPrompt, undefined)
+  } finally {
+    await s.stop()
+  }
+})
+
+test('code-only run_code invoking a user card tool marks prompts_user_card_in_same_step true', async () => {
+  const s = await startFixture({
+    llmStream: () => makeStreamChunks('{"send":true}')(),
+  })
+  try {
+    await s.fake.handlers.onMessage({
+      chat: { key: 'dm-u1', kind: 'direct', title: 'Alice' },
+      sender: { id: 'u1', name: 'Alice' },
+      text: 'hi',
+    })
+    await s.rt.imEndpoint('im-pair', { id: s.conn.id, senderId: 'u1', allow: true })
+    await s.rt.imEndpoint('im-chat', { id: s.conn.id, chatKey: 'dm-u1', aiFilter: true })
+    await s.waitFor(() => s.fake.sent.length >= 1)
+    s.fake.sent.length = 0
+
+    await s.fake.handlers.onMessage({
+      chat: { key: 'dm-u1', kind: 'direct', title: 'Alice' },
+      sender: { id: 'u1', name: 'Alice' },
+      text: 'delete files',
+    })
+    await s.waitFor(() => s.prompts.length === 1)
+    s.emitEvent('a', 'turn/start', { turn: 1 })
+    s.emitEvent('a', 'user/message', {
+      source: { kind: 'user', rpcId: s.prompts[0].requestId },
+      content: [{ type: 'text', text: 'delete files' }],
+    })
+    s.emitEvent('a', 'assistant/message', {
+      turn: 1,
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Please confirm deleting these 3 files:' },
+          { type: 'tool-call', id: 'rc1', name: 'run_code', arguments: JSON.stringify({ code: 'return await tools.ask_user({ question: "Delete?" })' }) },
+        ],
+      },
+    })
+    s.emitEvent('a', 'turn/end', { turn: 1 })
+
+    await s.waitFor(() => s.llmCalls.length === 1 && s.fake.sent.length === 1)
+    const prompt = s.llmCalls[0].messages[0].content[0].text
+    assert.ok(prompt.includes('"prompts_user_card_in_same_step":true'))
+    assert.ok(prompt.includes('"has_work_tool_calls_in_same_step":false'))
+  } finally {
+    await s.stop()
+  }
+})
+

@@ -1648,6 +1648,14 @@ export function install(rt) {
     if (binding !== undefined && bindingOf(liveConn, chatKey) !== binding) return undefined
     return liveConn
   }
+  const chatOriginStillValid = (connId, chatKey, senderId, binding) => {
+    const liveConn = fresh(connId)
+    if (stopped || liveConn === undefined || liveConn.enabled === false) return undefined
+    if (senderId !== undefined && !paired(liveConn, senderId)) return undefined
+    if (liveConn.chats?.[chatKey] === undefined) return undefined
+    if (binding !== undefined && bindingOf(liveConn, chatKey) !== binding) return undefined
+    return liveConn
+  }
   // Recent turn/round transcript and outbound-sent count per Session for the
   // optional outbound AI filter. Captured synchronously when `sendReply` runs
   // so `turn/end` clearing `roundStates` for the next turn never strips context
@@ -1710,8 +1718,21 @@ export function install(rt) {
       return
     }
     afterStage(conn, chatKey, async () => {
+      const deliverOrRetain = (liveConn, job) => {
+        const activeRunner = runners.get(conn.id)
+        if (activeRunner !== undefined && !activeRunner.stopped) {
+          enqueue(liveConn, chatKey, job)
+        } else {
+          retainFailed(conn.id, chatKey, job, 'Connection reconnecting')
+        }
+        noteSent()
+      }
       const before = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (before === undefined) return
+      if (before === undefined) {
+        const stillBound = chatOriginStillValid(conn.id, chatKey, senderId, binding)
+        if (stillBound !== undefined) deliverOrRetain(stillBound, { chat: where, text: `${prefix}${body}` })
+        return
+      }
       const liveChat = before.chats?.[chatKey]
       if (liveChat?.aiFilter === true) {
         const contextLines = hasExplicitLines ? recentLines : (roundEntry ? [...roundEntry.lines] : [])
@@ -1733,12 +1754,23 @@ export function install(rt) {
           signal: runner?.abort?.signal,
         })
         if (!verdict.send) {
-          if (!verdict.aborted) ctx.logger?.info?.('ds-bot: im reply skipped by AI filter (%s %s)', conn.id, chatKey)
+          if (verdict.aborted) {
+            // Runner was stopped mid-gate (e.g. im-retry / reconnect): preserve
+            // the reply if the connection & binding are still active.
+            const stillBound = chatOriginStillValid(conn.id, chatKey, senderId, binding)
+            if (stillBound !== undefined) deliverOrRetain(stillBound, { chat: where, text: `${prefix}${body}` })
+          } else {
+            ctx.logger?.info?.('ds-bot: im reply skipped by AI filter (%s %s)', conn.id, chatKey)
+          }
           return
         }
       }
       const afterGate = originStillValid(conn.id, chatKey, runner, senderId, binding)
-      if (afterGate === undefined) return
+      if (afterGate === undefined) {
+        const stillBound = chatOriginStillValid(conn.id, chatKey, senderId, binding)
+        if (stillBound !== undefined) deliverOrRetain(stillBound, { chat: where, text: `${prefix}${body}` })
+        return
+      }
       const canImages = maybeImages && typeof runner?.handle?.sendImage === 'function'
       const canFiles = maybeFiles && typeof runner?.handle?.sendFile === 'function'
       if (!canImages && !canFiles) {
@@ -4365,24 +4397,37 @@ export function install(rt) {
           scheduleWrite(conn.id)
         }
       } else {
+        // Validate every field before mutating `chat` so a rejected request never
+        // leaves partial in-memory changes behind for a later `rt.save()` to persist.
+        let nextAiFilter
         if (body.aiFilter !== undefined) {
-          if (body.aiFilter === true) chat.aiFilter = true
-          else if (body.aiFilter === false || body.aiFilter === null) delete chat.aiFilter
+          if (body.aiFilter === true) nextAiFilter = true
+          else if (body.aiFilter === false || body.aiFilter === null) nextAiFilter = null
           else throw new Error('AI reply filtering must be on or off')
         }
+        let nextAiFilterPrompt
         if (body.aiFilterPrompt !== undefined) {
-          const prompt = cleanImFilterPrompt(body.aiFilterPrompt)
-          if (prompt === '') delete chat.aiFilterPrompt
-          else chat.aiFilterPrompt = prompt
+          nextAiFilterPrompt = cleanImFilterPrompt(body.aiFilterPrompt)
         }
+        let nextTarget
         if (body.target === null) {
-          rememberPastTarget(resolveTarget(conn, chat))
-          delete chat.target
+          nextTarget = null
         } else if (body.target !== undefined) {
           const target = body.target
           if (target.botId !== undefined && rt.botOf(target.botId) === undefined) throw new Error('Choose a Bot or a group')
           if (target.roomId !== undefined && rt.roomOf(target.roomId) === undefined) throw new Error('Choose a Bot or a group')
-          const nextTarget = target.botId !== undefined ? { botId: String(target.botId) } : { roomId: String(target.roomId) }
+          nextTarget = target.botId !== undefined ? { botId: String(target.botId) } : { roomId: String(target.roomId) }
+        }
+        if (nextAiFilter === true) chat.aiFilter = true
+        else if (nextAiFilter === null) delete chat.aiFilter
+        if (nextAiFilterPrompt !== undefined) {
+          if (nextAiFilterPrompt === '') delete chat.aiFilterPrompt
+          else chat.aiFilterPrompt = nextAiFilterPrompt
+        }
+        if (nextTarget === null) {
+          rememberPastTarget(resolveTarget(conn, chat))
+          delete chat.target
+        } else if (nextTarget !== undefined) {
           const prevTarget = resolveTarget(conn, chat)
           if ((prevTarget?.botId ?? prevTarget?.roomId) !== (nextTarget.botId ?? nextTarget.roomId)) {
             rememberPastTarget(prevTarget)
@@ -4951,8 +4996,20 @@ export function install(rt) {
       ? event.data.message.content
       : []
     const toolBlocks = rawBlocks.filter(block => block?.type === 'tool-call' || block?.type === 'tool_use')
-    const hasWorkToolCallsInStep = toolBlocks.some(block => !USER_CARD_TOOLS.has(block?.name))
-    const promptsUserCardInStep = toolBlocks.some(block => USER_CARD_TOOLS.has(block?.name))
+    const isCardRunCodeBlock = (block) => {
+      if (block?.name !== 'run_code') return false
+      const rawArgs = block.arguments ?? block.input
+      const code = typeof rawArgs === 'string'
+        ? rawArgs
+        : (typeof rawArgs?.code === 'string' ? rawArgs.code : '')
+      if (code === '') return false
+      for (const toolName of USER_CARD_TOOLS) {
+        if (code.includes(`tools.${toolName}`) || code.includes(`"${toolName}"`) || code.includes(`'${toolName}'`)) return true
+      }
+      return false
+    }
+    const promptsUserCardInStep = toolBlocks.some(block => USER_CARD_TOOLS.has(block?.name) || isCardRunCodeBlock(block))
+    const hasWorkToolCallsInStep = toolBlocks.some(block => !USER_CARD_TOOLS.has(block?.name) && !isCardRunCodeBlock(block))
     for (const item of outboundItems) {
       if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
       if (origin === undefined) {
