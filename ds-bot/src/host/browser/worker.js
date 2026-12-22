@@ -1,11 +1,12 @@
 // Runs one Bot's Playwright browser session in a dedicated restartable child process
 // so internal Playwright/CDP assertions or unhandled rejections cannot crash the DSH Host.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawnSync } from 'node:child_process'
 import { gateScope } from './gate.js'
 import { openBotBrowser } from './session.js'
 import { redactBrowserDiagnosticUrl } from './url-safety.js'
 
-const DISCONNECT_CLOSE_TIMEOUT_MS = 3_000
+const DISCONNECT_CLOSE_TIMEOUT_MS = 1_500
 const FATAL_CLOSE_TIMEOUT_MS = 1_500
 const FATAL_EXIT_FALLBACK_MS = 200
 
@@ -23,8 +24,10 @@ let syncedHold = null
 let lastRequestedUrl = ''
 let fatalHandling = false
 let shuttingDown = false
+let shutdownTimer = null
+let shutdownDeadline = 0
 let closingByRpc = false
-let activeCallId = null
+const callIdScope = new AsyncLocalStorage()
 let nextCbId = 0
 const pendingCallbacks = new Map()
 const callAborts = new Map()
@@ -175,7 +178,29 @@ process.on('unhandledRejection', error => handleFatal('unhandledRejection', erro
 process.on('uncaughtException', error => handleFatal('uncaughtException', error))
 
 function shutdownAndExit(timeoutMs = DISCONNECT_CLOSE_TIMEOUT_MS) {
-  if (shuttingDown || fatalHandling) return
+  if (fatalHandling) return
+  const targetDeadline = Date.now() + timeoutMs
+  const scheduleTimeout = ms => {
+    if (shutdownTimer !== null) clearTimeout(shutdownTimer)
+    shutdownDeadline = Date.now() + ms
+    shutdownTimer = setTimeout(() => {
+      shutdownTimer = null
+      try { if (process.connected) process.disconnect() } catch {}
+      killWindowsTreeBeforeExit()
+      // Non-zero exit signals teardown timeout so POSIX host also reaps worker-group descendants
+      // AFTER Node's 'exit' handlers (including Playwright's Chromium-group killer) have run.
+      process.exit(1)
+    }, ms)
+    shutdownTimer.unref?.()
+  }
+  if (shuttingDown) {
+    // If SIGTERM arrives after disconnect with a tighter deadline, shorten the active timer
+    // so process.exit(1) fires before the Host escalates to SIGKILL.
+    if (shutdownTimer !== null && targetDeadline < shutdownDeadline) {
+      scheduleTimeout(Math.max(1, targetDeadline - Date.now()))
+    }
+    return
+  }
   shuttingDown = true
   openAbortController?.abort(new Error('The browser host disconnected.'))
   for (const pending of pendingCallbacks.values()) {
@@ -185,16 +210,12 @@ function shutdownAndExit(timeoutMs = DISCONNECT_CLOSE_TIMEOUT_MS) {
   for (const controller of callAborts.values()) controller.abort(new Error('The browser host disconnected.'))
   callAborts.clear()
   const closeTask = closeActiveOrOpeningSession()
-  const timer = setTimeout(() => {
-    try { if (process.connected) process.disconnect() } catch {}
-    killWindowsTreeBeforeExit()
-    // Non-zero exit signals teardown timeout so POSIX host also reaps worker-group descendants
-    // AFTER Node's 'exit' handlers (including Playwright's Chromium-group killer) have run.
-    process.exit(1)
-  }, timeoutMs)
-  timer.unref?.()
+  scheduleTimeout(timeoutMs)
   void closeTask.finally(() => {
-    clearTimeout(timer)
+    if (shutdownTimer !== null) {
+      clearTimeout(shutdownTimer)
+      shutdownTimer = null
+    }
     process.exit(0)
   })
 }
@@ -238,12 +259,12 @@ async function handleOpen(message) {
       ? () => send({ type: 'event', name: 'activity' })
       : undefined,
     onScriptHandoff: async (reason, note, origin) => {
-      const result = await invokeHostCallback('handoff', [reason, note, origin], activeCallId)
+      const result = await invokeHostCallback('handoff', [reason, note, origin], callIdScope.getStore() ?? null)
       syncedHold = result?.hold ?? syncedHold
       return result?.message ?? ''
     },
     onScriptResume: async () => {
-      const result = await invokeHostCallback('resume', [], activeCallId)
+      const result = await invokeHostCallback('resume', [], callIdScope.getStore() ?? null)
       syncedHold = null
       return result?.message ?? ''
     },
@@ -338,10 +359,8 @@ async function handleCall(message) {
     callAborts.set(id, abortController)
     callArgs[2] = abortController.signal
   }
-  const prevCallId = activeCallId
-  activeCallId = id
   try {
-    const value = await gateScope.run(remoteGate, () => session[method](...callArgs))
+    const value = await callIdScope.run(id, () => gateScope.run(remoteGate, () => session[method](...callArgs)))
     const reply = {
       type: 'reply',
       id,
@@ -379,7 +398,6 @@ async function handleCall(message) {
       })
     }
   } finally {
-    if (activeCallId === id) activeCallId = prevCallId
     if (abortController) callAborts.delete(id)
   }
 }

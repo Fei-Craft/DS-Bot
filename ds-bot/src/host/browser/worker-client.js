@@ -238,7 +238,7 @@ export async function openIsolatedBotBrowser({
     return Promise.resolve()
   }
 
-  function terminateChild({ graceful = false, graceMs = 500 } = {}) {
+  function terminateChild({ graceful = false, graceMs = 1_800 } = {}) {
     try { if (child.connected) child.disconnect() } catch {}
     if (child.exitCode !== null || child.signalCode !== null) {
       // Reap any surviving POSIX process-group descendants (e.g. standalone Chromium after worker crash).
@@ -376,7 +376,7 @@ export async function openIsolatedBotBrowser({
           failAllPending(err)
           lifetime.abort(err)
         }
-        void terminateChild({ graceful: true })
+        if (!closing) void terminateChild({ graceful: true })
       }
       return
     }
