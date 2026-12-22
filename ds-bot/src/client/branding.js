@@ -11,14 +11,20 @@ export function brandLook(look, brand, base = globalThis.document?.baseURI) {
   return { ...look, image: new URL('./ds-bot/icon-512.png', base).href }
 }
 
-// `source` is the roster: the title follows its `brand` once the first answer arrives. Until
-// then a title the host already rendered stays, so a branded page does not flash "DS Bot".
-const HOST_TITLE = 'DeepSeek Harness'
+// The name a branded page was served with: the host writes it into the page (`brandHtml`), so
+// it is known before the first state answer arrives. Without it (an unbranded page, or a
+// window that has no host page) the title before that answer is DS Bot's own.
+const servedName = (document) => {
+  const meta = document.head?.querySelector?.('meta[name="ds-bot-brand"]')
+  const name = typeof meta?.getAttribute === 'function' ? meta.getAttribute('content') : null
+  return typeof name === 'string' && name !== '' ? name : DEFAULT_NAME
+}
+
+// `source` is the roster: the title follows its `brand` once the first answer arrives.
 export function installTitle(document, Observer = globalThis.MutationObserver, source = null) {
   const update = () => {
     const snapshot = source?.getSnapshot()
-    if (snapshot?.ready === false && document.title !== '' && document.title !== HOST_TITLE) return
-    const name = brandNameOf(snapshot?.brand)
+    const name = snapshot?.ready === false ? servedName(document) : brandNameOf(snapshot?.brand)
     if (document.title !== name) document.title = name
   }
   update()

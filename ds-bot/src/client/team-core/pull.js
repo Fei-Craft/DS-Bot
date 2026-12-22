@@ -11,6 +11,7 @@ import { persistPrefs } from './store.js'
 // bumping `state.revision`. Each entry specifies its comparison mode and default.
 export const LIVE_ROSTER_FIELDS = [
   { key: 'readOnly', mode: 'nullable', fallback: null },
+  { key: 'brand', mode: 'json', fallback: null },
   { key: 'secretStore', mode: 'json', fallback: {} },
   { key: 'secrets', mode: 'json', fallback: [] },
   { key: 'connectors', mode: 'json', fallback: [] },

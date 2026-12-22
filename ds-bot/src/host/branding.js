@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
+import { crc32 } from 'node:zlib'
 
 const asset = name => readFileSync(new URL(`../../assets/pwa/${name}`, import.meta.url))
 
@@ -8,15 +9,42 @@ const NAME_MAX = 40
 const ICON_MAX_BYTES = 512 * 1024
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
+// Control characters (C0 and C1) and the ones that turn the text direction around or hide
+// part of it (U+200E, U+200F, U+061C, U+202A-202E, U+2066-2069) are refused; the joiner that
+// emoji sequences need is not.
+const NAME_REFUSED = /[\p{Cc}\p{Cs}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u
+
 const nameOf = (value, label, warn) => {
   if (value === undefined) return null
   const text = typeof value === 'string' ? value.trim() : ''
-  // eslint-disable-next-line no-control-regex
-  if (text === '' || text.length > NAME_MAX || /[\u0000-\u001f\u007f]/.test(text)) {
-    warn('ds-bot: brand.%s must be 1-%d characters without control characters; keeping the default', label, NAME_MAX)
+  // Characters, not UTF-16 code units: an emoji counts once.
+  if (text === '' || [...text].length > NAME_MAX || NAME_REFUSED.test(text)) {
+    warn('ds-bot: brand.%s must be 1-%d characters without control or text-direction characters; keeping the default', label, NAME_MAX)
     return null
   }
   return text
+}
+
+// Walks the chunks of a PNG without decoding the image: the first is a 13-byte IHDR, each
+// has its checksum right, at least one holds image data, and IEND is the last byte. Returns
+// why a file is not whole, or null.
+function pngProblem(bytes) {
+  let at = 8
+  let first = true
+  let data = false
+  while (at + 12 <= bytes.length) {
+    const length = bytes.readUInt32BE(at)
+    const end = at + 12 + length
+    if (end > bytes.length) return 'is cut short'
+    const type = bytes.toString('latin1', at + 4, at + 8)
+    if (first && (type !== 'IHDR' || length !== 13)) return 'has a missing or damaged header'
+    first = false
+    if (crc32(bytes.subarray(at + 4, end - 4)) !== bytes.readUInt32BE(end - 4)) return `has a damaged ${type} chunk`
+    if (type === 'IDAT') data = true
+    if (type === 'IEND') return !data ? 'has no image data' : end === bytes.length ? null : 'has data after its end'
+    at = end
+  }
+  return 'is cut short'
 }
 
 // The icon is read once, here, from a file the profile names: nothing a visitor sends
@@ -43,6 +71,8 @@ export function readIcon(path, warn) {
     const width = bytes.readUInt32BE(16)
     const height = bytes.readUInt32BE(20)
     if (width !== height || width < 192 || width > 4096) return fail(`is ${width}x${height}; a PNG icon must be square, 192 to 4096 pixels (512x512 recommended)`)
+    const problem = pngProblem(bytes)
+    if (problem !== null) return fail(`is a PNG that ${problem}`)
     return { type: 'image/png', sizes: `${width}x${height}`, bytes }
   }
   return fail('is not a PNG image (other formats, SVG included, are not supported: export a square PNG)')
@@ -92,7 +122,7 @@ export function brandHtml(html, brand = resolveBrand(undefined)) {
   const name = escapeHtml(brand.name)
   const short = escapeHtml(brand.shortName)
   return html
-    .replace('<title>DeepSeek Harness</title>', () => `<title>${name}</title>`)
+    .replace('<title>DeepSeek Harness</title>', () => `<title>${name}</title>${brand.name === DEFAULT_NAME ? '' : `<meta name="ds-bot-brand" content="${name}">`}`)
     .replace('content="DSH"', () => `content="${short}"`)
     .replace('href="./manifest.webmanifest"', 'href="./ds-bot/manifest.webmanifest"')
     .replace('href="./apple-touch-icon.png"', 'href="./ds-bot/apple-touch-icon.png"')

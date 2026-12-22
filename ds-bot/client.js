@@ -29597,7 +29597,8 @@ var SHARED_ROSTER_FIELDS = [
   "releaseNotes",
   "closedCards",
   "resolvedViews",
-  "imageLimits"
+  "imageLimits",
+  "brand"
 ];
 function indexRoster(value, prev = null) {
   const bots = shareByIdList(value.bots ?? [], prev?.bots, prev?.byId);
@@ -32805,6 +32806,7 @@ function createAvatarRefCache(call2) {
 init_i18n();
 var LIVE_ROSTER_FIELDS = [
   { key: "readOnly", mode: "nullable", fallback: null },
+  { key: "brand", mode: "json", fallback: null },
   { key: "secretStore", mode: "json", fallback: {} },
   { key: "secrets", mode: "json", fallback: [] },
   { key: "connectors", mode: "json", fallback: [] },
@@ -43401,7 +43403,8 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;gap:2px;padding:0 12px 8px 0;color:var(--bt-ink);font-family:var(--bt-font);user-select:none;-webkit-user-select:none}
 .bt-side :is(input,textarea){user-select:text;-webkit-user-select:text}
 .bt-side-top{display:flex;flex-wrap:nowrap;justify-content:flex-start;align-items:center;gap:2px;height:52px;box-sizing:border-box;flex:none;margin-right:-12px;padding:0 2px 0 4px}
-.bt-brand{display:inline-flex;align-items:center;gap:6px;margin-right:auto;padding:4px 8px 4px 4px;border:0;border-radius:8px;background:none;cursor:pointer;font-family:inherit;font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.01em;color:var(--bt-ink);white-space:nowrap}
+.bt-brand{display:inline-flex;align-items:center;gap:6px;margin-right:auto;padding:4px 8px 4px 4px;border:0;border-radius:8px;background:none;cursor:pointer;font-family:inherit;font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.01em;color:var(--bt-ink);white-space:nowrap;min-width:0;overflow:hidden}
+.bt-brand-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-brand-whale{display:inline-flex;color:var(--bt-accent)}
 .bt-round{flex:none;width:36px;height:36px;border-radius:50%;border:1px solid var(--bt-line);background:var(--bt-main);color:var(--bt-ink);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:background-color .12s ease,transform .12s ease}
 .bt-round:hover{background:var(--bt-hover)}
@@ -49996,12 +49999,15 @@ function brandLook(look, brand, base = globalThis.document?.baseURI) {
   if (brand?.icon !== true || !base) return look;
   return { ...look, image: new URL("./ds-bot/icon-512.png", base).href };
 }
-var HOST_TITLE = "DeepSeek Harness";
+var servedName = (document2) => {
+  const meta = document2.head?.querySelector?.('meta[name="ds-bot-brand"]');
+  const name = typeof meta?.getAttribute === "function" ? meta.getAttribute("content") : null;
+  return typeof name === "string" && name !== "" ? name : DEFAULT_NAME;
+};
 function installTitle(document2, Observer = globalThis.MutationObserver, source = null) {
   const update = () => {
     const snapshot = source?.getSnapshot();
-    if (snapshot?.ready === false && document2.title !== "" && document2.title !== HOST_TITLE) return;
-    const name = brandNameOf(snapshot?.brand);
+    const name = snapshot?.ready === false ? servedName(document2) : brandNameOf(snapshot?.brand);
     if (document2.title !== name) document2.title = name;
   };
   update();
@@ -83124,7 +83130,8 @@ function BrandMark({ size = 24, useRoster }) {
 }
 function BrandName({ useRoster }) {
   const brand = useRoster?.((value) => value.brand);
-  return (0, import_react67.createElement)("span", { style: { fontWeight: 600, fontSize: 14 } }, brandNameOf(brand));
+  const name = brandNameOf(brand);
+  return (0, import_react67.createElement)("span", { className: "bt-brand-name", title: name, style: { fontWeight: 600, fontSize: 14 } }, name);
 }
 var SIDEBAR_CSS = `
 .bt-confirm{width:100%;max-width:260px;box-sizing:border-box;padding:10px 12px 12px;display:flex;flex-direction:column;gap:10px}

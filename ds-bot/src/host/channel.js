@@ -658,8 +658,6 @@ export function install(rt) {
     approvalReviews: rt.approvalReviewsView?.() ?? [],
     // Whether a Desktop window should serve Bot browser reads (see browser.js).
     browser: rt.browserEnabled,
-    // The profile's own product name and icon (branding.js), or null for DS Bot's.
-    brand: rt.brandView?.() ?? null,
     // False when config.memory turns memory off: no Memory row or panel.
     memory: rt.memoryEnabled !== false,
     memoryReview: rt.memoryReviewEnabled?.() === true,
@@ -702,6 +700,9 @@ export function install(rt) {
       api: rt.apiView?.() ?? null,
       imStatus: rt.imStatusView?.() ?? {},
       imVia: rt.imViaView?.() ?? {},
+      // The profile's own product name and icon (branding.js), or null for DS Bot's. It is fixed
+      // while the host runs, but a window that outlives a restart must pick up a changed one.
+      brand: rt.brandView?.() ?? null,
       apiVia: rt.apiViaView?.() ?? {},
       // Why this host cannot write the team, or null. It changes without a save — the
       // other dsh can quit while this window stays open and this host takes the lock

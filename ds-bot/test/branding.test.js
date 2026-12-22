@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { crc32, deflateSync } from 'node:zlib'
 import { brandHtml, install, readIcon, resolveBrand } from '../src/host/branding.js'
 import { brandLook, brandNameOf, installTitle } from '../src/client/branding.js'
 import { noticeText } from '../src/client/notify.js'
-import { EMPTY_ROSTER } from '../src/client/sources.js'
+import { EMPTY_ROSTER, indexRoster } from '../src/client/sources.js'
+import { LIVE_ROSTER_FIELDS, diffLiveRosterFields } from '../src/client/team-core/pull.js'
 
 test('the browser title stays DS Bot after the host script updates it', () => {
   let callback
@@ -142,15 +144,31 @@ test('install attaches through ctx.inject when webServer arrives late', () => {
   assert.equal(routes.size, 6)
 })
 
-// A PNG header with the given size: the host reads only the signature and the IHDR size.
+// A whole PNG of the given size: signature, IHDR, one IDAT and IEND with their checksums. The
+// image data is not a real picture; the host walks the chunks and does not decode it.
+const chunk = (type, data = Buffer.alloc(0)) => {
+  const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
+  const out = Buffer.alloc(12 + data.length)
+  out.writeUInt32BE(data.length, 0)
+  body.copy(out, 4)
+  out.writeUInt32BE(crc32(body), 8 + data.length)
+  return out
+}
+const pngParts = (width, height = width) => {
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header.set([8, 6, 0, 0, 0], 8)
+  return {
+    signature: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    ihdr: chunk('IHDR', header),
+    idat: chunk('IDAT', deflateSync(Buffer.alloc(32))),
+    iend: chunk('IEND'),
+  }
+}
 const png = (width, height = width) => {
-  const bytes = Buffer.alloc(33)
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes)
-  bytes.writeUInt32BE(13, 8)
-  bytes.write('IHDR', 12, 'latin1')
-  bytes.writeUInt32BE(width, 16)
-  bytes.writeUInt32BE(height, 20)
-  return bytes
+  const { signature, ihdr, idat, iend } = pngParts(width, height)
+  return Buffer.concat([signature, ihdr, idat, iend])
 }
 
 function withFiles(files, run) {
@@ -276,7 +294,7 @@ test('a brand icon is served on every PNG icon route with a locked-down policy, 
       assert.equal(headers['Content-Type'], 'image/png', path)
       assert.equal(headers['X-Content-Type-Options'], 'nosniff', path)
       assert.match(headers['Content-Security-Policy'], /sandbox/)
-      assert.equal(body.length, 33)
+      assert.equal(body.length, png(512).length)
     }
     const vector = fetch('/ds-bot/icon.svg')
     assert.equal(vector.headers['Content-Type'], 'image/svg+xml')
@@ -331,12 +349,44 @@ test('the browser title follows the roster brand when it arrives', () => {
 test('a PNG cut short, or with a damaged header, is refused instead of crashing the start', () => {
   const full = png(512)
   const files = { 'wrong-length.png': Buffer.concat([full.subarray(0, 8), Buffer.from([0, 0, 0, 7]), full.subarray(12)]) }
-  for (let length = 8; length < 33; length += 1) files[`cut-${length}.png`] = full.subarray(0, length)
+  for (let length = 8; length < full.length; length += 1) files[`cut-${length}.png`] = full.subarray(0, length)
   withFiles(files, (dir) => {
     const log = collect()
     for (const name of Object.keys(files)) assert.doesNotThrow(() => assert.equal(readIcon(join(dir, name), log.warn), null, name), name)
     assert.equal(log.lines.length, Object.keys(files).length)
     assert.ok(log.lines.some(line => line.includes('missing or damaged header')))
+  })
+})
+
+test('a PNG that is not whole is refused: no image data, a damaged chunk, no end or data after it', () => {
+  const { signature, ihdr, idat, iend } = pngParts(512)
+  const damaged = Buffer.from(idat)
+  damaged[10] ^= 0xff
+  const files = {
+    'whole.png': Buffer.concat([signature, ihdr, idat, iend]),
+    'two-idat.png': Buffer.concat([signature, ihdr, idat, idat, iend]),
+    'header-only.png': Buffer.concat([signature, ihdr]),
+    'no-data.png': Buffer.concat([signature, ihdr, iend]),
+    'bad-crc.png': Buffer.concat([signature, ihdr, damaged, iend]),
+    'no-end.png': Buffer.concat([signature, ihdr, idat]),
+    'after-end.png': Buffer.concat([signature, ihdr, idat, iend, Buffer.from('tail')]),
+  }
+  withFiles(files, (dir) => {
+    const log = collect()
+    assert.equal(readIcon(join(dir, 'whole.png'), log.warn).sizes, '512x512')
+    assert.equal(readIcon(join(dir, 'two-idat.png'), log.warn).sizes, '512x512')
+    assert.deepEqual(log.lines, [])
+    const why = {}
+    for (const name of ['header-only.png', 'no-data.png', 'bad-crc.png', 'no-end.png', 'after-end.png']) {
+      const before = log.lines.length
+      assert.equal(readIcon(join(dir, name), log.warn), null, name)
+      why[name] = log.lines[before]
+    }
+    assert.match(why['header-only.png'], /cut short/)
+    assert.match(why['no-data.png'], /no image data/)
+    assert.match(why['bad-crc.png'], /damaged IDAT chunk/)
+    assert.match(why['no-end.png'], /cut short/)
+    assert.match(why['after-end.png'], /data after its end/)
   })
 })
 
@@ -346,23 +396,73 @@ test('a brand written as a list is refused like any other wrong shape', () => {
   assert.equal(log.lines.length, 1)
 })
 
-test('the title a branded page was served with stays until the first state answer', () => {
+test('the title before the first state answer is the name the page was served with', () => {
   let snapshot = { ...EMPTY_ROSTER }
   let listener
   const source = { getSnapshot: () => snapshot, subscribe(fn) { listener = fn; return () => {} } }
   class Observer { observe() {} disconnect() {} }
-  const document = { title: 'Acme Desk', head: { querySelector: () => null } }
-  installTitle(document, Observer, source)
-  assert.equal(document.title, 'Acme Desk')
+  const served = name => ({ getAttribute: () => name })
+  const pageWith = (name, title) => ({ title, head: { querySelector: selector => selector.startsWith('meta') ? (name === null ? null : served(name)) : null } })
   assert.equal(EMPTY_ROSTER.brand, null)
-  snapshot = { ...snapshot, ready: true, brand: { name: 'Acme Desk', icon: false } }
+
+  const branded = pageWith('Acme Desk', 'Acme Desk')
+  installTitle(branded, Observer, source)
+  assert.equal(branded.title, 'Acme Desk')
+  branded.title = 'DeepSeek Harness'
   listener()
-  assert.equal(document.title, 'Acme Desk')
+  assert.equal(branded.title, 'Acme Desk')
+  snapshot = { ...snapshot, ready: true, brand: { name: 'Beta Desk', icon: false } }
+  listener()
+  assert.equal(branded.title, 'Beta Desk')
   snapshot = { ...snapshot, brand: null }
   listener()
-  assert.equal(document.title, 'DS Bot')
-  const host = { title: 'DeepSeek Harness', head: { querySelector: () => null } }
-  installTitle(host, Observer, { getSnapshot: () => ({ ...EMPTY_ROSTER }), subscribe: () => () => {} })
-  assert.equal(host.title, 'DS Bot')
+  assert.equal(branded.title, 'DS Bot')
+
+  // A brand named like the host's own title is no longer mistaken for it.
+  const odd = pageWith('DeepSeek Harness', 'DeepSeek Harness')
+  installTitle(odd, Observer, { getSnapshot: () => ({ ...EMPTY_ROSTER }), subscribe: () => () => {} })
+  assert.equal(odd.title, 'DeepSeek Harness')
+
+  // No page meta (unbranded page, or a window without a host page): DS Bot right away.
+  const plain = pageWith(null, 'DeepSeek Harness')
+  installTitle(plain, Observer, { getSnapshot: () => ({ ...EMPTY_ROSTER }), subscribe: () => () => {} })
+  assert.equal(plain.title, 'DS Bot')
 })
 
+test('a branded page names its brand for the client, an unbranded page is left as it was', () => {
+  const page = '<link rel="manifest" href="./manifest.webmanifest" /><title>DeepSeek Harness</title>'
+  assert.match(brandHtml(page, resolveBrand({ name: 'Acme Desk' })), /<title>Acme Desk<\/title><meta name="ds-bot-brand" content="Acme Desk">/)
+  assert.match(brandHtml(page, resolveBrand({ name: 'A & "B"' })), /content="A &amp; &quot;B&quot;"/)
+  assert.doesNotMatch(brandHtml(page, resolveBrand(undefined)), /ds-bot-brand/)
+})
+
+test('a changed brand reaches an open window without a new revision, and an unchanged one keeps its identity', () => {
+  assert.ok(LIVE_ROSTER_FIELDS.some(field => field.key === 'brand' && field.mode === 'json' && field.fallback === null))
+  const base = { brand: { name: 'Acme Desk', icon: false } }
+  assert.deepEqual(diffLiveRosterFields({ brand: { name: 'Beta Desk', icon: false } }, base), { brand: { name: 'Beta Desk', icon: false } })
+  assert.deepEqual(diffLiveRosterFields({ brand: { name: 'Acme Desk', icon: false } }, base), {})
+  assert.deepEqual(diffLiveRosterFields({ brand: null }, base), { brand: null })
+  assert.deepEqual(diffLiveRosterFields({}, base), {})
+  const first = indexRoster({ bots: [], rooms: [], brand: { name: 'Acme Desk', icon: true } }, undefined)
+  const again = indexRoster({ bots: [], rooms: [], brand: { name: 'Acme Desk', icon: true } }, first)
+  assert.equal(again.brand, first.brand)
+})
+
+test('a long brand name shrinks with an ellipsis and keeps the sidebar buttons in the row', () => {
+  const css = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
+  assert.match(css, /\.bt-brand\{[^}]*min-width:0;overflow:hidden\}/)
+  assert.match(css, /\.bt-brand-name\{[^}]*min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/)
+  const sidebar = readFileSync(new URL('../src/client/sidebar.js', import.meta.url), 'utf8')
+  assert.match(sidebar, /className: 'bt-brand-name', title: name/)
+})
+
+test('a brand name counts characters, not code units, and refuses control and text-direction characters', () => {
+  const log = collect()
+  assert.equal(resolveBrand({ name: '\u{1F916}'.repeat(40) }, log.warn).name, '\u{1F916}'.repeat(40))
+  assert.equal(resolveBrand({ name: '\u{1F468}\u200d\u{1F469}\u200d\u{1F467} Desk' }, log.warn).custom, true)
+  assert.deepEqual(log.lines, [])
+  const refused = ['\u{1F916}'.repeat(41), 'Acme\u202eDesk', 'Acme\u2066Desk', 'A\u200fB', 'A\u061cB', 'A\u0085B', 'A\u009fB', 'A\u0007B', 'A\u007fB']
+  for (const name of refused) assert.equal(resolveBrand({ name }, log.warn).custom, false, JSON.stringify(name))
+  assert.equal(log.lines.length, refused.length)
+  assert.ok(log.lines.every(line => line.includes('control or text-direction characters')))
+})

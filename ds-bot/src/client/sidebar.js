@@ -2087,7 +2087,8 @@ export function BrandMark({ size = 24, useRoster }) {
 }
 export function BrandName({ useRoster }) {
   const brand = useRoster?.(value => value.brand)
-  return h('span', { style: { fontWeight: 600, fontSize: 14 } }, brandNameOf(brand))
+  const name = brandNameOf(brand)
+  return h('span', { className: 'bt-brand-name', title: name, style: { fontWeight: 600, fontSize: 14 } }, name)
 }
 
 // With the whale holding the settings seat, the Bot row is just the account menu;
