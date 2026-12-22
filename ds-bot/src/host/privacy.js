@@ -1126,7 +1126,10 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       indeterminateWildcard: hasExpr ? '/**' : undefined,
     }
   }
-  let acc = ['']
+  // Track per-state variable bindings so repeated references to the same variable inside one
+  // expression reuse one consistent branch choice instead of multiplying into a Cartesian overflow
+  // (e.g. 4x `$ci` inside an `if` block stays 2 states rather than 2^4 = 16 > MAX_EXPAND_VARIANTS).
+  let states = [{ text: '', bound: null }]
   let indeterminate = false
   let lastIndetEnd = -1
   let braceCloseMap = null
@@ -1143,33 +1146,48 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
     }
     return braceCloseMap.get(openIdx) ?? -1
   }
-  const appendChoices = (choices, spanEnd) => {
-    if (acc.length === 1 && choices.length === 1) {
-      if (acc[0].length + choices[0].length > maxOutputLen) {
+  const stateKeyOf = (combined, bound) => {
+    if (bound === null) return `0:${combined}`
+    let suffix = ''
+    for (const [k, v] of bound) suffix += `\0${k.length}:${k}=${v.length}:${v}`
+    return `1:${combined.length}:${combined}${suffix}`
+  }
+  const appendChoices = (choices, spanEnd, bindKey = null) => {
+    if (states.length === 1 && choices.length === 1 && !(bindKey !== null && states[0].bound?.has(bindKey))) {
+      if (states[0].text.length + choices[0].length > maxOutputLen) {
         indeterminate = true
         if (spanEnd > lastIndetEnd) lastIndetEnd = spanEnd
       } else {
-        acc[0] += choices[0]
+        states[0].text += choices[0]
       }
       return
     }
     const next = []
     const seenNext = new Set()
     let overflowed = false
-    for (const prefix of acc) {
-      for (const piece of choices) {
-        if (prefix.length + piece.length > maxOutputLen) {
+    for (const state of states) {
+      const hasBound = bindKey !== null && state.bound !== null && state.bound.has(bindKey)
+      const pieceList = hasBound ? [state.bound.get(bindKey)] : choices
+      const shouldBind = bindKey !== null && !hasBound && pieceList.length > 1
+      for (const piece of pieceList) {
+        if (state.text.length + piece.length > maxOutputLen) {
           overflowed = true
           continue
         }
-        const combined = prefix + piece
-        if (seenNext.has(combined)) continue
+        const combined = state.text + piece
+        let nextBound = state.bound
+        if (shouldBind) {
+          nextBound = new Map(state.bound ?? undefined)
+          nextBound.set(bindKey, piece)
+        }
+        const dedupKey = stateKeyOf(combined, nextBound)
+        if (seenNext.has(dedupKey)) continue
         if (next.length >= MAX_EXPAND_VARIANTS) {
           overflowed = true
           break
         }
-        seenNext.add(combined)
-        next.push(combined)
+        seenNext.add(dedupKey)
+        next.push({ text: combined, bound: nextBound })
       }
       if (overflowed && next.length >= MAX_EXPAND_VARIANTS) break
     }
@@ -1177,7 +1195,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
       indeterminate = true
       if (spanEnd > lastIndetEnd) lastIndetEnd = spanEnd
     }
-    acc = next.length > 0 ? next : acc
+    states = next.length > 0 ? next : states
   }
   const resolveChoices = (rawVals, fallback, spanEnd) => {
     if (rawVals === undefined) return [fallback]
@@ -1207,8 +1225,12 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
           const inner = text.slice(i + 2, closeIdx)
           const vals = expandBracedShellParam(inner, vars, pwd, localVars, depth)
           if (vals !== undefined) {
+            const psBraced = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
+            const bindKey = psBraced !== null
+              ? `ci:${psBraced[1].toLowerCase()}`
+              : (/^[A-Za-z_][A-Za-z0-9_]*$/.test(inner) ? `sh:${inner}` : null)
             flushLit(i)
-            appendChoices(resolveChoices(vals, text.slice(i, closeIdx + 1), closeIdx + 1), closeIdx + 1)
+            appendChoices(resolveChoices(vals, text.slice(i, closeIdx + 1), closeIdx + 1), closeIdx + 1, bindKey)
             litStart = closeIdx + 1
           }
           i = closeIdx
@@ -1223,7 +1245,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: true })
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, text.slice(i, end), end), end)
+          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, `ci:${psVar[1].toLowerCase()}`)
           litStart = end
         }
         i = end - 1
@@ -1236,7 +1258,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const vals = resolveShellVarValues(bareVar[0], vars, pwd, localVars)
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, text.slice(i, end), end), end)
+          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, `sh:${bareVar[0]}`)
           litStart = end
         }
         i = end - 1
@@ -1250,7 +1272,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const vals = resolveShellVarValues(winVar[1], vars, pwd, localVars, { caseInsensitive: true })
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, winVar[0], end), end)
+          appendChoices(resolveChoices(vals, winVar[0], end), end, `ci:${winVar[1].toLowerCase()}`)
           litStart = end
         }
         i = end - 1
@@ -1260,7 +1282,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
   }
   flushLit(text.length)
   return {
-    values: [...new Set(acc)],
+    values: [...new Set(states.map(s => s.text))],
     indeterminate,
     indeterminateWildcard: indeterminate ? buildIndeterminateWildcard(lastIndetEnd >= 0 ? text.slice(lastIndetEnd) : '') : undefined,
   }
