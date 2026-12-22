@@ -19,12 +19,13 @@ const FACES_MAX = 4
 export const POD_PRIORITY = Object.freeze({
   connection: 0,
   approvals: 1,
-  goal: 2,
-  tasks: 3,
-  computer: 4,
-  learning: 5,
-  todo: 6,
-  'member-work': 7,
+  'live-voice': 2,
+  goal: 3,
+  tasks: 4,
+  computer: 5,
+  learning: 6,
+  todo: 7,
+  'member-work': 8,
 })
 
 function rankPods(pods) {
