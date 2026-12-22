@@ -897,7 +897,11 @@ export function install(rt) {
           if (!enabled(owner)) throw reviewError('superseded', 'Automatic review was invalidated')
           if (!grantEscalationEnabled()) throw reviewError('grant-expired', 'Bot-to-Bot workspace-write grants are no longer enabled')
           let firstDecision = chainState.firstDecision
-          if (refreshFirst) {
+          // Transcript events and group ledger writes during awaiting-grant do
+          // not always mark the chain stale, so compare the live snapshot here
+          // before spending the grant on a second review of outdated context.
+          const currentContext = await reviewContext(rt, owner, chainReviewer.signal)
+          if (refreshFirst || JSON.stringify(currentContext) !== JSON.stringify(firstDecision.context)) {
             firstDecision = await reviewApproval(rt, {
               request, owner, evidence, validateEvidence, signal: chainReviewer.signal,
               onModel: model => { if (pending.has(id)) { entry.review.model = model; changed(entry) } },

@@ -90,6 +90,18 @@ const waitPhase = async (rt, id, phase, timeoutMs = 15000) => {
   assert.fail(`the chain never reached phase ${phase}`)
 }
 
+// `reviewing` is set before the grant-time context snapshot. Settlement-drift
+// tests wait for the independent second pass itself so a mutation is not
+// absorbed as an awaiting-grant refresh.
+const waitSecondModel = async (calls, timeoutMs = 15000) => {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (calls.some(isSecond)) return
+    await new Promise(resolve => setTimeout(resolve, 3))
+  }
+  assert.fail('the second review model was never called')
+}
+
 // A settled outcome, or 'unsettled' when the request stays open past the deadline.
 const settledOrOpen = async (result, timeoutMs = 1000) => {
   try {
@@ -614,9 +626,64 @@ test('verdict: a standalone fenced JSON reply settles the chain instead of inval
   assert.equal(audit[0].reasonCode, 'authorization-granted')
 })
 
+const assistant = (text, seq) => ({
+  type: 'assistant/message', ...(seq === undefined ? {} : { seq }),
+  data: { message: { content: [{ type: 'text', text }] } },
+})
+
 // ---------------------------------------------------------------------------
 // D. Binding invalidation: every drift before settlement fails closed.
+// Awaiting-grant transcript and group-ledger writes do not always mark the
+// chain stale; runChain must refresh the first review against the live
+// snapshot so a later grant is not spent on a stale-context settlement.
 // ---------------------------------------------------------------------------
+
+test('binding: a parent transcript update during awaiting-grant refreshes first review then completes the grant', async t => {
+  const { rt, ask, calls, events, waitManual, outcome, agents, listeners } = setupV2(t, {
+    script: secondScript(highAllow(), covered),
+  })
+  const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  const spoken = assistant('I will keep working on the other file.', 2)
+  events.push(spoken)
+  listeners.get('session/event')(agents.b.session, spoken)
+  assert.equal(rt.approvalById(entry.id).secondReview.stale, undefined,
+    'assistant/message during awaiting-grant does not mark the chain stale')
+  assert.equal(rt.approvalById(entry.id).secondReview.phase, 'awaiting-grant')
+  const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal(grant.ok, true)
+  assert.equal(await outcome(result), 'allowed-once')
+  assert.equal((await grant.completion).reasonCode, 'authorization-granted')
+  assert.equal(calls.length, 3, 'the chain reruns level one on the live transcript, then the independent second review')
+  assert.equal(calls.filter(isSecond).length, 1)
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'authorization-granted')
+  assert.equal(rt.approvalsView()[0], undefined, 'the grant settles instead of locking the card on stale-context')
+})
+
+test('binding: a group message during awaiting-grant refreshes first review then completes the grant', async t => {
+  const { rt, ask, calls, waitManual, outcome } = setupV2(t, {
+    script: secondScript(highAllow(), covered),
+  })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  rt.groupLinesAfter = async () => [{ who: 'OtherBot', botId: 'p', text: 'I am working on a different task.', seq: 1 }]
+  assert.equal(rt.approvalById(entry.id).secondReview.stale, undefined,
+    'a group ledger write is not a cancelReview stale flag')
+  assert.equal(rt.approvalById(entry.id).secondReview.phase, 'awaiting-grant')
+  const grant = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal(grant.ok, true)
+  assert.equal(await outcome(result), 'allowed-once')
+  assert.equal((await grant.completion).reasonCode, 'authorization-granted')
+  assert.equal(calls.length, 3, 'the chain reruns level one on the live group snapshot, then the independent second review')
+  assert.equal(calls.filter(isSecond).length, 1)
+  const audit = auditOf(rt, entry.id)
+  assert.equal(audit.length, 1)
+  assert.equal(audit[0].reasonCode, 'authorization-granted')
+  assert.equal(rt.approvalsView()[0], undefined, 'the grant settles instead of locking the card on stale-context')
+})
+
 
 test('binding: evidence drift before settlement voids the grant', async t => {
   let release
@@ -644,13 +711,14 @@ test('binding: conversation drift before settlement voids the grant', async t =>
   let release
   const hold = new Promise(resolve => { release = resolve })
   t.after(() => release())
-  const { rt, ask, waitManual, events, outcome } = setupV2(t, {
+  const { rt, ask, calls, waitManual, events, outcome } = setupV2(t, {
     script: secondScript(highAllow(), { text: covered, hold }),
   })
   const result = ask({ command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
   rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
   await waitPhase(rt, entry.id, 'reviewing')
+  await waitSecondModel(calls)
   events.push(user('wait, do not run that', 1))
   release()
   await ticks(30)
@@ -727,13 +795,14 @@ test('binding: a group relay rotation before settlement voids the grant', async 
   let release
   const hold = new Promise(resolve => { release = resolve })
   t.after(() => release())
-  const { rt, ask, waitManual, rooms, outcome } = setupV2(t, {
+  const { rt, ask, calls, waitManual, rooms, outcome } = setupV2(t, {
     script: secondScript(highAllow(), { text: covered, hold }),
   })
   const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
   rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' })
   await waitPhase(rt, entry.id, 'reviewing')
+  await waitSecondModel(calls)
   rooms.r.sessionId = 'relay-new'
   release()
   await ticks(30)
