@@ -127,18 +127,14 @@ function closeActiveOrOpeningSession() {
   return Promise.resolve()
 }
 
-function killProcessTreeBeforeExit() {
-  if (process.platform === 'win32') {
-    // Kill the worker tree while this PID is still alive so wedged standalone Chromium
-    // grandchildren are reaped together and do not stay orphaned locking userDataDir.
-    try { spawnSync('taskkill', ['/PID', String(process.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch {}
-    return
-  }
-  // On POSIX, worker-client spawns us with detached: true (process group leader).
-  // Reap the entire detached process group on timeout so wedged Chromium grandchildren cannot survive.
-  if (process.env.DS_BOT_BROWSER_WORKER_DETACHED === '1') {
-    try { process.kill(-process.pid, 'SIGKILL') } catch {}
-  }
+function killWindowsTreeBeforeExit() {
+  if (process.platform !== 'win32') return
+  // On Windows, taskkill /T /F walks the parent-child PID tree while this PID is still alive
+  // so wedged standalone Chromium grandchildren are reaped together and do not lock userDataDir.
+  // On POSIX, Playwright launches Chromium in its own process group and relies on Node's 'exit'
+  // handler to kill it — we must preserve process.exit(1) so that handler runs, while the Host
+  // reaps any remaining worker-group descendants externally via process.kill(-child.pid, 'SIGKILL').
+  try { spawnSync('taskkill', ['/PID', String(process.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }) } catch {}
 }
 
 function handleFatal(kind, error) {
@@ -157,7 +153,7 @@ function handleFatal(kind, error) {
     const closeTask = closeActiveOrOpeningSession()
     const closeTimer = setTimeout(() => {
       try { if (process.connected) process.disconnect() } catch {}
-      killProcessTreeBeforeExit()
+      killWindowsTreeBeforeExit()
       process.exit(1)
     }, FATAL_CLOSE_TIMEOUT_MS)
     closeTimer.unref?.()
@@ -191,8 +187,10 @@ function shutdownAndExit(timeoutMs = DISCONNECT_CLOSE_TIMEOUT_MS) {
   const closeTask = closeActiveOrOpeningSession()
   const timer = setTimeout(() => {
     try { if (process.connected) process.disconnect() } catch {}
-    killProcessTreeBeforeExit()
-    process.exit(0)
+    killWindowsTreeBeforeExit()
+    // Non-zero exit signals teardown timeout so POSIX host also reaps worker-group descendants
+    // AFTER Node's 'exit' handlers (including Playwright's Chromium-group killer) have run.
+    process.exit(1)
   }, timeoutMs)
   timer.unref?.()
   void closeTask.finally(() => {

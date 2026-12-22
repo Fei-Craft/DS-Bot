@@ -974,3 +974,108 @@ export const chromium = {
     assert.equal(alive, false, 'first crashed worker grandchild must be reaped via POSIX process group')
   }
 })
+
+test('POSIX worker fatal close timeout preserves process.exit hook to reap separate-process-group Chromium child', async t => {
+  if (process.platform === 'win32') return
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-exit-hook-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const pidsFile = join(dir, 'pids.json')
+  const stubFile = join(dir, 'stub-hung-close.mjs')
+  writeFileSync(stubFile, `
+import { spawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { writeFileSync } from 'node:fs'
+const pidsFile = ${JSON.stringify(pidsFile)}
+export const chromium = {
+  async launchPersistentContext() {
+    // Mirror Playwright's POSIX layout: Chromium runs in its own detached process group
+    // and is cleaned up by a Node process.on('exit') handler.
+    const separateGroupChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], {
+      detached: true,
+      stdio: 'ignore',
+    })
+    separateGroupChild.unref()
+    const sameGroupChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], {
+      stdio: 'ignore',
+    })
+    let exitHookRan = false
+    process.on('exit', () => {
+      exitHookRan = true
+      try { process.kill(-separateGroupChild.pid, 'SIGKILL') } catch {}
+      writeFileSync(pidsFile, JSON.stringify({
+        separatePid: separateGroupChild.pid,
+        samePid: sameGroupChild.pid,
+        exitHookRan,
+      }))
+    })
+    writeFileSync(pidsFile, JSON.stringify({
+      separatePid: separateGroupChild.pid,
+      samePid: sameGroupChild.pid,
+      exitHookRan,
+    }))
+    const page = Object.assign(new EventEmitter(), {
+      url: () => 'https://example.test/hung-close',
+      isClosed: () => false,
+      title: async () => 'Hung Close',
+      setDefaultTimeout() {},
+      setDefaultNavigationTimeout() {},
+      goto: async () => {
+        Promise.reject(new Error('Assertion error: hung close timeout'))
+        return new Promise(() => {})
+      },
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {},
+      evaluate: async () => null,
+      close: async () => {},
+    })
+    return Object.assign(new EventEmitter(), {
+      pages: () => [page],
+      newPage: async () => page,
+      routeWebSocket: async () => {},
+      newCDPSession: async () => ({ send: async () => {}, on() {}, off() {}, detach: async () => {} }),
+      cookies: async () => [],
+      addCookies: async () => {},
+      // Hang forever to force worker.js FATAL_CLOSE_TIMEOUT_MS (1500ms) path.
+      close: () => new Promise(() => {}),
+    })
+  },
+}
+`)
+  const pwUrl = pathToFileURL(stubFile).href
+  const session = await openIsolatedBotBrowser({
+    botId: 'b-exit-hook',
+    profileRoot: join(dir, 'profiles'),
+    playwrightUrl: pwUrl,
+    logger: { warn: () => {} },
+  })
+  t.after(() => {
+    if (existsSync(pidsFile)) {
+      const { separatePid, samePid } = JSON.parse(readFileSync(pidsFile, 'utf8'))
+      for (const pid of [separatePid, samePid]) {
+        if (Number.isInteger(pid) && pid > 0) {
+          try { process.kill(-pid, 'SIGKILL') } catch {}
+          try { process.kill(pid, 'SIGKILL') } catch {}
+        }
+      }
+    }
+  })
+
+  await assert.rejects(
+    () => session.open('https://example.test/trigger-hung-close'),
+    /stopped unexpectedly.*Assertion error: hung close timeout/u,
+  )
+  // Await session.close() so the worker hits FATAL_CLOSE_TIMEOUT_MS (1500ms) and exits via process.exit(1).
+  await session.close()
+  const snap = JSON.parse(readFileSync(pidsFile, 'utf8'))
+  assert.equal(snap.exitHookRan, true, 'worker timeout must run process.exit(1) so Playwright exit hook executes')
+  const deadline = Date.now() + 2_000
+  let separateAlive = true
+  let sameAlive = true
+  while (Date.now() < deadline && (separateAlive || sameAlive)) {
+    try { process.kill(snap.separatePid, 0) } catch { separateAlive = false }
+    try { process.kill(snap.samePid, 0) } catch { sameAlive = false }
+    if (separateAlive || sameAlive) await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.equal(separateAlive, false, 'separate-process-group Chromium-like child must be killed by exit hook')
+  assert.equal(sameAlive, false, 'same-process-group descendant must be reaped externally by host')
+})

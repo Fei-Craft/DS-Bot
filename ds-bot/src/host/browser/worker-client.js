@@ -133,11 +133,9 @@ export async function openIsolatedBotBrowser({
 }) {
   const cdpEndpoint = typeof connect === 'function' ? await connect(botId) : undefined
   const useDetachedGroup = process.platform !== 'win32'
-  const workerEnv = buildBrowserWorkerEnv()
-  if (useDetachedGroup) workerEnv.DS_BOT_BROWSER_WORKER_DETACHED = '1'
   const child = forkImpl(workerEntry, [], {
     execArgv: [],
-    env: workerEnv,
+    env: buildBrowserWorkerEnv(),
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     serialization: 'json',
     windowsHide: true,
