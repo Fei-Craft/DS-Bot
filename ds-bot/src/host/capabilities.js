@@ -2479,7 +2479,7 @@ export function install(rt) {
   }
   const renderCatalogData = sessionId => {
     const bot = botOfSession(sessionId)
-    if (!bot) return { text: '', entries: new Map() }
+    if (!bot) return { text: '', entries: new Map(), collapsedNames: new Set() }
     const entries = new Map()
     const rows = [...(bot.packs ?? [])].sort().flatMap(name => {
       const item = own(library(), name)
@@ -2497,7 +2497,7 @@ export function install(rt) {
         collapsed: false,
       }]
     })
-    if (rows.length === 0) return { text: '', entries }
+    if (rows.length === 0) return { text: '', entries, collapsedNames: new Set() }
     const header = '# Feature packs'
     const footer = 'Call use_pack when a task needs one of these packs.'
     const overflowFooter = 'Call use_pack when a task needs one of these packs, or list_capabilities for full descriptions.'
@@ -2529,7 +2529,8 @@ export function install(rt) {
       ...rows.map(row => (row.collapsed ? row.shortLine : row.fullLine)),
       anyCollapsed ? overflowFooter : footer,
     ].join('\n')
-    return { text, entries }
+    const collapsedNames = new Set(rows.filter(row => row.collapsed).map(row => row.name))
+    return { text, entries, collapsedNames }
   }
   const ensureFrozenCatalog = (sessionId, session, { allowEpochRefresh = false } = {}) => {
     const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
@@ -2556,7 +2557,18 @@ export function install(rt) {
       return entry
     }
     const data = renderCatalogData(sessionId)
-    const entry = { epoch, text: data.text, deliveredEntries: data.entries }
+    const deliveredEntries = new Map(data.entries)
+    if (isEpochAdvance && cached !== undefined) {
+      // A pack that remains name-only (collapsed) in the refreshed catalog did not
+      // display its new description in the system prompt; preserve its prior baseline
+      // so any description edit made before refresh still emits an Updated delta.
+      for (const name of data.collapsedNames) {
+        if (cached.deliveredEntries.has(name)) {
+          deliveredEntries.set(name, cached.deliveredEntries.get(name))
+        }
+      }
+    }
+    const entry = { epoch, text: data.text, deliveredEntries }
     frozenCatalogs.set(sessionId, entry)
     return entry
   }

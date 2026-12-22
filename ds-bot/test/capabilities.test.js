@@ -2310,6 +2310,25 @@ test('feature catalog freezes across a committed compaction window, emits exact 
   await rt.capabilitySave({ name: 'pack-00', kind: 'skill', content: 'body', description: 'Refined folded summary' }, { ui: true })
   const foldedUpdate = rt.consumeFeaturePackDelta('chief', committedSession)
   assert.match(foldedUpdate.text, /Updated.*pack-00: Refined folded summary/)
+  await commitDelta(foldedUpdate)
+
+  // 4b. Editing a still-folded pack between post-compaction delta lookup and next
+  //     prompt assembly must NOT be silently swallowed when the refreshed catalog still
+  //     renders that pack name-only.
+  const foldedCompactSeq = events.length
+  events.push({ type: 'compaction/summary', data: { summary: 'compacted again' } })
+  committedSession.surface.nodes = [0, foldedCompactSeq]
+  epoch = 4
+  await finish(committedSession, { type: 'compaction/summary' })
+  // Post-compaction delta lookup hydrates pack-00's baseline ('Refined folded summary').
+  assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
+  // Owner edits pack-00 before the next prompt assembly; pack-00 remains collapsed (name-only) under budget.
+  await rt.capabilitySave({ name: 'pack-00', kind: 'skill', content: 'body', description: `Post-compact folded edit ${'q'.repeat(90)}` }, { ui: true })
+  const refreshedBudgeted = render()
+  assert.match(refreshedBudgeted, /- pack-00\n/, 'pack-00 must remain collapsed (name-only) in refreshed prompt')
+  commitHead(refreshedBudgeted)
+  const postRefreshFoldedDelta = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(postRefreshFoldedDelta.text, /Updated.*pack-00: Post-compact folded edit/, 'still-folded pack edit across refresh must still emit Updated')
 })
 
 test('feature catalog invalidates pre-commit budget-folded edits and recovers committed baseline across cold restarts', async t => {
