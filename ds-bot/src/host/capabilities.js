@@ -198,7 +198,6 @@ export function install(rt) {
   const loaded = new Map()
   const pendingDrops = new Map()
   const frozenCatalogs = new Map()
-  const pendingCatalogDeltas = new Map()
   let statusesCache
   let statusesKey
   let scheduled = null
@@ -1512,7 +1511,6 @@ export function install(rt) {
         loaded.delete(sessionId)
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
-        pendingCatalogDeltas.delete(sessionId)
       }
     }
     for (const agent of activeStalledAgents) {
@@ -2049,7 +2047,6 @@ export function install(rt) {
         loaded.delete(sessionId)
         pendingDrops.delete(sessionId)
         frozenCatalogs.delete(sessionId)
-        pendingCatalogDeltas.delete(sessionId)
       }
     }
     if (target === undefined) return undefined
@@ -2107,7 +2104,6 @@ export function install(rt) {
     loaded.delete(sessionId)
     pendingDrops.delete(sessionId)
     frozenCatalogs.delete(sessionId)
-    pendingCatalogDeltas.delete(sessionId)
     if (tracked) {
       bumpAgentGeneration(tracked)
       const preparation = preparations.get(tracked)
@@ -2443,8 +2439,7 @@ export function install(rt) {
     const cached = frozenCatalogs.get(sessionId)
     if (cached !== undefined && cached.epoch === epoch) return cached.text
     const data = renderCatalogData(sessionId)
-    frozenCatalogs.set(sessionId, { epoch, text: data.text, entries: data.entries, lastNotified: data.entries })
-    pendingCatalogDeltas.delete(sessionId)
+    frozenCatalogs.set(sessionId, { epoch, text: data.text, deliveredEntries: data.entries })
     return data.text
   }
   ctx.systemPrompt.section({ name: 'feature-packs', order: 10310, text: ({ agent }) => {
@@ -2503,28 +2498,15 @@ export function install(rt) {
     const sessionId = session?.id
     if (event.type === 'compaction/summary') {
       frozenCatalogs.delete(sessionId)
-      pendingCatalogDeltas.delete(sessionId)
       return
     }
     if (event.type !== 'turn/start' && event.type !== 'turn/end') return
     const cached = frozenCatalogs.get(sessionId)
     if (cached !== undefined) {
       const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
-      const current = renderCatalogData(sessionId)
       if (cached.epoch !== epoch || !hasCommittedSystemHead(sessionId, session)) {
-        if (cached.text !== current.text) {
-          frozenCatalogs.delete(sessionId)
-          pendingCatalogDeltas.delete(sessionId)
-        }
-      } else if (cached.text !== current.text) {
-        // Keep node-0 feature-packs byte-identical for the rest of the compaction
-        // window and announce mid-window pack changes after the cached prefix.
-        const delta = formatPackDeltaNotice(cached.lastNotified, current.entries)
-        if (delta !== null) {
-          const prev = pendingCatalogDeltas.get(sessionId)
-          pendingCatalogDeltas.set(sessionId, prev ? `${prev}\n${delta}` : delta)
-          cached.lastNotified = current.entries
-        }
+        const current = renderCatalogData(sessionId)
+        if (cached.text !== current.text) frozenCatalogs.delete(sessionId)
       }
     }
     if (event.type !== 'turn/end') return
@@ -2548,12 +2530,21 @@ export function install(rt) {
       })
     }
   })
-  rt.consumeFeaturePackDelta = (sessionId) => {
+  // Computes the pack delta lazily at delivery time against the last entries actually
+  // sent to the model in this compaction window. Add-then-remove before delivery
+  // cancels out cleanly (no phantom notice), reverts to baseline still emit Removed,
+  // and edits to budget-folded descriptions still emit Updated.
+  rt.consumeFeaturePackDelta = (sessionId, session) => {
     if (stopped || typeof sessionId !== 'string' || sessionId === '') return undefined
-    const notice = pendingCatalogDeltas.get(sessionId)
-    if (notice === undefined) return undefined
-    pendingCatalogDeltas.delete(sessionId)
-    return notice
+    const cached = frozenCatalogs.get(sessionId)
+    if (cached === undefined) return undefined
+    const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
+    if (cached.epoch !== epoch || !hasCommittedSystemHead(sessionId, session)) return undefined
+    const current = renderCatalogData(sessionId)
+    const delta = formatPackDeltaNotice(cached.deliveredEntries, current.entries)
+    if (delta === null) return undefined
+    cached.deliveredEntries = current.entries
+    return delta
   }
   // Creation waits for these listeners, so a new Agent's first request already has its
   // tools and skill catalog. agent/pre-step is too late: a step assembles its tools first.
@@ -2623,7 +2614,6 @@ export function install(rt) {
       loaded.clear()
       pendingDrops.clear()
       frozenCatalogs.clear()
-      pendingCatalogDeltas.clear()
       statusesCache = undefined
       await Promise.all(live.flatMap(agentMounts => [...agentMounts.values()].map(disposeMount)))
     }

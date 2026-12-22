@@ -57,14 +57,17 @@ const NON_INTERACTIVE_ROLES = new Set([
 const BARE_CONTAINER_RE = /^- (?:generic|none|presentation|group)(?:\s+\[[^\]]+\])*:\s*$/
 
 function formatSnapshotUrl(rawUrl, truncateUrls) {
-  const url = String(rawUrl ?? '').trim()
+  const trimmed = String(rawUrl ?? '').trim()
+  const quoted = trimmed.length >= 2
+    && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  const url = quoted ? trimmed.slice(1, -1).trim() : trimmed
   if (/^data:/i.test(url) && url.length > 64) {
-    return `${url.slice(0, 32)}...(${url.length}B)`
+    return `${url.slice(0, 32)}...(${Buffer.byteLength(url, 'utf8')}B)`
   }
   if (truncateUrls && url.length > 84) {
     return `${url.slice(0, 81)}...`
   }
-  return url
+  return trimmed
 }
 
 function quotedLabelOf(lineText) {
@@ -2080,6 +2083,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     // `origin` names the call and Session that asked, so a card can answer them.
     handoff(reason, note, origin) {
       ready()
+      if (origin?.allowHandoff === false) {
+        throw new Error('Browser handoff is unavailable in background tasks. Finish without handing off or report back in the main chat.')
+      }
       const kind = REASONS.has(reason) ? reason : 'other'
       hold = { reason: kind, note: String(note ?? '').slice(0, 300) }
       onHold?.({ by: 'bot', reason: kind, note: hold.note, ...origin })

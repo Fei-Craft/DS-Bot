@@ -1,42 +1,53 @@
-# Token 效率优化：自动延迟 MCP 工具披露、窗口冻结与浏览器感知批处理
+# Token 效率优化：功能包窗口冻结与 Bot Browser 感知批处理
 
 - 日期：2026-12-21
-- 代码：`ds-bot/src/host/tool-search.js`、`ds-bot/src/host/capabilities.js`、`ds-bot/src/host/browser-plugins.js`、`ds-bot/src/host/browser/session.js`
+- 代码：`ds-bot/src/host/capabilities.js`、`ds-bot/src/host/time-context.js`、`ds-bot/src/host/browser-plugins.js`、`ds-bot/src/host/browser/mount.js`、`ds-bot/src/host/browser/session.js`
 
 ## 背景与目标
 
-长会话多步 Agent 循环中的 Token 账单由三项叠加决定：每轮重复发送的静态前缀（系统提示词 + 工具声明）、前缀中途变动造成的 KV 缓存击穿（uncached 重算惩罚），以及中间工具输出与高频单步往返带来的平方级历史增长。
+长会话多步 Agent 循环中的 Token 账单由两类隐形开销放大：
+1. **前缀缓存中途击穿**：节点 0 系统提示词中途变动会令整段对话历史退回未缓存重算；
+2. **高频单步浏览器往返与冗长快照**：多步网页操作逐点击返回全页快照，使请求轮次 $N$ 与单步体积 $g$ 叠加膨胀。
 
-在完全遵守「不改 DSH、只用公开插件 API」的前提下，本设计将三项通用且零破坏性的优化落地到 DS Bot 宿主层：
-
-1. **自动延迟 MCP 扩展工具披露（`tool-search.js`）**
-2. **Compaction-Window 目录冻结 + 尾部增量通知 + 目录预算（`capabilities.js`）**
-3. **内置 Bot Browser 开放 `browser_exec` 批处理 + 紧凑 ARIA 快照（`browser-plugins.js`、`browser/session.js`）**
+在严格遵守「不改 DSH、只用公开插件 API」的前提下，本设计将两项低风险高收益的宿主层优化落地到 DS Bot，并整理面向 DSH 上游 `dsh-cua` 的电脑操控优化提案。
 
 ## 已定行为
 
-### 1. 自动 MCP 工具延迟披露（`tool-search.js`）
+### 1. Feature Packs 目录按 Compaction Window 冻结与预算封顶（`capabilities.js`、`time-context.js`）
 
-- **触发条件**：仅针对非本地 CLI、且未启用 `codeMode` 的 Bot 会话。核心文件、Shell、团队、浏览器与包管理工具始终保持内联；仅对 `mcp__*` 扩展工具评估预算。当 `mcp__*` 工具数量超过 `64` 或估算 Schema Token 超过 `min(27_500, floor(window * 0.15))` 时，自动进入延迟披露模式（可通过 `config.toolSearch` 调整或关闭）。
-- **零开销常态**：未超过阈值的会话不注入目录，且从 `assembled.tools` / `options.tools` 中过滤 `tool_search` 与 `mcp_invoke`，保持 0 额外工具噪声。
-- **窗口级冻结（Window Freeze）**：在单个 Compaction Window（同一 `contextRuntime.epochOf(sessionId)`）内，按 MCP Server 分组的目录（`deferred-mcp-tools`，预算 ≤ 2,000 token，每个 server 要么全量列出工具名、要么折成单行工具数，绝不展示残缺列表）和工具数组保持字节级冻结。窗口中途 MCP 增删不改前缀，而是更新内存索引并通过 `agent/pre-step` 在消息尾部追加一次轻量变更通知；下一次压缩或换段（`epoch` 推进 / `compaction/summary`）时自动解冻重建。
-- **客户端检索与安全调用**：
-  - `tool_search`：支持英文词元（含 camelCase / snake_case 拆分）、精确名称置顶、CJK 单字+二元分词的 BM25 检索，以及按 `server` 分页列出；返回的 Schema 留在对话工具结果中，不修改工具声明数组。
-  - `mcp_invoke`：仅允许调用当前会话可见的 `mcp__*` 工具，调用前执行无损往返参数类型修复（如数字字符串转数字并保护超过 53 位安全整数的 ID、布尔字符串转布尔、JSON 字符串与单键数组包装解包），执行完全走 DSH `ToolExecutionPipeline`（权限审批、隐私与密钥脱敏、MCP 调用审计零绕过）。
+- 会话在首轮提交 `system/message` 之前（无缓存前缀）保持轮界刷新；一旦 node-0 系统提示词已提交，在同一 Compaction Window（`contextRuntime.epochOf(sessionId)`）内保持 `feature-packs` 段落字节级冻结，不再在 `turn/start` 或 `turn/end` 原地删除重写。
+- 增量变更通知在 `time-context.js` 的 `agent/pre-step` 中通过 `rt.consumeFeaturePackDelta(sessionId, session)` 惰性计算——始终对比「上次实际投递给模型的目录快照 `deliveredEntries`」与当前实时目录：
+  - 未投递前「先加后删」自动抵消，不产生幽灵通知；
+  - 已投递后再回滚到冻结基线，仍准确发出 `Removed` 通知；
+  - 目录超预算被折叠成仅包名后修改描述，仍准确发出 `Updated` 通知；
+  - 发生压缩/换段（`compaction/summary` 或 `epoch` 推进）时刷新冻结基线。
+- 目录总估算 Token 受 `featurePacksCatalogBudgetTokens`（默认 `3_000`）约束：超预算时优先折叠最长描述并保留全部包名，提示模型调用 `list_capabilities` 查完整说明，绝不静默隐藏功能包。
 
-### 2. Feature Packs 目录按窗口冻结与预算封顶（`capabilities.js`）
-
-- 会话在首轮提交 `system/message` 之前（无缓存前缀）仍按旧逻辑在轮界刷新；一旦 node-0 系统提示词已提交，在同一 Compaction Window（`epoch`）内保持 `feature-packs` 段落字节级冻结，不再在 `turn/start` 或 `turn/end` 原地删除重写。
-- 窗口中途 `bot.packs` 或能力描述变化时，通过 `agent/pre-step` 在消息尾部一次性追加增量变更通知；下一次压缩或换段时刷新冻结基线。
-- 目录总估算 Token 受 `featurePacksCatalogBudgetTokens`（默认 3,000）约束：超预算时优先折叠最长描述并保留全部包名，提示模型可通过 `list_capabilities` 查完整说明，绝不静默隐藏任何功能包。
-
-### 3. Bot Browser 批处理与紧凑快照（`browser-plugins.js`、`browser/session.js`）
+### 2. Bot Browser 开放 `browser_exec` 批处理与紧凑 ARIA 快照（`browser-plugins.js`、`browser/mount.js`、`browser/session.js`）
 
 - 内置 `builtin:bot-browser` 在保留 12 个单步 ARIA ref 工具的同时，一并开放经 QuickJS WASM 沙箱与 Node `--permission` 隔离的 `browser_exec` 批量脚本工具，复用同一套 `session` 写审批、付款拦截与交接门禁，让搜索/翻页/批量提取在单轮内完成。
-- 增强 `compactAriaSnapshot`：跨多子节点内联直接 `- /url:` 为 `-> <href>`（严守子树边界不跨层级误吸）、移除与父链接标签完全重复的无 ref 子文本、折叠空壳 `presentation`/`none`/`group` 容器，并对超长 `data:` URI 做紧凑截断防止内联 base64 撑爆快照。
+- 后台任务安全对齐：`browser-plugins.js` 通过 `mountBrowserPlugin(..., { canHandoff })` 为后台任务会话注入 `origin.allowHandoff = false`，在 `session.handoff()` 入口直接拒绝后台任务发起人工交接，与 `TASK_HIDDEN_GLOBAL_TOOLS` 隐藏 `browser_handoff` 保持严格一致。
+- 增强 `compactAriaSnapshot`：
+  - 跨多子节点内联直接 `- /url:` 为 `-> <href>`（通过 `blockedUntilIndent` 严守子树边界，不跨层级误吸孙节点链接）；
+  - 移除与父链接标签完全重复的无 `ref`/无交互态子文本；
+  - 折叠空壳 `generic`/`presentation`/`none`/`group` 容器；
+  - 识别无引号与 YAML 单/双引号包裹的超长 `data:` URI（>64 字符），按 UTF-8 字节数紧凑截断为 `data:...(<N>B)`，防止内联 base64 / SVG 撑爆快照。
 
-## 暂不改动（待维护者拍板）
+## 明确不做 / 归属他处
 
-- `steward.js` 的默认 `checkRatio: 0.8` 与大窗口默认工作台软上限（例如 1M 模型默认 400k `checkTokens`）涉及 `2026-10-09-context-and-memory.md` 已定案契约，本变更不擅自改动默认值。
-- `codeMode` 全局默认启用仍按 `VERSIONS.md` 待维护者评估拍板。
-- Computer Use（`cua`）的批量动作与语义 Diff 属于上游 DSH `dsh-cua` 范畴，遵守不补丁 DSH 硬规则，不在 DS Bot 侧绕行实现。
+- **MCP 延迟工具搜索**：由独立 PR #4493（`fix/lazy-mcp-tools`：`mcp_search` / `mcp_call`）承接，本设计不重复引入第二套机制。
+- **上下文预判线与默认工作台软线**：维持 `2026-10-09-context-and-memory.md` 已定案契约（`DEFAULT_CHECK_RATIO = 0.8`、仅显式配置 `checkTokens` 时启用上限），不改动默认值。
+- **Code Mode 默认开关**：随维护者独立主线推进，本设计不改动默认关闭状态。
+
+## 上游 DSH 建议：`dsh-cua` 电脑操控高效感知提案
+
+> 依据「不补丁 DSH」硬规则，电脑操控工具接口属于上游 `@deepseek-ai/dsh-cua-*` 范畴。以下为建议提交给上游 DeepSeek Harness 仓库的功能提案要点（参考 MiniMax Code `arXiv:2612.13801` §3.6 在 OSWorld 2.1 上 **-51% token、-45% 请求数、+6.4pt 得分** 的实测范式）：
+
+1. **动作批处理（`cua` `batch` 动作）**：
+   - 允许在单次 `cua` 调用中顺序执行一组原子 GUI 操作（如 `click` / `type` / `key` / `wait`），遇到首个失败步骤即中断并返回已执行进度与失败点状态。
+   - **安全与权限约束**：批次内每步仍需通过上游及 DS Bot 的应用租约、敏感应用拦截与前台同意检查（不可借 batch 绕过单步风险审核）。
+2. **动作后无障碍树语义 Diff（Before/After AX Semantic Diff）**：
+   - 对已经读取过无障碍树的窗口执行动作后，由驱动在本地对比动作前后的无障碍节点快照，仅返回结构化语义变化（`+` 新增节点、`-` 移除节点、`~` 属性/文案变更，附短引用 ID `eN`），替代「动作返回空回执 → 下一轮再全量重读窗口」。
+   - 默认窗口读取增加节点上限与显式截断提示，避免电子表格/IDE 上千节点撑爆上下文。
+3. **局部放大截图（`zoom` / region crop）**：
+   - 当密集界面或无无障碍标签控件需要像素定位时，允许对指定局部区域裁剪放大并自动把局部坐标映射回窗口坐标，减少整屏高分辨率截图反复进入上下文与误点重试。

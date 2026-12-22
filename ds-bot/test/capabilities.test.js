@@ -2187,7 +2187,7 @@ test('list_capabilities races hung skill discovery against timeout and outer Abo
   assert.deepEqual(rejections, [])
 })
 
-test('feature catalog freezes across a committed compaction window, emits trailing delta notices, and bounds large catalogs', async t => {
+test('feature catalog freezes across a committed compaction window, emits exact trailing deltas without phantom/missed updates, and bounds large catalogs', async t => {
   const env = await setup()
   t.after(() => env.dispose())
   const { rt, ctx } = env
@@ -2205,31 +2205,45 @@ test('feature catalog freezes across a committed compaction window, emits traili
 
   await rt.capabilitySave(mcp('alpha'), { ui: true })
   await rt.capabilitySave(mcp('beta'), { ui: true })
+  await rt.capabilitySave(mcp('gamma'), { ui: true })
   rt.state.bots.chief.packs = ['alpha']
 
   const initial = render()
   assert.match(initial, /- alpha: Echo service/)
 
-  // Mid-window pack change on a committed session keeps node-0 byte-identical and
-  // exposes the update once via consumeFeaturePackDelta (injected in time-context pre-step).
+  // 1. Add-then-remove before delivery cancels out cleanly with zero phantom notice.
+  rt.state.bots.chief.packs = ['alpha', 'gamma']
+  await finish(committedSession, { type: 'turn/end' })
+  rt.state.bots.chief.packs = ['alpha']
+  await finish(committedSession, { type: 'turn/start' })
+  assert.equal(render(), initial, 'committed session must keep feature-packs byte-identical within epoch')
+  assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined, 'reverted undelivered pack change must not emit a phantom notice')
+
+  // 2. Delivered add followed by revert back to frozen baseline still emits Removed.
   rt.state.bots.chief.packs = ['alpha', 'beta']
   await finish(committedSession, { type: 'turn/end' })
-  assert.equal(render(), initial, 'committed session must keep feature-packs byte-identical within epoch')
-
-  const delta1 = rt.consumeFeaturePackDelta('chief')
+  assert.equal(render(), initial)
+  const delta1 = rt.consumeFeaturePackDelta('chief', committedSession)
   assert.match(delta1, /Added.*beta/)
+  assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 
-  // No duplicate notice on subsequent turns without further changes.
-  assert.equal(rt.consumeFeaturePackDelta('chief'), undefined)
+  rt.state.bots.chief.packs = ['alpha']
+  await finish(committedSession, { type: 'turn/start' })
+  assert.equal(render(), initial)
+  const revertDelta = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(revertDelta, /Removed.*beta/, 'reverting to the frozen baseline after delivery must still announce removal')
+  assert.equal(rt.consumeFeaturePackDelta('chief', committedSession), undefined)
 
-  // Compaction / epoch advance unfreezes and refreshes node-0 catalog cleanly.
+  // 3. Compaction / epoch advance unfreezes and refreshes node-0 catalog cleanly.
+  rt.state.bots.chief.packs = ['alpha', 'beta']
   epoch = 1
   await finish(committedSession, { type: 'compaction/summary' })
   const refreshed = render()
   assert.match(refreshed, /- alpha: Echo service/)
   assert.match(refreshed, /- beta: Echo service/)
 
-  // Large catalogs enforce token budget while keeping every pack name discoverable.
+  // 4. Large catalogs enforce token budget while keeping every pack name discoverable,
+  //    and editing a budget-folded pack description still emits an Updated delta.
   rt.config.featurePacksCatalogBudgetTokens = 140
   const many = []
   for (let i = 0; i < 20; i += 1) {
@@ -2242,4 +2256,8 @@ test('feature catalog freezes across a committed compaction window, emits traili
   const budgeted = render()
   for (const name of many) assert.ok(budgeted.includes(`- ${name}`), `every pack name (${name}) must remain listed`)
   assert.match(budgeted, /list_capabilities for full descriptions/)
+
+  await rt.capabilitySave({ name: 'pack-00', kind: 'skill', content: 'body', description: 'Refined folded summary' }, { ui: true })
+  const foldedUpdate = rt.consumeFeaturePackDelta('chief', committedSession)
+  assert.match(foldedUpdate, /Updated.*pack-00: Refined folded summary/)
 })

@@ -410,8 +410,9 @@ test('runScript items/findRef and no-done fallback preserve download notices and
   await session.close()
 })
 
-test('compactAriaSnapshot inlines multi-child link urls, deduplicates labels, preserves tree boundaries, and compacts data URIs', () => {
+test('compactAriaSnapshot inlines multi-child link urls, deduplicates labels, preserves tree boundaries, and compacts unquoted & quoted data URIs', () => {
   const bigDataUri = `data:image/png;base64,${'A'.repeat(200)}`
+  const quotedSvgUri = `"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><text>中文${'x'.repeat(80)}</text></svg>"`
   const raw = [
     '- presentation:',
     '  - list:',
@@ -428,16 +429,32 @@ test('compactAriaSnapshot inlines multi-child link urls, deduplicates labels, pr
     '    - listitem:',
     '      - link "Preview" [ref=e3]:',
     `        - /url: ${bigDataUri}`,
+    '    - listitem:',
+    '      - link "Badge" [ref=e4]:',
+    `        - /url: ${quotedSvgUri}`,
   ].join('\n')
-  const compacted = compactAriaSnapshot(raw)
+  const compacted = compactAriaSnapshot(raw, { truncateUrls: false })
   assert.doesNotMatch(compacted, /- presentation:/)
   assert.doesNotMatch(compacted, /- \/url:/)
   assert.match(compacted, /- link "Open PR #42" \[ref=e1\] -> \/Fei-Craft\/DS-Bot\/pull\/42\n/)
   assert.doesNotMatch(compacted, /- text: Open PR #42/)
   assert.match(compacted, /- link "Repo" \[ref=e2\] -> \/Fei-Craft\/DS-Bot:\n\s+- img "Logo"/)
   assert.doesNotMatch(compacted, /- text: Repo/)
-  assert.match(compacted, /- link "Preview" \[ref=e3\] -> data:image\/png;base64,A+\.\.\.\(\d+B\)/)
+  assert.match(compacted, /- link "Preview" \[ref=e3\] -> data:image\/png;base64,A+\.\.\.\(222B\)/)
+  assert.match(compacted, /- link "Badge" \[ref=e4\] -> data:image\/svg\+xml,<svg xmlns='h\.\.\.\(\d+B\)/)
   // Grandchild /url must never be hoisted onto ancestor list/listitem lines.
   assert.doesNotMatch(compacted, /- list ->/)
   assert.doesNotMatch(compacted, /- listitem ->/)
+})
+
+test('runScript rejects handoff() when origin.allowHandoff is false (background task sessions)', async () => {
+  let held = null
+  const { page, context } = mockPage({ yaml: '- button "Login" [ref=e1]' })
+  const session = createSession({ context, page, botId: 'b1', downloadGraceMs: 10, onHold: h => { held = h } })
+  await assert.rejects(
+    session.runScript('await handoff("login", "Please sign in")', { sessionId: 'bg-task-1', allowHandoff: false }),
+    /Browser handoff is unavailable in background tasks/,
+  )
+  assert.equal(held, null, 'rejected background handoff must not place a hold on the shared browser')
+  await session.close()
 })

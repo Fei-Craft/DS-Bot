@@ -150,3 +150,35 @@ test('invalid intervals and zones fail at plugin installation', () => {
   }
   assert.throws(() => install({ ctx: fakeContext(), config: { timeZone: 'invalid-zone' } }), RangeError)
 })
+
+test('trailing feature-pack delta is appended once after existing messages', async () => {
+  const ctx = fakeContext()
+  let delta = '[Feature packs updated]\n- Added: beta'
+  let seenSession
+  install({
+    ctx,
+    config: { timeRefreshIntervalMs: 600_000 },
+    load: async () => {},
+    isBotSession: id => id === 'bot-1',
+    eventsBackwards: async function* () {},
+    consumeFeaturePackDelta: (id, session) => {
+      seenSession = session
+      if (id !== 'bot-1' || !delta) return undefined
+      const out = delta
+      delta = undefined
+      return out
+    },
+  })
+  const preStep = ctx.listeners.get('agent/pre-step')[0]
+  const signal = new AbortController().signal
+  const session = { id: 'bot-1' }
+  const existing = { role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }
+  const first = await preStep({ agent: { id: 'bot-1', session }, signal }, async () => ({ kind: 'enter', messages: [existing] }))
+  assert.equal(seenSession, session)
+  assert.equal(first.messages[0], existing)
+  assert.equal(first.messages[1].source.kind, 'ds-bot-feature-packs-update')
+  assert.match(first.messages[1].content[0].text, /Added: beta/)
+
+  const second = await preStep({ agent: { id: 'bot-1', session }, signal }, async () => ({ kind: 'enter', messages: [existing] }))
+  assert.equal(second.messages.some(m => m.source?.kind === 'ds-bot-feature-packs-update'), false)
+})

@@ -50,18 +50,11 @@ export function install(rt) {
     if (!rt.isBotSession(agent.id) || signal.aborted) return decision
     const appended = rt.appendImChannelContext?.(decision.messages)
     let messages = appended && appended !== decision.messages ? appended : decision.messages
-    const packDelta = rt.consumeFeaturePackDelta?.(agent.id)
+    const packDelta = rt.consumeFeaturePackDelta?.(agent.id, agent.session)
     if (typeof packDelta === 'string' && packDelta !== '') {
       messages = [...messages, createUserMessage({
         content: [{ type: 'text', text: packDelta }],
         source: { kind: 'ds-bot-feature-packs-update', internal: true },
-      })]
-    }
-    const toolSearchNotice = rt.consumeToolSearchNotice?.(agent.id)
-    if (typeof toolSearchNotice === 'string' && toolSearchNotice !== '') {
-      messages = [...messages, createUserMessage({
-        content: [{ type: 'text', text: toolSearchNotice }],
-        source: { kind: 'ds-bot-tool-search-update', internal: true },
       })]
     }
     const base = messages === decision.messages ? decision : { ...decision, messages }
