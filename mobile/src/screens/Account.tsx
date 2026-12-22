@@ -116,8 +116,8 @@ export function Account({ navigation }: { navigation?: any }) {
     setBusy(true)
     setError(null)
     try {
-      if (computer?.hostDeviceId) clearHostDraftAttachments(computer.hostDeviceId, call)
-      clearAllDraftAttachments()
+      if (computer?.hostDeviceId) await clearHostDraftAttachments(computer.hostDeviceId, call)
+      await clearAllDraftAttachments()
       clearAllChatDrafts()
       await signOutCloudAuth()
     } catch (failure) {

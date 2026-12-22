@@ -3,10 +3,13 @@ import test from 'node:test'
 import type { PickedAttachment, UploadOptions, UploadedStage } from '../../team/upload.ts'
 import { MAX_DOCUMENTS } from './documents.ts'
 import {
+  HOST_STAGED_DISK_QUOTA_BYTES,
+  HOST_STAGED_MEMORY_QUOTA_BYTES,
   clearAllDraftAttachments,
   clearHostDraftAttachments,
   draftAttachmentsOf,
   enqueueDraftAttachments,
+  hostAttachmentBytes,
   hostAttachmentCount,
   hostOutboxAttachmentCount,
   releaseOutboxAttachments,
@@ -365,7 +368,189 @@ test('in-flight outbox attachments count toward per-host per-kind 20-slot budget
   // Re-tracking on retry works and host clear wipes in-flight outbox entries for that host.
   trackOutboxAttachments(chatA, taken)
   assert.equal(hostOutboxAttachmentCount(hostA, 'file'), 12)
-  clearHostDraftAttachments(hostA)
+  await clearHostDraftAttachments(hostA)
   assert.equal(hostOutboxAttachmentCount(hostA, 'file'), 0)
   assert.equal(hostAttachmentCount(hostA), 0)
+})
+
+test('host disk byte quota (128 MiB) evicts oldest inactive chats across kinds and rejects non-evictable overflow', async () => {
+  await clearAllDraftAttachments()
+  const { aborted, baseOptions } = createHarness()
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostA}:bot:b`
+  const chatC = `${hostA}:bot:c`
+  const TEN_MIB = 10 * 1024 * 1024
+
+  // Chat A stages 10 x 10 MiB chunked files (100 MiB disk <= 128 MiB, count 10 <= 20).
+  const filesA = Array.from({ length: 10 }, (_, i) => makeItem(`da-${i}`, { kind: 'file', size: TEN_MIB }))
+  const resA = enqueueDraftAttachments(chatA, filesA, baseOptions)
+  assert.equal(resA.error, null)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 100 * 1024 * 1024)
+  for (const att of draftAttachmentsOf(chatA)) {
+    att.handle.stagedId = `staged-${att.item.id}`
+    att.stagedId = `staged-${att.item.id}`
+  }
+
+  // Chat B stages 10 x 10 MiB chunked files (total 20 files <= 20, but 200 MiB > 128 MiB disk quota).
+  // Chat A's disk attachments must be evicted cleanly so the host never silently evicts them.
+  const filesB = Array.from({ length: 10 }, (_, i) => makeItem(`db-${i}`, { kind: 'file', size: TEN_MIB }))
+  const resB = enqueueDraftAttachments(chatB, filesB, baseOptions)
+  assert.equal(resB.error, null)
+  assert.equal(draftAttachmentsOf(chatA).length, 0)
+  assert.equal(filesA.every(f => f.cleaned), true)
+  assert.equal(aborted.length, 10)
+  assert.equal(draftAttachmentsOf(chatB).length, 10)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 100 * 1024 * 1024)
+
+  // Cross-kind disk eviction: Chat C staging 3 x 12 MiB chunked images (36 MiB) pushes
+  // disk usage to 136 MiB > 128 MiB, evicting Chat B's disk files.
+  const imagesC = Array.from({ length: 3 }, (_, i) => makeItem(`dc-img-${i}`, {
+    kind: 'image',
+    name: `dc-${i}.jpg`,
+    mediaType: 'image/jpeg',
+    size: 12 * 1024 * 1024,
+  }))
+  const resC = enqueueDraftAttachments(chatC, imagesC, baseOptions)
+  assert.equal(resC.error, null)
+  assert.equal(draftAttachmentsOf(chatB).length, 0)
+  assert.equal(filesB.every(f => f.cleaned), true)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 36 * 1024 * 1024)
+
+  // Move Chat C's 36 MiB into in-flight outbox, then stage 10 x 10 MiB (100 MiB) in Chat B.
+  // 36 MiB outbox + 100 MiB incoming = 136 MiB > 128 MiB -> rejected cleanly without mutating state.
+  const takenC = takeDraftAttachments(chatC)
+  assert.equal(takenC.length, 3)
+  const filesBOverflow = Array.from({ length: 10 }, (_, i) => makeItem(`db-ov-${i}`, { kind: 'file', size: TEN_MIB }))
+  const resOverflow = enqueueDraftAttachments(chatB, filesBOverflow, baseOptions)
+  assert.equal(resOverflow.accepted.length, 0)
+  assert.match(String(resOverflow.error), /currently sending/i)
+  assert.equal(filesBOverflow.every(f => f.cleaned), true)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 36 * 1024 * 1024)
+  assert.ok(HOST_STAGED_DISK_QUOTA_BYTES === 128 * 1024 * 1024)
+
+  releaseOutboxAttachments(takenC)
+  await clearAllDraftAttachments()
+})
+
+test('host memory byte quota (64 MiB) enforces base64 image expansion and rejects active+incoming overflow', async () => {
+  await clearAllDraftAttachments()
+  const { baseOptions } = createHarness()
+  const legacyOptions = { ...baseOptions, canChunkUpload: false }
+  const hostA = 'host-a'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostA}:bot:b`
+  const TWELVE_MIB = 12 * 1024 * 1024 // 16 MiB base64 in host RAM
+
+  // Chat A stages 3 x 12 MiB non-chunked images (48 MiB base64 <= 64 MiB).
+  const imgsA = Array.from({ length: 3 }, (_, i) => makeItem(`ma-${i}`, {
+    kind: 'image',
+    name: `ma-${i}.jpg`,
+    mediaType: 'image/jpeg',
+    size: TWELVE_MIB,
+  }))
+  assert.equal(enqueueDraftAttachments(chatA, imgsA, legacyOptions).error, null)
+  assert.equal(hostAttachmentBytes(hostA, 'memory'), 3 * Math.ceil(TWELVE_MIB / 3) * 4)
+
+  // Chat B stages 2 x 12 MiB non-chunked images (32 MiB base64); 48 + 32 = 80 MiB > 64 MiB -> evicts Chat A.
+  const imgsB = Array.from({ length: 2 }, (_, i) => makeItem(`mb-${i}`, {
+    kind: 'image',
+    name: `mb-${i}.jpg`,
+    mediaType: 'image/jpeg',
+    size: TWELVE_MIB,
+  }))
+  assert.equal(enqueueDraftAttachments(chatB, imgsB, legacyOptions).error, null)
+  assert.equal(draftAttachmentsOf(chatA).length, 0)
+  assert.equal(imgsA.every(img => img.cleaned), true)
+
+  // Adding 3 more 12 MiB images to Chat B itself (32 + 48 = 80 MiB > 64 MiB) is rejected cleanly.
+  const imgsBOverflow = Array.from({ length: 3 }, (_, i) => makeItem(`mb-ov-${i}`, {
+    kind: 'image',
+    name: `mb-ov-${i}.jpg`,
+    mediaType: 'image/jpeg',
+    size: TWELVE_MIB,
+  }))
+  const rejected = enqueueDraftAttachments(chatB, imgsBOverflow, legacyOptions)
+  assert.equal(rejected.accepted.length, 0)
+  assert.match(String(rejected.error), /staging limit/i)
+  assert.equal(imgsBOverflow.every(img => img.cleaned), true)
+  assert.ok(HOST_STAGED_MEMORY_QUOTA_BYTES === 64 * 1024 * 1024)
+
+  await clearAllDraftAttachments()
+})
+
+test('clearHostDraftAttachments and clearAllDraftAttachments abort and clean up inflightOutbox entries and await abort RPCs', async () => {
+  await clearAllDraftAttachments()
+  const hostA = 'host-a'
+  const hostB = 'host-b'
+  const chatA = `${hostA}:bot:a`
+  const chatB = `${hostB}:bot:b`
+  const events: string[] = []
+  let resolveAbortA: (() => void) | undefined
+  const abortFn = async (call: AttachmentCall, target: { uploadId?: string; id?: string }) => {
+    await call('stage-upload-abort', target)
+  }
+  const callA: AttachmentCall = async (endpoint, payload) => {
+    events.push(`start:A:${endpoint}:${JSON.stringify(payload)}`)
+    await new Promise<void>(resolve => { resolveAbortA = resolve })
+    events.push(`done:A:${endpoint}`)
+    return {}
+  }
+  const callB: AttachmentCall = async (endpoint, payload) => {
+    events.push(`done:B:${endpoint}:${JSON.stringify(payload)}`)
+    return {}
+  }
+
+  const itemA = makeItem('out-a')
+  enqueueDraftAttachments(chatA, [itemA], {
+    call: callA,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-out-a', kind: 'file', size: 1024 }),
+    abortFn,
+  })
+  const itemB = makeItem('out-b')
+  enqueueDraftAttachments(chatB, [itemB], {
+    call: callB,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-out-b', kind: 'file', size: 1024 }),
+    abortFn,
+  })
+  await flush()
+
+  // Move both into inflightOutbox via takeDraftAttachments.
+  const takenA = takeDraftAttachments(chatA)
+  const takenB = takeDraftAttachments(chatB)
+  assert.equal(takenA[0].handle.stagedId, 'staged-out-a')
+  assert.equal(takenB[0].handle.stagedId, 'staged-out-b')
+  assert.equal(hostOutboxAttachmentCount(hostA), 1)
+  assert.equal(hostOutboxAttachmentCount(hostB), 1)
+
+  // Clear host A: must abort staged-out-a, run itemA.cleanup(), and wait for the abort RPC to settle.
+  let clearADone = false
+  const clearAPromise = clearHostDraftAttachments(hostA, undefined, 2000).then(() => { clearADone = true })
+  assert.equal(itemA.cleaned, true)
+  assert.equal(itemB.cleaned, false)
+  assert.equal(hostOutboxAttachmentCount(hostA), 0)
+  assert.equal(hostOutboxAttachmentCount(hostB), 1)
+  assert.equal(events.some(e => e.includes('staged-out-a')), true)
+  await flush()
+  assert.equal(clearADone, false, 'clearHostDraftAttachments should wait for in-flight abort RPC')
+  resolveAbortA?.()
+  await clearAPromise
+  assert.equal(clearADone, true)
+  assert.equal(events.includes('done:A:stage-upload-abort'), true)
+
+  // Clear all: must abort and clean up host B's inflightOutbox entry too.
+  await clearAllDraftAttachments()
+  assert.equal(itemB.cleaned, true)
+  assert.equal(hostOutboxAttachmentCount(hostB), 0)
+  assert.equal(events.some(e => e.includes('staged-out-b')), true)
 })

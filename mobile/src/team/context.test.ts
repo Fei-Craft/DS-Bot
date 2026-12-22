@@ -8,6 +8,8 @@ import {
   clearAllDraftAttachments,
   draftAttachmentsOf,
   enqueueDraftAttachments,
+  hostOutboxAttachmentCount,
+  takeDraftAttachments,
 } from '../screens/chat/draft-attachments.ts'
 import {
   clearAllChatDrafts,
@@ -15,6 +17,7 @@ import {
   hasChatDrafts,
 } from '../screens/chat/draft-state.ts'
 import type { PhoneIdentity, SavedComputer } from '../store.ts'
+import type { TeamLinkHooks } from './link.ts'
 import type { PickedAttachment } from './upload.ts'
 
 interface HookSlot {
@@ -29,12 +32,14 @@ interface RenderRuntime {
   slots: HookSlot[]
   index: number
   pendingEffects: { slot: HookSlot; fn: () => (() => void) | void }[]
+  cloudSession: { token: string } | null
+  cloudAuthListeners: Set<() => void>
   useRef: (initial: unknown) => { current: unknown }
   useMemo: (fn: () => unknown, deps?: unknown[]) => unknown
   useEffect: (fn: () => (() => void) | void, deps?: unknown[]) => void
   createContext: (def: unknown) => { Provider: (props: unknown) => unknown }
   useContext: (ctx: unknown) => unknown
-  useTeamLink: (computer: { hostDeviceId: string; name: string }) => {
+  useTeamLink: (computer: { hostDeviceId: string; name: string }, identity: PhoneIdentity, hooks?: TeamLinkHooks) => {
     team: null
     online: boolean
     linked: boolean
@@ -63,6 +68,8 @@ function createRuntime(useTeamLinkImpl: RenderRuntime['useTeamLink']): RenderRun
     slots: [],
     index: 0,
     pendingEffects: [],
+    cloudSession: { token: 'ok' },
+    cloudAuthListeners: new Set(),
     useRef(initial) {
       const idx = runtime.index++
       if (runtime.slots[idx] === undefined) {
@@ -230,8 +237,11 @@ before(async () => {
           format: 'module',
           shortCircuit: true,
           source: `
-            export const loadCloudSession = async () => ({ token: 'ok' })
-            export const onCloudAuthChange = () => () => {}
+            export const loadCloudSession = async () => globalThis.__teamCtxTest.cloudSession
+            export const onCloudAuthChange = (fn) => {
+              globalThis.__teamCtxTest.cloudAuthListeners.add(fn)
+              return () => { globalThis.__teamCtxTest.cloudAuthListeners.delete(fn) }
+            }
           `,
         }
       }
@@ -312,35 +322,121 @@ after(() => {
   delete (globalThis as Record<string, unknown>).__teamCtxTest
 })
 
-test('TeamProvider aborts staged attachments on previous host BEFORE useTeamLink closes it on host switch', async () => {
-  clearAllDraftAttachments()
+interface MockRpcClient {
+  hostId: string
+  closed: boolean
+  pending: Set<(err: Error) => void>
+  rawCall: (endpoint: string, payload?: unknown) => Promise<unknown>
+  close: () => void
+}
+
+test('TeamProvider flushes async stage-upload-abort before RpcClient.close() on host switch, unmount, and cloud-auth sign-out', async () => {
+  await clearAllDraftAttachments()
   clearAllChatDrafts()
 
   const events: string[] = []
-  const closedHosts = new Set<string>()
-  let activeHost: string | undefined
+  const resolvers: (() => void)[] = []
+  const closingClients = new WeakSet<MockRpcClient>()
+  let activeClient: MockRpcClient | undefined
 
-  const runtime = createRuntime((computer) => {
-    // Mirror link.ts:137-142: synchronously close the previous host's client during render on host switch.
-    if (activeHost !== undefined && activeHost !== computer.hostDeviceId) {
-      closedHosts.add(activeHost)
-      events.push(`close:${activeHost}`)
+  const makeClient = (hostId: string): MockRpcClient => {
+    const client: MockRpcClient = {
+      hostId,
+      closed: false,
+      pending: new Set(),
+      rawCall: (endpoint: string, payload?: unknown) => {
+        if (client.closed) {
+          events.push(`rejected-closed:${hostId}:${endpoint}`)
+          return Promise.reject(Object.assign(new Error('CLIENT_CLOSED'), { code: 'CLIENT_CLOSED' }))
+        }
+        events.push(`rpc-start:${hostId}:${endpoint}:${JSON.stringify(payload)}`)
+        return new Promise((resolve, reject) => {
+          const onCloseReject = (err: Error) => {
+            client.pending.delete(onCloseReject)
+            events.push(`rpc-rejected:${hostId}:${endpoint}`)
+            reject(err)
+          }
+          client.pending.add(onCloseReject)
+          resolvers.push(() => {
+            if (!client.pending.has(onCloseReject)) return
+            client.pending.delete(onCloseReject)
+            events.push(`rpc-done:${hostId}:${endpoint}`)
+            resolve({})
+          })
+        })
+      },
+      close() {
+        if (client.closed) return
+        client.closed = true
+        events.push(`close:${hostId}`)
+        // Mirror link/src/rpc-client.ts: close() synchronously rejects every pending RPC.
+        for (const rejectPending of [...client.pending]) {
+          rejectPending(Object.assign(new Error('CLIENT_CLOSED'), { code: 'CLIENT_CLOSED' }))
+        }
+      },
     }
-    activeHost = computer.hostDeviceId
-    const boundHost = computer.hostDeviceId
+    return client
+  }
+
+  const closeGracefully = (
+    client: MockRpcClient,
+    hooks: TeamLinkHooks | undefined,
+    reason: 'host-switch' | 'unmount' | 'cloud-auth',
+  ) => {
+    if (closingClients.has(client)) return
+    closingClients.add(client)
+    const pending = hooks?.onBeforeClose?.(client.hostId, client.rawCall, reason)
+    if (pending && typeof (pending as Promise<void>).then === 'function') {
+      void Promise.resolve(pending).catch(() => {}).finally(() => client.close())
+    } else {
+      client.close()
+    }
+  }
+
+  const flushResolvers = async () => {
+    while (resolvers.length > 0) {
+      const next = resolvers.shift()!
+      next()
+    }
+    await new Promise<void>(resolve => setTimeout(resolve, 10))
+  }
+
+  const runtime = createRuntime((computer, _identity, linkHooks) => {
+    // Mirror link.ts: on host switch during render, detach clientRef immediately and
+    // run closeClientGracefully (which awaits hooks.onBeforeClose before client.close()).
+    if (activeClient !== undefined && activeClient.hostId !== computer.hostDeviceId) {
+      const departing = activeClient
+      activeClient = undefined
+      closeGracefully(departing, linkHooks, 'host-switch')
+    }
+    if (activeClient === undefined) {
+      activeClient = makeClient(computer.hostDeviceId)
+    }
+    const boundClient = activeClient
     const call = async (endpoint: string, payload?: unknown) => {
-      if (closedHosts.has(boundHost) || activeHost !== boundHost) {
-        events.push(`offline:${boundHost}:${endpoint}`)
+      if (activeClient !== boundClient || boundClient.closed) {
+        events.push(`offline:${boundClient.hostId}:${endpoint}`)
         throw Object.assign(new Error('offline'), { code: 'link/offline' })
       }
-      events.push(`rpc:${boundHost}:${endpoint}:${JSON.stringify(payload)}`)
-      return {}
+      return boundClient.rawCall(endpoint, payload)
     }
-    // Register useEffect cleanup mirroring useTeamLink's own unmount teardown.
-    runtime.useEffect(() => () => {
-      closedHosts.add(boundHost)
-      events.push(`unmount-close:${boundHost}`)
-    }, [boundHost])
+
+    // Mirror useTeamLink's effect: cloud-auth teardown + unmount teardown.
+    runtime.useEffect(() => {
+      const offCloud = linkHooks?.subscribeCloudAuth?.(() => {
+        if (activeClient === boundClient) {
+          activeClient = undefined
+          closeGracefully(boundClient, linkHooks, 'cloud-auth')
+        }
+      })
+      return () => {
+        offCloud?.()
+        if (activeClient === boundClient) {
+          activeClient = undefined
+          closeGracefully(boundClient, linkHooks, 'unmount')
+        }
+      }
+    }, [computer.hostDeviceId])
 
     return {
       team: null,
@@ -369,12 +465,12 @@ test('TeamProvider aborts staged attachments on previous host BEFORE useTeamLink
     commitEffects(runtime)
   }
 
-  // Initial mount on host A.
+  // 1. Host switch: stage both a draft attachment and an inflightOutbox attachment on host A.
   render(hostA)
-
-  // Stage an attachment and a card draft on host A.
   const chatA = 'host-a:bot:chief'
+  const chatAOutbox = 'host-a:bot:coder'
   const fileA = makeItem('a-1')
+  const outboxFileA = makeItem('a-out-1')
   enqueueDraftAttachments(chatA, [fileA], {
     call: async () => ({}),
     canChunkUpload: true,
@@ -384,25 +480,44 @@ test('TeamProvider aborts staged attachments on previous host BEFORE useTeamLink
     maxFileBytes: 64 * 1024 * 1024,
     uploadFn: async () => ({ id: 'staged-a-1', kind: 'file', size: 512 }),
   })
+  enqueueDraftAttachments(chatAOutbox, [outboxFileA], {
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-a-out-1', kind: 'file', size: 512 }),
+  })
   draftsForChat(chatA).set('question:s1:q1/custom', 'draft A')
-  await new Promise<void>(resolve => setTimeout(resolve, 0))
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+  takeDraftAttachments(chatAOutbox)
   assert.equal(draftAttachmentsOf(chatA)[0]?.stagedId, 'staged-a-1')
+  assert.equal(hostOutboxAttachmentCount('host-a'), 1)
 
-  // Switch computer prop from host A to host B on the same TeamProvider.
+  // Switch computer prop from host A to host B.
   render(hostB)
 
-  // Verify stage-upload-abort was dispatched to host A's STILL-OPEN client BEFORE useTeamLink closed host A.
-  const abortIdx = events.findIndex(e => e.startsWith('rpc:host-a:stage-upload-abort:'))
-  const closeIdx = events.indexOf('close:host-a')
-  assert.ok(abortIdx >= 0, `expected stage-upload-abort on host-a, got: ${JSON.stringify(events)}`)
-  assert.ok(closeIdx > abortIdx, `expected stage-upload-abort (${abortIdx}) before close:host-a (${closeIdx})`)
-  assert.equal(events.some(e => e.startsWith('offline:')), false)
-  assert.equal(events.some(e => e.includes('host-b:stage-upload-abort')), false)
+  // Before the async abort RPCs resolve, host A's RpcClient MUST still be open (no close yet).
+  assert.equal(events.includes('close:host-a'), false, 'close:host-a must wait for async abort RPCs')
+  assert.equal(events.some(e => e.includes('staged-a-1')), true)
+  assert.equal(events.some(e => e.includes('staged-a-out-1')), true)
   assert.equal(draftAttachmentsOf(chatA).length, 0)
+  assert.equal(hostOutboxAttachmentCount('host-a'), 0)
   assert.equal(fileA.cleaned, true)
+  assert.equal(outboxFileA.cleaned, true)
   assert.equal(hasChatDrafts(chatA), false)
 
-  // Stage an attachment and a card draft on host B, then unmount TeamProvider.
+  // Complete the async abort RPCs; only now should close:host-a fire, with zero rejected RPCs.
+  await flushResolvers()
+  const doneAIdx = events.lastIndexOf('rpc-done:host-a:stage-upload-abort')
+  const closeAIdx = events.indexOf('close:host-a')
+  assert.ok(doneAIdx >= 0, `expected rpc-done on host-a, got: ${JSON.stringify(events)}`)
+  assert.ok(closeAIdx > doneAIdx, `expected close:host-a (${closeAIdx}) after rpc-done (${doneAIdx})`)
+  assert.equal(events.some(e => e.startsWith('rpc-rejected:') || e.startsWith('rejected-closed:')), false)
+
+  // 2. Cloud-auth sign-out on host B: stage an attachment, set cloudSession = null, fire listeners.
+  events.length = 0
   const chatB = 'host-b:bot:chief'
   const fileB = makeItem('b-1')
   enqueueDraftAttachments(chatB, [fileB], {
@@ -415,19 +530,50 @@ test('TeamProvider aborts staged attachments on previous host BEFORE useTeamLink
     uploadFn: async () => ({ id: 'staged-b-1', kind: 'file', size: 512 }),
   })
   draftsForChat(chatB).set('question:s2:q2/custom', 'draft B')
-  await new Promise<void>(resolve => setTimeout(resolve, 0))
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
   assert.equal(draftAttachmentsOf(chatB)[0]?.stagedId, 'staged-b-1')
 
-  unmountRuntime(runtime)
-
-  const abortBIdx = events.findIndex(e => e.startsWith('rpc:host-b:stage-upload-abort:'))
-  const unmountCloseBIdx = events.indexOf('unmount-close:host-b')
-  assert.ok(abortBIdx >= 0, `expected stage-upload-abort on host-b unmount, got: ${JSON.stringify(events)}`)
-  assert.ok(unmountCloseBIdx > abortBIdx, `expected stage-upload-abort (${abortBIdx}) before unmount-close:host-b (${unmountCloseBIdx})`)
+  runtime.cloudSession = null
+  for (const listener of [...runtime.cloudAuthListeners]) listener()
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+  assert.equal(events.includes('close:host-b'), false, 'sign-out close:host-b must wait for async abort RPC')
+  assert.equal(events.some(e => e.includes('staged-b-1')), true)
+  await flushResolvers()
+  const doneBAuthIdx = events.lastIndexOf('rpc-done:host-b:stage-upload-abort')
+  const closeBAuthIdx = events.indexOf('close:host-b')
+  assert.ok(doneBAuthIdx >= 0, `expected rpc-done on host-b sign-out, got: ${JSON.stringify(events)}`)
+  assert.ok(closeBAuthIdx > doneBAuthIdx, `expected close:host-b (${closeBAuthIdx}) after rpc-done (${doneBAuthIdx})`)
+  assert.equal(events.some(e => e.startsWith('rpc-rejected:') || e.startsWith('rejected-closed:')), false)
   assert.equal(draftAttachmentsOf(chatB).length, 0)
   assert.equal(fileB.cleaned, true)
   assert.equal(hasChatDrafts(chatB), false)
 
-  clearAllDraftAttachments()
+  // 3. Re-mount on host B and verify unmount flushes async stage-upload-abort before close.
+  events.length = 0
+  runtime.cloudSession = { token: 'ok' }
+  render(hostA)
+  const fileUnmount = makeItem('a-unmount')
+  enqueueDraftAttachments(chatA, [fileUnmount], {
+    call: async () => ({}),
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 16 * 1024 * 1024,
+    maxFileBytes: 64 * 1024 * 1024,
+    uploadFn: async () => ({ id: 'staged-a-unmount', kind: 'file', size: 512 }),
+  })
+  await new Promise<void>(resolve => setTimeout(resolve, 10))
+  unmountRuntime(runtime)
+  assert.equal(events.includes('close:host-a'), false, 'unmount close:host-a must wait for async abort RPC')
+  assert.equal(events.some(e => e.includes('staged-a-unmount')), true)
+  await flushResolvers()
+  const doneUnmountIdx = events.lastIndexOf('rpc-done:host-a:stage-upload-abort')
+  const closeUnmountIdx = events.indexOf('close:host-a')
+  assert.ok(doneUnmountIdx >= 0, `expected rpc-done on unmount, got: ${JSON.stringify(events)}`)
+  assert.ok(closeUnmountIdx > doneUnmountIdx, `expected close:host-a (${closeUnmountIdx}) after rpc-done (${doneUnmountIdx})`)
+  assert.equal(events.some(e => e.startsWith('rpc-rejected:') || e.startsWith('rejected-closed:')), false)
+  assert.equal(fileUnmount.cleaned, true)
+
+  await clearAllDraftAttachments()
   clearAllChatDrafts()
 })

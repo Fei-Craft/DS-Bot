@@ -67,26 +67,30 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
       setForegroundLinkOnline(computer.hostDeviceId, false)
       void syncBackgroundConnectionSubtitle(false, computer.name)
     },
+    onBeforeClose: (hostId, rawCall, reason) => {
+      if (reason === 'cloud-auth') {
+        return loadCloudSession().then(session => {
+          if (session !== null) return
+          clearAllChatDrafts()
+          return clearHostDraftAttachments(hostId, rawCall).then(() => clearAllDraftAttachments())
+        }).catch(() => {})
+      }
+      clearHostDrafts(hostId)
+      return clearHostDraftAttachments(hostId, rawCall)
+    },
     loadCursor: () => loadNoticeCursor(computer.hostDeviceId),
     onCursor: (boot, seq) => {
       void saveNoticeCursor(computer.hostDeviceId, boot, seq)
     },
   }), [computer.hostDeviceId, computer.name])
-  const prevHostIdRef = useRef(computer.hostDeviceId)
-  const callRef = useRef<((endpoint: string, payload?: unknown) => Promise<unknown>) | undefined>(undefined)
-  // On host switch, abort staged attachments on the previous host synchronously
-  // BEFORE useTeamLink closes the old client during this render.
-  if (prevHostIdRef.current !== computer.hostDeviceId) {
-    const prevHostId = prevHostIdRef.current
-    prevHostIdRef.current = computer.hostDeviceId
-    clearHostDraftAttachments(prevHostId, callRef.current)
-    clearHostDrafts(prevHostId)
-  }
-  // Unmount cleanup (registered before useTeamLink so it runs before link teardown).
+  const link = useTeamLink(computer, identity, hooks)
+  // Fallback cleanup for offline host switches/unmounts when useTeamLink had no open
+  // client to pass to `onBeforeClose`. Registered AFTER useTeamLink so `useTeamLink`'s
+  // cleanup runs first and flushes `stage-upload-abort` on the open client.
   useEffect(() => {
     const hostId = computer.hostDeviceId
     return () => {
-      clearHostDraftAttachments(hostId, callRef.current)
+      void clearHostDraftAttachments(hostId)
       clearHostDrafts(hostId)
       setForegroundLinkDialing(hostId, false)
       setForegroundLinkOnline(hostId, false)
@@ -95,13 +99,10 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
   useEffect(() => onCloudAuthChange(() => {
     void loadCloudSession().then(session => {
       if (session !== null) return
-      clearHostDraftAttachments(computer.hostDeviceId, callRef.current)
-      clearAllDraftAttachments()
+      void clearAllDraftAttachments()
       clearAllChatDrafts()
     }).catch(() => {})
   }), [computer.hostDeviceId])
-  const link = useTeamLink(computer, identity, hooks)
-  callRef.current = link.call
   useEffect(() => {
     if (Platform.OS !== 'android') return
     return onUnifiedPushEvent(event => {

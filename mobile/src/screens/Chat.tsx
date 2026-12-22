@@ -623,7 +623,29 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     const sendMessage = async () => {
       const images: string[] = []
       const files: string[] = []
+      const abortAbandoned = () => {
+        releaseOutboxAttachments(entry.attachments)
+        for (const att of entry.attachments) {
+          ;(att.handle?.abort ?? att.abort)?.abort()
+          const uploadId = att.handle?.uploadId ?? att.uploadId
+          const stagedId = att.handle?.stagedId ?? att.stagedId
+          if (att.handle !== undefined) {
+            att.handle.uploadId = undefined
+            att.handle.stagedId = undefined
+          }
+          att.uploadId = undefined
+          att.stagedId = undefined
+          if (uploadId || stagedId) {
+            void abortStagedAttachment(call, { uploadId, id: stagedId })
+          }
+          att.item.cleanup?.()
+        }
+      }
       for (const att of entry.attachments) {
+        if (!outboxOf(key).some(o => o.item.localId === localId)) {
+          abortAbandoned()
+          return
+        }
         const handle = att.handle ?? (att.handle = {})
         let stagedId = handle.stagedId ?? att.stagedId
         const inflight = handle.promise ?? att.promise
@@ -635,6 +657,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           } catch {
             // Fall through to a fresh upload attempt.
           }
+        }
+        if (!outboxOf(key).some(o => o.item.localId === localId)) {
+          abortAbandoned()
+          return
         }
         if (stagedId === undefined) {
           const abort = new AbortController()
@@ -655,6 +681,10 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           handle.uploadId = undefined
           att.stagedId = stagedId
           att.uploadId = undefined
+        }
+        if (!outboxOf(key).some(o => o.item.localId === localId)) {
+          abortAbandoned()
+          return
         }
         if (att.item.kind === 'image') images.push(stagedId)
         else files.push(stagedId)
@@ -681,7 +711,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     }
     try {
       if (entry.attachments.length > 0) {
-        trackOutboxAttachments(key, entry.attachments)
+        trackOutboxAttachments(key, entry.attachments, { call, canChunkUpload })
         await queueStagedSend(hostId, async () => {
           if (!outboxOf(key).some(o => o.item.localId === localId)) return
           const release = acquireTransferHold()
@@ -691,7 +721,25 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         await sendMessage()
       }
     } catch (failure) {
-      if (!outboxOf(key).some(o => o.item.localId === localId)) return
+      if (!outboxOf(key).some(o => o.item.localId === localId)) {
+        releaseOutboxAttachments(entry.attachments)
+        for (const att of entry.attachments) {
+          ;(att.handle?.abort ?? att.abort)?.abort()
+          const uploadId = att.handle?.uploadId ?? att.uploadId
+          const stagedId = att.handle?.stagedId ?? att.stagedId
+          if (att.handle !== undefined) {
+            att.handle.uploadId = undefined
+            att.handle.stagedId = undefined
+          }
+          att.uploadId = undefined
+          att.stagedId = undefined
+          if (uploadId || stagedId) {
+            void abortStagedAttachment(call, { uploadId, id: stagedId })
+          }
+          att.item.cleanup?.()
+        }
+        return
+      }
       if ((failure as { code?: string })?.code === 'bot/stale') {
         releaseOutboxAttachments(entry.attachments)
         for (const att of entry.attachments) {

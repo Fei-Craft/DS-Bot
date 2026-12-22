@@ -2080,3 +2080,93 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
   assert.equal(h.openArgs.length, 1, 'foreground wake must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.equal(scheduledMs.length, timersAfterBg, 'foreground wake must not schedule reconnect timers')
 })
+
+test('useTeamLink awaits hooks.onBeforeClose before closing RpcClient on host switch, cloud-auth, and unmount', async (t) => {
+  const events: string[] = []
+  let closed = false
+  let pendingReject: ((err: Error) => void) | undefined
+  let resolveAbort: (() => void) | undefined
+  let cloudAuthListener: (() => void) | undefined
+
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      return { revision: 1, bots: [] }
+    },
+    async onRawCallBot(endpoint, payload) {
+      if (closed) {
+        events.push(`rejected-closed:${endpoint}`)
+        throw Object.assign(new Error('CLIENT_CLOSED'), { code: 'CLIENT_CLOSED' })
+      }
+      events.push(`rpc-start:${endpoint}:${JSON.stringify(payload)}`)
+      await new Promise<void>((resolve, reject) => {
+        pendingReject = reject
+        resolveAbort = () => {
+          pendingReject = undefined
+          events.push(`rpc-done:${endpoint}`)
+          resolve()
+        }
+      })
+      return {}
+    },
+    onClose() {
+      closed = true
+      events.push('client-close')
+      pendingReject?.(Object.assign(new Error('CLIENT_CLOSED'), { code: 'CLIENT_CLOSED' }))
+      pendingReject = undefined
+    },
+    linkHooks: {
+      subscribeCloudAuth(listener: () => void) {
+        cloudAuthListener = listener
+        return () => { cloudAuthListener = undefined }
+      },
+      onBeforeClose(hostId: string, rawCall: (ep: string, payload?: unknown) => Promise<unknown>, reason: string) {
+        events.push(`before-close:${reason}:${hostId}`)
+        return rawCall('stage-upload-abort', { id: `staged-${reason}-${hostId}` }).then(() => {})
+      },
+    },
+  })
+  t.after(h.cleanup)
+
+  // Mount and let initial link connect on h1.
+  const first = h.render({ server: 's', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC 1' })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(h.openArgs.length, 1)
+
+  // 1. Host switch from h1 to h2: clientRef is detached immediately, abort RPC runs on h1 before close().
+  const switched = h.render({ server: 's', hostDeviceId: 'h2', hostKey: 'k2', name: 'PC 2' })
+  const callOld = first.call('state', { since: -1 })
+  const callNewBeforeConnect = switched.call('state', { since: -1 })
+  await assert.rejects(() => callOld, { code: 'link/offline' })
+  await assert.rejects(() => callNewBeforeConnect, { code: 'link/offline' })
+  assert.equal(closed, false, 'client.close() must wait for onBeforeClose abort RPC to settle')
+  assert.ok(events.includes('before-close:host-switch:h1'))
+  assert.ok(events.some(e => e.startsWith('rpc-start:stage-upload-abort:')))
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+
+  // Wait for h2 to connect, then test cloud-auth teardown.
+  closed = false
+  events.length = 0
+  await new Promise(resolve => setTimeout(resolve, 30))
+  cloudAuthListener?.()
+  assert.equal(closed, false, 'cloud-auth close must wait for onBeforeClose')
+  assert.ok(events.includes('before-close:cloud-auth:h2'))
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+
+  // Wait for h2 to reconnect, then test unmount teardown.
+  closed = false
+  events.length = 0
+  await new Promise(resolve => setTimeout(resolve, 30))
+  h.cleanup()
+  assert.equal(closed, false, 'unmount close must wait for onBeforeClose')
+  assert.ok(events.includes('before-close:unmount:h2'))
+  resolveAbort?.()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, true)
+  assert.ok(events.indexOf('rpc-done:stage-upload-abort') < events.indexOf('client-close'))
+})
