@@ -2081,3 +2081,32 @@ test('PowerShell output data exceptions exclude execution, paths and indirect in
     assert.equal(classifyCommand(command, { tool: 'pwsh' }).action, 'refuse', command)
   }
 })
+
+test('PowerShell output with a trailing pipe is not standalone', () => {
+  const output = 'Write-Output "one`ttwo"'
+  for (const suffix of [' |', ' |\n', ' |&', ' | Out-String']) {
+    assert.equal(classifyCommand(output + suffix, { tool: 'pwsh' }).action, 'refuse', suffix)
+  }
+  assert.equal(classifyCommand(output, { tool: 'pwsh' }).action, 'passthrough')
+})
+
+test('PowerShell output refuses a partial pipeline before forwarding the first line', async () => {
+  let run
+  const ctx = {
+    on(name, listener) { if (name === 'tools/execute') run = listener },
+    effect(start) { start() }, systemPrompt: { section() {} }, get() {},
+  }
+  install({ ctx, config: { recycleBin: true }, home: 'mock', isBotSession: () => true }, { platform: 'win32' })
+  const sent = []
+  const send = text => run(execOf('terminal_send', 'mock', { sessionId: 'one', text, submit: true }), async () => {
+    sent.push(text)
+    return { isError: false }
+  })
+  const output = 'Write-Output "one`ttwo"'
+  assert.equal((await send(`${output} |`)).isError, true)
+  assert.deepEqual(sent, [])
+  assert.equal((await send('Out-String')).isError, false)
+  assert.equal((await send(`${output} | Out-String`)).isError, true)
+  assert.equal((await send(output)).isError, false)
+  assert.deepEqual(sent, ['Out-String', output])
+})

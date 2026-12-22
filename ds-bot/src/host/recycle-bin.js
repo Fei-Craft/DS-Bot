@@ -2120,9 +2120,9 @@ export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
   if (segments.length === 0) return passthrough()
   // Only direct output consumes these escapes as data. Keep script and path operands opaque.
   if (depth === 0 && (tool === 'pwsh' || tool === 'powershell') && segments.length === 1) {
-    const { tokens = [], redirections, piped } = segments[0]
+    const { tokens = [], redirections, piped, separator } = segments[0]
     const [verb, data] = tokens
-    if (tokens.length === 2 && !piped && !redirections?.length && !verb.quoted && !verb.escaped && !verb.substitution
+    if (tokens.length === 2 && !piped && separator !== '|' && separator !== '|&' && !redirections?.length && !verb.quoted && !verb.escaped && !verb.substitution
       && /^write-(?:output|host)$/i.test(verb.text) && data.literalWhitespace) {
       data.opaque = false
       data.substitution = false
