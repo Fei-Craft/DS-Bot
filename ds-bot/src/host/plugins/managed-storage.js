@@ -215,7 +215,6 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
         await dir.close()
       }
     }
-    let intact = true
     for (const record of records) {
       if (record.transition) {
         abandonTransition(record)
@@ -227,7 +226,6 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
           await verify(record)
         } catch {
           valid = false
-          intact = false
           warn('ds-bot: managed plugin snapshot missing or changed; review the installation')
         }
         if (record.grants.length && (!valid || terminated(record))) {
@@ -243,23 +241,20 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
           await cleanup(records, record)
         } catch {
           Object.assign(record, pending)
-          intact = false
           warn('ds-bot: managed plugin cleanup remains pending')
           continue
         }
       }
     }
-    // Preserve possible repair copies if any committed installation could not be verified.
-    if (intact) {
-      const live = new Set(records.map(record => record.snapshot?.toLowerCase()))
-      for (const entry of await readdir(root, { withFileTypes: true })) {
-        if (!entry.isDirectory() || !/^snapshot-[a-zA-Z0-9]{6}$/u.test(entry.name) || live.has(entry.name.toLowerCase())) continue
-        try {
-          await remove(join(root, entry.name))
-        } catch {
-          warn('ds-bot: unused managed plugin snapshot retained; retry on restart')
-        }
+    // A released snapshot name can be reused. Only the journal above authorizes deletion.
+    const tracked = new Set(records.flatMap(record => [record.snapshot, record.pendingCleanup?.discard]))
+    try {
+      const entries = await readdir(root, { withFileTypes: true })
+      if (entries.some(entry => entry.isDirectory() && /^snapshot-[a-zA-Z0-9]{6}$/u.test(entry.name) && !tracked.has(entry.name))) {
+        warn('ds-bot: retained untracked snapshot directories; ownership is unknown')
       }
+    } catch {
+      warn('ds-bot: unable to list untracked snapshot directories')
     }
     return records
   }

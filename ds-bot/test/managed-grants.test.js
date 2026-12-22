@@ -464,7 +464,8 @@ test('writable host startup recovers offline without a plugin page and never rec
   }
   const clean = await restart()
   assert.deepEqual(clean.records, [revoked, broken])
-  await assert.rejects(stat(orphan), { code: 'ENOENT' })
+  assert.ok((await stat(orphan)).isDirectory())
+  assert.ok(clean.warnings.some(message => message.includes('ownership')))
   assert.ok((await stat(unrelated)).isDirectory())
   const retained = await mkdtemp(join(root, 'snapshot-'))
   await rm(join(root, revoked.snapshot), { recursive: true })

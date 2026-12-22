@@ -113,7 +113,7 @@ test('failed stop stays disabled until retry and never restores grants', async t
 })
 
 test('tombstones reserve references, preserve data by default and release old snapshot ownership', async t => {
-  const { store, root, candidate, record, data, key } = await fixture(t)
+  const { store, root, candidate, record, data, key, open } = await fixture(t)
   const removed = await store.change(change(record, 'uninstall-managed'))
   assert.equal(removed.removed, true)
   assert.equal(await store.resolveComponent(key), null)
@@ -129,7 +129,12 @@ test('tombstones reserve references, preserve data by default and release old sn
   assert.deepEqual(restored.components, record.components)
   assert.deepEqual(restored.grants, [])
   assert.equal(await readFile(join(reused, 'other'), 'utf8'), 'untouched')
-  await store.change(change(restored, 'uninstall-managed', { purgeData: true }))
+  const warnings = []
+  const restarted = open()
+  assert.deepEqual(await restarted.resume(() => false, message => warnings.push(message)), [restored])
+  assert.equal(await readFile(join(reused, 'other'), 'utf8'), 'untouched')
+  assert.ok(warnings.some(message => message.includes('ownership')))
+  await restarted.change(change(restored, 'uninstall-managed', { purgeData: true }))
   await assert.rejects(readdir(data), { code: 'ENOENT' })
 })
 
