@@ -109,6 +109,7 @@ const entry = `
     root.render(h('main', { className: 'dsb-main' },
       h('div', { className: 'dsb-conversation-seat', style },
         h('div', { className: 'dsb-chat' }, h(Transcript, {
+          key: currentProps.remountKey ?? 'transcript',
           ...currentProps,
           scrollerRef,
           hooks,
@@ -171,6 +172,7 @@ const entry = `
       room,
       isRoom,
       isClassic,
+      remountKey: opts.remount ? id : 'transcript',
       actions,
     }
     window.jumpTo = messageId => { jump = { sessionId: id, messageId, role: 'prompt' }; renderCurrent() }
@@ -1675,4 +1677,94 @@ test('PR #3859 R11b: a cross-part anchor catches up more than 20 pages of the cu
   assert.ok(after.pages > 20, `cross-part catch-up must page past the 20-page restore budget, got ${after.pages}`)
   assert.ok(after.y !== null && Math.abs(after.y - before.y) <= 4,
     `cross-part anchor must restore the exact row offset: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
+})
+
+test('PR #3859 R14: ClassicGroupedRows caches module across remounts and defers cold restore until folded', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const classicToolHistory = (turns, callsPerTurn = 6) => {
+    const records = []
+    const push = (type, data) => {
+      const seq = records.length + 1
+      records.push({ type: 'event', event: { type, data, seq, time: 1700000000000 + seq * 1000 } })
+    }
+    for (let turn = 1; turn <= turns; turn += 1) {
+      push('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: `Classic prompt ${turn}: ` + 'Detailed user question line. '.repeat(6) }] })
+      push('turn/start', { turn })
+      for (let call = 1; call <= callsPerTurn; call += 1) {
+        const callId = `c-${turn}-${call}`
+        push('tool/call', { turn, step: call, id: callId, name: 'read_file', arguments: { path: `src/file-${turn}-${call}.js` } })
+        push('tool/result', { turn, step: call, id: callId, name: 'read_file', output: `Content for ${callId}\n`.repeat(6) })
+      }
+      push('assistant/message', { turn, step: callsPerTurn + 1, message: { content: [{ type: 'text', text: `Classic reply ${turn}: ` + 'Summary paragraph after tool calls. '.repeat(8) }] } })
+      push('turn/end', { turn, reason: { kind: 'done' } })
+    }
+    return records
+  }
+  const recordsA = classicToolHistory(10, 6)
+  const recordsB = classicToolHistory(4, 2)
+
+  // First load Classic session A, wait for TurnProcessBar folding, scroll to mid-history.
+  await openChat(page, 'CA', false, { isClassic: true, remount: true })
+  await page.evaluate(([data, opts]) => window.deliver(data, opts), [recordsA, {}])
+  await page.waitForSelector('.dsb-turn-proc', { timeout: 10000 })
+  await position(page)
+  const before = await page.evaluate(async () => {
+    const node = document.querySelector('.dsb-scroll')
+    node.scrollTop = Math.round((node.scrollHeight - node.clientHeight) * 0.45)
+    node.dispatchEvent(new Event('scroll'))
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const cached = window.cached('CA')
+    const el = cached?.anchor?.key ? node.querySelector(`[data-bt-message-id="${cached.anchor.key}"]`) : null
+    return {
+      top: node.scrollTop,
+      end: node.scrollHeight - node.clientHeight,
+      y: el ? el.getBoundingClientRect().top - node.getBoundingClientRect().top : null,
+      cached,
+      procCount: document.querySelectorAll('.dsb-turn-proc').length,
+    }
+  })
+  assert.ok(before.procCount >= 10, `expected folded TurnProcessBars, got ${before.procCount}`)
+  assert.equal(before.cached?.atBottom, false, JSON.stringify(before))
+  assert.ok(before.cached?.anchor?.key, JSON.stringify(before))
+
+  // Switch to Classic session B (keyed remount) and back to CA (keyed remount).
+  // Watch the DOM across remount to prove ungrouped fallback tool cards never flash.
+  await openChat(page, 'CB', false, { isClassic: true, remount: true })
+  await page.evaluate(([data, opts]) => window.deliver(data, opts), [recordsB, {}])
+  await page.waitForSelector('.dsb-turn-proc', { timeout: 5000 })
+
+  await page.evaluate(() => {
+    window.__sawUngroupedTool = false
+    window.__remountObserver = new MutationObserver(() => {
+      const flow = document.querySelector('.dsb-flow')
+      if (!flow) return
+      for (const tool of flow.querySelectorAll('.dsb-tool')) {
+        if (!tool.closest('.dsb-turn-proc')) window.__sawUngroupedTool = true
+      }
+    })
+    window.__remountObserver.observe(document.body, { childList: true, subtree: true })
+  })
+  await openChat(page, 'CA', false, { isClassic: true, remount: true })
+  await page.waitForSelector('.dsb-turn-proc', { timeout: 5000 })
+  await page.waitForTimeout(200)
+  const after = await page.evaluate((anchorKey) => {
+    window.__remountObserver?.disconnect()
+    const node = document.querySelector('.dsb-scroll')
+    const el = node.querySelector(`[data-bt-message-id="${anchorKey}"]`)
+    return {
+      top: node.scrollTop,
+      end: node.scrollHeight - node.clientHeight,
+      y: el ? el.getBoundingClientRect().top - node.getBoundingClientRect().top : null,
+      cached: window.cached('CA'),
+      procCount: document.querySelectorAll('.dsb-turn-proc').length,
+      sawUngroupedTool: window.__sawUngroupedTool,
+    }
+  }, before.cached.anchor.key)
+  assert.equal(after.sawUngroupedTool, false, `cached ClassicGroupedRows must render folded on frame 1 without ungrouped flash: ${JSON.stringify(after)}`)
+  assert.ok(after.procCount >= 10, `remounted Classic chat must keep folded TurnProcessBars: ${JSON.stringify(after)}`)
+  assert.equal(after.cached?.atBottom, false, `Classic session switch must not snap to bottom: ${JSON.stringify(after)}`)
+  assert.equal(after.cached?.anchor?.key, before.cached.anchor.key, `Classic remount must preserve anchor key: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
+  assert.ok(after.y !== null && Math.abs(after.y - before.y) <= 4,
+    `Classic remount must restore mid-history anchor: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
 })

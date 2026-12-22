@@ -2249,6 +2249,8 @@ export function SessionTranscript({
   // must keep its existing contents while the window is being measured.
   const preparing = canVirtualize && !activeMetrics.height
     && mountedSessionRef.current !== sessionId && typeof onDeferState === 'function'
+  const [classicGroupingSettled, setClassicGroupingSettled] = useState(() => ClassicGroupedRows.isReady?.() ?? true)
+  const classicDeferring = classic && !classicGroupingSettled && !(ClassicGroupedRows.isReady?.() ?? true)
   const initialScrollTopRef = useRef(initialScrollTop)
   initialScrollTopRef.current = initialScrollTop
   const initVirtualWindow = useCallback((node) => {
@@ -2746,7 +2748,7 @@ export function SessionTranscript({
     flushDeferState()
     // Run `onTailHydrated` first so cached scroll restore or `dmChat.loadEarlier` (`keep.current`)
     // runs before we decide whether to apply anchor drift or capture a fresh post-commit anchor.
-    const keepRestored = !preparing && typeof onTailHydrated === 'function' && onTailHydrated(virtualActive) === true
+    const keepRestored = !preparing && !classicDeferring && typeof onTailHydrated === 'function' && onTailHydrated(virtualActive) === true
     if (virtualActive) {
       const scroller = scrollerRef?.current
       const flow = scroller?.querySelector?.('[data-bt-flow]')
@@ -2829,7 +2831,7 @@ export function SessionTranscript({
       anchorRef.current = null
     }
     prevHeadRef.current = { sessionId, firstKey: displayCommitted[0]?.key ?? null, len: totalCommitted }
-  }, [mountedCount, deferHead, onTailHydrated, preparing, virtualActive, following, followRef, scrollerRef, sessionId, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState])
+  }, [mountedCount, deferHead, onTailHydrated, preparing, classicDeferring, virtualActive, following, followRef, scrollerRef, sessionId, displayCommitted, totalCommitted, virtualLayout?.start, virtualLayout?.end, virtualLayout?.topPx, virtualLayout?.firstKey, virtualLayout?.livePrependDelta, activeMetrics.scrollTop, activeMetrics.flowTop, activeMetrics.scrollTopSynced, measureMountedSlice, applyScrollDrift, flushDeferState])
   useEffect(() => {
     if (hydrated && rawMountedCount !== Infinity) {
       setTailWindow({ sessionId, count: Infinity })
@@ -3091,10 +3093,10 @@ export function SessionTranscript({
     && canShowTopEarlier
   const deferMountedCount = virtualActive ? (virtualLayout.end - virtualLayout.start) : mountedCount
   const deferHasEarlierBridge = showTopEarlierParts || (!hasMore && inlineEarlierRowKey !== null)
-  deferStateRef.current = [deferHead, deferMountedCount, visibleRowCount, deferHasEarlierBridge, preparing]
+  deferStateRef.current = [deferHead, deferMountedCount, visibleRowCount, deferHasEarlierBridge, preparing || classicDeferring]
   useLayoutEffect(() => {
     flushDeferState()
-  }, [deferHead, deferMountedCount, visibleRowCount, deferHasEarlierBridge, preparing, flushDeferState])
+  }, [deferHead, deferMountedCount, visibleRowCount, deferHasEarlierBridge, preparing, classicDeferring, flushDeferState])
   const { speakers: committedSpeakers, prevTime: committedLastTime, prevWasUser: committedLastWasUser } = useMemo(
     () => scanRowMeta(displayCommitted, displayCommitted.length, classic, showThinking),
     [displayCommitted, classic, showThinking],
@@ -3208,7 +3210,14 @@ export function SessionTranscript({
     ? [h(ClassicGroupedRows, {
       key: '__classic_rows',
       // Classic rows render eagerly until turn grouping arrives (or after it fails).
-      fallback: () => renderTranscriptRows({ ...baseRowProps, rows: [...visibleCommitted, ...rowParts.live] }),
+      fallback: () => renderTranscriptRows({
+        ...rowProps,
+        rows: [...visibleCommitted, ...rowParts.live],
+        initialSpeakers: sliceSpeakers,
+        initialPrevTime: slicePrevTime,
+        initialPrevWasUser: slicePrevWasUser,
+      }),
+      onGroupingReady: setClassicGroupingSettled,
       visibleCommitted,
       live: rowParts.live,
       baseRowProps,
