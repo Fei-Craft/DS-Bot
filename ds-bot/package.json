@@ -65,6 +65,7 @@
     "test:strict": "node scripts/run-tests.mjs --no-force-exit",
     "test:windows": "node scripts/run-tests.mjs --concurrency 2",
     "test:windows:shard": "node scripts/run-tests-shard.mjs",
+    "test:changed": "node scripts/test-changed.mjs",
     "test:browser": "node scripts/run-tests.mjs --dir test/browser --concurrency 1",
     "lint": "node scripts/lint.mjs",
     "harness": "npm ci --prefix dev/harness --legacy-peer-deps=false --no-fund --no-audit",
