@@ -489,9 +489,11 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
             const sessionEntry = session
             session = await session
             const gate = authorize ? async (action, gateSignal) => {
-              const effectiveSignal = gateSignal ?? exec.signal
+              const effectiveSignal = gateSignal && exec.signal
+                ? AbortSignal.any([exec.signal, gateSignal])
+                : (gateSignal ?? exec.signal)
               effectiveSignal?.throwIfAborted()
-              await authorize(gateSignal ? { ...exec, signal: gateSignal } : exec, botId, action)
+              await authorize(effectiveSignal ? { ...exec, signal: effectiveSignal } : exec, botId, action)
               effectiveSignal?.throwIfAborted()
             } : undefined
             // A Bot shares one browser across Sessions. Keep its action and any

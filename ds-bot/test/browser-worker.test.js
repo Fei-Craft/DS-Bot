@@ -1285,3 +1285,69 @@ export const chromium = {
   assert.equal(missingReply?.ok, false)
   assert.match(missingReply?.error?.message ?? '', /approval context.*no longer available/u)
 })
+
+test('aborting exec.signal cancels single-step browser write approval under isolated worker', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-single-abort-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const pwUrl = writeStubPlaywright(dir)
+
+  const tools = new Map()
+  const disposers = []
+  const ctx = {
+    logger: { warn: () => {} },
+    effect(fn) {
+      const dispose = fn()
+      disposers.push(dispose)
+      return () => {}
+    },
+    tools: {
+      register(tool) { tools.set(tool.name, tool) },
+    },
+    get: () => undefined,
+  }
+  t.after(async () => {
+    for (const d of disposers) await d?.()
+  })
+
+  let authSignal = null
+  mountBrowserPlugin(ctx, {
+    toolDefs: [
+      {
+        name: 'browser_open',
+        needsBrowser: true,
+        execute: (args, { session }) => session.open(args.url),
+      },
+      {
+        name: 'browser_click',
+        needsBrowser: true,
+        execute: (args, { session }) => session.click(args.ref),
+      },
+    ],
+    defineTool: def => def,
+    keyOf: async () => 'bot-abort-single',
+    profileRoot: join(dir, 'profiles'),
+    headless: true,
+    playwrightUrl: pwUrl,
+    connect: async () => 'http://127.0.0.1:9999/abort-single',
+    authorize: async (exec) => {
+      authSignal = exec.signal
+      assert.ok(authSignal instanceof AbortSignal && !authSignal.aborted)
+      await new Promise((_resolve, reject) => {
+        authSignal.addEventListener('abort', () => reject(new Error('The approval was cancelled. Nothing was done.')), { once: true })
+      })
+    },
+  })
+
+  await tools.get('browser_open').execute({ url: 'https://example.test/form' }, {})
+  const controller = new AbortController()
+  const clickRun = tools.get('browser_click').execute({ ref: 'e1' }, { signal: controller.signal })
+  const start = Date.now()
+  while (!authSignal && Date.now() - start < 3_000) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(authSignal, 'authorize must receive combined AbortSignal')
+  assert.equal(authSignal.aborted, false)
+  controller.abort(new Error('turn stopped'))
+  await assert.rejects(clickRun, /approval was cancelled/u)
+  assert.equal(authSignal.aborted, true, 'aborting exec.signal must cancel pending single-step approval under isolated worker')
+})
