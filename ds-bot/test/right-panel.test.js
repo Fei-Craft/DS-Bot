@@ -105,9 +105,10 @@ runInNewContext(runStatsBundle.outputFiles[0].text, {
 })
 const { RunStats } = runStatsModule.exports
 
-test('a Bot shown with a group context uses the group workspace for its model menu', () => {
-  const shared = { id: 'x', name: 'Shared', sessionId: 'x', model: 'local-opencode/current', workDir: '/bot' }
-  const group = { id: 'x', name: 'Group', named: true, members: ['x'], workDir: '/group' }
+// A Bot's drawer is the Bot's own chat and its turns run in the Bot's folder, so its
+// model menu probes that folder. A group opens the group overview, which has no model
+// menu at all: the two subjects index by their own ids in indexRoster, never meeting.
+test('a Bot drawer probes the Bot folder and a group drawer has no model menu', () => {
   const modelMenu = node => {
     if (Array.isArray(node)) return node.map(modelMenu).find(Boolean) ?? null
     if (node === null || typeof node !== 'object') return null
@@ -118,10 +119,10 @@ test('a Bot shown with a group context uses the group workspace for its model me
     }
     return null
   }
-  const base = { ...roster, byId: { x: shared } }
-  assert.equal(modelMenu(drawer('x', {}, { ...base, roomsById: { x: group } }))?.props.workDir, '/group')
-  assert.equal(modelMenu(drawer('x', {}, { ...base, roomsById: { x: { ...group, workDir: undefined, memberDirs: { x: '/member' } } } }))?.props.workDir, '/member')
-  assert.equal(modelMenu(drawer('x', {}, { ...base, roomsById: { x: { ...group, workDir: undefined, memberDirs: { x: null } } } }))?.props.workDir, '')
+  assert.equal(modelMenu(drawer('a', {}, { ...roster, byId: { a: { ...bot, workDir: '/bot' } } }))?.props.workDir, '/bot')
+  // No folder on the Bot falls back to the team workspace, the folder its turns use.
+  assert.equal(modelMenu(drawer('a', {}))?.props.workDir, '')
+  assert.equal(modelMenu(drawer('g', {})), null)
 })
 
 

@@ -122621,7 +122621,6 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
   useEscape(cancelRename, editing);
   const [error, setError] = (0, import_react141.useState)("");
   const bot = owner;
-  const modelWorkDir = bot === void 0 ? void 0 : room2 === void 0 ? bot.workDir ?? "" : room2.workDir !== void 0 ? room2.workDir : Object.hasOwn(room2.memberDirs ?? {}, bot.id) ? room2.memberDirs[bot.id] ?? "" : bot.workDir ?? "";
   const tabs = [
     "details",
     ...bot ? ["browser"] : [],
@@ -122766,7 +122765,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           "div",
           { key: "model", className: "bt-drawer-model" },
           (0, import_react141.createElement)("div", { className: "bt-section-title" }, t("Model")),
-          (0, import_react141.createElement)(ModelMenu, { bot, roster, actions, run: run2, workDir: modelWorkDir, wide: true, inline: true, allowEngineSwitch: true, disabled: Boolean(roster.readOnly) }),
+          (0, import_react141.createElement)(ModelMenu, { bot, roster, actions, run: run2, workDir: bot.workDir ?? "", wide: true, inline: true, allowEngineSwitch: true, disabled: Boolean(roster.readOnly) }),
           modelOf(bot, roster) ? null : (0, import_react141.createElement)("div", { className: "bt-note" }, t("Pick a model and {name} can start.", { name: bot.name }))
         ),
         (0, import_react141.createElement)(PermissionRow, { key: "permission", bot, roster, actions, run: run2 }),
