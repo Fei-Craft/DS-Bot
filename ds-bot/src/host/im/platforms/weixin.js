@@ -687,7 +687,7 @@ export default {
             emitStatus({ state: error.permanent ? 'error' : 'connecting', ...(error.permanent ? { error: error.message } : {}) })
             if (error.permanent) return
             const wait = Number.isFinite(error.retryAfter) && error.retryAfter > 0
-              ? error.retryAfter * 1000
+              ? Math.min(error.retryAfter * 1000, 5 * 60_000)
               : nextRetryWait()
             await sleep(wait, stopping.signal)
             continue

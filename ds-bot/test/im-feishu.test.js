@@ -2163,3 +2163,55 @@ test('Feishu bot/v3/info parsing supports both official top-level bot and data.b
     assert.equal(received[0].text, 'hello', `${label}: mention placeholder stripped cleanly`)
   }
 })
+
+test('Feishu inbound resource download force-refreshes token on 401 and retries instead of dropping attachment', async (t) => {
+  const fake = await fakeFeishu()
+  t.after(() => fake.close())
+  const base = env(fake)
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+  let tokenIssuance = 0
+  let resourceAttempts = 0
+  const resourceAuths = []
+  const fetchImpl = async (url, init) => {
+    const raw = String(url)
+    if (raw.endsWith('/open-apis/auth/v3/tenant_access_token/internal')) {
+      tokenIssuance += 1
+      return new Response(JSON.stringify({ code: 0, tenant_access_token: `tok-${tokenIssuance}`, expire: 7200 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (raw.includes('/open-apis/im/v1/messages/om-img-401/resources/img_key_1')) {
+      resourceAttempts += 1
+      resourceAuths.push(init?.headers?.authorization ?? '')
+      if (resourceAttempts === 1) {
+        return new Response(JSON.stringify({ code: 99991663, msg: 'tenant_access_token expired' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } })
+    }
+    return base.fetch(url, init)
+  }
+  const received = []
+  const handle = feishu.connect(FIELDS, { ...base, fetch: fetchImpl }, {
+    onMessage: msg => received.push(msg),
+    onAction() {},
+    onStatus() {},
+  })
+  t.after(() => handle.stop())
+  await until(() => fake.sockets.length === 1)
+  fake.push(fake.sockets[0], fake.dataFrame('event', message({
+    message_id: 'om-img-401',
+    chat_id: 'oc_dm_1',
+    chat_type: 'p2p',
+    message_type: 'image',
+    content: JSON.stringify({ image_key: 'img_key_1' }),
+  }), { messageId: 'ev-img-401' }))
+  await until(() => received.length === 1)
+  assert.equal(tokenIssuance, 2, 'inbound 401 triggered forced tenant token refresh')
+  assert.deepEqual(resourceAuths, ['Bearer tok-1', 'Bearer tok-2'], 'retried download with refreshed Bearer token')
+  assert.equal(received[0].images.length, 1, 'attachment preserved after 401 token refresh')
+  assert.equal(received[0].images[0].data, pngBytes.toString('base64'))
+})

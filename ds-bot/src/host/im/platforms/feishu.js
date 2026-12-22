@@ -284,12 +284,23 @@ export default {
       payloadType: 'json',
     }))
 
-    const downloadResource = (messageId, key, resourceType) => freshToken()
-      .then(bearer => resource(env, apiBase(env, fields), bearer, messageId, key, resourceType, resourceType === 'image' ? IMAGE_LIMIT : FILE_LIMIT, stopping.signal))
-      .catch((error) => {
+    const downloadResource = async (messageId, key, resourceType) => {
+      const limit = resourceType === 'image' ? IMAGE_LIMIT : FILE_LIMIT
+      try {
+        const current = await freshToken()
+        try {
+          return await resource(env, apiBase(env, fields), current, messageId, key, resourceType, limit, stopping.signal)
+        } catch (error) {
+          if (!isAuthExpired(error) || stopped || stopping.signal.aborted) throw error
+          const next = await freshToken({ force: true, failedToken: current })
+          if (stopped || stopping.signal.aborted) return undefined
+          return await resource(env, apiBase(env, fields), next, messageId, key, resourceType, limit, stopping.signal)
+        }
+      } catch (error) {
         if (!stopped) env.log?.warn?.('ds-bot im: feishu %s download failed for %s: %s', resourceType, String(messageId ?? ''), error?.message ?? error)
         return undefined
-      })
+      }
+    }
 
     // The key both inbound branches hand to the core: the message event takes
     // the chat id, the card action the open_chat_id of where its card sits,
@@ -634,7 +645,7 @@ export default {
           token = got.token
           tokenExpiresAt = got.expiresAt
           const me = await api(env, apiBase(env, fields), token, '/open-apis/bot/v3/info', { method: 'GET', signal: stopping.signal }).catch(() => ({}))
-          botOpenId = String(me?.bot?.open_id ?? me?.open_id ?? '')
+          botOpenId = String(me?.bot?.open_id ?? me?.data?.bot?.open_id ?? me?.data?.open_id ?? me?.open_id ?? '')
           break
         } catch (error) {
           if (stopped) return
@@ -1132,7 +1143,21 @@ async function resource(env, base, token, messageId, key, type, limit = FILE_LIM
     signal: mediaSignal(signal),
   })
   if (!response.ok) {
-    await discardBody(response)
+    let parsed
+    try {
+      const errBody = await readCappedBytes(response, 4096)
+      if (errBody.bytes !== undefined && errBody.bytes.length > 0) {
+        parsed = JSON.parse(Buffer.from(errBody.bytes).toString('utf8'))
+      }
+    } catch {
+      await discardBody(response)
+    }
+    if (isAuthExpired({ status: response.status, code: parsed?.code })) {
+      throw Object.assign(
+        new Error(parsed?.msg || `Feishu ${type} download answered ${response.status}`),
+        { status: response.status, ...(parsed?.code !== undefined ? { code: parsed.code } : {}) },
+      )
+    }
     env.log?.warn?.('ds-bot im: feishu %s download answered %s for %s', type, response.status, String(messageId ?? ''))
     return undefined
   }
