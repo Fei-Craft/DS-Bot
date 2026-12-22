@@ -146,8 +146,8 @@ export function install(rt) {
     delete pace.turn.own
   }
 
-  // The user comes first: what they write into a turn nobody asked for joins it at once,
-  // whichever surface it came from, instead of waiting for that turn to end.
+  // The user comes first: what they write into a turn nobody asked for, or into a return,
+  // joins it at once, whichever surface it came from, instead of waiting for that turn to end.
   function initiativeUserQueued(id) {
     const pace = ownChatOf(id)?.pace
     if (pace?.alone === true && rt.live?.get(id)?.turn === undefined) {
@@ -156,7 +156,7 @@ export function install(rt) {
       queueMicrotask(() => syncPermission(id))
     }
     const turn = pace?.turn
-    if (turn === undefined || turn.joined === true) return
+    if (turn === undefined ? rt.live?.get(id)?.turn === undefined || !ownWork(id) : turn.joined === true) return
     setTimeout(() => {
       if (stopped) return
       try {
@@ -168,8 +168,8 @@ export function install(rt) {
   }
 
   // `worked`: the turn used tools that do something. `userTurn`: the user wrote in it.
-  // `own`: nobody asked for it (`ownWork`, read before the turn was over).
-  function initiativeTurnEnded({ id, info, userTurn, own, worked, stoppedByUser, failed, hostStopped }) {
+  // `own`: nobody asked for it (`ownWork`, read before the turn was over). `since`: its start.
+  function initiativeTurnEnded({ id, info, userTurn, own, since, worked, stoppedByUser, failed, hostStopped }) {
     const bot = ownChatOf(id)
     if (bot === undefined) return
     lastAt.set(bot.id, Date.now())
@@ -181,8 +181,11 @@ export function install(rt) {
       delete bot.pace.turn
       changed = true
     }
-    // Stopping what the Bot woke itself for also calls off what it planned from there.
-    if (stoppedByUser && !userTurn && (own || info?.role === COME_BACK) && bot.pace?.next !== undefined) {
+    // Stopping what the Bot woke itself for also calls off what it planned from there: in this
+    // turn, or in the work of its own this turn goes on with. A teammate's request is neither.
+    const next = bot.pace?.next
+    if (stoppedByUser && !userTurn && next !== undefined
+      && (((own || info?.role === COME_BACK) && next.setAt >= since) || (own && next.own === true && info?.role !== 'request'))) {
       delete bot.pace.next
       changed = true
     }

@@ -477,6 +477,41 @@ test('what the user writes into a turn of the Bot\'s own is brought forward', as
   queue()
   await host.until(() => steered.length === 1, 'the message brought forward')
   assert.deepEqual(steered, ['b'])
+  // Also when a command of that turn ends later and wakes the Bot to go on.
+  host.say('b', 'Building.', 'bash'); host.end('b')
+  host.open('b', { content: textBlock('The command ended.'), source: { kind: 'tool-jobs' } })
+  queue()
+  await host.until(() => steered.length === 2, 'the later message brought forward')
+})
+
+test('stopping work nobody asked for calls off its own return, not one it had before', async (t) => {
+  const host = await start(t, { times: { quietMs: 60_000 } })
+  const stop = () => host.end('b', { kind: 'aborted', reason: { kind: 'user' } })
+  const asks = { content: textBlock('Check the links'), source: { kind: 'bot', role: 'request', own: true, senderSessionId: 'a', exchangeId: 'x1' } }
+  host.open('b', host.userWrites('b'))
+  await host.comeBack({ in_minutes: 60, for: 'Check the build' })
+  host.end('b')
+  await delay(5)
+  host.open('b', asks)
+  assert.equal(host.rt.ownWork('b'), true)
+  stop()
+  assert.equal(host.bot().pace.next?.for, 'Check the build')
+  await delay(5)
+  host.open('b', { ...asks, source: { ...asks.source, exchangeId: 'x2' } })
+  await host.comeBack({ in_minutes: 60, for: 'Check the links again' })
+  stop()
+  assert.equal(host.bot().pace.next, undefined)
+})
+
+test('stopping what goes on from the Bot\'s own turn calls off the return set there', async (t) => {
+  const host = await start(t)
+  await host.ownTurn()
+  await host.comeBack({ in_minutes: 60, for: 'See the build' })
+  host.say('b', 'Building.', 'bash'); host.end('b')
+  await delay(5)
+  host.open('b', { content: textBlock('The command ended.'), source: { kind: 'tool-jobs' } })
+  host.end('b', { kind: 'aborted', reason: { kind: 'user' } })
+  assert.equal(host.bot().pace.next, undefined)
 })
 
 test('come_back sets one return, says what it replaced, and can call it off', async (t) => {

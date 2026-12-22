@@ -3943,6 +3943,7 @@ export function install(rt) {
             // Not every turn without a sender is the user's: a scheduled reminder has none either.
             userTurn: userInput || info?.role === 'continue',
             own,
+            since,
             worked: workToolCount + localSideEffectTools > 0,
             failed: failure !== undefined,
             stoppedByUser: reasonKind === 'aborted',
