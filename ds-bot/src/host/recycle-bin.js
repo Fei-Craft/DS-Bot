@@ -376,6 +376,7 @@ function scanCommand(command, tool = 'bash') {
   let tokenCommands = []
   let tokenOpen = false
   let tokenOpaque = false
+  let tokenWhitespaceEscape = false
   let tokenArithmetic = false
   let tokenAssignment = false
   let tokenEscaped = false
@@ -391,6 +392,7 @@ function scanCommand(command, tool = 'bash') {
     tokenCommands = []
     tokenOpen = false
     tokenOpaque = false
+    tokenWhitespaceEscape = false
     tokenArithmetic = false
     tokenAssignment = false
     tokenEscaped = false
@@ -451,13 +453,14 @@ function scanCommand(command, tool = 'bash') {
     const built = {
       text: token,
       quoted: tokenQuoted,
-      substitution: (tool === 'cmd' && /%[^%]+%|![^!]+!/.test(token)) || tokenOpen || tokenOpaque || tokenCommands.length > 0 || (!tokenSingleQuoted && /[$`]|\$\(|\$\{|\$\w/.test(token)),
+      substitution: (tool === 'cmd' && /%[^%]+%|![^!]+!/.test(token)) || tokenOpen || tokenOpaque || tokenWhitespaceEscape || tokenCommands.length > 0 || (!tokenSingleQuoted && /[$`]|\$\(|\$\{|\$\w/.test(token)),
       commands: tokenCommands,
       open: tokenOpen,
-      opaque: tokenOpaque,
+      opaque: tokenOpaque || tokenWhitespaceEscape,
     }
     if (tokenArithmetic) built.arithmetic = true
     if (tokenAssignment) built.assignment = true
+    if (tokenWhitespaceEscape && !tokenOpaque && !tokenOpen && !tokenCommands.length && !/[$`]/.test(token)) built.literalWhitespace = true
     if (tokenEscaped) built.escaped = true
     if (tokenQuoteAt !== undefined) built.quoteAt = tokenQuoteAt
     if (tokenProcess) built.process = true
@@ -534,7 +537,8 @@ function scanCommand(command, tool = 'bash') {
         const skipped = skipBreak(i)
         tokenSingleQuoted = false
         if (skipped !== undefined) { i = skipped; continue }
-        if (/[0abefnrtuv]/.test(command[i + 1] ?? '')) tokenOpaque = true
+        if (/[nrt]/.test(command[i + 1] ?? '')) tokenWhitespaceEscape = true
+        else if (/[0abefuv]/.test(command[i + 1] ?? '')) tokenOpaque = true
         escapedFrom = quote
         quote = null
         continue
@@ -630,7 +634,8 @@ function scanCommand(command, tool = 'bash') {
       const skipped = skipBreak(i)
       tokenSingleQuoted = false
       if (skipped !== undefined) { i = skipped; continue }
-      if (/[0abefnrtuv]/.test(command[i + 1] ?? '')) tokenOpaque = true
+      if (/[nrt]/.test(command[i + 1] ?? '')) tokenWhitespaceEscape = true
+      else if (/[0abefuv]/.test(command[i + 1] ?? '')) tokenOpaque = true
       tokenEscaped = true
       i += 1
       if (i < command.length) token += command[i]
@@ -2113,6 +2118,16 @@ export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
   if (typeof command !== 'string' || command.trim() === '') return passthrough()
   const segments = scanCommand(command, tool)
   if (segments.length === 0) return passthrough()
+  // Only direct output consumes these escapes as data. Keep script and path operands opaque.
+  if (depth === 0 && (tool === 'pwsh' || tool === 'powershell') && segments.length === 1) {
+    const { tokens = [], redirections, piped } = segments[0]
+    const [verb, data] = tokens
+    if (tokens.length === 2 && !piped && !redirections?.length && !verb.quoted && !verb.escaped && !verb.substitution
+      && /^write-(?:output|host)$/i.test(verb.text) && data.literalWhitespace) {
+      data.opaque = false
+      data.substitution = false
+    }
+  }
   const loop = refuseLoop(segments, tool, depth)
   if (loop !== undefined) return loop
   const ops = []

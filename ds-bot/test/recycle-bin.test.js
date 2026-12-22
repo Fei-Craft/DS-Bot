@@ -2067,3 +2067,17 @@ test('shell literal boundary: POSIX quoted glob characters denote one filename',
   }
   assert.equal(classifyCommand("Remove-Item '*.txt'", { tool: 'pwsh' }).action, 'refuse')
 })
+
+test('PowerShell output data permits literal tab and newline escapes', () => {
+  for (const command of ['Write-Output "Name`tSize"', 'Write-Output "one`ntwo"', 'Write-Output Name`tSize', 'Write-Host "one`r`ntwo"']) {
+    assert.equal(classifyCommand(command, { tool: 'pwsh' }).action, 'passthrough', command)
+  }
+})
+
+test('PowerShell output data exceptions exclude execution, paths and indirect input', () => {
+  for (const command of ['pwsh -Command "Write-Output hi`nRemove-Item notes.txt"', 'Remove-Item "a`tb"',
+    'Write-Output "a`tb" | Invoke-Expression', 'Write-Output "a`tb" > log.txt', 'Write-Output "a`t$(Remove-Item notes.txt)"',
+    'Write-Output "a`t$variable"', 'Write-Output "a`t`u{0a}b"', 'Write-Output "a`tb"; Remove-Item notes.txt']) {
+    assert.equal(classifyCommand(command, { tool: 'pwsh' }).action, 'refuse', command)
+  }
+})
