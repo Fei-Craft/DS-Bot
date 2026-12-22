@@ -216,7 +216,7 @@ test('turn-notice pure helpers: slash command parsing, usage extraction, redacti
   const titlelessHtmlErr = '<!DOCTYPE html>\n<html>\n<style>body{color:red}</style>\n<body><h1>503 Service Unavailable</h1></body>\n</html>'
   assert.equal(sanitizeImReason(titlelessHtmlErr), '503 Service Unavailable')
   assert.equal(sanitizeImReason('Authorization failed with Bearer secret_token_123456\n    at foo.js:12'), 'Authorization failed with [redacted]')
-  assert.equal(sanitizeImReason('key sk-proj-abcdefgh12345678 invalid'), 'key [redacted] invalid')
+  assert.equal(sanitizeImReason('key sk-proj-fake1234567890ab invalid'), 'key [redacted] invalid')
 
   assert.equal(formatCompactTokens(850), '850')
   assert.equal(formatCompactTokens(12400), '12.4k')
@@ -227,7 +227,7 @@ test('turn-notice pure helpers: slash command parsing, usage extraction, redacti
   const fakeText = (key, v = {}) => `${key}:${JSON.stringify(v)}`
   assert.match(formatTruncationNotice({ usage: { outputTokens: 6012, reasoningTokens: 1000 }, maxTokens: 6553, wroteText: true, text: fakeText }), /6,012 \/ 6,553 tokens/)
   assert.match(formatTruncationNotice({ usage: { outputTokens: 6553 }, maxTokens: 6553, wroteText: false, text: fakeText }), /cutOffEmpty/)
-  assert.match(formatTurnErrorNotice({ code: 'AUTH', status: 401, message: 'sk-secret-value' }, { text: fakeText }), /^turnErrorAuth:/)
+  assert.match(formatTurnErrorNotice({ code: 'AUTH', status: 401, message: 'sk-fake-value' }, { text: fakeText }), /^turnErrorAuth:/)
   assert.match(formatTurnErrorNotice({ code: 'MISSING_CREDENTIAL', message: 'missing key' }, { text: fakeText }), /^turnErrorAuth:/)
   assert.match(formatTurnErrorNotice({ code: 'ACCOUNT_SIGN_IN_REQUIRED', message: 're-sign in' }, { text: fakeText }), /^turnErrorAuth:/)
   assert.match(formatTurnErrorNotice({ code: 'LOCAL_AGENT_SIGNIN', message: 'codex login' }, { text: fakeText }), /^turnErrorAuth:/)
@@ -478,12 +478,12 @@ test('IM turn error and output-token truncation notices: Bot DM, Group, redactio
   s.imTurn('a', 3)
   s.emitEvent('a', 'turn/end', {
     turn: 3,
-    reason: { kind: 'error', error: { status: 401, code: 'AUTH', message: 'Invalid key sk-secret-super-sensitive-key-999' } },
+    reason: { kind: 'error', error: { status: 401, code: 'AUTH', message: 'Invalid key sk-fake-super-sensitive-key-999' } },
   })
   await s.rt.imWhenIdle()
   assert.equal(s.fake.sent.length, 1)
   assert.match(s.fake.sent[0].text, /authentication failed/i)
-  assert.doesNotMatch(s.fake.sent[0].text, /sk-secret-super-sensitive/)
+  assert.doesNotMatch(s.fake.sent[0].text, /sk-fake-super-sensitive/)
 
   // 4. Upstream error containing markdown file link does NOT trigger local file extraction (sent via sendNotice).
   s.fake.sent.length = 0
