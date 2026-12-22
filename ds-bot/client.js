@@ -51736,8 +51736,8 @@ function orderedTeamEntries(roster, updatedAtOf) {
 var DEFAULT_NAME = "DS Bot";
 var brandNameOf = (brand) => typeof brand?.name === "string" && brand.name !== "" ? brand.name : DEFAULT_NAME;
 function brandLook(look, brand, base = globalThis.document?.baseURI) {
-  if (brand?.icon !== true || !base) return look;
-  return { ...look, image: new URL("./ds-bot/icon-512.png", base).href };
+  if (typeof brand?.icon !== "string" || !/^[0-9a-f]{12}$/.test(brand.icon) || !base) return look;
+  return { ...look, image: new URL(`./ds-bot/brand-${brand.icon}.png`, base).href };
 }
 var servedName = (document2) => {
   const meta = document2.head?.querySelector?.('meta[name="ds-bot-brand"]');
@@ -86514,6 +86514,9 @@ var RETURN_CSS = `
 .bt-return:active{transform:scale(.96)}
 .bt-return .bt-mark{display:inline-flex;flex:none;line-height:0}
 .bt-return .bt-mark svg{width:100%;height:100%;overflow:visible}
+/* Agent mode drops the shell styles, so a custom icon needs its fit here too. */
+.bt-return .bt-mark{overflow:hidden;border-radius:50%}
+.bt-return .bt-mark-img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
 .bt-return-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-return-swap{display:inline-flex;flex:none;line-height:0;opacity:.55}
 .bt-return-swap svg{width:16px;height:16px}

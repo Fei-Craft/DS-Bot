@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
@@ -144,8 +145,9 @@ test('install attaches through ctx.inject when webServer arrives late', () => {
   assert.equal(routes.size, 6)
 })
 
-// A whole PNG of the given size: signature, IHDR, one IDAT and IEND with their checksums. The
-// image data is not a real picture; the host walks the chunks and does not decode it.
+// A whole PNG: signature, IHDR, one IDAT and IEND with their checksums. The picture is blank
+// (every scanline starts with filter 0), and the host inflates and measures it. A size no icon
+// may have (so the size check refuses it first) gets a short stand-in, not 100 MB of rows.
 const chunk = (type, data = Buffer.alloc(0)) => {
   const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
   const out = Buffer.alloc(12 + data.length)
@@ -154,22 +156,33 @@ const chunk = (type, data = Buffer.alloc(0)) => {
   out.writeUInt32BE(crc32(body), 8 + data.length)
   return out
 }
-const pngParts = (width, height = width) => {
+const ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]]
+const CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }
+const rawSize = (width, height, depth, colour, interlace) => (interlace ? ADAM7 : [[0, 0, 1, 1]]).reduce((sum, [x0, y0, dx, dy]) => {
+  const w = Math.ceil((width - x0) / dx)
+  const h = Math.ceil((height - y0) / dy)
+  return w > 0 && h > 0 ? sum + h * (1 + Math.ceil((w * CHANNELS[colour] * depth) / 8)) : sum
+}, 0)
+const pngParts = (width, height = width, { depth = 8, colour = 6, interlace = 0, raw } = {}) => {
   const header = Buffer.alloc(13)
   header.writeUInt32BE(width, 0)
   header.writeUInt32BE(height, 4)
-  header.set([8, 6, 0, 0, 0], 8)
+  header.set([depth, colour, 0, 0, interlace], 8)
+  const size = rawSize(width, height, depth, colour, interlace)
+  const picture = raw ?? (size <= 20_000_000 ? Buffer.alloc(size) : Buffer.alloc(32))
   return {
     signature: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     ihdr: chunk('IHDR', header),
-    idat: chunk('IDAT', deflateSync(Buffer.alloc(32))),
+    idat: chunk('IDAT', deflateSync(picture)),
     iend: chunk('IEND'),
+    size,
   }
 }
-const png = (width, height = width) => {
-  const { signature, ihdr, idat, iend } = pngParts(width, height)
+const png = (width, height = width, options) => {
+  const { signature, ihdr, idat, iend } = pngParts(width, height, options)
   return Buffer.concat([signature, ihdr, idat, iend])
 }
+const tokenOf = bytes => createHash('sha256').update(bytes).digest('hex').slice(0, 12)
 
 function withFiles(files, run) {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-brand-'))
@@ -287,9 +300,10 @@ test('a symlink to an image is followed to the image, and one to a folder is ref
 test('a brand icon is served on every PNG icon route with a locked-down policy, and icon.svg stays the DS Bot one', () => {
   withFiles({ 'logo.png': png(512) }, (dir) => {
     const { rt, routes, fetch } = serve({ brand: { name: 'Acme Desk', icon: join(dir, 'logo.png') } })
-    assert.deepEqual(rt.brandView(), { name: 'Acme Desk', icon: true })
-    assert.equal(routes.size, 6)
-    for (const path of ['/ds-bot/apple-touch-icon.png', '/ds-bot/icon-192.png', '/ds-bot/icon-512.png', '/ds-bot/icon-maskable-512.png']) {
+    const token = tokenOf(png(512))
+    assert.deepEqual(rt.brandView(), { name: 'Acme Desk', icon: token })
+    assert.equal(routes.size, 7)
+    for (const path of ['/ds-bot/apple-touch-icon.png', '/ds-bot/icon-192.png', '/ds-bot/icon-512.png', '/ds-bot/icon-maskable-512.png', `/ds-bot/brand-${token}.png`]) {
       const { headers, body } = fetch(path)
       assert.equal(headers['Content-Type'], 'image/png', path)
       assert.equal(headers['X-Content-Type-Options'], 'nosniff', path)
@@ -325,8 +339,9 @@ test('the client names the product from the roster brand and keeps DS Bot withou
   const look = { shape: 'whale', color: 'deepseek' }
   assert.equal(brandLook(look, null, 'http://host/'), look)
   assert.equal(brandLook(look, { name: 'Acme Desk', icon: false }, 'http://host/'), look)
-  assert.deepEqual(brandLook(look, { name: 'Acme', icon: true }, 'http://host/app/'), { ...look, image: 'http://host/app/ds-bot/icon-512.png' })
-  assert.equal(brandLook(look, { name: 'Acme', icon: true }, undefined), look)
+  assert.deepEqual(brandLook(look, { name: 'Acme', icon: 'a1b2c3d4e5f6' }, 'http://host/app/'), { ...look, image: 'http://host/app/ds-bot/brand-a1b2c3d4e5f6.png' })
+  assert.equal(brandLook(look, { name: 'Acme', icon: 'a1b2c3d4e5f6' }, undefined), look)
+  for (const icon of [true, '', '../x', 'A1B2C3D4E5F6', 'a1b2c3d4e5f', 'a1b2c3d4e5f67']) assert.equal(brandLook(look, { name: 'Acme', icon }, 'http://host/'), look, String(icon))
   assert.equal(noticeText({ title: ' ', kind: 'reply', product: 'Acme Desk' }).title, 'Acme Desk')
   assert.equal(noticeText({ title: 'Ops', kind: 'reply', product: 'Acme Desk' }).title, 'Ops')
 })
@@ -465,4 +480,88 @@ test('a brand name counts characters, not code units, and refuses control and te
   for (const name of refused) assert.equal(resolveBrand({ name }, log.warn).custom, false, JSON.stringify(name))
   assert.equal(log.lines.length, refused.length)
   assert.ok(log.lines.every(line => line.includes('control or text-direction characters')))
+})
+
+test('a PNG must decode: the image data has to be the scanlines the header promises', () => {
+  const size = 256
+  const { signature, ihdr, iend } = pngParts(size)
+  const rows = pngParts(size).size
+  const idatOf = data => chunk('IDAT', data)
+  const badFilter = Buffer.alloc(rows)
+  badFilter[0] = 9
+  const badHeader = (depth, colour) => Buffer.concat([pngParts(size, size, { depth, colour }).signature, chunk('IHDR', (() => {
+    const header = Buffer.alloc(13)
+    header.writeUInt32BE(size, 0)
+    header.writeUInt32BE(size, 4)
+    header.set([depth, colour, 0, 0, 0], 8)
+    return header
+  })()), pngParts(size).idat, iend])
+  const files = {
+    'rgba.png': png(size),
+    'rgb16.png': png(size, size, { depth: 16, colour: 2 }),
+    'gray1.png': png(size, size, { depth: 1, colour: 0 }),
+    'palette8.png': png(size, size, { depth: 8, colour: 3 }),
+    'interlaced.png': png(size, size, { interlace: 1 }),
+    'garbage.png': Buffer.concat([signature, ihdr, idatOf(Buffer.from('this is not a zlib stream')), iend]),
+    'too-short.png': Buffer.concat([signature, ihdr, idatOf(deflateSync(Buffer.alloc(rows - 1))), iend]),
+    'too-long.png': Buffer.concat([signature, ihdr, idatOf(deflateSync(Buffer.alloc(rows + 1))), iend]),
+    'bomb.png': Buffer.concat([signature, ihdr, idatOf(deflateSync(Buffer.alloc(40_000_000))), iend]),
+    'bad-filter.png': Buffer.concat([signature, ihdr, idatOf(deflateSync(badFilter)), iend]),
+    'wrong-interlace-data.png': png(size, size, { interlace: 1, raw: Buffer.alloc(rows) }),
+    'no-such-colour.png': badHeader(8, 5),
+    'no-such-depth.png': badHeader(3, 6),
+  }
+  withFiles(files, (dir) => {
+    const log = collect()
+    for (const name of ['rgba.png', 'rgb16.png', 'gray1.png', 'palette8.png', 'interlaced.png']) assert.equal(readIcon(join(dir, name), log.warn)?.sizes, '256x256', name)
+    assert.deepEqual(log.lines, [])
+    const why = {}
+    for (const name of ['garbage.png', 'too-short.png', 'too-long.png', 'bomb.png', 'bad-filter.png', 'wrong-interlace-data.png', 'no-such-colour.png', 'no-such-depth.png']) {
+      const before = log.lines.length
+      assert.equal(readIcon(join(dir, name), log.warn), null, name)
+      assert.equal(log.lines.length, before + 1, name)
+      why[name] = log.lines[before]
+    }
+    assert.match(why['garbage.png'], /cannot be decoded/)
+    assert.match(why['too-short.png'], /wrong size/)
+    assert.match(why['too-long.png'], /wrong size/)
+    assert.match(why['bomb.png'], /cannot be decoded/)
+    assert.match(why['bad-filter.png'], /filter that PNG does not have/)
+    assert.match(why['wrong-interlace-data.png'], /wrong size/)
+    assert.match(why['no-such-colour.png'], /colour type, bit depth or method/)
+    assert.match(why['no-such-depth.png'], /colour type, bit depth or method/)
+  })
+})
+
+test('an icon may be 2048 pixels wide at most, so decoding it stays small', () => {
+  withFiles({ 'max.png': png(2048), 'over.png': png(2049) }, (dir) => {
+    const log = collect()
+    assert.equal(readIcon(join(dir, 'max.png'), log.warn).sizes, '2048x2048')
+    assert.equal(readIcon(join(dir, 'over.png'), log.warn), null)
+    assert.match(log.lines[0], /192 to 2048 pixels/)
+  })
+})
+
+test('the icon is served under an address that carries a hash of the file, so a replaced icon is a new address', () => {
+  withFiles({ 'one.png': png(512), 'two.png': png(512, 512, { raw: Buffer.alloc(rawSize(512, 512, 8, 6, 0), 0) }), 'three.png': png(256) }, (dir) => {
+    const one = serve({ brand: { icon: join(dir, 'one.png') } })
+    const same = serve({ brand: { icon: join(dir, 'two.png') } })
+    const other = serve({ brand: { icon: join(dir, 'three.png') } })
+    const token = one.rt.brandView().icon
+    assert.match(token, /^[0-9a-f]{12}$/)
+    assert.equal(same.rt.brandView().icon, token)
+    assert.notEqual(other.rt.brandView().icon, token)
+    assert.ok(one.routes.has(`/ds-bot/brand-${token}.png`))
+    assert.ok(!one.routes.has(`/ds-bot/brand-${other.rt.brandView().icon}.png`))
+    assert.equal(one.fetch(`/ds-bot/brand-${token}.png`).headers['Content-Type'], 'image/png')
+    assert.equal(serve({ brand: { name: 'Acme Desk' } }).rt.brandView().icon, false)
+    assert.ok(![...serve({ brand: { name: 'Acme Desk' } }).routes.keys()].some(path => path.includes('brand-')))
+  })
+})
+
+test('Agent mode keeps only the Back button styles, so they must fit the custom icon too', () => {
+  const sidebar = readFileSync(new URL('../src/client/sidebar.js', import.meta.url), 'utf8')
+  const css = sidebar.slice(sidebar.indexOf('export const RETURN_CSS'))
+  assert.match(css, /\.bt-return \.bt-mark-img\{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block\}/)
+  assert.match(css, /\.bt-return \.bt-mark\{[^}]*overflow:hidden/)
 })
