@@ -183,7 +183,7 @@ const BotRow = memo(function BotRow({ bot, roster, actions, useSessions, useBotC
   if (bot.hidden && !active && !main) return null
   const onContextMenu = (event) => {
     event.preventDefault()
-    actions.openMenu({ kind: 'bot', id, x: event.clientX, y: event.clientY })
+    actions.openMenu({ kind: 'bot', id, x: event.clientX, y: event.clientY, trigger: event.currentTarget })
   }
   const pinned = bot.pinned === true && !tile
   const label = [bot.name, bot.role ?? '', main ? t('Main Bot') : '', pinned ? t('Pinned') : '', activeRun || away ? t('Working') : '', waitsFor, waitLine || deferredWaitLine || '', unread ? t('Unread activity') : ''].filter(Boolean).join(', ')
@@ -276,7 +276,7 @@ const RoomRow = memo(function RoomRow({ room, roster, actions, useSessions, useS
     onDrop: canDropPin ? event => onDropRow(event, id) : undefined,
     onKeyDown: canDropPin && onKeyDownRow ? event => onKeyDownRow(event, id) : undefined,
     onMouseEnter: wide ? nameIfCut : undefined, onClick: () => actions.openSession(id),
-    onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'room', id, x: event.clientX, y: event.clientY }) },
+    onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'room', id, x: event.clientX, y: event.clientY, trigger: event.currentTarget }) },
   },
   h(RoomAvatar, { room, roster, size: wide ? 36 : 44 }),
   wide ? h('span', { className: 'bt-row-body' },
@@ -331,7 +331,7 @@ function AgentSessionRow({ session, agent, actions, renaming, index }) {
     onContextMenu: (event) => {
       event.preventDefault()
       event.stopPropagation()
-      actions.openMenu({ kind: 'agent-session', id: session.id, agentId: agent.id, x: event.clientX, y: event.clientY })
+      actions.openMenu({ kind: 'agent-session', id: session.id, agentId: agent.id, x: event.clientX, y: event.clientY, trigger: event.currentTarget })
     },
   },
   h('span', { className: 'bt-agent-sub-title' }, agentSessionTitle(session)),
@@ -386,7 +386,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
       onDrop: canDropPin ? event => onDropRow(event, agent.id) : undefined,
       onKeyDown: canDropPin && onKeyDownRow ? event => onKeyDownRow(event, agent.id) : undefined,
       onClick: () => actions.openAgent(agent.id),
-      onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'agent', id: agent.id, x: event.clientX, y: event.clientY }) },
+      onContextMenu: (event) => { event.preventDefault(); actions.openMenu({ kind: 'agent', id: agent.id, x: event.clientX, y: event.clientY, trigger: event.currentTarget }) },
     },
     h('span', { className: `bt-agent-ava${running ? ' bt-run' : ''}` }, h(FishLogo, { size: wide ? 22 : 24 })),
     wide ? h('span', { className: 'bt-row-body' },
@@ -540,7 +540,7 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
   const toggle = () => {
     void Promise.resolve(actions.saveSection({ id: section.id, collapsed: !section.collapsed })).catch(error => actions.reportError(error, 'section'))
   }
-  const openSecMenu = (kind, x, y) => actions.openMenu({ kind, id: section.id, x, y })
+  const openSecMenu = (kind, x, y, trigger) => actions.openMenu({ kind, id: section.id, x, y, trigger })
   // The rail has no section names, so each section is a tinted tray around its own
   // members: where it starts, where it ends and its color read without a line.
   if (!wide) {
@@ -549,7 +549,7 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
       'data-color': section.color || undefined,
       style: section.color ? { '--bt-sec-tint': inkFill(section.color) } : undefined,
     }
-    const onContextMenu = (event) => { event.preventDefault(); openSecMenu('section', event.clientX, event.clientY) }
+    const onContextMenu = (event) => { event.preventDefault(); openSecMenu('section', event.clientX, event.clientY, event.currentTarget) }
     // The folder tile and the fold arrow are one DOM button, so a pointer click
     // lets go of it: held focus draws a ring on the arrow at the next keystroke.
     const onClick = (event) => { if (event?.detail > 0) event.currentTarget.blur?.(); toggle() }
@@ -621,7 +621,7 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
             }
             if (headDraggable && onKeyDownSec) onKeyDownSec(event, section.id)
           },
-          onContextMenu: (event) => { event.preventDefault(); event.stopPropagation(); openSecMenu('section', event.clientX, event.clientY) },
+          onContextMenu: (event) => { event.preventDefault(); event.stopPropagation(); openSecMenu('section', event.clientX, event.clientY, event.currentTarget) },
         },
         h('span', { className: 'bt-sec-chev', 'aria-hidden': true }, h(ChevronRightIcon)),
         section.color ? h('span', { className: 'bt-sec-dot', style: { background: inkFill(section.color) }, 'aria-hidden': true }) : null,
@@ -642,7 +642,7 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
             onClick: (event) => {
               event.stopPropagation()
               const rect = event.currentTarget.getBoundingClientRect()
-              openSecMenu('section-add', rect.left, rect.bottom + 4)
+              openSecMenu('section-add', rect.left, rect.bottom + 4, event.currentTarget)
             },
           }, h(PlusIcon)),
           h('button', {
@@ -650,7 +650,7 @@ const SectionBlock = memo(function SectionBlock({ section, entries, rowProps, ma
             onClick: (event) => {
               event.stopPropagation()
               const rect = event.currentTarget.getBoundingClientRect()
-              openSecMenu('section', rect.left, rect.bottom + 4)
+              openSecMenu('section', rect.left, rect.bottom + 4, event.currentTarget)
             },
           }, h(DotsIcon)))),
   h('div', {

@@ -376,25 +376,32 @@ test('ContextMenu moves initial focus, closes on Tab and Escape restoring connec
   doc.activeElement = triggerEl
   // Render ContextMenu with leaving=true first so we can attach the simulated DOM ref, then transition to leaving=false
   // (which triggers the open effect and moves initial focus to the first enabled item).
-  const tree = render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10 }, roster, actions, useWork, leaving: true })
+  const tree = render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10, trigger: triggerEl }, roster, actions, useWork, leaving: true })
   const menuNode = findAll(tree, n => n.props?.role === 'menu')[0]
   assert.ok(menuNode?.props?.ref)
   menuNode.props.ref.current = menuDom
-  render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10 }, roster, actions, useWork, leaving: false })
+  render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10, trigger: triggerEl }, roster, actions, useWork, leaving: false })
   assert.equal(doc.activeElement, firstItem, 'ContextMenu moves initial focus to first enabled item on open')
   assert.deepEqual(firstItem.lastFocusOpts, { preventScroll: true })
 
-  // Escape closes and restores connected trigger focus.
+  // Escape closes, marks menu inert synchronously, and restores connected trigger focus.
   win.dispatch('keydown', makeKeyEvent('Escape'))
   assert.equal(closed, 1)
+  assert.equal(menuDom.inert, true)
   assert.equal(doc.activeElement, triggerEl)
 
-  // Tab closes and restores connected trigger focus without preventDefault.
+  // Reopen (clears inert) and test Tab dismissal.
+  render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10, trigger: triggerEl }, roster, actions, useWork, leaving: true })
+  render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10, trigger: triggerEl }, roster, actions, useWork, leaving: false })
+  assert.equal(menuDom.inert, false)
+
+  // Tab closes, marks menu inert synchronously, and restores connected trigger focus without preventDefault.
   doc.activeElement = firstItem
   const tabEv = makeKeyEvent('Tab')
   win.dispatch('keydown', tabEv)
   assert.equal(closed, 2)
   assert.equal(tabEv.prevented, false)
+  assert.equal(menuDom.inert, true)
   assert.equal(doc.activeElement, triggerEl)
 
   // Disconnected trigger does not receive focus on Escape.
@@ -529,10 +536,10 @@ test('useAnchoredMenu and ContextMenu do not pull focus back to trigger on Tab w
   const useWork = selector => selector({ waiting: {} })
 
   doc.activeElement = triggerEl
-  const tree = render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10 }, roster, actions, useWork, leaving: true })
+  const tree = render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10, trigger: triggerEl }, roster, actions, useWork, leaving: true })
   const menuNode = findAll(tree, n => n.props?.role === 'menu')[0]
   menuNode.props.ref.current = menuEl
-  render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10 }, roster, actions, useWork, leaving: false })
+  render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10, trigger: triggerEl }, roster, actions, useWork, leaving: false })
   assert.equal(doc.activeElement, firstItem)
 
   doc.activeElement = outsideInput
@@ -696,9 +703,9 @@ test('CJK IME composition (isComposing / keyCode 229) is ignored by stepMenuFocu
   const useWork = selector => selector({ waiting: {} })
 
   for (const menu of [
-    { kind: 'bot', id: 'b1', x: 10, y: 10 },
-    { kind: 'section', id: 'sec1', x: 10, y: 10 },
-    { kind: 'agent', id: 'a1', x: 10, y: 10 },
+    { kind: 'bot', id: 'b1', x: 10, y: 10, trigger: triggerEl },
+    { kind: 'section', id: 'sec1', x: 10, y: 10, trigger: triggerEl },
+    { kind: 'agent', id: 'a1', x: 10, y: 10, trigger: triggerEl },
   ]) {
     let closed = 0
     const actions = { closeMenu() { closed += 1 }, reportError() {}, setFlags() {}, markUnread() {}, removeAgent() {}, saveSection() {}, deleteSection() {}, beginSectionRename() {}, openNewChat() {}, reorderSections() {} }
@@ -1065,6 +1072,115 @@ test('JSDOM: focusFirstMenuItem prefers first menuitem* over leading role="switc
     trigger.focus()
     assert.equal(focusFirstMenuItem(switchOnlyMenu), true)
     assert.equal(doc.activeElement, soloSwitch)
+  } finally {
+    cleanup()
+  }
+})
+
+test('JSDOM: ContextMenu and SectionMenu restore focus to explicit menu.trigger (not prior activeElement) and mark closing menu inert on Tab/Escape', () => {
+  const { doc, win, exports: { ContextMenu }, render, cleanup } = loadJsdomHarness()
+  try {
+    const composer = doc.createElement('textarea')
+    const botRowBtn = doc.createElement('button')
+    botRowBtn.textContent = 'Writer'
+    const nextRowBtn = doc.createElement('button')
+    nextRowBtn.textContent = 'Next Bot'
+    const menuEl = doc.createElement('div')
+    menuEl.setAttribute('role', 'menu')
+    const menuItem = doc.createElement('button')
+    menuItem.setAttribute('role', 'menuitem')
+    menuItem.textContent = 'Pin'
+    menuEl.append(menuItem)
+    doc.body.append(composer, botRowBtn, nextRowBtn, menuEl)
+
+    const bot = { id: 'b1', name: 'Writer', createdAt: 1 }
+    const sec = { id: 's1', name: 'Work', color: 'green' }
+    const roster = { bots: [bot], rooms: [], byId: { b1: bot }, roomsById: {}, mainBotIds: [], sections: [sec] }
+    let closed = 0
+    const actions = {
+      closeMenu() { closed += 1 },
+      reportError() {},
+      setFlags() {},
+      markUnread() {},
+      saveSection() {},
+      beginSectionRename() {},
+      openNewChat() {},
+      reorderSections() {},
+      deleteSection() {},
+    }
+    const useWork = selector => selector({ waiting: {} })
+
+    // Focus sits in composer (e.g. Firefox right-click on a sidebar row does not focus the row).
+    composer.focus()
+    assert.equal(doc.activeElement, composer)
+
+    const tree = render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10, trigger: botRowBtn }, roster, actions, useWork, leaving: true })
+    const menuNode = findAll(tree, n => n.props?.role === 'menu')[0]
+    menuNode.props.ref.current = menuEl
+    render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10, trigger: botRowBtn }, roster, actions, useWork, leaving: false })
+    assert.equal(doc.activeElement, menuItem)
+
+    // Escape restores focus to botRowBtn (NOT composer) and marks menuEl inert synchronously.
+    const esc = new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    menuItem.dispatchEvent(esc)
+    assert.equal(closed, 1)
+    assert.equal(menuEl.inert, true)
+    assert.equal(doc.activeElement, botRowBtn)
+
+    // Reopen and dismiss via Tab -> restores botRowBtn, marks menuEl inert so default Tab skips lingering menuEl.
+    render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10, trigger: botRowBtn }, roster, actions, useWork, leaving: true })
+    render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10, trigger: botRowBtn }, roster, actions, useWork, leaving: false })
+    assert.equal(menuEl.inert, false)
+    assert.equal(doc.activeElement, menuItem)
+
+    const tab = new win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    menuItem.dispatchEvent(tab)
+    assert.equal(closed, 2)
+    assert.equal(tab.defaultPrevented, false)
+    assert.equal(menuEl.inert, true)
+    assert.equal(doc.activeElement, botRowBtn)
+    const tabbable = [...doc.querySelectorAll('textarea, button')].filter((el) => {
+      for (let node = el; node; node = node.parentElement) {
+        if (node.inert) return false
+      }
+      return true
+    })
+    assert.equal(tabbable.includes(menuItem), false, 'lingering ContextMenu items are excluded from Tab order')
+    assert.equal(tabbable[tabbable.indexOf(botRowBtn) + 1], nextRowBtn, 'default Tab advances to next sidebar row')
+
+    // Without explicit menu.trigger, ContextMenu does not snap focus back to prior activeElement (composer).
+    composer.focus()
+    const noTriggerTree = render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10 }, roster, actions, useWork, leaving: true })
+    const noTriggerNode = findAll(noTriggerTree, n => n.props?.role === 'menu')[0]
+    noTriggerNode.props.ref.current = menuEl
+    render(ContextMenu, { menu: { kind: 'bot', id: 'b1', x: 10, y: 10 }, roster, actions, useWork, leaving: false })
+    assert.equal(doc.activeElement, menuItem)
+    menuItem.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    assert.equal(closed, 3)
+    assert.notEqual(doc.activeElement, composer, 'omitting menu.trigger must not restore focus to unrelated prior activeElement')
+
+    // SectionMenu restores focus to its explicit Dots/Add trigger button and marks inert synchronously.
+    const dotsBtn = doc.createElement('button')
+    dotsBtn.textContent = 'Section actions'
+    doc.body.append(dotsBtn)
+    composer.focus()
+    const secMenuEl = doc.createElement('div')
+    secMenuEl.setAttribute('role', 'menu')
+    const secItem = doc.createElement('button')
+    secItem.setAttribute('role', 'menuitem')
+    secItem.textContent = 'Rename section'
+    secMenuEl.append(secItem)
+    doc.body.append(secMenuEl)
+
+    const secTree = render(ContextMenu, { menu: { kind: 'section', id: 's1', x: 10, y: 10, trigger: dotsBtn }, roster, actions, useWork, leaving: true })
+    const secNode = findAll(secTree, n => n.props?.role === 'menu')[0]
+    secNode.props.ref.current = secMenuEl
+    render(ContextMenu, { menu: { kind: 'section', id: 's1', x: 10, y: 10, trigger: dotsBtn }, roster, actions, useWork, leaving: false })
+    assert.equal(doc.activeElement, secItem)
+    secItem.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    assert.equal(closed, 4)
+    assert.equal(secMenuEl.inert, true)
+    assert.equal(doc.activeElement, dotsBtn)
   } finally {
     cleanup()
   }

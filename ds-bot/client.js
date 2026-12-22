@@ -84599,7 +84599,7 @@ var BotRow = memo(function BotRow2({ bot, roster, actions, useSessions, useBotCo
   if (bot.hidden && !active && !main) return null;
   const onContextMenu = (event) => {
     event.preventDefault();
-    actions.openMenu({ kind: "bot", id, x: event.clientX, y: event.clientY });
+    actions.openMenu({ kind: "bot", id, x: event.clientX, y: event.clientY, trigger: event.currentTarget });
   };
   const pinned = bot.pinned === true && !tile;
   const label = [bot.name, bot.role ?? "", main ? t("Main Bot") : "", pinned ? t("Pinned") : "", activeRun || away ? t("Working") : "", waitsFor, waitLine || deferredWaitLine || "", unread ? t("Unread activity") : ""].filter(Boolean).join(", ");
@@ -84695,7 +84695,7 @@ var RoomRow = memo(function RoomRow2({ room: room2, roster, actions, useSessions
       onClick: () => actions.openSession(id),
       onContextMenu: (event) => {
         event.preventDefault();
-        actions.openMenu({ kind: "room", id, x: event.clientX, y: event.clientY });
+        actions.openMenu({ kind: "room", id, x: event.clientX, y: event.clientY, trigger: event.currentTarget });
       }
     },
     (0, import_react71.createElement)(RoomAvatar, { room: room2, roster, size: wide ? 36 : 44 }),
@@ -84759,7 +84759,7 @@ function AgentSessionRow({ session, agent, actions, renaming, index }) {
       onContextMenu: (event) => {
         event.preventDefault();
         event.stopPropagation();
-        actions.openMenu({ kind: "agent-session", id: session.id, agentId: agent.id, x: event.clientX, y: event.clientY });
+        actions.openMenu({ kind: "agent-session", id: session.id, agentId: agent.id, x: event.clientX, y: event.clientY, trigger: event.currentTarget });
       }
     },
     (0, import_react71.createElement)("span", { className: "bt-agent-sub-title" }, agentSessionTitle(session)),
@@ -84824,7 +84824,7 @@ function AgentRow({ agent, actions, useSessions, useSessionStatus, useUi, wide, 
         onClick: () => actions.openAgent(agent.id),
         onContextMenu: (event) => {
           event.preventDefault();
-          actions.openMenu({ kind: "agent", id: agent.id, x: event.clientX, y: event.clientY });
+          actions.openMenu({ kind: "agent", id: agent.id, x: event.clientX, y: event.clientY, trigger: event.currentTarget });
         }
       },
       (0, import_react71.createElement)("span", { className: `bt-agent-ava${running ? " bt-run" : ""}` }, (0, import_react71.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: wide ? 22 : 24 })),
@@ -84978,7 +84978,7 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
   const toggle = () => {
     void Promise.resolve(actions.saveSection({ id: section.id, collapsed: !section.collapsed })).catch((error) => actions.reportError(error, "section"));
   };
-  const openSecMenu = (kind, x, y) => actions.openMenu({ kind, id: section.id, x, y });
+  const openSecMenu = (kind, x, y, trigger) => actions.openMenu({ kind, id: section.id, x, y, trigger });
   if (!wide) {
     const tray = {
       className: "bt-rail-sec",
@@ -84988,7 +84988,7 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
     };
     const onContextMenu = (event) => {
       event.preventDefault();
-      openSecMenu("section", event.clientX, event.clientY);
+      openSecMenu("section", event.clientX, event.clientY, event.currentTarget);
     };
     const onClick = (event) => {
       if (event?.detail > 0) event.currentTarget.blur?.();
@@ -85100,7 +85100,7 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
           onContextMenu: (event) => {
             event.preventDefault();
             event.stopPropagation();
-            openSecMenu("section", event.clientX, event.clientY);
+            openSecMenu("section", event.clientX, event.clientY, event.currentTarget);
           }
         },
         (0, import_react71.createElement)("span", { className: "bt-sec-chev", "aria-hidden": true }, (0, import_react71.createElement)(ChevronRightIcon)),
@@ -85130,7 +85130,7 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
           onClick: (event) => {
             event.stopPropagation();
             const rect = event.currentTarget.getBoundingClientRect();
-            openSecMenu("section-add", rect.left, rect.bottom + 4);
+            openSecMenu("section-add", rect.left, rect.bottom + 4, event.currentTarget);
           }
         }, (0, import_react71.createElement)(PlusIcon)),
         (0, import_react71.createElement)("button", {
@@ -85141,7 +85141,7 @@ var SectionBlock = memo(function SectionBlock2({ section, entries: entries3, row
           onClick: (event) => {
             event.stopPropagation();
             const rect = event.currentTarget.getBoundingClientRect();
-            openSecMenu("section", rect.left, rect.bottom + 4);
+            openSecMenu("section", rect.left, rect.bottom + 4, event.currentTarget);
           }
         }, (0, import_react71.createElement)(DotsIcon))
       )
@@ -121478,6 +121478,21 @@ function useMenuPlace(ref, menu, tick) {
 function useContextMenuKeyboard({ menuRef, triggerRef, active, sub: sub2 = null, onClose }) {
   const refs = (0, import_react138.useRef)({ onClose, sub: sub2 });
   refs.current = { onClose, sub: sub2 };
+  const inertEls = (0, import_react138.useRef)(/* @__PURE__ */ new Set());
+  const markInert = (el) => {
+    if (!el || inertEls.current.has(el)) return;
+    inertEls.current.add(el);
+    acquireInert(el);
+  };
+  const clearInert = () => {
+    for (const el of inertEls.current) releaseInert(el);
+    inertEls.current.clear();
+  };
+  (0, import_react138.useLayoutEffect)(() => {
+    if (active) clearInert();
+    else markInert(menuRef.current);
+  }, [active, menuRef]);
+  (0, import_react138.useEffect)(() => clearInert, []);
   (0, import_react138.useEffect)(() => {
     if (!active) return void 0;
     focusFirstMenuItem(menuRef.current);
@@ -121496,11 +121511,20 @@ function useContextMenuKeyboard({ menuRef, triggerRef, active, sub: sub2 = null,
     const s = refs.current.sub;
     const subEl = s?.subRef?.current ?? null;
     const has2 = (root) => Boolean(activeEl && root && (activeEl === root || root.contains?.(activeEl)));
-    s?.closeNow(false);
     if (has2(menuRef.current) || has2(subEl) || has2(triggerRef.current)) restoreFocus(triggerRef.current);
+    markInert(menuRef.current);
+    markInert(subEl);
+    s?.closeNow(false);
     refs.current.onClose();
     return { dismissed: [menuRef.current, subEl].filter(Boolean) };
   }, active);
+  useEscape(() => {
+    const s = refs.current.sub;
+    markInert(menuRef.current);
+    markInert(s?.subRef?.current ?? null);
+    refs.current.onClose();
+    restoreFocus(triggerRef.current);
+  }, active, { priority: ESCAPE_PRIORITY.MENU });
 }
 function transcriptOf(list, id, name, hiddenTurns = []) {
   const outline2 = list?.projectionsBySession?.[id]?.values?.turnOutline ?? list?.byId?.[id]?.projectionValues?.turnOutline;
@@ -121515,11 +121539,8 @@ function transcriptOf(list, id, name, hiddenTurns = []) {
 }
 function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = false }) {
   const ref = (0, import_react138.useRef)(null);
-  const trigger = (0, import_react138.useRef)(typeof document === "undefined" ? null : document.activeElement);
-  useEscape(() => {
-    actions.closeMenu();
-    restoreFocus(trigger.current);
-  }, !leaving, { priority: ESCAPE_PRIORITY.MENU });
+  const trigger = (0, import_react138.useRef)(null);
+  trigger.current = menu.trigger ?? null;
   const [armedDelete, setArmedDelete] = (0, import_react138.useState)(false);
   const tick = useViewport();
   const place = useMenuPlace(ref, menu, tick);
@@ -121636,7 +121657,8 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
 }
 function SectionMenu({ menu, roster, actions, leaving, triggerRef }) {
   const ref = (0, import_react138.useRef)(null);
-  const localTrigger = (0, import_react138.useRef)(typeof document === "undefined" ? null : document.activeElement);
+  const localTrigger = (0, import_react138.useRef)(null);
+  localTrigger.current = menu.trigger ?? null;
   const trigger = triggerRef ?? localTrigger;
   const colorHeadingId = (0, import_react138.useId)();
   useContextMenuKeyboard({ menuRef: ref, triggerRef: trigger, active: !leaving, onClose: actions.closeMenu });
@@ -121782,7 +121804,8 @@ function SectionMenu({ menu, roster, actions, leaving, triggerRef }) {
 }
 function AgentMenu({ menu, roster, actions, leaving, triggerRef }) {
   const ref = (0, import_react138.useRef)(null);
-  const localTrigger = (0, import_react138.useRef)(typeof document === "undefined" ? null : document.activeElement);
+  const localTrigger = (0, import_react138.useRef)(null);
+  localTrigger.current = menu.trigger ?? null;
   const trigger = triggerRef ?? localTrigger;
   const tick = useViewport();
   const place = useMenuPlace(ref, menu, tick);

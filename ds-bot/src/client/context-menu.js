@@ -5,7 +5,7 @@ import { isMainOf } from './sources.js'
 import { HEADER, currentPart, stripHeader } from './text.js'
 import { GearIcon, PinIcon, UnreadIcon, PencilIcon, StarLineIcon, CopyIcon, HideIcon, TrashIcon, DuplicateIcon, FolderIcon, PlusIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, ChevronDownIcon, PeopleIcon, SignOutIcon } from './icons.js'
 import { BotMark, RoomAvatar } from './mark.js'
-import { ESCAPE_PRIORITY, isTabKey, useEscape, useMenuTab } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, acquireInert, isTabKey, releaseInert, useEscape, useMenuTab } from './overlay-hooks.js'
 import { focusFirstMenuItem, restoreFocus, stepMenuFocus, useViewport, viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
@@ -233,6 +233,21 @@ function useMenuPlace(ref, menu, tick) {
 function useContextMenuKeyboard({ menuRef, triggerRef, active, sub = null, onClose }) {
   const refs = useRef({ onClose, sub })
   refs.current = { onClose, sub }
+  const inertEls = useRef(new Set())
+  const markInert = (el) => {
+    if (!el || inertEls.current.has(el)) return
+    inertEls.current.add(el)
+    acquireInert(el)
+  }
+  const clearInert = () => {
+    for (const el of inertEls.current) releaseInert(el)
+    inertEls.current.clear()
+  }
+  useLayoutEffect(() => {
+    if (active) clearInert()
+    else markInert(menuRef.current)
+  }, [active, menuRef])
+  useEffect(() => clearInert, [])
   useEffect(() => {
     if (!active) return undefined
     focusFirstMenuItem(menuRef.current)
@@ -252,11 +267,21 @@ function useContextMenuKeyboard({ menuRef, triggerRef, active, sub = null, onClo
     const s = refs.current.sub
     const subEl = s?.subRef?.current ?? null
     const has = (root) => Boolean(activeEl && root && (activeEl === root || root.contains?.(activeEl)))
-    s?.closeNow(false)
     if (has(menuRef.current) || has(subEl) || has(triggerRef.current)) restoreFocus(triggerRef.current)
+    markInert(menuRef.current)
+    markInert(subEl)
+    s?.closeNow(false)
     refs.current.onClose()
     return { dismissed: [menuRef.current, subEl].filter(Boolean) }
   }, active)
+
+  useEscape(() => {
+    const s = refs.current.sub
+    markInert(menuRef.current)
+    markInert(s?.subRef?.current ?? null)
+    refs.current.onClose()
+    restoreFocus(triggerRef.current)
+  }, active, { priority: ESCAPE_PRIORITY.MENU })
 }
 
 function transcriptOf(list, id, name, hiddenTurns = []) {
@@ -273,11 +298,8 @@ function transcriptOf(list, id, name, hiddenTurns = []) {
 
 export function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = false }) {
   const ref = useRef(null)
-  const trigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
-  useEscape(() => {
-    actions.closeMenu()
-    restoreFocus(trigger.current)
-  }, !leaving, { priority: ESCAPE_PRIORITY.MENU })
+  const trigger = useRef(null)
+  trigger.current = menu.trigger ?? null
   const [armedDelete, setArmedDelete] = useState(false)
   const tick = useViewport()
   const place = useMenuPlace(ref, menu, tick)
@@ -380,7 +402,8 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
 
 function SectionMenu({ menu, roster, actions, leaving, triggerRef }) {
   const ref = useRef(null)
-  const localTrigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
+  const localTrigger = useRef(null)
+  localTrigger.current = menu.trigger ?? null
   const trigger = triggerRef ?? localTrigger
   const colorHeadingId = useId()
   useContextMenuKeyboard({ menuRef: ref, triggerRef: trigger, active: !leaving, onClose: actions.closeMenu })
@@ -464,7 +487,8 @@ function SectionMenu({ menu, roster, actions, leaving, triggerRef }) {
 // Menus for the DSH Agent row and its Sessions; none of the Bot entries apply.
 function AgentMenu({ menu, roster, actions, leaving, triggerRef }) {
   const ref = useRef(null)
-  const localTrigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
+  const localTrigger = useRef(null)
+  localTrigger.current = menu.trigger ?? null
   const trigger = triggerRef ?? localTrigger
   const tick = useViewport()
   const place = useMenuPlace(ref, menu, tick)
