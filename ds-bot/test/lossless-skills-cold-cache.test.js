@@ -87,7 +87,7 @@ describe('tool-result-normalize (lossless ingestion)', () => {
     ].join('\n')
     const collapsed = collapseRepeatedLines(raw)
     assert.ok(collapsed.includes('WARN: retrying connection\n[... repeated 11 more times ...]'))
-    assert.ok(collapsed.includes('done\n\n\ntail'))
+    assert.ok(collapsed.includes('done\n\n[... 6 more blank lines ...]\ntail'))
   })
 
   test('preserves raw bare carriage returns that are not terminal progress bars', () => {
@@ -832,5 +832,70 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     const noCatTurn3 = sNoCat.append('turn/start', { turn: 3 })
     const noCatPlan = planColdCacheCompaction(sNoCat, { beforeSeq: noCatTurn3.seq })
     assert.equal(noCatPlan.items.some(i => i.seq === skillNoCat.seq), false, 'skill-result must not be archived without active catalog confirmation')
+
+    // Reused short call_id (`call_0`) across turns must NOT misattribute Turn 1's `read` to Turn 2's `grep`,
+    // and when a reused call_id IS archived, recall hint MUST pin `around: "#<seq>"`.
+    const { session: sReuse } = createFakeSession({ cwd: '/repo' })
+    sReuse.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    sReuse.append('turn/start', { turn: 1 })
+    const specBody = 'Specification line.\n'.repeat(200)
+    sReuse.append('tool/call', { callId: 'call_0', name: 'read', arguments: JSON.stringify({ path: 'spec.md' }) })
+    const t1Read = sReuse.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call_0', content: [{ type: 'text', text: specBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+    const bigGrepT1 = Array.from({ length: 140 }, (_, i) => `src/match-${i}.js:${i}: hit`).join('\n')
+    sReuse.append('tool/call', { callId: 'call_1', name: 'grep', arguments: JSON.stringify({ pattern: 'hit' }) })
+    const t1Grep = sReuse.append('tool/result', {
+      turn: 1,
+      step: 2,
+      message: createToolResultMessage({ callId: 'call_1', content: [{ type: 'text', text: bigGrepT1 }], isError: false }),
+    }, { surfaceOp: 'append' })
+    // Ranged read with offset/limit followed by startLine/endLine or truncated no-arg read must NOT be superseded.
+    sReuse.append('tool/call', { callId: 'call_range_1', name: 'read', arguments: JSON.stringify({ path: 'big.js', offset: 50, limit: 100 }) })
+    const rangedRead = sReuse.append('tool/result', {
+      turn: 1,
+      step: 3,
+      message: createToolResultMessage({ callId: 'call_range_1', content: [{ type: 'text', text: specBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    sReuse.append('turn/start', { turn: 2 })
+    // Provider reuses call_0 for grep and call_1 for bash in Turn 2!
+    sReuse.append('tool/call', { callId: 'call_0', name: 'grep', arguments: JSON.stringify({ pattern: 'other' }) })
+    sReuse.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call_0', content: [{ type: 'text', text: 'short grep' }], isError: false }),
+    }, { surfaceOp: 'append' })
+    sReuse.append('tool/call', { callId: 'call_1', name: 'bash', arguments: JSON.stringify({ command: 'echo ok' }) })
+    sReuse.append('tool/result', {
+      turn: 2,
+      step: 2,
+      message: createToolResultMessage({ callId: 'call_1', content: [{ type: 'text', text: 'ok' }], isError: false }),
+    }, { surfaceOp: 'append' })
+    sReuse.append('tool/call', { callId: 'call_range_2', name: 'read', arguments: JSON.stringify({ path: 'big.js', startLine: 50, endLine: 100 }) })
+    sReuse.append('tool/result', {
+      turn: 2,
+      step: 3,
+      message: createToolResultMessage({ callId: 'call_range_2', content: [{ type: 'text', text: specBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+    sReuse.append('tool/call', { callId: 'call_trunc', name: 'read', arguments: JSON.stringify({ path: 'big.js' }) })
+    sReuse.append('tool/result', {
+      turn: 2,
+      step: 4,
+      message: createToolResultMessage({ callId: 'call_trunc', content: [{ type: 'text', text: 'head...\n(output truncated; use offset to read more lines)' }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    const reuseTurn3 = sReuse.append('turn/start', { turn: 3 })
+    const reusePlan = planColdCacheCompaction(sReuse, { beforeSeq: reuseTurn3.seq })
+    assert.equal(reusePlan.items.some(i => i.seq === t1Read.seq), false, 'Turn 1 read with reused call_0 must NOT be misclassified as Turn 2 grep')
+    assert.equal(reusePlan.items.some(i => i.seq === rangedRead.seq), false, 'offset/limit read must not be superseded by startLine/endLine or truncated no-arg read')
+    const pinnedGrep = reusePlan.items.find(i => i.seq === t1Grep.seq)
+    assert.ok(pinnedGrep, 'Turn 1 grep with reused call_1 should be archived')
+    assert.ok(
+      pinnedGrep.replacementText.includes(`read_own_chat({ call_id: "call_1", around: "#${t1Grep.seq}" })`),
+      `reused call_id recall hint must pin around seq, got: ${pinnedGrep.replacementText}`,
+    )
   })
 })

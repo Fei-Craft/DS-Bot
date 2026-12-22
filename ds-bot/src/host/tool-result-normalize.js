@@ -41,7 +41,6 @@ const TQDM_FRAME_RE = /^(?:[^[\r\n]*?:\s*)?\d+(?:\.\d+)?[a-zA-Z]*\s*\[\d{1,2}:\d
 const MIN_JSON_CHARS = 256
 const MIN_SAVED_CHARS = 64
 const MIN_REPEAT_RUN = 5
-const MAX_CONSECUTIVE_BLANK_LINES = 2
 const BLANK_FLOOD_THRESHOLD = 6
 
 function progressFrameTemplate(frame) {
@@ -91,9 +90,10 @@ export function collapseRepeatedLines(text, { minRepeats = MIN_REPEAT_RUN } = {}
     let end = i + 1
     while (end < lines.length && lines[end] === current) end += 1
     const count = end - i
-    if (current.trim() === '') {
+    if (current === '') {
       if (count >= BLANK_FLOOD_THRESHOLD) {
-        for (let k = 0; k < MAX_CONSECUTIVE_BLANK_LINES; k += 1) out.push('')
+        out.push('')
+        out.push(`[... ${count - 1} more blank lines ...]`)
       } else {
         for (let k = 0; k < count; k += 1) out.push(current)
       }

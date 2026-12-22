@@ -91,7 +91,7 @@ function findSkillContentBlocks(text) {
   return depth === 0 ? blocks : []
 }
 
-function formatReadOwnChatCall(callId, recallScope) {
+function formatReadOwnChatCall(callId, recallScope, { pinSeq } = {}) {
   if (typeof callId !== 'string' || callId === '') return ''
   const parts = []
   if (typeof recallScope?.taskId === 'string' && recallScope.taskId !== '') {
@@ -100,6 +100,9 @@ function formatReadOwnChatCall(callId, recallScope) {
     parts.push(`group: ${JSON.stringify(recallScope.groupName)}`)
   }
   parts.push(`call_id: ${JSON.stringify(callId)}`)
+  if (Number.isInteger(pinSeq) && pinSeq >= 0) {
+    parts.push(`around: ${JSON.stringify(`#${pinSeq}`)}`)
+  }
   return `read_own_chat({ ${parts.join(', ')} })`
 }
 
@@ -144,10 +147,20 @@ function extractTargetPath(args) {
 
 function readRangeOf(args) {
   if (!args) return { full: true, key: 'full' }
-  const start = args.offset ?? args.startLine ?? args.start_line ?? args.from
-  const limit = args.limit ?? args.endLine ?? args.end_line ?? args.lines
-  if (start === undefined && limit === undefined) return { full: true, key: 'full' }
-  return { full: false, key: `${start ?? ''}:${limit ?? ''}` }
+  if (args.offset !== undefined || args.limit !== undefined) {
+    return { full: false, key: `offset-limit:${args.offset ?? ''}:${args.limit ?? ''}` }
+  }
+  const startLine = args.startLine ?? args.start_line ?? args.from
+  const endLine = args.endLine ?? args.end_line ?? args.lines
+  if (startLine !== undefined || endLine !== undefined) {
+    return { full: false, key: `line-range:${startLine ?? ''}:${endLine ?? ''}` }
+  }
+  return { full: true, key: 'full' }
+}
+
+function looksTruncatedRead(text) {
+  return /\b(?:truncated|showing lines \d|omitted \d+ lines|use offset|more lines)\b/i.test(text)
+    || text.includes('[... ')
 }
 
 function isTextOnlyContent(blocks) {
@@ -204,6 +217,8 @@ export function protectedColdCutoff(session, beforeSeq, { protectedTurns = PROTE
 }
 
 function collectToolCalls(session) {
+  // Store calls per callId in ascending seq order so providers that reuse short
+  // callIds (e.g. `call_0`) across turns never overwrite an earlier turn's metadata.
   const callsById = new Map()
   if (typeof session?.eventAt !== 'function' || !Number.isInteger(session.seq)) return callsById
   const baseSeq = Number.isInteger(session.baseSeq) && session.baseSeq >= 0 ? session.baseSeq : 0
@@ -217,13 +232,26 @@ function collectToolCalls(session) {
     if (event?.type !== 'tool/call') continue
     const callId = event.data?.callId
     if (typeof callId !== 'string' || callId === '') continue
-    callsById.set(callId, {
+    let list = callsById.get(callId)
+    if (!list) callsById.set(callId, list = [])
+    list.push({
       seq,
       name: event.data.name,
       args: parseToolArgs(event.data.arguments),
     })
   }
   return callsById
+}
+
+function resolveToolCallForResult(callsById, callId, resultSeq) {
+  if (typeof callId !== 'string' || callId === '') return { call: undefined, reused: false }
+  const list = callsById.get(callId)
+  if (!list || list.length === 0) return { call: undefined, reused: false }
+  const reused = list.length > 1
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].seq < resultSeq) return { call: list[i], reused }
+  }
+  return { call: undefined, reused }
 }
 
 export function planColdCacheCompaction(session, {
@@ -299,7 +327,7 @@ export function planColdCacheCompaction(session, {
       const isError = message.isError === true || message.ok === false
       if (isError) continue
       const callId = message.toolCallId ?? event.data?.message?.source?.callId
-      const call = typeof callId === 'string' ? callsById.get(callId) : undefined
+      const { call } = resolveToolCallForResult(callsById, callId, seq)
       if (!call) continue
       if (call.name === 'read') {
         const textOnly = isTextOnlyContent(message.content)
@@ -310,7 +338,11 @@ export function planColdCacheCompaction(session, {
           if (pathKey !== undefined) {
             let list = fileOpsByPath.get(pathKey)
             if (!list) fileOpsByPath.set(pathKey, list = [])
-            list.push({ index, seq, kind: 'read', range: readRangeOf(call.args), callId, displayPath: rawPath })
+            const baseRange = readRangeOf(call.args)
+            const range = baseRange.full && looksTruncatedRead(readText)
+              ? { full: false, key: 'head-truncated' }
+              : baseRange
+            list.push({ index, seq, kind: 'read', range, callId, displayPath: rawPath })
           }
         }
       } else if (FULL_OVERWRITE_TOOLS.has(call.name)) {
@@ -382,7 +414,7 @@ export function planColdCacheCompaction(session, {
       }
     } else if (event.type === 'tool/result') {
       const callId = message.toolCallId ?? event.data?.message?.source?.callId
-      const call = typeof callId === 'string' ? callsById.get(callId) : undefined
+      const { call, reused: callIdReused } = resolveToolCallForResult(callsById, callId, seq)
       const isError = message.isError === true || message.ok === false
 
       if (!isError && call?.name === 'skill' && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
@@ -406,7 +438,7 @@ export function planColdCacheCompaction(session, {
           )
           if (superseder !== undefined) {
             const byRef = superseder.callId ? ` (call_id: ${superseder.callId})` : ''
-            const recallCall = formatReadOwnChatCall(callId, recallScope)
+            const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq: callIdReused ? seq : undefined })
             const recallHint = recallCall ? ` Call ${recallCall} if you need the earlier snapshot.` : ''
             replacementText = `[Superseded read of ${rawPath} (${rawChars} chars) — superseded by later ${superseder.kind}${byRef}.${recallHint}]`
             reason = 'superseded-read'
@@ -415,7 +447,7 @@ export function planColdCacheCompaction(session, {
       } else if (!isError && call !== undefined && EXPLORE_TOOLS.has(call.name) && rawChars >= MIN_EXPLORE_FOLD_CHARS) {
         if (!rawText.includes('archived from earlier') && !rawText.includes('[... tool result middle pruned ...]')) {
           const { preview, totalLines } = buildExplorePreview(rawText)
-          const recallCall = formatReadOwnChatCall(callId, recallScope)
+          const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq: callIdReused ? seq : undefined })
           const recallHint = recallCall ? ` Call ${recallCall} for the full output.` : ''
           replacementText = `${preview}\n[... ${totalLines} lines / ${rawChars} chars archived from earlier ${call.name}.${recallHint}]`
           reason = 'stale-explore'
