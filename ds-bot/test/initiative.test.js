@@ -424,9 +424,11 @@ test('a turn tried again stays the same turn: held, silent, then over', async (t
 
 test('a turn tried again after the user joined is answered, not hidden, and still ends', async (t) => {
   const host = await start(t)
+  host.rt.captureImOrigin = () => ({ connId: 'c', chatKey: 'first' })
   host.worked()
   await host.until(() => host.started('own-time').length === 1, 'own time')
   const { message } = host.started('own-time')[0]
+  assert.equal(message.source.imOrigin.chatKey, 'first')
   host.open('b', message)
   host.emit('b', 'user/message', { ...host.userWrites('b', 'And this?'), id: 'joined' })
   host.say('b', '<tool_call>\n<function=bash>\n<parameter=command>ls</parameter>\n</function>\n</tool_call>')
@@ -434,6 +436,7 @@ test('a turn tried again after the user joined is answered, not hidden, and stil
   await host.until(() => host.started('retry').length === 1, 'the second try')
   const again = host.started('retry')[0].message
   assert.equal(again.source.exchangeId, message.source.exchangeId)
+  assert.equal(again.source.imOrigin, undefined, 'what was joined from elsewhere goes back to no messaging chat')
   host.open('b', again); host.say('b', 'Here it is.'); host.end('b')
   assert.equal(host.bot().pace.turn, undefined)
 })
