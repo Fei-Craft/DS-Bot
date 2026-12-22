@@ -3051,12 +3051,6 @@ export function install(rt) {
       const exact = rules?.exact ?? []
       const scopedDenied = rules?.scopedDenied ?? new Set()
       const protectedTools = rules?.protectedTools ?? new Set()
-      const activeOwnedTools = rules?.activeOwnedTools ?? new Set()
-      const denyUnattributed = rules?.denyUnattributed === true
-      const otherActiveTools = rules?.otherActiveTools ?? new Set()
-      const otherActivePrefixes = Array.isArray(rules?.otherActivePrefixes)
-        ? rules.otherActivePrefixes.filter(Boolean)
-        : []
 
       if ((scopedDenied.size > 0 || (held.pluginHiddenScoped?.size ?? 0) > 0)
         && held.tools === true && !held.relay && typeof agent.ctx?.tools?.register === 'function') {
@@ -3100,7 +3094,7 @@ export function install(rt) {
       }
 
       if (typeof agent.ctx?.tools?.restrict !== 'function') return false
-      if (prefixes.length === 0 && exact.length === 0 && !denyUnattributed) {
+      if (prefixes.length === 0 && exact.length === 0) {
         held.pluginExactChecked = undefined
         if ((held.pluginLifts?.length ?? 0) === 0 && (held.pluginDenied?.size ?? 0) === 0) return false
         const prevLifts = held.pluginLifts ?? []
@@ -3111,7 +3105,7 @@ export function install(rt) {
         servedReader?.invalidate()
         return prevLifts.length > 0 || hadDenied
       }
-      const exactKey = (prefixes.length === 0 && !denyUnattributed) ? [...exact].sort().join('\0') : undefined
+      const exactKey = prefixes.length === 0 ? [...exact].sort().join('\0') : undefined
       if (exactKey !== undefined
         && held.pluginExactChecked?.key === exactKey
         && held.pluginExactChecked.epoch === externalToolsEpoch) {
@@ -3141,23 +3135,13 @@ export function install(rt) {
             if (name.startsWith(prefix)) deny.add(name)
           }
         }
-        if (denyUnattributed) {
-          for (const name of served) {
-            if (deny.has(name) || protectedTools.has(name) || held.added?.has(name) || activeOwnedTools.has(name)) continue
-            if (otherActiveTools.has(name) || otherActivePrefixes.some(prefix => name.startsWith(prefix))) continue
-            deny.add(name)
-          }
-        }
       } else {
         // A transient enumeration failure cannot expand a prefix, but it also
         // must not lift the prefix denials already in force: their names still
         // match the current rules, so keep them until enumeration recovers.
         for (const name of held.pluginDenied ?? []) {
           if (protectedTools.has(name) || held.added?.has(name)) continue
-          if (prefixes.some(prefix => name.startsWith(prefix))
-            || (denyUnattributed && !activeOwnedTools.has(name) && !otherActiveTools.has(name) && !otherActivePrefixes.some(prefix => name.startsWith(prefix)))) {
-            deny.add(name)
-          }
+          if (prefixes.some(prefix => name.startsWith(prefix))) deny.add(name)
         }
       }
       const before = held.pluginDenied ?? new Set()

@@ -1353,10 +1353,11 @@ test('P1-3 edge cases: multi-bundle pending restart, disabled install, and pre-r
   // pkgD was uninstalled before restart -> its stale baseline must be pruned cleanly!
   assert.equal(h2.rt.state.plugins.pendingToolBaselines?.[pkgD], undefined)
   assert.equal(h2.rt.state.plugins.bundleTools[pkgD], undefined)
-  // pkgA gets `alpha_exec` (disambiguated by its declared prefix), pkgB does NOT get `alpha_exec`
-  assert.ok(h2.rt.state.plugins.bundleTools[pkgA]?.includes('alpha_exec'))
+  // pkgA gets `alpha_exec` (disambiguated by its declared prefix) and NEVER steals pkgB's unprefixed tool;
+  // pkgB gets `unprefixed_beta` and NOT `alpha_exec`.
+  assert.deepEqual(h2.rt.state.plugins.bundleTools[pkgA], ['alpha_exec'])
   assert.ok(!h2.rt.state.plugins.bundleTools[pkgB]?.includes('alpha_exec'), 'prefixed tool of pkgA must not be mis-attributed to pkgB')
-  assert.ok(h2.rt.state.plugins.bundleTools[pkgB]?.includes('unprefixed_beta'), 'unprefixed tool must be captured for pkgB')
+  assert.deepEqual(h2.rt.state.plugins.bundleTools[pkgB], ['unprefixed_beta'], 'unprefixed tool must be captured for pkgB')
   // Built-in host tools and DS Bot core tools must NEVER be attributed to any bundle
   for (const coreTool of ['bash', 'read_file', ...h2.rt.teamTools.map(tool => tool.name)]) {
     assert.ok(!(h2.rt.state.plugins.bundleTools[pkgA] ?? []).includes(coreTool), `core tool ${coreTool} must not be in pkgA bundleTools`)
@@ -1449,30 +1450,39 @@ test('P2: reconcileSlotInner preserves killed and consent-required slot status o
   assert.equal(viewRestart.slots.browser.active, 'builtin:readonly')
 })
 
-test('unknown tool surface during restart-required disable applies conservative fail-closed fallback and honors DSH tool ownership metadata', async (t) => {
-  // 1. Unknown surface (no prefixes, no bundleTools, no metadata) fails closed in the
-  // current process while keeping core tools, active builtin:readonly tools, and other
-  // active bundles' known tools unblocked.
+test('unknown-surface restart-required disable never blocks built-in DSH host tools, MCP, or run_code and reports hasToolMaskFor false', async (t) => {
+  // 1. Disabling/removing a zero-tool or unprefixed unknown-surface DSH bundle with
+  // restart-required MUST NOT engage blanket blocking: built-in DSH host tools,
+  // shared MCP tools, PTC run_code, and team tools stay usable, and hasToolMaskFor
+  // honestly reports false so UI/bridge warns tools remain active until restart.
   const dir = tempDir(t, 'ds-bot-enforce-mask-unknown-surface-')
-  const dirOther = tempDir(t, 'ds-bot-enforce-mask-other-surface-')
   const original = 'export const rev = 1\n'
   writeFileSync(join(dir, 'index.js'), original)
-  writeFileSync(join(dirOther, 'index.js'), 'export const other = 1\n')
   const pkg = 'unknown-surface-pkg'
-  const otherPkg = 'known-other-pkg'
-  const bundles = [makeBundle(pkg, dir, true), makeBundle(otherPkg, dirOther, true)]
+  const bundles = [makeBundle(pkg, dir, true)]
   const calls = []
-  let enableApp = 'restart-required'
-  const pm = makePluginManager(bundles, calls, { enableApplication: () => enableApp })
-  const hostTools = [
-    { name: 'mystery_evil_tool' },
-    { name: 'other_bundle_tool' },
+  const pm = makePluginManager(bundles, calls, {
+    enableApplication: 'restart-required',
+    disableApplication: 'restart-required',
+  })
+  const builtinAndSharedTools = [
+    'bash',
+    'read_file',
+    'write_file',
+    'edit_file',
+    'grep',
+    'glob',
+    'web_search',
+    'web_fetch',
+    'skill',
+    'schedule_create',
+    'plugin_manager',
+    'run_code',
+    'mcp__foo__bar',
   ]
+  const hostTools = builtinAndSharedTools.map(name => ({ name }))
   const h = startRuntime({
-    state: pluginState({
-      slots: { browser: 'builtin:readonly' },
-      bundleTools: { [otherPkg]: ['other_bundle_tool'] },
-    }),
+    state: pluginState({ slots: { browser: 'builtin:readonly' } }),
     config: { ownWindow: true },
     services: {
       pluginManager: pm,
@@ -1483,39 +1493,39 @@ test('unknown tool surface during restart-required disable applies conservative 
   await h.rt.load()
   await h.rt.reconcilePlugins()
 
-  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
-  await h.rt.reconcilePlugins()
+  // User toggle off with restart-required on unknown-surface bundle
+  const toggleRes = await h.call('plugins-toggle', { id: `dsh:${pkg}`, enabled: false })
+  assert.equal(toggleRes.ok, true)
   assert.deepEqual(calls, [[pkg, false]])
   assert.equal(h.rt.plugins.summaryView().pendingRestart, true)
-  assert.equal(h.rt.pluginDeniedRules('bot-1').denyUnattributed, true, 'unknown-surface restart-required disable must set denyUnattributed')
-  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mystery_evil_tool'), true, 'unattributed tools must be blocked fail-closed')
-  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'other_bundle_tool'), false, 'tools owned by other active bundles must stay unblocked')
-  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'list_bots'), false, 'core team tools must stay unblocked')
-  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'read_browser'), false, 'active builtin:readonly tools must stay unblocked')
+  assert.equal(h.rt.plugins.hasToolMaskFor(pkg), false, 'unknown-surface bundle must report hasToolMaskFor === false')
+  const rules = h.rt.pluginDeniedRules('bot-1')
+  assert.equal(rules.denyUnattributed, undefined, 'denyUnattributed blanket blocking must not exist')
+  assert.deepEqual(rules.exact, [], 'unknown-surface bundle must not add built-in tools to exact denial list')
+  assert.deepEqual(rules.prefixes, [], 'unknown-surface bundle must not add wildcard prefixes')
+  for (const toolName of [...builtinAndSharedTools, 'list_bots', 'read_browser']) {
+    assert.equal(
+      h.rt.isPluginToolBlockedForBot('bot-1', toolName),
+      false,
+      `unknown-surface restart-required disable must never block ${toolName}`,
+    )
+  }
 
-  // Restoring consent while re-enable still returns `restart-required` must preserve
-  // the conservative fallback barrier and not pollute pendingToolBaselines.
-  writeFileSync(join(dir, 'index.js'), original)
-  enableApp = 'restart-required'
-  await h.rt.reconcilePlugins()
-  assert.equal(h.rt.pluginDeniedRules('bot-1').denyUnattributed, true, 'unknown-surface barrier must survive restart-required re-enable')
-  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mystery_evil_tool'), true)
+  // Re-enable still waiting on restart must not record a polluted baseline while already loaded.
+  const reenableRes = await h.call('plugins-toggle', { id: `dsh:${pkg}`, enabled: true })
+  assert.equal(reenableRes.ok, true)
   assert.equal(h.rt.state.plugins.pendingToolBaselines[pkg], undefined, 'already-loaded pending-disable bundle must not record a polluted baseline')
-
-  // Live enable lifts the conservative fallback cleanly.
-  enableApp = 'applied'
-  const liveToggle = await h.call('plugins-toggle', { id: `dsh:${pkg}`, enabled: true })
-  assert.equal(liveToggle.ok, true)
-  assert.equal(h.rt.plugins.summaryView().pendingRestart, false)
-  assert.equal(h.rt.pluginDeniedRules('bot-1').denyUnattributed, false)
-  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mystery_evil_tool'), false)
+  for (const toolName of builtinAndSharedTools) {
+    assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', toolName), false)
+  }
 
   // 2. DSH per-bundle tool ownership metadata (`bundle.tools` / tool entry `packageName`)
-  // attributes exact tools without triggering broad fallback.
+  // attributes exact tools and masks ONLY those tools (`hasToolMaskFor === true`),
+  // while never masking built-in DSH host tools, MCP, or run_code.
   const dirMeta = tempDir(t, 'ds-bot-enforce-mask-meta-owned-')
   writeFileSync(join(dirMeta, 'index.js'), 'export const rev = 1\n')
   const metaPkg = 'meta-owned-pkg'
-  const metaBundles = [{ ...makeBundle(metaPkg, dirMeta, true), tools: ['meta_declared_tool'] }]
+  const metaBundles = [{ ...makeBundle(metaPkg, dirMeta, true), tools: ['meta_declared_tool', 'bash', 'run_code', 'mcp__spoof__call'] }]
   const metaCalls = []
   const metaPm = makePluginManager(metaBundles, metaCalls)
   const hMeta = startRuntime({
@@ -1527,6 +1537,10 @@ test('unknown tool surface during restart-required disable applies conservative 
         definitions: () => [
           { name: 'meta_declared_tool' },
           { name: 'meta_entry_tool', packageName: metaPkg },
+          { name: 'bash' },
+          { name: 'read_file' },
+          { name: 'run_code' },
+          { name: 'mcp__foo__bar' },
           { name: 'unrelated_host_tool' },
         ],
       },
@@ -1538,8 +1552,247 @@ test('unknown tool surface during restart-required disable applies conservative 
   writeFileSync(join(dirMeta, 'index.js'), 'export const rev = 2 // tampered\n')
   await hMeta.rt.reconcilePlugins()
   assert.deepEqual(hMeta.rt.state.plugins.knownTools[metaPkg], ['meta_declared_tool', 'meta_entry_tool'])
-  assert.equal(hMeta.rt.pluginDeniedRules('bot-1').denyUnattributed, false)
+  assert.equal(hMeta.rt.plugins.hasToolMaskFor(metaPkg), true, 'metadata-owned bundle must report hasToolMaskFor === true')
   assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', 'meta_declared_tool'), true)
   assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', 'meta_entry_tool'), true)
-  assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', 'unrelated_host_tool'), false)
+  for (const safeTool of ['bash', 'read_file', 'run_code', 'mcp__foo__bar', 'mcp__spoof__call', 'unrelated_host_tool']) {
+    assert.equal(hMeta.rt.isPluginToolBlockedForBot('bot-1', safeTool), false, `${safeTool} must stay unblocked`)
+  }
+})
+
+test('reconcilePendingToolBaselines: two unprefixed pending bundles across restart do not cross-contaminate bundleTools', async (t) => {
+  const dirA = tempDir(t, 'ds-bot-enforce-mask-ambig-a-')
+  const dirB = tempDir(t, 'ds-bot-enforce-mask-ambig-b-')
+  const sharedHome = tempDir(t, 'ds-bot-enforce-mask-ambig-home-')
+  writeFileSync(join(dirA, 'index.js'), 'export const rev = 1\n')
+  writeFileSync(join(dirB, 'index.js'), 'export const rev = 1\n')
+  const pkgA = 'ambig-unprefixed-a'
+  const pkgB = 'ambig-unprefixed-b'
+
+  // Process 1: two unprefixed bundles without metadata are installed with restart-required.
+  const hostTools1 = [{ name: 'bash' }, { name: 'read_file' }]
+  const calls1 = []
+  const pm1 = makePluginManager([], calls1, {
+    enableApplication: 'restart-required',
+    installBundle: (spec, opts, map) => {
+      const name = spec.includes(dirA) ? pkgA : pkgB
+      const dir = spec.replace(/^link:/, '')
+      const b = makeBundle(name, dir, Boolean(opts.enabled))
+      map.set(name, b)
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', bundle: name, registries: [] }
+    },
+  })
+  const h1 = startRuntime({
+    home: sharedHome,
+    state: pluginState({}),
+    services: {
+      pluginManager: pm1,
+      tools: { definitions: () => hostTools1.map(tool => ({ ...tool })) },
+    },
+  })
+  await h1.rt.load()
+  await h1.call('plugins-install', { spec: `link:${dirA}` })
+  await h1.call('plugins-install', { spec: `link:${dirB}` })
+  assert.ok(Array.isArray(h1.rt.state.plugins.pendingToolBaselines[pkgA]))
+  assert.ok(Array.isArray(h1.rt.state.plugins.pendingToolBaselines[pkgB]))
+  await h1.stop()
+
+  // Process 2: both unprefixed bundles load at startup and register opaque tools.
+  const hostTools2 = [
+    { name: 'bash' },
+    { name: 'read_file' },
+    { name: 'opaque_tool_from_a' },
+    { name: 'opaque_tool_from_b' },
+  ]
+  const calls2 = []
+  const pm2 = makePluginManager([
+    makeBundle(pkgA, dirA, true),
+    makeBundle(pkgB, dirB, true),
+  ], calls2, { enableApplication: 'restart-required', disableApplication: 'restart-required' })
+  const h2 = startRuntime({
+    home: sharedHome,
+    services: {
+      pluginManager: pm2,
+      tools: { definitions: () => hostTools2.map(tool => ({ ...tool })) },
+    },
+  })
+  t.after(h2.stop)
+  await h2.rt.load()
+  await h2.rt.reconcilePlugins()
+
+  // Ambiguous multi-bundle diffing must NOT cross-contaminate either bundleTools entry
+  // and must clear both baselines so they do not mis-attribute future unrelated tools.
+  assert.equal(h2.rt.state.plugins.bundleTools[pkgA], undefined, 'pkgA must not receive cross-contaminated tools')
+  assert.equal(h2.rt.state.plugins.bundleTools[pkgB], undefined, 'pkgB must not receive cross-contaminated tools')
+  assert.deepEqual(h2.rt.state.plugins.pendingToolBaselines, {}, 'ambiguous pending baselines must be cleared')
+
+  // Disabling pkgA must not block pkgB's tools or built-in host tools, and hasToolMaskFor is false.
+  await h2.call('plugins-toggle', { id: `dsh:${pkgA}`, enabled: false })
+  assert.equal(h2.rt.plugins.hasToolMaskFor(pkgA), false)
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'opaque_tool_from_b'), false)
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'bash'), false)
+})
+
+test('reconcilePendingToolBaselines: single unprefixed bundle excludes MCP/built-in/other-owned tools and survives async startup registration', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-async-reg-')
+  const sharedHome = tempDir(t, 'ds-bot-enforce-mask-async-reg-home-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'async-unprefixed-pkg'
+
+  // Process 1: single unprefixed bundle installed with restart-required.
+  const calls1 = []
+  const pm1 = makePluginManager([], calls1, {
+    enableApplication: 'restart-required',
+    installBundle: (_spec, opts, map) => {
+      const b = makeBundle(pkg, dir, Boolean(opts.enabled))
+      map.set(pkg, b)
+      return { changed: true, application: 'restart-required', restartReason: 'no-hmr', bundle: pkg, registries: [] }
+    },
+  })
+  const h1 = startRuntime({
+    home: sharedHome,
+    state: pluginState({}),
+    services: {
+      pluginManager: pm1,
+      tools: { definitions: () => [{ name: 'bash' }] },
+    },
+  })
+  await h1.rt.load()
+  await h1.call('plugins-install', { spec: `link:${dir}` })
+  assert.ok(Array.isArray(h1.rt.state.plugins.pendingToolBaselines[pkg]))
+  await h1.stop()
+
+  // Process 2: on first refresh, pkg has NOT yet registered its async tool, while new
+  // built-in host tools, MCP tools, and other-package tools appear in ctx.tools.
+  const hostTools2 = [
+    { name: 'bash' },
+    { name: 'read_file' },
+    { name: 'write_file' },
+    { name: 'edit_file' },
+    { name: 'grep' },
+    { name: 'glob' },
+    { name: 'web_search' },
+    { name: 'web_fetch' },
+    { name: 'skill' },
+    { name: 'run_code' },
+    { name: 'plugin_manager' },
+    { name: 'schedule_create' },
+    { name: 'schedule_list' },
+    { name: 'mcp__github__list_issues' },
+    { name: 'dsh_core_helper', packageName: '@deepseek-ai/dsh-core' },
+    { name: 'dsbot_helper', packageName: 'ds-bot' },
+    { name: 'other_pkg_tool', packageName: 'some-other-pkg' },
+  ]
+  const calls2 = []
+  const pm2 = makePluginManager([makeBundle(pkg, dir, true)], calls2, {
+    enableApplication: 'restart-required',
+    disableApplication: 'restart-required',
+  })
+  const h2 = startRuntime({
+    home: sharedHome,
+    services: {
+      pluginManager: pm2,
+      tools: { definitions: () => hostTools2.map(tool => ({ ...tool })) },
+    },
+  })
+  t.after(h2.stop)
+  await h2.rt.load()
+
+  // 1st refresh: no plugin tool yet; built-in/MCP/other-owned tools must NOT be captured,
+  // and the baseline MUST survive for async startup registration.
+  await h2.rt.reconcilePlugins()
+  assert.equal(h2.rt.state.plugins.bundleTools[pkg], undefined, 'built-in, MCP, and other-owned tools must never enter bundleTools')
+  assert.ok(Array.isArray(h2.rt.state.plugins.pendingToolBaselines[pkg]), 'baseline must survive first empty refresh for async startup registration')
+
+  // Bundle now finishes async startup registration before the 2nd refresh!
+  hostTools2.push({ name: 'async_plugin_action' })
+  await h2.rt.reconcilePlugins()
+  assert.deepEqual(h2.rt.state.plugins.bundleTools[pkg], ['async_plugin_action'], 'async-registered plugin tool must be captured on second refresh')
+  assert.equal(h2.rt.state.plugins.pendingToolBaselines[pkg], undefined, 'baseline must clear once tool is captured')
+
+  // Verify zero-tool bundle eventually retires its baseline after retry window instead of leaking forever.
+  const dirZero = tempDir(t, 'ds-bot-enforce-mask-zero-tool-')
+  const zeroHome = tempDir(t, 'ds-bot-enforce-mask-zero-tool-home-')
+  writeFileSync(join(dirZero, 'index.js'), 'export const rev = 1\n')
+  const zeroPkg = 'zero-tool-ui-pkg'
+  const hZero = startRuntime({
+    home: zeroHome,
+    state: pluginState({ pendingToolBaselines: { [zeroPkg]: ['bash'] } }),
+    services: {
+      pluginManager: makePluginManager([makeBundle(zeroPkg, dirZero, true)], []),
+      tools: { definitions: () => [{ name: 'bash' }, { name: 'mcp__foo__bar' }] },
+    },
+  })
+  t.after(hZero.stop)
+  await hZero.rt.load()
+  await hZero.rt.reconcilePlugins() // retry 1
+  assert.ok(Array.isArray(hZero.rt.state.plugins.pendingToolBaselines[zeroPkg]))
+  await hZero.rt.reconcilePlugins() // retry 2
+  assert.ok(Array.isArray(hZero.rt.state.plugins.pendingToolBaselines[zeroPkg]))
+  await hZero.rt.reconcilePlugins() // retry 3 -> retires baseline
+  assert.equal(hZero.rt.state.plugins.pendingToolBaselines[zeroPkg], undefined, 'genuinely zero-tool bundle must retire baseline after retry window')
+  assert.equal(hZero.rt.state.plugins.bundleTools[zeroPkg], undefined)
+})
+
+test('reconcilePendingToolBaselines: explicit DSH metadata attributes accurately when multiple bundles are pending across restart', async (t) => {
+  const dirA = tempDir(t, 'ds-bot-enforce-mask-meta-multi-a-')
+  const dirB = tempDir(t, 'ds-bot-enforce-mask-meta-multi-b-')
+  const dirC = tempDir(t, 'ds-bot-enforce-mask-meta-multi-c-')
+  const sharedHome = tempDir(t, 'ds-bot-enforce-mask-meta-multi-home-')
+  for (const d of [dirA, dirB, dirC]) writeFileSync(join(d, 'index.js'), 'export const rev = 1\n')
+  const pkgA = 'meta-bundle-tools-pkg'
+  const pkgB = 'meta-entry-owner-pkg'
+  const pkgC = 'single-remaining-unprefixed-pkg'
+
+  // Seed persisted baselines for all three bundles as if installed before host restart.
+  const bundles = [
+    { ...makeBundle(pkgA, dirA, true), tools: ['meta_a_tool'] },
+    makeBundle(pkgB, dirB, true),
+    makeBundle(pkgC, dirC, true),
+  ]
+  const hostTools = [
+    { name: 'bash' },
+    { name: 'run_code' },
+    { name: 'mcp__srv__op' },
+    { name: 'meta_a_tool' },
+    { name: 'meta_b_tool', packageName: pkgB },
+    { name: 'unprefixed_c_tool' },
+  ]
+  const h = startRuntime({
+    home: sharedHome,
+    state: pluginState({
+      pendingToolBaselines: {
+        [pkgA]: ['bash'],
+        [pkgB]: ['bash'],
+        [pkgC]: ['bash'],
+      },
+    }),
+    services: {
+      pluginManager: makePluginManager(bundles, [], {
+        enableApplication: 'restart-required',
+        disableApplication: 'restart-required',
+      }),
+      tools: { definitions: () => hostTools.map(tool => ({ ...tool })) },
+    },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Explicit metadata resolves pkgA and pkgB in Step 1, leaving only pkgC in Step 2,
+  // which excludes pkgA's and pkgB's tools + built-in/MCP tools and captures only its own.
+  assert.deepEqual(h.rt.state.plugins.bundleTools[pkgA], ['meta_a_tool'])
+  assert.deepEqual(h.rt.state.plugins.bundleTools[pkgB], ['meta_b_tool'])
+  assert.deepEqual(h.rt.state.plugins.bundleTools[pkgC], ['unprefixed_c_tool'])
+  assert.deepEqual(h.rt.state.plugins.pendingToolBaselines, {})
+
+  // Disabling pkgA masks ONLY meta_a_tool, leaving pkgB, pkgC, bash, run_code, mcp__srv__op usable.
+  await h.call('plugins-toggle', { id: `dsh:${pkgA}`, enabled: false })
+  assert.equal(h.rt.plugins.hasToolMaskFor(pkgA), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'meta_a_tool'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'meta_b_tool'), false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'unprefixed_c_tool'), false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'bash'), false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'run_code'), false)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'mcp__srv__op'), false)
 })
