@@ -556,7 +556,7 @@ export function install(rt) {
   }
   // Archived/switching segments are superseded by a newer part whose user restrictions
   // `reviewContext` would not inspect, so they route directly to manual approval.
-  const enabled = owner => owner.botId !== undefined && owner.archived !== true && (rt.roomOf(owner.roomId)?.permission ?? rt.botOf(owner.botId)?.permission) === 'review'
+  const enabled = owner => owner.botId !== undefined && owner.archived !== true && rt.presetFor(rt.botOf(owner.botId), rt.roomOf(owner.roomId)) === 'review'
 
   // Audit truth is single-writer: the in-memory decision settles first and the
   // record of it is written after. Once an outcome is final — a completed

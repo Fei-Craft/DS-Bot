@@ -129,7 +129,9 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
             disabled: readOnly,
             pick: runningEnter => run(actions.setPrefs({ runningEnter })),
           }))
-        : dshItem(dsh, 'composer-enter')),
+        : dshItem(dsh, 'composer-enter'),
+      h(SetRow, { label: t('Bots find their own work'), hint: t('Once you step away, they finish what is worth finishing.'), settingId: 'initiative' },
+        h(Switch, { label: t('Bots find their own work'), on: prefs.initiative !== false, disabled: readOnly, onChange: initiative => run(actions.setPrefs({ initiative })) }))),
     h(SetSection, { key: 'approvals', title: t('Approvals') },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {

@@ -43,6 +43,15 @@ test('Bots get a scoped progress rule without changing the private/group prompt 
   assert.equal(prompt('group-worker'), prompt('worker'))
 })
 
+test('a Bot in its own chat is told to carry the work to a result, stop only for the user, and come back by itself', (t) => {
+  const { ctx, prompt } = start()
+  t.after(() => ctx.dispose())
+  const own = prompt('worker').split('\n').filter(line => /own the result|stop for the user only|call come_back/.test(line))
+  assert.equal(own.length, 3)
+  // The rules sit in the shared part of the prompt, the same for every Bot.
+  for (const line of own) assert.ok(prompt('main').split('\n').includes(line))
+})
+
 test('the shared Bot prompt distinguishes user mentions from same-group delegation', (t) => {
   const { ctx, prompt } = start()
   t.after(() => ctx.dispose())

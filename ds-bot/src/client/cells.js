@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from '../shared/inks.js'
-import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, messageClock } from './text.js'
+import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, messageClock, SELF_START_ROLES, selfStartLabel } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
 import { speechController } from './speech.js'
@@ -1763,6 +1763,7 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       if (source.role === 'retry' || source.retried === true) return h('div', { className: 'bt-event' }, t('Asked to make the tool call it wrote as text'))
       // The repair card's Retry: the user's message is not sent again, nor is the note to the Bot.
       if (source.role === 'continue') return h('div', { className: 'bt-event' }, t('Went on after the failed turn'))
+      if (SELF_START_ROLES.has(source.role)) return hiddenTurns?.includes(turn) ? null : h('div', { className: 'bt-event' }, selfStartLabel(source.role, source.note))
       const run = relayed ? commRunOf(
         order.split(',').filter(Boolean).map(Number),
         Object.fromEntries(peers.split(',').filter(Boolean).map(pair => [Number(pair.slice(0, pair.indexOf(':'))), pair.slice(pair.indexOf(':') + 1)])),
@@ -2010,6 +2011,7 @@ function toolActivity(name, arg, findBot, self) {
       const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (arg('bot') ? undefined : self)
       return { label: t('Updating {name}', { name: target?.name ?? t('a Bot') }), state: 'sending' }
     }
+    case 'come_back': return { label: t('Setting when to come back'), state: 'working' }
     case 'list_bots': return { label: t('Checking the team'), state: 'searching' }
     case 'read_group_chat': return { label: t('Reading {name}', { name: arg('group') ?? t('a group chat') }), state: 'searching' }
     case 'read_own_chat': return { label: t('Looking back through the chat'), state: 'searching' }

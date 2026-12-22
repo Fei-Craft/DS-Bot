@@ -810,6 +810,8 @@ export interface HostRuntime {
   holdImOrigin: any
   /** @owner src/host/roster.js */
   holdKickoffAgain: any
+  /** @owner src/host/permissions.js */
+  holdOwnWork: any
   /** @owner src/host/handoffs.js */
   holdWork: any
   /** @owner index.js */
@@ -840,6 +842,12 @@ export interface HostRuntime {
   inData: any
   /** @owner src/host/agents.js */
   indexAgents: any
+  /** @owner src/host/initiative.js */
+  initiativeTurnEnded: any
+  /** @owner src/host/initiative.js */
+  initiativeUserQueued: any
+  /** @owner src/host/initiative.js */
+  initiativeUserWrote: any
   /** @owner src/host/schedules.js */
   inScheduledCheck: any
   /** @owner src/host/bot-tasks.js */
@@ -1308,6 +1316,8 @@ export interface HostRuntime {
   prepareSecretEnvForSession: any
   /** @owner src/host/models.js */
   prepareStateCatalog: any
+  /** @owner src/host/permissions.js */
+  presetFor: any
   /** @owner src/host/roster.js */
   presetProblem: any
   /** @owner src/host/privacy.js */
@@ -1464,6 +1474,8 @@ export interface HostRuntime {
   releaseKickoff: any
   /** @owner src/host/release-notes.js */
   releaseNotesView: any
+  /** @owner src/host/permissions.js */
+  releaseOwnWork: any
   /** @owner src/host/session-lifecycle.js */
   releaseSession: any
   /** @owner src/host/handoffs.js */

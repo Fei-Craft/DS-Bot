@@ -119,6 +119,7 @@ export function settingControls({ roster, actions, dsh, dark = false, device = {
   if (!(dsh?.items ?? []).some(item => item.id === 'composer-enter')) {
     pref('enter-while-running', 'Enter while running', 'General', { kind: 'choice', value: runningEnterMode(prefs), options: [['queue', t('Queue')], ['steer', t('Steer')]] }, runningEnter => ({ runningEnter }))
   }
+  pref('initiative', 'Bots find their own work', 'General', { kind: 'switch', value: prefs.initiative !== false }, initiative => ({ initiative }))
   pref('default-model', 'Default model', 'New Bots', { kind: 'model', value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, defaultBotModel => ({ defaultBotModel }))
   pref('approval-model', 'Approval model', 'Approvals', { kind: 'model', value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, approvalModel => ({ approvalModel }))
   pref('memory', 'Bring up related memory', 'Memory', { kind: 'switch', value: prefs.memoryAutoRecall !== false }, memoryAutoRecall => ({ memoryAutoRecall }))

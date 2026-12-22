@@ -5150,6 +5150,9 @@ export function install(rt) {
         // previous turn's origin.
         const isTaskReport = source?.kind === SOURCE_KIND && source.role === 'task-report'
           && typeof source.taskId === 'string'
+        // What a Bot does on its own goes to the chat the user last worked with it from.
+        const isSelfStart = source?.kind === SOURCE_KIND && (source.role === 'own-time' || source.role === 'come-back')
+          && imOrigin !== null && typeof imOrigin === 'object'
         const isDispatchReturn = source?.kind === SOURCE_KIND && (source.role === 'reply' || source.role === 'report')
           && (typeof source.replyTo === 'string' || typeof source.coordCallId === 'string' || (imOrigin !== null && typeof imOrigin === 'object'))
         const isOpeningPost = source?.kind === SOURCE_KIND && source.role === 'post' && source.openingPost === true
@@ -5187,6 +5190,8 @@ export function install(rt) {
           const saved = taskReportImOrigin(source.taskId, imOrigin)
           const roomId = typeof source.roomId === 'string' && source.roomId !== '' ? source.roomId : undefined
           restoreSavedOrigin(session.id, saved, { roomId, requireBinding: false, dropWhenUnsaved: false })
+        } else if (isSelfStart) {
+          restoreSavedOrigin(session.id, normalizeCoordImOrigin(imOrigin), { requireBinding: true, dropWhenUnsaved: true })
         } else if (isDispatchReturn) {
           // Restore the originating IM chat when a Bot reply or group report returns for
           // work dispatched from an IM turn (#1836, #1894), consulting `rt.coordDb`

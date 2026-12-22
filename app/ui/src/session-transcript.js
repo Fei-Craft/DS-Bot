@@ -6,7 +6,7 @@
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { compactSessionRows, transcriptOf, writingBlocks } from '../../../ds-bot/src/client/session-log.js'
-import { contentText, isHiddenTurn, isScheduleChangeText, reminderPrompts, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
+import { contentText, isHiddenTurn, isScheduleChangeText, reminderPrompts, SELF_START_ROLES, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
 export { compactSessionRows }
 import { turnActivity, turnReasoning } from '../../../ds-bot/src/client/turn-reasoning.js'
 import { contentParts, viaOf } from '../../../ds-bot/src/client/user-message.js'
@@ -21,7 +21,7 @@ const EMPTY_ARRAY = Object.freeze([])
 const PASS_RE = /^[[【]\s*pass\s*[\]】]$/i
 const PASS_STREAM_RE = /^[[【]\s*(?:p(?:a(?:s(?:s\s*[\]】]?)?)?)?)?$/i
 const SILENT_RE = /^(?:[[【(（]\s*(?:pass|silen(?:t|ce)|no\s*reply|nothing\s+to\s+report|done|noop|静默|收工|完毕?|无需?回复|略|跳过|待命)\s*[.。!！]*\s*[\]】)）]|pass\s*[.。!！]?)$/i
-const BOT_ROLE_RE = /^(?:(?:task-)?report|reply|ask_back|answer|request)$/
+const BOT_ROLE_RE = /^(?:(?:task-)?report|reply|ask_back|answer|request|own-time|come-back)$/
 const hideText = (s, b) => PASS_RE.test(s) || (b && SILENT_RE.test(s))
 const chunkOpen = (c) => { const t = (c?.chunk ?? c)?.type; return t === 'text-delta' || t === 'text-chunks' || t === 'block-start' ? 1 : t === 'block-end' || t === 'finish' ? 0 : -1 }
 const isTextChunkOpen = (w) => {
@@ -256,6 +256,7 @@ function classifyUserMessage(event, { turn, roster, sessionId, classic = false }
     if (source.role === 'resume' || source.resumed === true) return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'resume' }
     if (source.role === 'retry' || source.retried === true) return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'retry' }
     if (source.role === 'continue') return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'continue' }
+    if (SELF_START_ROLES.has(source.role)) return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: source.role, text: source.note }
     if (source.role === 'report') return { kind: 'event', key: `ev:${event.seq}`, seq: event.seq, time: event.time, turn, eventKind: 'report', roomId: source.roomId }
     if (
       source.role === 'request'
@@ -1062,6 +1063,8 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
         }
       }
       const row = classifyUserMessage(item, { turn, roster, sessionId, classic })
+      // Work the Bot took up by itself and found nothing in leaves no line either.
+      if (row !== null && SELF_START_ROLES.has(row.eventKind) && hidden(turn, item)) continue
       if (row !== null) {
         if (row.kind === 'user') {
           if (row.domKey !== undefined) {

@@ -85,6 +85,7 @@ const DEFAULT_CORE_TOOLS = [
   'bot_recall',
   'bot_remember',
   'ask_user',
+  'come_back',
   'read_own_chat',
   'group_goal',
   'group_schedule_create',

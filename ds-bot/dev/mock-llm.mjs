@@ -30,6 +30,8 @@
 //   记住[@话题] 事实 · 团队记住 事实 (remember) · 忘掉 事实 (forget) · 回忆 [词] (recall)
 //   视图选项 (options card, waits) · 视图表单 (form card, waits) · 视图展示 (display-only
 //   stack) · 大视图 (display-only, just under the byte limit)
+//   干活 (one shell command, so the turn counts as work) · 约定 N: 事 (come_back in N minutes)
+//   Time of its own: does one shell step and tells; [PASS] when the chat says 没活干. A return: says it is done.
 //   查能力 [词] (names the mcp__ tools and catalog skills that contain 词; also in a group)
 //   A message with a file (a long Bot message as a file, a file the user sent): the Bot
 //   reads the saved path, then says how many lines it read and how the file ends.
@@ -275,6 +277,11 @@ function decide(body) {
     if ((used?.name === 'bash' || used?.name === 'pwsh') && /DSH_SECRET_/.test(used.input?.command ?? '')) {
       return [text(`终端输出里我看到的是：${resultText.replace(/\s+/g, ' ').trim().slice(0, 200)}`)]
     }
+    if (used?.input?.command === 'echo worked') return [text('这周的发布说明整理好了，一共 12 条，按功能、修复、体验分了三组。')]
+    if (used?.input?.command === 'echo own-time') {
+      const quiet = messages.some(m => m.role === 'user' && commandText(m.content).includes('没活干'))
+      return [text(quiet ? '[PASS]' : '顺手把发布说明里的 9 个链接都核对了一遍：有一个指向旧域名，已经换成新的，其余都能打开。改动只在草稿里，不合适的话撤掉那一行就行。')]
+    }
     if (used?.input?.justification === ESCALATION) return [text(result.is_error ? `没跑成：${resultText.slice(0, 80)}` : '命令跑完了，文件已经写好。')]
     const job = new RegExp(`^${HANDED_WORK}-(\\d+)-`).exec(used?.input?.pattern ?? '')
     if (job) return Object.assign([text(`干完了，用了 ${job[1]} 秒。`)], { delay: Number(job[1]) * 1000 })
@@ -292,6 +299,7 @@ function decide(body) {
       }
       case 'message_bot':
       case 'delegate_work': return [text((used.input.deliver_to ?? used.input.reply_to) === 'user' ? `去 ${used.input.to} 的对话框看它说吧。` : '我已经把需求转过去了，有结果我马上告诉你。')]
+      case 'come_back': return [text(resultText.startsWith('You will be back') ? '好，到点我回来看。' : resultText)]
       case 'note_bot': return [text(`已给 ${used.input.to} 留了静默备注。`)]
       case 'cancel_work': return [text('已静默取消该任务。')]
       case 'ask_back': return [text('已向派活方追问，等它答复。')]
@@ -542,6 +550,10 @@ function decide(body) {
   if ((order = /^转告\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2] })]
   if ((order = /^插话\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], when: 'now' })]
   if ((order = /^排队\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], when: 'queue' })]
+  if ((order = /^约定\s*(\d+)\s*[:：]\s*(.+)$/.exec(userText)) && tools.has('come_back')) return [tool('come_back', { in_minutes: Number(order[1]), for: order[2] })]
+  if (/^干活/.test(userText) && tools.has('bash')) return [tool('bash', { command: 'echo worked', description: '整理这周的发布说明' })]
+  if (/^\[Your own time/.test(userText) && tools.has('bash')) return [tool('bash', { command: 'echo own-time', description: '核对发布说明里的链接' })]
+  if (/^\[You are back/.test(userText)) return [text('构建通过了，安装包已经放在发布目录里。')]
   if ((order = /^留条\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('note_bot', { to: order[1], note: order[2] })]
   if ((order = /^撤单\s*(\S+?)(?:\s*[:：]\s*(.+))?$/.exec(userText))) return [tool('cancel_work', { target: order[1], ...(order[2] ? { reason: order[2] } : {}) })]
   if ((order = /^叫停\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('stop_bot', { bot: order[1], reason: order[2] })]

@@ -1,7 +1,7 @@
 import { createElement as h, Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { paintCss } from '../shared/inks.js'
 import { CHARACTERS, PICKER_SHAPES, CHARACTER_COLORS, SHAPES, hasShape, shapeOf, bodyOf, maskBox, holes, nextMarkSerial } from '../shared/characters.js'
-import { isMainOf } from './sources.js'
+import { findsOwnWork, isMainOf, ownWorkPatch } from './sources.js'
 import { PencilIcon, ChevronRightIcon } from './icons.js'
 import { lookOf, BotMark } from './mark.js'
 import { ModelMenu, modelOf } from './model-menu.js'
@@ -316,6 +316,14 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     h(BotComputerCard, { bot, roster, actions, run, Card, Row, disabled: readOnly }),
     roster.memory === false ? null : h(MemoryCard, { bot, actions }),
     h(BotSchedules, { bot, roster, actions }),
+    h(Card, null,
+      h(SwitchRow, {
+        label: t('Finds its own work'),
+        hint: t('Once you step away, it finishes what is worth finishing.'),
+        on: findsOwnWork(bot, roster),
+        disabled: readOnly,
+        onChange: on => save(ownWorkPatch(on, roster)),
+      })),
     h(Card, null,
       onlyMain
         ? h('div', { className: 'bt-set-row bt-bs-row' },

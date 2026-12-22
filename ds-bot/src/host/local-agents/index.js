@@ -103,7 +103,7 @@ export function presetOf(rt, sessionId) {
   const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
   // Approval review is DS Bot's own policy, not a sandbox preset: the Session
   // runs on workspace-write while the review policy does the asking.
-  const permission = room?.permission ?? bot?.permission
+  const permission = rt.presetFor?.(bot, room) ?? room?.permission ?? bot?.permission
     // A Session with no Bot whose preset cannot be read runs read-only: the
     // profile default may grant more than the Session's own settings allow.
     ?? (bot === undefined && room === undefined ? ownPresetOf(rt, sessionId) ?? 'read-only' : undefined)

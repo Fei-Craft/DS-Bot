@@ -60,7 +60,7 @@ const DISALLOWED_SCRIPT_TOOLS = new Set([
   'subagent', 'subagent_fork',
   'install_plugin', 'uninstall_plugin', 'plugin_manager',
   'bot_remember', 'bot_forget',
-  'group_goal', 'group_task', 'group_todo',
+  'group_goal', 'group_task', 'group_todo', 'come_back',
   'mail_send', 'browser_handoff', 'computer_handoff',
 ])
 

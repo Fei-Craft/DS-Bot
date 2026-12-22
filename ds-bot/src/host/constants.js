@@ -97,7 +97,7 @@ export const NON_WORK_TOOLS = new Set([
   'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'message_bot', 'stop_bot',
   'list_bots', 'list_bot_models', 'post_to_group', 'group_relay',
   'bot_remember', 'bot_forget', 'bot_recall', 'remember', 'forget', 'recall',
-  'read_own_chat', 'read_group_chat',
+  'read_own_chat', 'read_group_chat', 'come_back',
   'list_secrets', 'list_capabilities', 'list_connectors', 'mcp_search',
 ])
 export const isWorkTool = name => typeof name === 'string' && name !== '' && !NON_WORK_TOOLS.has(name)
@@ -191,7 +191,7 @@ export const LAZY_MCP_TOOLS = ['mcp_search', 'mcp_call']
 export const TASK_HIDDEN_TEAM_TOOLS = [
   'browser_handoff',
   'ask_user', 'show_view', 'request_secret', 'prepare_ds_bot_issue',
-  'open_canvas', 'open_reader',
+  'open_canvas', 'open_reader', 'come_back',
 ]
 // A member still at work this long after its first tool call lets the round go on; it
 // posts its reply when the work is done.

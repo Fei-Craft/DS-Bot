@@ -10,6 +10,14 @@ Scheduling depends on DSH's optional schedule service. Use the schedule tools on
 
 Before scheduling, establish the prompt, timing and time zone. Explain whether it repeats. Do not create duplicate reminders because a response is slow. If scheduling is unavailable, say so rather than claiming a reminder was saved.
 
+## Work a Bot takes up by itself
+
+After the user worked with a Bot in its own chat and then left the chat quiet, the Bot gets one turn of its own. It may finish something worth finishing and report it, or do nothing, which leaves no trace in the chat. The switch is **Finds its own work** in the Bot's details and settings; **Settings → General → Bots find their own work** is the default for the team. Only the user changes it.
+
+A Bot with Full access works under Review for me during such a turn, and has Full access again once the user writes or the turn ends.
+
+`come_back` sets one return to the Bot's own chat, for a step that has to wait. The details show it, and the user can cancel it there. For work at fixed times, use a scheduled task.
+
 ## Parallel work and slow commands
 
 Slow shell commands move to DSH native background jobs automatically after the configured wait, and their results return when finished. To run multiple independent multi-step tasks in parallel, delegate to other Bots with `delegate_work` or coordinate in a group chat; per-Bot background task sub-sessions (`task_*`) and live foreground-to-background moves have been retired.
@@ -23,4 +31,4 @@ For a team project use `group_task` for the shared board, `group_todo` for the c
 - A group board item with a due date is not automatically a scheduled model invocation.
 - Do not use shell timers to evade missing schedule support or user permissions.
 
-Sources: src/host/schedules.js, bot-tasks.js, tasks.js, goals.js, prompt.js; src/client/schedules.js; docs/plans/2026-11-16-async-work.md; docs/plans/2026-11-12-group-task-board.md.
+Sources: src/host/schedules.js, initiative.js, bot-tasks.js, tasks.js, goals.js, prompt.js; src/client/schedules.js; docs/plans/2026-11-16-async-work.md; docs/plans/2026-11-12-group-task-board.md.

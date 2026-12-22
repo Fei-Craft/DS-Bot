@@ -4637,3 +4637,27 @@ test('UserImageThumb retries failed preview loads with backoff, then by click, a
     sandbox.__testCall = prevCall
   }
 })
+
+test('a turn the Bot started itself opens with one line, and leaves none when it had nothing to tell', () => {
+  const event = (type, seq, data) => ({ type, seq, time: 1000 + seq, data })
+  const turnOf = (turn, seq, source, text) => [
+    event('turn/start', seq, { turn }),
+    event('user/message', seq + 1, { turn, source: { kind: 'bot', ...source }, content: [{ type: 'text', text: '[Your own time · nobody asked for anything]\nWork' }] }),
+    event('assistant/message', seq + 2, { turn, step: 1, message: { content: [{ type: 'text', text }] } }),
+    event('turn/end', seq + 3, { turn, reason: { kind: 'completed' } }),
+  ]
+  const log = {
+    events: [
+      ...turnOf(1, 1, { role: 'own-time' }, 'The links are checked.'),
+      ...turnOf(2, 5, { role: 'come-back', note: 'See if the build passed' }, 'It passed.'),
+      ...turnOf(3, 9, { role: 'own-time' }, '[PASS]'),
+    ],
+    writing: null,
+  }
+  const roster = { bots: [], byId: {}, rooms: [], roomsById: {}, prefs: {}, exchangeTurns: { s1: [3] } }
+  const rows = buildSessionRows(log, { roster, sessionId: 's1' }).filter(row => row.kind === 'event')
+  assert.deepEqual([...rows].map(row => [row.turn, row.eventKind, row.text]), [[1, 'own-time', undefined], [2, 'come-back', 'See if the build passed']])
+  // The line is there while the Bot still works, before the turn turns out silent.
+  const open = buildSessionRows({ ...log, events: log.events.slice(0, 10) }, { roster: { ...roster, exchangeTurns: {} }, sessionId: 's1' })
+  assert.equal([...open].filter(row => row.kind === 'event').length, 3)
+})

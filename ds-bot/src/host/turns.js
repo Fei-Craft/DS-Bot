@@ -3459,6 +3459,7 @@ export function install(rt) {
             else entry.userInput = true
             if (Number.isInteger(entry.turn)) unmarkExchangeTurn(id, entry.turn)
             rt.userWrote(own)
+            rt.initiativeUserWrote?.(own)
             rt.resetBotLoops?.(own)
           }
           let dropped = false
@@ -3481,6 +3482,7 @@ export function install(rt) {
       case 'agent/inbox/spliced': {
         if (rt.roomOf(id)) rt.nudgeRoom?.(rt.roomOf(id).id)
         const insertedList = event.data?.inserted ?? []
+        if (insertedList.some(message => message?.source?.kind === 'user')) rt.initiativeUserQueued?.(id)
         if (insertedList.some(message => isWakingWorkSource(message?.source))) {
           stoppedSubagentParents.delete(id)
           clearToolJobSuppression(id)
@@ -3882,7 +3884,7 @@ export function install(rt) {
         // stripped per-block by host projections and the desktop renderer.
         const silentReply = replyText()
         const botTriggeredRole = info?.kind === SOURCE_KIND && !answersUser(info)
-          && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request'].includes(info.role)
+          && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'own-time', 'come-back'].includes(info.role)
         if (!retry && !rt.groupOwners.has(id) && !rt.taskOwners?.has(id)
           && botTriggeredRole && !userInput
           && failure === undefined && (reason?.kind === 'completed' || reason?.kind === 'yielded')
@@ -3919,6 +3921,15 @@ export function install(rt) {
             info,
             isUserTurn: info === undefined,
             hadUserMessage,
+          })
+          rt.initiativeTurnEnded?.({
+            id,
+            info,
+            userTurn: info === undefined || userInput || info.role === 'continue',
+            worked: workToolCount + localSideEffectTools > 0,
+            failed: failure !== undefined,
+            stoppedByUser: reasonKind === 'aborted',
+            hostStopped: reasonKind === 'interrupted' || (reasonKind === 'aborted' && cancelCause === 'disposed'),
           })
           if (failure !== undefined && typeof failure.requestId === 'string' && failure.requestId !== ''
             && info?.coordWorkId !== undefined && typeof info.senderSessionId === 'string') {

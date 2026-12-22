@@ -40,6 +40,11 @@ export function createSource(initial) {
 
 export const EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false }
 // Any Main Bot holds the Main Bot powers; `mainBotId`, the first one, is the sidebar tile.
+// Whether a Bot takes up work by itself: its own pick, else the team's. A pick equal to the
+// team's is not kept, so the Bot follows the team again.
+export const findsOwnWork = (bot, roster) => bot?.initiative ?? roster?.prefs?.initiative !== false
+export const ownWorkPatch = (on, roster) => ({ initiative: on === (roster?.prefs?.initiative !== false) ? null : on })
+
 export const isMainOf = (roster, id) => id !== undefined && (roster.mainBotIds ?? []).includes(id)
 export const sectionCollapsed = (section, sectionFolds) => sectionFolds?.[section.id] ?? section.collapsed
 

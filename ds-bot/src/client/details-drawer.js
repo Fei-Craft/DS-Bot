@@ -1,7 +1,7 @@
 import { createElement as h, Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { isMainOf } from './sources.js'
-import { currentPart, runStatsOf, usageOf } from './text.js'
-import { PlusIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
+import { findsOwnWork, isMainOf, ownWorkPatch } from './sources.js'
+import { currentPart, messageClock, runStatsOf, usageOf } from './text.js'
+import { PlusIcon, ClockIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotMark, BotAvatar } from './mark.js'
 import { GlobeIcon, Favicon, PanelMenu, menuItemFor, sideAppMenuItems } from './browser-menu.js'
 import { sideAppsVersion, subscribeSideApps } from './side-apps.js'
@@ -22,6 +22,7 @@ import { GroupDelegations } from './group-delegations.js'
 import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
 import { useEscape } from './overlay-hooks.js'
+import { Switch } from './ui/controls.js'
 import { t } from './i18n.js'
 
 const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', computer: 'Computer' }
@@ -38,6 +39,21 @@ function PermissionRow({ bot, roster, actions, run }) {
     h('div', { className: 'bt-section-title' }, t('Permissions')),
     // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
     h(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === undefined, wide: true, onPick: permission => run(actions.updateBot(bot.id, { permission })) }))
+}
+
+// Whether the Bot takes up work by itself, and the return it set, which the user can call off.
+function InitiativeRow({ bot, roster, actions, run }) {
+  const back = bot.comeBack
+  const readOnly = roster.readOnly === true
+  return h('div', { className: 'bt-own' },
+    h('div', { className: 'bt-own-head' },
+      h('span', { className: 'bt-section-title' }, t('Finds its own work')),
+      h(Switch, { label: t('Finds its own work'), on: findsOwnWork(bot, roster), disabled: readOnly, onChange: on => run(actions.updateBot(bot.id, ownWorkPatch(on, roster))) })),
+    back ? h('div', { className: 'bt-own-back', title: back.for },
+      h(ClockIcon),
+      h('span', { className: 'bt-task-line-title' }, back.for),
+      h('span', { className: 'bt-task-line-when' }, messageClock(back.at)),
+      readOnly ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Cancel'), onClick: () => run(actions.cancelComeBack(bot.id, back.at)) }, h(CloseIcon))) : null)
 }
 
 // The current part's turns, speed, cache hits and context, refreshed when a turn starts or ends.
@@ -376,6 +392,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
           modelOf(bot, roster) ? null : h('div', { className: 'bt-note' }, t('Pick a model and {name} can start.', { name: bot.name })),
         ),
         h(PermissionRow, { key: 'permission', bot, roster, actions, run }),
+        h(InitiativeRow, { key: 'initiative', bot, roster, actions, run }),
         h(BotConnectors, { key: 'connectors', bot, roster, actions, run, disabled: Boolean(roster?.readOnly) }),
         h('div', { key: 'folder', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Working folder')),

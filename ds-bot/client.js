@@ -1460,6 +1460,14 @@ var init_zh = __esm({
       "Cancelling delegated work": "正在取消派出的任务",
       "Leaving a note for {name}": "正在给 {name} 静默留言",
       "Leaving a note": "正在静默留言",
+      "Setting when to come back": "正在约定回来的时间",
+      "Finds its own work": "自己找活干",
+      "Once you step away, it finishes what is worth finishing.": "你离开后，它会把值得做完的事做完。",
+      "Bots find their own work": "Bot 自己找活干",
+      "Once you step away, they finish what is worth finishing.": "你离开后，它们会把值得做完的事做完。",
+      "Working on its own": "自己找活干",
+      "Back to it: {text}": "回来接着做：{text}",
+      "Back to it": "回来接着做",
       "Couldn't delegate to {name}": "没能派活给 {name}",
       "Paused delegation to": "已暂停派活给",
       "Delegated to": "已派活给",
@@ -5670,6 +5678,14 @@ var init_ja = __esm({
       "Cancelling delegated work": "依頼タスクをキャンセル中",
       "Leaving a note for {name}": "{name} にメモを残しています",
       "Leaving a note": "メモを残しています",
+      "Setting when to come back": "戻る時刻を決めています",
+      "Finds its own work": "自分で仕事を見つける",
+      "Once you step away, it finishes what is worth finishing.": "席を外すと、やり切る価値のあることを仕上げます。",
+      "Bots find their own work": "Bot が自分で仕事を見つける",
+      "Once you step away, they finish what is worth finishing.": "席を外すと、やり切る価値のあることを仕上げます。",
+      "Working on its own": "自分で見つけた仕事",
+      "Back to it: {text}": "続きに戻りました：{text}",
+      "Back to it": "続きに戻りました",
       "Couldn't delegate to {name}": "{name} に依頼できませんでした",
       "Paused delegation to": "依頼を一時停止：",
       "Delegated to": "依頼先：",
@@ -10398,6 +10414,14 @@ var init_ko = __esm({
       "Cancelling delegated work": "위임된 작업 취소 중",
       "Leaving a note for {name}": "{name}에게 메모 남기는 중",
       "Leaving a note": "메모 남기는 중",
+      "Setting when to come back": "돌아올 시간 정하는 중",
+      "Finds its own work": "스스로 할 일 찾기",
+      "Once you step away, it finishes what is worth finishing.": "자리를 비우면 끝낼 가치가 있는 일을 마무리합니다.",
+      "Bots find their own work": "Bot이 스스로 할 일 찾기",
+      "Once you step away, they finish what is worth finishing.": "자리를 비우면 끝낼 가치가 있는 일을 마무리합니다.",
+      "Working on its own": "스스로 찾은 일",
+      "Back to it: {text}": "이어서 하러 돌아옴: {text}",
+      "Back to it": "이어서 하러 돌아옴",
       "Couldn't delegate to {name}": "{name}에게 위임하지 못했습니다",
       "Paused delegation to": "위임 일시 중지됨:",
       "Delegated to": "작업 위임함:",
@@ -15144,6 +15168,14 @@ var init_es = __esm({
       "Cancelling delegated work": "Cancelando tarea delegada",
       "Leaving a note for {name}": "Dejando una nota a {name}",
       "Leaving a note": "Dejando una nota",
+      "Setting when to come back": "Fijando cuándo volver",
+      "Finds its own work": "Busca trabajo por su cuenta",
+      "Once you step away, it finishes what is worth finishing.": "Cuando te ausentas, termina lo que merece la pena terminar.",
+      "Bots find their own work": "Los Bots buscan trabajo por su cuenta",
+      "Once you step away, they finish what is worth finishing.": "Cuando te ausentas, terminan lo que merece la pena terminar.",
+      "Working on its own": "Trabajo por su cuenta",
+      "Back to it: {text}": "De vuelta a: {text}",
+      "Back to it": "De vuelta al trabajo",
       "Couldn't delegate to {name}": "No se pudo delegar a {name}",
       "Paused delegation to": "Delegación pausada para",
       "Delegated to": "Delegado a",
@@ -19863,6 +19895,14 @@ var init_fr = __esm({
       "Cancelling delegated work": "Annulation de la tâche déléguée",
       "Leaving a note for {name}": "Dépôt d’une note pour {name}",
       "Leaving a note": "Dépôt d’une note",
+      "Setting when to come back": "Choix du moment du retour",
+      "Finds its own work": "Trouve du travail de lui-même",
+      "Once you step away, it finishes what is worth finishing.": "Quand vous vous absentez, il termine ce qui mérite de l’être.",
+      "Bots find their own work": "Les Bots trouvent du travail d’eux-mêmes",
+      "Once you step away, they finish what is worth finishing.": "Quand vous vous absentez, ils terminent ce qui mérite de l’être.",
+      "Working on its own": "Travail de sa propre initiative",
+      "Back to it: {text}": "De retour pour : {text}",
+      "Back to it": "De retour au travail",
       "Couldn't delegate to {name}": "Impossible de déléguer à {name}",
       "Paused delegation to": "Délégation en pause vers",
       "Delegated to": "Délégué à",
@@ -24591,6 +24631,14 @@ var init_de = __esm({
       "Cancelling delegated work": "Übergebene Aufgabe wird abgebrochen",
       "Leaving a note for {name}": "Notiz für {name} wird hinterlassen",
       "Leaving a note": "Notiz wird hinterlassen",
+      "Setting when to come back": "Zeitpunkt der Rückkehr wird festgelegt",
+      "Finds its own work": "Sucht sich selbst Arbeit",
+      "Once you step away, it finishes what is worth finishing.": "Wenn du weg bist, bringt er zu Ende, was sich lohnt.",
+      "Bots find their own work": "Bots suchen sich selbst Arbeit",
+      "Once you step away, they finish what is worth finishing.": "Wenn du weg bist, bringen sie zu Ende, was sich lohnt.",
+      "Working on its own": "Arbeit aus eigenem Antrieb",
+      "Back to it: {text}": "Zurück an: {text}",
+      "Back to it": "Zurück an der Arbeit",
       "Couldn't delegate to {name}": "Konnte Aufgabe nicht an {name} übergeben",
       "Paused delegation to": "Aufgabe pausiert für",
       "Delegated to": "Übergeben an",
@@ -29270,7 +29318,7 @@ function mainViewSessionOf(list) {
   }
   return void 0;
 }
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
 var init_text = __esm({
   "src/client/text.js"() {
     init_i18n();
@@ -29295,7 +29343,7 @@ var init_text = __esm({
     midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
     daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
     contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
-    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time|You are back)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
     currentPart = (bot) => bot.sessionId ?? bot.id;
     SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
     isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
@@ -29303,6 +29351,8 @@ var init_text = __esm({
     stripLiveVoiceHeader = (text) => String(text ?? "").replace(LIVE_VOICE_HEADER_RE, "");
     stripHeader = (text) => text.replace(HEADER, "");
     toolName = (root) => root.name || root.call?.name;
+    SELF_START_ROLES = /* @__PURE__ */ new Set(["own-time", "come-back"]);
+    selfStartLabel = (role, text) => role === "come-back" && typeof text === "string" && text !== "" ? t("Back to it: {text}", { text }) : role === "come-back" ? t("Back to it") : t("Working on its own");
     RELAY_ROLES = /* @__PURE__ */ new Set(["request", "reply", "stopped", "ask_back", "answer"]);
     isRelayContext = (data) => {
       const source = data?.source;
@@ -30769,6 +30819,8 @@ function createSource(initial) {
   };
 }
 var EMPTY_ROSTER = { revision: -1, mainBotId: null, mainBotIds: [], bots: [], rooms: [], agents: [], sections: [], exchangeTurns: {}, questions: {}, views: {}, btwCards: {}, sideChats: {}, learning: {}, secrets: [], capabilities: [], capabilityStatuses: {}, phone: null, secretRequests: {}, connectorRequests: {}, mailRequests: {}, models: [], defaultModel: null, modelsKey: null, prefs: {}, byId: {}, roomsById: {}, agentsById: {}, agentOf: {}, ready: false };
+var findsOwnWork = (bot, roster) => bot?.initiative ?? roster?.prefs?.initiative !== false;
+var ownWorkPatch = (on2, roster) => ({ initiative: on2 === (roster?.prefs?.initiative !== false) ? null : on2 });
 var isMainOf = (roster, id) => id !== void 0 && (roster.mainBotIds ?? []).includes(id);
 var sectionCollapsed = (section, sectionFolds) => sectionFolds?.[section.id] ?? section.collapsed;
 function deepEqual(a, b2) {
@@ -41043,6 +41095,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
+    // Call off the return a Bot set for itself (`at` names the one the user saw).
+    cancelComeBack: (botId, at3) => after(call2("come-back-cancel", { botId, at: at3 })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
     newPart: (botId, sessionId, options) => after(call2("new-part", {
       botId,
@@ -45234,6 +45288,11 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-drawer-model{display:flex;flex-direction:column}
 .bt-drawer-model .bt-note{margin-top:6px}
 .bt-drawer-permission{display:flex;flex-direction:column}
+.bt-own{display:flex;flex-direction:column;gap:6px}
+.bt-own-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bt-own-head .bt-section-title{margin-bottom:0}
+.bt-own-back{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;line-height:18px}
+.bt-own-back svg{flex:none;color:var(--bt-ink-3)}
 .bt-kv span.bt-perm-danger{color:var(--bt-danger)}
 
 /* Settings: the nav rail and the page, on the window's glass (settings-intent.js). On its
@@ -77470,6 +77529,17 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
     (0, import_react57.createElement)(
       SettingCard,
       null,
+      (0, import_react57.createElement)(SwitchRow, {
+        label: t("Finds its own work"),
+        hint: t("Once you step away, it finishes what is worth finishing."),
+        on: findsOwnWork(bot, roster),
+        disabled: readOnly,
+        onChange: (on2) => save(ownWorkPatch(on2, roster))
+      })
+    ),
+    (0, import_react57.createElement)(
+      SettingCard,
+      null,
       onlyMain ? (0, import_react57.createElement)(
         "div",
         { className: "bt-set-row bt-bs-row" },
@@ -84453,6 +84523,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "resume" || source.resumed === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Picked up its work after a restart"));
       if (source.role === "retry" || source.retried === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Went on after the failed turn"));
+      if (SELF_START_ROLES.has(source.role)) return hiddenTurns?.includes(turn) ? null : (0, import_react67.createElement)("div", { className: "bt-event" }, selfStartLabel(source.role, source.note));
       const run2 = relayed ? commRunOf(
         order.split(",").filter(Boolean).map(Number),
         Object.fromEntries(peers.split(",").filter(Boolean).map((pair2) => [Number(pair2.slice(0, pair2.indexOf(":"))), pair2.slice(pair2.indexOf(":") + 1)])),
@@ -84674,6 +84745,8 @@ function toolActivity(name, arg, findBot2, self) {
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (arg("bot") ? void 0 : self);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
     }
+    case "come_back":
+      return { label: t("Setting when to come back"), state: "working" };
     case "list_bots":
       return { label: t("Checking the team"), state: "searching" };
     case "read_group_chat":
@@ -108184,7 +108257,12 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           disabled: readOnly,
           pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
         })
-      ) : dshItem(dsh, "composer-enter")
+      ) : dshItem(dsh, "composer-enter"),
+      (0, import_react107.createElement)(
+        SettingRow,
+        { label: t("Bots find their own work"), hint: t("Once you step away, they finish what is worth finishing."), settingId: "initiative" },
+        (0, import_react107.createElement)(Switch, { label: t("Bots find their own work"), on: prefs.initiative !== false, disabled: readOnly, onChange: (initiative) => run2(actions.setPrefs({ initiative })) })
+      )
     ),
     (0, import_react107.createElement)(
       SettingSection,
@@ -110511,6 +110589,7 @@ var SEARCH_ENTRIES = [
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },
   { id: "enter-while-running", label: "Enter while running", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-while-running", keywords: "enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送" },
   { id: "approval-model", label: "Approval model", group: "General", section: "Approvals", page: "general", icon: "general", settingId: "approval-model", keywords: "approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查" },
+  { id: "initiative", label: "Bots find their own work", group: "General", section: "Basics", page: "general", icon: "general", settingId: "initiative", keywords: "initiative proactive autonomous own work idle 主动 自己找活干 自主 空闲" },
   { id: "locations", label: "Locations", group: "General", page: "general", icon: "general", settingId: "locations", keywords: "team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径" },
   { id: "team-workspace", label: "Team workspace", group: "General", section: "Locations", page: "general", icon: "general", settingId: "team-workspace", keywords: "workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径" },
   { id: "data-location", label: "Data location", group: "General", section: "Locations", page: "general", icon: "general", settingId: "data-location", keywords: "data folder move storage directory path 数据位置 数据目录 存储路径 迁移" },
@@ -111058,6 +111137,7 @@ function settingControls({ roster, actions, dsh, dark = false, device = {} }) {
   if (!(dsh?.items ?? []).some((item) => item.id === "composer-enter")) {
     pref("enter-while-running", "Enter while running", "General", { kind: "choice", value: runningEnterMode(prefs), options: [["queue", t("Queue")], ["steer", t("Steer")]] }, (runningEnter) => ({ runningEnter }));
   }
+  pref("initiative", "Bots find their own work", "General", { kind: "switch", value: prefs.initiative !== false }, (initiative) => ({ initiative }));
   pref("default-model", "Default model", "New Bots", { kind: "model", value: prefs.defaultBotModel ?? null, nullable: true, fallback: roster.defaultModel }, (defaultBotModel) => ({ defaultBotModel }));
   pref("approval-model", "Approval model", "Approvals", { kind: "model", value: prefs.approvalModel ?? null, nullable: true, fallback: prefs.defaultBotModel ?? roster.defaultModel }, (approvalModel) => ({ approvalModel }));
   pref("memory", "Bring up related memory", "Memory", { kind: "switch", value: prefs.memoryAutoRecall !== false }, (memoryAutoRecall) => ({ memoryAutoRecall }));
@@ -125064,6 +125144,28 @@ function PermissionRow({ bot, roster, actions, run: run2 }) {
     (0, import_react141.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
   );
 }
+function InitiativeRow({ bot, roster, actions, run: run2 }) {
+  const back = bot.comeBack;
+  const readOnly = roster.readOnly === true;
+  return (0, import_react141.createElement)(
+    "div",
+    { className: "bt-own" },
+    (0, import_react141.createElement)(
+      "div",
+      { className: "bt-own-head" },
+      (0, import_react141.createElement)("span", { className: "bt-section-title" }, t("Finds its own work")),
+      (0, import_react141.createElement)(Switch, { label: t("Finds its own work"), on: findsOwnWork(bot, roster), disabled: readOnly, onChange: (on2) => run2(actions.updateBot(bot.id, ownWorkPatch(on2, roster))) })
+    ),
+    back ? (0, import_react141.createElement)(
+      "div",
+      { className: "bt-own-back", title: back.for },
+      (0, import_react141.createElement)(ClockIcon),
+      (0, import_react141.createElement)("span", { className: "bt-task-line-title" }, back.for),
+      (0, import_react141.createElement)("span", { className: "bt-task-line-when" }, messageClock(back.at)),
+      readOnly ? null : (0, import_react141.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Cancel"), onClick: () => run2(actions.cancelComeBack(bot.id, back.at)) }, (0, import_react141.createElement)(CloseIcon))
+    ) : null
+  );
+}
 function RunStats({ bot, part, running, actions }) {
   const scope = `${bot.id}:${part ?? ""}`;
   const [read, setRead] = (0, import_react141.useState)(null);
@@ -125494,6 +125596,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           modelOf(bot, roster) ? null : (0, import_react141.createElement)("div", { className: "bt-note" }, t("Pick a model and {name} can start.", { name: bot.name }))
         ),
         (0, import_react141.createElement)(PermissionRow, { key: "permission", bot, roster, actions, run: run2 }),
+        (0, import_react141.createElement)(InitiativeRow, { key: "initiative", bot, roster, actions, run: run2 }),
         (0, import_react141.createElement)(BotConnectors, { key: "connectors", bot, roster, actions, run: run2, disabled: Boolean(roster?.readOnly) }),
         (0, import_react141.createElement)(
           "div",
