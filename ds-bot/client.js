@@ -134,8 +134,6 @@ var init_zh = __esm({
       "Waiting for script…": "正在等待脚本…",
       "Searched tools": "已检索工具",
       "Searched tools: {query}": "已检索工具：{query}",
-      "Searching tools…": "正在检索工具…",
-      "Searching tools: {query}…": "正在检索工具：{query}…",
       "Couldn't search tools": "无法检索工具",
       "Starting": "正在启动",
       "Ended": "已结束",
@@ -4442,8 +4440,6 @@ var init_ja = __esm({
       "Waiting for script…": "スクリプトを待機中…",
       "Searched tools": "ツールを検索しました",
       "Searched tools: {query}": "ツールを検索しました：{query}",
-      "Searching tools…": "ツールを検索中…",
-      "Searching tools: {query}…": "ツールを検索中：{query}…",
       "Couldn't search tools": "ツールを検索できませんでした",
       "Starting": "開始中",
       "Ended": "終了",
@@ -9150,8 +9146,6 @@ var init_ko = __esm({
       "Waiting for script…": "스크립트 대기 중…",
       "Searched tools": "도구를 검색했습니다",
       "Searched tools: {query}": "도구 검색: {query}",
-      "Searching tools…": "도구 검색 중…",
-      "Searching tools: {query}…": "도구 검색 중: {query}…",
       "Couldn't search tools": "도구를 검색하지 못했습니다",
       "Starting": "시작 중",
       "Ended": "종료됨",
@@ -13903,8 +13897,6 @@ var init_es = __esm({
       "Waiting for script…": "Esperando al script…",
       "Searched tools": "Herramientas buscadas",
       "Searched tools: {query}": "Herramientas buscadas: {query}",
-      "Searching tools…": "Buscando herramientas…",
-      "Searching tools: {query}…": "Buscando herramientas: {query}…",
       "Couldn't search tools": "No se pudieron buscar herramientas",
       "Starting": "Iniciando",
       "Ended": "Terminado",
@@ -18656,8 +18648,6 @@ var init_fr = __esm({
       "Waiting for script…": "En attente du script…",
       "Searched tools": "Outils recherchés",
       "Searched tools: {query}": "Outils recherchés : {query}",
-      "Searching tools…": "Recherche d’outils…",
-      "Searching tools: {query}…": "Recherche d’outils : {query}…",
       "Couldn't search tools": "Impossible de rechercher les outils",
       "Starting": "Démarrage",
       "Ended": "Terminé",
@@ -23364,8 +23354,6 @@ var init_de = __esm({
       "Waiting for script…": "Warte auf Skript…",
       "Searched tools": "Tools durchsucht",
       "Searched tools: {query}": "Tools durchsucht: {query}",
-      "Searching tools…": "Durchsuche Tools…",
-      "Searching tools: {query}…": "Durchsuche Tools: {query}…",
       "Couldn't search tools": "Tools konnten nicht durchsucht werden",
       "Starting": "Wird gestartet",
       "Ended": "Beendet",
@@ -83477,6 +83465,7 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
   );
 }
 var activityParts = (line) => line.split("`").map((part, index) => index % 2 === 1 ? (0, import_react67.createElement)("code", { key: index }, part) : part);
+var eventText = (text) => (0, import_react67.createElement)("div", { className: "bt-event" }, text);
 function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false }) {
   if (whole2 && bots.length === 1) {
     return (0, import_react67.createElement)(
@@ -83502,7 +83491,7 @@ function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = fa
       bot.name
     ));
   });
-  return (0, import_react67.createElement)("div", { className: "bt-event" }, parts);
+  return eventText(parts);
 }
 function SpeakerHead({ bot, time }) {
   return (0, import_react67.createElement)(
@@ -84410,7 +84399,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
 }
 function ProfileUpdateCell({ node }) {
   const source = node?.data?.source;
-  return source?.kind === "bot" && source.role === "update" ? (0, import_react67.createElement)("div", { className: "bt-event" }, t("Profile updated")) : (0, import_react67.createElement)(CellEmpty);
+  return source?.kind === "bot" && source.role === "update" ? eventText(t("Profile updated")) : (0, import_react67.createElement)(CellEmpty);
 }
 function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTurnClock, useUi, actions }) {
   const roster = useRosterPick(useRoster, TRIGGER_ROSTER_FIELDS);
@@ -84498,9 +84487,9 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "report") {
         return (0, import_react67.createElement)(GroupEvent, { prefix: t("Replies from"), room: roster.roomsById[source.roomId], name: t("a group chat"), roster, actions });
       }
-      if (source.role === "resume" || source.resumed === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Picked up its work after a restart"));
-      if (source.role === "retry" || source.retried === true) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Asked to make the tool call it wrote as text"));
-      if (source.role === "continue") return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Went on after the failed turn"));
+      if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
+      if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
+      if (source.role === "continue") return eventText(t("Went on after the failed turn"));
       const run2 = relayed ? commRunOf(
         order.split(",").filter(Boolean).map(Number),
         Object.fromEntries(peers.split(",").filter(Boolean).map((pair2) => [Number(pair2.slice(0, pair2.indexOf(":"))), pair2.slice(pair2.indexOf(":") + 1)])),
@@ -84524,10 +84513,10 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
     if (source.kind === "schedule") {
       if (isScheduleChangeText(contentText(data.content))) return null;
       const prompts = reminderPrompts(contentText(data.content));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, prompts.length > 0 ? t("Scheduled task: {text}", { text: prompts.join(" · ").slice(0, 80) }) : t("Routine started"));
+      return eventText(prompts.length > 0 ? t("Scheduled task: {text}", { text: prompts.join(" · ").slice(0, 80) }) : t("Routine started"));
     }
     if (source.kind === "user-question-reply" || source.kind === "goal") return null;
-    return (0, import_react67.createElement)("div", { className: "bt-event" }, contentText(data.content).slice(0, 80) || t("Update"));
+    return eventText(contentText(data.content).slice(0, 80) || t("Update"));
   }
 }
 var newDividers = /* @__PURE__ */ new Set();
@@ -84687,10 +84676,9 @@ function toolActivity(name, arg, findBot2, self) {
       return null;
     case "request_secret":
       return null;
+    case "tool_search":
     case "capabilities":
       return { label: t("Preparing tools"), state: "working" };
-    case "tool_search":
-      return { label: t("Preparing tools"), state: "searching" };
     case "list_secrets":
       return { label: t("Checking the keys"), state: "searching" };
     case "ask_user_question":
@@ -84821,59 +84809,48 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
   const { text: arg, value: argValue } = toolArgs(call2);
   const self = roster.byId[sessionId];
   switch (tool) {
-    case "tool_search": {
-      const q2 = arg("query");
-      const label = done ? call2.isError ? t("Couldn't search tools") : q2 ? t("Searched tools: {query}", { query: q2 }) : t("Searched tools") : q2 ? t("Searching tools: {query}…", { query: q2 }) : t("Searching tools…");
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, label);
-    }
+    case "tool_search":
     case "wait_for_script": {
       const action = arg("action");
-      if (action === "kill") {
-        const label2 = done ? call2.isError ? t("Couldn't stop script") : t("Stopped script") : t("Stopping script…");
-        return (0, import_react67.createElement)("div", { className: "bt-event" }, label2);
-      }
-      if (action === "status") {
-        const label2 = done ? call2.isError ? t("Couldn't check script") : t("Checked script status") : t("Checking script status…");
-        return (0, import_react67.createElement)("div", { className: "bt-event" }, label2);
-      }
-      const label = done ? call2.isError ? t("Script failed") : t("Script finished") : t("Waiting for script…");
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, label);
+      const query = arg("query");
+      const [running, finished, failed] = tool === "tool_search" ? [t("Preparing tools"), query ? t("Searched tools: {query}", { query }) : t("Searched tools"), t("Couldn't search tools")] : action === "kill" ? [t("Stopping script…"), t("Stopped script"), t("Couldn't stop script")] : action === "status" ? [t("Checking script status…"), t("Checked script status"), t("Couldn't check script")] : [t("Waiting for script…"), t("Script finished"), t("Script failed")];
+      return eventText(!done ? running : call2.isError ? failed : finished);
     }
     case "message_bot": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't message {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't message {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Messaged"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "delegate_work": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't delegate to {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't delegate to {name}", { name: target.name }));
       const result = done ? contentText(call2.content) : "";
       const paused = /^Paused work\b/.test(result);
       return (0, import_react67.createElement)(EventLine, { prefix: paused ? t("Paused delegation to") : t("Delegated to"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "note_bot": {
       const target = findBot2(arg("to")) ?? { name: arg("to") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't leave a note for {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't leave a note for {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Left a note for"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "cancel_work": {
       const rawTarget = arg("target");
       const target = findBot2(rawTarget);
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't cancel work"));
+      if (done && call2.isError) return eventText(t("Couldn't cancel work"));
       if (target) return (0, import_react67.createElement)(EventLine, { prefix: t("Cancelled work for"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, rawTarget ? t("Cancelled work {ref}", { ref: rawTarget }) : t("Cancelled work"));
+      return eventText(rawTarget ? t("Cancelled work {ref}", { ref: rawTarget }) : t("Cancelled work"));
     }
     case "ask_back": {
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't ask back"));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Asked caller for input"));
+      if (done && call2.isError) return eventText(t("Couldn't ask back"));
+      return eventText(t("Asked caller for input"));
     }
     case "answer_work": {
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't answer work"));
-      return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Answered teammate"));
+      if (done && call2.isError) return eventText(t("Couldn't answer work"));
+      return eventText(t("Answered teammate"));
     }
     case "stop_bot": {
       const target = findBot2(arg("bot")) ?? { name: arg("bot") ?? "…", color: "gray" };
-      if (done && call2.isError) return (0, import_react67.createElement)("div", { className: "bt-event" }, t("Couldn't stop {name}", { name: target.name }));
+      if (done && call2.isError) return eventText(t("Couldn't stop {name}", { name: target.name }));
       return (0, import_react67.createElement)(EventLine, { prefix: t("Stopped"), bots: [target], onOpen: (bot) => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true });
     }
     case "create_bot": {

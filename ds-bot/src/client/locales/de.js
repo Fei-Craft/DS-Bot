@@ -85,8 +85,6 @@ export const DE = {
   'Waiting for script…': 'Warte auf Skript…',
   'Searched tools': 'Tools durchsucht',
   'Searched tools: {query}': 'Tools durchsucht: {query}',
-  'Searching tools…': 'Durchsuche Tools…',
-  'Searching tools: {query}…': 'Durchsuche Tools: {query}…',
   "Couldn't search tools": 'Tools konnten nicht durchsucht werden',
   'Starting': 'Wird gestartet',
   'Ended': 'Beendet',

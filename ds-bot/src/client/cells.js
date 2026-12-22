@@ -662,6 +662,8 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
 // `code` in an activity line is the command or path the agent works on.
 const activityParts = line => line.split('`').map((part, index) => (index % 2 === 1 ? h('code', { key: index }, part) : part))
 
+const eventText = text => h('div', { className: 'bt-event' }, text)
+
 function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
   if (whole && bots.length === 1) {
     return h('div', { className: 'bt-event' },
@@ -675,7 +677,7 @@ function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
     parts.push(h('button', { key: bot.id ?? index, type: 'button', onClick: () => onOpen?.(bot) },
       h(BotMark, { bot, size: 16 }), bot.name))
   })
-  return h('div', { className: 'bt-event' }, parts)
+  return eventText(parts)
 }
 
 // The flat layout's head over a Bot's reply in its own chat: avatar, name, time.
@@ -1660,7 +1662,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
 export function ProfileUpdateCell({ node }) {
   const source = node?.data?.source
   return source?.kind === 'bot' && source.role === 'update'
-    ? h('div', { className: 'bt-event' }, t('Profile updated'))
+    ? eventText(t('Profile updated'))
     : h(CellEmpty)
 }
 
@@ -1759,10 +1761,10 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
         return h(GroupEvent, { prefix: t('Replies from'), room: roster.roomsById[source.roomId], name: t('a group chat'), roster, actions })
       }
       // A request carried on keeps its role, but its message line was shown already.
-      if (source.role === 'resume' || source.resumed === true) return h('div', { className: 'bt-event' }, t('Picked up its work after a restart'))
-      if (source.role === 'retry' || source.retried === true) return h('div', { className: 'bt-event' }, t('Asked to make the tool call it wrote as text'))
+      if (source.role === 'resume' || source.resumed === true) return eventText(t('Picked up its work after a restart'))
+      if (source.role === 'retry' || source.retried === true) return eventText(t('Asked to make the tool call it wrote as text'))
       // The repair card's Retry: the user's message is not sent again, nor is the note to the Bot.
-      if (source.role === 'continue') return h('div', { className: 'bt-event' }, t('Went on after the failed turn'))
+      if (source.role === 'continue') return eventText(t('Went on after the failed turn'))
       const run = relayed ? commRunOf(
         order.split(',').filter(Boolean).map(Number),
         Object.fromEntries(peers.split(',').filter(Boolean).map(pair => [Number(pair.slice(0, pair.indexOf(':'))), pair.slice(pair.indexOf(':') + 1)])),
@@ -1794,10 +1796,10 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       // first-line test can never swallow one (see text.js isScheduleChangeText).
       if (isScheduleChangeText(contentText(data.content))) return null
       const prompts = reminderPrompts(contentText(data.content))
-      return h('div', { className: 'bt-event' }, prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
+      return eventText(prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
     }
     if (source.kind === 'user-question-reply' || source.kind === 'goal') return null
-    return h('div', { className: 'bt-event' }, contentText(data.content).slice(0, 80) || t('Update'))
+    return eventText(contentText(data.content).slice(0, 80) || t('Update'))
   }
 }
 
@@ -1980,8 +1982,8 @@ function toolActivity(name, arg, findBot, self) {
   switch (name) {
     case 'ask_user': return null
     case 'request_secret': return null
+    case 'tool_search':
     case 'capabilities': return { label: t('Preparing tools'), state: 'working' }
-    case 'tool_search': return { label: t('Preparing tools'), state: 'searching' }
     case 'list_secrets': return { label: t('Checking the keys'), state: 'searching' }
     case 'ask_user_question': return { label: t('Waiting for your answer'), state: 'alert' }
     case 'group_relay': return { relay: true, state: 'orbit' }
@@ -2116,61 +2118,52 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
   const { text: arg, value: argValue } = toolArgs(call)
   const self = roster.byId[sessionId]
   switch (tool) {
-    case 'tool_search': {
-      const q = arg('query')
-      const label = done
-        ? (call.isError ? t("Couldn't search tools") : (q ? t('Searched tools: {query}', { query: q }) : t('Searched tools')))
-        : (q ? t('Searching tools: {query}…', { query: q }) : t('Searching tools…'))
-      return h('div', { className: 'bt-event' }, label)
-    }
+    case 'tool_search':
     case 'wait_for_script': {
       const action = arg('action')
-      if (action === 'kill') {
-        const label = done ? (call.isError ? t("Couldn't stop script") : t('Stopped script')) : t('Stopping script…')
-        return h('div', { className: 'bt-event' }, label)
-      }
-      if (action === 'status') {
-        const label = done ? (call.isError ? t("Couldn't check script") : t('Checked script status')) : t('Checking script status…')
-        return h('div', { className: 'bt-event' }, label)
-      }
-      const label = done ? (call.isError ? t('Script failed') : t('Script finished')) : t('Waiting for script…')
-      return h('div', { className: 'bt-event' }, label)
+      const query = arg('query')
+      const [running, finished, failed] = tool === 'tool_search'
+        ? [t('Preparing tools'), query ? t('Searched tools: {query}', { query }) : t('Searched tools'), t("Couldn't search tools")]
+        : action === 'kill' ? [t('Stopping script…'), t('Stopped script'), t("Couldn't stop script")]
+          : action === 'status' ? [t('Checking script status…'), t('Checked script status'), t("Couldn't check script")]
+            : [t('Waiting for script…'), t('Script finished'), t('Script failed')]
+      return eventText(!done ? running : call.isError ? failed : finished)
     }
     case 'message_bot': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't message {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't message {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Messaged'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'delegate_work': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't delegate to {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't delegate to {name}", { name: target.name }))
       const result = done ? contentText(call.content) : ''
       const paused = /^Paused work\b/.test(result)
       return h(EventLine, { prefix: paused ? t('Paused delegation to') : t('Delegated to'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'note_bot': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't leave a note for {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't leave a note for {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Left a note for'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'cancel_work': {
       const rawTarget = arg('target')
       const target = findBot(rawTarget)
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't cancel work"))
+      if (done && call.isError) return eventText(t("Couldn't cancel work"))
       if (target) return h(EventLine, { prefix: t('Cancelled work for'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
-      return h('div', { className: 'bt-event' }, rawTarget ? t('Cancelled work {ref}', { ref: rawTarget }) : t('Cancelled work'))
+      return eventText(rawTarget ? t('Cancelled work {ref}', { ref: rawTarget }) : t('Cancelled work'))
     }
     case 'ask_back': {
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't ask back"))
-      return h('div', { className: 'bt-event' }, t('Asked caller for input'))
+      if (done && call.isError) return eventText(t("Couldn't ask back"))
+      return eventText(t('Asked caller for input'))
     }
     case 'answer_work': {
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't answer work"))
-      return h('div', { className: 'bt-event' }, t('Answered teammate'))
+      if (done && call.isError) return eventText(t("Couldn't answer work"))
+      return eventText(t('Answered teammate'))
     }
     case 'stop_bot': {
       const target = findBot(arg('bot')) ?? { name: arg('bot') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't stop {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't stop {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Stopped'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'create_bot': {

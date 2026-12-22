@@ -85,8 +85,6 @@ export const KO = {
   'Waiting for script…': '스크립트 대기 중…',
   'Searched tools': '도구를 검색했습니다',
   'Searched tools: {query}': '도구 검색: {query}',
-  'Searching tools…': '도구 검색 중…',
-  'Searching tools: {query}…': '도구 검색 중: {query}…',
   "Couldn't search tools": '도구를 검색하지 못했습니다',
   'Starting': '시작 중',
   'Ended': '종료됨',

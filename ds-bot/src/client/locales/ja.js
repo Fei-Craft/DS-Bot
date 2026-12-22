@@ -85,8 +85,6 @@ export const JA = {
   'Waiting for script…': 'スクリプトを待機中…',
   'Searched tools': 'ツールを検索しました',
   'Searched tools: {query}': 'ツールを検索しました：{query}',
-  'Searching tools…': 'ツールを検索中…',
-  'Searching tools: {query}…': 'ツールを検索中：{query}…',
   "Couldn't search tools": 'ツールを検索できませんでした',
   'Starting': '開始中',
   'Ended': '終了',

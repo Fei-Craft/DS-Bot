@@ -158,14 +158,15 @@ test('BotSettingsForm renders Code mode for model Bots and omits it for local-ag
   assert.equal(localTree.some(node => node.type === CodeModeMenu), false)
 })
 
-test('cells.js marks wait_for_script as a Bot tool, leaves run_code native, and renders wait/status/kill states', () => {
+test('cells.js marks wait_for_script and tool_search as Bot tools, leaves run_code native, and renders their states', () => {
   assert.equal(isBotTool('wait_for_script'), true)
+  assert.equal(isBotTool('tool_search'), true)
   assert.equal(isBotTool('run_code'), false)
 
-  const renderWait = (args, { running = false, isError = false } = {}) => {
+  const render = (name, args, { running = false, isError = false } = {}) => {
     const root = running
-      ? { phase: 'start', name: 'wait_for_script', callId: 'c1', argsRaw: JSON.stringify(args), subCalls: [], turn: 0 }
-      : { kind: 'tool-result', name: 'wait_for_script', callId: 'c1', call: { name: 'wait_for_script', argsRaw: JSON.stringify(args) }, content: [{ type: 'text', text: '' }], isError, subCalls: [] }
+      ? { phase: 'start', name, callId: 'c1', argsRaw: JSON.stringify(args), subCalls: [], turn: 0 }
+      : { kind: 'tool-result', name, callId: 'c1', call: { name, argsRaw: JSON.stringify(args) }, content: [{ type: 'text', text: '' }], isError, subCalls: [] }
     const out = expand(ToolCell({
       node: { key: 'n1', data: { root }, location: { turn: { turn: 0 } } },
       sessionId: 'coder',
@@ -174,6 +175,7 @@ test('cells.js marks wait_for_script as a Bot tool, leaves run_code native, and 
     }))
     return textOf(out)
   }
+  const renderWait = (args, state) => render('wait_for_script', args, state)
 
   // Default / wait
   assert.equal(renderWait({}, { running: true }), 'Waiting for script…')
@@ -190,4 +192,9 @@ test('cells.js marks wait_for_script as a Bot tool, leaves run_code native, and 
   assert.equal(renderWait({ action: 'kill' }, { running: true }), 'Stopping script…')
   assert.equal(renderWait({ action: 'kill' }), 'Stopped script')
   assert.equal(renderWait({ action: 'kill' }, { isError: true }), "Couldn't stop script")
+
+  assert.equal(render('tool_search', { query: 'issues' }, { running: true }), 'Preparing tools')
+  assert.equal(render('tool_search', { query: 'issues' }), 'Searched tools: issues')
+  assert.equal(render('tool_search', { query: '', namespace: 'browser' }), 'Searched tools')
+  assert.equal(render('tool_search', { query: 'issues' }, { isError: true }), "Couldn't search tools")
 })

@@ -85,8 +85,6 @@ export const ZH = {
   'Waiting for script…': '正在等待脚本…',
   'Searched tools': '已检索工具',
   'Searched tools: {query}': '已检索工具：{query}',
-  'Searching tools…': '正在检索工具…',
-  'Searching tools: {query}…': '正在检索工具：{query}…',
   "Couldn't search tools": '无法检索工具',
   'Starting': '正在启动',
   'Ended': '已结束',

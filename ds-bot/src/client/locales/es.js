@@ -85,8 +85,6 @@ export const ES = {
   'Waiting for script…': 'Esperando al script…',
   'Searched tools': 'Herramientas buscadas',
   'Searched tools: {query}': 'Herramientas buscadas: {query}',
-  'Searching tools…': 'Buscando herramientas…',
-  'Searching tools: {query}…': 'Buscando herramientas: {query}…',
   "Couldn't search tools": 'No se pudieron buscar herramientas',
   'Starting': 'Iniciando',
   'Ended': 'Terminado',
