@@ -198,7 +198,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, CleanHistory }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -212,7 +212,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const visit = useUi(state => state.visits?.[sessionId])
   const bot = resolveRosterBot(roster, sessionId) ?? undefined
   const room = roster.roomsById[sessionId]
-  const cleanHistory = inlineCleanHistory && !away && typeof actions.earlier === 'function'
+  // Desktop renders its own earlier parts. Only the plugin injects the DOM portal.
+  const cleanHistory = Boolean(CleanHistory) && !away && typeof actions.earlier === 'function'
     && (followsCleanPart(bot, bot?.parts, sessionId) || followsCleanPart(room, room?.ownParts, sessionId))
   const [cleanHistoryMounted, setCleanHistoryMounted] = useState(false)
   useEffect(() => {
@@ -557,7 +558,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       count: memberWorkItems,
     } : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen
+  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen || workerOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.
@@ -591,7 +592,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const headRef = useRef(null)
   return h('div', { ref: headRef, className: 'bt-head' },
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
-    cleanHistory ? h(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
+    cleanHistory ? h(CleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away
       ? h('button', {

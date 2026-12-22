@@ -45409,7 +45409,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     deleteAvatar: (id) => call2("avatar-delete", { id }),
     createRoom: (members, options = {}) => after(call2("create-room", { members, ...options })),
     updateBot: (id, patch) => after(call2("update-bot", { id, ...patch })),
-    sendWorker: (botId, workerId, message, revision, roomId) => after(call2("worker-send", { botId, workerId, roomId, message, revision, requestId: crypto.randomUUID() })),
+    sendWorker: (botId, workerId, message, revision, roomId) => after(call2("worker-send", { botId, workerId, roomId, message, revision, requestId: newSendRequestId() })),
     stopWorker: (botId, workerId, revision, roomId) => after(call2("worker-stop", { botId, workerId, revision, roomId })),
     inspectWorker: (botId, workerId, roomId) => call2("worker-inspect", { botId, workerId, roomId }),
     workerPage: (botId, roomId, before) => call2("worker-page", { botId, roomId, before }),
@@ -117145,7 +117145,7 @@ function StopMemberWork({ entry, bot, room: room2, actions }) {
 }
 function StopRoomWork({ room: room2, entries: entries3, actions }) {
   const [stopping, setStopping] = (0, import_react125.useState)(false);
-  if (!entries3.some((entry) => entry.here)) return null;
+  if (!entries3.some((entry) => entry.here) && !room2.workers?.some((w) => ["queued", "starting", "running", "stopping", "needs_input", "blocked"].includes(w.status))) return null;
   const stop = () => {
     setStopping(true);
     void Promise.resolve(actions.stopRoomWork(room2.id)).catch((error) => actions.reportError(error, "stop")).finally(() => setStopping(false));
@@ -120011,7 +120011,7 @@ function followsCleanPart(owner, parts, sessionId) {
   const index = sessionId === owner.sessionId ? parts.length : parts.indexOf(sessionId);
   return index > 0 && owner.cleanParts.includes(parts[index - 1]);
 }
-function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive3, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning: PendingLearning2, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
+function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive: useLive3, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning: PendingLearning2, todos, dockOwnsForegroundApprovals = false, CleanHistory }) {
   const roster = useRoster((value) => value);
   const selectedView = useStore?.((state) => state.view);
   const away = useConversationViews?.((views) => views.some((view2) => view2.id === selectedView && view2.id !== "chat")) === true && typeof selectView === "function";
@@ -120024,7 +120024,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const visit = useUi((state) => state.visits?.[sessionId]);
   const bot = resolveRosterBot(roster, sessionId) ?? void 0;
   const room2 = roster.roomsById[sessionId];
-  const cleanHistory = inlineCleanHistory && !away && typeof actions.earlier === "function" && (followsCleanPart(bot, bot?.parts, sessionId) || followsCleanPart(room2, room2?.ownParts, sessionId));
+  const cleanHistory = Boolean(CleanHistory) && !away && typeof actions.earlier === "function" && (followsCleanPart(bot, bot?.parts, sessionId) || followsCleanPart(room2, room2?.ownParts, sessionId));
   const [cleanHistoryMounted, setCleanHistoryMounted] = (0, import_react128.useState)(false);
   (0, import_react128.useEffect)(() => {
     if (!cleanHistory) setCleanHistoryMounted(false);
@@ -120344,7 +120344,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       count: memberWorkItems
     } : null
   ].filter(Boolean);
-  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen;
+  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen || workerOpen;
   const showIsland = showGoal || showApprovals || extraPods.length > 0;
   (0, import_react128.useEffect)(() => {
     if (approvalOpen && !showApprovals) actions.closeApproval?.();
@@ -120386,7 +120386,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     "div",
     { ref: headRef, className: "bt-head" },
     showIsland ? (0, import_react128.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
-    cleanHistory ? (0, import_react128.createElement)(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
+    cleanHistory ? (0, import_react128.createElement)(CleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     (0, import_react128.createElement)("span", { className: "bt-sr", role: "status" }, memoryNotice ? t("Memory updated") : ""),
     room2 !== void 0 && !away ? (0, import_react128.createElement)("button", {
       type: "button",
@@ -134160,7 +134160,7 @@ ${rules.join("\n")}` : rules.join("\n");
     ...options,
     ...options.priority === void 0 ? {} : { priority: freePriority(ctx.slots.entries(name), options) }
   }, options.inject === void 0 ? component : pinActions(component)));
-  const installHeader = () => ctx.slots.inject("conversation.session.header", () => installHeaderNavigation(ctx.slots, () => ({ ...face2(), PendingLearning, inlineCleanHistory: true }), pinActions(HeaderPill), BOT_PRIORITY));
+  const installHeader = () => ctx.slots.inject("conversation.session.header", () => installHeaderNavigation(ctx.slots, () => ({ ...face2(), PendingLearning, CleanHistory: InlineCleanHistory }), pinActions(HeaderPill), BOT_PRIORITY));
   const installAtMenu = () => {
     const fiber = ctx.inject(["inputTriggers"], (scope) => {
       scope.effect(() => {
