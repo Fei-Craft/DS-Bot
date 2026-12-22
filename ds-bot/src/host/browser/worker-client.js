@@ -11,6 +11,7 @@ const CLOSE_TIMEOUT_MS = 5_000
 const KILL_GRACE_MS = 2_000
 const POST_EXIT_DRAIN_MS = 200
 const STDERR_TAIL_MAX = 8 * 1024
+const MAX_RETAINED_GATES = 64
 const REASONS = new Set(['login', 'payment', 'captcha', 'other'])
 
 function redactDiagnosticText(text) {
@@ -245,18 +246,17 @@ export async function openIsolatedBotBrowser({
   function terminateChild({ graceful = false, graceMs = 1_800 } = {}) {
     try { if (child.connected) child.disconnect() } catch {}
     if (child.exitCode !== null || child.signalCode !== null) {
-      // Reap any surviving POSIX process-group descendants (e.g. standalone Chromium after worker crash).
-      if ((!graceful || child.exitCode !== 0 || child.signalCode !== null) && child.pid !== undefined && process.platform !== 'win32') {
+      // Once the worker leader has exited (after running its own Node exit hooks),
+      // always reap any surviving POSIX process-group descendants (such as a wedged script-child.js).
+      if (child.pid !== undefined && process.platform !== 'win32') {
         return signalTree('SIGKILL')
       }
       return Promise.resolve()
     }
     if (child.pid === undefined) return Promise.resolve()
     let treeKillPromise = Promise.resolve()
-    let escalated = false
     const sendTerm = () => {
       if (child.exitCode !== null || child.signalCode !== null) return
-      escalated = true
       treeKillPromise = signalTree('SIGTERM')
       if (child.exitCode !== null || child.signalCode !== null) return
       const killTimer = setTimeout(() => {
@@ -277,7 +277,7 @@ export async function openIsolatedBotBrowser({
     let settleTimer
     return Promise.race([
       childExited.then(() => {
-        if ((escalated || !graceful || child.exitCode !== 0 || child.signalCode !== null) && process.platform !== 'win32') {
+        if (process.platform !== 'win32') {
           return Promise.resolve(treeKillPromise).then(() => signalTree('SIGKILL'))
         }
         return treeKillPromise
@@ -289,13 +289,28 @@ export async function openIsolatedBotBrowser({
     ]).finally(() => clearTimeout(settleTimer))
   }
 
+  function rememberGate(id, gate) {
+    activeGates.set(id, gate)
+    while (activeGates.size > MAX_RETAINED_GATES) {
+      let evicted = false
+      for (const oldestId of activeGates.keys()) {
+        if (!pending.has(oldestId)) {
+          activeGates.delete(oldestId)
+          evicted = true
+          break
+        }
+      }
+      if (!evicted) break
+    }
+  }
+
   function failAllPending(error) {
     for (const [id, entry] of pending) {
       pending.delete(id)
-      activeGates.delete(id)
       entry.cleanup?.()
       entry.reject(error)
     }
+    activeGates.clear()
   }
 
   let postExitTimer = null
@@ -391,7 +406,8 @@ export async function openIsolatedBotBrowser({
           let value
           if (name === 'gate') {
             const gate = activeGates.get(callId)
-            value = gate ? await gate(args[0]) : undefined
+            if (!gate) throw new Error('The browser approval context for this action is no longer available.')
+            value = await gate(args[0])
           } else if (name === 'downloadDir') {
             value = typeof downloadDir === 'function' ? await downloadDir() : downloadDir
           } else if (name === 'uploadRoots') {
@@ -420,7 +436,6 @@ export async function openIsolatedBotBrowser({
       const entry = pending.get(message.id)
       if (!entry) return
       pending.delete(message.id)
-      activeGates.delete(message.id)
       entry.cleanup?.()
       if (typeof message.url === 'string' && message.url !== '') currentUrl = message.url
       if (message.hasLastImage) lastImage = typeof message.lastImage === 'string' ? message.lastImage : ''
@@ -525,7 +540,7 @@ export async function openIsolatedBotBrowser({
     if (method === 'open' && typeof args[0] === 'string') lastRequestedUrl = args[0]
     const id = `req-${++nextReqId}`
     const gate = gateScope.getStore()
-    if (gate) activeGates.set(id, gate)
+    if (gate) rememberGate(id, gate)
     return new Promise((resolve, reject) => {
       let onAbort
       const cleanup = () => {

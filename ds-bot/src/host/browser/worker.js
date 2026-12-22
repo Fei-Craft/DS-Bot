@@ -9,6 +9,7 @@ import { redactBrowserDiagnosticUrl } from './url-safety.js'
 const DISCONNECT_CLOSE_TIMEOUT_MS = 1_500
 const FATAL_CLOSE_TIMEOUT_MS = 1_500
 const FATAL_EXIT_FALLBACK_MS = 200
+const IPC_CLOSE_CODES = new Set(['EPIPE', 'ERR_IPC_CHANNEL_CLOSED', 'ERR_IPC_DISCONNECTED'])
 
 const ALLOWED_METHODS = new Set([
   'open', 'tabs', 'selectTab', 'closeTab', 'snapshotText', 'snapshotData',
@@ -62,7 +63,7 @@ function send(message, callback) {
     return false
   }
   try {
-    process.send(message, callback)
+    process.send(message, callback ?? (() => {}))
     return true
   } catch (error) {
     callback?.(error instanceof Error ? error : new Error(String(error)))
@@ -177,6 +178,13 @@ function handleFatal(kind, error) {
 
 process.on('unhandledRejection', error => handleFatal('unhandledRejection', error))
 process.on('uncaughtException', error => handleFatal('uncaughtException', error))
+process.on('error', error => {
+  if (error && IPC_CLOSE_CODES.has(error.code)) {
+    shutdownAndExit(1_500)
+    return
+  }
+  handleFatal('error', error)
+})
 
 function shutdownAndExit(timeoutMs = DISCONNECT_CLOSE_TIMEOUT_MS) {
   if (fatalHandling) return
@@ -335,20 +343,29 @@ async function handleCall(message) {
   }
   if (method === 'close') {
     closingByRpc = true
+    const hadActiveScripts = callAborts.size > 0
+    for (const controller of callAborts.values()) controller.abort(new Error('The browser session is closing.'))
+    callAborts.clear()
+    for (const pending of pendingCallbacks.values()) {
+      pending.reject(new Error('The browser session is closing.'))
+    }
+    pendingCallbacks.clear()
+    const finishCloseExit = () => {
+      if (hadActiveScripts && process.platform === 'win32') killWindowsTreeBeforeExit()
+      process.exit(0)
+    }
     try {
       await closeSessionOnce(session)
-      const exitFallback = setTimeout(() => { process.exit(0) }, FATAL_EXIT_FALLBACK_MS)
-      exitFallback.unref?.()
+      const exitFallback = setTimeout(finishCloseExit, FATAL_EXIT_FALLBACK_MS)
       send({ type: 'reply', id, ok: true, value: undefined, url: '' }, () => {
         clearTimeout(exitFallback)
-        process.exit(0)
+        finishCloseExit()
       })
     } catch (error) {
-      const exitFallback = setTimeout(() => { process.exit(0) }, FATAL_EXIT_FALLBACK_MS)
-      exitFallback.unref?.()
+      const exitFallback = setTimeout(finishCloseExit, FATAL_EXIT_FALLBACK_MS)
       send({ type: 'reply', id, ok: false, error: serializeError(error), url: '' }, () => {
         clearTimeout(exitFallback)
-        process.exit(0)
+        finishCloseExit()
       })
     }
     return

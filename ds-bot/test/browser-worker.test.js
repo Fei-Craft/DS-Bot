@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1079,4 +1080,175 @@ export const chromium = {
   }
   assert.equal(separateAlive, false, 'separate-process-group Chromium-like child must be killed by exit hook')
   assert.equal(sameAlive, false, 'same-process-group descendant must be reaped externally by host')
+})
+
+test('delayed download after click RPC still enforces approval gate and session.close() terminates non-yielding runScript child', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-gate-and-script-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const dlDir = join(dir, 'downloads')
+  const savedMarker = join(dir, 'saved-download.txt')
+  const stubFile = join(dir, 'stub-delayed-dl.mjs')
+  writeFileSync(stubFile, `
+import { EventEmitter } from 'node:events'
+import { writeFileSync } from 'node:fs'
+const savedMarker = ${JSON.stringify(savedMarker)}
+export const chromium = {
+  async connectOverCDP() {
+    const page = Object.assign(new EventEmitter(), {
+      url: () => 'https://example.test/files',
+      isClosed: () => false,
+      title: async () => 'Files',
+      ariaSnapshot: async () => '- document:\\n  - button "Download" [ref=e1]\\n',
+      setDefaultTimeout() {},
+      setDefaultNavigationTimeout() {},
+      mainFrame: () => ({
+        url: () => 'https://example.test/files',
+        name: () => '',
+        parentFrame: () => null,
+        childFrames: () => [],
+        isDetached: () => false,
+        locator: () => ({
+          ariaSnapshot: async () => '- document:\\n  - button "Download" [ref=e1]\\n',
+        }),
+      }),
+      frames: () => [page.mainFrame()],
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {},
+      evaluate: async () => null,
+      locator: () => {
+        const handle = {
+          count: async () => 1,
+          evaluate: async () => null,
+          scrollIntoViewIfNeeded: async () => {},
+          click: async () => {
+            // Emit a delayed download AFTER click() resolves, within downloadGraceMs.
+            setTimeout(() => {
+              const dl = {
+                suggestedFilename: () => 'report.pdf',
+                url: () => 'https://example.test/report.pdf',
+                saveAs: async path => { writeFileSync(savedMarker, path) },
+                cancel: async () => {},
+                delete: async () => {},
+              }
+              page.emit('download', dl)
+            }, 40)
+          },
+        }
+        handle.first = () => handle
+        return handle
+      },
+      close: async () => {},
+    })
+    const context = Object.assign(new EventEmitter(), {
+      pages: () => [page],
+      newPage: async () => page,
+      cookies: async () => [],
+      addCookies: async () => {},
+      close: async () => {},
+    })
+    return Object.assign(new EventEmitter(), {
+      contexts: () => [context],
+      isConnected: () => true,
+      close: async () => {},
+    })
+  },
+}
+`)
+  const pwUrl = pathToFileURL(stubFile).href
+  const session = await openIsolatedBotBrowser({
+    botId: 'b-delayed-dl',
+    profileRoot: join(dir, 'profiles'),
+    downloadDir: dlDir,
+    downloadGraceMs: 150,
+    playwrightUrl: pwUrl,
+    connect: async () => 'http://127.0.0.1:9999/dl',
+    logger: { warn: () => {} },
+  })
+  t.after(() => session.close())
+
+  // Populate snapshot refs so click('e1') works.
+  await session.snapshotText()
+  const gatedActions = []
+  const clickResult = await gateScope.run(async action => {
+    gatedActions.push(action.kind)
+    if (action.kind === 'download') {
+      throw new Error('Download denied by approval gate')
+    }
+  }, () => session.click('e1'))
+
+  assert.equal(gatedActions.includes('download'), true, 'delayed download after click must invoke approval gate')
+  assert.match(String(clickResult), /Download denied by approval gate/u)
+  assert.equal(existsSync(savedMarker), false, 'rejected delayed download must never call saveAs()')
+
+  // Verify session.close() cleanly aborts an in-flight non-yielding runScript('while (true) {}')
+  // without leaving an orphan script-child.js running.
+  const hungScript = session.runScript('while (true) {}', { callId: 'c-loop', sessionId: 's-loop' })
+  const hungRejected = assert.rejects(() => hungScript)
+  await new Promise(resolve => setTimeout(resolve, 150))
+  const closeStart = Date.now()
+  await session.close()
+  await hungRejected
+  assert.equal(Date.now() - closeStart < 5_000, true, 'session.close() must promptly terminate non-yielding runScript')
+
+  // Verify post-reply gate callbacks remain authorized AND unknown/missing callIds fail closed
+  // (never silently resolving undefined).
+  const fakeWorker = Object.assign(new EventEmitter(), {
+    pid: undefined,
+    connected: true,
+    exitCode: null,
+    signalCode: null,
+    stderr: null,
+    sent: [],
+    send(msg, cb) {
+      this.sent.push(msg)
+      cb?.()
+      if (msg.type === 'open') {
+        queueMicrotask(() => this.emit('message', {
+          type: 'opened',
+          id: msg.id,
+          result: { botId: 'b-gate-check', userDataDir: dir, headless: true, url: 'about:blank' },
+        }))
+      } else if (msg.type === 'call' && msg.method === 'click') {
+        queueMicrotask(() => this.emit('message', { type: 'reply', id: msg.id, ok: true, value: 'ok', url: 'https://example.test/' }))
+      } else if (msg.type === 'call' && msg.method === 'close') {
+        queueMicrotask(() => {
+          this.emit('message', { type: 'reply', id: msg.id, ok: true, value: undefined, url: '' })
+          this.exitCode = 0
+          this.connected = false
+          this.emit('exit', 0, null)
+          this.emit('close', 0, null)
+        })
+      }
+      return true
+    },
+    disconnect() { this.connected = false },
+    kill() { return true },
+  })
+  const fakeSession = await openIsolatedBotBrowser({
+    botId: 'b-gate-check',
+    profileRoot: join(dir, 'profiles'),
+    forkImpl: () => fakeWorker,
+    logger: { warn: () => {} },
+  })
+  t.after(() => fakeSession.close())
+  const postReplyGateCalls = []
+  await gateScope.run(async action => {
+    postReplyGateCalls.push(action.kind)
+    throw new Error('Rejected post-reply download')
+  }, () => fakeSession.click('e1'))
+  const clickCall = fakeWorker.sent.find(m => m.type === 'call' && m.method === 'click')
+  assert.ok(clickCall?.id)
+  // 1. Late gate callback for the already-replied click RPC must still invoke the gate and propagate rejection.
+  fakeWorker.emit('message', { type: 'cb', cbId: 'cb-late', callId: clickCall.id, name: 'gate', args: [{ kind: 'download' }] })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.deepEqual(postReplyGateCalls, ['download'])
+  const lateReply = fakeWorker.sent.find(m => m.type === 'cb-reply' && m.cbId === 'cb-late')
+  assert.equal(lateReply?.ok, false)
+  assert.match(lateReply?.error?.message ?? '', /Rejected post-reply download/u)
+  // 2. Gate callback for an unknown callId must fail closed (ok: false), never resolve undefined.
+  fakeWorker.emit('message', { type: 'cb', cbId: 'cb-missing', callId: 'req-nonexistent', name: 'gate', args: [{ kind: 'download' }] })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  const missingReply = fakeWorker.sent.find(m => m.type === 'cb-reply' && m.cbId === 'cb-missing')
+  assert.equal(missingReply?.ok, false)
+  assert.match(missingReply?.error?.message ?? '', /approval context.*no longer available/u)
 })
