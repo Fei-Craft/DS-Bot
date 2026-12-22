@@ -1159,6 +1159,7 @@ export async function scanBotHandoffThreads({
 
   const signals = []
   const quarantined = []
+  const seenHashes = new Set()
   for (const item of extracted.slice(0, 3)) {
     const injection = detectPromptInjection(item)
     if (injection.detected) {
@@ -1172,10 +1173,16 @@ export async function scanBotHandoffThreads({
     }
     const clean = stripZeroWidth(item).trim()
     if (clean === '') continue
-    const hash = sha256Short(clean, 12)
+    // Stable content-bound identity (independent of rolling `latestPart`, extra whitespace,
+    // or case) so dismissed/delivered handoff threads NEVER resurrect across part rollovers;
+    // the originating `partId` stays in `provenance`.
+    const normalized = clean.replace(/\s+/g, ' ').toLowerCase()
+    const hash = sha256Short(normalized, 12)
+    if (seenHashes.has(hash)) continue
+    seenHashes.add(hash)
     signals.push({
       id: `handoff-${hash}`,
-      fingerprint: `handoff:${bot.id}:${latestPart}:${hash}`,
+      fingerprint: `handoff:${bot.id}:${hash}`,
       source: 'handoff',
       category: 'open_thread',
       title: clean.length > 96 ? `${clean.slice(0, 93)}...` : clean,

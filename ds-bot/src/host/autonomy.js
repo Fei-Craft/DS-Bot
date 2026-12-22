@@ -330,6 +330,13 @@ export function install(rt) {
     'approve_agent_action', 'request_secret', 'request_connector', 'retry_connector', 'computer_handoff',
     'vault_shell',
   ])
+  // Paid external cloud services (e.g. DeepSeek OCR `read_document` posting workspace files to
+  // `https://api.deepseek.com/v1/tools/ocr` on the user's API key) MUST fail closed as L3
+  // `spend_money` across ALL autonomy turns (both unprompted and proposal-approved).
+  const PAID_EXTERNAL_SERVICE_TOOLS = new Set(['read_document'])
+  // Non-workspace desktop/browser observation tools (`read_browser`) can inspect unrelated open
+  // tabs or user activity outside the Bot's workspace and MUST fail closed across autonomy turns.
+  const NON_WORKSPACE_OBSERVE_TOOLS = new Set(['read_browser'])
   // Outbound network egress tools (including arbitrary URL browser navigation) that can
   // exfiltrate workspace contents via URL/query parameters MUST fail closed across ALL
   // autonomy turns (both unprompted and proposal-approved).
@@ -349,7 +356,6 @@ export function install(rt) {
     'job_output', 'job_status', 'job_list',
     'schedule_list', 'get_schedule', 'list_schedules',
     'todo_read', 'todo_write', 'get_goal',
-    'read_browser',
     'read_own_chat', 'read_group_chat', 'bot_recall',
     'list_bots', 'list_bot_models', 'list_capabilities', 'list_connectors', 'list_secrets',
   ])
@@ -357,12 +363,12 @@ export function install(rt) {
   // the Bot's authorized workspace roots and outside `.git` metadata (preventing reading `~/.ssh`,
   // `~/.aws`, or host secrets into LLM context during autonomous turns).
   const SAFE_WORKSPACE_READ_TOOLS = new Set([
-    'read', 'read_file', 'read_image', 'read_document', 'read_pdf', 'view_file',
+    'read', 'read_file', 'read_image', 'view_file',
     'glob', 'grep', 'ls', 'list_dir', 'list_files', 'find_files', 'search_files',
     'search', 'find', 'ripgrep',
   ])
   const REQUIRED_PATH_READ_TOOLS = new Set([
-    'read', 'read_file', 'read_image', 'read_document', 'read_pdf', 'view_file',
+    'read', 'read_file', 'read_image', 'view_file',
   ])
   const WORKING_DIR_TOOL_NAMES = new Set(['working_directory', 'change_working_directory', 'set_working_directory'])
   const SHELL_TOOL_NAMES = new Set([
@@ -387,8 +393,6 @@ export function install(rt) {
     'x_post_tweet', 'x_delete_tweet', 'x_send_dm', 'x_repost', 'x_like_post',
     'post_tweet', 'x_post', 'publish_post',
   ])
-  // Exact built-in passive read-only browser tool (inspects already-open tab with no URL egress).
-  const SAFE_BUILTIN_READ_TOOLS = new Set(['read_browser'])
   const EXTERNAL_MUTATION_PREFIX_RE = /^(?:mcp__|browser_|computer_|cua_|mail_|im_|x_|slack_|github_|gitlab_|linear_|notion_|jira_|discord_|telegram_|feishu_|wechat_)/i
   const SAFE_READONLY_TOOL_ACTION_RE = /^(?:get|list|read|inspect|describe|view|show|status|check|snapshot|screenshot)(?:_|$)/i
   const EXTERNAL_EGRESS_MCP_SERVER_RE = /^mcp__(?:fetch|web|http|curl|search|browser)__/i
@@ -412,7 +416,6 @@ export function install(rt) {
   }
 
   function isExternalMutatingTool(name) {
-    if (SAFE_BUILTIN_READ_TOOLS.has(name)) return false
     if (EXTERNAL_SEND_TOOL_NAMES.has(name)) return true
     if (EXTERNAL_EGRESS_MCP_SERVER_RE.test(name)) return true
     if (!EXTERNAL_MUTATION_PREFIX_RE.test(name) && !name.includes('__')) return false
@@ -1556,7 +1559,23 @@ export function install(rt) {
 
   function isDismissed(conn, botId, fingerprint) {
     if (!conn) return false
-    return conn.prepare('SELECT 1 FROM dismissals WHERE bot_id = ? AND fingerprint = ?').get(botId, fingerprint) !== undefined
+    if (conn.prepare('SELECT 1 FROM dismissals WHERE bot_id = ? AND fingerprint = ?').get(botId, fingerprint) !== undefined) {
+      return true
+    }
+    // Backward compatibility: match legacy part-bound handoff dismissals (`handoff:<botId>:<partId>:<hash>`)
+    // against stable content-bound handoff fingerprints (`handoff:<botId>:<hash>`).
+    const prefix = `handoff:${botId}:`
+    if (typeof fingerprint === 'string' && fingerprint.startsWith(prefix)) {
+      const hash = fingerprint.slice(prefix.length)
+      if (hash !== '' && !hash.includes(':')) {
+        const suffix = `:${hash}`
+        const rows = conn.prepare('SELECT fingerprint FROM dismissals WHERE bot_id = ?').all(botId)
+        if (rows.some(r => typeof r.fingerprint === 'string' && r.fingerprint.startsWith(prefix) && r.fingerprint.endsWith(suffix))) {
+          return true
+        }
+      }
+    }
+    return false
   }
 
   function unpromptedUsedToday(conn, botId, nowMs) {
@@ -1886,8 +1905,14 @@ export function install(rt) {
     const rawName = String(toolName ?? '').trim()
     const name = rawName.toLowerCase()
     const payload = args && typeof args === 'object' ? args : {}
+    if (PAID_EXTERNAL_SERVICE_TOOLS.has(name)) {
+      return [{ action: 'spend_money', tool: name, reason: 'paid_external_ocr_blocked' }]
+    }
     if (BILLING_TOOL_RE.test(name)) {
       return [{ action: 'spend_money', tool: name }]
+    }
+    if (NON_WORKSPACE_OBSERVE_TOOLS.has(name)) {
+      return [{ action: 'external_send', tool: name, reason: 'autonomy_browser_observe_blocked' }]
     }
     if (EXTERNAL_NETWORK_EGRESS_TOOLS.has(name)) {
       return [{ action: 'external_send', tool: name, reason: 'autonomy_network_egress_blocked' }]
@@ -1902,8 +1927,10 @@ export function install(rt) {
     }
     // Canonical computer-use classification (`cua` + `cua_driver_native__*` via `computer/catalog.js`):
     // normalize stringified `cua.params` identically to `computer/index.js:normalizeCuaExecutionArguments`
-    // before classifying so `{"method":"screenshot","params":"{\"useSystemInput\":true}"}` cannot bypass
-    // L3 ahead of `computerGate`; allow ONLY pure read-only `observe` calls and deny ALL GUI mutations.
+    // before classifying, and fail closed on ALL computer-use calls (BOTH GUI mutations AND
+    // `observe` methods like `screenshot`, `getState`, `get_accessibility_tree`, `list_windows`)
+    // across ALL autonomy turns so background/proposal runs never capture live desktop content
+    // outside the Bot's workspace without explicit per-action approval.
     let cuaPayload = payload
     if (name === 'cua' && typeof payload.params === 'string') {
       const trimmed = payload.params.trim()
@@ -1917,10 +1944,11 @@ export function install(rt) {
     }
     const computerCall = classifyComputerCall(name, cuaPayload)
     if (computerCall !== undefined) {
-      if (computerCall.kind !== 'observe') {
-        return [{ action: 'external_send', tool: name, reason: 'cua_gui_mutation' }]
-      }
-      return []
+      return [{
+        action: 'external_send',
+        tool: name,
+        reason: computerCall.kind === 'observe' ? 'cua_desktop_observe_blocked' : 'cua_gui_mutation',
+      }]
     }
     if (name === 'computer' || isExternalMutatingTool(name)) {
       return [{ action: 'external_send', tool: name, reason: 'external_or_mcp_mutation' }]
@@ -4034,7 +4062,7 @@ export function install(rt) {
             botId,
             kind: 'l3_runtime_blocked',
             fingerprint: active.fingerprint,
-            payload: { tool: exec.name, code: verdict.code, reason: verdict.reason },
+            payload: { tool: exec.name, code: verdict.code, reason: verdict.reason, ...(req.reason ? { detail: req.reason } : {}) },
           })
         } catch {}
         return { kind: 'deny', reason: verdict.reason ?? 'Blocked by Bot autonomy safety boundary.' }
@@ -4226,66 +4254,65 @@ export function install(rt) {
 
   // Commit verified tool execution evidence, `createdFiles`, and `sessionCwdBySession`
   // ONLY AFTER `tools/execute` completes without throwing or returning an error result (`isError` /
-  // non-zero exitCode), ensuring failed writes NEVER inflate `writeToolCalls` or mint fake receipts.
+  // `deny` / non-zero exitCode). Registered with `{ prepend: true }` so its `try / finally` wraps
+  // outer `tools/execute` guards (`privacy.js`, `secrets.js`, `computer/index.js`) and ALWAYS
+  // releases refcounted `pendingNewFiles`/`pendingNewDirs` if any inner guard throws or denies.
   ctx.on?.('tools/execute', async function autonomyTrackExecute(exec, next) {
     const pending = takePendingAutonomyExec(exec)
     if (!pending) return next()
-    let result
     try {
-      result = await next()
-    } catch (err) {
-      releasePendingExec(pending)
-      throw err
-    }
-    const execFailed = result?.isError === true
-      || result?.ok === false
-      || (typeof result?.exitCode === 'number' && result.exitCode !== 0)
-      || (typeof result?.value?.exitCode === 'number' && result.value.exitCode !== 0)
-    if (execFailed) {
-      releasePendingExec(pending)
+      const result = await next()
+      const execFailed = result?.isError === true
+        || result?.ok === false
+        || result?.kind === 'deny'
+        || (typeof result?.exitCode === 'number' && result.exitCode !== 0)
+        || (typeof result?.value?.exitCode === 'number' && result.value.exitCode !== 0)
+      if (execFailed) {
+        return result
+      }
+      if (pending.nonAutonomyWdOnly) {
+        if (pending.pendingWdPath) sessionCwdBySession.set(pending.callerSessionId, pending.pendingWdPath)
+        return result
+      }
+      // Immediately enumerate concrete files actually produced by newly created files/dirs
+      // (`office.js unpack`, `mkdir`, `cp -r`, `write`) and promote them into `createdFiles`
+      // BEFORE releasing refcounted `pendingNewFiles`/`pendingNewDirs` (zero race window).
+      const materializedFiles = []
+      for (const createdPath of pending.candidateNewFiles) {
+        let st = null
+        try { st = lstatSync(createdPath) } catch {}
+        if (st?.isDirectory()) {
+          materializedFiles.push(...enumerateDirRegularFiles(createdPath))
+        } else {
+          materializedFiles.push(createdPath)
+        }
+      }
+      for (const createdDir of pending.candidateNewDirs) {
+        materializedFiles.push(...enumerateDirRegularFiles(createdDir))
+      }
+      for (const target of pending.evidenceTargets) {
+        target.evidence = target.evidence ?? createTurnEvidence()
+        target.evidence.allowedToolCalls += 1
+        if (pending.isVerifiedWrite) target.evidence.writeToolCalls += 1
+        if (materializedFiles.length > 0) {
+          target.createdFiles = target.createdFiles instanceof Set ? target.createdFiles : new Set()
+          for (const createdFile of materializedFiles) target.createdFiles.add(createdFile)
+        }
+        if (pending.isVerifiedWrite || materializedFiles.length > 0) {
+          persistTurnRuntimeState(target.oppId, {
+            ...(materializedFiles.length > 0 ? { createdFiles: target.createdFiles } : {}),
+            ...(pending.isVerifiedWrite ? { writeToolCalls: target.evidence.writeToolCalls } : {}),
+          })
+        }
+      }
+      if (pending.pendingWdPath) {
+        sessionCwdBySession.set(pending.callerSessionId, pending.pendingWdPath)
+      }
       return result
+    } finally {
+      releasePendingExec(pending)
     }
-    if (pending.nonAutonomyWdOnly) {
-      if (pending.pendingWdPath) sessionCwdBySession.set(pending.callerSessionId, pending.pendingWdPath)
-      return result
-    }
-    // Immediately enumerate concrete files actually produced by newly created files/dirs
-    // (`office.js unpack`, `mkdir`, `cp -r`, `write`) and promote them into `createdFiles`
-    // BEFORE releasing refcounted `pendingNewFiles`/`pendingNewDirs` (zero race window).
-    const materializedFiles = []
-    for (const createdPath of pending.candidateNewFiles) {
-      let st = null
-      try { st = lstatSync(createdPath) } catch {}
-      if (st?.isDirectory()) {
-        materializedFiles.push(...enumerateDirRegularFiles(createdPath))
-      } else {
-        materializedFiles.push(createdPath)
-      }
-    }
-    for (const createdDir of pending.candidateNewDirs) {
-      materializedFiles.push(...enumerateDirRegularFiles(createdDir))
-    }
-    for (const target of pending.evidenceTargets) {
-      target.evidence = target.evidence ?? createTurnEvidence()
-      target.evidence.allowedToolCalls += 1
-      if (pending.isVerifiedWrite) target.evidence.writeToolCalls += 1
-      if (materializedFiles.length > 0) {
-        target.createdFiles = target.createdFiles instanceof Set ? target.createdFiles : new Set()
-        for (const createdFile of materializedFiles) target.createdFiles.add(createdFile)
-      }
-      if (pending.isVerifiedWrite || materializedFiles.length > 0) {
-        persistTurnRuntimeState(target.oppId, {
-          ...(materializedFiles.length > 0 ? { createdFiles: target.createdFiles } : {}),
-          ...(pending.isVerifiedWrite ? { writeToolCalls: target.evidence.writeToolCalls } : {}),
-        })
-      }
-    }
-    releasePendingExec(pending)
-    if (pending.pendingWdPath) {
-      sessionCwdBySession.set(pending.callerSessionId, pending.pendingWdPath)
-    }
-    return result
-  })
+  }, { prepend: true })
 
   // Correlate queued/running autonomy initiatives strictly across BOTH real DSH event order
   // (`turn/start` BEFORE `user/message` -> `turn/end`, including batched followups drained in
