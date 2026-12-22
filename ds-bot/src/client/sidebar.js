@@ -808,11 +808,7 @@ function BootFailed({ actions }) {
       : null)
 }
 
-const SIDEBAR_ROSTER_FIELDS = [
-  'ready', 'readOnly', 'mainBotId', 'mainBotIds', 'bots', 'rooms', 'agents',
-  'sections', 'byId', 'roomsById', 'agentsById', 'agentOf', 'exchangeTurns',
-  'secretRequests', 'inbox', 'botTails', 'cloudAuth',
-]
+const SIDEBAR_ROSTER_FIELDS = 'ready readOnly mainBotId mainBotIds bots rooms agents sections byId roomsById agentsById agentOf exchangeTurns secretRequests inbox botTails cloudAuth'.split(' ')
 
 export function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props

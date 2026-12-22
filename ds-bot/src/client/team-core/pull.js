@@ -10,47 +10,32 @@ import { persistPrefs } from './store.js'
 // Live roster fields sent by `ds-bot/src/host/channel.js` that can change without
 // bumping `state.revision`. Each entry specifies its comparison mode and default.
 export const LIVE_ROSTER_FIELDS = [
-  { key: 'readOnly', mode: 'nullable', fallback: null },
-  { key: 'secretStore', mode: 'json', fallback: {} },
-  { key: 'secrets', mode: 'json', fallback: [] },
-  { key: 'connectors', mode: 'json', fallback: [] },
-  { key: 'capabilityStatuses', mode: 'json', fallback: {} },
-  { key: 'phone', mode: 'json', fallback: null },
-  { key: 'cloudAuth', mode: 'json', fallback: null },
-  { key: 'api', mode: 'json', fallback: null },
-  { key: 'learning', mode: 'json', fallback: {} },
-  { key: 'learningSettled', mode: 'json', fallback: {} },
-  { key: 'btwCards', mode: 'json', fallback: {} },
-  { key: 'sideChats', mode: 'json', fallback: {} },
-  { key: 'sideAppOpens', mode: 'json', fallback: {} },
-  { key: 'imStatus', mode: 'json', fallback: {} },
-  { key: 'imVia', mode: 'json', fallback: {} },
-  { key: 'apiVia', mode: 'json', fallback: {} },
-  { key: 'memoryReviews', mode: 'json', fallback: {} },
-  { key: 'plugins', mode: 'json', fallback: null },
-  { key: 'inbox', mode: 'json', fallback: null },
-  { key: 'botTails', mode: 'json', fallback: {} },
-  { key: 'speech', mode: 'boolean', fallback: false },
-  { key: 'telemetryPrompt', mode: 'boolean', fallback: false },
-  { key: 'releaseNotes', mode: 'json', fallback: null },
-  { key: 'corruptSessions', mode: 'json', fallback: {} },
-]
+  ['readOnly', null, 'nullable'],
+  'secretStore', ['secrets', []], ['connectors', []], 'capabilityStatuses',
+  ['phone', null], ['cloudAuth', null], ['api', null], 'learning', 'learningSettled',
+  'btwCards', 'sideChats', 'sideAppOpens', 'imStatus', 'imVia',
+  'apiVia', 'memoryReviews', ['plugins', null], ['inbox', null], 'botTails',
+  ['speech', false, 'boolean'], ['telemetryPrompt', false, 'boolean'], ['releaseNotes', null], 'corruptSessions',
+].map(entry => (typeof entry === 'string'
+  ? { key: entry, mode: 'json', fallback: {} }
+  : { key: entry[0], mode: entry[2] ?? 'json', fallback: entry[1] }))
 
 const LIVE_ROSTER_FIELD_MAP = new Map(LIVE_ROSTER_FIELDS.map(field => [field.key, field]))
 
+function assignLiveField(next, field, incoming, current, checkEqual) {
+  if (incoming === undefined) return
+  if (field.mode === 'nullable') {
+    if ((incoming ?? null) !== (current ?? null)) next[field.key] = incoming
+  } else if (field.mode === 'boolean') {
+    if (Boolean(incoming) !== Boolean(current)) next[field.key] = Boolean(incoming)
+  } else if (!checkEqual || !deepEqual(incoming, current ?? field.fallback)) {
+    next[field.key] = incoming
+  }
+}
+
 export function diffLiveRosterFields(value, base) {
   const next = {}
-  for (const field of LIVE_ROSTER_FIELDS) {
-    const incoming = value[field.key]
-    if (incoming === undefined) continue
-    if (field.mode === 'nullable') {
-      if ((incoming ?? null) !== (base[field.key] ?? null)) next[field.key] = incoming
-    } else if (field.mode === 'boolean') {
-      if (Boolean(incoming) !== Boolean(base[field.key])) next[field.key] = Boolean(incoming)
-    } else if (!deepEqual(incoming, base[field.key] ?? field.fallback)) {
-      next[field.key] = incoming
-    }
-  }
+  for (const field of LIVE_ROSTER_FIELDS) assignLiveField(next, field, value[field.key], base[field.key], true)
   return next
 }
 
@@ -60,16 +45,7 @@ export function mergeLiveRosterDelta(value, base) {
   const next = {}
   for (const key of Object.keys(value)) {
     const field = LIVE_ROSTER_FIELD_MAP.get(key)
-    if (field === undefined) continue
-    const incoming = value[key]
-    if (incoming === undefined) continue
-    if (field.mode === 'nullable') {
-      if ((incoming ?? null) !== (base[key] ?? null)) next[key] = incoming
-    } else if (field.mode === 'boolean') {
-      if (Boolean(incoming) !== Boolean(base[key])) next[key] = Boolean(incoming)
-    } else {
-      next[key] = incoming
-    }
+    if (field !== undefined) assignLiveField(next, field, value[key], base[key], false)
   }
   return next
 }
@@ -130,14 +106,8 @@ export function createTeamPull({
     if (value.liveKey !== undefined) liveKey = value.liveKey
 
     if (isDelta || !liveSame) {
-      if (value.activity !== undefined && (isDelta || !deepEqual(value.activity, activity.getSnapshot()))) {
-        activity.set(value.activity)
-      }
-      if (value.work !== undefined && (isDelta || !deepEqual(value.work, work.getSnapshot()))) {
-        work.set(value.work)
-      }
-      if (value.computerLive !== undefined && (isDelta || !deepEqual(value.computerLive, computer.getSnapshot()))) {
-        computer.set(value.computerLive)
+      for (const [key, slice] of [['activity', activity], ['work', work], ['computerLive', computer]]) {
+        if (value[key] !== undefined && (isDelta || !deepEqual(value[key], slice.getSnapshot()))) slice.set(value[key])
       }
       if (value.memoryNews !== undefined) store.noteMemoryNews(value.memoryNews)
       onLiveValue?.(value)
@@ -148,16 +118,11 @@ export function createTeamPull({
     const liveChanged = deltaHasChanges || (value.liveKey !== undefined && value.liveKey !== prevLiveKey)
     const applyLiveRoster = (base) => {
       if (!base.ready) return
-      if (isDelta) {
-        const changed = mergeLiveRosterDelta(value, base)
-        if (Object.keys(changed).length > 0) roster.set({ ...base, ...changed })
-        if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions }
-        if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
-      } else if (appliedRosterLiveKey === undefined || value.liveKey === undefined || value.liveKey !== appliedRosterLiveKey) {
-        const changed = diffLiveRosterFields(value, base)
-        if (Object.keys(changed).length > 0) roster.set({ ...base, ...changed })
-        if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
-      }
+      if (!isDelta && appliedRosterLiveKey !== undefined && value.liveKey !== undefined && value.liveKey === appliedRosterLiveKey) return
+      const changed = isDelta ? mergeLiveRosterDelta(value, base) : diffLiveRosterFields(value, base)
+      if (Object.keys(changed).length > 0) roster.set({ ...base, ...changed })
+      if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions }
+      if (value.liveKey !== undefined) appliedRosterLiveKey = value.liveKey
     }
     if (value.unchanged || (!avatarIncomplete && value.revision === current.revision && value.modelsKey === current.modelsKey)) {
       applyLiveRoster(current)
