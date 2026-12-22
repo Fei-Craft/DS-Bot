@@ -53,9 +53,9 @@ const TEAM = () => ({
   revision: 0,
 })
 
-async function start({ platform = 'feishu' } = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'dsb-im-withheld-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM()))
+async function start({ platform = 'feishu', home: restored } = {}) {
+  const home = restored ?? mkdtempSync(join(tmpdir(), 'dsb-im-withheld-'))
+  if (!restored) writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM()))
   const ctx = fakeContext()
   const prompts = []
   const agents = new Map()
@@ -144,12 +144,15 @@ async function start({ platform = 'feishu' } = {}) {
     await delay(10)
     await rt.imWhenIdle()
   }
-  const stop = async () => {
+  const dispose = async () => {
     adapters[platform] = real
     await ctx.dispose()
+  }
+  const stop = async () => {
+    await dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
-  return { rt, home, fake, prompts, emitEvent, call, questions, ask, dm, imTurn, addAndPair, flush, stop }
+  return { rt, home, fake, prompts, emitEvent, call, questions, ask, dm, imTurn, addAndPair, flush, dispose, stop }
 }
 
 test('withheld Feishu private question on conflicting IM claims stays in app with explanation and never persists imWithheld', async (t) => {
@@ -506,3 +509,51 @@ test('a dropped question behind image staging cannot be delivered after unpair a
   assert.deepEqual((await s.questions()).a.imWithheld, { reason: 'unroutable', platform: 'feishu' })
   assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, null)
 })
+
+for (const receipt of ['delivered', 'legacy', 'reservation', 'incomplete', 'other binding', 'other chat']) {
+  test(`restart checks the original private question receipt before revocation: ${receipt} (#4337)`, async t => {
+    let s = await start()
+    t.after(() => s.stop())
+    const conn = await s.addAndPair()
+    await s.dm('u1', 'ask me')
+    s.imTurn()
+    await s.ask('a', 'Keep my answer?')
+    await s.flush()
+    assert.equal(s.fake.sent.length, 1)
+    const { id, imOrigin } = s.rt.state.questions.a
+    await s.rt.imEndpoint('im-unpair', { id: conn.id, senderId: 'u1' })
+    await s.flush()
+    await s.dispose()
+
+    const file = join(s.home, 'im', `${conn.id}.json`)
+    const data = JSON.parse(readFileSync(file, 'utf8'))
+    const entry = data.cards[`q:${id}`][0]
+    assert.equal(entry.delivered, true)
+    if (receipt === 'legacy') delete entry.delivered
+    if (receipt === 'reservation') {
+      delete entry.messageId
+      delete entry.delivered
+    }
+    if (receipt === 'incomplete') entry.delivered = false
+    if (receipt === 'delivered') delete entry.messageId
+    if (receipt === 'other binding') entry.binding = 'bot:b'
+    if (receipt === 'other chat') entry.chatKey = 'dm-u2'
+    writeFileSync(file, JSON.stringify(data))
+
+    s = await start({ home: s.home })
+    await s.questions()
+    await s.rt.save()
+    await s.flush()
+    const delivered = receipt === 'delivered' || receipt === 'legacy'
+    assert.deepEqual(s.rt.state.questions.a.imOrigin, delivered ? imOrigin : null)
+    assert.equal((await s.questions()).a.imWithheld?.reason, delivered ? undefined : 'unroutable')
+    await s.dm('u1', 'pair again')
+    await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+    await s.flush()
+    assert.ok(!s.fake.sent.some(item => item.text.includes('Keep my answer?')))
+    if (delivered) {
+      await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `q:${id}:1` })
+      assert.equal((await s.questions()).a, undefined, 'the original button works after pairing is restored')
+    }
+  })
+}

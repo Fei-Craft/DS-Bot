@@ -1267,14 +1267,17 @@ export function install(rt) {
   rt.roomHasImOrigin = roomId => originOf(rt.roomOf(roomId)?.sessionId ?? roomId) !== undefined
   // Revocation is final for this private question, even if the chat is
   // paired again later. A missing runner alone is only a transport outage.
-  const revokeQuestionRoute = (sessionId, question) => {
+  const invalidQuestionRoute = (sessionId, question) => {
     const saved = question.imOrigin
-    if (!saved?.connId || !saved.chatKey || rt.groupOwners.has(sessionId)) return false
+    if (!saved?.connId || !saved.chatKey || rt.groupOwners.has(sessionId)) return undefined
     const conn = connections()[saved.connId]
     if (!conn || ((saved.senderId === undefined || paired(conn, saved.senderId))
-      && bindingOf(conn, saved.chatKey) === saved.binding)) return false
+      && bindingOf(conn, saved.chatKey) === saved.binding)) return undefined
+    return conn
+  }
+  const revokeQuestionRoute = (question, conn) => {
+    if (!conn || sentQuestions.has(question.id)) return false
     question.imOrigin = null
-    sentQuestions.delete(question.id)
     withheldQuestions.set(question.id, { reason: 'unroutable', platform: conn.platform })
     return true
   }
@@ -2804,6 +2807,9 @@ export function install(rt) {
 
   // Reservations prevent duplicate sends but can be dropped while staging the preceding message.
   // Only an adapter acknowledgement or a delivered record survives a route change.
+  const hasQuestionReceipt = (entries, chatKey, binding) => entries?.some(entry =>
+    entry.chatKey === chatKey && entry.binding === binding && entry.answer === undefined
+    && (entry.delivered === true || (entry.delivered === undefined && entry.messageId != null)))
   const rememberQuestionDelivery = id => {
     sentQuestions.add(id)
     withheldQuestions.delete(id)
@@ -2814,8 +2820,8 @@ export function install(rt) {
     if (!runners.has(conn.id)) return
     const entries = data.cards[cardKey] = (data.cards[cardKey] ?? []).filter(entry => entry.binding !== undefined && (tokenView === undefined || entry.code !== undefined))
     const recorded = new Set(entries.filter(entry => !resendCards.has(entry)).map(entry => entry.chatKey))
-    if (cardKey.startsWith('q:') && entries.some(entry => entry.delivered === true
-      && targets.some(target => target.chatKey === entry.chatKey))) {
+    if (cardKey.startsWith('q:') && targets.some(({ chatKey }) =>
+      hasQuestionReceipt(entries, chatKey, bindingOf(conn, chatKey)))) {
       rememberQuestionDelivery(cardKey.slice(2))
     }
     const pending = targets.filter(({ chatKey }) => !recorded.has(chatKey))
@@ -2872,7 +2878,7 @@ export function install(rt) {
               if (found === undefined) return false
               const origin = cardOrigin(found.sessionId, found.question)
               if (origin?.conn.id === conn.id && origin.chatKey === chatKey) return true
-              revoked = revokeQuestionRoute(found.sessionId, found.question)
+              revoked = revokeQuestionRoute(found.question, invalidQuestionRoute(found.sessionId, found.question))
               if (!rt.groupOwners.has(found.sessionId) && !questionImWithheld(found.sessionId, found.question)) {
                 withheldQuestions.set(questionId, { reason: 'unroutable', platform: conn.platform })
               }
@@ -2898,13 +2904,28 @@ export function install(rt) {
 
   const dispatchCards = async () => {
     if (rt.readOnly() !== undefined) return
-    // Check before the first await. An invalid route never reaches the
-    // send queue, and may have been restored by the next dispatch.
+    // Snapshot lost routes before any await: a rapid re-pair must not revive
+    // an unsent card. On cold start the adapter may not have loaded its receipts.
+    const pending = []
     let revoked = false
     for (const [sessionId, question] of Object.entries(state.questions ?? {})) {
       if (sentQuestions.has(question.id)) continue
-      if (revokeQuestionRoute(sessionId, question)) revoked = true
+      const conn = invalidQuestionRoute(sessionId, question)
+      if (!conn) continue
+      const saved = question.imOrigin
+      const checkReceipt = data => {
+        if (question.imOrigin !== saved || stopped) return
+        if (hasQuestionReceipt(data.cards[`q:${question.id}`], saved.chatKey, saved.binding)) {
+          rememberQuestionDelivery(question.id)
+        } else if (revokeQuestionRoute(question, conn)) revoked = true
+      }
+      const held = runtimes.get(conn.id)
+      if (held) checkReceipt(held.data)
+      else pending.push(dataOf(conn.id).then(checkReceipt))
     }
+    // An unreadable runtime is not evidence of non-delivery. loadRuntime
+    // reports the error; preserve that route and process the other connections.
+    if (pending.length) await Promise.allSettled(pending)
     if (revoked) await rt.save()
     for (const conn of Object.values(connections())) {
       const runner = runners.get(conn.id)
