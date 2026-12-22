@@ -2590,6 +2590,54 @@ test('round-9 dual-review hardening: POSIX bundled short-flag clusters, uniq/tre
   assert.equal(cliScan.proposals.length, 1, 'local-agent CLI Bot surfaces proposal card for explicit user approval')
   i2.rt.isLocalAgentRef = origIsLocal
 
+  // Round-20 hardening: `fd -Hx` / `fd -xrm` under `pwsh` MUST still be blocked, and TOCTOU
+  // wakeups during async `reconcileOrphanedQueueEntries` / `reconcileRunningOpportunitiesOnStartup`
+  // MUST NOT disarm `autonomyGate` or double-enqueue active turns!
+  assert.equal(inspectShellRedlines("fd -Hx rm '{}'", { powerShell: true })?.reason, 'fd_exec_blocked')
+  assert.equal(inspectShellRedlines("fd -xrm '{}'", { powerShell: true })?.reason, 'fd_exec_blocked')
+  const raceHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r20-race-'))
+  t.after(() => rmSync(raceHome, { recursive: true, force: true, maxRetries: 5 }))
+  const r20a = startHost(t, {
+    home: raceHome,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await r20a.rt.load()
+  delete r20a.rt.config.autonomyDispatcher
+  let r20ExId = null
+  r20a.rt.deliver = async (opts) => { r20ExId = opts.exchangeId; return opts.exchangeId }
+  writeBotMemory(raceHome, 'b1', '# Memory\n- TODO: Race wakeup during orphan probe [id: r20_race; added: 2026-12-20]\n')
+  const r20Scan = await r20a.rt.autonomyScan('b1')
+  await r20a.rt.autonomyAnswer({ id: r20Scan.proposals[0].id, approve: true })
+  await r20a.ctx.dispose()
+
+  const r20b = startHost(t, { home: raceHome, nowRef })
+  let raceProbeStep = 0
+  r20b.rt.queryDeliveryStatus = async (_sid, q) => {
+    if (q.exchangeId !== r20ExId) return { status: 'not_found' }
+    raceProbeStep += 1
+    if (raceProbeStep === 1) return { status: 'queued' }
+    // On probe 2 (inside `reconcileOrphanedQueueEntries`), simulate the dormant session waking up
+    // mid-await (`turn/start` + `user/message`) while the probe returns stale `running`!
+    for (const fn of r20b.ctx.listeners.get('session/event') ?? []) {
+      fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 7 } })
+      fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: r20ExId, role: 'autonomy-approved' } } })
+    }
+    return { status: 'running' }
+  }
+  await r20b.rt.load()
+  nowRef.value += 90_000
+  await r20b.rt.autonomyScan('b1')
+  const r20Gate = (r20b.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  const r20Decision = await r20Gate(
+    { agent: { id: 'b1' }, name: 'bash', arguments: { command: 'git push --force origin main' } },
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(r20Decision.kind, 'deny', 'autonomyGate MUST stay armed when session wakes up mid-await in reconcileOrphanedQueueEntries')
+
   // Stopping a running unprompted turn MUST mark terminal `cancelled` and NEVER re-dispatch on the next idle scan!
   const stopHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r12-stop-'))
   t.after(() => rmSync(stopHome, { recursive: true, force: true, maxRetries: 5 }))

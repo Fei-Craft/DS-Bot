@@ -401,6 +401,18 @@ export function install(rt) {
         if (disposed) return
         const stillQueued = activeTurnsByBot.get(botId)
         if (!stillQueued || !stillQueued.includes(item)) continue
+        // Re-verify AFTER the async durable probe that the session did NOT wake up and start
+        // executing this turn in-process while `inspectDurableDeliveryForRow` was in flight!
+        const liveActiveSid = rt.chatOf?.(botId) ?? rt.botOf(botId)?.sessionId ?? botId
+        if (
+          Boolean(rt.workView?.()?.[botId])
+          || (rt.unreadOf?.(liveActiveSid) ?? []).length > 0
+          || item.started === true
+          || item.dispatching === true
+        ) {
+          item.startedAt = now()
+          continue
+        }
         if (delivery.status === 'queued' || delivery.status === 'unknown') {
           item.startedAt = nowMs
           continue
@@ -632,9 +644,17 @@ export function install(rt) {
       const delivery = await inspectDurableDeliveryForRow(row)
       if (disposed || db !== conn) break
 
-      // Re-verify the row is still running before mutating after async delivery inspection.
+      // Re-verify AFTER the async durable delivery check that:
+      // 1) SQLite row is still `running`/`approved_running`, AND
+      // 2) a waking session did NOT already re-hydrate/enqueue this opportunity in `activeTurnsByBot`
+      //    while `inspectDurableDeliveryForRow` was in flight (prevents duplicate receipts or
+      //    prematurely reopening an already-live turn!).
       const current = conn.prepare('SELECT status FROM opportunities WHERE id = ?').get(row.id)
       if (!current || (current.status !== 'running' && current.status !== 'approved_running')) continue
+      const liveQueueNow = activeTurnsByBot.get(row.bot_id) ?? []
+      if (liveQueueNow.some(item => item.oppId === row.id || (row.exchange_id && item.exchangeId === row.exchange_id))) {
+        continue
+      }
 
       if (delivery.status === 'unknown') {
         hadUncertainRow = true

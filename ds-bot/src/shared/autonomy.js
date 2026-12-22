@@ -1067,7 +1067,9 @@ export function inspectShellRedlinesAll(command, {
       continue
     }
     if (headBase === 'fd' || headBase === 'fdfind') {
-      const fdArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: FD_VALUE_SHORT_FLAGS, powerShell })
+      // `fd` is an external CLI that parses POSIX bundled short flags (`-Hx`, `-xrm`) even
+      // when invoked from PowerShell, so ALWAYS expand POSIX short flags before checking `-x`/`-X`.
+      const fdArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: FD_VALUE_SHORT_FLAGS })
       if (fdArgs.some(t => t === '-x' || t === '-X' || t === '--exec' || t === '--exec-batch' || t.startsWith('--exec=') || t.startsWith('--exec-batch=') || /^-(?:x|X|-?exec(?:-batch)?):/i.test(t))) {
         requests.push({ action: 'delete_user_data', reason: 'fd_exec_blocked' })
       }

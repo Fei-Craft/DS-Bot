@@ -73451,7 +73451,7 @@ function inspectShellRedlinesAll(command, {
       continue;
     }
     if (headBase === "fd" || headBase === "fdfind") {
-      const fdArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: FD_VALUE_SHORT_FLAGS, powerShell });
+      const fdArgs = expandPosixShortFlags(segTokens.slice(1), { valueFlags: FD_VALUE_SHORT_FLAGS });
       if (fdArgs.some((t2) => t2 === "-x" || t2 === "-X" || t2 === "--exec" || t2 === "--exec-batch" || t2.startsWith("--exec=") || t2.startsWith("--exec-batch=") || /^-(?:x|X|-?exec(?:-batch)?):/i.test(t2))) {
         requests.push({ action: "delete_user_data", reason: "fd_exec_blocked" });
       }
