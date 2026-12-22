@@ -350,6 +350,31 @@ describe('show_view compact schema & self-correcting error reference', () => {
     assert.ok(!DEEP_VIEW_COMPONENT_SPECS.callout.includes('title?'))
     assert.ok(DEEP_VIEW_COMPONENT_SPECS.slider.includes('min, max, value,'))
     assert.ok(DEEP_VIEW_COMPONENT_SPECS.number.includes('label?, value,'))
+
+    // Scatter chart with a data point whose domain `type` field happens to match a component name
+    // (e.g. `{ x: 'n/a', y: 2, type: 'Image' }`) must keep `chart` FIRST and NOT treat data records as components!
+    const scatterDashboard = {
+      type: 'stack',
+      children: [
+        { type: 'text', text: 'Header' },
+        { type: 'metric', label: 'Count', value: 10 },
+        { type: 'badge', text: 'Live' },
+        {
+          type: 'chart',
+          kind: 'scatter',
+          xKey: 'x',
+          yKey: 'y',
+          colorKey: 'type',
+          data: [{ x: 'n/a', y: 2, type: 'Image' }],
+        },
+      ],
+    }
+    const scatterErr = resolveViewInput('Scatter', scatterDashboard)
+    assert.ok(typeof scatterErr.error === 'string' && scatterErr.error.length > 0)
+    const scatterHint = deepViewErrorHint(scatterErr.error, scatterDashboard)
+    const scatterSpecSection = scatterHint.split('Component spec reference:\n')[1] ?? ''
+    assert.ok(scatterSpecSection.startsWith('- chart: { type: "chart"'), `expected chart FIRST for scatter data error "${scatterErr.error}", got: ${scatterHint}`)
+    assert.ok(!scatterSpecSection.includes('- image:'), `data point type:"Image" must NOT be mistaken for an image component: ${scatterHint}`)
   })
 
   test('compactToolSchema preserves multiline Markdown, indented code examples, and __proto__ property keys', () => {

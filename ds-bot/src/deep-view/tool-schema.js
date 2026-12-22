@@ -84,7 +84,10 @@ function canonicalSpecType(rawType) {
 
 // Follow validator error paths like `root.children[4].categories`, `view.children[1].label`,
 // or bare root-level errors like `root: tabs needs at least 2 panels` back to the exact
-// failing component in `rawView` so its spec is always placed first.
+// failing component in `rawView` so its spec is always placed first. Only real component
+// positions (root, layout container `children`, and inline `badge` cells inside `table.rows`)
+// are interpreted as components so data records with a domain `type` field (e.g. scatter
+// chart points `{ x, y, type: "Image" }`) never displace the enclosing component spec.
 function resolveFailingPathTypes(rawView, errorText) {
   const types = new Set()
   if (rawView === null || typeof rawView !== 'object') return types
@@ -100,6 +103,9 @@ function resolveFailingPathTypes(rawView, errorText) {
   let cur = rawView
   let lastType = rootType
   let parentType
+  // Structural position matching `views.js` (`normalizeNode` / `normalizeBadgeCell`):
+  // 'component' | 'children-collection' | 'table-rows' | 'table-row' | 'table-cell' | 'data'
+  let position = 'component'
   const segments = [...pathMatch[1].matchAll(/\.([a-zA-Z0-9_]+)|\[(\d+)\]/g)]
   const lastSeg = segments[segments.length - 1]
   const lastKey = lastSeg ? (lastSeg[1] !== undefined ? lastSeg[1] : Number(lastSeg[2])) : undefined
@@ -107,19 +113,42 @@ function resolveFailingPathTypes(rawView, errorText) {
     if (cur === null || typeof cur !== 'object') break
     const isIndex = seg[2] !== undefined
     const key = isIndex ? Number(seg[2]) : seg[1]
+    let nextPosition = 'data'
+    if (position === 'component' && !isIndex) {
+      if (lastType !== undefined && LAYOUT_TYPES.has(lastType) && key === 'children') {
+        nextPosition = 'children-collection'
+      } else if (lastType === 'table' && key === 'rows') {
+        nextPosition = 'table-rows'
+      }
+    } else if (position === 'children-collection' && isIndex) {
+      nextPosition = 'component'
+    } else if (position === 'table-rows' && isIndex) {
+      nextPosition = 'table-row'
+    } else if (position === 'table-row') {
+      nextPosition = 'table-cell'
+    }
+
     if (Object.hasOwn(cur, key)) {
       cur = cur[key]
     } else if (isIndex && key === 0 && !Array.isArray(cur)) {
       // `normalizeComponent` wraps singleton collection objects (e.g. `children: { type: ... }`)
       // into `[obj]`, so normalized index `[0]` refers directly to the unwrapped object.
-      continue
     } else {
       break
     }
-    const nextType = cur !== null && typeof cur === 'object' ? canonicalSpecType(cur.type) : undefined
-    if (nextType !== undefined) {
-      parentType = lastType
-      lastType = nextType
+    position = nextPosition
+
+    if (position === 'component' && cur !== null && typeof cur === 'object') {
+      const nextType = canonicalSpecType(cur.type)
+      if (nextType !== undefined) {
+        parentType = lastType
+        lastType = nextType
+      }
+    } else if (position === 'table-cell' && cur !== null && typeof cur === 'object') {
+      if (canonicalSpecType(cur.type) === 'badge') {
+        parentType = lastType
+        lastType = 'badge'
+      }
     }
   }
   // Tab panel labels are required by `tabs` (`checkPanels`), whereas standalone
@@ -163,14 +192,42 @@ function collectMentionedTypes(rawView, errorText, existingView) {
 
   const fromView = new Set()
   const fromFallback = new Set()
+  const scanFormulas = (node, target, depth) => {
+    if (depth > 8 || node === null || typeof node !== 'object') return
+    if (Object.hasOwn(node, '=')) target.add('formula')
+    if (Array.isArray(node)) {
+      for (const item of node) scanFormulas(item, target, depth + 1)
+    } else {
+      for (const val of Object.values(node)) scanFormulas(val, target, depth + 1)
+    }
+  }
+  const scanTableCell = (cell, target, depth) => {
+    if (depth > 8 || cell === null || typeof cell !== 'object') return
+    if (canonicalSpecType(cell.type) === 'badge') target.add('badge')
+    scanFormulas(cell, target, depth)
+  }
   const scan = (node, target, depth = 0) => {
     if (depth > 8 || node === null || typeof node !== 'object') return
     const specType = canonicalSpecType(node.type)
     if (specType !== undefined) target.add(specType)
     if (Object.hasOwn(node, '=')) target.add('formula')
-    for (const val of Object.values(node)) {
-      if (Array.isArray(val)) for (const item of val) scan(item, target, depth + 1)
-      else if (val !== null && typeof val === 'object') scan(val, target, depth + 1)
+    const isContainer = specType !== undefined && LAYOUT_TYPES.has(specType)
+    for (const [key, val] of Object.entries(node)) {
+      if (val === null || typeof val !== 'object') continue
+      if (isContainer && key === 'children') {
+        if (Array.isArray(val)) for (const item of val) scan(item, target, depth + 1)
+        else scan(val, target, depth + 1)
+      } else if (specType === 'table' && key === 'rows') {
+        const rows = Array.isArray(val) ? val : [val]
+        for (const row of rows) {
+          if (Array.isArray(row)) for (const cell of row) scanTableCell(cell, target, depth + 1)
+          else if (row !== null && typeof row === 'object') {
+            for (const cell of Object.values(row)) scanTableCell(cell, target, depth + 1)
+          }
+        }
+      } else {
+        scanFormulas(val, target, depth + 1)
+      }
     }
   }
   if (objectView !== undefined) {
