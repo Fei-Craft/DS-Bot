@@ -14,7 +14,10 @@ import {
   inboxUnreadRepliesOf,
   isInboxOnlySecret,
   pendingItemsOf,
+  questionOf,
   secretRequestOf,
+  sessionCards,
+  viewOf,
   type PendingGroup,
   type PendingItem,
 } from '../nav/pending.ts'
@@ -127,9 +130,9 @@ function hasOwnAction(item: PendingItem, bot: Bot | undefined, team: TeamState |
     case 'computer':
       return Boolean(bot && item.ref && team.computerLive?.asks?.[item.ref])
     case 'question':
-      return Boolean(item.sessionId && team.questions?.[item.sessionId])
+      return questionOf(team, item) !== undefined
     case 'view':
-      return Boolean(item.sessionId && team.views?.[item.sessionId])
+      return viewOf(team, item) !== undefined
     case 'secret':
       return Boolean(bot && secretRequestOf(team, item))
     case 'connector':
@@ -260,7 +263,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       )
     }
     case 'question': {
-      const question = row.sessionId ? team.questions?.[row.sessionId] : undefined
+      const question = questionOf(team, row)
       if (!question || !row.sessionId) return fallback
       return (
         <View style={styles.bodyStack}>
@@ -270,7 +273,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onSettled, p 
       )
     }
     case 'view': {
-      const view = row.sessionId ? team.views?.[row.sessionId] : undefined
+      const view = viewOf(team, row)
       if (!view || !row.sessionId) return fallback
       return (
         <View style={styles.bodyStack}>
@@ -440,12 +443,12 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
   const roomById = useMemo(() => new Map(rooms.map(room => [room.id, room])), [rooms])
 
   const items = useMemo(() => pendingItemsOf(team), [team])
-  const questionDraftSig = Object.entries(team?.questions ?? {}).map(([sid, q]) => `${sid}:${q.id}`).join()
-  const viewDraftSig = Object.entries(team?.views ?? {}).map(([sid, v]) => `${sid}:${v.id ?? ''}`).join()
   useEffect(() => {
-    keepDrafts(drafts, 'question:', Object.entries(team?.questions ?? {}).map(([sid, q]) => `question:${sid}:${q.id}`))
-    keepDrafts(drafts, 'view:', Object.entries(team?.views ?? {}).map(([sid, v]) => `view:${sid}:${v.id ?? ''}`))
-  }, [drafts, questionDraftSig, viewDraftSig])
+    keepDrafts(drafts, 'question:', Object.entries(team?.questions ?? {}).flatMap(([sid, head]) =>
+      sessionCards(head).map(q => `question:${sid}:${q.id}`)))
+    keepDrafts(drafts, 'view:', Object.entries(team?.views ?? {}).flatMap(([sid, head]) =>
+      sessionCards(head).map(v => `view:${sid}:${v.id ?? ''}`)))
+  }, [drafts, team?.questions, team?.views])
   const gone = useLeaving(items)
   const visible = useMemo(() => {
     const seenKeys = new Set<string>()
