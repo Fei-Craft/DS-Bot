@@ -280,6 +280,7 @@ export class StartWindow {
   #showAt = 0
   #handing = false
   #under = false
+  #hiddenStart = false
   #revealed = false
   #boundsReady = false
   #pendingReveal
@@ -338,10 +339,11 @@ export class StartWindow {
   get boundsReady() { return this.#boundsReady }
 
   /** Opens the window, unless one is open, with a fresh state for this kind of start. */
-  open(kind) {
+  open(kind, { hidden = false } = {}) {
     if (this.#open()) return
     const { BrowserWindow, screen, nativeTheme } = this.#o.electron
     const start = START_KINDS.includes(kind) ? kind : 'later'
+    this.#hiddenStart = hidden && start === 'later'
     this.#reset(start)
     const saved = this.#resolveSavedBounds({ refresh: true })
     const area = saved !== undefined
@@ -376,7 +378,7 @@ export class StartWindow {
     // The window shows once its page says it has drawn its first frame (the 'painted' act), so it
     // never opens on an empty panel: the page's whale and ring come about 1 s after the window.
     win.once('ready-to-show', () => { note(`the start page painted ${sinceLaunch()} ms after launch`) })
-    this.#later('show', PAINT_WAIT_MS, () => { this.#showStart('the page did not say it painted', { now: true }) })
+    if (!this.#hiddenStart) this.#later('show', PAINT_WAIT_MS, () => { this.#showStart('the page did not say it painted', { now: true }) })
     this.#painted = new Promise((resolve) => {
       let settled = false
       let timer
@@ -445,6 +447,7 @@ export class StartWindow {
   // Shown see-through, then opaque after OPEN_MS; `now` (a dialog, a page that never painted)
   // does not wait. The page starts the whale's entrance once the snapshot says `shown`.
   #showStart(why, { now = false } = {}) {
+    this.#hiddenStart = false
     this.#clear('show')
     const win = this.#window
     if (!this.#open()) return
@@ -670,6 +673,15 @@ export class StartWindow {
     const now = Date.now()
     note(`team took ${String(now - this.#phaseAt)} ms`)
     this.#readyAt = now
+    // Finish the normal boot lifecycle without showing either window, even as an underlay.
+    if (this.#hiddenStart) {
+      this.#hiddenStart = false
+      this.#revealed = true
+      this.#boundsReady = true
+      this.#destroy()
+      this.#o.onRevealed?.()
+      return
+    }
     // A team view that loads after its 20 s goes in without a celebration (§7).
     const celebrate = this.#state.celebrate && this.#state.view !== 'viewFailed'
     this.#update({ view: 'handoff', done: [...phasesOf(this.#state)], celebrate, failure: undefined, landing: this.#landing(report) })
@@ -828,6 +840,10 @@ export class StartWindow {
     const clock = next.clock
     if (running !== clock.running) next.clock = { base: clockMs(clock, now), from: now, running }
     this.#state = next
+    if (this.#hiddenStart && next.view !== 'boot' && this.#open()) {
+      this.#showStart('interaction required', { now: true })
+      return
+    }
     this.#armWatchdog()
     this.#send()
   }
@@ -864,7 +880,7 @@ export class StartWindow {
     else if (name === 'reloadView') this.#reload()
     else if (name === 'copyDetails') this.#copyDetails()
     else if (name === 'saveLog') void this.#saveLog()
-    else if (name === 'painted') this.#showStart('painted')
+    else if (name === 'painted' && !this.#hiddenStart) this.#showStart('painted')
     else if (name === 'pick') this.#o.onPick?.(valueOf(payload))
     else if (name === 'answer') this.#o.onAnswer?.(valueOf(payload))
     else if (name === 'installUpdate' || name === 'manualDownload') this.#o.onUpdate?.(name)

@@ -292,7 +292,7 @@ function fakeElectron() {
   return { electron, windows, act: (event, name, payload) => act(event, name, payload) }
 }
 
-function startWindow(t, { effects = 'full' } = {}) {
+function startWindow(t, { effects = 'full', onRevealed } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 })
   t.mock.method(console, 'log', () => {})
   const fake = fakeElectron()
@@ -302,7 +302,7 @@ function startWindow(t, { effects = 'full' } = {}) {
   const start = new StartWindow({
     electron: fake.electron, page: join(tmpdir(), 'start', 'start.html'), preload: 'preload.cjs', icon: 'icon.ico', devTools: false,
     lang: () => 'en', motion: 'normal', effects, version: '0.0.0', program: [], log: { dir: 'logs', tail: () => ['a log line'] },
-    mainWindow: () => main,
+    mainWindow: () => main, onRevealed,
     onRetry: () => { calls.retry += 1 }, onReload: () => { calls.reload += 1 }, onClose: () => { calls.close += 1 },
     onPick: (value) => { calls.pick.push(value) }, onAnswer: (value) => { calls.answer.push(value) }, onUpdate: (name) => { calls.update.push(name) },
     saveAs: (win, name) => { calls.saveAs.push(name); return Promise.resolve(calls.saveTo) },
@@ -316,6 +316,56 @@ function startWindow(t, { effects = 'full' } = {}) {
     act: (name, payload, event = page()) => fake.act(event, name, payload),
     other: () => new fake.electron.BrowserWindow(),
   }
+}
+
+test('hidden startup finishes once without showing the splash or the team underlay', (t) => {
+  let revealed = 0
+  const s = startWindow(t, { onRevealed: () => { revealed += 1 } })
+  s.start.open('later', { hidden: true })
+  const splash = s.win()
+  s.act('painted')
+  s.tick(PAINT_WAIT_MS + 1)
+  s.start.done('data')
+  s.start.done('engine')
+  s.start.ready()
+  s.start.ready()
+  s.tick(WATCHDOG_MS)
+  assert.equal(revealed, 1)
+  assert.equal(s.start.revealed, true)
+  assert.equal(s.start.boundsReady, true)
+  assert.equal(s.calls.close, 0)
+  assert.equal(splash.isDestroyed(), true)
+  for (const win of [splash, s.main]) {
+    assert.equal(win.calls.some(call => ['show', 'showInactive', 'focus', 'flash true'].includes(call)), false)
+  }
+})
+
+test('hidden startup never suppresses onboarding', (t) => {
+  const s = startWindow(t)
+  s.start.open('first', { hidden: true })
+  s.act('painted')
+  assert.equal(s.win().isVisible(), true)
+})
+
+test('an explicit open during hidden startup restores the regular handoff', (t) => {
+  const s = startWindow(t)
+  s.start.open('later', { hidden: true })
+  assert.equal(s.start.focus(), true)
+  assert.equal(s.win().isVisible(), true)
+  s.start.done('engine')
+  s.start.ready()
+  assert.equal(s.state().view, 'handoff')
+})
+
+for (const kind of ['failure', 'watchdog', 'card']) {
+  test(`hidden startup shows the recovery UI for a ${kind}`, (t) => {
+    const s = startWindow(t)
+    s.start.open('later', { hidden: true })
+    if (kind === 'failure') s.start.fail(new Error('The DSH Host stopped (exit 1)'))
+    if (kind === 'watchdog') s.tick(WATCHDOG_MS + 1)
+    if (kind === 'card') s.start.card({ kind: 'import', bots: 4, groups: 0 })
+    assert.equal(s.win().isVisible(), true)
+  })
 }
 
 test('the start window takes acts only from its own page, each in its own view', (t) => {

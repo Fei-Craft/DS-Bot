@@ -474,8 +474,9 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
   // (also after a failed start), then the team window, built anew when it is gone.
   // Ignore probes once quitting (so an updating replacement does not focus a closing window)
   // and ignore subsequent retry probes from an updating handoff.
-  app.on('second-instance', (_event, _argv, _cwd, additionalData) => {
+  app.on('second-instance', (_event, argv, _cwd, additionalData) => {
     if (shell.isQuitting() || additionalData?.handoffRetry === true) return
+    if (process.platform === 'win32' && argv.includes('--start-hidden')) return
     if (!startWindow.focus()) shell.open()
   })
   // An error that nothing caught would get Electron's own message box (start-window §7: nothing
@@ -742,7 +743,9 @@ async function prepare() {
     cookieIsolationBound = installHostCookieIsolation(session.defaultSession, () => origin)
   }
   const openAt = Date.now()
-  startWindow.open(startKind())
+  // A login shortcut must not hide the only way to reach the app if tray setup failed.
+  const hidden = process.platform === 'win32' && process.argv.includes('--start-hidden') && shell.hasTray()
+  startWindow.open(startKind(), { hidden })
   startupStep('startWindow.open', openAt)
   if (!webFetch) {
     webFetch = createWebFetchBridge({ BrowserWindow, session, configureSession: applySessionProxy, onProxyLogin: resolveProxyLogin })
