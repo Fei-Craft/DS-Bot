@@ -234,7 +234,11 @@ export function workerJournal(db, transaction) {
     SET body=json_set(body, '$.imText', ?) WHERE run_id=?`).run(text, runId)
   const pendingRoomIm = () => available ? db.prepare(`SELECT body FROM worker_room_receipts
     WHERE json_extract(body, '$.imText') IS NOT NULL ORDER BY rowid`).all().map(read) : []
+  const parkRoomIm = runId => db.prepare(`UPDATE worker_room_receipts SET body=json_set(body, '$.imRetry', 1)
+    WHERE run_id=?`).run(runId)
+  const retryRoomIm = connId => db.prepare(`UPDATE worker_room_receipts SET body=json_remove(body, '$.imRetry')
+    WHERE json_extract(body, '$.imRetry')=1 AND json_extract(body, '$.imOrigin.connId')=?`).run(connId)
   const ackRoom = runId => db.prepare('DELETE FROM worker_room_receipts WHERE run_id=?').run(runId)
   return { get, list, page, hasPending, pendingRoom, accept, acceptBatch, claimReady, amend, change, settle, forget,
-    pendingRooms, nextRoom, stageRoomIm, pendingRoomIm, ackRoom }
+    pendingRooms, nextRoom, stageRoomIm, pendingRoomIm, parkRoomIm, retryRoomIm, ackRoom }
 }

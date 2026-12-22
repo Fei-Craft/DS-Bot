@@ -829,6 +829,7 @@ export function install(rt) {
   const statuses = new Map()
   /** @type {Map<string, Map<string, {state:string, error?:string, at:number}>>} */
   const sendStatuses = new Map()
+  const manualWorkerRetries = new Set()
   const failedSends = new Map()
   const pendingSends = new Map()
   const outboundWork = new Set()
@@ -892,6 +893,7 @@ export function install(rt) {
   const combinedStatus = (id) => {
     const adapter = statuses.get(id)
     if (adapter?.state === 'error' || adapter?.state === 'off') return adapter
+    if (manualWorkerRetries.has(id)) return { ...adapter, state: 'error', error: 'Worker receipt awaiting retry' }
     const byChat = sendStatuses.get(id)
     if (byChat !== undefined && byChat.size > 0) {
       let picked
@@ -1124,7 +1126,7 @@ export function install(rt) {
     if (list !== undefined) {
       while (list.length > FAILED_SENDS_MAX_PER_CHAT) {
         const dropped = list.shift()
-        void Promise.resolve(dropped?.onDrop?.()).catch(() => {})
+        void Promise.resolve((dropped?.onEvict ?? dropped?.onDrop)?.()).catch(() => {})
       }
       if (list.length === 0) {
         failedSends.get(id)?.delete(chatKey)
@@ -1630,6 +1632,7 @@ export function install(rt) {
     // `inFlightCards` lets `settleGone` prune it if answered elsewhere.
     if (job?.inFlightCard !== undefined) inFlightCards.delete(job.inFlightCard)
     const list = failedFor(id, chatKey)
+    job.onPark?.()
     const idx = insertBefore !== undefined ? list.indexOf(insertBefore) : -1
     if (idx !== -1) list.splice(idx, 0, job)
     else list.push(job)
@@ -1836,7 +1839,9 @@ export function install(rt) {
       const outbox = readableCoordDb()?.workers
       if (!outbox) return
       const seen = new Set()
-      for (const w of outbox.pendingRoomIm()) {
+      const pending = outbox.pendingRoomIm()
+      manualWorkerRetries.clear()
+      for (const w of pending) {
         const { id, runId, imOrigin: saved } = w
         if (seen.has(id)) continue
         const conn = workerTarget(w)
@@ -1846,6 +1851,10 @@ export function install(rt) {
           continue
         }
         seen.add(id)
+        if (w.imRetry && !workerSends.has(runId)) {
+          manualWorkerRetries.add(conn.id)
+          continue
+        }
         if (workerSends.has(runId) || conn.enabled === false || !runners.get(conn.id)?.handle) continue
         const epoch = runtimeEpoch
         const lease = captureWriteLease()
@@ -1867,6 +1876,20 @@ export function install(rt) {
             return live !== undefined && live.enabled !== false
           },
           after: finish,
+          onPark: () => {
+            if (!current()) return
+            try {
+              outbox.parkRoomIm(runId)
+            } catch (error) {
+              rt.warn('ds-bot: could not persist Worker IM retry: %s', error.message)
+            }
+          },
+          // Only the in-memory job was evicted, not the user's receipt.
+          onEvict: () => {
+            if (!current()) return
+            workerSends.delete(runId)
+            manualWorkerRetries.add(conn.id)
+          },
           onDrop: () => {
             if (!current()) return
             rt.warn('ds-bot: Worker IM receipt not confirmed; delivery dropped for run %s', runId)
@@ -3921,6 +3944,7 @@ export function install(rt) {
       if (pending !== undefined) pending.firstRetained ??= rest[0]
       for (const job of rest) {
         if (job.inFlightCard !== undefined) inFlightCards.delete(job.inFlightCard)
+        job.onPark?.()
       }
       failedFor(id, chatKey).push(...rest)
       trimFailedSends(id, chatKey)
@@ -4895,6 +4919,8 @@ export function install(rt) {
         await sync({ retryRecoveryId: conn.id })
       }
       if (!runners.has(conn.id)) return true
+      readableCoordDb()?.workers?.retryRoomIm(conn.id)
+      flushWorkerIm()
       const chats = failedSends.get(conn.id)
       failedSends.delete(conn.id)
       const runner = runners.get(conn.id)
@@ -5573,6 +5599,7 @@ export function install(rt) {
   const clearRuntimeCacheSync = () => {
     runtimeEpoch += 1
     workerSends.clear()
+    manualWorkerRetries.clear()
     const pendingWrites = [...runtimeWriteChains.values()]
     for (const held of runtimes.values()) {
       if (held.timer !== undefined) {

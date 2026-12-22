@@ -1488,6 +1488,38 @@ test('a staged group receipt survives a disconnected restart without another loc
   assert.deepEqual(next.rt.coordDb.workers.pendingRooms(), [])
 })
 
+for (const restart of [false, true]) test(`IM retry recovers evicted Worker receipts without automatic replay (restart=${restart})`, async t => {
+  let s = await start()
+  t.after(() => s.stop())
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'G', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+  const saved = { connId: one.id, chatKey: 'g1', senderId: 'u1', binding: 'room:r1' }
+  const keys = Array.from({ length: 12 }, (_, i) => {
+    s.fake.fails.push(Object.assign(new Error('offline'), { permanent: true }))
+    return queueGroupReceipt(s.rt, saved, `receipt-${i}`).runId
+  })
+  await s.rt.recoverWorkers()
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, keys.length)
+  assert.equal(s.rt.coordDb.workers.pendingRooms().length, keys.length)
+  if (restart) {
+    await s.close()
+    s = await start({ home: s.home })
+    await s.rt.load()
+    await s.rt.imWhenIdle()
+  } else s.fake.sent.length = 0
+  await s.rt.recoverWorkers()
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0, 'opening the outbox is not a manual retry')
+  assert.equal(s.rt.imStatusView()[one.id].state, 'error')
+  await s.rt.imEndpoint('im-retry', { id: one.id })
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(job => job.deliveryKey).sort(), keys.sort())
+  assert.deepEqual(s.rt.coordDb.workers.pendingRooms(), [])
+  assert.equal(s.rt.imStatusView()[one.id].state, 'ready')
+})
+
 test('a parked group Worker message never follows a chat rebind on manual retry', async t => {
   const s = await start()
   t.after(s.stop)
