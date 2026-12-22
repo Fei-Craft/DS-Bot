@@ -7,7 +7,6 @@ import { GroupActivityDialog } from './group-activity.js'
 import { NewChat } from './new-chat.js'
 import { InboxPane } from './inbox.js'
 import { ExchangeDialog } from './exchange.js'
-import { VoiceMode } from './voice.js'
 import { SettingsDialog } from './settings-entry.js'
 import { TelemetryNotice } from './privacy-page.js'
 import { ReleaseNotesDialog } from './release-notes-dialog.js'
@@ -19,6 +18,7 @@ import { reducedMotion, useLinger } from './motion.js'
 import { OpeningCover, openingModel } from './opening.js'
 import { OverlayBoundary } from './overlay-boundary.js'
 import { SideAppOpens } from './side-app-opens.js'
+import { mainViewSessionOf } from './text.js'
 import { settingsOwnsKeyboard } from './overlay-hooks.js'
 
 // How long a closing dialog or menu stays for its exit (see their [data-leaving] CSS).
@@ -47,7 +47,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const frameSnap = useReadFrame(value => value)
   const pref = useReadSidebarPref(value => value)
   const updateNotesUrl = useReadUpdate(value => value?.notesUrl ?? null)
-  const current = useSessions(list => Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
+  const current = useSessions(list => mainViewSessionOf(list)?.id ?? null)
   // An open panel follows the conversation in the main view. Only a change of the
   // main view moves it, so opening details for another id (Rename) is not undone.
   const previous = useRef(current)
@@ -126,7 +126,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && settledClaimVersion !== rnCurrent
     && typeof actions.claimReleaseNotes === 'function'
   const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed
-    && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.voice && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening
+    && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening
     && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere
   const [noticeOpen, noticeLeaving] = useLinger(showNotice ? 'notice' : null, DIALOG_EXIT_MS)
 
@@ -144,7 +144,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && !ui.palette
     && !ui.groupSearch
     && !ui.exchange
-    && !ui.voice
     && !ui.shortcuts
     && !opening
     && !noticeOpen
@@ -253,10 +252,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     activityBot && activityRoom?.members.includes(activityBot.id) ? h(OverlayBoundary, {
       name: 'group-activity', reset: groupActivity, onDismiss: actions.closeGroupActivity, actions,
     }, createPortal(h(GroupActivityDialog, { selection: groupActivity, room: activityRoom, bot: activityBot, actions, useWork, useComputer, readOnly: Boolean(roster.readOnly) }), document.body)) : null,
-    ui.voice ? h(OverlayBoundary, {
-      name: 'voice', reset: ui.voice,
-      onDismiss: () => actions.closeVoice?.(), actions,
-    }, createPortal(h(VoiceMode, { key: ui.voice, sessionId: ui.voice, paneLeft: layout.column, roster, actions, useSessions, useSessionStatus }), document.body)) : null,
     menu ? h(OverlayBoundary, {
       name: 'menu', active: !menuLeaving, notify: !menuLeaving,
       reset: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`,

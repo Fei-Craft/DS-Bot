@@ -616,7 +616,7 @@ export function install(rt) {
         const entryId = row.entryId ?? row.id
         if (row.enabled === false) {
           reason = 'disabled'
-          canEnable = !remote && row.readOnlyReason === undefined && typeof entryId === 'string' && entryId !== '' && typeof pm.setPluginEnabled === 'function'
+          canEnable = !remote && row.readOnlyReason === undefined && typeof entryId === 'string' && entryId !== '' && typeof pm.setPluginEnabled === 'function' && typeof rt.plugins?.enableDshPluginGated === 'function'
         } else if (row.fiberPhase === 'failed' || row.status === 'error' || diagnosticOf(row) !== undefined) {
           reason = 'error'
           if (!remote) error = diagnosticOf(row)
@@ -632,7 +632,7 @@ export function install(rt) {
         const { bundle } = target
         if (bundle.enabled === false) {
           reason = 'disabled'
-          canEnable = !remote && bundle.readOnlyReason === undefined && typeof pm.setBundleEnabled === 'function'
+          canEnable = !remote && bundle.readOnlyReason === undefined && typeof pm.setBundleEnabled === 'function' && typeof rt.plugins?.enableDshBundleGated === 'function'
         } else if (diagnosticOf(bundle) !== undefined) {
           reason = 'error'
           if (!remote) error = diagnosticOf(bundle)
@@ -698,17 +698,17 @@ export function install(rt) {
           const { row } = target
           const entryId = row.entryId ?? row.id
           if (row.readOnlyReason !== undefined) throw refused('Scheduled tasks cannot be changed here.')
-          if (typeof entryId !== 'string' || entryId === '' || typeof pm.setPluginEnabled !== 'function') {
+          if (typeof entryId !== 'string' || entryId === '' || typeof pm.setPluginEnabled !== 'function' || typeof rt.plugins?.enableDshPluginGated !== 'function') {
             throw refused('Scheduled tasks cannot be turned on from here.')
           }
-          outcome = await pm.setPluginEnabled(entryId, true)
+          outcome = await rt.plugins.enableDshPluginGated(entryId, { row })
         } else {
           const { bundle } = target
           if (bundle.readOnlyReason !== undefined) throw refused('Scheduled tasks cannot be changed here.')
-          if (typeof pm.setBundleEnabled !== 'function') {
+          if (typeof pm.setBundleEnabled !== 'function' || typeof rt.plugins?.enableDshBundleGated !== 'function') {
             throw refused('Scheduled tasks cannot be turned on from here.')
           }
-          outcome = await pm.setBundleEnabled(bundle.name, true)
+          outcome = await rt.plugins.enableDshBundleGated(bundle.name, { bundle, manage: false })
         }
         if (outcome?.application === 'overridden' || outcome?.outcome === 'overridden') {
           throw refused('Scheduled tasks are locked by your configuration.')
