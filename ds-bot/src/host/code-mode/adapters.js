@@ -202,6 +202,29 @@ function adaptShellResult(value, content) {
   }
 }
 
+function parsedJson(text) {
+  const trimmed = text.trim()
+  if (!(trimmed.startsWith('{') && trimmed.endsWith('}')) && !(trimmed.startsWith('[') && trimmed.endsWith(']'))) return undefined
+  try {
+    const parsed = JSON.parse(trimmed)
+    return parsed !== null && typeof parsed === 'object' ? parsed : undefined
+  } catch {
+    return undefined // Plain text that happens to look bracketed.
+  }
+}
+
+// A script wants the data an MCP tool returned, not the protocol's content blocks around it.
+// The blocks stay when unwrapping would lose something: an image, a resource, or text that
+// says more than the structured result beside it.
+function unwrapMcpResult(value) {
+  if (!isPlainObject(value) || !Array.isArray(value.content)) return value
+  if (!value.content.every(block => block?.type === 'text' && typeof block.text === 'string')) return value
+  const text = value.content.map(block => block.text).join('\n')
+  const parsed = parsedJson(text)
+  if (value.structuredContent === undefined) return parsed ?? text
+  return text.trim() === '' || parsed !== undefined ? value.structuredContent : value
+}
+
 function adaptGenericResult(value, content, imageBlocks) {
   if (imageBlocks.length > 0 && !isPlainObject(value) && !Array.isArray(value)) {
     return Array.isArray(content) && content.length > 1 ? content : imageBlocks[0]
@@ -209,14 +232,7 @@ function adaptGenericResult(value, content, imageBlocks) {
   if (isPlainObject(value) || Array.isArray(value)) return value
   const text = textOf(content)
   if (text) {
-    const trimmed = text.trim()
-    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-      try {
-        const parsed = JSON.parse(trimmed)
-        if (parsed !== null && typeof parsed === 'object') return parsed
-      } catch { /* plain text that happens to look bracketed */ }
-    }
-    return text
+    return parsedJson(text) ?? text
   }
   return value === undefined ? '' : value
 }
@@ -277,6 +293,9 @@ export function adaptToolResult(toolName, rawArgs, result, meta = {}) {
       imageBlocks,
       label,
     }
+  }
+  if (toolName.startsWith('mcp__') && isPlainObject(value)) {
+    return { value: unwrapMcpResult(value), isExecuteResult: false, imageBlocks, label }
   }
   return {
     value: adaptGenericResult(value, content, imageBlocks),

@@ -109,6 +109,32 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
     }
   })
 
+  it('answers tool_search() inside a script, in the real run and the dry run alike', async () => {
+    const catalog = [
+      { name: 'mcp__github__get_issue', path: 'mcp.github.get_issue', namespace: 'mcp.github', description: 'Get an issue' },
+      { name: 'mcp__github__list_issues', path: 'mcp.github.list_issues', namespace: 'mcp.github', description: 'List issues' },
+      { name: 'read', path: 'read', namespace: 'core', description: 'Read a file' },
+    ]
+    const toolDocs = { mcp__github__get_issue: 'DOC get', mcp__github__list_issues: 'DOC list', read: 'DOC read' }
+    const bindings = [{ path: ['echo'], toolName: 'echo', dotPath: 'echo' }]
+    const ask = async (input) => {
+      const code = `await tools.echo({ doc: await tool_search(${JSON.stringify(input)}) })`
+      const real = []
+      const live = await pool.run({ code, bindings, catalog, toolDocs, onToolCall: async ({ input: sent }) => { real.push(sent); return null } }).result
+      assert.equal(live.status, 'completed', JSON.stringify(live.error))
+      const dry = await dryRunScript({ workerPool: pool, code, bindings, catalog, toolDocs, toolSchemas: new Map() })
+      assert.deepEqual(dry.calls.map(call => call.input.value), real)
+      return real[0].doc
+    }
+    const both = await ask({ query: 'issue', namespace: 'mcp.github' })
+    assert.match(both, /^Found 2 of 2 matching tool\(s\) \(ready to call in this script\):\n- mcp\.github\./)
+    assert.ok(both.includes('DOC get') && both.includes('DOC list') && !both.includes('DOC read'))
+    assert.match(await ask('list_issues'), /- mcp\.github\.list_issues \(mcp__github__list_issues\): List issues[\s\S]*DOC list/)
+    assert.doesNotMatch(await ask({ query: 'issue', unlock: false }), /DOC/)
+    assert.match(await ask({ query: 'issue', limit: 1 }), /^Found 1 of 2 /)
+    assert.equal(await ask({ query: 'zebra' }), 'No tools matched "zebra". Available namespaces: core, mcp.github.')
+  })
+
   it('describes tools by path, namespace and closest match like the real run', async () => {
     const catalog = [
       { name: 'mcp__github__list_issues', path: 'mcp.github.list_issues', namespace: 'mcp.github', description: 'List issues' },

@@ -763,7 +763,7 @@ function buildGuidance(mode, visibleTools = []) {
     : 'Call programmatic tools through run_code instead of issuing repeated turn-by-turn calls.'
   return [
     `Run JavaScript via run_code to combine reads, edits, searches, and verification in one turn. ${modeNote}`,
-    '- Invoke tools with `await tools.<path>(input)` (for MCP tools, `await tools.mcp.<server>.<tool>(input)`). Run independent read-only calls concurrently with `Promise.all([...])`.',
+    '- Invoke tools with `await tools.<path>(input)` (for MCP tools, `await tools.mcp.<server>.<tool>(input)`, returning JSON or text). Run independent read-only calls concurrently with `Promise.all([...])`.',
     '- Pass multiline text, files, or patches without JSON escaping via `// @input: <name> <<\'TAG\'` heredoc blocks (leading or inline) and read them from `inputs.<name>`.',
     '- Emit output with `text(str)` / `image(img)` or stream progress with `notify(str)`. Output is budgeted to 64 KiB (overflow is saved to a log file pointer), so filter and summarize in code instead of dumping raw payloads.',
     '- For long-running scripts, add a leading `// @script: {"startInBackground": true}` directive and collect results later with `wait_for_script`.',
@@ -805,7 +805,7 @@ export function renderScriptSdk(tools, { mode = 'script', includeGuidance = true
       if (indexText) {
         parts.push(
           [
-            'More tools, listed by name only. Get their parameters with top-level `tool_search({ query })` or in-script `describeTool(name)` / `searchTools(query)`, then call them inside `run_code` as `tools.<name>(args)`, or `tools.mcp.<server>.<tool>(args)` for MCP:',
+            'More tools, listed by name only. Get their parameters with `tool_search({ query })`, at top level or inside a script, or with in-script `describeTool(name)`. Then call them inside `run_code` as `tools.<name>(args)`, or `tools.mcp.<server>.<tool>(args)` for MCP, which returns the parsed JSON or text itself, without a `content` wrapper:',
             indexText,
           ].join('\n'),
         )

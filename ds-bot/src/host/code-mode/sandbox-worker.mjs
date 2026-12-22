@@ -353,6 +353,24 @@ const DESCRIBE_TOOL_SOURCE = `  const toolDocsExact = Object.create(null)
     const hint = suggestions.length > 0 ? ' Closest matches: ' + suggestions.join(', ') + '.' : ''
     return docs.join('\\n\\n') + '\\nNot found: ' + missing.join(', ') + '.' + hint
   }
+
+  // The top-level tool_search for a script that calls it as a function: same input, same answer.
+  function tool_search(input) {
+    const args = input !== null && typeof input === 'object' ? input : { query: input }
+    const query = String(args.query ?? '').trim()
+    const limit = Number.isInteger(args.limit) ? args.limit : 10
+    const { matches, total } = searchTools(query, { limit, namespace: args.namespace })
+    if (matches.length === 0) {
+      const namespaces = Array.from(new Set(ALL_TOOLS.map(entry => entry.namespace))).sort(cmpCodeUnit)
+      return 'No tools matched "' + query + '"' + (args.namespace ? ' in namespace "' + args.namespace + '"' : '')
+        + '. Available namespaces: ' + (namespaces.join(', ') || '(none)') + '.'
+    }
+    const list = matches.map(m => '- ' + m.path + ' (' + m.name + '): ' + m.description).join('\\n')
+    const found = 'Found ' + matches.length + ' of ' + total + ' matching tool(s)'
+    return args.unlock === false
+      ? found + ':\\n' + list
+      : found + ' (ready to call in this script):\\n' + list + '\\n\\n' + describeTool(matches.map(m => m.name))
+  }
 `
 
 const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
@@ -733,6 +751,7 @@ ${DESCRIBE_TOOL_SOURCE}
     ALL_TOOLS,
     searchTools,
     describeTool,
+    tool_search,
     store,
     load,
     storeKeys,
@@ -1222,6 +1241,7 @@ ${DESCRIBE_TOOL_SOURCE}
     ALL_TOOLS,
     searchTools,
     describeTool,
+    tool_search,
     store: noop,
     load: dryLoad,
     storeKeys: dryStoreKeys,

@@ -181,6 +181,13 @@ test('structured-truncate handles circular references and BigInt safely', () => 
   assert.match(res.text, /Circular/)
 })
 
+test('structured-truncate keeps what toJSON() says while it shortens the rest', () => {
+  const res = compactStructuredValue({ at: new Date(0), own: { toJSON: () => ({ id: 7 }) }, notes: 'word '.repeat(4000) }, 1024)
+  assert.equal(res.stage, 1)
+  assert.equal(res.value.at, '1970-01-01T00:00:00.000Z')
+  assert.equal(res.value.own.id, 7)
+})
+
 test('structured-truncate writes an object that is used twice in full both times', () => {
   const meta = { repo: 'DS-Bot' }
   assert.equal(compactStructuredValue({ a: meta, b: meta }, 65536).text, '{"a":{"repo":"DS-Bot"},"b":{"repo":"DS-Bot"}}')

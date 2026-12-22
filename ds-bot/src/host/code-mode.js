@@ -275,7 +275,7 @@ export class CodeModeExecutor {
             return {
               code: 'CODE_MODE_RECURSION',
               message: toolName === 'tool_search'
-                ? 'tool_search is a top-level tool; inside a script use searchTools(query), describeTool(name), or ALL_TOOLS directly.'
+                ? 'Inside a script, call tool_search({ query }) without "tools.", or use searchTools(query), describeTool(name) or ALL_TOOLS.'
                 : `${toolName} cannot be called inside a running script.`,
             }
           }

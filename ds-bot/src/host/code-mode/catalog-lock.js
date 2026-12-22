@@ -35,6 +35,7 @@ export const CONTROL_PLANE_TOOLS = new Set([
   'group_todo',
   // Scheduling, planning, packs, skills and subagent control
   'schedule_create',
+  'group_schedule_create',
   'todo_write',
   'create_goal',
   'update_goal',

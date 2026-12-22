@@ -226,6 +226,8 @@ function applyStage1(value, opts, seen = new Set()) {
   if (seen.has(value)) return '[Circular]'
   seen.add(value)
   try {
+    const own = typeof value.toJSON === 'function' ? value.toJSON() : value
+    if (own !== value) return applyStage1(own, opts, seen)
     if (Array.isArray(value)) {
       return value.map(item => applyStage1(item, opts, seen))
     }
