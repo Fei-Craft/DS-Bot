@@ -5,7 +5,7 @@
 // arbitrary untrusted shell scripts in the background.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { lstat as lstatAsync, readdir as readdirAsync, readFile as readFileAsync, readlink as readlinkAsync, stat as statAsync } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
@@ -30,6 +30,7 @@ const SAFE_GIT_ARGS = [
   '-c', 'core.pager=cat',
   '-c', 'diff.external=false',
   '-c', 'protocol.ext.allow=never',
+  '-c', 'submodule.recurse=false',
 ]
 const IS_WINDOWS_HOST = process.platform === 'win32'
 function safeGitEnv() {
@@ -109,7 +110,7 @@ function splitRawPath(rawPath) {
 // un-normalized path BEFORE collapsing `..`, so `symlink/..` traverses the symlink's real
 // parent (matching OS `chdir`/`open` semantics) instead of lexically collapsing inside workspace,
 // and DANGLING symlinks resolve to their true destination instead of looking like new files.
-export function resolvePathThroughSymlinks(targetPath, { baseDir = null, maxHops = 40 } = {}) {
+export function resolvePathThroughSymlinks(targetPath, { baseDir = null, maxHops = 40, visitedPaths = null } = {}) {
   const rawTarget = String(targetPath ?? '').trim()
   const rawBase = (typeof baseDir === 'string' && baseDir.trim() !== '') ? baseDir.trim() : null
   if (rawTarget === '' || hasUnsafeColonPath(rawTarget) || (rawBase && hasUnsafeColonPath(rawBase))) return null
@@ -157,11 +158,19 @@ export function resolvePathThroughSymlinks(targetPath, { baseDir = null, maxHops
         return null
       }
       if (hasUnsafeColonPath(linkTarget)) return null
+      const remaining = parts.slice(idx + 1)
       const expandedRaw = joinRawPath(dirname(candidate), linkTarget)
+      if (Array.isArray(visitedPaths)) {
+        const cleanTail = remaining.filter(p => p && p !== '.')
+        visitedPaths.push(candidate)
+        if (cleanTail.length > 0) visitedPaths.push(join(candidate, ...cleanTail))
+        visitedPaths.push(expandedRaw)
+        if (cleanTail.length > 0) visitedPaths.push(joinRawPath(expandedRaw, cleanTail.join(sep)))
+      }
       const splitLink = splitRawPath(expandedRaw)
       root = splitLink.root
       walked = root
-      parts = [...splitLink.parts, ...parts.slice(idx + 1)]
+      parts = [...splitLink.parts, ...remaining]
       idx = 0
       continue
     }
@@ -205,9 +214,45 @@ export function isPathInsideRoots(targetPath, roots = [], { baseDir = null } = {
   })
 }
 
+function isNormalizedInsideDir(cmpTarget, cmpDir) {
+  if (!cmpTarget || !cmpDir) return false
+  if (cmpTarget === cmpDir) return true
+  const prefix = cmpDir.endsWith(sep) ? cmpDir : cmpDir + sep
+  return cmpTarget.startsWith(prefix)
+}
+
+function collectEnclosingGitMetaDirs(anchorDir) {
+  const dirs = new Set()
+  const found = findEnclosingGitDotPath(anchorDir)
+  if (!found) return dirs
+  const addGitDirAndCommon = (gitDir) => {
+    if (!gitDir) return
+    const realGitDir = safeRealpath(gitDir)
+    dirs.add(realGitDir)
+    const commonDirFile = join(realGitDir, 'commondir')
+    if (existsSync(commonDirFile)) {
+      try {
+        const commonRel = readFileSync(commonDirFile, 'utf8').trim()
+        if (commonRel !== '') dirs.add(safeRealpath(resolve(realGitDir, commonRel)))
+      } catch {}
+    }
+  }
+  const gitDir = resolveGitDirPointer(found.dotGit, found.repoRoot, 0)
+  addGitDirAndCommon(gitDir)
+  try {
+    if (lstatSync(found.dotGit).isSymbolicLink() && statSync(found.dotGit).isFile()) {
+      const realDotGit = realpathSync(found.dotGit)
+      addGitDirAndCommon(resolveGitDirPointer(realDotGit, dirname(realDotGit), 0))
+    }
+  } catch {}
+  return dirs
+}
+
 // Blocks autonomous file writes to `.git/` metadata, `.gitattributes`, and `.gitmodules`
-// (including through symlinks or `symlink/..` pointing to non-existent/dangling targets inside `.git/`),
-// so an autonomy turn can never plant Git hooks, clean/smudge filters, or `.git/config` overrides.
+// (including through symlinks or `symlink/..` pointing to non-existent/dangling targets inside `.git/`,
+// intermediate `.git` hops when `.git` itself is a symlink to another directory, or direct writes
+// into an enclosing repo's resolved `gitDir`/`commondir`), so an autonomy turn can never plant Git
+// hooks, clean/smudge filters, or `.git/config` overrides.
 export function isGitMetadataPath(targetPath, { baseDir = null } = {}) {
   if (typeof targetPath !== 'string' || targetPath.trim() === '') return false
   const trimmed = targetPath.trim()
@@ -216,20 +261,36 @@ export function isGitMetadataPath(targetPath, { baseDir = null } = {}) {
     ? resolvePathThroughSymlinks(baseDir.trim())
     : null
   if (typeof baseDir === 'string' && baseDir.trim() !== '' && resolvedBase === null) return true
-  const throughSymlinks = resolvePathThroughSymlinks(trimmed, { baseDir: resolvedBase })
+  const visitedPaths = []
+  const throughSymlinks = resolvePathThroughSymlinks(trimmed, { baseDir: resolvedBase, visitedPaths })
   // Fail closed when symlink expansion hits a loop, invalid `..` tail, or unreadable link.
   if (throughSymlinks === null) return true
   const lexical = resolvedBase ? resolve(resolvedBase, trimmed) : resolve(trimmed)
-  const candidates = [lexical, throughSymlinks]
+  const candidates = [lexical, throughSymlinks, ...visitedPaths]
+  let realTarget = null
   try {
-    const real = safeRealpath(throughSymlinks)
-    if (real && !candidates.includes(real)) candidates.push(real)
+    realTarget = safeRealpath(throughSymlinks)
+    if (realTarget && !candidates.includes(realTarget)) candidates.push(realTarget)
   } catch {}
   for (const candidate of candidates) {
     const parts = candidate.replace(/\\/g, '/').split('/').filter(Boolean).map(p => p.toLowerCase())
     if (parts.includes('.git')) return true
     const baseName = parts.at(-1) ?? ''
     if (baseName === '.gitattributes' || baseName === '.gitmodules') return true
+  }
+  const cmpTargets = [normalizePathForCompare(throughSymlinks), normalizePathForCompare(lexical)]
+  if (realTarget && realTarget !== throughSymlinks) cmpTargets.push(normalizePathForCompare(realTarget))
+  for (const vp of visitedPaths) {
+    cmpTargets.push(normalizePathForCompare(resolve(vp)))
+  }
+  const anchors = new Set()
+  if (resolvedBase) anchors.add(resolvedBase)
+  anchors.add(dirname(throughSymlinks))
+  for (const anchor of anchors) {
+    for (const metaDir of collectEnclosingGitMetaDirs(anchor)) {
+      const cmpMeta = normalizePathForCompare(metaDir)
+      if (cmpTargets.some(t => isNormalizedInsideDir(t, cmpMeta))) return true
+    }
   }
   return false
 }
@@ -511,30 +572,163 @@ function isGitConfigTextSafe(cfgText, cfgDir, visited, depth = 0) {
   return true
 }
 
-function inspectGitDirConfigsSafe(gitDir) {
+const MAX_GIT_MODULES_ENTRIES = 512
+const MAX_GIT_MODULES_DEPTH = 10
+
+function inspectGitModulesTreeSafe(modulesDir, visitedDirs, depth) {
+  if (!existsSync(modulesDir)) return true
+  let rootSt
+  try { rootSt = statSync(modulesDir) } catch { return false }
+  if (!rootSt.isDirectory()) return false
+  const seenTreeDirs = new Set()
+  let visitedEntries = 0
+  const queue = [{ dir: modulesDir, relDepth: 0 }]
+  while (queue.length > 0) {
+    if (visitedEntries >= MAX_GIT_MODULES_ENTRIES) return false
+    const { dir, relDepth } = queue.shift()
+    let realDir
+    try { realDir = realpathSync(dir) } catch { return false }
+    if (seenTreeDirs.has(realDir)) continue
+    seenTreeDirs.add(realDir)
+    let entries
+    try { entries = readdirSync(realDir) } catch { return false }
+    for (const name of entries) {
+      visitedEntries += 1
+      if (visitedEntries > MAX_GIT_MODULES_ENTRIES) return false
+      const childPath = join(realDir, name)
+      let childSt
+      try { childSt = statSync(childPath) } catch { return false }
+      if (!childSt.isDirectory()) {
+        if (name === 'config' || name === 'config.worktree') {
+          let realCfg
+          try { realCfg = realpathSync(childPath) } catch { return false }
+          let cfgText
+          try { cfgText = readFileSync(realCfg, 'utf8') } catch { return false }
+          const cfgVisited = new Set([realCfg])
+          if (!isGitConfigTextSafe(cfgText, dirname(realCfg), cfgVisited, 0)) return false
+        }
+        continue
+      }
+      const looksLikeGitDir = existsSync(join(childPath, 'config'))
+        || existsSync(join(childPath, 'config.worktree'))
+        || existsSync(join(childPath, 'HEAD'))
+        || existsSync(join(childPath, 'commondir'))
+      if (looksLikeGitDir) {
+        if (!inspectGitDirConfigsSafe(childPath, visitedDirs, depth + 1)) return false
+        continue
+      }
+      if (relDepth >= MAX_GIT_MODULES_DEPTH) return false
+      queue.push({ dir: childPath, relDepth: relDepth + 1 })
+    }
+  }
+  return true
+}
+
+function inspectGitDirConfigsSafe(gitDir, visitedDirs = new Set(), depth = 0) {
+  if (depth > 8) return false
   let dirSt
   try { dirSt = statSync(gitDir) } catch { return false }
   if (!dirSt.isDirectory()) return false
-  const configPaths = [join(gitDir, 'config'), join(gitDir, 'config.worktree')]
-  const commonDirFile = join(gitDir, 'commondir')
-  if (existsSync(commonDirFile)) {
-    const commonRel = readFileSync(commonDirFile, 'utf8').trim()
-    if (commonRel === '') return false
-    const resolvedCommon = resolve(gitDir, commonRel)
-    let commonSt
-    try { commonSt = statSync(resolvedCommon) } catch { return false }
-    if (!commonSt.isDirectory()) return false
-    configPaths.push(join(resolvedCommon, 'config'))
-  }
-  const visited = new Set()
+  let realGitDir
+  try { realGitDir = realpathSync(gitDir) } catch { return false }
+  if (visitedDirs.has(realGitDir)) return true
+  visitedDirs.add(realGitDir)
+  const configPaths = [join(realGitDir, 'config'), join(realGitDir, 'config.worktree')]
+  const visitedCfg = new Set()
   for (const cfgPath of configPaths) {
     if (!existsSync(cfgPath)) continue
     let realCfg = cfgPath
     try { realCfg = realpathSync(cfgPath) } catch { return false }
-    if (visited.has(realCfg)) continue
-    visited.add(realCfg)
-    const cfg = readFileSync(realCfg, 'utf8')
-    if (!isGitConfigTextSafe(cfg, dirname(realCfg), visited, 0)) return false
+    if (visitedCfg.has(realCfg)) continue
+    visitedCfg.add(realCfg)
+    let cfg
+    try { cfg = readFileSync(realCfg, 'utf8') } catch { return false }
+    if (!isGitConfigTextSafe(cfg, dirname(realCfg), visitedCfg, 0)) return false
+  }
+  const commonDirFile = join(realGitDir, 'commondir')
+  if (existsSync(commonDirFile)) {
+    let commonRel
+    try { commonRel = readFileSync(commonDirFile, 'utf8').trim() } catch { return false }
+    if (commonRel === '') return false
+    const resolvedCommon = resolve(realGitDir, commonRel)
+    if (!inspectGitDirConfigsSafe(resolvedCommon, visitedDirs, depth + 1)) return false
+  }
+  const modulesDir = join(realGitDir, 'modules')
+  if (existsSync(modulesDir)) {
+    if (!inspectGitModulesTreeSafe(modulesDir, visitedDirs, depth + 1)) return false
+  }
+  return true
+}
+
+function inspectGitmodulesWorktreeConfigsSafe(repoRoot, visitedDirs, visitedFiles = new Set(), depth = 0) {
+  if (depth > 4) return false
+  const gitmodulesPath = join(repoRoot, '.gitmodules')
+  if (!existsSync(gitmodulesPath)) return true
+  let st
+  try { st = statSync(gitmodulesPath) } catch { return false }
+  if (!st.isFile()) return false
+  let realFile
+  try { realFile = realpathSync(gitmodulesPath) } catch { return false }
+  if (visitedFiles.has(realFile)) return true
+  visitedFiles.add(realFile)
+  let rawText
+  try { rawText = readFileSync(realFile, 'utf8') } catch { return false }
+  const rawLines = rawText.split(/\r?\n/)
+  const lines = []
+  let acc = ''
+  for (const rawLine of rawLines) {
+    acc = acc !== '' ? acc + rawLine : rawLine
+    if (/(?:^|[^\\])(?:\\\\)*\\$/.test(acc)) {
+      acc = acc.slice(0, -1)
+      continue
+    }
+    lines.push(acc)
+    acc = ''
+  }
+  if (acc !== '') lines.push(acc)
+  let section = ''
+  const subPaths = []
+  for (const line of lines) {
+    let rest = line.trim()
+    while (rest !== '' && !rest.startsWith('#') && !rest.startsWith(';')) {
+      if (rest.startsWith('[')) {
+        const parsedHeader = parseGitConfigHeader(rest)
+        if (!parsedHeader) return false
+        section = parsedHeader.section
+        rest = parsedHeader.remainder
+        continue
+      }
+      const eqIdx = rest.indexOf('=')
+      const key = (eqIdx === -1 ? rest : rest.slice(0, eqIdx)).trim().toLowerCase()
+      let val = 'true'
+      if (eqIdx !== -1) {
+        const parsedVal = normalizeGitConfigValue(rest.slice(eqIdx + 1))
+        if (parsedVal.unclosed) return false
+        val = parsedVal.value
+      }
+      rest = ''
+      if (section === 'submodule' && key === 'path' && val !== '') {
+        subPaths.push(val)
+      }
+    }
+  }
+  for (const subPath of subPaths) {
+    const subWorktreeDir = resolve(repoRoot, subPath)
+    const subDotGit = join(subWorktreeDir, '.git')
+    if (!existsSync(subDotGit)) continue
+    const subGitDir = resolveGitDirPointer(subDotGit, subWorktreeDir, 0)
+    if (!subGitDir) return false
+    if (!inspectGitDirConfigsSafe(subGitDir, visitedDirs, depth + 1)) return false
+    try {
+      if (lstatSync(subDotGit).isSymbolicLink() && statSync(subDotGit).isFile()) {
+        const realSubDotGit = realpathSync(subDotGit)
+        const altSubGitDir = resolveGitDirPointer(realSubDotGit, dirname(realSubDotGit), 0)
+        if (altSubGitDir && altSubGitDir !== subGitDir && !inspectGitDirConfigsSafe(altSubGitDir, visitedDirs, depth + 1)) return false
+      }
+    } catch {
+      return false
+    }
+    if (!inspectGitmodulesWorktreeConfigsSafe(subWorktreeDir, visitedDirs, visitedFiles, depth + 1)) return false
   }
   return true
 }
@@ -560,7 +754,7 @@ function resolveGitDirPointer(entryPath, baseDir, depth = 0) {
 // discovery) to locate an enclosing `.git` directory or linked-worktree `.git` file.
 function findEnclosingGitDotPath(dir) {
   if (typeof dir !== 'string' || dir.trim() === '') return null
-  let cur = safeRealpath(dir.trim())
+  let cur = resolvePathThroughSymlinks(dir.trim()) ?? safeRealpath(dir.trim())
   while (true) {
     const dotGit = join(cur, '.git')
     if (existsSync(dotGit)) return { repoRoot: cur, dotGit }
@@ -571,21 +765,23 @@ function findEnclosingGitDotPath(dir) {
   return null
 }
 
-// Checks whether the enclosing Git repository's `.git/config` (or linked worktree
-// `config.worktree` / `commondir/config`, symlinked `.git` pointer file, or an explicit `--git-dir`)
+// Checks whether the enclosing Git repository's `.git/config` (including linked worktree
+// `config.worktree` / `commondir/config`, initialized submodule `.git/modules/**/config` and
+// `.gitmodules` worktree pointers, symlinked `.git` pointer files, or an explicit `--git-dir`)
 // defines repo-controlled executable monitors, external diffs, textconv/clean/smudge filters,
 // custom hooksPath, or includes. Fails closed on unparsed or malformed `.git` pointers.
 export function isGitRepoConfigSafe(dir) {
   if (typeof dir !== 'string' || dir.trim() === '') return true
   const cur = safeRealpath(dir.trim())
+  const visitedDirs = new Set()
   // Handle an explicit `--git-dir` pointing directly at a Git directory OR a `gitdir:` pointer file.
   try {
     const curSt = statSync(cur)
     if (curSt.isFile()) {
       const explicitGitDir = resolveGitDirPointer(cur, dirname(cur), 0)
-      if (explicitGitDir && !inspectGitDirConfigsSafe(explicitGitDir)) return false
+      if (explicitGitDir && !inspectGitDirConfigsSafe(explicitGitDir, visitedDirs, 0)) return false
     } else if (curSt.isDirectory() && existsSync(join(cur, 'config')) && existsSync(join(cur, 'HEAD'))) {
-      if (!inspectGitDirConfigsSafe(cur)) return false
+      if (!inspectGitDirConfigsSafe(cur, visitedDirs, 0)) return false
     }
   } catch {
     return false
@@ -595,14 +791,15 @@ export function isGitRepoConfigSafe(dir) {
   try {
     const gitDir = resolveGitDirPointer(found.dotGit, found.repoRoot, 0)
     if (!gitDir) return false
-    if (!inspectGitDirConfigsSafe(gitDir)) return false
+    if (!inspectGitDirConfigsSafe(gitDir, visitedDirs, 0)) return false
     // If `.git` itself is a symlink to a `gitdir:` pointer file, also inspect relative resolution
     // against the symlink target's own directory when it differs and resolves to a directory.
     if (lstatSync(found.dotGit).isSymbolicLink() && statSync(found.dotGit).isFile()) {
       const realDotGit = realpathSync(found.dotGit)
       const altGitDir = resolveGitDirPointer(realDotGit, dirname(realDotGit), 0)
-      if (altGitDir && altGitDir !== gitDir && !inspectGitDirConfigsSafe(altGitDir)) return false
+      if (altGitDir && altGitDir !== gitDir && !inspectGitDirConfigsSafe(altGitDir, visitedDirs, 0)) return false
     }
+    if (!inspectGitmodulesWorktreeConfigsSafe(found.repoRoot, visitedDirs, new Set(), 0)) return false
     return true
   } catch {
     return false
@@ -662,12 +859,16 @@ export async function inspectWorkspacePresence(workDir, { nowMs = Date.now(), re
         headSha = null
       }
       try {
-        // Use `--untracked-files=all` + `core.quotePath=false` and normalize repo-root-relative
-        // porcelain paths into `root`-relative POSIX paths so new untracked subdirectories and
-        // monorepo subdirectory `workDir`s match `createdFiles` and `lstatSync` accurately.
+        // Use `--untracked-files=all` + `--ignore-submodules=all` + `core.quotePath=false` so
+        // Git never spawns child submodule `git status` processes (which ignore parent `-c` flags),
+        // and normalize repo-root-relative porcelain paths into `root`-relative POSIX paths.
         const { stdout } = await execFileAsync(
           'git',
-          [...SAFE_GIT_ARGS, '-c', 'core.quotePath=false', 'status', '--porcelain=v1', '--untracked-files=all', '--', '.'],
+          [
+            ...SAFE_GIT_ARGS,
+            '-c', 'core.quotePath=false',
+            'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=all', '--', '.',
+          ],
           gitOpts,
         )
         const normalizedDirty = []

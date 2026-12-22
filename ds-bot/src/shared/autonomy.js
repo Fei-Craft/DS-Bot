@@ -1146,7 +1146,7 @@ const SORT_SAFE_BOOL_FLAGS = new Set([
 ])
 const SORT_SAFE_VALUE_FLAGS = new Set(['-k', '--key', '-t', '--field-separator', '-S', '--buffer-size'])
 const TREE_SAFE_BOOL_FLAGS = new Set([
-  '-a', '-d', '-l', '-f', '-x', '-i', '-q', '-N', '-Q', '-p', '-u', '-g', '-s', '-h', '--si',
+  '-a', '-d', '-f', '-x', '-i', '-q', '-N', '-Q', '-p', '-u', '-g', '-s', '-h', '--si',
   '-D', '-F', '-v', '-r', '-t', '-c', '-U', '-C', '-n', '--dirsfirst', '--noreport', '--gitignore', '--prune', '-J',
 ])
 const TREE_SAFE_VALUE_FLAGS = new Set(['-L', '-P', '-I', '-H', '-T'])

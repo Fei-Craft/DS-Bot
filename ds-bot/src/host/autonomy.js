@@ -3453,6 +3453,7 @@ export function install(rt) {
     if (row.source === 'memory') {
       const memCheck = await scanBotMemoryCommitments({ home: rt.home, botId: bot.id, nowMs })
       if (disposed || db !== conn) throw stale('Host closed while validating proposal.')
+      assertWriteLease('autonomy-answer')
       if (memCheck.readable !== true) {
         throw refused('Could not verify that memory commitment is still active.')
       }
@@ -4185,17 +4186,16 @@ export function install(rt) {
         })
         let artifactsMap = new Map()
         try { artifactsMap = loadAutonomyArtifactsMap(ensureDb({ write: false }), wsDir) } catch {}
-        if (active.proposalApproved === true && rootBase.pendingCapture !== true) {
-          // For roots already snapshotted at human approval time, do NOT deadlock on static
-          // `scanTruncated` or pre-existing `gitStatusIndeterminate`; still fail closed if
-          // `gitStatusIndeterminate` newly flips from false -> true mid-turn.
-          if (liveWs.gitStatusIndeterminate === true && rootBase.gitStatusIndeterminate !== true) {
-            humanEditedDuringTurn = true
-          }
-        } else {
-          if (liveWs.gitStatusIndeterminate === true || (!liveWs.isGitRepo && liveWs.scanTruncated === true)) {
-            humanEditedDuringTurn = true
-          }
+        if (liveWs.gitStatusIndeterminate === true) {
+          // Whenever Git status is indeterminate (unsafe config, failed git status, or >4096
+          // truncated dirty files), B3 CANNOT verify mid-turn human non-interference — ALWAYS
+          // fail closed even on approved turns so edits outside the 4096 window are never missed.
+          humanEditedDuringTurn = true
+        } else if (active.proposalApproved === true && rootBase.pendingCapture !== true) {
+          // For roots already snapshotted at human approval time with deterministic Git status
+          // (or non-Git roots), do NOT deadlock on static BFS `scanTruncated`.
+        } else if (!liveWs.isGitRepo && liveWs.scanTruncated === true) {
+          humanEditedDuringTurn = true
         }
         if (!humanEditedDuringTurn && rootBase.pendingCapture === true) {
           // Uncaptured/newly-added/corrupted roots NEVER silently absorb pre-existing human dirty

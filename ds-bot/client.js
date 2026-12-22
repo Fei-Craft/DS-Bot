@@ -73663,7 +73663,6 @@ var SORT_SAFE_VALUE_FLAGS = /* @__PURE__ */ new Set(["-k", "--key", "-t", "--fie
 var TREE_SAFE_BOOL_FLAGS = /* @__PURE__ */ new Set([
   "-a",
   "-d",
-  "-l",
   "-f",
   "-x",
   "-i",

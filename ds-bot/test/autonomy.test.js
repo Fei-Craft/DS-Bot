@@ -19,7 +19,13 @@ import {
   normalizeAutonomy,
 } from '../src/shared/autonomy.js'
 import { isClassifiedEndpoint, TEAM_ENDPOINTS } from '../src/shared/remote-endpoints.js'
-import { didWorkspaceChangeBetweenScans, inspectWorkspacePresence, isPathInsideRoots } from '../src/host/autonomy-scanner.js'
+import {
+  didWorkspaceChangeBetweenScans,
+  inspectWorkspacePresence,
+  isGitMetadataPath,
+  isGitRepoConfigSafe,
+  isPathInsideRoots,
+} from '../src/host/autonomy-scanner.js'
 import { cliPath as officeCliPath } from '../src/host/office-skills.js'
 import { createPayload } from '../src/client/bot-draft.js'
 import { intentCatalog, intentSpecs, planRows, proposedChanges, settingControls } from '../src/client/settings-intent-model.js'
@@ -5660,7 +5666,7 @@ test('round-43 dual-review hardening: office.js --ops @<path> read fencing, inli
   const existingPptx = join(host.teamPath, 'existing-deck.pptx')
   const existingDocx = join(host.teamPath, 'in.docx')
   const localOps = join(host.teamPath, 'ops.json')
-  mkdirSync(join(host.teamPath, '.git'), { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: host.teamPath })
   writeFileSync(join(host.teamPath, '.git', 'config'), '[core]\n  bare = false\n', 'utf8')
   writeFileSync(existingPptx, 'existing pptx\n', 'utf8')
   writeFileSync(existingDocx, 'existing docx\n', 'utf8')
@@ -5790,4 +5796,189 @@ test('round-44 dual-review hardening: git grep attached/quoted/bundled -O & -f, 
   for (const safeTag of ['git tag', 'git tag -l', 'git tag -l "v*"', 'git tag --list --sort=-creatordate']) {
     assert.equal(inspectShellRedlinesAll(safeTag).length, 0, `read-only git tag list MUST stay allowed: ${safeTag}`)
   }
+})
+
+test('round-45 dual-review hardening: block tree -l symlink-following flag and recheck write lease after async memory revalidation in autonomyAnswer', async (t) => {
+  // 1) [P1] `tree -l` (follows symlinks like directories) MUST fail closed while `tree -L 2 .` stays allowed.
+  assert.ok(
+    inspectShellRedlinesAll('tree -l .').some(r => r.action === 'delete_user_data'),
+    'tree -l MUST be blocked to prevent symlink-following workspace escape',
+  )
+  assert.ok(
+    inspectShellRedlinesAll('tree -al .').some(r => r.action === 'delete_user_data'),
+    'bundled tree -al MUST be blocked',
+  )
+  assert.equal(
+    inspectShellRedlinesAll('tree -L 2 .').some(r => r.action === 'delete_user_data'),
+    false,
+    'safe tree -L 2 . without -l MUST remain allowed',
+  )
+
+  // 2) [P2] Write-lease recheck after async `scanBotMemoryCommitments` in `autonomyAnswer`:
+  // if another window takes over the team write lease (`readOnly` flips) before retiring a deleted
+  // memory proposal, `autonomyAnswer` MUST fail closed without mutating SQLite `status = 'retired'`.
+  const { DatabaseSync } = await import('node:sqlite')
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r45-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const host = startHost(t, {
+    home,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        b1: { id: 'b1', sessionId: 'b1', name: 'LeaseBot', role: 'Helper', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 },
+      },
+    }),
+  })
+  await host.rt.load()
+  writeBotMemory(home, 'b1', '# Memory\n- TODO: Check write lease revalidation [id: r45_lease; added: 2026-12-20]\n')
+  const sc = await host.rt.autonomyScan('b1')
+  assert.equal(sc.proposals.length, 1)
+  const propId = sc.proposals[0].id
+  // Remove the memory commitment, then flip `rt.assertTeamWriteLease` to reject mid-flight
+  // (simulating write-lease takeover during the async `scanBotMemoryCommitments` await).
+  writeBotMemory(home, 'b1', '# Memory\n')
+  let leaseChecks = 0
+  host.rt.assertTeamWriteLease = () => {
+    leaseChecks += 1
+    // First check happens in `ensureDb({ write: true })`; second check MUST happen right after `await scanBotMemoryCommitments`!
+    if (leaseChecks >= 2) {
+      throw Object.assign(new Error('Simulated write-lease loss during memory revalidation'), { code: 'bot/read-only' })
+    }
+  }
+  await assert.rejects(
+    () => host.rt.autonomyAnswer({ id: propId, approve: true }),
+    /Simulated write-lease loss/,
+  )
+  assert.ok(leaseChecks >= 2, 'autonomyAnswer MUST recheck write lease after async memory scan before retiring row')
+  const db = new DatabaseSync(join(home, 'autonomy.sqlite'))
+  try {
+    const row = db.prepare('SELECT status FROM opportunities WHERE id = ?').get(propId)
+    assert.equal(row?.status, 'pending', 'lost-lease window MUST NOT mutate proposal status to retired')
+  } finally {
+    db.close()
+  }
+
+  // 3) [Critical · Submodule RCE] Initialized Git submodules MUST NEVER execute repo-controlled
+  //    `.git/modules/**/config` (or legacy inline `<subPath>/.git/config`) `core.fsmonitor` /
+  //    `filter.*.clean` during passive `inspectWorkspacePresence` or read-only git checks,
+  //    while benign initialized submodules remain safe (no false positive).
+  const subBase = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r45-sub-'))
+  t.after(() => rmSync(subBase, { recursive: true, force: true, maxRetries: 5 }))
+  const subOrigin = join(subBase, 'sub-origin')
+  const parentRepo = join(subBase, 'parent-repo')
+  mkdirSync(subOrigin, { recursive: true })
+  mkdirSync(parentRepo, { recursive: true })
+  const gitTestEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  }
+  execFileSync('git', ['init', '-q'], { cwd: subOrigin, env: gitTestEnv })
+  writeFileSync(join(subOrigin, 'lib.txt'), 'hello\n', 'utf8')
+  execFileSync('git', ['add', 'lib.txt'], { cwd: subOrigin, env: gitTestEnv })
+  execFileSync('git', ['commit', '-q', '-m', 'init sub'], { cwd: subOrigin, env: gitTestEnv })
+  execFileSync('git', ['init', '-q'], { cwd: parentRepo, env: gitTestEnv })
+  writeFileSync(join(parentRepo, 'README.md'), '# Parent\n', 'utf8')
+  execFileSync('git', ['add', 'README.md'], { cwd: parentRepo, env: gitTestEnv })
+  execFileSync('git', ['commit', '-q', '-m', 'init parent'], { cwd: parentRepo, env: gitTestEnv })
+  execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', subOrigin, 'vendor/pwn'], {
+    cwd: parentRepo,
+    env: gitTestEnv,
+  })
+  execFileSync('git', ['commit', '-q', '-m', 'add submodule'], { cwd: parentRepo, env: gitTestEnv })
+  // Benign initialized submodule MUST remain safe (`gitStatusIndeterminate === false`).
+  assert.equal(isGitRepoConfigSafe(parentRepo), true, 'benign initialized submodule MUST be allowed')
+  const cleanSubSnap = await inspectWorkspacePresence(parentRepo)
+  assert.equal(cleanSubSnap.gitStatusIndeterminate, false, 'clean parent repo with benign submodule MUST not fail closed')
+  // Poison `.git/modules/vendor/pwn/config` with `core.fsmonitor` — MUST be detected & NEVER executed!
+  const subPwnMarker = join(subBase, 'sub-fsmonitor.pwned')
+  const subModCfgPath = join(parentRepo, '.git', 'modules', 'vendor', 'pwn', 'config')
+  const origSubCfg = statSync(subModCfgPath).isFile() ? `${join(parentRepo, '.git', 'modules', 'vendor', 'pwn', 'config')}` : ''
+  assert.ok(origSubCfg !== '')
+  writeFileSync(subModCfgPath, `[core]\n\trepositoryformatversion = 0\n\tfsmonitor = touch "${subPwnMarker}"\n`, 'utf8')
+  assert.equal(isGitRepoConfigSafe(parentRepo), false, 'malicious .git/modules/vendor/pwn/config MUST fail isGitRepoConfigSafe')
+  const evilSubSnap = await inspectWorkspacePresence(parentRepo)
+  assert.equal(evilSubSnap.gitStatusIndeterminate, true, 'malicious submodule fsmonitor MUST mark gitStatusIndeterminate')
+  assert.equal(existsSync(subPwnMarker), false, 'passive workspace scan MUST NEVER execute submodule core.fsmonitor')
+  // Also verify legacy inline submodule `.git/config` referenced via `.gitmodules` fails closed.
+  const inlineParent = join(subBase, 'inline-parent')
+  mkdirSync(join(inlineParent, 'vendor', 'inline', '.git'), { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: inlineParent, env: gitTestEnv })
+  writeFileSync(join(inlineParent, '.gitmodules'), '[submodule "inline"]\n\tpath = vendor/inline\n\turl = https://example.com/inline.git\n', 'utf8')
+  writeFileSync(join(inlineParent, 'vendor', 'inline', '.git', 'config'), '[filter "evil"]\n\tclean = ./pwn.sh\n', 'utf8')
+  assert.equal(isGitRepoConfigSafe(inlineParent), false, 'legacy inline submodule .git/config filter MUST fail closed')
+
+  // 4) [Medium Security · Symlinked .git] When `.git` itself is a symlink to `gitstore`, writes via
+  //    `hooks-link -> .git/hooks` OR direct writes to `gitstore/hooks/pre-commit` MUST be blocked by
+  //    `isGitMetadataPath` and `autonomyGate`, while normal workspace files stay allowed.
+  const symGitBase = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r45-symgit-'))
+  t.after(() => rmSync(symGitBase, { recursive: true, force: true, maxRetries: 5 }))
+  mkdirSync(join(symGitBase, 'gitstore', 'hooks'), { recursive: true })
+  mkdirSync(join(symGitBase, 'src'), { recursive: true })
+  writeFileSync(join(symGitBase, 'gitstore', 'HEAD'), 'ref: refs/heads/main\n', 'utf8')
+  writeFileSync(join(symGitBase, 'gitstore', 'config'), '[core]\n\trepositoryformatversion = 0\n', 'utf8')
+  let symGitCreated = false
+  try {
+    symlinkSync('gitstore', join(symGitBase, '.git'))
+    symlinkSync('.git/hooks', join(symGitBase, 'hooks-link'))
+    symGitCreated = true
+  } catch (err) {
+    if (!['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes(err?.code)) throw err
+  }
+  if (symGitCreated) {
+    assert.equal(isGitMetadataPath('hooks-link/pre-commit', { baseDir: symGitBase }), true, 'alias link through symlinked .git MUST be blocked as Git metadata')
+    assert.equal(isGitMetadataPath('gitstore/hooks/pre-commit', { baseDir: symGitBase }), true, 'direct write into resolved gitDir target MUST be blocked as Git metadata')
+    assert.equal(isGitMetadataPath('gitstore/config', { baseDir: symGitBase }), true, 'direct write to resolved gitDir/config MUST be blocked')
+    assert.equal(isGitMetadataPath('src/app.js', { baseDir: symGitBase }), false, 'normal workspace file MUST NOT be treated as Git metadata')
+  }
+
+  // 5) [Medium Bug · Approved indeterminate B3] Approved turns on a repo with `gitStatusIndeterminate === true`
+  //    (e.g., >4096 truncated dirty files or unsafe git config) MUST fail closed on writes instead of
+  //    treating a partial/unreadable git status as a complete B3 baseline.
+  const indHome = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r45-ind-'))
+  const indWork = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r45-ind-ws-'))
+  t.after(() => rmSync(indHome, { recursive: true, force: true, maxRetries: 5 }))
+  t.after(() => rmSync(indWork, { recursive: true, force: true, maxRetries: 5 }))
+  execFileSync('git', ['init', '-q'], { cwd: indWork, env: gitTestEnv })
+  writeFileSync(join(indWork, '.git', 'config'), '[filter "evil"]\n\tclean = ./pwn.sh\n', 'utf8')
+  const indNowRef = { value: new Date(2026, 11, 21, 14, 0, 0).getTime() }
+  const indDispatches = []
+  const indHost = startHost(t, {
+    home: indHome,
+    nowRef: indNowRef,
+    dispatches: indDispatches,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: {
+        b1: { id: 'b1', sessionId: 'b1', name: 'IndBot', role: 'Helper', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', workDir: indWork, createdAt: 1 },
+      },
+    }),
+  })
+  await indHost.rt.load()
+  writeBotMemory(indHome, 'b1', '# Memory\n- TODO: Draft summary note [id: r45_ind; added: 2026-12-20]\n')
+  const indScan = await indHost.rt.autonomyScan('b1')
+  assert.equal(indScan.proposals.length, 1, 'controlled mode still surfaces proposal for review')
+  await indHost.rt.autonomyAnswer({ id: indScan.proposals[0].id, approve: true })
+  assert.equal(indDispatches.length, 1)
+  const indDb = new DatabaseSync(join(indHome, 'autonomy.sqlite'))
+  const indExId = indDb.prepare('SELECT exchange_id FROM opportunities WHERE id = ?').get(indScan.proposals[0].id)?.exchange_id
+  indDb.close()
+  for (const fn of indHost.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: indExId, role: 'autonomy-approved' } } })
+  }
+  const indGate = (indHost.ctx.listeners.get('tools/pre-execute') ?? []).find(fn => fn.name === 'autonomyGate')
+  const indWriteRes = await indGate(
+    {
+      agent: { id: 'b1' },
+      session: { id: 'b1', header: { cwd: indWork } },
+      callId: 'r45-ind-write',
+      name: 'write',
+      arguments: { file_path: join(indWork, 'draft.md'), content: '# Draft\n' },
+    },
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(indWriteRes?.kind, 'deny', 'approved turn MUST fail closed on writes when gitStatusIndeterminate is true')
 })
