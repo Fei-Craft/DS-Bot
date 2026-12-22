@@ -1312,3 +1312,34 @@ test('scheduled check script retries danger-full-access only when read-only hits
   assert.match(wsRun.error, /no sandbox backend is usable/i)
   assert.deepEqual(seenModes, ['read-only'])
 })
+
+test('a failed delete leaves the check scripts in the schedules store', async (t) => {
+  const ptcRuntime = await createRealPtcRuntime(t)
+  const team = { ...TEAM, rooms: {} }
+  const { home, rt, call } = setupHost(t, { ptcRuntime, team })
+  const created = await call('schedule-create', {
+    mode: 'script',
+    target: 'w1',
+    title: 'Watch the depot',
+    script: 'return { wake: false, summary: "green" };',
+    when: { kind: 'every', minutes: 5 },
+  })
+  assert.equal(created.ok, true)
+
+  const origLease = rt.teamWriteLease
+  const origSave = rt.save
+  const offLease = rt.onBotDelete?.(() => { rt.teamWriteLease = () => undefined })
+  rt.save = options => (options?.required === true
+    ? Promise.reject(Object.assign(new Error('ds-bot lost the state lock to another dsh'), { code: 'ELOCKLOST' }))
+    : origSave(options))
+  try {
+    await assert.rejects(rt.deleteBot('w1'), { code: 'ELOCKLOST' })
+  } finally {
+    offLease?.()
+    rt.teamWriteLease = origLease
+    rt.save = origSave
+  }
+  assert.equal(rt.botOf('w1') !== undefined, true, 'a failed delete keeps the Bot')
+  const store = JSON.parse(readFileSync(join(home, SCRIPT_SCHEDULES_FILE), 'utf8'))
+  assert.equal(store.tasks.filter(task => task.target?.botId === 'w1').length, 1, 'the failed delete must not remove the schedules')
+})
