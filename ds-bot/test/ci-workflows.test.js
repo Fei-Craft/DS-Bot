@@ -204,7 +204,12 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(mergeGuardWf.name, 'PR Merge Guard')
     assert.equal(alphaWf.name, 'Alpha Release')
     assert.equal(cutReleaseWf.name, 'Cut Release')
-    assert.equal(triageWf.permissions.contents, 'read')
+    assert.deepEqual(triageWf.permissions, { contents: 'read' })
+    assert.deepEqual(triageWf.jobs['sync-labels'].permissions, {
+      contents: 'read',
+      issues: 'write',
+      'pull-requests': 'write',
+    })
     assert.ok(pkgWf.on.workflow_call?.inputs?.force_full)
     assert.deepEqual(pkgWf.on.push.branches, ['main'])
     assert.deepEqual(fullLabelWf.on.pull_request.types, ['labeled'])
@@ -396,9 +401,11 @@ describe('CI workflow separation and path classification', () => {
     assert.deepEqual(cutInputs.mode.options, ['stable', 'daily', 'hotfix'])
     assert.equal(cutInputs.auto_publish.default, false)
     assert.equal(cutInputs.source_ref.required, false)
-    for (const step of cutReleaseWf.jobs['cut-release'].steps) {
-      if (typeof step.run === 'string') {
-        assert.doesNotMatch(step.run, /\$\{\{/u, `cut-release.yml step "${step.name}" must pass expressions via env:, not inline in run:`)
+    for (const [jobName, job] of Object.entries(cutReleaseWf.jobs)) {
+      for (const step of job.steps || []) {
+        if (typeof step.run === 'string') {
+          assert.doesNotMatch(step.run, /\$\{\{/u, `cut-release.yml ${jobName} step "${step.name}" must pass expressions via env:, not inline in run:`)
+        }
       }
     }
     const cutAllRuns = Object.values(cutReleaseWf.jobs).flatMap((j) => (j.steps || []).map((s) => s.run || '')).join('\n')
@@ -407,7 +414,7 @@ describe('CI workflow separation and path classification', () => {
     assert.match(cutAllRuns, /git fetch origin main dev --tags --force/u)
     assert.match(cutAllRuns, /--ignore-pr "\$existing_pr"/u)
     assert.match(cutAllRuns, /git ls-remote --exit-code --heads origin "\$TARGET_BRANCH"/u)
-    assert.match(cutAllRuns, /git merge --no-edit "\$BASE_REF"/u)
+    assert.match(cutAllRuns, /git merge --no-edit "\$BASE_SHA"/u)
     assert.match(cutAllRuns, /Hotfix-Source:/u)
     assert.match(cutAllRuns, /Hotfix-Source-Sha:/u)
     assert.doesNotMatch(cutAllRuns, /git push[^\n]*--force/u, 'cut-release.yml must reuse existing release branch and never force-push')
@@ -618,7 +625,7 @@ describe('CI workflow separation and path classification', () => {
 
   it('executes the cut-release.yml branch-creation step verbatim in temp repos: cross-mode reuse rejected both directions, same-mode rerun allowed', () => {
     const cutReleaseWf = loadWorkflow('cut-release.yml')
-    const step = cutReleaseWf.jobs['cut-release'].steps.find((s) => String(s.name || '').startsWith('Create release branch'))
+    const step = cutReleaseWf.jobs['prepare-release'].steps.find((s) => String(s.name || '').startsWith('Create release branch'))
     assert.ok(step?.run, 'cut-release.yml must define the release branch creation step')
 
     // TARGET_TAG feeds ${TARGET_TAG//./\.} which anchors the release-commit regex; without it
@@ -740,19 +747,21 @@ describe('CI workflow separation and path classification', () => {
 
   it('runs the cut-release Milestone gate on the final release branch HEAD (honoring pushed reverts) and guards PR body writes by head SHA (P1-3)', async () => {
     const cutReleaseWf = loadWorkflow('cut-release.yml')
-    const steps = cutReleaseWf.jobs['cut-release'].steps
-    const branchIdx = steps.findIndex((s) => String(s.name || '').startsWith('Create release branch'))
-    const milestoneIdx = steps.findIndex((s) => s.id === 'milestone')
-    const prIdx = steps.findIndex((s) => s.id === 'pr')
-    assert.ok(branchIdx >= 0 && branchIdx < milestoneIdx && milestoneIdx < prIdx, 'Milestone gate must run after the release branch HEAD is final and before the PR step')
-    const milestoneStep = steps[milestoneIdx]
+    const prepareSteps = cutReleaseWf.jobs['prepare-release'].steps
+    const publishSteps = cutReleaseWf.jobs['publish-release'].steps
+    const branchIdx = prepareSteps.findIndex((s) => String(s.name || '').startsWith('Create release branch'))
+    const milestoneIdx = prepareSteps.findIndex((s) => s.id === 'milestone')
+    const prStep = publishSteps.find((s) => s.id === 'pr')
+    assert.ok(branchIdx >= 0 && branchIdx < milestoneIdx, 'Milestone gate must run after the release branch HEAD is final in prepare-release')
+    assert.ok(prStep?.run, 'publish-release must define the PR step')
+    assert.equal(cutReleaseWf.jobs['prepare-release'].outputs?.checked_sha, '${{ steps.milestone.outputs.checked_sha }}')
+    const milestoneStep = prepareSteps[milestoneIdx]
     assert.doesNotMatch(milestoneStep.run, /--head-ref "\$BASE_REF"/u)
     assert.match(milestoneStep.run, /checked_sha="\$\(git rev-parse HEAD\)"/u)
     assert.match(milestoneStep.run, /--head-ref "\$checked_sha"/u)
     assert.match(milestoneStep.run, /--mode collect --base-ref origin\/main --head-ref "\$checked_sha"/u)
     assert.match(milestoneStep.run, /echo "checked_sha=\$checked_sha" >> "\$GITHUB_OUTPUT"/u)
-    const prStep = steps[prIdx]
-    assert.equal(prStep.env?.CHECKED_SHA, '${{ steps.milestone.outputs.checked_sha }}')
+    assert.equal(prStep.env?.CHECKED_SHA, '${{ needs.prepare-release.outputs.checked_sha }}')
     assert.match(prStep.run, /git merge-base --is-ancestor "\$CHECKED_SHA" "\$head_sha"/u)
     assert.match(prStep.run, /git rev-list --count "\$CHECKED_SHA\.\.\$head_sha"/u)
     assert.match(prStep.run, /gh pr view "\$1" --json headRefOid --jq \.headRefOid/u)
@@ -842,7 +851,7 @@ describe('CI workflow separation and path classification', () => {
           GATE_ARGS_OUT: argsOut,
         },
       })
-      const branchRun = runStep(steps[branchIdx])
+      const branchRun = runStep(prepareSteps[branchIdx])
       assert.equal(branchRun.status, 0, `${branchRun.stdout}\n${branchRun.stderr}`)
       const gateRun = runStep(milestoneStep)
       assert.equal(gateRun.status, 0, `${gateRun.stdout}\n${gateRun.stderr}`)
@@ -1267,9 +1276,9 @@ describe('CI workflow separation and path classification', () => {
     assert.doesNotMatch(reconcileRun, /--head-ref HEAD\b/u)
 
     // P1-1: cut-release auto-merge is bound to the verified release HEAD SHA.
-    const cutPrStep = cutReleaseWf.jobs['cut-release'].steps.find((s) => s.id === 'pr')
+    const cutPrStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => s.id === 'pr')
     assert.match(String(cutPrStep?.run || ''), /echo "head_sha=\$head_sha" >> "\$GITHUB_OUTPUT"/u)
-    const autoMergeStep = cutReleaseWf.jobs['cut-release'].steps.find((s) => String(s.run || '').includes('gh pr merge'))
+    const autoMergeStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => String(s.run || '').includes('gh pr merge'))
     assert.equal(autoMergeStep?.env?.HEAD_SHA, '${{ steps.pr.outputs.head_sha }}')
     assert.match(autoMergeStep.run, /gh pr merge "\$PR_NUMBER" --merge --match-head-commit "\$HEAD_SHA"/u)
     assert.doesNotMatch(autoMergeStep.run, /gh pr merge "\$PR_NUMBER" --merge\s*\n/u)
@@ -1288,14 +1297,17 @@ describe('CI workflow separation and path classification', () => {
 
     // P1-4: scripts must be staged into $RUNNER_TEMP/release-tools BEFORE checkout of an older
     // source_ref / release branch, and subsequent steps must invoke $RELEASE_TOOLS_DIR/...
-    const metaStep = cutReleaseWf.jobs['cut-release'].steps.find((s) => s.id === 'meta')
-    const milestoneStep = cutReleaseWf.jobs['cut-release'].steps.find((s) => s.id === 'milestone')
-    const prStep = cutReleaseWf.jobs['cut-release'].steps.find((s) => s.id === 'pr')
-    assert.match(String(metaStep?.run || ''), /cp scripts\/check-release-milestone\.mjs scripts\/release-auto-fixes\.mjs "\$release_tools_dir\/"/u)
+    const metaStep = cutReleaseWf.jobs['prepare-release'].steps.find((s) => s.id === 'meta')
+    const milestoneStep = cutReleaseWf.jobs['prepare-release'].steps.find((s) => s.id === 'milestone')
+    const toolsStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => s.id === 'tools')
+    const prStep = cutReleaseWf.jobs['publish-release'].steps.find((s) => s.id === 'pr')
+    assert.match(String(metaStep?.run || ''), /cp scripts\/check-release-milestone\.mjs scripts\/release-auto-fixes\.mjs scripts\/scan\.mjs "\$release_tools_dir\/"/u)
+    assert.match(String(toolsStep?.run || ''), /cp scripts\/check-release-milestone\.mjs scripts\/release-auto-fixes\.mjs scripts\/scan\.mjs "\$release_tools_dir\/"/u)
     assert.match(String(milestoneStep?.run || ''), /node "\$RELEASE_TOOLS_DIR\/check-release-milestone\.mjs"/u)
-    assert.doesNotMatch(String(milestoneStep?.run || ''), /node scripts\/(?:check-release-milestone|release-auto-fixes)\.mjs/u)
+    assert.doesNotMatch(String(milestoneStep?.run || ''), /node scripts\/(?:check-release-milestone|release-auto-fixes|scan)\.mjs/u)
     assert.match(String(prStep?.run || ''), /node "\$RELEASE_TOOLS_DIR\/release-auto-fixes\.mjs"/u)
-    assert.doesNotMatch(String(prStep?.run || ''), /node scripts\/release-auto-fixes\.mjs/u)
+    assert.match(String(prStep?.run || ''), /node "\$RELEASE_TOOLS_DIR\/scan\.mjs"/u)
+    assert.doesNotMatch(String(prStep?.run || ''), /node scripts\/(?:release-auto-fixes|scan)\.mjs/u)
 
     // P1-2: cut-release rewrites the existing release PR's milestone block through the same
     // Markdown block locator as reconcile-pr (no private regex that also matches fenced examples)
@@ -1492,6 +1504,217 @@ describe('CI workflow separation and path classification', () => {
       const bodyChanged = scenario('body-changed-before-edit', [headSha], { laterBody: '## Release v0.4.14\n\nMaintainer note\n' })
       assert.equal(bodyChanged.edits, 0)
       assert.match(bodyChanged.stdout + bodyChanged.stderr, /::warning::Release PR #4500 body changed/u)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('enforces top-level read-only permissions across all workflows and isolates write jobs in release.yml, cut-release.yml, and pr-triage-labels.yml', () => {
+    const workflowFiles = readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/u.test(f)).sort()
+    assert.ok(workflowFiles.length >= 10, `expected at least 10 workflow files, found ${workflowFiles.length}`)
+
+    const buildOrTestRe = /\bnpm\s+(?:ci|test|run\s+(?:lint|build))\b/u
+    for (const file of workflowFiles) {
+      const wf = loadWorkflow(file)
+      assert.deepEqual(
+        wf.permissions,
+        { contents: 'read' },
+        `${file} must declare minimal top-level permissions: { contents: read }`,
+      )
+
+      for (const [jobName, job] of Object.entries(wf.jobs || {})) {
+        const jobPerms = job.permissions
+        const hasWritePerm =
+          jobPerms === 'write-all' ||
+          (jobPerms && typeof jobPerms === 'object' && Object.values(jobPerms).includes('write'))
+        const jobEnvStr = JSON.stringify(job.env || {})
+        const checkoutSteps = (job.steps || []).filter((s) => String(s.uses || '').startsWith('actions/checkout@'))
+        const usesReleaseBotToken =
+          /secrets\.RELEASE_BOT_TOKEN\s*\|\|/u.test(jobEnvStr) ||
+          checkoutSteps.some((s) => /secrets\.RELEASE_BOT_TOKEN/u.test(String(s.with?.token || '')))
+        const jobRuns = (job.steps || []).map((s) => String(s.run || '')).join('\n')
+
+        if (hasWritePerm || usesReleaseBotToken) {
+          assert.doesNotMatch(
+            jobRuns,
+            buildOrTestRe,
+            `${file} job "${jobName}" has write permissions or RELEASE_BOT_TOKEN and must not run npm ci/test/lint/build`,
+          )
+        }
+      }
+    }
+
+    // release.yml: pack-plugin (read-only) -> publish (contents:read + id-token:write, no environment) -> downloads (isolated plugin artifact)
+    const releaseWf = loadWorkflow('release.yml')
+    const packPlugin = releaseWf.jobs['pack-plugin']
+    const publishJob = releaseWf.jobs.publish
+    const downloadsJob = releaseWf.jobs.downloads
+    assert.ok(packPlugin, 'release.yml must define read-only pack-plugin job')
+    assert.equal(packPlugin.needs, 'validate')
+    assert.equal(packPlugin.permissions, undefined, 'release.yml pack-plugin must inherit top-level contents: read')
+    const packRuns = (packPlugin.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(packRuns, /\bnpm ci\b/u)
+    assert.match(packRuns, /\bnpm test\b/u)
+    assert.match(packRuns, /\bnpm run lint\b/u)
+    assert.match(packRuns, /\bnpm pack\b/u)
+    const packUpload = (packPlugin.steps || []).find((s) => String(s.uses || '').startsWith('actions/upload-artifact@'))
+    assert.equal(packUpload?.with?.name, 'ds-bot-plugin')
+    assert.equal(packUpload?.with?.path, 'ds-bot/ds-bot-*.tgz')
+
+    assert.ok(Array.isArray(publishJob.needs) && publishJob.needs.includes('pack-plugin'), 'release.yml publish must depend on pack-plugin')
+    assert.deepEqual(publishJob.permissions, { contents: 'read', 'id-token': 'write' })
+    assert.equal(publishJob.environment, undefined, 'release.yml publish must omit deployment environment for npm Trusted Publishing OIDC')
+    const publishDownload = (publishJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/download-artifact@'))
+    assert.equal(publishDownload?.with?.name, 'ds-bot-plugin')
+    const publishRuns = (publishJob.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(publishRuns, /npm install -g npm@11\.6\.2/u)
+    assert.match(publishRuns, /npm publish "\$tgz" --provenance --access public --tag "\$tag"/u)
+    assert.doesNotMatch(publishRuns, /\bnpm\s+(?:ci|test|run\s+lint|pack)\b/u)
+
+    const downloadsPluginDl = (downloadsJob.steps || []).find(
+      (s) => String(s.uses || '').startsWith('actions/download-artifact@') && s.with?.name === 'ds-bot-plugin',
+    )
+    assert.ok(downloadsPluginDl, 'release.yml downloads must download ds-bot-plugin artifact')
+    assert.doesNotMatch(
+      String(downloadsPluginDl.with?.path || ''),
+      /\/packages\b/u,
+      'release.yml downloads must isolate ds-bot-plugin outside $RUNNER_TEMP/packages',
+    )
+    const downloadsRuns = (downloadsJob.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(downloadsRuns, /gh release upload "\$TAG" "\$tgz" --clobber/u)
+
+    // cut-release.yml: prepare-release (read-only, no RELEASE_BOT_TOKEN secret) -> publish-release (write-scoped, allowlisted artifact only)
+    const cutReleaseWf = loadWorkflow('cut-release.yml')
+    assert.equal(cutReleaseWf.jobs['cut-release'], undefined, 'cut-release.yml must split monolithic cut-release job')
+    const prepareJob = cutReleaseWf.jobs['prepare-release']
+    const publishReleaseJob = cutReleaseWf.jobs['publish-release']
+    assert.ok(prepareJob, 'cut-release.yml must define prepare-release job')
+    assert.ok(publishReleaseJob, 'cut-release.yml must define publish-release job')
+    assert.deepEqual(prepareJob.permissions, {
+      contents: 'read',
+      issues: 'read',
+      'pull-requests': 'read',
+    })
+    assert.equal(prepareJob.env?.GH_TOKEN, '${{ github.token }}')
+    assert.equal(prepareJob.env?.HAS_RELEASE_BOT_TOKEN, "${{ secrets.RELEASE_BOT_TOKEN != '' }}")
+    const prepareCheckout = (prepareJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/checkout@'))
+    assert.equal(prepareCheckout?.with?.token, undefined, 'prepare-release checkout must not receive RELEASE_BOT_TOKEN')
+    const prepareUpload = (prepareJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/upload-artifact@'))
+    assert.equal(prepareUpload?.with?.name, 'cut-release-files')
+    const expectedAllowlist = [
+      'ds-bot/package.json',
+      'ds-bot/package-lock.json',
+      'app/package.json',
+      'app/package-lock.json',
+      'README.md',
+      'README.zh.md',
+      'CHANGELOG.md',
+      'ds-bot/client.js',
+      'ds-bot/src/shared/release-notes-generated.js',
+    ]
+    const uploadedPaths = String(prepareUpload?.with?.path || '').trim().split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)
+    assert.deepEqual(uploadedPaths, expectedAllowlist, 'prepare-release must upload only the nine allowlisted release files')
+
+    assert.equal(publishReleaseJob.needs, 'prepare-release')
+    assert.deepEqual(publishReleaseJob.permissions, {
+      contents: 'write',
+      'pull-requests': 'write',
+      issues: 'read',
+    })
+    assert.equal(publishReleaseJob.env?.GH_TOKEN, '${{ secrets.RELEASE_BOT_TOKEN || github.token }}')
+    const publishCheckout = (publishReleaseJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/checkout@'))
+    assert.equal(publishCheckout?.with?.token, '${{ secrets.RELEASE_BOT_TOKEN || github.token }}')
+    const publishReleaseDownload = (publishReleaseJob.steps || []).find((s) => String(s.uses || '').startsWith('actions/download-artifact@'))
+    assert.equal(publishReleaseDownload?.with?.name, 'cut-release-files')
+    const publishReleaseRuns = (publishReleaseJob.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(publishReleaseRuns, /node "\$RELEASE_TOOLS_DIR\/scan\.mjs"/u)
+    assert.doesNotMatch(publishReleaseRuns, buildOrTestRe)
+    for (const rel of expectedAllowlist) {
+      assert.ok(publishReleaseRuns.includes(rel), `publish-release must explicitly allowlist ${rel}`)
+    }
+
+    const prepareMergeRun = (prepareJob.steps || []).map((s) => String(s.run || '')).join('\n')
+    assert.match(prepareMergeRun, /git merge --no-edit "\$BASE_SHA" -m "Merge \$BASE_REF into \$TARGET_BRANCH"/u)
+    assert.doesNotMatch(prepareMergeRun, /git merge --no-edit "\$BASE_REF"/u)
+    assert.match(publishReleaseRuns, /git merge --no-edit "\$BASE_SHA" -m "Merge \$BASE_REF into \$TARGET_BRANCH"/u)
+    assert.doesNotMatch(publishReleaseRuns, /git merge --no-edit "\$BASE_REF"/u)
+  })
+
+  it('reconstructs identical release merge SHA in publish-release even when origin/dev advances', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-cut-release-merge-'))
+    try {
+      const originDir = join(dir, 'origin.git')
+      const repoDir = join(dir, 'repo')
+      const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test Actor',
+        GIT_AUTHOR_EMAIL: 'test@example.invalid',
+        GIT_COMMITTER_NAME: 'Test Actor',
+        GIT_COMMITTER_EMAIL: 'test@example.invalid',
+      }
+      const git = (cwd, args, extraEnv) => {
+        const res = spawnSync('git', args, { cwd, env: { ...gitEnv, ...extraEnv }, encoding: 'utf8' })
+        assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`)
+        return res.stdout.trim()
+      }
+
+      git(dir, ['init', '--bare', originDir])
+      git(dir, ['clone', originDir, repoDir])
+      git(repoDir, ['checkout', '-b', 'dev'])
+      writeFileSync(join(repoDir, 'a.txt'), 'base\n')
+      git(repoDir, ['add', 'a.txt'])
+      git(repoDir, ['commit', '-m', 'base'])
+      git(repoDir, ['push', '-u', 'origin', 'dev'])
+
+      // Existing release branch diverges from dev.
+      git(repoDir, ['checkout', '-b', 'chore/release-1.0.0'])
+      writeFileSync(join(repoDir, 'r.txt'), 'release\n')
+      git(repoDir, ['add', 'r.txt'])
+      git(repoDir, ['commit', '-m', 'release branch commit'])
+      git(repoDir, ['push', '-u', 'origin', 'chore/release-1.0.0'])
+
+      // Dev advances with baseSha (the commit observed when prepare-release starts).
+      git(repoDir, ['checkout', 'dev'])
+      writeFileSync(join(repoDir, 'd1.txt'), 'dev1\n')
+      git(repoDir, ['add', 'd1.txt'])
+      git(repoDir, ['commit', '-m', 'dev1'])
+      git(repoDir, ['push', 'origin', 'dev'])
+      const baseSha = git(repoDir, ['rev-parse', 'origin/dev'])
+
+      // Simulate prepare-release merge of immutable $BASE_SHA with a non-UTC (+0200) timestamp.
+      const nonUtcDate = '2026-10-21T12:00:00+02:00'
+      git(repoDir, ['checkout', '-B', 'chore/release-1.0.0', 'origin/chore/release-1.0.0'])
+      git(
+        repoDir,
+        ['merge', '--no-edit', baseSha, '-m', 'Merge origin/dev into chore/release-1.0.0'],
+        { GIT_AUTHOR_DATE: nonUtcDate, GIT_COMMITTER_DATE: nonUtcDate },
+      )
+      const checkedSha = git(repoDir, ['rev-parse', 'HEAD'])
+      const checkedDate = git(repoDir, ['show', '-s', '--format=%cd', '--date=raw', checkedSha])
+      assert.match(checkedDate, /^\d+\s+\+0200$/u, `expected raw epoch and +0200 offset, got: ${checkedDate}`)
+
+      // Advance origin/dev while prepare-release is running.
+      git(repoDir, ['checkout', 'dev'])
+      writeFileSync(join(repoDir, 'd2.txt'), 'dev2\n')
+      git(repoDir, ['add', 'd2.txt'])
+      git(repoDir, ['commit', '-m', 'dev2'])
+      git(repoDir, ['push', 'origin', 'dev'])
+      git(repoDir, ['fetch', 'origin', 'dev'])
+
+      // Simulate publish-release reconstruction using $BASE_SHA + $CHECKED_DATE.
+      git(repoDir, ['checkout', '-B', 'chore/release-1.0.0', 'origin/chore/release-1.0.0'])
+      git(
+        repoDir,
+        ['merge', '--no-edit', baseSha, '-m', 'Merge origin/dev into chore/release-1.0.0'],
+        { GIT_AUTHOR_DATE: checkedDate, GIT_COMMITTER_DATE: checkedDate },
+      )
+      const reconstructedSha = git(repoDir, ['rev-parse', 'HEAD'])
+      assert.equal(reconstructedSha, checkedSha)
+
+      const cutWf = loadWorkflow('cut-release.yml')
+      const prepareAllRuns = cutWf.jobs['prepare-release'].steps.map((s) => String(s.run || '')).join('\n')
+      assert.match(prepareAllRuns, /git show -s --format='%cd' --date=raw "\$checked_sha"/u)
+      assert.doesNotMatch(prepareAllRuns, /%ct %z/u)
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }

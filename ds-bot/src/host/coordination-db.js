@@ -3018,6 +3018,7 @@ export function openCoordinationDb({
     deliveryStatus,
     autoSettle = false,
     resultMeta,
+    resultRef,
     resolveResultRef,
     expectedClaimToken,
     expectedDeliveryKey,
@@ -3252,6 +3253,7 @@ export function openCoordinationDb({
             force: false,
             releaseOnConflict: true,
             summary: deliveryStatus.assistantText,
+            ...(resultRef !== undefined ? { resultRef } : {}),
             ...(typeof resolveResultRef === 'function' ? { resolveResultRef } : {}),
             ...(resultMeta && typeof resultMeta === 'object' ? { resultMeta } : {}),
           })
