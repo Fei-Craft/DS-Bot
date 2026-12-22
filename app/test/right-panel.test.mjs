@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -5320,6 +5321,10 @@ test('FilePreview renders rich multi-format views (document, presentation, noteb
     assert.equal(slideBtns.length, 2)
     assert.equal(slideBtns[0].props['aria-current'], 'step')
     assert.equal(slideBtns[1].props['aria-current'], undefined)
+    const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+    const slideBtnRule = appCss.match(/\.dsb-pv-slide-btn\{([^}]*)\}/)?.[1] ?? ''
+    const slideBtnMinH = Number(slideBtnRule.match(/min-height:\s*(\d+)px/)?.[1] ?? 0)
+    assert.ok(slideBtnMinH >= 28, `.dsb-pv-slide-btn must meet 28px min-height target (got ${slideBtnMinH}px)`)
     slideBtns[1].props.onClick()
     tree = presView.render()
     assert.match(textOf(tree), /Slide 2 of 2/)
