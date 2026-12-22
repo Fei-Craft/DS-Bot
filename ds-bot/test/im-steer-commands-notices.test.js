@@ -1,0 +1,487 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { createRuntime } from '../index.js'
+import { adapters } from '../src/host/im/platforms/index.js'
+import {
+  extractTurnUsage,
+  formatCompactTokens,
+  formatElapsed,
+  formatHelperErrorNotice,
+  formatTruncationNotice,
+  formatTurnErrorNotice,
+  matchImSlashCommand,
+  sanitizeImReason,
+} from '../src/host/im/turn-notice.js'
+import { fakeContext } from './fake-ctx.js'
+
+const makeFakeAdapter = ({ id = 'telegram', accountName = '@fakebot' } = {}) => {
+  const sent = []
+  const fails = []
+  const sends = new EventEmitter()
+  let nextMessage = 0
+  const adapter = {
+    id,
+    buttons: true,
+    sent,
+    fails,
+    handlers: null,
+    env: null,
+    async check() {
+      return { account: { id: 'bot1', name: accountName } }
+    },
+    connect(fields, env, handlers) {
+      adapter.handlers = handlers
+      adapter.env = env
+      handlers.onStatus({ state: 'ready', account: { id: 'bot1', name: accountName } })
+      return {
+        send: async (chat, body) => {
+          const messageId = String(++nextMessage)
+          const record = { chat, messageId, ...body }
+          sent.push(record)
+          sends.emit('send', record)
+          const next = fails.shift()
+          if (next !== undefined) throw next
+          return { messageId }
+        },
+        edit: async () => {},
+        typing: async () => {},
+        stop: () => {},
+      }
+    },
+  }
+  return adapter
+}
+
+async function startHarness({ platform = 'telegram', language = 'English', accountName = '@fakebot', sessionConfig } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'dsb-im-ux5-'))
+  const dataHome = join(root, 'home')
+  const workDir = join(root, 'workspace')
+  mkdirSync(dataHome, { recursive: true })
+  mkdirSync(workDir, { recursive: true })
+  const initial = {
+    version: 1,
+    mainBotIds: ['a'],
+    bots: {
+      a: { id: 'a', name: 'Chief', role: 'Boss', model: 'openai/gpt-5', sessionId: 'a', workDir, createdAt: 1 },
+      b: { id: 'b', name: 'Writer', role: 'Write', model: 'deepseek/deepseek-chat', sessionId: 'b', workDir, createdAt: 2 },
+    },
+    rooms: {
+      r1: {
+        id: 'r1',
+        name: 'Ops',
+        members: ['a', 'b'],
+        mode: 'everyone',
+        admin: 'a',
+        named: true,
+        log: [],
+        seq: 0,
+        sessions: { a: 'grp-r1-a', b: 'grp-r1-b' },
+      },
+    },
+    agents: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    prefs: { workspace: workDir, language },
+    revision: 0,
+  }
+  writeFileSync(join(dataHome, 'state.json'), JSON.stringify(initial))
+
+  const ctx = fakeContext()
+  const prompts = []
+  const agents = new Map()
+  let promptHandler
+  const agentOf = (id) => {
+    if (!agents.has(id)) {
+      agents.set(id, {
+        id,
+        status: 'idle',
+        session: {
+          id,
+          workspace: { path: workDir },
+          requestHeader: () => (sessionConfig ? { config: sessionConfig } : undefined),
+          snapshotEvents: () => [],
+        },
+        followup(message) {
+          this.lastFollowup = message
+          const session = this.session
+          if (!Array.isArray(session.promptEvents)) {
+            session.promptEvents = []
+            session.snapshotEvents = () => [...session.promptEvents]
+          }
+          session.promptEvents.push({ type: 'user/message', data: { content: message.content, source: message.source ?? {} } })
+        },
+        steer(message) { this.followup(message) },
+        cancel() { this.cancelled = true },
+        inbox: { nextStep: [], nextTurn: [], remove: () => false },
+        async whenIdle() {},
+      })
+    }
+    return agents.get(id)
+  }
+  Object.assign(ctx, {
+    llm: { listProviders: () => [] },
+    workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined, create: async () => ({ id: 'w1' }), archiveSession: async () => {} },
+    sessionController: {
+      prompt: async (request) => {
+        prompts.push(request)
+        if (typeof promptHandler === 'function') await promptHandler(request)
+        const session = agentOf(request.sessionId).session
+        if (!Array.isArray(session.promptEvents)) {
+          session.promptEvents = []
+          session.snapshotEvents = () => [...session.promptEvents]
+        }
+        session.promptEvents.push({ type: 'user/message', data: { content: request.content, source: { kind: 'user', rpcId: request.requestId } } })
+        return { ok: true }
+      },
+      resolveAgent: async sessionId => ({ agent: agentOf(sessionId) }),
+      selectModel: async () => {},
+    },
+    sessions: { flush: async () => true },
+  })
+  const realGet = ctx.get
+  ctx.get = name => (name === 'agents' ? agents : realGet(name))
+
+  const fake = makeFakeAdapter({ id: platform, accountName })
+  const originalAdapter = adapters[platform]
+  adapters[platform] = fake
+  const rt = createRuntime(ctx, { home: dataHome })
+  rt.uiLanguage = () => language
+  await rt.load()
+  await rt.imWhenIdle()
+  rt.groupOwners.set('grp-r1-a', { roomId: 'r1', botId: 'a' })
+  rt.groupOwners.set('grp-r1-b', { roomId: 'r1', botId: 'b' })
+
+  const emitEvent = (sessionId, type, data = {}) => {
+    const session = agentOf(sessionId).session
+    for (const listener of ctx.listeners.get('session/event') ?? []) listener(session, { type, data })
+  }
+  const addPairedConn = async () => {
+    const conn = await rt.imEndpoint('im-add', { platform, botId: 'a', fields: { token: 'tok-1234' } })
+    const live = rt.state.im.connections[conn.id]
+    live.paired.push({ id: 'u1', name: 'U1', at: 1 })
+    await rt.save()
+    await rt.imWhenIdle()
+    fake.sent.length = 0
+    return live
+  }
+  const dm = async (senderId, text, extra = {}) => {
+    const chat = extra.chat ?? { key: `dm-${senderId}`, kind: 'direct', title: senderId }
+    return fake.handlers.onMessage({ chat, sender: { id: senderId, name: senderId }, text, mentioned: true, ...extra })
+  }
+  const gm = async (senderId, text, extra = {}) => {
+    const chat = extra.chat ?? { key: 'g1', kind: 'group', title: 'Ops Chat' }
+    return fake.handlers.onMessage({ chat, sender: { id: senderId, name: senderId }, text, mentioned: true, ...extra })
+  }
+  const imTurn = (sessionId, turn = 1) => {
+    const last = prompts.at(-1)
+    emitEvent(sessionId, 'turn/start', { turn })
+    emitEvent(sessionId, 'user/message', { turn, source: { kind: 'user', rpcId: last?.requestId }, content: last?.content ?? [] })
+  }
+  const setPromptHandler = (fn) => { promptHandler = fn }
+  const stop = async () => {
+    try { await ctx.dispose() } finally {
+      adapters[platform] = originalAdapter
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  return { rt, ctx, fake, prompts, agentOf, emitEvent, addPairedConn, dm, gm, imTurn, setPromptHandler, stop }
+}
+
+test('turn-notice pure helpers: slash command parsing, usage extraction, redaction, and classification', () => {
+  // Slash matching: case-insensitive, bare control commands reject trailing prose, group @otherbot is ignored.
+  assert.deepEqual(matchImSlashCommand('/Help', { kind: 'direct', accountName: '@fakebot' }), { name: 'help', arg: '' })
+  assert.deepEqual(matchImSlashCommand('/STATUS@fakebot', { kind: 'group', accountName: '@fakebot' }), { name: 'status', arg: '' })
+  assert.equal(matchImSlashCommand('/status@otherbot', { kind: 'group', accountName: '@fakebot' }), null)
+  assert.equal(matchImSlashCommand('/help me debug this', { kind: 'direct', accountName: '@fakebot' }), null)
+  assert.deepEqual(matchImSlashCommand('/new-part', { kind: 'direct', accountName: '@fakebot' }), { name: 'new', arg: '' })
+  assert.deepEqual(matchImSlashCommand('/queue do this next', { kind: 'direct', accountName: '@fakebot' }), { name: 'queue', arg: 'do this next' })
+  assert.deepEqual(matchImSlashCommand('/steer   change plan', { kind: 'direct', accountName: '@fakebot' }), { name: 'steer', arg: 'change plan' })
+  assert.deepEqual(matchImSlashCommand('/bg', { kind: 'direct', accountName: '@fakebot' }), { name: 'background', arg: '' })
+  // Display name with spaces (WeCom/DingTalk) does not reject valid @handle commands.
+  assert.deepEqual(matchImSlashCommand('/status@mybot', { kind: 'group', accountName: 'DS Assistant' }), { name: 'status', arg: '' })
+
+  // Usage extraction across direct usage, message.usage, and DSH stream chunk format.
+  assert.deepEqual(extractTurnUsage({ usage: { outputTokens: 6012, reasoningTokens: 2100 } }), { outputTokens: 6012, reasoningTokens: 2100 })
+  assert.deepEqual(extractTurnUsage({ message: { usage: { output_tokens: 4096 } } }), { outputTokens: 4096 })
+  assert.deepEqual(extractTurnUsage({ stream: [{ type: 'chunk', chunk: { type: 'usage', usage: { outputTokens: 1234 } } }] }), { outputTokens: 1234 })
+
+  // Sanitization strips HTML pages, stack frames, and secret-like tokens.
+  const htmlErr = '<html><head><title>502 Bad Gateway</title></head><body><h1>502</h1></body></html>'
+  assert.equal(sanitizeImReason(htmlErr), '502 Bad Gateway')
+  assert.equal(sanitizeImReason('Authorization failed with Bearer secret_token_123456\n    at foo.js:12'), 'Authorization failed with [redacted]')
+  assert.equal(sanitizeImReason('key sk-proj-abcdefgh12345678 invalid'), 'key [redacted] invalid')
+
+  assert.equal(formatCompactTokens(850), '850')
+  assert.equal(formatCompactTokens(12400), '12.4k')
+  assert.equal(formatCompactTokens(128000), '128k')
+  assert.equal(formatElapsed(12_000), '12s')
+  assert.equal(formatElapsed(135_000), '2m 15s')
+
+  const fakeText = (key, v = {}) => `${key}:${JSON.stringify(v)}`
+  assert.match(formatTruncationNotice({ usage: { outputTokens: 6012, reasoningTokens: 1000 }, maxTokens: 6553, wroteText: true, text: fakeText }), /6,012 \/ 6,553 tokens/)
+  assert.match(formatTruncationNotice({ usage: { outputTokens: 6553 }, maxTokens: 6553, wroteText: false, text: fakeText }), /cutOffEmpty/)
+  assert.match(formatTurnErrorNotice({ code: 'AUTH', status: 401, message: 'sk-secret-value' }, { text: fakeText }), /^turnErrorAuth:/)
+  assert.match(formatTurnErrorNotice({ code: 'RATE_LIMIT', status: 429 }, { text: fakeText }), /^turnErrorRateLimit:/)
+  assert.match(formatTurnErrorNotice({ code: 'CONTEXT_WINDOW_EXCEEDED' }, { text: fakeText }), /^turnErrorOverflow:/)
+  // HTTP 413 byte payload (non-token) must NOT be misclassified as token overflow.
+  assert.match(formatTurnErrorNotice({ code: 'REQUEST_TOO_LARGE', status: 413, message: 'Payload too large (25 MB)' }, { text: fakeText }), /HTTP 413/)
+  assert.match(formatHelperErrorNotice({ stopReason: 'max-tokens' }, { text: fakeText }), /^cutOffPartial:/)
+  assert.match(formatHelperErrorNotice({ stopReason: 'refusal' }, { text: fakeText }), /^helperErrorRefusal:/)
+})
+
+test('IM busy-turn default is steer (#4090) with /queue override, idle fallback, and group queue preservation', async (t) => {
+  const s = await startHarness()
+  t.after(s.stop)
+  const conn = await s.addPairedConn()
+
+  // 1. Ordinary Bot DM defaults to mode: 'steer'.
+  await s.dm('u1', 'change direction now', { messageId: 'm1' })
+  assert.equal(s.prompts.at(-1).mode, 'steer')
+  assert.equal(s.prompts.at(-1).content[0].text, 'change direction now')
+
+  // 2. Idle Bot fallback via channel.js: when DSH throws session/steer-unavailable, channel falls back to 'queue'.
+  const modesTried = []
+  s.setPromptHandler(async (req) => {
+    modesTried.push(req.mode)
+    if (req.mode === 'steer') throw Object.assign(new Error('not running'), { code: 'session/steer-unavailable' })
+  })
+  await s.dm('u1', 'start while idle', { messageId: 'm2' })
+  assert.deepEqual(modesTried, ['steer', 'queue'], 'idle Bot DM falls back transparently from steer to queue')
+  s.setPromptHandler(undefined)
+
+  // 3. Explicit /queue <message> queues for next turn; bare /queue shows usage without prompting.
+  const countBefore = s.prompts.length
+  await s.dm('u1', '/queue', { messageId: 'm3' })
+  assert.equal(s.prompts.length, countBefore)
+  assert.match(s.fake.sent.at(-1).text, /\/queue/)
+
+  await s.dm('u1', '/queue run after current task', { messageId: 'm4' })
+  assert.equal(s.prompts.at(-1).mode, 'queue')
+  assert.equal(s.prompts.at(-1).content[0].text, 'run after current task')
+
+  // 4. Explicit /steer <message> still works for backward compatibility.
+  await s.dm('u1', '/steer urgent fix', { messageId: 'm5' })
+  assert.equal(s.prompts.at(-1).mode, 'steer')
+  assert.equal(s.prompts.at(-1).content[0].text, 'urgent fix')
+
+  // 5. Group room target always uses 'queue' (rooms do not steer).
+  await s.gm('u1', 'init group', { messageId: 'g-init' })
+  await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g1', target: { roomId: 'r1' } })
+  await s.gm('u1', 'group update', { messageId: 'g-msg-1' })
+  assert.equal(s.prompts.at(-1).sessionId, 'r1')
+  assert.equal(s.prompts.at(-1).mode, 'queue')
+})
+
+test('IM slash commands /help, /status, /new (and /new-part) across Bot DM, Group, unbound, busy, and redelivery', async (t) => {
+  const s = await startHarness({ sessionConfig: { provider: 'openai', model: 'gpt-5', maxTokens: 6553 } })
+  t.after(s.stop)
+  const conn = await s.addPairedConn()
+
+  // 1. /help works without prompting the LLM and lists built-in commands.
+  await s.dm('u1', '/help', { messageId: 'cmd-help-1' })
+  assert.equal(s.prompts.length, 0)
+  const helpMsg = s.fake.sent.at(-1).text
+  assert.match(helpMsg, /\/status/)
+  assert.match(helpMsg, /\/new/)
+  assert.match(helpMsg, /\/queue/)
+  assert.match(helpMsg, /\/stop/)
+  // Natural prose starting with /help is NOT intercepted.
+  await s.dm('u1', '/help me understand this error', { messageId: 'cmd-help-prose' })
+  assert.equal(s.prompts.length, 1)
+  assert.equal(s.prompts[0].content[0].text, '/help me understand this error')
+
+  // 2. /status shows Bot state, model, context tokens, queued count, and last error (redacted).
+  const agentA = s.agentOf('a')
+  agentA.status = 'running'
+  agentA.inbox.nextTurn = [{ id: 'q1' }]
+  s.rt.sessionTokens = () => 12_400
+  s.rt.contextRuntime = { resolveWindow: async () => ({ window: 128_000 }) }
+  s.rt.state.bots.a.failures = { a: { code: 'RATE_LIMIT', status: 429, message: 'slow down' } }
+  await s.dm('u1', '/status', { messageId: 'cmd-status-1' })
+  await s.rt.imWhenIdle()
+  const statusMsg = s.fake.sent.at(-1).text
+  assert.match(statusMsg, /\*\*Chief\*\* — Running/)
+  assert.match(statusMsg, /openai\/gpt-5/)
+  assert.match(statusMsg, /12\.4k \/ 128k tokens \(10%\)/)
+  assert.match(statusMsg, /Queued messages: 1/)
+  assert.match(statusMsg, /RATE_LIMIT 429/)
+  assert.match(statusMsg, /\/queue/)
+
+  // 3. /new calls rt.recoverNewPart with { manual: true, clean: true } and persists seenInbound BEFORE replying.
+  let newPartCalls = 0
+  let lastNewPartArgs
+  s.rt.recoverNewPart = async (botId, sessionId, opts) => {
+    newPartCalls += 1
+    lastNewPartArgs = { botId, sessionId, opts }
+    return { sessionId: 'a-part-2' }
+  }
+  await s.dm('u1', '/new', { messageId: 'cmd-new-1' })
+  assert.equal(newPartCalls, 1)
+  assert.deepEqual(lastNewPartArgs, { botId: 'a', sessionId: 'a', opts: { manual: true, clean: true } })
+  assert.match(s.fake.sent.at(-1).text, /Started a fresh conversation part with Chief/)
+  // Redelivery of the exact same messageId must NOT call recoverNewPart a second time.
+  await s.dm('u1', '/new', { messageId: 'cmd-new-1' })
+  assert.equal(newPartCalls, 1, 'redelivered /new must be deduplicated')
+
+  // 4. /new while a turn is running maps the refusal cleanly without crashing.
+  s.rt.recoverNewPart = async () => { throw new Error('Wait for the current turn to finish before starting a new part') }
+  await s.dm('u1', '/new-part', { messageId: 'cmd-new-busy' })
+  assert.match(s.fake.sent.at(-1).text, /Send \/stop first, then \/new/)
+
+  // 5. Group /status, /new, and multi-bot @otherbot safety.
+  await s.gm('u1', 'bind me', { messageId: 'g-bind' })
+  await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g1', target: { roomId: 'r1' } })
+  // /status@otherbot must NOT be intercepted as our command in a multi-bot group.
+  const promptsBeforeOther = s.prompts.length
+  await s.gm('u1', '/status@otherbot', { messageId: 'g-otherbot' })
+  assert.equal(s.prompts.length, promptsBeforeOther + 1, '/status@otherbot falls through instead of hijacking another bot command')
+
+  await s.gm('u1', '/status@fakebot', { messageId: 'g-status-1' })
+  const groupStatus = s.fake.sent.at(-1).text
+  assert.match(groupStatus, /\*\*Ops\*\*/)
+  assert.match(groupStatus, /Chief, Writer/)
+
+  s.rt.recoverGroupNewPart = async (roomId) => {
+    assert.equal(roomId, 'r1')
+    return { switched: [{ botId: 'a', name: 'Chief' }], alreadyClean: [], skipped: [{ botId: 'b', name: 'Writer', reason: 'busy' }] }
+  }
+  await s.gm('u1', '/new', { messageId: 'g-new-1' })
+  assert.match(s.fake.sent.at(-1).text, /1 member\(s\).*Writer/)
+})
+
+test('IM turn error and output-token truncation notices: Bot DM, Group, redaction, and non-IM/abort/auto-switch suppression', async (t) => {
+  const s = await startHarness({ sessionConfig: { provider: 'vllm', model: 'glm', maxTokens: 6553 } })
+  t.after(s.stop)
+  const conn = await s.addPairedConn()
+
+  // 1. Output-token truncation (`max-tokens`) sends quantified notice with output + reasoning + cap.
+  await s.dm('u1', 'write a long runbook', { messageId: 't-trunc-1' })
+  s.imTurn('a', 1)
+  s.emitEvent('a', 'assistant/message', {
+    turn: 1,
+    usage: { outputTokens: 6012, reasoningTokens: 1800 },
+    message: { content: [{ type: 'text', text: 'Step 1: install' }] },
+  })
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 2)
+  assert.equal(s.fake.sent[0].text, 'Step 1: install')
+  assert.match(s.fake.sent[1].text, /output token limit \(6,012 \/ 6,553 tokens, incl\. 1,800 reasoning\)/)
+
+  // 2. Empty `max-tokens` cutoff (reasoning ate entire budget) uses empty-cutoff notice.
+  s.fake.sent.length = 0
+  await s.dm('u1', 'think too hard', { messageId: 't-trunc-empty' })
+  s.imTurn('a', 2)
+  s.emitEvent('a', 'assistant/message', { turn: 2, usage: { outputTokens: 6553 }, message: { content: [] } })
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'max-tokens' } })
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 1)
+  assert.match(s.fake.sent[0].text, /before writing a reply \(6,553 \/ 6,553 tokens\)/)
+
+  // 3. Upstream auth error NEVER leaks raw API key / secret token.
+  s.fake.sent.length = 0
+  await s.dm('u1', 'check auth', { messageId: 't-err-auth' })
+  s.imTurn('a', 3)
+  s.emitEvent('a', 'turn/end', {
+    turn: 3,
+    reason: { kind: 'error', error: { status: 401, code: 'AUTH', message: 'Invalid key sk-secret-super-sensitive-key-999' } },
+  })
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 1)
+  assert.match(s.fake.sent[0].text, /authentication failed/i)
+  assert.doesNotMatch(s.fake.sent[0].text, /sk-secret-super-sensitive/)
+
+  // 4. Upstream error containing markdown file link does NOT trigger local file extraction (sent via sendNotice).
+  s.fake.sent.length = 0
+  let mobileCalled = 0
+  s.rt.mobileEndpoint = async () => { mobileCalled += 1; return { mime: 'image/png', bytes: '' } }
+  await s.dm('u1', 'check injection', { messageId: 't-err-inject' })
+  s.imTurn('a', 4)
+  s.emitEvent('a', 'turn/end', {
+    turn: 4,
+    reason: { kind: 'error', error: { status: 500, message: 'Backend error ![leak](/etc/passwd)' } },
+  })
+  await s.rt.imWhenIdle()
+  assert.equal(mobileCalled, 0, 'turn error notice must never trigger local markdown image/file resolution')
+  assert.match(s.fake.sent[0].text, /HTTP 500/)
+
+  // 5. Suppressed cases: user/steer abort, non-IM turn, and auto-switching part NEVER send IM error notices.
+  s.fake.sent.length = 0
+  await s.dm('u1', 'will abort', { messageId: 't-abort' })
+  s.imTurn('a', 5)
+  s.emitEvent('a', 'turn/end', { turn: 5, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'ds-bot-steer' } } })
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0, 'aborted/steer-cut turn must not emit error notice')
+
+  // Non-IM Web/Desktop turn failing must NOT leak to IM.
+  s.emitEvent('a', 'turn/start', { turn: 6 })
+  s.emitEvent('a', 'user/message', { turn: 6, source: { kind: 'user', rpcId: 'web:1' }, content: [{ type: 'text', text: 'private web msg' }] })
+  s.emitEvent('a', 'turn/end', { turn: 6, reason: { kind: 'error', error: { status: 500, message: 'private web failure' } } })
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0, 'non-IM turn failure must never leak to IM')
+
+  // Auto-recovering part switch suppresses scary error notice.
+  await s.dm('u1', 'will auto switch', { messageId: 't-autoswitch' })
+  s.imTurn('a', 7)
+  const origIsSwitching = s.rt.isSwitchingPart
+  s.rt.isSwitchingPart = (sid) => sid === 'a'
+  s.emitEvent('a', 'turn/end', { turn: 7, reason: { kind: 'error', error: { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'context exceeded' } } })
+  s.rt.isSwitchingPart = origIsSwitching
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0, 'actively auto-switching turn must not emit error notice')
+
+  // 6. Group chat: IM-originated room failure & helper failure notices forward to IM group,
+  //    aborted helper stays silent, and Web-round failure never leaks to IM.
+  await s.gm('u1', 'init group notices', { messageId: 'g-not-init' })
+  await s.rt.imEndpoint('im-chat', { id: conn.id, chatKey: 'g1', target: { roomId: 'r1' } })
+  s.fake.sent.length = 0
+  await s.gm('u1', 'run team check', { messageId: 'g-not-1' })
+  s.imTurn('r1', 1)
+  // Real groups.js -> say() -> onRoomLine() -> im/index.js pipeline for model failure & helper max-tokens.
+  s.rt.noteGroupFailure('r1', 'b', { code: 'RATE_LIMIT', status: 429, message: 'too many requests' })
+  await s.rt.subagentFailureNotice('grp-r1-b', { stopReason: 'max-tokens', helper: 'research' })
+  await s.rt.subagentFailureNotice('grp-r1-b', { stopReason: 'aborted', helper: 'research' })
+  // Also test group member direct max-tokens turn/end in an IM group round.
+  s.emitEvent('grp-r1-b', 'turn/start', { turn: 1 })
+  s.emitEvent('grp-r1-b', 'user/message', { turn: 1, source: { kind: 'bot', role: 'room' }, content: [{ type: 'text', text: 'reply' }] })
+  s.emitEvent('grp-r1-b', 'assistant/message', { turn: 1, usage: { outputTokens: 4096 }, message: { content: [{ type: 'text', text: 'partial' }] } })
+  s.emitEvent('grp-r1-b', 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
+  await s.rt.imWhenIdle()
+  assert.ok(s.fake.sent.some(m => m.chat.key === 'g1' && m.text.includes('**Writer**:') && /rate-limited|busy/i.test(m.text)), 'IM-originated group member failure notice forwards to IM group')
+  assert.equal(s.fake.sent.filter(m => m.chat.key === 'g1' && /output token limit/i.test(m.text)).length, 2, 'both helper max-tokens and direct member max-tokens forward concise notices (and aborted helper stays silent)')
+
+  // Web/Desktop input into the group cuts off IM origin so subsequent room failures NEVER leak to IM.
+  s.fake.sent.length = 0
+  s.emitEvent('r1', 'turn/start', { turn: 2 })
+  s.emitEvent('r1', 'user/message', { turn: 2, source: { kind: 'user', rpcId: 'web:room-1' }, content: [{ type: 'text', text: 'private group web msg' }] })
+  s.rt.noteGroupFailure('r1', 'b', { code: 'ERROR', status: 500, message: 'private web group error' })
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.length, 0, 'Web/Desktop group round failure must never leak to IM')
+})
+
+test('IM slash commands and turn notices render localized Chinese copy when uiLanguage is Chinese', async (t) => {
+  const s = await startHarness({ language: 'Chinese', sessionConfig: { provider: 'deepseek', model: 'deepseek-chat', maxTokens: 8192 } })
+  t.after(s.stop)
+  await s.addPairedConn()
+
+  await s.dm('u1', '/help', { messageId: 'zh-help' })
+  assert.match(s.fake.sent.at(-1).text, /可用 IM 指令/)
+  assert.match(s.fake.sent.at(-1).text, /默认插话/)
+
+  await s.dm('u1', '/status', { messageId: 'zh-status' })
+  assert.match(s.fake.sent.at(-1).text, /空闲/)
+  assert.match(s.fake.sent.at(-1).text, /忙时策略：默认插话/)
+
+  await s.dm('u1', '测试截断', { messageId: 'zh-trunc' })
+  s.imTurn('a', 1)
+  s.emitEvent('a', 'assistant/message', { turn: 1, usage: { outputTokens: 8192 }, message: { content: [{ type: 'text', text: '一段内容' }] } })
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'max-tokens' } })
+  await s.rt.imWhenIdle()
+  assert.match(s.fake.sent.at(-1).text, /已达到输出 token 上限/)
+  assert.match(s.fake.sent.at(-1).text, /8,192 \/ 8,192 tokens/)
+})

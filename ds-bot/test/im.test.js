@@ -318,7 +318,7 @@ test('unpaired DM asks once, allow pairs it, next message prompts the Bot', asyn
   await dm(s, 'u1', 'do a thing')
   assert.equal(s.prompts.length, 1)
   assert.equal(s.prompts[0].sessionId, 'a')
-  assert.equal(s.prompts[0].mode, 'queue')
+  assert.equal(s.prompts[0].mode, 'steer')
   assert.match(s.prompts[0].requestId, /^im:telegram:/)
   assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: 'do a thing' }])
 })
