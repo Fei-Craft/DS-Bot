@@ -31,16 +31,11 @@ const UNIVERSAL_BASE_TOOLS = new Set([
   'write',
 ])
 
-// Bucket 2: Shared meta + team tools available to all Bots.
-const SHARED_META_TOOLS = new Set([
-  'tool_search',
-  'mcp_search',
-  'mcp_call',
-  'mcp_invoke',
-])
-
-// Bucket 3: Role / group / Main-Bot tools.
-const ROLE_OR_GROUP_TOOLS = new Set([
+// Bucket 3: Conditional, role, group, pack, lazy-MCP, and Main-Bot tools.
+// These tools appear or disappear based on Bot role, room membership, attached
+// packs, OCR toggle, or MCP connectors — keeping them AFTER Bucket 2 ensures
+// all unconditional shared team tools stay byte-identical across sibling Bots.
+const ROLE_OR_CONDITIONAL_TOOLS = new Set([
   'create_bot',
   'stop_bot',
   'create_group',
@@ -53,6 +48,15 @@ const ROLE_OR_GROUP_TOOLS = new Set([
   'group_goal',
   'group_task',
   'group_schedule_create',
+  'schedule_script',
+  'prepare_ds_bot_issue',
+  'use_pack',
+  'drop_pack',
+  'read_document',
+  'tool_search',
+  'mcp_search',
+  'mcp_call',
+  'mcp_invoke',
   'vault_shell',
 ])
 
@@ -74,8 +78,8 @@ export function stabilityBucketOf(name, { teamToolNames, mainToolNames } = {}) {
   if (PER_BOT_TAIL_PREFIXES.some(prefix => name.startsWith(prefix))) return 4
   if (CODE_MODE_ENTRYPOINT_TOOLS.has(name)) return 0
   if (UNIVERSAL_BASE_TOOLS.has(name)) return 1
-  if (ROLE_OR_GROUP_TOOLS.has(name) || mainToolNames?.has(name)) return 3
-  if (SHARED_META_TOOLS.has(name) || teamToolNames?.has(name)) return 2
+  if (ROLE_OR_CONDITIONAL_TOOLS.has(name) || mainToolNames?.has(name)) return 3
+  if (teamToolNames?.has(name)) return 2
   // Unknown optional / capability-pack tools (e.g. `cua`, `document_render`, custom
   // plugin tools) belong in the tail bucket so they never shift shared prefixes.
   return 4

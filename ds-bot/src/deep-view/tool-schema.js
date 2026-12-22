@@ -13,7 +13,7 @@ export const DEEP_VIEW_COMPONENT_SPECS = /* @__PURE__ */ Object.freeze({
   metric: 'metric: { type: "metric", label, value, unit?, tone?, caption?, delta?, deltaLabel?, deltaTone?, trend?, target? }',
   progress: 'progress: { type: "progress", label?, percent | (value + max) | segments, valueLabel?, tone?, variant?: "bar"|"ring" }',
   table: 'table: { type: "table", columns: [{ key, label, format?, currency? }], rows, caption?, sortable?, highlightRows?, freezeFirstColumn? }',
-  chart: 'chart: { type: "chart", kind?: "bar"|"hbar"|"line"|"area"|"donut"|"scatter"|"sparkline"|"histogram"|"waterfall", categories, series, unit?, caption?, stacked?, target?, annotations? } or scatter { id?, data, xKey, yKey, colorKey?, select? }',
+  chart: 'chart: { type: "chart", kind?: "bar"|"hbar"|"line"|"area"|"donut"|"scatter"|"sparkline"|"histogram"|"waterfall", categories: [string...], series: [{ name?, values: [number...] }] (values.length === categories.length), unit?, caption?, stacked?, target?, annotations? } or scatter { id?, data, xKey, yKey, colorKey?, select? }',
   steps: 'steps: { type: "steps", items: [{ label, status?: "done"|"active"|"pending"|"blocked", detail?, time? }], collapsible? }',
   sources: 'sources: { type: "sources", items: [{ label, url }], numbered? }',
   image: 'image: { type: "image", src, alt, caption? }',
@@ -108,9 +108,25 @@ function resolveFailingPathTypes(rawView, errorText) {
   return types
 }
 
+function parseJsonViewString(rawView) {
+  if (typeof rawView !== 'string') return undefined
+  const trimmed = rawView.trimStart()
+  if (!trimmed.startsWith('{')) return undefined
+  try {
+    const parsed = JSON.parse(trimmed)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function collectMentionedTypes(rawView, errorText, existingView) {
-  const pathTarget = rawView !== null && typeof rawView === 'object' ? rawView : existingView
-  const fromPath = resolveFailingPathTypes(pathTarget, errorText)
+  const objectView = rawView !== null && typeof rawView === 'object'
+    ? rawView
+    : parseJsonViewString(rawView)
+  // Resolve error paths only against the attempted view object (never the stale
+  // previous revision on a patch failure, whose indices may describe old nodes).
+  const fromPath = resolveFailingPathTypes(objectView, errorText)
   const fromError = new Set()
   const errStr = String(errorText ?? '')
   EXPLICIT_TYPE_ERROR_RE.lastIndex = 0
@@ -123,33 +139,37 @@ function collectMentionedTypes(rawView, errorText, existingView) {
   if (FORMULA_ERROR_RE.test(errStr)) fromError.add('formula')
 
   const fromView = new Set()
-  const scan = (node, depth = 0) => {
+  const fromFallback = new Set()
+  const scan = (node, target, depth = 0) => {
     if (depth > 8 || node === null || typeof node !== 'object') return
     if (typeof node.type === 'string' && Object.hasOwn(DEEP_VIEW_COMPONENT_SPECS, node.type)) {
-      fromView.add(node.type)
+      target.add(node.type)
     }
-    if (Object.hasOwn(node, '=')) fromView.add('formula')
+    if (Object.hasOwn(node, '=')) target.add('formula')
     for (const val of Object.values(node)) {
-      if (Array.isArray(val)) for (const item of val) scan(item, depth + 1)
-      else if (val !== null && typeof val === 'object') scan(val, depth + 1)
+      if (Array.isArray(val)) for (const item of val) scan(item, target, depth + 1)
+      else if (val !== null && typeof val === 'object') scan(val, target, depth + 1)
     }
   }
-  if (rawView !== null && typeof rawView === 'object') {
-    scan(rawView)
+  if (objectView !== undefined) {
+    scan(objectView, fromView)
   } else if (typeof rawView === 'string') {
     collectDslConstructors(rawView, fromView)
-    if (existingView !== null && typeof existingView === 'object') scan(existingView)
+    if (existingView !== null && typeof existingView === 'object') scan(existingView, fromFallback)
   }
 
   // Prioritize: (1) exact failing node resolved from validator path, (2) non-layout
   // types explicitly named in the error, (3) layout types explicitly named in the error,
-  // (4) non-layout leaf types from the view, (5) layout containers.
+  // (4) non-layout leaf types from the attempted view/patch, (5) layout containers
+  // from the attempted view/patch, (6) fallback types from prior revision if slots remain.
   const ordered = [
     ...fromPath,
     ...[...fromError].filter(t => !fromPath.has(t) && !LAYOUT_TYPES.has(t)),
     ...[...fromError].filter(t => !fromPath.has(t) && LAYOUT_TYPES.has(t)),
     ...[...fromView].filter(t => !fromPath.has(t) && !fromError.has(t) && !LAYOUT_TYPES.has(t)),
     ...[...fromView].filter(t => !fromPath.has(t) && !fromError.has(t) && LAYOUT_TYPES.has(t)),
+    ...[...fromFallback].filter(t => !fromPath.has(t) && !fromError.has(t) && !fromView.has(t) && !LAYOUT_TYPES.has(t)),
+    ...[...fromFallback].filter(t => !fromPath.has(t) && !fromError.has(t) && !fromView.has(t) && LAYOUT_TYPES.has(t)),
   ]
   return ordered.slice(0, 4)
 }
@@ -173,7 +193,7 @@ export const showViewParameters = {
       { type: 'string', description: 'deepui-lang lines (root = Stack([...]), one statement per line); with view_id, only changed statements.' },
     ],
     required: true,
-    description: 'Deep View JSON { type, ...props } or deepui-lang string (<=8 KB). Layout: stack/row ({ children, let?, label? }, 1-16), tabs ({ children: [stack|row with label] }, 2-8). Display: text ({ text, tone?: "muted" }), callout ({ text, tone? }), badge ({ text, tone? }), metric ({ label, value, unit?, delta?, trend? }), progress ({ percent|(value,max)|segments }), table ({ columns: [{ key, label }], rows }), chart ({ kind?, categories, series } or scatter { data, xKey, yKey }), steps ({ items: [{ label, status? }] }), sources ({ items: [{ label, url }] }), image ({ src, alt }), html ({ html, summary }). Interactive/diagrams: flow ({ nodes, edges? }), math ({ mathPoints, curves? }), map ({ locations, routes? }), slider ({ min, max, value }), number ({ value, min?, max? }), choice ({ options }), toggle ({ value? }), input ({ label }), formulas ({ "=": "expr" }). Answer controls (end turn): options ({ options }), confirm, form ({ fields }), submit.',
+    description: 'Deep View JSON { type, ...props } or deepui-lang string (<=8 KB). Layout: stack/row ({ children, let?, label? }, 1-16), tabs ({ children: [stack|row with label] }, 2-8). Display: text ({ text, tone?: "muted" }), callout ({ text, tone? }), badge ({ text, tone? }), metric ({ label, value, unit?, delta?, trend? }), progress ({ percent|(value,max)|segments }), table ({ columns: [{ key, label }], rows }), chart ({ kind?, categories, series: [{ name?, values }] } or scatter { data, xKey, yKey }), steps ({ items: [{ label, status? }] }), sources ({ items: [{ label, url }] }), image ({ src, alt }), html ({ html, summary }). Interactive/diagrams: flow ({ nodes, edges? }), math ({ mathPoints, curves? }), map ({ locations, routes? }), slider ({ min, max, value }), number ({ value, min?, max? }), choice ({ options }), toggle ({ value? }), input ({ label }), formulas ({ "=": "expr" }). Answer controls (end turn): options ({ options }), confirm, form ({ fields }), submit.',
   },
   await_reply: { type: 'boolean', description: 'Wait for submission; answer controls always wait, display-only views cannot.' },
   view_id: { type: 'string', description: 'Existing viewId to patch in place (deepui-lang); omit for a new card.' },

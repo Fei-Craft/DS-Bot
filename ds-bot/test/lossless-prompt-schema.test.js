@@ -131,6 +131,31 @@ describe('orderToolsByStability (cross-Bot prefix cache sharing)', () => {
     assert.equal(stabilityBucketOf('cua', { teamToolNames, mainToolNames }), 4)
     assert.equal(stabilityBucketOf('document_render', { teamToolNames, mainToolNames }), 4)
 
+    // Conditional team tools (pack tools, OCR, lazy MCP) land in Bucket 3 AFTER unconditional shared team tools (Bucket 2).
+    const teamWithConditionals = new Set([...teamToolNames, 'use_pack', 'drop_pack', 'read_document', 'mcp_search', 'mcp_call', 'mcp_invoke'])
+    assert.equal(stabilityBucketOf('drop_pack', { teamToolNames: teamWithConditionals, mainToolNames }), 3)
+    assert.equal(stabilityBucketOf('use_pack', { teamToolNames: teamWithConditionals, mainToolNames }), 3)
+    assert.equal(stabilityBucketOf('read_document', { teamToolNames: teamWithConditionals, mainToolNames }), 3)
+    assert.equal(stabilityBucketOf('mcp_search', { teamToolNames: teamWithConditionals, mainToolNames }), 3)
+    assert.equal(stabilityBucketOf('mcp_call', { teamToolNames: teamWithConditionals, mainToolNames }), 3)
+    assert.equal(stabilityBucketOf('mcp_invoke', { teamToolNames: teamWithConditionals, mainToolNames }), 3)
+    const botWithPacks = [
+      { name: 'drop_pack' },
+      { name: 'mcp_search' },
+      { name: 'show_view' },
+      { name: 'list_bots' },
+      { name: 'read' },
+    ]
+    const botWithoutPacks = [
+      { name: 'show_view' },
+      { name: 'list_bots' },
+      { name: 'read' },
+    ]
+    const ordWith = orderToolsByStability(botWithPacks, { teamToolNames: teamWithConditionals, mainToolNames }).map(t => t.name)
+    const ordWithout = orderToolsByStability(botWithoutPacks, { teamToolNames: teamWithConditionals, mainToolNames }).map(t => t.name)
+    assert.deepEqual(ordWith.slice(0, 3), ordWithout)
+    assert.deepEqual(ordWith, ['read', 'list_bots', 'show_view', 'drop_pack', 'mcp_search'])
+
     // Code Mode entrypoint order ['run_code', 'read', 'wait_for_script'] must stay untouched (same reference!).
     const codeModeTools = [{ name: 'run_code' }, { name: 'read' }, { name: 'wait_for_script' }]
     assert.equal(orderToolsByStability(codeModeTools, { teamToolNames, mainToolNames }), codeModeTools)
@@ -149,7 +174,9 @@ describe('show_view compact schema & self-correcting error reference', () => {
     assert.ok(schemaBytes < 2_500, `expected concise assembled show_view schema (<2500 chars), got ${schemaBytes}`)
     assert.ok(showViewParameters.view.description.includes('mathPoints'))
     assert.ok(showViewParameters.view.description.includes('locations'))
+    assert.ok(showViewParameters.view.description.includes('values'))
     assert.ok(DEEP_VIEW_COMPONENT_SPECS.chart.includes('waterfall'))
+    assert.ok(DEEP_VIEW_COMPONENT_SPECS.chart.includes('values: [number...]'))
     assert.ok(DEEP_VIEW_COMPONENT_SPECS.formula.includes('clamp'))
 
     const hint = deepViewErrorHint('view.children[0].categories: expected a non-empty array', {
@@ -177,7 +204,25 @@ describe('show_view compact schema & self-correcting error reference', () => {
     const realValidation = resolveViewInput('Demo', complexView)
     assert.ok(typeof realValidation.error === 'string' && realValidation.error.length > 0)
     const deepHint = deepViewErrorHint(realValidation.error, complexView)
-    assert.ok(deepHint.includes('chart: { type: "chart"'), `expected chart spec for real error "${realValidation.error}", got: ${deepHint}`)
+    const specSection = deepHint.split('Component spec reference:\n')[1] ?? ''
+    assert.ok(specSection.startsWith('- chart: { type: "chart"'), `expected chart spec FIRST for real error "${realValidation.error}", got: ${deepHint}`)
+
+    // Serialized JSON string view must resolve the exact same failing component spec as an object view.
+    const serializedBadChart = JSON.stringify({ type: 'chart', kind: 'line' })
+    const serializedErr = resolveViewInput('Demo', serializedBadChart)
+    assert.ok(typeof serializedErr.error === 'string' && serializedErr.error.length > 0)
+    const serializedHint = deepViewErrorHint(serializedErr.error, serializedBadChart)
+    assert.ok((serializedHint.split('Component spec reference:\n')[1] ?? '').startsWith('- chart: { type: "chart"'), `expected chart spec FIRST for serialized JSON view, got: ${serializedHint}`)
+
+    // Patch failure against a prior card must NOT let a stale component from existingView crowd out the patch's components.
+    const staleExisting = { type: 'stack', children: [{ type: 'progress', percent: 50 }] }
+    const patchErrHint = deepViewErrorHint(
+      'root.children[0].children[3].categories: expected a non-empty array',
+      'a = Text("hi")\nb = Badge("ok")\nc = Metric({ label: "M", value: 1 })\nd = Chart({ kind: "line" })\nroot = Stack([Row([a, b, c, d])])',
+      staleExisting,
+    )
+    assert.ok(patchErrHint.includes('chart: { type: "chart"'), `patch hint must include Chart from attempted patch, got: ${patchErrHint}`)
+    assert.ok(!patchErrHint.includes('progress: { type: "progress"'), `stale existingView progress must not crowd out attempted patch specs: ${patchErrHint}`)
 
     // Tab panel missing label with 3+ leaf component types inside: tabs spec MUST be placed first!
     const badTabsView = {
