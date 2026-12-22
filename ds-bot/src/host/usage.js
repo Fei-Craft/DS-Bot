@@ -704,6 +704,7 @@ export function install(rt) {
       journaled.clear()
       unreadable.clear()
       corruptRevisions.clear()
+      sessionCommitGen.clear()
       clearPendingSentRequestsByOwner(sendOwner)
       idleUnloadedSessions.clear()
       return pending?.then(() => {
@@ -813,6 +814,16 @@ export function install(rt) {
     if (corruptRevisions.has(sessionId)) corruptRevisions.delete(sessionId)
     else if (corruptRevisions.size >= UNREADABLE_MAX) corruptRevisions.delete(corruptRevisions.keys().next().value)
     corruptRevisions.set(sessionId, revision)
+  }
+  // Monotonic per-session commit version so concurrent `syncConversationSessions`,
+  // `scheduleTurnSync`, and background full `scan()` batches never roll back a newer
+  // session commit with a stale snapshot or mark.
+  const sessionCommitGen = new Map()
+  const sessionGenOf = sessionId => sessionCommitGen.get(sessionId) ?? 0
+  const bumpSessionGen = (sessionId) => {
+    const next = (sessionCommitGen.get(sessionId) ?? 0) + 1
+    sessionCommitGen.set(sessionId, next)
+    return next
   }
 
   const optionalService = name => serviceOf(ctx, name)
@@ -999,6 +1010,7 @@ export function install(rt) {
       const liveSessions = optionalService('sessions')
       const projectionCache = optionalService('sessionProjectionCache')
       const projectionRegistry = optionalService('sessionProjections')
+      const startListedVersion = listedVersion
       let items = []
       let listSucceeded = false
       let persistedSnapshots = []
@@ -1092,7 +1104,7 @@ export function install(rt) {
         await Promise.all([listTask, persistenceTask])
       }
       if (disposed || book !== ledger) return
-      if (listSucceeded) {
+      if (listSucceeded && listedVersion === startListedVersion) {
         listed = items
           .filter(item => item?.parentSessionId)
           .map(item => ({ sessionId: item.sessionId, parentSessionId: item.parentSessionId }))
@@ -1195,20 +1207,29 @@ export function install(rt) {
         if (address === undefined) continue
         const asOfSeq = listedCursor(item)
         const seal = sealOf(sessionId, item)
+        const gen = sessionGenOf(sessionId)
         const mark = existingMarks.get(sessionId)
         const stateHit = cacheState(mark, asOfSeq, seal)
         if (stateHit === 'hit') continue
         if (stateHit === 'backfill') {
-          backfill.push([sessionId, { ...mark, ...sealFields(seal) }])
+          backfill.push([sessionId, { ...mark, ...sealFields(seal) }, gen])
           continue
         }
         if (seal?.revision !== null && seal?.revision !== undefined && corruptRevisions.get(sessionId) === seal.revision) {
           continue
         }
-        pending.push({ sessionId, address, asOfSeq, seal, mark })
+        pending.push({ sessionId, address, asOfSeq, seal, mark, gen })
       }
       if (disposed || book !== ledger) return
-      if (backfill.length > 0) book.backfillMarks(backfill)
+      if (backfill.length > 0) {
+        const freshBackfill = backfill
+          .filter(([sessionId, , gen]) => sessionGenOf(sessionId) === gen)
+          .map(([sessionId, mark]) => [sessionId, mark])
+        if (freshBackfill.length > 0) {
+          book.backfillMarks(freshBackfill)
+          for (const [sessionId] of freshBackfill) bumpSessionGen(sessionId)
+        }
+      }
 
       let cut = 0
       const failed = []
@@ -1216,8 +1237,19 @@ export function install(rt) {
       let lastFlushAt = performance.now()
       const flushCommits = () => {
         if (disposed || book !== ledger || pendingCommits.length === 0) return
-        const batch = pendingCommits.splice(0)
-        book.commitBatch(batch)
+        const raw = pendingCommits.splice(0)
+        const batch = []
+        const seen = new Set()
+        for (const entry of raw) {
+          if (seen.has(entry.session)) continue
+          if (sessionGenOf(entry.session) !== entry.expectedGen) continue
+          seen.add(entry.session)
+          batch.push(entry)
+        }
+        if (batch.length > 0) {
+          book.commitBatch(batch)
+          for (const entry of batch) bumpSessionGen(entry.session)
+        }
         lastFlushAt = performance.now()
       }
       const enqueueCommit = (entry) => {
@@ -1229,14 +1261,17 @@ export function install(rt) {
         }
       }
       try {
-        await eachLimited(pending, scanParallel, async ({ sessionId, address, asOfSeq, seal, mark }) => {
+        await eachLimited(pending, scanParallel, async ({ sessionId, address, asOfSeq, seal, mark, gen }) => {
           if (disposed || book !== ledger) return
+          if (sessionGenOf(sessionId) !== gen) return
           if (signal.aborted) {
             cut += 1
             return
           }
           try {
-            await scanSession(book, address, asOfSeq, seal, signal, mark, enqueueCommit)
+            await scanSession(book, address, asOfSeq, seal, signal, mark, (entry) => {
+              enqueueCommit({ ...entry, expectedGen: gen })
+            })
             if (disposed || book !== ledger) return
             unreadable.delete(sessionId)
             corruptRevisions.delete(sessionId)
@@ -1249,7 +1284,10 @@ export function install(rt) {
               return
             }
             if (isNotFoundError(error)) {
-              book.deleteMark(sessionId)
+              if (sessionGenOf(sessionId) === gen) {
+                book.deleteMark(sessionId)
+                bumpSessionGen(sessionId)
+              }
               unreadable.delete(sessionId)
               corruptRevisions.delete(sessionId)
               return
@@ -1395,6 +1433,19 @@ export function install(rt) {
 
   const providerBaseUrls = () => {
     const urls = new Map()
+    const nonEmptyUrl = value => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
+    const launchEnv = ctx.get?.('launchEnvironment')
+    const readEnv = (name) => {
+      if (typeof name !== 'string' || name === '') return undefined
+      try {
+        const raw = typeof launchEnv?.get === 'function'
+          ? launchEnv.get(name)?.value
+          : process.env?.[name]
+        return nonEmptyUrl(raw)
+      } catch {
+        return undefined
+      }
+    }
     const settings = ctx.get?.('settings')
     let sectionMap
     if (typeof settings?.describe === 'function') {
@@ -1403,39 +1454,61 @@ export function install(rt) {
         if (Array.isArray(sections)) sectionMap = new Map(sections.map(section => [section?.ns, section]))
       } catch { /* settings unavailable */ }
     }
+    if (typeof ctx.llm?.listConfigurableProviders === 'function') {
+      try {
+        for (const entry of ctx.llm.listConfigurableProviders() ?? []) {
+          if (typeof entry?.provider !== 'string' || entry.provider === '') continue
+          const profile = sectionMap !== undefined && Array.isArray(entry.settingsPath)
+            ? entry.settingsPath.reduce((value, key) => value?.[key], sectionMap.get(entry.settingsNs)?.value)
+            : undefined
+          const profileUrl = nonEmptyUrl(profile?.baseURL) ?? nonEmptyUrl(profile?.baseUrl)
+          const isDeepSeekEntry = entry.provider === 'deepseek'
+            || entry.provider === 'deepseek-official'
+            || entry.settingsNs === 'llm-deepseek'
+            || entry.settingsNs === 'llm-deepseek-api-key'
+          const envNames = [
+            ...(Array.isArray(entry.baseURLEnv) ? entry.baseURLEnv : []),
+            ...(isDeepSeekEntry ? ['DEEPSEEK_BASE_URL'] : []),
+          ]
+          const envUrl = envNames.map(readEnv).find(Boolean)
+          const defaultUrl = nonEmptyUrl(entry.defaultBaseURL) ?? nonEmptyUrl(entry.defaultBaseUrl)
+          const url = profileUrl ?? envUrl ?? defaultUrl
+          if (url !== undefined) urls.set(entry.provider, url)
+        }
+      } catch { /* llm catalog unavailable */ }
+    }
     if (sectionMap !== undefined) {
-      if (typeof ctx.llm?.listConfigurableProviders === 'function') {
-        try {
-          for (const entry of ctx.llm.listConfigurableProviders() ?? []) {
-            if (typeof entry?.provider !== 'string' || entry.provider === '') continue
-            const profile = Array.isArray(entry.settingsPath)
-              ? entry.settingsPath.reduce((value, key) => value?.[key], sectionMap.get(entry.settingsNs)?.value)
-              : undefined
-            const url = profile?.baseURL ?? profile?.baseUrl ?? entry.defaultBaseURL
-            if (typeof url === 'string' && url !== '') urls.set(entry.provider, url)
-          }
-        } catch { /* llm catalog unavailable */ }
-      }
       const piProviders = sectionMap.get('llm-pi-ai')?.value?.providers
       if (piProviders && typeof piProviders === 'object') {
         for (const [id, profile] of Object.entries(piProviders)) {
           if (urls.has(id)) continue
-          const url = profile?.baseURL ?? profile?.baseUrl
-          if (typeof url === 'string' && url !== '') urls.set(id, url)
+          const url = nonEmptyUrl(profile?.baseURL) ?? nonEmptyUrl(profile?.baseUrl)
+          if (url !== undefined) urls.set(id, url)
         }
       }
-      const deepseekUrl = sectionMap.get('llm-deepseek')?.value?.baseURL ?? sectionMap.get('llm-deepseek')?.value?.baseUrl
-      if (!urls.has('deepseek') && typeof deepseekUrl === 'string' && deepseekUrl !== '') {
+      const deepseekUrl = nonEmptyUrl(sectionMap.get('llm-deepseek')?.value?.baseURL)
+        ?? nonEmptyUrl(sectionMap.get('llm-deepseek')?.value?.baseUrl)
+      if (!urls.has('deepseek') && deepseekUrl !== undefined) {
         urls.set('deepseek', deepseekUrl)
       }
+      const deepseekOfficialUrl = nonEmptyUrl(sectionMap.get('llm-deepseek-api-key')?.value?.baseURL)
+        ?? nonEmptyUrl(sectionMap.get('llm-deepseek-api-key')?.value?.baseUrl)
+      if (!urls.has('deepseek-official') && deepseekOfficialUrl !== undefined) {
+        urls.set('deepseek-official', deepseekOfficialUrl)
+      }
+    }
+    const deepseekEnvUrl = readEnv('DEEPSEEK_BASE_URL')
+    if (deepseekEnvUrl !== undefined) {
+      if (!urls.has('deepseek')) urls.set('deepseek', deepseekEnvUrl)
+      if (!urls.has('deepseek-official')) urls.set('deepseek-official', deepseekEnvUrl)
     }
     try {
       const legacyProviders = ctx.config?.get?.('llm')?.providers
       if (legacyProviders && typeof legacyProviders === 'object') {
         for (const [id, profile] of Object.entries(legacyProviders)) {
           if (urls.has(id)) continue
-          const url = profile?.baseURL ?? profile?.baseUrl
-          if (typeof url === 'string' && url !== '') urls.set(id, url)
+          const url = nonEmptyUrl(profile?.baseURL) ?? nonEmptyUrl(profile?.baseUrl)
+          if (url !== undefined) urls.set(id, url)
         }
       }
     } catch { /* config unavailable */ }
@@ -1729,7 +1802,25 @@ export function install(rt) {
       || (typeof ctx.sessionController?.projections === 'function' && typeof ctx.sessionController?.page === 'function')
     if (!hasReader) return
     const sessionIds = conversationSessionsOf(sessionId)
-    const existingMarks = book.marks()
+    const syncOneSession = async (id, address, asOfSeq, attempt = 0) => {
+      if (disposed || book !== ledger || signal.aborted) return
+      const gen = sessionGenOf(id)
+      const mark = book.mark(id)
+      if (asOfSeq !== undefined && mark !== undefined && mark.through === asOfSeq) return
+      let conflicted = false
+      await scanSession(book, address, asOfSeq, undefined, signal, mark, (entry) => {
+        if (disposed || book !== ledger) return
+        if (sessionGenOf(entry.session) !== gen) {
+          conflicted = true
+          return
+        }
+        book.commit(entry.session, entry)
+        bumpSessionGen(entry.session)
+      })
+      if (conflicted && attempt === 0 && !disposed && book === ledger && !signal.aborted) {
+        await syncOneSession(id, address, asOfSeq, 1)
+      }
+    }
     for (const id of sessionIds) {
       if (disposed || book !== ledger || signal.aborted) break
       if (unreadable.has(id)) continue
@@ -1739,10 +1830,8 @@ export function install(rt) {
       const asOfSeq = item?.projections?.kind === 'sequenced' && Number.isSafeInteger(item.projections.asOfSeq)
         ? item.projections.asOfSeq
         : undefined
-      const mark = existingMarks.get(id)
-      if (asOfSeq !== undefined && mark !== undefined && mark.through === asOfSeq) continue
       try {
-        await scanSession(book, address, asOfSeq, undefined, signal, mark)
+        await syncOneSession(id, address, asOfSeq)
       } catch (error) {
         if (disposed || book !== ledger || signal.aborted) break
         if (isNotFoundError(error)) continue
@@ -2058,7 +2147,13 @@ export function install(rt) {
         if (disposed || rt.readOnly?.() !== undefined || scanning !== undefined || book === undefined || book !== ledger) return
         try { journal(book, sessionId) } catch { /* best-effort owner journaling */ }
         const signal = AbortSignal.any([AbortSignal.timeout(PAGE_TIMEOUT_MS), turnSyncAbort.signal])
-        await scanSession(book, { kind: 'session', sessionId }, undefined, undefined, signal)
+        const gen = sessionGenOf(sessionId)
+        await scanSession(book, { kind: 'session', sessionId }, undefined, undefined, signal, undefined, (entry) => {
+          if (disposed || book !== ledger) return
+          if (sessionGenOf(entry.session) !== gen) return
+          book.commit(entry.session, entry)
+          bumpSessionGen(entry.session)
+        })
         scheduleBudgetCheck(sessionId)
       } catch {
         // Transient read/lock race while the session flushes; the next turn or full scan catches up.

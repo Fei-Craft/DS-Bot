@@ -1769,6 +1769,143 @@ test('providerMetaOf reads local baseURL from DSH settings service so custom loc
   await host.ctx.dispose()
 })
 
+test('providerMetaOf detects local endpoints configured via launchEnvironment baseURLEnv and DEEPSEEK_BASE_URL', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-env-local-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-env': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('openai', 'gpt-4o'),
+        message(1, 0, usage(1_000_000, 100_000), now - 30_000),
+      ],
+    },
+    'bot-ds': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('deepseek', 'deepseek-chat'),
+        message(1, 0, usage(1_000_000, 100_000), now - 20_000),
+      ],
+    },
+  }
+  const host = startWithPersistence(home, { sessions })
+  host.ctx.llm = {
+    listConfigurableProviders: () => [
+      {
+        provider: 'openai',
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'openai'],
+        baseURLEnv: ['OPENAI_BASE_URL'],
+        defaultBaseURL: 'https://api.openai.com/v1',
+      },
+      {
+        provider: 'deepseek',
+        settingsNs: 'llm-deepseek',
+        settingsPath: [],
+      },
+    ],
+  }
+  const envMap = new Map([
+    ['OPENAI_BASE_URL', { value: 'http://127.0.0.1:11434/v1' }],
+    ['DEEPSEEK_BASE_URL', { value: 'http://localhost:8000/v1' }],
+  ])
+  const origGet = host.ctx.get.bind(host.ctx)
+  host.ctx.get = (name) => {
+    if (name === 'launchEnvironment') return { get: key => envMap.get(key) }
+    if (name === 'settings') return { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { openai: {} } } }] }
+    return origGet(name)
+  }
+
+  const openaiSummary = await host.rt.sessionUsage('bot-env', { timeZone: 'UTC' })
+  assert.equal(openaiSummary.cloudSpend, 0)
+  assert.equal(openaiSummary.localTokens, 1_100_000)
+  assert.equal(openaiSummary.models[0]?.local, true)
+
+  const dsSummary = await host.rt.sessionUsage('bot-ds', { timeZone: 'UTC' })
+  assert.equal(dsSummary.cloudSpend, 0)
+  assert.equal(dsSummary.localTokens, 1_100_000)
+  assert.equal(dsSummary.models[0]?.local, true)
+
+  const view = await host.rt.usageView({ timeZone: 'UTC' })
+  assert.equal(view.models.find(m => m.key === 'openai/gpt-4o')?.local, true)
+  assert.equal(view.models.find(m => m.key === 'openai/gpt-4o')?.baseURL, 'http://127.0.0.1:11434/v1')
+  assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.local, true)
+  assert.equal(view.models.find(m => m.key === 'deepseek/deepseek-chat')?.baseURL, 'http://localhost:8000/v1')
+
+  await host.ctx.dispose()
+})
+
+test('concurrent full scan does not roll back fresher sessionUsage sync commits', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-race-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const now = Date.now()
+  const sessions = {
+    'bot-race': {
+      revision: '1:1:100:1000:1000',
+      updatedAt: now,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(1_000_000, 100_000), now - 60_000),
+      ],
+    },
+    'bot-blocker': {
+      revision: '1:2:100:1000:1000',
+      updatedAt: now - 10_000,
+      events: [
+        header('anthropic', 'claude-sonnet-4'),
+        message(1, 0, usage(10_000, 1_000), now - 50_000),
+      ],
+    },
+  }
+  let releaseBlocker
+  const blockerGate = new Promise((resolve) => { releaseBlocker = resolve })
+  let blockerEntered
+  const blockerEnteredPromise = new Promise((resolve) => { blockerEntered = resolve })
+  const host = startWithPersistence(home, {
+    sessions,
+    config: { usageViewWaitMs: 30, usageScanParallel: 2, usageRescanAfterMs: 0 },
+  })
+  const origQuery = host.ctx.get('sessionQuery')
+  const origGet = host.ctx.get.bind(host.ctx)
+  const wrappedQuery = {
+    observeSession: async (sessionId, options) => {
+      if (sessionId === 'bot-blocker') {
+        blockerEntered()
+        await blockerGate
+      }
+      return await origQuery.observeSession(sessionId, options)
+    },
+  }
+  host.ctx.get = (name) => (name === 'sessionQuery' ? wrappedQuery : origGet(name))
+
+  // Start a full scan; `bot-race` is read at 1 call ($4.50) and queued in pendingCommits
+  // while `bot-blocker` keeps `scan()` in flight past `usageViewWaitMs`.
+  const viewPromise = host.rt.usageView({ timeZone: 'UTC' })
+  await blockerEnteredPromise
+  await new Promise(resolve => setTimeout(resolve, 40))
+
+  // While the full scan is still in flight, a second call is logged to `bot-race` ($9.00 total)
+  // and `sessionUsage` syncs it immediately after `usageViewWaitMs`.
+  sessions['bot-race'].revision = '1:1:200:2000:2000'
+  sessions['bot-race'].events.push(message(2, 1, usage(1_000_000, 100_000), now - 10_000))
+  const duringScan = await host.rt.sessionUsage('bot-race', { timeZone: 'UTC' })
+  assert.equal(duringScan.calls, 2)
+  assert.ok(Math.abs(duringScan.cloudSpend - 9.0) < 1e-6)
+
+  // Release the background full scan so its `commitBatch` flushes; it must NOT roll back `bot-race`.
+  releaseBlocker()
+  await viewPromise
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  const afterScan = await host.rt.sessionUsage('bot-race', { timeZone: 'UTC' })
+  assert.equal(afterScan.calls, 2)
+  assert.ok(Math.abs(afterScan.cloudSpend - 9.0) < 1e-6)
+  await host.ctx.dispose()
+})
+
 test('daily budget alert emits once per local day when threshold is crossed and resets on budget update', async () => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-budget-'))
   const host = startWithPersistence(home, { sessions: {} })
