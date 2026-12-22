@@ -704,8 +704,10 @@ export function install(rt) {
         entries.push({ chatKey, messageId, text: safeBody, delivered: true })
       }
       data.cards[cardKey] = entries
-      scheduleWrite(id)
-      if (card?.code !== undefined) await writeRuntime(id)
+      // Persist acknowledged card delivery immediately (not after RUNTIME_SAVE_MS)
+      // so a lock loss or crash right after platform acknowledgement cannot leave
+      // the pre-send `delivered: false` reservation on disk and duplicate the card.
+      await writeRuntime(id)
       // If the card was already settled while its platform send was in-flight,
       // immediately run settledEdits now that `messageId` is recorded so IM does
       // not keep showing a stale "needs approval" card. Keep `inFlightCards` set

@@ -589,7 +589,18 @@ test('R1-Devin1: failed non-form approval reservation persisted with delivered=f
   // Restarted Host A reloads the delivered=false reservation into resendCards and dispatches the still-open approval.
   const sentApprovals = s.fake.sent.filter(m => /approve migration/.test(String(m.text ?? '')))
   assert.equal(sentApprovals.length, 2, 'still-open undelivered approval must be dispatched once after lock takeover')
-  await waitFor(() => JSON.parse(readFileSync(runtimeFile, 'utf8')).cards?.[`a:${approvalId}`]?.[0]?.delivered === true, { label: 'recovered approval marked delivered on disk' })
+  // markCard must flush delivered=true immediately (without waiting for RUNTIME_SAVE_MS debounce)
+  // so an immediate lock handoff cannot replay the acknowledged card.
+  assert.equal(JSON.parse(readFileSync(runtimeFile, 'utf8')).cards?.[`a:${approvalId}`]?.[0]?.delivered, true, 'acknowledged non-form card must flush delivered=true immediately')
+
+  // Immediately lose and reclaim lock right after acknowledgement; the card must NOT be duplicated.
+  stealLock(s.home)
+  await s.rt.refresh()
+  await s.rt.imWhenIdle()
+  rmSync(join(s.home, 'state.lock'), { force: true })
+  await s.rt.refresh()
+  await s.rt.imWhenIdle()
+  assert.equal(s.fake.sent.filter(m => /approve migration/.test(String(m.text ?? ''))).length, 2, 'immediate lock handoff after acknowledgement must not duplicate the approval card')
 
   s.rt.answerApproval(approvalId, 'allow', { channel: 'local' })
   await approvalPromise
