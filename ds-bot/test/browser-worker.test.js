@@ -113,6 +113,7 @@ test('buildBrowserWorkerEnv allowlists browser/OS/proxy env and strips all host 
     HTTP_PROXY: 'http://127.0.0.1:7890',
     https_proxy: 'http://127.0.0.1:7890',
     PLAYWRIGHT_BROWSERS_PATH: '/tmp/pw',
+    NODE_USE_SYSTEM_CA: '1',
     XDG_CONFIG_HOME: '/tmp/xdg',
     DS_BOT_BROWSER_TEST: '1',
     DEEPSEEK_API_KEY: 'test-key-1',
@@ -130,6 +131,7 @@ test('buildBrowserWorkerEnv allowlists browser/OS/proxy env and strips all host 
   assert.equal(env.HTTP_PROXY, 'http://127.0.0.1:7890')
   assert.equal(env.https_proxy, 'http://127.0.0.1:7890')
   assert.equal(env.PLAYWRIGHT_BROWSERS_PATH, '/tmp/pw')
+  assert.equal(env.NODE_USE_SYSTEM_CA, '1')
   assert.equal(env.XDG_CONFIG_HOME, '/tmp/xdg')
   assert.equal(env.DS_BOT_BROWSER_TEST, '1')
   assert.equal(env.ELECTRON_RUN_AS_NODE, '1')
