@@ -11,7 +11,7 @@ import { Collapse } from './ui/popover.js'
 import { DeepView } from './ui/deep-view.js'
 import { useOptionKeys } from './ui/deep-view-blocks.js'
 import { Dialog } from './ui/dialog.js'
-import { CheckIcon, ChevronRightIcon, CloseIcon, SidebarIcon } from './icons.js'
+import { CheckIcon, ChevronRightIcon, CloseIcon } from './icons.js'
 import { Elapsed } from './cells.js'
 import { ApprovalCard, ComputerAppApprovalCard } from './member-status.js'
 import { PendingQuestion } from './questions.js'
@@ -444,7 +444,7 @@ function Empty({ text, soft = false }) {
  * triage list where every item is directly actionable with one click and zero nested
  * boxes. New replies: unread conversations; clicking opens the chat.
  */
-export function InboxPane({ paneLeft, sidebarHidden = false, modal, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }) {
+export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWork, useComputer, useSessionStatus, useBotCompletions, useBrowserHolds, useBrowserTabs, useBrowserPages }) {
   const [tab, setTab] = useState('wait')
   const [who, setWho] = useState('all')
   const [dismissingAll, setDismissingAll] = useState(false)
@@ -702,9 +702,6 @@ export function InboxPane({ paneLeft, sidebarHidden = false, modal, roster, acti
     }
   }, [tab, shown.length])
 
-  const hasTitlebar = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-windows-titlebar')
-  const showSidebarExpand = Boolean(sidebarHidden && !hasTitlebar && typeof actions?.toggleLeftHidden === 'function')
-
   return h('div', { className: 'bt-pane bt-ib-pane', style: { left: paneLeft } },
     h(OptionKeyGuard),
     h(Dialog, { variant: 'sheet', local: true, ariaModal: Boolean(modal), focusTrap: false, dialogRef: paneRef, label: t('Inbox'), onClose: () => actions.closeInbox?.(), className: 'bt-ib-page', dataAttrs: { onKeyDown: onKey, onFocusCapture } },
@@ -713,17 +710,7 @@ export function InboxPane({ paneLeft, sidebarHidden = false, modal, roster, acti
         h('div', { className: 'bt-ib-top-in' },
           h('div', { className: 'bt-ib-head-row' },
             h('div', { className: 'bt-ib-head-left' },
-              h('div', { className: 'bt-ib-title-group' },
-                showSidebarExpand
-                  ? h('button', {
-                      type: 'button',
-                      className: 'bt-icon-btn bt-ib-expand',
-                      'aria-label': t('Expand sidebar'),
-                      title: t('Expand sidebar'),
-                      onClick: () => actions.toggleLeftHidden?.(),
-                    }, h(SidebarIcon))
-                  : null,
-                h('h1', null, t('Inbox'))),
+              h('h1', null, t('Inbox')),
               h(Segmented, { label: t('Inbox'), value: tab, className: 'bt-ib-seg' },
                 h('button', { type: 'button', 'aria-pressed': tab === 'wait', onClick: () => setTab('wait') },
                   t('Waiting for you'), count > 0 ? h('span', { className: 'bt-ib-tab-n' }, String(count)) : null),
@@ -831,8 +818,6 @@ body[data-ds-dark-theme] .bt-ib-page{--bt-ib-settled-bg:color-mix(in srgb,var(--
 .bt-ib-top-in{display:flex;flex-direction:column;max-width:680px;margin:0 auto}
 .bt-ib-head-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .bt-ib-head-left{display:flex;align-items:center;gap:16px;min-width:0;flex-wrap:wrap}
-.bt-ib-title-group{display:inline-flex;align-items:center;gap:8px;min-width:0}
-.bt-ib-expand{flex:none;margin-left:-6px;color:var(--bt-ink-2)}
 .bt-ib-top h1{margin:0;font-size:18px;line-height:24px;font-weight:600;letter-spacing:-.015em;white-space:nowrap}
 .bt-ib-close{flex:none;color:var(--bt-ink-2)}
 .bt-ib-seg{flex:none}
