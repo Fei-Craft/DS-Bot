@@ -2380,6 +2380,87 @@ test('a stale script load cannot overwrite the factory registered by a newer loa
   loader.dispose()
 })
 
+test('an older in-flight load released together with a newer load cannot overwrite the newer factory', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const releases = []
+  let loads = 0
+  const applied = []
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      loads += 1
+      const current = loads
+      await new Promise((resolve) => { releases[current] = resolve })
+      sandbox.__ModuleLoader__.load({
+        id: 'alpha',
+        factory: () => ({ apply() { applied.push(current === 1 ? 'old' : 'new') } }),
+      })
+    },
+  })
+  const first = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js?v=0', kind: 'dsh-client' }
+  const second = { ...first, url: '/api/alpha/client.js?v=1' }
+  const stale = loader.loadDshClientPlugin(first, {})
+  for (let i = 0; i < 100 && !releases[1]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[1], 'the first script load started')
+  loader.invalidate('alpha')
+  const install = loader.loadDshClientPlugin(second, {})
+  for (let i = 0; i < 100 && !releases[2]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[2], 'the newer script load started while the stale one was still in flight')
+  // Release the newer script first, then the stale one, in the same tick.
+  releases[2]()
+  releases[1]()
+  await assert.rejects(stale, /invalidated while loading/)
+  const installFn = await install
+  installFn(makeFakeCtx('alpha'))
+  assert.equal(loads, 2)
+  assert.deepEqual(applied, ['new'])
+  loader.dispose()
+})
+
+test('concurrent loads attribute a shared sibling registrar to the owner whose bundle registered it', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let loads = 0
+  let engineRuns = 0
+  let alphaRuns = 0
+  const gates = []
+  let betaApi = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      loads += 1
+      const current = loads
+      if (current <= 2) await new Promise((resolve) => { gates[current] = resolve })
+      if (url.includes('alpha')) {
+        sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', factory: () => { engineRuns += 1; return { render: () => 'rendered' } } })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: (require) => { alphaRuns += 1; return { apply() { require('dsh-shared-engine') } } } })
+      }
+      if (url.includes('beta')) {
+        sandbox.__ModuleLoader__.load({ id: 'beta', factory: (require) => { betaApi = { loadShared: () => require.async('dsh-shared-engine') }; return { apply() {} } } })
+      }
+    },
+  })
+  const alphaLoad = loader.loadDshClientPlugin({ id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }, {})
+  const betaLoad = loader.loadDshClientPlugin({ id: 'dsh:beta', packageName: 'beta', url: '/api/beta/client.js', kind: 'dsh-client' }, {})
+  for (let i = 0; i < 100 && (!gates[1] || !gates[2]); i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(gates[1] && gates[2], 'both concurrent script loads started')
+  gates[2]()
+  gates[1]()
+  const installAlpha = await alphaLoad
+  const installBeta = await betaLoad
+  installAlpha(makeFakeCtx('alpha'))
+  installBeta(makeFakeCtx('beta'))
+  assert.equal(loads, 2)
+  assert.equal(engineRuns, 1)
+  assert.equal(alphaRuns, 1)
+
+  loader.invalidate('alpha')
+  const engine = await betaApi.loadShared()
+  assert.equal(engine.render(), 'rendered')
+  assert.equal(loads, 4, 'the reload of beta and of the bundle that registered the sibling both ran')
+  assert.equal(engineRuns, 2)
+  loader.dispose()
+})
+
 test('syncExternalUiPlugins ignores a dshExternal-only manifest change', async () => {
   const { mod, sandbox } = loadBundleModule()
   mod.resetExternalUiPluginsForTest()

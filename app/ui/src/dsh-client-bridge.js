@@ -1071,15 +1071,52 @@ export function createDshClientLoader({
   // Script loads tied to an owner: { ownerId, generation, url, onlyModuleId? }
   const loadContexts = new Set()
   let currentLoadContext = null
+  // AsyncLocalStorage carries the load context across awaits inside scriptLoader()
+  // so a late __ModuleLoader__.load is attributed to the exact load that produced
+  // it, not guessed from whichever load context happens to be live. Browsers have
+  // no async context, so document.currentScript is matched instead.
+  const AsyncLocalStorageCtor = (() => {
+    try {
+      const hooks = typeof globalThis.process?.getBuiltinModule === 'function'
+        ? globalThis.process.getBuiltinModule('node:async_hooks')
+        : null
+      return hooks && typeof hooks.AsyncLocalStorage === 'function' ? hooks.AsyncLocalStorage : null
+    } catch {
+      return null
+    }
+  })()
+  const loadContextStore = AsyncLocalStorageCtor ? new AsyncLocalStorageCtor() : null
+  const AMBIGUOUS_LOAD_CONTEXT = Symbol('dsh-bridge: ambiguous load context')
   const contextForRegistration = (registration) => {
+    const scoped = loadContextStore ? loadContextStore.getStore() : null
+    if (scoped) return scoped
     if (currentLoadContext) return currentLoadContext
     if (loadContexts.size === 0) return null
     if (loadContexts.size === 1) return loadContexts.values().next().value
-    const ownerId = stripClientSuffix(registration.id)
-    const active = Array.from(loadContexts)
-    const own = active.filter(context => context.ownerId === ownerId)
-    const pool = own.length > 0 ? own : active
-    return pool[pool.length - 1]
+    // Multiple in-flight loads with no async context (browser): identify the
+    // executing script element's URL. If that does not pick exactly one load,
+    // refuse the registration instead of guessing an owner or generation.
+    const doc = targetGlobal && typeof targetGlobal.document === 'object' ? targetGlobal.document : null
+    const currentScript = doc ? doc.currentScript : null
+    let src = ''
+    if (currentScript) {
+      src = typeof currentScript.src === 'string' && currentScript.src
+        ? currentScript.src
+        : (typeof currentScript.getAttribute === 'function' ? currentScript.getAttribute('src') || '' : '')
+    }
+    if (src) {
+      const base = typeof doc.baseURI === 'string' ? doc.baseURI : undefined
+      const matches = Array.from(loadContexts).filter((context) => {
+        if (context.url === src) return true
+        try {
+          return new URL(context.url, base).href === src
+        } catch {
+          return false
+        }
+      })
+      if (matches.length === 1) return matches[0]
+    }
+    return AMBIGUOUS_LOAD_CONTEXT
   }
 
   // One ThemeRuntime for the whole client composition: every plugin's ctx.theme
@@ -1221,6 +1258,7 @@ export function createDshClientLoader({
       throw new Error(`dsh-bridge: invalid package-local chunk ${JSON.stringify(registration.chunk)}`)
     }
     const context = contextForRegistration(registration)
+    if (context === AMBIGUOUS_LOAD_CONTEXT) return
     if (context) {
       // A load whose owner was invalidated (or superseded) must not write
       // factories back into the shared map when its script finishes late.
@@ -1356,6 +1394,7 @@ export function createDshClientLoader({
         if (!context) return scriptLoader(url)
         currentLoadContext = context
         try {
+          if (loadContextStore) return loadContextStore.run(context, () => scriptLoader(url))
           return scriptLoader(url)
         } finally {
           if (currentLoadContext === context) currentLoadContext = null
