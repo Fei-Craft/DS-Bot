@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, open, readdir, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { previewPluginDirectory } from './preview-directory.js'
 import { isManagedPath } from './managed-path.js'
@@ -202,12 +202,40 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
     }
   }
 
-  async function resume(terminated) {
+  async function resume(terminated, warn = () => {}) {
     const records = await list()
+    // A missing index cannot establish ownership. Never sweep based on an empty fallback.
+    if (!records.length) return records
+    assertWritable()
+    if (process.platform !== 'win32') {
+      const dir = await open(root, 'r')
+      try {
+        await dir.sync()
+      } finally {
+        await dir.close()
+      }
+    }
+    let intact = true
     for (const record of records) {
       if (record.transition) {
         abandonTransition(record)
         await commit(records)
+      }
+      if (!record.removed) {
+        let valid = true
+        try {
+          await verify(record)
+        } catch {
+          valid = false
+          intact = false
+          warn('ds-bot: managed plugin snapshot missing or changed; review the installation')
+        }
+        if (record.grants.length && (!valid || terminated(record))) {
+          record.grants = []
+          record.generation++
+          await commit(records)
+        }
+        if (!valid) continue
       }
       if (record.pendingCleanup) {
         const pending = structuredClone(record)
@@ -215,17 +243,21 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
           await cleanup(records, record)
         } catch {
           Object.assign(record, pending)
+          intact = false
+          warn('ds-bot: managed plugin cleanup remains pending')
           continue
         }
       }
-      if (!record.removed && record.grants.length) {
+    }
+    // Preserve possible repair copies if any committed installation could not be verified.
+    if (intact) {
+      const live = new Set(records.map(record => record.snapshot?.toLowerCase()))
+      for (const entry of await readdir(root, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !/^snapshot-[a-zA-Z0-9]{6}$/u.test(entry.name) || live.has(entry.name.toLowerCase())) continue
         try {
-          if (terminated(record)) throw new Error('Managed plugin terminated')
-          await verify(record)
+          await remove(join(root, entry.name))
         } catch {
-          record.grants = []
-          record.generation++
-          await commit(records)
+          warn('ds-bot: unused managed plugin snapshot retained; retry on restart')
         }
       }
     }

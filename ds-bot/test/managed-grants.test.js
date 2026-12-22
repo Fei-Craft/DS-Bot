@@ -423,3 +423,57 @@ test('corrupt snapshot stops denial retries but still permits a reviewed uninsta
   assert.equal(removed.removed, true)
   assert.deepEqual(removed.grants, [])
 })
+
+test('writable host startup recovers offline without a plugin page and never reconstructs revoked grants', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-startup-'))
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 5 }))
+  const root = join(home, 'managed-plugins')
+  const store = createManagedInstallStore({ root, assertWritable() {} })
+  async function install(name) {
+    const path = join(home, name)
+    const dir = join(path, 'skills', name)
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(path, 'plugin.json'), JSON.stringify({ name, $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json' }))
+    await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Notes\n---\nOffline`)
+    const record = await store.install({ path, fingerprint: (await previewPluginDirectory(path)).fingerprint })
+    await rm(path, { recursive: true })
+    return store.setGrants({ sourceId: record.sourceId, expectedGeneration: 1,
+      grants: [skillGrant('reader', record.components[0].key, record.fingerprint, 2)] })
+  }
+  const first = await install('notes')
+  const revoked = await store.setGrants({ sourceId: first.sourceId, expectedGeneration: 2, grants: [] })
+  const broken = await install('broken')
+  const orphan = await mkdtemp(join(root, 'snapshot-'))
+  const unrelated = join(root, 'snapshot-keep-me')
+  await mkdir(unrelated)
+  async function restart() {
+    const ctx = fakeContext()
+    const rt = createRuntime(ctx, { home, github: false, pluginFetch: async () => { throw new Error('offline') } })
+    const warnings = []
+    rt.warn = message => warnings.push(message)
+    try {
+      await rt.load()
+      // Store sync is fire-and-forget and can start inside createRuntime.
+      for (let i = 0; i < 500 && !rt.plugins.managed.records().length; i++) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      return { records: rt.plugins.managed.records(), warnings }
+    } finally {
+      await ctx.dispose()
+    }
+  }
+  const clean = await restart()
+  assert.deepEqual(clean.records, [revoked, broken])
+  await assert.rejects(stat(orphan), { code: 'ENOENT' })
+  assert.ok((await stat(unrelated)).isDirectory())
+  const retained = await mkdtemp(join(root, 'snapshot-'))
+  await rm(join(root, revoked.snapshot), { recursive: true })
+  await writeFile(join(root, broken.snapshot, 'plugin.json'), '{}')
+  const failed = await restart()
+  assert.equal(failed.warnings.filter(message => message.includes('managed plugin snapshot')).length, 2)
+  assert.deepEqual(failed.records[0], revoked)
+  assert.deepEqual(failed.records[1].grants, [])
+  assert.equal(failed.records[1].generation, broken.generation + 1)
+  assert.ok((await stat(retained)).isDirectory())
+  assert.deepEqual(await store.list(), failed.records)
+})

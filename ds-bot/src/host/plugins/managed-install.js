@@ -271,7 +271,7 @@ function storeAt({ root, assertWritable, occupied, botIds }) {
   return {
     list,
     change: (input, signal) => lifecycle(() => storage.change(input, signal, fn => serialize(root, fn))),
-    resume: terminated => write(() => storage.resume(terminated)),
+    resume: (terminated, warn) => write(() => storage.resume(terminated, warn)),
     install: (input, signal) => write(() => install(input, signal)),
     setGrants: (input, signal) => write(() => setGrants(input, signal)),
     resolveComponent: (key, signal) => serialize(root, () => resolveComponent(key, signal)),

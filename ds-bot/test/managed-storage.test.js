@@ -190,3 +190,21 @@ test('runtime data can exceed the package file limit without invalidating a swit
   assert.equal(next.version, '2')
   assert.deepEqual(await readFile(join(data, 'large')), bytes)
 })
+
+test('startup preserves fallback copies when ownership, the lease or the committed snapshot is lost', async t => {
+  const { root, open, store, record } = await fixture(t)
+  const old = await mkdtemp(join(root, 'snapshot-'))
+  const index = join(root, 'index.json')
+  await assert.rejects(open({ assertWritable() { throw new Error('lost lease') } }).resume(() => false), /lost lease/)
+  assert.deepEqual(await readdir(old), [])
+  await rename(index, index + '.saved')
+  assert.deepEqual(await store.resume(() => false), [])
+  assert.deepEqual(await readdir(old), [])
+  record.grants = []
+  record.pendingCleanup = { discard: basename(old) }
+  await writeFile(index, JSON.stringify({ format: 1, records: [record] }))
+  await rm(join(root, record.snapshot), { recursive: true })
+  const [pending] = await store.resume(() => false)
+  assert.deepEqual(pending.pendingCleanup, record.pendingCleanup)
+  assert.deepEqual(await readdir(old), [])
+})

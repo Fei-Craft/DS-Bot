@@ -52,8 +52,9 @@ export function createManagedGrants(rt, managedStore, kills) {
       await kills.load()
       recover = !resumed && store.resume && rt.readOnly() === undefined
       next = recover
-        ? await managedStore(rt.teamWriteLease()).resume(terminated) : await store.list()
+        ? await managedStore(rt.teamWriteLease()).resume(terminated, message => rt.warn?.(message)) : await store.list()
     } catch (error) {
+      if (recover) rt.warn?.('ds-bot: managed plugin recovery failed; access remains disabled')
       if (before === epoch) {
         records = []
         hasRead = false
