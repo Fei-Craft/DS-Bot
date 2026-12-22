@@ -94,8 +94,9 @@ export function useHoverIntent({
   const box = useRef(null)
   if (box.current === null) {
     const s = { openTimer: null, closeTimer: null, open: false, mounted: true, opts: null }
-    const clearOpen = () => { if (s.openTimer !== null) { clearTimeout(s.openTimer); s.openTimer = null } }
-    const clearClose = () => { if (s.closeTimer !== null) { clearTimeout(s.closeTimer); s.closeTimer = null } }
+    const clear = (k) => { if (s[k] !== null) { clearTimeout(s[k]); s[k] = null } }
+    const clearOpen = () => clear('openTimer')
+    const clearClose = () => clear('closeTimer')
     const member = {
       yield() {
         clearOpen()
@@ -209,8 +210,7 @@ export function HoverTip({
   const tipId = useId()
   const wrap = useRef(null)
   const tipRef = useRef(null)
-  const openReasonRef = useRef(null)
-  const pointerOverTip = useRef(false)
+  const ptr = useRef({})
   const [suppressed, setSuppressed] = useState(false)
   const [warmOpen, setWarmOpen] = useState(false)
   const [place, setPlace] = useState(null)
@@ -218,10 +218,11 @@ export function HoverTip({
   const active = Boolean(label) && !disabled
   const tick = useViewport(place !== null)
 
+  const rect = (r) => r.current?.getBoundingClientRect?.()
   const measure = () => measureTipPlace(
-    wrap.current?.getBoundingClientRect?.(),
+    rect(wrap),
     side,
-    tipRef.current?.offsetWidth || tipRef.current?.getBoundingClientRect?.().width || 0,
+    tipRef.current?.offsetWidth || rect(tipRef)?.width || 0,
   )
 
   const hover = useHoverIntent({
@@ -230,28 +231,25 @@ export function HoverTip({
     closeDelay: HOVER_TIMING.GROUP_GAP_MS,
     disabled: !active,
     onOpen: (reason, meta) => {
-      openReasonRef.current = reason
+      ptr.current.reason = reason
       setSuppressed(false)
       setWarmOpen(Boolean(meta?.warm))
       const next = measure()
       if (next) setPlace(next)
     },
     onClose: (reason) => {
-      openReasonRef.current = null
-      pointerOverTip.current = false
+      ptr.current = {}
       setSuppressed(reason === 'yield')
       setPlace(null)
     },
     onYield: () => {
-      openReasonRef.current = null
-      pointerOverTip.current = false
+      ptr.current = {}
       setSuppressed(true)
     },
   })
 
   const scheduleHoverClose = () => {
-    if (openReasonRef.current === 'focus') return
-    hover.scheduleClose()
+    if (ptr.current.reason !== 'focus') hover.scheduleClose()
   }
 
   // Refine horizontal clamping after the tooltip mounts with its real width, and on viewport moves.
@@ -263,34 +261,33 @@ export function HoverTip({
     }
   }, [place, tick, label, side])
 
-  useEscape(() => hover.closeNow('escape', { cool: false }), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 })
+  const closeNow = (reason) => hover.closeNow(reason, { cool: false })
+
+  useEscape(() => closeNow('escape'), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 })
 
   useEffect(() => {
     if (place === null || typeof window === 'undefined') return undefined
-    const hide = () => hover.closeNow('dismiss', { cool: false })
+    const hide = () => closeNow('dismiss')
     const inRect = (x, y, r) => r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
-    const onMove = (event) => {
-      const x = event?.clientX
-      const y = event?.clientY
+    const onMove = (e) => {
+      const x = e?.clientX
+      const y = e?.clientY
       if (typeof x !== 'number' || typeof y !== 'number') return
-      const pRect = tipRef.current?.getBoundingClientRect?.()
-      const tRect = wrap.current?.getBoundingClientRect?.()
-      const over = inRect(x, y, pRect) || Boolean(
-        pRect && tRect
-        && x >= Math.min(pRect.left, tRect.left) && x <= Math.max(pRect.right, tRect.right)
-        && (place.side === 'top' ? y >= pRect.bottom && y <= tRect.top : y >= tRect.bottom && y <= pRect.top),
-      )
-      if (over) {
-        pointerOverTip.current = true
+      const p = rect(tipRef)
+      const t = rect(wrap)
+      const s = ptr.current
+      const [a, b] = place.side === 'top' ? [p, t] : [t, p]
+      if (inRect(x, y, p) || (p && t && x >= Math.min(p.left, t.left) && x <= Math.max(p.right, t.right) && y >= a.bottom && y <= b.top)) {
+        s.over = true
         hover.cancelClose()
-      } else if (pointerOverTip.current) {
-        pointerOverTip.current = false
-        if (!inRect(x, y, tRect)) scheduleHoverClose()
+      } else if (s.over) {
+        s.over = false
+        if (!inRect(x, y, t)) scheduleHoverClose()
       }
     }
     const onLeave = () => {
-      if (!pointerOverTip.current) return
-      pointerOverTip.current = false
+      if (!ptr.current.over) return
+      ptr.current.over = false
       scheduleHoverClose()
     }
     const listeners = [
@@ -338,19 +335,19 @@ export function HoverTip({
     className: className ? `bt-tip-wrap ${className}` : 'bt-tip-wrap',
     'data-tip-open': open ? '' : undefined,
     onMouseEnter: () => {
-      pointerOverTip.current = false
+      ptr.current.over = false
       hover.scheduleOpen(false)
     },
     onMouseLeave: () => {
-      if (!pointerOverTip.current) scheduleHoverClose()
+      if (!ptr.current.over) scheduleHoverClose()
     },
-    onMouseDown: () => hover.closeNow('press', { cool: false }),
+    onMouseDown: () => closeNow('press'),
     onFocus: (event) => {
       if (event?.target?.matches?.(':focus-visible')) {
-        if (hover.isOpen()) openReasonRef.current = 'focus'
+        if (hover.isOpen()) ptr.current.reason = 'focus'
         else hover.openNow('focus')
       }
     },
-    onBlur: () => hover.closeNow('blur', { cool: false }),
+    onBlur: () => closeNow('blur'),
   }, describedChild, portal)
 }

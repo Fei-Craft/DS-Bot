@@ -3,9 +3,7 @@
 // live feed (`openFeed`), Electron bridge (`dsBotApp`), Classic Agent adapter
 // (`classic-adapter.js`), and right-panel workspace tabs.
 import { useRef, useSyncExternalStore } from 'react'
-import { watchAgentTerminals } from '../../../ds-bot/src/client/agent-terminals.js'
 import { call } from '../../../ds-bot/src/client/api.js'
-import { noticeApprovals } from '../../../ds-bot/src/client/approval-notices.js'
 import { watchBotCompletions } from '../../../ds-bot/src/client/bot-completions.js'
 import { workPhrase } from '../../../ds-bot/src/client/cells.js'
 import { frameLayout } from '../../../ds-bot/src/client/frame-layout.js'
@@ -783,7 +781,14 @@ export function createTeam({ onPluginsChange } = {}) {
       openFiles: () => openWorkspaceTab('files'),
       canOpenTerminal: () => !roster.getSnapshot().readOnly,
       newTerminal: () => openWorkspaceTab('terminal', prev => ({ ...prev, terminalNonce: ++terminalNonceSeq })),
-      watchAgentTerminals: (sessionId, a) => watchAgentTerminals(slots, sessionId, error => a.reportError?.(error, 'right-sidebar')),
+      watchAgentTerminals: (sessionId, a) => {
+        let off = () => {}
+        let dead = false
+        import('../../../ds-bot/src/client/agent-terminals.js').then(({ watchAgentTerminals }) => {
+          if (!dead) off = watchAgentTerminals(slots, sessionId, error => a.reportError?.(error, 'right-sidebar'))
+        }).catch(() => {})
+        return () => { dead = true; off() }
+      },
       canReferenceChat: () => true,
       referenceChat: (sessionId, insertion) => chat.emit('reference-chat', { sessionId, insertion }),
       speech: () => (roster.getSnapshot().speech === true ? speechClient : undefined),
@@ -793,6 +798,58 @@ export function createTeam({ onPluginsChange } = {}) {
       closingReply: (sessionId, turn) => sessionStore.closingReply(sessionId, turn),
       turnFacts: sessionId => sessionStore.turnFacts(sessionId),
       watchTurns: (sessionId, listener) => sessionStore.watchTurns(sessionId, listener),
+      watchStream: (sessionId, listener) => {
+        if (!sessionId || typeof listener !== 'function') return () => {}
+        // Track accumulated stream text per attemptId so interleaved deltas during a mid-work
+        // steer (late chunk from Turn A arriving after Turn B started) never clobber Turn B's buffer.
+        const attemptBuffers = new Map()
+        const skippedAttempts = new Set()
+        const keyOf = id => (id === undefined || id === null ? '__default__' : String(id))
+        return chat.on((event, data) => {
+          if (!data || data.sessionId !== sessionId) return
+          if (event === 'stream') {
+            const key = keyOf(data.attemptId)
+            if (data.phase === 'start') {
+              // On SSE reconnect, host replays phase:'start' + full accumulated text for an
+              // in-flight attempt; reset that attempt's local accumulator for the replayed
+              // snapshot but suppress the duplicate 'start' so Live does not reset its splitter.
+              const isReplay = attemptBuffers.has(key)
+              attemptBuffers.set(key, '')
+              if (attemptBuffers.size > 16) {
+                const oldest = attemptBuffers.keys().next().value
+                if (oldest !== undefined && oldest !== key) attemptBuffers.delete(oldest)
+              }
+              skippedAttempts.delete(key)
+              if (!isReplay) {
+                listener('stream', { sessionId, attemptId: data.attemptId, phase: 'start' })
+              }
+              return
+            }
+            if (data.phase === 'end') {
+              if (skippedAttempts.delete(key)) return
+              if (!attemptBuffers.has(key)) return
+              attemptBuffers.delete(key)
+              listener('stream', { sessionId, attemptId: data.attemptId, phase: 'end' })
+              return
+            }
+            if (typeof data.text === 'string' && data.text !== '') {
+              // If Live subscribed mid-stream (after phase:'start'), skip this in-flight
+              // attempt's partial deltas so Live speaks the complete settled message once.
+              if (!attemptBuffers.has(key)) {
+                skippedAttempts.add(key)
+                return
+              }
+              const next = attemptBuffers.get(key) + data.text
+              attemptBuffers.set(key, next)
+              listener('stream', { ...data, text: next, cumulative: true })
+            }
+            return
+          }
+          if (event === 'message') {
+            listener('message', data)
+          }
+        })
+      },
       drafts: draftFilesCtrl,
       account: accountBridge,
     },
@@ -1269,20 +1326,28 @@ export function createTeam({ onPluginsChange } = {}) {
       }
     })
     const stopFeed = feed.start()
-    const stopApprovalNotices = noticeApprovals({
-      work,
-      roster,
-      shownSession: () => shown.getSnapshot(),
-      chatCovered: () => {
-        const snap = ui.getSnapshot()
-        return Boolean(snap.settings || snap.memory || isCovered(snap))
-      },
-      openSession: (id) => {
-        actions.closeSettings()
-        actions.closeMemory()
-        actions.openSession(id)
-      },
-    })
+    let stopApprovalNotices = () => {}
+    if (typeof globalThis.window?.dsBotApp?.notify !== 'function') {
+      const since = Date.now()
+      import('../../../ds-bot/src/client/approval-notices.js').then(({ noticeApprovals }) => {
+        if (stopped) return
+        stopApprovalNotices = noticeApprovals({
+          work,
+          roster,
+          since,
+          shownSession: () => shown.getSnapshot(),
+          chatCovered: () => {
+            const snap = ui.getSnapshot()
+            return Boolean(snap.settings || snap.memory || isCovered(snap))
+          },
+          openSession: (id) => {
+            actions.closeSettings()
+            actions.closeMemory()
+            actions.openSession(id)
+          },
+        })
+      }).catch(() => {})
+    }
     const stopBrowsers = browserCtrl.start()
     const blockingQuestionKey = (entry) => {
       const token = entry?.callId !== undefined && entry?.callId !== null && entry?.callId !== ''

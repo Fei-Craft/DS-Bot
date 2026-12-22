@@ -77,11 +77,6 @@ const LazyGroupActivityDialog = lazyOverlay(
   'GroupActivityDialog',
   /\/group-activity(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
-const LazyVoiceMode = lazyOverlay(
-  () => import('../../../ds-bot/src/client/voice.js'),
-  'VoiceMode',
-  /\/voice(?:-[^/?#]+)?\.js(?:$|[?#])/i,
-)
 const LazyContextMenu = lazyOverlay(
   () => import('../../../ds-bot/src/client/context-menu.js'),
   'ContextMenu',
@@ -282,7 +277,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && settledClaimVersion !== rnCurrent
     && typeof actions.claimReleaseNotes === 'function'
   const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed
-    && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.voice && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening
+    && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening
     && !ui.groupActivity && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere
   const [noticeOpen, noticeLeaving] = useLinger(showNotice ? 'notice' : null, DIALOG_EXIT_MS)
 
@@ -301,7 +296,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && !ui.groupSearch
     && !ui.exchange
     && !ui.groupActivity
-    && !ui.voice
     && !ui.shortcuts
     && !opening
     && !noticeOpen
@@ -407,10 +401,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     activityBot && activityRoom?.members.includes(activityBot.id) ? h(OverlayBoundary, {
       name: 'group-activity', reset: groupActivity, onDismiss: actions.closeGroupActivity, actions,
     }, createPortal(wrap(h(LazyGroupActivityDialog, { selection: groupActivity, room: activityRoom, bot: activityBot, actions, useWork, useComputer, readOnly: Boolean(roster.readOnly) })), document.body)) : null,
-    ui.voice ? h(OverlayBoundary, {
-      name: 'voice', reset: ui.voice,
-      onDismiss: () => actions.closeVoice?.(), actions,
-    }, createPortal(wrap(h(LazyVoiceMode, { key: ui.voice, sessionId: ui.voice, paneLeft: layout.column, roster, actions, useSessions, useSessionStatus })), document.body)) : null,
     menu ? h(OverlayBoundary, {
       name: 'menu', active: !menuLeaving, notify: !menuLeaving,
       reset: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`,
