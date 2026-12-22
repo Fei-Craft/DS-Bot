@@ -280,7 +280,7 @@ function decide(body) {
     if (used?.input?.command === 'echo worked') return [text('这周的发布说明整理好了，一共 12 条，按功能、修复、体验分了三组。')]
     if (used?.input?.command === 'echo own-time') {
       const quiet = messages.some(m => m.role === 'user' && commandText(m.content).includes('没活干'))
-      return [text(quiet ? '[PASS]' : '顺手把发布说明里的 9 个链接都核对了一遍：有一个指向旧域名，已经换成新的，其余都能打开。改动只在草稿里，不合适的话撤掉那一行就行。')]
+      return [text(quiet ? '[PASS]' : '顺手把发布说明里的 9 个链接都核对了一遍：有一个指向旧域名，已经换成新的，其余都能打开。只改了这一处，不合适的话撤掉那一行就行。')]
     }
     if (used?.input?.justification === ESCALATION) return [text(result.is_error ? `没跑成：${resultText.slice(0, 80)}` : '命令跑完了，文件已经写好。')]
     const job = new RegExp(`^${HANDED_WORK}-(\\d+)-`).exec(used?.input?.pattern ?? '')
