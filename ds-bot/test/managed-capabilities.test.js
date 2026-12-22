@@ -552,3 +552,31 @@ for (const conflict of [false, true]) test(`${conflict ? 'conflicted' : 'removed
   assert.deepEqual(rt.state.capabilities.items.kit.items, [notes, demo])
   assert.throws(() => rt.expandCapabilities(['unknown-manual']), /No capability/)
 })
+
+for (const conflict of [false, true]) test(`all-unavailable catalog pack after ${conflict ? 'conflict' : 'removal'} is not an empty pack`, async t => {
+  const { rt, alice, bob, bots, notes, demo, invalidate } = await setup(t)
+  rt.save = async () => {}
+  const pack = (name, items) => ({ name, items, kind: 'pack' })
+  rt.state.capabilities.items = { lost: pack('lost', [notes]), empty: pack('empty', []), mixed: pack('mixed', [notes, demo]) }
+  bots.alice.packs = ['lost', 'empty', 'mixed']
+  bots.bob.packs = ['lost']
+  const catalog = () => rt.ctx.sections.get('feature-packs').text({ agent: alice })
+  assert.match(catalog(), /- lost:/)
+  await rt.usePack('alice', 'lost')
+  assert.equal(rt.loadedPacksOf('alice').has('lost'), true)
+  alice.status = 'running'
+  await invalidate(conflict)
+  await assert.rejects(rt.usePack('bob', 'lost'), /unavailable/i)
+  assert.equal(rt.hasLoadedPacks(bob.id), false)
+  assert.equal(rt.hasLoadedPacks(alice.id), false)
+  assert.equal(rt.loadedPackStatusesOf(alice.id).has('lost'), false)
+  const view = rt.capabilityLibraryView()
+  assert.deepEqual(view.filter(item => item.catalogUnavailable).map(item => item.name).sort(), ['lost', notes].sort())
+  assert.doesNotMatch(catalog(), /- lost:/)
+  assert.match(catalog(), /- mixed: Includes demo/)
+  assert.match(catalog(), /- empty:/)
+  assert.equal(await rt.usePack('alice', 'empty'), 'empty: ready (empty pack)')
+  assert.equal(rt.loadedPackStatusesOf('alice').get('empty').state, 'ready')
+  assert.equal((await rt.changeCapabilityAttachment('detach', { name: 'lost' }, 'alice')).changed, true)
+  assert.deepEqual(rt.state.capabilities.items.lost.items, [notes])
+})

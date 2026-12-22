@@ -315,7 +315,7 @@ test('a refused change goes through the existing error runner without changing t
 
 test('unavailable managed references only offer detachment to the affected Bot', () => {
   const calls = []
-  const roster = { capabilities: [{ name: 'removed', kind: 'skill', managed: { unavailable: true } }] }
+  const roster = { capabilities: [{ name: 'removed', kind: 'pack', items: ['stale'], catalogUnavailable: true }] }
   const actions = { setBotCapability: (...args) => calls.push(args) }
   assert.equal(groups(render({}, { roster, actions })).length, 0)
   for (const bot of [{ capabilities: ['removed'] }, { packs: ['removed'] }]) {

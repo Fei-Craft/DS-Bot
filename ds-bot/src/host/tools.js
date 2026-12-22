@@ -4374,7 +4374,7 @@ export function install(rt) {
         const freshItems = rt.capabilityLibraryView()
         const freshByName = new Map(freshItems.map(item => [item.name, item]))
         const attachedItems = [...new Set(currentTarget.capabilities ?? [])].map(name => freshByName.get(name)).filter(Boolean)
-        const catalogItems = [...new Set(currentTarget.packs ?? [])].map(name => freshByName.get(name)).filter(Boolean)
+        const catalogItems = [...new Set(currentTarget.packs ?? [])].map(name => freshByName.get(name)).filter(item => item && !item.catalogUnavailable)
         const targetSessions = targetSessionsFor(currentTarget, self)
         const freshStatuses = rt.capabilityStatusesView(
           new Map([[currentTarget.id, new Set(targetSessions.map(entry => entry.sessionId))]]),

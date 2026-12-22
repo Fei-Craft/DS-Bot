@@ -219,7 +219,7 @@ export function BotCapabilitiesCard({ bot, roster, actions, run, Card, disabled 
     items.map(item => {
       const saved = savedMode(item.name)
       const mode = modeOf(item.name)
-      const unavailable = item.managed?.unavailable === true
+      const unavailable = item.catalogUnavailable === true || item.managed?.unavailable === true
       if (unavailable && saved === 'off') return null
       const sources = mode !== 'always' ? items.filter(pack => pack.kind === 'pack' && pack.items?.includes(item.name)
         && (modeOf(pack.name) === 'always' || (mode === 'off' && modeOf(pack.name) === 'catalog'))) : []

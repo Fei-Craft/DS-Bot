@@ -54,6 +54,12 @@ export function validateCapabilityName(value, reserved = CONNECTOR_IDS) {
   return name
 }
 
+// A deliberately empty pack is valid. A pack of stale managed references is not.
+function unavailableInCatalog(item, lib) {
+  return item?.managed?.unavailable || (item?.kind === 'pack' && item.items?.length > 0 &&
+    item.items.every(name => own(lib, name)?.managed?.unavailable))
+}
+
 export function expandCapabilityNames(capabilities, library) {
   const expanded = new Set()
   for (const name of capabilities ?? []) {
@@ -874,7 +880,8 @@ export function install(rt) {
   // a dangling attachment in state.json (#2576).
   const applyAttachment = async (bot, name, attached, mode = 'always') => {
     if (!['always', 'catalog'].includes(mode)) throw new Error('Capability mode must be always or catalog.')
-    if (attached && own(library(), name)?.managed?.unavailable) throw new Error('Managed capability unavailable.')
+    const lib = library()
+    if (attached && unavailableInCatalog(own(lib, name), lib)) throw new Error('Managed capability unavailable.')
     if (attached && mode !== 'catalog' && builtinOnly(name)) throw new Error(`${name} is a built-in Catalog capability: attach it with mode catalog, and the Bot loads it with use_pack when a task needs it.`)
     const builtins = attached && mode !== 'catalog' ? catalogOnlyIn(expandCapabilityNames([name], library())) : []
     if (builtins.length > 0) throw new Error(`${name} includes the built-in Catalog skill ${builtins.join(', ')}: attach it with mode catalog, and the Bot loads it with use_pack when a task needs it.`)
@@ -1055,13 +1062,17 @@ export function install(rt) {
     statusesCache = result
     return result
   }
-  const libraryView = () => Object.values(library()).map(item => ({
-    ...item,
-    ...(item.env ? { env: { ...item.env } } : {}),
-    ...(item.headers ? { headers: { ...item.headers } } : {}),
-    ...(item.items ? { items: [...item.items] } : {}),
-    ...(item.ownedSecrets ? { ownedSecrets: [...item.ownedSecrets] } : {}),
-  }))
+  const libraryView = () => {
+    const lib = library()
+    return Object.values(lib).map(item => ({
+      ...item,
+      ...(item.env ? { env: { ...item.env } } : {}),
+      ...(item.headers ? { headers: { ...item.headers } } : {}),
+      ...(item.items ? { items: [...item.items] } : {}),
+      ...(item.ownedSecrets ? { ownedSecrets: [...item.ownedSecrets] } : {}),
+      ...(unavailableInCatalog(item, lib) && { catalogUnavailable: true }),
+    }))
+  }
 
   const loadMcpPlugin = createMcpClientLoader(ctx, { unavailableError: 'This DSH cannot load MCP servers.' })
   function secretFor(name, botId, item) {
@@ -1548,6 +1559,25 @@ export function install(rt) {
     const managed = rt.plugins?.managed
     if (!managed || unsubscribeManaged) return
     unsubscribeManaged = managed.subscribe(async sourceId => {
+      const lib = library()
+      const affected = name => own(lib, name)?.managed?.sourceId === sourceId
+      for (const id of frozenCatalogs.keys()) {
+        if (botOfSession(id)?.packs?.some(name => affected(name) || own(lib, name)?.items?.some(affected))) frozenCatalogs.delete(id)
+      }
+      for (const [id, packs] of loaded) {
+        for (const [name, leaves] of packs) {
+          if (unavailableInCatalog(own(lib, name), lib)) {
+            packs.delete(name)
+            pendingDrops.get(id)?.delete(name)
+          } else {
+            for (const child of leaves) if (own(lib, child)?.managed?.unavailable) leaves.delete(child)
+          }
+        }
+        if (!packs.size) {
+          loaded.delete(id)
+          rt.syncScopedSession?.(id)
+        }
+      }
       const pending = []
       for (const [mount, closing] of closingManaged) {
         if (mount.managed.sourceId === sourceId) pending.push(closing)
@@ -2494,10 +2524,12 @@ export function install(rt) {
   const renderCatalog = sessionId => {
     const bot = botOfSession(sessionId)
     if (!bot) return ''
+    const lib = library()
     const lines = [...(bot.packs ?? [])].sort().flatMap(name => {
-      const item = own(library(), name)
-      if (!item || item.managed?.unavailable) return []
-      const summary = String(item.description || (item.kind === 'mcp' ? 'MCP server' : item.kind === 'skill' ? 'Skill instructions' : `Includes ${(item.items ?? []).join(', ') || 'no items'}`)).replace(/\s+/g, ' ').trim().slice(0, 120)
+      const item = own(lib, name)
+      if (!item || unavailableInCatalog(item, lib)) return []
+      const members = item.items?.filter(child => !own(lib, child)?.managed?.unavailable)
+      const summary = String(item.description || (item.kind === 'mcp' ? 'MCP server' : item.kind === 'skill' ? 'Skill instructions' : `Includes ${(members ?? []).join(', ') || 'no items'}`)).replace(/\s+/g, ' ').trim().slice(0, 120)
       return [`- ${name}: ${summary}`]
     })
     return lines.length ? ['# Feature packs', ...lines, 'Call use_pack when a task needs one of these packs.'].join('\n') : ''
@@ -2520,18 +2552,19 @@ export function install(rt) {
     const bot = botOfSession(sessionId)
     if (!bot) throw new Error('Only Bots on the team can use feature packs.')
     writeCheck()
-    if (bot.capabilities?.includes(name)) return `${name} is already always on.`
-    if (!bot.packs?.includes(name)) throw new Error(`${name} is not in your feature pack catalog.`)
     observeManaged()
     const readiness = rt.plugins?.managed?.ready?.()
     if (readiness) await readiness
     const lib = library()
-    if (own(lib, name)?.managed?.unavailable) throw new Error('Managed capability unavailable.')
+    if (unavailableInCatalog(own(lib, name), lib)) throw new Error('Managed capability unavailable.')
+    if (bot.capabilities?.includes(name)) return `${name} is already always on.`
+    if (!bot.packs?.includes(name)) throw new Error(`${name} is not in your feature pack catalog.`)
     const leaves = expandCapabilityNames([name], lib)
     checkManagedSelection(leaves, bot.id)
     const agent = await raceWithStop(rt.resolveAgent(sessionId))
     if (stopped || !agent) return ''
     const fresh = library()
+    if (unavailableInCatalog(own(fresh, name), fresh)) throw new Error('Managed capability unavailable.')
     for (const child of leaves) {
       if (lib[child]?.managed && (botOfSession(sessionId)?.id !== bot.id ||
         mountSpecKeyFor(lib[child]) !== mountSpecKeyFor(fresh[child]) || !canSelectManaged(rt.plugins.managed, fresh[child], bot.id))) {
@@ -2546,6 +2579,8 @@ export function install(rt) {
     pendingDrops.get(sessionId)?.delete(name)
     const outcome = await raceWithTimeout(reconcileOne(agent), ensureTimeoutMs(), { agent })
     if (stopped || outcome === 'stopped') return ''
+    const current = library()
+    if (unavailableInCatalog(own(current, name), current)) throw new Error('Managed capability unavailable.')
     const completed = outcome === 'completed'
     const summary = [...leaves].map(child => {
       const status = sessionStatuses.get(bot.id)?.get(child)?.get(sessionId)
