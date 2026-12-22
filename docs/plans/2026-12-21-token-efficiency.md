@@ -33,7 +33,7 @@
   - `runScript()` 在写操作审批等待期间暂停 45s 墙钟超时并向审批门透传与外层信号、浏览器生命周期双绑定的 `gateSignal`（脚本退出/浏览器关闭即取消悬空审批卡），同时在 QuickJS worker 内独立统计 guest CPU 耗时（与 IPC 等待解耦），阻断未 `await` 审批调用后死循环耗尽 CPU；
   - `shot()` 仅在 `browser_exec` 执行期间记录 `lastImage` 并在入口及异常路径清空，防止独立 `browser_screenshot` 或失败脚本残留截图跨会话泄露；
   - `mountBrowserPlugin(..., { canHandoff })` 同时拦截后台任务会话与定时巡检脚本（`rt.inScheduledCheck?.() === true`）；
-  - `browser_exec` 与 `browser_resume` 加入 `DISALLOWED_SCRIPT_TOOLS`（禁止无人值守定时巡检脚本嵌套调用），`browser_exec` 加入 `TOP_LEVEL_ONLY_TOOLS`（禁止 `run_code` 内二次嵌套 `browser_exec`，并在 `code-only` 模式保留顶层直调与清晰错误指引）。
+  - `browser_exec` 与 `browser_resume` 加入 `DISALLOWED_SCRIPT_TOOLS`（禁止无人值守定时巡检脚本嵌套调用），`browser_exec` 加入 `TOP_LEVEL_ONLY_TOOLS`（禁止 `run_code` 内二次嵌套 `browser_exec`；在 `hybrid`/`script` 模式保留顶层直调，在 `code-only` 模式同时排除出顶层直调与脚本绑定，并给出改在 `run_code` 内通过 `tools.browser_*` 批处理的清晰错误指引）。
 - 增强 `compactAriaSnapshot`：
   - 跨多子节点内联直接 `- /url:` 为 `-> <href>`（通过 `blockedUntilIndent` 严守子树边界，不跨层级误吸孙节点链接）；
   - 移除与父链接标签完全重复的无 `ref`/无交互态子文本；
