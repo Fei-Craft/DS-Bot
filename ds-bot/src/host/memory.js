@@ -2811,9 +2811,9 @@ export function install(rt) {
     const groupMatched = matched.filter(row => row.scope.startsWith('group:'))
     const nextGroup = groupMatched.length > 0 && gCursor !== undefined ? advanceCursor(gCursor, groupMatched) : undefined
     const nextBase = advanceCursor(baseCursor, gCursor !== undefined ? ownTeamMatched : matched)
-    const text = updateText(changes, bot)
+    const { text, keptRows } = formatUpdateMessage(changes, bot)
     const epoch = contextRuntime.epochOf(sessionId)
-    const updatedIds = [...new Set(changes.map(change => change.entryId).filter(Boolean))]
+    const updatedIds = [...new Set(keptRows.map(change => change.entryId).filter(Boolean))]
     const message = createUserMessage({
       content: [{ type: 'text', text }],
       source: {
@@ -2849,23 +2849,29 @@ export function install(rt) {
     })
   }
 
-  function updateText(rows, bot) {
+  function formatUpdateMessage(rows, bot) {
     const where = row => (row.scope === 'team' ? 'team memory' : row.scope.startsWith('group:') ? 'group memory' : 'your memory')
     const who = row => (row.actor === 'user' ? 'the user' : row.actor === bot.id ? (row.auto ? 'the memory review' : 'you, elsewhere') : row.actorName)
-    const lines = rows.map((row) => {
-      if (row.op === 'add') return `- Added to ${where(row)} by ${who(row)}: ${row.after}`
-      if (row.op === 'remove') return `- Removed from ${where(row)} by ${who(row)}: ${row.before}`
-      return `- Changed in ${where(row)} by ${who(row)}: "${row.before}" is now "${row.after}"`
+    const entries = rows.map((row) => {
+      const line = row.op === 'add'
+        ? `- Added to ${where(row)} by ${who(row)}: ${row.after}`
+        : row.op === 'remove'
+          ? `- Removed from ${where(row)} by ${who(row)}: ${row.before}`
+          : `- Changed in ${where(row)} by ${who(row)}: "${row.before}" is now "${row.after}"`
+      return { row, line }
     })
     const kept = []
+    const keptRows = []
     let used = 0
-    for (const line of lines.slice(-UPDATE_ROWS_MAX).reverse()) {
-      if (used + line.length > UPDATE_TEXT_MAX) break
-      used += line.length
-      kept.unshift(line)
+    for (const item of entries.slice(-UPDATE_ROWS_MAX).reverse()) {
+      if (used + item.line.length > UPDATE_TEXT_MAX) break
+      used += item.line.length
+      kept.unshift(item.line)
+      keptRows.unshift(item.row)
     }
-    const left = lines.length - kept.length
-    return [UPDATE_HEADING, UPDATE_NOTE, '', ...(left > 0 ? [`(${left} earlier changes are not listed; bot_recall finds what is saved.)`] : []), ...kept].join('\n')
+    const left = entries.length - kept.length
+    const text = [UPDATE_HEADING, UPDATE_NOTE, '', ...(left > 0 ? [`(${left} earlier changes are not listed; bot_recall finds what is saved.)`] : []), ...kept].join('\n')
+    return { text, keptRows }
   }
 
   // ---------------------------------------------------------------------------
@@ -3320,9 +3326,13 @@ export function install(rt) {
   const auxiliaryModelRoute = (bot) => {
     const route = splitRef(state.prefs.auxiliaryModel)
     if (!route?.model || rt.isLocalAgentRoute?.(route.provider) === true) return undefined
-    if (bot !== undefined && rt.isPrivate?.(bot.id) === true) {
-      const ownProvider = splitRef(bot.model ?? bot.appliedModel)?.provider
-      if (ownProvider !== undefined && ownProvider !== route.provider) return undefined
+    if (bot !== undefined) {
+      const ownProvider = splitRef(bot.model ?? bot.appliedModel ?? state.prefs.defaultBotModel)?.provider
+      // Local-agent Bots always stay on their own CLI (avoiding duplicate CLI retries
+      // and mismatched summary failure cache keys).
+      if (ownProvider !== undefined && rt.isLocalAgentRoute?.(ownProvider) === true) return undefined
+      // Fail closed for Private Bots: never route to a cross-provider or unknown-provider auxiliary model.
+      if (rt.isPrivate?.(bot.id) === true && ownProvider !== route.provider) return undefined
     }
     return route
   }

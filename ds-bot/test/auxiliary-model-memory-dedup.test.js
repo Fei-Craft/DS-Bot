@@ -24,6 +24,7 @@ const TEAM = {
     m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief of Staff', model: 'deepseek/v4', instructions: '', createdAt: 1 },
     b2: { id: 'b2', sessionId: 'b2', name: 'Writer', role: '写作', model: 'deepseek/v4', instructions: '', createdAt: 2 },
     p1: { id: 'p1', sessionId: 'p1', name: 'Secret', role: '隐私', model: 'deepseek/v4', private: true, instructions: '', createdAt: 3 },
+    p2: { id: 'p2', sessionId: 'p2', name: 'InheritedSecret', role: '默认隐私', private: true, instructions: '', createdAt: 4 },
   },
   rooms: {},
   exchanges: [],
@@ -187,6 +188,21 @@ test('auxiliaryModel routes summary, memory-ask, and review fallback while respe
       'deepseek/flash',
     ],
   )
+})
+
+test('Private Bot inheriting default model fails closed against cross-provider auxiliaryModel', async (t) => {
+  const replies = ['Inherited private summary.']
+  const { call, tool, requests, stop } = start({ replies })
+  t.after(() => stop())
+
+  await tool('bot_remember', { text: 'Confidential inherited-model preference' }, 'p2')
+  assert.equal((await call('set-prefs', { auxiliaryModel: 'openai/gpt-mini' })).ok, true)
+
+  await call('memory-view', { botId: 'p2', summarize: true })
+  await waitFor(async () => (await call('memory-view', { botId: 'p2' })).value.summarizing === false)
+  assert.equal((await call('memory-view', { botId: 'p2' })).value.summary?.text, 'Inherited private summary.')
+  // p2 has neither bot.model nor bot.appliedModel, so auxiliaryModelRoute must fail closed and NOT send to openai/gpt-mini!
+  assert.deepEqual(requests.map(r => `${r.provider}/${r.model}`), ['deepseek/v4'])
 })
 
 test('memory-ask and summary transparently fall back to Bot own model when auxiliaryModel fails', async (t) => {
