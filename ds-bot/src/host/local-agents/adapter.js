@@ -753,6 +753,9 @@ export class LocalAgentAdapter extends LlmAdapter {
       return cached.pending.catch(() => [{ id: 'default', name: 'CLI default' }])
     }
     cached.refresh = refresh
+    // A probe that has not captured an epoch yet must not answer to a marker left
+    // by the previous one.
+    delete cached.epoch
     // The probe reports a gate, a close or a new identity through this holder:
     // none of them reached a running CLI, so none may start a failure cooldown.
     const state = { blocked: false, entry: cached }
