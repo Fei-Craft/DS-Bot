@@ -6257,6 +6257,94 @@ test('post_to_group waits for all its jobs but not a prior job of the same membe
   assert.deepEqual(activeRoomReports('r1'), [])
 })
 
+async function fillRoomJobHistory(t, { completed = false } = {}) {
+  const { host, request, startJob, finishJob } = await startJobReport(t)
+  await request('first')
+  const [reportId] = rt.trackingRoomReportIds('r1', 'b')
+  if (completed) {
+    finishJob('first')
+    await settle(() => host.agentOf('a').calls.length === 1)
+    assert.equal(rt.coordDb.getWork(`room-report:${reportId}`).status, 'done')
+  }
+
+  host.emit('gb', 'turn/start', { turn: 2 })
+  for (let i = 1; i < 200; i += 1) {
+    startJob(`later-${i}`)
+    finishJob(`later-${i}`)
+  }
+  rt.liveAgent = host.agentOf
+  // A late wake makes the original binding observable without exposing the history map.
+  const wake = () => host.agentOf('gb').followup({ source: { kind: 'tool-jobs', jobId: 'first' } })
+  const firstTurn = () => rt.liveRoomActivityJobTurn('gb', { reportId, except: 2 })
+  return { host, reportId, startJob, finishJob, wake, firstTurn }
+}
+
+for (const completed of [false, true]) test(`room job history ${completed ? 'evicts a completed report’s job' : 'keeps an active report’s job'} under pressure (#3799)`, async (t) => {
+  const { startJob, finishJob, wake, firstTurn } = await fillRoomJobHistory(t, { completed })
+  if (!completed) finishJob('first')
+  startJob('overflow')
+  wake()
+  assert.equal(firstTurn(), completed ? undefined : 1)
+})
+
+test('room job history keeps an active binding beyond 500 newer queued reports (#3799)', async (t) => {
+  const { host, reportId, startJob, finishJob, wake, firstTurn } = await fillRoomJobHistory(t)
+  finishJob('first')
+  const db = rt.coordDb
+  const queued = Array.from({ length: 500 }, (_, i) => `queued-${i}`)
+  db.transaction(() => {
+    for (const id of queued) {
+      db.createWork({
+        workId: `room-report:${id}`, kind: 'room_work', roomId: 'r1', botId: 'a',
+        originKind: 'group_report', status: 'waiting', meta: { kind: 'room_report', status: 'queued' },
+      })
+    }
+  })
+  assert.equal(rt.trackingRoomReportIds('r1', 'b').has(reportId), false)
+  assert.equal(reportWork(reportId).status, 'waiting')
+  startJob('overflow')
+  finishJob('overflow')
+  db.transaction(() => queued.forEach(rt.dropRoomReport))
+  wake()
+  // End the unrelated turn without starting a late reply that would itself hold the report open.
+  host.emit('gb', 'turn/end', { turn: 2, reason: { kind: 'aborted', reason: { kind: 'user' } } })
+  assert.equal(firstTurn(), 1)
+  await rt.settleRoomReports('r1')
+  assert.equal(db.getWork(`room-report:${reportId}`).status, 'waiting')
+  host.agentOf('gb').inbox.nextTurn.length = 0
+  await rt.settleRoomReports('r1')
+  assert.equal(db.getWork(`room-report:${reportId}`).status, 'done')
+})
+
+test('room job history keeps bound jobs while the coordination database is unavailable (#3799)', async (t) => {
+  const { startJob, finishJob, wake, firstTurn } = await fillRoomJobHistory(t)
+  finishJob('first')
+  const db = rt.coordDb
+  try {
+    rt.coordDb = null
+    startJob('overflow')
+  } finally {
+    rt.coordDb = db
+  }
+  wake()
+  assert.equal(firstTurn(), 1)
+})
+
+test('room job history protects running jobs and queued wakes even after the report stops (#3799)', async (t) => {
+  const { host, reportId, startJob, finishJob, wake, firstTurn } = await fillRoomJobHistory(t)
+  rt.dropRoomReport(reportId)
+  startJob('overflow')
+  assert.equal(firstTurn(), 1)
+  finishJob('first')
+  wake()
+  startJob('another')
+  assert.equal(firstTurn(), 1)
+  host.agentOf('gb').inbox.nextTurn.length = 0
+  startJob('after-wake')
+  wake()
+  assert.equal(firstTurn(), undefined)
+})
+
 test('stopping the member releases the native job report with a stopped outcome (#3791)', async (t) => {
   const { host, request } = await startJobReport(t)
   await request('pwsh-1')

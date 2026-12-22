@@ -415,16 +415,33 @@ export function install(rt) {
     set.add(value)
     if (set.size > STOPPED_KEPT) set.delete(set.values().next().value)
   }
-  // Keep report-bound or still-running jobs discoverable even when a room registers
-  // more than STOPPED_KEPT background jobs. Only evict entries that cannot keep an
-  // active report open; if every entry is protected, temporarily exceed the cap.
-  const trimRoomJobTurns = (sessionId, jobTurns) => {
-    while (jobTurns.size > STOPPED_KEPT) {
-      const running = new Set((rt.runningJobs?.(sessionId) ?? []).map(job => job?.id).filter(id => typeof id === 'string' && id !== ''))
-      const evict = [...jobTurns].find(([jobId, entry]) =>
-        !running.has(jobId) && (entry?.reportIds?.size ?? 0) === 0)
-      if (evict === undefined) break
-      jobTurns.delete(evict[0])
+  const liveRoomJobIds = (id, jobs, includeWake) => {
+    const ids = new Set(jobs.map(job => job.id))
+    if (includeWake) {
+      // Only followup (nextTurn) requests a wake. A passive nextStep notice
+      // cannot keep a report waiting for a turn that might never start.
+      for (const msg of liveAgentInMemory(id)?.inbox?.nextTurn ?? []) {
+        if (msg.source?.kind === 'tool-jobs') ids.add(extractToolJobId(msg.source, msg.content))
+      }
+    }
+    return ids
+  }
+  const trimRoomJobTurns = (id, jobTurns) => {
+    if (jobTurns.size <= STOPPED_KEPT) return
+    const jobs = rt.runningJobs?.(id)
+    if (jobs === undefined) return
+    const pending = liveRoomJobIds(id, jobs, true)
+    // The tracking list is capped. Check each bound report directly, once per
+    // trim, and allow the history to exceed the cap while any status is unknown.
+    const terminal = new Map()
+    const isTerminal = reportId => {
+      if (!terminal.has(reportId)) terminal.set(reportId, rt.isRoomReportTerminal?.(reportId) === true)
+      return terminal.get(reportId)
+    }
+    for (const [jobId, { reportIds }] of jobTurns) {
+      if (pending.has(jobId) || (reportIds?.size && ![...reportIds].every(isTerminal))) continue
+      jobTurns.delete(jobId)
+      if (jobTurns.size <= STOPPED_KEPT) break
     }
   }
 
@@ -526,14 +543,7 @@ export function install(rt) {
   rt.liveRoomActivityJobTurn = (id, { except, reportId } = {}) => {
     const jobTurns = roomJobTurns.get(id)
     if (jobTurns === undefined) return undefined
-    const running = new Set((rt.runningJobs?.(id) ?? []).map(job => job.id))
-    if (reportId !== undefined) {
-      // Only followup (nextTurn) requests a wake. A passive nextStep notice
-      // cannot keep a report waiting for a turn that might never start.
-      for (const msg of liveAgentInMemory(id)?.inbox?.nextTurn ?? []) {
-        if (msg.source?.kind === 'tool-jobs') running.add(extractToolJobId(msg.source, msg.content))
-      }
-    }
+    const running = liveRoomJobIds(id, rt.runningJobs?.(id) ?? [], reportId !== undefined)
     let found
     for (const [jobId, { turn, reportIds }] of jobTurns) {
       if (!running.has(jobId) || turn === except) continue
