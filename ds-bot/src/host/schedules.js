@@ -212,8 +212,10 @@ export function install(rt) {
         attachWaiters.delete(done)
         resolve(attached)
       }
+      // Keep the bounded wait timer ref'd while schedule-enable awaits attach so in-process
+      // callers without another active handle do not exit the event loop early; attach() and
+      // ctx disposal both clear the timer via settleAttachWaiters().
       const timer = setTimeout(() => done(service !== null), ms)
-      timer.unref?.()
       attachWaiters.add(done)
     })
   }
@@ -268,12 +270,14 @@ export function install(rt) {
     void rt.retireTasks?.()
     void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
   }
-  if (typeof ctx.inject === 'function') {
+  if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
       disposed = true
       clearGraceTimer()
       settleAttachWaiters(false)
     }, 'ds-bot: schedule attach grace')
+  }
+  if (typeof ctx.inject === 'function') {
     ctx.inject(['schedule'], attach)
   } else if (ctx.get?.('schedule') !== undefined) attach({ schedule: ctx.get('schedule'), effect: (execute, label) => ctx.effect(execute, label) })
 
