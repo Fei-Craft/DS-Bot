@@ -47048,19 +47048,19 @@ var SVG_PROPS = {
   focusable: "false"
 };
 var DOT_PROPS = { fill: "currentColor", stroke: "none" };
-var RING = (0, import_react4.createElement)("circle", { key: 0, cx: 6, cy: 6, r: 4.65 });
+var RING = ["circle", { cx: 6, cy: 6, r: 4.65 }];
 var GLYPHS = {
   working: [
-    (0, import_react4.createElement)("circle", { key: 0, cx: 6, cy: 6, r: 4.5, opacity: 0.28 }),
-    (0, import_react4.createElement)("path", { key: 1, d: "M6 1.5a4.5 4.5 0 0 1 4.5 4.5M6 10.5a4.5 4.5 0 0 1-4.5-4.5" })
+    ["circle", { cx: 6, cy: 6, r: 4.5, opacity: 0.28 }],
+    ["path", { d: "M6 1.5a4.5 4.5 0 0 1 4.5 4.5M6 10.5a4.5 4.5 0 0 1-4.5-4.5" }]
   ],
   alert: [
-    (0, import_react4.createElement)("path", { key: 0, d: "M5.28 1.85a.82.82 0 0 1 1.44 0l4.18 7.52a.82.82 0 0 1-.72 1.22H1.82a.82.82 0 0 1-.72-1.22zM6 4.4v2.6" }),
-    (0, import_react4.createElement)("circle", { key: 1, cx: 6, cy: 8.7, r: 0.75, ...DOT_PROPS })
+    ["path", { d: "M5.28 1.85a.82.82 0 0 1 1.44 0l4.18 7.52a.82.82 0 0 1-.72 1.22H1.82a.82.82 0 0 1-.72-1.22zM6 4.4v2.6" }],
+    ["circle", { cx: 6, cy: 8.7, r: 0.75, ...DOT_PROPS }]
   ],
-  error: [RING, (0, import_react4.createElement)("path", { key: 1, d: "M4.2 4.2 7.8 7.8M7.8 4.2 4.2 7.8" })],
-  unread: [RING, (0, import_react4.createElement)("circle", { key: 1, cx: 6, cy: 6, r: 2.25, ...DOT_PROPS })],
-  ok: [RING, (0, import_react4.createElement)("path", { key: 1, d: "M3.7 6.15 5.25 7.7 8.4 4.5" })]
+  error: [RING, ["path", { d: "M4.2 4.2 7.8 7.8M7.8 4.2 4.2 7.8" }]],
+  unread: [RING, ["circle", { cx: 6, cy: 6, r: 2.25, ...DOT_PROPS }]],
+  ok: [RING, ["path", { d: "M3.7 6.15 5.25 7.7 8.4 4.5" }]]
 };
 function StatusIndicator({ state = "ok", size = "sm", label, decorative = false, className = "" }) {
   const safeState = Object.hasOwn(GLYPHS, state) ? state : "ok";
@@ -47070,7 +47070,7 @@ function StatusIndicator({ state = "ok", size = "sm", label, decorative = false,
     "data-state": safeState,
     "data-size": size === "md" ? "md" : "sm",
     ...decorative || !label ? { "aria-hidden": true } : { role: "img", "aria-label": label }
-  }, (0, import_react4.createElement)("svg", SVG_PROPS, ...GLYPHS[safeState]));
+  }, (0, import_react4.createElement)("svg", SVG_PROPS, ...GLYPHS[safeState].map(([tag, props], key) => (0, import_react4.createElement)(tag, { key, ...props }))));
 }
 var STATUS_INDICATOR_CSS = `
 :where([data-status-ind]){flex:none;display:inline-flex;align-items:center;justify-content:center;line-height:0;box-sizing:border-box;color:var(--bt-ink-2)}

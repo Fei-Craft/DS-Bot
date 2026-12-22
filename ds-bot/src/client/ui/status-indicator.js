@@ -8,19 +8,19 @@ const SVG_PROPS = {
   strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, focusable: 'false',
 }
 const DOT_PROPS = { fill: 'currentColor', stroke: 'none' }
-const RING = h('circle', { key: 0, cx: 6, cy: 6, r: 4.65 })
+const RING = ['circle', { cx: 6, cy: 6, r: 4.65 }]
 const GLYPHS = {
   working: [
-    h('circle', { key: 0, cx: 6, cy: 6, r: 4.5, opacity: 0.28 }),
-    h('path', { key: 1, d: 'M6 1.5a4.5 4.5 0 0 1 4.5 4.5M6 10.5a4.5 4.5 0 0 1-4.5-4.5' }),
+    ['circle', { cx: 6, cy: 6, r: 4.5, opacity: 0.28 }],
+    ['path', { d: 'M6 1.5a4.5 4.5 0 0 1 4.5 4.5M6 10.5a4.5 4.5 0 0 1-4.5-4.5' }],
   ],
   alert: [
-    h('path', { key: 0, d: 'M5.28 1.85a.82.82 0 0 1 1.44 0l4.18 7.52a.82.82 0 0 1-.72 1.22H1.82a.82.82 0 0 1-.72-1.22zM6 4.4v2.6' }),
-    h('circle', { key: 1, cx: 6, cy: 8.7, r: 0.75, ...DOT_PROPS }),
+    ['path', { d: 'M5.28 1.85a.82.82 0 0 1 1.44 0l4.18 7.52a.82.82 0 0 1-.72 1.22H1.82a.82.82 0 0 1-.72-1.22zM6 4.4v2.6' }],
+    ['circle', { cx: 6, cy: 8.7, r: 0.75, ...DOT_PROPS }],
   ],
-  error: [RING, h('path', { key: 1, d: 'M4.2 4.2 7.8 7.8M7.8 4.2 4.2 7.8' })],
-  unread: [RING, h('circle', { key: 1, cx: 6, cy: 6, r: 2.25, ...DOT_PROPS })],
-  ok: [RING, h('path', { key: 1, d: 'M3.7 6.15 5.25 7.7 8.4 4.5' })],
+  error: [RING, ['path', { d: 'M4.2 4.2 7.8 7.8M7.8 4.2 4.2 7.8' }]],
+  unread: [RING, ['circle', { cx: 6, cy: 6, r: 2.25, ...DOT_PROPS }]],
+  ok: [RING, ['path', { d: 'M3.7 6.15 5.25 7.7 8.4 4.5' }]],
 }
 
 // Pass `label` for standalone indicators (`role="img"`); pass `decorative` when the
@@ -33,7 +33,7 @@ export function StatusIndicator({ state = 'ok', size = 'sm', label, decorative =
     'data-state': safeState,
     'data-size': size === 'md' ? 'md' : 'sm',
     ...(decorative || !label ? { 'aria-hidden': true } : { role: 'img', 'aria-label': label }),
-  }, h('svg', SVG_PROPS, ...GLYPHS[safeState]))
+  }, h('svg', SVG_PROPS, ...GLYPHS[safeState].map(([tag, props], key) => h(tag, { key, ...props }))))
 }
 
 export const STATUS_INDICATOR_CSS = `

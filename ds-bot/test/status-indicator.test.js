@@ -333,3 +333,24 @@ test('CONTROLS_CSS honors prefers-reduced-motion, body[data-bt-effects=reduced|o
     }
   }
 })
+
+test('status-indicator.js evaluates without calling React.createElement at module load time', async () => {
+  const { outputFiles: leafFiles } = await build({
+    entryPoints: [join(PLUGIN, 'src/client/ui/status-indicator.js')],
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    external: ['react'],
+  })
+  const leafMod = { exports: {} }
+  runInNewContext(leafFiles[0].text, {
+    module: leafMod,
+    exports: leafMod.exports,
+    require: () => ({}),
+  })
+  assert.equal(typeof leafMod.exports.StatusIndicator, 'function')
+  assert.equal(typeof leafMod.exports.STATUS_INDICATOR_CSS, 'string')
+})
+
