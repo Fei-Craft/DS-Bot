@@ -1260,7 +1260,8 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
       const threadKey = String(body.threadKey ?? '').trim().slice(0, 160)
       const dryRun = body.dryRun === true
 
-      if (summary === '' && body.payload === undefined && !body.body) {
+      const hasRawBody = body.body !== undefined && body.body !== null && (typeof body.body !== 'string' || body.body.trim() !== '')
+      if (summary === '' && body.payload === undefined && !hasRawBody) {
         throw httpError(400, 'api/invalid', 'Event requires title, summary, body, or payload')
       }
 
@@ -1326,7 +1327,7 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
           ...(typeof body.entityKey === 'string' && body.entityKey !== '' ? { entityKey: body.entityKey } : {}),
           title,
           summary,
-          ...(typeof body.body === 'string' ? { body: body.body } : {}),
+          ...(body.body !== undefined ? { body: body.body } : {}),
           ...(body.payload !== undefined ? { payload: body.payload } : {}),
           ...(typeof body.actor === 'string' && body.actor !== '' ? { actor: body.actor } : {}),
           dryRun,
@@ -1391,7 +1392,11 @@ export function createApiRoutes(rt, { auth, runs, sseClients, sseLeases } = {}) 
         dedupeKey,
         title,
         summary,
-        body: typeof body.body === 'string' ? body.body : (body.payload !== undefined ? JSON.stringify(body.payload) : ''),
+        body: typeof body.body === 'string'
+          ? body.body
+          : (body.body !== undefined && body.body !== null
+            ? JSON.stringify(body.body)
+            : (body.payload !== undefined ? JSON.stringify(body.payload) : '')),
         ...(body.payload !== undefined ? { payload: body.payload } : {}),
         ...(target ? { target } : {}),
         ...(privateBotId ? { privateBotId } : {}),

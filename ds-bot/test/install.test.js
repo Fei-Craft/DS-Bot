@@ -18,7 +18,8 @@ function start(state, { config = {}, services } = {}) {
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home, ...config })
+  // Keep unit tests portable on headless Linux environments without a local Chrome binary.
+  rt = createRuntime(ctx, { home, browserExecutablePath: process.execPath, ...config })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()

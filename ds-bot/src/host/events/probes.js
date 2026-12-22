@@ -1428,14 +1428,24 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       return { events: emitted, changed: emitted.length > 0 }
     }
 
-    const etag = res.headers?.get?.('etag')
-    const lastModified = res.headers?.get?.('last-modified')
-    if (etag) rtState.etag = etag
-    if (lastModified) rtState.lastModified = lastModified
-
     const healthy = Array.isArray(cfg.expectedStatus) && cfg.expectedStatus.length > 0
       ? cfg.expectedStatus.includes(res.status)
       : (res.status >= 200 && res.status < 400)
+
+    if (!healthy && !tracksHealth) {
+      await res.body?.cancel?.().catch(() => {})
+      if ((res.status === 401 || res.status === 403) && cfg.authSecret) {
+        throw Object.assign(new Error(`HTTP authentication failed (${res.status})`), { authFailed: true })
+      }
+      throw new Error(`HTTP probe returned unexpected status ${res.status}`)
+    }
+
+    if (healthy) {
+      const etag = res.headers?.get?.('etag')
+      const lastModified = res.headers?.get?.('last-modified')
+      if (etag) rtState.etag = etag
+      if (lastModified) rtState.lastModified = lastModified
+    }
 
     const prevHealthy = rtState.lastHealthy
     const prevHash = rtState.lastHash

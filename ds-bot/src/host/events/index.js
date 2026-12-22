@@ -14,12 +14,13 @@ import { mergeCausalChains, normalizeTrust } from './envelope.js'
 import { createInternalWatchRunner, INTERNAL_WATCH_KINDS } from './internal.js'
 import { createEventLedger, MAX_EVENT_PAYLOAD_BYTES, normalizeEventPayload, sliceUtf8 } from './ledger.js'
 import { createProbeRunner, EXTERNAL_WATCH_KINDS } from './probes.js'
-import { createEventRouter, WATCH_KIND_SET } from './router.js'
+import { createEventRouter, normalizeMode, WATCH_KIND_SET } from './router.js'
 import { registerWatchTools } from './tools.js'
 
 const LOCK_SYNC_MS = 5_000
 const PAUSE_ALERTS_MAX = 40
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
+const forbidden = message => Object.assign(new Error(message), { code: 'bot/refused' })
 
 function createLeaseFence(rt) {
   let generation = 0
@@ -590,11 +591,19 @@ export function install(rt) {
     const token = leaseFence.capture()
     if (!input || typeof input !== 'object') throw invalid('Watch payload must be an object')
     const existing = input.id ? router.getWatch(input.id) : null
+    if (existing && !isUser && existing.createdBy !== callerBotId) {
+      throw forbidden('You can only modify watches that you created')
+    }
     const kind = String(input.kind ?? existing?.kind ?? '').trim()
     if (!WATCH_KIND_SET.has(kind)) throw invalid(`Unsupported watch kind "${kind}"`)
+    if (existing && existing.kind !== kind) {
+      throw invalid('Cannot change the kind of an existing watch')
+    }
 
+    const mode = normalizeMode(input.mode, existing?.mode ?? 'wake')
     const rawConfig = input.config !== undefined ? input.config : (existing?.config ?? {})
     const rawTarget = input.target !== undefined ? input.target : existing?.target
+    const normalizedTarget = router.validateTarget(rawTarget, { required: mode !== 'notify' })
     const rawInterval = input.intervalSec ?? input.interval_sec ?? existing?.intervalSec
 
     let validatedConfig = rawConfig
@@ -603,7 +612,7 @@ export function install(rt) {
       const v = await probes.validateConfig(kind, rawConfig, {
         isUser,
         callerBotId,
-        target: rawTarget,
+        target: normalizedTarget,
         intervalSec: rawInterval,
         existing,
       })
@@ -613,7 +622,7 @@ export function install(rt) {
       const v = internal.validateConfig(kind, rawConfig, {
         isUser,
         callerBotId,
-        target: rawTarget,
+        target: normalizedTarget,
         intervalSec: rawInterval,
         existing,
       })
@@ -624,6 +633,8 @@ export function install(rt) {
     const saved = router.saveWatch({
       ...input,
       kind,
+      mode,
+      target: normalizedTarget,
       config: validatedConfig,
       intervalSec: validatedInterval,
     }, { isUser, callerBotId, token })

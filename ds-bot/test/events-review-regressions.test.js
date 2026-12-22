@@ -18,6 +18,7 @@ import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime } from '../index.js'
+import { mailSecretName } from '../src/host/connectors/mail/presets.js'
 import * as envelopeMod from '../src/host/events/envelope.js'
 import * as routerMod from '../src/host/events/router.js'
 import { fetchSafeProbe, readBoundedText } from '../src/host/events/ssrf.js'
@@ -5443,4 +5444,216 @@ test('R12-Hardening: DLQ retains >200 overflow without evicting siblings, replay
       'retried replay must remove the DLQ entry cleanly',
     )
   }
+})
+
+// =============================================================================
+// R13-P2-1: saveWatch normalizes target aliases BEFORE internal/probe validateConfig
+// =============================================================================
+test('R13-P2-1: saveWatch normalizes target before internal/probe validateConfig so group/id aliases enforce room & mail authorization and accept valid aliases', async (t) => {
+  const wRoot = mkdtempSync(join(tmpdir(), 'dsb-ev-p2-1-ws-'))
+  t.after(() => rmSync(wRoot, { recursive: true, force: true }))
+  const seed = makeBaseTeam(wRoot)
+  seed.rooms.r2 = {
+    id: 'r2',
+    name: 'External Group',
+    named: true,
+    members: ['b1', 'b3'],
+    admin: 'b1',
+    mode: 'everyone',
+    sessions: { b1: 'g2_b1', b3: 'g2_b3' },
+    log: [],
+    seq: 0,
+    createdAt: 6,
+  }
+  seed.connectors = { mail: { offFor: ['b3'] } }
+
+  const h = createHost(t, { workRoot: wRoot, seed })
+  await h.rt.load()
+
+  // 1) kind:'group' + id targeting room r2 (contains non-member b3 of r1) MUST be rejected at save time!
+  const crossGroupId = await h.call('events-watch-save', {
+    watch: {
+      name: 'Cross-room leak via group id',
+      kind: 'room',
+      mode: 'wake',
+      target: { kind: 'group', id: 'r2' },
+      config: { roomId: 'r1', events: ['message'] },
+    },
+  })
+  assert.equal(crossGroupId.ok, false)
+  assert.equal(crossGroupId.error.code, 'bot/refused')
+  assert.match(crossGroupId.error.message, /non-members/i)
+
+  // 2) kind:'group' + groupId alias targeting room r2 MUST also be rejected at save time!
+  const crossGroupAlias = await h.call('events-watch-save', {
+    watch: {
+      name: 'Cross-room leak via groupId',
+      kind: 'room',
+      mode: 'wake',
+      target: { kind: 'group', groupId: 'r2' },
+      config: { roomId: 'r1', events: ['message'] },
+    },
+  })
+  assert.equal(crossGroupAlias.ok, false)
+  assert.equal(crossGroupAlias.error.code, 'bot/refused')
+
+  // 3) Non-member Bot via target.id alias MUST be rejected at save time!
+  const nonMemberBot = await h.call('events-watch-save', {
+    watch: {
+      name: 'Non-member bot via id alias',
+      kind: 'room',
+      mode: 'wake',
+      target: { kind: 'bot', id: 'b3' },
+      config: { roomId: 'r1', events: ['message'] },
+    },
+  })
+  assert.equal(nonMemberBot.ok, false)
+  assert.equal(nonMemberBot.error.code, 'bot/refused')
+
+  // 4) Mail watch targeting group r2 (contains b3 in mail.offFor) via kind:'group' alias MUST be rejected!
+  const mailGroupBypass = await h.call('events-watch-save', {
+    watch: {
+      name: 'Mail watch group alias bypass',
+      kind: 'mail',
+      mode: 'wake',
+      target: { kind: 'group', id: 'r2' },
+      config: { folder: 'INBOX' },
+    },
+  })
+  assert.equal(mailGroupBypass.ok, false)
+  assert.equal(mailGroupBypass.error.code, 'bot/refused')
+  assert.match(mailGroupBypass.error.message, /mail/i)
+
+  assert.equal(h.rt.events.router.listWatches().length, 0, 'rejected watches must not be persisted')
+
+  // 5) Valid member Bot via target.id alias MUST succeed and persist normalized target.botId!
+  const validMember = await h.call('events-watch-save', {
+    watch: {
+      name: 'Valid member via id alias',
+      kind: 'room',
+      mode: 'wake',
+      target: { kind: 'bot', id: 'b2' },
+      config: { roomId: 'r1', events: ['message'] },
+    },
+  })
+  assert.equal(validMember.ok, true, JSON.stringify(validMember))
+  assert.deepEqual(validMember.value.watch.target, { kind: 'bot', botId: 'b2' })
+
+  // 6) Valid private self target via target.id alias on session watch MUST succeed!
+  const validPrivateSelf = await h.call('events-watch-save', {
+    watch: {
+      name: 'Valid private self via id alias',
+      kind: 'session',
+      mode: 'wake',
+      target: { kind: 'bot', id: 'priv1' },
+      config: { botId: 'priv1', events: ['error'] },
+    },
+  })
+  assert.equal(validPrivateSelf.ok, true, JSON.stringify(validPrivateSelf))
+  assert.deepEqual(validPrivateSelf.value.watch.target, { kind: 'bot', botId: 'priv1' })
+})
+
+// =============================================================================
+// R13-P2-4 & P2-5: Multi-account mail searchUnread sets accountEmail from
+// account.address and prevents first-account starvation under high unread load
+// =============================================================================
+test('R13-P2-4/5: multi-account mail searchUnread preserves account.address as accountEmail and prevents first-account starvation', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-ev-mail-multi-'))
+  const acc1 = {
+    id: 'm1',
+    address: 'alpha@corp.test',
+    provider: 'other',
+    auth: 'password',
+    imap: { host: 'imap1.corp.test', port: 993, secure: true },
+    smtp: { host: 'smtp1.corp.test', port: 465, secure: true },
+  }
+  const acc2 = {
+    id: 'm2',
+    address: 'beta@corp.test',
+    provider: 'other',
+    auth: 'password',
+    imap: { host: 'imap2.corp.test', port: 993, secure: true },
+    smtp: { host: 'smtp2.corp.test', port: 465, secure: true },
+  }
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['b1'],
+    revision: 1,
+    bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Chief', role: 'Chief of Staff', instructions: '', createdAt: 1 } },
+    rooms: {},
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    connectors: { mail: { accounts: { m1: acc1, m2: acc2 } } },
+  }))
+
+  let rowsByAccount = {}
+  const ctx = fakeContext()
+  const rt = createRuntime(ctx, {
+    home,
+    browserExecutablePath: process.execPath,
+    github: false,
+    mail: {
+      connect: async (account) => ({
+        kind: 'imap',
+        usable: true,
+        async close() {},
+        async search() {
+          return rowsByAccount[account.id] ?? []
+        },
+      }),
+    },
+  })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  await rt.secretEndpoint('secret-set', { name: mailSecretName(acc1.address, 'PASSWORD'), value: 'PASS-1', label: 'test' })
+  await rt.secretEndpoint('secret-set', { name: mailSecretName(acc2.address, 'PASSWORD'), value: 'PASS-2', label: 'test' })
+  rowsByAccount = {
+    m1: Array.from({ length: 10 }, (_, idx) => ({
+      uid: `a-${idx + 1}`,
+      date: new Date(Date.UTC(2026, 11, 21, 12, 10 - idx, 0)).toISOString(),
+      from: `sender-a-${idx + 1}@corp.test`,
+      subject: `Alpha burst #${idx + 1}`,
+    })),
+    m2: Array.from({ length: 4 }, (_, idx) => ({
+      uid: `b-${idx + 1}`,
+      date: new Date(Date.UTC(2026, 11, 21, 11, 4 - idx, 0)).toISOString(),
+      from: `sender-b-${idx + 1}@corp.test`,
+      subject: `Beta important #${idx + 1}`,
+    })),
+  }
+
+  const res = await rt.mailSearchUnread({ limit: 6 })
+  assert.equal(res.ok, true)
+  assert.equal(res.messages.length, 6)
+  const fromM1 = res.messages.filter(m => m.accountId === 'm1')
+  const fromM2 = res.messages.filter(m => m.accountId === 'm2')
+  assert.equal(fromM1.length, 3, 'first account gets fair half share under burst load')
+  assert.equal(fromM2.length, 3, 'second account must NOT be starved by first account')
+  for (const row of fromM1) {
+    assert.equal(row.accountId, 'm1')
+    assert.equal(row.accountEmail, 'alpha@corp.test', 'accountEmail must come from account.address')
+  }
+  for (const row of fromM2) {
+    assert.equal(row.accountId, 'm2')
+    assert.equal(row.accountEmail, 'beta@corp.test', 'accountEmail must come from account.address')
+  }
+  // Newest-first ordering preserved across merged results
+  for (let i = 1; i < res.messages.length; i += 1) {
+    assert.ok(Date.parse(res.messages[i - 1].date) >= Date.parse(res.messages[i].date), 'merged rows sorted newest-first')
+  }
+
+  // Scenario 2: Missing/unparseable dates + skewed counts (m1 has 8 dateless rows, m2 has 1 dateless row, limit=4)
+  rowsByAccount = {
+    m1: Array.from({ length: 8 }, (_, idx) => ({ uid: `nd-a-${idx + 1}`, from: 'a@corp.test', subject: `NoDate A ${idx + 1}` })),
+    m2: [{ uid: 'nd-b-1', from: 'b@corp.test', subject: 'NoDate B 1' }],
+  }
+  const skewed = await rt.mailSearchUnread({ limit: 4 })
+  assert.equal(skewed.ok, true)
+  assert.equal(skewed.messages.length, 4)
+  assert.equal(skewed.messages.filter(m => m.accountId === 'm2' && m.accountEmail === 'beta@corp.test').length, 1)
+  assert.equal(skewed.messages.filter(m => m.accountId === 'm1' && m.accountEmail === 'alpha@corp.test').length, 3)
 })

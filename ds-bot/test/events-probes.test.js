@@ -1024,3 +1024,131 @@ test('eventsIngest and acceptEvent enforce target authorization fail-closed befo
   assert.equal(h.followups.length, 1)
   assert.equal(h.followups[0].sessionId, 'r1')
 })
+
+test('HTTP probe in change and rss modes trips authFailed on 401/403 with authSecret and error circuit breaker on non-healthy status codes', async (t) => {
+  let changeStatus = 200
+  let rssStatus = 200
+  let noAuthStatus = 200
+  let customExpectedStatus = 404
+
+  const { baseUrl } = await startHttpServer(t, (req, res) => {
+    if (req.url === '/change-auth') {
+      res.writeHead(changeStatus, { 'Content-Type': 'text/plain' })
+      res.end(changeStatus === 200 ? 'v1-body' : 'unauthorized')
+      return
+    }
+    if (req.url === '/rss-feed') {
+      res.writeHead(rssStatus, { 'Content-Type': 'application/rss+xml' })
+      res.end(rssStatus === 200
+        ? '<?xml version="1.0"?><rss><channel><item><guid>g1</guid><title>Item 1</title></item></channel></rss>'
+        : 'upstream failure')
+      return
+    }
+    if (req.url === '/change-noauth') {
+      res.writeHead(noAuthStatus, { 'Content-Type': 'text/plain' })
+      res.end(noAuthStatus === 200 ? 'public-v1' : 'forbidden')
+      return
+    }
+    if (req.url === '/custom-404') {
+      res.writeHead(customExpectedStatus, { 'Content-Type': 'text/plain' })
+      res.end('expected-404-body')
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+
+  const h = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  await h.rt.load()
+  h.rt.canUseSecret = name => name === 'FEED_TOKEN'
+  h.rt.secretValue = name => (name === 'FEED_TOKEN' ? 'tok_secret_123' : undefined)
+  h.rt.secretStoreStatus = () => ({ locked: false, unlocked: true })
+  h.rt.loadSecrets = async () => {}
+
+  // 1) mode:'change' + authSecret: HTTP 401 trips authFailed immediately and pauses watch with auth_failed
+  const authChange = (await h.call('events-probe-save', {
+    name: 'Protected Change Feed',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: `${baseUrl}/change-auth`, mode: 'change', authSecret: 'FEED_TOKEN' },
+  })).value
+  assert.equal((await h.call('events-probe-poll', { id: authChange.id })).ok, true)
+  changeStatus = 401
+  const authFailPoll = await h.call('events-probe-poll', { id: authChange.id })
+  assert.equal(authFailPoll.ok, true)
+  assert.equal(authFailPoll.value.ok, false)
+  assert.equal(authFailPoll.value.paused, true)
+  const pausedAuthWatch = h.rt.events.probes.getProbe(authChange.id)
+  assert.equal(pausedAuthWatch.status, 'error')
+  assert.equal(pausedAuthWatch.pauseReason, 'auth_failed')
+  assert.equal(pausedAuthWatch.enabled, false)
+  assert.match(pausedAuthWatch.lastError ?? '', /401/)
+
+  // 2) mode:'rss' + authSecret: HTTP 403 also trips authFailed immediately
+  rssStatus = 403
+  const authRss = (await h.call('events-probe-save', {
+    name: 'Protected RSS Feed',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: `${baseUrl}/rss-feed`, mode: 'rss', authSecret: 'FEED_TOKEN' },
+  })).value
+  const rssAuthPoll = await h.call('events-probe-poll', { id: authRss.id })
+  assert.equal(rssAuthPoll.value.ok, false)
+  assert.equal(rssAuthPoll.value.paused, true)
+  assert.equal(h.rt.events.probes.getProbe(authRss.id).pauseReason, 'auth_failed')
+
+  // 3) mode:'rss' without authSecret: 5 consecutive 500s increment errorCount, set lastError, and pause on consecutive_errors
+  rssStatus = 200
+  const publicRss = (await h.call('events-probe-save', {
+    name: 'Public RSS Feed',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: `${baseUrl}/rss-feed`, mode: 'rss' },
+  })).value
+  assert.equal((await h.call('events-probe-poll', { id: publicRss.id })).value.ok, true)
+  rssStatus = 500
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    const res = await h.call('events-probe-poll', { id: publicRss.id })
+    assert.equal(res.value.ok, false, `attempt ${attempt} must fail`)
+    assert.equal(Boolean(res.value.paused), false, `attempt ${attempt} must not pause yet`)
+    const w = h.rt.events.probes.getProbe(publicRss.id)
+    assert.equal(w.status, 'active')
+    assert.match(w.lastError ?? '', /500/)
+  }
+  const fifth = await h.call('events-probe-poll', { id: publicRss.id })
+  assert.equal(fifth.value.ok, false)
+  assert.equal(fifth.value.paused, true)
+  const pausedRssWatch = h.rt.events.probes.getProbe(publicRss.id)
+  assert.equal(pausedRssWatch.status, 'error')
+  assert.equal(pausedRssWatch.pauseReason, 'consecutive_errors')
+  assert.equal(pausedRssWatch.enabled, false)
+
+  // 4) mode:'change' without authSecret: 403 records a regular poll error (not auth_failed) and recovers on 200
+  const publicChange = (await h.call('events-probe-save', {
+    name: 'Public Change Watch',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: `${baseUrl}/change-noauth`, mode: 'change' },
+  })).value
+  assert.equal((await h.call('events-probe-poll', { id: publicChange.id })).value.ok, true)
+  noAuthStatus = 403
+  const err403 = await h.call('events-probe-poll', { id: publicChange.id })
+  assert.equal(err403.value.ok, false)
+  assert.equal(Boolean(err403.value.paused), false, '403 without authSecret must not immediately auth_failed pause')
+  assert.match(h.rt.events.probes.getProbe(publicChange.id).lastError ?? '', /403/)
+  noAuthStatus = 200
+  const recovered = await h.call('events-probe-poll', { id: publicChange.id })
+  assert.equal(recovered.value.ok, true)
+  assert.equal(h.rt.events.probes.getProbe(publicChange.id).lastError, null)
+
+  // 5) mode:'change' with explicit expectedStatus:[404] treats 404 as healthy
+  const custom404 = (await h.call('events-probe-save', {
+    name: 'Expected 404 Watch',
+    kind: 'http',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { url: `${baseUrl}/custom-404`, mode: 'change', expectedStatus: [404] },
+  })).value
+  const customPoll = await h.call('events-probe-poll', { id: custom404.id })
+  assert.equal(customPoll.value.ok, true)
+  assert.equal(h.rt.events.probes.getProbe(custom404.id).lastError, null)
+})

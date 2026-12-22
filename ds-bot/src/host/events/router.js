@@ -4442,6 +4442,7 @@ export function createEventRouter(rt, eventLedger, {
 
   return {
     targetKey,
+    validateTarget,
     deliveryKeyOf,
     listWatches,
     summarizeWatches,

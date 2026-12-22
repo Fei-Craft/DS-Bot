@@ -3220,3 +3220,75 @@ test('POST /v1/events rejects conflicting target smuggling and enforces token au
   assert.equal(h.agents.get('r1')?.followups.length ?? 0, 2)
   assert.equal(h.agents.get('priv1')?.followups.length ?? 0, 0)
 })
+
+test('POST /v1/events forwards structured object body and falsy non-null body to eventsIngest', async (t) => {
+  const h = createHarness({
+    version: 1,
+    mainBotIds: ['b1'],
+    bots: {
+      b1: { id: 'b1', name: 'Chief', role: 'Chief of Staff', instructions: '', createdAt: 1 },
+    },
+    rooms: {
+      r1: { id: 'r1', name: 'Core Team', named: true, members: ['b1'], admin: 'b1', mode: 'everyone', sessions: { b1: 'g_b1' }, log: [], seq: 0, createdAt: 2 },
+    },
+    exchanges: [],
+    exchangeTurns: {},
+    revision: 1,
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  const view = await h.rt.apiEndpoint('api-set', { enabled: true, port: 0 })
+  const { token } = await h.rt.apiEndpoint('api-token-create', {
+    name: 'Object Body Token',
+    scopes: ['event:ingest'],
+    targetScope: 'selected',
+    roomIds: ['r1'],
+    botIds: ['b1'],
+  })
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+  const postEvent = async (payload) => {
+    const res = await fetch(`${view.baseUrl}/v1/events`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    })
+    return { status: res.status, data: await res.json() }
+  }
+
+  // 1) Object body without title/summary/payload MUST be accepted and serialized into ledger body
+  const objBody = { a: 1, nested: { ok: true } }
+  const objRes = await postEvent({
+    source: 'obj-body-src',
+    type: 'webhook.object',
+    body: objBody,
+    target: { kind: 'group', id: 'r1' },
+  })
+  assert.equal(objRes.status, 202, JSON.stringify(objRes.data))
+  assert.equal(objRes.data.status, 'accepted')
+  assert.ok(objRes.data.ledgerEventId)
+  const storedObj = h.rt.events.ledger.readEvent(objRes.data.ledgerEventId, { includeShared: true })
+  assert.ok(storedObj, 'object-body event must be persisted in ledger')
+  assert.equal(storedObj.body, JSON.stringify(objBody))
+  assert.equal(storedObj.summary, JSON.stringify(objBody))
+  assert.equal(h.agents.get('r1')?.followups.length ?? 0, 1)
+
+  // 2) Falsy non-null JSON body (e.g. false / 0) without title/summary/payload MUST also be accepted
+  const falsyRes = await postEvent({
+    source: 'obj-body-src',
+    type: 'webhook.flag',
+    body: false,
+    target: { kind: 'group', id: 'r1' },
+  })
+  assert.equal(falsyRes.status, 202, JSON.stringify(falsyRes.data))
+  const storedFalsy = h.rt.events.ledger.readEvent(falsyRes.data.ledgerEventId, { includeShared: true })
+  assert.equal(storedFalsy.body, 'false')
+
+  // 3) Whitespace-only string body with no title/summary/payload MUST still be rejected with 400
+  const blankRes = await postEvent({
+    source: 'obj-body-src',
+    type: 'webhook.blank',
+    body: '   ',
+  })
+  assert.equal(blankRes.status, 400)
+  assert.equal(blankRes.data.error.code, 'api/invalid')
+})

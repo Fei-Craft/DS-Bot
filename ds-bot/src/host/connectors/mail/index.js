@@ -1784,7 +1784,25 @@ export function install(rt, host) {
     } else {
       targets = list
     }
-    const collected = []
+    const parseMailDateMs = (value) => {
+      if (typeof value === 'number' && Number.isFinite(value)) return value
+      if (value instanceof Date) {
+        const ms = value.getTime()
+        return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY
+      }
+      if (typeof value === 'string' && value.trim() !== '') {
+        const ms = Date.parse(value)
+        return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY
+      }
+      return Number.NEGATIVE_INFINITY
+    }
+    const compareDateDesc = (a, b) => {
+      const aMs = parseMailDateMs(a?.date)
+      const bMs = parseMailDateMs(b?.date)
+      return bMs === aMs ? 0 : (bMs > aMs ? 1 : -1)
+    }
+    const maxRows = Math.max(1, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : 20)
+    const buckets = []
     let lastError = null
     for (const account of targets) {
       let session
@@ -1795,14 +1813,20 @@ export function install(rt, host) {
           ...(from ? { from } : {}),
           ...(subject ? { subject } : {}),
           ...(unread !== false ? { unread: true } : { unread: false }),
-          limit: limit ?? 20,
+          limit: maxRows,
         })
-        if (Array.isArray(rows)) {
-          for (const row of rows) {
-            collected.push(targets.length > 1
-              ? { ...row, accountId: row?.accountId ?? account.id, accountEmail: row?.accountEmail ?? account.email }
-              : row)
+        if (Array.isArray(rows) && rows.length > 0) {
+          const annotated = targets.length > 1
+            ? rows.map(row => ({
+                ...row,
+                accountId: row?.accountId ?? account.id,
+                accountEmail: row?.accountEmail ?? account.address,
+              }))
+            : rows
+          if (targets.length > 1) {
+            annotated.sort(compareDateDesc)
           }
+          buckets.push(annotated)
         }
       } catch (error) {
         const stale = session ?? sessions.get(account.id)
@@ -1812,8 +1836,31 @@ export function install(rt, host) {
         if (targets.length === 1) throw error
       }
     }
-    if (collected.length === 0 && lastError !== null) throw lastError
-    return { ok: true, messages: collected.slice(0, limit ?? 20) }
+    if (buckets.length === 0) {
+      if (lastError !== null) throw lastError
+      return { ok: true, messages: [] }
+    }
+    if (targets.length === 1) {
+      return { ok: true, messages: buckets[0].slice(0, maxRows) }
+    }
+    // Fair multi-account aggregation: prioritize accounts with fresher top mail when
+    // maxRows < buckets.length, round-robin across all non-empty accounts so a busy
+    // first account never starves subsequent accounts, and return sorted newest-first.
+    buckets.sort((a, b) => compareDateDesc(a[0], b[0]))
+    const merged = []
+    for (let round = 0; merged.length < maxRows; round += 1) {
+      let progressed = false
+      for (const bucket of buckets) {
+        if (round < bucket.length) {
+          merged.push(bucket[round])
+          progressed = true
+          if (merged.length >= maxRows) break
+        }
+      }
+      if (!progressed) break
+    }
+    merged.sort(compareDateDesc)
+    return { ok: true, messages: merged }
   }
 
   syncTools()
