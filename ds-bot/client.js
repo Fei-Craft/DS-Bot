@@ -4188,6 +4188,9 @@ var init_zh = __esm({
       "Test": "测试",
       "Reachable ({ms} ms)": "已连通（{ms} ms）",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Tailscale DNS 中未开启 HTTPS 证书",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, or turn off Tailscale HTTPS": "请在 Tailscale 管理后台 DNS 页开启 HTTPS 证书，或关闭 Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS or turn off Tailscale HTTPS": "当前 Tailnet 未开启 HTTPS 证书；请在 Tailscale 管理后台 DNS 页开启 HTTPS 证书，或关闭 Tailscale HTTPS",
       "Direct IP": "直连 IP",
       "HTTPS port": "HTTPS 端口",
       "Local port": "本地端口",
@@ -8055,6 +8058,9 @@ var init_ja = __esm({
       "Test": "テスト",
       "Reachable ({ms} ms)": "接続可能（{ms} ms）",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Tailscale DNS で HTTPS 証明書が有効になっていません",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, or turn off Tailscale HTTPS": "Tailscale 管理画面の DNS で HTTPS 証明書を有効にするか、Tailscale HTTPS をオフにしてください",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS or turn off Tailscale HTTPS": "この Tailnet では Tailscale HTTPS 証明書が有効になっていません。Tailscale 管理画面の DNS で HTTPS 証明書を有効にするか、Tailscale HTTPS をオフにしてください",
       "Direct IP": "直接 IP",
       "HTTPS port": "HTTPS ポート",
       "Local port": "ローカルポート",
@@ -12800,6 +12806,9 @@ var init_ko = __esm({
       "Test": "테스트",
       "Reachable ({ms} ms)": "연결 가능 ({ms} ms)",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Tailscale DNS에서 HTTPS 인증서가 활성화되지 않았습니다",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, or turn off Tailscale HTTPS": "Tailscale 관리 콘솔 DNS에서 HTTPS 인증서를 활성화하거나 Tailscale HTTPS를 끄세요",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS or turn off Tailscale HTTPS": "이 Tailnet에서 Tailscale HTTPS 인증서가 활성화되지 않았습니다. Tailscale 관리 콘솔 DNS에서 HTTPS 인증서를 활성화하거나 Tailscale HTTPS를 끄세요",
       "Direct IP": "직접 IP",
       "HTTPS port": "HTTPS 포트",
       "Local port": "로컬 포트",
@@ -17546,6 +17555,9 @@ var init_es = __esm({
       "Test": "Probar",
       "Reachable ({ms} ms)": "Accesible ({ms} ms)",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Los certificados HTTPS no están activados en Tailscale DNS",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, or turn off Tailscale HTTPS": "Activa los certificados HTTPS en Tailscale Admin DNS o desactiva Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS or turn off Tailscale HTTPS": "Los certificados HTTPS de Tailscale no están activados en esta Tailnet; actívalos en Tailscale Admin DNS o desactiva Tailscale HTTPS",
       "Direct IP": "IP directa",
       "HTTPS port": "Puerto HTTPS",
       "Local port": "Puerto local",
@@ -22248,6 +22260,9 @@ var init_fr = __esm({
       "Test": "Tester",
       "Reachable ({ms} ms)": "Accessible ({ms} ms)",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "Certificats HTTPS non activés dans Tailscale DNS",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, or turn off Tailscale HTTPS": "Activez les certificats HTTPS dans Tailscale Admin DNS, ou désactivez Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS or turn off Tailscale HTTPS": "Les certificats HTTPS Tailscale ne sont pas activés sur ce Tailnet ; activez-les dans Tailscale Admin DNS ou désactivez Tailscale HTTPS",
       "Direct IP": "IP directe",
       "HTTPS port": "Port HTTPS",
       "Local port": "Port local",
@@ -26993,6 +27008,9 @@ var init_de = __esm({
       "Test": "Testen",
       "Reachable ({ms} ms)": "Erreichbar ({ms} ms)",
       "Tailscale HTTPS": "Tailscale HTTPS",
+      "HTTPS Certificates not enabled in Tailscale DNS": "HTTPS-Zertifikate in Tailscale DNS nicht aktiviert",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, or turn off Tailscale HTTPS": "Aktiviere HTTPS-Zertifikate im Tailscale-Admin-DNS oder schalte Tailscale HTTPS aus",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS or turn off Tailscale HTTPS": "Tailscale-HTTPS-Zertifikate sind in diesem Tailnet nicht aktiviert; aktiviere sie im Tailscale-Admin-DNS oder schalte Tailscale HTTPS aus",
       "Direct IP": "Direkte IP",
       "HTTPS port": "HTTPS-Port",
       "Local port": "Lokaler Port",
@@ -97109,6 +97127,9 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const sshCommand = ssh.managed ? ssh.commands.reverseForward : ssh.commands.localForward;
   const tsProbe = phone.probe?.tailscale;
   const tsWarn = Boolean(tsProbe && !tsProbe.running);
+  const tsNoHttps = Boolean(mode === "tailscale" && ts.useServe && tsProbe?.running && tsProbe.httpsEnabled === false);
+  const sshNeedsPublicUrl = mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server;
+  const qrHint = sshNeedsPublicUrl ? t("Set a wss:// Public address first") : tsNoHttps && !online ? t("Enable HTTPS Certificates in Tailscale Admin DNS, or turn off Tailscale HTTPS") : null;
   return (0, import_react91.createElement)(
     "div",
     { className: "bt-phone" },
@@ -97223,7 +97244,8 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
           {
             key: "ts-serve",
             label: t("Tailscale HTTPS"),
-            hint: ts.useServe ? "tailscale serve" : t("Direct IP")
+            hint: tsNoHttps ? t("HTTPS Certificates not enabled in Tailscale DNS") : ts.useServe ? "tailscale serve" : t("Direct IP"),
+            className: tsNoHttps ? "bt-phone-warn" : ""
           },
           (0, import_react91.createElement)(Switch, {
             on: ts.useServe,
@@ -97563,8 +97585,8 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         {
           key: "qr",
           label: t("Show QR code"),
-          hint: mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? t("Set a wss:// Public address first") : null,
-          className: mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server ? "bt-phone-warn" : ""
+          hint: qrHint,
+          className: qrHint ? "bt-phone-warn" : ""
         },
         wantPair ? [
           (0, import_react91.createElement)("span", { key: "wait", className: "bt-set-hint" }, t("Waiting for connection…")),

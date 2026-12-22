@@ -1182,6 +1182,32 @@ test('PhonePage supports 4 connection modes, one-click Turn on & pair, and relay
     assert.match(textOf(tree), /Tailscale HTTPS/)
     assert.match(textOf(tree), /wss:\/\/mac\.tail123\.ts\.net:8443\/v1\/link/)
 
+    // When Tailscale probe reports httpsEnabled === false while Tailscale HTTPS is enabled (#4520),
+    // surface actionable guidance next to the HTTPS switch and the disabled QR row.
+    phone = {
+      ...phone,
+      mode: 'tailscale',
+      on: true,
+      status: 'offline',
+      error: 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS or turn off Tailscale HTTPS',
+      tailscale: { useServe: true, servePort: 8443, localPort: 8789, publicUrl: '' },
+      probe: { tailscale: { running: true, ip: '100.64.0.1', dnsName: 'mac.tail123.ts.net', httpsEnabled: false } },
+    }
+    tree = draw()
+    assert.match(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
+    assert.match(textOf(tree), /Enable HTTPS Certificates in Tailscale Admin DNS, or turn off Tailscale HTTPS/)
+
+    // Turning off Tailscale HTTPS clears the missing-certificate warning.
+    phone = {
+      ...phone,
+      status: 'online',
+      error: undefined,
+      tailscale: { useServe: false, servePort: 8443, localPort: 8789, publicUrl: '' },
+    }
+    tree = draw()
+    assert.doesNotMatch(textOf(tree), /HTTPS Certificates not enabled in Tailscale DNS/)
+    assert.match(textOf(tree), /Direct IP/)
+
     // SSH mode displays copyable ssh command and reverse tunnel toggle.
     phone = {
       ...phone,
