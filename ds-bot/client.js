@@ -42675,98 +42675,6 @@ var washColor = (mode, alpha) => rgba(mode.bg, alpha);
 var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
 var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
 var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
-var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
-var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
-var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
-var toHex = (rgb) => `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0")).join("")}`;
-var distance = (a, b2) => Math.max(...channels(a).map((value, index) => Math.abs(value - channels(b2)[index])));
-var anchorOf = (color, mode) => {
-  const [toText, toBg] = [distance(color, mode.text), distance(color, mode.bg)];
-  if (Math.min(toText, toBg) > 24) return void 0;
-  return toText <= toBg ? "text" : "bg";
-};
-var SPAN = 16;
-function followBasics(mode, change) {
-  const next = { ...mode, ...change };
-  const [bg, text, newBg, newText] = [mode.bg, mode.text, next.bg, next.text].map(channels);
-  const spans = bg.map((value, index) => text[index] - value);
-  for (const key of ["sidebar", "bubble", "card"]) {
-    const at3 = channels(mode[key]).map((value, index) => Math.abs(spans[index]) >= SPAN ? (value - bg[index]) / spans[index] : void 0);
-    const known = at3.filter((value) => value !== void 0);
-    if (known.length === 0) continue;
-    const mean = known.reduce((sum, value) => sum + value, 0) / known.length;
-    next[key] = toHex(at3.map((value, index) => newBg[index] + (value ?? mean) * (newText[index] - newBg[index])));
-  }
-  const [user, userText] = [anchorOf(mode.user, mode), anchorOf(mode.userText, mode)];
-  if (user !== userText || user === void 0) {
-    if (user !== void 0) next.user = next[user];
-    if (userText !== void 0) next.userText = next[userText];
-  }
-  const basics = [next.bg, next.text];
-  const readOn = (other) => basics.reduce((best, color) => contrast(color, other) > contrast(best, other) ? color : best);
-  if (user === void 0 && userText !== void 0 && contrast(next.userText, next.user) < READABLE) next.userText = readOn(next.user);
-  if (userText === void 0 && user !== void 0 && contrast(next.user, next.userText) < READABLE) next.user = readOn(next.userText);
-  return next;
-}
-function moveBasics(colors, change) {
-  const base = colors.base ?? Object.fromEntries(BASE_KEYS.map((key) => [key, colors[key]]));
-  const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change });
-  return { ...colors, ...Object.fromEntries(BASE_KEYS.map((key) => [key, moved[key]])), base };
-}
-var hslOf = (hex) => {
-  const [r, g, b2] = channels(hex).map((value) => value / 255);
-  const [hi, lo] = [Math.max(r, g, b2), Math.min(r, g, b2)];
-  const l = (hi + lo) / 2;
-  if (hi === lo) return [0, 0, l];
-  const d = hi - lo;
-  const s = d / (1 - Math.abs(2 * l - 1));
-  const h130 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
-  return [h130 < 0 ? h130 + 360 : h130, s, l];
-};
-var hexOfHsl = (h130, s, l) => {
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(h130 / 60 % 2 - 1));
-  const m = l - c / 2;
-  const rgb = h130 < 60 ? [c, x, 0] : h130 < 120 ? [x, c, 0] : h130 < 180 ? [0, c, x] : h130 < 240 ? [0, x, c] : h130 < 300 ? [x, 0, c] : [c, 0, x];
-  return toHex(rgb.map((value) => (value + m) * 255));
-};
-var toward = (from, to, ratio) => toHex(channels(from).map((value, index) => value + (channels(to)[index] - value) * ratio));
-var TEXT_TARGET = 7;
-var readableOn = (ink, canvas) => {
-  const pure = contrast("#000000", canvas) >= contrast("#ffffff", canvas) ? "#000000" : "#ffffff";
-  if (contrast(ink, canvas) >= TEXT_TARGET) return ink;
-  for (let step = 1; step <= 6; step += 1) {
-    const moved = toward(ink, pure, step / 6);
-    if (contrast(moved, canvas) >= TEXT_TARGET) return moved;
-  }
-  return pure;
-};
-function deriveThemeMode(canvasHex, accentHex, appearance) {
-  if (!isHex(canvasHex) || !isHex(accentHex)) throw new TypeError("A canvas and an accent as #rrggbb colors");
-  const canvas = canvasHex.toLowerCase();
-  const accent = accentHex.toLowerCase();
-  const [hue, saturation, lightness] = hslOf(canvas);
-  const dark = appearance === void 0 ? lightness < 0.5 : appearance === "dark";
-  const step = (delta) => hexOfHsl(hue, saturation, Math.min(1, Math.max(0, lightness + delta)));
-  const text = readableOn(dark ? "#f2f2f2" : "#141414", canvas);
-  const awaySign = contrast(text, "#000000") > contrast(text, "#ffffff") ? -1 : 1;
-  const surface = (delta) => {
-    const preferred = step(delta);
-    if (contrast(text, preferred) >= READABLE) return preferred;
-    return step(awaySign * Math.abs(delta));
-  };
-  return {
-    accent,
-    bg: canvas,
-    text,
-    sidebar: surface(dark ? 0.03 : -0.03),
-    bubble: surface(dark ? 0.075 : -0.075),
-    // Cards float a little lighter than the canvas in both modes.
-    card: surface(0.045),
-    user: accent,
-    userText: accentInk(accent)
-  };
-}
 function themeVars(mode, dark, accent = mode.accent) {
   const tokens = derivePaletteTokens(mode, dark, accent);
   return {
@@ -75786,6 +75694,100 @@ function MemoryDialog({ owner, actions, leaving = false }) {
     ),
     moveShown && moving !== null && view !== null ? (0, import_react52.createElement)(MoveMenu, { menuRef: moveRef, moving, view, move, leaving: moveLeaving }) : null
   );
+}
+
+// src/shared/theme-derive.js
+var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
+var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
+var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+var toHex = (rgb) => `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0")).join("")}`;
+var distance = (a, b2) => Math.max(...channels(a).map((value, index) => Math.abs(value - channels(b2)[index])));
+var anchorOf = (color, mode) => {
+  const [toText, toBg] = [distance(color, mode.text), distance(color, mode.bg)];
+  if (Math.min(toText, toBg) > 24) return void 0;
+  return toText <= toBg ? "text" : "bg";
+};
+var SPAN = 16;
+function followBasics(mode, change) {
+  const next = { ...mode, ...change };
+  const [bg, text, newBg, newText] = [mode.bg, mode.text, next.bg, next.text].map(channels);
+  const spans = bg.map((value, index) => text[index] - value);
+  for (const key of ["sidebar", "bubble", "card"]) {
+    const at3 = channels(mode[key]).map((value, index) => Math.abs(spans[index]) >= SPAN ? (value - bg[index]) / spans[index] : void 0);
+    const known = at3.filter((value) => value !== void 0);
+    if (known.length === 0) continue;
+    const mean = known.reduce((sum, value) => sum + value, 0) / known.length;
+    next[key] = toHex(at3.map((value, index) => newBg[index] + (value ?? mean) * (newText[index] - newBg[index])));
+  }
+  const [user, userText] = [anchorOf(mode.user, mode), anchorOf(mode.userText, mode)];
+  if (user !== userText || user === void 0) {
+    if (user !== void 0) next.user = next[user];
+    if (userText !== void 0) next.userText = next[userText];
+  }
+  const basics = [next.bg, next.text];
+  const readOn = (other) => basics.reduce((best, color) => contrast(color, other) > contrast(best, other) ? color : best);
+  if (user === void 0 && userText !== void 0 && contrast(next.userText, next.user) < READABLE) next.userText = readOn(next.user);
+  if (userText === void 0 && user !== void 0 && contrast(next.user, next.userText) < READABLE) next.user = readOn(next.userText);
+  return next;
+}
+function moveBasics(colors, change) {
+  const base = colors.base ?? Object.fromEntries(BASE_KEYS.map((key) => [key, colors[key]]));
+  const moved = followBasics({ ...colors, ...base }, { bg: colors.bg, text: colors.text, ...change });
+  return { ...colors, ...Object.fromEntries(BASE_KEYS.map((key) => [key, moved[key]])), base };
+}
+var hslOf = (hex) => {
+  const [r, g, b2] = channels(hex).map((value) => value / 255);
+  const [hi, lo] = [Math.max(r, g, b2), Math.min(r, g, b2)];
+  const l = (hi + lo) / 2;
+  if (hi === lo) return [0, 0, l];
+  const d = hi - lo;
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h130 = hi === r ? 60 * ((g - b2) / d % 6) : hi === g ? 60 * ((b2 - r) / d + 2) : 60 * ((r - g) / d + 4);
+  return [h130 < 0 ? h130 + 360 : h130, s, l];
+};
+var hexOfHsl = (h130, s, l) => {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(h130 / 60 % 2 - 1));
+  const m = l - c / 2;
+  const rgb = h130 < 60 ? [c, x, 0] : h130 < 120 ? [x, c, 0] : h130 < 180 ? [0, c, x] : h130 < 240 ? [0, x, c] : h130 < 300 ? [x, 0, c] : [c, 0, x];
+  return toHex(rgb.map((value) => (value + m) * 255));
+};
+var toward = (from, to, ratio) => toHex(channels(from).map((value, index) => value + (channels(to)[index] - value) * ratio));
+var TEXT_TARGET = 7;
+var readableOn = (ink, canvas) => {
+  const pure = contrast("#000000", canvas) >= contrast("#ffffff", canvas) ? "#000000" : "#ffffff";
+  if (contrast(ink, canvas) >= TEXT_TARGET) return ink;
+  for (let step = 1; step <= 6; step += 1) {
+    const moved = toward(ink, pure, step / 6);
+    if (contrast(moved, canvas) >= TEXT_TARGET) return moved;
+  }
+  return pure;
+};
+function deriveThemeMode(canvasHex, accentHex, appearance) {
+  if (!isHex(canvasHex) || !isHex(accentHex)) throw new TypeError("A canvas and an accent as #rrggbb colors");
+  const canvas = canvasHex.toLowerCase();
+  const accent = accentHex.toLowerCase();
+  const [hue, saturation, lightness] = hslOf(canvas);
+  const dark = appearance === void 0 ? lightness < 0.5 : appearance === "dark";
+  const step = (delta) => hexOfHsl(hue, saturation, Math.min(1, Math.max(0, lightness + delta)));
+  const text = readableOn(dark ? "#f2f2f2" : "#141414", canvas);
+  const awaySign = contrast(text, "#000000") > contrast(text, "#ffffff") ? -1 : 1;
+  const surface = (delta) => {
+    const preferred = step(delta);
+    if (contrast(text, preferred) >= READABLE) return preferred;
+    return step(awaySign * Math.abs(delta));
+  };
+  return {
+    accent,
+    bg: canvas,
+    text,
+    sidebar: surface(dark ? 0.03 : -0.03),
+    bubble: surface(dark ? 0.075 : -0.075),
+    // Cards float a little lighter than the canvas in both modes.
+    card: surface(0.045),
+    user: accent,
+    userText: accentInk(accent)
+  };
 }
 
 // src/client/vscode-theme-import.js
