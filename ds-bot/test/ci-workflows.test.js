@@ -1942,5 +1942,176 @@ describe('CI workflow separation and path classification', () => {
       commentRun.core,
     )
     assert.deepEqual([...commentRun.labelsByPr.get(105)].sort(), ['review/approved', 'reviewed-by/codex'])
+
+    // 4. Older-commit pending review submitted after a head-matching approval must NOT cause
+    // reconciliation to skip the PR; it must fall back to the head-matching approval and also
+    // remove stale reviewed-by/* labels that do not belong to the current head.
+    const headOld = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const headNew = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    const baseSha1 = '1010101010101010101010101010101010101010'
+    const baseSha2 = '2020202020202020202020202020202020202020'
+    const fallbackLabels = new Map([[201, new Set(['review/re-review', 'reviewed-by/claude-code'])]])
+    const fallbackPr = {
+      number: 201,
+      state: 'open',
+      updated_at: recentIso,
+      head: { sha: headNew },
+      base: { ref: 'dev', sha: baseSha1 },
+      labels: [{ name: 'review/re-review' }, { name: 'reviewed-by/claude-code' }],
+    }
+    const fallbackReviews = [
+      {
+        id: 21,
+        state: 'APPROVED',
+        submitted_at: new Date(nowMs - 8 * 60 * 1000).toISOString(),
+        commit_id: headNew,
+        author_association: 'COLLABORATOR',
+        user: { login: 'maintainer', type: 'User' },
+        body: `Review: approved\nReviewer: codex @ ${headNew.slice(0, 7)}`,
+      },
+      {
+        id: 22,
+        state: 'CHANGES_REQUESTED',
+        submitted_at: new Date(nowMs - 3 * 60 * 1000).toISOString(),
+        commit_id: headOld,
+        author_association: 'COLLABORATOR',
+        user: { login: 'other-maintainer', type: 'User' },
+        body: `Review: changes-requested\nReviewer: claude-code @ ${headOld.slice(0, 7)}`,
+      },
+    ]
+    const fallbackGithub = {
+      paginate: async (fn, params) => (await fn(params)).data,
+      rest: {
+        pulls: {
+          list: async ({ page = 1 }) => ({ data: page === 1 ? [fallbackPr] : [] }),
+          get: async () => ({ data: fallbackPr }),
+          listReviews: async () => ({ data: fallbackReviews }),
+        },
+        issues: {
+          listComments: async () => ({ data: [] }),
+          listEventsForTimeline: async () => ({ data: [] }),
+          listLabelsOnIssue: async ({ issue_number }) => ({
+            data: [...(fallbackLabels.get(issue_number) || [])].map((name) => ({ name })),
+          }),
+          addLabels: async ({ issue_number, labels }) => {
+            const set = fallbackLabels.get(issue_number) || new Set()
+            for (const l of labels) set.add(l)
+            fallbackLabels.set(issue_number, set)
+          },
+          removeLabel: async ({ issue_number, name }) => {
+            fallbackLabels.get(issue_number)?.delete(name)
+          },
+        },
+      },
+    }
+    await runTriageScript(
+      fallbackGithub,
+      { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} },
+      { info: () => {}, warning: () => {} },
+    )
+    assert.deepEqual([...fallbackLabels.get(201)].sort(), ['review/approved', 'reviewed-by/codex'])
+
+    // 5. Concurrent base retarget and concurrent issue_comment label/marker updates landing
+    // between collect and write must NOT be overwritten by stale reconciliation state.
+    const createRaceFixture = (mode) => {
+      const headSha = 'cccccccccccccccccccccccccccccccccccccccc'
+      const labels = new Map([[301, new Set()]])
+      const writeCalls = []
+      const comments = []
+      const listPr = {
+        number: 301,
+        state: 'open',
+        updated_at: recentIso,
+        head: { sha: headSha },
+        base: { ref: 'main', sha: baseSha1 },
+        labels: [],
+      }
+      const livePr = {
+        ...listPr,
+        base: { ...listPr.base },
+      }
+      const github = {
+        paginate: async (fn, params) => (await fn(params)).data,
+        rest: {
+          pulls: {
+            list: async ({ page = 1 }) => ({ data: page === 1 ? [listPr] : [] }),
+            get: async () => {
+              // Simulate concurrent event landing after initial collection, before pre-write checks.
+              if (mode === 'retarget') {
+                livePr.base = { ref: 'dev', sha: baseSha2 }
+                labels.set(301, new Set(['review/re-review']))
+              } else if (mode === 'issue_comment_labels') {
+                labels.set(301, new Set(['review/changes-requested', 'reviewed-by/claude-code']))
+              } else if (mode === 'issue_comment_marker' && comments.length === 0) {
+                comments.push({
+                  id: 99,
+                  created_at: new Date(nowMs - 1000).toISOString(),
+                  author_association: 'OWNER',
+                  user: { login: 'owner', type: 'User' },
+                  body: `Review: changes-requested\nReviewer: claude-code @ ${headSha.slice(0, 7)}`,
+                })
+              }
+              return { data: livePr }
+            },
+            listReviews: async () => ({
+              data: [{
+                id: 31,
+                state: 'APPROVED',
+                submitted_at: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+                commit_id: headSha,
+                author_association: 'COLLABORATOR',
+                user: { login: 'maintainer', type: 'User' },
+                body: `Review: approved\nReviewer: codex @ ${headSha.slice(0, 7)}`,
+              }],
+            }),
+          },
+          issues: {
+            listComments: async () => ({ data: [...comments] }),
+            listEventsForTimeline: async () => ({ data: [] }),
+            listLabelsOnIssue: async ({ issue_number }) => ({
+              data: [...(labels.get(issue_number) || [])].map((name) => ({ name })),
+            }),
+            addLabels: async ({ issue_number, labels: added }) => {
+              writeCalls.push({ op: 'add', issue_number, labels: added })
+              const set = labels.get(issue_number) || new Set()
+              for (const l of added) set.add(l)
+              labels.set(issue_number, set)
+            },
+            removeLabel: async ({ issue_number, name }) => {
+              writeCalls.push({ op: 'remove', issue_number, name })
+              labels.get(issue_number)?.delete(name)
+            },
+          },
+        },
+      }
+      return { github, labels, writeCalls }
+    }
+
+    const retargetRace = createRaceFixture('retarget')
+    await runTriageScript(
+      retargetRace.github,
+      { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} },
+      { info: () => {}, warning: () => {} },
+    )
+    assert.deepEqual([...retargetRace.labels.get(301)], ['review/re-review'])
+    assert.deepEqual(retargetRace.writeCalls, [], 'concurrent base retarget must skip stale reconciliation writes')
+
+    const commentLabelsRace = createRaceFixture('issue_comment_labels')
+    await runTriageScript(
+      commentLabelsRace.github,
+      { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} },
+      { info: () => {}, warning: () => {} },
+    )
+    assert.deepEqual([...commentLabelsRace.labels.get(301)].sort(), ['review/changes-requested', 'reviewed-by/claude-code'])
+    assert.deepEqual(commentLabelsRace.writeCalls, [], 'concurrent issue_comment label update must skip stale reconciliation writes')
+
+    const commentMarkerRace = createRaceFixture('issue_comment_marker')
+    await runTriageScript(
+      commentMarkerRace.github,
+      { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} },
+      { info: () => {}, warning: () => {} },
+    )
+    assert.deepEqual([...commentMarkerRace.labels.get(301)], [])
+    assert.deepEqual(commentMarkerRace.writeCalls, [], 'concurrent issue_comment marker landing before label write must skip stale reconciliation writes')
   })
 })
