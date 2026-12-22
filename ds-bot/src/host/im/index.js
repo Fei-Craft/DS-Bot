@@ -3091,7 +3091,7 @@ export function install(rt) {
           await persistInboundSeen()
           return
         }
-        if (slash.arg === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0) {
+        if (slash.arg === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
           await sendText(conn, msg.chat, text('queueUsage'))
           await persistInboundSeen()
           return
@@ -3105,7 +3105,7 @@ export function install(rt) {
           await persistInboundSeen()
           return
         }
-        if (slash.arg === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0) {
+        if (slash.arg === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
           await sendText(conn, msg.chat, text('steerUsage'))
           await persistInboundSeen()
           return

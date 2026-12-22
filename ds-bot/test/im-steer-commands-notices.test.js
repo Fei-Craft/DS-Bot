@@ -269,6 +269,14 @@ test('IM busy-turn default steers same-user live IM turns (#4090) while queuing 
   assert.equal(s.prompts.at(-1).mode, 'queue')
   assert.equal(s.prompts.at(-1).content[0].text, 'run after current task')
 
+  // 3b. Quote-only /queue and /steer forward the quoted payload instead of replying with empty usage.
+  await s.dm('u1', '/queue', { messageId: 'm4-q', quote: { text: 'earlier plan' } })
+  assert.equal(s.prompts.at(-1).mode, 'queue')
+  assert.match(s.prompts.at(-1).content[0].text, /earlier plan/)
+  await s.dm('u1', '/steer', { messageId: 'm4-s', quote: { text: 'urgent quote' } })
+  assert.equal(s.prompts.at(-1).mode, 'steer')
+  assert.match(s.prompts.at(-1).content[0].text, /urgent quote/)
+
   // 4. Another paired IM user (u2) sending an ordinary message during u1's running turn MUST queue
   //    (never hijack u1's turn and trigger a mixed-origin reply drop).
   await s.dm('u2', 'separate question from u2', { messageId: 'm-u2-1' })
