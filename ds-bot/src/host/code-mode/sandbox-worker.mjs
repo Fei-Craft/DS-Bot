@@ -14,6 +14,7 @@ import {
   liftStringSlots,
   omitImageData,
 } from './protocol.js'
+import { readMemoryAfterGrowth } from './quickjs-memory.js'
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/=\s]+$/
 const DATA_IMAGE_URI_PATTERN = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/
@@ -135,6 +136,167 @@ function formatConsoleValue(item) {
     return String(item)
   }
 }
+
+// searchTools() over ALL_TOOLS, for scripts and for their dry run: the dry run checks the
+// arguments of whichever tool a script picks from the matches, so both must rank alike.
+const SEARCH_TOOLS_SOURCE = `  function cmpCodeUnit(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0
+  }
+
+  function tokenizeSearch(text) {
+    const matches = String(text ?? '')
+      .toLowerCase()
+      .match(/[a-z0-9]+|[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+/g)
+    return matches ? matches.filter(Boolean) : []
+  }
+
+  function matchesNamespace(entryNs, filter) {
+    if (!filter) return true
+    const ns = String(filter).trim()
+    if (!ns) return true
+    return entryNs === ns || entryNs.startsWith(ns + '.')
+  }
+
+  function leafOfPath(dotPath) {
+    const idx = dotPath.lastIndexOf('.')
+    return idx >= 0 ? dotPath.slice(idx + 1) : dotPath
+  }
+
+  function scoreEntry(entry, rawQuery, queryTokens) {
+    const nameLower = entry.name.toLowerCase()
+    const pathLower = entry.path.toLowerCase()
+    const leafLower = leafOfPath(pathLower)
+    const nsLower = entry.namespace.toLowerCase()
+    const descLower = entry.description.toLowerCase()
+
+    let score = 0
+    if (nameLower === rawQuery || pathLower === rawQuery) score += 1000
+    else if (leafLower === rawQuery) score += 600
+    else if (nsLower === rawQuery) score += 400
+    else if (nameLower.startsWith(rawQuery) || pathLower.startsWith(rawQuery) || leafLower.startsWith(rawQuery)) score += 300
+    else if (nsLower.startsWith(rawQuery)) score += 200
+    else if (nameLower.includes(rawQuery) || pathLower.includes(rawQuery)) score += 150
+    else if (descLower.includes(rawQuery)) score += 80
+
+    if (queryTokens.length > 0) {
+      const idTokens = new Set(tokenizeSearch(entry.name).concat(tokenizeSearch(entry.path)))
+      const nsTokens = new Set(tokenizeSearch(entry.namespace))
+      const descTokens = new Set(tokenizeSearch(entry.description))
+      const idList = Array.from(idTokens)
+      const descList = Array.from(descTokens)
+
+      let matched = 0
+      for (let i = 0; i < queryTokens.length; i++) {
+        const tok = queryTokens[i]
+        let ts = 0
+        if (idTokens.has(tok)) ts = Math.max(ts, 100)
+        else if (idList.some(t => t.startsWith(tok))) ts = Math.max(ts, 70)
+        else if (nameLower.includes(tok) || pathLower.includes(tok)) ts = Math.max(ts, 40)
+
+        if (nsTokens.has(tok)) ts = Math.max(ts, 60)
+        else if (nsLower.startsWith(tok)) ts = Math.max(ts, 35)
+
+        if (descTokens.has(tok)) ts = Math.max(ts, 25)
+        else if (descList.some(t => t.startsWith(tok))) ts = Math.max(ts, 20)
+        else if (descLower.includes(tok)) ts = Math.max(ts, 10)
+
+        if (ts > 0) {
+          matched++
+          score += ts
+        }
+      }
+      if (matched === queryTokens.length) score += 120
+    }
+
+    return score
+  }
+
+  function searchTools(query, opts) {
+    const options = opts && typeof opts === 'object' ? opts : {}
+    const limit = typeof options.limit === 'number' && Number.isFinite(options.limit)
+      ? Math.max(0, Math.floor(options.limit))
+      : 12
+    const nsFilter = options.namespace
+    const filtered = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      if (matchesNamespace(ALL_TOOLS[i].namespace, nsFilter)) filtered.push(ALL_TOOLS[i])
+    }
+    const rawQuery = String(query ?? '').trim().toLowerCase()
+    if (!rawQuery) {
+      filtered.sort((a, b) => cmpCodeUnit(a.path, b.path))
+      return {
+        matches: filtered.slice(0, limit).map(e => ({
+          name: e.name,
+          path: e.path,
+          namespace: e.namespace,
+          description: e.description,
+        })),
+        total: filtered.length,
+      }
+    }
+    const queryTokens = tokenizeSearch(rawQuery)
+    const scored = []
+    for (let i = 0; i < filtered.length; i++) {
+      const score = scoreEntry(filtered[i], rawQuery, queryTokens)
+      if (score > 0) scored.push({ entry: filtered[i], score })
+    }
+    scored.sort((a, b) => (b.score - a.score) || cmpCodeUnit(a.entry.path, b.entry.path))
+    return {
+      matches: scored.slice(0, limit).map(s => ({
+        name: s.entry.name,
+        path: s.entry.path,
+        namespace: s.entry.namespace,
+        description: s.entry.description,
+      })),
+      total: scored.length,
+    }
+  }
+
+  function collectClosest(missing) {
+    const seen = new Set()
+    const out = []
+    for (let i = 0; i < missing.length; i++) {
+      const res = searchTools(missing[i], { limit: 3 })
+      for (let j = 0; j < res.matches.length; j++) {
+        const label = res.matches[j].path || res.matches[j].name
+        if (label && !seen.has(label)) {
+          seen.add(label)
+          out.push(label)
+        }
+      }
+    }
+    return out.slice(0, 6)
+  }
+
+  function resolveDocsForSelector(sel) {
+    const lower = sel.toLowerCase()
+    if (Object.hasOwn(toolDocsExact, sel)) return [toolDocsExact[sel]]
+    if (Object.hasOwn(toolDocsLower, lower)) return [toolDocsLower[lower]]
+
+    // Exact path match in ALL_TOOLS -> look up canonical doc by tool name.
+    const byExactPath = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      const entry = ALL_TOOLS[i]
+      if (entry.path === sel || entry.path.toLowerCase() === lower || entry.name.toLowerCase() === lower) {
+        const d = toolDocsExact[entry.name]
+        if (typeof d === 'string' && d.length > 0) byExactPath.push(d)
+      }
+    }
+    if (byExactPath.length > 0) return byExactPath
+
+    // Namespace expansion (e.g. "mcp.github", "browser", or "mcp") lazily assembled from canonical per-tool docs.
+    const byNamespace = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      const entry = ALL_TOOLS[i]
+      const nsLower = entry.namespace.toLowerCase()
+      if (nsLower === lower || (lower === 'mcp' && nsLower.indexOf('mcp.') === 0)) {
+        const d = toolDocsExact[entry.name]
+        if (typeof d === 'string' && d.length > 0) byNamespace.push(d)
+      }
+    }
+    return byNamespace
+  }
+`
 
 const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
   'use strict'
@@ -355,17 +517,6 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     throw new TypeError('require is not available inside a Script; use tools and inputs.')
   }
 
-  function cmpCodeUnit(a, b) {
-    return a < b ? -1 : a > b ? 1 : 0
-  }
-
-  function tokenizeSearch(text) {
-    const matches = String(text ?? '')
-      .toLowerCase()
-      .match(/[a-z0-9]+|[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+/g)
-    return matches ? matches.filter(Boolean) : []
-  }
-
   function deepFreeze(value) {
     if (value === null || typeof value !== 'object') return value
     if (Object.isFrozen(value)) return value
@@ -382,6 +533,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     description: String(item && item.description !== undefined ? item.description : ''),
   })))
 
+${SEARCH_TOOLS_SOURCE}
   const toolDocsExact = Object.create(null)
   const toolDocsLower = Object.create(null)
   if (config.toolDocs && typeof config.toolDocs === 'object') {
@@ -394,153 +546,6 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
       const lower = k.toLowerCase()
       if (!Object.hasOwn(toolDocsLower, lower)) toolDocsLower[lower] = v
     }
-  }
-
-  function matchesNamespace(entryNs, filter) {
-    if (!filter) return true
-    const ns = String(filter).trim()
-    if (!ns) return true
-    return entryNs === ns || entryNs.startsWith(ns + '.')
-  }
-
-  function leafOfPath(dotPath) {
-    const idx = dotPath.lastIndexOf('.')
-    return idx >= 0 ? dotPath.slice(idx + 1) : dotPath
-  }
-
-  function scoreEntry(entry, rawQuery, queryTokens) {
-    const nameLower = entry.name.toLowerCase()
-    const pathLower = entry.path.toLowerCase()
-    const leafLower = leafOfPath(pathLower)
-    const nsLower = entry.namespace.toLowerCase()
-    const descLower = entry.description.toLowerCase()
-
-    let score = 0
-    if (nameLower === rawQuery || pathLower === rawQuery) score += 1000
-    else if (leafLower === rawQuery) score += 600
-    else if (nsLower === rawQuery) score += 400
-    else if (nameLower.startsWith(rawQuery) || pathLower.startsWith(rawQuery) || leafLower.startsWith(rawQuery)) score += 300
-    else if (nsLower.startsWith(rawQuery)) score += 200
-    else if (nameLower.includes(rawQuery) || pathLower.includes(rawQuery)) score += 150
-    else if (descLower.includes(rawQuery)) score += 80
-
-    if (queryTokens.length > 0) {
-      const idTokens = new Set(tokenizeSearch(entry.name).concat(tokenizeSearch(entry.path)))
-      const nsTokens = new Set(tokenizeSearch(entry.namespace))
-      const descTokens = new Set(tokenizeSearch(entry.description))
-      const idList = Array.from(idTokens)
-      const descList = Array.from(descTokens)
-
-      let matched = 0
-      for (let i = 0; i < queryTokens.length; i++) {
-        const tok = queryTokens[i]
-        let ts = 0
-        if (idTokens.has(tok)) ts = Math.max(ts, 100)
-        else if (idList.some(t => t.startsWith(tok))) ts = Math.max(ts, 70)
-        else if (nameLower.includes(tok) || pathLower.includes(tok)) ts = Math.max(ts, 40)
-
-        if (nsTokens.has(tok)) ts = Math.max(ts, 60)
-        else if (nsLower.startsWith(tok)) ts = Math.max(ts, 35)
-
-        if (descTokens.has(tok)) ts = Math.max(ts, 25)
-        else if (descList.some(t => t.startsWith(tok))) ts = Math.max(ts, 20)
-        else if (descLower.includes(tok)) ts = Math.max(ts, 10)
-
-        if (ts > 0) {
-          matched++
-          score += ts
-        }
-      }
-      if (matched === queryTokens.length) score += 120
-    }
-
-    return score
-  }
-
-  function searchTools(query, opts) {
-    const options = opts && typeof opts === 'object' ? opts : {}
-    const limit = typeof options.limit === 'number' && Number.isFinite(options.limit)
-      ? Math.max(0, Math.floor(options.limit))
-      : 12
-    const nsFilter = options.namespace
-    const filtered = []
-    for (let i = 0; i < ALL_TOOLS.length; i++) {
-      if (matchesNamespace(ALL_TOOLS[i].namespace, nsFilter)) filtered.push(ALL_TOOLS[i])
-    }
-    const rawQuery = String(query ?? '').trim().toLowerCase()
-    if (!rawQuery) {
-      filtered.sort((a, b) => cmpCodeUnit(a.path, b.path))
-      return {
-        matches: filtered.slice(0, limit).map(e => ({
-          name: e.name,
-          path: e.path,
-          namespace: e.namespace,
-          description: e.description,
-        })),
-        total: filtered.length,
-      }
-    }
-    const queryTokens = tokenizeSearch(rawQuery)
-    const scored = []
-    for (let i = 0; i < filtered.length; i++) {
-      const score = scoreEntry(filtered[i], rawQuery, queryTokens)
-      if (score > 0) scored.push({ entry: filtered[i], score })
-    }
-    scored.sort((a, b) => (b.score - a.score) || cmpCodeUnit(a.entry.path, b.entry.path))
-    return {
-      matches: scored.slice(0, limit).map(s => ({
-        name: s.entry.name,
-        path: s.entry.path,
-        namespace: s.entry.namespace,
-        description: s.entry.description,
-      })),
-      total: scored.length,
-    }
-  }
-
-  function collectClosest(missing) {
-    const seen = new Set()
-    const out = []
-    for (let i = 0; i < missing.length; i++) {
-      const res = searchTools(missing[i], { limit: 3 })
-      for (let j = 0; j < res.matches.length; j++) {
-        const label = res.matches[j].path || res.matches[j].name
-        if (label && !seen.has(label)) {
-          seen.add(label)
-          out.push(label)
-        }
-      }
-    }
-    return out.slice(0, 6)
-  }
-
-  function resolveDocsForSelector(sel) {
-    const lower = sel.toLowerCase()
-    if (Object.hasOwn(toolDocsExact, sel)) return [toolDocsExact[sel]]
-    if (Object.hasOwn(toolDocsLower, lower)) return [toolDocsLower[lower]]
-
-    // Exact path match in ALL_TOOLS -> look up canonical doc by tool name.
-    const byExactPath = []
-    for (let i = 0; i < ALL_TOOLS.length; i++) {
-      const entry = ALL_TOOLS[i]
-      if (entry.path === sel || entry.path.toLowerCase() === lower || entry.name.toLowerCase() === lower) {
-        const d = toolDocsExact[entry.name]
-        if (typeof d === 'string' && d.length > 0) byExactPath.push(d)
-      }
-    }
-    if (byExactPath.length > 0) return byExactPath
-
-    // Namespace expansion (e.g. "mcp.github", "browser", or "mcp") lazily assembled from canonical per-tool docs.
-    const byNamespace = []
-    for (let i = 0; i < ALL_TOOLS.length; i++) {
-      const entry = ALL_TOOLS[i]
-      const nsLower = entry.namespace.toLowerCase()
-      if (nsLower === lower || (lower === 'mcp' && nsLower.indexOf('mcp.') === 0)) {
-        const d = toolDocsExact[entry.name]
-        if (typeof d === 'string' && d.length > 0) byNamespace.push(d)
-      }
-    }
-    return byNamespace
   }
 
   function describeTool(namesOrPaths) {
@@ -1187,6 +1192,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     description: String(item && item.description !== undefined ? item.description : ''),
   })))
 
+${SEARCH_TOOLS_SOURCE}
   const dryToolDocs = Object.create(null)
   const dryToolDocsLower = Object.create(null)
   if (config.toolDocs && typeof config.toolDocs === 'object') {
@@ -1199,24 +1205,6 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       const lower = k.toLowerCase()
       if (!Object.hasOwn(dryToolDocsLower, lower)) dryToolDocsLower[lower] = v
     }
-  }
-
-  function drySearchTools(query, opts) {
-    const options = opts && typeof opts === 'object' ? opts : {}
-    const limit = typeof options.limit === 'number' && Number.isFinite(options.limit)
-      ? Math.max(0, Math.floor(options.limit))
-      : 12
-    const ns = options.namespace ? String(options.namespace).trim() : ''
-    const q = String(query ?? '').trim().toLowerCase()
-    const out = []
-    for (let i = 0; i < ALL_TOOLS.length; i++) {
-      const e = ALL_TOOLS[i]
-      if (ns && e.namespace !== ns && !e.namespace.startsWith(ns + '.')) continue
-      if (!q || e.name.toLowerCase().includes(q) || e.path.toLowerCase().includes(q) || e.namespace.toLowerCase().includes(q) || e.description.toLowerCase().includes(q)) {
-        out.push({ name: e.name, path: e.path, namespace: e.namespace, description: e.description })
-      }
-    }
-    return { matches: out.slice(0, limit), total: out.length }
   }
 
   function dryDescribeTool(namesOrPaths) {
@@ -1266,7 +1254,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     clearInterval: noop,
     require,
     ALL_TOOLS,
-    searchTools: drySearchTools,
+    searchTools,
     describeTool: dryDescribeTool,
     store: noop,
     load: dryLoad,
@@ -1427,6 +1415,7 @@ function runEvaluation(quickjs, frame, onDone) {
   const stepCpuMs = Number.isFinite(limits.cpuMs) && limits.cpuMs > 0 ? limits.cpuMs : 0
 
   const rt = quickjs.newRuntime()
+  readMemoryAfterGrowth(rt)
   rt.setMemoryLimit(heapBytes)
   rt.setMaxStackSize(stackBytes)
   const ctx = rt.newContext()
@@ -1733,34 +1722,33 @@ function runEvaluation(quickjs, frame, onDone) {
 
   function readStoreOps() {
     if (!helpers || !helpers.getStoreOps) return { ops: [], error: null }
-    // Lift memory limit while reading already-serialized storeOps strings so scripts
-    // operating near heapBytes do not OOM during final store flush.
+    // The script is over: neither its memory limit nor its interrupt may cut this read short,
+    // or the writes of a script that ended near heapBytes would be lost without a word.
+    readingStoreOps = true
     try { rt.setMemoryLimit(-1) } catch {}
-    let opsRes
     try {
-      opsRes = ctx.callFunction(helpers.getStoreOps, ctx.undefined)
-    } catch (err) {
-      return { ops: [], error: err instanceof Error ? err.message : String(err) }
-    } finally {
-      try { rt.setMemoryLimit(heapBytes) } catch {}
-    }
-    if (opsRes.error) {
-      let msg = 'Failed to collect store() operations from sandbox'
+      const opsRes = ctx.callFunction(helpers.getStoreOps, ctx.undefined)
+      if (opsRes.error) {
+        let msg = 'Failed to collect store() operations from sandbox'
+        try {
+          const dumped = ctx.dump(opsRes.error)
+          if (dumped && typeof dumped === 'object' && dumped.message) msg = String(dumped.message)
+          else if (typeof dumped === 'string') msg = dumped
+        } catch {}
+        opsRes.error.dispose()
+        return { ops: [], error: msg }
+      }
       try {
-        const dumped = ctx.dump(opsRes.error)
-        if (dumped && typeof dumped === 'object' && dumped.message) msg = String(dumped.message)
-        else if (typeof dumped === 'string') msg = dumped
-      } catch {}
-      opsRes.error.dispose()
-      return { ops: [], error: msg }
-    }
-    try {
-      const parsed = fromGuestHandle(opsRes.value)
-      return { ops: Array.isArray(parsed) ? parsed : [], error: null }
+        const ops = fromGuestHandle(opsRes.value)
+        return Array.isArray(ops) ? { ops, error: null } : { ops: [], error: 'Failed to read store() operations from sandbox' }
+      } finally {
+        opsRes.value.dispose()
+      }
     } catch (err) {
       return { ops: [], error: err instanceof Error ? err.message : String(err) }
     } finally {
-      opsRes.value.dispose()
+      readingStoreOps = false
+      try { rt.setMemoryLimit(heapBytes) } catch {}
     }
   }
 
@@ -1866,7 +1854,9 @@ function runEvaluation(quickjs, frame, onDone) {
   // QuickJS-ng WASM lacks malloc_usable_size, so rt.setMemoryLimit() only caps single
   // allocations; time-throttled dumpMemoryUsage() enforces cumulative heapBytes with
   // zero QuickJSHandle allocations inside the interrupt handler.
+  let readingStoreOps = false
   rt.setInterruptHandler(() => {
+    if (readingStoreOps) return false
     if (interrupted || exited) return true
     const now = Date.now()
     if (cpuDeadline > 0 && now >= cpuDeadline) {
@@ -2364,6 +2354,7 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
     : DEFAULT_DRY_RUN_MAX_CALLS
 
   const rt = quickjs.newRuntime()
+  readMemoryAfterGrowth(rt)
   rt.setMemoryLimit(heapBytes)
   rt.setMaxStackSize(stackBytes)
   const ctx = rt.newContext()

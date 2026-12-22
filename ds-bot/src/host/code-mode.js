@@ -217,15 +217,12 @@ export class CodeModeExecutor {
   constructor(ctx, config = {}, options = {}) {
     this.ctx = ctx
     const parsed = Config(config)
-    // Legacy `maxResultChars` caps outer output; reserve headroom for closingLine so
-    // structured compacted JSON + closingLine stay inside outerCap without mid-JSON slicing.
-    const headroom = parsed.maxResultChars !== undefined
-      ? (parsed.maxResultChars >= 1024 ? 512 : parsed.maxResultChars >= 384 ? Math.min(256, Math.floor(parsed.maxResultChars * 0.5)) : 0)
-      : 0
+    // `maxResultChars` caps the whole result, so the text leaves room for the closing line: 512, or
+    // half of a small cap. A larger cap never gives the text less.
     this.config = {
       ...parsed,
       sharedTextBudget: parsed.maxResultChars !== undefined
-        ? Math.max(128, parsed.maxResultChars - headroom)
+        ? parsed.maxResultChars - Math.min(512, Math.floor(parsed.maxResultChars / 2))
         : parsed.sharedTextBudget,
     }
     this.filterTools = typeof options.filterTools === 'function' ? options.filterTools : undefined

@@ -155,6 +155,24 @@ test('structured-truncate stage 4 collapses deeply nested structures and enforce
   }
 })
 
+test('structured-truncate keeps the ends of a result when the budget is nearly used up', () => {
+  const items = Array.from({ length: 20 }, (_, i) => ({ id: `ID-${i}`, title: 'T'.repeat(80), url: `https://example.com/${'p'.repeat(150)}/${i}` }))
+  for (const budget of [128, 200, 300, 400, 500]) {
+    const { text, finalBytes } = compactStructuredValue(items, budget)
+    assert.ok(finalBytes <= budget)
+    assert.doesNotThrow(() => JSON.parse(text), `budget ${budget}`)
+    assert.ok(text.includes('ID-0') && text.includes('/19'), `budget ${budget}: ${text}`)
+  }
+})
+
+test('structured-truncate shortens other text before it breaks a long URL', () => {
+  const url = `https://example.com/file?signature=${'a'.repeat(5000)}`
+  const { text } = compactStructuredValue({ url, log: 'word '.repeat(20000) }, 16 * 1024)
+  assert.equal(JSON.parse(text).url, url)
+  // A URL that alone exceeds the budget still has to give way.
+  assert.ok(compactStructuredValue({ url: `https://example.com/${'a'.repeat(50000)}` }, 4096).finalBytes <= 4096)
+})
+
 test('structured-truncate handles circular references and BigInt safely', () => {
   const obj = { id: 12345678901234567890n, pad: 'x'.repeat(300) }
   obj.self = obj

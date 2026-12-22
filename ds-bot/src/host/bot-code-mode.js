@@ -566,14 +566,9 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   })
   const offCompactionEvent = typeof scopeCtx.on === 'function'
     ? scopeCtx.on('session/event', (session, event) => {
-        if (!session?.id || !event?.type) return
-        if (
-          event.type === 'compaction/summary'
-          || event.type === 'compaction/end'
-          || event.type === 'compaction/prune'
-          || event.type === 'compaction'
-          || event.type === 'session/compacted'
-        ) {
+        // A summary rewrites the history, so the prompt is sent anew anyway. A prune only replaces
+        // old tool results after it, and must not cost the cached prompt.
+        if (session?.id && event?.type === 'compaction/summary') {
           scopes.get(session.id)?.executor?.invalidatePrefixLock?.(session.id, event.type)
         }
       })

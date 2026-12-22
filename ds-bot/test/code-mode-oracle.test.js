@@ -91,6 +91,24 @@ describe('code-mode dynamic taint-tracking dry-run oracle', () => {
     pool.dispose()
   })
 
+  it('ranks searchTools() like the real run, so it checks the tool the script will call', async () => {
+    const named = (name, namespace, description) => ({ name, path: name, namespace, description })
+    const catalog = [
+      named('add_reaction', 'chat', 'React to an issue or a message'),
+      named('create_page', 'notes', 'Create a page'),
+      named('issue_create', 'tracker', 'Open a ticket'),
+    ]
+    const bindings = catalog.map(({ name }) => ({ path: [name], toolName: name, dotPath: name }))
+    for (const query of ['create issue', 'issue', 'page', 'open a ticket', '']) {
+      const code = `const { matches } = searchTools(${JSON.stringify(query)})\nawait tools[matches[0].path]({})`
+      const called = []
+      const live = await pool.run({ code, bindings, catalog, onToolCall: async ({ toolName }) => { called.push(toolName); return { value: null } } }).result
+      assert.equal(live.status, 'completed', JSON.stringify(live.error))
+      const dry = await dryRunScript({ workerPool: pool, code, bindings, catalog, toolSchemas: new Map() })
+      assert.deepEqual(dry.calls.map(call => call.toolName), called, `query "${query}"`)
+    }
+  })
+
   it('exports TAINT_SENTINEL and catches computed untainted schema errors before execution', async () => {
     assert.equal(TAINT_SENTINEL, '\u0000__DS_TAINT__\u0000')
 

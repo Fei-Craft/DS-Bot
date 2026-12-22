@@ -537,6 +537,54 @@ describe('code-mode sandbox host and worker', () => {
     assert.equal(ok.returnValue, 'alive')
   })
 
+  it('still returns objects, calls tools and stores after a large result made its memory grow', async () => {
+    const log = 'x'.repeat(6_000_000)
+    const inputs = []
+    const run = async code => {
+      const res = await pool.run({
+        code,
+        bindings: [{ path: ['read'], toolName: 'read' }],
+        onToolCall: async ({ input }) => {
+          inputs.push(input)
+          return { value: log, isExecuteResult: false }
+        },
+      }).result
+      assert.equal(res.status, 'completed', JSON.stringify(res.error))
+      return res
+    }
+    const filtered = await run('const log = await tools.read({}); const lines = log.match(/x{1,60}/g); return { total: lines.length, first: lines[0].length }')
+    assert.deepEqual(filtered.returnValue, { total: 100_000, first: 60 })
+
+    const parallel = await run("const parts = await Promise.all([1, 2, 3].map(() => tools.read({}))); return { lengths: parts.map(part => part.toUpperCase().length), nested: { ok: true } }")
+    assert.deepEqual(parallel.returnValue, { lengths: [6_000_000, 6_000_000, 6_000_000], nested: { ok: true } })
+
+    inputs.length = 0
+    await run("const log = await tools.read({}); const twice = log.toUpperCase() + log; await tools.read({ file_path: 'a', range: { from: 1, tags: ['b', 'c'] }, seen: twice.length })")
+    assert.deepEqual(inputs[1], { file_path: 'a', range: { from: 1, tags: ['b', 'c'] }, seen: 12_000_000 })
+
+    const stored = await run("store('out', 'v'.repeat(7 * 1024 * 1024)); return { ok: true }")
+    assert.deepEqual([stored.returnValue, stored.storeOps?.length, stored.storeOpsError], [{ ok: true }, 1, undefined])
+  })
+
+  it('keeps store() writes of a script that ends near the heap limit', async () => {
+    const heapBytes = 8 * 1024 * 1024
+    let nearLimit = 0
+    for (const megabytes of [1, 2, 2.5, 3, 3.25, 3.5, 3.75]) {
+      const res = await pool.run({
+        code: `
+          store('out', 'v'.repeat(${Math.floor(megabytes * 1024 * 1024)}))
+          return 'ok'
+        `,
+        limits: { heapBytes },
+      }).result
+      if (res.status !== 'completed') continue
+      nearLimit = megabytes
+      assert.equal(res.storeOpsError ?? null, null)
+      assert.equal(res.storeOps?.length, 1, `${megabytes} MiB was lost without an error`)
+    }
+    assert.ok(nearLimit >= 2, `only ${nearLimit} MiB fitted`)
+  })
+
   it('attributes 1-based line/column, settled tool, and toolUseId on uncaught errors', async () => {
     // 1. Sync throw on exact line 3
     const syncRun = pool.run({

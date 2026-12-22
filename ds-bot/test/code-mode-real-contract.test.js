@@ -93,6 +93,8 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
     'list_capabilities', 'save_capability', 'delete_capability', 'attach_capability', 'detach_capability',
     'list_connectors', 'retry_connector', 'list_secrets',
     'group_schedule_create', 'schedule_script', 'prepare_ds_bot_issue',
+    // Never shown with Code Mode on: `tool_search` and `tools.mcp.*` take their place.
+    'mcp_search', 'mcp_call',
   ])
   const unclassifiedTeamTools = TEAM_TOOLS.filter(
     name => !allowedLongTailTeamTools.has(name) && classifyToolTier(name) === 'long-tail',
@@ -428,4 +430,47 @@ test('P1/P2 review regressions: O(head+tail) multi-MB compaction speed, sync dis
   assert.equal(taskStore.filePath, null)
   await releaseCb('sess-task', { agent: taskAgent })
   assert.equal(existsSync(join(dir, 'script-stores')), false, 'a task store must not write a file')
+})
+
+test('a larger maxResultChars never leaves less room for the text', async (t) => {
+  const root = new Context()
+  await mountAgentLoopTestDependencies(root)
+  t.after(() => root.fiber?.dispose?.())
+  let previous = 0
+  for (const maxResultChars of [256, 383, 384, 512, 1023, 1024, 1025, 4096, 65536]) {
+    const exec = new codeModePlugin.CodeModeExecutor(root, { mode: 'layered', maxResultChars, dryRunPreflight: false })
+    const { sharedTextBudget } = exec.config
+    await exec.dispose()
+    assert.ok(sharedTextBudget >= previous && sharedTextBudget < maxResultChars, `${maxResultChars}: ${sharedTextBudget} after ${previous}`)
+    previous = sharedTextBudget
+  }
+})
+
+test('only a summary of the history releases the locked prompt, not a pruned tool result', (t) => {
+  const ctx = new Context()
+  ctx.provide('tools', { setExecutor: () => () => {}, selectExecutor: () => null })
+  ctx.provide('agents', { list: () => [], get: () => undefined })
+  t.after(() => ctx.dispose?.())
+  const released = []
+  const rt = {
+    ctx,
+    botOf: () => ({ id: 'bot-1' }),
+    selfOf: () => 'bot-1',
+    isBotSession: () => true,
+    redactSecrets: text => text,
+    onSaved: () => () => {},
+    warn: () => {},
+  }
+  installBotCodeMode(rt, {
+    ctx,
+    plugin: { apply: () => ({ disposeSync() {}, dispose() {}, invalidatePrefixLock: (...args) => released.push(args) }) },
+    config: { mode: 'layered' },
+  })
+  rt.scopeCodeMode({ session: { id: 'sess-bot' }, ctx: createScope(ctx, { id: 'sess-bot' }).ctx })
+  released.length = 0
+
+  for (const type of ['compaction/start', 'compaction/prune', 'compaction/end', 'tool/result']) ctx.emit('session/event', { id: 'sess-bot' }, { type })
+  assert.deepEqual(released, [])
+  ctx.emit('session/event', { id: 'sess-bot' }, { type: 'compaction/summary' })
+  assert.deepEqual(released, [['sess-bot', 'compaction/summary']])
 })

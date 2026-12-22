@@ -31,6 +31,8 @@ const DEFAULT_HEAD_ARRAY_ITEMS = 5
 const DEFAULT_TAIL_ARRAY_ITEMS = 5
 const DEFAULT_HEAD_OBJECT_KEYS = 6
 const DEFAULT_TAIL_OBJECT_KEYS = 4
+// Less than this shows no more than the marker between both ends.
+const MIN_JSON_PREVIEW_BYTES = 64
 const DEFAULT_MAX_DEPTH = 3
 const DEFAULT_DISPLAY_HEAD_BYTES = 24 * 1024
 const DEFAULT_DISPLAY_TAIL_BYTES = 8 * 1024
@@ -342,6 +344,26 @@ function makeStage1Opts(capChars, maxPreservedChars, explicitHead, explicitTail,
   }
 }
 
+// `{ __truncatedJson }` with as much of both ends of the value's JSON as fits, if any does.
+function previewJsonEnds(value, budget) {
+  const source = serializeValue(value, false, true)
+  let best
+  let lo = MIN_JSON_PREVIEW_BYTES
+  let hi = budget
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    const preview = { __truncatedJson: cutHeadTailUtf8Local(source, mid) }
+    const text = JSON.stringify(preview)
+    if (utf8Bytes(text) <= budget) {
+      best = { value: preview, text }
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return best
+}
+
 export function compactStructuredValue(value, maxBytes, options = {}) {
   const budget = Math.max(0, Math.floor(Number.isFinite(maxBytes) ? maxBytes : 0))
   const pretty = options.pretty === true
@@ -371,22 +393,27 @@ export function compactStructuredValue(value, maxBytes, options = {}) {
   }
 
   const stats = measureStructureStats(value)
-  const maxPreservedChars = Math.min(
-    DEFAULT_MAX_PRESERVED_URI_CHARS,
-    Math.max(preserveStringLength, Math.floor(budget * 0.25)),
-  )
-
   // Stage 1: Budget-adaptive leaf string shortening (maximizes kept text within budget,
-  // while preserving short strings, bounded URLs/paths, and IDs).
-  const minStage1Opts = makeStage1Opts(
-    preserveStringLength,
-    maxPreservedChars,
-    options.headStringChars,
-    options.tailStringChars,
-    preserveStringLength,
-  )
-  const minStage1Value = applyStage1(value, minStage1Opts)
-  const minStage1Text = serializeValue(minStage1Value, pretty)
+  // while preserving short strings, URLs/paths, and IDs). A shortened URL is a broken one, so
+  // long URLs are given up only when shortening everything else does not make the value fit.
+  const stage1With = (preserved) => {
+    const stageValue = applyStage1(value, makeStage1Opts(
+      preserveStringLength,
+      preserved,
+      options.headStringChars,
+      options.tailStringChars,
+      preserveStringLength,
+    ))
+    return { preserved, value: stageValue, text: serializeValue(stageValue, pretty) }
+  }
+  let minStage1 = stage1With(budget)
+  if (utf8Bytes(minStage1.text) > budget) {
+    minStage1 = stage1With(Math.min(
+      DEFAULT_MAX_PRESERVED_URI_CHARS,
+      Math.max(preserveStringLength, Math.floor(budget * 0.25)),
+    ))
+  }
+  const { preserved: maxPreservedChars, value: minStage1Value, text: minStage1Text } = minStage1
   if (utf8Bytes(minStage1Text) <= budget) {
     // Expand leaf-string cap via binary search so large log fields utilize the available
     // budget (e.g. ~63 KiB of a 64 KiB budget) instead of collapsing to 160 chars.
@@ -507,19 +534,20 @@ export function compactStructuredValue(value, maxBytes, options = {}) {
     stage3Value = minCandidate
   }
 
-  // Stage 4: Collapse deeply nested structures (depth > maxDepth), then fall back to UTF-8 head/tail cap.
+  // Stage 4: Collapse deeply nested structures (depth > maxDepth). Collapsing the root or its
+  // direct items would leave only their counts, so both ends of the JSON as text come before that.
   const isStructured = value !== null && typeof value === 'object'
-  const depths = []
-  for (let d = maxDepth; d >= 0; d -= 1) depths.push(d)
   let stage4Value = stage3Value
   let stage4Text = serializeValue(stage3Value, pretty, isStructured)
-  for (const depth of depths) {
-    const candidate = applyStage4(stage3Value, depth)
-    const candidateText = serializeValue(candidate, pretty, isStructured)
-    stage4Value = candidate
-    stage4Text = candidateText
-    if (utf8Bytes(candidateText) <= budget) {
-      return buildResult(candidate, candidateText, 4, originalBytes)
+  for (let depth = maxDepth; depth >= 0; depth -= 1) {
+    if (depth === Math.min(maxDepth, 1)) {
+      const preview = isStructured ? previewJsonEnds(stage3Value, budget) : undefined
+      if (preview !== undefined) return buildResult(preview.value, preview.text, 4, originalBytes)
+    }
+    stage4Value = applyStage4(stage3Value, depth)
+    stage4Text = serializeValue(stage4Value, pretty, isStructured)
+    if (utf8Bytes(stage4Text) <= budget) {
+      return buildResult(stage4Value, stage4Text, 4, originalBytes)
     }
   }
 
