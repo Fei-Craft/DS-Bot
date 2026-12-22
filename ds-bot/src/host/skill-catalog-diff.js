@@ -35,11 +35,19 @@ export function scanSurfaceCatalogState(session) {
   if (!Array.isArray(nodes) || typeof session?.eventAt !== 'function') {
     return { hasBaseline: false, latestEntries: undefined, orphanedCompactDiffEntries: undefined }
   }
+  const baseSeq = Number.isInteger(session.baseSeq) && session.baseSeq >= 0 ? session.baseSeq : 0
   let hasBaseline = false
   let latestEntries
   let latestCompactDiffEntries
   for (let i = 0; i < nodes.length; i += 1) {
-    const event = session.eventAt(nodes[i])
+    const seq = nodes[i]
+    if (seq < baseSeq) continue
+    let event
+    try {
+      event = session.eventAt(seq)
+    } catch {
+      continue
+    }
     if (event?.type !== 'user/message' || event.data?.source?.kind !== 'skill-catalog') continue
     const source = event.data.source
     if (source.archived === true) continue

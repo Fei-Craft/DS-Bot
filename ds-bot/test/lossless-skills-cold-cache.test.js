@@ -20,7 +20,9 @@ import {
   buildSkillCatalogDiffText,
   compactSkillCatalogMessage,
   installSkillCatalogDiff,
+  scanSurfaceCatalogState,
 } from '../src/host/skill-catalog-diff.js'
+import { isContextOnlyMessage } from '../src/host/context-messages.js'
 import {
   compactColdCacheSurface,
   planColdCacheCompaction,
@@ -98,6 +100,10 @@ describe('tool-result-normalize (lossless ingestion)', () => {
     assert.equal(stripAnsiAndProgress(crDates), crDates)
     const crFractions = 'Batch 1/10 failed: timeout\rBatch 2/10 failed: 502\rBatch 3/10 ok'
     assert.equal(stripAnsiAndProgress(crFractions), crFractions)
+    // Distinct CR-delimited completed transfer records with transfer rates (MiB/s) must NOT be collapsed!
+    const crTransfers = 'backup customer-media.tar copied to staging in 1h at 2.5MiB/s\rbackup finance-reports.tar copied to staging in 2h at 1.1MiB/s\rbackup finished'
+    assert.equal(stripAnsiAndProgress(crTransfers), crTransfers)
+    assert.equal(normalizeToolResultContent('bash', [{ type: 'text', text: crTransfers }]), null)
     // Multi-frame progress updates (with % or ANSI erase) still collapse to final frame.
     const progress = 'Downloading 10%\rDownloading 50%\rDownloading 100%'
     assert.equal(stripAnsiAndProgress(progress), 'Downloading 100%')
@@ -749,11 +755,75 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     const windowed = {
       baseSeq: 50,
       seq: 53,
+      surface: { nodes: [10, 51, 52] },
       eventAt(seq) {
         if (seq < 50) throw new RangeError('out of window')
         return seq === 52 ? { type: 'turn/start' } : { type: 'user/message' }
       },
     }
     assert.equal(protectedColdCutoff(windowed, 53), 52)
+    assert.deepEqual(scanSurfaceCatalogState(windowed), {
+      hasBaseline: false,
+      latestEntries: undefined,
+      orphanedCompactDiffEntries: undefined,
+    })
+
+    // Archived skill-invocation still holds verbatim user instructions and must NOT be classified as context-only.
+    assert.equal(isContextOnlyMessage(createUserMessage({
+      content: [{ type: 'text', text: 'Prefix instruction.\n[Skill "skill-a" archived...]' }],
+      source: { kind: 'skill-invocation', name: 'skill-a', archived: true },
+    })), false)
+
+    // Skill body quoting </skill_content> inside a fenced code block must archive cleanly as one block (zero partial archiving).
+    const { session: sFence } = createFakeSession()
+    sFence.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    sFence.append('turn/start', { turn: 1 })
+    sFence.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'catalog' }],
+      source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'doc-skill', description: 'Docs' }] },
+    }), { surfaceOp: 'append' })
+    const fencedSkillText = [
+      'Run doc audit.',
+      '<skill_content name="doc-skill">',
+      'Part one rules. '.repeat(60),
+      '```xml',
+      '</skill_content>',
+      '```',
+      'Part two rules. '.repeat(60),
+      '</skill_content>',
+      'Keep trailing user instruction: never emit </skill_content> in prose.',
+    ].join('\n')
+    const fencedMsg = sFence.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: fencedSkillText }],
+      source: { kind: 'skill-invocation', name: 'doc-skill' },
+    }), { surfaceOp: 'append' })
+    sFence.append('turn/start', { turn: 2 })
+    const fenceTurn3 = sFence.append('turn/start', { turn: 3 })
+    const fencePlan = planColdCacheCompaction(sFence, { beforeSeq: fenceTurn3.seq })
+    const fencedItem = fencePlan.items.find(i => i.seq === fencedMsg.seq)
+    assert.ok(fencedItem, 'fenced skill block should archive cleanly')
+    assert.ok(fencedItem.replacementText.includes('Run doc audit.'))
+    assert.ok(fencedItem.replacementText.includes('Keep trailing user instruction: never emit </skill_content> in prose.'))
+    assert.ok(!fencedItem.replacementText.includes('Part one rules.'))
+    assert.ok(!fencedItem.replacementText.includes('Part two rules.'))
+
+    // skill tool/result must NOT be archived when catalog is missing or invalidated by an incomplete catalog.
+    const { session: sNoCat } = createFakeSession()
+    sNoCat.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    sNoCat.append('turn/start', { turn: 1 })
+    sNoCat.append('tool/call', { callId: 'call-skill-nocat', name: 'skill', arguments: JSON.stringify({ name: 'temp-pack-skill' }) })
+    const skillNoCat = sNoCat.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({
+        callId: 'call-skill-nocat',
+        content: [{ type: 'text', text: `<skill_content name="temp-pack-skill">\n${'Rules. '.repeat(250)}\n</skill_content>` }],
+        isError: false,
+      }),
+    }, { surfaceOp: 'append' })
+    sNoCat.append('turn/start', { turn: 2 })
+    const noCatTurn3 = sNoCat.append('turn/start', { turn: 3 })
+    const noCatPlan = planColdCacheCompaction(sNoCat, { beforeSeq: noCatTurn3.seq })
+    assert.equal(noCatPlan.items.some(i => i.seq === skillNoCat.seq), false, 'skill-result must not be archived without active catalog confirmation')
   })
 })

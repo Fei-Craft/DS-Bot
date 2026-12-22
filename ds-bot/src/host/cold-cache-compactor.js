@@ -26,44 +26,67 @@ const EXPLORE_TOOLS = new Set(['glob', 'grep', 'list_bots', 'web_search'])
 // edits (`edit`, `apply_patch`) leave untouched lines needed in working context.
 const FULL_OVERWRITE_TOOLS = new Set(['write'])
 const SKILL_CONTENT_RE = /<skill_content\s+name="([^"]+)">/
-const SKILL_TAG_RE = /<skill_content(?:\s+name="([^"]+)")?\s*>|<\/skill_content>/g
+const SKILL_OPEN_LINE_RE = /^<skill_content\s+name="([^"]+)">\s*$/
+const SKILL_CLOSE_LINE_RE = /^<\/skill_content>\s*$/
+const FENCE_LINE_RE = /^(\s*)(`{3,}|~{3,})/
 
-// Locate each top-level `<skill_content name="...">...</skill_content>` block
-// using balanced tag nesting so trailing user instructions (even if they mention
-// literal `</skill_content>`) and sibling skill blocks are never swallowed.
+// Locate each top-level `<skill_content name="...">...</skill_content>` wrapper
+// block using line-anchored boundaries while ignoring tags inside Markdown fenced
+// code blocks. If a stray bare line-level `</skill_content>` appears outside any
+// open wrapper, treat the payload as ambiguous and return [] (fail-safe lossless).
 function findSkillContentBlocks(text) {
   const blocks = []
-  SKILL_TAG_RE.lastIndex = 0
+  const lines = text.split('\n')
+  let offset = 0
+  let fenceChar = ''
+  let fenceLen = 0
   let depth = 0
   let openStart = -1
   let openName
-  let match
-  while ((match = SKILL_TAG_RE.exec(text)) !== null) {
-    const token = match[0]
-    if (token === '</skill_content>') {
-      if (depth === 0) continue
-      depth -= 1
-      if (depth === 0 && openStart >= 0) {
-        const end = match.index + token.length
-        blocks.push({
-          start: openStart,
-          end,
-          length: end - openStart,
-          name: openName,
-          raw: text.slice(openStart, end),
-        })
-        openStart = -1
-        openName = undefined
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    const lineEnd = offset + line.length
+    const fenceMatch = FENCE_LINE_RE.exec(line)
+    if (fenceMatch) {
+      const marker = fenceMatch[2]
+      if (fenceChar === '') {
+        fenceChar = marker[0]
+        fenceLen = marker.length
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && line.trim() === marker) {
+        fenceChar = ''
+        fenceLen = 0
       }
-    } else {
-      if (depth === 0) {
-        openStart = match.index
-        openName = match[1]
+    } else if (fenceChar === '') {
+      const openMatch = SKILL_OPEN_LINE_RE.exec(line)
+      if (openMatch) {
+        if (depth === 0) {
+          openStart = offset
+          openName = openMatch[1]
+        }
+        depth += 1
+      } else if (SKILL_CLOSE_LINE_RE.test(line)) {
+        if (depth === 0) {
+          // Ambiguous unframed closing tag on its own line: abort compaction safely.
+          return []
+        }
+        depth -= 1
+        if (depth === 0 && openStart >= 0) {
+          blocks.push({
+            start: openStart,
+            end: lineEnd,
+            length: lineEnd - openStart,
+            name: openName,
+            raw: text.slice(openStart, lineEnd),
+          })
+          openStart = -1
+          openName = undefined
+        }
       }
-      depth += 1
     }
+    offset = lineEnd + 1
   }
-  return blocks
+  return depth === 0 ? blocks : []
 }
 
 function formatReadOwnChatCall(callId, recallScope) {
@@ -362,7 +385,7 @@ export function planColdCacheCompaction(session, {
 
       if (!isError && call?.name === 'skill' && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
         const skillName = extractSkillName(rawText, call?.args, undefined)
-        if (skillName && (latestCatalogSkillNames === undefined || latestCatalogSkillNames.has(skillName))) {
+        if (skillName && latestCatalogSkillNames !== undefined && latestCatalogSkillNames.has(skillName)) {
           replacementText = `[Skill "${skillName}" archived from working context (${rawChars} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
           reason = 'skill-result'
         }
