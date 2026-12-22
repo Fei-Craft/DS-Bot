@@ -1676,3 +1676,42 @@ test('WeChat prevents a cross-restart redelivered untimed message from rolling b
   const lastSend = fake.calls.filter(c => c.path === '/ilink/bot/sendmessage').at(-1)
   assert.equal(lastSend.params.msg.context_token, 'ct-new-200', 'live outbound send still uses the newer context_token')
 })
+
+test('WeChat sendMedia stop() during upload cleanup rejects retryably without sending sendmessage or marking unknown', async (t) => {
+  const fake = await fakeIlink()
+  t.after(() => fake.close())
+  const base = env(fake, { contextTokens: { u1: 'ct-1' } })
+  let sendMessageCalls = 0
+  let onUploadBodyCancel
+  const fetchImpl = async (url, init) => {
+    const raw = String(url)
+    if (raw.endsWith('/ilink/bot/getuploadurl')) {
+      return new Response(JSON.stringify({ ret: 0, upload_full_url: `${base.config.cdn}/cdn-upload` }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (raw.endsWith('/cdn-upload')) {
+      const body = new ReadableStream({
+        start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])) },
+        cancel() { onUploadBodyCancel?.() },
+      })
+      return new Response(body, { status: 200, headers: { 'x-encrypted-param': 'enc-param-1' } })
+    }
+    if (raw.endsWith('/ilink/bot/sendmessage')) sendMessageCalls += 1
+    return base.fetch(url, init)
+  }
+  const handle = weixin.connect(FIELDS, { ...base, fetch: fetchImpl }, { onMessage() {}, onAction() {}, onStatus() {} })
+  t.after(() => handle.stop())
+  await until(() => fake.calls.some(c => c.path === '/ilink/bot/getupdates'))
+  onUploadBodyCancel = () => {
+    onUploadBodyCancel = null
+    handle.stop()
+  }
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  await assert.rejects(
+    () => handle.sendImage({ key: 'u1', kind: 'direct' }, { data: png, mediaType: 'image/png', name: 'x.png' }),
+    err => err?.unknown !== true && err?.stopped !== true && err?.permanent !== true && /stopped before delivery/i.test(err?.message ?? ''),
+  )
+  assert.equal(sendMessageCalls, 0, 'sendmessage POST never ran after stop() during upload cleanup')
+})

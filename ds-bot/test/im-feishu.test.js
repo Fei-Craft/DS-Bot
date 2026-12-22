@@ -2215,3 +2215,38 @@ test('Feishu inbound resource download force-refreshes token on 401 and retries 
   assert.equal(received[0].images.length, 1, 'attachment preserved after 401 token refresh')
   assert.equal(received[0].images[0].data, pngBytes.toString('base64'))
 })
+
+test('Feishu stop() right after uploadMedia finishes rejects retryably without touching messages POST or marking unknown', async (t) => {
+  const fake = await fakeFeishu()
+  t.after(() => fake.close())
+  const base = env(fake)
+  let messagePosts = 0
+  let stopDuringUploadResolve
+  const fetchImpl = async (url, init) => {
+    const raw = String(url)
+    if (raw.endsWith('/open-apis/im/v1/images')) {
+      const res = new Response(JSON.stringify({ code: 0, data: { image_key: 'img_stop_race' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+      stopDuringUploadResolve?.()
+      return res
+    }
+    if (raw.includes('/open-apis/im/v1/messages')) messagePosts += 1
+    return base.fetch(url, init)
+  }
+  const handle = feishu.connect(FIELDS, { ...base, fetch: fetchImpl }, { onMessage() {}, onAction() {}, onStatus() {} })
+  t.after(() => handle.stop())
+  await until(() => fake.sockets.length === 1)
+  stopDuringUploadResolve = () => {
+    stopDuringUploadResolve = null
+    // Trigger stop right as upload resolves, before rest('/open-apis/im/v1/messages') fires.
+    queueMicrotask(() => handle.stop())
+  }
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  await assert.rejects(
+    () => handle.sendImage({ key: 'oc_1', kind: 'direct' }, { data: png, mediaType: 'image/png', name: 'x.png' }),
+    err => err?.unknown !== true && err?.stopped !== true && err?.permanent !== true && /stopped before delivery/i.test(err?.message ?? ''),
+  )
+  assert.equal(messagePosts, 0, 'message POST never ran after stop()')
+})

@@ -852,6 +852,7 @@ function isPreConnectError(error, depth = 0) {
 }
 
 async function robot(env, token, clientId, path, body, { signal, delivery = false } = {}) {
+  if (signal?.aborted === true) throw new Error('DingTalk connection stopped before delivery')
   if (token === undefined) throw Object.assign(new Error('DingTalk has no access token yet'), { permanent: false })
   let headersReceived = false
   try {

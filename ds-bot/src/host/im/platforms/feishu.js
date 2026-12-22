@@ -265,6 +265,7 @@ export default {
 
     const rest = async (path, { method = 'POST', body, delivery } = {}) => {
       const current = await freshToken()
+      if (stopped || stopping.signal.aborted) throw interruptedByStopError()
       try {
         return await api(env, apiBase(env, fields), current, path, { method, body, signal: stopping.signal, delivery })
       } catch (error) {
@@ -1090,6 +1091,7 @@ function isPreConnectError(error, depth = 0) {
 // invalid body on an HTTP 2xx — leaves the outcome unknown, because retrying
 // would post the message twice.
 async function api(env, base, token, path, { method = 'GET', body, signal, delivery = false } = {}) {
+  if (signal?.aborted === true) throw new Error('Feishu connection stopped before delivery')
   let headersReceived = false
   try {
     return await fetchWithDeadline(

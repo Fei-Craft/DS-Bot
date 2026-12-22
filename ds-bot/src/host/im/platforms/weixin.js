@@ -952,6 +952,7 @@ export default {
         fetchTimeoutOf(env, 30_000),
       )
       if (!downloadParam) throw fail('WeChat upload returned no download parameter', { permanent: true })
+      if (stopped || stopping.signal.aborted) throw fail('WeChat connection stopped before delivery')
       const clientId = `ds-bot-${randomBytes(8).toString('hex')}`
       const contextToken = contextTokenForSend()
       const media = {
@@ -1287,6 +1288,7 @@ async function readCappedText(response, limit, signal) {
 }
 
 async function request(env, baseUrl, token, endpoint, body, timeoutMs = POLL_TIMEOUT_MS, { requireJson = false, signal } = {}) {
+  if (signal?.aborted === true) throw fail('WeChat connection stopped before delivery')
   // Keep the deadline armed across BOTH headers and body consumption via
   // fetchWithDeadline, and cancel any unconsumed body in finally. A connection
   // that stops passes `signal` so in-flight long polls end immediately.

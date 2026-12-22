@@ -967,6 +967,7 @@ function isPreConnectError(error, depth = 0) {
 }
 
 async function api(env, token, path, { method = 'GET', body, signal, delivery = false } = {}) {
+  if (signal?.aborted === true) throw new Error('QQ connection stopped before delivery')
   let headersReceived = false
   try {
     return await fetchWithDeadline(
