@@ -672,5 +672,60 @@ test('browser_exec marks executed writes as unknown when script throws afterward
   )
   await session.snapshotText()
   await gateScope.run(async () => {}, () => session.click('e1'))
+
+  // 3. Fire-and-forget write still in flight when script returns "done" must lock
+  //    unknownByOrigin and return a pendingWriteError warning instead of hiding behind "done".
+  let slowClickStarted = false
+  const slowPage = mockPage({
+    yaml: '- button "Submit" [ref=e1]',
+    onEvaluate: (fn) => (fn.name === 'inspectWriteTarget'
+      ? {
+          kind: 'post',
+          label: 'Submit',
+          origin: 'https://example.test',
+          host: 'example.test',
+          url: 'https://example.test/app',
+          destination: 'https://example.test/app',
+          method: 'post',
+          enctype: 'application/x-www-form-urlencoded',
+          target: '',
+          fields: [],
+          evidenceComplete: false,
+        }
+      : null),
+  })
+  const origLocator = slowPage.page.locator.bind(slowPage.page)
+  slowPage.page.locator = (...args) => {
+    const loc = origLocator(...args)
+    const origClick = loc.click.bind(loc)
+    loc.click = async (...cArgs) => {
+      slowClickStarted = true
+      await new Promise(resolve => setTimeout(resolve, 250))
+      return origClick(...cArgs)
+    }
+    return loc
+  }
+  const slowSession = createSession({ context: slowPage.context, page: slowPage.page, botId: 'b2', downloadGraceMs: 10 })
+  const unawaitedRes = await gateScope.run(
+    async () => {},
+    () => slowSession.runScript('click("e1"); await new Promise(r => setTimeout(r, 80)); return "done"', { sessionId: 'main-1' }),
+  )
+  assert.equal(slowClickStarted, true)
+  assert.match(unawaitedRes, /unknown result|browser_snapshot/i, 'unawaited in-flight write must surface unknown-result warning instead of returning "done"')
+  await assert.rejects(
+    gateScope.run(async () => {}, () => slowSession.click('e1')),
+    /unknown result|browser_snapshot/i,
+    'unawaited in-flight write must lock origin until observed by snapshot',
+  )
+
+  // 4. Aborting signal during wait(10000) exits promptly instead of blocking up to MAX_WAIT_MS.
+  const waitAbort = new AbortController()
+  const waitStart = Date.now()
+  const waitRun = slowSession.runScript('await wait(10000); return "late"', { sessionId: 'main-1' }, waitAbort.signal)
+  setTimeout(() => waitAbort.abort(new Error('cancelled wait')), 120)
+  await assert.rejects(waitRun, /cancelled wait/)
+  assert.ok(Date.now() - waitStart < 2_500, `aborting wait(10000) must exit promptly, took ${Date.now() - waitStart}ms`)
+
+  await slowSession.close()
   await session.close()
 })

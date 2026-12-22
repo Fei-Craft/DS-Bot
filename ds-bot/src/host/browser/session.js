@@ -778,7 +778,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   let lastImage = ''
   let activeDownloads = null
   let inScriptDepth = 0
-  let activeScriptWrites = null
+  let activeScriptState = null
   let closed = false
   let closing = null
   // A context that ended on its own (crash, external close, browser disconnect) cannot
@@ -919,16 +919,18 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     }
   }
 
-  function sleepAbortable(ms) {
-    if (ms <= 0 || lifetime.signal.aborted) return Promise.resolve()
+  function sleepAbortable(ms, extraSignal) {
+    if (ms <= 0 || lifetime.signal.aborted || extraSignal?.aborted) return Promise.resolve()
     return new Promise(resolve => {
       const done = () => {
         clearTimeout(timer)
         lifetime.signal.removeEventListener('abort', done)
+        extraSignal?.removeEventListener('abort', done)
         resolve()
       }
       const timer = setTimeout(done, ms)
       lifetime.signal.addEventListener('abort', done, { once: true })
+      extraSignal?.addEventListener('abort', done, { once: true })
     })
   }
 
@@ -981,7 +983,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     await target.mouse?.wheel?.(0, dir === 'up' || dir === 'top' ? -700 : 700)
   }
 
-  async function waitBeforeSnapshot(target, { waitMs, waitFor } = {}) {
+  async function waitBeforeSnapshot(target, { waitMs, waitFor, signal } = {}) {
     const needle = typeof waitFor === 'string' ? waitFor.trim() : ''
     const rawMs = Number(waitMs)
     const timeoutMs = Number.isFinite(rawMs) && rawMs > 0
@@ -989,12 +991,12 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       : needle ? 5_000 : 0
     if (!needle && timeoutMs <= 0) return
     if (!needle) {
-      await sleepAbortable(timeoutMs)
+      await sleepAbortable(timeoutMs, signal)
       return
     }
     const lower = needle.toLowerCase()
     const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline && !lifetime.signal.aborted && !target.isClosed()) {
+    while (Date.now() < deadline && !lifetime.signal.aborted && !signal?.aborted && !target.isClosed()) {
       let matched = false
       if (typeof target.evaluate === 'function') {
         const text = await bounded(target.evaluate(() => document.body?.innerText ?? '')).catch(() => '')
@@ -1007,7 +1009,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       if (matched) return
       const remaining = deadline - Date.now()
       if (remaining <= 0) return
-      await sleepAbortable(Math.min(200, remaining))
+      await sleepAbortable(Math.min(200, remaining), signal)
     }
   }
 
@@ -1023,7 +1025,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     })))
   }
 
-  async function snapshotText({ observe = true, updateRefs = true, drainNotices = true, from = 0, query, waitMs, waitFor, scroll, allowDiff = false } = {}) {
+  async function snapshotText({ observe = true, updateRefs = true, drainNotices = true, from = 0, query, waitMs, waitFor, scroll, allowDiff = false, signal } = {}) {
     ready()
     await pendingPageReady
     const target = activePage()
@@ -1033,7 +1035,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       await settle()
     }
     if (waitFor || waitMs) {
-      await waitBeforeSnapshot(target, { waitMs, waitFor })
+      await waitBeforeSnapshot(target, { waitMs, waitFor, signal })
+      if (signal?.aborted) throw (signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'The browser script was aborted.')))
     }
     const searchQuery = typeof query === 'string' ? query.trim() : ''
     const [title, rawYaml, openTabs, scrollInfo] = await Promise.all([
@@ -1476,8 +1479,10 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   async function performWrite(action, target, perform, inspectAgain) {
     await authorizeWrite(action)
     if (inspectAgain && JSON.stringify(await inspectAgain()) !== JSON.stringify(action)) throw new Error('The action changed while approval was pending. Inspect it and ask again. Nothing was done.')
-    activeScriptWrites?.push({ action, target })
-    return captureAction(async () => {
+    const scriptState = activeScriptState
+    const writeRecord = scriptState ? { action, target, settledBeforeFinish: false } : null
+    if (writeRecord) scriptState.writes.push(writeRecord)
+    const result = await captureAction(async () => {
       const requests = []
       const pendingRequests = new Map()
       // Once a frame starts loading another document, the requests that follow from it, or
@@ -1759,6 +1764,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         if (browserCdp) await browserCdp.detach().catch(() => {})
       }
     }, { target, waitForDownload: true })
+    if (writeRecord && !scriptState.finished) writeRecord.settledBeforeFinish = true
+    return result
   }
 
   async function finishAction(perform, target = activePage(), waitForDownload = true, { allowDiff = false } = {}) {
@@ -2070,8 +2077,12 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       // File selection can send bytes through arbitrary page handlers.
       const uploadAction = { kind: 'upload', label, origin: url.origin, host: url.hostname, files, evidenceComplete: false }
       await authorizeWrite(uploadAction)
-      activeScriptWrites?.push({ action: uploadAction, target })
-      return finishAction(() => locator.setInputFiles(files, { timeout: actionTimeout }), target, false)
+      const scriptState = activeScriptState
+      const writeRecord = scriptState ? { action: uploadAction, target, settledBeforeFinish: false } : null
+      if (writeRecord) scriptState.writes.push(writeRecord)
+      const result = await finishAction(() => locator.setInputFiles(files, { timeout: actionTimeout }), target, false)
+      if (writeRecord && !scriptState.finished) writeRecord.settledBeforeFinish = true
+      return result
     },
     async scroll(direction = 'down') {
       ready()
@@ -2128,13 +2139,14 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       if (body.length > 8_000) throw new Error('Script is longer than 8000 characters.')
       let lastHandoffText = ''
       let capturedScreenshot = false
+      const scriptAbort = new AbortController()
       const helpers = {
         goto: url => this.open(url),
-        snapshot: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false }),
+        snapshot: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false, signal: scriptAbort.signal }),
         items: async options => {
           const opts = publicSnapshotOptions(options)
           if (opts.query !== undefined || opts.from !== undefined) {
-            return (await this.snapshotData({ ...opts, observe: false, updateRefs: false, drainNotices: false, allowDiff: false })).items
+            return (await this.snapshotData({ ...opts, observe: false, updateRefs: false, drainNotices: false, allowDiff: false, signal: scriptAbort.signal })).items
           }
           ready()
           await pendingPageReady
@@ -2145,7 +2157,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
             await settle()
           }
           if (opts.waitFor || opts.waitMs) {
-            await waitBeforeSnapshot(target, { waitMs: opts.waitMs, waitFor: opts.waitFor })
+            await waitBeforeSnapshot(target, { waitMs: opts.waitMs, waitFor: opts.waitFor, signal: scriptAbort.signal })
+            if (scriptAbort.signal.aborted) throw (scriptAbort.signal.reason instanceof Error ? scriptAbort.signal.reason : new Error('The browser script was aborted.'))
           }
           const rawYaml = await bounded(target.ariaSnapshot({ mode: 'ai' }))
           return parseSnapshotItems(compactAriaSnapshot(rawYaml, { truncateUrls: false }))
@@ -2178,8 +2191,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         press: key => this.press(key),
         scroll: direction => this.scroll(direction),
         wait: (msOrText, timeoutMs) => (typeof msOrText === 'string'
-          ? this.snapshotText({ waitFor: msOrText, waitMs: timeoutMs, allowDiff: false })
-          : this.snapshotText({ waitMs: msOrText, allowDiff: false })),
+          ? this.snapshotText({ waitFor: msOrText, waitMs: timeoutMs, allowDiff: false, signal: scriptAbort.signal })
+          : this.snapshotText({ waitMs: msOrText, allowDiff: false, signal: scriptAbort.signal })),
         tabs: (action, index) => {
           const act = String(action ?? '').trim().toLowerCase()
           if (act === 'list') return this.tabs()
@@ -2192,7 +2205,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           capturedScreenshot = Boolean(picture.image)
           return picture.text
         },
-        text: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false }),
+        text: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false, signal: scriptAbort.signal }),
         upload: (ref, paths) => this.upload(ref, paths),
         handoff: async (reason, note) => {
           const message = onScriptHandoff
@@ -2221,7 +2234,6 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         return running
       }]))
       const gate = gateScope.getStore()
-      const scriptAbort = new AbortController()
       const onOuterAbort = () => scriptAbort.abort(signal?.reason ?? new Error('The browser script was aborted.'))
       const onLifetimeAbort = () => scriptAbort.abort(new Error('The browser session was closed.'))
       if (signal?.aborted) onOuterAbort()
@@ -2245,9 +2257,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         }
         if (finished || scriptAbort.signal.aborted) throw new Error('The browser script has finished.')
       }
-      const scriptWrites = []
-      const prevScriptWrites = activeScriptWrites
-      activeScriptWrites = scriptWrites
+      const scriptState = { writes: [], finished: false }
+      const prevScriptState = activeScriptState
+      activeScriptState = scriptState
       inScriptDepth += 1
       lastImage = ''
       let answer = null
@@ -2261,6 +2273,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         scriptSucceeded = true
       } finally {
         finished = true
+        scriptState.finished = true
         signal?.removeEventListener('abort', onOuterAbort)
         lifetime.signal.removeEventListener('abort', onLifetimeAbort)
         if (!scriptAbort.signal.aborted) scriptAbort.abort(new Error('The browser script has finished.'))
@@ -2268,18 +2281,31 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         // A helper already running in the host survives the script child.
         // Drain it before computing any fallback snapshot or returning the browser.
         await pending
-        activeScriptWrites = prevScriptWrites
-        if (!scriptSucceeded && scriptWrites.length > 0) {
-          // A write that passed approval and executed before the script threw, timed out,
-          // or aborted may have landed on the server while the model receives an error.
-          // Mark its origin unknown so a retry must snapshot and verify before writing again.
-          for (const { action, target } of scriptWrites) {
+        activeScriptState = prevScriptState
+        const unverifiedWrites = scriptSucceeded
+          ? scriptState.writes.filter(w => !w.settledBeforeFinish)
+          : scriptState.writes
+        if (unverifiedWrites.length > 0) {
+          // A write that executed before the script failed/aborted OR was left unawaited
+          // when the script returned may have landed without the model verifying it.
+          // Mark its origin unknown so retries must snapshot and verify before writing again.
+          for (const { action, target } of unverifiedWrites) {
             const existing = unknownByOrigin.get(action.origin)
             if (!existing || existing.observed) markWriteUnknown(action, target)
           }
         }
         if (!scriptSucceeded || !capturedScreenshot) lastImage = ''
         inScriptDepth -= 1
+      }
+      const pendingUnknown = scriptState.writes
+        .map(w => unknownByOrigin.get(w.action.origin))
+        .find(u => u && !u.observed)
+      if (pendingUnknown) {
+        const snap = !closed && activePage()
+          ? await this.snapshotText({ observe: false, allowDiff: false }).catch(() => '')
+          : ''
+        const warning = pendingWriteError(pendingUnknown).message
+        return snap ? `${warning}\n\n${snap}` : warning
       }
       if (answer !== null) return answer
       const externalHold = getHold?.()
