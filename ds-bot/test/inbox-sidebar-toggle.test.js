@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
+
+const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
+const { JSDOM } = createRequire(join(process.env.DSH_HARNESS ?? join(PLUGIN, '..', 'deepseek-harness'), 'package.json'))('jsdom')
 
 async function loadBundle() {
   const code = await loadClientBundle(
@@ -31,29 +37,31 @@ const findFirst = (tree, match) => {
 const hasClass = (node, name) => String(node?.props?.className ?? '').split(/\s+/).includes(name)
 
 test('TeamSidebar places the collapse button at the far left of .bt-side-top before the brand', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>', { url: 'http://127.0.0.1/' })
+  const noop = () => {}
+  const listens = { addEventListener: noop, removeEventListener: noop }
+  dom.window.matchMedia = () => ({ matches: false, ...listens })
   const prev = {
     window: globalThis.window,
     document: globalThis.document,
     localStorage: globalThis.localStorage,
     requestAnimationFrame: globalThis.requestAnimationFrame,
     cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    CSS: globalThis.CSS,
   }
-  const noop = () => {}
-  const listens = { addEventListener: noop, removeEventListener: noop }
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.localStorage = dom.window.localStorage
   globalThis.requestAnimationFrame = () => 0
   globalThis.cancelAnimationFrame = noop
-  globalThis.localStorage = { getItem: () => null, setItem: noop, removeItem: noop }
-  globalThis.window = { ...listens, innerWidth: 1440, matchMedia: () => ({ matches: false, ...listens }) }
-  globalThis.document = {
-    ...listens,
-    body: { dataset: {}, hasAttribute: () => false },
-    documentElement: { hasAttribute: () => false, style: { setProperty: noop, removeProperty: noop } },
-    querySelector: () => null,
-    querySelectorAll: () => [],
-  }
-  t.after(() => Object.assign(globalThis, prev))
+  globalThis.CSS = { escape: v => v }
+  t.after(() => {
+    Object.assign(globalThis, prev)
+    dom.window.close()
+  })
 
   const { harness, TeamSidebar } = await loadBundle()
+  let toggled = 0
   const empty = sel => sel({})
   const tree = harness.render(harness.React.createElement(TeamSidebar, {
     wide: true,
@@ -72,7 +80,7 @@ test('TeamSidebar places the collapse button at the far left of .bt-side-top bef
     useRegistry: empty,
     useUpdate: sel => sel(null),
     actions: {
-      toggleLeftHidden: noop,
+      toggleLeftHidden: () => { toggled += 1 },
       openPalette: noop,
       openNewChat: noop,
       openInbox: noop,
@@ -87,6 +95,8 @@ test('TeamSidebar places the collapse button at the far left of .bt-side-top bef
   assert.ok(visibleChildren.length >= 2)
   assert.ok(hasClass(visibleChildren[0], 'bt-side-collapse'), 'collapse button must be first (far left) in .bt-side-top')
   assert.ok(hasClass(visibleChildren[1], 'bt-brand'), 'brand title follows directly after collapse button')
+  visibleChildren[0].props.onClick()
+  assert.equal(toggled, 1)
   harness.unmount()
 })
 
