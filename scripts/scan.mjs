@@ -78,14 +78,14 @@ const TEXT_RULES = [
   { id: 'not-public-path-in-docs', level: MUST, re: new RegExp(NOT_PUBLIC.source, 'g'), files: /\.md$/ },
   { id: 'not-public-path-in-code', level: KEEP, re: new RegExp(NOT_PUBLIC.source, 'g'), notFiles: /\.md$/ },
   { id: 'public-ip', level: KEEP, re: /\b(?!(127|10|0)\.)(?!192\.168\.)(?!172\.(1[6-9]|2\d|3[01])\.)(?!192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|169\.254\.)(\d{1,3}\.){3}\d{1,3}\b/g, unless: /version|v\d|@\d/i },
-  // GitHub Actions workflows must pin external actions to a 40-character commit SHA (or sha256 digest for docker://).
-  {
-    id: 'unpinned-github-action',
-    level: MUST,
-    files: /^\.github\/workflows\/[^/]+\.ya?ml$/,
-    re: /^\s*(?:-\s*)?uses:\s*['"]?(?!\.\/)(?!docker:\/\/[^\s@'"]+@sha256:[0-9a-f]{64}(?:['"]|\s|#|$))(?![^\s@'"]+@[0-9a-f]{40}(?:['"]|\s|#|$))\S+/g,
-  },
 ]
+
+// GitHub Actions workflows must pin external actions to a 40-character commit SHA (or sha256 digest for docker://).
+const WORKFLOW_FILE = /^\.github\/workflows\/[^/]+\.ya?ml$/
+const PINNED_ACTION_REF = /^(?:\.\/\S*|docker:\/\/[^\s@'"]+@sha256:[0-9a-f]{64}|[^\s@'"]+@[0-9a-f]{40})$/
+const BLOCK_SCALAR_HEADER = /^[>|](?:[+-][1-9]?|[1-9][+-]?)?$/
+const BLOCK_USES_KEY = /^(\s*(?:-\s+)*)(?:uses|'uses'|"uses")\s*:(.*)$/
+const NON_USES_BLOCK_SCALAR = /^(\s*(?:-\s+)*)(?:[^:#'"\s][^:#]*|'[^']*'|"[^"]*")\s*:\s*[>|](?:[+-][1-9]?|[1-9][+-]?)?\s*(?:#.*)?$/
 
 const FORBIDDEN_FILES = [
   { re: /^(spec|research|backup|shots|attachments|workspace|deepseek-harness)\//, why: 'local-only folder' },
@@ -108,6 +108,7 @@ for (const file of files) {
   const data = readFileSync(join(root, file))
   if (data.includes(0)) continue
   const lines = data.toString('utf8').split('\n')
+  if (WORKFLOW_FILE.test(file)) scanWorkflowActions(file, lines, isScanExtraFile)
   lines.forEach((line, index) => {
     let lineExtra = null
     const getExtra = () => (lineExtra ??= extraMatchInfo(line))
@@ -303,4 +304,231 @@ function walk(dir) {
     const path = join(dir, name)
     return statSync(path).isDirectory() ? walk(path) : [path]
   })
+}
+
+function lineIndent(line) {
+  const m = /^ */.exec(line)
+  return m ? m[0].length : 0
+}
+
+function stripYamlComment(str) {
+  let inSingle = false
+  let inDouble = false
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i]
+    if (inSingle) {
+      if (ch === "'") {
+        if (str[i + 1] === "'") i += 1
+        else inSingle = false
+      }
+    } else if (inDouble) {
+      if (ch === '\\') i += 1
+      else if (ch === '"') inDouble = false
+    } else if (ch === "'") {
+      inSingle = true
+    } else if (ch === '"') {
+      inDouble = true
+    } else if (ch === '#' && (i === 0 || /\s/.test(str[i - 1]))) {
+      return str.slice(0, i)
+    }
+  }
+  return str
+}
+
+function unquoteYamlScalar(raw) {
+  const s = raw.trim()
+  if (s.length >= 2 && s[0] === "'" && s[s.length - 1] === "'") {
+    return s.slice(1, -1).replace(/''/g, "'")
+  }
+  if (s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"') {
+    return s.slice(1, -1).replace(/\\(["\\])/g, '$1')
+  }
+  return s
+}
+
+function trimFlowDelimiters(raw) {
+  let inSingle = false
+  let inDouble = false
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (inSingle) {
+      if (ch === "'") {
+        if (raw[i + 1] === "'") i += 1
+        else inSingle = false
+      }
+    } else if (inDouble) {
+      if (ch === '\\') i += 1
+      else if (ch === '"') inDouble = false
+    } else if (ch === "'") {
+      inSingle = true
+    } else if (ch === '"') {
+      inDouble = true
+    } else if (ch === ',' || ch === '}') {
+      return raw.slice(0, i)
+    }
+  }
+  return raw
+}
+
+function extractFlowUsesValues(line) {
+  const code = stripYamlComment(line)
+  const hits = []
+  let inSingle = false
+  let inDouble = false
+  let braceDepth = 0
+  let expectKey = false
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code[i]
+    if (inSingle) {
+      if (ch === "'") {
+        if (code[i + 1] === "'") i += 1
+        else inSingle = false
+      }
+      continue
+    }
+    if (inDouble) {
+      if (ch === '\\') i += 1
+      else if (ch === '"') inDouble = false
+      continue
+    }
+    if (ch === '{') {
+      braceDepth += 1
+      expectKey = true
+      continue
+    }
+    if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1)
+      expectKey = false
+      continue
+    }
+    if (braceDepth > 0 && ch === ',') {
+      expectKey = true
+      continue
+    }
+    if (braceDepth > 0 && expectKey) {
+      if (/\s/.test(ch)) continue
+      const keyMatch = /^(?:uses|'uses'|"uses")\s*:/.exec(code.slice(i))
+      if (keyMatch) {
+        const matchStart = i
+        let j = i + keyMatch[0].length
+        let vSingle = false
+        let vDouble = false
+        let nested = 0
+        while (j < code.length) {
+          const c = code[j]
+          if (vSingle) {
+            if (c === "'") {
+              if (code[j + 1] === "'") j += 1
+              else vSingle = false
+            }
+          } else if (vDouble) {
+            if (c === '\\') j += 1
+            else if (c === '"') vDouble = false
+          } else if (c === "'") {
+            vSingle = true
+          } else if (c === '"') {
+            vDouble = true
+          } else if (c === '{' || c === '[') {
+            nested += 1
+          } else if ((c === '}' || c === ']') && nested > 0) {
+            nested -= 1
+          } else if (nested === 0 && (c === ',' || c === '}')) {
+            break
+          }
+          j += 1
+        }
+        hits.push({
+          rawValue: code.slice(i + keyMatch[0].length, j),
+          matchStart,
+          matchLen: j - matchStart,
+        })
+        i = j - 1
+        expectKey = false
+        continue
+      }
+      expectKey = false
+    }
+    if (ch === "'") inSingle = true
+    else if (ch === '"') inDouble = true
+  }
+  return hits
+}
+
+function isPinnedActionRef(ref) {
+  const v = ref.trim()
+  return v.length > 0 && PINNED_ACTION_REF.test(v)
+}
+
+function scanWorkflowActions(file, rawLines, isScanExtraFile) {
+  const lines = rawLines.map(l => l.replace(/\r$/, ''))
+  let skipBlockIndent = null
+  const reportUnpinned = (lineIdx, matchStart, matchLen) => {
+    const line = lines[lineIdx]
+    const extraInfo = extra.length > 0 ? extraMatchInfo(line) : { ranges: [], zeroWidthCount: 0 }
+    const shown = (isScanExtraFile || extraInfo.zeroWidthCount > 0)
+      ? `<redacted> (${matchLen} chars)`
+      : snippet(line, matchStart, matchLen, extraInfo.ranges)
+    add(MUST, 'unpinned-github-action', file, lineIdx + 1, shown)
+  }
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    const trimmed = line.trim()
+    const indent = lineIndent(line)
+    if (skipBlockIndent !== null) {
+      if (trimmed === '' || indent > skipBlockIndent) continue
+      skipBlockIndent = null
+    }
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+
+    const blockMatch = BLOCK_USES_KEY.exec(line)
+    if (blockMatch) {
+      const rest = stripYamlComment(blockMatch[2]).trim()
+      if (BLOCK_SCALAR_HEADER.test(rest)) {
+        const collected = []
+        let j = i + 1
+        while (j < lines.length) {
+          const next = lines[j]
+          if (next.trim() === '') {
+            collected.push('')
+            j += 1
+            continue
+          }
+          if (lineIndent(next) <= indent) break
+          collected.push(next.trim())
+          j += 1
+        }
+        while (collected.length && collected[0] === '') collected.shift()
+        while (collected.length && collected[collected.length - 1] === '') collected.pop()
+        const value = rest[0] === '>' ? collected.join(' ') : collected.join('\n')
+        if (!isPinnedActionRef(value)) reportUnpinned(i, indent, line.length - indent)
+        i = j - 1
+        continue
+      }
+      if (rest === '') {
+        let j = i + 1
+        while (j < lines.length && (lines[j].trim() === '' || lines[j].trim().startsWith('#'))) j += 1
+        if (j < lines.length && lineIndent(lines[j]) > indent) {
+          const value = unquoteYamlScalar(stripYamlComment(lines[j]))
+          if (!isPinnedActionRef(value)) reportUnpinned(i, indent, line.length - indent)
+        } else {
+          reportUnpinned(i, indent, line.length - indent)
+        }
+        continue
+      }
+      const value = unquoteYamlScalar(trimFlowDelimiters(rest))
+      if (!isPinnedActionRef(value)) reportUnpinned(i, indent, line.length - indent)
+      continue
+    }
+
+    if (NON_USES_BLOCK_SCALAR.test(line)) {
+      skipBlockIndent = indent
+      continue
+    }
+
+    for (const hit of extractFlowUsesValues(line)) {
+      const value = unquoteYamlScalar(hit.rawValue)
+      if (!isPinnedActionRef(value)) reportUnpinned(i, hit.matchStart, hit.matchLen)
+    }
+  }
 }

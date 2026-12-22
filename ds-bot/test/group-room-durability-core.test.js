@@ -21,6 +21,7 @@ import {
   installLedgerAppendHook,
   interceptRoomLedgerWrite,
   ioTimeoutSignal,
+  isSnapshotBusyError,
   openSseReader,
   readAllHistoryEvents,
   reconstructedDiskInbox,
@@ -2856,7 +2857,7 @@ test('PR #3128 R12 P1-1: room-side native handover never writes durable supersed
   assert.equal(memberEvA.events.filter(e => e.type === 'user/message' && e.data?.source?.ledgerDispatchSeqs?.includes(record.seq)).length, 1)
 })
 
-test('PR #3128 R12 P1-2: member dispatched requires persisted native user/message (three-point crash cut, legacy marker guard, and stop guard)', { timeout: 60000 }, async (t) => {
+test('PR #3128 R12 P1-2: member dispatched requires persisted native user/message (three-point crash cut, legacy marker guard, and stop guard)', { timeout: 120000 }, async (t) => {
   clearFailedSends()
   t.after(() => clearFailedSends())
 
@@ -2943,6 +2944,14 @@ test('PR #3128 R12 P1-2: member dispatched requires persisted native user/messag
     live.rt.deliver = baseDeliver
   })
 
+  const isTransientDiskReadError = err => (
+    isSnapshotBusyError(err?.code)
+    || isSnapshotBusyError(err?.cause?.code)
+    || err?.name === 'AbortError'
+    || err?.name === 'TimeoutError'
+    || err?.code === 'ABORT_ERR'
+  )
+
   const readPersistedDiskInboxCount = async () => {
     const persistence = live.root.get('sessionPersistence')
     const handle = await persistence.open(unreceived.writerSid, 'read', { signal: ioTimeoutSignal(5000) })
@@ -2958,10 +2967,24 @@ test('PR #3128 R12 P1-2: member dispatched requires persisted native user/messag
   const waitPersistedInboxCount = async (expected, label) => {
     const budget = process.platform === 'win32' ? 20_000 : 10_000
     const until = Date.now() + budget
+    let lastCount = null
+    let lastErr = null
     for (;;) {
-      const count = await readPersistedDiskInboxCount()
-      if (count === expected) return
-      if (Date.now() >= until) assert.fail(`${label} (disk inbox=${count}, expected=${expected})`)
+      try {
+        const count = await readPersistedDiskInboxCount()
+        lastCount = count
+        lastErr = null
+        if (count === expected) return
+      } catch (err) {
+        if (!isTransientDiskReadError(err)) throw err
+        lastErr = err
+      }
+      if (Date.now() >= until) {
+        const detail = lastErr
+          ? `last transient read error=${lastErr.code || lastErr.name}: ${lastErr.message}`
+          : `disk inbox=${lastCount}`
+        assert.fail(`${label} (${detail}, expected=${expected})`)
+      }
       await delay(50)
     }
   }
