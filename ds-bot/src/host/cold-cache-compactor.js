@@ -346,6 +346,130 @@ function resolveOriginalSeq(session, event, fallbackSeq) {
   return seq
 }
 
+function escapeSkillAttr(value) {
+  return String(value ?? '').replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;')
+}
+
+function escapeSkillText(value) {
+  return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
+
+// Mirrors `@deepseek-ai/dsh-skill`'s canonical `renderSkillContent()` output so
+// cold-cache verification can prove byte-for-byte identity against the live skill
+// definition even when a custom tool stub omits `output.render`. Returns `undefined`
+// (fail-closed) when required fields or resourceBase kinds are missing/unknown.
+export function renderCanonicalSkillContent(skill) {
+  if (skill === null || typeof skill !== 'object') return undefined
+  if (typeof skill.name !== 'string' || skill.name === '') return undefined
+  if (typeof skill.provider !== 'string' || skill.provider === '') return undefined
+  if (typeof skill.content !== 'string') return undefined
+
+  let resourceHint
+  const base = skill.resourceBase
+  if (base === undefined) {
+    resourceHint = [
+      `Resources for this skill are managed by provider "${escapeSkillText(skill.provider)}".`,
+      'Load referenced resources only as needed.',
+    ]
+  } else if (base !== null && typeof base === 'object') {
+    if (base.kind === 'directory' && typeof base.path === 'string') {
+      resourceHint = [
+        `Base directory for this skill: ${escapeSkillText(base.path)}`,
+        'Resolve relative paths mentioned by this skill against the base directory before using them. Load referenced resources only as needed.',
+      ]
+    } else if (base.kind === 'url' && typeof base.url === 'string') {
+      resourceHint = [
+        `Base URL for this skill: ${escapeSkillText(base.url)}`,
+        'Resolve relative URLs mentioned by this skill against the base URL before using them. Load referenced resources only as needed.',
+      ]
+    } else if (base.kind === 'opaque' && typeof base.description === 'string') {
+      resourceHint = [
+        `Resources for this skill: ${escapeSkillText(base.description)}`,
+        'Load referenced resources only as needed.',
+      ]
+    } else {
+      return undefined
+    }
+  } else {
+    return undefined
+  }
+
+  return [
+    `<skill_content name="${escapeSkillAttr(skill.name)}">`,
+    '<skill_resources>',
+    ...resourceHint,
+    '</skill_resources>',
+    '',
+    '<skill_instructions>',
+    skill.content,
+    '</skill_instructions>',
+    '</skill_content>',
+  ].join('\n')
+}
+
+// Collect the distinct skill names referenced by archivable `<skill_content>` blocks
+// strictly before the protected cutoff so callers only fetch/render those live skills.
+export function collectCandidateSkillNames(session, {
+  beforeSeq,
+  protectedTurns = PROTECTED_TURNS,
+} = {}) {
+  const names = new Set()
+  const nodes = session?.surface?.nodes
+  if (!Array.isArray(nodes) || nodes.length === 0 || typeof session?.eventAt !== 'function') {
+    return names
+  }
+  const cutoff = protectedColdCutoff(session, beforeSeq, { protectedTurns })
+  if (cutoff === undefined) return names
+
+  let callsById
+  for (let index = 1; index < nodes.length; index += 1) {
+    const seq = nodes[index]
+    if (seq >= cutoff) continue
+    let event
+    try {
+      event = session.eventAt(seq)
+    } catch {
+      continue
+    }
+    if (event === undefined || event === null) continue
+    let message
+    try {
+      message = typeof session.deriveEventMessage === 'function'
+        ? session.deriveEventMessage(event)
+        : (event.type === 'user/message' ? event.data : event.data?.message)
+    } catch {
+      continue
+    }
+    if (message === undefined || message === null || !isTextOnlyContent(message.content)) continue
+    const rawText = textOf(message.content)
+    if (rawText.length < MIN_SKILL_ARCHIVE_CHARS) continue
+
+    if (event.type === 'user/message') {
+      const source = event.data?.source
+      if (source?.kind !== 'skill-invocation' || source.archived === true) continue
+      const blocks = findSkillContentBlocks(rawText)
+      for (const block of blocks) {
+        if (block.length < MIN_SKILL_ARCHIVE_CHARS) continue
+        const skillName = block.name || (blocks.length === 1 ? extractSkillName(block.raw, undefined, source) : undefined)
+        if (typeof skillName === 'string' && skillName !== '') names.add(skillName)
+      }
+    } else if (event.type === 'tool/result') {
+      const isReplacement = event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
+      if (isReplacement) continue
+      const isError = message.isError === true || message.ok === false || event.data?.isError === true || event.data?.error !== undefined
+      if (isError) continue
+      if (callsById === undefined) callsById = collectToolCalls(session).callsById
+      const callId = message.toolCallId ?? event.data?.message?.source?.callId
+      const originSeq = resolveOriginalSeq(session, event, seq)
+      const { call } = resolveToolCallForResult(callsById, callId, originSeq)
+      if (call?.name !== 'skill') continue
+      const skillName = extractSkillName(rawText, call?.args, undefined)
+      if (typeof skillName === 'string' && skillName !== '') names.add(skillName)
+    }
+  }
+  return names
+}
+
 export function planColdCacheCompaction(session, {
   beforeSeq,
   meter,
@@ -353,6 +477,8 @@ export function planColdCacheCompaction(session, {
   protectedTurns = PROTECTED_TURNS,
   recallScope,
   activeSkillNames,
+  activeSkillContents,
+  matchesCurrentSkillContent,
 } = {}) {
   const nodes = session?.surface?.nodes
   if (!Array.isArray(nodes) || nodes.length === 0 || typeof session?.eventAt !== 'function') {
@@ -378,7 +504,6 @@ export function planColdCacheCompaction(session, {
   // Map pathKey -> array of { index, seq, kind: 'read' | 'write', range, callId }
   const fileOpsByPath = new Map()
   let latestCompleteCatalogIndex = -1
-  let latestCatalogSkillNames
 
   for (let index = 0; index < nodes.length; index += 1) {
     const seq = nodes[index]
@@ -407,11 +532,6 @@ export function planColdCacheCompaction(session, {
       const entries = readSkillCatalogEntries(source)
       if (isBaselineCompleteCatalog(source) && entries !== undefined) {
         latestCompleteCatalogIndex = index
-        latestCatalogSkillNames = new Set(entries.map(entry => entry.name))
-      } else if (source.compactDiff === true && entries !== undefined) {
-        latestCatalogSkillNames = new Set(entries.map(entry => entry.name))
-      } else {
-        latestCatalogSkillNames = undefined
       }
       continue
     }
@@ -455,13 +575,27 @@ export function planColdCacheCompaction(session, {
     }
   }
 
-  // When the caller supplies live model-invocable skill names from `ctx.skills.snapshot`,
-  // intersect with the surface catalog (or use live names directly) so a skill removed while
-  // the session was idle is never archived into an uncallable `skill("...")` stub.
-  const canReloadSkill = (skillName) => {
-    if (typeof skillName !== 'string' || skillName === '') return false
-    if (activeSkillNames !== undefined) return activeSkillNames.has(skillName)
-    return latestCatalogSkillNames !== undefined && latestCatalogSkillNames.has(skillName)
+  // Fail-closed content verification: a skill payload is only strictly lossless to
+  // archive into a `skill("...")` reload stub when the caller proves the live
+  // model-invocable skill currently renders byte-for-byte identical `<skill_content>`
+  // (via `matchesCurrentSkillContent` or `activeSkillContents`). If a skill was
+  // edited on disk while idle, removed, or cannot be verified, leave it intact.
+  const canReloadSkill = (skillName, archivedText) => {
+    if (typeof skillName !== 'string' || skillName === '' || typeof archivedText !== 'string' || archivedText === '') {
+      return false
+    }
+    if (activeSkillNames !== undefined && !activeSkillNames.has(skillName)) return false
+    if (typeof matchesCurrentSkillContent === 'function') {
+      try {
+        return matchesCurrentSkillContent(skillName, archivedText) === true
+      } catch {
+        return false
+      }
+    }
+    if (activeSkillContents instanceof Map) {
+      return activeSkillContents.get(skillName) === archivedText
+    }
+    return false
   }
 
   // Pass 2: select strictly lossless replacements for nodes before cutoff (never node 0).
@@ -482,17 +616,17 @@ export function planColdCacheCompaction(session, {
     if (event.type === 'user/message') {
       const source = event.data?.source
       if (source?.kind === 'skill-invocation' && source.archived !== true && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
-        // Only archive slash-invoked skill blocks whose skill is confirmed currently
-        // model-invocable so removed or user-only (`disable-model-invocation`) skills
-        // are never replaced with an uncallable stub.
+        // Only archive slash-invoked skill blocks whose live model-invocable skill
+        // renders byte-for-byte identical `<skill_content>` so edited, removed, or
+        // user-only (`disable-model-invocation`) skills are never silently lost.
         const blocks = findSkillContentBlocks(rawText)
-        if (blocks.length > 0 && (activeSkillNames !== undefined || latestCatalogSkillNames !== undefined)) {
+        if (blocks.length > 0) {
           let cursor = 0
           let rebuilt = ''
           let replacedAny = false
           for (const block of blocks) {
             const skillName = block.name || (blocks.length === 1 ? extractSkillName(block.raw, undefined, source) : undefined)
-            if (block.length >= MIN_SKILL_ARCHIVE_CHARS && canReloadSkill(skillName)) {
+            if (block.length >= MIN_SKILL_ARCHIVE_CHARS && canReloadSkill(skillName, block.raw)) {
               const stub = `[Skill "${skillName}" archived from working context (${block.length} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
               rebuilt += rawText.slice(cursor, block.start) + stub
               cursor = block.end
@@ -521,8 +655,12 @@ export function planColdCacheCompaction(session, {
 
       if (!isError && call?.name === 'skill' && rawChars >= MIN_SKILL_ARCHIVE_CHARS) {
         const skillName = extractSkillName(rawText, call?.args, undefined)
-        if (canReloadSkill(skillName)) {
-          replacementText = `[Skill "${skillName}" archived from working context (${rawChars} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.]`
+        if (canReloadSkill(skillName, rawText)) {
+          const hasPartNumber = Number.isInteger(recallScope?.partNumber) && recallScope.partNumber > 0
+          const pinSeq = (callIdReused || hasPartNumber) ? originSeq : undefined
+          const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq })
+          const recallHint = recallCall ? ` Or call ${recallCall} for the exact archived snapshot.` : ''
+          replacementText = `[Skill "${skillName}" archived from working context (${rawChars} chars). Call skill("${skillName}") to reload full instructions verbatim if needed.${recallHint}]`
           reason = 'skill-result'
         }
       } else if (!isError && call?.name === 'read' && rawChars >= MIN_SUPERSEDED_READ_CHARS && !isAlreadyCompactedRead(rawText)) {
@@ -595,6 +733,8 @@ export function compactColdCacheSurface(session, {
   protectedTurns = PROTECTED_TURNS,
   recallScope,
   activeSkillNames,
+  activeSkillContents,
+  matchesCurrentSkillContent,
   turnIsOpen = () => true,
   signal,
 } = {}) {
@@ -605,6 +745,8 @@ export function compactColdCacheSurface(session, {
     protectedTurns,
     recallScope,
     activeSkillNames,
+    activeSkillContents,
+    matchesCurrentSkillContent,
   })
   if (plan.items.length === 0 || plan.savedTokens < minSavingsTokens) {
     return { replaced: [], savedTokens: 0, savedChars: 0 }

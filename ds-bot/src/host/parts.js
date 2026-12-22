@@ -42,7 +42,7 @@ import {
   shouldPruneForCache,
   unmarkPrefixReusableCompaction,
 } from './cache-prefix.js'
-import { compactColdCacheSurface } from './cold-cache-compactor.js'
+import { collectCandidateSkillNames, compactColdCacheSurface, renderCanonicalSkillContent } from './cold-cache-compactor.js'
 import { installSkillCatalogDiff } from './skill-catalog-diff.js'
 import { installToolResultNormalizer } from './tool-result-normalize.js'
 import { compressedRelayPreview, parseReplies, presentedFileName, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
@@ -6484,26 +6484,64 @@ export function install(rt) {
               : partsOfThread(place.botId, agent.id)
           const partIndex = scopeParts.findIndex(part => part?.sessionId === agent.id)
           const partNumber = partIndex >= 0 ? partIndex + 1 : (scopeParts.length > 0 ? scopeParts.length : undefined)
-          // Query the live skill registry before archiving so skills unloaded while the
-          // session was idle (before `dsh-tool-skill` publishes its updated catalog) are
-          // never replaced with an uncallable `skill("...")` stub.
-          let activeSkillNames
-          if (typeof ctx.tools?.get === 'function' && ctx.tools.get('skill', agent) === undefined) {
-            activeSkillNames = new Set()
-          } else if (typeof ctx.skills?.snapshot === 'function') {
+          // Verify live model-invocable skill contents byte-for-byte before archiving so
+          // skills edited on disk, unloaded, or switched to user-only while the session
+          // was idle are never replaced with a stale or uncallable `skill("...")` stub.
+          const candidateSkillNames = collectCandidateSkillNames(agent.session, { beforeSeq: cutoff })
+          const liveSkillContents = new Map()
+          const skillTool = typeof ctx.tools?.get === 'function' ? ctx.tools.get('skill', agent) : undefined
+          const skillToolAvailable = typeof ctx.tools?.get !== 'function' || skillTool !== undefined
+          if (
+            candidateSkillNames.size > 0
+            && skillToolAvailable
+            && typeof ctx.skills?.snapshot === 'function'
+            && typeof ctx.skills?.get === 'function'
+          ) {
             try {
               const cwd = typeof ctx.workingDirectory?.ensure === 'function'
                 ? await ctx.workingDirectory.ensure(agent, payload.signal)
                 : (typeof ctx.workingDirectory?.get === 'function'
                     ? ctx.workingDirectory.get(agent.session)
                     : agent.session.header?.cwd)
-              const snap = await ctx.skills.snapshot({ cwd, signal: payload.signal, scope: agent })
-              activeSkillNames = snap?.complete === true && Array.isArray(snap.skills)
-                ? new Set(snap.skills.filter(s => s?.invocation?.modelInvocable === true && typeof s.name === 'string').map(s => s.name))
-                : new Set()
+              const lookup = { cwd, signal: payload.signal, scope: agent }
+              const snap = await ctx.skills.snapshot(lookup)
+              if (payload.signal?.aborted) throw payload.signal.reason ?? new Error('aborted')
+              if (snap?.complete === true && Array.isArray(snap.skills)) {
+                const reloadableNames = snap.skills
+                  .filter(s => s?.invocation?.modelInvocable === true && typeof s.name === 'string' && candidateSkillNames.has(s.name))
+                  .map(s => s.name)
+                for (const skillName of reloadableNames) {
+                  try {
+                    const def = await ctx.skills.get(skillName, lookup)
+                    if (payload.signal?.aborted) throw payload.signal.reason ?? new Error('aborted')
+                    if (def === undefined || def.name !== skillName || def.invocation?.modelInvocable !== true || typeof def.content !== 'string') {
+                      continue
+                    }
+                    let rendered
+                    if (typeof skillTool?.output?.render === 'function') {
+                      const value = {
+                        name: def.name,
+                        provider: def.provider,
+                        ...(def.resourceBase !== undefined ? { resourceBase: { ...def.resourceBase } } : {}),
+                        content: def.content,
+                      }
+                      const blocks = skillTool.output.render({ name: def.name }, value)
+                      if (Array.isArray(blocks) && blocks.length > 0 && blocks.every(block => block?.type === 'text' && typeof block.text === 'string')) {
+                        rendered = blocks.map(block => block.text).join('')
+                      }
+                    } else {
+                      rendered = renderCanonicalSkillContent(def)
+                    }
+                    if (typeof rendered === 'string' && rendered !== '') {
+                      liveSkillContents.set(skillName, rendered)
+                    }
+                  } catch (err) {
+                    if (payload.signal?.aborted) throw err
+                  }
+                }
+              }
             } catch (err) {
               if (payload.signal?.aborted) throw err
-              activeSkillNames = new Set()
             }
           }
           const semantic = compactColdCacheSurface(agent.session, {
@@ -6511,7 +6549,7 @@ export function install(rt) {
             meter: ctx.get?.('tokenMeter'),
             fallbackMessageTokens,
             recallScope: { groupName, taskId, partNumber },
-            activeSkillNames,
+            matchesCurrentSkillContent: (skillName, archivedText) => liveSkillContents.get(skillName) === archivedText,
             turnIsOpen: () => turnIsOpen(agent.session, { allowSyntheticInTurn: true }),
             signal: payload.signal,
           })

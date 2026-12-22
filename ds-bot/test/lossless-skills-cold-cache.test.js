@@ -19,6 +19,7 @@ import {
   stripAnsiAndProgress,
 } from '../src/host/tool-result-normalize.js'
 import {
+  buildFullSkillCatalogText,
   buildSkillCatalogDiffText,
   compactSkillCatalogMessage,
   installSkillCatalogDiff,
@@ -27,9 +28,11 @@ import {
 import { isContextOnlyMessage } from '../src/host/context-messages.js'
 import { inspectDeliveryStatusFromEvents } from '../src/host/dsh-adapter.js'
 import {
+  collectCandidateSkillNames,
   compactColdCacheSurface,
   planColdCacheCompaction,
   protectedColdCutoff,
+  renderCanonicalSkillContent,
 } from '../src/host/cold-cache-compactor.js'
 
 function createFakeSession({ cwd = '/repo' } = {}) {
@@ -118,9 +121,56 @@ describe('tool-result-normalize (lossless ingestion)', () => {
     assert.equal(stripAnsiAndProgress(progress), 'Downloading 100%')
     const ansiErase = '\x1b[2K\rStep 1\r\x1b[2K\rDone'
     assert.equal(stripAnsiAndProgress(ansiErase), 'Done')
+    const ansiCrRight = 'Step 1\x1b[K\rStep 2\x1b[K\rDone\x1b[K'
+    assert.equal(stripAnsiAndProgress(ansiCrRight), 'Done')
+    const ansiCrCol = '\r\x1b[1GStep 1\r\x1b[1GDone'
+    assert.equal(stripAnsiAndProgress(ansiCrCol), 'Done')
     // DEC private mode toggles (e.g. bracketed paste) must NOT trigger CR collapse of non-progress records.
     const bracketedPaste = '\x1b[?2004hRecord A\rRecord B\x1b[?2004l'
     assert.equal(stripAnsiAndProgress(bracketedPaste), 'Record A\rRecord B')
+  })
+
+  test('preserves GNU grep --color=always \\x1b[m\\x1b[K bare-CR records and meaningful Braille CR records while collapsing cycling spinners', () => {
+    // GNU `grep --color=always` emits `\x1b[01;31m\x1b[K<match>\x1b[m\x1b[K` on every match.
+    // Both mid-segment and segment-trailing matches on bare-CR lines MUST preserve every segment.
+    const pad = 'x'.repeat(80)
+    const grepMid = `alpha-${pad} \x1b[01;31m\x1b[Khit\x1b[m\x1b[K tail\rbeta-${pad} \x1b[01;31m\x1b[Khit\x1b[m\x1b[K tail\rgamma-${pad} \x1b[01;31m\x1b[Khit\x1b[m\x1b[K tail`
+    assert.equal(
+      stripAnsiAndProgress(grepMid),
+      `alpha-${pad} hit tail\rbeta-${pad} hit tail\rgamma-${pad} hit tail`,
+    )
+    const grepEnd = `rec1-${pad} \x1b[01;31m\x1b[Khit\x1b[m\x1b[K\rrec2-${pad} \x1b[01;31m\x1b[Khit\x1b[m\x1b[K\rrec3-${pad} \x1b[01;31m\x1b[Khit\x1b[m\x1b[K`
+    assert.equal(
+      stripAnsiAndProgress(grepEnd),
+      `rec1-${pad} hit\rrec2-${pad} hit\rrec3-${pad} hit`,
+    )
+    const grepNorm = normalizeToolResultContent('bash', [{ type: 'text', text: `${grepMid}\n${grepEnd}` }])
+    assert.ok(grepNorm !== null)
+    assert.ok(grepNorm[0].text.includes(`alpha-${pad} hit tail\rbeta-${pad} hit tail\rgamma-${pad} hit tail`))
+    assert.ok(grepNorm[0].text.includes(`rec1-${pad} hit\rrec2-${pad} hit\rrec3-${pad} hit`))
+
+    // Meaningful CR-separated records containing Braille characters MUST be preserved verbatim.
+    const brailleRecords = `⠁ alpha-${pad}\r⠃ beta-${pad}\r⠇ gamma-${pad}`
+    assert.equal(stripAnsiAndProgress(brailleRecords), brailleRecords)
+    assert.equal(normalizeToolResultContent('bash', [{ type: 'text', text: brailleRecords }]), null)
+
+    const brailleWords = `⠓⠑⠇⠇⠕ alpha-${pad}\r⠺⠕⠗⠇⠙ beta-${pad}\r⠋⠕⠕ gamma-${pad}`
+    assert.equal(stripAnsiAndProgress(brailleWords), brailleWords)
+
+    // Real cycling Braille spinners with coherent templates still collapse cleanly.
+    const cyclingSpinner = '⠋ Loading modules...\r⠙ Loading modules...\r⠹ Loading modules...'
+    assert.equal(stripAnsiAndProgress(cyclingSpinner), '⠹ Loading modules...')
+    const spinnerWithDone = '⠋ Building (1/10, 0.5s)\r⠙ Building (5/10, 1.2s)\r⠹ Building (10/10, 2.0s)\r✓ Built cleanly'
+    assert.equal(stripAnsiAndProgress(spinnerWithDone), '✓ Built cleanly')
+    // Mismatched final Braille record prevents accidental dropping.
+    const mismatchedFinalBraille = '⠋ Loading...\r⠙ Loading...\r⠇ unrelated braille record'
+    assert.equal(stripAnsiAndProgress(mismatchedFinalBraille), mismatchedFinalBraille)
+
+    // Static bracket markers on distinct records stay intact while animated bracket bars collapse.
+    const staticBrackets = '[---] alpha\r[---] beta\r[---] gamma'
+    assert.equal(stripAnsiAndProgress(staticBrackets), staticBrackets)
+    const animatedBrackets = '[=>   ] Syncing\r[===> ] Syncing\r[=====] Syncing'
+    assert.equal(stripAnsiAndProgress(animatedBrackets), '[=====] Syncing')
   })
 
   test('compacts pretty-printed JSON lexically while preserving 64-bit integers, high-precision decimals, exponents, and duplicate keys verbatim', () => {
@@ -410,9 +460,36 @@ describe('skill-catalog-diff (incremental updates)', () => {
     assert.equal(filtered.decision.messages?.length, 1)
     assert.equal(filtered.decision.messages[0].source.restoredBaseline, true)
     assert.deepEqual(filtered.decision.messages[0].source.entries, [baseEntries[0]])
-    assert.ok(filtered.decision.messages[0].content[0].text.includes('`skill-0`'))
-    assert.ok(!filtered.decision.messages[0].content[0].text.includes('`skill-1`'))
-    assert.ok(!filtered.decision.messages[0].content[0].text.includes('`skill-2`'))
+    const restoredText = filtered.decision.messages[0].content[0].text
+    assert.ok(restoredText.includes('<available_skills>'))
+    assert.ok(restoredText.includes('`skill-0`'))
+    assert.ok(!restoredText.includes('`skill-1`'))
+    assert.ok(!restoredText.includes('`skill-2`'))
+    assert.ok(restoredText.includes('This catalog contains summaries only; do not infer or follow a skill\'s instructions until it has been loaded.'))
+    assert.ok(restoredText.includes('A user may also invoke a skill directly; its <skill_content> block then appears in this conversation.'))
+
+    // 3b. Live snapshot entries with updated descriptions and newly added live skills replace stale orphaned copies.
+    const liveRefreshed = await runWith({
+      skillTool: { name: 'skill' },
+      snapshot: {
+        complete: true,
+        skills: [
+          { name: 'skill-0', description: 'Updated live description   for skill-0.', invocation: { modelInvocable: true } },
+          { name: 'brand-new-live', description: 'Newly discovered live skill.', invocation: { modelInvocable: true } },
+          { name: 'user-only-live', description: 'User only.', invocation: { modelInvocable: false } },
+        ],
+      },
+    })
+    assert.equal(liveRefreshed.decision.messages?.length, 1)
+    assert.deepEqual(liveRefreshed.decision.messages[0].source.entries, [
+      { name: 'skill-0', description: 'Updated live description for skill-0.' },
+      { name: 'brand-new-live', description: 'Newly discovered live skill.' },
+    ])
+    const refreshedText = liveRefreshed.decision.messages[0].content[0].text
+    assert.ok(refreshedText.includes('Updated live description for skill-0.'))
+    assert.ok(refreshedText.includes('`brand-new-live`: Newly discovered live skill.'))
+    assert.ok(!refreshedText.includes('user-only-live'))
+    assert.equal(refreshedText, buildFullSkillCatalogText(liveRefreshed.decision.messages[0].source.entries))
 
     // 4. Incomplete snapshot -> fail safe and skip emitting a complete restoredBaseline.
     const incomplete = await runWith({
@@ -489,8 +566,9 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
 
     // Turn 3 (current waking turn — protected)
     const turn3 = session.append('turn/start', { turn: 3 })
+    const activeSkillContents = new Map([['ds-bot-plugin-dev', skillBody]])
 
-    const plan = planColdCacheCompaction(session, { beforeSeq: turn3.seq })
+    const plan = planColdCacheCompaction(session, { beforeSeq: turn3.seq, activeSkillContents })
     assert.equal(plan.items.length, 4)
     assert.deepEqual(plan.items.map(i => i.reason), [
       'superseded-skill-catalog',
@@ -500,7 +578,12 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     ])
     assert.ok(plan.savedTokens > 2_000)
 
-    const result = compactColdCacheSurface(session, { beforeSeq: turn3.seq, minSavingsTokens: 1_500 })
+    const result = compactColdCacheSurface(session, {
+      beforeSeq: turn3.seq,
+      minSavingsTokens: 1_500,
+      recallScope: { partNumber: 1 },
+      activeSkillContents,
+    })
     assert.equal(result.replaced.length, 4)
     assert.ok(result.savedTokens > 2_000)
 
@@ -515,7 +598,10 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
 
     // Replacement messages carry exact lossless recall pointers.
     const surfaceTexts = session.surface.nodes.map(seq => session.deriveEventMessage(session.eventAt(seq))?.content?.[0]?.text ?? '')
-    assert.ok(surfaceTexts.some(t => t.includes('Call skill("ds-bot-plugin-dev") to reload full instructions verbatim')))
+    assert.ok(surfaceTexts.some(t =>
+      t.includes('Call skill("ds-bot-plugin-dev") to reload full instructions verbatim')
+      && t.includes(`read_own_chat({ call_id: "call-skill-1", around: "part 1 #${skillRes.seq}" })`),
+    ))
     assert.ok(surfaceTexts.some(t => t.includes('Superseded read of src/app.js') && t.includes('call-read-1') && t.includes('call-read-2')))
     assert.ok(surfaceTexts.some(t => t.includes('archived from earlier grep') && t.includes('call-grep-1')))
     assert.ok(surfaceTexts.some(t => t.includes('Earlier skill catalog superseded')))
@@ -580,7 +666,8 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
 
     // 2. A `skill-invocation` user/message with user instructions outside `<skill_content>` must keep user instructions verbatim!
     const userPrompt = 'Please migrate auth.ts with strict null checks.'
-    const skillInvocText = `${userPrompt}\n\n<skill_content name="ts-migrate">\n${'Migration steps. '.repeat(120)}\n</skill_content>\n\nExtra user constraint: keep exports.`
+    const tsMigrateBlock = `<skill_content name="ts-migrate">\n${'Migration steps. '.repeat(120)}\n</skill_content>`
+    const skillInvocText = `${userPrompt}\n\n${tsMigrateBlock}\n\nExtra user constraint: keep exports.`
     const skillInvoc = session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: skillInvocText }],
       source: { kind: 'skill-invocation', name: 'ts-migrate' },
@@ -639,7 +726,10 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     }, { surfaceOp: 'append' })
 
     const turn3 = session.append('turn/start', { turn: 3 })
-    const plan = planColdCacheCompaction(session, { beforeSeq: turn3.seq })
+    const plan = planColdCacheCompaction(session, {
+      beforeSeq: turn3.seq,
+      activeSkillContents: new Map([['ts-migrate', tsMigrateBlock]]),
+    })
 
     assert.equal(plan.items.some(i => i.seq === readFakeSkill.seq), false, 'non-skill read containing <skill_content> must never be archived')
     assert.equal(plan.items.some(i => i.seq === readKeep.seq), false, 'partial edit must not supersede prior full read')
@@ -685,7 +775,8 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       content: [{ type: 'text', text: 'catalog with fmt' }],
       source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'fmt', description: 'formatting rules' }] },
     }), { surfaceOp: 'append' })
-    const invocText = `Apply formatting.\n<skill_content name="fmt">\n${'Formatting rules. '.repeat(220)}\n</skill_content>`
+    const fmtBlock = `<skill_content name="fmt">\n${'Formatting rules. '.repeat(220)}\n</skill_content>`
+    const invocText = `Apply formatting.\n${fmtBlock}`
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: invocText }],
       source: { kind: 'skill-invocation', name: 'fmt' },
@@ -720,6 +811,7 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       beforeSeq: turn3.seq,
       meter: tokenMeter,
       minSavingsTokens: 500,
+      activeSkillContents: new Map([['fmt', fmtBlock]]),
     })
     assert.equal(res.replaced.length, 2)
     assert.ok(res.savedTokens > 500)
@@ -753,11 +845,13 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     }), { surfaceOp: 'append' })
 
     // 1. Trailing user instruction mentioning literal `</skill_content>` + sibling skill block
+    const skillABlock = `<skill_content name="skill-a">\n${'Alpha rules. '.repeat(120)}\n</skill_content>`
+    const skillBBlock = `<skill_content name="skill-b">\n${'Beta rules. '.repeat(120)}\n</skill_content>`
     const multiSkillText = [
       'Prefix instruction.',
-      `<skill_content name="skill-a">\n${'Alpha rules. '.repeat(120)}\n</skill_content>`,
+      skillABlock,
       'Middle user note: never emit </skill_content> in docs.',
-      `<skill_content name="skill-b">\n${'Beta rules. '.repeat(120)}\n</skill_content>`,
+      skillBBlock,
       'Trailing user constraint.',
     ].join('\n')
     const multiSkill = session.append('user/message', createUserMessage({
@@ -842,7 +936,14 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     }, { surfaceOp: 'append' })
 
     const turn3 = session.append('turn/start', { turn: 3 })
-    const plan = planColdCacheCompaction(session, { beforeSeq: turn3.seq, recallScope: { groupName: 'Design' } })
+    const plan = planColdCacheCompaction(session, {
+      beforeSeq: turn3.seq,
+      recallScope: { groupName: 'Design' },
+      activeSkillContents: new Map([
+        ['skill-a', skillABlock],
+        ['skill-b', skillBBlock],
+      ]),
+    })
 
     const multiItem = plan.items.find(i => i.seq === multiSkill.seq)
     assert.ok(multiItem, 'multi-skill message should be compacted')
@@ -892,8 +993,7 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       content: [{ type: 'text', text: 'catalog' }],
       source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'doc-skill', description: 'Docs' }] },
     }), { surfaceOp: 'append' })
-    const fencedSkillText = [
-      'Run doc audit.',
+    const fencedSkillBlock = [
       '<skill_content name="doc-skill">',
       'Part one rules. '.repeat(60),
       '```xml',
@@ -903,6 +1003,10 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       '```inline-code```',
       'Part two rules. '.repeat(60),
       '</skill_content>',
+    ].join('\n')
+    const fencedSkillText = [
+      'Run doc audit.',
+      fencedSkillBlock,
       'Keep trailing user instruction: never emit </skill_content> in prose.',
     ].join('\n')
     const fencedMsg = sFence.append('user/message', createUserMessage({
@@ -911,7 +1015,10 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     }), { surfaceOp: 'append' })
     sFence.append('turn/start', { turn: 2 })
     const fenceTurn3 = sFence.append('turn/start', { turn: 3 })
-    const fencePlan = planColdCacheCompaction(sFence, { beforeSeq: fenceTurn3.seq })
+    const fencePlan = planColdCacheCompaction(sFence, {
+      beforeSeq: fenceTurn3.seq,
+      activeSkillContents: new Map([['doc-skill', fencedSkillBlock]]),
+    })
     const fencedItem = fencePlan.items.find(i => i.seq === fencedMsg.seq)
     assert.ok(fencedItem, 'fenced skill block should archive cleanly')
     assert.ok(fencedItem.replacementText.includes('Run doc audit.'))
@@ -1327,12 +1434,14 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       content: [{ type: 'text', text: 'catalog' }],
       source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'removed-skill', description: 'Was loaded' }, { name: 'kept-skill', description: 'Still loaded' }] },
     }), { surfaceOp: 'append' })
+    const removedBlock = `<skill_content name="removed-skill">\n${'Rule body. '.repeat(140)}\n</skill_content>`
+    const keptBlock = `<skill_content name="kept-skill">\n${'Kept body. '.repeat(140)}\n</skill_content>`
     const removedInvoc = staleSkillSess.append('user/message', createUserMessage({
-      content: [{ type: 'text', text: `<skill_content name="removed-skill">\n${'Rule body. '.repeat(140)}\n</skill_content>` }],
+      content: [{ type: 'text', text: removedBlock }],
       source: { kind: 'skill-invocation', name: 'removed-skill' },
     }), { surfaceOp: 'append' })
     const keptInvoc = staleSkillSess.append('user/message', createUserMessage({
-      content: [{ type: 'text', text: `<skill_content name="kept-skill">\n${'Kept body. '.repeat(140)}\n</skill_content>` }],
+      content: [{ type: 'text', text: keptBlock }],
       source: { kind: 'skill-invocation', name: 'kept-skill' },
     }), { surfaceOp: 'append' })
     staleSkillSess.append('turn/start', { turn: 2 })
@@ -1341,6 +1450,10 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       beforeSeq: staleTurn3.seq,
       minSavingsTokens: 100,
       activeSkillNames: new Set(['kept-skill']),
+      activeSkillContents: new Map([
+        ['removed-skill', removedBlock],
+        ['kept-skill', keptBlock],
+      ]),
     })
     assert.equal(liveCompact.replaced.some(r => r.originalSeq === removedInvoc.seq), false, 'compactColdCacheSurface must forward activeSkillNames and NOT archive removed skill')
     assert.equal(liveCompact.replaced.some(r => r.originalSeq === keptInvoc.seq), true, 'compactColdCacheSurface should still archive currently active skill')
@@ -1375,8 +1488,9 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       content: [{ type: 'text', text: 'catalog' }],
       source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'deploy', description: 'Deploy checklist' }] },
     }), { surfaceOp: 'append' })
+    const deployBlock = `<skill_content name="deploy">\n${'Step details. '.repeat(140)}\n</skill_content>`
     const invocEv = session.append('user/message', createUserMessage({
-      content: [{ type: 'text', text: `<skill_content name="deploy">\n${'Step details. '.repeat(140)}\n</skill_content>` }],
+      content: [{ type: 'text', text: deployBlock }],
       source: {
         kind: 'skill-invocation',
         name: 'deploy',
@@ -1418,6 +1532,7 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       minSavingsTokens: 100,
       recallScope: { partNumber: 1 },
       activeSkillNames: new Set(['deploy']),
+      activeSkillContents: new Map([['deploy', deployBlock]]),
     })
 
     // 1. Replacement user/message strips transient delivery/idempotency keys while preserving skill metadata.
@@ -1570,5 +1685,260 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     const sAmbigTurn3 = sAmbig.append('turn/start', { turn: 3 })
     const ambigPlan = planColdCacheCompaction(sAmbig, { beforeSeq: sAmbigTurn3.seq })
     assert.equal(ambigPlan.items.some(i => i.seq === u1.seq), false, 'relative reads with unknown cwd must never falsely match each other')
+  })
+
+  test('fails closed on skill archival unless live content matches byte-for-byte; edited skills (v1 -> v2 while idle) are never archived', async () => {
+    const { renderSkillContent } = await import('@deepseek-ai/dsh-skill')
+
+    // Verify renderCanonicalSkillContent matches upstream @deepseek-ai/dsh-skill byte-for-byte
+    // across all SkillResourceBase variants (and fails closed on unknown kind).
+    const variants = [
+      { name: 'foo', provider: 'fs', resourceBase: { kind: 'directory', path: '/skills/foo' }, content: 'Rule v1.\n'.repeat(200) },
+      { name: 'bar', provider: 'remote', resourceBase: { kind: 'url', url: 'https://example.com/skills/bar' }, content: 'Remote rules.\n'.repeat(200) },
+      { name: 'baz', provider: 'pack', resourceBase: { kind: 'opaque', description: 'Bundled pack' }, content: 'Opaque rules.\n'.repeat(200) },
+      { name: 'qux', provider: 'runtime', content: 'Runtime rules.\n'.repeat(200) },
+    ]
+    for (const def of variants) {
+      assert.equal(renderCanonicalSkillContent(def), renderSkillContent(def))
+    }
+    assert.equal(renderCanonicalSkillContent({ name: 'bad', provider: 'fs', resourceBase: { kind: 'future' }, content: 'x' }), undefined)
+
+    const { session } = createFakeSession({ cwd: '/repo' })
+    session.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+
+    const fooV1 = renderSkillContent(variants[0])
+    const fooV2 = renderSkillContent({ ...variants[0], content: 'Rule v2 (edited while idle).\n'.repeat(200) })
+    const barV1 = renderSkillContent(variants[1])
+
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'catalog' }],
+      source: {
+        kind: 'skill-catalog',
+        form: 'catalog',
+        entries: [
+          { name: 'foo', description: 'Foo workflow' },
+          { name: 'bar', description: 'Bar workflow' },
+        ],
+      },
+    }), { surfaceOp: 'append' })
+
+    // Turn 1 loads foo v1 via `skill` tool AND slash invocation, plus bar v1 via `skill` tool.
+    session.append('tool/call', { callId: 'call-foo-1', name: 'skill', arguments: JSON.stringify({ name: 'foo' }) })
+    const fooToolRes = session.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call-foo-1', content: [{ type: 'text', text: fooV1 }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    const fooSlash = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: `Run foo check.\n${fooV1}` }],
+      source: { kind: 'skill-invocation', name: 'foo', form: 'instructions' },
+    }), { surfaceOp: 'append' })
+
+    session.append('tool/call', { callId: 'call-bar-1', name: 'skill', arguments: JSON.stringify({ name: 'bar' }) })
+    const barToolRes = session.append('tool/result', {
+      turn: 1,
+      step: 2,
+      message: createToolResultMessage({ callId: 'call-bar-1', content: [{ type: 'text', text: barV1 }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    session.append('turn/start', { turn: 2 })
+    const turn3 = session.append('turn/start', { turn: 3 })
+
+    assert.deepEqual(
+      [...collectCandidateSkillNames(session, { beforeSeq: turn3.seq })].sort(),
+      ['bar', 'foo'],
+    )
+
+    // 1. Fail closed when neither matchesCurrentSkillContent nor activeSkillContents is provided (even with activeSkillNames!).
+    const noVerifierPlan = planColdCacheCompaction(session, {
+      beforeSeq: turn3.seq,
+      activeSkillNames: new Set(['foo', 'bar']),
+    })
+    assert.equal(noVerifierPlan.items.length, 0, 'must fail closed without byte-for-byte content verification')
+
+    // 2. Skill `foo` was edited from v1 -> v2 while idle; `bar` is unchanged.
+    //    `foo` (both tool/result and skill-invocation) MUST NOT be archived; `bar` IS archived with read_own_chat anchor.
+    const liveMap = new Map([
+      ['foo', fooV2],
+      ['bar', barV1],
+    ])
+    const planEdited = planColdCacheCompaction(session, {
+      beforeSeq: turn3.seq,
+      recallScope: { groupName: 'Ops', partNumber: 2 },
+      matchesCurrentSkillContent: (name, archivedText) => liveMap.get(name) === archivedText,
+    })
+    assert.equal(planEdited.items.some(i => i.seq === fooToolRes.seq), false, 'edited skill tool/result (v1 -> v2) must NOT be archived')
+    assert.equal(planEdited.items.some(i => i.seq === fooSlash.seq), false, 'edited skill-invocation (v1 -> v2) must NOT be archived')
+    const barItem = planEdited.items.find(i => i.seq === barToolRes.seq)
+    assert.ok(barItem && barItem.reason === 'skill-result', 'unchanged skill tool/result should be archived')
+    assert.ok(barItem.replacementText.includes('Call skill("bar") to reload full instructions verbatim'))
+    assert.ok(
+      barItem.replacementText.includes(`read_own_chat({ group: "Ops", call_id: "call-bar-1", around: "part 2 #${barToolRes.seq}" })`),
+      `archived skill tool/result must include exact read_own_chat recall anchor, got: ${barItem.replacementText}`,
+    )
+
+    // 3. Throwing verifier callback also fails closed safely.
+    const throwingPlan = planColdCacheCompaction(session, {
+      beforeSeq: turn3.seq,
+      matchesCurrentSkillContent: () => { throw new Error('disk read failed') },
+    })
+    assert.equal(throwingPlan.items.length, 0, 'throwing verifier must fail closed')
+  })
+
+  test('parts.js cold-cache pre-step verifies live ctx.skills content via skillTool.output.render and preserves edited skills', async (t) => {
+    const { renderSkillContent } = await import('@deepseek-ai/dsh-skill')
+    const home = mkdtempSync(join(tmpdir(), 'dsb-parts-cold-skill-'))
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      workspaceId: 'ws-1',
+      mainBotIds: ['b1'],
+      revision: 1,
+      bots: {
+        b1: { id: 'b1', name: 'Builder', sessionId: 'cold-skill-sess', createdAt: 1, segments: [] },
+      },
+      rooms: {},
+      exchanges: [],
+      exchangeTurns: {},
+      questions: {},
+    }))
+
+    const fooDefV1 = {
+      name: 'foo',
+      provider: 'fs',
+      resourceBase: { kind: 'directory', path: '/skills/foo' },
+      invocation: { modelInvocable: true, userInvocable: true },
+      content: 'Foo version 1 rules. '.repeat(350),
+    }
+    const fooDefV2 = {
+      ...fooDefV1,
+      content: 'Foo version 2 EDITED rules. '.repeat(350),
+    }
+    const barDefV1 = {
+      name: 'bar',
+      provider: 'fs',
+      resourceBase: { kind: 'directory', path: '/skills/bar' },
+      invocation: { modelInvocable: true, userInvocable: true },
+      content: 'Bar unchanged rules. '.repeat(350),
+    }
+    const fooV1Rendered = renderSkillContent(fooDefV1)
+    const barV1Rendered = renderSkillContent(barDefV1)
+
+    const liveDefs = new Map([
+      ['foo', fooDefV2], // Edited while idle!
+      ['bar', barDefV1], // Unchanged!
+    ])
+    let flushed = 0
+    const ctx = fakeContext()
+    const origToolsGet = ctx.tools?.get?.bind(ctx.tools)
+    ctx.tools.get = name => (name === 'skill'
+      ? { name: 'skill', output: { render: (_args, value) => [{ type: 'text', text: renderSkillContent(value) }] } }
+      : origToolsGet?.(name))
+    ctx.workingDirectory = { ensure: async () => '/repo', get: () => '/repo' }
+    ctx.workspaceRegistry = {
+      get: () => ({ id: 'ws-1', path: '/repo' }),
+      resolveByPath: async () => ({ id: 'ws-1', path: '/repo' }),
+      create: async () => ({ id: 'ws-1', path: '/repo' }),
+    }
+    ctx.skills = {
+      snapshot: async () => ({
+        complete: true,
+        skills: [
+          { name: 'foo', description: 'Foo', invocation: { modelInvocable: true, userInvocable: true } },
+          { name: 'bar', description: 'Bar', invocation: { modelInvocable: true, userInvocable: true } },
+        ],
+      }),
+      get: async name => liveDefs.get(name),
+    }
+    ctx.sessions = { ...ctx.sessions, flush: async () => { flushed += 1 } }
+    ctx.sessionController = { page: async () => ({ records: [], hasMore: false }) }
+    ctx.models = {
+      ...ctx.models,
+      resolveModelInfo: async () => ({ contextWindow: 128_000, maxOutputTokens: 8_192 }),
+    }
+
+    const rt = createRuntime(ctx, { home })
+    t.after(async () => {
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    })
+    await rt.load()
+
+    const { session } = createFakeSession({ cwd: '/repo' })
+    session.id = 'cold-skill-sess'
+    session.header.workspaceId = 'ws-1'
+    session.requestHeader = () => ({ config: { provider: 'deepseek', model: 'deepseek-chat' } })
+    session.deriveMessages = () => session.surface.nodes.map(seq => session.deriveEventMessage(session.eventAt(seq))).filter(Boolean)
+    session.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+
+    // Turn 1 (old) loads foo v1 and bar v1 with well-formed assistant tool-call history.
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'Load foo and bar skills.' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('assistant/message', {
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'tool-call', id: 'call-foo-live', name: 'skill', arguments: { name: 'foo' } },
+          { type: 'tool-call', id: 'call-bar-live', name: 'skill', arguments: { name: 'bar' } },
+        ],
+        source: { provider: 'deepseek', model: 'deepseek-chat' },
+      },
+    }, { surfaceOp: 'append' })
+    session.append('tool/call', { callId: 'call-foo-live', name: 'skill', arguments: JSON.stringify({ name: 'foo' }) })
+    const fooRes = session.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call-foo-live', content: [{ type: 'text', text: fooV1Rendered }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('tool/call', { callId: 'call-bar-live', name: 'skill', arguments: JSON.stringify({ name: 'bar' }) })
+    const barRes = session.append('tool/result', {
+      turn: 1,
+      step: 2,
+      message: createToolResultMessage({ callId: 'call-bar-live', content: [{ type: 'text', text: barV1Rendered }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('assistant/message', {
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }], source: { provider: 'deepseek', model: 'deepseek-chat' } },
+      usage: { inputTokens: 3_000, outputTokens: 100 },
+    }, { surfaceOp: 'append' })
+    session.append('turn/end', { turn: 1, reason: { kind: 'stop' } })
+
+    // Turn 2 (protected)
+    session.append('turn/start', { turn: 2 })
+    session.append('assistant/message', {
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Ack.' }], source: { provider: 'deepseek', model: 'deepseek-chat' } },
+      usage: { inputTokens: 3_500, outputTokens: 50 },
+    }, { surfaceOp: 'append' })
+    session.append('turn/end', { turn: 2, reason: { kind: 'stop' } })
+
+    // Turn 3 (open waking turn — cold because last promptTokens < 8_000)
+    session.append('turn/start', { turn: 3 })
+
+    // Run the registered `agent/pre-step` listeners as a middleware chain.
+    const chain = ctx.listeners.get('agent/pre-step') ?? []
+    const payload = {
+      agent: { id: 'cold-skill-sess', session, inbox: { nextStep: [], nextTurn: [] } },
+      step: 1,
+      messages: [],
+      modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+      signal: new AbortController().signal,
+    }
+    const dispatch = async (idx) => {
+      if (idx >= chain.length) return { kind: 'allow', messages: [] }
+      return chain[idx](payload, () => dispatch(idx + 1))
+    }
+    await dispatch(0)
+
+    assert.ok(flushed >= 1, 'cold-cache compaction should flush after archiving unchanged skill bar')
+    assert.ok(session.surface.nodes.includes(fooRes.seq), 'edited skill foo (v1 -> v2) MUST remain intact on surface')
+    assert.ok(!session.surface.nodes.includes(barRes.seq), 'unchanged skill bar (v1 === v1) SHOULD be archived')
+    const surfaceTexts = session.surface.nodes.map(seq => session.deriveEventMessage(session.eventAt(seq))?.content?.[0]?.text ?? '')
+    assert.ok(surfaceTexts.some(txt =>
+      txt.includes('Skill "bar" archived')
+      && txt.includes(`read_own_chat({ call_id: "call-bar-live", around: "part 1 #${barRes.seq}" })`),
+    ), 'archived bar stub must include skill reload + exact read_own_chat recall anchor')
   })
 })

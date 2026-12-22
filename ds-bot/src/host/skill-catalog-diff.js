@@ -7,8 +7,15 @@
 // automatically restores a complete visible catalog so baseline skills never vanish.
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
+const DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH = 500
+
 function escapeText(value) {
   return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+}
+
+function catalogDescription(value, maxLength = DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH) {
+  const normalized = String(value ?? '').replaceAll(/\s+/g, ' ').trim()
+  return normalized.length <= maxLength ? normalized : `${normalized.slice(0, maxLength - 3)}...`
 }
 
 export function readSkillCatalogEntries(source) {
@@ -78,15 +85,20 @@ export function latestVisibleCatalogEntries(session) {
   return scanSurfaceCatalogState(session).latestEntries
 }
 
+// Matches `@deepseek-ai/dsh-tool-skill`'s canonical full skill catalog framing
+// and usage warnings so an orphan-recovered baseline preserves identical rules.
 export function buildFullSkillCatalogText(entries) {
   if (!Array.isArray(entries) || entries.length === 0) return null
   const lines = [
     '<system-reminder>',
-    'The following skills are currently available in this session:',
+    'A skill is a reusable set of task-specific instructions. The following skills are available in this session:',
     '',
+    '<available_skills>',
     ...entries.map(entry => `- \`${entry.name}\`: ${escapeText(entry.description)}`),
+    '</available_skills>',
     '',
-    'Call the `skill` tool with the exact skill name before acting on a matching task.',
+    "If the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.",
+    'A user may also invoke a skill directly; its <skill_content> block then appears in this conversation. Follow it, and do not call the `skill` tool again for that skill.',
     '</system-reminder>',
   ]
   return lines.join('\n')
@@ -200,12 +212,19 @@ export function installSkillCatalogDiff(rt) {
             const snap = await ctx.skills.snapshot({ cwd, signal, scope: agent })
             if (signal?.aborted) return decision
             if (snap?.complete !== true || !Array.isArray(snap.skills)) return decision
-            const activeNames = new Set(
-              snap.skills
-                .filter(s => s?.invocation?.modelInvocable === true && typeof s.name === 'string')
-                .map(s => s.name),
-            )
-            entriesToRestore = entriesToRestore.filter(entry => activeNames.has(entry.name))
+            const orphanedByName = new Map(state.orphanedCompactDiffEntries.map(entry => [entry.name, entry.description]))
+            const liveEntries = []
+            for (const skill of snap.skills) {
+              if (skill?.invocation?.modelInvocable !== true || typeof skill.name !== 'string' || skill.name === '') {
+                continue
+              }
+              const rawDescription = typeof skill.description === 'string' && skill.description.trim() !== ''
+                ? catalogDescription(skill.description)
+                : orphanedByName.get(skill.name)
+              if (typeof rawDescription !== 'string') continue
+              liveEntries.push({ name: skill.name, description: rawDescription })
+            }
+            entriesToRestore = liveEntries
           } catch (err) {
             if (signal?.aborted) throw err
             return decision

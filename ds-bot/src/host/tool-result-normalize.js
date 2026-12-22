@@ -30,16 +30,22 @@ const EXACT_TEXT_TOOLS = new Set([
 ])
 
 const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
-// Only match line-erase / cursor-column overwrite CSI controls (`\x1b[K`, `\x1b[2K`,
-// `\x1b[J`, `\x1b[G`). Unrelated DEC private mode toggles (e.g. bracketed paste
-// `\x1b[?2004h`) must not cause non-progress `\r` records to be collapsed.
-const ANSI_PROGRESS_CTRL_RE = /\x1b\[\d*[KJG]/
-// Only treat bare `\r` sequences as terminal progress bars when unambiguous
-// progress signals are present (percentages, braille spinners, bracketed
-// progress bars, or whole-line tqdm counters with identical templates across
-// frames). Distinct CR-delimited records (dates, fractions, transfer logs) are
-// preserved verbatim in durable archives.
-const UNAMBIGUOUS_PROGRESS_RE = /(?:[\u2800-\u28ff]|\[[=#\-.\s>]{3,}\])/
+// GNU `grep --color=always` emits `\x1b[K` immediately after every SGR escape
+// (`\x1b[01;31m\x1b[K` / `\x1b[m\x1b[K`) to avoid background-color bleed across
+// line wraps. Ignore SGR-coupled `\x1b[K` and require line-erase / cursor-column
+// overwrite controls (`\x1b[K`, `\x1b[2K`, `\x1b[J`, `\x1b[G`) to be adjacent to
+// a `\r` frame boundary so colored non-progress bare-CR records stay intact.
+const SGR_COUPLED_EL_RE = /\x1b\[[0-9;]*m\x1b\[K/g
+const ANSI_PROGRESS_CTRL_RE = /\r[ \t]*\x1b\[\d*[KJG]|\x1b\[\d*[KJG][ \t]*\r/
+// Only treat bare `\r` sequences as terminal progress bars when frames share a
+// coherent progress template (cycling single-glyph Braille spinners, animated
+// bracketed progress bars, monotonic percentages, or whole-line tqdm counters).
+// Distinct CR-delimited records (Braille text, dates, fractions, transfer logs)
+// are preserved verbatim in durable archives.
+const BRAILLE_ANY_RE = /[\u2800-\u28ff]/
+const BRAILLE_WORD_RE = /[\u2800-\u28ff]{2,}/
+const BRAILLE_SPINNER_TOKEN_RE = /(?:^|\s)([\u2800-\u28ff])(?=\s|$)/g
+const BRACKET_BAR_RE = /\[([=#\-.\s>]{3,})\]/
 const PERCENT_RE = /(\d+(?:\.\d+)?)\s*%/
 const TQDM_FRAME_RE = /^([^[\r\n]*?:\s*)?(\d+(?:\.\d+)?)([a-zA-Z]*)\s*\[(\d{1,2}:\d{2}(?::\d{2})?)(?:<\d{1,2}:\d{2}(?::\d{2})?)?,\s*\d+(?:\.\d+)?\s*(?:([a-zA-Z]+)\/s|s\/([a-zA-Z]+))\]\s*$/
 const MIN_JSON_CHARS = 256
@@ -123,11 +129,78 @@ function looksLikeCoherentPercentProgress(nonEmptyFrames) {
   return true
 }
 
+function parseBrailleSpinnerFrame(frame) {
+  const trimmed = frame.trim()
+  if (trimmed === '' || BRAILLE_WORD_RE.test(trimmed)) return undefined
+  const glyphs = []
+  const withoutSpinner = trimmed.replace(BRAILLE_SPINNER_TOKEN_RE, (match, glyph) => {
+    glyphs.push(glyph)
+    return match.startsWith(glyph) ? '' : ' '
+  })
+  if (glyphs.length !== 1) return undefined
+  const tpl = withoutSpinner
+    .replace(/\b\d+(?:\.\d+)?(?:\s*(?:ms|s|m|h|%|it\/s|s\/it|[kKMGT]?i?B(?:\/s)?))?/g, '#')
+    .replace(/\.{1,3}$/, '...')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return { glyph: glyphs[0], tpl }
+}
+
+function looksLikeCoherentBrailleSpinner(nonEmptyFrames) {
+  const earlier = nonEmptyFrames.slice(0, -1)
+  const parsedEarlier = earlier.map(parseBrailleSpinnerFrame)
+  if (parsedEarlier.some(item => item === undefined)) return false
+  const firstTpl = parsedEarlier[0].tpl
+  const glyphs = new Set([parsedEarlier[0].glyph])
+  for (let i = 1; i < parsedEarlier.length; i += 1) {
+    if (parsedEarlier[i].tpl !== firstTpl) return false
+    glyphs.add(parsedEarlier[i].glyph)
+  }
+  const lastFrame = nonEmptyFrames.at(-1)
+  if (BRAILLE_ANY_RE.test(lastFrame)) {
+    const parsedLast = parseBrailleSpinnerFrame(lastFrame)
+    if (parsedLast === undefined || parsedLast.tpl !== firstTpl) return false
+    glyphs.add(parsedLast.glyph)
+  }
+  return glyphs.size >= 2
+}
+
+function parseBracketBarFrame(frame) {
+  const match = BRACKET_BAR_RE.exec(frame)
+  if (!match) return undefined
+  const tpl = frame
+    .trim()
+    .replace(BRACKET_BAR_RE, '[#]')
+    .replace(/\b\d+(?:\.\d+)?(?:\s*(?:ms|s|m|h|%|it\/s|s\/it|[kKMGT]?i?B(?:\/s)?))?/g, '#')
+    .replace(/\s+/g, ' ')
+  return { bar: match[1], tpl }
+}
+
+function looksLikeCoherentBracketProgress(nonEmptyFrames) {
+  const earlier = nonEmptyFrames.slice(0, -1)
+  const parsedEarlier = earlier.map(parseBracketBarFrame)
+  if (parsedEarlier.some(item => item === undefined)) return false
+  const firstTpl = parsedEarlier[0].tpl
+  const bars = new Set([parsedEarlier[0].bar])
+  for (let i = 1; i < parsedEarlier.length; i += 1) {
+    if (parsedEarlier[i].tpl !== firstTpl) return false
+    bars.add(parsedEarlier[i].bar)
+  }
+  const lastFrame = nonEmptyFrames.at(-1)
+  const parsedLast = parseBracketBarFrame(lastFrame)
+  if (parsedLast !== undefined) {
+    if (!parsedLast.tpl.startsWith(firstTpl)) return false
+    bars.add(parsedLast.bar)
+  }
+  return bars.size >= 2
+}
+
 function looksLikeProgressFrames(nonEmptyFrames) {
   if (nonEmptyFrames.length < 3) return false
-  const earlier = nonEmptyFrames.slice(0, -1)
-  if (earlier.every(frame => UNAMBIGUOUS_PROGRESS_RE.test(frame))) return true
+  if (looksLikeCoherentBrailleSpinner(nonEmptyFrames)) return true
+  if (looksLikeCoherentBracketProgress(nonEmptyFrames)) return true
   if (looksLikeCoherentPercentProgress(nonEmptyFrames)) return true
+  const earlier = nonEmptyFrames.slice(0, -1)
   const parsedEarlier = earlier.map(parseTqdmFrame)
   if (parsedEarlier.every(item => item !== undefined)) {
     const label = parsedEarlier[0].label
@@ -171,7 +244,8 @@ export function stripAnsiAndProgress(text) {
   return normalized
     .split('\n')
     .map((rawLine) => {
-      const hasProgressCtrl = ANSI_PROGRESS_CTRL_RE.test(rawLine)
+      const rawForProgressCtrl = rawLine.includes('\x1b') ? rawLine.replace(SGR_COUPLED_EL_RE, '') : rawLine
+      const hasProgressCtrl = rawForProgressCtrl.includes('\x1b') && ANSI_PROGRESS_CTRL_RE.test(rawForProgressCtrl)
       const cleanLine = rawLine.includes('\x1b') ? rawLine.replace(ANSI_ESCAPE_RE, '') : rawLine
       if (!cleanLine.includes('\r')) return cleanLine
       const nonEmptyFrames = cleanLine.split('\r').filter(frame => frame !== '')
