@@ -3545,7 +3545,16 @@ export function install(rt) {
             language,
           }))
       const request = buildSummaryPrompt(budget)
-      const fallbackText = fullBudget > budget ? buildSummaryPrompt(fullBudget) : undefined
+      const preRedactedFallback = fullBudget > budget ? buildSummaryPrompt(fullBudget) : undefined
+      // Re-redact against the live vault if fallback runs so newly added mid-flight
+      // secrets are also masked, while pre-redaction protects against mid-flight group deletion.
+      const fallbackText = preRedactedFallback === undefined ? undefined : async () => {
+        if (panel.group) {
+          await rt.loadSecrets?.()
+          if (rt.groupVaultUnavailable?.()) throw Object.assign(new Error('Unlock the vault before summarizing group memory.'), { code: REFUSED })
+        }
+        return redactGroup(preRedactedFallback)
+      }
       const raw = await auxiliaryShot(keeper, SUMMARY_SYSTEM, request, panel.tag, { fallbackText })
       if (panel.group && rt.groupVaultUnavailable?.()) return
       const text = panel.group ? rt.redactGroupVault?.(panel.tag.sessionId, raw) ?? raw : raw
@@ -3618,7 +3627,16 @@ export function install(rt) {
     const buildAskPrompt = (entries, omitted) => redactGroup(askRequest({ name: panel.name, group: panel.group, numbered: entries, left: omitted, language: languageNow(), text }))
     const request = buildAskPrompt(numbered, left)
     const expandedPlan = fullBudget > budget ? boundedAskEntries(loadedScopes, text, fullBudget) : undefined
-    const fallbackText = expandedPlan !== undefined ? buildAskPrompt(expandedPlan.numbered, expandedPlan.left) : undefined
+    const preRedactedFallback = expandedPlan !== undefined ? buildAskPrompt(expandedPlan.numbered, expandedPlan.left) : undefined
+    // Re-redact against the live vault if fallback runs so newly added mid-flight
+    // secrets are also masked, while pre-redaction protects against mid-flight group deletion.
+    const fallbackText = preRedactedFallback === undefined ? undefined : async () => {
+      if (panel.group) {
+        await rt.loadSecrets?.()
+        if (rt.groupVaultUnavailable?.()) throw Object.assign(new Error('Unlock the vault before asking about group memory.'), { code: REFUSED })
+      }
+      return redactGroup(preRedactedFallback)
+    }
     const onFallback = expandedPlan !== undefined ? () => {
       numbered = expandedPlan.numbered
       left = expandedPlan.left
