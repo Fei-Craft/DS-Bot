@@ -2734,4 +2734,93 @@ test('feature catalog invalidates pre-commit budget-folded edits and recovers co
   await coldFinish6(coldSessionF, { type: 'compaction/summary' })
   const postReloadCompactDelta = coldEnv6.rt.consumeFeaturePackDelta('chief', coldSessionF)
   assert.match(postReloadCompactDelta.text, /Updated.*folded: Updated v2 description after restart/, 'reload + compaction wiping a delta on a collapsed pack must re-emit Updated')
+
+  // 7. Whitespace-only capability descriptions fall back to default summaries instead of
+  //    rendering malformed `- <name>: ` lines.
+  const blankState = team()
+  blankState.capabilities = {
+    items: {
+      'blank-mcp': { ...mcp('blank-mcp'), description: '   \t\n  ', approved: true },
+      'blank-skill': { name: 'blank-skill', kind: 'skill', content: 'body', description: '   ' },
+      'blank-pack': { name: 'blank-pack', kind: 'pack', items: ['blank-mcp'], description: '  ' },
+    },
+  }
+  blankState.bots.chief.packs = ['blank-mcp', 'blank-skill', 'blank-pack']
+  const blankEnv = await setup({ state: blankState })
+  t.after(() => blankEnv.dispose())
+  const blankRendered = blankEnv.ctx.sections.get('feature-packs').text({ agent: { id: 'chief' } })
+  assert.match(blankRendered, /- blank-mcp: MCP server/)
+  assert.match(blankRendered, /- blank-skill: Skill instructions/)
+  assert.match(blankRendered, /- blank-pack: Includes blank-mcp/)
+
+  // 8. Compaction epoch advance followed by a process restart BEFORE the next
+  //    system-prompt/assemble still refreshes to the live catalog via persisted
+  //    featurePacksEpoch, while a same-epoch restart keeps node-0 frozen.
+  const { install: installContextRuntime } = await import('../src/host/context-runtime.js')
+  const persistedParts = {}
+  const makePersistedRt = (rt) => {
+    rt.state.contextParts = persistedParts
+    installContextRuntime(rt)
+  }
+  const restartState1 = team()
+  restartState1.capabilities = {
+    items: {
+      alpha: { ...mcp('alpha'), approved: true },
+      beta: { ...mcp('beta'), approved: true },
+    },
+  }
+  restartState1.bots.chief.packs = ['alpha']
+  const restartEnv1 = await setup({ state: restartState1, beforeLoad: ({ rt }) => makePersistedRt(rt) })
+  t.after(() => restartEnv1.dispose())
+  const restartEvents = []
+  const restartSession = { id: 'chief', surface: { nodes: [] }, eventAt: seq => restartEvents[seq] }
+  const epoch0Head = restartEnv1.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: restartSession } })
+  assert.match(epoch0Head, /- alpha: Echo service/)
+  assert.equal(persistedParts.chief?.featurePacksEpoch, 0)
+  restartEvents[0] = { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: epoch0Head }], source: { kind: 'system-prompt' } } } }
+  restartSession.surface.nodes = [0]
+
+  // Owner adds beta, compaction bumps epoch 0 -> 1, then process restarts before next assemble.
+  restartEnv1.rt.contextRuntime.bumpEpoch('chief', 'dsh-compaction')
+  assert.equal(persistedParts.chief?.epoch, 1)
+  assert.equal(persistedParts.chief?.featurePacksEpoch, 0)
+
+  const restartState2 = team()
+  restartState2.capabilities = {
+    items: {
+      alpha: { ...mcp('alpha'), approved: true },
+      beta: { ...mcp('beta'), approved: true },
+    },
+  }
+  restartState2.bots.chief.packs = ['alpha', 'beta']
+  const restartEnv2 = await setup({ state: restartState2, beforeLoad: ({ rt }) => makePersistedRt(rt) })
+  t.after(() => restartEnv2.dispose())
+  // Even if consumeFeaturePackDelta runs before assemble after restart, persisted epoch
+  // must stay at 0 until assemble refreshes the catalog.
+  const preAssembleRestartDelta = restartEnv2.rt.consumeFeaturePackDelta('chief', restartSession)
+  assert.match(preAssembleRestartDelta.text, /Added.*beta: Echo service/)
+  assert.equal(persistedParts.chief?.featurePacksEpoch, 0)
+  const epoch1Refreshed = restartEnv2.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: restartSession } })
+  assert.match(epoch1Refreshed, /- alpha: Echo service/)
+  assert.match(epoch1Refreshed, /- beta: Echo service/, 'compaction + restart before assemble must refresh to live catalog')
+  assert.equal(persistedParts.chief?.featurePacksEpoch, 1)
+  restartEvents[0] = { type: 'system/message', data: { message: { role: 'system', content: [{ type: 'text', text: epoch1Refreshed }], source: { kind: 'system-prompt' } } } }
+
+  // Same-epoch restart (epoch === featurePacksEpoch === 1) must keep node-0 frozen.
+  const restartState3 = team()
+  restartState3.capabilities = {
+    items: {
+      alpha: { ...mcp('alpha'), approved: true },
+      beta: { ...mcp('beta'), approved: true },
+      gamma: { ...mcp('gamma'), approved: true },
+    },
+  }
+  restartState3.bots.chief.packs = ['alpha', 'beta', 'gamma']
+  const restartEnv3 = await setup({ state: restartState3, beforeLoad: ({ rt }) => makePersistedRt(rt) })
+  t.after(() => restartEnv3.dispose())
+  assert.equal(
+    restartEnv3.ctx.sections.get('feature-packs').text({ agent: { id: 'chief', session: restartSession } }),
+    epoch1Refreshed,
+    'same-epoch restart must keep committed node-0 frozen byte-identically',
+  )
 })

@@ -1,7 +1,7 @@
 # Token 效率优化：功能包窗口冻结与 Bot Browser 感知批处理
 
 - 日期：2026-12-21
-- 代码：`ds-bot/src/host/capabilities.js`、`ds-bot/src/host/time-context.js`、`ds-bot/src/host/context-messages.js`、`ds-bot/src/host/browser-plugins.js`、`ds-bot/src/host/browser/mount.js`、`ds-bot/src/host/browser/session.js`、`ds-bot/src/host/script-schedules.js`、`ds-bot/src/host/code-mode/sdk-gen.js`
+- 代码：`ds-bot/src/host/capabilities.js`、`ds-bot/src/host/context-runtime.js`、`ds-bot/src/host/time-context.js`、`ds-bot/src/host/context-messages.js`、`ds-bot/src/host/browser-plugins.js`、`ds-bot/src/host/browser/mount.js`、`ds-bot/src/host/browser/refs.js`、`ds-bot/src/host/browser/script-runner.js`、`ds-bot/src/host/browser/script-child.js`、`ds-bot/src/host/browser/session.js`、`ds-bot/src/host/script-schedules.js`、`ds-bot/src/host/code-mode.js`、`ds-bot/src/host/code-mode/sdk-gen.js`、`ds-bot/src/host/tools.js`
 
 ## 背景与目标
 
@@ -18,7 +18,7 @@
 - 会话在首轮提交 `system/message` 之前（无缓存前缀）保持轮界刷新；一旦 node-0 系统提示词已提交，在同一 Compaction Window（`contextRuntime.epochOf(sessionId)`）内保持 `feature-packs` 段落字节级冻结，不再在 `turn/start` 或 `turn/end` 原地删除重写。
 - 增量变更通知在 `time-context.js` 的 `agent/pre-step` 最终非中止返回点通过 `rt.consumeFeaturePackDelta(sessionId, session)` 惰性计算（归入 `CONTEXT_ONLY_SOURCE_KINDS` 与 `INCREMENTAL_CONTEXT_KINDS`，避免被 Local-Agent 适配器误作用户提示词，并在 `source.entries` 记录投递基线），**仅在 `session/event` 观测到该 `user/message` 真正写入会话日志后才推进 `deliveredEntries`**——始终对比「上次实际已提交的目录快照 `deliveredEntries`」与当前实时目录：
   - 外层 `parts.js` 拒绝本步或 `agent/pre-step` 返回后被中止时，不提前消费增量，自动保留至下一次有效步骤重试；
-  - 进程冷重启或会话重载时从最新已提交 `system/message` 与同窗口内最近一条增量通知的 `source.entries` 重建基线（跳过仅改其他段落的 `in-history` `system/message`），既保持前缀字节冻结，又不漏发或重发重启前后的变更；
+  - 进程冷重启或会话重载时从最新已提交 `system/message`（兼容 DSH 0.2.2 扁平与 0.3.0 named-section 退役语义）与同窗口内最近一条增量通知的 `source.entries` 重建 `headEntries` / `deliveredEntries`（跳过仅改其他段落的 `in-history` `system/message`），并在 `state.contextParts[sessionId].featurePacksEpoch` 持久化目录冻结代次：同代次重启保持前缀字节冻结，压缩换窗（`bumpEpoch`）后即使进程重启再进入 `system-prompt/assemble` 仍能准确刷新为新窗口实时目录；
   - 原地压缩（`compaction/summary` 保留原 `nodes[0]`）若尚未触发 `system-prompt/assemble` 刷新，则从保留的 `nodes[0]` 基线重新发出增量，避免被摘要折叠的增量丢失；发生 `system-prompt/assemble` 换窗刷新时再刷新冻结基线；
   - 未投递前「先加后删」自动抵消，不产生幽灵通知；
   - 已投递后再回滚到冻结基线，仍准确发出 `Removed` 通知；
@@ -29,9 +29,11 @@
 
 - 内置 `builtin:bot-browser` 在保留 12 个单步 ARIA ref 工具的同时，一并开放经 QuickJS WASM 沙箱与 Node `--permission` 隔离的 `browser_exec` 批量脚本工具，复用同一套 `session` 写审批与付款拦截，让搜索/翻页/批量提取在单轮内完成。
 - 交接、沙箱与调度边界对齐：
-  - `builtin:bot-browser` 暴露的 `browser_exec` 在入口显式注入 `origin.allowHandoff = false`（`handoffHint: 'top-level'`），拒绝在脚本内发起 `handoff()` 并引导模型调用顶层 `browser_handoff`，确保与 Local-Agent 卡片路由（`REPLY_CARD_TOOLS`）、`USER_UI_TOOLS` 及后台任务隐藏 `browser_handoff` 保持单一语义契约；
+  - `builtin:bot-browser` 暴露的 `browser_exec` 在入口显式注入 `origin.allowHandoff = false`（仅在调用方原本允许交接时附加 `handoffHint: 'top-level'`，不覆盖后台任务/定时巡检的禁止原因），拒绝在脚本内发起 `handoff()` / `resume()` 并引导模型调用顶层 `browser_handoff`，确保与 Local-Agent 卡片路由（`REPLY_CARD_TOOLS`）、`USER_UI_TOOLS` 及后台任务隐藏 `browser_handoff` / `browser_resume` 保持单一语义契约；
+  - `runScript()` 在写操作审批等待期间暂停 45s 墙钟超时并向审批门透传与外层信号、浏览器生命周期双绑定的 `gateSignal`（脚本退出/浏览器关闭即取消悬空审批卡），同时在 QuickJS worker 内独立统计 guest CPU 耗时（与 IPC 等待解耦），阻断未 `await` 审批调用后死循环耗尽 CPU；
+  - `shot()` 仅在 `browser_exec` 执行期间记录 `lastImage` 并在入口及异常路径清空，防止独立 `browser_screenshot` 或失败脚本残留截图跨会话泄露；
   - `mountBrowserPlugin(..., { canHandoff })` 同时拦截后台任务会话与定时巡检脚本（`rt.inScheduledCheck?.() === true`）；
-  - `browser_exec` 加入 `DISALLOWED_SCRIPT_TOOLS`（禁止无人值守定时巡检脚本嵌套调用）及 `TOP_LEVEL_ONLY_TOOLS`（禁止 `run_code` 内二次嵌套 `browser_exec`）。
+  - `browser_exec` 与 `browser_resume` 加入 `DISALLOWED_SCRIPT_TOOLS`（禁止无人值守定时巡检脚本嵌套调用），`browser_exec` 加入 `TOP_LEVEL_ONLY_TOOLS`（禁止 `run_code` 内二次嵌套 `browser_exec`，并在 `code-only` 模式保留顶层直调与清晰错误指引）。
 - 增强 `compactAriaSnapshot`：
   - 跨多子节点内联直接 `- /url:` 为 `-> <href>`（通过 `blockedUntilIndent` 严守子树边界，不跨层级误吸孙节点链接）；
   - 移除与父链接标签完全重复的无 `ref`/无交互态子文本；

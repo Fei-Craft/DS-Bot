@@ -2537,7 +2537,13 @@ export function install(rt) {
     const rows = [...(bot.packs ?? [])].sort().flatMap(name => {
       const item = own(library(), name)
       if (!item) return []
-      const summary = String(item.description || (item.kind === 'mcp' ? 'MCP server' : item.kind === 'skill' ? 'Skill instructions' : `Includes ${(item.items ?? []).join(', ') || 'no items'}`)).replace(/\s+/g, ' ').trim().slice(0, 120)
+      const rawDesc = typeof item.description === 'string' ? item.description.replace(/\s+/g, ' ').trim() : ''
+      const fallbackDesc = item.kind === 'mcp'
+        ? 'MCP server'
+        : item.kind === 'skill'
+          ? 'Skill instructions'
+          : `Includes ${(item.items ?? []).join(', ') || 'no items'}`
+      const summary = (rawDesc || fallbackDesc).replace(/\s+/g, ' ').trim().slice(0, 120)
       entries.set(name, summary)
       const fullLine = `- ${name}: ${summary}`
       const shortLine = `- ${name}`
@@ -2587,8 +2593,10 @@ export function install(rt) {
   }
   const ensureFrozenCatalog = (sessionId, session, { allowEpochRefresh = false } = {}) => {
     const epoch = rt.contextRuntime?.epochOf?.(sessionId) ?? 0
+    const persistedEpoch = rt.contextRuntime?.featurePacksEpochOf?.(sessionId)
+    const persistedRefresh = persistedEpoch !== undefined && persistedEpoch !== epoch
     const cached = frozenCatalogs.get(sessionId)
-    const refreshPending = allowEpochRefresh && pendingCompactionRefresh.delete(sessionId)
+    const refreshPending = allowEpochRefresh && (pendingCompactionRefresh.delete(sessionId) || persistedRefresh)
     if (!refreshPending && cached !== undefined && cached.epoch === epoch) return cached
     const isEpochAdvance = allowEpochRefresh && (refreshPending || (cached !== undefined && cached.epoch !== epoch))
     const target = sessionTargetOf(sessionId, session)
@@ -2638,6 +2646,7 @@ export function install(rt) {
         deliveredEntries: restored.deliveredEntries,
       }
       frozenCatalogs.set(sessionId, entry)
+      if (allowEpochRefresh) rt.contextRuntime?.setFeaturePacksEpoch?.(sessionId, epoch)
       return entry
     }
     const data = renderCatalogData(sessionId)
@@ -2664,6 +2673,7 @@ export function install(rt) {
       deliveredEntries,
     }
     frozenCatalogs.set(sessionId, entry)
+    if (allowEpochRefresh) rt.contextRuntime?.setFeaturePacksEpoch?.(sessionId, epoch)
     return entry
   }
   const catalogFor = (sessionId, session) => {

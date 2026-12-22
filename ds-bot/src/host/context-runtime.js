@@ -904,6 +904,19 @@ export function install(rt) {
     saveSoon()
   }
 
+  const featurePacksEpochOf = (sessionId) => {
+    const raw = entryOf(sessionId)?.featurePacksEpoch
+    return Number.isInteger(raw) && raw >= 0 ? raw : undefined
+  }
+
+  function setFeaturePacksEpoch(sessionId, epoch) {
+    if (typeof sessionId !== 'string' || sessionId === '' || !Number.isInteger(epoch) || epoch < 0) return
+    if (featurePacksEpochOf(sessionId) === epoch) return
+    const entry = ensureEntry(sessionId)
+    entry.featurePacksEpoch = epoch
+    saveSoon()
+  }
+
   const groupMetaOf = (sessionId) => {
     const meta = entryOf(sessionId)?.groupMeta
     return meta && typeof meta === 'object' ? meta : undefined
@@ -982,6 +995,8 @@ export function install(rt) {
     lowerPartBase,
     cliCompactionsOf,
     setCliCompactions,
+    featurePacksEpochOf,
+    setFeaturePacksEpoch,
     groupMetaOf,
     setGroupMeta,
     deferredPruneOf,
