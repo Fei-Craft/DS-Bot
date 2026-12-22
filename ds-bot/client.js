@@ -73452,7 +73452,7 @@ function expandPosixShortFlags(args, { valueFlags = /* @__PURE__ */ new Set(), a
       if (stopAtPositional) passthrough = true;
       continue;
     }
-    if (tok.startsWith("--") || !/^-[A-Za-z][^\s]*$/.test(tok)) {
+    if (tok.startsWith("--") || !/^-[A-Za-z]/.test(tok)) {
       out.push(tok);
       continue;
     }
@@ -73463,6 +73463,10 @@ function expandPosixShortFlags(args, { valueFlags = /* @__PURE__ */ new Set(), a
     }
     for (let j = 1; j < tok.length; j += 1) {
       const ch = tok[j];
+      if (/\s/.test(ch)) {
+        out.push(`-${tok.slice(j)}`);
+        break;
+      }
       if (attachedOnlyFlags.has(ch)) {
         out.push(`-${tok.slice(j)}`);
         break;
@@ -74739,7 +74743,7 @@ function inspectShellRedlinesAll(command, {
       if (blockedGitConfig) continue;
       if (subcmd === null) continue;
       const rawGitRest = gitArgs.slice(i);
-      const gitRest = subcmd === "push" ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_PUSH_VALUE_SHORT_FLAGS }) : subcmd === "grep" ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_GREP_VALUE_SHORT_FLAGS }) : subcmd === "blame" ? expandPosixShortFlags(rawGitRest, { valueFlags: /* @__PURE__ */ new Set(["S", "L", "C", "M"]) }) : subcmd === "ls-files" ? expandPosixShortFlags(rawGitRest, { valueFlags: /* @__PURE__ */ new Set(["x", "X"]) }) : subcmd === "clean" || subcmd === "branch" || subcmd === "tag" ? expandPosixShortFlags(rawGitRest) : rawGitRest;
+      const gitRest = subcmd === "push" ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_PUSH_VALUE_SHORT_FLAGS }) : subcmd === "grep" ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_GREP_VALUE_SHORT_FLAGS }) : subcmd === "blame" ? expandPosixShortFlags(rawGitRest, { valueFlags: /* @__PURE__ */ new Set(["S", "L"]), attachedOnlyFlags: /* @__PURE__ */ new Set(["C", "M"]) }) : subcmd === "diff" || subcmd === "log" || subcmd === "show" || subcmd === "rev-list" ? expandPosixShortFlags(rawGitRest, { valueFlags: /* @__PURE__ */ new Set(["O", "n", "G", "S", "L", "X"]), attachedOnlyFlags: /* @__PURE__ */ new Set(["U", "C", "M", "B", "l"]) }) : subcmd === "ls-files" ? expandPosixShortFlags(rawGitRest, { valueFlags: /* @__PURE__ */ new Set(["x", "X"]) }) : subcmd === "clean" ? expandPosixShortFlags(rawGitRest, { valueFlags: /* @__PURE__ */ new Set(["e"]) }) : subcmd === "tag" ? expandPosixShortFlags(rawGitRest, { valueFlags: /* @__PURE__ */ new Set(["m", "F", "u"]), attachedOnlyFlags: /* @__PURE__ */ new Set(["n"]) }) : subcmd === "branch" ? expandPosixShortFlags(rawGitRest) : rawGitRest;
       if (subcmd === "restore") {
         requests.push({ action: "delete_user_data", reason: "git_discard_changes" });
         continue;
@@ -74838,7 +74842,7 @@ function inspectShellRedlinesAll(command, {
       for (let k = 0; k < gitRest.length; k += 1) {
         const t2 = gitRest[k];
         if (t2 === "--") break;
-        if (subcmd === "grep" && (t2 === "-O" || t2 === "--open-files-in-pager" || t2.startsWith("--open-files-in-pager="))) {
+        if (subcmd === "grep" && (t2 === "-O" || t2.startsWith("-O") || t2 === "--open-files-in-pager" || t2.startsWith("--open-files-in-pager="))) {
           requests.push({ action: "delete_user_data", reason: "git_grep_pager_exec" });
           blockedGitFlag = true;
           break;
@@ -74898,6 +74902,11 @@ function inspectShellRedlinesAll(command, {
             if (blockedGitFlag) break;
             continue;
           }
+          if (t2.startsWith("-f") && t2.length > 2) {
+            validateGitReadPath(t2.slice(2));
+            if (blockedGitFlag) break;
+            continue;
+          }
         }
         if (subcmd === "diff" || subcmd === "log" || subcmd === "show" || subcmd === "rev-list") {
           if (t2 === "-O" || t2 === "--orderfile") {
@@ -74938,9 +74947,33 @@ function inspectShellRedlinesAll(command, {
       }
       if (blockedGitFlag) continue;
       if (subcmd === "clean") {
-        const isDryRun = gitRest.some((t2) => t2 === "--dry-run" || t2 === "-n");
-        const hasForce = gitRest.some((t2) => t2 === "--force" || t2 === "-f");
-        if (!isDryRun || hasForce) {
+        const GIT_CLEAN_READONLY_BOOL_FLAGS = /* @__PURE__ */ new Set(["-n", "--dry-run", "-d", "-x", "-X", "-q", "--quiet"]);
+        let isDryRun = false;
+        let blockedClean = false;
+        for (let k = 0; k < gitRest.length; k += 1) {
+          const t2 = gitRest[k];
+          if (t2 === "--") break;
+          if (t2 === "-n" || t2 === "--dry-run") {
+            isDryRun = true;
+            continue;
+          }
+          if (t2 === "-e" || t2 === "--exclude") {
+            if (k + 1 >= gitRest.length) {
+              blockedClean = true;
+              break;
+            }
+            k += 1;
+            continue;
+          }
+          if (t2.startsWith("--exclude=")) continue;
+          if (t2.startsWith("-")) {
+            if (!GIT_CLEAN_READONLY_BOOL_FLAGS.has(t2)) {
+              blockedClean = true;
+              break;
+            }
+          }
+        }
+        if (blockedClean || !isDryRun) {
           requests.push({ action: "delete_user_data", reason: "git_clean" });
         }
       } else if (subcmd === "branch") {
@@ -75072,15 +75105,155 @@ function inspectShellRedlinesAll(command, {
           requests.push({ action: "delete_user_data", reason: "git_remote_mutation" });
         }
       } else if (subcmd === "stash") {
-        const stashAction = (gitRest.find((t2) => !t2.startsWith("-")) ?? "").toLowerCase();
-        if (stashAction !== "list" && stashAction !== "show") {
+        const stashAction = (gitRest[0] ?? "").toLowerCase();
+        const stashTail = gitRest.slice(1);
+        if (stashAction === "list") {
+          const STASH_LIST_BOOL_FLAGS = /* @__PURE__ */ new Set([
+            "--oneline",
+            "--stat",
+            "--name-only",
+            "--name-status",
+            "--color",
+            "--no-color",
+            "--abbrev-commit",
+            "--no-abbrev-commit",
+            "--decorate",
+            "--no-decorate"
+          ]);
+          const STASH_LIST_EQ_FLAGS = /* @__PURE__ */ new Set(["--format", "--pretty", "--date", "--max-count", "--color"]);
+          let blockedStash = false;
+          for (let k = 0; k < stashTail.length; k += 1) {
+            const t2 = stashTail[k];
+            if (t2 === "--") break;
+            if (t2 === "-n" || t2 === "--max-count") {
+              const val = stashTail[k + 1];
+              if (!val || !/^\d+$/.test(val)) {
+                blockedStash = true;
+                break;
+              }
+              k += 1;
+              continue;
+            }
+            if (/^-n\d+$/.test(t2)) continue;
+            const eqIdx = t2.indexOf("=");
+            if (eqIdx > 2 && STASH_LIST_EQ_FLAGS.has(t2.slice(0, eqIdx))) continue;
+            if (STASH_LIST_BOOL_FLAGS.has(t2)) continue;
+            blockedStash = true;
+            break;
+          }
+          if (blockedStash) {
+            requests.push({ action: "delete_user_data", reason: "git_stash_mutation" });
+          }
+        } else if (stashAction === "show") {
+          const STASH_SHOW_BOOL_FLAGS = /* @__PURE__ */ new Set([
+            "--stat",
+            "--numstat",
+            "--shortstat",
+            "--summary",
+            "--name-only",
+            "--name-status",
+            "--raw",
+            "--color",
+            "--no-color"
+          ]);
+          let blockedStash = false;
+          let seenRef = false;
+          for (let k = 0; k < stashTail.length; k += 1) {
+            const t2 = stashTail[k];
+            if (t2 === "--") {
+              if (k + 1 < stashTail.length) blockedStash = true;
+              break;
+            }
+            if (t2.startsWith("-")) {
+              if (t2.startsWith("--color=") || STASH_SHOW_BOOL_FLAGS.has(t2)) continue;
+              blockedStash = true;
+              break;
+            }
+            if (seenRef || !/^(?:stash@\{\d+\}|\d+)$/.test(t2)) {
+              blockedStash = true;
+              break;
+            }
+            seenRef = true;
+          }
+          if (blockedStash) {
+            requests.push({ action: "delete_user_data", reason: "git_stash_mutation" });
+          }
+        } else {
           requests.push({ action: "delete_user_data", reason: "git_stash_mutation" });
         }
       } else if (subcmd === "tag") {
-        const hasDelete = gitRest.some((t2) => t2 === "-d" || t2 === "--delete" || t2 === "-f" || t2 === "--force");
-        const hasListFlag = gitRest.some((t2) => t2 === "-l" || t2 === "--list" || t2 === "--contains" || t2 === "--merged" || t2 === "--no-merged");
-        const tagPos = gitRest.filter((t2) => !t2.startsWith("-"));
-        if (hasDelete || !hasListFlag && tagPos.length > 0) {
+        const GIT_TAG_READONLY_BOOL_FLAGS = /* @__PURE__ */ new Set([
+          "-l",
+          "--list",
+          "-i",
+          "--ignore-case",
+          "--merged",
+          "--no-merged",
+          "--color",
+          "--no-color",
+          "--column",
+          "--no-column"
+        ]);
+        const GIT_TAG_READONLY_EQ_ONLY_FLAGS = /* @__PURE__ */ new Set(["--color", "--column"]);
+        const GIT_TAG_READONLY_VALUE_FLAGS = /* @__PURE__ */ new Set([
+          "--contains",
+          "--no-contains",
+          "--merged",
+          "--no-merged",
+          "--points-at",
+          "--sort",
+          "--format"
+        ]);
+        let hasListFlag = false;
+        let blockedTag = false;
+        const tagPos = [];
+        for (let k = 0; k < gitRest.length; k += 1) {
+          const t2 = gitRest[k];
+          if (t2 === "--") {
+            tagPos.push(...gitRest.slice(k + 1));
+            break;
+          }
+          if (t2 === "-l" || t2 === "--list") {
+            hasListFlag = true;
+            continue;
+          }
+          if (/^-n\d*$/.test(t2)) {
+            hasListFlag = true;
+            continue;
+          }
+          if (t2.startsWith("-")) {
+            const eqIdx = t2.indexOf("=");
+            if (eqIdx > 2) {
+              const flagName = t2.slice(0, eqIdx);
+              if (!GIT_TAG_READONLY_VALUE_FLAGS.has(flagName) && !GIT_TAG_READONLY_EQ_ONLY_FLAGS.has(flagName)) {
+                blockedTag = true;
+                break;
+              }
+              if (flagName === "--contains" || flagName === "--no-contains" || flagName === "--merged" || flagName === "--no-merged" || flagName === "--points-at") {
+                hasListFlag = true;
+              }
+              continue;
+            }
+            if (GIT_TAG_READONLY_VALUE_FLAGS.has(t2)) {
+              if (t2 === "--contains" || t2 === "--no-contains" || t2 === "--merged" || t2 === "--no-merged" || t2 === "--points-at") {
+                hasListFlag = true;
+              }
+              if (k + 1 < gitRest.length && !gitRest[k + 1].startsWith("-")) k += 1;
+              else if (!GIT_TAG_READONLY_BOOL_FLAGS.has(t2)) {
+                blockedTag = true;
+                break;
+              }
+              continue;
+            }
+            if (!GIT_TAG_READONLY_BOOL_FLAGS.has(t2)) {
+              blockedTag = true;
+              break;
+            }
+            continue;
+          }
+          tagPos.push(t2);
+        }
+        if (blockedTag || !hasListFlag && tagPos.length > 0) {
           requests.push({ action: "delete_user_data", reason: "git_tag_mutation" });
         }
       }

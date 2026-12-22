@@ -1038,7 +1038,7 @@ function expandPosixShortFlags(args, { valueFlags = new Set(), attachedOnlyFlags
       if (stopAtPositional) passthrough = true
       continue
     }
-    if (tok.startsWith('--') || !/^-[A-Za-z][^\s]*$/.test(tok)) {
+    if (tok.startsWith('--') || !/^-[A-Za-z]/.test(tok)) {
       out.push(tok)
       continue
     }
@@ -1049,6 +1049,10 @@ function expandPosixShortFlags(args, { valueFlags = new Set(), attachedOnlyFlags
     }
     for (let j = 1; j < tok.length; j += 1) {
       const ch = tok[j]
+      if (/\s/.test(ch)) {
+        out.push(`-${tok.slice(j)}`)
+        break
+      }
       if (attachedOnlyFlags.has(ch)) {
         out.push(`-${tok.slice(j)}`)
         break
@@ -2125,12 +2129,18 @@ export function inspectShellRedlinesAll(command, {
         : subcmd === 'grep'
           ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_GREP_VALUE_SHORT_FLAGS })
           : subcmd === 'blame'
-            ? expandPosixShortFlags(rawGitRest, { valueFlags: new Set(['S', 'L', 'C', 'M']) })
-            : subcmd === 'ls-files'
-              ? expandPosixShortFlags(rawGitRest, { valueFlags: new Set(['x', 'X']) })
-              : (subcmd === 'clean' || subcmd === 'branch' || subcmd === 'tag')
-                ? expandPosixShortFlags(rawGitRest)
-                : rawGitRest
+            ? expandPosixShortFlags(rawGitRest, { valueFlags: new Set(['S', 'L']), attachedOnlyFlags: new Set(['C', 'M']) })
+            : (subcmd === 'diff' || subcmd === 'log' || subcmd === 'show' || subcmd === 'rev-list')
+              ? expandPosixShortFlags(rawGitRest, { valueFlags: new Set(['O', 'n', 'G', 'S', 'L', 'X']), attachedOnlyFlags: new Set(['U', 'C', 'M', 'B', 'l']) })
+              : subcmd === 'ls-files'
+                ? expandPosixShortFlags(rawGitRest, { valueFlags: new Set(['x', 'X']) })
+                : subcmd === 'clean'
+                  ? expandPosixShortFlags(rawGitRest, { valueFlags: new Set(['e']) })
+                  : subcmd === 'tag'
+                    ? expandPosixShortFlags(rawGitRest, { valueFlags: new Set(['m', 'F', 'u']), attachedOnlyFlags: new Set(['n']) })
+                    : subcmd === 'branch'
+                      ? expandPosixShortFlags(rawGitRest)
+                      : rawGitRest
       if (subcmd === 'restore') {
         requests.push({ action: 'delete_user_data', reason: 'git_discard_changes' })
         continue
@@ -2243,7 +2253,7 @@ export function inspectShellRedlinesAll(command, {
       for (let k = 0; k < gitRest.length; k += 1) {
         const t = gitRest[k]
         if (t === '--') break
-        if (subcmd === 'grep' && (t === '-O' || t === '--open-files-in-pager' || t.startsWith('--open-files-in-pager='))) {
+        if (subcmd === 'grep' && (t === '-O' || t.startsWith('-O') || t === '--open-files-in-pager' || t.startsWith('--open-files-in-pager='))) {
           requests.push({ action: 'delete_user_data', reason: 'git_grep_pager_exec' })
           blockedGitFlag = true
           break
@@ -2303,6 +2313,11 @@ export function inspectShellRedlinesAll(command, {
             if (blockedGitFlag) break
             continue
           }
+          if (t.startsWith('-f') && t.length > 2) {
+            validateGitReadPath(t.slice(2))
+            if (blockedGitFlag) break
+            continue
+          }
         }
         if (subcmd === 'diff' || subcmd === 'log' || subcmd === 'show' || subcmd === 'rev-list') {
           if (t === '-O' || t === '--orderfile') {
@@ -2344,9 +2359,26 @@ export function inspectShellRedlinesAll(command, {
       }
       if (blockedGitFlag) continue
       if (subcmd === 'clean') {
-        const isDryRun = gitRest.some(t => t === '--dry-run' || t === '-n')
-        const hasForce = gitRest.some(t => t === '--force' || t === '-f')
-        if (!isDryRun || hasForce) {
+        // Explicit fail-closed dry-run allowlist for `git clean`: requires `-n`/`--dry-run`
+        // and rejects `-f`/`--force`, `-i`/`--interactive`, and ALL unknown flags.
+        const GIT_CLEAN_READONLY_BOOL_FLAGS = new Set(['-n', '--dry-run', '-d', '-x', '-X', '-q', '--quiet'])
+        let isDryRun = false
+        let blockedClean = false
+        for (let k = 0; k < gitRest.length; k += 1) {
+          const t = gitRest[k]
+          if (t === '--') break
+          if (t === '-n' || t === '--dry-run') { isDryRun = true; continue }
+          if (t === '-e' || t === '--exclude') {
+            if (k + 1 >= gitRest.length) { blockedClean = true; break }
+            k += 1
+            continue
+          }
+          if (t.startsWith('--exclude=')) continue
+          if (t.startsWith('-')) {
+            if (!GIT_CLEAN_READONLY_BOOL_FLAGS.has(t)) { blockedClean = true; break }
+          }
+        }
+        if (blockedClean || !isDryRun) {
           requests.push({ action: 'delete_user_data', reason: 'git_clean' })
         }
       } else if (subcmd === 'branch') {
@@ -2461,15 +2493,118 @@ export function inspectShellRedlinesAll(command, {
           requests.push({ action: 'delete_user_data', reason: 'git_remote_mutation' })
         }
       } else if (subcmd === 'stash') {
-        const stashAction = (gitRest.find(t => !t.startsWith('-')) ?? '').toLowerCase()
-        if (stashAction !== 'list' && stashAction !== 'show') {
+        // Require `gitRest[0]` itself to be `'list'` or `'show'` (forbidding any pre-subcommand
+        // flags like `git stash -u -m list` which Git executes as `git stash push`), and enforce
+        // a strict read-only flag allowlist rejecting `-m`, `-u`, `-a`, `-p`, `-k`, and unknown flags.
+        const stashAction = (gitRest[0] ?? '').toLowerCase()
+        const stashTail = gitRest.slice(1)
+        if (stashAction === 'list') {
+          const STASH_LIST_BOOL_FLAGS = new Set([
+            '--oneline', '--stat', '--name-only', '--name-status',
+            '--color', '--no-color', '--abbrev-commit', '--no-abbrev-commit',
+            '--decorate', '--no-decorate',
+          ])
+          const STASH_LIST_EQ_FLAGS = new Set(['--format', '--pretty', '--date', '--max-count', '--color'])
+          let blockedStash = false
+          for (let k = 0; k < stashTail.length; k += 1) {
+            const t = stashTail[k]
+            if (t === '--') break
+            if (t === '-n' || t === '--max-count') {
+              const val = stashTail[k + 1]
+              if (!val || !/^\d+$/.test(val)) { blockedStash = true; break }
+              k += 1
+              continue
+            }
+            if (/^-n\d+$/.test(t)) continue
+            const eqIdx = t.indexOf('=')
+            if (eqIdx > 2 && STASH_LIST_EQ_FLAGS.has(t.slice(0, eqIdx))) continue
+            if (STASH_LIST_BOOL_FLAGS.has(t)) continue
+            blockedStash = true
+            break
+          }
+          if (blockedStash) {
+            requests.push({ action: 'delete_user_data', reason: 'git_stash_mutation' })
+          }
+        } else if (stashAction === 'show') {
+          const STASH_SHOW_BOOL_FLAGS = new Set([
+            '--stat', '--numstat', '--shortstat', '--summary',
+            '--name-only', '--name-status', '--raw', '--color', '--no-color',
+          ])
+          let blockedStash = false
+          let seenRef = false
+          for (let k = 0; k < stashTail.length; k += 1) {
+            const t = stashTail[k]
+            if (t === '--') {
+              if (k + 1 < stashTail.length) blockedStash = true
+              break
+            }
+            if (t.startsWith('-')) {
+              if (t.startsWith('--color=') || STASH_SHOW_BOOL_FLAGS.has(t)) continue
+              blockedStash = true
+              break
+            }
+            if (seenRef || !/^(?:stash@\{\d+\}|\d+)$/.test(t)) {
+              blockedStash = true
+              break
+            }
+            seenRef = true
+          }
+          if (blockedStash) {
+            requests.push({ action: 'delete_user_data', reason: 'git_stash_mutation' })
+          }
+        } else {
           requests.push({ action: 'delete_user_data', reason: 'git_stash_mutation' })
         }
       } else if (subcmd === 'tag') {
-        const hasDelete = gitRest.some(t => t === '-d' || t === '--delete' || t === '-f' || t === '--force')
-        const hasListFlag = gitRest.some(t => t === '-l' || t === '--list' || t === '--contains' || t === '--merged' || t === '--no-merged')
-        const tagPos = gitRest.filter(t => !t.startsWith('-'))
-        if (hasDelete || (!hasListFlag && tagPos.length > 0)) {
+        // Explicit fail-closed read-only listing allowlist for `git tag`: blocks tag creation,
+        // `-d`/`-f`/`-a`/`-s`/`-u`/`-v`/`-m`/`-F`, and ALL unknown flags.
+        const GIT_TAG_READONLY_BOOL_FLAGS = new Set([
+          '-l', '--list', '-i', '--ignore-case',
+          '--merged', '--no-merged', '--color', '--no-color', '--column', '--no-column',
+        ])
+        const GIT_TAG_READONLY_EQ_ONLY_FLAGS = new Set(['--color', '--column'])
+        const GIT_TAG_READONLY_VALUE_FLAGS = new Set([
+          '--contains', '--no-contains', '--merged', '--no-merged',
+          '--points-at', '--sort', '--format',
+        ])
+        let hasListFlag = false
+        let blockedTag = false
+        const tagPos = []
+        for (let k = 0; k < gitRest.length; k += 1) {
+          const t = gitRest[k]
+          if (t === '--') { tagPos.push(...gitRest.slice(k + 1)); break }
+          if (t === '-l' || t === '--list') { hasListFlag = true; continue }
+          if (/^-n\d*$/.test(t)) { hasListFlag = true; continue }
+          if (t.startsWith('-')) {
+            const eqIdx = t.indexOf('=')
+            if (eqIdx > 2) {
+              const flagName = t.slice(0, eqIdx)
+              if (!GIT_TAG_READONLY_VALUE_FLAGS.has(flagName) && !GIT_TAG_READONLY_EQ_ONLY_FLAGS.has(flagName)) {
+                blockedTag = true
+                break
+              }
+              if (flagName === '--contains' || flagName === '--no-contains' || flagName === '--merged' || flagName === '--no-merged' || flagName === '--points-at') {
+                hasListFlag = true
+              }
+              continue
+            }
+            if (GIT_TAG_READONLY_VALUE_FLAGS.has(t)) {
+              if (t === '--contains' || t === '--no-contains' || t === '--merged' || t === '--no-merged' || t === '--points-at') {
+                hasListFlag = true
+              }
+              if (k + 1 < gitRest.length && !gitRest[k + 1].startsWith('-')) k += 1
+              else if (!GIT_TAG_READONLY_BOOL_FLAGS.has(t)) { blockedTag = true; break }
+              continue
+            }
+            if (!GIT_TAG_READONLY_BOOL_FLAGS.has(t)) {
+              blockedTag = true
+              break
+            }
+            continue
+          }
+          tagPos.push(t)
+        }
+        if (blockedTag || (!hasListFlag && tagPos.length > 0)) {
           requests.push({ action: 'delete_user_data', reason: 'git_tag_mutation' })
         }
       }
