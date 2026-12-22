@@ -74362,26 +74362,69 @@ function inspectShellRedlinesAll(command, {
     }
     if (headBase === "find") {
       const findArgs = segTokens.slice(1);
-      if (findArgs.some((t2) => /^-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf|follow)$/i.test(t2))) {
+      if (findArgs.some((t2) => /^-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf|follow|files0-from)$/i.test(t2) || /^-files0-from=/i.test(t2))) {
         requests.push({ action: "delete_user_data", reason: "find_dynamic_exec_or_delete" });
         continue;
       }
-      let k = 0;
-      let blockedFind = false;
-      while (k < findArgs.length && (findArgs[k] === "-H" || findArgs[k] === "-L" || findArgs[k] === "-P")) {
-        if (findArgs[k] === "-L" || findArgs[k] === "-H") {
-          requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
-          blockedFind = true;
-          break;
-        }
-        k += 1;
+      if (findArgs.some((t2) => t2 === "-L" || t2 === "-H")) {
+        requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
+        continue;
       }
-      if (blockedFind) continue;
+      const SAFE_FIND_START_PREDICATES = /* @__PURE__ */ new Set([
+        "-name",
+        "-iname",
+        "-path",
+        "-ipath",
+        "-type",
+        "-maxdepth",
+        "-mindepth",
+        "-size",
+        "-mtime",
+        "-atime",
+        "-ctime",
+        "-mmin",
+        "-amin",
+        "-cmin",
+        "-empty",
+        "-not",
+        "-o",
+        "-a",
+        "(",
+        "!"
+      ]);
+      const FIND_REF_PATH_PREDICATES = /* @__PURE__ */ new Set(["-newer", "-anewer", "-cnewer", "-samefile"]);
+      let k = 0;
+      while (k < findArgs.length && findArgs[k] === "-P") k += 1;
+      let rootPathsCount = 0;
+      let blockedFind = false;
       while (k < findArgs.length) {
         const t2 = findArgs[k];
         if (t2 === "(" || t2 === "!" || t2.startsWith("-")) break;
         pushReadTarget(t2);
+        rootPathsCount += 1;
         k += 1;
+      }
+      if (rootPathsCount === 0) {
+        if (k < findArgs.length && !SAFE_FIND_START_PREDICATES.has(findArgs[k])) {
+          requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
+          blockedFind = true;
+        } else {
+          pushReadTarget(currentCwd || ".");
+        }
+      }
+      if (!blockedFind) {
+        for (let m = k; m < findArgs.length; m += 1) {
+          const t2 = findArgs[m];
+          if (FIND_REF_PATH_PREDICATES.has(t2) || /^-newer[a-z]{2}$/i.test(t2)) {
+            const ref = findArgs[m + 1];
+            if (!ref) {
+              requests.push({ action: "delete_user_data", reason: "unverified_read_flag" });
+              break;
+            }
+            pushReadTarget(ref);
+            m += 1;
+          }
+        }
       }
       continue;
     }
@@ -74656,7 +74699,7 @@ function inspectShellRedlinesAll(command, {
       if (blockedGitConfig) continue;
       if (subcmd === null) continue;
       const rawGitRest = gitArgs.slice(i);
-      const gitRest = subcmd === "push" ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_PUSH_VALUE_SHORT_FLAGS }) : subcmd === "grep" ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_GREP_VALUE_SHORT_FLAGS }) : subcmd === "clean" || subcmd === "branch" || subcmd === "tag" ? expandPosixShortFlags(rawGitRest) : rawGitRest;
+      const gitRest = subcmd === "push" ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_PUSH_VALUE_SHORT_FLAGS }) : subcmd === "grep" ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_GREP_VALUE_SHORT_FLAGS }) : subcmd === "blame" ? expandPosixShortFlags(rawGitRest, { valueFlags: /* @__PURE__ */ new Set(["S", "L", "C", "M"]) }) : subcmd === "ls-files" ? expandPosixShortFlags(rawGitRest, { valueFlags: /* @__PURE__ */ new Set(["x", "X"]) }) : subcmd === "clean" || subcmd === "branch" || subcmd === "tag" ? expandPosixShortFlags(rawGitRest) : rawGitRest;
       if (subcmd === "restore") {
         requests.push({ action: "delete_user_data", reason: "git_discard_changes" });
         continue;
@@ -74744,6 +74787,14 @@ function inspectShellRedlinesAll(command, {
         continue;
       }
       let blockedGitFlag = false;
+      const validateGitReadPath = (val) => {
+        if (!val) {
+          requests.push({ action: "delete_user_data", reason: "git_unsafe_subcommand_flag" });
+          blockedGitFlag = true;
+          return;
+        }
+        pushReadTarget(val, "git_read_flag", { baseDir: gitCwd });
+      };
       for (let k = 0; k < gitRest.length; k += 1) {
         const t2 = gitRest[k];
         if (t2 === "--") break;
@@ -74753,7 +74804,12 @@ function inspectShellRedlinesAll(command, {
           break;
         }
         if (t2 === "--output") {
-          if (gitRest[k + 1]) pushGitTarget(gitRest[k + 1], gitCwd, "git_output_write", { fullOverwrite: true });
+          if (!gitRest[k + 1]) {
+            requests.push({ action: "delete_user_data", reason: "git_unsafe_subcommand_flag" });
+            blockedGitFlag = true;
+            break;
+          }
+          pushGitTarget(gitRest[k + 1], gitCwd, "git_output_write", { fullOverwrite: true });
           k += 1;
           continue;
         }
@@ -74761,7 +74817,80 @@ function inspectShellRedlinesAll(command, {
           pushGitTarget(t2.slice("--output=".length), gitCwd, "git_output_write", { fullOverwrite: true });
           continue;
         }
-        if (t2 === "--ext-diff" || t2 === "--textconv" || t2 === "--no-index" || t2 === "--upload-pack" || t2.startsWith("--upload-pack=") || t2 === "--receive-pack" || t2.startsWith("--receive-pack=") || t2 === "--exec" || t2.startsWith("--exec=")) {
+        if (t2 === "--exclude-from" || t2 === "--pathspec-from-file") {
+          validateGitReadPath(gitRest[k + 1]);
+          if (blockedGitFlag) break;
+          k += 1;
+          continue;
+        }
+        if (t2.startsWith("--exclude-from=") || t2.startsWith("--pathspec-from-file=")) {
+          validateGitReadPath(t2.slice(t2.indexOf("=") + 1));
+          if (blockedGitFlag) break;
+          continue;
+        }
+        if (subcmd === "blame") {
+          if (t2 === "--contents" || t2 === "--ignore-revs-file" || t2 === "-S") {
+            validateGitReadPath(gitRest[k + 1]);
+            if (blockedGitFlag) break;
+            k += 1;
+            continue;
+          }
+          if (t2.startsWith("--contents=") || t2.startsWith("--ignore-revs-file=")) {
+            validateGitReadPath(t2.slice(t2.indexOf("=") + 1));
+            if (blockedGitFlag) break;
+            continue;
+          }
+          if (t2.startsWith("-S") && t2.length > 2) {
+            validateGitReadPath(t2.slice(2));
+            if (blockedGitFlag) break;
+            continue;
+          }
+        }
+        if (subcmd === "grep") {
+          if (t2 === "-f" || t2 === "--file") {
+            validateGitReadPath(gitRest[k + 1]);
+            if (blockedGitFlag) break;
+            k += 1;
+            continue;
+          }
+          if (t2.startsWith("--file=")) {
+            validateGitReadPath(t2.slice("--file=".length));
+            if (blockedGitFlag) break;
+            continue;
+          }
+        }
+        if (subcmd === "diff" || subcmd === "log" || subcmd === "show" || subcmd === "rev-list") {
+          if (t2 === "-O" || t2 === "--orderfile") {
+            validateGitReadPath(gitRest[k + 1]);
+            if (blockedGitFlag) break;
+            k += 1;
+            continue;
+          }
+          if (t2.startsWith("--orderfile=")) {
+            validateGitReadPath(t2.slice("--orderfile=".length));
+            if (blockedGitFlag) break;
+            continue;
+          }
+          if (t2.startsWith("-O") && t2.length > 2) {
+            validateGitReadPath(t2.slice(2));
+            if (blockedGitFlag) break;
+            continue;
+          }
+        }
+        if (subcmd === "ls-files") {
+          if (t2 === "-X") {
+            validateGitReadPath(gitRest[k + 1]);
+            if (blockedGitFlag) break;
+            k += 1;
+            continue;
+          }
+          if (t2.startsWith("-X") && t2.length > 2) {
+            validateGitReadPath(t2.slice(2));
+            if (blockedGitFlag) break;
+            continue;
+          }
+        }
+        if (t2 === "--ext-diff" || t2 === "--textconv" || t2 === "--filters" || t2 === "--no-index" || t2 === "--upload-pack" || t2.startsWith("--upload-pack=") || t2 === "--receive-pack" || t2.startsWith("--receive-pack=") || t2 === "--exec" || t2.startsWith("--exec=")) {
           requests.push({ action: "delete_user_data", reason: "git_unsafe_subcommand_flag" });
           blockedGitFlag = true;
           break;
@@ -75047,6 +75176,25 @@ function inspectShellRedlinesAll(command, {
             if (powerShell) {
               requests.push({ action: "delete_user_data", reason: "unverified_pwsh_flag" });
               break;
+            }
+            if (t2 === "-r" || t2 === "--reference") {
+              const refPath = touchArgs[k + 1];
+              if (!refPath) {
+                requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+                break;
+              }
+              pushReadTarget(refPath, "touch_reference_read");
+              k += 1;
+              continue;
+            }
+            if (t2.startsWith("--reference=")) {
+              const refPath = t2.slice("--reference=".length);
+              if (!refPath) {
+                requests.push({ action: "delete_user_data", reason: "unverified_write_flag" });
+                break;
+              }
+              pushReadTarget(refPath, "touch_reference_read");
+              continue;
             }
             if (TOUCH_SAFE_BOOL_FLAGS.has(t2)) continue;
             if (TOUCH_SAFE_VALUE_FLAGS.has(t2)) {

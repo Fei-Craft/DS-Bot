@@ -4923,3 +4923,71 @@ test('autonomy round-36 hardening: str_replace_editor view non-write evidence, w
   }
   assert.equal(qDispatches.length, 1, 'Resume now MUST immediately trigger a recovery scan instead of waiting up to 600s')
 })
+
+test('autonomy round-37 hardening: git read-flag escapes, find pre-path/ref flags, and touch -r/--reference workspace bounds', async (t) => {
+  // 1) [P1-1] Allowlisted read-only `git` subcommands MUST validate file-reading flags against workspace bounds
+  assert.ok(inspectShellRedlinesAll('git blame --contents /etc/passwd README.md').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.ok(inspectShellRedlinesAll('git blame --contents=~/.ssh/id_rsa README.md').some(r => r.action === 'file_read' && r.outsideWorkspace === true))
+  assert.ok(inspectShellRedlinesAll('git blame --ignore-revs-file /etc/passwd README.md').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.ok(inspectShellRedlinesAll('git blame -nS /etc/passwd README.md').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.ok(inspectShellRedlinesAll('git grep -f /etc/passwd').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.ok(inspectShellRedlinesAll('git grep -if /etc/passwd').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.ok(inspectShellRedlinesAll('git grep --file=/etc/passwd').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.ok(inspectShellRedlinesAll('git diff -O/etc/passwd').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.ok(inspectShellRedlinesAll('git log --orderfile=/etc/passwd').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.ok(inspectShellRedlinesAll('git ls-files -X /etc/passwd').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.ok(inspectShellRedlinesAll('git status --pathspec-from-file=/etc/passwd').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.equal(inspectShellRedlines('git cat-file --filters HEAD:README.md')?.reason, 'git_unsafe_subcommand_flag')
+  assert.deepEqual(inspectShellRedlinesAll('git log -p -n 3'), [], 'benign git log -p remains allowed')
+
+  // 2) [P1-2] `find` pre-path BSD/GNU flags (`-s`, `-f`, `-O3`, `-files0-from`) and `-newer`/`-samefile` MUST NOT bypass L3
+  assert.equal(inspectShellRedlines('find -s /etc -maxdepth 2')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('find -f /etc')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('find -O3 /etc -maxdepth 2')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('find -s -L .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('find -O3 -L .')?.reason, 'unverified_read_flag')
+  assert.equal(inspectShellRedlines('find -files0-from /etc/passwd')?.reason, 'find_dynamic_exec_or_delete')
+  assert.ok(inspectShellRedlinesAll('find . -newer /etc/passwd').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.ok(inspectShellRedlinesAll('find . -samefile /etc/passwd').some(r => r.action === 'file_read' && r.targetPath === '/etc/passwd'))
+  assert.deepEqual(inspectShellRedlinesAll('find -P src -maxdepth 2 -type f'), [{ action: 'file_read', targetPath: 'src', reason: 'shell_read_target' }])
+  assert.deepEqual(inspectShellRedlinesAll('find -name "*.md"'), [{ action: 'file_read', targetPath: '.', reason: 'shell_read_target' }])
+
+  // 3) [P2] `touch -r` / `--reference` MUST validate reference file inside workspace roots
+  assert.ok(inspectShellRedlinesAll('touch -r /outside/secret.file new-draft.txt').some(r => r.action === 'file_read' && r.targetPath === '/outside/secret.file'))
+  assert.ok(inspectShellRedlinesAll('touch --reference=/outside/secret.file new-draft.txt').some(r => r.action === 'file_read' && r.targetPath === '/outside/secret.file'))
+
+  // End-to-end runtime check via `autonomyGate`: all 3 vectors denied, benign workspace variants allowed!
+  const nowRef = { value: new Date(2026, 11, 21, 14, 0, 0).getTime() }
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-autonomy-r37-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const h = startHost(t, {
+    home,
+    nowRef,
+    team: makeTeam({
+      workspaceId: 'w1',
+      bots: { b1: { id: 'b1', sessionId: 'b1', name: 'Writer', role: 'Writer', model: 'deepseek/v4', instructions: '', autonomy: 'controlled', createdAt: 1 } },
+    }),
+  })
+  await h.rt.load()
+  delete h.rt.config.autonomyDispatcher
+  let exId = null
+  h.rt.deliver = async (opts) => { exId = opts.exchangeId; return opts.exchangeId }
+  writeFileSync(join(h.teamPath, 'README.md'), '# Repo\n', 'utf8')
+  const oldSec = (nowRef.value - 60 * 60_000) / 1000
+  utimesSync(join(h.teamPath, 'README.md'), oldSec, oldSec)
+  writeBotMemory(home, 'b1', '# Memory\n- TODO: Verify round-37 shell read fences [id: r37_ok; added: 2026-12-20]\n')
+  const sc = await h.rt.autonomyScan('b1')
+  await h.rt.autonomyAnswer({ id: sc.proposals[0].id, approve: true })
+  for (const fn of h.ctx.listeners.get('session/event') ?? []) {
+    fn({ id: 'b1' }, { type: 'turn/start', data: { turn: 1 } })
+    fn({ id: 'b1' }, { type: 'user/message', data: { source: { kind: 'bot', exchangeId: exId, role: 'autonomy-approved' } } })
+  }
+  const exec37 = (exec) => runAutonomyExec(h.ctx, exec)
+  assert.equal((await exec37({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'git blame --contents /etc/passwd README.md' } })).kind, 'deny')
+  assert.equal((await exec37({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'git grep -f /etc/passwd' } })).kind, 'deny')
+  assert.equal((await exec37({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'git diff -O/etc/passwd' } })).kind, 'deny')
+  assert.equal((await exec37({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'find -s /etc -maxdepth 2' } })).kind, 'deny')
+  assert.equal((await exec37({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'find -O3 -L .' } })).kind, 'deny')
+  assert.equal((await exec37({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'touch -r /etc/passwd new-draft.txt' } })).kind, 'deny')
+  assert.equal((await exec37({ agent: { id: 'b1' }, name: 'bash', arguments: { command: 'touch -r README.md new-draft.txt' } })).kind, 'allow', 'touch -r with in-workspace reference file MUST remain allowed')
+})

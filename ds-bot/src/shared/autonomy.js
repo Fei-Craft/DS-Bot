@@ -1783,28 +1783,55 @@ export function inspectShellRedlinesAll(command, {
     // 3. Guarded search / sort / tree / uniq primitives: block exec/write/symlink-follow flags, verify input & output files.
     if (headBase === 'find') {
       const findArgs = segTokens.slice(1)
-      if (findArgs.some(t => /^-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf|follow)$/i.test(t))) {
+      if (findArgs.some(t => /^-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprint0|fprintf|follow|files0-from)$/i.test(t) || /^-files0-from=/i.test(t))) {
         requests.push({ action: 'delete_user_data', reason: 'find_dynamic_exec_or_delete' })
         continue
       }
-      // Reject `-L` / `-H` symlink dereference flags before roots so symlinks inside workspace
-      // cannot be traversed out of the workspace; allow only `-P` (never follow symlinks).
-      let k = 0
-      let blockedFind = false
-      while (k < findArgs.length && (findArgs[k] === '-H' || findArgs[k] === '-L' || findArgs[k] === '-P')) {
-        if (findArgs[k] === '-L' || findArgs[k] === '-H') {
-          requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' })
-          blockedFind = true
-          break
-        }
-        k += 1
+      // Reject `-L` / `-H` symlink dereference flags anywhere in `findArgs`, and allow ONLY `-P`
+      // as a leading pre-path option (failing closed on BSD/GNU pre-path flags like `-s`, `-f`,
+      // `-E`, `-X`, `-d`, `-x`, `-O*`, `-D` that would otherwise bypass starting-path checks).
+      if (findArgs.some(t => t === '-L' || t === '-H')) {
+        requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' })
+        continue
       }
-      if (blockedFind) continue
+      const SAFE_FIND_START_PREDICATES = new Set([
+        '-name', '-iname', '-path', '-ipath', '-type', '-maxdepth', '-mindepth',
+        '-size', '-mtime', '-atime', '-ctime', '-mmin', '-amin', '-cmin',
+        '-empty', '-not', '-o', '-a', '(', '!',
+      ])
+      const FIND_REF_PATH_PREDICATES = new Set(['-newer', '-anewer', '-cnewer', '-samefile'])
+      let k = 0
+      while (k < findArgs.length && findArgs[k] === '-P') k += 1
+      let rootPathsCount = 0
+      let blockedFind = false
       while (k < findArgs.length) {
         const t = findArgs[k]
         if (t === '(' || t === '!' || t.startsWith('-')) break
         pushReadTarget(t)
+        rootPathsCount += 1
         k += 1
+      }
+      if (rootPathsCount === 0) {
+        if (k < findArgs.length && !SAFE_FIND_START_PREDICATES.has(findArgs[k])) {
+          requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' })
+          blockedFind = true
+        } else {
+          pushReadTarget(currentCwd || '.')
+        }
+      }
+      if (!blockedFind) {
+        for (let m = k; m < findArgs.length; m += 1) {
+          const t = findArgs[m]
+          if (FIND_REF_PATH_PREDICATES.has(t) || /^-newer[a-z]{2}$/i.test(t)) {
+            const ref = findArgs[m + 1]
+            if (!ref) {
+              requests.push({ action: 'delete_user_data', reason: 'unverified_read_flag' })
+              break
+            }
+            pushReadTarget(ref)
+            m += 1
+          }
+        }
       }
       continue
     }
@@ -2061,9 +2088,13 @@ export function inspectShellRedlinesAll(command, {
         ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_PUSH_VALUE_SHORT_FLAGS })
         : subcmd === 'grep'
           ? expandPosixShortFlags(rawGitRest, { valueFlags: GIT_GREP_VALUE_SHORT_FLAGS })
-          : (subcmd === 'clean' || subcmd === 'branch' || subcmd === 'tag')
-            ? expandPosixShortFlags(rawGitRest)
-            : rawGitRest
+          : subcmd === 'blame'
+            ? expandPosixShortFlags(rawGitRest, { valueFlags: new Set(['S', 'L', 'C', 'M']) })
+            : subcmd === 'ls-files'
+              ? expandPosixShortFlags(rawGitRest, { valueFlags: new Set(['x', 'X']) })
+              : (subcmd === 'clean' || subcmd === 'branch' || subcmd === 'tag')
+                ? expandPosixShortFlags(rawGitRest)
+                : rawGitRest
       if (subcmd === 'restore') {
         requests.push({ action: 'delete_user_data', reason: 'git_discard_changes' })
         continue
@@ -2161,8 +2192,18 @@ export function inspectShellRedlinesAll(command, {
         requests.push({ action: 'delete_user_data', reason: 'git_unverified_subcommand' })
         continue
       }
-      // Check `--output` / `--ext-diff` / `--textconv` / `--upload-pack` / `--receive-pack` / `--exec` / `git grep -O`
+      // Check `--output` / `--ext-diff` / `--textconv` / `--filters` / `--no-index` / `--upload-pack` /
+      // `--receive-pack` / `--exec` / `git grep -O` AND file-reading flags (`blame --contents`/`--ignore-revs-file`/`-S`,
+      // `grep -f`/`--file`, `diff`/`log`/`show`/`rev-list` `-O`/`--orderfile`, `--exclude-from`/`-X`, `--pathspec-from-file`).
       let blockedGitFlag = false
+      const validateGitReadPath = (val) => {
+        if (!val) {
+          requests.push({ action: 'delete_user_data', reason: 'git_unsafe_subcommand_flag' })
+          blockedGitFlag = true
+          return
+        }
+        pushReadTarget(val, 'git_read_flag', { baseDir: gitCwd })
+      }
       for (let k = 0; k < gitRest.length; k += 1) {
         const t = gitRest[k]
         if (t === '--') break
@@ -2172,7 +2213,12 @@ export function inspectShellRedlinesAll(command, {
           break
         }
         if (t === '--output') {
-          if (gitRest[k + 1]) pushGitTarget(gitRest[k + 1], gitCwd, 'git_output_write', { fullOverwrite: true })
+          if (!gitRest[k + 1]) {
+            requests.push({ action: 'delete_user_data', reason: 'git_unsafe_subcommand_flag' })
+            blockedGitFlag = true
+            break
+          }
+          pushGitTarget(gitRest[k + 1], gitCwd, 'git_output_write', { fullOverwrite: true })
           k += 1
           continue
         }
@@ -2180,7 +2226,80 @@ export function inspectShellRedlinesAll(command, {
           pushGitTarget(t.slice('--output='.length), gitCwd, 'git_output_write', { fullOverwrite: true })
           continue
         }
-        if (t === '--ext-diff' || t === '--textconv' || t === '--no-index' || t === '--upload-pack' || t.startsWith('--upload-pack=')
+        if (t === '--exclude-from' || t === '--pathspec-from-file') {
+          validateGitReadPath(gitRest[k + 1])
+          if (blockedGitFlag) break
+          k += 1
+          continue
+        }
+        if (t.startsWith('--exclude-from=') || t.startsWith('--pathspec-from-file=')) {
+          validateGitReadPath(t.slice(t.indexOf('=') + 1))
+          if (blockedGitFlag) break
+          continue
+        }
+        if (subcmd === 'blame') {
+          if (t === '--contents' || t === '--ignore-revs-file' || t === '-S') {
+            validateGitReadPath(gitRest[k + 1])
+            if (blockedGitFlag) break
+            k += 1
+            continue
+          }
+          if (t.startsWith('--contents=') || t.startsWith('--ignore-revs-file=')) {
+            validateGitReadPath(t.slice(t.indexOf('=') + 1))
+            if (blockedGitFlag) break
+            continue
+          }
+          if (t.startsWith('-S') && t.length > 2) {
+            validateGitReadPath(t.slice(2))
+            if (blockedGitFlag) break
+            continue
+          }
+        }
+        if (subcmd === 'grep') {
+          if (t === '-f' || t === '--file') {
+            validateGitReadPath(gitRest[k + 1])
+            if (blockedGitFlag) break
+            k += 1
+            continue
+          }
+          if (t.startsWith('--file=')) {
+            validateGitReadPath(t.slice('--file='.length))
+            if (blockedGitFlag) break
+            continue
+          }
+        }
+        if (subcmd === 'diff' || subcmd === 'log' || subcmd === 'show' || subcmd === 'rev-list') {
+          if (t === '-O' || t === '--orderfile') {
+            validateGitReadPath(gitRest[k + 1])
+            if (blockedGitFlag) break
+            k += 1
+            continue
+          }
+          if (t.startsWith('--orderfile=')) {
+            validateGitReadPath(t.slice('--orderfile='.length))
+            if (blockedGitFlag) break
+            continue
+          }
+          if (t.startsWith('-O') && t.length > 2) {
+            validateGitReadPath(t.slice(2))
+            if (blockedGitFlag) break
+            continue
+          }
+        }
+        if (subcmd === 'ls-files') {
+          if (t === '-X') {
+            validateGitReadPath(gitRest[k + 1])
+            if (blockedGitFlag) break
+            k += 1
+            continue
+          }
+          if (t.startsWith('-X') && t.length > 2) {
+            validateGitReadPath(t.slice(2))
+            if (blockedGitFlag) break
+            continue
+          }
+        }
+        if (t === '--ext-diff' || t === '--textconv' || t === '--filters' || t === '--no-index' || t === '--upload-pack' || t.startsWith('--upload-pack=')
           || t === '--receive-pack' || t.startsWith('--receive-pack=') || t === '--exec' || t.startsWith('--exec=')) {
           requests.push({ action: 'delete_user_data', reason: 'git_unsafe_subcommand_flag' })
           blockedGitFlag = true
@@ -2444,6 +2563,25 @@ export function inspectShellRedlinesAll(command, {
             if (powerShell) {
               requests.push({ action: 'delete_user_data', reason: 'unverified_pwsh_flag' })
               break
+            }
+            if (t === '-r' || t === '--reference') {
+              const refPath = touchArgs[k + 1]
+              if (!refPath) {
+                requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+                break
+              }
+              pushReadTarget(refPath, 'touch_reference_read')
+              k += 1
+              continue
+            }
+            if (t.startsWith('--reference=')) {
+              const refPath = t.slice('--reference='.length)
+              if (!refPath) {
+                requests.push({ action: 'delete_user_data', reason: 'unverified_write_flag' })
+                break
+              }
+              pushReadTarget(refPath, 'touch_reference_read')
+              continue
             }
             if (TOUCH_SAFE_BOOL_FLAGS.has(t)) continue
             if (TOUCH_SAFE_VALUE_FLAGS.has(t)) { k += 1; continue }
