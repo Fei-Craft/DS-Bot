@@ -2280,14 +2280,15 @@ test('require.async re-loads the owner bundle when another owner invalidated a s
   const { mod, sandbox } = loadBundleModule()
   let engineRuns = 0
   let chunkRuns = 0
+  let alphaRuns = 0
   let beta = null
   const loader = mod.createDshClientLoader({
     targetGlobal: sandbox,
     scriptLoader: async (url) => {
-      sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', chunk: 'client.render.js', factory: () => { chunkRuns += 1; return { render: () => 'rendered' } } })
-      sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', factory: (require) => { engineRuns += 1; const renderChunk = require('./client.render.js'); return { render: () => renderChunk.render() } } })
       if (url.includes('alpha')) {
-        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: (require) => ({ apply() { require('dsh-shared-engine') } }) })
+        sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', chunk: 'client.render.js', factory: () => { chunkRuns += 1; return { render: () => 'rendered' } } })
+        sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', factory: (require) => { engineRuns += 1; const renderChunk = require('./client.render.js'); return { render: () => renderChunk.render() } } })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: (require) => { alphaRuns += 1; return { apply() { require('dsh-shared-engine') } } } })
       }
       if (url.includes('beta')) {
         sandbox.__ModuleLoader__.load({ id: 'beta', factory: (require) => { beta = { loadShared: () => require.async('dsh-shared-engine') }; return { apply() {} } } })
@@ -2306,8 +2307,76 @@ test('require.async re-loads the owner bundle when another owner invalidated a s
   loader.invalidate('alpha')
   const engine = await beta.loadShared()
   assert.equal(engine.render(), 'rendered')
-  assert.equal(engineRuns, 2, 'require.async re-ran the owner bundle to re-register the evicted sibling')
+  assert.equal(engineRuns, 2, 'require.async re-ran the bundle that registered the evicted sibling')
   assert.equal(chunkRuns, 2)
+  assert.equal(alphaRuns, 1, 'replaying the alpha bundle for the sibling does not resurrect its invalidated main module')
+  loader.dispose()
+})
+
+test('invalidate during an in-flight script load drops the stale registration', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let release
+  let loads = 0
+  const applied = []
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      loads += 1
+      if (loads === 1) {
+        await new Promise((resolve) => { release = resolve })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() { applied.push('old') } }) })
+        return
+      }
+      sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() { applied.push('new') } }) })
+    },
+  })
+  const descriptor = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }
+  const stale = loader.loadDshClientPlugin(descriptor, {})
+  for (let i = 0; i < 100 && !release; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(release, 'the script load started')
+  loader.invalidate('alpha')
+  release()
+  await assert.rejects(stale, /invalidated while loading/)
+
+  const install = await loader.loadDshClientPlugin(descriptor, {})
+  assert.equal(loads, 2, 'the dropped stale registration did not let the next load skip its script')
+  install(makeFakeCtx('alpha'))
+  assert.deepEqual(applied, ['new'])
+  loader.dispose()
+})
+
+test('a stale script load cannot overwrite the factory registered by a newer load', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let release
+  let loads = 0
+  const applied = []
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      loads += 1
+      if (loads === 1) {
+        await new Promise((resolve) => { release = resolve })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() { applied.push('old') } }) })
+        return
+      }
+      sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() { applied.push('new') } }) })
+    },
+  })
+  const descriptor = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }
+  const stale = loader.loadDshClientPlugin(descriptor, {})
+  for (let i = 0; i < 100 && !release; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(release, 'the script load started')
+  loader.invalidate('alpha')
+
+  const install = await loader.loadDshClientPlugin(descriptor, {})
+  assert.equal(loads, 2)
+  install(makeFakeCtx('alpha'))
+  assert.deepEqual(applied, ['new'])
+
+  release()
+  await assert.rejects(stale, /invalidated while loading/)
+  install(makeFakeCtx('alpha'))
+  assert.deepEqual(applied, ['new', 'new'], 'the stale bundle did not overwrite the newer factory')
   loader.dispose()
 })
 

@@ -1061,6 +1061,26 @@ export function createDshClientLoader({
     return false
   }
   const bundleUrls = new Map()
+  // Bumped by invalidate(): a script load that started under an older generation
+  // must not write factories back into the shared map when it finishes late.
+  const ownerGenerations = new Map()
+  const generationOf = (ownerId) => ownerGenerations.get(ownerId) ?? 0
+  // Which bundle URL registered a shared sibling via __ModuleLoader__.load.
+  // moduleId -> { ownerId, bundleUrl, generation }
+  const siblingRegistrars = new Map()
+  // Script loads tied to an owner: { ownerId, generation, url, onlyModuleId? }
+  const loadContexts = new Set()
+  let currentLoadContext = null
+  const contextForRegistration = (registration) => {
+    if (currentLoadContext) return currentLoadContext
+    if (loadContexts.size === 0) return null
+    if (loadContexts.size === 1) return loadContexts.values().next().value
+    const ownerId = stripClientSuffix(registration.id)
+    const active = Array.from(loadContexts)
+    const own = active.filter(context => context.ownerId === ownerId)
+    const pool = own.length > 0 ? own : active
+    return pool[pool.length - 1]
+  }
 
   // One ThemeRuntime for the whole client composition: every plugin's ctx.theme
   // is a facade over this shared instance, so a theme set by one plugin is seen
@@ -1200,11 +1220,24 @@ export function createDshClientLoader({
     if (registration.chunk !== undefined && !CLIENT_CHUNK_RE.test(registration.chunk)) {
       throw new Error(`dsh-bridge: invalid package-local chunk ${JSON.stringify(registration.chunk)}`)
     }
+    const context = contextForRegistration(registration)
+    if (context) {
+      // A load whose owner was invalidated (or superseded) must not write
+      // factories back into the shared map when its script finishes late.
+      if (context.generation !== generationOf(context.ownerId)) return
+      if (context.onlyModuleId !== undefined && ownerId !== context.onlyModuleId) return
+    }
     const key = registration.chunk === undefined ? ownerId : `${ownerId}/${registration.chunk}`
     const deps = Array.isArray(registration.deps)
       ? registration.deps.filter(item => typeof item === 'string' && item !== '')
       : []
     factories.set(key, { factory: registration.factory, meta: registration.meta, deps })
+    if (context && ownerId !== context.ownerId) {
+      // A bundle can register sibling subpackages besides its own module. Record
+      // which bundle registered the sibling so require.async can reload it later.
+      rememberSibling(context.ownerId, ownerId)
+      siblingRegistrars.set(ownerId, { ownerId: context.ownerId, bundleUrl: context.url, generation: context.generation })
+    }
   }
 
   const installGlobalLoader = () => {
@@ -1312,11 +1345,24 @@ export function createDshClientLoader({
     return seedsPromise
   }
 
-  const loadScriptOnce = (url) => {
+  const loadScriptOnce = (url, scope = null) => {
     let pending = pendingScripts.get(url)
     if (!pending) {
-      pending = Promise.resolve().then(() => scriptLoader(url)).finally(() => {
-        pendingScripts.delete(url)
+      const context = scope
+        ? { ownerId: scope.ownerId, generation: generationOf(scope.ownerId), url, onlyModuleId: scope.onlyModuleId }
+        : null
+      if (context) loadContexts.add(context)
+      pending = Promise.resolve().then(() => {
+        if (!context) return scriptLoader(url)
+        currentLoadContext = context
+        try {
+          return scriptLoader(url)
+        } finally {
+          if (currentLoadContext === context) currentLoadContext = null
+        }
+      }).finally(() => {
+        if (context) loadContexts.delete(context)
+        if (pendingScripts.get(url) === pending) pendingScripts.delete(url)
       })
       pendingScripts.set(url, pending)
     }
@@ -1324,6 +1370,7 @@ export function createDshClientLoader({
   }
 
   const materialize = (key, ownerId, seeds, inject = null, sibling = false, moduleId = ownerId) => {
+    const ownerGeneration = generationOf(ownerId)
     const cache = sibling ? siblingCacheFor(ownerId) : loadCache
     const cached = cache.get(key)
     if (cached !== undefined) {
@@ -1388,7 +1435,7 @@ export function createDshClientLoader({
         const desc = descriptors.get(moduleId) ?? descriptors.get(ownerId)
         if (!factories.has(chunkKey) && !cache.has(chunkKey)) {
           const chunkUrl = resolveChunkUrl(desc, chunkFile)
-          await loadScriptOnce(chunkUrl)
+          await loadScriptOnce(chunkUrl, { ownerId })
           if (!factories.has(chunkKey)) {
             throw new Error(`dsh-bridge: chunk ${chunkUrl} loaded without registering "${chunkKey}"`)
           }
@@ -1425,13 +1472,21 @@ export function createDshClientLoader({
           return requireFn(spec)
         } catch (error) {
           // require.async is DSH's dynamic import. Another owner's invalidate may have
-          // evicted a shared sibling factory; re-run this owner's bundle script so its
-          // __ModuleLoader__.load calls re-register the sibling, then retry once.
+          // evicted a shared sibling factory; re-run the bundle that registered it so
+          // its __ModuleLoader__.load calls re-register the sibling, then retry once.
+          // A stale require closure (this owner itself was invalidated) must not retry.
           const normalized = typeof spec === 'string' ? stripClientSuffix(spec) : ''
-          const bundleUrl = bundleUrls.get(ownerId)
-          if (normalized && bundleUrl && !factories.has(normalized)) {
-            await loadScriptOnce(bundleUrl)
-            if (factories.has(normalized)) return requireFn(spec)
+          if (normalized && generationOf(ownerId) === ownerGeneration && !factories.has(normalized)) {
+            const bundleUrl = bundleUrls.get(ownerId)
+            if (bundleUrl) {
+              await loadScriptOnce(bundleUrl, { ownerId })
+              if (factories.has(normalized)) return requireFn(spec)
+            }
+            const registrar = siblingRegistrars.get(normalized)
+            if (registrar && registrar.bundleUrl) {
+              await loadScriptOnce(registrar.bundleUrl, { ownerId: registrar.ownerId, onlyModuleId: normalized })
+              if (factories.has(normalized)) return requireFn(spec)
+            }
           }
           throw error
         }
@@ -1455,6 +1510,13 @@ export function createDshClientLoader({
   const invalidate = (packageName) => {
     const normalized = stripClientSuffix(packageName)
     if (!normalized) return
+    // Bump this owner's generation so in-flight script loads started before the
+    // invalidation cannot write factories back into the shared map afterwards.
+    ownerGenerations.set(normalized, generationOf(normalized) + 1)
+    bundleUrls.delete(normalized)
+    for (const context of Array.from(loadContexts)) {
+      if (context.ownerId === normalized) pendingScripts.delete(context.url)
+    }
     for (const key of Array.from(factories.keys())) {
       if (key === normalized || key.startsWith(`${normalized}/client.`)) factories.delete(key)
     }
@@ -1729,13 +1791,21 @@ export function createDshClientLoader({
     descriptors.set(ownerId, descriptor)
     const bundleUrl = url || descriptor?.url || ''
     if (bundleUrl) bundleUrls.set(ownerId, bundleUrl)
+    const loadGeneration = generationOf(ownerId)
+    const assertCurrentGeneration = () => {
+      if (generationOf(ownerId) !== loadGeneration) {
+        throw new Error(`dsh-bridge: plugin "${ownerId}" was invalidated while loading`)
+      }
+    }
 
     const seeds = await getSeeds()
+    assertCurrentGeneration()
     const inject = resolveInjectModules(descriptor?.dshInject, ownerId, seeds)
     if (!factories.has(ownerId) && !loadCache.has(ownerId)) {
       const targetUrl = url || descriptor.url
       if (!targetUrl) throw new Error(`dsh-bridge: plugin "${ownerId}" has no bundle URL`)
-      await loadScriptOnce(targetUrl)
+      await loadScriptOnce(targetUrl, { ownerId })
+      assertCurrentGeneration()
       if (!factories.has(ownerId) && !loadCache.has(ownerId)) {
         throw new Error(`dsh-bridge: bundle ${targetUrl} loaded without registering "${ownerId}" via __ModuleLoader__.load`)
       }
