@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { classifyCommand, install, parsePatchOperations, splitPatchDeletes } from '../src/host/recycle-bin.js'
+import { classifyCommand, install, parsePatchOperations, rootedDeleteEntry, splitPatchDeletes } from '../src/host/recycle-bin.js'
 
 function harness({ enabled = true, bot = true, extras = [], home, sessionFolder, approval, sandboxPolicy, readOnly, inScheduledCheck, outcome = 'allowed-once', localAgent = false, extraDirsOfSession, readSessionHeader, resolveAgent, isLocalAgentSession, platform, guarded, pastOwners, state } = {}) {
   if (home === undefined) home = mkdtempSync(join(tmpdir(), 'ds-bot-trash-'))
@@ -1609,7 +1609,8 @@ test('nested PowerShell classifies the full command and refuses opaque script so
 
 test('shell wrappers classify the actual command and its arguments', () => {
   for (const command of ['env -iu NAME rm notes.txt', 'env -iuNAME rm notes.txt', 'nice --adjustment 1 rm notes.txt',
-    'time -p rm notes.txt', 'time -- rm notes.txt', '/usr/bin/time -f %e rm notes.txt', 'timeout .5 rm notes.txt']) {
+    'time -p rm notes.txt', 'time -- rm notes.txt', '/usr/bin/time -f %e rm notes.txt', 'timeout .5 rm notes.txt',
+    'timeout 1 -- rm notes.txt', 'timeout --preserve-status 5 -- rm notes.txt']) {
     assert.deepEqual(classifyCommand(command).ops[0].paths, ['notes.txt'], command)
   }
   for (const command of ['coproc echo hello', 'coproc { echo hello; }', 'env -iu', 'env -iz echo hello', 'env -iC sub rm notes.txt',
@@ -1617,8 +1618,12 @@ test('shell wrappers classify the actual command and its arguments', () => {
     assert.equal(classifyCommand(command).action, 'refuse', command)
   }
   for (const command of ['env -iu NAME echo hello', 'env -iC sub echo hello', 'env -iS "echo" hello',
-    'nice --adjustment 1 echo hello', 'time -f %e echo hello', 'time -f %e rm notes.txt', 'timeout .5 echo hello']) {
+    'nice --adjustment 1 echo hello', 'time -f %e echo hello', 'time -f %e rm notes.txt', 'timeout .5 echo hello',
+    "bash -c 'time -f %e rm notes.txt'"]) {
     assert.equal(classifyCommand(command).action, 'passthrough', command)
+  }
+  for (const command of ["sh -c 'time -f %e rm notes.txt'", "dash -c 'time -f %e rm notes.txt'"]) {
+    assert.deepEqual(classifyCommand(command).ops[0].paths, ['notes.txt'], command)
   }
 })
 
@@ -1642,6 +1647,14 @@ test('nested shell command operands follow shell flags and the end-of-options ma
     assert.equal(classifyCommand(command).action, 'refuse', command)
   }
   assert.equal(classifyCommand("bash -c -e 'echo hello'").action, 'passthrough')
+  for (const command of ["bash -c -n 'rm notes.txt'", "bash -c -o noexec 'rm notes.txt'", "bash -n -c 'rm notes.txt'",
+    "bash -cn 'rm notes.txt'", "sh -c -n 'rm notes.txt'"]) {
+    assert.equal(classifyCommand(command).action, 'passthrough', command)
+  }
+  for (const command of ["bash -c +n 'rm notes.txt'", "bash -n +n -c 'rm notes.txt'", "bash -o noexec +o noexec -c 'rm notes.txt'",
+    "bash +o noexec -c 'rm notes.txt'"]) {
+    assert.deepEqual(classifyCommand(command).ops[0].paths, ['notes.txt'], command)
+  }
 })
 
 test('stdin code requires a checked source, but stdin data stays on the real tool', () => {
@@ -1677,6 +1690,10 @@ test('conditional and asynchronous command lists do not batch delete operations'
 test('unquoted brace expansions are refused but literal brace filenames are allowed', () => {
   for (const path of ['file{1,2}.txt', '{a,b}', 'file{1..3}.txt', "file{'a',b}.txt"]) {
     assert.match(classifyCommand(`rm -f ${path}`).reason, /brace expansions/, path)
+  }
+  for (const command of ['r{m,} notes.txt', '{rm,true} notes.txt']) {
+    assert.equal(classifyCommand(command).action, 'refuse', command)
+    assert.match(classifyCommand(command).reason, /brace expansions/, command)
   }
   for (const path of ["'file{1,2}.txt'", 'file\\{1,2\\}.txt', 'file{1\\,2}.txt']) {
     assert.deepEqual(classifyCommand(`rm -f ${path}`).ops[0].paths, ['file{1,2}.txt'], path)
@@ -1823,4 +1840,13 @@ test('non-foreground tools return their own result schema, and terminal_open ref
   assert.equal(opened.value?.kind, undefined)
   assert.match(opened.error.message, /cannot carry a delete command/)
   assert.equal(existsSync(openFile), true)
+})
+
+test('a Windows drive-less absolute path with .. keeps the working drive or UNC share', () => {
+  assert.equal(rootedDeleteEntry('\\', 'D:\\work'), 'D:\\')
+  assert.equal(rootedDeleteEntry('/', 'E:/work/sub'), 'E:/')
+  assert.equal(rootedDeleteEntry('\\', '\\\\server\\share\\folder'), '\\\\server\\share\\')
+  assert.equal(rootedDeleteEntry('D:\\', 'C:\\other'), 'D:\\')
+  assert.equal(rootedDeleteEntry('/', '/tmp/work'), '/')
+  assert.equal(rootedDeleteEntry('', 'D:\\work'), 'D:\\work')
 })

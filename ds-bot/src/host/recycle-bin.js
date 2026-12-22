@@ -819,7 +819,8 @@ function peel(tokens, tool) {
       }
       if (i >= tokens.length || !/^(?:\d|\.\d)/.test(tokens[i].text)) return { problem: 'a timeout duration is not literal' }
       i += 1
-      return { name, rest: tokens.slice(i) }
+      const rest = tokens.slice(i)
+      return { name, rest: rest[0]?.text === '--' ? rest.slice(1) : rest }
     }
     if (name === 'env') {
       i += 1
@@ -905,9 +906,11 @@ function nestedScriptSource(name, rest) {
   }
   let stdin = false
   let hasCommand = false
+  let noexec = false
   const missing = { problem: 'a nested shell is missing its command operand' }
-  const operand = token => hasCommand ? (token === undefined ? missing : { token })
-    : { stdin: stdin || stdinScriptOperand(token), process: token?.process }
+  const finish = source => (noexec ? { ...source, noexec: true } : source)
+  const operand = token => finish(hasCommand ? (token === undefined ? missing : { token })
+    : { stdin: stdin || stdinScriptOperand(token), process: token?.process })
   for (let i = 0; i < rest.length; i += 1) {
     const token = rest[i]
     const { text } = token
@@ -917,23 +920,32 @@ function nestedScriptSource(name, rest) {
       if (rest[++i] === undefined) return { problem: `missing value for nested shell option ${text}` }
       continue
     }
-    if (text === '--help' || text === '--version') return {}
+    if (text === '--help' || text === '--version') return finish({})
     if (/^--(?:debugger|dump-po-strings|dump-strings|login|noediting|noprofile|norc|posix|pretty-print|restricted|verbose)$/.test(text)) continue
     if (!text.startsWith('-') && !text.startsWith('+')) return operand(token)
     const attached = /^-[a-zA-Z]*?c([\s\S]+)$/.exec(text)
-    if (attached !== null && token.quoteAt === text.length - attached[1].length) return { token: { ...token, text: attached[1] } }
+    if (attached !== null && token.quoteAt === text.length - attached[1].length) {
+      const cluster = text.slice(1, text.length - attached[1].length)
+      if (cluster.includes('n')) noexec = true
+      return finish({ token: { ...token, text: attached[1] } })
+    }
     const shortFlags = /^[+-]([abcefghiklmnoprstuvxBCEHOPT]+)$/.exec(text)
     if (shortFlags === null) {
       return { problem: `unsupported nested shell option ${text}` }
     }
     const flags = shortFlags[1]
-    if (text.startsWith('-')) {
+    const enable = text.startsWith('-')
+    if (flags.includes('n')) noexec = enable
+    if (enable) {
       hasCommand ||= flags.includes('c')
       stdin ||= flags.includes('s')
     }
-    if (/[oO]$/.test(flags) && rest[i + 1] !== undefined && !/^[+-]/.test(rest[i + 1].text)) i += 1
+    if (/[oO]$/.test(flags) && rest[i + 1] !== undefined && !/^[+-]/.test(rest[i + 1].text)) {
+      if (flags.endsWith('o') && rest[i + 1].text === 'noexec') noexec = enable
+      i += 1
+    }
   }
-  return hasCommand ? missing : { stdin: true }
+  return hasCommand ? finish(missing) : finish({ stdin: true })
 }
 
 function stdinScriptOperand(token) {
@@ -1837,7 +1849,8 @@ function classifySegment(segment, tool, depth) {
       ?? refuse('a command name is not literal, so it was not run')
   }
   if (name === 'timeout') {
-    const inner = classifySegment({ ...segment, tokens: rest }, tool, depth + 1)
+    const innerTokens = rest[0]?.text === '--' ? rest.slice(1) : rest
+    const inner = classifySegment({ ...segment, tokens: innerTokens }, tool, depth + 1)
     return refuseSubstitutions(segmentParts(segment), tool, depth) ?? inner
   }
   if (name === 'coproc') return refuse('an asynchronous coprocess was not run')
@@ -1893,20 +1906,24 @@ function classifySegment(segment, tool, depth) {
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if (NESTED_SHELLS.has(name)) {
-    const nestedTool = name === 'pwsh' || name === 'powershell' ? 'pwsh' : name === 'cmd' ? 'cmd' : 'bash'
+    const nestedTool = name === 'pwsh' || name === 'powershell' ? 'pwsh' : name === 'cmd' ? 'cmd' : name
     const source = nestedScriptSource(name, rest)
     if (source.problem) return refuse(source.problem)
     if (source.process || (source.stdin && stdin?.opaqueInput)) return refuse('nested shell code from a pipe or file could not be checked, so it was not run')
     const hidden = refuseSubstitutions(segmentParts(segment), tool, depth)
     if (hidden) return hidden
-    if (source.stdin && stdin?.heredoc && classifyCommand(stdin.heredoc.text, { tool: nestedTool }, depth + 1).action !== 'passthrough') {
-      return refuse('a nested shell here-document contains a delete or is not literal, so it was not run')
+    const syntaxOnly = inner => (source.noexec === true && inner.action === 'trash' ? passthrough() : inner)
+    if (source.stdin && stdin?.heredoc) {
+      const heredoc = classifyCommand(stdin.heredoc.text, { tool: nestedTool }, depth + 1)
+      if (syntaxOnly(heredoc).action !== 'passthrough') {
+        return refuse('a nested shell here-document contains a delete or is not literal, so it was not run')
+      }
     }
     const scriptToken = source.token ?? (source.stdin && stdin?.herestring ? stdin : undefined)
     if (scriptToken?.text === undefined) return passthrough()
     if (scriptToken.opaque === true) return refuse('a quoted string could not be read literally, so it was not run')
     if (scriptToken.open === true) return refuse('a command substitution was not closed, so it was not run')
-    const inner = classifyCommand(scriptToken.text, { tool: nestedTool }, depth + 1)
+    const inner = syntaxOnly(classifyCommand(scriptToken.text, { tool: nestedTool }, depth + 1))
     if (inner.action !== 'passthrough') return inner
     if (nestedTool !== 'cmd' && !literalCommandWords(scriptToken.text, nestedTool)) {
       return refuse('a nested shell script is not literal, so it was not run')
@@ -1918,6 +1935,7 @@ function classifySegment(segment, tool, depth) {
   }
   const hidden = refuseSubstitutions(segmentParts(segment), tool, depth)
   if (hidden !== undefined) return hidden
+  if (peeled.token?.braceExpansion) return refuse('brace expansions are not moved; pass one explicit path at a time')
   if (!DELETE_VERBS.has(name)) return passthrough()
   const style = shellStyle(tool, name, rest)
   if (style === 'ps') return parsePowerShell(rest)
@@ -2143,6 +2161,20 @@ async function isBotExec(rt, exec) {
   return (await rootBotSessionId(rt, exec)) !== undefined
 }
 
+// A Windows path that starts with `\` or `/` is absolute on the current drive
+// or UNC share. `path.parse` reports that as a root of `\` / `/` and drops the
+// drive in `base`, so the `..` walk would look on the host drive instead.
+export function rootedDeleteEntry(root, base) {
+  if (!root) return base
+  if (root !== '\\' && root !== '/') return root
+  const text = String(base ?? '')
+  const drive = /^[A-Za-z]:[\\/]/.exec(text)
+  if (drive) return drive[0]
+  const unc = /^\\\\[^\\/]+[\\/][^\\/]+/.exec(text)
+  if (unc) return /[\\/]$/.test(unc[0]) ? unc[0] : `${unc[0]}\\`
+  return root
+}
+
 async function resolveDeletePath(base, path) {
   const separator = sep === '\\' ? /[\\/]/ : '/'
   const parts = path.split(separator)
@@ -2150,7 +2182,7 @@ async function resolveDeletePath(base, path) {
 
   const { root } = parse(path)
   if (root && !isAbsolute(path)) throw new Error('use a full path instead of a drive-relative path containing ..')
-  let entry = root || base
+  let entry = rootedDeleteEntry(root, base)
   for (const part of (root ? path.slice(root.length).split(separator) : parts)) {
     if (part === '..') {
       const parent = dirname(entry)
