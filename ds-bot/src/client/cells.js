@@ -4,7 +4,8 @@ import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from '../shared/inks.js'
 import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, messageClock } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
-import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon } from './icons.js'
+import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
+import { speechController } from './speech.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { ChangesCard } from './changes-card.js'
 import { SideAppCard } from './side-app-card.js'
@@ -109,6 +110,7 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && a.textInteractionSource === b.textInteractionSource
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
+  && a.roster?.prefs?.deepseekServices === b.roster?.prefs?.deepseekServices
 
 // `lead` (a sender avatar in group chats) sits beside the last bubble, in the same
 // row, so it lines up with the bubble whether or not reactions hang below it.
@@ -207,6 +209,7 @@ const sameBubble = (a, b) => a.text === b.text
   && a.textInteractionSource === b.textInteractionSource
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
+  && a.roster?.prefs?.deepseekServices === b.roster?.prefs?.deepseekServices
 
 // `lang` is compared in `sameBubble` to invalidate memoization on language switches;
 // `mdLabels()` is already content-addressed per language so Bubble reads it directly.
@@ -273,7 +276,7 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
         control ? h('div', { className: 'bt-fold-body' }, area) : area,
         control),
       h(ReplyGuide, { box: bubble, active: !live && !folded }),
-      live ? null : h(MessageTools, { text: folded ? text : shown, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : undefined, actions, open: toolsOpen })),
+      live ? null : h(MessageTools, { text: folded ? text : shown, fullText: text, msgKey: key ?? `${sessionId ?? ''}:${index}`, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, roster, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : undefined, actions, open: toolsOpen })),
     picked.length ? h('div', { className: 'bt-reacts' }, picked.map(emoji => h('button', {
       key: emoji, type: 'button', className: 'bt-react', 'aria-label': t('Remove reaction {emoji}', { emoji }), onClick: () => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys),
     }, emoji))) : null)
@@ -302,9 +305,44 @@ function useDismiss(open, close, refs) {
   useEscape(() => close(true), open, { priority: ESCAPE_PRIORITY.MENU })
 }
 
-// The hover toolbar beside a reply bubble: Add reaction, Reply, More. `open` is
+// Single-message read-aloud toggle shared by Bot bubbles (MessageTools) and
+// Classic assistant rows. Uses the app-wide speechController so only one message
+// (or Live session) speaks at a time.
+const hasSpeakableText = text => typeof text === 'string' && text.replace(/```[\s\S]*?```/g, ' ').replace(/[*_`#>|~[\]()]/g, ' ').trim() !== ''
+
+export function ReadAloudButton({ readKey, text, roster, actions, className = 'bt-tool', hoverGroup = MSG_TOOLS_HOVER_GROUP, disabled = false }) {
+  const [playback, setPlayback] = useState(() => speechController.getSnapshot())
+  useEffect(() => {
+    setPlayback(speechController.getSnapshot())
+    return speechController.subscribe(() => setPlayback(speechController.getSnapshot()))
+  }, [])
+  const speakable = useMemo(() => hasSpeakableText(text), [text])
+  if (!speakable) return null
+  const active = playback.activeKey === readKey && playback.status !== 'idle'
+  const label = active ? t('Stop reading') : t('Read aloud')
+  const toggle = () => {
+    speechController.toggleMessage({
+      key: readKey,
+      text,
+      prefs: roster?.prefs,
+      synthesizeSpeech: actions?.synthesizeSpeech,
+      onError: message => actions?.notice?.(t(message), { tone: 'warn' }),
+    })
+  }
+  const btn = h('button', {
+    type: 'button',
+    className,
+    'data-reading': active ? '' : undefined,
+    'aria-label': label,
+    'aria-pressed': active,
+    onClick: toggle,
+  }, active ? h(StopIcon) : h(VolumeIcon))
+  return hoverGroup ? h(HoverTip, { label, group: hoverGroup, disabled }, btn) : btn
+}
+
+// The hover toolbar beside a reply bubble: Read aloud, Add reaction, Reply, More. `open` is
 // the touch fallback: a tap on the bubble toggles it (see Bubble).
-function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
+function MessageTools({ text, fullText = text, msgKey, name, sessionId, roster, react, actions, open: tapped }) {
   // The anchor element is kept, not its rect: the visible viewport can move
   // (on-screen keyboard) while the popover is open.
   const [panel, setPanel] = useState(null)
@@ -362,6 +400,7 @@ function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
   }
   const item = (label, Icon, run) => h('button', { key: label, type: 'button', role: 'menuitem', onClick: () => { close(true); run() } }, h(Icon), label)
   return h('div', { ref: tools, className: 'bt-tools', 'data-open': panel !== null || tapped || undefined },
+    h(ReadAloudButton, { readKey: msgKey ?? `msg:${sessionId ?? ''}:${name}:${text.slice(0, 24)}`, text: fullText, roster, actions, disabled: panel !== null }),
     react ? h(HoverTip, { label: t('Add reaction'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
       h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Add reaction'), 'aria-expanded': panel?.kind === 'react', onClick: event => open('react', event) }, h(SmileIcon))) : null,
     sessionId ? h(HoverTip, { label: t('Reply'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
@@ -958,7 +997,7 @@ function earlierCursorKey(cursor) {
 // The earlier parts of a Bot's own chat, above its current part as one conversation.
 // Pages load from the host as the user scrolls up; a thin line marks where each
 // part begins, the last one where the current part begins.
-export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
+export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null, onProgrammaticScroll = null }) {
   const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards)
   const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null
   const partIndexFor = (cursor) => {
@@ -1109,10 +1148,17 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
     // the "further back" hint immediately instead of waiting for maxDurationMs.
     return undefined
   }, [jumpState, view, sessionId])
+  const onProgrammaticScrollRef = useRef(onProgrammaticScroll)
+  onProgrammaticScrollRef.current = onProgrammaticScroll
   useLayoutEffect(() => {
     const pending = restore.current
     restore.current = null
-    if (pending) pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd
+    if (pending) {
+      const beforeTop = pending.scroller.scrollTop
+      pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd
+      const applied = pending.scroller.scrollTop - beforeTop
+      if (applied !== 0) onProgrammaticScrollRef.current?.(applied)
+    }
   }, [view.pages])
   useEffect(() => {
     const node = top.current
@@ -1133,6 +1179,38 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scro
     ...current,
     pages: current.pages.map(page => ({ ...page, btw: page.btw.filter(card => card?.id !== cardId) })),
   })), [])
+  const viewRef = useRef(view)
+  viewRef.current = view
+  const loadRef = useRef(load)
+  loadRef.current = load
+  if (restoreRef) {
+    restoreRef.current = {
+      sessionId,
+      loading: view.loading || view.sessionId !== sessionId,
+      failed: view.failed && view.sessionId === sessionId,
+      hasMore: view.sessionId === sessionId && Boolean(view.cursor),
+      isBusy: () => busy.current,
+      loadMore: () => {
+        const cur = viewRef.current
+        if (busy.current || cur.sessionId !== sessionId || cur.loading || cur.failed || !cur.cursor) return false
+        loadRef.current(cur.cursor)
+        return true
+      },
+    }
+  }
+  useEffect(() => {
+    if (typeof onRestoreState === 'function') {
+      onRestoreState({
+        sessionId,
+        loading: view.loading || view.sessionId !== sessionId,
+        failed: view.failed && view.sessionId === sessionId,
+        hasMore: view.sessionId === sessionId && Boolean(view.cursor),
+      })
+    }
+  }, [sessionId, view.sessionId, view.loading, view.failed, view.cursor, view.pages, onRestoreState])
+  useEffect(() => () => {
+    if (restoreRef?.current?.sessionId === sessionId) restoreRef.current = null
+  }, [sessionId, restoreRef])
   const { items, hasContent } = earlierItems(view.pages, view)
   return h('div', { className: 'bt-earlier', role: 'feed', 'aria-label': t('Earlier messages'), 'aria-busy': view.loading },
     h('div', { ref: top, className: 'bt-earlier-top' },
@@ -1748,10 +1826,18 @@ export function NewDivider() {
 
 export function TurnProcessCell({ node, sessionId, turnProcess, useRoster, useUi, useTurnClock, actions }) {
   const open = turnProcess === undefined || !turnProcess.foldable || turnProcess.open
-  useEffect(() => {
-    if (!open) turnProcess.setOpen(true)
-  }, [open, turnProcess])
   const turn = node?.location?.turn?.turn ?? node?.data?.turn
+  const turnKey = `${sessionId ?? ''}:${turn ?? node?.key ?? ''}`
+  const openedKeyRef = useRef(null)
+  useEffect(() => {
+    if (open) {
+      if (openedKeyRef.current === turnKey) openedKeyRef.current = null
+      return
+    }
+    if (openedKeyRef.current === turnKey) return
+    openedKeyRef.current = turnKey
+    turnProcess.setOpen(true)
+  }, [open, turnProcess, turnKey])
   const start = node?.location?.turn?.start?.time
   const hidden = useRoster(roster => isHiddenTurn(roster, sessionId, turn))
   // Exchange turns hide their replies but still show their trigger chip, so their start
