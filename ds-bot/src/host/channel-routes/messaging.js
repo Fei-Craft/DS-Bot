@@ -1,5 +1,6 @@
 // Messaging (send, stage-image, stage-file), question/view cards, and btw/side chat channel routes.
 import { randomUUID } from 'node:crypto'
+import { formatLiveContextHeader } from '../live-realtime.js'
 
 export function messagingRoutes(rt, ch) {
   const { ctx } = rt
@@ -153,6 +154,8 @@ export function messagingRoutes(rt, ch) {
             ...(entry.name ? { name: entry.name } : {}),
           })))
           const rawTimeZone = typeof body.timeZone === 'string' ? body.timeZone.trim() : ''
+          const liveHeader = formatLiveContextHeader(body.liveContext)
+          const promptText = text === '' ? '' : (liveHeader ? `${liveHeader}${text}` : text)
           delivered = await rt.sendUser({
             sessionId: body.sessionId,
             requestId,
@@ -162,7 +165,7 @@ export function messagingRoutes(rt, ch) {
             mode,
             ...(rawTimeZone !== '' ? { timeZone: rawTimeZone } : {}),
             content: [
-              ...(text === '' ? [] : [{ type: 'text', text }]),
+              ...(promptText === '' ? [] : [{ type: 'text', text: promptText }]),
               ...imageBlocks,
             ],
             ...(files.length > 0 ? { files } : {}),
