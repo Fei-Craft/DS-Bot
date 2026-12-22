@@ -36,12 +36,13 @@ export function workerJobOutcome(turn, events) {
   const pending = new Set()
   for (const event of turn) {
     if (event.type === 'job/registered' && event.data?.jobId) pending.add(event.data.jobId)
-    if (event.type === 'job/settled') pending.delete(event.data?.jobId)
   }
   if (!pending.size) return
   let failed = 0
   let uncertain = false
-  for (let i = events.lastIndexOf(turn.at(-1)) + 1; i < events.length && pending.size; i++) {
+  // The launch result only proves acceptance. A job can finish while the
+  // model is still composing its answer, as well as after turn/end.
+  for (let i = events.lastIndexOf(turn[0]) + 1; i < events.length && pending.size; i++) {
     const { type, data } = events[i]
     if (type !== 'job/settled' || !pending.delete(data?.jobId)) continue
     if (data.producerReported === false || data.cause === 'teardown') uncertain = true

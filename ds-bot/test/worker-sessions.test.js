@@ -436,6 +436,31 @@ test('a teardown or missing exit record is not a verified job outcome, even when
   assert.equal(result({ status: 'completed', exitCode: 0 }), undefined)
 })
 
+test('an in-turn nonzero exit contradicts a successful job launch and an optimistic Worker report', async () => {
+  const db = openCoordinationDb({ path: ':memory:' })
+  const ctx = new Context()
+  try {
+    const w = begin(db, 'early-exit', 'ws')
+    db.workers.change(w, ['running'], { candidate: { ...done, summary: 'Build succeeded.' } })
+    const events = [
+      { type: 'user/message', data: { source: { idempotencyKey: w.runId } } },
+      { type: 'job/registered', data: { jobId: 'build' } },
+      { type: 'tool/result', data: { name: 'bash', ok: true, message: { details: { jobId: 'build' } } } },
+      { type: 'job/settled', data: { jobId: 'build', status: 'completed', exitCode: 1 } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ]
+    const rt = runtime(ctx, db, { runningJobs: () => [], readSessionEvidence: async () => ({ status: 'ok', events }) })
+    await rt.recoverWorkers()
+    const { report } = db.workers.get(w.id)
+    assert.equal(report.status, 'failed')
+    assert.equal(report.errors, 1)
+    assert.doesNotMatch(report.summary, /succeeded/)
+  } finally {
+    await ctx.fiber.dispose()
+    db.close()
+  }
+})
+
 test('a background failure after turn/end overrides the candidate; recovery never repeats the command', async () => {
   const db = openCoordinationDb({ path: ':memory:' })
   const ctx = new Context()
