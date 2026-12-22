@@ -93,11 +93,12 @@ export function findDuplicateJsonKeys(rawText) {
 }
 
 export function formatShardObject(obj) {
-  const sorted = {}
-  for (const key of Object.keys(obj).sort(compareKeys)) {
-    sorted[key] = obj[key]
-  }
-  return `${JSON.stringify(sorted, null, 2)}\n`
+  const keys = Object.keys(obj).sort(compareKeys)
+  if (keys.length === 0) return '{}\n'
+  // Serialize entries directly instead of via a plain object so non-negative integer
+  // keys (e.g. "0", "10", "2") keep strict UTF-16 code-point order rather than JS array-index order.
+  const lines = keys.map(key => `  ${JSON.stringify(key)}: ${JSON.stringify(obj[key])}`)
+  return `{\n${lines.join(',\n')}\n}\n`
 }
 
 export function checkLocales({ localesDir = DEFAULT_LOCALES_DIR, locales = LOCALE_IDS, write = false } = {}) {

@@ -267,6 +267,21 @@ test('checkLocales rejects unsorted keys, duplicate keys within or across shards
     const drift = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
     assert.equal(drift.ok, false)
     assert.ok(drift.errors.some(e => e.includes('missing key present in zh/a.json')))
+
+    // 5. Non-negative integer index keys keep strict UTF-16 code-point order ("0", "10", "2").
+    for (const lang of ['zh', 'ja']) {
+      writeFileSync(join(dir, lang, 'a.json'), '{\n  "0": "zero",\n  "2": "two",\n  "10": "ten"\n}\n')
+      writeFileSync(join(dir, lang, 'b.json'), '{\n  "Gamma": "G"\n}\n')
+    }
+    const numericUnsorted = checkLocales({ localesDir: dir, locales: ['zh', 'ja'] })
+    assert.equal(numericUnsorted.ok, false)
+    const numericFormatted = checkLocales({ localesDir: dir, locales: ['zh', 'ja'], write: true })
+    assert.equal(numericFormatted.ok, true)
+    assert.equal(
+      readFileSync(join(dir, 'zh', 'a.json'), 'utf8'),
+      '{\n  "0": "zero",\n  "10": "ten",\n  "2": "two"\n}\n',
+    )
+    assert.equal(checkLocales({ localesDir: dir, locales: ['zh', 'ja'] }).ok, true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
