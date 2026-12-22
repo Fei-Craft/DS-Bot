@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { classifyCommand, install, parsePatchOperations, rootedDeleteEntry, splitPatchDeletes } from '../src/host/recycle-bin.js'
+import { classifyCommand, install, literalAbsolute, parsePatchOperations, rootedDeleteEntry, splitPatchDeletes } from '../src/host/recycle-bin.js'
 
 function harness({ enabled = true, bot = true, extras = [], home, sessionFolder, approval, sandboxPolicy, readOnly, inScheduledCheck, outcome = 'allowed-once', localAgent = false, extraDirsOfSession, readSessionHeader, resolveAgent, isLocalAgentSession, platform, guarded, pastOwners, state } = {}) {
   if (home === undefined) home = mkdtempSync(join(tmpdir(), 'ds-bot-trash-'))
@@ -224,10 +224,18 @@ test('an enabled recycle bin does not move anything in a read-only window', asyn
     t.after(env.stop)
     const file = join(env.workspace, 'notes.txt')
     writeFileSync(file, 'hello')
-    let called = false
-    await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt' }), async () => { called = true; return { isError: true } })
-    assert.equal(called, true, 'the delete must reach the real tool, which owns the read-only error')
-    writeFileSync(file, 'hello')
+    for (const [name, args] of [
+      ['bash', { command: 'rm notes.txt' }],
+      ['apply_patch', { input: '*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch' }],
+    ]) {
+      for (const sandbox_permissions of [undefined, 'danger-full-access']) {
+        let called = false
+        const result = await env.run(execOf(name, env.workspace, { ...args, sandbox_permissions }), async () => { called = true })
+        assert.equal(called, false)
+        assert.equal(result.isError, true)
+        assert.equal(readFileSync(file, 'utf8'), 'hello')
+      }
+    }
     assert.deepEqual(trashPayloads(env.home), [])
     rmSync(file, { force: true })
   }
@@ -1623,7 +1631,7 @@ test('shell wrappers classify the actual command and its arguments', () => {
     assert.equal(classifyCommand(command).action, 'passthrough', command)
   }
   for (const command of ["sh -c 'time -f %e rm notes.txt'", "dash -c 'time -f %e rm notes.txt'"]) {
-    assert.deepEqual(classifyCommand(command).ops[0].paths, ['notes.txt'], command)
+    assert.equal(classifyCommand(command).action, 'refuse', command)
   }
 })
 
@@ -1648,7 +1656,7 @@ test('nested shell command operands follow shell flags and the end-of-options ma
   }
   assert.equal(classifyCommand("bash -c -e 'echo hello'").action, 'passthrough')
   for (const command of ["bash -c -n 'rm notes.txt'", "bash -c -o noexec 'rm notes.txt'", "bash -n -c 'rm notes.txt'",
-    "bash -cn 'rm notes.txt'", "sh -c -n 'rm notes.txt'"]) {
+    "bash -cn 'rm notes.txt'"]) {
     assert.equal(classifyCommand(command).action, 'passthrough', command)
   }
   for (const command of ["bash -c +n 'rm notes.txt'", "bash -n +n -c 'rm notes.txt'", "bash -o noexec +o noexec -c 'rm notes.txt'",
@@ -1849,4 +1857,28 @@ test('a Windows drive-less absolute path with .. keeps the working drive or UNC 
   assert.equal(rootedDeleteEntry('D:\\', 'C:\\other'), 'D:\\')
   assert.equal(rootedDeleteEntry('/', '/tmp/work'), '/')
   assert.equal(rootedDeleteEntry('', 'D:\\work'), 'D:\\work')
+})
+
+test('persistent Windows terminals require a drive or a full share', () => {
+  for (const path of ['\\work\\notes', '/work/sub/../notes', 'D:notes', '\\\\host', '\\\\?\\D:\\notes']) {
+    assert.equal(literalAbsolute(path, 'win32'), false, path)
+  }
+  for (const path of ['C:\\work\\sub\\..\\notes', 'D:/work/notes', '\\\\host\\share\\dir\\..\\notes']) {
+    assert.equal(literalAbsolute(path, 'win32'), true, path)
+  }
+})
+
+test('nested options preserve script operands and refuse uncertain execution', () => {
+  for (const prefix of ['bash -oc errexit', 'bash -Oc extglob', 'bash -oo errexit pipefail -c', 'sh -os errexit <<<',
+    'pwsh -ep Bypass -Command', 'powershell -ex Bypass -c', 'pwsh -w Hidden -c', 'pwsh -CommandWithArgs', 'pwsh -cwa']) {
+    const command = `${prefix} 'rm notes.txt'`
+    assert.deepEqual(classifyCommand(command).ops?.[0].paths, ['notes.txt'], command)
+  }
+  for (const prefix of ['ash -n -c', 'sh -c -n', 'bash -in -c', 'sh -onoglob -c', 'dash -onounset -c',
+    'bash -onolog -c', 'bash -c --noprofile', 'pwsh -unknown value -c', 'pwsh -wd elsewhere -c']) {
+    assert.equal(classifyCommand(`${prefix} 'rm notes.txt'`).action, 'refuse', prefix)
+  }
+  assert.equal(classifyCommand('timeout 1 -- -- rm notes.txt').action, 'passthrough')
+  assert.equal(classifyCommand('git rm -- --cached').action, 'refuse')
+  assert.equal(classifyCommand('git --namespace foo clean -fd').action, 'refuse')
 })

@@ -795,10 +795,13 @@ function peel(tokens, tool) {
       continue
     }
     if (name === 'nice' || name === 'time') {
-      const keyword = name === 'time' && tool === 'bash' && text === 'time' && !tokens[i].quoted && !tokens[i].escaped
+      const bareTime = name === 'time' && text === 'time' && !tokens[i].quoted && !tokens[i].escaped
         && tokens.slice(0, i).every(controlWord)
       i += 1
-      if (keyword) {
+      if (bareTime && ['sh', 'dash', 'ash', 'zsh', 'ksh'].includes(tool) && tokens[i]?.text.startsWith('-')) {
+        return { problem: 'time options depend on the shell; use an explicit executable path' }
+      }
+      if (bareTime && tool === 'bash') {
         if (tokens[i]?.text === '-p') i += 1
         if (tokens[i]?.text === '--') i += 1
         continue
@@ -894,27 +897,40 @@ function nestedScriptSource(name, rest) {
       if (flag === '-ec' || (flag !== '-' && ('-encodedcommand'.startsWith(flag) || '-file'.startsWith(flag)))) {
         return { problem: 'an encoded command or script file could not be checked, so it was not run' }
       }
+      if (flag === '-cwa' || flag === '-commandwithargs') {
+        if (colon >= 0 || !rest[i + 1] || rest[i + 1].text === '-') return { problem: 'missing literal PowerShell script' }
+        return { token: rest[i + 1] }
+      }
       if (flag === '-c' || (flag.startsWith('-com') && '-command'.startsWith(flag))) {
         const parts = rest.slice(i + 1)
         if (colon >= 0) parts.unshift({ ...token, text: token.text.slice(colon + 1) })
         if (parts.length === 1 && parts[0].text === '-') return { stdin: true }
         return { token: joinedScript(parts) }
       }
-      if (colon < 0 && /^-(?:configurationname|custompipename|executionpolicy|inputformat|outputformat|settingsfile|version|windowstyle|workingdirectory)$/.test(flag)) i += 1
+      if (/^-(?:ep|ex|executionpolicy|if|inputformat|of|outputformat|w|windowstyle|v|version|custompipename)$/.test(flag)) {
+        if (colon < 0 && (!rest[++i] || rest[i].text.startsWith('-'))) return { problem: 'missing PowerShell option value' }
+        continue
+      }
+      if (!/^-(?:nop|noprofile|noni|noninteractive|nologo|nol|noexit|noe|sta|mta|login)$/.test(flag) || colon >= 0) {
+        return { problem: 'unknown or context-changing PowerShell option' }
+      }
     }
     return { stdin: true }
   }
   let stdin = false
   let hasCommand = false
   let noexec = false
+  let interactive = false
+  let shortSeen = false
   const missing = { problem: 'a nested shell is missing its command operand' }
-  const finish = source => (noexec ? { ...source, noexec: true } : source)
+  const finish = source => (noexec ? { ...source, noexec: true, interactive } : source)
   const operand = token => finish(hasCommand ? (token === undefined ? missing : { token })
     : { stdin: stdin || stdinScriptOperand(token), process: token?.process })
   for (let i = 0; i < rest.length; i += 1) {
     const token = rest[i]
     const { text } = token
     if (text === '--' || text === '-' || text === '+') return operand(rest[i + 1])
+    if (shortSeen && text.startsWith('--')) return { problem: 'a long option follows short shell flags' }
     if (text === '--command') { hasCommand = true; continue }
     if (text === '--rcfile' || text === '--init-file') {
       if (rest[++i] === undefined) return { problem: `missing value for nested shell option ${text}` }
@@ -926,6 +942,7 @@ function nestedScriptSource(name, rest) {
     const attached = /^-[a-zA-Z]*?c([\s\S]+)$/.exec(text)
     if (attached !== null && token.quoteAt === text.length - attached[1].length) {
       const cluster = text.slice(1, text.length - attached[1].length)
+      if (/[oOi]/.test(cluster)) return { problem: 'ambiguous attached shell command' }
       if (cluster.includes('n')) noexec = true
       return finish({ token: { ...token, text: attached[1] } })
     }
@@ -935,14 +952,21 @@ function nestedScriptSource(name, rest) {
     }
     const flags = shortFlags[1]
     const enable = text.startsWith('-')
-    if (flags.includes('n')) noexec = enable
-    if (enable) {
-      hasCommand ||= flags.includes('c')
-      stdin ||= flags.includes('s')
+    shortSeen = true
+    if (/^[+-][a-zA-Z]*?o(?:no[a-z]+|errexit|pipefail|vi|emacs)$/.test(text)) {
+      return { problem: 'attached option names depend on the shell' }
     }
-    if (/[oO]$/.test(flags) && rest[i + 1] !== undefined && !/^[+-]/.test(rest[i + 1].text)) {
-      if (flags.endsWith('o') && rest[i + 1].text === 'noexec') noexec = enable
-      i += 1
+    for (const flag of flags) {
+      if (flag === 'n') noexec = enable
+      if (flag === 'i') interactive = true
+      if (flag === 'c' && enable) hasCommand = true
+      if (flag === 's' && enable) stdin = true
+      if (flag !== 'o' && flag !== 'O') continue
+      const value = rest[++i]
+      if (!value || /^[+-]/.test(value.text) || value.opaque || value.open || value.substitution) {
+        return { problem: 'missing or ambiguous nested shell option value' }
+      }
+      if (flag === 'o' && value.text === 'noexec') noexec = enable
     }
   }
   return hasCommand ? finish(missing) : finish({ stdin: true })
@@ -1849,8 +1873,7 @@ function classifySegment(segment, tool, depth) {
       ?? refuse('a command name is not literal, so it was not run')
   }
   if (name === 'timeout') {
-    const innerTokens = rest[0]?.text === '--' ? rest.slice(1) : rest
-    const inner = classifySegment({ ...segment, tokens: innerTokens }, tool, depth + 1)
+    const inner = classifySegment({ ...segment, tokens: rest }, tool, depth + 1)
     return refuseSubstitutions(segmentParts(segment), tool, depth) ?? inner
   }
   if (name === 'coproc') return refuse('an asynchronous coprocess was not run')
@@ -1881,10 +1904,11 @@ function classifySegment(segment, tool, depth) {
     let j = 0
     const texts = rest.map(token => token.text)
     while (j < texts.length && texts[j].startsWith('-')) {
-      j += texts[j] === '-C' || texts[j] === '-c' || texts[j] === '--git-dir' || texts[j] === '--work-tree' ? 2 : 1
+      j += ['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--attr-source', '--super-prefix'].includes(texts[j]) ? 2 : 1
     }
     if (texts[j] === 'clean') return refuse('git clean was not run')
-    if (texts[j] === 'rm' && !texts.slice(j + 1).includes('--cached')) return refuse('git rm was not run; git rm --cached leaves the file in place')
+    const end = texts.indexOf('--', j + 1)
+    if (texts[j] === 'rm' && !texts.slice(j + 1, end < 0 ? undefined : end).includes('--cached')) return refuse('git rm was not run; git rm --cached leaves the file in place')
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if (name === 'shred' || name === 'srm' || name === 'wipe') return refuse('a secure delete was not run')
@@ -1912,7 +1936,11 @@ function classifySegment(segment, tool, depth) {
     if (source.process || (source.stdin && stdin?.opaqueInput)) return refuse('nested shell code from a pipe or file could not be checked, so it was not run')
     const hidden = refuseSubstitutions(segmentParts(segment), tool, depth)
     if (hidden) return hidden
-    const syntaxOnly = inner => (source.noexec === true && inner.action === 'trash' ? passthrough() : inner)
+    const syntaxOnly = inner => {
+      if (!source.noexec || inner.action !== 'trash') return inner
+      return !source.interactive && (name === 'bash' || name === 'dash')
+        ? passthrough() : refuse('this shell may execute deletes in syntax-check mode')
+    }
     if (source.stdin && stdin?.heredoc) {
       const heredoc = classifyCommand(stdin.heredoc.text, { tool: nestedTool }, depth + 1)
       if (syntaxOnly(heredoc).action !== 'passthrough') {
@@ -2468,6 +2496,7 @@ async function rollbackMoved(moved) {
 // In any of them a delete belongs to the real tool, which refuses it with the
 // original error instead of the recycle bin writing around the boundary.
 function writableNow(rt, exec) {
+  if (exec.arguments?.sandbox_permissions !== undefined) return false
   if (rt.readOnly?.() !== undefined) return false
   if (rt.inScheduledCheck?.() === true) return false
   try {
@@ -2561,8 +2590,10 @@ async function commitDelete(rt, exec, ops, trashRoot) {
 
 // Absolute, or a literal ~/ path: anything else in a terminal depends on the
 // terminal's own current directory, which the host cannot observe.
-function literalAbsolute(token) {
-  return isAbsolute(expandHome(token))
+export function literalAbsolute(token, platform) {
+  const path = expandHome(token)
+  if (platform !== 'win32') return isAbsolute(path)
+  return /^[a-z]:[\\/]/i.test(path) || /^[\\/]{2}(?![?.][\\/])[^\\/]+[\\/][^\\/]+[\\/]/.test(path)
 }
 
 const RECYCLE_BIN_PROMPT = [
@@ -2616,7 +2647,7 @@ export function install(rt, { platform = process.platform } = {}) {
         if (split.hasOtherOps) {
           return fail('The recycle bin is on, so this patch was not run. Put Delete File sections in a separate patch.')
         }
-        if (!writableNow(rt, exec)) return next()
+        if (!writableNow(rt, exec)) return fail('The session is not writable, so the delete was not run.')
         return await commitDelete(rt, exec, [{ paths: split.deletes, recursive: false, force: false, dirOnly: false }], trashRoot())
       }
       if (!SHELL_TOOLS.has(name)) return next()
@@ -2652,12 +2683,12 @@ export function install(rt, { platform = process.platform } = {}) {
         if (!submit || pending !== '' || terminalInput.nextPendingInput !== '') {
           return fail('The recycle bin is on, so this delete was not run. Clear pending terminal input and send the delete as one submitted command.')
         }
-        const relative = decision.ops.some(op => op.paths.some(token => !literalAbsolute(token)))
+        const relative = decision.ops.some(op => op.paths.some(token => !literalAbsolute(token, platform)))
         if (relative) {
           return fail('The recycle bin is on, so this delete was not run. A terminal keeps its own current directory, so pass the delete path in full.')
         }
       }
-      if (!writableNow(rt, exec)) return next()
+      if (!writableNow(rt, exec)) return fail('The session is not writable, so the delete was not run.')
       return await commitDelete(rt, exec, decision.ops, trashRoot())
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
