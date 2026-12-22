@@ -100,6 +100,19 @@ function handle(message) {
       }
       return
     }
+    if (text.includes('call-secret-card')) {
+      send({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm-secret-call', content: [{ type: 'tool_use', id: 'toolu_secret', name: 'mcp__dsbot__request_secret', input: { name: 'PPIO_PARTNER_KEY', purpose: 'Test key', delivery: 'file' } }], stop_reason: 'tool_use' } })
+      waitingToolUse = 'toolu_secret'
+      void mcpCall('request_secret', { name: 'PPIO_PARTNER_KEY', purpose: 'Test key', delivery: 'file' }).then((result) => {
+        const content = (result?.content ?? []).map(block => block.text ?? '').join('') || 'no result'
+        send({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_secret', content }] } })
+        const textOut = content.includes('Update —') ? `CARD_CONTINUED: ${content}` : `STALE_WAIT: ${content}`
+        send({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm-secret-answer', content: [{ type: 'text', text: textOut }], stop_reason: 'end_turn' } })
+        send({ type: 'result', subtype: 'success', is_error: false, session_id: sessionId, result: textOut, usage: { input_tokens: 10, output_tokens: 5 } })
+        waitingToolUse = null
+      })
+      return
+    }
     if (text.includes('call-tool')) {
       // The CLI invokes DS Bot's loopback MCP server: the turn parks until the
       // tool result comes back. Input written to stdin in that window must not

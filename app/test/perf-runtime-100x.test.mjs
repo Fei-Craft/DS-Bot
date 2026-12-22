@@ -70,9 +70,10 @@ test('SessionTranscript wires 1:1 dsb-vrow virtualization, docTop anchoring, and
   assert.match(src, /computeAnchorDrift\(anchorRef\.current, scroller\)/)
   assert.match(src, /setAttribute\('data-bt-virtual', ''\)/)
   assert.match(src, /Math\.round\(virtualLayout\.topPx\) - rowGapPx/)
+  assert.match(src, /Math\.round\(virtualLayout\.bottomPx\) - rowGapPx/)
   assert.match(css, /\.dsb-vrow:empty\{display:none\}/)
   assert.match(css, /\.dsb-scroll\[data-bt-virtual\]\{overflow-anchor:none\}/)
-  assert.match(css, /\.dsb-vrow:not\(\[data-vkind="earlier"\]\) :is\([^)]*\.bt-bubble[^)]*\)\{content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none\}/)
+  assert.match(css, /\.dsb-scroll\[data-bt-virtual\] \.dsb-vrow:not\(\[data-vkind="earlier"\]\) :is\([^)]*\.bt-bubble[^)]*\)\{content-visibility:visible;contain-intrinsic-block-size:none;contain-intrinsic-size:none\}/)
 })
 
 test('renderHighlightedBlock caches parsed React token arrays for identical highlight HTML', () => {

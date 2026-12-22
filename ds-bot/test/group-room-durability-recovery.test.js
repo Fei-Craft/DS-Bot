@@ -16,6 +16,7 @@ import {
   setupActiveGroupForR6,
   tempDirs,
   textOf,
+  withTimeout,
 } from './web-dm-send-durability-helpers.js'
 
 test('PR #3128 R16 P1-1 & P2: two consecutive native turns (with/without idle and out-of-order room.seen cursor) deliver both texts once and keep group-search exact', { timeout: 40000 }, async (t) => {
@@ -269,7 +270,7 @@ test('PR #3128 R17 P1-1: solitary pre-relay failure with ledger EIO before or af
   const copiesOf = (text, needle) => String(text).split(needle).length - 1
   const allCopies = (events, needle) => events.reduce((n, ev) => n + copiesOf(textOf(ev.data), needle), 0)
 
-  const runSolitaryEio = async ({ failWriteFirst, takeColdCut = false }) => {
+  const runSolitaryEio = async ({ failWriteFirst, takeColdCut = false, releaseOpenerAfterReconstruct = false }) => {
     const { host, room, sid, agent, round, writer } = await setupActiveGroupForR6(t)
     const book = `group-${room.id}`
     const rid = randomUUID()
@@ -279,6 +280,8 @@ test('PR #3128 R17 P1-1: solitary pre-relay failure with ledger EIO before or af
     const realAppendFile = installLedgerAppendHook()
     const appendEntered = Promise.withResolvers()
     const releaseAppend = Promise.withResolvers()
+    const reconstructEntered = Promise.withResolvers()
+    let interceptedFirst = false
     let eioCount = 0
     realAppendFile.set(async (path, data, proceed) => {
       if (
@@ -288,12 +291,14 @@ test('PR #3128 R17 P1-1: solitary pre-relay failure with ledger EIO before or af
         && data.includes(rid)
         && data.includes('"dispatch":"pending"')
       ) {
-        appendEntered.resolve()
-        await releaseAppend.promise
-        if (eioCount === 0) {
+        if (!interceptedFirst) {
+          interceptedFirst = true
+          appendEntered.resolve()
+          await releaseAppend.promise
           eioCount += 1
           throw Object.assign(new Error('R17 P1-1 one-shot ledger appendFile EIO'), { code: 'EIO' })
         }
+        reconstructEntered.resolve()
       }
       return proceed()
     })
@@ -333,6 +338,8 @@ test('PR #3128 R17 P1-1: solitary pre-relay failure with ledger EIO before or af
     assert.deepEqual((await host.postBot('send', { sessionId: room.id, requestId: rid, text })).body, { ok: true, value: true })
     round.nudge()
     await Promise.race([appendEntered.promise, delay(5000).then(() => assert.fail('appendFile not reached'))])
+    const initialPending = host.rt.ledger.records(book).find(r => r.dispatch === 'pending' && r.rpcId === rid)
+    assert.ok(initialPending && Number.isInteger(initialPending.seq), 'initial pending ledger row must exist before EIO rollback')
     releaseMaint.resolve()
     await maint
     await Promise.race([reachedA.promise, delay(5000).then(() => assert.fail('turn A not reached'))])
@@ -343,8 +350,40 @@ test('PR #3128 R17 P1-1: solitary pre-relay failure with ledger EIO before or af
       await agent.whenIdle()
     }
     releaseAppend.resolve()
+    if (releaseOpenerAfterReconstruct) {
+      // Deterministic CI-load interleaving (#4207): keep the opener round active until the
+      // host's 200ms backoff retry timer enters reconstruction for `rid`, proving EIO rollback
+      // and durable auto-recovery settle cleanly even when reconstruction begins before the
+      // opener round finishes.
+      await withTimeout(
+        reconstructEntered.promise,
+        6000,
+        'reconstructed pending ledger append did not start while opener was active',
+      )
+      assert.equal(host.rt.roomActive(room.id), true, 'opener round must still be active when retry starts reconstruction')
+      assert.equal(
+        host.rt.ledger.records(book).some(r => r === initialPending || r.seq === initialPending.seq),
+        false,
+        'rolled-back initial pending row must be removed before replacement append',
+      )
+    }
     host.holdGate.resolve()
-    await settle(() => eioCount === 1 && !host.rt.ledger.records(book).some(r => r.dispatch === 'pending' && r.rpcId === rid) && !host.rt.roomActive(room.id), 6000, 'EIO rollback and opener did not settle')
+    // Scope the rollback assertion to `initialPending` (unique object reference and monotonic
+    // `seq`): when `failWriteFirst === false`, turn A has already exited (`agent.status === 'idle'`)
+    // before EIO fires, so `drainRoomInbox` schedules the 200ms orphan-reconstruction retry right
+    // away. Under CI load, opener teardown can exceed 200ms and let the host legitimately append a
+    // brand-new durable replacement `dispatch: 'pending'` row (`seq > initialPending.seq`) before
+    // `!roomActive(room.id)` is observed (#4207). Checking `!records.some(r => r.rpcId === rid)`
+    // conflated that replacement with the rolled-back row and timed out forever. When
+    // `failWriteFirst === true`, turn A is still running so NO pending row for `rid` may exist yet.
+    await settle(
+      () => eioCount === 1
+        && !host.rt.ledger.records(book).some(r => r === initialPending || r.seq === initialPending.seq)
+        && (!failWriteFirst || !host.rt.ledger.records(book).some(r => r.dispatch === 'pending' && r.rpcId === rid))
+        && !host.rt.roomActive(room.id),
+      6000,
+      'EIO rollback and opener did not settle',
+    )
 
     if (failWriteFirst) {
       assert.equal(agent.status, 'running')
@@ -377,9 +416,12 @@ test('PR #3128 R17 P1-1: solitary pre-relay failure with ledger EIO before or af
     await settle(() => {
       const rec = host.rt.ledger.records(book).find(r => r.rpcId === rid && r.dispatch === 'pending')
       return rec !== undefined
+        && rec !== initialPending
+        && rec.seq > initialPending.seq
+        && host.rt.ledger.isPersisted(book, rec)
         && host.rt.ledger.records(book).some(e => e.event === 'dispatched' && e.targetSeq === rec.seq && e.botId === writer.id && e.proof === 'native' && host.rt.ledger.isPersisted(book, e))
         && !host.rt.roomActive(room.id)
-    }, 6000, `failWriteFirst=${failWriteFirst}: solitary orphan did not auto-recover without retry`)
+    }, 6000, `failWriteFirst=${failWriteFirst}, releaseOpenerAfterReconstruct=${releaseOpenerAfterReconstruct}: solitary orphan did not auto-recover without retry`)
 
     const writerSid = host.rt.roomOf(room.id).sessions[writer.id]
     const liveWriter = host.root.get('agents')?.get(writerSid)
@@ -390,7 +432,7 @@ test('PR #3128 R17 P1-1: solitary pre-relay failure with ledger EIO before or af
     const witness = await createRealDshWebHost(t, { baseDir: host.snapshotCrashDisk() })
     const memberDisk = await witness.rt.readSessionEvidence(writerSid, AbortSignal.timeout(5000), { preferPersisted: true })
     const received = memberDisk.events.filter(e => e.type === 'user/message' && e.data?.source?.role === 'room')
-    assert.equal(allCopies(received, marker), 1, `failWriteFirst=${failWriteFirst}: member must receive strictly 1 copy`)
+    assert.equal(allCopies(received, marker), 1, `failWriteFirst=${failWriteFirst}, releaseOpenerAfterReconstruct=${releaseOpenerAfterReconstruct}: member must receive strictly 1 copy`)
     assert.equal((await host.postBot('room-chat', { roomId: room.id })).body.value.items.filter(e => e.requestId === rid).length, 1)
     assert.equal((await witness.postBot('room-chat', { roomId: room.id })).body.value.items.filter(e => e.requestId === rid).length, 1)
     assert.equal((await host.postBot('group-search', { roomId: room.id, query: marker })).body.value.results.length, 1)
@@ -398,6 +440,7 @@ test('PR #3128 R17 P1-1: solitary pre-relay failure with ledger EIO before or af
   }
 
   await runSolitaryEio({ failWriteFirst: false })
+  await runSolitaryEio({ failWriteFirst: false, releaseOpenerAfterReconstruct: true })
   await runSolitaryEio({ failWriteFirst: true })
   await runSolitaryEio({ failWriteFirst: true, takeColdCut: true })
 })
