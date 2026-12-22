@@ -7380,6 +7380,15 @@ export function install(rt) {
     }
     const fileMetadata = file => rt.projectGroupFile?.(partId, file) ?? file
     const safeText = text => rt.redactGroupVault?.(partId, text) ?? text
+    // A historical bubble needs paths and the truncation count only, never
+    // the raw attachment or a second copy of the full change summary.
+    const inlineFiles = ({ files, changes }) => ({
+      files: files.map(file => ({ path: fileMetadata(file).path })),
+      ...(Array.isArray(changes?.files) ? { changes: {
+        total: changes.total,
+        files: changes.files.map(file => ({ path: typeof file?.path === 'string' ? safeText(file.path) : '' })),
+      } } : {}),
+    })
     const hidden = options.taskView === true ? new Set() : new Set(state.exchangeTurns[partId] ?? [])
     // Files a turn presented, attached to its closing Bot row so the phone can save
     // them: the card shows name and type, the save action names seq and index.
@@ -7552,7 +7561,7 @@ export function install(rt) {
           ? (preview === undefined ? null : rt.groupRelayReplies(partId, preview)) ?? parseReplies(text).replies
           : room === undefined ? [] : rt.groupRows(room.id, range.from, range.to, range.anchor)
         const callId = typeof message?.toolCallId === 'string' && message.toolCallId !== '' ? message.toolCallId : undefined
-        for (const { reply, index, texts, roomSeqs, files, time, duration, claims, changes, mentionRefsByText, mentionTimesByText } of stackReplies(replies)) {
+        for (const { reply, index, texts, roomSeqs, files, filesByText, time, duration, claims, changes, mentionRefsByText, mentionTimesByText } of stackReplies(replies)) {
           // Reply rows take the reply's own time, and no seq: several rows share
           // the result event's seq, which the chat keys a post's anchor by.
           const item = { time: time ?? reply.time ?? event.time }
@@ -7569,6 +7578,7 @@ export function install(rt) {
               ...(mentionTimesByText.length > 1 ? { mentionTimesByText } : {}),
               ...(mentionRefsByText === undefined ? {} : { mentionRefsByText }),
               ...(files.length > 0 ? { presented: files.map(fileMetadata) } : {}),
+              ...(filesByText?.length ? { filesByText: filesByText.map(inlineFiles) } : {}),
               ...(claims === undefined ? {} : { claims }),
               ...(changes === undefined ? {} : { changes }),
               ...(messageId !== undefined ? { messageId } : {}),

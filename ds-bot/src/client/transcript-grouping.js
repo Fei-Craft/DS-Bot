@@ -448,7 +448,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
         return h(EventGroup, { key: `event-group-${entry.index}`, groupKey: gKey, items: entry.items, roster, sessionId },
           entry.items.map(sub => renderRelayEntry(sub, -1)))
       }
-      const { reply, index, texts, roomSeqs, files, time, duration, claims, changes, mentionRefsByText, mentionTimesByText } = entry
+      const { reply, index, texts, roomSeqs, files, filesByText, time, duration, claims, changes, mentionRefsByText, mentionTimesByText } = entry
       const bot = roster.byId[reply.botId] ?? { id: reply.botId, name: reply.name, color: reply.color ?? 'gray' }
       if (reply.kind === 'user') {
         return h(EarlierUser, {
@@ -474,7 +474,7 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
         messageId: postMessageId,
         time,
       })
-      return h(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts, files, openFile, room, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText })
+      return h(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts, files, filesByText, openFile, room, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText })
     }),
     pending.map((id, at) => {
       const bot = roster.byId[id]

@@ -78365,6 +78365,10 @@ function stackReplies(replies) {
     const refs = texts2.length > 0 && reply.mentionRefs !== void 0 ? [reply.mentionRefs] : void 0;
     const files = reply.kind === void 0 ? presentedFiles(reply.presented) : [];
     if (reply.kind === void 0 && last?.reply.kind === void 0 && last?.reply.botId === reply.botId && last.claims === void 0 && (last.changes === void 0 || reply.changes?.sessionId === last.changes.sessionId && reply.changes?.turn === last.changes.turn)) {
+      if (!last.filesByText && (last.files.length || files.length || last.changes || reply.changes)) {
+        last.filesByText = last.texts.map(() => ({ files: last.files, changes: last.changes }));
+      }
+      if (texts2.length) last.filesByText?.push({ files, changes: reply.changes });
       if (refs !== void 0 && last.mentionRefsByText === void 0) last.mentionRefsByText = last.texts.map(() => null);
       if (texts2.length > 0) last.mentionRefsByText?.push(refs?.[0] ?? null);
       if (texts2.length > 0) last.mentionTimesByText.push(reply.time);
@@ -80797,7 +80801,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
           entry.items.map((sub2) => renderRelayEntry(sub2, -1))
         );
       }
-      const { reply, index, texts: texts2, roomSeqs, files, time, duration, claims, changes, mentionRefsByText, mentionTimesByText } = entry;
+      const { reply, index, texts: texts2, roomSeqs, files, filesByText, time, duration, claims, changes, mentionRefsByText, mentionTimesByText } = entry;
       const bot = roster.byId[reply.botId] ?? { id: reply.botId, name: reply.name, color: reply.color ?? "gray" };
       if (reply.kind === "user") {
         return (0, import_react64.createElement)(EarlierUser2, {
@@ -80823,7 +80827,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         messageId: postMessageId,
         time
       });
-      return (0, import_react64.createElement)(GroupMessage2, { key: `${reply.botId}-${index}`, bot, texts: texts2, files, openFile, room: room2, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText });
+      return (0, import_react64.createElement)(GroupMessage2, { key: `${reply.botId}-${index}`, bot, texts: texts2, files, filesByText, openFile, room: room2, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText });
     }),
     pending.map((id, at3) => {
       const bot = roster.byId[id];
@@ -81921,10 +81925,10 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
         msgKey,
         legacyMsgKeys,
         mentions,
-        groupFiles,
         fold,
         textInteractionSource,
         lang,
+        groupFiles: groupFiles?.byText?.[sourceIndex] ?? groupFiles,
         mentionTime: mentionTimesByText === void 0 ? mentionTime : mentionTimesByText[sourceIndex],
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? void 0,
         picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,
@@ -82465,7 +82469,7 @@ function claimLines(claims) {
   for (const path2 of claims.missingFiles ?? []) lines.push({ kind: "file", text: t("File not found: {path}", { path: path2 }) });
   return lines;
 }
-function GroupMessage({ bot, text, texts: texts2 = [text], files, openFile, room: room2, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole: whole2, time, duration, claims, changes, locale, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }) {
+function GroupMessage({ bot, text, texts: texts2 = [text], files, filesByText, openFile, room: room2, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole: whole2, time, duration, claims, changes, locale, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }) {
   const safeBot = bot && typeof bot === "object" ? bot : { id: "", name: t("a Bot"), color: "gray" };
   const ref = (0, import_react67.useRef)(null);
   (0, import_react67.useLayoutEffect)(() => {
@@ -82491,7 +82495,11 @@ function GroupMessage({ bot, text, texts: texts2 = [text], files, openFile, room
   const visibleTexts = (Array.isArray(texts2) ? texts2 : []).filter((entry) => typeof entry === "string" && entry !== "");
   const safeFiles = Array.isArray(files) ? files.filter((file) => file !== null && typeof file === "object") : [];
   const fileList = presentedFiles(safeFiles).filter((file) => file !== null && typeof file === "object");
-  const groupFiles = (0, import_react67.useMemo)(() => ({ changes, files, workDir: room2?.workDir }), [changes, files, room2?.workDir]);
+  const groupFiles = (0, import_react67.useMemo)(() => {
+    const workDir = room2?.workDir;
+    if (filesByText) return { byText: filesByText.map((entry) => ({ ...entry, workDir })) };
+    return visibleTexts.length > 1 ? {} : { changes, files, workDir };
+  }, [changes, files, filesByText, room2?.workDir, visibleTexts.length]);
   const filesOnly = visibleTexts.length === 0 && fileList.length > 0;
   const fileCards = fileList.length > 0 ? (0, import_react67.createElement)(PresentedFiles, { files: fileList, openFile, actions }) : null;
   return (0, import_react67.createElement)(
@@ -82935,7 +82943,7 @@ var sameLegacyKeyList = (a, b2) => {
   for (let i = 0; i < a.length; i += 1) if (a[i] !== b2[i]) return false;
   return true;
 };
-var sameGroupMessageProps = (a, b2) => a.bot === b2.bot && a.text === b2.text && a.texts === b2.texts && a.files === b2.files && a.openFile === b2.openFile && a.room === b2.room && a.sessionId === b2.sessionId && a.actions === b2.actions && a.msgKey === b2.msgKey && sameLegacyKeyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.time === b2.time && a.duration === b2.duration && a.claims === b2.claims && a.changes === b2.changes && a.useUi === b2.useUi && a.whole === b2.whole && a.locale === b2.locale && a.anchorSessionId === b2.anchorSessionId && a.turn === b2.turn && a.messageId === b2.messageId && a.messageIds === b2.messageIds && a.mentionRefs === b2.mentionRefs && a.mentionRefsByText === b2.mentionRefsByText && a.mentionTimesByText === b2.mentionTimesByText && layoutOf(a.roster?.prefs) === layoutOf(b2.roster?.prefs) && sameMentionBots(a.roster?.bots, b2.roster?.bots);
+var sameGroupMessageProps = (a, b2) => a.bot === b2.bot && a.text === b2.text && a.texts === b2.texts && a.files === b2.files && a.filesByText === b2.filesByText && a.openFile === b2.openFile && a.room === b2.room && a.sessionId === b2.sessionId && a.actions === b2.actions && a.msgKey === b2.msgKey && sameLegacyKeyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.time === b2.time && a.duration === b2.duration && a.claims === b2.claims && a.changes === b2.changes && a.useUi === b2.useUi && a.whole === b2.whole && a.locale === b2.locale && a.anchorSessionId === b2.anchorSessionId && a.turn === b2.turn && a.messageId === b2.messageId && a.messageIds === b2.messageIds && a.mentionRefs === b2.mentionRefs && a.mentionRefsByText === b2.mentionRefsByText && a.mentionTimesByText === b2.mentionTimesByText && layoutOf(a.roster?.prefs) === layoutOf(b2.roster?.prefs) && sameMentionBots(a.roster?.bots, b2.roster?.bots);
 var MemoEarlierUser = memo(EarlierUser, void 0, "EarlierUser");
 var MemoGroupMessage = memo(GroupMessage, sameGroupMessageProps, "GroupMessage");
 var MemoGroupPostRow = memo(function GroupPostRow({ row, sessionId, roster, actions, useUi, hasUi, claimedPostKeys, openFile, locale }) {
@@ -82957,6 +82965,7 @@ var MemoGroupPostRow = memo(function GroupPostRow({ row, sessionId, roster, acti
     text: row.file ? stripLongNote(row.text) : row.text,
     texts: row.texts,
     files: row.presented ?? row.files,
+    filesByText: row.filesByText,
     openFile,
     room: roster?.roomsById?.[sessionId],
     sessionId,

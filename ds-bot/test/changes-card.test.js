@@ -131,3 +131,28 @@ test('each group bubble passes only its own file evidence to the desktop rendere
   assert.equal(opened[0].botId, 'b1')
   assert.equal(opened[0].line, 2)
 })
+
+test('stacked group bubbles never borrow another reply’s file evidence (#4455)', () => {
+  const bot = { id: 'b1', name: 'Flint' }
+  const blocks = stackReplies([
+    { botId: 'b1', text: 'First `shared.js`' },
+    { botId: 'b1', text: '   ', presented: [{ path: 'hidden/shared.js' }] },
+    { botId: 'b1', text: 'Second `shared.js`', presented: [{ path: 'a/shared.js' }] },
+    { botId: 'b1', presented: [{ path: 'attachment/shared.js' }] },
+    { botId: 'b1', text: 'Last `shared.js`', presented: [{ path: 'b/shared.js' }], changes: row },
+  ])
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0].files.length, 4, 'the block still shows all presented file cards')
+  markdown.length = 0
+  all(GroupMessage({
+    ...blocks[0], bot, sessionId: 'r1', roster: { prefs: {}, byId: { b1: bot }, roomsById: {} },
+    actions: { openFile() {}, openSession() {} },
+  }), 'bt-changes')
+  assert.equal(markdown.length, 3)
+  assert.equal(markdown[0].groupFiles.files?.length ?? 0, 0)
+  assert.equal(markdown[0].groupFiles.changes, undefined)
+  assert.equal(markdown[1].groupFiles.files[0].path, 'a/shared.js')
+  assert.equal(markdown[1].groupFiles.changes, undefined)
+  assert.equal(markdown[2].groupFiles.files[0].path, 'b/shared.js')
+  assert.equal(markdown[2].groupFiles.changes, row)
+})

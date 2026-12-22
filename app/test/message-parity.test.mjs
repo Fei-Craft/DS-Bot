@@ -2164,3 +2164,15 @@ test('a known group root rules out an absolute namesake in a different project (
     assert.deepEqual(Array.from(view.host.querySelectorAll('.dsb-file-ref'), el => el.getAttribute('data-file-ref')), ['/work/src/report.js'])
   } finally { view.unmount() }
 })
+
+test('explicit Windows paths stay clickable without group evidence (#4455)', async () => {
+  const opened = []
+  const view = mountDom(React.createElement(MarkdownText, {
+    text: '`src\\explicit.js` `C:\\docs\\report.md:7`',
+    groupFiles: {}, onOpenFile: target => opened.push(target),
+  }))
+  try {
+    for (const chip of view.host.querySelectorAll('.dsb-file-ref')) await React.act(async () => { clickEl(chip) })
+    assert.deepEqual(plain(opened), [{ path: 'src/explicit.js' }, { path: 'C:/docs/report.md', line: 7 }])
+  } finally { view.unmount() }
+})

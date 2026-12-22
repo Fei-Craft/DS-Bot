@@ -108,6 +108,12 @@ export function stackReplies(replies) {
     if (reply.kind === undefined && last?.reply.kind === undefined && last?.reply.botId === reply.botId
       && last.claims === undefined && (last.changes === undefined
         || (reply.changes?.sessionId === last.changes.sessionId && reply.changes?.turn === last.changes.turn))) {
+      // The block shares a file-card footer, but a filename in a bubble
+      // belongs only to that reply. File-only posts do not consume an index.
+      if (!last.filesByText && (last.files.length || files.length || last.changes || reply.changes)) {
+        last.filesByText = last.texts.map(() => ({ files: last.files, changes: last.changes }))
+      }
+      if (texts.length) last.filesByText?.push({ files, changes: reply.changes })
       if (refs !== undefined && last.mentionRefsByText === undefined) last.mentionRefsByText = last.texts.map(() => null)
       if (texts.length > 0) last.mentionRefsByText?.push(refs?.[0] ?? null)
       if (texts.length > 0) last.mentionTimesByText.push(reply.time)
