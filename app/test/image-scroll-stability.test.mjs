@@ -1207,7 +1207,7 @@ test('SessionTranscript runtime virtualization reconciles drift on topChanged=fa
 
     const appCss = readFileSync(join(appDir, 'ui', 'src', 'app.css'), 'utf8')
     assert.match(appCss, /\.md_markdown img\{max-width:100%;height:auto;border-radius:6px\}/)
-    assert.match(appCss, /\.dsb-uimg-btn\{[^}]*max-width:240px/)
+    assert.match(appCss, /\.dsb-uimg-btn\{[^}]*max-width:min\(240px,100%\)/)
     assert.match(appCss, /\.dsb-uimg\{[^}]*max-width:100%/)
   } finally {
     elProto.getBoundingClientRect = origGetBCR
@@ -1417,6 +1417,7 @@ test('Transcript + SessionTranscript combined ResizeObserver order reconciles ab
     flow = scroller.querySelector('[data-bt-flow]')
     assert.ok(scroller && flow, 'Transcript renders scroller + flow for DM SessionTranscript')
     Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true })
+    Object.defineProperty(scroller, 'clientWidth', { value: 800, configurable: true })
     Object.defineProperty(scroller, 'scrollHeight', { get: () => computeLayout(flow).totalHeight, configurable: true })
     Object.defineProperty(scroller, 'scrollTop', {
       get: () => scrollTop,
