@@ -18,7 +18,9 @@ function start(state, { config = {}, services } = {}) {
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home, ...config })
+  // Supply an existing executable path by default so startup Bot Browser pre-mount
+  // is deterministic on headless Linux/container hosts without system Chrome.
+  rt = createRuntime(ctx, { home, browserExecutablePath: process.execPath, ...config })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()

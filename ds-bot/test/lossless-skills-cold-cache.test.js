@@ -25,6 +25,7 @@ import {
   scanSurfaceCatalogState,
 } from '../src/host/skill-catalog-diff.js'
 import { isContextOnlyMessage } from '../src/host/context-messages.js'
+import { inspectDeliveryStatusFromEvents } from '../src/host/dsh-adapter.js'
 import {
   compactColdCacheSurface,
   planColdCacheCompaction,
@@ -1258,5 +1259,108 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
     })
     assert.equal(liveCompact.replaced.some(r => r.originalSeq === removedInvoc.seq), false, 'compactColdCacheSurface must forward activeSkillNames and NOT archive removed skill')
     assert.equal(liveCompact.replaced.some(r => r.originalSeq === keptInvoc.seq), true, 'compactColdCacheSurface should still archive currently active skill')
+
+    // Empty activeSkillNames (e.g. `skill` tool disabled/masked or snapshot incomplete) archives ZERO skills.
+    const { session: disabledSkillSess } = createFakeSession({ cwd: '/repo' })
+    disabledSkillSess.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    disabledSkillSess.append('turn/start', { turn: 1 })
+    disabledSkillSess.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'catalog' }],
+      source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'kept-skill', description: 'Loaded' }] },
+    }), { surfaceOp: 'append' })
+    disabledSkillSess.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: `<skill_content name="kept-skill">\n${'Rule body. '.repeat(140)}\n</skill_content>` }],
+      source: { kind: 'skill-invocation', name: 'kept-skill' },
+    }), { surfaceOp: 'append' })
+    disabledSkillSess.append('turn/start', { turn: 2 })
+    const disabledTurn3 = disabledSkillSess.append('turn/start', { turn: 3 })
+    const disabledCompact = compactColdCacheSurface(disabledSkillSess, {
+      beforeSeq: disabledTurn3.seq,
+      minSavingsTokens: 100,
+      activeSkillNames: new Set(),
+    })
+    assert.equal(disabledCompact.replaced.length, 0, 'empty activeSkillNames must block archiving all skills')
+  })
+
+  test('strips delivery/idempotency keys on replacement user/message, skips replace in dsh-adapter, and pins part seq for unique call_ids', () => {
+    const { session, events } = createFakeSession({ cwd: '/repo' })
+    session.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'catalog' }],
+      source: { kind: 'skill-catalog', form: 'catalog', entries: [{ name: 'deploy', description: 'Deploy checklist' }] },
+    }), { surfaceOp: 'append' })
+    const invocEv = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: `<skill_content name="deploy">\n${'Step details. '.repeat(140)}\n</skill_content>` }],
+      source: {
+        kind: 'skill-invocation',
+        name: 'deploy',
+        form: 'instructions',
+        idempotencyKey: 'idem-turn-1',
+        rpcId: 'rpc-turn-1',
+        exchangeId: 'ex-turn-1',
+        deliveryId: 'del-turn-1',
+        turnId: 'turn-1',
+      },
+    }), { surfaceOp: 'append' })
+    session.append('tool/call', { callId: 'call_0', name: 'read', arguments: JSON.stringify({ path: 'src/a.js' }) })
+    const read1 = session.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call_0', content: [{ type: 'text', text: 'const a = 1;\n'.repeat(120) }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('tool/call', { callId: 'call_1', name: 'grep', arguments: JSON.stringify({ pattern: 'foo' }) })
+    const grep1 = session.append('tool/result', {
+      turn: 1,
+      step: 2,
+      message: createToolResultMessage({ callId: 'call_1', content: [{ type: 'text', text: 'src/a.js:1: foo\n'.repeat(250) }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('assistant/message', { message: { role: 'assistant', content: [{ type: 'text', text: 'Turn 1 done' }] } }, { surfaceOp: 'append' })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+    session.append('turn/start', { turn: 2 })
+    session.append('tool/call', { callId: 'call_2', name: 'read', arguments: JSON.stringify({ path: 'src/a.js' }) })
+    session.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: 'call_2', content: [{ type: 'text', text: 'const a = 2;\n'.repeat(120) }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+
+    const turn3 = session.append('turn/start', { turn: 3 })
+    const result = compactColdCacheSurface(session, {
+      beforeSeq: turn3.seq,
+      minSavingsTokens: 100,
+      recallScope: { partNumber: 1 },
+      activeSkillNames: new Set(['deploy']),
+    })
+
+    // 1. Replacement user/message strips transient delivery/idempotency keys while preserving skill metadata.
+    const invocRep = result.replaced.find(r => r.originalSeq === invocEv.seq)
+    assert.ok(invocRep, 'skill-invocation should be compacted')
+    const repEvent = session.eventAt(invocRep.replacementSeq)
+    assert.deepEqual(repEvent.data.source, { kind: 'skill-invocation', name: 'deploy', form: 'instructions', archived: true })
+
+    // 2. Even if an older replacement event on disk still carried an idempotency key inside Turn 3,
+    // inspectDeliveryStatusFromEvents MUST skip `surfaceOp: replace` and keep Turn 1 bound.
+    const legacySyntheticReplace = {
+      seq: events.length,
+      type: 'user/message',
+      surfaceOp: { op: 'replace', startSeq: invocEv.seq, endSeq: invocEv.seq },
+      data: createUserMessage({
+        content: [{ type: 'text', text: '[archived]' }],
+        source: { kind: 'skill-invocation', name: 'deploy', idempotencyKey: 'idem-turn-1', rpcId: 'rpc-turn-1', archived: true },
+      }),
+    }
+    const status = inspectDeliveryStatusFromEvents([...events, legacySyntheticReplace], { idempotencyKey: 'idem-turn-1' }, { liveStatus: 'running' })
+    assert.equal(status.status, 'completed')
+    assert.equal(status.turn, 1, 'replace user/message in Turn 3 must not rebind Turn 1 delivery to Turn 3')
+
+    // 3. Unique short call_ids in Part 1 still pin `around: "part 1 #<seq>"` so later Part 2 call_0/call_1 reuse never collides.
+    const readRep = result.replaced.find(r => r.originalSeq === read1.seq)
+    const grepRep = result.replaced.find(r => r.originalSeq === grep1.seq)
+    assert.ok(readRep && grepRep, 'superseded read and stale explore should both be compacted')
+    assert.match(session.eventAt(readRep.replacementSeq).data.message.content[0].text, new RegExp(`read_own_chat\\(\\{ call_id: "call_0", around: "part 1 #${read1.seq}" \\}\\)`))
+    assert.match(session.eventAt(grepRep.replacementSeq).data.message.content[0].text, new RegExp(`read_own_chat\\(\\{ call_id: "call_1", around: "part 1 #${grep1.seq}" \\}\\)`))
   })
 })

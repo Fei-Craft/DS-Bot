@@ -490,7 +490,8 @@ export function planColdCacheCompaction(session, {
           )
           if (superseder !== undefined) {
             const byRef = superseder.callId ? ` (call_id: ${superseder.callId})` : ''
-            const pinSeq = (callIdReused || recallScope?.partNumber !== undefined) ? originSeq : undefined
+            const hasPartNumber = Number.isInteger(recallScope?.partNumber) && recallScope.partNumber > 0
+            const pinSeq = (callIdReused || hasPartNumber) ? originSeq : undefined
             const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq })
             const recallHint = recallCall ? ` Call ${recallCall} if you need the earlier snapshot.` : ''
             replacementText = `[Superseded read of ${rawPath} (${rawChars} chars) — superseded by later ${superseder.kind}${byRef}.${recallHint}]`
@@ -500,7 +501,8 @@ export function planColdCacheCompaction(session, {
       } else if (!isError && call !== undefined && EXPLORE_TOOLS.has(call.name) && rawChars >= MIN_EXPLORE_FOLD_CHARS) {
         if (!rawText.includes('archived from earlier') && !rawText.includes('[... tool result middle pruned ...]')) {
           const { preview, totalLines } = buildExplorePreview(rawText)
-          const pinSeq = (callIdReused || recallScope?.partNumber !== undefined) ? originSeq : undefined
+          const hasPartNumber = Number.isInteger(recallScope?.partNumber) && recallScope.partNumber > 0
+          const pinSeq = (callIdReused || hasPartNumber) ? originSeq : undefined
           const recallCall = formatReadOwnChatCall(callId, recallScope, { pinSeq })
           const recallHint = recallCall ? ` Call ${recallCall} for the full output.` : ''
           replacementText = `${preview}\n[... ${totalLines} lines / ${rawChars} chars archived from earlier ${call.name}.${recallHint}]`
@@ -586,7 +588,17 @@ export function compactColdCacheSurface(session, {
       if (reason === 'superseded-skill-catalog') {
         nextSource = { kind: 'skill-catalog', form: 'catalog', archived: true }
       } else {
-        const { idempotencyKey: _ik, deliveryId: _did, turnId: _tid, ...cleanSource } = baseSource
+        const {
+          idempotencyKey: _ik,
+          rpcId: _rid,
+          exchangeId: _eid,
+          deliveryId: _did,
+          turnId: _tid,
+          coordWorkId: _cwid,
+          coordNoteSeq: _cnseq,
+          ledgerDispatchSeqs: _ldseqs,
+          ...cleanSource
+        } = baseSource
         nextSource = { ...cleanSource, archived: true }
       }
       const message = createUserMessage({
