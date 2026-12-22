@@ -1898,6 +1898,11 @@ test('late Target.detachedFromTarget carrying a removed childSessionId does not 
   dbg.emit('message', {}, 'Target.attachedToTarget', { sessionId: 'nested-s2', targetInfo: { targetId: 'f2', type: 'iframe' } }, 'parent-s1')
   dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'parent-s1', targetId: 'f1' }, '')
 
+  const receivedEvents = []
+  socket.on('message', raw => {
+    const msg = JSON.parse(raw.toString())
+    if (msg.method) receivedEvents.push(msg)
+  })
   // Out-of-order/late detach, attach, and non-detach events carrying already-removed sessions must not resurrect them.
   dbg.emit('message', {}, 'Target.detachedFromTarget', { sessionId: 'nested-s2', targetId: 'f2' }, 'parent-s1')
   dbg.emit('message', {}, 'Page.frameNavigated', { frame: { id: 'f1', url: 'https://other.example/' } }, 'parent-s1')
@@ -1911,6 +1916,16 @@ test('late Target.detachedFromTarget carrying a removed childSessionId does not 
   assert.match(staleChild.error?.message ?? '', /Unknown target session/u)
   const staleRace = await request(socket, 4, 'Runtime.evaluate', { expression: '1' }, 'race-s3')
   assert.match(staleRace.error?.message ?? '', /Unknown target session/u)
+  assert.equal(
+    receivedEvents.filter(ev => ev.method === 'Target.attachedToTarget' && ev.params?.sessionId === 'parent-s1').length <= 1,
+    true,
+    'suppressed late parent-s1 Target.attachedToTarget must not be forwarded a second time',
+  )
+  assert.equal(
+    receivedEvents.some(ev => ev.method === 'Target.attachedToTarget' && ev.params?.sessionId === 'race-s3'),
+    false,
+    'suppressed alreadyDetached race-s3 Target.attachedToTarget must not be forwarded to CDP clients',
+  )
 })
 
 test('redactDiagnosticUrl strips credentials, queries, fragments, and non-http payloads', () => {

@@ -1146,6 +1146,19 @@ export class BotViews {
     }
   }
 
+  #rememberDetachedChildSession(entry, id) {
+    if (!id) return
+    entry.detachedChildSessions.add(id)
+    if (entry.detachedChildSessions.size > 256) {
+      const drop = entry.detachedChildSessions.size - 128
+      let count = 0
+      for (const staleId of entry.detachedChildSessions) {
+        entry.detachedChildSessions.delete(staleId)
+        if (++count >= drop) break
+      }
+    }
+  }
+
   #ensureDebugger(entry) {
     const contents = this.#liveContents(entry)
     if (!contents) return
@@ -1158,17 +1171,17 @@ export class BotViews {
           const alreadyDetached = entry.detachedChildSessions.has(params.sessionId)
             || Boolean(childSessionId && entry.detachedChildSessions.has(childSessionId))
           if (alreadyDetached) {
-            entry.detachedChildSessions.add(params.sessionId)
-          } else {
-            const parentNativeId = childSessionId && childSessionId !== params.sessionId ? childSessionId : undefined
-            for (const [socket, sessionMap] of entry.sessionMaps) {
-              if (params.sessionId !== entry.sessions.get(socket)) {
-                sessionMap.set(params.sessionId, { entry, nativeId: params.sessionId, parentNativeId })
-              }
+            this.#rememberDetachedChildSession(entry, params.sessionId)
+            return
+          }
+          const parentNativeId = childSessionId && childSessionId !== params.sessionId ? childSessionId : undefined
+          for (const [socket, sessionMap] of entry.sessionMaps) {
+            if (params.sessionId !== entry.sessions.get(socket)) {
+              sessionMap.set(params.sessionId, { entry, nativeId: params.sessionId, parentNativeId })
             }
           }
         } else if (method === 'Target.detachedFromTarget' && params?.sessionId) {
-          entry.detachedChildSessions.add(params.sessionId)
+          this.#rememberDetachedChildSession(entry, params.sessionId)
           for (const sessionMap of entry.sessionMaps.values()) {
             const removed = new Set([params.sessionId])
             let changed = true
@@ -1178,18 +1191,10 @@ export class BotViews {
                 if (removed.has(id) || (route.parentNativeId && removed.has(route.parentNativeId))) {
                   sessionMap.delete(id)
                   removed.add(id)
-                  entry.detachedChildSessions.add(id)
+                  this.#rememberDetachedChildSession(entry, id)
                   changed = true
                 }
               }
-            }
-          }
-          if (entry.detachedChildSessions.size > 256) {
-            const drop = entry.detachedChildSessions.size - 128
-            let count = 0
-            for (const staleId of entry.detachedChildSessions) {
-              entry.detachedChildSessions.delete(staleId)
-              if (++count >= drop) break
             }
           }
         }
@@ -1531,7 +1536,7 @@ export class BotViews {
           if (route) {
             if (route.nativeId) {
               const removed = new Set([route.nativeId])
-              route.entry.detachedChildSessions.add(route.nativeId)
+              this.#rememberDetachedChildSession(route.entry, route.nativeId)
               let changed = true
               while (changed) {
                 changed = false
@@ -1539,7 +1544,7 @@ export class BotViews {
                   if (candidate.entry === route.entry && (removed.has(id) || (candidate.parentNativeId && removed.has(candidate.parentNativeId)))) {
                     sessions.delete(id)
                     removed.add(id)
-                    route.entry.detachedChildSessions.add(id)
+                    this.#rememberDetachedChildSession(route.entry, id)
                     changed = true
                   }
                 }
