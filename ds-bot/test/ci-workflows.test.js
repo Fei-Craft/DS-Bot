@@ -1102,7 +1102,7 @@ describe('CI workflow separation and path classification', () => {
     for (const entry of readdirSync(testDir)) {
       if (!entry.endsWith('.test.js') || entry === 'ci-workflows.test.js') continue
       const src = readFileSync(join(testDir, entry), 'utf8')
-      for (const match of src.matchAll(/\.\.\/\.\.\/scripts\/([a-z0-9-]+)\.mjs|join\([^)]*?(?:REPO_ROOT|REPO|repoRoot)[^)]*?,\s*['"]scripts['"]\s*,\s*['"]([a-z0-9-]+)\.mjs['"]|join\([^)]*?(?:REPO_ROOT|REPO|repoRoot)[^)]*?,\s*['"]scripts\/([a-z0-9-]+)\.mjs['"]/gu)) {
+      for (const match of src.matchAll(/\.\.\/\.\.\/scripts\/([a-z0-9-]+)\.mjs|join\([^)]*?(?:REPO_ROOT|REPO|repoRoot|ROOT)[^)]*?,\s*['"]scripts['"]\s*,\s*['"]([a-z0-9-]+)\.mjs['"]|join\([^)]*?(?:REPO_ROOT|REPO|repoRoot|ROOT)[^)]*?,\s*['"]scripts\/([a-z0-9-]+)\.mjs['"]/gu)) {
         const scriptName = match[1] || match[2] || match[3]
         const scriptRel = `scripts/${scriptName}.mjs`
         if (existsSync(join(REPO_ROOT, scriptRel))) testedRootScripts.add(scriptRel)
@@ -1155,18 +1155,36 @@ describe('CI workflow separation and path classification', () => {
       'composer-slot-guard.test.js',
       'ui-architecture-guard.test.js',
     ])
+    // Tests that only pass app/ path strings as synthetic fixtures to classifier/matcher helpers.
+    const fixtureOnlyAppMentions = new Set([
+      'release-milestone.test.js',
+      'start-script.test.js',
+      'test-changed.test.js',
+    ])
     const testDir = join(PLUGIN_ROOT, 'test')
     const expectedAppTests = new Set(['test/style-debt.test.js'])
     for (const entry of readdirSync(testDir).sort()) {
-      if (!entry.endsWith('.test.js') || coveredElsewhere.has(entry)) continue
+      if (!entry.endsWith('.test.js') || coveredElsewhere.has(entry) || fixtureOnlyAppMentions.has(entry)) continue
       const src = readFileSync(join(testDir, entry), 'utf8')
+      const hasExistingAppLiteral = [...src.matchAll(/['"]((?:\.\.\/)*app\/(?:src|ui|engine|test)\/[^'"\s$]+)['"]/gu)].some(
+        (match) => existsSync(join(REPO_ROOT, match[1].replace(/^(?:\.\.\/)+/u, ''))),
+      )
       const readsAppSource =
+        hasExistingAppLiteral ||
         /['"]\.\.\/(?:\.\.\/)?app\/(?!node_modules\/)/u.test(src) ||
-        /join\([^)]*?(?:REPO|repoRoot)[^)]*?,\s*['"]app['"]\s*,\s*['"](?:src|ui|engine|test)['"]/u.test(src) ||
-        /join\([^)]*?(?:REPO|repoRoot)[^)]*?,\s*['"]app\/(?:src|ui|engine|test)\//u.test(src) ||
+        /join\([^)]*?,\s*['"]app['"]\s*,\s*['"](?:src|ui|engine|test)['"]/u.test(src) ||
+        /join\([^)]*?,\s*['"]app\/(?:src|ui|engine|test)\//u.test(src) ||
         /\.\.\/scripts\/style-debt\.mjs/u.test(src)
       if (readsAppSource) expectedAppTests.add(`test/${entry}`)
     }
+    assert.ok(
+      expectedAppTests.has('test/overlay-attachment-overflow.test.js'),
+      'contract detector must recognize join(ROOT, \'app/...\') references',
+    )
+    assert.ok(
+      expectedAppTests.has('test/settings-search.test.js'),
+      'contract detector must recognize split join(REPO_ROOT, rel) app/ literals',
+    )
 
     const missing = [...expectedAppTests].filter((rel) => !listedTests.has(rel)).sort()
     assert.deepEqual(

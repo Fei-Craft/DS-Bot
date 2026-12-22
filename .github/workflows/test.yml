@@ -648,6 +648,7 @@ jobs:
             test/chatgpt.test.js \
             test/frontend-audit-regressions.test.js \
             test/host-primitives.test.js \
+            test/overlay-attachment-overflow.test.js \
             test/settings-modal-focus.test.js \
             test/settings-redesign.test.js \
             test/settings-search.test.js \
