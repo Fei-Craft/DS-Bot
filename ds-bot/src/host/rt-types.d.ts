@@ -1183,6 +1183,8 @@ export interface HostRuntime {
   /** @owner src/host/roster.js */
   onBotDelete: any
   /** @owner src/host/roster.js */
+  onBotRestore: any
+  /** @owner src/host/roster.js */
   onBotUpdate: any
   /** @owner src/host/capabilities.js */
   onCapabilityDelete: any

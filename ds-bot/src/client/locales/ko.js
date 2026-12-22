@@ -2233,6 +2233,8 @@ export const KO = {
   'Deleted {count}d ago': '{count}일 전 삭제됨',
   '1 day left': '1일 남음',
   'Expiring soon': '곧 만료됨',
+  'Keeping {days} days will permanently delete 1 Bot now.': '보관 기간을 {days}일로 줄이면 1개의 Bot이 지금 영구 삭제됩니다.',
+  'Keeping {days} days will permanently delete {count} Bots now.': '보관 기간을 {days}일로 줄이면 {count}개의 Bot이 지금 영구 삭제됩니다.',
   '{count} days left': '{count}일 남음',
   'Folder stays closed until restored': '복원할 때까지 폴더가 비공개로 유지됩니다',
   'Instructions, memory, and chats saved': '지침, 메모리, 채팅 기록이 보관됨',

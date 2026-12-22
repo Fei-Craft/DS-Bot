@@ -8600,7 +8600,17 @@ export function install(rt) {
       }
     }
   }
-  rt.onBotDelete?.(dropBotTail)
+  const restoreBotTail = (botId) => {
+    deletingBots.delete(botId)
+    const sessionId = rt.chatOf?.(botId)
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      clearTailState(sessionId)
+      tails.set(sessionId, null)
+      void fillTail(sessionId)
+    }
+  }
+  const offBotDelete = rt.onBotDelete?.(dropBotTail)
+  const offBotRestore = rt.onBotRestore?.(restoreBotTail)
   const offTailAdopted = rt.onAdopted?.(() => {
     tails.clear()
     fillingTails.clear()
@@ -8661,6 +8671,8 @@ export function install(rt) {
     // Stop accepting new tail writes and synchronously commit any queued snapshots
     // before store.js flips `stopped = true` during parallel Cordis disposal.
     tailsAcceptingWrites = false
+    offBotDelete?.()
+    offBotRestore?.()
     offTailAdopted?.()
     clearAllPendingVerifies()
     flushPendingTailsSync()

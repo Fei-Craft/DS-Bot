@@ -2233,6 +2233,8 @@ export const DE = {
   'Deleted {count}d ago': 'Vor {count} Tagen gelöscht',
   '1 day left': 'Noch 1 Tag',
   'Expiring soon': 'Läuft bald ab',
+  'Keeping {days} days will permanently delete 1 Bot now.': 'Bei {days} Tagen Aufbewahrung wird 1 Bot sofort endgültig gelöscht.',
+  'Keeping {days} days will permanently delete {count} Bots now.': 'Bei {days} Tagen Aufbewahrung werden {count} Bots sofort endgültig gelöscht.',
   '{count} days left': 'Noch {count} Tage',
   'Folder stays closed until restored': 'Ordner bleibt bis zur Wiederherstellung geschützt',
   'Instructions, memory, and chats saved': 'Anweisungen, Speicher und Chats gesichert',

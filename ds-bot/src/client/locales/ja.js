@@ -2202,6 +2202,8 @@ export const JA = {
   "Deleted {count}d ago": "{count}日前に削除",
   "1 day left": "残り 1 日",
   "Expiring soon": "まもなく期限切れ",
+  "Keeping {days} days will permanently delete 1 Bot now.": "保持期間を {days} 日にすると、1 件の Bot が今すぐ完全に削除されます。",
+  "Keeping {days} days will permanently delete {count} Bots now.": "保持期間を {days} 日にすると、{count} 件の Bot が今すぐ完全に削除されます。",
   "{count} days left": "残り {count} 日",
   "Folder stays closed until restored": "復元するまでフォルダは非公開のままです",
   "Instructions, memory, and chats saved": "指示・メモリ・チャット履歴を保存済み",

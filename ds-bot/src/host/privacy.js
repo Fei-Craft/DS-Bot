@@ -7243,7 +7243,7 @@ export function install(rt) {
   // Deleting a private Bot keeps its places closed (see roster.js deleteBot); only the
   // user opens them again, one Bot at a time. The files stay where they are.
   async function releaseArchive(id) {
-    if ((state.deletedBots ?? []).some(entry => entry.id === id)) {
+    if (rt.deletingBots?.has(id) || (state.deletedBots ?? []).some(entry => entry.id === id)) {
       throw new Error('This Bot is still in Recently deleted; restore it or delete it forever first')
     }
     const kept = state.privateArchives ?? []

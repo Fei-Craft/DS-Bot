@@ -2202,6 +2202,8 @@ export const FR = {
   "Deleted {count}d ago": "Supprimé il y a {count} j",
   "1 day left": "1 jour restant",
   "Expiring soon": "Expire bientôt",
+  "Keeping {days} days will permanently delete 1 Bot now.": "Conserver {days} jours supprimera définitivement 1 Bot maintenant.",
+  "Keeping {days} days will permanently delete {count} Bots now.": "Conserver {days} jours supprimera définitivement {count} Bots maintenant.",
   "{count} days left": "{count} jours restants",
   "Folder stays closed until restored": "Le dossier reste fermé jusqu’à la restauration",
   "Instructions, memory, and chats saved": "Instructions, mémoire et discussions conservées",

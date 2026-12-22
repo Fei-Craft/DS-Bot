@@ -422,6 +422,7 @@ function RecentlyDeletedSection({ roster, actions, run }) {
   const retentionDays = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 365 ? rawDays : 30
   const [confirmPurge, setConfirmPurge] = useState(null)
   const [confirmEmpty, setConfirmEmpty] = useState(false)
+  const [pendingRetention, setPendingRetention] = useState(null)
   const [busy, setBusy] = useState(null)
   useEffect(() => {
     if (confirmPurge === null) return undefined
@@ -440,10 +441,19 @@ function RecentlyDeletedSection({ roster, actions, run }) {
     return daysList.map(days => ({ value: String(days), label: t('Keep {days} days', { days }) }))
   }, [retentionDays])
   const now = Date.now()
+  const applyRetention = (nextDays) => {
+    if (readOnly || busy !== null) return
+    setConfirmPurge(null)
+    setConfirmEmpty(false)
+    setPendingRetention(null)
+    setBusy('retention')
+    void Promise.resolve(run(actions.setPrefs({ deletedBotRetentionDays: nextDays }))).finally(() => setBusy(null))
+  }
   const handleRestore = (entry) => {
     if (readOnly || busy !== null) return
     setConfirmPurge(null)
     setConfirmEmpty(false)
+    setPendingRetention(null)
     setBusy(`restore:${entry.id}`)
     void Promise.resolve(run(actions.restoreBot(entry.id).then((restored) => {
       const restoredName = restored?.restoredBot?.name ?? entry.name
@@ -452,14 +462,14 @@ function RecentlyDeletedSection({ roster, actions, run }) {
   }
   const handlePurge = (entry) => {
     if (readOnly || busy !== null) return
-    if (confirmPurge !== entry.id) { setConfirmPurge(entry.id); setConfirmEmpty(false); return }
+    if (confirmPurge !== entry.id) { setConfirmPurge(entry.id); setConfirmEmpty(false); setPendingRetention(null); return }
     setConfirmPurge(null)
     setBusy(`purge:${entry.id}`)
     void Promise.resolve(run(actions.purgeDeletedBot(entry.id))).finally(() => setBusy(null))
   }
   const handleEmpty = () => {
     if (readOnly || busy !== null || deleted.length === 0) return
-    if (!confirmEmpty) { setConfirmEmpty(true); setConfirmPurge(null); return }
+    if (!confirmEmpty) { setConfirmEmpty(true); setConfirmPurge(null); setPendingRetention(null); return }
     setConfirmEmpty(false)
     setBusy('empty')
     void Promise.resolve(run(actions.emptyDeletedBots())).finally(() => setBusy(null))
@@ -473,9 +483,18 @@ function RecentlyDeletedSection({ roster, actions, run }) {
       options: retentionOptions,
       onChange: (value) => {
         const nextDays = Number(value)
-        if (!readOnly && Number.isInteger(nextDays) && nextDays !== retentionDays) {
-          void run(actions.setPrefs({ deletedBotRetentionDays: nextDays }))
+        if (readOnly || busy !== null || !Number.isInteger(nextDays) || nextDays === retentionDays) return
+        if (nextDays < retentionDays) {
+          const cutoff = Date.now() - nextDays * RECYCLE_BIN_DAY_MS
+          const expiringCount = deleted.filter(entry => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff).length
+          if (expiringCount > 0) {
+            setConfirmPurge(null)
+            setConfirmEmpty(false)
+            setPendingRetention({ days: nextDays, count: expiringCount })
+            return
+          }
         }
+        applyRetention(nextDays)
       },
     }),
     h('button', {
@@ -486,6 +505,25 @@ function RecentlyDeletedSection({ roster, actions, run }) {
     }, confirmEmpty ? t('Confirm empty?') : t('Empty bin')))
   const title = t('Recently deleted · {count}', { count: deleted.length })
   return h(SetSection, { title, action: headerActions, settingId: 'recently-deleted-bots' },
+    pendingRetention !== null ? h('div', { className: 'bt-set-row bt-trash-row' },
+      h('div', { className: 'bt-set-copy' },
+        h('span', { className: 'bt-set-hint bt-trash-meta' },
+          pendingRetention.count === 1
+            ? t('Keeping {days} days will permanently delete 1 Bot now.', { days: pendingRetention.days })
+            : t('Keeping {days} days will permanently delete {count} Bots now.', { days: pendingRetention.days, count: pendingRetention.count }))),
+      h('div', { className: 'bt-set-control bt-trash-actions' },
+        h('button', {
+          type: 'button',
+          className: 'bt-soft bt-soft-sm',
+          disabled: readOnly || busy !== null,
+          onClick: () => setPendingRetention(null),
+        }, t('Cancel')),
+        h('button', {
+          type: 'button',
+          className: 'bt-soft bt-soft-sm bt-danger-btn',
+          disabled: readOnly || busy !== null,
+          onClick: () => applyRetention(pendingRetention.days),
+        }, t('Confirm')))) : null,
     deleted.map((entry) => {
           const isPrivate = entry.private === true
           const detail = [

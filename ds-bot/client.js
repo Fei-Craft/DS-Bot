@@ -2366,6 +2366,8 @@ var init_zh = __esm({
       "Deleted {count}d ago": "{count} 天前删除",
       "1 day left": "剩余 1 天",
       "Expiring soon": "即将过期",
+      "Keeping {days} days will permanently delete 1 Bot now.": "改为保留 {days} 天会立即永久删除 1 个 Bot。",
+      "Keeping {days} days will permanently delete {count} Bots now.": "改为保留 {days} 天会立即永久删除 {count} 个 Bot。",
       "{count} days left": "剩余 {count} 天",
       "Folder stays closed until restored": "恢复前文件夹保持封闭",
       "Instructions, memory, and chats saved": "已保留指令、记忆与对话记录",
@@ -6570,6 +6572,8 @@ var init_ja = __esm({
       "Deleted {count}d ago": "{count}日前に削除",
       "1 day left": "残り 1 日",
       "Expiring soon": "まもなく期限切れ",
+      "Keeping {days} days will permanently delete 1 Bot now.": "保持期間を {days} 日にすると、1 件の Bot が今すぐ完全に削除されます。",
+      "Keeping {days} days will permanently delete {count} Bots now.": "保持期間を {days} 日にすると、{count} 件の Bot が今すぐ完全に削除されます。",
       "{count} days left": "残り {count} 日",
       "Folder stays closed until restored": "復元するまでフォルダは非公開のままです",
       "Instructions, memory, and chats saved": "指示・メモリ・チャット履歴を保存済み",
@@ -11331,6 +11335,8 @@ var init_ko = __esm({
       "Deleted {count}d ago": "{count}일 전 삭제됨",
       "1 day left": "1일 남음",
       "Expiring soon": "곧 만료됨",
+      "Keeping {days} days will permanently delete 1 Bot now.": "보관 기간을 {days}일로 줄이면 1개의 Bot이 지금 영구 삭제됩니다.",
+      "Keeping {days} days will permanently delete {count} Bots now.": "보관 기간을 {days}일로 줄이면 {count}개의 Bot이 지금 영구 삭제됩니다.",
       "{count} days left": "{count}일 남음",
       "Folder stays closed until restored": "복원할 때까지 폴더가 비공개로 유지됩니다",
       "Instructions, memory, and chats saved": "지침, 메모리, 채팅 기록이 보관됨",
@@ -16095,6 +16101,8 @@ var init_es = __esm({
       "Deleted {count}d ago": "Eliminado hace {count} d",
       "1 day left": "Queda 1 día",
       "Expiring soon": "Expira pronto",
+      "Keeping {days} days will permanently delete 1 Bot now.": "Conservar {days} días eliminará permanentemente 1 Bot ahora.",
+      "Keeping {days} days will permanently delete {count} Bots now.": "Conservar {days} días eliminará permanentemente {count} Bots ahora.",
       "{count} days left": "Quedan {count} días",
       "Folder stays closed until restored": "La carpeta permanece cerrada hasta restaurar",
       "Instructions, memory, and chats saved": "Instrucciones, memoria y chats guardados",
@@ -20817,6 +20825,8 @@ var init_fr = __esm({
       "Deleted {count}d ago": "Supprimé il y a {count} j",
       "1 day left": "1 jour restant",
       "Expiring soon": "Expire bientôt",
+      "Keeping {days} days will permanently delete 1 Bot now.": "Conserver {days} jours supprimera définitivement 1 Bot maintenant.",
+      "Keeping {days} days will permanently delete {count} Bots now.": "Conserver {days} jours supprimera définitivement {count} Bots maintenant.",
       "{count} days left": "{count} jours restants",
       "Folder stays closed until restored": "Le dossier reste fermé jusqu’à la restauration",
       "Instructions, memory, and chats saved": "Instructions, mémoire et discussions conservées",
@@ -25578,6 +25588,8 @@ var init_de = __esm({
       "Deleted {count}d ago": "Vor {count} Tagen gelöscht",
       "1 day left": "Noch 1 Tag",
       "Expiring soon": "Läuft bald ab",
+      "Keeping {days} days will permanently delete 1 Bot now.": "Bei {days} Tagen Aufbewahrung wird 1 Bot sofort endgültig gelöscht.",
+      "Keeping {days} days will permanently delete {count} Bots now.": "Bei {days} Tagen Aufbewahrung werden {count} Bots sofort endgültig gelöscht.",
       "{count} days left": "Noch {count} Tage",
       "Folder stays closed until restored": "Ordner bleibt bis zur Wiederherstellung geschützt",
       "Instructions, memory, and chats saved": "Anweisungen, Speicher und Chats gesichert",
@@ -110370,6 +110382,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
   const retentionDays = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 365 ? rawDays : 30;
   const [confirmPurge, setConfirmPurge] = (0, import_react106.useState)(null);
   const [confirmEmpty, setConfirmEmpty] = (0, import_react106.useState)(false);
+  const [pendingRetention, setPendingRetention] = (0, import_react106.useState)(null);
   const [busy, setBusy] = (0, import_react106.useState)(null);
   (0, import_react106.useEffect)(() => {
     if (confirmPurge === null) return void 0;
@@ -110386,10 +110399,19 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     return daysList.map((days) => ({ value: String(days), label: t("Keep {days} days", { days }) }));
   }, [retentionDays]);
   const now3 = Date.now();
+  const applyRetention = (nextDays) => {
+    if (readOnly || busy !== null) return;
+    setConfirmPurge(null);
+    setConfirmEmpty(false);
+    setPendingRetention(null);
+    setBusy("retention");
+    void Promise.resolve(run2(actions.setPrefs({ deletedBotRetentionDays: nextDays }))).finally(() => setBusy(null));
+  };
   const handleRestore = (entry) => {
     if (readOnly || busy !== null) return;
     setConfirmPurge(null);
     setConfirmEmpty(false);
+    setPendingRetention(null);
     setBusy(`restore:${entry.id}`);
     void Promise.resolve(run2(actions.restoreBot(entry.id).then((restored) => {
       const restoredName = restored?.restoredBot?.name ?? entry.name;
@@ -110401,6 +110423,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     if (confirmPurge !== entry.id) {
       setConfirmPurge(entry.id);
       setConfirmEmpty(false);
+      setPendingRetention(null);
       return;
     }
     setConfirmPurge(null);
@@ -110412,6 +110435,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     if (!confirmEmpty) {
       setConfirmEmpty(true);
       setConfirmPurge(null);
+      setPendingRetention(null);
       return;
     }
     setConfirmEmpty(false);
@@ -110429,9 +110453,18 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
       options: retentionOptions,
       onChange: (value) => {
         const nextDays = Number(value);
-        if (!readOnly && Number.isInteger(nextDays) && nextDays !== retentionDays) {
-          void run2(actions.setPrefs({ deletedBotRetentionDays: nextDays }));
+        if (readOnly || busy !== null || !Number.isInteger(nextDays) || nextDays === retentionDays) return;
+        if (nextDays < retentionDays) {
+          const cutoff = Date.now() - nextDays * RECYCLE_BIN_DAY_MS;
+          const expiringCount = deleted.filter((entry) => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff).length;
+          if (expiringCount > 0) {
+            setConfirmPurge(null);
+            setConfirmEmpty(false);
+            setPendingRetention({ days: nextDays, count: expiringCount });
+            return;
+          }
         }
+        applyRetention(nextDays);
       }
     }),
     (0, import_react106.createElement)("button", {
@@ -110445,6 +110478,35 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
   return (0, import_react106.createElement)(
     SettingSection,
     { title, action: headerActions, settingId: "recently-deleted-bots" },
+    pendingRetention !== null ? (0, import_react106.createElement)(
+      "div",
+      { className: "bt-set-row bt-trash-row" },
+      (0, import_react106.createElement)(
+        "div",
+        { className: "bt-set-copy" },
+        (0, import_react106.createElement)(
+          "span",
+          { className: "bt-set-hint bt-trash-meta" },
+          pendingRetention.count === 1 ? t("Keeping {days} days will permanently delete 1 Bot now.", { days: pendingRetention.days }) : t("Keeping {days} days will permanently delete {count} Bots now.", { days: pendingRetention.days, count: pendingRetention.count })
+        )
+      ),
+      (0, import_react106.createElement)(
+        "div",
+        { className: "bt-set-control bt-trash-actions" },
+        (0, import_react106.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: readOnly || busy !== null,
+          onClick: () => setPendingRetention(null)
+        }, t("Cancel")),
+        (0, import_react106.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-danger-btn",
+          disabled: readOnly || busy !== null,
+          onClick: () => applyRetention(pendingRetention.days)
+        }, t("Confirm"))
+      )
+    ) : null,
     deleted.map((entry) => {
       const isPrivate = entry.private === true;
       const detail = [

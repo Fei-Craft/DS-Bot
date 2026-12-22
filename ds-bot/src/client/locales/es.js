@@ -2233,6 +2233,8 @@ export const ES = {
   'Deleted {count}d ago': 'Eliminado hace {count} d',
   '1 day left': 'Queda 1 día',
   'Expiring soon': 'Expira pronto',
+  'Keeping {days} days will permanently delete 1 Bot now.': 'Conservar {days} días eliminará permanentemente 1 Bot ahora.',
+  'Keeping {days} days will permanently delete {count} Bots now.': 'Conservar {days} días eliminará permanentemente {count} Bots ahora.',
   '{count} days left': 'Quedan {count} días',
   'Folder stays closed until restored': 'La carpeta permanece cerrada hasta restaurar',
   'Instructions, memory, and chats saved': 'Instrucciones, memoria y chats guardados',

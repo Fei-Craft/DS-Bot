@@ -195,6 +195,25 @@ export function install(rt) {
       }
     }, 'ds-bot: recycle bin cleanup')
 
+    function archiveBotMemoryOffline(botId) {
+      const dir = dirOf(ownScope(botId))
+      return queued(async () => {
+        if (!canWriteNow()) return undefined
+        const lease = captureWriteLease('memory/archive')
+        if (!await existsAsync(dir)) return undefined
+        const name = `${safeId(botId)}-${new Date().toISOString().replace(/[:.]/g, '-')}`
+        assertWriteLease(lease, 'memory/archive')
+        await mkdir(join(root, 'archive'), { recursive: true })
+        assertWriteLease(lease, 'memory/archive')
+        const dest = join(root, 'archive', name)
+        await rename(dir, dest)
+        return dest
+      }).catch((error) => {
+        rt.warn('ds-bot: memory of %s not archived: %s', botId, error)
+        return undefined
+      })
+    }
+
     function restoreBotMemoryOffline(botId, archivePath) {
       const targetArchive = archivedPathInside(archivePath, botId)
       if (targetArchive === undefined) return Promise.resolve(false)
@@ -219,12 +238,11 @@ export function install(rt) {
       if (targetArchive === undefined) return Promise.resolve(false)
       const dir = dirOf(ownScope(botId))
       return queued(async () => {
-        if (!canWriteNow()) return false
-        const lease = captureWriteLease('memory/restore-rollback')
+        // Undo a rename this process just performed when `rt.save({ required: true })` failed,
+        // even if the host lost its write lease or became read-only in the meantime.
         if (!await existsAsync(dir)) return false
         if (await existsAsync(targetArchive)) return false
         await mkdir(dirname(targetArchive), { recursive: true })
-        assertWriteLease(lease, 'memory/restore-rollback')
         await rename(dir, targetArchive)
         return true
       }).catch((error) => {
@@ -258,7 +276,7 @@ export function install(rt) {
       memoryEnabled: false,
       renewMemory: () => {},
       freshMemoryView: () => undefined,
-      archiveBotMemory: async () => {},
+      archiveBotMemory: archiveBotMemoryOffline,
       restoreBotMemory: restoreBotMemoryOffline,
       rollbackBotMemoryRestore: rollbackBotMemoryRestoreOffline,
       purgeBotMemory: purgeBotMemoryOffline,
@@ -1901,14 +1919,11 @@ export function install(rt) {
     recallCache.delete(dir)
     tailsRead.delete(join(dir, 'journal.jsonl'))
     return queued(async () => {
-      if (!canWriteNow()) return false
-      const lease = captureWriteLease('memory/restore-rollback')
-      await recoverPending()
-      assertWriteLease(lease, 'memory/restore-rollback')
+      // Undo a rename this process just performed when `rt.save({ required: true })` failed,
+      // even if the host lost its write lease or became read-only in the meantime.
       if (!await existsAsync(dir)) return false
       if (await existsAsync(targetArchive)) return false
       await mkdir(dirname(targetArchive), { recursive: true })
-      assertWriteLease(lease, 'memory/restore-rollback')
       await rename(dir, targetArchive)
       mainCache.delete(dir)
       recallCache.delete(dir)

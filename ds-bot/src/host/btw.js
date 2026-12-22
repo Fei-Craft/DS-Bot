@@ -499,6 +499,7 @@ export function install(rt) {
     offLoad?.()
     offRefresh?.()
     offBotDelete?.()
+    offBotRestore?.()
     await deleting
     await writing
     cards.clear()
@@ -519,6 +520,7 @@ export function install(rt) {
 
   // Channel can be installed without the roster (the thinking route test).
   const offBotDelete = rt.onBotDelete?.(dropBot)
+  const offBotRestore = rt.onBotRestore?.((botId) => { dropped.delete(botId) })
 
   Object.assign(rt, { btwDelete, btwDispose, btwView, btwPartCards: readPart, btwCachedParts: () => [...cards.values()].reduce((sum, map) => sum + map.size, 0) })
 }
