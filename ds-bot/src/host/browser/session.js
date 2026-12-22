@@ -1765,8 +1765,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     if (!target) throw new Error('The browser has no open tabs.')
     const image = await target.screenshot({ type: 'jpeg', quality: 32 })
     if (image.length > 180_000) return { text: `Screenshot of ${target.url()} was too large to attach.` }
-    lastImage = image.toString('base64')
-    return { text: `Screenshot of ${target.url()}.`, image: lastImage }
+    const encoded = image.toString('base64')
+    if (inScriptDepth > 0) lastImage = encoded
+    return { text: `Screenshot of ${target.url()}.`, image: encoded }
   }
 
   return {
@@ -2223,13 +2224,16 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         if (finished) throw new Error('The browser script has finished.')
       }
       inScriptDepth += 1
+      lastImage = ''
       let answer = null
+      let scriptSucceeded = false
       try {
         answer = await gateScope.run(scriptGate, () => runIsolatedScript(body, ordered, {
           ...(timeout !== undefined ? { timeout } : {}),
           signal: scriptAbort.signal,
           onTimerControl: control => { timerControl = control },
         }))
+        scriptSucceeded = true
       } finally {
         finished = true
         signal?.removeEventListener('abort', onOuterAbort)
@@ -2238,6 +2242,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         // A helper already running in the host survives the script child.
         // Drain it before computing any fallback snapshot or returning the browser.
         await pending
+        if (!scriptSucceeded || !capturedScreenshot) lastImage = ''
         inScriptDepth -= 1
       }
       if (answer !== null) return answer

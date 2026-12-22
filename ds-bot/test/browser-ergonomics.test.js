@@ -553,3 +553,36 @@ test('runScript pauses wall-clock timeout during write-approval waits and aborts
   assert.equal(seenGateSignal.aborted, true, 'gateSignal must abort when script terminates so no approval card lingers')
   await session.close()
 })
+
+test('browser_screenshot and failed browser_exec never leak stale lastImage into later browser_exec results', async () => {
+  const { botBrowserToolDefs } = await import('../src/host/browser-plugins.js')
+  const execDef = botBrowserToolDefs.find(tool => tool.name === 'browser_exec')
+  assert.ok(execDef)
+  const { page, context } = mockPage({ yaml: '- button "Ok" [ref=e1]' })
+  const session = createSession({ context, page, botId: 'b1', downloadGraceMs: 10 })
+
+  // 1. Standalone browser_screenshot (shot()) must return its image without populating lastImage for browser_exec.
+  const shotRes = await session.shot()
+  assert.ok(shotRes.image)
+  assert.equal(session.lastImage, '', 'standalone shot() must not leave residual lastImage')
+  const laterRes = await execDef.execute({ script: 'return "clean"' }, { session, origin: { sessionId: 'group-1' } })
+  assert.equal(typeof laterRes === 'string' ? laterRes : laterRes.text, 'clean')
+  assert.equal(typeof laterRes === 'object' ? laterRes.image : undefined, undefined, 'later browser_exec must not inherit prior browser_screenshot image')
+
+  // 2. A browser_exec that captures a screenshot and then throws must clear lastImage on failure.
+  await assert.rejects(
+    execDef.execute({ script: 'await screenshot(); throw new Error("boom")' }, { session, origin: { sessionId: 'private-1' } }),
+    /boom/,
+  )
+  assert.equal(session.lastImage, '', 'failed browser_exec must clear captured lastImage')
+  const afterFail = await execDef.execute({ script: 'return "clean-after-fail"' }, { session, origin: { sessionId: 'group-1' } })
+  assert.equal(typeof afterFail === 'string' ? afterFail : afterFail.text, 'clean-after-fail')
+  assert.equal(typeof afterFail === 'object' ? afterFail.image : undefined, undefined)
+
+  // 3. A succeeding browser_exec that calls screenshot() still attaches its own screenshot once.
+  const ownShot = await execDef.execute({ script: 'await screenshot(); return "with-shot"' }, { session, origin: { sessionId: 'private-1' } })
+  assert.equal(ownShot.text, 'with-shot')
+  assert.ok(ownShot.image, 'browser_exec calling screenshot() must attach its own image')
+  assert.equal(session.lastImage, '', 'takeLastImage must drain lastImage after returning')
+  await session.close()
+})
