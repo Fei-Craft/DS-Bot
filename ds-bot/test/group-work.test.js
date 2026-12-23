@@ -9,7 +9,7 @@ import { createRuntime } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
 import { HANDOFF_ACK, LONG_HEAD, MESSAGE_INLINE_MAX, ROOM_STEP_GAP_MS, ROOM_WORK_GRACE_MS, SOURCE_KIND } from '../src/host/constants.js'
 import { lineWriteKeyOf } from '../src/host/groups.js'
-import { unguarded } from '../src/host/tool-guard.js'
+import { NEEDS_RECEIPT, unguarded } from '../src/host/tool-guard.js'
 import { plainToolSchema } from '../src/host/tool-schema.js'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { promisesWork } from '../src/host/turns.js'
@@ -10976,19 +10976,35 @@ test('two quiet groups do not share a receipt', async (t) => {
   assert.equal(rt.roomOf('r2').goal.status, 'active', 'the other quiet room is untouched')
 })
 
-// `stop_work: false` (sibling PR #2988) stops the goal and leaves unrelated work
-// running. Nothing is destroyed, so the gate must not ask — an impact list of things
-// that survive would teach callers the prompt is noise.
-test('a stop that leaves work alone is not gated', async (t) => {
+// `stop_work: false` (sibling PR #2988) will stop the goal and leave unrelated work
+// running; the exemption is keyed on the tool's schema declaring that parameter. On a
+// tool that does not declare or read it, the flag changes nothing and the call still
+// stops the whole room — so it must not silence the gate.
+test('a stop_work flag the tool does not declare does not silence the gate', async (t) => {
   await start(t)
   const goal = rt.teamTools.find(tool => tool.name === 'group_goal')
   await goal.execute({
     action: 'start', group: 'Ops', title: 'Ship', objective: 'o', acceptance: 'a',
     stages: [{ title: 'S', acceptance: 'x', tasks: [{ bot: 'Writer', task: 't' }] }],
   }, { agent: { id: 'a' } })
-  const stopped = await goal.execute({ action: 'stop', group: 'Ops', reason: 'tidy', stop_work: false }, { agent: { id: 'a' } })
-  assert.doesNotMatch(String(stopped), /This will do more than it looks like it does/, 'no receipt is asked for')
-  assert.equal(rt.roomOf('r1').goal.status, 'stopped', 'the call ran on the first try')
+  const shown = await goal.execute({ action: 'stop', group: 'Ops', reason: 'tidy', stop_work: false }, { agent: { id: 'a' } })
+  assert.match(String(shown), /This will do more than it looks like it does/, 'an undeclared stop_work cannot skip the asking')
+  assert.equal(rt.roomOf('r1').goal.status, 'active', 'nothing was stopped by the unconfirmed call')
+  const receipt = String(shown).match(/confirm: "([^"]+)"/)?.[1]
+  assert.ok(receipt, 'a receipt was issued')
+  const stopped = await goal.execute({ action: 'stop', group: 'Ops', reason: 'tidy', stop_work: false, confirm: receipt }, { agent: { id: 'a' } })
+  assert.doesNotMatch(String(stopped), /This will do more than it looks like it does/, 'the confirmed call runs')
+  assert.equal(rt.roomOf('r1').goal.status, 'stopped')
+})
+
+// The same flag on a tool that does declare it is the sibling PR's non-destructive stop,
+// and needs no receipt: the schema is the proof that the tool reads the flag.
+test('the stop policy exempts stop_work only when the tool declares it', () => {
+  const policy = NEEDS_RECEIPT.get('group_goal')
+  const declared = { parameters: { properties: { stop_work: { type: 'boolean' } } } }
+  assert.equal(policy.when({ action: 'stop', stop_work: false }, declared), false, 'a declared non-destructive stop is not gated')
+  assert.equal(policy.when({ action: 'stop' }, declared), true, 'the destructive default is still gated')
+  assert.equal(policy.when({ action: 'stop', stop_work: false }, { parameters: { properties: {} } }), true, 'an undeclared flag is ignored')
 })
 
 // The gate must not touch a tool it has no policy for. A guard that wrapped every tool

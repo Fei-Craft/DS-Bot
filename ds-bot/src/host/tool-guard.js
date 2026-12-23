@@ -40,10 +40,12 @@ export const NEEDS_RECEIPT = new Map([
     // slower one and teach callers to expect a receipt where none is needed.
     // `stop_work: false` stops the goal and leaves unrelated work running (sibling PR
     // #2988). Nothing destructive happens then, so asking for a receipt would show a
-    // list of things that in fact survive — a false alarm that teaches callers the
-    // prompt is noise. The flag is read defensively: it does not exist yet, and an
-    // absent flag means the destructive default.
-    when: args => args?.action === 'stop' && args?.stop_work !== false,
+    // list of things that in fact survive. The exemption only applies when the tool's
+    // own schema declares the parameter: a flag the tool ignores cannot silence the
+    // gate, because the call would still stop everything. Whatever ships the boolean
+    // also reads it, so the check follows the real tool, not a name we guessed.
+    when: (args, def) => args?.action === 'stop'
+      && !(args?.stop_work === false && def?.parameters?.properties?.stop_work !== undefined),
     what: 'stops every member\'s work in the group and cancels the running round',
   }],
   ['stop_bot', { when: () => true, what: 'stops the Bot and drops its in-flight work' }],
@@ -307,7 +309,7 @@ export const guardTool = (rt, def) => {
     parameters: withConfirmParameter(def.parameters),
     [GUARDED]: true,
     async execute(args, exec) {
-      if (policy.when(args) !== true) return original.call(def, args, exec)
+      if (policy.when(args, def) !== true) return original.call(def, args, exec)
       // Refuse before showing anything: the impact list is group state, and a caller
       // who cannot run this call must not be able to read it by asking for a receipt.
       await rt.load?.()
