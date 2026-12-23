@@ -181,6 +181,10 @@ const CLIS = {
     name: 'CodeBuddy Code', kind: 'acp', command: 'codebuddy', commands: ['codebuddy', 'codebuddy-code'], args: ['--acp'], version: ['--version'], signIn: 'codebuddy',
     // CodeBuddy starts each command in a fresh shell rooted at the ACP session cwd (#4431).
     fixedCommandCwd: true,
+    // CodeBuddy ACP binds a single project directory per process and drops responses
+    // on prior sessions once the same process handles a second session/new (#4447).
+    cwdPerProcess: true,
+    sessionPerProcess: true,
     supportsSecretEnv: true,
     // CodeBuddy has no status command. Its OAuth session file stays in place
     // until logout renames it and leaves a `.logged-out` marker beside it; it

@@ -222,7 +222,9 @@ test('CodeBuddy keeps host cwd in review evidence after an edit and an allowed c
   const engine = new AcpEngine(route, { ...engineOf(route), args: [fixture('fake-acp.mjs')] }, { findExecutable: () => process.execPath })
   t.after(() => engine.close())
   const session = await engine.open('s', { cwd })
-  engine.onNotice('session/update', {
+  // CodeBuddy isolates each session in its own worker (#4447), where ACP peer callbacks arrive.
+  const worker = engine.workerOf(session) ?? engine
+  worker.onNotice('session/update', {
     sessionId: session.acpSessionId,
     update: { sessionUpdate: 'tool_call', toolCallId: 'edit', kind: 'edit', status: 'completed' },
   })
@@ -230,7 +232,7 @@ test('CodeBuddy keeps host cwd in review evidence after an edit and an allowed c
 
   const review = reviewer()
   for (const [i, command] of ['cd ./subdir', 'mkdir ./approval-test', 'dir ./approval-test'].entries()) {
-    const result = engine.onRequest('session/request_permission', {
+    const result = worker.onRequest('session/request_permission', {
       sessionId: session.acpSessionId,
       toolCall: { toolCallId: String(i), kind: 'execute', title: 'Run command', rawInput: { command, cwd: otherCwd } },
       options: [{ optionId: 'allow', kind: 'allow_once' }],
@@ -247,7 +249,7 @@ test('CodeBuddy keeps host cwd in review evidence after an edit and an allowed c
     event.reply('allow')
     assert.deepEqual(await result, { outcome: { outcome: 'selected', optionId: 'allow' } })
     if (i === 1) {
-      engine.onNotice('session/update', {
+      worker.onNotice('session/update', {
         sessionId: session.acpSessionId,
         update: { sessionUpdate: 'tool_call', toolCallId: String(i), kind: 'execute', status: 'completed' },
       })
