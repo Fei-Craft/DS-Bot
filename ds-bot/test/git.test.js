@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join, relative } from 'node:path'
@@ -1856,4 +1856,96 @@ test('a missing Git binary is reported as unavailable, not as a missing reposito
     if (previousPath === undefined) delete process.env.PATH
     else process.env.PATH = previousPath
   }
+})
+
+test('uppercase .git/REFS and .git/OBJECTS and top-level hex symrefs are fenced across platforms', async (t) => {
+  const outside = tempRepo(t, 'upper-outside')
+  writeFileSync(join(outside, 'secret.txt'), 'secret\n')
+  git(outside, 'add', 'secret.txt')
+  commit(outside, 'outside secret')
+
+  // 1. Uppercase `.git/REFS` loose symref chaining through skipped `.git/logs/`.
+  const refsRepo = tempRepo(t, 'upper-refs')
+  writeFileSync(join(refsRepo, 'a.txt'), 'a\n')
+  git(refsRepo, 'add', 'a.txt')
+  commit(refsRepo, 'init')
+  mkdirSync(join(refsRepo, '.git', 'logs'), { recursive: true })
+  writeFileSync(join(refsRepo, '.git', 'logs', 'bridge'), 'ref: ../../../outside\n')
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    renameSync(join(refsRepo, '.git', 'refs'), join(refsRepo, '.git', 'refs_tmp'))
+    renameSync(join(refsRepo, '.git', 'refs_tmp'), join(refsRepo, '.git', 'REFS'))
+  } else {
+    mkdirSync(join(refsRepo, '.git', 'REFS', 'heads'), { recursive: true })
+  }
+  writeFileSync(join(refsRepo, '.git', 'REFS', 'heads', 'pwn'), 'ref: logs/bridge\n')
+  const refsRoutes = gitRoutes(rtFor(refsRepo))
+  assert.equal((await failure(call(refsRoutes, 'git-repo', { sessionId: 's1' })))?.code, 'bot/refused')
+  assert.equal((await failure(call(refsRoutes, 'git-log', { sessionId: 's1' })))?.code, 'bot/refused')
+
+  // 2. Uppercase `.git/OBJECTS` with outside alternates.
+  const objRepo = tempRepo(t, 'upper-objects')
+  writeFileSync(join(objRepo, 'a.txt'), 'a\n')
+  git(objRepo, 'add', 'a.txt')
+  commit(objRepo, 'init')
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    renameSync(join(objRepo, '.git', 'objects'), join(objRepo, '.git', 'objects_tmp'))
+    renameSync(join(objRepo, '.git', 'objects_tmp'), join(objRepo, '.git', 'OBJECTS'))
+  } else {
+    mkdirSync(join(objRepo, '.git', 'OBJECTS', 'info'), { recursive: true })
+  }
+  mkdirSync(join(objRepo, '.git', 'OBJECTS', 'info'), { recursive: true })
+  writeFileSync(join(objRepo, '.git', 'OBJECTS', 'info', 'alternates'), `${join(outside, '.git', 'objects')}\n`)
+  const objRoutes = gitRoutes(rtFor(objRepo))
+  assert.equal((await failure(call(objRoutes, 'git-repo', { sessionId: 's1' })))?.code, 'bot/refused')
+
+  // 3. Top-level hex symref `.git/deadbeef` targeting skipped `.git/logs/` on git-commit.
+  const hexRepo = tempRepo(t, 'top-hex-symref')
+  writeFileSync(join(hexRepo, 'a.txt'), 'a\n')
+  git(hexRepo, 'add', 'a.txt')
+  commit(hexRepo, 'init')
+  mkdirSync(join(hexRepo, '.git', 'logs'), { recursive: true })
+  writeFileSync(join(hexRepo, '.git', 'logs', 'bridge'), 'ref: ../../../outside\n')
+  writeFileSync(join(hexRepo, '.git', 'deadbeef'), 'ref: logs/bridge\n')
+  const hexRoutes = gitRoutes(rtFor(hexRepo))
+  assert.equal((await failure(call(hexRoutes, 'git-commit', { sessionId: 's1', sha: 'deadbeef' })))?.code, 'bot/refused')
+  assert.equal((await failure(call(hexRoutes, 'git-repo', { sessionId: 's1' })))?.code, 'bot/refused')
+})
+
+test('uppercase .git/REFS and top-level hex symref into symlinked .git/logs/ are refused pre-spawn', { skip: process.platform === 'win32' }, async (t) => {
+  const outside = tempRepo(t, 'upper-symlink-outside')
+  writeFileSync(join(outside, 's.txt'), 'secret\n')
+  git(outside, 'add', 's.txt')
+  commit(outside, 'outside secret')
+
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-upper-sym-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const refsRepo = join(workspace, 'refs-repo')
+  mkdirSync(refsRepo)
+  git(refsRepo, 'init', '-q', '-b', 'main')
+  mkdirSync(join(refsRepo, '.git', 'logs'), { recursive: true })
+  symlinkSync(join(outside, '.git', 'refs', 'heads', 'main'), join(refsRepo, '.git', 'logs', 'escape'))
+  if (process.platform === 'darwin') {
+    renameSync(join(refsRepo, '.git', 'refs'), join(refsRepo, '.git', 'refs_tmp'))
+    renameSync(join(refsRepo, '.git', 'refs_tmp'), join(refsRepo, '.git', 'REFS'))
+  } else {
+    mkdirSync(join(refsRepo, '.git', 'REFS', 'heads'), { recursive: true })
+  }
+  writeFileSync(join(refsRepo, '.git', 'REFS', 'heads', 'leaked'), 'ref: logs/escape\n')
+
+  const hexRepo = join(workspace, 'hex-repo')
+  mkdirSync(hexRepo)
+  git(hexRepo, 'init', '-q', '-b', 'main')
+  mkdirSync(join(hexRepo, '.git', 'logs'), { recursive: true })
+  symlinkSync(join(outside, '.git', 'refs', 'heads', 'main'), join(hexRepo, '.git', 'logs', 'escape'))
+  writeFileSync(join(hexRepo, '.git', 'deadbeef'), 'ref: logs/escape\n')
+
+  const spawnMarker = join(workspace, 'git-spawned.marker')
+  await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
+    const routes = gitRoutes(rtFor(workspace))
+    assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: 'refs-repo' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', path: 'refs-repo' })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'hex-repo', sha: 'deadbeef' })))?.code, 'bot/refused')
+    assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn on uppercase REFS or top-level hex symref escapes')
+  })
 })

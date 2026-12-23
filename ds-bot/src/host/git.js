@@ -1165,9 +1165,14 @@ const assertGitStoreReadable = async (rt, roots, self, storeDirs, { foundTop, re
     } catch {
       throw refused(STORE_OUTSIDE)
     }
+    const objectEntries = []
     for (const entry of topEntries) {
       signal?.throwIfAborted?.()
-      if (entry.name === 'objects') continue
+      const entryLower = entry.name.toLowerCase()
+      if (entryLower === 'objects') {
+        objectEntries.push(entry.name)
+        continue
+      }
       const full = joinFor(storeDir, entry.name, platform)
       if (entry.isSymbolicLink()) {
         budget.symlinks += 1
@@ -1180,14 +1185,27 @@ const assertGitStoreReadable = async (rt, roots, self, storeDirs, { foundTop, re
           throw refused(STORE_OUTSIDE)
         }
       } else if (entry.isDirectory()) {
-        if (GIT_SKIP_CRAWL_DIRS.has(entry.name)) continue
+        if (GIT_SKIP_CRAWL_DIRS.has(entryLower)) continue
         await assertDirTreeReadable(rt, roots, self, full, visitedDirs, budget, signal, {
           allowedRoot: storeDir,
           storeDir,
           storeDirs: uniqueStoreDirs,
-          checkLooseSymrefs: entry.name === 'refs',
+          checkLooseSymrefs: entryLower === 'refs',
           platform,
         })
+      } else if (entry.isFile() && !GIT_NON_REF_FILES.has(entryLower)) {
+        checkScanDeadline(budget, signal)
+        budget.refReads += 1
+        if (budget.refReads > GIT_STORE_MAX_REF_READS) throw refused('That repository took too long to inspect')
+        // Guard top-level loose symrefs (e.g. `.git/deadbeef` -> `ref: logs/escape`)
+        // before git resolves short hex names or pseudo-refs.
+        const prefix = await readFilePrefix(full, 'ref:'.length)
+        if (prefix.startsWith('ref:')) {
+          await followSymrefChain(rt, roots, self, uniqueStoreDirs, entry.name, signal, {
+            allowDirCollision: true,
+            platform,
+          })
+        }
       }
     }
 
@@ -1205,16 +1223,19 @@ const assertGitStoreReadable = async (rt, roots, self, storeDirs, { foundTop, re
         platform,
       })
     }
-    await assertObjectStoreReadable(rt, roots, self, joinFor(storeDir, 'objects', platform), {
-      visitedStores,
-      visitedDirs,
-      budget,
-      depth: 0,
-      storeDir,
-      foundTop,
-      signal,
-      platform,
-    })
+    const objectNames = objectEntries.length > 0 ? objectEntries : ['objects']
+    for (const objectName of objectNames) {
+      await assertObjectStoreReadable(rt, roots, self, joinFor(storeDir, objectName, platform), {
+        visitedStores,
+        visitedDirs,
+        budget,
+        depth: 0,
+        storeDir,
+        foundTop,
+        signal,
+        platform,
+      })
+    }
   }
   await assertRefPathReadable(rt, roots, self, uniqueStoreDirs, ref, signal, platform)
 }
@@ -1649,7 +1670,7 @@ async function gitLog(rt, body, signal, platform) {
 
 async function gitCommit(rt, body, signal, platform) {
   const sha = checkSha(body?.sha)
-  const { root, options: opts } = await repoOf(rt, body, signal, { platform })
+  const { root, options: opts } = await repoOf(rt, body, signal, { ref: sha, platform })
   const verified = (await tryGit(root, 'rev-parse', ['--verify', '--quiet', `${sha}^{commit}`], 'quick', opts))?.trim()
   if (verified === undefined || verified === '') throw notFound('Unknown commit')
   const [meta, numstat, branchText, tagText] = await Promise.all([
