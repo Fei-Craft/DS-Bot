@@ -162,7 +162,8 @@ export function install(rt) {
   }
 
   // Who asked is settled anew each time a turn takes in the messages that open it, before
-  // anything of it is put together. What comes in later does not change whose turn it is.
+  // anything of it is put together. Of what comes in later, only the user's own words change
+  // whose turn it is (`initiativeUserWrote`).
   // Where they mix, the user's own words count first, then what nobody asked for.
   const openings = new Map()
   function initiativeClaimed(id, message, turn) {
@@ -376,6 +377,7 @@ export function install(rt) {
         // starts later all the same is still marked as the Bot's own.
         delete pace.turn
         delete pace.alone
+        syncPermission(rt.chatOf(bot.id))
         save()
         continue
       }

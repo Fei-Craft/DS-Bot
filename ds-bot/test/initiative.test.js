@@ -265,6 +265,16 @@ test('what nobody asked for runs on review where the Bot has Full access', async
     await host.step('b')
     assert.deepEqual(host.presets, ['b=danger-full-access'])
   })
+  await t.test('also when the turn was lost', async (t) => {
+    const host = await start(t, { bot: FULL, times: { lostMs: 30 } })
+    await host.ownTurn()
+    await host.step('b')
+    assert.equal(host.modes.get('b'), 'workspace-write')
+    host.rt.live.get('b').turn = undefined
+    await host.until(() => host.bot().pace.turn === undefined, 'the turn given up')
+    assert.equal(host.modes.get('b'), 'danger-full-access')
+    assert.equal(host.bot().pace.held, undefined)
+  })
   await t.test('in its own chat only', async (t) => {
     const host = await start(t, { bot: FULL })
     host.rt.chatOwners.set('job', 'b')
