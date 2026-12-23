@@ -1881,7 +1881,7 @@ export function install(rt) {
     } else {
       externalGlobalRefresh += 1
     }
-    if (shellMode() === 'file') pruneShellFiles()
+    pruneShellFiles()
     rebuildRedactor()
     scheduleRefreshEnv()
     if (notify && (hadCachedValues || hadTransientValues)) rt.secretsChanged?.()
@@ -1943,7 +1943,6 @@ export function install(rt) {
       if (kinds === null) invalidateExternal(undefined, { notify: false })
     }
     if (shellModeChanged || providersChanged) {
-      if (shellModeChanged) secretRefs.cleanupShellFiles()
       changed()
     }
   }

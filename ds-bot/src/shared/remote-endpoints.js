@@ -106,6 +106,12 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Quota probing runs the CLI on this computer against its local credentials.
   'local-agent-quota',
   'local-agent-quotas',
+  // Opt-in proactive IM delivery rules are managed on the host computer only.
+  'im-proactive-list',
+  'im-proactive-set',
+  // Live Realtime voice mints short-lived tokens for local computer audio sessions.
+  'live-realtime-status',
+  'live-realtime-session',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*
@@ -132,6 +138,7 @@ export const COMPUTER_ONLY_PREFIXES = Object.freeze([
   'speech-',
   'telemetry-',
   'computer-',
+  'events-',
 ])
 
 export function isTeamEndpoint(endpoint) {
@@ -164,6 +171,8 @@ export function computerOnlyError(endpoint) {
   if (endpoint === 'folder-pick') return { code: 'bot/refused', message: 'Folders are chosen in a window on the computer', details: {} }
   if (endpoint === 'local-agent-accounts' || endpoint.startsWith('local-agent-login-') || endpoint === 'local-agent-logout') return { code: 'bot/refused', message: 'Local agent accounts and sign-in are managed on the computer', details: {} }
   if (endpoint.startsWith('computer-')) return { code: 'bot/refused', message: 'Computer use is controlled on the computer', details: {} }
+  if (endpoint.startsWith('events-')) return { code: 'bot/refused', message: 'Event watches and probes are managed on the computer', details: {} }
+  if (endpoint === 'im-proactive-list' || endpoint === 'im-proactive-set') return { code: 'bot/refused', message: 'Proactive IM push settings are managed on the computer', details: {} }
   if (endpoint === 'connector-import-scan' || endpoint === 'connector-import') return { code: 'bot/refused', message: 'Connector imports read apps on this computer', details: {} }
   return { code: 'bot/refused', message: 'This action is available in the window on the computer', details: {} }
 }
