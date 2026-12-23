@@ -2284,7 +2284,11 @@ export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork,
   const running = !safeRoot || (safeRoot.kind === 'tool-result' && !Array.isArray(safeRoot.computerGroup))
     ? undefined
     : calls.findLast(call => !isSettledCall(call))
-  const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot, bot) : null
+  const baseNote = running ? toolActivity(toolName(running), toolArgs(running).text, findBot, bot) : null
+  const hostAt = typeof running?.time === 'number' && Number.isFinite(running.time) && running.time > 0
+    ? running.time
+    : (typeof safeRoot?.time === 'number' && Number.isFinite(safeRoot.time) && safeRoot.time > 0 ? safeRoot.time : undefined)
+  const note = baseNote ? (hostAt !== undefined ? { ...baseNote, hostAt } : baseNote) : null
   // A running tool shows only as the activity row's phrase.
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ''}`, note)
   useShownCards(actions, sessionId, drawn.filter(call => (CARDS.has(toolName(call)) || isComputerCall(toolName(call))) && call.callId).map(call => call.callId))
