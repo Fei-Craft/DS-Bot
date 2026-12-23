@@ -322,6 +322,7 @@ describe('test-changed dependency graph and selection', () => {
       'bin/tool-cli.mjs': 'export const run = () => 1\n',
       'root-helper.mjs': 'export const h = 1\n',
       'src/view.jsx': "export const View = () => <p>don't break</p>\nconst url = /https?:\\/\\//\nexport const load = (m) => import(m)\n",
+      'src/tags.jsx': 'export const Tags = () => (<div>a</div>, import(m), <div>b</div>)\n',
     })
     try {
       assert.equal(selectAffectedTests([{ path: 'ds-bot/bin/tool-cli.mjs' }], { pluginRoot: root }).mode, 'full')
@@ -329,6 +330,9 @@ describe('test-changed dependency graph and selection', () => {
       const jsx = selectAffectedTests([{ path: 'ds-bot/src/view.jsx' }], { pluginRoot: root })
       assert.equal(jsx.mode, 'full')
       assert.match(jsx.reason, /non-literal dynamic import/u)
+      const tags = selectAffectedTests([{ path: 'ds-bot/src/tags.jsx' }], { pluginRoot: root })
+      assert.equal(tags.mode, 'full')
+      assert.match(tags.reason, /non-literal dynamic import/u)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

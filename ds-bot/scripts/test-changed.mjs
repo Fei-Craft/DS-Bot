@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { tokenizer } from 'acorn'
+import { parse, tokenizer } from 'acorn'
 import { discoverTopLevelTests } from './run-tests-shard.mjs'
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -412,13 +412,11 @@ function hasNonLiteralDynamicImport(pluginRoot, pluginRelPath) {
   try {
     const raw = readFileSync(join(pluginRoot, pluginRelPath), 'utf8')
     try {
-      for (const _token of tokenizer(raw, { ecmaVersion: 'latest', sourceType: 'module' })) {
-        // Only validate parseability so JSX/TS files fall back conservatively below.
-      }
+      // Use AST parse (not lexer-only tokenizer) so JSX/TS files always throw and
+      // never risk treating `</div>...</div>` as a RegExp literal that hides `import(expr)`.
+      parse(raw, { ecmaVersion: 'latest', sourceType: 'module' })
       return /\bimport\s*\((?!\s*['"])/u.test(stripComments(raw))
     } catch {
-      // Unparseable JS/JSX/TS/TSX: skip fallible regex/apostrophe comment stripping so a
-      // computed `import(expr)` after `/https?:\/\//` or JSX `don't` is never hidden.
       return /\bimport\s*\((?!\s*['"])/u.test(raw)
     }
   } catch {
