@@ -100,6 +100,47 @@ test('TeamSidebar places the collapse button at the far left of .bt-side-top bef
   harness.unmount()
 })
 
+test('non-titlebar expand toggle lifts z-index above all .bt-pane overlays and ignores Inbox-only aria-modal for shortcut', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div class="bt-ib-pane"><div class="bt-ib-page" aria-modal="true"></div></div></body></html>', { url: 'http://127.0.0.1/' })
+  const prev = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Element: globalThis.Element,
+    localStorage: globalThis.localStorage,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    CSS: globalThis.CSS,
+  }
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.Element = dom.window.Element
+  globalThis.localStorage = dom.window.localStorage
+  globalThis.requestAnimationFrame = () => 0
+  globalThis.cancelAnimationFrame = () => {}
+  globalThis.CSS = { escape: v => v }
+  t.after(() => {
+    Object.assign(globalThis, prev)
+    dom.window.close()
+  })
+
+  const { SHELL_CSS } = await loadBundle()
+  assert.match(
+    SHELL_CSS,
+    /html:not\(\[data-windows-titlebar\]\) body:has\(>\.bt-pane\)>\.bt-title-toggle\[data-left=hidden\]\{z-index:calc\(var\(--bt-z-pane\) \+ 1\)\}/,
+    'non-titlebar mode must raise expand toggle z-index above non-Inbox .bt-pane overlays too',
+  )
+
+  const code = await loadClientBundle("export { hasBlockingModal } from './src/client/session-history.js'")
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, () => ({}))
+  assert.equal(mod.exports.hasBlockingModal(dom.window.document), false, 'Inbox-only aria-modal must not block sidebar shortcut')
+
+  const otherModal = dom.window.document.createElement('div')
+  otherModal.setAttribute('aria-modal', 'true')
+  dom.window.document.body.appendChild(otherModal)
+  assert.equal(mod.exports.hasBlockingModal(dom.window.document), true, 'other active modal dialogs must still block sidebar shortcut')
+})
+
 test('SHELL_CSS keeps collapsed sidebar toggle clickable over Inbox aligned strictly to --bt-chrome-top', async () => {
   const { SHELL_CSS: css, INBOX_CSS: inboxCss } = await loadBundle()
   assert.match(css, /html\[data-windows-titlebar\]:not\(\[data-fullscreen\]\) body:has\(>\.bt-title-toggle\[data-left=hidden\]\)>\.bt-pane::before\{left:calc\(40px \+ var\(--bt-caption-start,0px\)\)\}/)

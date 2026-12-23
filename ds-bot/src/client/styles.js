@@ -1195,6 +1195,7 @@ html[data-windows-titlebar] body:has(>.bt-pane)>.bt-title-toggle[data-left=hidde
 /* Elsewhere the switch shows only while the column is hidden, where the column's
    own top row had it. */
 html:not([data-windows-titlebar]) .bt-title-toggle{position:fixed;left:12px;top:calc(var(--bt-top-clearance,0px) + 8px);z-index:30}
+html:not([data-windows-titlebar]) body:has(>.bt-pane)>.bt-title-toggle[data-left=hidden]{z-index:calc(var(--bt-z-pane) + 1)}
 /* Over Inbox in non-titlebar views, shed the circular border so the expand toggle
    matches the flat 30px sidebar top-row button and aligns to Inbox's header centerline
    (relative to .bt-ib-pane's own --bt-chrome-top origin) without shifting the Inbox heading. */
