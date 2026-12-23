@@ -700,7 +700,7 @@ export function install(rt) {
   function snapshotHostToolEntries() {
     let tools = null
     try {
-      tools = typeof ctx.get === 'function' ? ctx.get('tools') : null
+      tools = (typeof ctx.get === 'function' ? ctx.get('tools') : null) ?? ctx.tools ?? null
     } catch {
       return null
     }
@@ -777,10 +777,21 @@ export function install(rt) {
     'dsh_docs',
     'present',
   ])
-  // Track bundles observed enabled in this host process so `refreshBundles()` can
-  // prune stale pre-restart `knownPrefixes` / `knownTools` for bundles that started
-  // disabled after a restart (never loaded into this process).
-  const seenEnabledInThisProcess = new Set()
+  // Track bundles observed enabled per host PluginManager instance so `refreshBundles()`
+  // preserves pre-restart masks across in-process `ds-bot` Cordis reloads (same `pm`
+  // instance) while still pruning obsolete masks after a true host process restart.
+  const SEEN_ENABLED_BY_PM_SYM = Symbol.for('ds-bot.plugins.seenEnabledByPm')
+  const seenEnabledByPm = (globalThis[SEEN_ENABLED_BY_PM_SYM] ??= new WeakMap())
+  const localSeenEnabledInThisProcess = new Set()
+  function seenEnabledSetFor(pm) {
+    if (!pm || typeof pm !== 'object') return localSeenEnabledInThisProcess
+    let set = seenEnabledByPm.get(pm)
+    if (!set) {
+      set = new Set()
+      seenEnabledByPm.set(pm, set)
+    }
+    return set
+  }
 
   function isHostCorePackage(ownerPkg) {
     if (!ownerPkg || typeof ownerPkg !== 'string') return false
@@ -881,11 +892,12 @@ export function install(rt) {
     try {
       const list = await pm.listBundles()
       const next = new Map()
+      const seenEnabled = seenEnabledSetFor(pm)
       for (const bundle of Array.isArray(list) ? list : []) {
         if (bundle?.name) {
           next.set(bundle.name, bundle)
           if (bundle.enabled === true && isBundleResolvable(bundle)) {
-            seenEnabledInThisProcess.add(bundle.name)
+            seenEnabled.add(bundle.name)
           }
         }
       }
@@ -911,18 +923,36 @@ export function install(rt) {
         }
       }
       // Prune knownPrefixes/knownTools for packages that are gone after restart, are now
-      // cleanly re-enabled, or started disabled after a restart (never loaded in this process).
-      for (const pkg of Object.keys(store.knownPrefixes)) {
+      // cleanly re-enabled, or started disabled after a real host restart (never seen
+      // enabled on this PluginManager instance AND confirmed absent from live host tools).
+      // Fail closed when live host tools cannot be enumerated (`null`) or still match.
+      const maskPkgs = new Set([...Object.keys(store.knownPrefixes), ...Object.keys(store.knownTools)])
+      const liveHostTools = maskPkgs.size > 0 ? snapshotHostToolNames() : null
+      const hasLiveMaskedToolFor = (pkg) => {
+        if (liveHostTools === null) return true
+        const exactList = Array.isArray(store.knownTools[pkg]) ? store.knownTools[pkg] : []
+        for (const name of exactList) {
+          if (typeof name === 'string' && liveHostTools.has(name.trim())) return true
+        }
+        const prefixList = cleanPrefixes(store.knownPrefixes[pkg])
+        if (prefixList.length > 0) {
+          for (const liveName of liveHostTools) {
+            if (prefixList.some(prefix => prefix && liveName.startsWith(prefix))) return true
+          }
+        }
+        return false
+      }
+      for (const pkg of maskPkgs) {
+        if (pendingRestartPackages.has(pkg)) continue
         const bundle = next.get(pkg)
-        if ((!bundle || bundle.enabled === true || !seenEnabledInThisProcess.has(pkg)) && !pendingRestartPackages.has(pkg)) {
+        const canPrune = !bundle || bundle.enabled === true || (!seenEnabled.has(pkg) && !hasLiveMaskedToolFor(pkg))
+        if (!canPrune) continue
+        if (own(store.knownPrefixes, pkg) !== undefined) {
           delete store.knownPrefixes[pkg]
           pruned = true
           maskPruned = true
         }
-      }
-      for (const pkg of Object.keys(store.knownTools)) {
-        const bundle = next.get(pkg)
-        if ((!bundle || bundle.enabled === true || !seenEnabledInThisProcess.has(pkg)) && !pendingRestartPackages.has(pkg)) {
+        if (own(store.knownTools, pkg) !== undefined) {
           delete store.knownTools[pkg]
           pruned = true
           maskPruned = true
@@ -8013,9 +8043,9 @@ function oversizedConsentMessage(hashError) {
 
   async function syncExternalBundleToggle(pkgName, enabled, res, { beforeTools = null } = {}) {
     return withHostMutation(async () => {
-      if (stopped || isReadOnly()) return
+      if (stopped || isReadOnly()) return { maskCleared: false, discoveredChanged: false }
       const cleanPkg = String(pkgName ?? '').trim()
-      if (!cleanPkg) return
+      if (!cleanPkg) return { maskCleared: false, discoveredChanged: false }
       await rt.load()
       const app = res?.application ?? res?.outcome
       const store = pluginStore()
@@ -8023,9 +8053,17 @@ function oversizedConsentMessage(hashError) {
         if (app === 'restart-required') {
           enforcementDisabled.delete(cleanPkg)
           pendingRestartPackages.set(cleanPkg, { action: 'enable', reason: res.restartReason ?? 'no-hmr' })
-        } else if (app === 'applied') {
+          return { maskCleared: false, discoveredChanged: false }
+        }
+        if (app === 'applied') {
           const current = (await refreshBundles()).get(cleanPkg)
-          if (current?.enabled === true) {
+          const blockedStatuses = new Set(['killed', 'consent-required', 'unverifiable', 'invalid-manifest', 'error'])
+          const keysToCheck = new Set([`dsh:${cleanPkg}`, ...consentKeysForBundle(cleanPkg, peekCatalog().entries)])
+          const isBlocked = [...keysToCheck].some((key) => {
+            const st = runtimeStatus.get(`plugin:${key}`)?.status
+            return st && blockedStatuses.has(st)
+          })
+          if (current?.enabled === true && !isBlocked) {
             enforcementDisabled.delete(cleanPkg)
             const maskCleared = clearLiveEnableMaskState(cleanPkg)
             const discoveredChanged = recordDiscoveredBundleTools(cleanPkg, beforeTools, { reapply: false })
@@ -8034,6 +8072,7 @@ function oversizedConsentMessage(hashError) {
               lastSyncSignature = fingerprint(store)
               await rt.save()
             }
+            return { maskCleared, discoveredChanged }
           }
         }
       } else if (enabled === false) {
@@ -8044,6 +8083,7 @@ function oversizedConsentMessage(hashError) {
           enforcementDisabled.delete(cleanPkg)
         }
       }
+      return { maskCleared: false, discoveredChanged: false }
     })
   }
 

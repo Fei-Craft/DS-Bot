@@ -1916,3 +1916,124 @@ test('R6-P2-1: reconcileSlotInner reports restart-required for provider-backed s
   assert.equal(summary.slots?.browser?.status, 'restart-required', 'provider-backed slot with pendingRestartPackages must report restart-required instead of unavailable')
   assert.equal(summary.slots?.browser?.restartReason, 'no-hmr')
 })
+
+test('R7-P1: in-process ds-bot reload preserves restart-required masks for still-loaded disabled bundle while true host restart prunes them', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r7-reload-')
+  const sharedHome = tempDir(t, 'ds-bot-enforce-mask-r7-reload-home-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'in-process-reload-pkg'
+  const id = `dsh:${pkg}`
+  const calls = []
+  // Shared pm instance simulates the host OS process staying alive across ds-bot HMR reload.
+  const sharedPm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'restart-required',
+  })
+  const liveTools = [{ name: 'reload_exact_tool' }, { name: 'relpfx_op' }]
+  const sharedToolsService = { definitions: () => liveTools.map(item => ({ ...item })) }
+
+  // Install #1: bundle drifts and gets enforcement-disabled with restart-required.
+  const h1 = startRuntime({
+    home: sharedHome,
+    state: pluginState({
+      snapshots: {
+        [id]: {
+          id,
+          name: 'Reload Test Plugin',
+          kind: 'dsh',
+          toolPrefixes: ['relpfx_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      bundleTools: { [pkg]: ['reload_exact_tool'] },
+    }),
+    services: { pluginManager: sharedPm, tools: sharedToolsService },
+  })
+  await h1.rt.load()
+  await h1.rt.reconcilePlugins()
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  await h1.rt.reconcilePlugins()
+  assert.deepEqual(h1.rt.state.plugins.knownPrefixes[pkg], ['relpfx_'])
+  assert.deepEqual(h1.rt.state.plugins.knownTools[pkg], ['reload_exact_tool'])
+  await h1.stop()
+
+  // Install #2 (in-process ds-bot reload on SAME sharedPm and still-loaded host tools):
+  // persisted knownPrefixes & knownTools MUST NOT be wiped.
+  const h2 = startRuntime({
+    home: sharedHome,
+    services: { pluginManager: sharedPm, tools: sharedToolsService },
+  })
+  await h2.rt.load()
+  await h2.rt.reconcilePlugins()
+  assert.deepEqual(h2.rt.state.plugins.knownPrefixes[pkg], ['relpfx_'], 'in-process reload must preserve knownPrefixes')
+  assert.deepEqual(h2.rt.state.plugins.knownTools[pkg], ['reload_exact_tool'], 'in-process reload must preserve knownTools')
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'relpfx_op'), true)
+  assert.equal(h2.rt.isPluginToolBlockedForBot('bot-1', 'reload_exact_tool'), true)
+  await h2.stop()
+
+  // Install #3 (new pm + empty host tools = real host OS process restart):
+  // disabled bundle was never loaded in this host process, so stale masks prune cleanly.
+  const freshPm = makePluginManager([makeBundle(pkg, dir, false)], [], {
+    disableApplication: 'restart-required',
+  })
+  const h3 = startRuntime({
+    home: sharedHome,
+    services: { pluginManager: freshPm, tools: { definitions: () => [] } },
+  })
+  t.after(h3.stop)
+  await h3.rt.load()
+  await h3.rt.reconcilePlugins()
+  assert.equal(h3.rt.state.plugins.knownPrefixes[pkg], undefined, 'true host restart must prune stale knownPrefixes')
+  assert.equal(h3.rt.state.plugins.knownTools[pkg], undefined, 'true host restart must prune stale knownTools')
+})
+
+test('R7-P2: engine-settings plugins-toggle-bundle never transiently unmasks a consent-drifted bundle before reconcilePlugins re-enforces', async (t) => {
+  const dir = tempDir(t, 'ds-bot-enforce-mask-r7-p2-')
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 1\n')
+  const pkg = 'engine-reblock-pkg'
+  const id = `dsh:${pkg}`
+  const calls = []
+  const pm = makePluginManager([makeBundle(pkg, dir, true)], calls, {
+    disableApplication: 'restart-required',
+    enableApplication: 'applied',
+  })
+  const h = startRuntime({
+    state: pluginState({
+      snapshots: {
+        [id]: {
+          id,
+          name: 'Engine Reblock Pkg',
+          kind: 'dsh',
+          toolPrefixes: ['engreb_'],
+          install: { packageName: pkg, spec: `link:${dir}` },
+        },
+      },
+      bundleTools: { [pkg]: ['engreb_secret'] },
+    }),
+    services: { pluginManager: pm },
+  })
+  t.after(h.stop)
+  await h.rt.load()
+  await h.rt.reconcilePlugins()
+
+  // Tamper bytes -> enforcement disables with restart-required and masks tools.
+  writeFileSync(join(dir, 'index.js'), 'export const rev = 2 // tampered\n')
+  await h.rt.reconcilePlugins()
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engreb_secret'), true)
+
+  // Observe every reapplyToolMasks invocation during Engine Settings toggle-on:
+  // the drifted bundle must NEVER observe an unmasked state even transiently.
+  let observedUnmasked = false
+  const origReapply = h.rt.reapplyToolMasks
+  h.rt.reapplyToolMasks = (...args) => {
+    if (!h.rt.isPluginToolBlockedForBot('bot-1', 'engreb_secret') || !h.rt.isPluginToolBlockedForBot('bot-1', 'engreb_run')) {
+      observedUnmasked = true
+    }
+    return origReapply?.(...args)
+  }
+
+  const res = await h.call('engine-plugins-toggle-bundle', { name: pkg, enabled: true })
+  assert.equal(res.ok, true)
+  assert.equal(observedUnmasked, false, 'drifted bundle toggled on via Engine Settings must never be transiently unmasked')
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engreb_secret'), true)
+  assert.equal(h.rt.isPluginToolBlockedForBot('bot-1', 'engreb_run'), true)
+})

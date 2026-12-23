@@ -1085,6 +1085,24 @@ export function install(rt) {
         if (bundleName === '' || typeof body.enabled !== 'boolean') throw invalid('Bundle name and enabled flag are required')
         const beforeTools = body.enabled ? rt.plugins?.snapshotHostToolNames?.() : null
         const res = await pm.setBundleEnabled(bundleName, body.enabled)
+        const app = res?.application ?? res?.outcome
+        if (body.enabled && app === 'applied') {
+          // Run security enforcement before clearing restart-required masks so a killed or
+          // consent-drifted bundle toggled on via Engine Settings is never transiently unmasked.
+          await rt.reconcilePlugins?.().catch((error) => {
+            rt.warn?.('ds-bot: reconcile after bundle toggle failed: %s', error)
+          })
+          const synced = await rt.plugins?.syncExternalBundleToggle?.(bundleName, true, res, { beforeTools }).catch((error) => {
+            rt.warn?.('ds-bot: sync after bundle toggle failed: %s', error)
+            return null
+          })
+          if (synced?.maskCleared) {
+            await rt.reconcilePlugins?.().catch((error) => {
+              rt.warn?.('ds-bot: post-unmask reconcile after bundle toggle failed: %s', error)
+            })
+          }
+          return res
+        }
         await rt.plugins?.syncExternalBundleToggle?.(bundleName, body.enabled, res, { beforeTools }).catch((error) => {
           rt.warn?.('ds-bot: sync after bundle toggle failed: %s', error)
         })
