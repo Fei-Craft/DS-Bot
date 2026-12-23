@@ -195,6 +195,23 @@ export const targetOf = (args) => {
 //
 // `describeImpact` is reached only once this returns `undefined`, so a refusal never
 // carries a list and no receipt is issued for a call that cannot run.
+// The caller's authority is checked first; this checks that the call could actually
+// do something — the goal exists and may be stopped, the Bot has work to stop, the
+// room exists and is idle, the work belongs to the caller. Same wording as the tool,
+// so an impossible call is refused before it is shown a receipt.
+export const precheckOf = (rt, tool, args, exec) => {
+  if (tool === 'group_goal') {
+    const sessionId = exec?.agent?.id
+    const self = sessionId === undefined ? undefined : rt.selfOf?.(sessionId)
+    const { room, error } = resolveCallRoom(rt, sessionId, self, args)
+    if (error !== undefined) return error
+    if (room === undefined) return 'No such group.'
+    return rt.goalStopPrecheck?.(room, args)
+  }
+  const pre = rt.guardPrecheck?.(tool, args, exec)
+  return pre?.refusal
+}
+
 export const authorizeOf = (rt, tool, args, exec) => {
   const sessionId = exec?.agent?.id
   const self = sessionId === undefined ? undefined : rt.selfOf?.(sessionId)
@@ -204,7 +221,7 @@ export const authorizeOf = (rt, tool, args, exec) => {
     // The same resolution the impact list uses, so authority and the list can never be
     // about different rooms.
     if (String(args?.group ?? '').trim() === '' && rt.roomOf?.(rt.groupOwners?.get?.(sessionId)?.roomId ?? rt.taskOwners?.get?.(sessionId)?.roomId) === undefined) {
-      return 'group is required.'
+      return 'group is required for stop.'
     }
     const { room, error: roomError } = resolveCallRoom(rt, sessionId, self, args)
     if (roomError !== undefined) return roomError
@@ -318,6 +335,11 @@ export const guardTool = (rt, def) => {
       if (denied !== undefined) {
         if (denied.throw !== undefined) throw new Error(denied.throw)
         return denied
+      }
+      const blocked = precheckOf(rt, def.name, args, exec)
+      if (blocked !== undefined) {
+        if (typeof blocked === 'object' && blocked.throw !== undefined) throw new Error(blocked.throw)
+        return blocked
       }
       const now = Date.now()
       const receipts = receiptsOf(rt)
