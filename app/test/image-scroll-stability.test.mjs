@@ -28,6 +28,7 @@ const scrollStubs = {
     export const AgentActivityRow = () => null
     export const EarlierParts = () => null
     export const PartLine = () => null
+    export const ReadAloudButton = () => null
     export const NewDivider = () => null
     export const unseenSince = () => false
     export const ChatRows = () => null
@@ -1417,6 +1418,7 @@ test('Transcript + SessionTranscript combined ResizeObserver order reconciles ab
     flow = scroller.querySelector('[data-bt-flow]')
     assert.ok(scroller && flow, 'Transcript renders scroller + flow for DM SessionTranscript')
     Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true })
+    Object.defineProperty(scroller, 'clientWidth', { value: 800, configurable: true })
     Object.defineProperty(scroller, 'scrollHeight', { get: () => computeLayout(flow).totalHeight, configurable: true })
     Object.defineProperty(scroller, 'scrollTop', {
       get: () => scrollTop,

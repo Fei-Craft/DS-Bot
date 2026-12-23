@@ -126,9 +126,12 @@ async function start({ services = {}, workspaces = [], llm, team: saved = TEAM, 
   const preStep = (sessionId, messages = [], step = 1) => ctx.listeners.get('agent/pre-step').at(-1)(
     { agent: agentOf(sessionId), messages, step, signal: AbortSignal.timeout(60_000) }, async () => 'next')
   const state = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
-  // Waits until the Bot's own chat runs in `dir` and its move has finished.
+  // Waits until the Bot's own chat runs in `dir` and its owner index + move have finished.
   const workingIn = async (botId, dir) => {
-    await until(() => agentOf(state().bots[botId].sessionId).session.header.cwd === dir)
+    await until(() => {
+      const sid = state().bots[botId]?.sessionId
+      return sid !== undefined && rt.chatOwners.get(sid) === botId && agentOf(sid).session.header.cwd === dir
+    })
     await settle()
   }
   const links = new Set()

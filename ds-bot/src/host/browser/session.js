@@ -4,7 +4,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, realpath, stat, unlink } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative as relativePath } from 'node:path'
-import { hostResolvesToMetadata, isMetadataBrowserHost, OPEN_BROWSER_BAD_URL, safeBrowserRequestUrl, safeOpenBrowserUrl } from '../browser.js'
+import { hostResolvesToMetadata, isMetadataBrowserHost, OPEN_BROWSER_BAD_URL, safeBrowserRequestUrl, safeOpenBrowserUrl } from './url-safety.js'
 import { replaceFile, writeFileFlushed } from '../files.js'
 import { resolveBrowserLaunch } from './executable.js'
 import { gateScope } from './gate.js'
@@ -582,10 +582,12 @@ async function installNavigationGuard(context, dnsLookup) {
 /**
  * @param {{ botId: string, profileRoot: string, headless?: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, downloadDir?: string | (() => Promise<string | undefined>), uploadRoots?: () => Promise<string[]>, connect?: (botId: string) => Promise<string>, getHold?: () => any, onHold?: (hold: any) => void, onActivity?: () => void, dnsLookup?: Function, detectSystemProxy?: () => Promise<any>, upstreamResolver?: (url: string) => Promise<string | null> }} options
  */
-export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, onActivity, uploadRoots, dnsLookup, detectSystemProxy = detectOsSystemProxy, upstreamResolver }) {
+export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, dnsLookup, detectSystemProxy = detectOsSystemProxy, upstreamResolver, signal }) {
   const getDownloadDir = typeof downloadDir === 'function' ? downloadDir : async () => downloadDir
   const userDataDir = join(profileRoot, botId)
+  if (signal?.aborted) throw new Error('The browser startup was aborted.')
   const chromium = await loadChromium(playwrightUrl)
+  if (signal?.aborted) throw new Error('The browser startup was aborted.')
   let launchExecutablePath = executablePath
   let launchHeadless = headless
   if (!connect && !playwrightUrl) {
@@ -606,20 +608,24 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
     browser?.off?.('disconnected', onEarlyClose)
   }
   const assertAlive = () => {
+    if (signal?.aborted) throw new Error('The browser startup was aborted.')
     if (closedDuringInit || (browser && typeof browser.isConnected === 'function' && !browser.isConnected())) {
       throw new Error('The browser closed during initialization.')
     }
   }
   try {
+    assertAlive()
     browser = connect
       ? await chromium.connectOverCDP(await connect(botId))
       : undefined
+    assertAlive()
     if (!connect) {
       await mkdir(userDataDir, { recursive: true })
       const envHasProxy = hasEnvProxy(process.env)
       const osProxy = (!envHasProxy && !upstreamResolver)
         ? await detectSystemProxy().catch(() => ({ kind: 'none' }))
         : null
+      assertAlive()
       // When an enterprise machine configures ONLY an explicit OS PAC URL (and no env or
       // static OS proxy), let Chromium evaluate the PAC natively in its own sandboxed V8
       // resolver rather than forcing `--proxy-server` without a PAC engine; CDP navigation
@@ -631,6 +637,7 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
           ...(envHasProxy || upstreamResolver ? {} : { detectSystemProxy }),
         })
       }
+      assertAlive()
     }
     context = browser
       ? browser.contexts()[0]
@@ -680,7 +687,7 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
       }
     }
     assertAlive()
-    const session = createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir: getDownloadDir, actionTimeout, downloadGraceMs, headless: launchHeadless, getHold, onHold, onActivity, uploadRoots, disposeGuard, dnsLookup })
+    const session = createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir: getDownloadDir, actionTimeout, downloadGraceMs, headless: launchHeadless, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, disposeGuard, dnsLookup })
     detachEarlyClose()
     return session
   } catch (error) {
@@ -693,7 +700,7 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
   }
 }
 
-export function createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, headless = true, getHold, onHold, onActivity, uploadRoots, disposeGuard, dnsLookup }) {
+export function createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, headless = true, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, disposeGuard, dnsLookup }) {
   const pages = new Set()
   const unknownByOrigin = new Map()
   const unknownPageOrigins = new WeakMap()
@@ -2105,13 +2112,17 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         },
         text: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false }),
         upload: (ref, paths) => this.upload(ref, paths),
-        handoff: (reason, note) => {
-          const message = this.handoff(reason, note, origin)
+        handoff: async (reason, note) => {
+          const message = onScriptHandoff
+            ? await onScriptHandoff(reason, note, origin)
+            : this.handoff(reason, note, origin)
           lastHandoffText = message
           return message
         },
-        resume: () => {
-          const message = this.resume()
+        resume: async () => {
+          const message = onScriptResume
+            ? await onScriptResume()
+            : this.resume()
           lastHandoffText = ''
           return message
         },
@@ -2151,10 +2162,13 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         inScriptDepth -= 1
       }
       if (answer !== null) return answer
-      if (lastHandoffText && hold) return lastHandoffText
+      const externalHold = getHold?.()
+      if (hold && getHold && externalHold == null) hold = null
+      const currentHold = getHold ? externalHold : hold
+      if (lastHandoffText && currentHold) return lastHandoffText
       if (capturedScreenshot && lastImage) return 'Screenshot captured. Inspect the attached image.'
       const target = activePage()
-      if (!hold && !closed && target) {
+      if (!currentHold && !closed && target) {
         const unknown = unknownByOrigin.get(originOf(target))
         if (unknown && !unknown.observed) {
           const snap = await this.snapshotText({ observe: false, allowDiff: false }).catch(() => '')
