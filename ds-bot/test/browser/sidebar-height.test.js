@@ -3,16 +3,23 @@ import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 import { SHELL_CSS } from '../../src/client/styles.js'
 
-const fixture = (layout) => {
+const fixture = (layout, { updateButton = false, readOnly = false, dshClearance = false } = {}) => {
   const rail = layout === 'rail'
   const tile = rail
     ? '<button class="bt-row">Main</button>'
     : '<div class="bt-tile-wrap"><button class="bt-tile"><span style="height:60px"></span><span class="bt-tile-name">Main Bot</span><span class="bt-chip">Lead</span></button></div>'
+  const extraStyle = dshClearance
+    ? 'html[data-windows-titlebar] .bt-leftcol:not([data-left=rail]){padding-top:var(--bt-lc-clear)}'
+    : ''
+  const updateMarkup = updateButton ? '<button class="bt-round">Update</button>' : ''
+  const readOnlyMarkup = !rail && readOnly
+    ? '<div class="bt-hint bt-read-only" style="flex:none;min-height:61px">Read only workspace notice</div>'
+    : ''
   return `<!doctype html><html data-windows-titlebar style="--bt-titlebar-h:52px;--bt-top-clearance:52px">
-    <style>${SHELL_CSS}</style>
+    <style>${SHELL_CSS}${extraStyle}</style>
     <div class="bt-leftcol" data-left="${layout}" style="width:${rail ? 88 : 280}px">
       <div class="bt-side${rail ? ' bt-rail' : ''}">
-        ${rail ? `<div class="bt-rail-top"><button class="bt-round">Menu</button>${tile}<span class="bt-rail-sep"></span></div>` : `<div class="bt-side-top">DS Bot</div>${tile}`}
+        ${rail ? `<div class="bt-rail-top">${updateMarkup}<button class="bt-round">Menu</button>${tile}<span class="bt-rail-sep"></span></div>` : `<div class="bt-side-top">DS Bot</div>${readOnlyMarkup}${tile}`}
         <div class="bt-list" role="region" aria-label="Bot list">
           ${Array.from({ length: 14 }, (_, i) => `<button class="bt-row">Bot ${i + 1}</button>`).join('')}
           <button class="bt-row" onclick="this.dataset.opened = 'true'">Group</button>
@@ -49,12 +56,19 @@ test('short sidebars scroll to other conversations while normal-height sidebars 
       assert.ok(await list.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop }), layout)
       assert.deepEqual(await primary.boundingBox(), original, layout)
 
-      await page.setViewportSize({ width, height: 210 })
-      const sidebar = page.locator('.bt-side')
-      assert.ok(await sidebar.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop }), layout)
-      const group = page.getByRole('button', { name: 'Group', exact: true })
-      await group.click({ timeout: 3000 })
-      assert.equal(await group.getAttribute('data-opened'), 'true', layout)
+      for (const height of [420, 375, 361, 210]) {
+        await page.setViewportSize({ width, height })
+        await page.setContent(fixture(layout, {
+          updateButton: layout === 'rail',
+          readOnly: layout !== 'rail',
+          dshClearance: layout !== 'rail',
+        }))
+        const sidebar = page.locator('.bt-side')
+        assert.ok(await sidebar.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop }), `${layout}@${height}`)
+        const group = page.getByRole('button', { name: 'Group', exact: true })
+        await group.click({ timeout: 3000 })
+        assert.equal(await group.getAttribute('data-opened'), 'true', `${layout}@${height}`)
+      }
     }
   } finally {
     await browser.close()
