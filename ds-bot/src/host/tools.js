@@ -1650,6 +1650,9 @@ export function install(rt) {
       const target = rt.findBot(args.bot)
       if (target === undefined) return `No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`
       if (target.private === true) return `${target.name} is a private Bot, and other Bots cannot delete it.`
+      // botOf/findBot hand out the live state entry, so a rename during the approval
+      // would mutate target too: keep the confirmed name as a primitive to compare against.
+      const confirmedName = target.name
       try {
         // Fence the deletion up front: a read-only host or one that lost the state lock
         // must fail before anything is stopped, archived, or removed, like deleteRoom.
@@ -1690,9 +1693,9 @@ export function install(rt) {
         await rt.load()
         if (!rt.isMain(rt.selfOf(exec.agent?.id))) return 'Only a Main Bot can delete Bots, and this caller is not a Main Bot anymore, so nothing was deleted.'
         const live = rt.botOf(target.id)
-        if (live === undefined) return `${target.name} was already deleted, so there was nothing left to do.`
-        if (live.name !== target.name) return `The Bot confirmed as ${target.name} was renamed to ${live.name} while the approval was open, so nothing was deleted. Ask to delete it again if it is still the right Bot.`
-        if (live.private === true) return `${target.name} became a private Bot while the approval was open, and other Bots cannot delete it.`
+        if (live === undefined) return `${confirmedName} was already deleted, so there was nothing left to do.`
+        if (live.name !== confirmedName) return `The Bot confirmed as ${confirmedName} was renamed to ${live.name} while the approval was open, so nothing was deleted. Ask to delete it again if it is still the right Bot.`
+        if (live.private === true) return `${confirmedName} became a private Bot while the approval was open, and other Bots cannot delete it.`
         if (typeof rt.teamWriteLease === 'function' && typeof rt.assertTeamWriteLease === 'function') {
           rt.assertTeamWriteLease(rt.teamWriteLease(), 'delete_bot')
         }
