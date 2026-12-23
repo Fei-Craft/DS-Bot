@@ -3489,6 +3489,8 @@ export const ZH = {
   "Preparing card…": "正在准备卡片…",
   "Loading card…": "正在加载卡片…",
   "Search plugins": "搜索插件",
+  "Needs confirmation — not executed": "需要确认 — 未执行",
+  "Not executed — ask again": "未执行 — 请重新确认",
 }
 
 // Host errors stay English, since Bots read them too; they are translated where the

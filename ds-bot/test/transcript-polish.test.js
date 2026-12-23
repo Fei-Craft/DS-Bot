@@ -663,3 +663,23 @@ test('unified disclosure polish: eager Collapse CSS, Escape collapse on EventGro
   assert.ok(clockTitle(today, messageClock(today, now), now), 'today short clock keeps full date tooltip')
   assert.equal(clockTitle(earlier, messageClock(earlier, now), now), undefined, 'earlier day stamp already shows full date and omits duplicate native tooltip')
 })
+
+test('grouped guarded refusals are summarized as not executed, never as stopped actions', () => {
+  const receipt = 'This will do more than it looks like it does.\n\n- stops Coder and drops work in flight'
+  const items = [
+    { kind: 'tool', key: 'g1', block: { kind: 'tool-result', callId: 'g1', name: 'stop_bot', argsRaw: JSON.stringify({ bot: 'Coder' }), content: [{ type: 'text', text: receipt }] } },
+    { kind: 'tool', key: 'g2', block: { kind: 'tool-result', callId: 'g2', name: 'stop_bot', argsRaw: JSON.stringify({ bot: 'Architect' }), content: [{ type: 'text', text: receipt }] } },
+    { kind: 'tool', key: 'g3', block: { kind: 'tool-result', callId: 'g3', name: 'delete_group', argsRaw: JSON.stringify({ group: 'Ops' }), content: [{ type: 'text', text: receipt }] } },
+  ]
+  for (const item of items) {
+    const summary = summarizeEventGroup([item], { roster, sessionId: 'self' })
+    assert.match(summary.preview, /Needs confirmation — not executed/)
+    assert.equal(summary.headline, null, 'no "Stopped N Bots" batch headline for calls that never ran')
+    assert.doesNotMatch(summary.preview, /^Stopped|^Cancelled work|^Deleted group/)
+  }
+  const both = summarizeEventGroup(items.slice(0, 2), { roster, sessionId: 'self' })
+  assert.equal(both.headline, null, 'two guarded stop calls do not become a Stopped 2 Bots batch')
+  assert.equal(both.batchChips, null)
+  const stale = summarizeEventGroup([{ ...items[0], block: { ...items[0].block, content: [{ type: 'text', text: 'The group changed since you read the list, so that confirmation no longer applies.' }] } }], { roster, sessionId: 'self' })
+  assert.match(stale.preview, /Not executed — ask again/)
+})

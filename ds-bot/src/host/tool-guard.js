@@ -32,6 +32,7 @@
 // gated, which is why the shape of the table is kept boring: a reader can check the
 // four entries and know the set is complete.
 import { createHash, randomBytes } from 'node:crypto'
+import { GUARD_INVALID_PREFIX, GUARD_RECEIPT_PREFIX, GUARD_STALE_PREFIX } from '../shared/tool-guard-copy.js'
 
 export const NEEDS_RECEIPT = new Map([
   ['group_goal', {
@@ -255,7 +256,7 @@ export const resolveCallRoom = (rt, sessionId, self, args) => {
 }
 
 const receiptLine = (receipt, lines) => [
-  'This will do more than it looks like it does.',
+  GUARD_RECEIPT_PREFIX,
   '',
   ...lines.map(line => `- ${line}`),
   '',
@@ -342,15 +343,14 @@ export const guardTool = (rt, def) => {
       // re-sent against a snapshot the caller was told was stale.
       receipts.delete(given)
       if (entry === undefined) {
-        return 'That confirmation is not valid for this call. It was already used, or it '
-          + 'was issued more than a few minutes ago. Call the tool again without confirm '
-          + 'to see what it will do.'
+        return `${GUARD_INVALID_PREFIX} It was already used, or it was issued more than a few `
+          + 'minutes ago. Call the tool again without confirm to see what it will do.'
       }
       if (entry.snapshot !== snapshot) {
         // The room moved while the caller was reading. The list they saw is no longer
         // the list this call would act on, so the receipt does not transfer.
         return [
-          'The group changed since you read the list, so that confirmation no longer applies.',
+          GUARD_STALE_PREFIX,
           '',
           'It would now do this:',
           ...lines.map(line => `- ${line}`),
