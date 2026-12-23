@@ -488,7 +488,7 @@ test('session-transcript attaches referenceLabels and skillNames onto UserRow an
 // ---------------------------------------------------------------------------
 // 3. Multi-step Bot DM AgentActivityRow & Turn-Level Reasoning Aggregation
 
-test('Bot DM aggregates multi-step reasoning and local-CLI activity onto the last step and gates activity on showThinking', () => {
+test('Bot DM aggregates multi-step reasoning and local-CLI activity onto the last step and keeps unified summary visible when thinking is hidden', () => {
   const log = {
     header: { cwd: '/repo' },
     events: [
@@ -509,6 +509,7 @@ test('Bot DM aggregates multi-step reasoning and local-CLI activity onto the las
           stream: [{ type: 'reasoning-chunks', time0: 1010, dt: [1000], texts: ['b'] }],
         },
       },
+      { seq: 4, time: 1030, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
     ],
     writing: null,
   }
@@ -521,7 +522,7 @@ test('Bot DM aggregates multi-step reasoning and local-CLI activity onto the las
   assert.equal(asst[1].reasoning, 'Step 1 thought\n\nStep 2 thought')
   assert.deepEqual(plain(asst[1].activity), ['Read `a.js`', 'Edit `b.js`'])
 
-  // With thinking shown: renders single collapsed AgentActivityRow ("2 actions") + single ThinkingRow.
+  // With thinking shown: renders one collapsed unified summary row and one ThinkingRow.
   const shownView = mountDom(h(SessionTranscript, {
     log,
     sessionId: 'b1',
@@ -531,16 +532,16 @@ test('Bot DM aggregates multi-step reasoning and local-CLI activity onto the las
   }))
   try {
     const actDetails = Array.from(shownView.host.querySelectorAll('.bt-agent-acts'))
-    assert.equal(actDetails.length, 1, 'renders one collapsed AgentActivityRow for multi-step turn')
+    assert.equal(actDetails.length, 1, 'renders one collapsed tool-summary row for multi-step turn')
     assert.equal(actDetails[0].tagName, 'DETAILS')
-    assert.equal(actDetails[0].querySelector('summary')?.textContent, '2 actions')
+    assert.equal(actDetails[0].querySelector('summary')?.textContent, '2 tools used')
     const thinkDetails = Array.from(shownView.host.querySelectorAll('.bt-think')).filter(el => !(el.getAttribute('class') ?? '').includes('bt-agent-acts'))
     assert.equal(thinkDetails.length, 1, 'renders one aggregated ThinkingRow')
   } finally {
     shownView.unmount()
   }
 
-  // With thinking hidden: hides both ThinkingRow and AgentActivityRow.
+  // With thinking hidden: thinking stays hidden but the unified summary remains visible by default.
   const hiddenView = mountDom(h(SessionTranscript, {
     log,
     sessionId: 'b1',
@@ -549,7 +550,12 @@ test('Bot DM aggregates multi-step reasoning and local-CLI activity onto the las
     classic: false,
   }))
   try {
-    assert.equal(hiddenView.host.querySelectorAll('.bt-think').length, 0, 'showThinking=false hides both thinking and local-CLI activity')
+    const all = Array.from(hiddenView.host.querySelectorAll('.bt-think'))
+    const actDetails = all.filter(el => (el.getAttribute('class') ?? '').includes('bt-agent-acts'))
+    const thinkDetails = all.filter(el => !(el.getAttribute('class') ?? '').includes('bt-agent-acts'))
+    assert.equal(actDetails.length, 1, 'tool summary stays visible when showThinking is off')
+    assert.equal(actDetails[0].querySelector('summary')?.textContent, '2 tools used')
+    assert.equal(thinkDetails.length, 0, 'thinking row stays hidden when showThinking is off')
   } finally {
     hiddenView.unmount()
   }

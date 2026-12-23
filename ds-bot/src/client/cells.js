@@ -22,7 +22,8 @@ import { InlineToolApprovals } from './approval-card.js'
 import { matchCallApprovals } from './approval-match.js'
 import { localeKey, mdLabels, t } from './i18n.js'
 import { call } from './api.js'
-import { turnReasoning, turnActivity, thinkingStep, opensReply, stepLiveActivity } from './turn-reasoning.js'
+import { turnReasoning, turnActivities, thinkingStep, opensReply, stepLiveActivity, summaryCarrierStep, summaryShowsOn, stepHasReasoningPart, collectTurnToolCalls } from './turn-reasoning.js'
+import { buildToolSummary, toolSummaryTitle } from './tool-summary.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { metaToolTextName } from '../shared/meta-tools.js'
 import { FOLD_AT, FOLD_HUGE, stripLongNote, useFold } from './fold.js'
@@ -518,18 +519,44 @@ export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource
       open && safeText !== '' ? h(MarkdownText, { text: safeText, streaming: live, labels: mdLabels(), variant: 'compact' }) : null))
 }
 
-// Local-agent CLI actions for a Turn, collapsed by default under the same quiet
-// disclosure styling as ThinkingRow so raw CLI steps never flood the chat.
-export function AgentActivityRow({ lines, viewKey }) {
-  const signature = lines.join('\n')
+// One quiet disclosure row per Turn for merged native tool calls and local-agent
+// CLI actions. `summary` is `buildToolSummary(...)`; the older `lines` shape stays
+// supported for callers that still pass prepared activity lines.
+export function AgentActivityRow({ lines, summary, viewKey }) {
+  const legacy = summary === undefined || summary === null
+  const prepared = Array.isArray(lines) ? lines : []
+  const items = legacy ? [] : (Array.isArray(summary.items) ? summary.items : [])
+  const textOf = item => (item?.labelKey ? t(item.labelKey, item.labelParams) : item?.label ?? '')
+  const signature = legacy
+    ? prepared.join('\n')
+    : items.map(item => `${item.id}\u0000${item.labelKey ?? ''}\u0000${JSON.stringify(item.labelParams ?? '')}\u0000${textOf(item)}\u0000${item.running ? 1 : 0}${item.failed ? 1 : 0}`).join('\n')
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, signature)
-  const title = lines.length === 1 ? t('1 action') : t('{count} actions', { count: lines.length })
+  const title = legacy
+    ? (prepared.length === 1 ? t('1 action') : t('{count} actions', { count: prepared.length }))
+    : toolSummaryTitle(summary)
+  const preview = !legacy && summary?.activeKey ? t(summary.activeKey, summary.activeParams) : (summary?.active ?? '')
+  if (title === '') return null
   return h('details', { className: 'bt-think bt-agent-acts', open, onToggle: toggle },
-    h('summary', null, title),
+    h('summary', null, title,
+      !legacy && !open && summary.live && preview !== ''
+        ? h('span', { className: 'bt-think-preview', title: preview }, preview)
+        : null),
     h('div', { ref: box, className: 'bt-think-text bt-agent-activity', role: 'region', 'aria-label': title, tabIndex: 0, 'data-fade': fade, onScroll: measure },
-      lines.map((line, index) => h('div', { key: index, className: 'bt-agent-act', title: line },
-        h('span', { className: 'bt-agent-act-mark', 'aria-hidden': true }),
-        h('span', { className: 'bt-agent-act-text' }, activityParts(line))))))
+      legacy
+        ? prepared.map((line, index) => h('div', { key: index, className: 'bt-agent-act', title: line },
+          h('span', { className: 'bt-agent-act-mark', 'aria-hidden': true }),
+          h('span', { className: 'bt-agent-act-text' }, activityParts(line))))
+        : items.map(item => {
+          const itemText = textOf(item)
+          const label = item.failed ? `${itemText} · ${t('Failed')}` : itemText
+          return h('div', {
+            key: item.id,
+            className: item.failed ? 'bt-agent-act bt-agent-act-failed' : 'bt-agent-act',
+            title: label,
+          },
+            h('span', { className: item.failed ? 'bt-agent-act-mark bt-agent-act-mark-failed' : 'bt-agent-act-mark', 'aria-hidden': true }),
+            h('span', { className: 'bt-agent-act-text' }, label))
+        })))
 }
 
 // The files a finished turn changed or delivered, linked from inline code in its
@@ -553,11 +580,12 @@ export function liveThinkingAt({ thinking, ms, turnAt }) {
   return typeof turnAt === 'number' && Number.isFinite(turnAt) && turnAt > 0 ? turnAt : undefined
 }
 
-export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, useTurnData, useRoster, useUi, useWork, useTurnSteps, useTurnContext, actions }) {
+export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, useTurnData, useRoster, useUi, useWork, useTurnSteps, useTurnContext, useTurnTools, actions }) {
   const roster = useRosterPick(useRoster, ASSISTANT_ROSTER_FIELDS)
   const data = node.data
   const steps = useTurnSteps(String(data.turn))
   const contexts = useTurnContext(String(data.turn))
+  const turnTools = useTurnTools?.(String(data.turn))
   const mentions = useFileMentions({ node, openFile, fileMentions, useTurnData })
   const hidden = Boolean(roster.roomsById[sessionId]) || isHiddenTurn(roster, sessionId, data.turn)
   const texts = groupPart === 'reasoning' ? [] : data.blocks
@@ -570,7 +598,15 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
   const members = steps.length ? steps : [data]
   const shown = thinkingShown(roster.prefs)
   const reasoning = groupPart === 'response' || !shown ? '' : turnReasoning(steps, data)
-  const activity = groupPart === 'response' || !shown ? [] : turnActivity(steps, data)
+  const turnRunning = running || members.some(step => step.status === 'running')
+  const summary = buildToolSummary({
+    tools: collectTurnToolCalls(turnTools),
+    activities: turnActivities(steps, data),
+    running: turnRunning,
+  })
+  const summaryVisible = !hidden && summary.total > 0
+  const carrier = summaryVisible ? summaryCarrierStep(steps, data) : undefined
+  const summaryShown = summaryVisible && summaryShowsOn(steps, data, groupPart)
   const liveActivity = groupPart === 'response' || !running ? undefined : stepLiveActivity(data)
   // A live step of the same Turn keeps the row ticking even when it sits on an
   // earlier step's cell.
@@ -590,14 +626,15 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
   // DSH 0.2; the step that answers it shows the event line where it was read,
   // once, in the step's first cell.
   const relays = relayPart(data, groupPart) ? relaysBefore(contexts, steps, data) : []
-  if (texts.length === 0 && !reasoning && relays.length === 0 && activity.length === 0) return h(CellEmpty)
+  if (texts.length === 0 && !reasoning && relays.length === 0 && !summaryShown) return h(CellEmpty)
   const selfId = roster.byId[sessionId]?.id ?? sessionId
   // The flat layout heads a reply with who speaks, once per Turn: in the step that opens
-  // it, in that step's reasoning part when the reasoning or collapsed actions show there.
+  // it, in that step's reasoning part when the reasoning, collapsed actions, or merged
+  // tool summary show there.
   const speaker = layoutOf(roster.prefs) === 'flat' ? roster.byId[sessionId] : undefined
-  const hasLeadingThought = shown && (turnReasoning(steps, data) !== '' || turnActivity(steps, data).length > 0)
-  const head = speaker !== undefined && opensReply(steps, data, shown)
-    && (reasoning !== '' || activity.length > 0 || (texts.length > 0 && !(groupPart === 'response' && hasLeadingThought)))
+  const hasLeadingContent = (shown && turnReasoning(steps, data) !== '') || (summaryVisible && carrier !== undefined && stepHasReasoningPart(carrier))
+  const head = speaker !== undefined && opensReply(steps, data, shown, carrier)
+    && (reasoning !== '' || summaryShown || (texts.length > 0 && !(groupPart === 'response' && hasLeadingContent)))
   return h(Fragment, null,
     relays.map(relay => {
       const source = relay.source
@@ -616,7 +653,7 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
       })
     }),
     head ? h(SpeakerHead, { bot: speaker, time: data.time }) : null,
-    activity.length ? h(AgentActivityRow, { lines: activity, viewKey: `act:${sessionId}:${data.turn}` }) : null,
+    summaryShown ? h(AgentActivityRow, { summary, viewKey: `act:${sessionId}:${data.turn}` }) : null,
     reasoning ? h(ThinkingRow, {
       text: reasoning, live: thinking !== undefined, viewKey: `${sessionId}:${data.turn}`, textInteractionSource,
       // The live clock counts the settled steps too: backing `at` by the settled

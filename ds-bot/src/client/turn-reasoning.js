@@ -15,14 +15,96 @@ export function turnActivity(steps, current) {
   return members.flatMap(stepActivity)
 }
 
+// Every activity line of a Turn, wherever it rides: the unified tool summary needs
+// the whole Turn on each cell so its model and title stay identical while it streams.
+export function turnActivities(steps, current) {
+  const members = steps.length ? steps : [current]
+  return members.flatMap(stepActivity)
+}
+
+// DSH's process grouping splits a step into a `reasoning` seat and a `response`
+// seat only when it has a non-empty reasoning block; a text-only step has just the
+// response seat. The summary follows that split exactly.
+const hasReasoningPart = step => (step?.blocks ?? []).some(block =>
+  block?.kind === 'reasoning' && String(block.text ?? '').trim() !== '')
+export const stepHasReasoningPart = hasReasoningPart
+
+// The one step of a Turn that carries the merged tool summary: the first loaded
+// step with visible prose or reasoning, so a native-tool Turn that answers with
+// plain text still draws the summary on that reply's own step. Falls back to the
+// current cell when no step has loaded content yet.
+export function summaryCarrierStep(steps, current) {
+  const members = steps.length ? steps : [current]
+  return members.find(step => hasReasoningPart(step) || texts(step).length > 0) ?? current ?? members[0]
+}
+
+// Whether this cell is the summary's single seat. A carrier with a reasoning part
+// draws the row on that seat, so its `response` seat must not draw a duplicate; a
+// text-only carrier has no reasoning seat, so its response seat must draw it.
+export function summaryShowsOn(steps, current, groupPart) {
+  const carrier = summaryCarrierStep(steps, current)
+  if (carrier === undefined || carrier.step !== current.step) return false
+  return groupPart !== 'response' || !hasReasoningPart(carrier)
+}
+
+// Flatten one Turn's native tool rows (`{ root }` from the chat snapshot's
+// `tool-call` source, or a bare call tree) into the summary's input records,
+// merging a repeated `callId` onto its first position and latest state. PTC
+// sub-calls are visited depth-first in their dispatch order.
+export function collectTurnToolCalls(entries) {
+  const records = []
+  const byCallId = new Map()
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const root = entry !== null && typeof entry === 'object' && entry.root !== undefined ? entry.root : entry
+    for (const call of flattenToolCalls(root)) {
+      const callId = typeof call.callId === 'string' ? call.callId : ''
+      const name = typeof call.name === 'string' && call.name !== ''
+        ? call.name
+        : (typeof call.call?.name === 'string' ? call.call.name : '')
+      const settled = call.kind === 'tool-result' || call.phase === 'result'
+      const failed = call.isError === true || call.failed === true
+      const existing = callId === '' ? undefined : byCallId.get(callId)
+      if (existing !== undefined) {
+        if (name !== '') existing.name = name
+        existing.settled = settled
+        existing.failed = failed
+        continue
+      }
+      const record = { callId, name, settled, failed, order: records.length }
+      records.push(record)
+      if (callId !== '') byCallId.set(callId, record)
+    }
+  }
+  return records
+}
+
+function flattenToolCalls(root) {
+  const out = []
+  const seen = new Set()
+  const stack = [root]
+  while (stack.length > 0) {
+    const call = stack.pop()
+    if (call === null || typeof call !== 'object' || seen.has(call)) continue
+    seen.add(call)
+    out.push(call)
+    const children = Array.isArray(call.subCalls) ? call.subCalls : []
+    for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index])
+  }
+  return out
+}
+
 // Whether `current` opens the Turn's reply in the chat: the first step with reply text,
-// or — while the reasoning shows — the step that renders the Turn's reasoning or
-// aggregated local-agent activity, whichever comes first.
-export function opensReply(steps, current, withReasoning = true) {
+// or — while the reasoning shows — the step that renders the Turn's reasoning,
+// aggregated local-agent activity, or unified tool summary, whichever comes first.
+// A 4th arg (even undefined) means the caller uses the unified summary path, so
+// filtered raw activity lines must not be treated as the reply opener.
+export function opensReply(steps, current, withReasoning = true, summaryStep) {
   const members = steps.length ? steps : [current]
   const reasoner = withReasoning ? members.findLast(step => stepReasoning(step) !== '') : undefined
-  const actor = withReasoning ? members.findLast(step => stepActivity(step).length > 0) : undefined
-  return members.find(step => texts(step).length > 0 || step === reasoner || step === actor)?.step === current.step
+  const actor = arguments.length >= 4
+    ? undefined
+    : (withReasoning ? members.findLast(step => stepActivity(step).length > 0) : undefined)
+  return members.find(step => texts(step).length > 0 || step === reasoner || step === actor || step === summaryStep)?.step === current.step
 }
 
 // A step still streaming reasoning with no reply text yet is thinking: the row

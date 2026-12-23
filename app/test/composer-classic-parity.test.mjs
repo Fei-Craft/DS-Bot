@@ -13,7 +13,7 @@ const stubs = {
   'cells.js': `
     export const Bubbles = ({ texts }) => ({ type: 'bubbles', props: { texts, children: texts } })
     export const ThinkingRow = ({ text }) => ({ type: 'thinking', props: { text, children: [text] } })
-    export const AgentActivityRow = ({ items }) => ({ type: 'agent-activity', props: { items, children: items ?? [] } })
+    export const AgentActivityRow = ({ items, summary }) => ({ type: 'agent-activity', props: { items, summary, children: summary?.items?.map(item => item.label) ?? items ?? [] } })
     export const EarlierParts = () => null
     export const PartLine = () => null
     export const ReadAloudButton = () => null

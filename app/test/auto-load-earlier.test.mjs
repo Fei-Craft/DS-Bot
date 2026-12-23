@@ -11,7 +11,7 @@ const stubs = {
   'cells.js': `
     export const Bubbles = ({ texts }) => ({ type: 'bubbles', props: { texts, children: texts } })
     export const ThinkingRow = ({ text, live }) => ({ type: 'thinking', props: { text, live, children: [text] } })
-    export const AgentActivityRow = ({ items, live }) => ({ type: 'agent-activity', props: { items, live, children: items ?? [] } })
+    export const AgentActivityRow = ({ items, summary, live }) => ({ type: 'agent-activity', props: { items, summary, live, children: summary?.items?.map(item => item.label) ?? items ?? [] } })
     export const EarlierParts = ({ sessionId }) => ({ type: 'earlier-parts', props: { sessionId, children: [] } })
     export const PartLine = () => null
     export const ReadAloudButton = () => null

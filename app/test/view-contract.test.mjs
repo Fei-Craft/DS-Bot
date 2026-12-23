@@ -50,6 +50,7 @@ const DSH_SLOT_HOOK_REASONS = {
   useTurnContext: 'Injected by DSH’s assistant-step keyedHooks in plugin mode (AssistantCell).',
   useTurnData: 'Injected by DSH’s chat node slot runtime in plugin mode (AssistantCell).',
   useTurnSteps: 'Injected by DSH’s assistant-step keyedHooks in plugin mode (AssistantCell).',
+  useTurnTools: 'Injected by DSH’s assistant-step keyedHooks in plugin mode (AssistantCell).',
 }
 
 const DESKTOP_HOOK_ALLOWLIST = {

@@ -83,7 +83,12 @@ function isInvisible(r, classic, showThinking) {
   if (!r || r.kind === 'turn-tail') return true
   if (!classic && (r.kind === 'compaction' || r.kind === 'context')) return true
   if (!classic && r.kind === 'tool' && !walkCalls(r.block).some(c => { const n = toolName(c); return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n) })) return r.block?.kind === 'tool-result'
-  return r.kind === 'assistant' && (r.texts?.length ?? 0) === 0 && (r.images?.length ?? 0) === 0 && !(showThinking && ((r.activity?.length ?? 0) > 0 || r.reasoning !== ''))
+  if (r.kind !== 'assistant') return false
+  if ((r.texts?.length ?? 0) > 0 || (r.images?.length ?? 0) > 0) return false
+  if (!classic && (r.toolSummary?.total ?? 0) > 0) return false
+  if (showThinking && r.reasoning !== '') return false
+  if (classic && showThinking && (r.activity?.length ?? 0) > 0) return false
+  return true
 }
 
 export function turnErrorSignature(e) {

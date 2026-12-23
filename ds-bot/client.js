@@ -1529,6 +1529,13 @@ var init_zh = __esm({
       "Thought it through": "思考过程",
       "1 action": "1 个操作",
       "{count} actions": "{count} 个操作",
+      "Using 1 tool…": "正在使用 1 个工具…",
+      "Using {count} tools…": "正在使用 {count} 个工具…",
+      "1 tool used": "使用了 1 个工具",
+      "{count} tools used": "使用了 {count} 个工具",
+      "1 tool used · {failed} failed": "使用了 1 个工具 · {failed} 个失败",
+      "{count} tools used · {failed} failed": "使用了 {count} 个工具 · {failed} 个失败",
+      "Using a tool": "使用工具",
       "Earlier messages": "更早的消息",
       "Loading earlier messages…": "正在加载更早的消息…",
       "Couldn’t load earlier messages · Retry": "更早的消息加载失败 · 重试",
@@ -5747,6 +5754,13 @@ var init_ja = __esm({
       "Thought it through": "思考プロセス",
       "1 action": "1 件の操作",
       "{count} actions": "{count} 件の操作",
+      "Using 1 tool…": "ツールを 1 件使用中…",
+      "Using {count} tools…": "ツールを {count} 件使用中…",
+      "1 tool used": "ツールを 1 件使用",
+      "{count} tools used": "ツールを {count} 件使用",
+      "1 tool used · {failed} failed": "ツールを 1 件使用 · {failed} 件失敗",
+      "{count} tools used · {failed} failed": "ツールを {count} 件使用 · {failed} 件失敗",
+      "Using a tool": "ツールを使用",
       "Earlier messages": "以前のメッセージ",
       "Loading earlier messages…": "以前のメッセージを読み込み中…",
       "Couldn’t load earlier messages · Retry": "以前のメッセージを読み込めませんでした · 再試行",
@@ -10487,6 +10501,13 @@ var init_ko = __esm({
       "Thought it through": "사고 과정",
       "1 action": "작업 1개",
       "{count} actions": "작업 {count}개",
+      "Using 1 tool…": "도구 1개 사용 중…",
+      "Using {count} tools…": "도구 {count}개 사용 중…",
+      "1 tool used": "도구 1개 사용함",
+      "{count} tools used": "도구 {count}개 사용함",
+      "1 tool used · {failed} failed": "도구 1개 사용함 · {failed}개 실패",
+      "{count} tools used · {failed} failed": "도구 {count}개 사용함 · {failed}개 실패",
+      "Using a tool": "도구 사용",
       "Earlier messages": "이전 메시지",
       "Loading earlier messages…": "이전 메시지 불러오는 중…",
       "Couldn’t load earlier messages · Retry": "이전 메시지를 불러오지 못했습니다 · 재시도",
@@ -15243,6 +15264,13 @@ var init_es = __esm({
       "Thought it through": "Razonamiento",
       "1 action": "1 acción",
       "{count} actions": "{count} acciones",
+      "Using 1 tool…": "Usando 1 herramienta…",
+      "Using {count} tools…": "Usando {count} herramientas…",
+      "1 tool used": "1 herramienta usada",
+      "{count} tools used": "{count} herramientas usadas",
+      "1 tool used · {failed} failed": "1 herramienta usada · {failed} con fallo",
+      "{count} tools used · {failed} failed": "{count} herramientas usadas · {failed} con fallo",
+      "Using a tool": "Usando una herramienta",
       "Earlier messages": "Mensajes anteriores",
       "Loading earlier messages…": "Cargando mensajes anteriores…",
       "Couldn’t load earlier messages · Retry": "No se pudieron cargar los mensajes anteriores · Reintentar",
@@ -19970,6 +19998,13 @@ var init_fr = __esm({
       "Thought it through": "Réflexion",
       "1 action": "1 action",
       "{count} actions": "{count} actions",
+      "Using 1 tool…": "Utilise 1 outil…",
+      "Using {count} tools…": "Utilise {count} outils…",
+      "1 tool used": "1 outil utilisé",
+      "{count} tools used": "{count} outils utilisés",
+      "1 tool used · {failed} failed": "1 outil utilisé · {failed} en échec",
+      "{count} tools used · {failed} failed": "{count} outils utilisés · {failed} en échec",
+      "Using a tool": "Utilise un outil",
       "Earlier messages": "Messages précédents",
       "Loading earlier messages…": "Chargement des messages précédents…",
       "Couldn’t load earlier messages · Retry": "Impossible de charger les messages précédents · Réessayer",
@@ -24710,6 +24745,13 @@ var init_de = __esm({
       "Thought it through": "Gedankengang",
       "1 action": "1 Aktion",
       "{count} actions": "{count} Aktionen",
+      "Using 1 tool…": "Verwendet 1 Tool…",
+      "Using {count} tools…": "Verwendet {count} Tools…",
+      "1 tool used": "1 Tool verwendet",
+      "{count} tools used": "{count} Tools verwendet",
+      "1 tool used · {failed} failed": "1 Tool verwendet · {failed} fehlgeschlagen",
+      "{count} tools used · {failed} failed": "{count} Tools verwendet · {failed} fehlgeschlagen",
+      "Using a tool": "Verwendet ein Tool",
       "Earlier messages": "Frühere Nachrichten",
       "Loading earlier messages…": "Frühere Nachrichten werden geladen…",
       "Couldn’t load earlier messages · Retry": "Frühere Nachrichten konnten nicht geladen werden · Erneut versuchen",
@@ -46889,6 +46931,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-agent-acts .bt-agent-activity{margin:6px 0 0;white-space:normal;max-height:140px}
 .bt-agent-act{display:flex;align-items:center;gap:8px;min-height:22px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);min-width:0}
 .bt-agent-act-mark{flex:0 0 6px;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);opacity:.55}
+.bt-agent-act-failed .bt-agent-act-mark{background:var(--bt-danger);opacity:.85}
 .bt-agent-act-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .bt-agent-act code{font-family:var(--bt-mono);font-size:12px;background:var(--bt-hover);border-radius:4px;padding:1px 5px;color:var(--bt-ink)}
 .bt-part-line{display:flex;align-items:center;gap:10px;margin:10px 0 6px;font-size:11px;line-height:14px;color:var(--bt-ink-3)}
@@ -79355,11 +79398,64 @@ function turnActivity(steps, current2) {
   if (members.findLast((step) => stepActivity(step).length > 0)?.step !== current2.step) return [];
   return members.flatMap(stepActivity);
 }
-function opensReply(steps, current2, withReasoning = true) {
+function turnActivities(steps, current2) {
+  const members = steps.length ? steps : [current2];
+  return members.flatMap(stepActivity);
+}
+var hasReasoningPart = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
+var stepHasReasoningPart = hasReasoningPart;
+function summaryCarrierStep(steps, current2) {
+  const members = steps.length ? steps : [current2];
+  return members.find((step) => hasReasoningPart(step) || texts(step).length > 0) ?? current2 ?? members[0];
+}
+function summaryShowsOn(steps, current2, groupPart) {
+  const carrier = summaryCarrierStep(steps, current2);
+  if (carrier === void 0 || carrier.step !== current2.step) return false;
+  return groupPart !== "response" || !hasReasoningPart(carrier);
+}
+function collectTurnToolCalls(entries3) {
+  const records = [];
+  const byCallId = /* @__PURE__ */ new Map();
+  for (const entry of Array.isArray(entries3) ? entries3 : []) {
+    const root = entry !== null && typeof entry === "object" && entry.root !== void 0 ? entry.root : entry;
+    for (const call2 of flattenToolCalls(root)) {
+      const callId = typeof call2.callId === "string" ? call2.callId : "";
+      const name = typeof call2.name === "string" && call2.name !== "" ? call2.name : typeof call2.call?.name === "string" ? call2.call.name : "";
+      const settled = call2.kind === "tool-result" || call2.phase === "result";
+      const failed = call2.isError === true || call2.failed === true;
+      const existing = callId === "" ? void 0 : byCallId.get(callId);
+      if (existing !== void 0) {
+        if (name !== "") existing.name = name;
+        existing.settled = settled;
+        existing.failed = failed;
+        continue;
+      }
+      const record = { callId, name, settled, failed, order: records.length };
+      records.push(record);
+      if (callId !== "") byCallId.set(callId, record);
+    }
+  }
+  return records;
+}
+function flattenToolCalls(root) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const stack = [root];
+  while (stack.length > 0) {
+    const call2 = stack.pop();
+    if (call2 === null || typeof call2 !== "object" || seen.has(call2)) continue;
+    seen.add(call2);
+    out.push(call2);
+    const children = Array.isArray(call2.subCalls) ? call2.subCalls : [];
+    for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index]);
+  }
+  return out;
+}
+function opensReply(steps, current2, withReasoning = true, summaryStep) {
   const members = steps.length ? steps : [current2];
   const reasoner = withReasoning ? members.findLast((step) => stepReasoning(step) !== "") : void 0;
-  const actor = withReasoning ? members.findLast((step) => stepActivity(step).length > 0) : void 0;
-  return members.find((step) => texts(step).length > 0 || step === reasoner || step === actor)?.step === current2.step;
+  const actor = arguments.length >= 4 ? void 0 : withReasoning ? members.findLast((step) => stepActivity(step).length > 0) : void 0;
+  return members.find((step) => texts(step).length > 0 || step === reasoner || step === actor || step === summaryStep)?.step === current2.step;
 }
 var thinkingStep = (steps) => steps.find(thinkingLive);
 var thinkingLive = (step) => step.status === "running" && texts(step).length === 0 && step.blocks.some((block) => block.kind === "reasoning");
@@ -79392,6 +79488,522 @@ function stepLiveActivity(step) {
     return isActivity(last) ? last.slice(ACTIVITY.length).trim() || void 0 : void 0;
   }
   return void 0;
+}
+
+// src/shared/meta-tools.js
+var META_TOOL_NAMES = Object.freeze([
+  "search_tool",
+  "search_tools",
+  "use_tool",
+  "list_tools",
+  "tool_search",
+  "toolsearch",
+  "load_tool",
+  "discover_tool",
+  "discover_tools"
+]);
+var META_TOOL_SET = new Set(META_TOOL_NAMES);
+function bareToolName(name) {
+  const text = String(name ?? "").trim();
+  if (text === "") return "";
+  const withoutMcp = text.replace(/^mcp(?:__|_)/i, "");
+  const parts = withoutMcp.split(/__|[:/]/).map((part) => part.trim()).filter((part) => part !== "");
+  let base = parts.length > 0 ? parts.at(-1) : "";
+  if (base.toLowerCase().startsWith("dsbot_") && base.toLowerCase() !== "dsbot") base = base.slice("dsbot_".length);
+  return base;
+}
+function metaToolName(name) {
+  const base = bareToolName(name).toLowerCase();
+  return META_TOOL_SET.has(base) ? base : void 0;
+}
+function metaToolTextName(text) {
+  let value = String(text ?? "").trim();
+  if (value === "") return void 0;
+  value = value.replace(/^mcp(?:__|_)/i, "");
+  const prefixed = /^([^\s:()[\]]+?)(?:__|:|\/)/.exec(value);
+  if (prefixed !== null) {
+    const prefixName = metaToolName(prefixed[1]);
+    if (prefixName !== void 0) return prefixName;
+    value = value.slice(prefixed[0].length).trim();
+  }
+  const [first = ""] = value.split(/[\s:()[\]]+/);
+  return metaToolName(first);
+}
+
+// src/client/transcript-compaction.js
+init_text();
+var GAP_MS = 18e5;
+var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script".split(","));
+var CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
+var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
+var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
+var MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /;
+var GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
+var REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
+var isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
+var isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
+var hasGap = (a, b2, g) => Number.isFinite(a) && Number.isFinite(b2) && b2 - a >= g;
+var unseenAt = (v, ts) => typeof v?.seen === "number" && Number.isFinite(ts) && ts > v.seen && ts <= v.entered;
+var rowTime = (r) => Number.isFinite(r?.time) ? r.time : r?.reply?.time;
+var normErrMsg = (raw) => typeof raw === "string" ? raw.replace(REQ_ID_TAIL, "").replace(/\s+/g, " ").trim() : "";
+var hashText = (s) => {
+  let a = 2166136261;
+  let b2 = 2654435761;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s.charCodeAt(i);
+    a = Math.imul(a ^ ch, 16777619) >>> 0;
+    b2 = Math.imul(b2 ^ ch, 2246822507) >>> 0;
+  }
+  return `${a.toString(36)}_${b2.toString(36)}`;
+};
+function walkCalls(root) {
+  if (!root || typeof root !== "object") return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const st2 = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root];
+  while (st2.length > 0) {
+    const c = st2.pop();
+    if (!c || typeof c !== "object" || seen.has(c.callId ?? c)) continue;
+    seen.add(c.callId ?? c);
+    out.push(c);
+    if (Array.isArray(c.subCalls)) for (let i = c.subCalls.length - 1; i >= 0; i -= 1) st2.push(c.subCalls[i]);
+  }
+  return out;
+}
+var findBot = (roster, ref) => ref && roster ? roster.byId?.[ref] ?? roster.bots?.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === String(ref).toLowerCase()) : void 0;
+function isEventOnlyTool(block, roster, sid, turn) {
+  if (!block || typeof block !== "object" || roster?.exchangeTurns && sid && isHiddenTurn(roster, sid, turn ?? block.turn)) return false;
+  let vis = 0;
+  for (const c of walkCalls(block)) {
+    const n = toolName(c);
+    if (CARD_TOOLS.has(n) || isCua(n)) return false;
+    if (!EVENT_TOOLS.has(n)) {
+      if (!isDone(c)) return false;
+      continue;
+    }
+    if (!isDone(c) || c.isError === true) return false;
+    const { text: arg } = toolArgs(c);
+    const res = contentText(c.content);
+    if (n === "create_bot") {
+      if (findBot(roster, arg("name"))) vis += 1;
+    } else if (n === "update_bot") {
+      if (!res.startsWith("Updated ")) return false;
+      if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
+    } else if (n === "read_group_chat") {
+      if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
+    } else if (n.endsWith("_group") || n === "post_to_group") {
+      if (!GRP_OK.test(res)) return false;
+      vis += 1;
+    } else if (n.includes("remember") || n.includes("forget")) {
+      if (!MEM_OK.test(res)) return false;
+      vis += 1;
+    } else vis += 1;
+  }
+  return vis > 0;
+}
+var isFoldSessionEv = (r, roster, sid) => Boolean(r && typeof r === "object" && (r.kind === "event" ? FOLD_EVENTS.has(r.eventKind) && !(r.eventKind === "schedule" && typeof r.fullText === "string" && r.fullText.trim() !== "") : r.kind === "tool" && isEventOnlyTool(r.block, roster, sid, r.turn)));
+function isInvisible(r, classic, showThinking) {
+  if (!r || r.kind === "turn-tail") return true;
+  if (!classic && (r.kind === "compaction" || r.kind === "context")) return true;
+  if (!classic && r.kind === "tool" && !walkCalls(r.block).some((c) => {
+    const n = toolName(c);
+    return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n);
+  })) return r.block?.kind === "tool-result";
+  if (r.kind !== "assistant") return false;
+  if ((r.texts?.length ?? 0) > 0 || (r.images?.length ?? 0) > 0) return false;
+  if (!classic && (r.toolSummary?.total ?? 0) > 0) return false;
+  if (showThinking && r.reasoning !== "") return false;
+  if (classic && showThinking && (r.activity?.length ?? 0) > 0) return false;
+  return true;
+}
+function turnErrorSignature(e) {
+  if (!e || typeof e !== "object") return "unknown\0\0";
+  const c = typeof e.code === "string" ? e.code.trim() : "";
+  const s = e.status != null && e.status !== "" ? String(e.status) : "";
+  const reason = shouldShowProviderReason(c, e.status, e.message) ? extractProviderReason(e.message, c, e.status) : "";
+  const detail = reason !== "" ? reason : (() => {
+    const m = normErrMsg(e.message);
+    return m !== "" ? `h:${hashText(m)}` : "";
+  })();
+  return `${c}\0${s}\0${detail}`;
+}
+var groupFailureSignature = (r) => !r || typeof r !== "object" ? "" : `${r.botId ?? ""}\0${turnErrorSignature({ code: r.code, status: r.status, message: r.text })}`;
+var isFoldableRelay = (r) => Boolean(r && typeof r === "object" && FOLD_RELAYS.has(r.kind) && !(r.kind === "done" && r.changes !== void 0) && !(r.kind === "schedule" && isScheduleChangeText(r.text)));
+var isFoldableChatEventRow = (r) => Boolean(r && typeof r === "object" && (r.kind === "event" && FOLD_EVENTS.has(r.role) && !(r.role === "schedule" && (typeof r.text === "string" && r.text.trim() !== "" || typeof r.fullText === "string" && r.fullText.trim() !== "")) || r.kind === "relay" && isFoldableRelay(r.reply)));
+function collectRun(list, start, { gap = GAP_MS, skip, keep, match }) {
+  const run2 = [list[start]];
+  const bridged = [];
+  let lastTs = rowTime(list[start]);
+  let cur = start + 1;
+  while (cur < list.length) {
+    let p = cur;
+    const step = [];
+    if (skip) while (p < list.length && skip(list[p], lastTs)) {
+      if (!keep || keep(list[p])) step.push(list[p]);
+      p += 1;
+    }
+    const next = list[p];
+    const ts = rowTime(next);
+    if (next && !hasGap(lastTs, ts, gap) && match(next, ts)) {
+      bridged.push(...step);
+      run2.push(next);
+      if (Number.isFinite(ts)) lastTs = ts;
+      cur = p + 1;
+    } else break;
+  }
+  return { run: run2, bridged, lastTs, end: cur - 1 };
+}
+function compactSessionRows(rows2, { classic = false, roster = null, sessionId = "", showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS } = {}) {
+  if (!Array.isArray(rows2) || rows2.length === 0) return rows2;
+  const inv = (r) => isInvisible(r, classic, showThinking);
+  const isUnread = (r) => firstUnreadKey !== null && r?.key === firstUnreadKey;
+  const hostFailure = sessionId ? roster?.byId?.[sessionId]?.failures?.[sessionId] : void 0;
+  const errOf = (r) => hostFailure !== void 0 && hostFailure.turn === r?.turn ? { ...r.error, ...hostFailure } : r?.error;
+  const afterErr = [];
+  let changed = false;
+  for (let i = 0; i < rows2.length; i += 1) {
+    const row = rows2[i];
+    if (row?.kind !== "turn-error") {
+      afterErr.push(row);
+      continue;
+    }
+    const sig = turnErrorSignature(errOf(row));
+    const { run: run2, bridged, end } = collectRun(rows2, i, {
+      gap: separatorGapMs,
+      skip: (r, lastTs) => !isUnread(r) && (inv(r) || r?.kind === "event" && (r.eventKind === "continue" || r.eventKind === "retry") && !hasGap(lastTs, rowTime(r), separatorGapMs)),
+      keep: (r) => r?.kind !== "event",
+      match: (r) => !isUnread(r) && r.kind === "turn-error" && turnErrorSignature(errOf(r)) === sig
+    });
+    if (run2.length > 1) {
+      changed = true;
+      const latest = run2[run2.length - 1];
+      afterErr.push({ ...latest, repeatCount: run2.length, ...isUnread(row) && latest.key !== firstUnreadKey ? { unreadHere: true } : {} }, ...bridged);
+      i = end;
+    } else afterErr.push(row);
+  }
+  if (classic) return changed ? afterErr : rows2;
+  const afterEv = [];
+  for (let i = 0; i < afterErr.length; i += 1) {
+    const row = afterErr[i];
+    if (!isFoldSessionEv(row, roster, sessionId)) {
+      afterEv.push(row);
+      continue;
+    }
+    const { run: run2, bridged, lastTs, end } = collectRun(afterErr, i, {
+      gap: separatorGapMs,
+      skip: (r) => !isUnread(r) && inv(r),
+      match: (r) => !isUnread(r) && isFoldSessionEv(r, roster, sessionId)
+    });
+    if (run2.length >= 2) {
+      changed = true;
+      afterEv.push({ kind: "event-group", key: `event-group:${run2[0].key}`, items: run2, time: run2[0].time, endTime: lastTs ?? run2[0].time, ...isUnread(run2[0]) ? { unreadHere: true } : {} }, ...bridged);
+      i = end;
+    } else afterEv.push(row);
+  }
+  const out = afterEv.slice();
+  for (let i = 0; i < out.length; i += 1) {
+    const row = out[i];
+    if (row?.kind !== "assistant" || row.streaming || !Number.isInteger(row.turn) || (row.texts?.length ?? 0) === 0 && (row.images?.length ?? 0) === 0) continue;
+    let p = i + 1;
+    while (p < out.length && !isUnread(out[p]) && inv(out[p])) p += 1;
+    const next = out[p];
+    if (next?.kind === "changes" && next.turn === row.turn && !isUnread(next) && !hasGap(row.time, next.time, separatorGapMs)) {
+      changed = true;
+      const groupTime = Number.isFinite(row.time) ? row.time : next.time;
+      if (Number.isFinite(row.time)) out[i] = { ...row, suppressTime: true };
+      out[p] = { ...next, attachedToAssistant: true, ...Number.isFinite(groupTime) ? { groupTime } : {} };
+    }
+  }
+  return changed ? out : rows2;
+}
+function compactRelayList(list, o) {
+  if (!Array.isArray(list) || list.length === 0) return list;
+  const pass1 = [];
+  let changed = false;
+  let unreadFail = false;
+  for (let i = 0; i < list.length; i += 1) {
+    const cur = list[i];
+    if (o.visit && !unreadFail && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadFail = true;
+    if (!o.isFail(cur)) {
+      pass1.push(cur);
+      continue;
+    }
+    const sig = groupFailureSignature(cur.reply);
+    const { run: run2, lastTs, end } = collectRun(list, i, {
+      gap: o.gap,
+      match: (r, ts) => o.isFail(r) && !(o.visit && !unreadFail && unseenAt(o.visit, ts)) && groupFailureSignature(r.reply) === sig
+    });
+    if (run2.length > 1) {
+      changed = true;
+      pass1.push(o.mergeFail(cur, run2[run2.length - 1], run2.length, lastTs));
+      i = end;
+    } else pass1.push(cur);
+  }
+  const out = [];
+  let unreadEv = false;
+  for (let i = 0; i < pass1.length; i += 1) {
+    const cur = pass1[i];
+    if (o.visit && !unreadEv && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadEv = true;
+    if (!o.isEv(cur)) {
+      out.push(cur);
+      continue;
+    }
+    const { run: run2, lastTs, end } = collectRun(pass1, i, {
+      gap: o.gap,
+      match: (r, ts) => o.isEv(r) && !(o.visit && !unreadEv && unseenAt(o.visit, ts))
+    });
+    if (run2.length >= 2) {
+      changed = true;
+      out.push(o.group(run2, lastTs));
+      i = end;
+    } else out.push(cur);
+  }
+  return changed ? out : list;
+}
+var compactChatRows = (rows2, { visit = null, separatorGapMs = GAP_MS } = {}) => compactRelayList(rows2, {
+  visit,
+  gap: separatorGapMs,
+  isFail: (r) => r?.kind === "relay" && r.reply?.kind === "failed",
+  isEv: isFoldableChatEventRow,
+  mergeFail: (a, b2, repeatCount, end) => ({ ...b2, reply: { ...b2.reply, repeatCount }, time: rowTime(a) ?? rowTime(b2), end: end ?? rowTime(b2) }),
+  group: (items, end) => ({ kind: "event-group", items, time: rowTime(items[0]), end: end ?? rowTime(items[0]) })
+});
+var compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) => compactRelayList(stacked, {
+  gap: separatorGapMs,
+  isFail: (e) => e?.reply?.kind === "failed",
+  isEv: (e) => isFoldableRelay(e?.reply),
+  mergeFail: (_a, b2, repeatCount) => ({ ...b2, reply: { ...b2.reply, repeatCount } }),
+  group: (items) => ({ kind: "event-group", index: items[0].index, items })
+});
+
+// src/client/tool-summary.js
+init_i18n();
+var CATEGORY_PHRASES = [
+  [/^web_?search|search_?web/i, "Searching online"],
+  [/fetch|browse|browser|web/i, "Reading a page"],
+  [/shell|bash|pwsh|powershell|exec|command|terminal/i, "Running shell commands"],
+  [/^(read|view|cat)\b|read_/i, "Opening a file"],
+  [/grep|glob|list_dir|^ls$|find|search/i, "Looking through files"],
+  [/write|edit|patch|apply|replace/i, "Writing changes"],
+  [/image|photo|draw/i, "Working on an image"]
+];
+var NAMED_PHRASES = /* @__PURE__ */ new Map([
+  ["capabilities", "Preparing tools"],
+  ["list_secrets", "Checking the keys"],
+  ["list_bots", "Checking the team"],
+  ["read_own_chat", "Looking back through the chat"],
+  ["bot_recall", "Checking memory"],
+  ["recall", "Checking memory"]
+]);
+var MAX_CLI_TEXT = 120;
+var FAILED_SUFFIX = /\s+[—-]\s+failed$/i;
+var STACK_TAIL = /\s+at\s+(?:async\s+)?\S+\s*\([^\n]*\)|\s+at\s+\S+:\d+:\d+/;
+var INLINE_SECRET_RES = [
+  [/\b(Authorization)\s*:\s*(?:Bearer|Basic)\s+\S+/gi, "$1: [hidden]"],
+  [/\b(api[-_]?key|apikey|access[-_]?token|auth[-_]?token|token|client[-_]?secret|password|passwd|password|secret|private[-_]?key)\b(\s*[=:]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1$2[hidden]"]
+];
+function isToolSummaryExcluded(name) {
+  const raw = typeof name === "string" ? name.trim() : "";
+  if (raw === "") return true;
+  const bare3 = bareToolName(raw);
+  if (EVENT_TOOLS.has(raw) || EVENT_TOOLS.has(bare3)) return true;
+  if (CARD_TOOLS.has(raw) || CARD_TOOLS.has(bare3)) return true;
+  if (isCua(raw) || isCua(bare3)) return true;
+  if (/^cua/i.test(raw) || /^cua/i.test(bare3)) return true;
+  if (/^computer_/i.test(raw) || /^computer_/i.test(bare3)) return true;
+  if (metaToolName(raw) !== void 0 || metaToolTextName(raw) !== void 0) return true;
+  return false;
+}
+function nativeCategory(name) {
+  const raw = String(name ?? "").trim();
+  const bare3 = bareToolName(raw);
+  const named = NAMED_PHRASES.get(raw) ?? NAMED_PHRASES.get(bare3);
+  if (named !== void 0) return { labelKey: named };
+  const probe = bare3 !== "" ? bare3 : raw;
+  const phrase = CATEGORY_PHRASES.find(([pattern]) => pattern.test(probe) || probe !== raw && pattern.test(raw))?.[1];
+  return { labelKey: phrase ?? "Using a tool" };
+}
+function isExcludedHeadToken(text) {
+  const head = /^([A-Za-z_][A-Za-z0-9_.:-]*)/.exec(text)?.[1];
+  if (head === void 0) return false;
+  return isToolSummaryExcluded(head) || EVENT_TOOLS.has(head) || CARD_TOOLS.has(head);
+}
+function normalizeCliDesc(raw) {
+  const withoutPrefix = String(raw ?? "").replace(/^\s*▸\s*/, "");
+  const firstLine = withoutPrefix.split(/\r?\n/).find((line) => line.trim() !== "") ?? "";
+  return firstLine.replaceAll("`", "").replace(/\s+/g, " ").trim();
+}
+function clipText(text, max = MAX_CLI_TEXT) {
+  if (text.length <= max) return text;
+  const window2 = text.slice(0, max - 1);
+  const cut = window2.lastIndexOf(" ");
+  return `${window2.slice(0, cut >= max * 0.6 ? cut : window2.length).trimEnd()}…`;
+}
+function sanitizeRole(raw) {
+  let text = String(raw ?? "").replaceAll("`", "").replace(/\s+/g, " ").trim();
+  if (text === "") return "";
+  if (/-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(text)) return "";
+  text = redactSecretsForLog(text);
+  for (const [pattern, replacement] of INLINE_SECRET_RES) {
+    pattern.lastIndex = 0;
+    text = text.replace(pattern, replacement);
+  }
+  text = text.replace(STACK_TAIL, "").replace(/\s+/g, " ").trim();
+  if (text === "" || text === "[hidden]") return "";
+  return clipText(text, 48);
+}
+function classifyCliActivity(raw) {
+  if (typeof raw !== "string") return null;
+  const desc = normalizeCliDesc(raw);
+  if (desc === "" || metaToolTextName(desc) !== void 0 || isExcludedHeadToken(desc)) return null;
+  const failed = FAILED_SUFFIX.test(desc);
+  const base = desc.replace(FAILED_SUFFIX, "").trim();
+  if (base === "") return null;
+  if (/-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(base)) return null;
+  const head = base.split(/[\s:()[\]]+/)[0] ?? "";
+  const waitMany = /^waiting on (\d+) subagents\b/i.exec(base);
+  if (waitMany) {
+    return { labelKey: "Waiting on {count} subagents", labelParams: { count: Number(waitMany[1]) }, failed, rawDesc: base };
+  }
+  const waitOne = /^waiting on subagent(?:\s*[·:]\s*(.+))?$/i.exec(base);
+  if (waitOne) {
+    const role = sanitizeRole(waitOne[1]);
+    return role ? { labelKey: "Waiting on subagent · {role}", labelParams: { role }, failed, rawDesc: base } : { labelKey: "Waiting on subagent", failed, rawDesc: base };
+  }
+  if (/^(?:subagent|invoke_subagent|subagent_fork|spawn_(?:sub)?agent|swarm)\b/i.test(head) || /^(?:run\s+)?invoke_subagent\b/i.test(base)) {
+    const roleMatch = /^subagent\s*\((.+?)\)(?:\s*:|$)/i.exec(base);
+    const role = sanitizeRole(roleMatch?.[1]?.split("·")[0]);
+    return role ? { labelKey: "Running subagent · {role}", labelParams: { role }, failed, rawDesc: base } : { labelKey: "Running subagent", failed, rawDesc: base };
+  }
+  if (/^(?:web_?search|search_?web)$/i.test(head)) return { labelKey: "Searching online", failed, rawDesc: base };
+  if (/^(?:fetch|web_?fetch|browse|browser)$/i.test(head)) return { labelKey: "Reading a page", failed, rawDesc: base };
+  if (/^(?:run|shell|bash|pwsh|powershell|exec|command|terminal)$/i.test(head)) return { labelKey: "Running shell commands", failed, rawDesc: base };
+  if (/^(?:read|view|cat|open|notebookread)$/i.test(head)) return { labelKey: "Opening a file", failed, rawDesc: base };
+  if (/^(?:search|grep|glob|list|ls|find|list_dir)$/i.test(head)) return { labelKey: "Looking through files", failed, rawDesc: base };
+  if (/^(?:edit|write|patch|apply|replace|search_replace|delete|move|update)$/i.test(head)) return { labelKey: "Writing changes", failed, rawDesc: base };
+  if (/^image|photo|draw/i.test(head)) return { labelKey: "Working on an image", failed, rawDesc: base };
+  return { labelKey: "Using a tool", failed, rawDesc: base };
+}
+function sanitizeToolSummaryActivity(raw) {
+  const cleaned = classifyCliActivity(raw);
+  if (cleaned === null) return null;
+  const text = cleaned.labelParams ? t(cleaned.labelKey, cleaned.labelParams) : t(cleaned.labelKey);
+  return {
+    text,
+    labelKey: cleaned.labelKey,
+    ...cleaned.labelParams ? { labelParams: cleaned.labelParams } : {},
+    failed: cleaned.failed
+  };
+}
+function normalizeSummaryInput(input, maybeActivities, maybeRunning) {
+  if (Array.isArray(input)) return { tools: input, activities: maybeActivities, running: maybeRunning };
+  const opts = input !== null && typeof input === "object" ? input : {};
+  return { tools: opts.tools, activities: opts.activities, running: opts.running ?? opts.live };
+}
+function buildToolSummary(input = {}, maybeActivities, maybeRunning) {
+  const opts = normalizeSummaryInput(input, maybeActivities, maybeRunning);
+  const hasTurnFlag = typeof opts.running === "boolean";
+  const turnRunning = opts.running === true;
+  const tools = Array.isArray(opts.tools) ? opts.tools : [];
+  const activities = Array.isArray(opts.activities) ? opts.activities : [];
+  const items = [];
+  const seenCallIds = /* @__PURE__ */ new Set();
+  for (let index = 0; index < tools.length; index += 1) {
+    const entry = tools[index];
+    if (entry === null || typeof entry !== "object") continue;
+    if (isToolSummaryExcluded(entry.name)) continue;
+    const callId = typeof entry.callId === "string" && entry.callId !== "" ? entry.callId : void 0;
+    if (callId !== void 0) {
+      if (seenCallIds.has(callId)) continue;
+      seenCallIds.add(callId);
+    }
+    const failed2 = entry.failed === true || entry.isError === true;
+    const running2 = !failed2 && (entry.settled === false || entry.settled === void 0 && turnRunning);
+    const category = nativeCategory(entry.name);
+    const label = category.labelParams ? t(category.labelKey, category.labelParams) : t(category.labelKey);
+    items.push({
+      id: callId !== void 0 ? `tool:${callId}` : `tool:index:${index}`,
+      label,
+      labelKey: category.labelKey,
+      ...category.labelParams ? { labelParams: category.labelParams } : {},
+      running: running2,
+      failed: failed2,
+      source: "tool"
+    });
+  }
+  const cliRawDescs = [];
+  for (const raw of activities) {
+    const cleaned = classifyCliActivity(raw);
+    if (cleaned === null) continue;
+    if (cleaned.failed) {
+      let matched = -1;
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        if (items[i].source === "cli" && !items[i].failed && cliRawDescs[i] === cleaned.rawDesc) {
+          matched = i;
+          break;
+        }
+      }
+      if (matched >= 0) {
+        items[matched].failed = true;
+        items[matched].running = false;
+        continue;
+      }
+    }
+    const label = cleaned.labelParams ? t(cleaned.labelKey, cleaned.labelParams) : t(cleaned.labelKey);
+    cliRawDescs[items.length] = cleaned.rawDesc;
+    items.push({
+      id: `cli:${items.length}`,
+      label,
+      labelKey: cleaned.labelKey,
+      ...cleaned.labelParams ? { labelParams: cleaned.labelParams } : {},
+      running: false,
+      failed: cleaned.failed,
+      source: "cli"
+    });
+  }
+  const running = items.reduce((sum, item) => sum + (item.running ? 1 : 0), 0);
+  const failed = items.reduce((sum, item) => sum + (item.failed ? 1 : 0), 0);
+  const total = items.length;
+  let active = "";
+  let activeKey = "";
+  let activeParams;
+  for (const item of items) {
+    if (item.running) {
+      active = item.label;
+      activeKey = item.labelKey;
+      activeParams = item.labelParams;
+    }
+  }
+  if (active === "" && (turnRunning || running > 0) && total > 0) {
+    const last = items.at(-1);
+    active = last.label;
+    activeKey = last.labelKey;
+    activeParams = last.labelParams;
+  }
+  return {
+    items,
+    total,
+    running,
+    failed,
+    active,
+    activeKey,
+    ...activeParams ? { activeParams } : {},
+    live: hasTurnFlag && turnRunning || running > 0
+  };
+}
+function toolSummaryTitle(summary, options = {}) {
+  const opts = options !== null && typeof options === "object" ? options : {};
+  const total = Number.isFinite(opts.count) ? opts.count : summary?.total ?? 0;
+  if (total <= 0) return "";
+  const failed = Math.max(0, Number.isFinite(opts.failed) ? opts.failed : summary?.failed ?? 0);
+  const live2 = Boolean(opts.running ?? summary?.live ?? (summary?.running ?? 0) > 0);
+  if (live2) {
+    return total === 1 ? t("Using 1 tool…") : t("Using {count} tools…", { count: total });
+  }
+  if (failed > 0) {
+    return total === 1 ? t("1 tool used · {failed} failed", { failed }) : t("{count} tools used · {failed} failed", { count: total, failed });
+  }
+  return total === 1 ? t("1 tool used") : t("{count} tools used", { count: total });
 }
 
 // src/shared/group-replies.js
@@ -79516,46 +80128,6 @@ var presentedFiles = (value) => (Array.isArray(value) ? value : []).filter((file
   ...Number.isInteger(file.seq) ? { seq: file.seq } : {},
   ...Number.isInteger(file.index) ? { index: file.index } : {}
 }));
-
-// src/shared/meta-tools.js
-var META_TOOL_NAMES = Object.freeze([
-  "search_tool",
-  "search_tools",
-  "use_tool",
-  "list_tools",
-  "tool_search",
-  "toolsearch",
-  "load_tool",
-  "discover_tool",
-  "discover_tools"
-]);
-var META_TOOL_SET = new Set(META_TOOL_NAMES);
-function bareToolName(name) {
-  const text = String(name ?? "").trim();
-  if (text === "") return "";
-  const withoutMcp = text.replace(/^mcp(?:__|_)/i, "");
-  const parts = withoutMcp.split(/__|[:/]/).map((part) => part.trim()).filter((part) => part !== "");
-  let base = parts.length > 0 ? parts.at(-1) : "";
-  if (base.toLowerCase().startsWith("dsbot_") && base.toLowerCase() !== "dsbot") base = base.slice("dsbot_".length);
-  return base;
-}
-function metaToolName(name) {
-  const base = bareToolName(name).toLowerCase();
-  return META_TOOL_SET.has(base) ? base : void 0;
-}
-function metaToolTextName(text) {
-  let value = String(text ?? "").trim();
-  if (value === "") return void 0;
-  value = value.replace(/^mcp(?:__|_)/i, "");
-  const prefixed = /^([^\s:()[\]]+?)(?:__|:|\/)/.exec(value);
-  if (prefixed !== null) {
-    const prefixName = metaToolName(prefixed[1]);
-    if (prefixName !== void 0) return prefixName;
-    value = value.slice(prefixed[0].length).trim();
-  }
-  const [first = ""] = value.split(/[\s:()[\]]+/);
-  return metaToolName(first);
-}
 
 // src/shared/text-count.js
 var FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
@@ -80519,247 +81091,6 @@ function peekEarlierPage(sessionId) {
   const entries3 = peekEarlierPages(sessionId);
   return entries3?.[0]?.page ?? null;
 }
-
-// src/client/transcript-compaction.js
-init_text();
-var GAP_MS = 18e5;
-var EVENT_TOOLS = new Set("message_bot,delegate_work,ask_back,answer_work,cancel_work,note_bot,stop_bot,create_bot,update_bot,create_group,update_group,delete_group,post_to_group,read_group_chat,bot_remember,bot_forget,remember,forget,wait_for_script".split(","));
-var CARD_TOOLS = new Set("group_relay,ask_user,request_secret,request_connector,mail_send,ask_user_question,show_view,browser_handoff,computer_handoff,open_canvas,open_reader".split(","));
-var FOLD_EVENTS = new Set("update,resume,retry,continue,schedule,report,request,reply,stopped,cancelled,note,ask_back,answer".split(","));
-var FOLD_RELAYS = new Set("goal,lookup,missed,admin-passed,resumed,cut,approval,working,folder,schedule,stopped,done".split(","));
-var MEM_OK = /^(?:Saved to|Updated in|Removed from|Already in) /;
-var GRP_OK = /^(?:Created group|Updated|Nothing changed in|Deleted|Posted in) "([^"]+)"/;
-var REQ_ID_TAIL = /\s*[([]\s*(?:request[-_ ]?id|x-request-id)\s*[:=]\s*[^\])]+[)\]]\s*$/i;
-var isCua = (n) => n === "cua" || n === "cua_run_code" || n?.startsWith("cua_driver_native__") === true;
-var isDone = (c) => c?.kind === "tool-result" || c?.phase === "result";
-var hasGap = (a, b2, g) => Number.isFinite(a) && Number.isFinite(b2) && b2 - a >= g;
-var unseenAt = (v, ts) => typeof v?.seen === "number" && Number.isFinite(ts) && ts > v.seen && ts <= v.entered;
-var rowTime = (r) => Number.isFinite(r?.time) ? r.time : r?.reply?.time;
-var normErrMsg = (raw) => typeof raw === "string" ? raw.replace(REQ_ID_TAIL, "").replace(/\s+/g, " ").trim() : "";
-var hashText = (s) => {
-  let a = 2166136261;
-  let b2 = 2654435761;
-  for (let i = 0; i < s.length; i += 1) {
-    const ch = s.charCodeAt(i);
-    a = Math.imul(a ^ ch, 16777619) >>> 0;
-    b2 = Math.imul(b2 ^ ch, 2246822507) >>> 0;
-  }
-  return `${a.toString(36)}_${b2.toString(36)}`;
-};
-function walkCalls(root) {
-  if (!root || typeof root !== "object") return [];
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const st2 = Array.isArray(root.computerGroup) ? [...root.computerGroup].reverse() : [root];
-  while (st2.length > 0) {
-    const c = st2.pop();
-    if (!c || typeof c !== "object" || seen.has(c.callId ?? c)) continue;
-    seen.add(c.callId ?? c);
-    out.push(c);
-    if (Array.isArray(c.subCalls)) for (let i = c.subCalls.length - 1; i >= 0; i -= 1) st2.push(c.subCalls[i]);
-  }
-  return out;
-}
-var findBot = (roster, ref) => ref && roster ? roster.byId?.[ref] ?? roster.bots?.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === String(ref).toLowerCase()) : void 0;
-function isEventOnlyTool(block, roster, sid, turn) {
-  if (!block || typeof block !== "object" || roster?.exchangeTurns && sid && isHiddenTurn(roster, sid, turn ?? block.turn)) return false;
-  let vis = 0;
-  for (const c of walkCalls(block)) {
-    const n = toolName(c);
-    if (CARD_TOOLS.has(n) || isCua(n)) return false;
-    if (!EVENT_TOOLS.has(n)) {
-      if (!isDone(c)) return false;
-      continue;
-    }
-    if (!isDone(c) || c.isError === true) return false;
-    const { text: arg } = toolArgs(c);
-    const res = contentText(c.content);
-    if (n === "create_bot") {
-      if (findBot(roster, arg("name"))) vis += 1;
-    } else if (n === "update_bot") {
-      if (!res.startsWith("Updated ")) return false;
-      if (findBot(roster, arg("name")) || findBot(roster, arg("bot")) || !arg("bot") && roster?.byId?.[sid]) vis += 1;
-    } else if (n === "read_group_chat") {
-      if (roster?.rooms?.some((r) => r?.name === arg("group"))) vis += 1;
-    } else if (n.endsWith("_group") || n === "post_to_group") {
-      if (!GRP_OK.test(res)) return false;
-      vis += 1;
-    } else if (n.includes("remember") || n.includes("forget")) {
-      if (!MEM_OK.test(res)) return false;
-      vis += 1;
-    } else vis += 1;
-  }
-  return vis > 0;
-}
-var isFoldSessionEv = (r, roster, sid) => Boolean(r && typeof r === "object" && (r.kind === "event" ? FOLD_EVENTS.has(r.eventKind) && !(r.eventKind === "schedule" && typeof r.fullText === "string" && r.fullText.trim() !== "") : r.kind === "tool" && isEventOnlyTool(r.block, roster, sid, r.turn)));
-function isInvisible(r, classic, showThinking) {
-  if (!r || r.kind === "turn-tail") return true;
-  if (!classic && (r.kind === "compaction" || r.kind === "context")) return true;
-  if (!classic && r.kind === "tool" && !walkCalls(r.block).some((c) => {
-    const n = toolName(c);
-    return EVENT_TOOLS.has(n) || CARD_TOOLS.has(n) || isCua(n);
-  })) return r.block?.kind === "tool-result";
-  return r.kind === "assistant" && (r.texts?.length ?? 0) === 0 && (r.images?.length ?? 0) === 0 && !(showThinking && ((r.activity?.length ?? 0) > 0 || r.reasoning !== ""));
-}
-function turnErrorSignature(e) {
-  if (!e || typeof e !== "object") return "unknown\0\0";
-  const c = typeof e.code === "string" ? e.code.trim() : "";
-  const s = e.status != null && e.status !== "" ? String(e.status) : "";
-  const reason = shouldShowProviderReason(c, e.status, e.message) ? extractProviderReason(e.message, c, e.status) : "";
-  const detail = reason !== "" ? reason : (() => {
-    const m = normErrMsg(e.message);
-    return m !== "" ? `h:${hashText(m)}` : "";
-  })();
-  return `${c}\0${s}\0${detail}`;
-}
-var groupFailureSignature = (r) => !r || typeof r !== "object" ? "" : `${r.botId ?? ""}\0${turnErrorSignature({ code: r.code, status: r.status, message: r.text })}`;
-var isFoldableRelay = (r) => Boolean(r && typeof r === "object" && FOLD_RELAYS.has(r.kind) && !(r.kind === "done" && r.changes !== void 0) && !(r.kind === "schedule" && isScheduleChangeText(r.text)));
-var isFoldableChatEventRow = (r) => Boolean(r && typeof r === "object" && (r.kind === "event" && FOLD_EVENTS.has(r.role) && !(r.role === "schedule" && (typeof r.text === "string" && r.text.trim() !== "" || typeof r.fullText === "string" && r.fullText.trim() !== "")) || r.kind === "relay" && isFoldableRelay(r.reply)));
-function collectRun(list, start, { gap = GAP_MS, skip, keep, match }) {
-  const run2 = [list[start]];
-  const bridged = [];
-  let lastTs = rowTime(list[start]);
-  let cur = start + 1;
-  while (cur < list.length) {
-    let p = cur;
-    const step = [];
-    if (skip) while (p < list.length && skip(list[p], lastTs)) {
-      if (!keep || keep(list[p])) step.push(list[p]);
-      p += 1;
-    }
-    const next = list[p];
-    const ts = rowTime(next);
-    if (next && !hasGap(lastTs, ts, gap) && match(next, ts)) {
-      bridged.push(...step);
-      run2.push(next);
-      if (Number.isFinite(ts)) lastTs = ts;
-      cur = p + 1;
-    } else break;
-  }
-  return { run: run2, bridged, lastTs, end: cur - 1 };
-}
-function compactSessionRows(rows2, { classic = false, roster = null, sessionId = "", showThinking = false, firstUnreadKey = null, separatorGapMs = GAP_MS } = {}) {
-  if (!Array.isArray(rows2) || rows2.length === 0) return rows2;
-  const inv = (r) => isInvisible(r, classic, showThinking);
-  const isUnread = (r) => firstUnreadKey !== null && r?.key === firstUnreadKey;
-  const hostFailure = sessionId ? roster?.byId?.[sessionId]?.failures?.[sessionId] : void 0;
-  const errOf = (r) => hostFailure !== void 0 && hostFailure.turn === r?.turn ? { ...r.error, ...hostFailure } : r?.error;
-  const afterErr = [];
-  let changed = false;
-  for (let i = 0; i < rows2.length; i += 1) {
-    const row = rows2[i];
-    if (row?.kind !== "turn-error") {
-      afterErr.push(row);
-      continue;
-    }
-    const sig = turnErrorSignature(errOf(row));
-    const { run: run2, bridged, end } = collectRun(rows2, i, {
-      gap: separatorGapMs,
-      skip: (r, lastTs) => !isUnread(r) && (inv(r) || r?.kind === "event" && (r.eventKind === "continue" || r.eventKind === "retry") && !hasGap(lastTs, rowTime(r), separatorGapMs)),
-      keep: (r) => r?.kind !== "event",
-      match: (r) => !isUnread(r) && r.kind === "turn-error" && turnErrorSignature(errOf(r)) === sig
-    });
-    if (run2.length > 1) {
-      changed = true;
-      const latest = run2[run2.length - 1];
-      afterErr.push({ ...latest, repeatCount: run2.length, ...isUnread(row) && latest.key !== firstUnreadKey ? { unreadHere: true } : {} }, ...bridged);
-      i = end;
-    } else afterErr.push(row);
-  }
-  if (classic) return changed ? afterErr : rows2;
-  const afterEv = [];
-  for (let i = 0; i < afterErr.length; i += 1) {
-    const row = afterErr[i];
-    if (!isFoldSessionEv(row, roster, sessionId)) {
-      afterEv.push(row);
-      continue;
-    }
-    const { run: run2, bridged, lastTs, end } = collectRun(afterErr, i, {
-      gap: separatorGapMs,
-      skip: (r) => !isUnread(r) && inv(r),
-      match: (r) => !isUnread(r) && isFoldSessionEv(r, roster, sessionId)
-    });
-    if (run2.length >= 2) {
-      changed = true;
-      afterEv.push({ kind: "event-group", key: `event-group:${run2[0].key}`, items: run2, time: run2[0].time, endTime: lastTs ?? run2[0].time, ...isUnread(run2[0]) ? { unreadHere: true } : {} }, ...bridged);
-      i = end;
-    } else afterEv.push(row);
-  }
-  const out = afterEv.slice();
-  for (let i = 0; i < out.length; i += 1) {
-    const row = out[i];
-    if (row?.kind !== "assistant" || row.streaming || !Number.isInteger(row.turn) || (row.texts?.length ?? 0) === 0 && (row.images?.length ?? 0) === 0) continue;
-    let p = i + 1;
-    while (p < out.length && !isUnread(out[p]) && inv(out[p])) p += 1;
-    const next = out[p];
-    if (next?.kind === "changes" && next.turn === row.turn && !isUnread(next) && !hasGap(row.time, next.time, separatorGapMs)) {
-      changed = true;
-      const groupTime = Number.isFinite(row.time) ? row.time : next.time;
-      if (Number.isFinite(row.time)) out[i] = { ...row, suppressTime: true };
-      out[p] = { ...next, attachedToAssistant: true, ...Number.isFinite(groupTime) ? { groupTime } : {} };
-    }
-  }
-  return changed ? out : rows2;
-}
-function compactRelayList(list, o) {
-  if (!Array.isArray(list) || list.length === 0) return list;
-  const pass1 = [];
-  let changed = false;
-  let unreadFail = false;
-  for (let i = 0; i < list.length; i += 1) {
-    const cur = list[i];
-    if (o.visit && !unreadFail && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadFail = true;
-    if (!o.isFail(cur)) {
-      pass1.push(cur);
-      continue;
-    }
-    const sig = groupFailureSignature(cur.reply);
-    const { run: run2, lastTs, end } = collectRun(list, i, {
-      gap: o.gap,
-      match: (r, ts) => o.isFail(r) && !(o.visit && !unreadFail && unseenAt(o.visit, ts)) && groupFailureSignature(r.reply) === sig
-    });
-    if (run2.length > 1) {
-      changed = true;
-      pass1.push(o.mergeFail(cur, run2[run2.length - 1], run2.length, lastTs));
-      i = end;
-    } else pass1.push(cur);
-  }
-  const out = [];
-  let unreadEv = false;
-  for (let i = 0; i < pass1.length; i += 1) {
-    const cur = pass1[i];
-    if (o.visit && !unreadEv && cur?.kind !== "divider" && unseenAt(o.visit, rowTime(cur))) unreadEv = true;
-    if (!o.isEv(cur)) {
-      out.push(cur);
-      continue;
-    }
-    const { run: run2, lastTs, end } = collectRun(pass1, i, {
-      gap: o.gap,
-      match: (r, ts) => o.isEv(r) && !(o.visit && !unreadEv && unseenAt(o.visit, ts))
-    });
-    if (run2.length >= 2) {
-      changed = true;
-      out.push(o.group(run2, lastTs));
-      i = end;
-    } else out.push(cur);
-  }
-  return changed ? out : list;
-}
-var compactChatRows = (rows2, { visit = null, separatorGapMs = GAP_MS } = {}) => compactRelayList(rows2, {
-  visit,
-  gap: separatorGapMs,
-  isFail: (r) => r?.kind === "relay" && r.reply?.kind === "failed",
-  isEv: isFoldableChatEventRow,
-  mergeFail: (a, b2, repeatCount, end) => ({ ...b2, reply: { ...b2.reply, repeatCount }, time: rowTime(a) ?? rowTime(b2), end: end ?? rowTime(b2) }),
-  group: (items, end) => ({ kind: "event-group", items, time: rowTime(items[0]), end: end ?? rowTime(items[0]) })
-});
-var compactGroupReplies = (stacked, { separatorGapMs = GAP_MS } = {}) => compactRelayList(stacked, {
-  gap: separatorGapMs,
-  isFail: (e) => e?.reply?.kind === "failed",
-  isEv: (e) => isFoldableRelay(e?.reply),
-  mergeFail: (_a, b2, repeatCount) => ({ ...b2, reply: { ...b2.reply, repeatCount } }),
-  group: (items) => ({ kind: "event-group", index: items[0].index, items })
-});
 
 // src/client/goal-model.js
 init_i18n();
@@ -83617,23 +83948,47 @@ function ThinkingRow({ text, live: live2, at: at3, ms, viewKey, textInteractionS
     )
   );
 }
-function AgentActivityRow({ lines, viewKey }) {
-  const signature = lines.join("\n");
+function AgentActivityRow({ lines, summary, viewKey }) {
+  const legacy = summary === void 0 || summary === null;
+  const prepared = Array.isArray(lines) ? lines : [];
+  const items = legacy ? [] : Array.isArray(summary.items) ? summary.items : [];
+  const textOf3 = (item) => item?.labelKey ? t(item.labelKey, item.labelParams) : item?.label ?? "";
+  const signature = legacy ? prepared.join("\n") : items.map((item) => `${item.id}\0${item.labelKey ?? ""}\0${JSON.stringify(item.labelParams ?? "")}\0${textOf3(item)}\0${item.running ? 1 : 0}${item.failed ? 1 : 0}`).join("\n");
   const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, signature);
-  const title = lines.length === 1 ? t("1 action") : t("{count} actions", { count: lines.length });
+  const title = legacy ? prepared.length === 1 ? t("1 action") : t("{count} actions", { count: prepared.length }) : toolSummaryTitle(summary);
+  const preview = !legacy && summary?.activeKey ? t(summary.activeKey, summary.activeParams) : summary?.active ?? "";
+  if (title === "") return null;
   return (0, import_react67.createElement)(
     "details",
     { className: "bt-think bt-agent-acts", open, onToggle: toggle },
-    (0, import_react67.createElement)("summary", null, title),
+    (0, import_react67.createElement)(
+      "summary",
+      null,
+      title,
+      !legacy && !open && summary.live && preview !== "" ? (0, import_react67.createElement)("span", { className: "bt-think-preview", title: preview }, preview) : null
+    ),
     (0, import_react67.createElement)(
       "div",
       { ref: box, className: "bt-think-text bt-agent-activity", role: "region", "aria-label": title, tabIndex: 0, "data-fade": fade, onScroll: measure },
-      lines.map((line, index) => (0, import_react67.createElement)(
+      legacy ? prepared.map((line, index) => (0, import_react67.createElement)(
         "div",
         { key: index, className: "bt-agent-act", title: line },
         (0, import_react67.createElement)("span", { className: "bt-agent-act-mark", "aria-hidden": true }),
         (0, import_react67.createElement)("span", { className: "bt-agent-act-text" }, activityParts(line))
-      ))
+      )) : items.map((item) => {
+        const itemText = textOf3(item);
+        const label = item.failed ? `${itemText} · ${t("Failed")}` : itemText;
+        return (0, import_react67.createElement)(
+          "div",
+          {
+            key: item.id,
+            className: item.failed ? "bt-agent-act bt-agent-act-failed" : "bt-agent-act",
+            title: label
+          },
+          (0, import_react67.createElement)("span", { className: item.failed ? "bt-agent-act-mark bt-agent-act-mark-failed" : "bt-agent-act-mark", "aria-hidden": true }),
+          (0, import_react67.createElement)("span", { className: "bt-agent-act-text" }, label)
+        );
+      })
     )
   );
 }
@@ -83654,11 +84009,12 @@ function liveThinkingAt({ thinking, ms, turnAt }) {
   }
   return typeof turnAt === "number" && Number.isFinite(turnAt) && turnAt > 0 ? turnAt : void 0;
 }
-function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, useTurnData, useRoster, useUi, useWork, useTurnSteps, useTurnContext, actions }) {
+function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, useTurnData, useRoster, useUi, useWork, useTurnSteps, useTurnContext, useTurnTools, actions }) {
   const roster = useRosterPick(useRoster, ASSISTANT_ROSTER_FIELDS);
   const data = node.data;
   const steps = useTurnSteps(String(data.turn));
   const contexts = useTurnContext(String(data.turn));
+  const turnTools = useTurnTools?.(String(data.turn));
   const mentions = useFileMentions({ node, openFile, fileMentions, useTurnData });
   const hidden = Boolean(roster.roomsById[sessionId]) || isHiddenTurn(roster, sessionId, data.turn);
   const texts2 = groupPart === "reasoning" ? [] : data.blocks.filter((block) => block.kind === "text").map((block) => stripToolCallTags(block.text)).filter((text) => text.trim() !== "");
@@ -83668,7 +84024,15 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
   const members = steps.length ? steps : [data];
   const shown = thinkingShown(roster.prefs);
   const reasoning = groupPart === "response" || !shown ? "" : turnReasoning(steps, data);
-  const activity = groupPart === "response" || !shown ? [] : turnActivity(steps, data);
+  const turnRunning = running || members.some((step) => step.status === "running");
+  const summary = buildToolSummary({
+    tools: collectTurnToolCalls(turnTools),
+    activities: turnActivities(steps, data),
+    running: turnRunning
+  });
+  const summaryVisible = !hidden && summary.total > 0;
+  const carrier = summaryVisible ? summaryCarrierStep(steps, data) : void 0;
+  const summaryShown = summaryVisible && summaryShowsOn(steps, data, groupPart);
   const liveActivity = groupPart === "response" || !running ? void 0 : stepLiveActivity(data);
   const thinking = groupPart === "response" || !shown ? void 0 : thinkingStep(members);
   const ms = useThinkingMs({ sessionId, turn: data.turn, settledSteps: members.filter((step) => step.status !== "running").length, skip: hidden || reasoning === "" });
@@ -83679,11 +84043,11 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
   useLiveNote(actions, sessionId, `agent:${node.key ?? data.seq}`, !hidden && liveActivity !== void 0 ? localActivityNote(liveActivity) : null);
   if (hidden) return (0, import_react67.createElement)(CellEmpty);
   const relays = relayPart(data, groupPart) ? relaysBefore(contexts, steps, data) : [];
-  if (texts2.length === 0 && !reasoning && relays.length === 0 && activity.length === 0) return (0, import_react67.createElement)(CellEmpty);
+  if (texts2.length === 0 && !reasoning && relays.length === 0 && !summaryShown) return (0, import_react67.createElement)(CellEmpty);
   const selfId = roster.byId[sessionId]?.id ?? sessionId;
   const speaker = layoutOf(roster.prefs) === "flat" ? roster.byId[sessionId] : void 0;
-  const hasLeadingThought = shown && (turnReasoning(steps, data) !== "" || turnActivity(steps, data).length > 0);
-  const head = speaker !== void 0 && opensReply(steps, data, shown) && (reasoning !== "" || activity.length > 0 || texts2.length > 0 && !(groupPart === "response" && hasLeadingThought));
+  const hasLeadingContent = shown && turnReasoning(steps, data) !== "" || summaryVisible && carrier !== void 0 && stepHasReasoningPart(carrier);
+  const head = speaker !== void 0 && opensReply(steps, data, shown, carrier) && (reasoning !== "" || summaryShown || texts2.length > 0 && !(groupPart === "response" && hasLeadingContent));
   return (0, import_react67.createElement)(
     import_react67.Fragment,
     null,
@@ -83701,7 +84065,7 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
       });
     }),
     head ? (0, import_react67.createElement)(SpeakerHead, { bot: speaker, time: data.time }) : null,
-    activity.length ? (0, import_react67.createElement)(AgentActivityRow, { lines: activity, viewKey: `act:${sessionId}:${data.turn}` }) : null,
+    summaryShown ? (0, import_react67.createElement)(AgentActivityRow, { summary, viewKey: `act:${sessionId}:${data.turn}` }) : null,
     reasoning ? (0, import_react67.createElement)(ThinkingRow, {
       text: reasoning,
       live: thinking !== void 0,
@@ -133162,6 +133526,11 @@ ${rules.join("\n")}` : rules.join("\n");
         const snapshot = chat.getSnapshot();
         if (snapshot === void 0) throw new Error("ds-bot: Chat target is unavailable");
         return snapshot.nodes.turnDataSource(Number(turn), "context");
+      },
+      turnTools: (turn) => {
+        const snapshot = chat.getSnapshot();
+        if (snapshot === void 0) throw new Error("ds-bot: Chat target is unavailable");
+        return snapshot.nodes.turnDataSource(Number(turn), "tool-call");
       }
     } };
   };
