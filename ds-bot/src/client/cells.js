@@ -23,7 +23,7 @@ import { matchCallApprovals } from './approval-match.js'
 import { localeKey, mdLabels, t } from './i18n.js'
 import { call } from './api.js'
 import { turnReasoning, turnActivities, thinkingStep, opensReply, stepLiveActivity, summaryCarrierStep, summaryShowsOn, stepHasReasoningPart, collectTurnToolCalls } from './turn-reasoning.js'
-import { buildToolSummary, toolSummaryTitle } from './tool-summary.js'
+import { buildToolSummary, cliActivityCategory, toolSummaryTitle, TOOL_PHRASES } from './tool-summary.js'
 import { presentedFiles } from '../shared/group-replies.js'
 import { metaToolTextName } from '../shared/meta-tools.js'
 import { FOLD_AT, FOLD_HUGE, stripLongNote, useFold } from './fold.js'
@@ -2002,16 +2002,6 @@ export const PHRASES = {
   thinking: ['Thinking about it', 'Weighing the options', 'Working out a plan', 'Sorting out the details'],
   working: ['On it', 'Busy with it', 'Moving ahead', 'Taking care of it', 'Making headway'],
 }
-const TOOL_PHRASES = [
-  [/^cua(_driver_native__|_run_code|$)|^computer_/, 'Using the computer'],
-  [/web_?search|search_?web/i, 'Searching online'],
-  [/fetch|browse|browser|web/i, 'Reading a page'],
-  [/shell|bash|pwsh|powershell|exec|command|terminal/i, 'Running shell commands'],
-  [/^(read|view|cat)\b|read_/i, 'Opening a file'],
-  [/grep|glob|list_dir|^ls$|find|search/i, 'Looking through files'],
-  [/write|edit|patch|apply|replace/i, 'Writing changes'],
-  [/image|photo|draw/i, 'Working on an image'],
-]
 const GROUP_PHRASES = { create_group: 'Creating a group', update_group: 'Updating the group', delete_group: 'Deleting the group', post_to_group: 'Posting in the group' }
 function toolActivity(name, arg, findBot, self) {
   switch (name) {
@@ -2066,29 +2056,12 @@ function toolActivity(name, arg, findBot, self) {
 // Map a local CLI activity/status line onto the same quiet status phrases DSH tools use.
 export function localActivityNote(raw, fallbackTool) {
   const line = String(raw ?? '').replace(/^\s*▸\s*/, '').replaceAll('`', '').replace(/\s+/g, ' ').trim()
-  if (line === '') return fallbackTool ? { label: null, state: fallbackTool === 'read' ? 'searching' : 'working' } : null
-  const head = line.split(/[\s:()[\]]+/)[0] ?? ''
+  const fallback = fallbackTool ? { label: null, state: fallbackTool === 'read' ? 'searching' : 'working' } : null
+  if (line === '') return fallback
   if (metaToolTextName(line) !== undefined) return { label: null, state: 'working' }
-  const waitMany = /^waiting on (\d+) subagents\b/i.exec(line)
-  if (waitMany) return { label: t('Waiting on {count} subagents', { count: Number(waitMany[1]) }), state: 'waiting', waiting: true }
-  const waitOne = /^waiting on subagent(?:\s*[·:]\s*(.+))?$/i.exec(line)
-  if (waitOne) {
-    const role = waitOne[1]?.trim()
-    return { label: role ? t('Waiting on subagent · {role}', { role }) : t('Waiting on subagent'), state: 'waiting', waiting: true }
-  }
-  if (/^(?:subagent|invoke_subagent|subagent_fork|spawn_(?:sub)?agent|swarm)\b/i.test(head)
-    || /^(?:run\s+)?invoke_subagent\b/i.test(line)) {
-    const roleMatch = /^subagent\s*\((.+?)\)(?:\s*:|$)/i.exec(line)
-    const role = roleMatch?.[1]?.split('·')[0]?.trim()
-    return { label: role ? t('Running subagent · {role}', { role }) : t('Running subagent'), state: 'working' }
-  }
-  if (/^(?:web_?search|search_?web)$/i.test(head)) return { label: t('Searching online'), state: 'searching' }
-  if (/^(?:fetch|web_?fetch|browse|browser)$/i.test(head)) return { label: t('Reading a page'), state: 'searching' }
-  if (/^(?:run|shell|bash|pwsh|powershell|exec|command|terminal)$/i.test(head)) return { label: t('Running shell commands'), state: 'working' }
-  if (/^(?:read|view|cat|open|notebookread)$/i.test(head)) return { label: t('Opening a file'), state: 'searching' }
-  if (/^(?:search|grep|glob|list|ls|find|list_dir)$/i.test(head)) return { label: t('Looking through files'), state: 'searching' }
-  if (/^(?:edit|write|patch|apply|replace|search_replace|delete|move|update)$/i.test(head)) return { label: t('Writing changes'), state: 'working' }
-  return { label: null, state: fallbackTool === 'read' ? 'searching' : 'working' }
+  const note = cliActivityCategory(line)
+  if (note === null) return fallback ?? { label: null, state: fallbackTool === 'read' ? 'searching' : 'working' }
+  return { label: t(note.labelKey, note.labelParams), state: note.state, ...(note.waiting ? { waiting: true } : {}) }
 }
 
 // What a Bot busy elsewhere is doing: what it said in the step it is on, its running

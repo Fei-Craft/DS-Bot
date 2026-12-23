@@ -3,14 +3,14 @@
 // collapse into ONE quiet row. Pure data + formatting only (no React/DOM), so both
 // surfaces and unit tests run it directly.
 import { bareToolName, metaToolName, metaToolTextName } from '../shared/meta-tools.js'
-import { redactSecretsForLog } from '../shared/secret-mask.js'
+import { detectSecrets } from '../shared/secret-mask.js'
 import { t } from './i18n.js'
-import { CARD_TOOLS, EVENT_TOOLS, isCua } from './transcript-compaction.js'
+import { CARD_TOOLS, EVENT_TOOLS } from './transcript-compaction.js'
 
-// Same phrase mapping and order as `TOOL_PHRASES` in cells.js, restricted to
-// non-card/non-event tools so labels stay consistent across the chat surface.
-const CATEGORY_PHRASES = [
-  [/^web_?search|search_?web/i, 'Searching online'],
+// The shared tool phrase table (cells.js `toolActivity` and this summary read one list).
+export const TOOL_PHRASES = [
+  [/^cua(_driver_native__|_run_code|$)|^computer_/, 'Using the computer'],
+  [/web_?search|search_?web/i, 'Searching online'],
   [/fetch|browse|browser|web/i, 'Reading a page'],
   [/shell|bash|pwsh|powershell|exec|command|terminal/i, 'Running shell commands'],
   [/^(read|view|cat)\b|read_/i, 'Opening a file'],
@@ -20,22 +20,17 @@ const CATEGORY_PHRASES = [
 ]
 
 // Non-excluded built-in tools that `toolActivity` names individually.
-const NAMED_PHRASES = new Map([
-  ['capabilities', 'Preparing tools'],
-  ['list_secrets', 'Checking the keys'],
-  ['list_bots', 'Checking the team'],
-  ['read_own_chat', 'Looking back through the chat'],
-  ['bot_recall', 'Checking memory'],
-  ['recall', 'Checking memory'],
-])
+const NAMED_PHRASES = {
+  capabilities: 'Preparing tools',
+  list_secrets: 'Checking the keys',
+  list_bots: 'Checking the team',
+  read_own_chat: 'Looking back through the chat',
+  bot_recall: 'Checking memory',
+  recall: 'Checking memory',
+}
 
-const MAX_CLI_TEXT = 120
 const FAILED_SUFFIX = /\s+[—-]\s+failed$/i
-const STACK_TAIL = /\s+at\s+(?:async\s+)?\S+\s*\([^\n]*\)|\s+at\s+\S+:\d+:\d+/
-
-// Inline credentials that prefixed-token detectors do not catch (e.g. a
-// user-chosen password passed as `--password hunter2` or `--token=abc`).
-const INLINE_SECRET_RES = [
+const SECRET_RES = [
   [/\b(Authorization)\s*:\s*(?:Bearer|Basic)\s+\S+/gi, '$1: [hidden]'],
   [/\b(api[-_]?key|apikey|access[-_]?token|auth[-_]?token|token|client[-_]?secret|password|passwd|password|secret|private[-_]?key)\b(\s*[=:]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1$2[hidden]'],
 ]
@@ -46,9 +41,7 @@ export function isToolSummaryExcluded(name) {
   const bare = bareToolName(raw)
   if (EVENT_TOOLS.has(raw) || EVENT_TOOLS.has(bare)) return true
   if (CARD_TOOLS.has(raw) || CARD_TOOLS.has(bare)) return true
-  if (isCua(raw) || isCua(bare)) return true
-  if (/^cua/i.test(raw) || /^cua/i.test(bare)) return true
-  if (/^computer_/i.test(raw) || /^computer_/i.test(bare)) return true
+  if (/^(?:cua|computer_)/i.test(raw) || /^(?:cua|computer_)/i.test(bare)) return true
   if (metaToolName(raw) !== undefined || metaToolTextName(raw) !== undefined) return true
   return false
 }
@@ -56,17 +49,15 @@ export function isToolSummaryExcluded(name) {
 function nativeCategory(name) {
   const raw = String(name ?? '').trim()
   const bare = bareToolName(raw)
-  const named = NAMED_PHRASES.get(raw) ?? NAMED_PHRASES.get(bare)
-  if (named !== undefined) return { labelKey: named }
+  const named = NAMED_PHRASES[raw] ?? NAMED_PHRASES[bare]
+  if (named !== undefined) return named
   const probe = bare !== '' ? bare : raw
-  const phrase = CATEGORY_PHRASES.find(([pattern]) => pattern.test(probe) || (probe !== raw && pattern.test(raw)))?.[1]
-  return { labelKey: phrase ?? 'Using a tool' }
+  return TOOL_PHRASES.find(([pattern]) => pattern.test(probe) || (probe !== raw && pattern.test(raw)))?.[1] ?? 'Using a tool'
 }
 
 function isExcludedHeadToken(text) {
   const head = /^([A-Za-z_][A-Za-z0-9_.:-]*)/.exec(text)?.[1]
-  if (head === undefined) return false
-  return isToolSummaryExcluded(head) || EVENT_TOOLS.has(head) || CARD_TOOLS.has(head)
+  return head !== undefined && isToolSummaryExcluded(head)
 }
 
 function normalizeCliDesc(raw) {
@@ -75,25 +66,51 @@ function normalizeCliDesc(raw) {
   return firstLine.replaceAll('`', '').replace(/\s+/g, ' ').trim()
 }
 
-function clipText(text, max = MAX_CLI_TEXT) {
+function clip(text, max) {
   if (text.length <= max) return text
-  const window = text.slice(0, max - 1)
-  const cut = window.lastIndexOf(' ')
-  return `${window.slice(0, cut >= max * 0.6 ? cut : window.length).trimEnd()}…`
+  const w = text.slice(0, max - 1), cut = w.lastIndexOf(' ')
+  return `${w.slice(0, cut >= max * 0.6 ? cut : w.length).trimEnd()}…`
 }
 
 function sanitizeRole(raw) {
   let text = String(raw ?? '').replaceAll('`', '').replace(/\s+/g, ' ').trim()
-  if (text === '') return ''
-  if (/-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(text)) return ''
-  text = redactSecretsForLog(text)
-  for (const [pattern, replacement] of INLINE_SECRET_RES) {
-    pattern.lastIndex = 0
-    text = text.replace(pattern, replacement)
+  if (!text || /-----[A-Z0-9 ]*PRIVATE KEY-----/.test(text) || detectSecrets(text).length) return ''
+  for (const [p, r] of SECRET_RES) { p.lastIndex = 0; text = text.replace(p, r) }
+  text = text.replace(/\s+at\s+(?:async\s+)?\S+\s*\([^\n]*\)|\s+at\s+\S+:\d+:\d+/, '').replace(/\s+/g, ' ').trim()
+  return !text || text === '[hidden]' ? '' : clip(text, 48)
+}
+
+// Shared CLI activity category table: cells.js `localActivityNote` maps live notes
+// through it too, so both surfaces read one vocabulary (state/waiting only for live
+// activity; summary items ignore them).
+export function cliActivityCategory(line) {
+  const text = String(line ?? '').replace(/^\s*▸\s*/, '').replaceAll('`', '').replace(/\s+/g, ' ').trim()
+  if (text === '' || metaToolTextName(text) !== undefined) return null
+  const head = text.split(/[\s:()[\]]+/)[0] ?? ''
+  const waitMany = /^waiting on (\d+) subagents\b/i.exec(text)
+  if (waitMany) return { labelKey: 'Waiting on {count} subagents', labelParams: { count: Number(waitMany[1]) }, state: 'waiting', waiting: true }
+  const waitOne = /^waiting on subagent(?:\s*[·:]\s*(.+))?$/i.exec(text)
+  if (waitOne) {
+    const role = sanitizeRole(waitOne[1])
+    return role
+      ? { labelKey: 'Waiting on subagent · {role}', labelParams: { role }, state: 'waiting', waiting: true }
+      : { labelKey: 'Waiting on subagent', state: 'waiting', waiting: true }
   }
-  text = text.replace(STACK_TAIL, '').replace(/\s+/g, ' ').trim()
-  if (text === '' || text === '[hidden]') return ''
-  return clipText(text, 48)
+  if (/^(?:subagent|invoke_subagent|subagent_fork|spawn_(?:sub)?agent|swarm)\b/i.test(head)
+    || /^(?:run\s+)?invoke_subagent\b/i.test(text)) {
+    const roleMatch = /^subagent\s*\((.+?)\)(?:\s*:|$)/i.exec(text)
+    const role = sanitizeRole(roleMatch?.[1]?.split('·')[0])
+    return role
+      ? { labelKey: 'Running subagent · {role}', labelParams: { role }, state: 'working' }
+      : { labelKey: 'Running subagent', state: 'working' }
+  }
+  if (/^(?:web_?search|search_?web)$/i.test(head)) return { labelKey: 'Searching online', state: 'searching' }
+  if (/^(?:fetch|web_?fetch|browse|browser)$/i.test(head)) return { labelKey: 'Reading a page', state: 'searching' }
+  if (/^(?:run|shell|bash|pwsh|powershell|exec|command|terminal)$/i.test(head)) return { labelKey: 'Running shell commands', state: 'working' }
+  if (/^(?:read|view|cat|open|notebookread)$/i.test(head)) return { labelKey: 'Opening a file', state: 'searching' }
+  if (/^(?:search|grep|glob|list|ls|find|list_dir)$/i.test(head)) return { labelKey: 'Looking through files', state: 'searching' }
+  if (/^(?:edit|write|patch|apply|replace|search_replace|delete|move|update)$/i.test(head)) return { labelKey: 'Writing changes', state: 'working' }
+  return null
 }
 
 function classifyCliActivity(raw) {
@@ -102,37 +119,9 @@ function classifyCliActivity(raw) {
   if (desc === '' || metaToolTextName(desc) !== undefined || isExcludedHeadToken(desc)) return null
   const failed = FAILED_SUFFIX.test(desc)
   const base = desc.replace(FAILED_SUFFIX, '').trim()
-  if (base === '') return null
-  if (/-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(base)) return null
-
-  const head = base.split(/[\s:()[\]]+/)[0] ?? ''
-  const waitMany = /^waiting on (\d+) subagents\b/i.exec(base)
-  if (waitMany) {
-    return { labelKey: 'Waiting on {count} subagents', labelParams: { count: Number(waitMany[1]) }, failed, rawDesc: base }
-  }
-  const waitOne = /^waiting on subagent(?:\s*[·:]\s*(.+))?$/i.exec(base)
-  if (waitOne) {
-    const role = sanitizeRole(waitOne[1])
-    return role
-      ? { labelKey: 'Waiting on subagent · {role}', labelParams: { role }, failed, rawDesc: base }
-      : { labelKey: 'Waiting on subagent', failed, rawDesc: base }
-  }
-  if (/^(?:subagent|invoke_subagent|subagent_fork|spawn_(?:sub)?agent|swarm)\b/i.test(head)
-    || /^(?:run\s+)?invoke_subagent\b/i.test(base)) {
-    const roleMatch = /^subagent\s*\((.+?)\)(?:\s*:|$)/i.exec(base)
-    const role = sanitizeRole(roleMatch?.[1]?.split('·')[0])
-    return role
-      ? { labelKey: 'Running subagent · {role}', labelParams: { role }, failed, rawDesc: base }
-      : { labelKey: 'Running subagent', failed, rawDesc: base }
-  }
-  if (/^(?:web_?search|search_?web)$/i.test(head)) return { labelKey: 'Searching online', failed, rawDesc: base }
-  if (/^(?:fetch|web_?fetch|browse|browser)$/i.test(head)) return { labelKey: 'Reading a page', failed, rawDesc: base }
-  if (/^(?:run|shell|bash|pwsh|powershell|exec|command|terminal)$/i.test(head)) return { labelKey: 'Running shell commands', failed, rawDesc: base }
-  if (/^(?:read|view|cat|open|notebookread)$/i.test(head)) return { labelKey: 'Opening a file', failed, rawDesc: base }
-  if (/^(?:search|grep|glob|list|ls|find|list_dir)$/i.test(head)) return { labelKey: 'Looking through files', failed, rawDesc: base }
-  if (/^(?:edit|write|patch|apply|replace|search_replace|delete|move|update)$/i.test(head)) return { labelKey: 'Writing changes', failed, rawDesc: base }
-  if (/^image|photo|draw/i.test(head)) return { labelKey: 'Working on an image', failed, rawDesc: base }
-  return { labelKey: 'Using a tool', failed, rawDesc: base }
+  if (base === '' || /-----[A-Z0-9 ]*PRIVATE KEY-----/i.test(base)) return null
+  const cat = cliActivityCategory(base)
+  return { ...(cat ?? { labelKey: 'Using a tool' }), failed, rawDesc: base }
 }
 
 /**
@@ -153,10 +142,10 @@ export function sanitizeToolSummaryActivity(raw) {
   }
 }
 
-function normalizeSummaryInput(input, maybeActivities, maybeRunning) {
+function normalizeInput(input, maybeActivities, maybeRunning) {
   if (Array.isArray(input)) return { tools: input, activities: maybeActivities, running: maybeRunning }
-  const opts = input !== null && typeof input === 'object' ? input : {}
-  return { tools: opts.tools, activities: opts.activities, running: opts.running ?? opts.live }
+  const o = input && typeof input === 'object' ? input : {}
+  return { tools: o.tools, activities: o.activities, running: o.running ?? o.live }
 }
 
 /**
@@ -176,101 +165,42 @@ function normalizeSummaryInput(input, maybeActivities, maybeRunning) {
  * where each item is `{ id, label, labelKey, labelParams?, running, failed, source }`.
  */
 export function buildToolSummary(input = {}, maybeActivities, maybeRunning) {
-  const opts = normalizeSummaryInput(input, maybeActivities, maybeRunning)
-  const hasTurnFlag = typeof opts.running === 'boolean'
+  const opts = normalizeInput(input, maybeActivities, maybeRunning)
+  const hasTurn = typeof opts.running === 'boolean'
   const turnRunning = opts.running === true
   const tools = Array.isArray(opts.tools) ? opts.tools : []
   const activities = Array.isArray(opts.activities) ? opts.activities : []
-
   const items = []
-  const seenCallIds = new Set()
-  for (let index = 0; index < tools.length; index += 1) {
-    const entry = tools[index]
-    if (entry === null || typeof entry !== 'object') continue
-    if (isToolSummaryExcluded(entry.name)) continue
-    const callId = typeof entry.callId === 'string' && entry.callId !== '' ? entry.callId : undefined
-    if (callId !== undefined) {
-      if (seenCallIds.has(callId)) continue
-      seenCallIds.add(callId)
-    }
-    const failed = entry.failed === true || entry.isError === true
-    const running = !failed && (entry.settled === false || (entry.settled === undefined && turnRunning))
-    const category = nativeCategory(entry.name)
-    const label = category.labelParams ? t(category.labelKey, category.labelParams) : t(category.labelKey)
-    items.push({
-      id: callId !== undefined ? `tool:${callId}` : `tool:index:${index}`,
-      label,
-      labelKey: category.labelKey,
-      ...(category.labelParams ? { labelParams: category.labelParams } : {}),
-      running,
-      failed,
-      source: 'tool',
-    })
+  const seen = new Set()
+  for (let i = 0; i < tools.length; i += 1) {
+    const e = tools[i]
+    if (!e || typeof e !== 'object' || isToolSummaryExcluded(e.name)) continue
+    const callId = typeof e.callId === 'string' && e.callId ? e.callId : undefined
+    if (callId !== undefined) { if (seen.has(callId)) continue; seen.add(callId) }
+    const failed = e.failed === true || e.isError === true
+    const running = !failed && (e.settled === false || (e.settled === undefined && turnRunning))
+    const labelKey = nativeCategory(e.name)
+    items.push({ id: callId !== undefined ? `tool:${callId}` : `tool:index:${i}`, label: t(labelKey), labelKey, running, failed, source: 'tool' })
   }
-
-  // Track raw (prefix-stripped, pre-failure-suffix) CLI descriptions so an ACP
-  // "X — failed" replay can mark the matching pending entry in place.
-  const cliRawDescs = []
+  const rawDescs = []
   for (const raw of activities) {
-    const cleaned = classifyCliActivity(raw)
-    if (cleaned === null) continue
-    if (cleaned.failed) {
-      let matched = -1
-      for (let i = items.length - 1; i >= 0; i -= 1) {
-        if (items[i].source === 'cli' && !items[i].failed && cliRawDescs[i] === cleaned.rawDesc) {
-          matched = i
-          break
-        }
-      }
-      if (matched >= 0) {
-        items[matched].failed = true
-        items[matched].running = false
-        continue
-      }
+    const c = classifyCliActivity(raw)
+    if (!c) continue
+    if (c.failed) {
+      let hit = -1
+      for (let i = items.length - 1; i >= 0; i -= 1) if (items[i].source === 'cli' && !items[i].failed && rawDescs[i] === c.rawDesc) { hit = i; break }
+      if (hit >= 0) { items[hit].failed = true; items[hit].running = false; continue }
     }
-    const label = cleaned.labelParams ? t(cleaned.labelKey, cleaned.labelParams) : t(cleaned.labelKey)
-    cliRawDescs[items.length] = cleaned.rawDesc
-    items.push({
-      id: `cli:${items.length}`,
-      label,
-      labelKey: cleaned.labelKey,
-      ...(cleaned.labelParams ? { labelParams: cleaned.labelParams } : {}),
-      running: false,
-      failed: cleaned.failed,
-      source: 'cli',
-    })
+    rawDescs[items.length] = c.rawDesc
+    items.push({ id: `cli:${items.length}`, label: c.labelParams ? t(c.labelKey, c.labelParams) : t(c.labelKey), labelKey: c.labelKey, ...(c.labelParams ? { labelParams: c.labelParams } : {}), running: false, failed: c.failed, source: 'cli' })
   }
-
-  const running = items.reduce((sum, item) => sum + (item.running ? 1 : 0), 0)
-  const failed = items.reduce((sum, item) => sum + (item.failed ? 1 : 0), 0)
+  const running = items.reduce((n, it) => n + (it.running ? 1 : 0), 0)
+  const failed = items.reduce((n, it) => n + (it.failed ? 1 : 0), 0)
   const total = items.length
-  let active = ''
-  let activeKey = ''
-  let activeParams
-  for (const item of items) {
-    if (item.running) {
-      active = item.label
-      activeKey = item.labelKey
-      activeParams = item.labelParams
-    }
-  }
-  if (active === '' && (turnRunning || running > 0) && total > 0) {
-    const last = items.at(-1)
-    active = last.label
-    activeKey = last.labelKey
-    activeParams = last.labelParams
-  }
-
-  return {
-    items,
-    total,
-    running,
-    failed,
-    active,
-    activeKey,
-    ...(activeParams ? { activeParams } : {}),
-    live: (hasTurnFlag && turnRunning) || running > 0,
-  }
+  let active = '', activeKey = '', activeParams
+  for (const it of items) if (it.running) { active = it.label; activeKey = it.labelKey; activeParams = it.labelParams }
+  if (!active && (turnRunning || running > 0) && total > 0) { const last = items.at(-1); active = last.label; activeKey = last.labelKey; activeParams = last.labelParams }
+  return { items, total, running, failed, active, activeKey, ...(activeParams ? { activeParams } : {}), live: (hasTurn && turnRunning) || running > 0 }
 }
 
 /**
@@ -281,18 +211,12 @@ export function buildToolSummary(input = {}, maybeActivities, maybeRunning) {
  * `options.running` overrides `summary.live` and `options.count` overrides `summary.total`.
  */
 export function toolSummaryTitle(summary, options = {}) {
-  const opts = options !== null && typeof options === 'object' ? options : {}
-  const total = Number.isFinite(opts.count) ? opts.count : (summary?.total ?? 0)
+  const o = options && typeof options === 'object' ? options : {}
+  const total = Number.isFinite(o.count) ? o.count : (summary?.total ?? 0)
   if (total <= 0) return ''
-  const failed = Math.max(0, Number.isFinite(opts.failed) ? opts.failed : (summary?.failed ?? 0))
-  const live = Boolean(opts.running ?? summary?.live ?? ((summary?.running ?? 0) > 0))
-  if (live) {
-    return total === 1 ? t('Using 1 tool…') : t('Using {count} tools…', { count: total })
-  }
-  if (failed > 0) {
-    return total === 1
-      ? t('1 tool used · {failed} failed', { failed })
-      : t('{count} tools used · {failed} failed', { count: total, failed })
-  }
+  const failed = Math.max(0, Number.isFinite(o.failed) ? o.failed : (summary?.failed ?? 0))
+  const live = Boolean(o.running ?? summary?.live ?? ((summary?.running ?? 0) > 0))
+  if (live) return total === 1 ? t('Using 1 tool…') : t('Using {count} tools…', { count: total })
+  if (failed > 0) return total === 1 ? t('1 tool used · {failed} failed', { failed }) : t('{count} tools used · {failed} failed', { count: total, failed })
   return total === 1 ? t('1 tool used') : t('{count} tools used', { count: total })
 }

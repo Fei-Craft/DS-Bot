@@ -42,32 +42,18 @@ function visibleReasoning(text) {
   return end === -1 ? '' : text.slice(end + '</signature>'.length).replace(/^(\r?\n)+/, '')
 }
 
-// The merged tool summary rides one row per Turn, chosen like DSH's
-// `summaryCarrierStep`: the first loaded step with its own reasoning part or reply
-// text, so a native-tool Turn that answers with plain text keeps the summary on the
-// reply's own row instead of a silent earlier step.
-const hasReasoningPart = stepObj => (stepObj?.blocks ?? []).some(block =>
-  block?.kind === 'reasoning' && String(block.text ?? '').trim() !== '')
-const summaryCarrierEntry = entries => entries.find(entry =>
-  hasReasoningPart(entry.stepObj) || (entry.row.texts?.length ?? 0) > 0)
+// The merged tool summary rides one row per Turn, chosen like DSH's `summaryCarrierStep`.
+const hasReasoningPart = stepObj => (stepObj?.blocks ?? []).some(block => block?.kind === 'reasoning' && String(block.text ?? '').trim() !== '')
+const summaryCarrierEntry = entries => entries.find(entry => hasReasoningPart(entry.stepObj) || (entry.row.texts?.length ?? 0) > 0)
 
-const isSettledToolCall = call => call?.kind === 'tool-result' || call?.phase === 'result'
-
-// The summary's input records: every committed call of the Turn (PTC sub-calls are
-// already in `callsById`), plus any live tool-call blocks still being written.
 function turnToolRecords(turn, callsById, extra = []) {
   const records = []
   for (const [callId, handle] of callsById ?? []) {
     const block = handle?.block
     if (!block || block.turn !== turn) continue
-    records.push({
-      callId,
-      name: typeof block.name === 'string' ? block.name : '',
-      settled: isSettledToolCall(block),
-      failed: block.isError === true,
-    })
+    records.push({ callId, name: typeof block.name === 'string' ? block.name : '', settled: block.kind === 'tool-result' || block.phase === 'result', failed: block.isError === true })
   }
-  records.push(...extra)
+  for (const item of extra) records.push(item)
   return records
 }
 
@@ -1393,21 +1379,17 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
         entry.row.activity = turnActivity(steps, entry.stepObj)
       }
     }
-    // One unified tool summary per Turn (native tools + CLI activity), independent of
-    // `thinkingShown`, seated on the Turn's single carrier row for DSH parity.
+    // One unified tool summary per Turn (native tools + CLI activity), independent of `thinkingShown`.
     for (const [turn, entries] of turnAssistantSteps) {
       const carrier = summaryCarrierEntry(entries) ?? entries[0]
-      if (carrier === undefined) continue
-      const activities = entries.flatMap(entry => entry.row.stepActivity ?? [])
+      if (!carrier) continue
       const records = turnToolRecords(turn, callsById)
       const summary = buildToolSummary({
         tools: records,
-        activities,
-        // The Turn stays live until turn/end, and while any call has no result yet.
-        running: turn === bareHandoffState.openTurn || records.some(record => record.settled === false),
+        activities: entries.flatMap(entry => entry.row.stepActivity ?? []),
+        running: turn === bareHandoffState.openTurn || records.some(r => !r.settled),
       })
-      if (summary.total === 0) continue
-      carrier.row.toolSummary = summary
+      if (summary.total > 0) carrier.row.toolSummary = summary
     }
   }
 
@@ -1477,43 +1459,34 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
       }
     }
   }
-  // Live unified summary: this Turn's committed calls + step actions + live tool calls
-  // and activity, matching `AssistantCell`'s turn-wide model while streaming.
-  let liveSummaryCarrier
+  // Live unified summary: committed calls + prior/current step activity + live tool calls.
+  let liveSummary
   if (!classic && Number.isInteger(effectiveWritingTurn)) {
     const liveTools = []
-    for (let idx = 0, callIdx = 0; idx < writing.length; idx += 1) {
-      const block = writing[idx]
+    for (let i = 0, n = 0; i < writing.length; i += 1) {
+      const block = writing[i]
       if (block?.type !== 'tool-call') continue
-      const callId = block.id || `writing-${attemptId}-${callIdx}`
-      callIdx += 1
-      if (committed.callsById?.has(callId)) continue
-      liveTools.push({ callId, name: typeof block.name === 'string' ? block.name : '', settled: false, failed: false })
+      const callId = block.id || `writing-${attemptId}-${n++}`
+      if (!committed.callsById?.has(callId)) liveTools.push({ callId, name: typeof block.name === 'string' ? block.name : '', settled: false, failed: false })
     }
-    const activities = [...(priorEntries ?? []).flatMap(entry => entry.row.stepActivity ?? []), ...liveActivity]
     const records = turnToolRecords(effectiveWritingTurn, committed.callsById, liveTools)
-    const openTurn = effectiveWritingTurn === committed.openTurn
     const summary = buildToolSummary({
       tools: records,
-      activities,
-      running: openTurn || liveTools.length > 0 || records.some(record => record.settled === false),
+      activities: [...(priorEntries ?? []).flatMap(e => e.row.stepActivity ?? []), ...liveActivity],
+      running: effectiveWritingTurn === committed.openTurn || liveTools.length > 0 || records.some(r => !r.settled),
     })
     if (summary.total > 0) {
-      const priorCarrier = Array.isArray(priorEntries) ? summaryCarrierEntry(priorEntries) : undefined
-      if (priorCarrier !== undefined) {
-        // Keep the row in place: the Turn's carrier keeps drawing the one summary and
-        // only its counts/title advance as new tools run.
+      const carrier = Array.isArray(priorEntries) ? summaryCarrierEntry(priorEntries) : undefined
+      if (carrier) {
         const map = suppressions().toolSummary
         for (const entry of priorEntries) {
-          if (entry.row.key === priorCarrier.row.key) map.set(entry.row.key, summary)
+          if (entry.row.key === carrier.row.key) map.set(entry.row.key, summary)
           else if (entry.row.toolSummary !== undefined) map.set(entry.row.key, undefined)
         }
-      } else {
-        liveSummaryCarrier = summary
-      }
+      } else liveSummary = summary
     }
   }
-  if (reasoning !== '' || activity.length > 0 || texts.length > 0 || images.length > 0 || liveSummaryCarrier !== undefined) {
+  if (reasoning !== '' || activity.length > 0 || texts.length > 0 || images.length > 0 || liveSummary !== undefined) {
     rows.push({
       kind: 'assistant',
       key: `writing:${attemptId}`,
@@ -1534,12 +1507,7 @@ function writingRows(log, committed, roster, sessionId, classic = false) {
       images,
       streaming: true,
       thinkingLive: reasoning !== '' && texts.length === 0 && images.length === 0,
-      ...(liveSummaryCarrier !== undefined
-        ? {
-            toolSummary: liveSummaryCarrier,
-            toolSummaryKey: `act:${sessionId}:${effectiveWritingTurn ?? 'live'}`,
-          }
-        : {}),
+      ...(liveSummary ? { toolSummary: liveSummary, toolSummaryKey: `act:${sessionId}:${effectiveWritingTurn ?? 'live'}` } : {}),
     })
   }
   let toolIdx = 0

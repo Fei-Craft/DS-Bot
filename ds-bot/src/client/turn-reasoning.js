@@ -1,3 +1,5 @@
+import { walkCalls } from './transcript-compaction.js'
+
 // Settled and live reasoning of every loaded step in a Turn, shown once on the last
 // step that has reasoning: only steps with reasoning get a reasoning part to render
 // it. Sitting under the Turn's tool lines keeps the row directly above the reply.
@@ -56,7 +58,7 @@ export function collectTurnToolCalls(entries) {
   const byCallId = new Map()
   for (const entry of Array.isArray(entries) ? entries : []) {
     const root = entry !== null && typeof entry === 'object' && entry.root !== undefined ? entry.root : entry
-    for (const call of flattenToolCalls(root)) {
+    for (const call of walkCalls(root)) {
       const callId = typeof call.callId === 'string' ? call.callId : ''
       const name = typeof call.name === 'string' && call.name !== ''
         ? call.name
@@ -76,21 +78,6 @@ export function collectTurnToolCalls(entries) {
     }
   }
   return records
-}
-
-function flattenToolCalls(root) {
-  const out = []
-  const seen = new Set()
-  const stack = [root]
-  while (stack.length > 0) {
-    const call = stack.pop()
-    if (call === null || typeof call !== 'object' || seen.has(call)) continue
-    seen.add(call)
-    out.push(call)
-    const children = Array.isArray(call.subCalls) ? call.subCalls : []
-    for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index])
-  }
-  return out
 }
 
 // Whether `current` opens the Turn's reply in the chat: the first step with reply text,
