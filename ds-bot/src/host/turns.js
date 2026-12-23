@@ -2292,6 +2292,15 @@ export function install(rt) {
       at: Date.now(),
     }
     void rt.save().catch(() => {})
+    void rt.eventsOnSessionSignal?.({
+      type: 'blocked',
+      botId: bot.id,
+      sessionId: id,
+      ...(roomId === undefined ? {} : { roomId }),
+      code: failure.code,
+      ...(failure.status === undefined ? {} : { status: failure.status }),
+      ...(provider ? { provider } : {}),
+    })
     return true
   }
   rt.blockBot = blockBot
@@ -3373,6 +3382,26 @@ export function install(rt) {
       rt.roomRelayTaken?.(roomId, source.exchangeId)
       return
     }
+    if (source.role === 'event' && source.silent !== true && source.deferred !== true && rt.roomOf(id)) {
+      const roomId = rt.roomOf(id).id
+      const files = (Array.isArray(event.data.content) ? event.data.content : []).filter(block => block?.type === 'file' && block.attachment !== undefined).map(block => block.attachment)
+      queueRoomMessage(roomId, {
+        text: textOf(event.data.content),
+        ...(files.length > 0 ? { files } : {}),
+        ...(source.exchangeId ? { exchangeId: source.exchangeId } : {}),
+        ...(source.eventId ? { eventId: source.eventId } : {}),
+        ...(source.watchId ? { watchId: source.watchId } : {}),
+        ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
+        ...(source.sourceName ? { sourceName: source.sourceName } : {}),
+        ...(source.trust ? { trust: source.trust } : {}),
+        ...(source.eventType ? { eventType: source.eventType } : {}),
+        ...(source.title ? { title: source.title } : {}),
+        ...(source.summary ? { summary: source.summary } : {}),
+        ...(source.causalChain ? { causalChain: source.causalChain } : {}),
+        eventSource: true,
+      })
+      return
+    }
     if (Array.isArray(source.joined) && source.joined.length > 0) {
       const existingIds = new Set((entry.joined ?? []).map(item => item?.info?.exchangeId).filter(Boolean))
       const restored = source.joined.filter(item => item?.info?.exchangeId !== undefined && !existingIds.has(item.info.exchangeId))
@@ -3765,6 +3794,23 @@ export function install(rt) {
       }
     }
     if (owner !== undefined && snap.info?.role === 'kickoff') rt.clearSentKickoff?.(owner)
+    const sessionBotId = rt.selfOf(id)
+    if (!suppressed && sessionBotId !== undefined && (failure !== undefined || reason?.kind === 'completed' || reason?.kind === 'yielded')) {
+      const signalReply = stripReasoning(snap.texts.join('\n\n').trim())
+      void rt.eventsOnSessionSignal?.({
+        type: failure !== undefined ? 'error' : 'turn_done',
+        botId: sessionBotId,
+        sessionId: id,
+        ...(groupOwner !== undefined ? { roomId: groupOwner.roomId } : {}),
+        turn: snap.turn,
+        reasonKind: reason?.kind ?? null,
+        reply: signalReply,
+        ...(failure !== undefined ? { error: failureLine(failure), code: failure.code } : {}),
+        ...(snap.info?.watchId ? { triggerWatchId: snap.info.watchId } : {}),
+        ...(snap.info?.role ? { triggerRole: snap.info.role } : {}),
+        ...(snap.info?.causalChain ? { triggerCausalChain: snap.info.causalChain } : {}),
+      })
+    }
     return { cutOff }
   }
 
