@@ -5,7 +5,8 @@ import { spawnSync } from 'node:child_process'
 import { accessSync, constants, rmSync, statSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { composeEntries } from '@deepseek-ai/dsh-app-boot'
+import { composeEntries, loadOptionalPatches } from '@deepseek-ai/dsh-app-boot'
+import { homePatchPath } from '@deepseek-ai/dsh/profile-boot'
 import { dump } from 'js-yaml'
 import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
 
@@ -25,7 +26,12 @@ function findProgram(name, path) {
   }
 }
 
-export function appImageSandboxPatch(profile, executable = process.execPath, path = process.env.PATH ?? '') {
+export function appImageSandboxPatch(
+  profile,
+  executable = process.execPath,
+  path = process.env.PATH ?? '',
+  homePatch = homePatchPath(),
+) {
   const file = profile?.dir && join(dirname(profile.dir), 'appimage-sandbox.patch.yml')
   if (!file) return []
   const skip = () => {
@@ -36,9 +42,16 @@ export function appImageSandboxPatch(profile, executable = process.execPath, pat
   const mount = /^(\/tmp\/(?:[^/]+\/)*(?:\.mount_|appimage_extracted_)[^/]+)\/resources\/primary-runtime\/dependencies\/node\/bin\/node$/u.exec(executable)?.[1]
   if (!mount) return skip()
 
-  const entries = composeEntries([...profile.layers.map(layer => layer.patches), profile.patches])
+  const homePatches = homePatch ? (loadOptionalPatches('dsh', homePatch) ?? []) : []
+  const entries = composeEntries([...profile.layers.map(layer => layer.patches), profile.patches, homePatches])
   const local = entries.find(row => row.name === '@deepseek-ai/dsh-sandbox-local')
-  if (!local || local.disabled || local.config?.runnerCommand?.length) return skip()
+  const configuredRunner = local?.config?.runnerCommand
+  if (
+    !local
+    || local.disabled
+    || local.config?.__jsExpr !== undefined
+    || (configuredRunner !== undefined && (!Array.isArray(configuredRunner) || configuredRunner.length > 0))
+  ) return skip()
 
   // A custom runner bypasses DSH's Linux backend selection. Leave it in
   // charge (including Landlock fallback) unless this runner actually works.

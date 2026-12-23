@@ -9,9 +9,22 @@ import { appImageSandboxPatch } from '../src/appimage-sandbox.mjs'
 const local = { id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local' }
 const nodePath = 'resources/primary-runtime/dependencies/node/bin/node'
 
+function isolateDshHome(t, dir) {
+  const prev = process.env.DSH_HOME
+  process.env.DSH_HOME = dir
+  t.after(() => {
+    if (prev === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prev
+  })
+}
+
 test('probe the PATH runner, preserve command arguments and retire stale overlays', { skip: process.platform !== 'linux' }, t => {
   const dir = mkdtempSync('/tmp/appimage runner ')
   t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const dshHome = join(dir, 'dsh-home')
+  mkdirSync(dshHome)
+  isolateDshHome(t, dshHome)
+  const homePatchFile = join(dshHome, 'cordis.patch.yml')
   const profile = { dir: join(dir, 'ds-bot'), layers: [], patches: [{ insert: [local] }] }
   const bwrap = join(dir, 'bwrap')
   const log = join(dir, 'args')
@@ -98,11 +111,50 @@ if (!fs.existsSync(marker)) {
   assert.equal(existsSync(file), false)
   assert.equal(warn.mock.callCount(), 2)
   assert.match(warn.mock.calls[1].arguments[0], /workspace-write/)
+
+  // Machine-level $DSH_HOME/cordis.patch.yml takes precedence over profile patches.
+  writeFileSync(bwrap, `#!${process.execPath}\nprocess.exit(0)\n`)
+  for (const patchYaml of [
+    '- id: sandbox\n  config:\n    runnerCommand:\n      - /opt/hardened-runner\n    runnerFailureSignatures:\n      - "hardened: "\n',
+    '- id: sandbox\n  config:\n    runnerCommand: !!js "[\'/opt/hardened-runner\']"\n',
+    '- id: sandbox\n  disabled: true\n',
+  ]) {
+    writeFileSync(homePatchFile, patchYaml)
+    writeFileSync(file, 'stale')
+    assert.deepEqual(appImageSandboxPatch(profile, node, dir), [])
+    assert.equal(existsSync(file), false)
+  }
+
+  // Machine-level probeTimeoutMs is honored and preserved without a custom runner.
+  writeFileSync(homePatchFile, '- id: sandbox\n  config:\n    probeTimeoutMs: 400\n')
+  const homeTimeoutMarker = join(dir, 'home-first-timeout')
+  writeFileSync(bwrap, `#!${process.execPath}
+const fs = require('node:fs')
+const marker = ${JSON.stringify(homeTimeoutMarker)}
+if (!fs.existsSync(marker)) {
+  fs.writeFileSync(marker, '')
+  setTimeout(() => {}, 5000)
+}
+`)
+  assert.deepEqual(appImageSandboxPatch(profile, node, dir), [file])
+  assert.equal(parse(readFileSync(file, 'utf8'))[0].config.probeTimeoutMs, 400)
+  assert.equal(warn.mock.callCount(), 2)
+
+  // Home patch clearing a profile-level runnerCommand wins, matching DSH boot order.
+  assert.deepEqual(appImageSandboxPatch(custom, node, dir), [file])
+  assert.equal(parse(readFileSync(file, 'utf8'))[0].config.probeTimeoutMs, 400)
+  rmSync(homePatchFile, { force: true })
 })
 
 test('AppImage Node runs read-only alongside a writable workspace and private tmp', { skip: process.platform !== 'linux' }, async t => {
   const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent']
-  if (spawnSync('bwrap', [...args, '--', 'true']).status !== 0) return t.skip('bwrap unavailable')
+  const probe = spawnSync('bwrap', [...args, '--', 'true'], { encoding: 'utf8' })
+  if (probe.status !== 0) {
+    if (process.env.DS_BOT_REQUIRE_BWRAP_TEST === '1') {
+      assert.fail(`bwrap unavailable (status=${probe.status}, error=${probe.error?.message ?? 'none'}, stderr=${probe.stderr?.trim() ?? ''})`)
+    }
+    return t.skip('bwrap unavailable')
+  }
   const temp = prefix => {
     const dir = mkdtempSync('/tmp/' + prefix)
     t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -110,13 +162,19 @@ test('AppImage Node runs read-only alongside a writable workspace and private tm
   }
   const parent = temp('private tmp ')
   const home = temp('appimage-home-')
+  isolateDshHome(t, home)
   const workspace = temp('sandbox workspace ')
-  const profile = { dir: join(home, 'ds-bot'), layers: [], patches: [{ insert: [local] }] }
+  const profileDir = join(home, 'profiles', 'ds-bot')
+  mkdirSync(dirname(profileDir), { recursive: true })
+  const profile = { dir: profileDir, layers: [], patches: [{ insert: [local] }] }
+  let lastFile
   for (const mount of [temp('.mount_DS-Bot'), join(parent, '.mount_DS-Bot123'), join(parent, 'appimage_extracted_test')]) {
     const node = join(mount, nodePath)
     mkdirSync(dirname(node), { recursive: true })
     copyFileSync(process.execPath, node)
     const [file] = appImageSandboxPatch(profile, node)
+    assert.ok(file, 'expected appimage-sandbox.patch.yml to be written')
+    lastFile = file
     const [{ config }] = parse(readFileSync(file, 'utf8'))
     const { Context } = await import('@deepseek-ai/cordis')
     const { LocalSandboxProvider } = await import('@deepseek-ai/dsh-sandbox-local')
@@ -143,4 +201,10 @@ test('AppImage Node runs read-only alongside a writable workspace and private tm
     const readOnly = await run({ mode: 'read-only', workspaceRoot: workspace }, '/bin/echo', '--tmpfs', '/tmp')
     assert.equal(readOnly.stdout, '--tmpfs /tmp\n')
   }
+  writeFileSync(
+    join(home, 'cordis.patch.yml'),
+    '- id: sandbox\n  config:\n    runnerCommand:\n      - /opt/hardened-runner\n    runnerFailureSignatures:\n      - "hardened: "\n',
+  )
+  assert.deepEqual(appImageSandboxPatch(profile, join(parent, '.mount_DS-Bot123', nodePath)), [])
+  assert.equal(existsSync(lastFile), false)
 })
