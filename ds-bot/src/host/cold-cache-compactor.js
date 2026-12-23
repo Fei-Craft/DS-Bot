@@ -7,7 +7,7 @@
 //   2. Superseded duplicate `read` outputs for files later re-read or mutated.
 //   3. Stale oversized read-only exploration lists (`glob`, `grep`, `list_bots`, `web_search`).
 //   4. Earlier `skill-catalog` snapshots strictly superseded by a newer complete catalog.
-import { isAbsolute, resolve as resolvePath } from 'node:path'
+import { isAbsolute, posix as posixPath, resolve as resolvePath } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { isBaselineCompleteCatalog, readSkillCatalogEntries } from './skill-catalog-diff.js'
 import { estimateTokens, textOf } from './text.js'
@@ -143,6 +143,8 @@ function normalizeCwd(value) {
   }
 }
 
+const PRE_CHANGE_CWD = '\0pre-wd-change'
+
 function normalizePathKey(rawPath, cwd) {
   if (typeof rawPath !== 'string') return undefined
   const trimmed = rawPath.trim()
@@ -153,6 +155,11 @@ function normalizePathKey(rawPath, cwd) {
     } catch {
       return trimmed
     }
+  }
+  if (cwd === PRE_CHANGE_CWD) {
+    const rel = posixPath.normalize(trimmed.replace(/\\/g, '/'))
+    if (rel === '' || rel === '.' || rel === '..' || rel.startsWith('../')) return undefined
+    return `${PRE_CHANGE_CWD}:${rel}`
   }
   if (typeof cwd === 'string' && cwd !== '') {
     try {
@@ -265,10 +272,27 @@ function collectToolCalls(session) {
     return { callsById, wdChanges }
   }
   const baseSeq = Number.isInteger(session.baseSeq) && session.baseSeq >= 0 ? session.baseSeq : 0
-  // When the session window starts after seq 0, earlier `working-directory/change`
-  // events may have been truncated, so treat cwd as unknown until observed in-window.
+  const headerCwd = normalizeCwd(session.header?.cwd ?? session.header?.meta?.cwd)
+  // If a `working-directory/change` event switched to the exact same path that
+  // `session.header.cwd` currently holds, `header.cwd` may have been mutated in
+  // place to the post-change directory (instead of preserving the creation-time
+  // cwd). Use a synthetic pre-change sentinel before the first directory change so
+  // pre-change relative reads never collide with post-change reads of the same
+  // relative filename, while preserving full matching when `header.cwd` is immutable.
+  let lastValidWdChange
+  if (baseSeq === 0 && headerCwd !== undefined) {
+    for (let seq = baseSeq; seq < session.seq; seq += 1) {
+      let ev
+      try { ev = session.eventAt(seq) } catch { break }
+      if (ev?.type === 'working-directory/change') {
+        const nextCwd = normalizeCwd(ev.data?.cwd)
+        if (nextCwd !== undefined) lastValidWdChange = nextCwd
+      }
+    }
+  }
+  const headerLooksMutated = lastValidWdChange !== undefined && lastValidWdChange === headerCwd
   let currentCwd = baseSeq === 0
-    ? normalizeCwd(session.header?.cwd ?? session.header?.meta?.cwd)
+    ? (headerLooksMutated ? PRE_CHANGE_CWD : headerCwd)
     : undefined
 
   for (let seq = baseSeq; seq < session.seq; seq += 1) {
@@ -649,6 +673,8 @@ export function planColdCacheCompaction(session, {
         reason = 'superseded-skill-catalog'
       }
     } else if (event.type === 'tool/result') {
+      const isReplacement = event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace'
+      if (isReplacement) continue
       const callId = message.toolCallId ?? event.data?.message?.source?.callId
       const { call, reused: callIdReused } = resolveToolCallForResult(callsById, callId, originSeq)
       const isError = message.isError === true || message.ok === false || event.data?.isError === true || event.data?.error !== undefined
