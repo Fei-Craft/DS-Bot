@@ -2508,3 +2508,223 @@ test('syncExternalUiPlugins ignores a dshExternal-only manifest change', async (
   mod.resetExternalUiPluginsForTest()
   dshLoader.dispose()
 })
+
+test('theme token override layers are namespaced per owner so a shared source id cannot evict another plugin', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  const alpha = bridge.scope('alpha')
+  const beta = bridge.scope('beta')
+  alpha.overrideTokens('mine', { '--dsw-alias-bg-base': { light: '#111', dark: '#222' } })
+  beta.overrideTokens('mine', { '--dsw-alias-bg-base': { light: '#333', dark: '#444' } })
+  assert.equal(bridge.service.getTheme().active.tokens['--dsw-alias-bg-base'], '#333', 'the later layer wins the composite')
+
+  bridge.releaseOwner('beta')
+  assert.equal(bridge.service.getTheme().active.tokens['--dsw-alias-bg-base'], '#111', 'releasing beta does not drop alpha layer with the same source id')
+
+  const replaceAlpha = alpha.overrideTokens('mine', { '--dsw-alias-bg-base': { light: '#555', dark: '#666' } })
+  assert.equal(bridge.service.getTheme().active.tokens['--dsw-alias-bg-base'], '#555')
+  const disposeAlpha = alpha.overrideTokens('mine', { '--dsw-alias-bg-base': { light: '#777', dark: '#888' } })
+  replaceAlpha()
+  assert.equal(bridge.service.getTheme().active.tokens['--dsw-alias-bg-base'], '#777', 'an old disposer does not remove the newer layer from the same owner and source')
+  disposeAlpha()
+  assert.equal(bridge.service.getTheme().active.tokens['--dsw-alias-bg-base'], undefined, 'disposing the last alpha layer restores the baseline')
+  bridge.dispose()
+})
+
+test('theme snapshots freeze the nested font size and font family maps', () => {
+  const { mod } = loadBundleModule()
+  const bridge = mod.createThemeBridge(null)
+  const scope = bridge.scope('frozen-fonts')
+  const snapshot = bridge.service.getTheme()
+  assert.equal(Object.isFrozen(snapshot.fontSizes), true)
+  assert.equal(Object.isFrozen(snapshot.fontFamilies), true)
+  const before = snapshot.fontFamilies.text
+  assert.throws(() => { snapshot.fontFamilies.text = 'Comic Sans' }, TypeError)
+  assert.equal(snapshot.fontFamilies.text, before)
+  assert.throws(() => { snapshot.fontSizes.text = 99 }, TypeError)
+
+  scope.setFontFamily('text', 'Inter')
+  const next = bridge.service.getTheme()
+  assert.notEqual(next, snapshot)
+  assert.equal(Object.isFrozen(next.fontFamilies), true)
+  assert.equal(Object.isFrozen(next.fontSizes), true)
+  assert.equal(next.fontFamilies.text, '"Inter"')
+  bridge.dispose()
+})
+
+test('browser load context picks the current generation when document.currentScript matches two same-URL loads', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule()
+  fakeDoc.baseURI = 'http://127.0.0.1:1234/'
+  const releases = []
+  let loads = 0
+  const applied = []
+  let loader = null
+  const scriptLoader = async (url) => {
+    const current = ++loads
+    await new Promise((resolve) => { releases[current] = resolve })
+    fakeDoc.currentScript = { src: new URL(url, fakeDoc.baseURI).href }
+    try {
+      sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() { applied.push(current === 1 ? 'old' : 'new') } }) })
+    } finally {
+      fakeDoc.currentScript = null
+    }
+  }
+  const savedProcess = sandbox.process
+  sandbox.process = undefined
+  try {
+    loader = mod.createDshClientLoader({ targetGlobal: sandbox, scriptLoader })
+  } finally {
+    sandbox.process = savedProcess
+  }
+  const descriptor = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }
+  const stale = loader.loadDshClientPlugin(descriptor, {})
+  for (let i = 0; i < 100 && !releases[1]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[1], 'the first script load started')
+  loader.invalidate('alpha')
+  const fresh = loader.loadDshClientPlugin(descriptor, {})
+  for (let i = 0; i < 100 && !releases[2]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[2], 'the newer script load started while the old one was still in flight')
+
+  releases[2]()
+  const install = await fresh
+  install(makeFakeCtx('alpha'))
+  assert.deepEqual(applied, ['new'], 'the new generation registration went to the current generation context')
+
+  releases[1]()
+  await assert.rejects(stale, /invalidated while loading/)
+  assert.deepEqual(applied, ['new'], 'the stale generation registration was still rejected')
+  loader.dispose()
+})
+
+test('browser load context rejects an ambiguous registration when document.currentScript is unavailable', async () => {
+  const { mod, sandbox, fakeDoc } = loadBundleModule()
+  fakeDoc.baseURI = 'http://127.0.0.1:1234/'
+  fakeDoc.currentScript = null
+  const releases = []
+  let loads = 0
+  let loader = null
+  const scriptLoader = async () => {
+    loads += 1
+    await new Promise((resolve) => { releases[loads] = resolve })
+    sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() {} }) })
+  }
+  const savedProcess = sandbox.process
+  sandbox.process = undefined
+  try {
+    loader = mod.createDshClientLoader({ targetGlobal: sandbox, scriptLoader })
+  } finally {
+    sandbox.process = savedProcess
+  }
+  const descriptor = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }
+  const stale = loader.loadDshClientPlugin(descriptor, {})
+  for (let i = 0; i < 100 && !releases[1]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[1], 'the first script load started')
+  loader.invalidate('alpha')
+  const fresh = loader.loadDshClientPlugin(descriptor, {})
+  for (let i = 0; i < 100 && !releases[2]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[2], 'the newer script load started while the old one was still in flight')
+
+  releases[2]()
+  await assert.rejects(fresh, /loaded without registering "alpha"/)
+  releases[1]()
+  await assert.rejects(stale, /invalidated while loading/)
+  loader.dispose()
+})
+
+test('require.async reloads a sibling registrar through the owner bundle URL that is current after invalidate', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  let gate
+  const loads = []
+  let beta = null
+  let engineRuns = 0
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      loads.push(url)
+      if (url === '/api/alpha/client.js') {
+        sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', factory: () => { engineRuns += 1; return { render: () => 'v1' } } })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() {} }) })
+        return
+      }
+      if (url === '/api/alpha/client.js?v=1') {
+        await new Promise((resolve) => { gate = resolve })
+        sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', factory: () => { engineRuns += 1; return { render: () => 'v2' } } })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: () => ({ apply() {} }) })
+        return
+      }
+      if (url === '/api/beta/client.js') {
+        sandbox.__ModuleLoader__.load({ id: 'beta', factory: (require) => { beta = { loadShared: () => require.async('dsh-shared-engine') }; return { apply() {} } } })
+      }
+    },
+  })
+  const alpha = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }
+  const installAlpha = await loader.loadDshClientPlugin(alpha, {})
+  installAlpha(makeFakeCtx('alpha'))
+  const installBeta = await loader.loadDshClientPlugin({ id: 'dsh:beta', packageName: 'beta', url: '/api/beta/client.js', kind: 'dsh-client' }, {})
+  installBeta(makeFakeCtx('beta'))
+
+  loader.invalidate('alpha')
+  const reloading = loader.loadDshClientPlugin({ ...alpha, url: '/api/alpha/client.js?v=1' }, {})
+  for (let i = 0; i < 100 && !gate; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(gate, 'the new-URL reload reached the script loader')
+  const shared = beta.loadShared()
+  for (let i = 0; i < 100 && loads.filter(url => url === '/api/beta/client.js').length < 2; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(loads.filter(url => url === '/api/beta/client.js').length, 2, 'require.async replayed the beta bundle')
+  for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(loads.filter(url => url === '/api/alpha/client.js').length, 1, 'the stale registrar URL was not loaded again')
+
+  gate()
+  const engine = await shared
+  const installReload = await reloading
+  assert.equal(engine.render(), 'v2')
+  assert.equal(loads.filter(url => url === '/api/alpha/client.js?v=1').length, 1)
+  assert.equal(engineRuns, 1)
+  installReload(makeFakeCtx('alpha'))
+  loader.dispose()
+})
+
+test('a restricted sibling recovery load in flight does not block a normal load of the same bundle URL', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const releases = []
+  let alphaLoads = 0
+  let betaApi = null
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      if (url.includes('/api/alpha/client.js')) {
+        alphaLoads += 1
+        const current = alphaLoads
+        if (current >= 2) await new Promise((resolve) => { releases[current] = resolve })
+        sandbox.__ModuleLoader__.load({ id: 'dsh-shared-engine', factory: () => ({ render: () => 'rendered' }) })
+        sandbox.__ModuleLoader__.load({ id: 'alpha', factory: (require) => ({ apply() { require('dsh-shared-engine') } }) })
+        return
+      }
+      if (url.includes('/api/beta/client.js')) {
+        sandbox.__ModuleLoader__.load({ id: 'beta', factory: (require) => { betaApi = { loadShared: () => require.async('dsh-shared-engine') }; return { apply() {} } } })
+      }
+    },
+  })
+  const alpha = { id: 'dsh:alpha', packageName: 'alpha', url: '/api/alpha/client.js', kind: 'dsh-client' }
+  const installAlpha = await loader.loadDshClientPlugin(alpha, {})
+  installAlpha(makeFakeCtx('alpha'))
+  const installBeta = await loader.loadDshClientPlugin({ id: 'dsh:beta', packageName: 'beta', url: '/api/beta/client.js', kind: 'dsh-client' }, {})
+  installBeta(makeFakeCtx('beta'))
+  loader.invalidate('alpha')
+
+  const shared = betaApi.loadShared()
+  for (let i = 0; i < 100 && !releases[2]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[2], 'the restricted recovery load started')
+  assert.equal(alphaLoads, 2)
+  const normal = loader.loadDshClientPlugin(alpha, {})
+  for (let i = 0; i < 100 && !releases[3]; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.ok(releases[3], 'the normal load started its own script load instead of reusing the restricted pending one')
+  assert.equal(alphaLoads, 3)
+
+  releases[3]()
+  const installNormal = await normal
+  releases[2]()
+  const engine = await shared
+  assert.equal(engine.render(), 'rendered')
+  installNormal(makeFakeCtx('alpha'))
+  loader.dispose()
+})

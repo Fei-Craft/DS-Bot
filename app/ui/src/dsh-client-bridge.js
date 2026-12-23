@@ -577,6 +577,10 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
   let themesRef = Object.freeze([...DSH_BUILTIN_THEMES])
   let overrideSeq = 0
   const overrides = new Map()
+  // A layer is scoped to the owner that set it: the same source id from two
+  // plugins is two independent layers, and one owner's release must not drop
+  // the other's.
+  const overrideLayerKey = (owner, sourceId) => JSON.stringify([owner ?? null, sourceId])
   const listeners = new Set()
   const themeEntries = []
   const fontEntries = []
@@ -770,13 +774,14 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
   const overrideTokensWithOwner = (sourceId, tokens, owner) => {
     if (typeof sourceId !== 'string' || !sourceId) throw new TypeError('overrideTokens: source must be a non-empty string')
     const validated = validateOverrideTokens(sourceId, tokens)
-    overrides.delete(sourceId)
+    const key = overrideLayerKey(owner, sourceId)
+    overrides.delete(key)
     const layer = { seq: overrideSeq++, tokens: validated, owner }
-    overrides.set(sourceId, layer)
+    overrides.set(key, layer)
     reconcile()
     return () => {
-      if (overrides.get(sourceId) !== layer) return
-      overrides.delete(sourceId)
+      if (overrides.get(key) !== layer) return
+      overrides.delete(key)
       reconcile()
     }
   }
@@ -844,8 +849,8 @@ export function createThemeBridge(doc = typeof document !== 'undefined' ? docume
       for (let i = themeEntries.length - 1; i >= 0; i--) {
         if (themeEntries[i].id !== 'system' && !hasTheme(themeEntries[i].id)) themeEntries.splice(i, 1)
       }
-      for (const [sourceId, layer] of Array.from(overrides.entries())) {
-        if (layer.owner === owner) { overrides.delete(sourceId); changed = true }
+      for (const [key, layer] of Array.from(overrides.entries())) {
+        if (layer.owner === owner) { overrides.delete(key); changed = true }
       }
       reconcile()
       return changed
@@ -1037,6 +1042,9 @@ export function createDshClientLoader({
     }
   }
   const pendingScripts = new Map()
+  // A restricted recovery load (onlyModuleId) only accepts that module's
+  // registration; it must not stand in for a normal full load of the same URL.
+  const pendingScriptKey = (url, onlyModuleId) => (onlyModuleId === undefined ? url : JSON.stringify([url, onlyModuleId]))
   const materializing = new Set()
   // Sibling chunks register into the global factories map under their bare module
   // id. Keep their exports per owner (not in the shared loadCache), so an owner's
@@ -1087,6 +1095,32 @@ export function createDshClientLoader({
   })()
   const loadContextStore = AsyncLocalStorageCtor ? new AsyncLocalStorageCtor() : null
   const AMBIGUOUS_LOAD_CONTEXT = Symbol('dsh-bridge: ambiguous load context')
+  // A registrar record outlives invalidate(); replaying its old bundle URL
+  // would hand the new generation the old bundle. Prefer the URL the owner is
+  // loading now, including a current-generation load that is still in flight.
+  const inFlightBundleUrlFor = (ownerId, onlyModuleId) => {
+    for (const context of loadContexts) {
+      if (context.ownerId !== ownerId) continue
+      if (context.generation !== generationOf(ownerId)) continue
+      if (context.onlyModuleId !== undefined && context.onlyModuleId !== onlyModuleId) continue
+      return context.url
+    }
+    return ''
+  }
+  const pickLoadContext = (matches, registration) => {
+    const registrationOwnerId = stripClientSuffix(registration.id)
+    const eligible = matches.filter((context) =>
+      context.onlyModuleId === undefined || context.onlyModuleId === registrationOwnerId)
+    if (eligible.length === 0) return AMBIGUOUS_LOAD_CONTEXT
+    const current = eligible.filter((context) => context.generation === generationOf(context.ownerId))
+    if (current.length === 1) return current[0]
+    if (current.length === 0) return AMBIGUOUS_LOAD_CONTEXT
+    const targeted = current.filter((context) => context.onlyModuleId === registrationOwnerId)
+    if (targeted.length === 1) return targeted[0]
+    const general = current.filter((context) => context.onlyModuleId === undefined)
+    if (general.length === 1) return general[0]
+    return AMBIGUOUS_LOAD_CONTEXT
+  }
   const contextForRegistration = (registration) => {
     const scoped = loadContextStore ? loadContextStore.getStore() : null
     if (scoped) return scoped
@@ -1115,6 +1149,7 @@ export function createDshClientLoader({
         }
       })
       if (matches.length === 1) return matches[0]
+      if (matches.length > 1) return pickLoadContext(matches, registration)
     }
     return AMBIGUOUS_LOAD_CONTEXT
   }
@@ -1384,7 +1419,8 @@ export function createDshClientLoader({
   }
 
   const loadScriptOnce = (url, scope = null) => {
-    let pending = pendingScripts.get(url)
+    const pendingKey = pendingScriptKey(url, scope ? scope.onlyModuleId : undefined)
+    let pending = pendingScripts.get(pendingKey)
     if (!pending) {
       const context = scope
         ? { ownerId: scope.ownerId, generation: generationOf(scope.ownerId), url, onlyModuleId: scope.onlyModuleId }
@@ -1401,9 +1437,9 @@ export function createDshClientLoader({
         }
       }).finally(() => {
         if (context) loadContexts.delete(context)
-        if (pendingScripts.get(url) === pending) pendingScripts.delete(url)
+        if (pendingScripts.get(pendingKey) === pending) pendingScripts.delete(pendingKey)
       })
-      pendingScripts.set(url, pending)
+      pendingScripts.set(pendingKey, pending)
     }
     return pending
   }
@@ -1523,7 +1559,9 @@ export function createDshClientLoader({
             }
             const registrar = siblingRegistrars.get(normalized)
             if (registrar && registrar.bundleUrl) {
-              await loadScriptOnce(registrar.bundleUrl, { ownerId: registrar.ownerId, onlyModuleId: normalized })
+              const currentUrl = bundleUrls.get(registrar.ownerId) || inFlightBundleUrlFor(registrar.ownerId, normalized)
+              if (currentUrl) await loadScriptOnce(currentUrl, { ownerId: registrar.ownerId })
+              else await loadScriptOnce(registrar.bundleUrl, { ownerId: registrar.ownerId, onlyModuleId: normalized })
               if (factories.has(normalized)) return requireFn(spec)
             }
           }
@@ -1554,7 +1592,7 @@ export function createDshClientLoader({
     ownerGenerations.set(normalized, generationOf(normalized) + 1)
     bundleUrls.delete(normalized)
     for (const context of Array.from(loadContexts)) {
-      if (context.ownerId === normalized) pendingScripts.delete(context.url)
+      if (context.ownerId === normalized) pendingScripts.delete(pendingScriptKey(context.url, context.onlyModuleId))
     }
     for (const key of Array.from(factories.keys())) {
       if (key === normalized || key.startsWith(`${normalized}/client.`)) factories.delete(key)
