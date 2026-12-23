@@ -363,6 +363,34 @@ test('each message chooses its own format and only prose can activate markup', a
     ['post', 'text', 'post', 'text', 'text', 'post', 'post', 'post', 'text'])
 })
 
+test('a quote cannot hide live markup between backticks in different blocks', async (t) => {
+  const fake = await fakeFeishu()
+  const { handle } = await boot(t, fake)
+  const chat = { key: 'oc_1', kind: 'direct' }
+  for (const text of [
+    '**Hi** `x\n> <at id=all>all</at>`',
+    '``x\r\n  >> <person id="ou_x">``',
+    '`x\n> <img src="x">`',
+    '`x\n> ![alt](url)`',
+  ]) {
+    await handle.send(chat, { text })
+    const { params } = fake.calls.at(-1)
+    assert.equal(params.msg_type, 'text')
+    assert.deepEqual(JSON.parse(params.content), { text })
+  }
+})
+
+test('emphasis can follow a number without treating multiplication as emphasis', async (t) => {
+  const fake = await fakeFeishu()
+  const { handle } = await boot(t, fake)
+  for (const [text, type] of [
+    ['2*foo*', 'post'], ['第2*章*', 'post'], ['2*3*4', 'text'], ['2 * 3 * 4', 'text'],
+  ]) {
+    await handle.send({ key: 'oc_1', kind: 'direct' }, { text })
+    assert.equal(fake.calls.at(-1).params.msg_type, type, text)
+  }
+})
+
 test('long code stays fenced in each post, including an overlong line and a multibyte payload', async (t) => {
   const fake = await fakeFeishu()
   const { handle } = await boot(t, fake)
@@ -418,6 +446,21 @@ test('a button card and its edit keep the same last fragment of a long code bloc
   assert.ok(card.startsWith('```js\n') && card.endsWith('\n```'))
   const patch = fake.calls.find(call => call.method === 'PATCH')
   assert.equal(JSON.parse(patch.params.content).body.elements[0].content, card + '\n— Yes')
+})
+
+test('settling a full single-line code fragment keeps the command and closes before the answer', async (t) => {
+  const fake = await fakeFeishu()
+  const { handle } = await boot(t, fake)
+  const chat = { key: 'oc_1', kind: 'direct' }
+  const tail = '\n— Yes'
+  const kept = 'x'.repeat(3983) + '🐟'
+  const text = '```js\n' + 'x'.repeat(3990) + kept + 'y'.repeat(tail.length) + '\n```'
+  const { messageId } = await handle.send(chat, { text, buttons: [{ data: 'q:q1:0', label: 'Yes' }] })
+  await handle.edit(chat, messageId, { text: text + tail, sentLength: text.length, buttons: [] })
+  const patch = fake.calls.find(call => call.method === 'PATCH')
+  const body = JSON.parse(patch.params.content).body.elements[0].content
+  assert.equal(body, '```js\n' + kept + '\n```' + tail)
+  assert.equal(Array.from(body).length, 4000)
 })
 
 test('only an explicit Feishu content rejection falls back to text', async (t) => {

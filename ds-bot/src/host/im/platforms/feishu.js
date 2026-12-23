@@ -13,16 +13,27 @@ import { parseRetryAfter, retryDelay, retryWait } from './retry.js'
 import { closeOrTerminate, socketClass } from './socket.js'
 
 const TEXT_LIMIT = 4000
-const markdownSyntax = /(?:^[ \t]*(?:#{1,6}\s|[-*+>]\s|\d+[.)]\s|\|.*\|)|\*\*|__|~~|\x60|\[[^\]\n]+\]\(|(?<!\d)\*(?!\s)[^*\n]+(?<!\s)\*)/m
+const markdownSyntax = /(?:^[ \t]*(?:#{1,6}\s|[-*+>]\s|\d+[.)]\s|\|.*\|)|\*\*|__|~~|\x60|\[[^\]\n]+\]\()/m
+function hasEmphasis(text) {
+  // A digit may precede emphasis (第2*章*). Exclude only numeric products like 2*3*4.
+  for (const match of text.matchAll(/\*(?!\s)[^*\r\n]+(?<!\s)\*/g)) {
+    const around = text.slice(Math.max(0, match.index - 1), match.index + match[0].length + 1)
+    if (!/^\d\*\d+\*\d$/.test(around)) return true
+  }
+  return false
+}
+
 // Avoid turning model-generated mentions or embedded images into active markup.
 const unsafePost = /<(?:at|person|img)\b|!\[/i
 function usePost(chunk) {
-  if (!markdownSyntax.test(chunk)) return false
+  if (!markdownSyntax.test(chunk) && !hasEmphasis(chunk)) return false
   if (!unsafePost.test(chunk)) return true
-  // Feishu supports code spans and fences, but not indented code blocks.
+  // A quote can interrupt a paragraph between two backticks. Only trust
+  // single-line spans and closed fences when shielding mentions or images.
   return splitMarkdownCode(chunk).every((part, i) => {
-    if (!unsafePost.test(part)) return true
-    return i % 2 === 1 && /^ {0,3}(?:`|~{3,})/.test(part) && openFence(part) === null
+    if (i % 2 === 0) return !unsafePost.test(part)
+    if (!/[\r\n]/.test(part)) return part.startsWith('`') || !unsafePost.test(part)
+    return /^ {0,3}(?:`{3,}[^`\r\n]*|~{3,}[^\r\n]*)\r?\n/.test(part) && openFence(part) === null
   })
 }
 
@@ -1088,7 +1099,7 @@ function openFence(text) {
 // The trim cut into a block that was closed before it. The block is what the card asks
 // about — an approval card without its command is worthless — so it is carried whole and
 // the prose before it gives way. When the block alone is over budget it is closed again
-// on a whole line, and only a block with no room left at all is dropped.
+// after the last complete line, or partway through a single oversized line.
 function keepFence(head, { start, marker }, room) {
   const block = Array.from(head.slice(start))
   if (block.length <= room) {
@@ -1101,9 +1112,11 @@ function keepFence(head, { start, marker }, room) {
   // room for the block at all, and a negative end offset for `slice` would drop that
   // many characters from the tail instead of keeping none.
   if (room - closing.length > 0) {
-    const body = Array.from(head.slice(start)).slice(0, room - closing.length).join('')
+    const body = block.slice(0, room - closing.length).join('')
     const cut = body.lastIndexOf('\n')
-    if (cut > 0) return body.slice(0, cut) + closing
+    if (cut > body.indexOf('\n')) return body.slice(0, cut) + closing
+    // Cutting at the opener's newline alone would erase the entire command.
+    if (cut > 0 && cut + 1 < body.length) return body + closing
   }
   return Array.from(head.slice(0, start).trimEnd()).slice(0, room).join('')
 }
