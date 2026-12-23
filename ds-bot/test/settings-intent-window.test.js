@@ -735,21 +735,22 @@ test('full settings keeps a fixed console height across pages and never uses SVG
     disposeManagedStyles(window.document)
     assert.equal(managedByTag('settings-intent').length, 0)
     assert.equal(managedByTag('liquid-property').length, 0)
-    let stylePresentBeforeChildLayout = false
-    const origObserver = globalThis.ResizeObserver
-    globalThis.ResizeObserver = class {
-      observe() { stylePresentBeforeChildLayout = managedByTag('settings-intent').length === 1 }
-      unobserve() {}
-      disconnect() {}
+    let stylePresentBeforeLiquidLayout = false
+    const origHasAttribute = window.Element.prototype.hasAttribute
+    window.Element.prototype.hasAttribute = function (name) {
+      if (name === 'data-moving' && this.classList?.contains('bt-liquid') && !stylePresentBeforeLiquidLayout) {
+        stylePresentBeforeLiquidLayout = managedByTag('settings-intent').length === 1 && managedByTag('liquid-property').length === 1
+      }
+      return origHasAttribute.call(this, name)
     }
     try {
-      const reopened = await open({ page: 'overview' })
-      assert.equal(stylePresentBeforeChildLayout, true, 'stylesheet must be connected before child LiquidSurface measures')
+      const reopened = await open({ page: 'appearance' })
+      assert.equal(stylePresentBeforeLiquidLayout, true, 'stylesheet must be connected before LiquidSurface useLayoutEffect paints .bt-liquid')
       assert.equal(managedByTag('settings-intent').length, 1)
       assert.equal(managedByTag('liquid-property').length, 1)
       await reopened.close()
     } finally {
-      globalThis.ResizeObserver = origObserver
+      window.Element.prototype.hasAttribute = origHasAttribute
     }
   } finally {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
@@ -894,4 +895,60 @@ test('fast paste + Enter uses freshly settled proxy/telemetry over stale rendere
   assert.equal(receivedSpecs.find(spec => spec.id === 'privacy-usage')?.value, false, 'fresh telemetry overrides stale non-null snapshot')
   // Because usage is already false in the fresh snapshot, the Apply button must not offer a redundant save.
   assert.equal(window.document.querySelector('.bt-intent-apply'), null)
+})
+
+test('editing or pressing Escape during settleDevice aborts ask() and Escape preserves text; transient pluginsList error retries on Enter', async () => {
+  let resolvePlugins
+  let pluginCalls = 0
+  let planCalls = 0
+  const ui = await open({
+    page: 'appearance',
+    more: {
+      pluginsList: () => {
+        pluginCalls += 1
+        if (pluginCalls === 1) return Promise.reject(new Error('transient ipc hiccup'))
+        return new Promise((resolve) => {
+          resolvePlugins = () => resolve({ plugins: [{ id: 'retry-plug', name: 'Retry Plug', state: 'on', enabled: true, installed: true }] })
+        })
+      },
+    },
+    plan: async ({ settings }) => {
+      planCalls += 1
+      return { items: settings.some(s => s.id === 'go:plugin:retry-plug') ? [{ id: 'go:plugin:retry-plug' }] : [] }
+    },
+  })
+  // First pluginsList fails during typing; pressing Enter kicks a retry that stays pending while settling.
+  await ui.type('find retry plug')
+  await ui.wait(20)
+  assert.equal(pluginCalls, 1)
+  await ui.enter()
+  assert.equal(pluginCalls, 2, 'Enter retries pluginsList after a transient failure')
+  // Pressing Escape while settleDevice is pending cancels without clearing the input.
+  await ui.escape()
+  assert.equal(ui.$('.bt-intent-input').value, 'find retry plug')
+  await act(async () => { resolvePlugins?.() })
+  await ui.wait(30)
+  assert.equal(planCalls, 0, 'aborted settle never triggers planSettings')
+
+  // Editing text while settleDevice is pending also cancels the stale Enter request.
+  let resolveSlowProxy
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data' }),
+    proxy: { get: () => new Promise((resolve) => { resolveSlowProxy = () => resolve({ mode: 'system', url: '', bypass: '' }) }), set: async next => next },
+  }
+  try {
+    const ui2 = await open({
+      page: 'appearance',
+      plan: async () => { planCalls += 1; return { items: [] } },
+    })
+    await ui2.type('stale query')
+    await ui2.enter()
+    await ui2.type('edited query')
+    await act(async () => { resolveSlowProxy?.() })
+    await ui2.wait(30)
+    assert.equal(planCalls, 0, 'editing during settle aborts stale ask()')
+    assert.equal(ui2.$('.bt-intent-input').value, 'edited query')
+  } finally {
+    delete globalThis.dsBotApp
+  }
 })

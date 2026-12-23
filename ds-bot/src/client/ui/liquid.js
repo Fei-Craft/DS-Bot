@@ -166,7 +166,7 @@ export const LIQUID_RULES_CSS = `
 .bt-liquid[data-plain] .bt-liquid-rim{border-color:var(--bt-glass-rim);box-shadow:inset 0 1px 0 var(--bt-island-rim)}
 /* Effects can be turned down while the pane is open. */
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid .bt-liquid-glass{background:var(--bt-main);-webkit-backdrop-filter:none;backdrop-filter:none}
-body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid-rim{background:none;border-color:var(--bt-line-2);box-shadow:none;opacity:1}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid .bt-liquid-rim{background:none;border-color:var(--bt-line-2);box-shadow:none;opacity:1}
 `
 
 // The corner is registered as not inherited: an inherited variable would restyle everything

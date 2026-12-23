@@ -50829,7 +50829,7 @@ var LIQUID_RULES_CSS = `
 .bt-liquid[data-plain] .bt-liquid-rim{border-color:var(--bt-glass-rim);box-shadow:inset 0 1px 0 var(--bt-island-rim)}
 /* Effects can be turned down while the pane is open. */
 body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid .bt-liquid-glass{background:var(--bt-main);-webkit-backdrop-filter:none;backdrop-filter:none}
-body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid-rim{background:none;border-color:var(--bt-line-2);box-shadow:none;opacity:1}
+body:is([data-bt-effects=reduced],[data-bt-effects=off],[data-bt-os=windows]) .bt-liquid .bt-liquid-rim{background:none;border-color:var(--bt-line-2);box-shadow:none;opacity:1}
 `;
 var LIQUID_CSS = `${LIQUID_PROPERTY_CSS}
 ${LIQUID_RULES_CSS}`;
@@ -111398,7 +111398,10 @@ function useHeld(read, epoch, deps, equals = Object.is) {
         commit(next);
       }
       return stateRef.current.value;
-    }, () => stateRef.current.value);
+    }, () => {
+      if (stateRef.current.seq === mySeq) stateRef.current.startedEpoch = 0;
+      return stateRef.current.value;
+    });
     stateRef.current.pending = req;
     void req.finally(() => {
       if (stateRef.current.pending === req) stateRef.current.pending = null;
@@ -111416,7 +111419,10 @@ function useHeld(read, epoch, deps, equals = Object.is) {
         commit(next);
       }
       return stateRef.current.value;
-    }, () => stateRef.current.value);
+    }, () => {
+      if (stateRef.current.seq === mySeq) stateRef.current.startedEpoch = 0;
+      return stateRef.current.value;
+    });
     stateRef.current.pending = req;
     void req.finally(() => {
       if (stateRef.current.pending === req) stateRef.current.pending = null;
@@ -111610,9 +111616,9 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const barRef = (0, import_react111.useRef)(null);
   const input = (0, import_react111.useRef)(null);
   const found = (0, import_react111.useRef)(null);
-  const asked = (0, import_react111.useRef)({ text: "", at: Infinity, abort: null });
+  const asked = (0, import_react111.useRef)({ text: "", at: Infinity, abort: null, settling: false });
   const latest = (0, import_react111.useRef)({});
-  Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged });
+  Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged, text });
   const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === "function";
   const toInput = (0, import_react111.useCallback)((select = false) => {
     input.current?.focus({ preventScroll: true });
@@ -111705,13 +111711,19 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     if (wish === "" || phase === "thinking" || phase === "saving") return;
     asked.current.abort?.abort();
     const abort = new AbortController();
-    asked.current = { text: wish, at: Infinity, abort };
+    asked.current = { text: wish, at: Infinity, abort, settling: true };
     if (holdsSecret(wish)) {
+      asked.current.settling = false;
       show2("plan", planRows((wish.includes("://") ? ["network-proxy-address"] : ["add-provider", "secrets"]).map((id) => ({ id })), catalog), t("That looks like a key, so it was not sent to a model. Add it here:"));
       return;
     }
-    const settledDevice = await settleDevice(abort.signal);
-    if (abort.signal.aborted) return;
+    let settledDevice = null;
+    try {
+      settledDevice = await settleDevice(abort.signal);
+    } finally {
+      if (asked.current.abort === abort) asked.current.settling = false;
+    }
+    if (abort.signal.aborted || latest.current.text.trim() !== wish) return;
     const activeContext = settledDevice ? { ...latest.current.context, device: settledDevice } : latest.current.context;
     const activeCatalog = settledDevice ? intentCatalog(activeContext) : latest.current.catalog;
     const named = namedRows(wish, activeCatalog);
@@ -111727,13 +111739,14 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       fallBack(wish, needsModel ? t("Add a model and you can ask in your own words.") : "", activeContext, activeCatalog);
       return;
     }
-    show2("thinking", paged ? rows2.map(({ id, hit }) => ({ id, hit })) : []);
+    show2("thinking", paged ? latest.current.rows.map(({ id, hit }) => ({ id, hit })) : []);
     let plan;
     try {
       plan = await actions.planSettings({ text: wish, settings: intentSpecs(activeCatalog), models: activeCatalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal);
     } catch (error) {
       if (abort.signal.aborted) return;
-      fallBack(wish, hostText(error?.message ?? String(error)));
+      const errorContext = { ...latest.current.context, device: readDevice() };
+      fallBack(wish, hostText(error?.message ?? String(error)), errorContext, intentCatalog(errorContext));
       return;
     }
     if (abort.signal.aborted) return;
@@ -111806,8 +111819,9 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   };
   const stop = () => {
     if (phase === "saving") return;
-    if (phase === "thinking") {
+    if (phase === "thinking" || asked.current.settling && !asked.current.abort?.signal.aborted) {
       asked.current.abort?.abort();
+      asked.current.settling = false;
       show2("idle");
       return;
     }
@@ -111835,6 +111849,8 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     void ask();
   };
   const type = (value) => {
+    asked.current.abort?.abort();
+    asked.current.settling = false;
     setText(value);
     if (phase === "done") {
       setDone(null);
@@ -133204,6 +133220,7 @@ ${rules.join("\n")}` : rules.join("\n");
       settingsShell?.dispose();
       settingsShell = null;
       offStyles();
+      disposeManagedStyles();
     };
   }, "ds-bot: settings shell");
   const sidebarInject = () => ({ actions, hooks: { ...face2().hooks, botCompletions } });

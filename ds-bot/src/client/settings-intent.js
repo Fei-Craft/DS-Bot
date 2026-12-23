@@ -125,7 +125,10 @@ function useHeld(read, epoch, deps, equals = Object.is) {
         commit(next)
       }
       return stateRef.current.value
-    }, () => stateRef.current.value)
+    }, () => {
+      if (stateRef.current.seq === mySeq) stateRef.current.startedEpoch = 0
+      return stateRef.current.value
+    })
     stateRef.current.pending = req
     void req.finally(() => {
       if (stateRef.current.pending === req) stateRef.current.pending = null
@@ -141,7 +144,10 @@ function useHeld(read, epoch, deps, equals = Object.is) {
         commit(next)
       }
       return stateRef.current.value
-    }, () => stateRef.current.value)
+    }, () => {
+      if (stateRef.current.seq === mySeq) stateRef.current.startedEpoch = 0
+      return stateRef.current.value
+    })
     stateRef.current.pending = req
     void req.finally(() => {
       if (stateRef.current.pending === req) stateRef.current.pending = null
@@ -341,9 +347,9 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const barRef = useRef(null)
   const input = useRef(null)
   const found = useRef(null)
-  const asked = useRef({ text: '', at: Infinity, abort: null })
+  const asked = useRef({ text: '', at: Infinity, abort: null, settling: false })
   const latest = useRef({})
-  Object.assign(latest.current, { context, catalog, phase, rows, paged })
+  Object.assign(latest.current, { context, catalog, phase, rows, paged, text })
   const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === 'function'
 
   const toInput = useCallback((select = false) => {
@@ -437,16 +443,22 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     if (wish === '' || phase === 'thinking' || phase === 'saving') return
     asked.current.abort?.abort()
     const abort = new AbortController()
-    asked.current = { text: wish, at: Infinity, abort }
+    asked.current = { text: wish, at: Infinity, abort, settling: true }
     // A key typed here never leaves the computer: its own page takes it.
     if (holdsSecret(wish)) {
+      asked.current.settling = false
       show('plan', planRows((wish.includes('://') ? ['network-proxy-address'] : ['add-provider', 'secrets']).map(id => ({ id })), catalog), t('That looks like a key, so it was not sent to a model. Add it here:'))
       return
     }
     // Wait briefly for any in-flight proxy/telemetry/plugins snapshots so fast paste+Enter
     // plans against the authoritative latest device state rather than stale pre-render values.
-    const settledDevice = await settleDevice(abort.signal)
-    if (abort.signal.aborted) return
+    let settledDevice = null
+    try {
+      settledDevice = await settleDevice(abort.signal)
+    } finally {
+      if (asked.current.abort === abort) asked.current.settling = false
+    }
+    if (abort.signal.aborted || latest.current.text.trim() !== wish) return
     const activeContext = settledDevice
       ? { ...latest.current.context, device: settledDevice }
       : latest.current.context
@@ -464,13 +476,14 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
       return
     }
     // Over a page what was found stays in view while the model thinks.
-    show('thinking', paged ? rows.map(({ id, hit }) => ({ id, hit })) : [])
+    show('thinking', paged ? latest.current.rows.map(({ id, hit }) => ({ id, hit })) : [])
     let plan
     try {
       plan = await actions.planSettings({ text: wish, settings: intentSpecs(activeCatalog), models: activeCatalog.models.map(({ ref, name }) => ({ ref, name })) }, abort.signal)
     } catch (error) {
       if (abort.signal.aborted) return
-      fallBack(wish, hostText(error?.message ?? String(error)))
+      const errorContext = { ...latest.current.context, device: readDevice() }
+      fallBack(wish, hostText(error?.message ?? String(error)), errorContext, intentCatalog(errorContext))
       return
     }
     if (abort.signal.aborted) return
@@ -542,7 +555,12 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
 
   const stop = () => {
     if (phase === 'saving') return
-    if (phase === 'thinking') { asked.current.abort?.abort(); show('idle'); return }
+    if (phase === 'thinking' || (asked.current.settling && !asked.current.abort?.signal.aborted)) {
+      asked.current.abort?.abort()
+      asked.current.settling = false
+      show('idle')
+      return
+    }
     if (phase === 'plan' && !paged) { setDone(null); show('idle'); toInput(true); return }
     if (phase === 'done' && !paged) { setDone(null); show('idle'); return }
     // The first Escape clears the words and what they brought, the next one closes.
@@ -556,6 +574,8 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     void ask()
   }
   const type = (value) => {
+    asked.current.abort?.abort()
+    asked.current.settling = false
     setText(value)
     if (phase === 'done') { setDone(null); show('idle') }
     // What was proposed is off the table; the rows stay until the new words are looked up.
