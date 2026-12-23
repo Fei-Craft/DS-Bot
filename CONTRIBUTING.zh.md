@@ -168,6 +168,8 @@ node scripts/build-link.mjs --check    # 校验 link.js
 npm run lint                           # oxlint
 ```
 
+开发时想更快得到反馈，可运行 `npm run test:changed`：它只跑当前 git 改动影响的顶层单元测试（读取暂存、未暂存和未跟踪的文件；`--base <ref>` 按 merge base 比较，`--list` 只列出选中的测试）。它沿静态 import 依赖图查找受影响的 `test/*.test.js`，遇到共享测试基础设施改动会回退到全部顶层单测。它只是本地辅助，不替代 `npm test`，CI 也不会运行它。
+
 改动涉及其他包时，同步运行对应检查：
 
 ```sh

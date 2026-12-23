@@ -287,7 +287,7 @@ export class CodeModeRegistry extends NativeToolRegistry {
     const captured = step === undefined ? undefined : this.stepBindings.get(step)
     if (captured !== undefined) return captured
     const entries = this.visibleTools(this.registrations(scope))
-      .filter(tool => tool.name !== 'run_code' && tool.name !== 'wait_for_script'
+      .filter(tool => tool.name !== 'run_code' && tool.name !== 'wait_for_script' && tool.name !== 'browser_exec'
         && (this.config.mode === 'code-only' || isProgramTool(tool, this.config.mode)))
     const bindings = new Map(entries.map(tool => [tool.name, tool]))
     if (step !== undefined) this.stepBindings.set(step, bindings)
