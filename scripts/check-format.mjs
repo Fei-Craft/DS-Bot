@@ -83,11 +83,17 @@ export function checkBuffer(relPath, buf, { staged = false, allowCrlf = false } 
   } else if (allowCrlf) {
     // Working-tree mode under core.autocrlf=true: Git converts LF blobs to CRLF
     // on checkout for text files without an explicit eol=lf attribute. Still reject
-    // bare CR line endings.
+    // bare CR line endings and mixed CRLF/LF line endings.
     const bareCr = text.search(/\r(?!\n)/)
     if (bareCr !== -1) {
       const crLine = text.slice(0, bareCr).split('\n').length
       violations.push({ file: normalized, line: crLine, rule: 'end_of_line', message: 'bare CR line ending found (end_of_line = lf)' })
+    } else if (text.includes('\r\n')) {
+      const bareLf = text.search(/(?<!\r)\n/)
+      if (bareLf !== -1) {
+        const lfLine = text.slice(0, bareLf).split('\n').length
+        violations.push({ file: normalized, line: lfLine, rule: 'end_of_line', message: 'mixed CRLF and LF line endings found (end_of_line = lf)' })
+      }
     }
   } else if (text.includes('\r')) {
     const crLine = text.slice(0, text.indexOf('\r')).split('\n').length

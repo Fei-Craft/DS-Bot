@@ -117,8 +117,11 @@ test('checkBuffer enforces .editorconfig rules, *.md/*.cmd modes, and Makefile/*
   assert.ok(emptyFile.some((v) => v.rule === 'insert_final_newline'))
 
   assert.deepEqual(checkBuffer('src/win-autocrlf.js', Buffer.from('const x = 1\r\n'), { allowCrlf: true }), [])
+  assert.deepEqual(checkBuffer('src/win-autocrlf-lf.js', Buffer.from('const x = 1\nconst y = 2\n'), { allowCrlf: true }), [])
   const autoCrlfBareCr = checkBuffer('src/win-autocrlf.js', Buffer.from('const x = 1\rconst y = 2\r\n'), { allowCrlf: true })
   assert.ok(autoCrlfBareCr.some((v) => v.rule === 'end_of_line'))
+  const autoCrlfMixed = checkBuffer('src/win-autocrlf.js', Buffer.from('const x = 1\r\nconst y = 2\n'), { allowCrlf: true })
+  assert.ok(autoCrlfMixed.some((v) => v.rule === 'end_of_line'))
 
   const tabIndent = checkBuffer('src/tab.js', Buffer.from('\tconst x = 1\n'))
   assert.ok(tabIndent.some((v) => v.rule === 'indent_style'))
@@ -275,6 +278,13 @@ test('full-tree check-format.mjs respects core.autocrlf=true without relaxing eo
   const wsRes = spawnSync(process.execPath, ['scripts/check-format.mjs'], { cwd: repo, encoding: 'utf8' })
   assert.notEqual(wsRes.status, 0, 'trailing whitespace must still fail under core.autocrlf=true')
   assert.match(`${wsRes.stdout}\n${wsRes.stderr}`, /trim_trailing_whitespace/)
+  writeFileSync(join(repo, 'src.js'), 'export const v = 1\r\n')
+
+  // Mixed CRLF and LF in the same working-tree file is rejected even under core.autocrlf=true.
+  writeFileSync(join(repo, 'src.js'), 'export const v = 1\r\nexport const w = 2\n')
+  const mixedRes = spawnSync(process.execPath, ['scripts/check-format.mjs'], { cwd: repo, encoding: 'utf8' })
+  assert.notEqual(mixedRes.status, 0, 'mixed CRLF and LF must fail under core.autocrlf=true')
+  assert.match(`${mixedRes.stdout}\n${mixedRes.stderr}`, /end_of_line/)
   writeFileSync(join(repo, 'src.js'), 'export const v = 1\r\n')
 
   // Files with explicit eol=lf in .gitattributes (*.sh) still reject CRLF.

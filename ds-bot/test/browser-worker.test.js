@@ -638,11 +638,8 @@ export const chromium = {
   assert.equal(existsSync(cookieFile), true, 'cookies.json must be flushed before session.close() resolves')
   const afterClose = JSON.parse(readFileSync(markerPath, 'utf8'))
   assert.equal(afterClose.closed, true, 'context.close() must finish before session.close() resolves')
-  const exitDeadline1 = Date.now() + 1_000
   let alive1 = true
-  while (Date.now() < exitDeadline1 && alive1) {
-    try { process.kill(pid1, 0); await new Promise(resolve => setTimeout(resolve, 25)) } catch { alive1 = false }
-  }
+  try { process.kill(pid1, 0) } catch { alive1 = false }
   assert.equal(alive1, false, 'worker child process must have exited before session.close() resolves')
 
   // 4. External Chromium close aborts session.signal AND terminates the worker process.
