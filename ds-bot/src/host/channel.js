@@ -896,10 +896,18 @@ export function install(rt) {
       })
     }
     if (body.appearance !== undefined || body.themes !== undefined) void rt.backgroundSweep()
+    let recycleBinCleanup
     if (body.deletedBotRetentionDays !== undefined && before.deletedBotRetentionDays !== state.prefs.deletedBotRetentionDays) {
-      await rt.purgeExpiredDeletedBots?.().catch(error => rt.warn('ds-bot: recycle bin cleanup after retention change failed: %s', error?.message ?? error))
+      try {
+        const res = await rt.purgeExpiredDeletedBots?.()
+        if (res !== undefined) recycleBinCleanup = { purged: res.purged ?? 0, skipped: res.skipped ?? 0, failed: false }
+      } catch (error) {
+        rt.warn('ds-bot: recycle bin cleanup after retention change failed: %s', error?.message ?? error)
+        recycleBinCleanup = { purged: 0, skipped: 0, failed: true }
+      }
     }
     if (body.defaultBotModel !== undefined) await rt.syncRoomSessions?.()
+    return recycleBinCleanup === undefined ? undefined : { recycleBinCleanup }
   }
 
   // The model new Bots start on when a create names none. It resolves now, so the
@@ -1203,10 +1211,13 @@ export function install(rt) {
         case 'duplicate-bot':
           await rt.load()
           return ok(await rt.duplicateBot(body.id))
-        case 'set-prefs':
+        case 'set-prefs': {
           await rt.load()
-          await setPrefs(body, requests, { remote })
-          return ok(state.prefs)
+          const prefResult = await setPrefs(body, requests, { remote })
+          return ok(prefResult?.recycleBinCleanup === undefined
+            ? state.prefs
+            : { ...state.prefs, recycleBinCleanup: prefResult.recycleBinCleanup })
+        }
         case 'exchange': {
           await rt.load()
           return ok(rt.exchangesOf(body.a, body.b))

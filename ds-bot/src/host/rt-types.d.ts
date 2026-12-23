@@ -1368,6 +1368,8 @@ export interface HostRuntime {
   purgeGroupTombstones: any
   /** @owner src/host/secrets.js */
   purgeRemovedRoomTombstones: any
+  /** @owner src/host/roster.js */
+  purgingBots: any
   /** @owner src/host/dsh-adapter.js */
   queryDeliveryStatus: any
   /** @owner src/host/im/index.js */

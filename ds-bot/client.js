@@ -2368,6 +2368,9 @@ var init_zh = __esm({
       "Expiring soon": "即将过期",
       "Keeping {days} days will permanently delete 1 Bot now.": "改为保留 {days} 天会立即永久删除 1 个 Bot。",
       "Keeping {days} days will permanently delete {count} Bots now.": "改为保留 {days} 天会立即永久删除 {count} 个 Bot。",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "已保存保留时长，但部分已过期 Bot 暂时无法删除，仍保留在「最近删除」中。",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "已保存保留时长。有 1 个已过期 Bot 暂时无法删除，仍保留在「最近删除」中。",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "已保存保留时长。有 {count} 个已过期 Bot 暂时无法删除，仍保留在「最近删除」中。",
       "{count} days left": "剩余 {count} 天",
       "Folder stays closed until restored": "恢复前文件夹保持封闭",
       "Instructions, memory, and chats saved": "已保留指令、记忆与对话记录",
@@ -6574,6 +6577,9 @@ var init_ja = __esm({
       "Expiring soon": "まもなく期限切れ",
       "Keeping {days} days will permanently delete 1 Bot now.": "保持期間を {days} 日にすると、1 件の Bot が今すぐ完全に削除されます。",
       "Keeping {days} days will permanently delete {count} Bots now.": "保持期間を {days} 日にすると、{count} 件の Bot が今すぐ完全に削除されます。",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "保持期間を保存しましたが、一部の期限切れ Bot を今すぐ削除できませんでした。「最近削除した項目」に残っています。",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "保持期間を保存しました。期限切れの Bot 1 件を今すぐ削除できなかったため、「最近削除した項目」に残っています。",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "保持期間を保存しました。期限切れの Bot {count} 件を今すぐ削除できなかったため、「最近削除した項目」に残っています。",
       "{count} days left": "残り {count} 日",
       "Folder stays closed until restored": "復元するまでフォルダは非公開のままです",
       "Instructions, memory, and chats saved": "指示・メモリ・チャット履歴を保存済み",
@@ -11337,6 +11343,9 @@ var init_ko = __esm({
       "Expiring soon": "곧 만료됨",
       "Keeping {days} days will permanently delete 1 Bot now.": "보관 기간을 {days}일로 줄이면 1개의 Bot이 지금 영구 삭제됩니다.",
       "Keeping {days} days will permanently delete {count} Bots now.": "보관 기간을 {days}일로 줄이면 {count}개의 Bot이 지금 영구 삭제됩니다.",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "보관 기간이 저장되었지만 일부 만료된 Bot을 지금 삭제하지 못했습니다. 최근 삭제된 항목에 남아 있습니다.",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "보관 기간이 저장되었습니다. 만료된 Bot 1개를 지금 삭제하지 못해 최근 삭제된 항목에 남아 있습니다.",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "보관 기간이 저장되었습니다. 만료된 Bot {count}개를 지금 삭제하지 못해 최근 삭제된 항목에 남아 있습니다.",
       "{count} days left": "{count}일 남음",
       "Folder stays closed until restored": "복원할 때까지 폴더가 비공개로 유지됩니다",
       "Instructions, memory, and chats saved": "지침, 메모리, 채팅 기록이 보관됨",
@@ -16103,6 +16112,9 @@ var init_es = __esm({
       "Expiring soon": "Expira pronto",
       "Keeping {days} days will permanently delete 1 Bot now.": "Conservar {days} días eliminará permanentemente 1 Bot ahora.",
       "Keeping {days} days will permanently delete {count} Bots now.": "Conservar {days} días eliminará permanentemente {count} Bots ahora.",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "Período de retención guardado, pero algunos Bots vencidos no se pudieron eliminar ahora. Permanecen en Eliminados recientemente.",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "Período de retención guardado. 1 Bot vencido no se pudo eliminar ahora y permanece en Eliminados recientemente.",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "Período de retención guardado. {count} Bots vencidos no se pudieron eliminar ahora y permanecen en Eliminados recientemente.",
       "{count} days left": "Quedan {count} días",
       "Folder stays closed until restored": "La carpeta permanece cerrada hasta restaurar",
       "Instructions, memory, and chats saved": "Instrucciones, memoria y chats guardados",
@@ -20827,6 +20839,9 @@ var init_fr = __esm({
       "Expiring soon": "Expire bientôt",
       "Keeping {days} days will permanently delete 1 Bot now.": "Conserver {days} jours supprimera définitivement 1 Bot maintenant.",
       "Keeping {days} days will permanently delete {count} Bots now.": "Conserver {days} jours supprimera définitivement {count} Bots maintenant.",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "Durée de conservation enregistrée, mais certains Bots expirés n’ont pas pu être supprimés maintenant. Ils restent dans Supprimés récemment.",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "Durée de conservation enregistrée. 1 Bot expiré n’a pas pu être supprimé maintenant et reste dans Supprimés récemment.",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "Durée de conservation enregistrée. {count} Bots expirés n’ont pas pu être supprimés maintenant et restent dans Supprimés récemment.",
       "{count} days left": "{count} jours restants",
       "Folder stays closed until restored": "Le dossier reste fermé jusqu’à la restauration",
       "Instructions, memory, and chats saved": "Instructions, mémoire et discussions conservées",
@@ -25590,6 +25605,9 @@ var init_de = __esm({
       "Expiring soon": "Läuft bald ab",
       "Keeping {days} days will permanently delete 1 Bot now.": "Bei {days} Tagen Aufbewahrung wird 1 Bot sofort endgültig gelöscht.",
       "Keeping {days} days will permanently delete {count} Bots now.": "Bei {days} Tagen Aufbewahrung werden {count} Bots sofort endgültig gelöscht.",
+      "Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted.": "Aufbewahrungsdauer gespeichert, aber einige abgelaufene Bots konnten jetzt nicht gelöscht werden. Sie bleiben in Zuletzt gelöscht.",
+      "Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.": "Aufbewahrungsdauer gespeichert. 1 abgelaufener Bot konnte jetzt nicht gelöscht werden und bleibt in Zuletzt gelöscht.",
+      "Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.": "Aufbewahrungsdauer gespeichert. {count} abgelaufene Bots konnten jetzt nicht gelöscht werden und bleiben in Zuletzt gelöscht.",
       "{count} days left": "Noch {count} Tage",
       "Folder stays closed until restored": "Ordner bleibt bis zur Wiederherstellung geschützt",
       "Instructions, memory, and chats saved": "Anweisungen, Speicher und Chats gesichert",
@@ -110399,13 +110417,34 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     return daysList.map((days) => ({ value: String(days), label: t("Keep {days} days", { days }) }));
   }, [retentionDays]);
   const now3 = Date.now();
+  const countExpiring = (days, at3) => {
+    const cutoff = at3 - days * RECYCLE_BIN_DAY_MS;
+    return deleted.filter((entry) => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff).length;
+  };
+  const livePendingCount = pendingRetention === null ? 0 : countExpiring(pendingRetention.days, now3);
+  (0, import_react106.useEffect)(() => {
+    if (pendingRetention === null) return;
+    if (pendingRetention.days === retentionDays || livePendingCount === 0) {
+      setPendingRetention(null);
+    }
+  }, [pendingRetention, retentionDays, livePendingCount]);
   const applyRetention = (nextDays) => {
     if (readOnly || busy !== null) return;
     setConfirmPurge(null);
     setConfirmEmpty(false);
     setPendingRetention(null);
     setBusy("retention");
-    void Promise.resolve(run2(actions.setPrefs({ deletedBotRetentionDays: nextDays }))).finally(() => setBusy(null));
+    void Promise.resolve(run2(actions.setPrefs({ deletedBotRetentionDays: nextDays }).then((res) => {
+      const cleanup = res?.recycleBinCleanup;
+      if (cleanup?.failed === true) {
+        actions.notice?.(t("Retention period saved, but some expired Bots could not be deleted now. They remain in Recently deleted."), { tone: "info" });
+      } else if (cleanup?.skipped > 0) {
+        actions.notice?.(
+          cleanup.skipped === 1 ? t("Retention period saved. 1 expired Bot could not be deleted now and remains in Recently deleted.") : t("Retention period saved. {count} expired Bots could not be deleted now and remain in Recently deleted.", { count: cleanup.skipped }),
+          { tone: "info" }
+        );
+      }
+    }))).finally(() => setBusy(null));
   };
   const handleRestore = (entry) => {
     if (readOnly || busy !== null) return;
@@ -110455,8 +110494,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
         const nextDays = Number(value);
         if (readOnly || busy !== null || !Number.isInteger(nextDays) || nextDays === retentionDays) return;
         if (nextDays < retentionDays) {
-          const cutoff = Date.now() - nextDays * RECYCLE_BIN_DAY_MS;
-          const expiringCount = deleted.filter((entry) => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff).length;
+          const expiringCount = countExpiring(nextDays, Date.now());
           if (expiringCount > 0) {
             setConfirmPurge(null);
             setConfirmEmpty(false);
@@ -110478,7 +110516,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
   return (0, import_react106.createElement)(
     SettingSection,
     { title, action: headerActions, settingId: "recently-deleted-bots" },
-    pendingRetention !== null ? (0, import_react106.createElement)(
+    pendingRetention !== null && livePendingCount > 0 ? (0, import_react106.createElement)(
       "div",
       { className: "bt-set-row bt-trash-row" },
       (0, import_react106.createElement)(
@@ -110487,7 +110525,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
         (0, import_react106.createElement)(
           "span",
           { className: "bt-set-hint bt-trash-meta" },
-          pendingRetention.count === 1 ? t("Keeping {days} days will permanently delete 1 Bot now.", { days: pendingRetention.days }) : t("Keeping {days} days will permanently delete {count} Bots now.", { days: pendingRetention.days, count: pendingRetention.count })
+          livePendingCount === 1 ? t("Keeping {days} days will permanently delete 1 Bot now.", { days: pendingRetention.days }) : t("Keeping {days} days will permanently delete {count} Bots now.", { days: pendingRetention.days, count: livePendingCount })
         )
       ),
       (0, import_react106.createElement)(
@@ -110503,7 +110541,14 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
           type: "button",
           className: "bt-soft bt-soft-sm bt-danger-btn",
           disabled: readOnly || busy !== null,
-          onClick: () => applyRetention(pendingRetention.days)
+          onClick: () => {
+            const currentCount = countExpiring(pendingRetention.days, Date.now());
+            if (currentCount > livePendingCount) {
+              setPendingRetention({ days: pendingRetention.days, count: currentCount });
+              return;
+            }
+            applyRetention(pendingRetention.days);
+          }
         }, t("Confirm"))
       )
     ) : null,

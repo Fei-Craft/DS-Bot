@@ -261,8 +261,19 @@ export function install(rt) {
         try {
           await stat(targetArchive)
         } catch (error) {
-          if (error?.code === 'ENOENT') return true
-          throw error
+          if (error?.code !== 'ENOENT') throw error
+          // If the Bot's active memory folder still exists on disk (e.g. another host moved it
+          // during an uncommitted restore that is rolling back), refuse to drop the recycle bin
+          // record so the rolled-back archive cannot become orphaned.
+          if (botId !== undefined) {
+            try {
+              await stat(dirOf(ownScope(botId)))
+              return false
+            } catch (activeError) {
+              if (activeError?.code !== 'ENOENT') throw activeError
+            }
+          }
+          return true
         }
         await rm(targetArchive, { recursive: true, force: true })
         return true
@@ -1949,8 +1960,19 @@ export function install(rt) {
       } catch (error) {
         // Only ENOENT means the directory is already gone; EACCES/EPERM/EIO must fail purge
         // so the recycle bin entry stays intact for retry.
-        if (error?.code === 'ENOENT') return true
-        throw error
+        if (error?.code !== 'ENOENT') throw error
+        // If the Bot's active memory folder still exists on disk (e.g. another host moved it
+        // during an uncommitted restore that is rolling back), refuse to drop the recycle bin
+        // record so the rolled-back archive cannot become orphaned.
+        if (botId !== undefined) {
+          try {
+            await stat(dirOf(ownScope(botId)))
+            return false
+          } catch (activeError) {
+            if (activeError?.code !== 'ENOENT') throw activeError
+          }
+        }
+        return true
       }
       await rm(targetArchive, { recursive: true, force: true })
       return true

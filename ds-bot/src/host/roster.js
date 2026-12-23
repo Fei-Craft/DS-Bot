@@ -2278,6 +2278,7 @@ export function install(rt) {
           ...(avatarImageFile === undefined ? {} : { avatarImageFile }),
         }
         delete state.bots[id]
+        state.deletedBots = [...(state.deletedBots ?? []).filter(entry => entry.id !== id), deletedRecord]
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
         const noteCleanups = [rt.deleteSegmentNotes?.([...parts])]
@@ -2340,8 +2341,13 @@ export function install(rt) {
         await Promise.allSettled(noteCleanups)
         await rt.forgetBotRoomReports?.(id, touched)
           .catch(error => rt.warn('ds-bot: cleaning group reports for deleted Bot %s failed: %s', bot.name, error))
-        await followMemberNames(touched)
-        await rt.forgetBotSecrets(id)
+        let cleanupError
+        try {
+          await followMemberNames(touched)
+          await rt.forgetBotSecrets(id)
+        } catch (error) {
+          cleanupError = error
+        }
         const archivePath = await archived
         if (archivePath !== undefined) deletedRecord.archivePath = archivePath
         if (closedArchive !== undefined) {
@@ -2349,7 +2355,7 @@ export function install(rt) {
           if (archivePath !== undefined) closedArchive.archivePath = archivePath
           delete closedArchive.archiving
         }
-        state.deletedBots = [...(state.deletedBots ?? []).filter(entry => entry.id !== id), deletedRecord]
+        if (cleanupError !== undefined) throw cleanupError
         const failed = await saveForDelete()
         for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
         // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
@@ -2459,7 +2465,7 @@ export function install(rt) {
       const purged = purgedEntries.get(item.id)
       if (purged === undefined || item.archivePath === undefined) return item
       if (purged.archivePath !== undefined && item.archivePath !== purged.archivePath) return item
-      cleared.set(item.id, item.archivePath)
+      cleared.set(item.id, item)
       const { archivePath: _purged, ...rest } = item
       return rest
     })
@@ -2467,12 +2473,19 @@ export function install(rt) {
   }
 
   function restoreClearedPrivateArchivePaths(cleared) {
-    if (!Array.isArray(state.privateArchives) || cleared.size === 0) return
-    state.privateArchives = state.privateArchives.map((item) => {
-      const prevPath = cleared.get(item.id)
-      if (prevPath === undefined || item.archivePath !== undefined) return item
-      return { ...item, archivePath: prevPath }
+    if (cleared.size === 0) return
+    const current = Array.isArray(state.privateArchives) ? state.privateArchives : []
+    const seen = new Set()
+    const restored = current.map((item) => {
+      seen.add(item.id)
+      const prevItem = cleared.get(item.id)
+      if (prevItem === undefined || item.archivePath !== undefined) return item
+      return { ...item, archivePath: prevItem.archivePath }
     })
+    for (const [id, prevItem] of cleared) {
+      if (!seen.has(id)) restored.push(prevItem)
+    }
+    state.privateArchives = restored
   }
 
   async function restoreBot(id) {
@@ -2686,28 +2699,35 @@ export function install(rt) {
   }
 
   async function purgeExpiredDeletedBots(now = Date.now()) {
-    if (rt.readOnly?.() !== undefined) return { purged: 0 }
+    if (rt.readOnly?.() !== undefined) return { purged: 0, skipped: 0 }
     const entries = state.deletedBots ?? []
-    if (entries.length === 0) return { purged: 0 }
+    if (entries.length === 0) return { purged: 0, skipped: 0 }
     const cutoff = now - retentionDays() * DAY_MS
     const expired = entries.filter(entry => !Number.isFinite(entry.deletedAt) || entry.deletedAt <= cutoff)
-    if (expired.length === 0) return { purged: 0 }
+    if (expired.length === 0) return { purged: 0, skipped: 0 }
     const purgedEntries = new Map()
     const claimedIds = new Set()
+    let skipped = 0
     try {
       for (const entry of expired) {
-        if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) continue
+        if (deleting.has(entry.id) || restoring.has(entry.id) || purging.has(entry.id)) {
+          skipped += 1
+          continue
+        }
         purging.add(entry.id)
         claimedIds.add(entry.id)
         const current = (state.deletedBots ?? []).find(item => item.id === entry.id)
         if (current !== entry) continue
         if (entry.archivePath !== undefined && typeof rt.purgeBotMemory === 'function') {
           const purged = await rt.purgeBotMemory(entry.archivePath, entry.id)
-          if (!purged) continue
+          if (!purged) {
+            skipped += 1
+            continue
+          }
         }
         purgedEntries.set(entry.id, entry)
       }
-      if (purgedEntries.size === 0) return { purged: 0 }
+      if (purgedEntries.size === 0) return { purged: 0, skipped }
       state.deletedBots = (state.deletedBots ?? []).filter(item => purgedEntries.get(item.id) !== item)
       const clearedArchives = clearPurgedPrivateArchivePaths(purgedEntries)
       try {
@@ -2727,7 +2747,7 @@ export function install(rt) {
     } finally {
       for (const id of claimedIds) purging.delete(id)
     }
-    return { purged: purgedEntries.size }
+    return { purged: purgedEntries.size, skipped }
   }
 
   const deletedBotsView = () => [...(state.deletedBots ?? [])]
@@ -2817,7 +2837,7 @@ export function install(rt) {
     ensureWorkspace, keepTeamFolder, createSession, createBot, duplicateBot, updateBot, setFlags,
     agentPresetRows, agentPresetFits: presetFits, botPresetOf, resolveOwnedPreset, presetProblem,
     saveSection, reorderSections, reorderPinned, deleteSection, deleteEmptySection, sectionEntryCounts,
-    roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, deletingRooms,
+    roomBusy, autoRoomName, retitleRoom, createRoom, updateRoom, deleteRoom, deletingBots: deleting, purgingBots: purging, deletingRooms,
     addRoomTodo, setRoomTodoDone, removeRoomTodo, clearDoneRoomTodos,
     setMain, deleteBot, restoreBot, purgeDeletedBot, emptyDeletedBots, purgeExpiredDeletedBots, deletedBotsView, bootstrap, releaseKickoff, greetingOut, holdKickoffAgain, clearSentKickoff, userWrote, userAnswered,
   })

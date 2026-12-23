@@ -1313,5 +1313,163 @@ test('same-process restore clears in-process delete tombstones via onBotRestore'
   assert.equal(existsSync(join(host.home, 'side', 'helper.json')), true, 'restored Bot side chat must persist to disk')
 })
 
+test('purgeBotMemory refuses ENOENT purge when active Bot memory folder exists on disk', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: 'Assist', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  const activeDir = join(host.home, 'memory', 'bots', 'helper')
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# in-flight restore\n')
+
+  await host.rt.deleteBot('helper')
+  const deletedEntry = host.rt.state.deletedBots.find(e => e.id === 'helper')
+  assert.ok(deletedEntry?.archivePath, 'deleteBot must archive memory')
+
+  // Simulate Host A having moved archive -> bots/helper before losing the write lock.
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# restored on disk\n')
+  rmSync(deletedEntry.archivePath, { recursive: true, force: true })
+
+  // Host B's purge must refuse rather than treating ENOENT as success and orphaning the rollback.
+  await assert.rejects(
+    () => host.rt.purgeDeletedBot('helper'),
+    /Could not permanently delete archived memory/,
+  )
+  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'helper'), true, 'recycle bin entry must stay intact while active dir exists')
+
+  // Once the active dir is gone (no in-flight restore), ENOENT purge succeeds cleanly.
+  rmSync(activeDir, { recursive: true, force: true })
+  await host.rt.purgeDeletedBot('helper')
+  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'helper'), false, 'recycle bin entry should purge once both archive and active dirs are absent')
+})
+
+test('releaseArchive is blocked while purgeDeletedBot is saving and rollback keeps privateArchives intact', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-priv-purge-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      secret: { id: 'secret', name: 'Secret', role: '', instructions: 'Vault', private: true, workDir, capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  await host.rt.deleteBot('secret')
+  assert.equal(host.rt.state.privateArchives.some(e => e.id === 'secret'), true)
+
+  let releaseAttempted = false
+  let releaseRejected = false
+  const origSave = host.rt.save
+  host.rt.save = async (opts) => {
+    if (!releaseAttempted) {
+      releaseAttempted = true
+      try {
+        await host.rt.releaseArchive('secret')
+      } catch (error) {
+        releaseRejected = /Recently deleted/i.test(error?.message ?? '')
+      }
+      throw new Error('simulated save failure during purge')
+    }
+    return origSave(opts)
+  }
+
+  await assert.rejects(() => host.rt.purgeDeletedBot('secret'), /simulated save failure/)
+  host.rt.save = origSave
+
+  assert.equal(releaseRejected, true, 'releaseArchive must reject while purgeDeletedBot is saving')
+  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'secret'), true, 'deletedBots entry must be restored after purge save failure')
+  assert.equal(host.rt.state.privateArchives.some(e => e.id === 'secret'), true, 'privateArchives entry must stay intact after purge save failure')
+})
+
+test('deleteBot keeps private Bot protected in deletedBots if forgetBotSecrets throws mid-delete', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'ds-bot-priv-fail-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      vault: { id: 'vault', name: 'Vault', role: '', instructions: 'Secret', private: true, workDir, capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  const botMemDir = join(host.home, 'memory', 'bots', 'vault')
+  mkdirSync(botMemDir, { recursive: true })
+  writeFileSync(join(botMemDir, 'MEMORY.md'), '# vault memory\n')
+
+  const origForget = host.rt.forgetBotSecrets
+  host.rt.forgetBotSecrets = async () => {
+    throw new Error('simulated secrets.json write failure')
+  }
+
+  await assert.rejects(() => host.rt.deleteBot('vault'), /simulated secrets\.json write failure/)
+  host.rt.forgetBotSecrets = origForget
+
+  const deletedEntry = host.rt.state.deletedBots.find(e => e.id === 'vault')
+  assert.ok(deletedEntry, 'deletedRecord must remain in state.deletedBots after forgetBotSecrets failure')
+  assert.ok(deletedEntry.archivePath, 'archived memory path must still be recorded on deletedRecord')
+  const pa = host.rt.state.privateArchives.find(e => e.id === 'vault')
+  assert.ok(pa && pa.archiving !== true, 'privateArchives must stay recorded with archiving cleared')
+  await assert.rejects(
+    () => host.rt.releaseArchive('vault'),
+    /Recently deleted/i,
+    'releaseArchive must remain blocked while Bot is in deletedBots after mid-delete failure',
+  )
+})
+
+test('set-prefs returns recycleBinCleanup summary including skipped count when expired entry fails purge', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      old1: { id: 'old1', name: 'Old1', role: '', instructions: '', capabilities: [], packs: [] },
+      old2: { id: 'old2', name: 'Old2', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+
+  await host.rt.load()
+  for (const id of ['old1', 'old2']) {
+    const dir = join(host.home, 'memory', 'bots', id)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'MEMORY.md'), `# ${id}\n`)
+    await host.rt.deleteBot(id)
+  }
+
+  const tenDaysAgo = Date.now() - 10 * 24 * 60 * 60 * 1000
+  for (const entry of host.rt.state.deletedBots) entry.deletedAt = tenDaysAgo
+  await host.rt.save()
+
+  const origPurge = host.rt.purgeBotMemory
+  host.rt.purgeBotMemory = async (archivePath, botId) => {
+    if (botId === 'old2') return false
+    return origPurge(archivePath, botId)
+  }
+
+  const res = await host.call('set-prefs', { deletedBotRetentionDays: 7 })
+  host.rt.purgeBotMemory = origPurge
+
+  assert.equal(res.ok, true)
+  assert.deepEqual(res.value.recycleBinCleanup, { purged: 1, skipped: 1, failed: false })
+  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'old1'), false, 'old1 must be purged')
+  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'old2'), true, 'old2 must remain in Recently deleted when skipped')
+})
+
 
 
