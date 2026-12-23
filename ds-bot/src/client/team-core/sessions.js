@@ -555,14 +555,18 @@ export function createSessionStore({
       for (const id of keys) if (keep(id)) next[id] = state[id]
       return next
     })
-    for (const id of turnFactsBySession.keys()) if (!keep(id)) turnFactsBySession.delete(id)
-    for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id)
-    for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id)
-    for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id)
-    for (const id of Array.from(evictedConfirmedSeqBySession.keys())) if (!keep(id)) evictedConfirmedSeqBySession.delete(id)
-    for (const id of Array.from(maxConfirmedUserSeqBySession.keys())) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id)
-    for (const id of Array.from(lastFeedReplySeq.keys())) if (!keep(id)) lastFeedReplySeq.delete(id)
-    for (const id of Array.from(lastGroupNoticeSeq.keys())) if (!keep(id)) lastGroupNoticeSeq.delete(id)
+    for (const map of [
+      turnFactsBySession,
+      closingRepliesBySession,
+      lastFeedMessageCursor,
+      confirmedUsersBySession,
+      evictedConfirmedSeqBySession,
+      maxConfirmedUserSeqBySession,
+      lastFeedReplySeq,
+      lastGroupNoticeSeq,
+    ]) {
+      for (const id of map.keys()) if (!keep(id)) map.delete(id)
+    }
     for (const id of Array.from(streamingReply)) {
       if (!keep(id)) {
         streamingReply.delete(id)

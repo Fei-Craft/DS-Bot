@@ -30804,12 +30804,12 @@ function shareByIdList(nextList, prevList, prevById) {
   if (!Array.isArray(nextList)) return [];
   if (!Array.isArray(prevList) || !prevById) return nextList;
   let allSame = nextList.length === prevList.length;
-  const out = Array.from({ length: nextList.length });
+  const out = [];
   for (let i = 0; i < nextList.length; i += 1) {
     const item = nextList[i];
     const prev = item?.id !== void 0 ? prevById[item.id] : void 0;
     const kept = prev !== void 0 && deepEqual(item, prev) ? prev : item;
-    out[i] = kept;
+    out.push(kept);
     if (allSame && kept !== prevList[i]) allSame = false;
   }
   return allSame ? prevList : out;
@@ -38351,14 +38351,18 @@ ${text}`, seq });
       for (const id of keys) if (keep(id)) next[id] = state[id];
       return next;
     });
-    for (const id of turnFactsBySession.keys()) if (!keep(id)) turnFactsBySession.delete(id);
-    for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id);
-    for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id);
-    for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id);
-    for (const id of Array.from(evictedConfirmedSeqBySession.keys())) if (!keep(id)) evictedConfirmedSeqBySession.delete(id);
-    for (const id of Array.from(maxConfirmedUserSeqBySession.keys())) if (!keep(id)) maxConfirmedUserSeqBySession.delete(id);
-    for (const id of Array.from(lastFeedReplySeq.keys())) if (!keep(id)) lastFeedReplySeq.delete(id);
-    for (const id of Array.from(lastGroupNoticeSeq.keys())) if (!keep(id)) lastGroupNoticeSeq.delete(id);
+    for (const map of [
+      turnFactsBySession,
+      closingRepliesBySession,
+      lastFeedMessageCursor,
+      confirmedUsersBySession,
+      evictedConfirmedSeqBySession,
+      maxConfirmedUserSeqBySession,
+      lastFeedReplySeq,
+      lastGroupNoticeSeq
+    ]) {
+      for (const id of map.keys()) if (!keep(id)) map.delete(id);
+    }
     for (const id of Array.from(streamingReply)) {
       if (!keep(id)) {
         streamingReply.delete(id);
@@ -111205,15 +111209,11 @@ function planRows(items, catalog) {
   return rows2;
 }
 var plain = (text) => String(text ?? "").toLowerCase().trim();
-var isLatin = (text) => {
-  if (!text) return false;
-  for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) > 127) return false;
-  return true;
-};
+var LATIN = /^[^\u0080-\uffff]+$/;
 var ASK = /^(?:please\s+)?(?:turn\s+(?:on|off)|switch\s+(?:on|off|to)|enable|disable|set|change|make|use|show|hide|open|add)\s+(?:(?:the|my)\s+)?/i;
 var FIGURE = /\s*\d[\d.]*\s*(?:%|px|像素|号|倍)?$/;
 var COMMON = /* @__PURE__ */ new Set(["system", "standard", "normal", "full", "off", "custom", "stable"]);
-var names = (clause, word) => word.length >= 2 && (isLatin(word) ? new RegExp(`(?:^|[^a-z0-9])${word.replace(/[^a-z0-9 ]/g, "\\$&")}(?:$|[^a-z0-9])`).test(clause) : clause.includes(word));
+var names = (clause, word) => word.length >= 2 && (LATIN.test(word) ? new RegExp(`(?:^|[^a-z0-9])${word.replace(/[^a-z0-9 ]/g, "\\$&")}(?:$|[^a-z0-9])`).test(clause) : clause.includes(word));
 var byValue = (clause, controls2) => [...controls2.values()].filter((control) => control.kind === "choice" && control.options.some(([id, label]) => !COMMON.has(id) && (names(clause, plain(label)) || names(clause, plain(id))))).map((control) => control.id);
 function previewRows(text, context, catalog, limit = PREVIEW_ROWS) {
   const rows2 = [];

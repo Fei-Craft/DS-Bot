@@ -276,18 +276,14 @@ export function planRows(items, catalog) {
 }
 
 const plain = text => String(text ?? '').toLowerCase().trim()
-const isLatin = text => {
-  if (!text) return false
-  for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) > 0x7f) return false
-  return true
-}
+const LATIN = /^[^\u0080-\uffff]+$/
 // "Turn off animations": what to do is the model's to read; the rest says where.
 const ASK = /^(?:please\s+)?(?:turn\s+(?:on|off)|switch\s+(?:on|off|to)|enable|disable|set|change|make|use|show|hide|open|add)\s+(?:(?:the|my)\s+)?/i
 const FIGURE = /\s*\d[\d.]*\s*(?:%|px|像素|号|倍)?$/
 // "Switch to dark" and "换成月光" name a value, not a setting: the choice that has it counts.
 // Values that many settings share say nothing on their own.
 const COMMON = new Set(['system', 'standard', 'normal', 'full', 'off', 'custom', 'stable'])
-const names = (clause, word) => word.length >= 2 && (isLatin(word) ? new RegExp(`(?:^|[^a-z0-9])${word.replace(/[^a-z0-9 ]/g, '\\$&')}(?:$|[^a-z0-9])`).test(clause) : clause.includes(word))
+const names = (clause, word) => word.length >= 2 && (LATIN.test(word) ? new RegExp(`(?:^|[^a-z0-9])${word.replace(/[^a-z0-9 ]/g, '\\$&')}(?:$|[^a-z0-9])`).test(clause) : clause.includes(word))
 const byValue = (clause, controls) => [...controls.values()]
   .filter(control => control.kind === 'choice' && control.options.some(([id, label]) => !COMMON.has(id) && (names(clause, plain(label)) || names(clause, plain(id)))))
   .map(control => control.id)
