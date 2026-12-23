@@ -169,6 +169,8 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
         PR_NUMBER: '',
         PR_FULL_PACKAGE: 'false',
         PR_HOTFIX: 'false',
+        PR_DRAFT: '',
+        FORCE_FULL: '',
         GH_TOKEN: '',
         GH_REPO: '',
         ...envOverrides,
@@ -188,7 +190,94 @@ function runClassifier(workflowFile, filesChanged, envOverrides = {}, { baseFile
   }
 }
 
+function runResultCheck({ results = {}, outputs = {} } = {}) {
+  const wf = loadWorkflow('test.yml')
+  const step = wf.jobs.result.steps.find((s) => s.name === 'Verify required checks')
+  assert.ok(step?.run, 'test.yml: missing result verification step')
+
+  const env = { ...process.env }
+  for (const [key, raw] of Object.entries(step.env || {})) {
+    const expr = String(raw).trim()
+    const match = /^\$\{\{\s*needs\.([\w-]+)\.(result|outputs\.[\w-]+)\s*\}\}$/u.exec(expr)
+    assert.ok(match, `unexpected result env expression for ${key}: ${expr}`)
+    if (match[2] === 'result') {
+      env[key] = results[match[1]] ?? (match[1] === 'changes' || match[1] === 'scan' ? 'success' : 'skipped')
+    } else {
+      env[key] = String(outputs[match[2].slice('outputs.'.length)] ?? 'false')
+    }
+  }
+  const res = spawnSync(BASH_EXE, ['-c', step.run], { encoding: 'utf8', env })
+  return { status: res.status, text: `${res.stdout || ''}\n${res.stderr || ''}` }
+}
+
 describe('CI workflow separation and path classification', () => {
+  it('only updates the nightly Docker tag after verifying the existing revision or its absence', (t) => {
+    if (spawnSync(BASH_EXE, ['-c', 'command -v jq'], { stdio: 'ignore' }).status !== 0) {
+      t.skip('jq is required to run the Docker publish step locally')
+      return
+    }
+    const { run } = loadWorkflow('publish-docker.yml').jobs['publish-docker'].steps.find((s) => s.name === 'Publish the tested image')
+    const mocks = String.raw`
+      docker() {
+        if [[ "$1" == login ]]; then cat >/dev/null; fi
+        if [[ "$1" == push ]]; then printf 'push %s\n' "$2"; fi
+      }
+      gh() {
+        if [[ "$2" == *"...dev" ]]; then echo ahead; else echo "$COMPARE"; fi
+      }
+      curl() {
+        local url
+        for url in "$@"; do :; done
+        case "$url" in
+          */token*) [[ "$SCENARIO" != token-failure ]] || return 22; echo '{"token":"test-token"}' ;;
+          */manifests/dev)
+            while [[ "$1" != -o ]]; do shift; done
+            printf '%s' "$MANIFEST" > "$2"
+            [[ "$SCENARIO" != transport-failure ]] || return 56
+            printf '%s' "$HTTP_STATUS"
+            ;;
+          */blobs/*) [[ "$SCENARIO" != blob-failure ]] || return 22; printf '%s' "$CONFIG" ;;
+          *) return 99 ;;
+        esac
+      }
+    `
+    const sha = 'a'.repeat(40)
+    const manifest = JSON.stringify({ config: { digest: `sha256:${'b'.repeat(64)}` } })
+    const config = JSON.stringify({ config: { Labels: { 'org.opencontainers.image.revision': 'c'.repeat(40) } } })
+    for (const [scenario, overrides, succeeds, publishesDev] of [
+      ['first publish', { HTTP_STATUS: '404', MANIFEST: '{"errors":[{"code":"MANIFEST_UNKNOWN"}]}' }, true, true],
+      ['forward publish', {}, true, true],
+      ['older rerun', { COMPARE: 'behind' }, true, false],
+      ['token-failure', {}, false, false],
+      ['transport-failure', {}, false, false],
+      ['blob-failure', {}, false, false],
+      ['registry error', { HTTP_STATUS: '503' }, false, false],
+      ['ambiguous 404', { HTTP_STATUS: '404', MANIFEST: '{"errors":[{"code":"NAME_UNKNOWN"}]}' }, false, false],
+      ['unexpected manifest', { MANIFEST: '{"manifests":[]}' }, false, false],
+      ['missing revision', { CONFIG: '{}' }, false, false],
+    ]) {
+      const result = spawnSync(BASH_EXE, ['-c', `${mocks}\n${run}`], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GH_TOKEN: 'test-token',
+          GHCR_ACTOR: 'test',
+          GHCR_REPOSITORY: 'Fei-Craft/DS-Bot',
+          GHCR_BRANCH: 'dev',
+          GHCR_SHA: sha,
+          SCENARIO: scenario,
+          HTTP_STATUS: '200',
+          MANIFEST: manifest,
+          CONFIG: config,
+          COMPARE: 'ahead',
+          ...overrides,
+        },
+      })
+      assert.equal(result.status === 0, succeeds, `${scenario}: ${result.stdout}${result.stderr}`)
+      assert.equal(result.stdout.includes('push ghcr.io/fei-craft/ds-bot:dev'), publishesDev, scenario)
+    }
+  })
+
   it('parses all workflow files and enforces cache isolation, sharding, macOS Intel gate, isolated PR merge guard, and release workflows', () => {
     const testWf = loadWorkflow('test.yml')
     const pkgWf = loadWorkflow('package.yml')
@@ -215,7 +304,10 @@ describe('CI workflow separation and path classification', () => {
     assert.deepEqual(fullLabelWf.on.pull_request.types, ['labeled'])
     assert.equal(fullLabelWf.jobs.package.uses, './.github/workflows/package.yml')
     assert.equal(fullLabelWf.jobs.package.with.force_full, true)
-    assert.match(String(testWf.concurrency?.group || ''), /test-nightly-dev/, 'test.yml must isolate schedule nightly concurrency lane from push:main')
+    const publishWf = loadWorkflow('publish-docker.yml')
+    assert.match(String(publishWf.concurrency?.group || ''), /test-nightly-dev/, 'publish-docker.yml must isolate the schedule nightly lane from push:main')
+    assert.equal(publishWf.concurrency?.['cancel-in-progress'], false, 'main push and nightly publish must run to completion')
+    assert.match(String(testWf.concurrency?.group || ''), /test-called-/, 'test.yml must not join the caller publish lane for schedule or push:main')
     assert.match(String(testWf.concurrency?.group || ''), /test-dispatch-/, 'test.yml must isolate workflow_dispatch concurrency lane from push:dev/main')
     assert.match(String(testWf.concurrency?.['cancel-in-progress'] || ''), /refs\/heads\/dev/, 'test.yml must cancel superseded dev pushes')
     assert.match(String(pkgWf.concurrency?.group || ''), /inputs\.force_full/, 'package.yml must isolate forced full-package concurrency lane')
@@ -346,25 +438,37 @@ describe('CI workflow separation and path classification', () => {
       }
     }
 
-    // docker stamps revision metadata; publish-docker stays strictly gated on docker + result
-    // success, keeps exact tip check on main, and advances :dev monotonically without rollback.
+    // docker stamps revision metadata. Publish lives in publish-docker.yml so a pull_request
+    // caller of test.yml never needs packages: write. It stays gated on docker + result
+    // success, keeps the exact tip check on main, and advances :dev without rollback.
     const prodBuild = testWf.jobs.docker.steps.find((s) => s.name === 'Build production image')
     assert.match(String(prodBuild?.with?.labels || ''), /org\.opencontainers\.image\.revision=\$\{\{\s*steps\.build-meta\.outputs\.sha\s*\}\}/)
-    const pub = testWf.jobs['publish-docker']
-    assert.deepEqual([...pub.needs].sort(), ['docker', 'result'])
-    assert.match(String(pub.if || ''), /needs\.docker\.result == 'success'/)
-    assert.match(String(pub.if || ''), /needs\.result\.result == 'success'/)
+    assert.equal(testWf.jobs['publish-docker'], undefined, 'test.yml must not grant packages: write')
+    assert.equal(testWf.on.schedule, undefined, 'the nightly trigger lives on publish-docker.yml')
+    assert.deepEqual(testWf.on.push.branches, ['dev'])
+    const pub = publishWf.jobs['publish-docker']
+    assert.deepEqual([...pub.needs].sort(), ['test'])
+    assert.equal(publishWf.jobs.test.uses, './.github/workflows/test.yml')
+    assert.equal(publishWf.jobs.test.secrets?.SCAN_EXTRA_PATTERNS, '${{ secrets.SCAN_EXTRA_PATTERNS }}')
+    assert.notEqual(publishWf.jobs.test.secrets, 'inherit')
+    assert.match(String(pub.if || ''), /needs\.test\.result == 'success'/)
+    assert.match(String(pub.if || ''), /needs\.test\.outputs\.image_uploaded == 'true'/)
+    assert.doesNotMatch(String(pub.if || ''), /docker_result|result_result/)
     assert.match(String(pub.if || ''), /github\.repository == 'Fei-Craft\/DS-Bot'/)
     assert.match(String(pub.if || ''), /refs\/heads\/main/)
     assert.match(String(pub.if || ''), /github\.event_name == 'schedule'/)
+    assert.equal(pub.permissions?.packages, 'write')
+    assert.equal(publishWf.on.pull_request, undefined, 'fork pull requests must not be able to start the publish workflow')
+    assert.deepEqual(publishWf.on.push.branches, ['main'])
+    assert.deepEqual(publishWf.on.schedule, [{ cron: '0 19 * * *' }])
     const pubStep = pub.steps.find((s) => s.name === 'Publish the tested image')
-    assert.equal(pubStep?.env?.GHCR_BRANCH, '${{ needs.docker.outputs.image_branch }}')
-    assert.equal(pubStep?.env?.GHCR_SHA, '${{ needs.docker.outputs.image_sha }}')
+    assert.equal(pubStep?.env?.GHCR_BRANCH, '${{ needs.test.outputs.image_branch }}')
+    assert.equal(pubStep?.env?.GHCR_SHA, '${{ needs.test.outputs.image_sha }}')
     assert.match(String(pubStep?.run || ''), /compare\/\$GHCR_SHA\.\.\.dev/)
     assert.match(String(pubStep?.run || ''), /compare\/\$current_sha\.\.\.\$GHCR_SHA/)
 
-    // Every non-publish job in test.yml is checked by Test result.
-    const testJobs = Object.keys(testWf.jobs).filter((k) => k !== 'result' && k !== 'publish-docker')
+    // Every job in test.yml is checked by Test result.
+    const testJobs = Object.keys(testWf.jobs).filter((k) => k !== 'result')
     assert.deepEqual([...testWf.jobs.result.needs].sort(), [...testJobs].sort())
 
     // Every job in package.yml is checked by Package result.
@@ -1001,9 +1105,14 @@ describe('CI workflow separation and path classification', () => {
       '.github/workflows/release.yml',
       '.github/workflows/alpha-release.yml',
       '.github/workflows/cut-release.yml',
+      '.github/workflows/run-draft.yml',
+      '.github/workflows/publish-docker.yml',
       '.github/workflows/release-auto-fixes.yml',
       '.github/workflows/issue-housekeeping.yml',
+      '.agents/skills/issue-triage/scripts/snapshot.mjs',
       'scripts/alpha-version.mjs',
+      'scripts/check-docs.mjs',
+      'scripts/check-pr-hygiene.mjs',
       'scripts/check-release-milestone.mjs',
       'scripts/release-auto-fixes.mjs',
       'scripts/issue-housekeeping.mjs',
@@ -1718,5 +1827,200 @@ describe('CI workflow separation and path classification', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
+  })
+})
+
+describe('draft pull request light mode and manual draft full runs', () => {
+  it('exposes the force_full workflow_call input, gates all 12 heavy jobs on draft_light, and keeps the required Test result contract', () => {
+    const wf = loadWorkflow('test.yml')
+
+    assert.deepEqual(wf.on.pull_request.types, ['opened', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft'])
+    assert.ok(!wf.on.pull_request.types.includes('labeled'), 'the Test workflow must not subscribe to labeled events')
+    assert.equal(wf.on.workflow_call?.inputs?.force_full?.type, 'boolean')
+    assert.equal(wf.on.workflow_call.inputs.force_full.default, false)
+    assert.equal(wf.on.workflow_call.inputs.force_full.required, false)
+
+    assert.match(String(wf.jobs.changes.outputs.draft_light), /steps\.filter\.outputs\.draft_light/)
+    assert.match(String(wf.concurrency.group), /inputs\.force_full/, 'force_full must get its own concurrency lane')
+    assert.match(String(wf.concurrency.group), /test-draft-full-/, 'force_full must not share the normal test-{ref} lane')
+    assert.doesNotMatch(String(wf.concurrency.group), /github\.event_name == 'workflow_call'/, 'workflow_call keeps the caller event_name; judge inputs.force_full directly')
+    assert.match(String(wf.concurrency['cancel-in-progress']), /inputs\.force_full/)
+    assert.doesNotMatch(String(wf.concurrency['cancel-in-progress']), /github\.event_name == 'workflow_call'/)
+    assert.doesNotMatch(String(wf.jobs.result.name), /github\.event_name == 'workflow_call'/)
+
+    const heavyJobs = Object.keys(wf.jobs)
+      .filter((jobId) => !['changes', 'scan', 'result', 'publish-docker', 'warm-windows-harness'].includes(jobId))
+      .sort()
+    assert.equal(heavyJobs.length, 12)
+    for (const jobId of heavyJobs) {
+      assert.match(
+        String(wf.jobs[jobId].if || ''),
+        /needs\.changes\.outputs\.draft_light != 'true'/,
+        `test.yml job ${jobId} must be gated off in draft light mode`,
+      )
+    }
+
+    const resultName = String(wf.jobs.result.name)
+    assert.match(resultName, /inputs\.force_full/)
+    assert.match(resultName, /Draft full test result/)
+    assert.match(resultName, /Test result/)
+    assert.match(String(wf.jobs.result.steps[0].env.DRAFT_LIGHT), /needs\.changes\.outputs\.draft_light/)
+    const resultRun = String(wf.jobs.result.steps[0].run)
+    assert.match(resultRun, /DRAFT_LIGHT.*draft light/isu)
+    assert.ok(resultRun.indexOf('check "changes" "true" "$CHANGES_RESULT"') < resultRun.indexOf('if [ "$DRAFT_LIGHT" = "true" ]'))
+    assert.ok(resultRun.indexOf('check "scan" "true" "$SCAN_RESULT"') < resultRun.indexOf('if [ "$DRAFT_LIGHT" = "true" ]'))
+
+    const installChromium = wf.jobs['test-browser'].steps.find((s) => s.name === 'Install Chromium for the browser tests')
+    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-hit != 'true'")
+    assert.match(String(installChromium.run), /npx playwright-core install --only-shell chromium/u)
+    const browserTests = wf.jobs['test-browser'].steps.find((s) => s.name === 'Browser tests')
+    assert.equal(browserTests.if, undefined, 'browser tests must still run unconditionally')
+  })
+
+  it('skips only the Chromium install on a Playwright cache hit and never skips the browser tests', () => {
+    const wf = loadWorkflow('test.yml')
+    const steps = wf.jobs['test-browser'].steps
+    const installChromium = steps.find((s) => s.name === 'Install Chromium for the browser tests')
+    assert.equal(installChromium.if, "steps.playwright-cache.outputs.cache-hit != 'true'")
+    assert.match(String(installChromium.run), /npx playwright-core install --only-shell chromium/u)
+    assert.equal(steps.find((s) => s.name === 'Browser tests').if, undefined)
+    assert.match(String(steps.find((s) => s.name === 'Save Playwright Chromium').if), /playwright-cache\.outputs\.cache-hit != 'true'/)
+  })
+
+  it('classifies draft, ready, workflow-change, and forced-full pull request events', () => {
+    const draft = runClassifier('test.yml', ['ds-bot/src/host/turns.js'], { PR_DRAFT: 'true' })
+    assert.equal(draft.draft_light, 'true')
+    assert.equal(draft.ds_bot, 'true')
+
+    const draftDocs = runClassifier('test.yml', ['README.md'], { PR_DRAFT: 'true' })
+    assert.equal(draftDocs.draft_light, 'true')
+    assert.equal(draftDocs.ds_bot, 'false')
+
+    const draftWorkflow = runClassifier('test.yml', ['.github/workflows/test.yml'], { PR_DRAFT: 'true' })
+    assert.equal(draftWorkflow.draft_light, 'true')
+    assert.equal(draftWorkflow.full, 'true')
+
+    const ready = runClassifier('test.yml', ['ds-bot/src/host/turns.js'], { PR_DRAFT: 'false' })
+    assert.equal(ready.draft_light, 'false')
+    assert.equal(ready.ds_bot, 'true')
+    assert.equal(ready.ds_bot_browser, 'false')
+    assert.equal(ready.app_unit, 'true')
+
+    const forced = runClassifier('test.yml', ['README.md'], { PR_DRAFT: 'true', FORCE_FULL: 'true' })
+    assert.equal(forced.draft_light, 'false', 'force_full must override the draft light mode')
+    assert.equal(forced.full, 'true')
+    for (const key of ['ds_bot', 'ds_bot_browser', 'ds_bot_win', 'node22', 'app_unit', 'app_unit_win', 'mobile', 'link', 'cloud_auth', 'telemetry', 'docker']) {
+      assert.equal(forced[key], 'true', `force_full must run the full matrix: ${key}`)
+    }
+
+    const noDraft = runClassifier('test.yml', ['ds-bot/src/host/turns.js'])
+    assert.equal(noDraft.draft_light, 'false')
+  })
+
+  it('isolates run-draft.yml to the ci/run-draft label on draft pull requests', () => {
+    const wf = loadWorkflow('run-draft.yml')
+    assert.equal(wf.name, 'Draft full test (on label)')
+    assert.deepEqual(wf.on.pull_request.types, ['labeled'])
+    assert.equal(wf.jobs.test.uses, './.github/workflows/test.yml')
+    assert.equal(wf.jobs.test.with.force_full, true)
+    assert.equal(wf.jobs.test.secrets?.SCAN_EXTRA_PATTERNS, '${{ secrets.SCAN_EXTRA_PATTERNS }}')
+    assert.notEqual(wf.jobs.test.secrets, 'inherit')
+    assert.match(String(wf.jobs.test.if), /github\.event\.label\.name == 'ci\/run-draft'/)
+    assert.match(String(wf.jobs.test.if), /github\.event\.pull_request\.draft == true/)
+    assert.match(String(wf.concurrency.group), /github\.event\.label\.name == 'ci\/run-draft'/)
+    assert.match(String(wf.concurrency.group), /github\.event\.pull_request\.draft == true/)
+    assert.match(String(wf.concurrency.group), /run-draft-noop-\{0\}/, 'unrelated labels must land in a noop lane')
+    assert.equal(wf.concurrency['cancel-in-progress'], true)
+    assert.equal(wf.permissions?.contents, 'read')
+    assert.equal(wf.permissions?.packages, undefined)
+    assert.deepEqual(wf.jobs.test.permissions, { contents: 'read', issues: 'read', 'pull-requests': 'read' })
+  })
+
+  it('keeps called workflow permissions inside the caller ceiling and off packages: write', () => {
+    const level = { read: 1, write: 2 }
+    const testWf = loadWorkflow('test.yml')
+    const callers = [
+      ['run-draft.yml', 'test'],
+      ['publish-docker.yml', 'test'],
+    ]
+    for (const [filename, jobId] of callers) {
+      const callerWf = loadWorkflow(filename)
+      const callerJob = callerWf.jobs[jobId]
+      const callerPerms = callerJob.permissions || callerWf.permissions || {}
+      assert.notEqual(callerPerms.packages, 'write', `${filename} job ${jobId} must not grant packages: write to test.yml`)
+      assert.equal(callerJob.uses, './.github/workflows/test.yml')
+      for (const [calleeId, callee] of Object.entries(testWf.jobs)) {
+        const calleePerms = callee.permissions || testWf.permissions || {}
+        assert.notEqual(calleePerms.packages, 'write', `test.yml job ${calleeId} must not request packages: write`)
+        for (const [scope, asked] of Object.entries(calleePerms)) {
+          const granted = callerPerms[scope]
+          assert.equal(typeof granted, 'string', `${filename} does not grant ${scope} requested by test.yml job ${calleeId}`)
+          assert.ok(level[granted] >= level[asked], `${filename} grants ${scope}: ${granted}, but test.yml job ${calleeId} asks for ${asked}`)
+        }
+      }
+    }
+
+    const publishWf = loadWorkflow('publish-docker.yml')
+    assert.equal(publishWf.on.pull_request, undefined)
+    assert.equal(publishWf.jobs['publish-docker'].permissions.packages, 'write')
+    assert.deepEqual(publishWf.jobs.test.permissions, { contents: 'read', issues: 'read', 'pull-requests': 'read' })
+
+    assert.equal(testWf.on.workflow_call.secrets?.SCAN_EXTRA_PATTERNS?.required, false)
+    assert.equal(testWf.on.workflow_call.outputs.docker_result, undefined)
+    assert.equal(testWf.on.workflow_call.outputs.result_result, undefined)
+    assert.equal(testWf.on.workflow_call.outputs.image_uploaded?.value, '${{ jobs.docker.outputs.image_uploaded }}')
+    for (const output of Object.values(testWf.on.workflow_call.outputs)) {
+      assert.doesNotMatch(String(output.value || ''), /jobs\.[A-Za-z0-9_-]+\.result/u, 'workflow_call outputs must not read jobs.<id>.result')
+    }
+    assert.equal(testWf.jobs.docker.outputs.image_uploaded, '${{ steps.mark-image.outputs.image_uploaded }}')
+    const upload = testWf.jobs.docker.steps.find((step) => step.id === 'upload-image')
+    const marked = testWf.jobs.docker.steps.find((step) => step.id === 'mark-image')
+    assert.ok(upload?.uses?.startsWith('actions/upload-artifact@'))
+    assert.ok(testWf.jobs.docker.steps.indexOf(marked) > testWf.jobs.docker.steps.indexOf(upload))
+    assert.match(String(marked?.run || ''), /image_uploaded=true/)
+    assert.match(String(marked?.if || ''), /steps\.upload-image\.outcome == 'success'/)
+    const scan = testWf.jobs.scan.steps.find((step) => String(step.run || '').includes('scripts/scan.mjs'))
+    assert.equal(scan?.env?.SCAN_EXTRA_PATTERNS, '${{ secrets.SCAN_EXTRA_PATTERNS }}')
+  })
+
+  it('executes the result script: draft light never passes, required skips or failures fail, and a ready result passes', () => {
+    const ready = runResultCheck({ outputs: { ds_bot: 'true' }, results: { test: 'success' } })
+    assert.equal(ready.status, 0, ready.text)
+
+    const draftLight = runResultCheck({ outputs: { draft_light: 'true', ds_bot: 'true' }, results: { test: 'success' } })
+    assert.notEqual(draftLight.status, 0)
+    assert.match(draftLight.text, /draft light/i)
+
+    const draftDocs = runResultCheck({ outputs: { draft_light: 'true' } })
+    assert.notEqual(draftDocs.status, 0, 'a pure-docs draft still never turns Test result green')
+    assert.match(draftDocs.text, /draft light/i)
+
+    const draftScanFailure = runResultCheck({ outputs: { draft_light: 'true' }, results: { scan: 'failure' } })
+    assert.notEqual(draftScanFailure.status, 0)
+    assert.match(draftScanFailure.text, /scan was required for these changes but ended with 'failure'/)
+    assert.ok(draftScanFailure.text.indexOf('scan was required') < draftScanFailure.text.indexOf('draft light'), 'the real scan result must be reported before the draft light notice')
+
+    const draftChangesFailure = runResultCheck({ outputs: { draft_light: 'true' }, results: { changes: 'failure' } })
+    assert.notEqual(draftChangesFailure.status, 0)
+    assert.match(draftChangesFailure.text, /changes was required for these changes but ended with 'failure'/)
+    assert.ok(draftChangesFailure.text.indexOf('changes was required') < draftChangesFailure.text.indexOf('draft light'))
+
+    const skipped = runResultCheck({ outputs: { ds_bot: 'true' }, results: { test: 'skipped' } })
+    assert.notEqual(skipped.status, 0)
+    assert.match(skipped.text, /test was required for these changes but ended with 'skipped'/)
+
+    const failed = runResultCheck({ outputs: { ds_bot: 'true' }, results: { test: 'failure' } })
+    assert.notEqual(failed.status, 0)
+    assert.match(failed.text, /test was required for these changes but ended with 'failure'/)
+
+    for (const [job, output] of [['telemetry', 'telemetry'], ['warm-windows-harness', 'win_harness_warm']]) {
+      const result = runResultCheck({ outputs: { [output]: 'true' }, results: { [job]: 'failure' } })
+      assert.notEqual(result.status, 0)
+      assert.ok(result.text.includes(`${job} was required for these changes but ended with 'failure'`))
+    }
+
+    const missing = runResultCheck({ outputs: { ds_bot: '' } })
+    assert.notEqual(missing.status, 0)
+    assert.match(missing.text, /unexpected requirement flag ''/)
   })
 })
