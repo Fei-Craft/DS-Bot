@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, ut
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { CONTENT_HASH_RACY_WINDOW_MS, createContentHashCache, hashPluginTree } from '../src/host/plugins/content-hash.js'
+import { CONTENT_HASH_RACY_WINDOW_MS, createContentHashCache, hashPluginTree, isReliableCtimePlatform } from '../src/host/plugins/content-hash.js'
 
 function trackReads(t) {
   const reads = []
@@ -107,4 +107,57 @@ test('createContentHashCache bounds LRU size, honors invalidate/clear, and rejec
   assert.equal(cached.hash, expected.hash)
   symlinkSync('/etc/hosts', join(a.dir, 'escape.js'))
   await assert.rejects(() => cache.getOrHash(a.dir), err => err.code === 'symlink-escape')
+})
+
+test('non-reliable ctime platforms (win32 / unknown) never hit metadata-only cache while POSIX keeps hits (#4239 R3)', async (t) => {
+  assert.equal(isReliableCtimePlatform('darwin'), true)
+  assert.equal(isReliableCtimePlatform('linux'), true)
+  assert.equal(isReliableCtimePlatform('win32'), false)
+  assert.equal(isReliableCtimePlatform('unknown-platform'), false)
+
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-hash-platform-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  for (const platform of ['win32', 'unknown-platform']) {
+    const pkg = makePkg(root, `pkg-${platform}`, 'export default "v1"\n')
+    const reader = trackReads(t)
+    const clockRef = { t: pkg.newestTs + 10_000 }
+    const cache = createContentHashCache({ maxEntries: 4, racyWindowMs: CONTENT_HASH_RACY_WINDOW_MS, now: () => clockRef.t, platform })
+
+    const first = await cache.getOrHash(pkg.dir)
+    assert.equal(reader.reads.length, 1)
+
+    // Even with identical metaSig and well outside racyWindowMs, non-reliable ctime must re-read bytes.
+    clockRef.t += 10_000
+    reader.clear()
+    const second = await cache.getOrHash(pkg.dir)
+    assert.equal(reader.reads.length, 1, `platform ${platform} must not serve metadata-only cache hit`)
+    assert.equal(second.hash, first.hash)
+    assert.equal(cache.size(), 0, `platform ${platform} must not retain metadata-only cache entries`)
+
+    // Same-length overwrite + mtime backdate still returns live bytes hash, never a stale cached hash.
+    const oldSec = Math.floor((pkg.newestTs - 60_000) / 1000)
+    writeFileSync(pkg.file, 'export default "v2"\n')
+    utimesSync(pkg.file, oldSec, oldSec)
+    utimesSync(pkg.dir, oldSec, oldSec)
+    reader.clear()
+    const third = await cache.getOrHash(pkg.dir)
+    assert.equal(reader.reads.length, 1, `platform ${platform} must read live bytes after backdated rewrite`)
+    assert.notEqual(third.hash, first.hash)
+  }
+
+  // POSIX platforms keep stat-verified cache hits and performance behavior.
+  for (const platform of ['darwin', 'linux']) {
+    const pkg = makePkg(root, `pkg-posix-${platform}`, 'export default "posix"\n')
+    const reader = trackReads(t)
+    const clockRef = { t: pkg.newestTs + 10_000 }
+    const cache = createContentHashCache({ maxEntries: 4, racyWindowMs: CONTENT_HASH_RACY_WINDOW_MS, now: () => clockRef.t, platform })
+    const first = await cache.getOrHash(pkg.dir)
+    assert.equal(reader.reads.length, 1)
+    reader.clear()
+    const second = await cache.getOrHash(pkg.dir)
+    assert.equal(reader.reads.length, 0, `platform ${platform} should keep stat-verified cache hit`)
+    assert.equal(second.hash, first.hash)
+    assert.equal(cache.size(), 1)
+  }
 })

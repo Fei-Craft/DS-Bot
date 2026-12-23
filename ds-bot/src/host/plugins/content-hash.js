@@ -298,20 +298,35 @@ export async function hashPluginTree(dir, { maxFiles = CONTENT_HASH_LIMITS.maxFi
   return { hash, files: meta.files, bytes }
 }
 
+const RELIABLE_CTIME_PLATFORMS = new Set(['darwin', 'linux', 'freebsd', 'openbsd', 'netbsd', 'sunos', 'aix'])
+
+/**
+ * POSIX `ctimeMs` is an unresettable metadata-change time (user-space `utimes` cannot
+ * backdate it). On Win32, `stat.ctime` is typically creation time and content rewrites
+ * followed by restoring `mtime` do not move a trusted change-time; unknown platforms
+ * are unproven. Fail closed by disabling metadata-only cache hits outside this whitelist.
+ */
+export function isReliableCtimePlatform(platform = process.platform) {
+  return typeof platform === 'string' && RELIABLE_CTIME_PLATFORMS.has(platform)
+}
+
 /**
  * Create a bounded LRU cache for plugin directory SHA-256 digests.
  *
  * Every call still resolves `rootReal`, walks the entire tree via `lstat`, checks
- * symlink boundaries, enforces `maxFiles`, and compares the full metadata fingerprint
- * (`dev`, `ino`, `mode`, `size`, `mtimeMs`, `ctimeMs`, entry kind, relative path, and
- * symlink target). Cached digests are reused only when every entry is strictly older
+ * symlink boundaries, and enforces `maxFiles`. On reliable POSIX `ctime` platforms,
+ * cached digests are reused only when `metaSig` matches and every entry is strictly older
  * than `cachedAt - racyWindowMs` (Git's racy-clean rule) and `bypassCache` is false.
+ * On other platforms (`win32`, unknown), `getOrHash` always re-reads live bytes and
+ * does not store metadata-only cache records.
  */
 export function createContentHashCache({
   maxEntries = CONTENT_HASH_CACHE_MAX_ENTRIES,
   racyWindowMs = CONTENT_HASH_RACY_WINDOW_MS,
   now = Date.now,
+  platform = process.platform,
 } = {}) {
+  const reliableCtime = isReliableCtimePlatform(platform)
   const entries = new Map()
   const invalidateRoot = (rootReal) => {
     const prefix = `${rootReal}\0`
@@ -327,7 +342,7 @@ export function createContentHashCache({
       if (bypassCache) invalidateRoot(rootReal)
       const meta = await collectTreeMeta(rootReal, { maxFiles })
       const key = `${rootReal}\0${maxFiles}:${maxBytes}`
-      if (!bypassCache) {
+      if (reliableCtime && !bypassCache) {
         const cached = entries.get(key)
         if (
           cached
@@ -350,8 +365,8 @@ export function createContentHashCache({
         cachedAt: scanStartedAt,
         newestTs: meta.newestTs,
       }
-      entries.delete(key)
-      if (maxEntries > 0) {
+      if (reliableCtime && maxEntries > 0) {
+        entries.delete(key)
         while (entries.size >= maxEntries) {
           entries.delete(entries.keys().next().value)
         }

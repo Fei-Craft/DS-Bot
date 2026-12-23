@@ -2051,10 +2051,10 @@ function oversizedConsentMessage(hashError) {
   // then the kill list (absolute refusal, circuit breaker), then the consent fingerprint
   // (updated external plugins and oversized unhashed trees never run without explicit approval).
   // Returns null for builtin activations, otherwise `{ blocked?, inputs, fingerprint?, consentState? }`.
-  async function activationSecurityCheck(targetId, spec) {
+  async function activationSecurityCheck(targetId, spec, { bypassCache = false } = {}) {
     const backingBundle = backingBundleOfSpec(targetId, spec)
     if (isHostTrustedBundle(backingBundle)) {
-      const check = await evaluateHostTrustedKill(targetId, spec, backingBundle)
+      const check = await evaluateHostTrustedKill(targetId, spec, backingBundle, { bypassCache })
       return check.blocked
         ? { blocked: check.blocked, inputs: check.inputs, ...(check.kill ? { kill: check.kill } : {}) }
         : { inputs: check.inputs, fingerprint: null, consentState: null }
@@ -2071,6 +2071,7 @@ function oversizedConsentMessage(hashError) {
       allowOversized: hasOversizedApproval,
       packageName: specPkg,
       nativeId: spec?.descriptor?.id ?? null,
+      bypassCache,
     })
     if (!inputs || inputs.kind === 'builtin') return null
     if (inputs.kind === 'invalid') {
@@ -4856,7 +4857,7 @@ function oversizedConsentMessage(hashError) {
             version: bundle.version ?? null,
           })
           const spec = securitySpecForTarget(id, { slot: cleanSlot }) ?? { activationKind: 'dsh', entry: catalogEntry, bundle, slot: cleanSlot }
-          const gate = await activationSecurityCheck(id, spec)
+          const gate = await activationSecurityCheck(id, spec, { bypassCache: true })
           if (gate?.blocked) {
             // Record the blocked state on this specific entry so inactive slot entries
             // surface Approve / Stopped / Unverifiable in Settings instead of looping on Use.
@@ -4877,6 +4878,7 @@ function oversizedConsentMessage(hashError) {
           const finalSlotInputs = await ensureHashInputsBeforeEnable(id, spec, slotPreInputs, {
             packageName: bundle.name,
             nativeId: slotPreInputs.nativeId ?? null,
+            bypassCache: true,
           })
           const lateSlotBlock = syncKillBlockBeforeEnable(id, spec, finalSlotInputs, {
             packageName: bundle.name,
@@ -5621,7 +5623,7 @@ function oversizedConsentMessage(hashError) {
           const gateSpec = matchesActualPkg
             ? rawGateSpec
             : { activationKind: 'dsh', entry: null, bundle: bundleNow, ...(desiredSlot ? { slot: desiredSlot } : {}) }
-          const gate = await activationSecurityCheck(gateTargetId, gateSpec)
+          const gate = await activationSecurityCheck(gateTargetId, gateSpec, { bypassCache: true })
           if (gate?.blocked) {
             runtimeStatus.set(`plugin:${gateTargetId}`, { status: gate.blocked.status, error: gate.blocked.error })
           } else {
@@ -5635,6 +5637,7 @@ function oversizedConsentMessage(hashError) {
             const finalInstallInputs = await ensureHashInputsBeforeEnable(gateTargetId, gateSpec, installPreInputs, {
               packageName: actualPkg,
               nativeId: installPreInputs.nativeId ?? null,
+              bypassCache: true,
             })
             const lateInstallBlock = finalInstallInputs?.packageName && finalInstallInputs.packageName !== actualPkg
               ? { status: 'unverifiable', error: unverifiableMessage(new Error(`Verified inputs package "${finalInstallInputs.packageName}" did not match installed package "${actualPkg}".`)) }
@@ -5774,7 +5777,7 @@ function oversizedConsentMessage(hashError) {
         }
         assertBundlePlatformSupported(bundle)
         const spec = securitySpecForTarget(targetId) ?? { activationKind: 'dsh', entry, bundle }
-        const gate = await activationSecurityCheck(targetId, spec)
+        const gate = await activationSecurityCheck(targetId, spec, { bypassCache: true })
         if (gate?.blocked) {
           runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
           throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
@@ -5790,6 +5793,7 @@ function oversizedConsentMessage(hashError) {
         const finalToggleInputs = await ensureHashInputsBeforeEnable(targetId, spec, togglePreInputs, {
           packageName: pkgName,
           nativeId: togglePreInputs.nativeId ?? null,
+          bypassCache: true,
         })
         const lateToggleBlock = syncKillBlockBeforeEnable(targetId, spec, finalToggleInputs, {
           packageName: pkgName,
@@ -6121,7 +6125,7 @@ function oversizedConsentMessage(hashError) {
           const restoredBundle = cachedBundles.get(bundle.name) ?? bundle
           const restoredSpec = { activationKind: 'dsh', entry, bundle: restoredBundle }
           if (isHostTrustedBundle(restoredBundle)) {
-            const check = await evaluateHostTrustedKill(targetId, restoredSpec, restoredBundle)
+            const check = await evaluateHostTrustedKill(targetId, restoredSpec, restoredBundle, { bypassCache: true })
             const lateRestoreBlock = check.blocked ?? syncKillBlockBeforeEnable(targetId, restoredSpec, check.inputs, {
               packageName: bundle.name,
               nativeId: check.inputs?.nativeId ?? null,
@@ -6132,6 +6136,7 @@ function oversizedConsentMessage(hashError) {
             const { inputs } = await resolveSecurityInputsWithKillGuard(targetId, restoredSpec, {
               allowOversized: hasOversizedApproval,
               packageName: bundle.name,
+              bypassCache: true,
             })
             const oversizedUnapproved = Boolean(!hasOversizedApproval && inputs?.oversized === true)
             const killed = inputs && inputs.kind === 'dsh' && !inputs.hashError ? killHitForInputs(targetId, inputs) : null
@@ -6195,7 +6200,7 @@ function oversizedConsentMessage(hashError) {
         const updatedBundle = cachedBundles.get(bundle.name) ?? bundle
         const updatedSpec = { activationKind: 'dsh', entry, bundle: updatedBundle }
         if (isHostTrustedBundle(updatedBundle)) {
-          const check = await evaluateHostTrustedKill(targetId, updatedSpec, updatedBundle)
+          const check = await evaluateHostTrustedKill(targetId, updatedSpec, updatedBundle, { bypassCache: true })
           const lateUpdateHostBlock = check.blocked ?? syncKillBlockBeforeEnable(targetId, updatedSpec, check.inputs, {
             packageName: bundle.name,
             nativeId: check.inputs?.nativeId ?? null,
@@ -6210,6 +6215,7 @@ function oversizedConsentMessage(hashError) {
           const { inputs } = await resolveSecurityInputsWithKillGuard(targetId, updatedSpec, {
             allowOversized: false,
             packageName: bundle.name,
+            bypassCache: true,
           })
           const oversizedUnapproved = Boolean(inputs && inputs.kind === 'dsh'
             && (isOversizedHashError(inputs.hashError) || (!inputs.hashError && inputs.oversized === true)))
@@ -6225,7 +6231,7 @@ function oversizedConsentMessage(hashError) {
               markManagedBundle(bundle.name, updatedBundle)
               lastSyncSignature = fingerprint(store)
               await rt.save()
-              const finalInputs = await ensureHashInputsBeforeEnable(targetId, updatedSpec, inputs, { packageName: bundle.name })
+              const finalInputs = await ensureHashInputsBeforeEnable(targetId, updatedSpec, inputs, { packageName: bundle.name, bypassCache: true })
               const lateBlock = syncKillBlockBeforeEnable(targetId, updatedSpec, finalInputs, { packageName: bundle.name })
               if (!lateBlock && typeof pm.setBundleEnabled === 'function') {
                 const enableRes = await pm.setBundleEnabled(bundle.name, true)
@@ -6409,8 +6415,9 @@ function oversizedConsentMessage(hashError) {
       const catalogSnapshot = await loadCatalogFresh()
       const liveCatalogEntries = catalogSnapshot?.entries ?? peekCatalog().entries
       const catalogInputsSig = installedCatalogInputsSignature(liveCatalogEntries)
-      const needsFullReconcile = () => killListGeneration > lastReconciledKillGen
-        || (lastReconciledCatalogInputsSig !== null && catalogInputsSig !== lastReconciledCatalogInputsSig)
+      const needsFullReconcile = () => lastReconciledCatalogInputsSig === null
+        || killListGeneration > lastReconciledKillGen
+        || catalogInputsSig !== lastReconciledCatalogInputsSig
       if (reconcileIsolatedBundleKeys(liveCatalogEntries)) {
         lastSyncSignature = fingerprint(pluginStore())
         await rt.save()
@@ -6524,7 +6531,7 @@ function oversizedConsentMessage(hashError) {
         return {
           granted: true,
           fingerprint: null,
-          view: await buildPluginsView({ bundlesSnapshot: cachedBundles, catalogSnapshot: catalogSnapshot ?? peekCatalog(), skipReconcile: true }),
+          view: await buildPluginsView({ bundlesSnapshot: cachedBundles, catalogSnapshot: catalogSnapshot ?? peekCatalog(), skipReconcile: lastReconciledCatalogInputsSig !== null }),
         }
       }
       // Explicit approval opts into a full unbounded content hash so oversized trees
@@ -6685,7 +6692,7 @@ function oversizedConsentMessage(hashError) {
       return {
         granted: true,
         fingerprint: fp,
-        view: await buildPluginsView({ bundlesSnapshot: cachedBundles, catalogSnapshot: catalogSnapshot ?? peekCatalog(), skipReconcile: true }),
+        view: await buildPluginsView({ bundlesSnapshot: cachedBundles, catalogSnapshot: catalogSnapshot ?? peekCatalog(), skipReconcile: lastReconciledCatalogInputsSig !== null }),
       }
     })
   }
@@ -7150,7 +7157,7 @@ function oversizedConsentMessage(hashError) {
         let preInputs = null
 
         if (hostTrusted) {
-          const check = await evaluateHostTrustedKill(targetId, spec, bundle)
+          const check = await evaluateHostTrustedKill(targetId, spec, bundle, { bypassCache: true })
           if (check.blocked) {
             runtimeStatus.set(`plugin:${targetId}`, { status: check.blocked.status, error: check.blocked.error })
             throw Object.assign(new Error(check.blocked.error), { code: 'bot/refused' })
@@ -7171,7 +7178,7 @@ function oversizedConsentMessage(hashError) {
             })
             throw Object.assign(new Error(`Plugin "${cleanPkg}" is not installed or cannot be verified.`), { code: 'bot/refused' })
           }
-          gate = await activationSecurityCheck(targetId, spec)
+          gate = await activationSecurityCheck(targetId, spec, { bypassCache: true })
           if (gate?.blocked && (gate.blocked.status !== 'consent-required' || consentGoverned)) {
             runtimeStatus.set(`plugin:${targetId}`, { status: gate.blocked.status, error: gate.blocked.error })
             throw Object.assign(new Error(gate.blocked.error ?? 'Plugin cannot be enabled.'), { code: 'bot/refused' })
@@ -7185,6 +7192,7 @@ function oversizedConsentMessage(hashError) {
               allowOversized: true,
               packageName: cleanPkg,
               nativeId,
+              bypassCache: true,
             })
             if (unbounded.inputs?.hashError) {
               const errMsg = unverifiableMessage(unbounded.inputs.hashError, { shippedWithApp: unbounded.inputs.shippedWithApp === true })
@@ -7216,6 +7224,7 @@ function oversizedConsentMessage(hashError) {
         const finalInputs = await ensureHashInputsBeforeEnable(targetId, spec, preInputs, {
           packageName: cleanPkg,
           nativeId: preInputs?.nativeId ?? nativeId,
+          bypassCache: true,
         })
         const lateBlock = syncKillBlockBeforeEnable(targetId, spec, finalInputs, {
           packageName: cleanPkg,
@@ -7368,6 +7377,7 @@ function oversizedConsentMessage(hashError) {
           const hashed = await contentHashForPackage(targetPkg, sourceHint, {
             allowOversized: true,
             requireInstalledDir: true,
+            bypassCache: true,
           })
           hashedByPkg.set(targetPkg, {
             contentHash: hashed.contentHash,

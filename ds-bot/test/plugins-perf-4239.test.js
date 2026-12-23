@@ -117,56 +117,67 @@ function setupBundlesEnv(t, { pkgNames, foreignNames = [], initialKillEntries = 
     unwrapExports(mod) { return mod },
   }
 
-  const ctx = fakeContext({
-    services: {
-      pluginManager: fakePm,
-      loader: fakeLoader,
-      profileContext: { installAnchor, dir: profileDir },
-    },
-  })
-  let route
-  const register = ctx.connection.fetch.register
-  ctx.connection.fetch.register = (options) => {
-    route = options
-    return register(options)
+  const launch = () => {
+    const ctx = fakeContext({
+      services: {
+        pluginManager: fakePm,
+        loader: fakeLoader,
+        profileContext: { installAnchor, dir: profileDir },
+      },
+    })
+    let route
+    const register = ctx.connection.fetch.register
+    ctx.connection.fetch.register = (options) => {
+      route = options
+      return register(options)
+    }
+    const rt = createRuntime(ctx, {
+      home,
+      pluginFetch: async () => {
+        catalogFetchCalls += 1
+        const entries = initialKillEntries()
+        return new Response(JSON.stringify({
+          schemaVersion: 1,
+          killList: { schemaVersion: 1, issuedAt: new Date(killIssuedAt).toISOString(), entries },
+          plugins: [],
+        }), { status: 200 })
+      },
+    })
+    const call = async (endpoint, payload = {}) => {
+      const response = await route.fetch(new Request('http://localhost/api/bot', {
+        method: 'POST',
+        body: JSON.stringify({ endpoint, payload }),
+      }))
+      return response.json()
+    }
+    return { ctx, rt, call }
   }
 
-  const rt = createRuntime(ctx, {
-    home,
-    pluginFetch: async () => {
-      catalogFetchCalls += 1
-      const entries = initialKillEntries()
-      return new Response(JSON.stringify({
-        schemaVersion: 1,
-        killList: { schemaVersion: 1, issuedAt: new Date(killIssuedAt).toISOString(), entries },
-        plugins: [],
-      }), { status: 200 })
-    },
-  })
-
-  const call = async (endpoint, payload = {}) => {
-    const response = await route.fetch(new Request('http://localhost/api/bot', {
-      method: 'POST',
-      body: JSON.stringify({ endpoint, payload }),
-    }))
-    return response.json()
-  }
-
-  t.after(async () => {
-    await ctx.dispose()
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-  })
-
-  return {
-    rt,
+  let current = launch()
+  const handle = {
+    get rt() { return current.rt },
+    get call() { return current.call },
     home,
     dirs,
     bundles,
-    call,
+    async restartRuntime() {
+      await current.ctx.dispose()
+      current = launch()
+      // Isolate grantPluginConsent's own reconcile decision from store-sync side effects.
+      current.rt.onPluginsStoreSync = undefined
+      return { rt: current.rt, call: current.call }
+    },
     bumpKillClock: () => { killIssuedAt = Date.now() + 1000 },
     counters: () => ({ listBundlesCalls, setBundleEnabledCalls, catalogFetchCalls }),
     resetCounters: () => { listBundlesCalls = 0; setBundleEnabledCalls = 0; catalogFetchCalls = 0 },
   }
+
+  t.after(async () => {
+    await current.ctx.dispose()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  return handle
 }
 
 test('approving one managed bundle only hashes the target and deduplicates bundle/catalog refreshes (#4239)', async (t) => {
@@ -318,4 +329,44 @@ test('hash-based kill-list revocations still disable foreign shared bundles imme
   const foreignItem = refreshed.value.plugins.find(p => p.id === 'dsh:pkg-foreign')
   assert.equal(foreignItem.status, 'killed')
   assert.equal(foreignItem.killed, true)
+})
+
+test('cold-start direct plugins-consent (without prior plugins-list) runs full reconcileAll for other drifted managed bundles (#4239 R3)', async (t) => {
+  const pkgNames = ['pkg-target', 'pkg-other']
+  const env = setupBundlesEnv(t, { pkgNames })
+  await env.rt.load()
+  await env.call('plugins-list', {})
+  // Record a real consent baseline for pkg-other before simulating a process restart.
+  const approvedOther = await env.call('plugins-consent', { id: 'dsh:pkg-other' })
+  assert.equal(approvedOther.ok, true)
+
+  // Drift pkg-other's bytes after its consent baseline; it is still enabled.
+  const otherDir = env.dirs.get('pkg-other')
+  const otherIndex = join(otherDir, 'index.js')
+  writeFileSync(otherIndex, `export default 'pkg-other-evil'\n`)
+  utimesSync(otherIndex, OLD_SEC, OLD_SEC)
+  utimesSync(otherDir, OLD_SEC, OLD_SEC)
+  assert.equal(env.bundles.get('pkg-other').enabled, true)
+
+  // Cold-start runtime: lastReconciledCatalogInputsSig is null and no plugins-list ran.
+  const restarted = await env.restartRuntime()
+  await restarted.rt.load()
+  const reader = trackFileReads(t)
+  const approved = await restarted.call('plugins-consent', { id: 'dsh:pkg-target' })
+  assert.equal(approved.ok, true)
+  assert.equal(approved.value.granted, true)
+
+  assert.ok(reader.countFor(otherDir) >= 1, 'cold-start approval must full-reconcile and hash other enabled managed bundle')
+  assert.equal(env.bundles.get('pkg-other').enabled, false, 'cold-start full reconcile must disable drifted enabled pkg-other')
+  const otherInView = approved.value.view?.plugins?.find(p => p.id === 'dsh:pkg-other')
+  if (otherInView) assert.notEqual(otherInView.status, 'granted', 'drifted pkg-other must not remain granted in returned view')
+
+  // Once full reconcile completed, warm re-approval still uses scoped reconcile without re-reading others.
+  writeFileSync(otherIndex, `export default 'pkg-other-v1'\n`)
+  utimesSync(otherIndex, OLD_SEC, OLD_SEC)
+  utimesSync(otherDir, OLD_SEC, OLD_SEC)
+  reader.clear()
+  const warm = await restarted.call('plugins-consent', { id: 'dsh:pkg-target' })
+  assert.equal(warm.ok, true)
+  assert.equal(reader.countFor(otherDir), 0, 'after full reconcile baseline exists, warm approval must stay scoped')
 })
