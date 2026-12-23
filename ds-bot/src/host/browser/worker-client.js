@@ -161,6 +161,7 @@ export async function openIsolatedBotBrowser({
   let unsubscribeHold = null
   const pending = new Map()
   const activeGates = new Map()
+  const pendingCbAborts = new Map()
   const childExited = new Promise(resolve => {
     if (child.exitCode !== null || child.signalCode !== null) {
       resolve()
@@ -305,6 +306,10 @@ export async function openIsolatedBotBrowser({
   }
 
   function failAllPending(error) {
+    for (const [cbId, entry] of pendingCbAborts) {
+      pendingCbAborts.delete(cbId)
+      entry.controller.abort(error)
+    }
     for (const [id, entry] of pending) {
       pending.delete(id)
       entry.cleanup?.()
@@ -399,15 +404,28 @@ export async function openIsolatedBotBrowser({
       }
       return
     }
+    if (message.type === 'cb-abort') {
+      const entry = pendingCbAborts.get(message.cbId)
+      if (entry) {
+        pendingCbAborts.delete(message.cbId)
+        entry.controller.abort(deserializeError(message.error, 'The browser approval was cancelled.'))
+      }
+      return
+    }
     if (message.type === 'cb') {
       const { cbId, callId, name, args = [] } = message
       void (async () => {
+        let cbAbort = null
         try {
           let value
           if (name === 'gate') {
+            const callEntry = pending.get(callId)
+            if (callEntry?.abortError) throw callEntry.abortError
             const gate = activeGates.get(callId)
             if (!gate) throw new Error('The browser approval context for this action is no longer available.')
-            value = await gate(args[0])
+            cbAbort = new AbortController()
+            pendingCbAborts.set(cbId, { callId, controller: cbAbort })
+            value = await gate(args[0], cbAbort.signal)
           } else if (name === 'downloadDir') {
             value = typeof downloadDir === 'function' ? await downloadDir() : downloadDir
           } else if (name === 'uploadRoots') {
@@ -418,7 +436,7 @@ export async function openIsolatedBotBrowser({
             const msg = performHandoff(args[0], args[1], args[2])
             value = { message: msg, hold: activeHoldOf() }
           } else if (name === 'resume') {
-            const msg = performResume()
+            const msg = performResume(args[0])
             value = { message: msg }
           } else {
             throw new Error(`Unknown browser worker callback: ${String(name)}`)
@@ -428,6 +446,8 @@ export async function openIsolatedBotBrowser({
           }
         } catch (error) {
           send({ type: 'cb-reply', cbId, ok: false, error: serializeError(error) })
+        } finally {
+          if (cbAbort) pendingCbAborts.delete(cbId)
         }
       })()
       return
@@ -497,6 +517,11 @@ export async function openIsolatedBotBrowser({
 
   function performHandoff(reason, note, origin) {
     ready()
+    if (origin?.allowHandoff === false) {
+      throw new Error(origin?.handoffHint === 'top-level'
+        ? 'Call the top-level browser_handoff tool instead of handoff() inside browser_exec.'
+        : 'Browser handoff is unavailable in background tasks or scheduled checks. Finish without handing off or report back in the main chat.')
+    }
     const kind = REASONS.has(reason) ? reason : 'other'
     const noteText = String(note ?? '').slice(0, 300)
     hold = { reason: kind, note: noteText }
@@ -509,7 +534,12 @@ export async function openIsolatedBotBrowser({
     return `Waiting for the user (${kind}). ${noteText || 'Ask them to take over.'} ${guidance}`
   }
 
-  function performResume() {
+  function performResume(origin) {
+    if (origin?.allowHandoff === false) {
+      throw new Error(origin?.handoffHint === 'top-level'
+        ? 'Call the top-level browser_resume tool instead of resume() inside browser_exec.'
+        : 'Browser handoff/resume is unavailable in background tasks or scheduled checks.')
+    }
     if (getHold?.()?.by === 'user') throw new Error('The user has taken over this browser. Only the user can give it back.')
     hold = null
     onHold?.(null)
@@ -553,7 +583,16 @@ export async function openIsolatedBotBrowser({
           return
         }
         onAbort = () => {
-          send({ type: 'abort', id, error: serializeError(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'The browser action was aborted.'))) })
+          const err = signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'The browser action was aborted.'))
+          const entry = pending.get(id)
+          if (entry) entry.abortError = err
+          for (const [cbId, cbEntry] of pendingCbAborts) {
+            if (cbEntry.callId === id) {
+              pendingCbAborts.delete(cbId)
+              cbEntry.controller.abort(err)
+            }
+          }
+          send({ type: 'abort', id, error: serializeError(err) })
         }
         signal.addEventListener('abort', onAbort, { once: true })
       }
@@ -608,8 +647,8 @@ export async function openIsolatedBotBrowser({
     shot: () => rpc('shot'),
     frame: () => rpc('frame', [], { syncHold: false }),
     handoff: (reason, note, origin) => performHandoff(reason, note, origin),
-    resume: () => performResume(),
-    runScript: (source, origin, signal) => rpc('runScript', [source, origin], { signal }),
+    resume: origin => performResume(origin),
+    runScript: (source, origin, signal, options) => rpc('runScript', options === undefined ? [source, origin] : [source, origin, undefined, options], { signal }),
     async close() {
       closing ??= (async () => {
         stopHoldSync()

@@ -32,8 +32,9 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
-import { resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
+import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
+import { orderToolsByStability } from './tool-bucket-order.js'
+import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 import { mergeCapabilityLibrary } from './catalog-skills.js'
@@ -199,7 +200,7 @@ const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
 const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory', 'feature-packs'])
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
 const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
-const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
+const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
 const SCHEDULE_TARGET_REFUSAL = 'A Bot’s scheduled tasks run in its own chat. Use target "this_session".'
@@ -2196,7 +2197,7 @@ export function install(rt) {
         if (baseRevision !== existing.revision) return `View "${viewId}" is at revision ${existing.revision}, not ${baseRevision}.`
       }
       const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
-      if (resolved.error !== undefined) return resolved.error
+      if (resolved.error !== undefined) return deepViewErrorHint(resolved.error, args.view, baseRevision !== undefined ? existing?.view : undefined)
       const checked = resolved.shown
       const title = checked.title
       const view = checked.view
@@ -2842,9 +2843,11 @@ export function install(rt) {
 
   // Tools joined after the first scoping (mail tools appear when the first
   // account is added) register into every held Agent and are offered once.
+  let teamToolsVersion = 0
   const addTeamTool = (def) => {
     if (rt.teamTools.some(tool => tool.name === def.name)) return
     rt.teamTools.push(def)
+    teamToolsVersion += 1
     withToolMutation(undefined, () => {
       for (const [id, held] of Array.from(scoped.entries())) {
         if (held.agent === undefined) continue
@@ -2874,7 +2877,10 @@ export function install(rt) {
   }
   const removeTeamTool = (name) => {
     const at = rt.teamTools.findIndex(tool => tool.name === name)
-    if (at !== -1) rt.teamTools.splice(at, 1)
+    if (at !== -1) {
+      rt.teamTools.splice(at, 1)
+      teamToolsVersion += 1
+    }
     withToolMutation(undefined, () => {
       for (const [id, held] of Array.from(scoped.entries())) {
         if (held.agent !== undefined && isAgentInactive(held.agent)) {
@@ -3493,6 +3499,7 @@ export function install(rt) {
     }
     if (rt.taskOwners?.has(exec.agent?.id)) {
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
+      if (exec.name === 'browser_resume') return 'Background tasks cannot resume a browser handoff. Wait for the main chat or user to give the browser back.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
@@ -3706,6 +3713,11 @@ export function install(rt) {
     }
   }
 
+  const mainOnlyToolSet = new Set(MAIN_ONLY_TOOLS)
+  let cachedTeamToolNames = null
+  let cachedTeamToolVersion = -1
+  let cachedTeamToolCount = -1
+
   ctx.on('system-prompt/assemble', async function scopeTeamTools(assembly, context, next) {
     // Claim any lazy-MCP snapshot enqueued during DSH's synchronous variable /
     // tool-provider pass BEFORE the first await using the per-assembly token
@@ -3768,7 +3780,20 @@ export function install(rt) {
     // a missed/absent token must never re-read `assemblySlots` after awaits and
     // steal a concurrent assembly's slot.
     const folded = rt.foldLazyMcpAssembly?.(agent, id, filtered, undefined, lazySnapshot) ?? filtered
-    return systemPromptPinner.stabilize(agent, id, folded)
+    let ordered = folded
+    if (Array.isArray(folded?.tools) && folded.tools.length > 1) {
+      if (cachedTeamToolNames === null || cachedTeamToolVersion !== teamToolsVersion || cachedTeamToolCount !== rt.teamTools.length) {
+        cachedTeamToolNames = new Set(rt.teamTools.map(def => def.name))
+        cachedTeamToolVersion = teamToolsVersion
+        cachedTeamToolCount = rt.teamTools.length
+      }
+      const orderedTools = orderToolsByStability(folded.tools, {
+        teamToolNames: cachedTeamToolNames,
+        mainToolNames: mainOnlyToolSet,
+      })
+      if (orderedTools !== folded.tools) ordered = { ...folded, tools: orderedTools }
+    }
+    return systemPromptPinner.stabilize(agent, id, ordered)
   })
 
   const plainSchemas = new WeakMap()
@@ -3786,7 +3811,8 @@ export function install(rt) {
       const cache = connector ? plainSchemas : resolvedSchemas
       let entry = cache.get(tool.parameters)
       if (entry === undefined) {
-        const plain = connector ? plainToolSchema(tool.parameters) : inlineToolSchemaRefs(tool.parameters)
+        const normalized = connector ? plainToolSchema(tool.parameters) : inlineToolSchemaRefs(tool.parameters)
+        const plain = compactToolSchema(normalized)
         const same = plain === tool.parameters || (connector && JSON.stringify(plain) === JSON.stringify(tool.parameters))
         entry = { plain: same ? tool.parameters : plain, same }
         cache.set(tool.parameters, entry)

@@ -358,13 +358,14 @@ test('browser slot defaults to builtin:bot-browser, hot-switches with builtin:re
   assert.equal(rt.plugins.getSlotActiveId('browser'), 'builtin:bot-browser')
   assert.equal(rt.teamTools.some(tool => tool.name === 'browser_open'), true)
   assert.equal(rt.teamTools.some(tool => tool.name === 'browser_click'), true)
-  assert.equal(rt.teamTools.some(tool => tool.name === 'browser_exec'), false)
+  assert.equal(rt.teamTools.some(tool => tool.name === 'browser_exec'), true)
 
   const sw1 = await call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
   assert.equal(sw1.ok, true)
   assert.equal(sw1.value.slots.browser.active, 'builtin:readonly')
   assert.equal(rt.teamTools.some(tool => tool.name === 'browser_open'), false)
   assert.equal(rt.teamTools.some(tool => tool.name === 'browser_click'), false)
+  assert.equal(rt.teamTools.some(tool => tool.name === 'browser_exec'), false)
 
   // Legacy Playwright slot targets normalize seamlessly to builtin:bot-browser.
   for (const legacyId of ['builtin:refs', 'builtin:script', 'builtin:task']) {
