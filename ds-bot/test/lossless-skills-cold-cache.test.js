@@ -1941,4 +1941,172 @@ describe('cold-cache-compactor (lossless semantic archiving & dedup)', () => {
       && txt.includes(`read_own_chat({ call_id: "call-bar-live", around: "part 1 #${barRes.seq}" })`),
     ), 'archived bar stub must include skill reload + exact read_own_chat recall anchor')
   })
+
+  test('strict Cordis inject guard (throwing on direct ctx.skills/ctx.workingDirectory) works cleanly in both parts.js cold wakeup and skill-catalog-diff self-heal', async (t) => {
+    const { renderSkillContent } = await import('@deepseek-ai/dsh-skill')
+    const home = mkdtempSync(join(tmpdir(), 'dsb-cordis-inject-guard-'))
+    writeFileSync(join(home, 'state.json'), JSON.stringify({
+      version: 1,
+      workspaceId: 'ws-1',
+      mainBotIds: ['b1'],
+      revision: 1,
+      prefs: {},
+      bots: { b1: { id: 'b1', sessionId: 'cordis-sess', name: 'Main', role: 'Main', instructions: '', createdAt: 1 } },
+      rooms: {},
+      exchanges: [],
+      exchangeTurns: {},
+      questions: {},
+    }))
+
+    const barDef = {
+      name: 'bar',
+      provider: 'fs',
+      resourceBase: { kind: 'directory', path: '/skills/bar' },
+      invocation: { modelInvocable: true, userInvocable: true },
+      content: 'Bar unchanged workflow rules. '.repeat(350),
+    }
+    const barRendered = renderSkillContent(barDef)
+    const services = new Map([
+      ['workingDirectory', { ensure: async () => '/repo', get: () => '/repo' }],
+      ['skills', {
+        snapshot: async () => ({
+          complete: true,
+          skills: [{ name: 'bar', description: 'Bar live desc', invocation: { modelInvocable: true } }],
+        }),
+        get: async name => (name === 'bar' ? barDef : undefined),
+      }],
+    ])
+
+    const ctx = fakeContext()
+    const origToolsGet = ctx.tools?.get?.bind(ctx.tools)
+    ctx.tools.get = name => (name === 'skill'
+      ? { name: 'skill', output: { render: (_args, value) => [{ type: 'text', text: renderSkillContent(value) }] } }
+      : origToolsGet?.(name))
+    ctx.workspaceRegistry = {
+      get: () => ({ id: 'ws-1', path: '/repo' }),
+      resolveByPath: async () => ({ id: 'ws-1', path: '/repo' }),
+      create: async () => ({ id: 'ws-1', path: '/repo' }),
+    }
+    // Emulate real Cordis strict inject proxy: direct property reads for uninjected
+    // `skills` and `workingDirectory` MUST throw `without inject`, while `ctx.get(...)`
+    // returns the optional service cleanly.
+    const origGet = ctx.get?.bind(ctx)
+    ctx.get = (name) => (services.has(name) ? services.get(name) : origGet?.(name))
+    Object.defineProperty(ctx, 'skills', {
+      configurable: true,
+      get() { throw new Error('cannot get property "skills" without inject') },
+    })
+    Object.defineProperty(ctx, 'workingDirectory', {
+      configurable: true,
+      get() { throw new Error('cannot get property "workingDirectory" without inject') },
+    })
+    let flushed = 0
+    ctx.sessions = { ...ctx.sessions, flush: async () => { flushed += 1 } }
+    ctx.sessionController = { page: async () => ({ records: [], hasMore: false }) }
+    ctx.models = { ...ctx.models, resolveModelInfo: async () => ({ contextWindow: 128_000, maxOutputTokens: 8_192 }) }
+
+    const rt = createRuntime(ctx, { home })
+    t.after(async () => {
+      await ctx.dispose()
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    })
+    await rt.load()
+
+    // 1. Orphaned compactDiff self-heal in `skill-catalog-diff.js` MUST succeed without throwing `without inject`!
+    const { session: orphanSess } = createFakeSession({ cwd: '/repo' })
+    orphanSess.id = 'cordis-sess'
+    orphanSess.header.workspaceId = 'ws-1'
+    orphanSess.requestHeader = () => ({ config: { provider: 'deepseek', model: 'deepseek-chat' } })
+    orphanSess.deriveMessages = () => orphanSess.surface.nodes.map(seq => orphanSess.deriveEventMessage(orphanSess.eventAt(seq))).filter(Boolean)
+    orphanSess.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+    orphanSess.append('turn/start', { turn: 1 })
+    orphanSess.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'compact diff' }],
+      source: { kind: 'skill-catalog', form: 'catalog', update: true, compactDiff: true, entries: [{ name: 'bar', description: 'Bar old desc' }] },
+    }), { surfaceOp: 'append' })
+    orphanSess.append('assistant/message', {
+      message: { role: 'assistant', content: [{ type: 'tool-call', id: 'c-bar', name: 'skill', arguments: { name: 'bar' } }], source: { provider: 'deepseek', model: 'deepseek-chat' } },
+    }, { surfaceOp: 'append' })
+    orphanSess.append('tool/call', { callId: 'c-bar', name: 'skill', arguments: JSON.stringify({ name: 'bar' }) })
+    const barRes = orphanSess.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'c-bar', content: [{ type: 'text', text: barRendered }], isError: false }),
+    }, { surfaceOp: 'append' })
+    orphanSess.append('assistant/message', {
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }], source: { provider: 'deepseek', model: 'deepseek-chat' } },
+      usage: { inputTokens: 3_000, outputTokens: 100 },
+    }, { surfaceOp: 'append' })
+    orphanSess.append('turn/end', { turn: 1, reason: { kind: 'stop' } })
+    orphanSess.append('turn/start', { turn: 2 })
+    orphanSess.append('assistant/message', {
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Ack.' }], source: { provider: 'deepseek', model: 'deepseek-chat' } },
+      usage: { inputTokens: 3_500, outputTokens: 50 },
+    }, { surfaceOp: 'append' })
+    orphanSess.append('turn/end', { turn: 2, reason: { kind: 'stop' } })
+    orphanSess.append('turn/start', { turn: 3 })
+
+    const chain = ctx.listeners.get('agent/pre-step') ?? []
+    const payload = {
+      agent: { id: 'cordis-sess', session: orphanSess, inbox: { nextStep: [], nextTurn: [] } },
+      step: 1,
+      messages: [],
+      modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+      signal: new AbortController().signal,
+    }
+    const dispatch = async (idx) => {
+      if (idx >= chain.length) return { kind: 'allow', messages: [] }
+      return chain[idx](payload, () => dispatch(idx + 1))
+    }
+    const decision = await dispatch(0)
+    assert.ok(flushed >= 1, 'parts.js cold-cache compaction must NOT abort on uninjected ctx.skills/ctx.workingDirectory')
+    assert.ok(!orphanSess.surface.nodes.includes(barRes.seq), 'verified skill bar must be archived via ctx.get("skills")')
+    assert.ok(
+      decision.messages.some(m => m.source?.restoredBaseline === true && m.content[0].text.includes('Bar live desc')),
+      'skill-catalog-diff self-heal must restore baseline via ctx.get("skills") without throwing without inject',
+    )
+  })
+
+  test('mutated session.header.cwd after working-directory/change never causes pre-change relative reads to collide with post-change relative reads', () => {
+    // Simulate a host where `workingDirectory.set` mutated `session.header.cwd` to `/ws/project-b`!
+    const { session } = createFakeSession({ cwd: '/ws/project-b' })
+    const bigBody = 'export const data = "payload";\n'.repeat(80)
+    session.append('system/message', { message: { role: 'system', content: [{ type: 'text', text: 'sys' }] } }, { surfaceOp: 'append' })
+
+    // Turn 1 (executed in original `/ws/project-a`, BEFORE working-directory/change)
+    session.append('turn/start', { turn: 1 })
+    session.append('tool/call', { callId: 'pre-pkg', name: 'read', arguments: JSON.stringify({ path: 'package.json' }) })
+    const prePkg = session.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: createToolResultMessage({ callId: 'pre-pkg', content: [{ type: 'text', text: `${bigBody}\n// project-a` }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('tool/call', { callId: 'pre-same-1', name: 'read', arguments: JSON.stringify({ path: 'same.js' }) })
+    const preSame1 = session.append('tool/result', {
+      turn: 1,
+      step: 2,
+      message: createToolResultMessage({ callId: 'pre-same-1', content: [{ type: 'text', text: bigBody }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('tool/call', { callId: 'pre-same-2', name: 'read', arguments: JSON.stringify({ path: './same.js' }) })
+    session.append('tool/result', {
+      turn: 1,
+      step: 3,
+      message: createToolResultMessage({ callId: 'pre-same-2', content: [{ type: 'text', text: `${bigBody}\n// v2` }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    // Turn 2 switches working directory to `/ws/project-b` (same value as mutated `header.cwd`!)
+    session.append('turn/start', { turn: 2 })
+    session.append('working-directory/change', { cwd: '/ws/project-b' })
+    session.append('tool/call', { callId: 'post-pkg', name: 'read', arguments: JSON.stringify({ path: 'package.json' }) })
+    session.append('tool/result', {
+      turn: 2,
+      step: 1,
+      message: createToolResultMessage({ callId: 'post-pkg', content: [{ type: 'text', text: `${bigBody}\n// project-b` }], isError: false }),
+    }, { surfaceOp: 'append' })
+
+    const turn3 = session.append('turn/start', { turn: 3 })
+    const plan = planColdCacheCompaction(session, { beforeSeq: turn3.seq })
+    assert.equal(plan.items.some(i => i.seq === prePkg.seq), false, 'post-change package.json MUST NOT supersede pre-change package.json even when header.cwd equals /ws/project-b')
+    assert.equal(plan.items.some(i => i.seq === preSame1.seq && i.reason === 'superseded-read'), true, 'two relative reads both BEFORE working-directory/change must still supersede each other')
+  })
 })
