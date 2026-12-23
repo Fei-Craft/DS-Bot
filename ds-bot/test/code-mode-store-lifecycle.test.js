@@ -142,7 +142,8 @@ test('a store follows the write lease, reloads what another host saved, and stay
 
   put('mine again')
   store.destroy()
-  put('late script')
+  assert.throws(() => put('late script'), /Nothing was saved/)
+  assert.equal(store.get('k'), undefined)
   assert.equal(existsSync(filePath), false)
 })
 

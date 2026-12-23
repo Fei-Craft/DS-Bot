@@ -213,6 +213,12 @@ function parsedJson(text) {
   }
 }
 
+const covers = (whole, part) => {
+  if (Array.isArray(part)) return Array.isArray(whole) && whole.length === part.length && part.every((item, index) => covers(whole[index], item))
+  if (part === null || typeof part !== 'object') return Object.is(whole, part)
+  return isPlainObject(whole) && Object.keys(part).every(key => Object.hasOwn(whole, key) && covers(whole[key], part[key]))
+}
+
 // A script wants the data an MCP tool returned, not the protocol's content blocks around it.
 // The blocks stay when unwrapping would lose something: an image, a resource, or text that
 // says more than the structured result beside it.
@@ -222,7 +228,9 @@ function unwrapMcpResult(value) {
   const text = value.content.map(block => block.text).join('\n')
   const parsed = parsedJson(text)
   if (value.structuredContent === undefined) return parsed ?? text
-  return text.trim() === '' || parsed !== undefined ? value.structuredContent : value
+  // A server whose tool returns a list puts it under `result`, because structured content is an object.
+  const repeated = parsed !== undefined && (covers(value.structuredContent, parsed) || covers(value.structuredContent?.result, parsed))
+  return text.trim() === '' || repeated ? value.structuredContent : value
 }
 
 function adaptGenericResult(value, content, imageBlocks) {

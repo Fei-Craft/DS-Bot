@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { TEAM_TOOLS } from '../src/host/constants.js'
+import { TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import * as codeModePlugin from '../src/host/code-mode.js'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
 import {
@@ -39,7 +39,7 @@ function walkFiles(dir, out = []) {
 }
 
 function collectDefinedRealToolNames() {
-  const names = new Set(TEAM_TOOLS)
+  const names = new Set()
   // Scan DS-Bot host sources and pinned DSH packages for real defineTool registrations.
   const scanDirs = [
     join(DS_BOT_DIR, 'src', 'host'),
@@ -66,6 +66,11 @@ function collectDefinedRealToolNames() {
         names.add('drop_pack')
       }
       if (src.includes("name: 'cua'") || src.includes('name: "cua"')) names.add('cua')
+      if (/for\s*\(\s*const\s*\[name[^\]]*\]\s*of\s*\[\s*\[\s*'attach_capability'[^\]]*\]\s*,\s*\[\s*'detach_capability'/.test(src)) {
+        names.add('attach_capability')
+        names.add('detach_capability')
+      }
+      if (/defineTool\s*\(\s*\{\s*name\s*:\s*VAULT_SHELL_TOOL\b/.test(src)) names.add(VAULT_SHELL_TOOL)
     }
   }
   return names
@@ -77,6 +82,7 @@ test('contract: every CONTROL_PLANE_TOOLS, HOT_DATA_PLANE_TOOLS, and TOP_LEVEL_O
   assert.ok(realTools.has('delegate_work'), 'real scan must discover delegate_work')
   assert.ok(realTools.has('read'), 'real scan must discover DSH read')
   assert.ok(realTools.has('job_output'), 'real scan must discover DSH job_output')
+  assert.deepEqual(TEAM_TOOLS.filter(name => !realTools.has(name)), [], 'every team tool is registered somewhere in the source')
 
   const ghostControl = [...CONTROL_PLANE_TOOLS].filter(name => !realTools.has(name))
   const ghostHot = [...HOT_DATA_PLANE_TOOLS].filter(name => !realTools.has(name))

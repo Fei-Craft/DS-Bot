@@ -287,9 +287,13 @@ test('adapters: bash 3-branch union normalization, formatExecuteValue, web_fetch
   assert.equal(mcp({ content: [] }), '')
   assert.deepEqual(mcp({ content: [block('{"id":1}')], structuredContent: { id: 1 } }), { id: 1 })
   assert.deepEqual(mcp({ content: [], structuredContent: { id: 1 } }), { id: 1 })
+  assert.deepEqual(mcp({ content: [block('{"id":1}')], structuredContent: { id: 1, state: 'open' } }), { id: 1, state: 'open' })
+  assert.deepEqual(mcp({ content: [block('[{"id":1}]')], structuredContent: { result: [{ id: 1 }] } }), { result: [{ id: 1 }] })
   // Unwrapping these would lose the text or the image.
   for (const whole of [
     { content: [block('Found one, but the index is stale.')], structuredContent: { id: 1 } },
+    { content: [block('{"id":1,"warning":"The index is stale."}')], structuredContent: { id: 1 } },
+    { content: [block('{"items":[{"id":1},{"id":2}]}')], structuredContent: { items: [{ id: 1 }] } },
     { content: [block('A chart'), { type: 'image', data: 'AAAA', mimeType: 'image/png' }] },
   ]) assert.deepEqual(mcp(whole), whole)
 

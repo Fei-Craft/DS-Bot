@@ -141,6 +141,7 @@ export class ScriptSessionStore {
     this._revisions = new Map()
     this._totalBytes = 0
     this._persistSeq = 0
+    this._destroyed = false
 
     this.reload()
   }
@@ -160,10 +161,11 @@ export class ScriptSessionStore {
     }
   }
 
-  /** Drop the entries and the file. A script that still holds this store can no longer write it back. */
+  /** Drop the entries and the file. A script that still holds this store can save nothing more. */
   destroy() {
     const filePath = this.filePath
     this.filePath = null
+    this._destroyed = true
     this.clear()
     if (filePath) rmSync(filePath, { force: true })
   }
@@ -470,6 +472,11 @@ export class ScriptSessionStore {
 
       commit() {
         assertOpen()
+        if (store._destroyed) {
+          settled = true
+          overlay.clear()
+          throw new Error('Nothing was saved: the Bot or group this store belonged to was deleted')
+        }
         if (expectedRevMap) {
           for (const [key, expectedRev] of expectedRevMap.entries()) {
             const actualRev = store.revisionOf(key)
