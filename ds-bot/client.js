@@ -51937,15 +51937,16 @@ function brandLook(look, brand, base = globalThis.document?.baseURI) {
   if (typeof brand?.icon !== "string" || !/^[0-9a-f]{12}$/.test(brand.icon) || !base) return look;
   return { ...look, image: new URL(`./ds-bot/brand-${brand.icon}.png`, base).href };
 }
-var servedName = (document2) => {
-  const meta = document2.head?.querySelector?.('meta[name="ds-bot-brand"]');
+var servedName = (document2 = globalThis.document) => {
+  const meta = document2?.head?.querySelector?.('meta[name="ds-bot-brand"]');
   const name = typeof meta?.getAttribute === "function" ? meta.getAttribute("content") : null;
   return typeof name === "string" && name !== "" ? name : DEFAULT_NAME;
 };
+var shownName = (roster, document2 = globalThis.document) => roster?.ready === false ? servedName(document2) : brandNameOf(roster?.brand);
 function installTitle(document2, Observer = globalThis.MutationObserver, source = null) {
   const update = () => {
     const snapshot = source?.getSnapshot();
-    const name = snapshot?.ready === false ? servedName(document2) : brandNameOf(snapshot?.brand);
+    const name = shownName(snapshot, document2);
     if (document2.title !== name) document2.title = name;
   };
   update();
@@ -87599,9 +87600,10 @@ function BotReturn({ wide, useSurface, useRoster, actions }) {
   const mode = useSurface((value) => value.mode);
   const ready = useRoster((value) => value.ready);
   const brand = useRoster((value) => value.brand);
+  const name = useRoster((value) => shownName(value));
   useReportReady(mode === "agent" && ready);
   if (mode !== "agent") return null;
-  const label = t("Back to {name}", { name: brandNameOf(brand) });
+  const label = t("Back to {name}", { name });
   return (0, import_react71.createElement)(
     "button",
     { type: "button", className: "bt-return", "aria-label": label, title: label, onClick: () => actions.setSurface("bot") },
@@ -87628,8 +87630,7 @@ function BrandMark({ size = 24, useRoster }) {
   return (0, import_react71.createElement)("span", { className: "bt-brand-whale" }, (0, import_react71.createElement)(BotMark, { look: brandLook(MAIN_LOOK, brand), size }));
 }
 function BrandName({ useRoster }) {
-  const brand = useRoster?.((value) => value.brand);
-  const name = brandNameOf(brand);
+  const name = useRoster?.((value) => shownName(value)) ?? shownName(void 0);
   return (0, import_react71.createElement)("span", { className: "bt-brand-name", title: name, style: { fontWeight: 600, fontSize: 14 } }, name);
 }
 var SIDEBAR_CSS = `

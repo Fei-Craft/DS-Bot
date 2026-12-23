@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
 import { brandHtml, install, readIcon, resolveBrand } from '../src/host/branding.js'
-import { brandLook, brandNameOf, installTitle } from '../src/client/branding.js'
+import { brandLook, brandNameOf, installTitle, servedName, shownName } from '../src/client/branding.js'
 import { noticeText } from '../src/client/notify.js'
 import { EMPTY_ROSTER, indexRoster } from '../src/client/sources.js'
 import { LIVE_ROSTER_FIELDS, diffLiveRosterFields } from '../src/client/team-core/pull.js'
@@ -163,7 +163,7 @@ const rawSize = (width, height, depth, colour, interlace) => (interlace ? ADAM7 
   const h = Math.ceil((height - y0) / dy)
   return w > 0 && h > 0 ? sum + h * (1 + Math.ceil((w * CHANNELS[colour] * depth) / 8)) : sum
 }, 0)
-const pngParts = (width, height = width, { depth = 8, colour = 6, interlace = 0, raw } = {}) => {
+const pngParts = (width, height = width, { depth = 8, colour = 6, interlace = 0, raw, palette = colour === 3 ? Buffer.alloc(3 * Math.min(256, 2 ** depth)) : null } = {}) => {
   const header = Buffer.alloc(13)
   header.writeUInt32BE(width, 0)
   header.writeUInt32BE(height, 4)
@@ -173,14 +173,15 @@ const pngParts = (width, height = width, { depth = 8, colour = 6, interlace = 0,
   return {
     signature: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     ihdr: chunk('IHDR', header),
+    plte: palette === null ? Buffer.alloc(0) : chunk('PLTE', palette),
     idat: chunk('IDAT', deflateSync(picture)),
     iend: chunk('IEND'),
     size,
   }
 }
 const png = (width, height = width, options) => {
-  const { signature, ihdr, idat, iend } = pngParts(width, height, options)
-  return Buffer.concat([signature, ihdr, idat, iend])
+  const { signature, ihdr, plte, idat, iend } = pngParts(width, height, options)
+  return Buffer.concat([signature, ihdr, plte, idat, iend])
 }
 const tokenOf = bytes => createHash('sha256').update(bytes).digest('hex').slice(0, 12)
 
@@ -564,4 +565,58 @@ test('Agent mode keeps only the Back button styles, so they must fit the custom 
   const css = sidebar.slice(sidebar.indexOf('export const RETURN_CSS'))
   assert.match(css, /\.bt-return \.bt-mark-img\{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block\}/)
   assert.match(css, /\.bt-return \.bt-mark\{[^}]*overflow:hidden/)
+})
+
+test('an indexed PNG needs its palette, a grey one must not have one, and a colour one may', () => {
+  const size = 256
+  const { signature, ihdr, idat, iend } = pngParts(size, size, { depth: 8, colour: 3 })
+  const plte = entries => chunk('PLTE', Buffer.alloc(3 * entries))
+  const grey = pngParts(size, size, { colour: 0, palette: Buffer.alloc(3) })
+  const files = {
+    'indexed.png': png(size, size, { depth: 8, colour: 3 }),
+    'indexed-4bit.png': png(size, size, { depth: 4, colour: 3, palette: Buffer.alloc(3 * 16) }),
+    'colour-with-palette.png': png(size, size, { colour: 2, depth: 8, palette: Buffer.alloc(3 * 8) }),
+    'no-palette.png': Buffer.concat([signature, ihdr, idat, iend]),
+    'palette-after-data.png': Buffer.concat([signature, ihdr, idat, plte(8), iend]),
+    'two-palettes.png': Buffer.concat([signature, ihdr, plte(8), plte(8), idat, iend]),
+    'too-many.png': png(size, size, { depth: 4, colour: 3, palette: Buffer.alloc(3 * 17) }),
+    'not-whole-entries.png': png(size, size, { depth: 8, colour: 3, palette: Buffer.alloc(10) }),
+    'empty-palette.png': png(size, size, { depth: 8, colour: 3, palette: Buffer.alloc(0) }),
+    'grey-with-palette.png': Buffer.concat([grey.signature, grey.ihdr, grey.plte, grey.idat, grey.iend]),
+  }
+  withFiles(files, (dir) => {
+    const log = collect()
+    for (const name of ['indexed.png', 'indexed-4bit.png', 'colour-with-palette.png']) assert.equal(readIcon(join(dir, name), log.warn)?.sizes, '256x256', name)
+    assert.deepEqual(log.lines, [])
+    const why = {}
+    for (const name of ['no-palette.png', 'palette-after-data.png', 'two-palettes.png', 'too-many.png', 'not-whole-entries.png', 'empty-palette.png', 'grey-with-palette.png']) {
+      const before = log.lines.length
+      assert.equal(readIcon(join(dir, name), log.warn), null, name)
+      assert.equal(log.lines.length, before + 1, name)
+      why[name] = log.lines[before]
+    }
+    assert.match(why['no-palette.png'], /without a palette/)
+    assert.match(why['palette-after-data.png'], /palette after its image data/)
+    assert.match(why['two-palettes.png'], /two palettes/)
+    assert.match(why['too-many.png'], /palette of a size that PNG does not allow/)
+    assert.match(why['not-whole-entries.png'], /palette of a size that PNG does not allow/)
+    assert.match(why['empty-palette.png'], /palette of a size that PNG does not allow/)
+    assert.match(why['grey-with-palette.png'], /grey picture cannot have/)
+  })
+})
+
+test('before the first state answer the sidebar name and the Back button use the name the page was served with', () => {
+  const page = name => ({ head: { querySelector: selector => selector.startsWith('meta') && name !== null ? { getAttribute: () => name } : null } })
+  assert.equal(servedName(page('Acme Desk')), 'Acme Desk')
+  assert.equal(servedName(page(null)), 'DS Bot')
+  assert.equal(servedName(page('')), 'DS Bot')
+  assert.equal(servedName(undefined), 'DS Bot')
+  assert.equal(shownName({ ready: false, brand: null }, page('Acme Desk')), 'Acme Desk')
+  assert.equal(shownName({ ready: false, brand: null }, page(null)), 'DS Bot')
+  assert.equal(shownName({ ready: true, brand: { name: 'Beta Desk', icon: false } }, page('Acme Desk')), 'Beta Desk')
+  assert.equal(shownName({ ready: true, brand: null }, page('Acme Desk')), 'DS Bot')
+  assert.equal(shownName(undefined, page('Acme Desk')), 'DS Bot')
+  const sidebar = readFileSync(new URL('../src/client/sidebar.js', import.meta.url), 'utf8')
+  assert.match(sidebar, /useRoster\?\.\(value => shownName\(value\)\)/)
+  assert.match(sidebar, /const name = useRoster\(value => shownName\(value\)\)/)
 })

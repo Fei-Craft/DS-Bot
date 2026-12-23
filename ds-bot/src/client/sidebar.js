@@ -9,7 +9,7 @@ import { activityTime, reorderIdList } from '../shared/conversation-order.js'
 import { orderedTeamEntries, teamActivityStampsJson } from './sidebar-order.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from '../shared/characters.js'
-import { brandLook, brandNameOf } from './branding.js'
+import { brandLook, shownName } from './branding.js'
 import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
 export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
@@ -2160,10 +2160,11 @@ export function BotReturn({ wide, useSurface, useRoster, actions }) {
   const mode = useSurface(value => value.mode)
   const ready = useRoster(value => value.ready)
   const brand = useRoster(value => value.brand)
+  const name = useRoster(value => shownName(value))
   // Agent mode draws no team sidebar; there this button is the team interface.
   useReportReady(mode === 'agent' && ready)
   if (mode !== 'agent') return null
-  const label = t('Back to {name}', { name: brandNameOf(brand) })
+  const label = t('Back to {name}', { name })
   return h('button', { type: 'button', className: 'bt-return', 'aria-label': label, title: label, onClick: () => actions.setSurface('bot') },
     h(BotMark, { look: brandLook(MAIN_LOOK, brand), size: 20 }),
     wide ? h('span', { className: 'bt-return-name' }, label) : null,
@@ -2190,8 +2191,7 @@ export function BrandMark({ size = 24, useRoster }) {
   return h('span', { className: 'bt-brand-whale' }, h(BotMark, { look: brandLook(MAIN_LOOK, brand), size }))
 }
 export function BrandName({ useRoster }) {
-  const brand = useRoster?.(value => value.brand)
-  const name = brandNameOf(brand)
+  const name = useRoster?.(value => shownName(value)) ?? shownName(undefined)
   return h('span', { className: 'bt-brand-name', title: name, style: { fontWeight: 600, fontSize: 14 } }, name)
 }
 

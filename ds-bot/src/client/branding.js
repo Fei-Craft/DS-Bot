@@ -15,18 +15,21 @@ export function brandLook(look, brand, base = globalThis.document?.baseURI) {
 
 // The name a branded page was served with: the host writes it into the page (`brandHtml`), so
 // it is known before the first state answer arrives. Without it (an unbranded page, or a
-// window that has no host page) the title before that answer is DS Bot's own.
-const servedName = (document) => {
-  const meta = document.head?.querySelector?.('meta[name="ds-bot-brand"]')
+// window that has no host page) the name before that answer is DS Bot's own.
+export const servedName = (document = globalThis.document) => {
+  const meta = document?.head?.querySelector?.('meta[name="ds-bot-brand"]')
   const name = typeof meta?.getAttribute === 'function' ? meta.getAttribute('content') : null
   return typeof name === 'string' && name !== '' ? name : DEFAULT_NAME
 }
+
+// The name to show for a roster: the served one until the first state answer, then the roster's.
+export const shownName = (roster, document = globalThis.document) => roster?.ready === false ? servedName(document) : brandNameOf(roster?.brand)
 
 // `source` is the roster: the title follows its `brand` once the first answer arrives.
 export function installTitle(document, Observer = globalThis.MutationObserver, source = null) {
   const update = () => {
     const snapshot = source?.getSnapshot()
-    const name = snapshot?.ready === false ? servedName(document) : brandNameOf(snapshot?.brand)
+    const name = shownName(snapshot, document)
     if (document.title !== name) document.title = name
   }
   update()

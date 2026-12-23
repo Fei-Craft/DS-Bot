@@ -56,6 +56,7 @@ function pngProblem(bytes) {
   let at = 8
   let first = true
   const data = []
+  let palette = null
   while (at + 12 <= bytes.length) {
     const length = bytes.readUInt32BE(at)
     const end = at + 12 + length
@@ -64,23 +65,40 @@ function pngProblem(bytes) {
     if (first && (type !== 'IHDR' || length !== 13)) return 'has a missing or damaged header'
     first = false
     if (crc32(bytes.subarray(at + 4, end - 4)) !== bytes.readUInt32BE(end - 4)) return `has a damaged ${type} chunk`
+    if (type === 'PLTE') {
+      if (data.length > 0) return 'has a palette after its image data'
+      if (palette !== null) return 'has two palettes'
+      palette = length
+    }
     if (type === 'IDAT') data.push(bytes.subarray(at + 8, end - 4))
     if (type === 'IEND') {
       if (data.length === 0) return 'has no image data'
       if (end !== bytes.length) return 'has data after its end'
-      return pictureProblem(bytes, Buffer.concat(data))
+      return pictureProblem(bytes, Buffer.concat(data), palette)
     }
     at = end
   }
   return 'is cut short'
 }
 
-function pictureProblem(bytes, compressed) {
+// An indexed picture (colour type 3) is drawn from its palette, so it needs one; a grey picture
+// (types 0 and 4) must not have one; a colour picture (2 and 6) may carry one as a hint.
+function paletteProblem(colour, depth, palette) {
+  if (palette === null) return colour === 3 ? 'is an indexed picture without a palette' : null
+  if (colour === 0 || colour === 4) return 'has a palette that a grey picture cannot have'
+  const entries = palette / 3
+  if (palette % 3 !== 0 || entries < 1 || entries > (colour === 3 ? 2 ** depth : 256)) return 'has a palette of a size that PNG does not allow'
+  return null
+}
+
+function pictureProblem(bytes, compressed, palette) {
   const width = bytes.readUInt32BE(16)
   const height = bytes.readUInt32BE(20)
   const depth = bytes[24]
   const colour = bytes[25]
   if (!DEPTHS[colour]?.includes(depth) || bytes[26] !== 0 || bytes[27] !== 0 || bytes[28] > 1) return 'has a colour type, bit depth or method that PNG does not have'
+  const paletteIssue = paletteProblem(colour, depth, palette)
+  if (paletteIssue !== null) return paletteIssue
   const groups = scanlineGroups(width, height, CHANNELS[colour] * depth, bytes[28] === 1)
   const expected = groups.reduce((sum, group) => sum + group.rows * group.rowBytes, 0)
   let raw
