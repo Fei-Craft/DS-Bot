@@ -143,14 +143,14 @@ test('CodeModeExecutor runs QuickJS-ng WASM end-to-end without DSH ptcRuntime an
 test('script mode keeps interactive/team tools top-level direct, softens stray direct data calls with a reminder, and supports strictScriptDirectCalls', async t => {
   const { ctx, register, run, executor, agent } = await bootV2(t, { mode: 'script' })
   register('ask_user', { execute: async () => 'asked' })
-  register('message_bot', { execute: async () => 'sent' })
+  register('delegate_work', { execute: async () => 'sent' })
   register('read', { execute: async () => 'data' })
   register('mcp__linear__list', { execute: async () => '[]' })
 
   const described = executor.describe(ctx.tools.definitions(agent))
   const names = described.schemas.map(s => s.name)
   assert.ok(names.includes('ask_user'))
-  assert.ok(names.includes('message_bot'))
+  assert.ok(names.includes('delegate_work'))
   assert.ok(names.includes('run_code'))
   assert.ok(names.includes('wait_for_script'))
   assert.ok(!names.includes('read'))

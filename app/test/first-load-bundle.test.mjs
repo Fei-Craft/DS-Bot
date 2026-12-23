@@ -95,7 +95,9 @@ test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into stati
   assert.ok(eagerJs.length > 0 && eagerJs.length <= 12, `expected <= 12 eager JS files, got ${eagerJs.length}: ${eagerJs.join(', ')}`)
   assert.equal(eagerCss.length, 1, `expected 1 consolidated eager CSS file, got ${eagerCss.length}`)
 
-  const totalEagerJsBytes = eagerJs.reduce((sum, file) => sum + statSync(join(distDir, 'assets', file)).size, 0)
+  // A chunk that index.html does not list still loads at start when a listed one imports it.
+  const startJs = [...collectStaticClosure(eagerJs.map(name => `assets/${name}`)).keys()]
+  const totalEagerJsBytes = startJs.reduce((sum, file) => sum + statSync(join(distDir, file)).size, 0)
   const eagerJsBudgetKiB = 1350
   assert.ok(
     totalEagerJsBytes < eagerJsBudgetKiB * 1024,

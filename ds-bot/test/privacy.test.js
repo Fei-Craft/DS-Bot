@@ -1296,6 +1296,40 @@ test('another Bot cannot glob or read a private OCR spill that names the Session
   assert.deepEqual(await run('glob', { pattern: '**/*.ocr.txt', path: diary }, P), { ran: true })
 })
 
+test('a private Bot reads its own Code Mode script logs, and no other Bot can read, search or change them', async (t) => {
+  const { run, call, home, stop } = await start()
+  t.after(stop)
+  // Where ScriptOutputLedger writes: <home>/script-logs/<Session id>/<call id>.log
+  const posixPath = path => path.replace(/\\/g, '/')
+  const logs = join(home, 'script-logs')
+  const log = join(logs, P, 'call-1.log')
+  mkdirSync(join(logs, P), { recursive: true })
+  writeFileSync(log, 'private tool output')
+  assert.deepEqual(await run('read', { file_path: log }, P), { ran: true })
+  assert.deepEqual(await run('bash', { command: `tail -n 5 ${posixPath(log)}` }, P), { ran: true })
+  const reaches = [
+    ['read', { file_path: log }],
+    ['edit', { file_path: log, old_string: 'private', new_string: 'public' }],
+    ['write', { file_path: log, content: '' }],
+    ['glob', { pattern: '**/*.log', path: logs }],
+    ['grep', { pattern: 'private', path: logs }],
+    ['bash', { command: `cat ${posixPath(log)}` }],
+    ['bash', { command: `ls ${posixPath(logs)}` }],
+    ['bash', { command: `cat ${posixPath(logs)}/*/*.log` }],
+    ['bash', { command: `rm -rf ${posixPath(logs)}` }],
+  ]
+  const check = async (when) => {
+    for (const [name, args] of reaches) {
+      const result = await run(name, args, 'b')
+      assert.equal(result.ran, false, `${when}: ${name} ${JSON.stringify(args)}`)
+      assert.match(result.error, CLOSED)
+    }
+  }
+  await check('while the Bot is there')
+  await call('delete-bot', { id: P })
+  await check('after the Bot is deleted')
+})
+
 test('with no private Bot the tools run as they did', async (t) => {
   const { run, diary, stop } = await start({ privateBot: false })
   t.after(stop)

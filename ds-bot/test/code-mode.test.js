@@ -141,7 +141,7 @@ test('the Bot switch scopes code-mode to owned Bot Agents and restores native ex
   assert.equal(ctx.tools.selectExecutor(agent), executor)
   assert.equal(ctx.tools.selectExecutor(undefined), fallback)
   const prompt = await ctx.systemPrompt.assemble({ scope: agent })
-  assert.deepEqual(prompt.tools.map(tool => tool.name).sort(), ['read', 'run_code', 'wait_for_script'])
+  assert.deepEqual(prompt.tools.map(tool => tool.name).sort(), ['run_code', 'tool_search', 'wait_for_script'])
   owned.add('missing-scope')
   assert.throws(() => rt.scopeCodeMode({ ctx, session: { id: 'missing-scope' } }), /Agent registration scope/)
   owned.delete('missing-scope')
@@ -242,11 +242,11 @@ test('Bot code-mode omits an agent-scoped MCP tool while its connector prefix is
   t.after(() => fiber.dispose())
   const assemble = () => ctx.systemPrompt.assemble({ agent, scope: agent })
   const sdk = prompt => prompt.sections.find(section => section.name === 'tools:code-mode').text
-  assert.match(sdk(await assemble()), /shared:/)
+  assert.match(sdk(await assemble()), /mcp\.shared/)
   prefixes = ['mcp__shared__']
   const disabled = await assemble()
-  assert.match(sdk(disabled), /unrelated:/)
-  assert.doesNotMatch(sdk(disabled), /shared:/)
+  assert.match(sdk(disabled), /mcp\.unrelated/)
+  assert.doesNotMatch(sdk(disabled), /mcp\.shared/)
   assert.equal(disabled.tools.some(tool => tool.name === name), false)
 })
 
@@ -398,7 +398,7 @@ test('hideBotUnusedTools isolates scopeCodeMode errors without aborting team too
 })
 
 test('hybrid describes native tools plus run_code and wait_for_script; code-only describes only run_code and wait_for_script', async t => {
-  const hybrid = await boot(t)
+  const hybrid = await boot(t, { mode: 'hybrid' })
   assert.deepEqual(
     hybrid.executor.describe(definitions).schemas.map(tool => tool.name),
     [...fixture.map(tool => tool.name), 'run_code', 'wait_for_script'],
@@ -408,7 +408,7 @@ test('hybrid describes native tools plus run_code and wait_for_script; code-only
   assert.deepEqual(only.executor.describe([]).schemas.map(tool => tool.name), ['run_code', 'wait_for_script'])
   assert.ok(!hybrid.executor.sections.some(section => section.name === 'tools:ptc-only'))
   const defaults = Config({})
-  assert.equal(defaults.mode, 'hybrid')
+  assert.equal(defaults.mode, 'layered')
   assert.equal(defaults.sharedTextBudget, 65536)
   assert.equal(defaults.toolEchoBudget, 32768)
   assert.equal(defaults.foregroundWaitMs, 250000)
@@ -434,7 +434,7 @@ test('hybrid preserves hidden registered names for toolOrder without exposing th
 })
 
 test('hybrid unions explicit knownNames from native executor with run_code and wait_for_script', async t => {
-  const { executor } = await boot(t)
+  const { executor } = await boot(t, { mode: 'hybrid' })
   executor.native.describe = () => ({ schemas: [], knownNames: ['hidden', 'shared'] })
   assert.deepEqual(executor.describe([]).knownNames, ['hidden', 'shared', 'run_code', 'wait_for_script'])
 })
@@ -456,19 +456,20 @@ test('compact SDK is smaller than stock on the same 23 tool schemas', () => {
     assert.ok(!compact.includes('Record<string, JsonValue>'))
     assert.ok(compact.includes('declare const tools:'))
     assert.ok(compact.includes('// @input:'))
-    assert.equal(compact.includes('subagent('), mode === 'code-only')
-    assert.equal(compact.includes('workflow('), mode === 'code-only')
+    // Hybrid keeps these at top level; the other modes have no other way to call them.
+    assert.equal(compact.includes('subagent('), mode !== 'hybrid')
+    assert.equal(compact.includes('workflow('), mode !== 'hybrid')
   }
   const extra = [
     ...definitions,
     { name: 'mcp__catalog__lookup', description: 'Look up an item', parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } },
-    { name: 'message_bot', parameters: { type: 'object' } },
+    { name: 'delegate_work', parameters: { type: 'object' } },
   ]
   const extraSdk = renderCompactSdk(extra, 'hybrid')
   assert.ok(extraSdk.includes('mcp: {'))
   assert.ok(extraSdk.includes('catalog: {'))
   assert.ok(extraSdk.includes('lookup('))
-  assert.ok(!extraSdk.includes('message_bot'))
+  assert.ok(!extraSdk.includes('delegate_work'))
   const native = [{ name: 'read', description: 'UNIQUE_DESCRIPTION', parameters: { type: 'object', properties: { UNIQUE_ARGUMENT: { type: 'string' } } } }]
   const hybrid = renderCompactSdk(native, 'hybrid')
   assert.ok(hybrid.includes('read(') && hybrid.includes('UNIQUE_ARGUMENT?: string') && hybrid.includes('Promise<string>'))
@@ -548,22 +549,22 @@ test('hybrid native calls and nested program calls use the real policy pipeline 
 test('program bindings exclude native-only tools, respect step admission and observe cancellation', async t => {
   const { ctx, agent, register, run } = await boot(t)
   let calls = 0
-  register('message_bot', async () => { calls++; return 'sent' })
+  register('delegate_work', async () => { calls++; return 'sent' })
   register('read', async () => { calls++; return 'read' }, { when: () => false })
   const toolSet = await ctx.tools.resolve({ agent, modelSelection: {}, signal: new AbortController().signal })
   t.after(() => toolSet.dispose())
-  assert.match(content(await run([program('return await tools.message_bot({})')])), /top-level tool/)
+  assert.match(content(await run([program('return await tools.delegate_work({})')])), /top-level tool/)
   assert.match(content(await run([program('return await tools.read({})')], { toolSet })), /Unknown tool binding/)
-  const cancelled = await run([call('message_bot'), program('return await tools.message_bot({})')], { signal: AbortSignal.abort() })
+  const cancelled = await run([call('delegate_work'), program('return await tools.delegate_work({})')], { signal: AbortSignal.abort() })
   assert.ok(cancelled.results.every(item => item.result.isError))
   assert.equal(calls, 0)
 })
 
 test('code-only exposes native-only capabilities inside code, but refuses direct calls', async t => {
   const { register, run } = await boot(t, { mode: 'code-only' })
-  register('message_bot', async () => 'sent')
-  assert.match(content(await run([program('return await tools.message_bot({})')])), /^sent\n\[Script completed/)
-  assert.ok((await run([call('message_bot')])).results[0].result.isError)
+  register('delegate_work', async () => 'sent')
+  assert.match(content(await run([program('return await tools.delegate_work({})')])), /^sent\n\[Script completed/)
+  assert.ok((await run([call('delegate_work')])).results[0].result.isError)
 })
 
 test('program output and errors are capped before recording while intermediates remain usable', async t => {
@@ -571,13 +572,14 @@ test('program output and errors are capped before recording while intermediates 
   register('read', async () => 'x'.repeat(12000))
   assert.match(content(await run([program('const r = await tools.read({}); return r.length')])), /^12000\n\[Script completed/)
   const result = await run([program('return await tools.read({})')])
-  assert.equal(Array.from(content(result)).length, 256)
-  assert.match(content(result), /characters omitted/)
+  // The closing line names the log file, so how much of the limit is used depends on that path.
+  assert.ok(Array.from(content(result)).length <= 256)
+  assert.match(content(result), /^x{40,}\n+\[.*(?:bytes cut|characters omitted)/)
   const logged = events.filter(event => event.type === 'tool/result').at(-1)
-  assert.equal(logged.data.message.content[0].text, content(result))
+  assert.deepEqual(logged.data.message.content, result.results[0].result.content)
   const failure = await run([program('throw new Error("x".repeat(12000))')])
   assert.equal(failure.results[0].result.isError, true)
-  assert.equal(Array.from(content(failure)).length, 256)
+  assert.ok(Array.from(content(failure)).length <= 256)
   assert.match(content(await run([program('')])), /Script body is empty/)
   assert.match(content(await run([program('const x = 1')])), /^\[Script completed · .* · 0 calls/)
 })
@@ -669,6 +671,24 @@ test('capResultText clamps tiny budgets, cleans nested descriptions, and code-on
   assert.match(content(denied), /Unknown tool binding/)
 })
 
+test('a tool that is hidden from a Bot cannot be called directly either', async t => {
+  const hidden = new Set(['create_bot'])
+  for (const mode of ['layered', 'script', 'hybrid']) {
+    const { ctx, agent, register } = await boot(t)
+    const ran = []
+    register('read', async () => { ran.push('read'); return 'ok' })
+    register('create_bot', async () => { ran.push('create_bot'); return 'made' })
+    const executor = new CodeModeExecutor(ctx, { mode }, { filterTools: tools => tools.filter(tool => !hidden.has(tool.name)) })
+    t.after(() => executor.dispose())
+    const run = name => executor.execute({ calls: [call(name)], agent, log: { turn: 1, step: 1 }, signal: new AbortController().signal })
+    const denied = await run('create_bot')
+    assert.equal(denied.results[0].result.isError, true, mode)
+    assert.match(content(denied), /create_bot/)
+    assert.match(content(await run('read')), /^ok/)
+    assert.deepEqual(ran, ['read'], mode)
+  }
+})
+
 test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation', async t => {
   const rootDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds-bot-real-ptc-')))
   const dshHome = join(rootDir, 'dsh')
@@ -755,4 +775,20 @@ test('QuickJS-ng WASM sandbox executes programs and honors privacy.js isolation'
   })
   assert.equal(blockedNested.results[0].result.isError, true)
   assert.match(content(blockedNested), /private Bot/)
+})
+
+for (const mode of ['code-only', 'layered']) test(`${mode} mode excludes browser_exec from program bindings and guides direct calls to browser_* helpers`, async (t) => {
+  const { register, run } = await boot(t, { mode })
+  register('browser_exec', async () => 'ran')
+  register('browser_snapshot', async () => 'snap')
+
+  const nested = await run([program('return JSON.stringify({ keys: Object.keys(tools), hasSnap: typeof tools.browser_snapshot })')])
+  assert.equal(nested.results[0].result.isError, false, content(nested))
+  assert.doesNotMatch(content(nested), /"browser_exec"/)
+  assert.match(content(nested), /"hasSnap":"function"/)
+
+  const direct = await run([call('browser_exec', { script: 'return 1' }, 'call-direct-exec')])
+  assert.equal(direct.results[0].result.isError, true)
+  assert.match(content(direct), /bound browser_\* tools/)
+  assert.doesNotMatch(content(direct), /tools\.browser_exec/)
 })

@@ -279,6 +279,20 @@ test('adapters: bash 3-branch union normalization, formatExecuteValue, web_fetch
     truncated: false,
   })
 
+  const mcp = value => adaptToolResult('mcp__tracker__list', {}, { isError: false, value, content: [] }).value
+  const block = text => ({ type: 'text', text })
+  assert.deepEqual(mcp({ content: [block('{"issues":[{"id":1}]}')] }), { issues: [{ id: 1 }] })
+  assert.equal(mcp({ content: [block('Created issue 7.')] }), 'Created issue 7.')
+  assert.equal(mcp({ content: [block('one'), block('two')] }), 'one\ntwo')
+  assert.equal(mcp({ content: [] }), '')
+  assert.deepEqual(mcp({ content: [block('{"id":1}')], structuredContent: { id: 1 } }), { id: 1 })
+  assert.deepEqual(mcp({ content: [], structuredContent: { id: 1 } }), { id: 1 })
+  // Unwrapping these would lose the text or the image.
+  for (const whole of [
+    { content: [block('Found one, but the index is stale.')], structuredContent: { id: 1 } },
+    { content: [block('A chart'), { type: 'image', data: 'AAAA', mimeType: 'image/png' }] },
+  ]) assert.deepEqual(mcp(whole), whole)
+
   const globbed = adaptToolResult('glob', { pattern: '**/*.js' }, {
     isError: false,
     value: { paths: ['a.js', 'b.js'] },
@@ -456,6 +470,15 @@ test('output: SHA-1 echo detection, read exemption, 64 KiB shared cap, secret re
     assert.equal(echoCut.entry.text.includes('[REDACTED]'), true)
     assert.match(echoCut.entry.text, /## r1 in /)
     assert.ok(Buffer.byteLength(echoCut.entry.text, 'utf8') <= 33_000)
+
+    // A secret in a key is replaced before the result is shortened, so the result keeps its shape.
+    const keyed = new ScriptOutputLedger({ logDir: dir, sessionId: 'sess2', callId: 'keyed', sharedTextBudget: 600, redact })
+    const shortened = JSON.parse(keyed.admitText({ value: { [secret]: 'ok', body: 'D'.repeat(5000) } }).entry.text)
+    assert.equal(shortened['[REDACTED]'], 'ok')
+    assert.ok(shortened.body.length > 100)
+    keyed.recordLateErrors(`write: ${secret} is not writable`)
+    assert.match(keyed.formatClosingLine({ dispatchedCalls: 3, inFlightCalls: 2 }), / · 3 calls · .*2 unfinished calls cancelled · failed after the script returned: write: \[REDACTED\] is not writable · /)
+    keyed.close()
 
     // 2) Non-read tool returning 4 KiB (<= 32 KiB) -> unfilteredEchoBytes tracked
     const smallEcho = 'B'.repeat(4096)
