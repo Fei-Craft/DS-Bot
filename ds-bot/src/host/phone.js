@@ -269,6 +269,22 @@ const BROWSER_SESSION_ENDPOINTS = new Set([
   'schedule-delete',
   'schedule-pause',
 ])
+const BROWSER_SCALAR_ID_FIELDS = [
+  'sessionId',
+  'ownerSessionId',
+  'chatId',
+  'roomId',
+  'botId',
+  'agentId',
+  'parent',
+  'target',
+  'questionId',
+  'viewId',
+  'id',
+]
+const BROWSER_ITEM_ID_FIELDS = ['botId', 'sessionId', 'ownerSessionId', 'chatId', 'roomId', 'agentId', 'id']
+const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isNonNullNonString = value => value !== undefined && value !== null && typeof value !== 'string'
 
 function collectStateTeamIds(state) {
   const ids = new Set()
@@ -1104,19 +1120,63 @@ export function install(rt, {
   // When the call carries `state` (the payload the phone would send `state`) and
   // it moved the team, the reply carries the new state too — one round trip
   // through the relay instead of waiting for the revision event and a read.
+  const hasInvalidTargetShape = (endpoint, payload) => {
+    if (payload === undefined || payload === null) return false
+    if (!isPlainObject(payload)) return true
+    for (const field of BROWSER_SCALAR_ID_FIELDS) {
+      if (isNonNullNonString(payload[field])) return true
+    }
+    if (payload.file !== undefined && payload.file !== null) {
+      if (!isPlainObject(payload.file)) return true
+      if (isNonNullNonString(payload.file.sessionId) || isNonNullNonString(payload.file.ownerSessionId)) return true
+    } else if (endpoint === 'file-text' && payload.file === null) {
+      return true
+    }
+    if (payload.items !== undefined && payload.items !== null) {
+      if (!Array.isArray(payload.items)) return true
+      for (const item of payload.items) {
+        if (typeof item === 'string') continue
+        if (!isPlainObject(item)) return true
+        for (const field of BROWSER_ITEM_ID_FIELDS) {
+          if (isNonNullNonString(item[field])) return true
+        }
+      }
+    }
+    if (payload.ancestors !== undefined && payload.ancestors !== null) {
+      if (!Array.isArray(payload.ancestors)) return true
+      for (const hop of payload.ancestors) {
+        if (typeof hop === 'string') continue
+        if (!isPlainObject(hop)) return true
+        if (isNonNullNonString(hop.sessionId) || isNonNullNonString(hop.parent)) return true
+      }
+    }
+    return false
+  }
   const payloadTargetsAgent = (payload) => {
-    if (!payload || typeof payload !== 'object') return false
+    if (!isPlainObject(payload)) return false
     if (isAgentTarget(payload.sessionId)
+      || isAgentTarget(payload.ownerSessionId)
+      || isAgentTarget(payload.chatId)
       || isAgentTarget(payload.parent)
       || isAgentTarget(payload.botId)
       || isAgentTarget(payload.target)
       || isAgentTarget(payload.agentId)
-      || isAgentTarget(payload.file?.sessionId)) {
+      || isAgentTarget(payload.file?.sessionId)
+      || isAgentTarget(payload.file?.ownerSessionId)) {
       return true
     }
     if (Array.isArray(payload.items)) {
       for (const item of payload.items) {
-        if (item && typeof item === 'object' && (isAgentTarget(item.botId) || isAgentTarget(item.sessionId))) return true
+        if (typeof item === 'string') {
+          if (isAgentTarget(item)) return true
+        } else if (isPlainObject(item)
+          && (isAgentTarget(item.botId)
+            || isAgentTarget(item.sessionId)
+            || isAgentTarget(item.ownerSessionId)
+            || isAgentTarget(item.chatId)
+            || isAgentTarget(item.agentId))) {
+          return true
+        }
       }
     }
     if (Array.isArray(payload.ancestors)) {
@@ -1174,7 +1234,10 @@ export function install(rt, {
         : { code: 'bot/refused', message: 'Session logs are read on the computer', details: {} }
     }
     if (device.kind !== 'phone') {
-      if (payloadTargetsAgent(payload) || agentApprovalDenied(endpoint, payload) || agentCardDenied(endpoint, payload)) {
+      if (hasInvalidTargetShape(endpoint, payload)
+        || payloadTargetsAgent(payload)
+        || agentApprovalDenied(endpoint, payload)
+        || agentCardDenied(endpoint, payload)) {
         return BROWSER_DENIED
       }
       // Browsers may only operate on DS Bot or Group sessions — never on Classic DSH
@@ -1185,6 +1248,10 @@ export function install(rt, {
             ? isTeamChatTarget(payload.sessionId)
             : isTeamSession(payload.sessionId)
           if (!allowed) return BROWSER_DENIED
+        }
+        if (typeof payload?.ownerSessionId === 'string' && payload.ownerSessionId.trim() !== ''
+          && !isTeamSession(payload.ownerSessionId)) {
+          return BROWSER_DENIED
         }
         if (endpoint === 'file-text'
           && typeof payload?.file?.sessionId === 'string'
@@ -1256,7 +1323,15 @@ export function install(rt, {
       ? { ...answer, value: remoteState(answer.value, remoteStateOpts(browser)) }
       : endpoint === 'folders' && answer?.ok === true
         ? { ...answer, value: remoteFolders(answer.value) }
-        : answer
+        : browser && endpoint === 'notices' && answer?.ok === true && isPlainObject(answer.value) && Array.isArray(answer.value.notices)
+          ? {
+              ...answer,
+              value: {
+                ...answer.value,
+                notices: answer.value.notices.filter(entry => browserFeedPayload('notice', entry) !== undefined),
+              },
+            }
+          : answer
     const rawBytes = supportsBinary && result?.ok === true && result.value?.[RAW_BYTES] instanceof Uint8Array
       ? result.value[RAW_BYTES]
       : undefined

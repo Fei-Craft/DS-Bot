@@ -1289,7 +1289,7 @@ export function install(rt) {
   }
 
   async function image(body, options = {}) {
-    const sessionId = String(body.sessionId ?? '')
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const parent = typeof body.parent === 'string' && body.parent.trim() !== '' ? body.parent.trim() : undefined
     const mode = typeof body.mode === 'string' && body.mode.trim() !== '' ? body.mode.trim() : undefined
     const wantBinary = options?.supportsBinary === true && body.binary === true
@@ -1428,7 +1428,7 @@ export function install(rt) {
     const presentedSeq = Number.isInteger(body.seq) ? body.seq : undefined
     const presentedIndex = Number.isInteger(body.index) ? body.index : 0
     if (attachmentId === undefined && presentedSeq === undefined) throw Object.assign(new Error('No file named'), { code: 'bot/invalid' })
-    const sessionId = String(body.sessionId ?? '')
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const groupOwner = rt.groupOwners?.get(sessionId)
     const pastOwner = rt.pastOwners.get(sessionId)
     const memberBotId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
@@ -1622,7 +1622,7 @@ export function install(rt) {
   }
 
   async function markdownImage(body, { allowAgentArtifacts = false, trustedAuthorId, supportsBinary = false, remote = false } = {}) {
-    const sessionId = String(body.sessionId ?? '')
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const raw = typeof body.path === 'string' ? body.path.trim() : ''
     if (raw === '') throw Object.assign(new Error('No image named'), { code: 'bot/invalid' })
     let cleanPath

@@ -1554,6 +1554,7 @@ export function install(rt) {
             typeof body.parentSessionId === 'string' && body.parentSessionId !== '' ? body.parentSessionId : undefined,
           ))
         case 'dismiss-question':
+          if (typeof body.sessionId !== 'string') return fail('Nothing to dismiss', 'bot/invalid')
           await rt.load()
           if (rt.own(state.questions, body.sessionId) !== undefined) {
             const card = state.questions[body.sessionId]
@@ -1570,6 +1571,7 @@ export function install(rt) {
           }
           return ok(true)
         case 'dismiss-view':
+          if (typeof body.sessionId !== 'string') return fail('Nothing to dismiss', 'bot/invalid')
           await rt.load()
           if (rt.own(state.views, body.sessionId) !== undefined) {
             const card = state.views[body.sessionId]

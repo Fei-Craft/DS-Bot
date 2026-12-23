@@ -1360,6 +1360,19 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
     ['schedule-pause', { sessionId: agentSessionId, id: 'sched-1', active: false }],
     ['schedule-pause', { sessionId: classicSubagentId, id: 'sched-1', active: false }],
     ['schedule-pause', { sessionId: rawStandaloneId, id: 'sched-1', active: false }],
+    // Non-string target IDs (e.g. JSON arrays coerced by JS ToPropertyKey / String()) must fail closed.
+    ['dismiss-question', { sessionId: [agentSessionId] }],
+    ['dismiss-view', { sessionId: [agentSessionId] }],
+    ['answer-question', { sessionId: 'm1', questionId: ['q-agent'], answer: 'Yes' }],
+    ['view-reply', { sessionId: 'm1', viewId: ['v-agent'], action: 'ok', values: {} }],
+    ['send', { sessionId: [agentSessionId], text: 'coerced' }],
+    ['image', { sessionId: [agentSessionId], attachmentId: 'att-1' }],
+    ['file-download', { sessionId: [agentSessionId], attachmentId: 'att-1' }],
+    ['markdown-image', { sessionId: [agentSessionId], path: 'plot.png' }],
+    ['file-text', { file: { attachmentId: 'att-1', sessionId: [agentSessionId] } }],
+    ['file-text', { file: ['not-an-object'] }],
+    ['dismiss-blocked', { items: [{ botId: [agentId] }] }],
+    ['dismiss-blocked', { items: 'not-an-array' }],
   ]
   for (const [endpoint, payload] of browserNonTeamEndpoints) {
     const res = await browserLink.client.rpc('bot', { endpoint, payload })
@@ -1371,6 +1384,22 @@ test('paired browsers are isolated from Classic DSH Agent send, cards, state, an
     assert.ok(rt.state.questions[sid], `blocked browser dismiss-question must not clear question on ${sid}`)
     assert.ok(rt.state.views[sid], `blocked browser dismiss-view must not clear view on ${sid}`)
   }
+
+  // Downstream channel handlers also reject non-string sessionId directly without ToPropertyKey coercion.
+  for (const endpoint of ['dismiss-question', 'dismiss-view']) {
+    const direct = await call(endpoint, { sessionId: [agentSessionId] })
+    assert.equal(direct.ok, false, `direct ${endpoint} must reject array sessionId`)
+    assert.equal(direct.error.code, 'bot/invalid')
+  }
+  assert.ok(rt.state.questions[agentSessionId], 'direct dismiss-question with array sessionId must not clear agent question')
+  assert.ok(rt.state.views[agentSessionId], 'direct dismiss-view with array sessionId must not clear agent view')
+
+  // Legitimate object-array items payload on dismiss-blocked is still allowed for paired browsers.
+  const validDismissBlocked = await browserLink.client.rpc('bot', {
+    endpoint: 'dismiss-blocked',
+    payload: { items: [{ botId: 'm1', at: 1 }] },
+  })
+  assert.equal(validDismissBlocked.ok, true)
 
   // 3. `send-confirmed` feed events for Classic DSH Agent, Classic subagent, and unadopted standalone
   //    sessions are completely suppressed for paired browsers (zero frames, not even `{}`), while
@@ -1689,6 +1718,48 @@ test('paired browsers never receive Classic Agent or non-team stream, message, o
       && list.some(e => e.event === 'notice' && e.data?.kind === 'group' && e.data?.roomId === roomId)
       && list.some(e => e.event === 'notice' && e.data?.kind === 'approval' && e.data?.sessionId === 'bot-sub-child-1'),
   )
+
+  // 2b. Reconnect catch-up `notices` RPC applies the same browser notice filter while preserving
+  //     boot/seq cursor metadata, whereas paired phones still see all notices.
+  const beforeCatchupSeq = rt.noticeCursor().seq
+  rt.addNotice({ kind: 'message', sessionId: agentSessionId, name: 'Classic', text: 'catchup-agent' })
+  rt.addNotice({ kind: 'message', sessionId: classicSubagentId, name: 'Classic', text: 'catchup-sub' })
+  rt.addNotice({ kind: 'message', sessionId: standaloneId, name: 'Classic', text: 'catchup-raw' })
+  const keptBotNotice = rt.addNotice({ kind: 'message', botId: 'm1', sessionId: 'm1', name: 'Chief', text: 'catchup-bot' })
+  const keptGroupNotice = rt.addNotice({ kind: 'group', botId: 'm1', roomId, name: 'Chief', title: 'Team Room', text: 'catchup-group' })
+  const keptSubApprovalNotice = rt.addNotice({ kind: 'approval', botId: 'm1', roomId, sessionId: 'bot-sub-child-1', name: 'Chief', title: 'Team Room', text: 'write' })
+
+  const browserNotices = await browserLink.client.rpc('bot', { endpoint: 'notices', payload: { boot: '', since: 0 } })
+  assert.equal(browserNotices.ok, true)
+  assert.equal(typeof browserNotices.value.boot, 'string')
+  assert.equal(browserNotices.value.seq, keptSubApprovalNotice.seq)
+  assert.equal(browserNotices.value.reset, true)
+  assert.equal(
+    browserNotices.value.notices.some(n => [agentSessionId, classicSubagentId, standaloneId].includes(n.sessionId)),
+    false,
+    'paired browser notices catch-up must never contain Classic Agent, Classic subagent, or standalone notices',
+  )
+  assert.deepEqual(
+    browserNotices.value.notices.filter(n => n.seq > beforeCatchupSeq).map(n => n.text),
+    ['catchup-bot', 'catchup-group', 'write'],
+    'paired browser notices catch-up must omit Classic Agent and non-team notices while keeping team notices',
+  )
+  // Incremental poll using returned boot/seq cursor sees no duplicates and advances cleanly.
+  const browserNoticesNext = await browserLink.client.rpc('bot', {
+    endpoint: 'notices',
+    payload: { boot: browserNotices.value.boot, since: browserNotices.value.seq },
+  })
+  assert.equal(browserNoticesNext.ok, true)
+  assert.equal(browserNoticesNext.value.reset, false)
+  assert.deepEqual(browserNoticesNext.value.notices, [])
+
+  const phoneNotices = await phoneLink.client.rpc('bot', { endpoint: 'notices', payload: { boot: '', since: 0 } })
+  assert.equal(phoneNotices.ok, true)
+  assert.equal(phoneNotices.value.notices.some(n => n.sessionId === agentSessionId && n.text === 'catchup-agent'), true)
+  assert.equal(phoneNotices.value.notices.some(n => n.sessionId === classicSubagentId && n.text === 'catchup-sub'), true)
+  assert.equal(phoneNotices.value.notices.some(n => n.sessionId === standaloneId && n.text === 'catchup-raw'), true)
+  assert.equal(phoneNotices.value.notices.some(n => n.seq === keptBotNotice.seq), true)
+  assert.equal(phoneNotices.value.notices.some(n => n.seq === keptGroupNotice.seq), true)
 
   // 3. Replaying an in-flight Classic Agent stream when a browser reconnects must also suppress it.
   offB()
