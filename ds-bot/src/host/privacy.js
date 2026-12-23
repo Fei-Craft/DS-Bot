@@ -1152,12 +1152,68 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
     return braceCloseMap.get(openIdx) ?? -1
   }
   const stateKeyOf = (combined, bound) => {
-    if (bound === null) return `0:${combined}`
+    if (bound === null || bound.size === 0) return `0:${combined}`
     let suffix = ''
     for (const [k, v] of bound) suffix += `\0${k.length}:${k}=${v.length}:${v}`
     return `1:${combined.length}:${combined}${suffix}`
   }
-  const appendChoices = (choices, spanEnd, bindKey = null) => {
+  const rawBindKeyForBraced = (inner) => {
+    const psBraced = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
+    if (psBraced !== null) return `psenv:${psBraced[1]}`
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(inner)) return `sh:${inner}`
+    return null
+  }
+  // Pre-count pure variable references by exact binding key. Only keys referenced >= 2
+  // times participate in state binding so single-use variables keep pure text-dedup
+  // semantics (identical to baseline), and track last token end for dead-binding removal.
+  const refCounts = new Map()
+  const lastSpanEnd = new Map()
+  const noteRef = (key, spanEnd) => {
+    if (key === null) return
+    refCounts.set(key, (refCounts.get(key) ?? 0) + 1)
+    lastSpanEnd.set(key, spanEnd)
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (ch === '$') {
+      if (text[i + 1] === '{') {
+        const closeIdx = findMatchingCloseBrace(i + 1)
+        if (closeIdx !== -1) {
+          noteRef(rawBindKeyForBraced(text.slice(i + 2, closeIdx)), closeIdx + 1)
+          i = closeIdx
+        }
+        continue
+      }
+      PS_ENV_VAR_STICKY_RE.lastIndex = i + 1
+      const psVar = PS_ENV_VAR_STICKY_RE.exec(text)
+      if (psVar !== null) {
+        const end = i + 1 + psVar[0].length
+        noteRef(`psenv:${psVar[1]}`, end)
+        i = end - 1
+        continue
+      }
+      BARE_VAR_STICKY_RE.lastIndex = i + 1
+      const bareVar = BARE_VAR_STICKY_RE.exec(text)
+      if (bareVar !== null) {
+        const end = i + 1 + bareVar[0].length
+        noteRef(`sh:${bareVar[0]}`, end)
+        i = end - 1
+      }
+    } else if (ch === '%') {
+      WIN_VAR_STICKY_RE.lastIndex = i
+      const winVar = WIN_VAR_STICKY_RE.exec(text)
+      if (winVar !== null) {
+        const end = i + winVar[0].length
+        noteRef(`cmdenv:${winVar[1]}`, end)
+        i = end - 1
+      }
+    }
+  }
+  const MAX_STATE_CAP = MAX_EXPAND_VARIANTS * 4
+  let forceFullIndetWildcard = false
+  const appendChoices = (choices, spanEnd, rawBindKey = null) => {
+    const bindKey = rawBindKey !== null && (refCounts.get(rawBindKey) ?? 0) >= 2 ? rawBindKey : null
+    const isLastRef = bindKey !== null && lastSpanEnd.get(bindKey) <= spanEnd
     if (states.length === 1 && choices.length === 1 && !(bindKey !== null && states[0].bound?.has(bindKey))) {
       if (states[0].text.length + choices[0].length > maxOutputLen) {
         indeterminate = true
@@ -1169,8 +1225,10 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
     }
     const next = []
     const seenNext = new Set()
+    const seenTexts = new Set()
     let overflowed = false
-    for (const state of states) {
+    let stateCapHit = false
+    outer: for (const state of states) {
       const hasBound = bindKey !== null && state.bound !== null && state.bound.has(bindKey)
       const pieceList = hasBound ? [state.bound.get(bindKey)] : choices
       const shouldBind = bindKey !== null && !hasBound && pieceList.length > 1
@@ -1180,22 +1238,33 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
           continue
         }
         const combined = state.text + piece
-        let nextBound = state.bound
+        if (!seenTexts.has(combined) && seenTexts.size >= MAX_EXPAND_VARIANTS) {
+          overflowed = true
+          continue
+        }
+        let nextBound = state.bound ?? null
         if (shouldBind) {
-          nextBound = new Map(state.bound ?? undefined)
+          nextBound = new Map(nextBound ?? undefined)
           nextBound.set(bindKey, piece)
         }
+        if (isLastRef && nextBound !== null && nextBound.has(bindKey)) {
+          if (nextBound === state.bound) nextBound = new Map(nextBound)
+          nextBound.delete(bindKey)
+        }
+        if (nextBound !== null && nextBound.size === 0) nextBound = null
         const dedupKey = stateKeyOf(combined, nextBound)
         if (seenNext.has(dedupKey)) continue
-        if (next.length >= MAX_EXPAND_VARIANTS) {
+        if (next.length >= MAX_STATE_CAP) {
           overflowed = true
-          break
+          stateCapHit = true
+          break outer
         }
         seenNext.add(dedupKey)
+        seenTexts.add(combined)
         next.push({ text: combined, bound: nextBound })
       }
-      if (overflowed && next.length >= MAX_EXPAND_VARIANTS) break
     }
+    if (stateCapHit) forceFullIndetWildcard = true
     if (overflowed) {
       indeterminate = true
       if (spanEnd > lastIndetEnd) lastIndetEnd = spanEnd
@@ -1230,10 +1299,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
           const inner = text.slice(i + 2, closeIdx)
           const vals = expandBracedShellParam(inner, vars, pwd, localVars, depth)
           if (vals !== undefined) {
-            const psBraced = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
-            const bindKey = psBraced !== null
-              ? (process.platform === 'win32' ? `psenv:${psBraced[1].toLowerCase()}` : `psenv:${psBraced[1]}`)
-              : (/^[A-Za-z_][A-Za-z0-9_]*$/.test(inner) ? `sh:${inner}` : null)
+            const bindKey = rawBindKeyForBraced(inner)
             flushLit(i)
             appendChoices(resolveChoices(vals, text.slice(i, closeIdx + 1), closeIdx + 1), closeIdx + 1, bindKey)
             litStart = closeIdx + 1
@@ -1251,7 +1317,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, { caseInsensitive: isWin, overflowCaseInsensitive: true })
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, isWin ? `psenv:${psVar[1].toLowerCase()}` : `psenv:${psVar[1]}`)
+          appendChoices(resolveChoices(vals, text.slice(i, end), end), end, `psenv:${psVar[1]}`)
           litStart = end
         }
         i = end - 1
@@ -1278,7 +1344,7 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
         const vals = resolveShellVarValues(winVar[1], vars, pwd, localVars, { caseInsensitive: true })
         if (vals !== undefined) {
           flushLit(i)
-          appendChoices(resolveChoices(vals, winVar[0], end), end, `cmdenv:${winVar[1].toLowerCase()}`)
+          appendChoices(resolveChoices(vals, winVar[0], end), end, `cmdenv:${winVar[1]}`)
           litStart = end
         }
         i = end - 1
@@ -1290,7 +1356,9 @@ function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, depth = 0, 
   return {
     values: [...new Set(states.map(s => s.text))],
     indeterminate,
-    indeterminateWildcard: indeterminate ? buildIndeterminateWildcard(lastIndetEnd >= 0 ? text.slice(lastIndetEnd) : '') : undefined,
+    indeterminateWildcard: indeterminate
+      ? (forceFullIndetWildcard ? '/**' : buildIndeterminateWildcard(lastIndetEnd >= 0 ? text.slice(lastIndetEnd) : ''))
+      : undefined,
   }
 }
 

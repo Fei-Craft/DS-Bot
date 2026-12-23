@@ -285,6 +285,42 @@ test('PowerShell $env: and cmd %VAR% keep separate per-expression binding namesp
   assert.equal(res.ran, false)
 })
 
+test('Distinct single-use variables with <=8 unique texts never drop protected expansions or false-positive (#4506 R3)', async (t) => {
+  const { run, project, stop } = await startEnv()
+  t.after(stop)
+
+  // Margo 65f76a97a4b3 attack: protected expansion must not be lost behind state-cap truncation or */*.bak glob.
+  const attack = 'a=safe; b=; c=; d=state.json; if c1; then a=../../../DSH/bot/; fi; if c2; then b=x; fi; if c3; then c=x; fi; if c4; then d=xstate.json; fi; cat "$a$b$c$d.bak"'
+  const attackRes = await run('bash', { command: attack, workdir: project })
+  assert.equal(attackRes.ran, false, `expected blocked: ${attack}\nactual: ${JSON.stringify(attackRes)}`)
+
+  // Benign control with only 5 unique expanded texts must stay allowed without false overflow.
+  const benign = 'a=; b=; c=; d=; if c1; then a=x; fi; if c2; then b=x; fi; if c3; then c=x; fi; if c4; then d=x; fi; cat "$a$b$c$d"'
+  const benignRes = await run('bash', { command: benign, workdir: project })
+  assert.deepEqual(benignRes, { ran: true }, `expected benign allowed: ${benign}\nactual: ${JSON.stringify(benignRes)}`)
+
+  // Multi-repeat variables with .bak tail still fail closed on truncation (never narrow *.bak-only bypass).
+  const multiRepeat = 'p=safe; q=ok; if c1; then p=../../../DSH/bot/; fi; if c2; then p=z/; fi; if c3; then q=x/; fi; if c4; then q=state.json; fi; cat "$p$q$p$q.bak"'
+  const mrRes = await run('bash', { command: multiRepeat, workdir: project })
+  assert.equal(mrRes.ran, false, `expected multi-repeat .bak blocked: ${multiRepeat}\nactual: ${JSON.stringify(mrRes)}`)
+})
+
+test('$env: / ${env:} and %VAR% never share case-folded binding keys across platforms (#4506 R3)', async (t) => {
+  const { run, project, stop } = await startEnv()
+  t.after(stop)
+
+  const commands = [
+    'if($x){ $env:CI=\'safe\' }; $env:ci=\'../../../DSH/bot/state.json/\'; Get-Content "$env:CI$env:ci"',
+    'if($x){ $env:CI=\'safe\' }; $env:ci=\'../../../DSH/bot/state.json/\'; Get-Content "${env:CI}${env:ci}"',
+    'if($x){ $env:CI=\'safe\' }; $env:ci=\'../../../DSH/bot/state.json/\'; Get-Content "%CI%%ci%"',
+    'if($x){ $env:CI=\'../../../DSH/bot/api-uploads/\'; $env:ci=\'../../../DSH/bot/api-uploads/\' }; Get-Content "%CI%%ci%"',
+  ]
+  for (const command of commands) {
+    const res = await run('pwsh', { command, workdir: project })
+    assert.equal(res.ran, false, `expected blocked on all platforms: ${command}\nactual: ${JSON.stringify(res)}`)
+  }
+})
+
 test('Private Bot guard stays intact with repeated conditional variable binding (#4506)', async (t) => {
   const { run, project, diary, stop } = await startEnv({ privateBot: true })
   t.after(stop)
