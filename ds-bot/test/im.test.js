@@ -5309,14 +5309,16 @@ test('what a Bot does by itself goes to the chat the user worked with it from, u
   assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1', '链接都核对过了。']])
 
   s.fake.sent.length = 0
-  s.emitEvent('a', 'turn/start', { turn: 2 })
-  s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: 'x2' }, content: [{ type: 'text', text: '[Your own time]' }] })
-  s.emitEvent('a', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: '桌面上问的' }] })
-  say('只回桌面。')
-  assert.equal(s.rt.captureImOrigin('a'), undefined)
-  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
-  await s.flush()
-  assert.deepEqual(s.fake.sent, [], 'an answer to the desktop must not reach the messaging chat')
+  for (const [turn, joined] of [[2, { kind: 'user' }], [3, { kind: 'user-question-reply', callId: 'c' }]]) {
+    s.emitEvent('a', 'turn/start', { turn })
+    s.emitEvent('a', 'user/message', { source: { ...source, exchangeId: `x${turn}` }, content: [{ type: 'text', text: '[Your own time]' }] })
+    s.emitEvent('a', 'user/message', { source: joined, content: [{ type: 'text', text: '桌面上说的' }] })
+    say('只回桌面。')
+    assert.equal(s.rt.captureImOrigin('a'), undefined)
+    s.emitEvent('a', 'turn/end', { turn, reason: { kind: 'completed' } })
+    await s.flush()
+    assert.deepEqual(s.fake.sent, [], `what is said on the desktop (${joined.kind}) must not reach the messaging chat`)
+  }
 })
 
 test('IM-origin delegate_work dispatch returns the summary reply to the originating IM chat and respects unpair/mix guards (#1836)', async (t) => {

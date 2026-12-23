@@ -5254,7 +5254,7 @@ export function install(rt) {
                 }
               }
             } else {
-              if (source?.kind === 'user' && selfStarted.delete(session.id)) dropOrigin(session.id)
+              if ((source?.kind === 'user' || source?.kind === REPLY_KIND) && selfStarted.delete(session.id)) dropOrigin(session.id)
               if (!origins.has(session.id)) nonImTurn.add(session.id)
               nonImInput.add(session.id)
             }

@@ -956,9 +956,9 @@ export function install(rt) {
       if ((action === 'draft' || action === 'start' || action === 'resume') && admin === undefined) {
         return `"${room.name}" has no admin, and a goal needs one to run it. Set an admin with update_group first.`
       }
-      // An active goal keeps the members at work, each on their own permission.
-      if (GOAL_WORK.has(action) && rt.ownWork?.(sessionId) && rt.roomHasFullAccess?.(room)) {
-        return `Not changed: the user has not asked for this, and members of "${room.name}" work with Full access. Ask the user with ask_user first.`
+      // An active goal keeps the members at work by itself.
+      if (GOAL_WORK.has(action) && rt.ownWork?.(sessionId) && rt.reachesFullAccess?.(room)) {
+        return `Not changed: the user has not asked for this, and from "${room.name}" it could reach Bots that work with Full access. Ask the user with ask_user first.`
       }
       const of = memberOf(room)
       const names = memberNames(room)

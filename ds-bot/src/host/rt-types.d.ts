@@ -1380,6 +1380,8 @@ export interface HostRuntime {
   queryDeliveryStatus: any
   /** @owner src/host/im/index.js */
   questionImWithheld: any
+  /** @owner src/host/permissions.js */
+  reachesFullAccess: any
   /** @owner src/host/store.js */
   readOnly: any
   /** @owner src/host/handoffs.js */
@@ -1594,8 +1596,6 @@ export interface HostRuntime {
   roomFileTextMask: any
   /** @owner src/host/groups.js */
   roomFolderNotice: any
-  /** @owner src/host/permissions.js */
-  roomHasFullAccess: any
   /** @owner src/host/im/index.js */
   roomHasImOrigin: any
   /** @owner src/host/turns.js */

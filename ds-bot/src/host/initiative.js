@@ -246,6 +246,8 @@ export function install(rt) {
         delete bot.pace.alone
         changed = true
       }
+      // Given back at once: what is made from the chat meanwhile starts out as the user set it.
+      queueMicrotask(() => syncPermission(id))
     }
     const turn = bot.pace?.turn
     if (turn !== undefined && info?.exchangeId === turn.exchangeId) {

@@ -429,8 +429,9 @@ export function install(rt) {
   const reviewedByModel = (bot, room, sessionId) => presetFor(bot, room, sessionId) === 'review'
     && ((room?.permission ?? bot?.permission) === 'review' || presets() === undefined || bot?.pace?.held?.[sessionId] !== undefined)
 
-  // Whether what is asked in this group is done without asking anyone.
-  const roomHasFullAccess = room => room.members.some(id => (room.permission ?? rt.botOf(id)?.permission ?? defaultPreset()) === FULL_ACCESS)
+  // Whether what is asked in this group can end up being done without asking anyone: by its
+  // members, or by a teammate they hand it on to. Who asked first is not known by then.
+  const reachesFullAccess = room => [room.permission, ...Object.values(rt.state.bots).map(bot => bot.permission ?? defaultPreset())].includes(FULL_ACCESS)
 
   function hasOpenTurn(session) {
     const agents = ctx.get?.('agents')
@@ -574,5 +575,5 @@ export function install(rt) {
   const forgetBotPermissions = botId => requests.delete(botId)
 
   const prepareBotPermission = (bot, name) => setPermission(bot, name, true)
-  Object.assign(rt, { permissionCatalog, presetFor, reviewedByModel, checkOwnWork, syncOwnWork, roomHasFullAccess, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy, isFullAccessSession })
+  Object.assign(rt, { permissionCatalog, presetFor, reviewedByModel, checkOwnWork, syncOwnWork, reachesFullAccess, applyPermission, setPermission, prepareBotPermission, cleanRoomPermission, setRoomPermission, forgetBotPermissions, applyReviewPolicy, isFullAccessSession })
 }

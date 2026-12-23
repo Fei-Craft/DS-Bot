@@ -235,8 +235,10 @@ test('what nobody asked for runs on review where the Bot has Full access', async
     assert.equal(host.permission(), 'review')
     assert.deepEqual(host.presets, [], 'written once, and never as a policy by itself: DSH tells the Bot that the user did that')
     host.say('b', 'Done.', 'bash'); host.end('b')
+    await delay(0)
+    assert.deepEqual(host.presets, ['b=danger-full-access'], 'and given back once it is over')
+    assert.equal(host.bot().pace.held, undefined)
     await host.open('b', host.userWrites('b', 'Thanks, now ship it'))
-    assert.deepEqual(host.presets, ['b=danger-full-access'], 'and again before the user is answered')
     await host.step('b')
     assert.equal(host.permission(), 'danger-full-access')
     assert.equal(host.presets.length, 1)
@@ -481,8 +483,7 @@ test('work the Bot began by itself stays its own when it goes on later', async (
     assert.equal(host.rt.tellsOfOwnWork(work, results[0]), true)
   })
   await t.test('a group it asked reports back', async (t) => {
-    const host = await start(t, { bot: FULL })
-    host.rt.roomOf('g').permission = 'workspace-write'
+    const host = await start(t)
     await host.ownTurn()
     assert.match(await host.call('post_to_group', { group: host.rt.roomOf('g').name, message: '@Chief please look', intent: 'request' }), /^Posted in /)
     const call = await host.until(() => host.rt.coordDb.listCalls({ limit: null }).find(item => item.meta.kind === 'room_report'), 'the report')
@@ -564,18 +565,24 @@ test('work the Bot began by itself stays its own when it goes on later', async (
   await t.test('it calls on no group with Full access, and sets up no schedule', async (t) => {
     const host = await start(t, { bot: FULL })
     const post = () => host.call('post_to_group', { group: host.rt.roomOf('g').name, message: '@Chief please look', intent: 'request' })
-    const guard = () => host.guards.map(check => check({ agent: host.agentOf('b'), name: 'schedule_create', arguments: {} })).find(Boolean)
+    const guard = (name = 'schedule_create', args = {}) => host.guards.map(check => check({ agent: host.agentOf('b'), name, arguments: args })).find(Boolean)
     await host.ownTurn()
-    host.rt.roomOf('g').permission = 'danger-full-access'
+    // Its members have less, but could hand it on to the Bot that has it.
+    host.rt.roomOf('g').permission = 'workspace-write'
     assert.match(await post(), /^Not posted: the user has not asked for this/)
     assert.match(guard(), /come_back/)
+    assert.match(guard('schedule_edit', { action: 'delete', id: 's' }), /come_back/)
     // A goal under way keeps the members at work by itself. Looking and drafting do not.
     host.rt.isMain = () => true
     const goal = action => host.call('group_goal', { group: host.rt.roomOf('g').name, action, objective: 'Ship it', brief: 'Ship it' })
     for (const action of ['start', 'revise', 'task', 'pass', 'rework', 'resume']) assert.match(await goal(action), /^Not changed: the user has not asked for this/, action)
     for (const action of ['show', 'draft']) assert.doesNotMatch(await goal(action), /^Not changed/, action)
-    host.rt.roomOf('g').permission = 'workspace-write'
+    host.bot().permission = 'workspace-write'
+    host.rt.roomOf('g').permission = 'danger-full-access'
+    assert.match(await post(), /^Not posted: the user has not asked for this/)
+    delete host.rt.roomOf('g').permission
     assert.match(await post(), /^Posted in /)
+    host.bot().permission = 'danger-full-access'
     host.end('b')
     host.open('b', host.userWrites('b'))
     host.rt.roomOf('g').permission = 'danger-full-access'

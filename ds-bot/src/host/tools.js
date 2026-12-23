@@ -1995,10 +1995,9 @@ export function install(rt) {
       if (!notice && member && named.length === 0 && args.report_back === true) {
         return 'Nobody would answer: your post only calls the members you name. Write "@Name" for each member who should answer, or post with report_back: false.'
       }
-      // Members answer on their own permission: where that is Full access, work nobody asked for
-      // would run unasked there.
-      if (!notice && rt.ownWork?.(exec.agent?.id) && rt.roomHasFullAccess?.(room)) {
-        return `Not posted: the user has not asked for this, and members of "${room.name}" work with Full access. Do it here, hand it to one Bot with delegate_work, post it as a notice, or ask the user with ask_user first.`
+      // From a group, work nobody asked for could run with Full access, and nobody would be asked.
+      if (!notice && rt.ownWork?.(exec.agent?.id) && rt.reachesFullAccess?.(room)) {
+        return `Not posted: the user has not asked for this, and from "${room.name}" it could reach Bots that work with Full access. Do it here, hand it to one Bot with delegate_work, post it as a notice, or ask the user with ask_user first.`
       }
       const reportBack = !notice && !(member && named.length === 0) && args.report_back !== false
       const groupId = rt.sessionOfRoom(room)
@@ -3509,9 +3508,9 @@ export function install(rt) {
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
     }
-    // A schedule runs as something the user set up.
-    if ((exec.name === 'schedule_create' || exec.name === 'schedule_script' || (exec.name === 'schedule_edit' && exec.arguments?.action === 'update')) && rt.ownWork?.(exec.agent?.id)) {
-      return 'The user has not asked for this, so it cannot become a schedule. To look again later, use come_back; for a fixed rhythm, ask the user with ask_user.'
+    // A schedule runs as something the user set up, and is theirs to change or delete.
+    if (['schedule_create', 'schedule_script', 'schedule_edit'].includes(exec.name) && rt.ownWork?.(exec.agent?.id)) {
+      return 'The user has not asked for this, so it cannot become a schedule or change one. To look again later, use come_back; for a fixed rhythm, ask the user with ask_user.'
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))
